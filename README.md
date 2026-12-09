@@ -4,7 +4,7 @@
 
 Photo Lab is a Qt Quick photo editor for Omarchy. Import local images via the native file picker or drag and drop. Select a photo in the filmstrip, adjust exposure, contrast, highlights, shadows, saturation, and warmth, or crop and rotate it. In crop mode, drag a box over the area to keep and press Enter. Reopen Crop to expand the selection or clear it. Use the Effects tab to adjust texture, clarity, dehaze, vignette, grain, and glow. Compare your edits with the original and export a full-resolution JPEG or PNG copy.
 
-The filmstrip and edit history are held for the current session. Export edits before quitting. JPEG, PNG, and AVIF are supported for import, as are other formats provided by Qt image plugins and camera RAW formats supported by LibRaw. RAW images are developed to 8-bit sRGB for editing.
+Photo Lab saves the filmstrip, selected photo, and current edits in a local catalog. The originals stay in their folders. Undo history is available during the current session. Export a JPEG or PNG copy to use the edited image outside Photo Lab. JPEG, PNG, and AVIF are supported for import, as are other formats provided by Qt image plugins and camera RAW formats supported by LibRaw. RAW images are developed to 8-bit sRGB for editing.
 
 ## Shortcuts
 

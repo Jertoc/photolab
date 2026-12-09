@@ -9,7 +9,7 @@ if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Release)
 endif()
 
-find_package(Qt6 REQUIRED COMPONENTS Core Concurrent Gui Network Qml Quick QuickControls2 DBus Test)
+find_package(Qt6 REQUIRED COMPONENTS Core Concurrent Gui Network Qml Quick QuickControls2 DBus Sql Test)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(LibRaw REQUIRED IMPORTED_TARGET libraw)
 pkg_check_modules(LibAvif REQUIRED IMPORTED_TARGET libavif>=1.3)
@@ -25,9 +25,10 @@ target_link_libraries(photolab_imaging PUBLIC Qt6::Gui PRIVATE PkgConfig::LibRaw
 
 add_library(photolab_editor STATIC
   src/editor/backend.cpp
+  src/editor/catalog.cpp
   src/editor/filepicker.h)
 target_include_directories(photolab_editor PUBLIC src)
-target_link_libraries(photolab_editor PUBLIC photolab_imaging PRIVATE Qt6::Concurrent)
+target_link_libraries(photolab_editor PUBLIC photolab_imaging PRIVATE Qt6::Concurrent Qt6::Sql)
 
 add_library(photolab_platform STATIC
   src/platform/portalfilepicker.cpp
@@ -42,7 +43,7 @@ target_link_libraries(photolab PRIVATE photolab_editor photolab_platform Qt6::Qu
 # The tests load the real Main.qml, so they carry the resources too.
 enable_testing()
 add_executable(photolab_tests tests/photolab_tests.cpp src/resources.qrc)
-target_link_libraries(photolab_tests PRIVATE photolab_editor photolab_platform Qt6::QuickControls2 Qt6::Test)
+target_link_libraries(photolab_tests PRIVATE photolab_editor photolab_platform Qt6::QuickControls2 Qt6::Sql Qt6::Test)
 add_test(NAME photolab_tests COMMAND photolab_tests)
 set_tests_properties(photolab_tests PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)
 

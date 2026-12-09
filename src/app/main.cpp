@@ -1,5 +1,6 @@
 // Photo Lab — desktop photo development.
 
+#include <QDir>
 #include <QGuiApplication>
 #include <QIcon>
 #include <QKeySequence>
@@ -7,8 +8,11 @@
 #include <QQmlContext>
 #include <QQuickStyle>
 #include <QQuickWindow>
+#include <QStandardPaths>
+#include <QTemporaryDir>
 #include <QTimer>
 #include <QUrl>
+#include <optional>
 
 #include "cli.h"
 #include "editor/backend.h"
@@ -39,6 +43,16 @@ int main(int argc, char *argv[]) {
     Translator translator;
     app.installTranslator(&translator);
 
+    const QString shot = qEnvironmentVariable("OMARCHY_LOOK_SCREENSHOT");
+    std::optional<QTemporaryDir> screenshotCatalog;
+    if (!shot.isEmpty()) {
+        screenshotCatalog.emplace();
+        if (!screenshotCatalog->isValid())
+            return 1;
+    }
+    const auto dataDir = screenshotCatalog ? screenshotCatalog->path()
+        : QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+
     Theme theme;
     Backend backend;
     PortalFilePicker picker;
@@ -56,14 +70,13 @@ int main(int argc, char *argv[]) {
     QList<QUrl> photos;
     for (const auto &arg : app.arguments().mid(app.arguments().value(1) == "open" ? 2 : 1))
         photos.append(QUrl::fromLocalFile(arg));
-    if (!photos.isEmpty())
-        backend.importPhotos(photos);
+    backend.openCatalog(QDir(dataDir).filePath("catalog.sqlite3"), photos);
 
     // `omarchy agent look app` runs the app offscreen with these set, to see
     // the window without a display: size it to OMARCHY_LOOK_SIZE when given,
     // press the keys in OMARCHY_LOOK_KEYS through the window's Shortcuts,
     // save it once it has settled, and quit.
-    if (const QString shot = qEnvironmentVariable("OMARCHY_LOOK_SCREENSHOT"); !shot.isEmpty()) {
+    if (!shot.isEmpty()) {
         const QStringList size = qEnvironmentVariable("OMARCHY_LOOK_SIZE").split('x');
         if (auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst()); window && size.size() == 2)
             window->resize(size[0].toInt(), size[1].toInt());
