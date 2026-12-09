@@ -1,0 +1,15 @@
+# Photo Lab project memory
+
+Read this before planning a change. Keep durable decisions here and use GitHub Issues and pull requests for task status, implementation plans, and individual review findings.
+
+## Current decisions
+
+- Photo Lab is a Qt Quick desktop app for Omarchy. It follows the active Omarchy theme and language and uses the native file chooser.
+- The editor keeps per-photo edits and undo history in the current session. Export creates a full-resolution JPEG or PNG copy and protects imported originals.
+- The desktop app and CLI share the image renderer. Tone and rotation run first, crop uses rotated coordinates, and effects apply to the cropped frame.
+- The [architecture guide](architecture.md) defines where editor state, imaging logic, platform integration, and Qt Quick UI belong.
+- `bin/test` builds the app and runs the offscreen suite. GitHub Actions runs it for PRs and pushes to `main` using packages from Arch. [CI setup](https://github.com/Jertoc/photolab/pull/1)
+
+## After a merge
+
+Add or update a decision when the change affects future work. Record the decision, any consequence a future contributor needs to know, and a link to the merged PR. Keep feature progress and completion in the linked issue.
