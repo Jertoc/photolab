@@ -3,7 +3,7 @@
 
 #include <QVariantMap>
 
-#include "filepicker.h"
+#include "editor/filepicker.h"
 
 class QDBusPendingCallWatcher;
 

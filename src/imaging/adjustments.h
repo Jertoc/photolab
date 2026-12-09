@@ -1,7 +1,5 @@
 #pragma once
 
-#include <QImage>
-#include <QString>
 #include <QRect>
 #include <array>
 
@@ -20,12 +18,3 @@ struct Adjustments {
         return values == other.values && rotation == other.rotation && crop == other.crop;
     }
 };
-
-QImage readPhoto(const QString &path);
-QSize rotatedSize(QSize size, int rotation);
-QImage cropPhoto(const QImage &image, const QRect &crop, QSize fullSize);
-QImage developBasePhoto(const QImage &source, const Adjustments &edits);
-QImage applyEffects(QImage image, const Adjustments &edits);
-QImage developPhoto(const QImage &source, const Adjustments &edits);
-bool writePhoto(const QImage &image, const QString &path);
-bool sameFile(const QString &first, const QString &second);

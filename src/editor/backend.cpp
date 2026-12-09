@@ -1,4 +1,6 @@
 #include "backend.h"
+#include "imaging/develop.h"
+#include "imaging/photo_io.h"
 #include "filepicker.h"
 
 #include <QEventLoopLocker>
@@ -57,15 +59,12 @@ bool Backend::dirty() const {
     });
 }
 
-QImage Backend::image(const QString &id) const {
-    if (id.startsWith("thumb/")) {
-        bool ok;
-        const int index = id.mid(6).toInt(&ok);
-        return ok && index >= 0 && index < m_photos.size() ? m_photos[index].thumbnail : QImage();
-    }
-    if (id.startsWith("original/") && m_selected >= 0)
-        return m_photos[m_selected].original;
-    return id.startsWith("crop/") ? m_fullPreview : m_preview;
+QImage Backend::originalPreview() const {
+    return m_selected >= 0 ? m_photos[m_selected].original : QImage();
+}
+
+QImage Backend::thumbnail(int index) const {
+    return index >= 0 && index < m_photos.size() ? m_photos[index].thumbnail : QImage();
 }
 
 QUrl Backend::suggestedExport() const {
