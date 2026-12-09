@@ -686,7 +686,7 @@ void Backend::applyCrop(const QRectF &rect) {
 
 void Backend::setPicker(FilePicker *picker) {
     m_picker = picker;
-    connect(picker, &FilePicker::openSelected, this, &Backend::importPhotos);
+    connect(picker, &FilePicker::openSelected, this, &Backend::importSelectionReady);
     connect(picker, &FilePicker::exportSelected, this, [this](const QUrl &url) {
         if (m_selected == m_exportSelection)
             exportPhoto(url);

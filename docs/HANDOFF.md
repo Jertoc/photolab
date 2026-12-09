@@ -6,8 +6,8 @@ Read this when joining the project, resuming work, or switching agents. [AGENTS.
 
 | Item | Verified state |
 | --- | --- |
-| Snapshot | December 9, 2026. GitHub `main` is `d29ae66`, the merge of [preview PR #48](https://github.com/Jertoc/photolab/pull/48). |
-| Current checkpoint work | `docs/5-preview-merge-handoff` is based on `d29ae66`. This checkpoint records the preview merge and the next slice of issue #5. |
+| Snapshot | December 9, 2026. GitHub `main` was verified at `4185a0f` during the issue #6 review. [Preview PR #48](https://github.com/Jertoc/photolab/pull/48) is merged. |
+| Current checkpoint work | `feature/6-import-workflow` at `51bf4e1`, with a local reference-import repair for open [issue #6](https://github.com/Jertoc/photolab/issues/6). The roadmap guides and duplicate-finder prototype edits are separate working-tree changes. |
 | Catalog work | [Issue #4](https://github.com/Jertoc/photolab/issues/4) is closed. Persistence [PR #45](https://github.com/Jertoc/photolab/pull/45) and backup/recovery [PR #46](https://github.com/Jertoc/photolab/pull/46) are merged. |
 | Separate local work | `docs/architecture-audit` ends at `3766400`. It contains an earlier audit and an approved direction for catalog recovery. Review it as a separate docs change and reconcile overlapping README or instruction updates if bringing it forward. |
 | Verification | Backup/recovery passed [GitHub Actions at `0ff81f7`](https://github.com/Jertoc/photolab/actions/runs/48399391063). `bin/test` passed locally on the feature branch, including a QML filmstrip scroll test and tests for progressive import, cache eviction, and canceled thumbnail requests. A fresh review found no blockers at `e31e342`, and [Arch CI passed for that head](https://github.com/Jertoc/photolab/actions/runs/48406236289). The CLI empty-output bug was reproduced with the checked-in AVIF fixture. |
@@ -21,9 +21,16 @@ Read this when joining the project, resuming work, or switching agents. [AGENTS.
 
 - The first valid photo becomes editable while import continues. The filmstrip requests thumbnails for visible photos, and the backend keeps them in a 64 MiB cache.
 
+## Issue #6 recovery
+
+The previous prototype failed QML startup, decoded whole imports on the UI thread, and could save proposed filenames that had no corresponding file. The recovery restores the progressive reference importer from main and uses a QML confirmation dialog for the complete native picker selection. Reference import skips previously cataloged canonical paths, and drag-and-drop and command-line file opening still reach the same importer. The duplicate-finder prototype remains outside the app build.
+
+`bin/test` passed after the recovery. The window test canceled one picker selection, then confirmed and imported all 18 files in another. The original-protection and progressive-import tests passed, and the rebuilt app opened the checked-in AVIF offscreen. The pre-repair working-tree patch and removed dialog prototype are in `/tmp/photolab-import-before-repair.lfLN9X` for this session.
+
 ## Unfinished work and known issues
 
-- **Next task:** Plan the library grid and folder browsing slice of open [issue #5](https://github.com/Jertoc/photolab/issues/5) from merged main. Get maintainer approval before building it. Fit and 1:1 zoom are planned for a third slice.
+- **Next task:** Review the reference-import recovery. Plan exact-content duplicate detection and cancellable copying as separate slices with their own tests. Folder and rename rules require a verified file at the destination before storing its path. Offline previews and relinking are still open in issue #6.
+- **Library work:** Plan the grid and folder browsing slice of [issue #5](https://github.com/Jertoc/photolab/issues/5) separately. Fit and 1:1 zoom are a later slice.
 - **Confirmed CLI bug:** `photolab export INPUT "" --json` returns success and reports the input path without creating an export. File or confirm a separate bug issue and add a small regression test before changing the parser.
 - **Catalog limitations:** Undo history is session-local, and backups contain catalog data and edit recipes. General relinking and offline originals are tracked in [issue #6](https://github.com/Jertoc/photolab/issues/6). A second GUI process cannot take the same catalog lock. Photo Lab does not yet forward file-open requests to the first window.
 - **Performance and fidelity risks:** Thumbnail work can decode entire source files, and some preview rendering runs on the UI thread. The current renderer works in 8-bit sRGB. Profile performance before redesigning the preview scheduler, and get approval before changing recipe compatibility or color behavior. [Full feature backlog](roadmap.md)

@@ -100,6 +100,7 @@ signals:
     void thumbnailChanged(const QString &path);
     void catalogChanged();
     void catalogAvailabilityChanged();
+    void importSelectionReady(const QList<QUrl> &urls);
     void catalogRestoreSelected(const QUrl &url);
     void catalogRestored();
     void statusChanged(int status);
