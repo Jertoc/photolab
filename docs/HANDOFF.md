@@ -6,11 +6,11 @@ Read this when joining the project, resuming work, or switching agents. [AGENTS.
 
 | Item | Verified state |
 | --- | --- |
-| Snapshot | December 9, 2026. GitHub `main` is `ce585bd`, the merge of [handoff PR #47](https://github.com/Jertoc/photolab/pull/47). |
-| Current feature work | `feature/5-on-demand-previews` is based on `ce585bd`. The local checkpoint covers the preview implementation, tests, and docs. The branch awaits maintainer approval to push. |
+| Snapshot | December 9, 2026. GitHub `main` is `d29ae66`, the merge of [preview PR #48](https://github.com/Jertoc/photolab/pull/48). |
+| Current checkpoint work | `docs/5-preview-merge-handoff` is based on `d29ae66`. This checkpoint records the preview merge and the next slice of issue #5. |
 | Catalog work | [Issue #4](https://github.com/Jertoc/photolab/issues/4) is closed. Persistence [PR #45](https://github.com/Jertoc/photolab/pull/45) and backup/recovery [PR #46](https://github.com/Jertoc/photolab/pull/46) are merged. |
 | Separate local work | `docs/architecture-audit` ends at `3766400`. It contains an earlier audit and an approved direction for catalog recovery. Review it as a separate docs change and reconcile overlapping README or instruction updates if bringing it forward. |
-| Verification | Backup/recovery passed [GitHub Actions at `0ff81f7`](https://github.com/Jertoc/photolab/actions/runs/48399391063). `bin/test` passed locally on the feature branch, including a QML filmstrip scroll test and tests for progressive import, cache eviction, and canceled thumbnail requests. The CLI empty-output bug was reproduced with the checked-in AVIF fixture. |
+| Verification | Backup/recovery passed [GitHub Actions at `0ff81f7`](https://github.com/Jertoc/photolab/actions/runs/48399391063). `bin/test` passed locally on the feature branch, including a QML filmstrip scroll test and tests for progressive import, cache eviction, and canceled thumbnail requests. A fresh review found no blockers at `e31e342`, and [Arch CI passed for that head](https://github.com/Jertoc/photolab/actions/runs/48406236289). The CLI empty-output bug was reproduced with the checked-in AVIF fixture. |
 
 ## Completed
 
@@ -23,7 +23,7 @@ Read this when joining the project, resuming work, or switching agents. [AGENTS.
 
 ## Unfinished work and known issues
 
-- **Next task:** Review and test the on-demand preview slice of [issue #5](https://github.com/Jertoc/photolab/issues/5). The next slice is the library grid and folder browsing. Get maintainer approval before building it. Fit and 1:1 zoom are planned for a third slice.
+- **Next task:** Plan the library grid and folder browsing slice of open [issue #5](https://github.com/Jertoc/photolab/issues/5) from merged main. Get maintainer approval before building it. Fit and 1:1 zoom are planned for a third slice.
 - **Confirmed CLI bug:** `photolab export INPUT "" --json` returns success and reports the input path without creating an export. File or confirm a separate bug issue and add a small regression test before changing the parser.
 - **Catalog limitations:** Undo history is session-local, and backups contain catalog data and edit recipes. General relinking and offline originals are tracked in [issue #6](https://github.com/Jertoc/photolab/issues/6). A second GUI process cannot take the same catalog lock. Photo Lab does not yet forward file-open requests to the first window.
 - **Performance and fidelity risks:** Thumbnail work can decode entire source files, and some preview rendering runs on the UI thread. The current renderer works in 8-bit sRGB. Profile performance before redesigning the preview scheduler, and get approval before changing recipe compatibility or color behavior. [Full feature backlog](roadmap.md)
