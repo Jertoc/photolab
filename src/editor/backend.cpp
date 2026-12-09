@@ -1,20 +1,20 @@
 #include "backend.h"
-#include "imaging/develop.h"
-#include "imaging/photo_io.h"
-#include "filepicker.h"
-
 #include <QDateTime>
 #include <QDir>
 #include <QEventLoopLocker>
-#include <QFileInfo>
 #include <QFutureWatcher>
 #include <QLockFile>
 #include <QPromise>
+#include <QFileInfo>
 #include <QSet>
 #include <QStandardPaths>
 #include <QUuid>
 #include <QtConcurrentRun>
 #include <utility>
+
+#include "imaging/develop.h"
+#include "imaging/photo_io.h"
+#include "filepicker.h"
 
 namespace {
 const QSize previewBounds(1280, 1280);
@@ -291,7 +291,7 @@ void Backend::queueCurrentEdit() {
     if (!m_catalogLock || m_selected < 0)
         return;
     const auto &photo = m_photos[m_selected];
-    m_pendingChanges.append({photo.id, photo.path, photo.size, photo.edits()});
+    m_pendingChanges.append({photo.id, photo.path, photo.size, photo.edits(), ""});
     queueCatalogSave();
 }
 
@@ -448,9 +448,13 @@ void Backend::importPhotos(const QList<QUrl> &urls) {
         QStringList addedPaths;
         for (auto &photo : batch.photos) {
             addedPaths.append(photo.path);
+            
+            // Extract folder path from file path for library grid filtering
+            QString folder = QFileInfo(photo.path).dir().absolutePath();
+            
             if (m_catalogLock) {
                 photo.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
-                m_pendingChanges.append({photo.id, photo.path, photo.size, photo.edits()});
+                m_pendingChanges.append({photo.id, photo.path, photo.size, photo.edits(), folder});
             }
         }
         const int start = m_photos.size();
