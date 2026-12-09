@@ -5,7 +5,7 @@ Photo Lab builds a single executable. Its CMake libraries separate the editor, t
 | Directory | Responsibility |
 | --- | --- |
 | `src/app/` | Desktop startup, command-line parsing, and the bundled agent skill |
-| `src/editor/` | Imported photos, selection, per-photo edit history, preview state, and asynchronous import and export |
+| `src/editor/` | Imported photos, selection, per-photo edit history, preview state, the SQLite catalog, and asynchronous import and export |
 | `src/imaging/` | Adjustment settings, image decoding and saving, tone and geometry, and effects |
 | `src/platform/` | Native file picker, live Hyprland and Omarchy theme updates, and language selection |
 | `src/ui/` | Qt Quick layout, keyboard shortcuts, the preview image provider, and translation catalogs |
@@ -27,6 +27,6 @@ Rendering applies tone and rotation first, crops in rotated image coordinates, a
 - **Add a format.** Extend `src/imaging/photo_io.cpp`. Add an image fixture when the format needs regression coverage, and update the native chooser filter if needed.
 - **Add an adjustment.** Extend `src/imaging/adjustments.h`, implement it in `develop.cpp` or `effects.cpp`, and expose it in the corresponding QML tab and CLI option list. Keep the control order aligned with the settings enum.
 - **Add a panel or interaction.** Put its QML in `src/ui/` and register new QML files in `src/resources.qrc`. Keep edit state in the editor and put translatable strings in `src/ui/i18n/`.
-- **Add persistent albums or edit history.** Start in the editor. The current collection and history live in memory. Keep any future storage schema outside the image renderer and route user actions through the editor.
+- **Add persistent albums or edit history.** Start in the editor. The SQLite catalog stores photo references, order, current edits, and selection. Undo history lives in the editor session. Keep any future storage schema outside the image renderer and route user actions through the editor.
 
 Run `bin/test` after changing a module. It builds the app and runs the tests, including the real window offscreen, translations, and image export.

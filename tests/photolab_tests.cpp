@@ -1,5 +1,7 @@
 #include <QDir>
 #include <QDirIterator>
+#include <QCryptographicHash>
+#include <QLockFile>
 #include <QFile>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -11,6 +13,9 @@
 #include <QQuickStyle>
 #include <QQuickWindow>
 #include <QRegularExpression>
+#include <QSqlDatabase>
+#include <QSqlQuery>
+#include <QUuid>
 #include <QTemporaryDir>
 #include <QtTest>
 
@@ -298,6 +303,175 @@ private slots:
         QCOMPARE(QImage(input).pixelColor(0, 0), before);
     }
 
+    void restoresCatalogEditsAndSelection() {
+        QTemporaryDir dir;
+        const QString path = dir.filePath("catalog.sqlite3");
+        const auto first = dir.filePath("first.png");
+        const auto second = dir.filePath("second.png");
+        QImage source(24, 32, QImage::Format_ARGB32);
+        source.fill(QColor(180, 120, 50));
+        QVERIFY(source.save(first));
+        source.fill(QColor(70, 120, 180));
+        QVERIFY(source.save(second));
+
+        auto hash = [](const QString &photo) {
+            QFile file(photo);
+            if (!file.open(QIODevice::ReadOnly))
+                return QByteArray();
+            return QCryptographicHash::hash(file.readAll(), QCryptographicHash::Sha256);
+        };
+        const auto firstHash = hash(first);
+        const auto secondHash = hash(second);
+        QVERIFY(!firstHash.isEmpty() && !secondHash.isEmpty());
+        QImage expected;
+        {
+            Backend backend;
+            backend.openCatalog(path, {QUrl::fromLocalFile(first), QUrl::fromLocalFile(second)});
+            QTRY_VERIFY(!backend.busy());
+            QCOMPARE(backend.photos(), QVariantList({"first.png", "second.png"}));
+            backend.adjust(Adjustments::Exposure, 80);
+            backend.finishAdjustment();
+            backend.select(1);
+            backend.adjust(Adjustments::Glow, 30);
+            backend.finishAdjustment();
+            backend.applyCrop(QRectF(0, 0, 0.5, 0.75));
+            backend.rotate(true);
+            backend.undo();
+            backend.redo();
+            expected = backend.preview();
+            QVERIFY(!expected.isNull());
+            QTRY_VERIFY(!backend.catalogSaving());
+            QVERIFY2(backend.catalogSaveError().isEmpty(), qPrintable(backend.catalogSaveError()));
+        }
+
+        Backend reopened;
+        reopened.openCatalog(path);
+        QTRY_VERIFY(reopened.sourceReady());
+        QCOMPARE(reopened.photos(), QVariantList({"first.png", "second.png"}));
+        QCOMPARE(reopened.selected(), 1);
+        QCOMPARE(reopened.values()[Adjustments::Glow].toInt(), 30);
+        QCOMPARE(reopened.dimensions(), QSize(24, 12));
+        QCOMPARE(reopened.preview(), expected);
+        QVERIFY(!reopened.canUndo());
+        reopened.importPhotos({QUrl::fromLocalFile(second)});
+        QCOMPARE(reopened.photos().size(), 2);
+        reopened.select(0);
+        QTRY_VERIFY(reopened.sourceReady());
+        QCOMPARE(reopened.values()[Adjustments::Exposure].toInt(), 80);
+        QTRY_VERIFY(!reopened.catalogSaving());
+        QCOMPARE(hash(first), firstHash);
+        QCOMPARE(hash(second), secondHash);
+    }
+
+    void retainsCatalogRecordsForMissingOriginals() {
+        QTemporaryDir dir;
+        const auto catalog = dir.filePath("catalog.sqlite3");
+        const auto path = dir.filePath("photo.png");
+        const auto moved = dir.filePath("moved.png");
+        QImage image(24, 16, QImage::Format_RGB32);
+        image.fill(Qt::red);
+        QVERIFY(image.save(path));
+        {
+            Backend backend;
+            backend.openCatalog(catalog, {QUrl::fromLocalFile(path)});
+            QTRY_VERIFY(backend.sourceReady());
+            backend.adjust(Adjustments::Vignette, -50);
+            backend.finishAdjustment();
+            QTRY_VERIFY(!backend.catalogSaving());
+            QVERIFY(backend.catalogSaveError().isEmpty());
+        }
+
+        QVERIFY(QFile::rename(path, moved));
+        Backend reopened;
+        reopened.openCatalog(catalog);
+        QTRY_VERIFY(reopened.sourceMissing());
+        QCOMPARE(reopened.photos().size(), 1);
+        QCOMPARE(reopened.values()[Adjustments::Vignette].toInt(), -50);
+        QVERIFY(QFile::rename(moved, path));
+        reopened.retrySource();
+        QTRY_VERIFY(reopened.sourceReady());
+        QCOMPARE(reopened.values()[Adjustments::Vignette].toInt(), -50);
+    }
+
+    void retriesTheLatestEditAfterACatalogSaveFailure() {
+        QTemporaryDir dir;
+        const auto catalog = dir.filePath("catalog.sqlite3");
+        const auto parked = dir.filePath("parked.sqlite3");
+        const auto path = dir.filePath("photo.png");
+        QImage image(24, 16, QImage::Format_RGB32);
+        image.fill(Qt::red);
+        QVERIFY(image.save(path));
+
+        {
+            Backend backend;
+            backend.openCatalog(catalog, {QUrl::fromLocalFile(path)});
+            QTRY_VERIFY(backend.sourceReady() && !backend.catalogSaving());
+            QVERIFY(QFile::rename(catalog, parked));
+            backend.adjust(Adjustments::Exposure, 30);
+            backend.finishAdjustment();
+            QTRY_VERIFY(!backend.catalogSaveError().isEmpty());
+            backend.adjust(Adjustments::Exposure, 70);
+            backend.finishAdjustment();
+            QVERIFY(QFile::rename(parked, catalog));
+            backend.retryCatalogSave();
+            QTRY_VERIFY(!backend.catalogSaving());
+            QVERIFY(backend.catalogSaveError().isEmpty());
+        }
+
+        Backend reopened;
+        reopened.openCatalog(catalog);
+        QTRY_VERIFY(reopened.sourceReady());
+        QCOMPARE(reopened.values()[Adjustments::Exposure].toInt(), 70);
+    }
+
+    void migratesAnOlderCatalogAndRollsBackFailedWrites() {
+        QTemporaryDir dir;
+        const auto path = dir.filePath("older.sqlite3");
+        const auto photoPath = dir.filePath("photo.png");
+        const QString connection = QUuid::createUuid().toString();
+        {
+            auto database = QSqlDatabase::addDatabase("QSQLITE", connection);
+            database.setDatabaseName(path);
+            QVERIFY(database.open());
+            QSqlQuery query(database);
+            QVERIFY(query.exec("PRAGMA application_id = 1346915394")); // PHLB
+            QVERIFY(query.exec("PRAGMA user_version = 1"));
+            QVERIFY(query.exec("CREATE TABLE photos (id TEXT NOT NULL PRIMARY KEY, path TEXT NOT NULL UNIQUE, "
+                               "width INTEGER NOT NULL, height INTEGER NOT NULL, recipe TEXT NOT NULL)"));
+            QVERIFY(query.prepare("INSERT INTO photos VALUES ('id', ?, 32, 20, ?)"));
+            query.addBindValue(photoPath);
+            query.addBindValue(QString(R"({"exposure":120,"rotation":1})"));
+            QVERIFY(query.exec());
+        }
+        QSqlDatabase::removeDatabase(connection);
+
+        auto migrated = loadCatalog(path);
+        QVERIFY2(migrated.error.isEmpty(), qPrintable(migrated.error));
+        QCOMPARE(migrated.photos.size(), 1);
+        QCOMPARE(migrated.photos[0].edits.rotation, 1);
+        QCOMPARE(migrated.photos[0].edits.values[Adjustments::Exposure], 120);
+        QVERIFY(migrated.selection.isEmpty());
+        const auto locked = loadCatalog(path);
+        QVERIFY(!locked.error.isEmpty());
+
+        auto update = migrated.photos[0];
+        update.edits.values[Adjustments::Exposure] = 60;
+        auto conflict = update;
+        conflict.id = "other";
+        QVERIFY(!saveCatalog(path, {update, conflict}, update.id).isEmpty());
+        migrated.lock.reset();
+        auto reopened = loadCatalog(path);
+        QVERIFY2(reopened.error.isEmpty(), qPrintable(reopened.error));
+        QCOMPARE(reopened.photos[0].edits.values[Adjustments::Exposure], 120);
+        QVERIFY(reopened.selection.isEmpty());
+        QVERIFY(saveCatalog(path, {update}, update.id).isEmpty());
+        reopened.lock.reset();
+        reopened = loadCatalog(path);
+        QVERIFY2(reopened.error.isEmpty(), qPrintable(reopened.error));
+        QCOMPARE(reopened.photos[0].edits.values[Adjustments::Exposure], 60);
+        QCOMPARE(reopened.selection, update.id);
+    }
+
     void importsAvifWithOrientationAndAlpha() {
         const QString fixture = QFINDTESTDATA("fixtures/oriented-alpha.avif");
         QVERIFY(!fixture.isEmpty());
@@ -537,8 +711,8 @@ private slots:
         photo.fill(Qt::gray);
         const auto path = dir.filePath("photo.png");
         QVERIFY(photo.save(path));
-        backend.importPhotos({QUrl::fromLocalFile(path)});
-        QTRY_VERIFY(!backend.busy());
+        backend.openCatalog(dir.filePath("catalog.sqlite3"), {QUrl::fromLocalFile(path)});
+        QTRY_VERIFY(backend.sourceReady() && !backend.catalogSaving());
 
         auto *compare = item(window->contentItem(), "compare");
         QVERIFY(compare);
@@ -547,6 +721,7 @@ private slots:
         QCOMPARE(compare->property("text").toString(), QString("Show edit"));
         QTest::keyClick(window, Qt::Key_R, Qt::ControlModifier);
         QCOMPARE(backend.dimensions(), QSize(20, 32));
+        QTRY_VERIFY(!backend.catalogSaving());
 
         QTest::keyClick(window, Qt::Key_C);
         auto *crop = item(window->contentItem(), "cropOverlay");
@@ -590,6 +765,11 @@ private slots:
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!help->property("visible").toBool());
 
+        backend.adjust(Adjustments::Exposure, 50);
+        QTest::keyClick(window, Qt::Key_Q);
+        QTRY_VERIFY(!window->isVisible());
+        QVERIFY(!backend.catalogSaving());
+        QVERIFY(backend.catalogSaveError().isEmpty());
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
         QCoreApplication::removeTranslator(&translator);
     }

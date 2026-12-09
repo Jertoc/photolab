@@ -12,9 +12,13 @@ public:
         QImage image;
         if (id.startsWith("thumb/")) {
             bool valid;
-            const int index = id.mid(6).toInt(&valid);
+            const int index = id.section('/', 1, 1).toInt(&valid);
             if (valid)
                 image = m_backend.thumbnail(index);
+            if (image.isNull()) {
+                image = QImage(1, 1, QImage::Format_ARGB32);
+                image.fill(Qt::transparent);
+            }
         } else if (id.startsWith("original/")) {
             image = m_backend.originalPreview();
         } else if (id.startsWith("crop/")) {

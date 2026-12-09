@@ -1,6 +1,6 @@
 #pragma once
 
-#include "imaging/adjustments.h"
+#include "catalog.h"
 
 #include <QObject>
 #include <QImage>
@@ -23,6 +23,13 @@ class Backend : public QObject {
     Q_PROPERTY(bool canRedo READ canRedo NOTIFY changed)
     Q_PROPERTY(bool dirty READ dirty NOTIFY changed)
     Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
+    Q_PROPERTY(bool sourceReady READ sourceReady NOTIFY changed)
+    Q_PROPERTY(bool sourceMissing READ sourceMissing NOTIFY changed)
+    Q_PROPERTY(int thumbnailRevision READ thumbnailRevision NOTIFY thumbnailsChanged)
+    Q_PROPERTY(bool catalogEnabled READ catalogEnabled NOTIFY catalogChanged)
+    Q_PROPERTY(bool catalogSaving READ catalogSaving NOTIFY catalogChanged)
+    Q_PROPERTY(QString catalogLoadError READ catalogLoadError NOTIFY catalogChanged)
+    Q_PROPERTY(QString catalogSaveError READ catalogSaveError NOTIFY catalogChanged)
 public:
     explicit Backend(QObject *parent = nullptr) : QObject(parent) {}
     QVariantList photos() const;
@@ -35,6 +42,16 @@ public:
     int selected() const { return m_selected; }
     int revision() const { return m_revision; }
     bool busy() const { return m_busy; }
+    bool sourceReady() const;
+    bool sourceMissing() const;
+    int thumbnailRevision() const { return m_thumbnailRevision; }
+    bool catalogEnabled() const { return !m_catalogPath.isEmpty(); }
+    bool catalogSaving() const { return m_catalogSaving; }
+    QString catalogLoadError() const { return m_catalogLoadError; }
+    QString catalogSaveError() const { return m_catalogSaveError; }
+    void openCatalog(const QString &path, const QList<QUrl> &initialPhotos = {});
+    Q_INVOKABLE void retryCatalogSave();
+    Q_INVOKABLE void retrySource();
     bool canUndo() const;
     bool canRedo() const;
     bool dirty() const;
@@ -64,15 +81,20 @@ signals:
     void changed();
     void photosChanged();
     void busyChanged();
+    void thumbnailsChanged();
+    void catalogChanged();
     void statusChanged(int status);
     void pickerFailed(const QString &message);
 
 private:
     struct Photo {
         QString path;
+        QString id;
         QSize size;
         QImage original;
         QImage thumbnail;
+        bool thumbnailChecked = false;
+        bool missing = false;
         QList<Adjustments> history{Adjustments{}};
         int step = 0;
         Adjustments exported;
@@ -81,6 +103,11 @@ private:
     void setBusy(bool busy);
     void refresh(bool rebuildBase = true);
     void push(const Adjustments &edits, bool rebuildBase = true);
+    static Photo decodePhoto(const QString &path);
+    void loadNextPreview();
+    void queueCurrentEdit();
+    void queueCatalogSave();
+    void startCatalogSave();
     QList<Photo> m_photos;
     QImage m_preview;
     QImage m_fullPreview;
@@ -91,4 +118,14 @@ private:
     int m_activeControl = -1;
     FilePicker *m_picker = nullptr;
     bool m_busy = false;
+    int m_nextThumbnail = 0;
+    int m_thumbnailRevision = 0;
+    bool m_loadingPreview = false;
+    QString m_catalogPath;
+    std::shared_ptr<QLockFile> m_catalogLock;
+    QString m_catalogLoadError;
+    QString m_catalogSaveError;
+    QList<CatalogPhoto> m_pendingChanges;
+    bool m_catalogSaving = false;
+    bool m_saveRequested = false;
 };
