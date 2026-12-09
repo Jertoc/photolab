@@ -14,23 +14,35 @@ find_package(PkgConfig REQUIRED)
 pkg_check_modules(LibRaw REQUIRED IMPORTED_TARGET libraw)
 pkg_check_modules(LibAvif REQUIRED IMPORTED_TARGET libavif>=1.3)
 
-# Everything but main.cpp, shared by the app and the tests, so each source
-# compiles once and a new file in src/ needs no line here.
-file(GLOB photolab_sources CONFIGURE_DEPENDS src/*.cpp src/*.h)
-list(REMOVE_ITEM photolab_sources ${CMAKE_SOURCE_DIR}/src/main.cpp)
-add_library(photolab_core STATIC ${photolab_sources})
-target_include_directories(photolab_core PUBLIC src)
-target_link_libraries(photolab_core PUBLIC
-  Qt6::Core Qt6::Concurrent Qt6::Gui Qt6::Network Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::DBus PkgConfig::LibRaw PkgConfig::LibAvif)
-target_compile_options(photolab_core PUBLIC -Wall -Wextra)
+add_compile_options(-Wall -Wextra)
 
-add_executable(photolab src/main.cpp src/resources.qrc)
-target_link_libraries(photolab PRIVATE photolab_core)
+add_library(photolab_imaging STATIC
+  src/imaging/develop.cpp
+  src/imaging/effects.cpp
+  src/imaging/photo_io.cpp)
+target_include_directories(photolab_imaging PUBLIC src)
+target_link_libraries(photolab_imaging PUBLIC Qt6::Gui PRIVATE PkgConfig::LibRaw PkgConfig::LibAvif)
+
+add_library(photolab_editor STATIC
+  src/editor/backend.cpp
+  src/editor/filepicker.h)
+target_include_directories(photolab_editor PUBLIC src)
+target_link_libraries(photolab_editor PUBLIC photolab_imaging PRIVATE Qt6::Concurrent)
+
+add_library(photolab_platform STATIC
+  src/platform/portalfilepicker.cpp
+  src/platform/theme.cpp
+  src/platform/translator.cpp)
+target_include_directories(photolab_platform PUBLIC src)
+target_link_libraries(photolab_platform PUBLIC photolab_editor Qt6::Gui Qt6::Network PRIVATE Qt6::DBus)
+
+add_executable(photolab src/app/main.cpp src/app/cli.cpp src/resources.qrc)
+target_link_libraries(photolab PRIVATE photolab_editor photolab_platform Qt6::QuickControls2)
 
 # The tests load the real Main.qml, so they carry the resources too.
 enable_testing()
 add_executable(photolab_tests tests/photolab_tests.cpp src/resources.qrc)
-target_link_libraries(photolab_tests PRIVATE photolab_core Qt6::Test)
+target_link_libraries(photolab_tests PRIVATE photolab_editor photolab_platform Qt6::QuickControls2 Qt6::Test)
 add_test(NAME photolab_tests COMMAND photolab_tests)
 set_tests_properties(photolab_tests PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)
 

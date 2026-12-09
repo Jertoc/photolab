@@ -10,11 +10,12 @@
 #include <QTimer>
 #include <QUrl>
 
-#include "backend.h"
-#include "portalfilepicker.h"
 #include "cli.h"
-#include "theme.h"
-#include "translator.h"
+#include "editor/backend.h"
+#include "platform/portalfilepicker.h"
+#include "platform/theme.h"
+#include "platform/translator.h"
+#include "ui/photoprovider.h"
 
 int main(int argc, char *argv[]) {
     if (argc > 1 && isCommand(argv[1])) {

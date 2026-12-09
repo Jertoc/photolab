@@ -1,9 +1,9 @@
 #pragma once
 
-#include "photo.h"
+#include "imaging/adjustments.h"
 
 #include <QObject>
-#include <QQuickImageProvider>
+#include <QImage>
 #include <QUrl>
 #include <QVariantList>
 
@@ -38,7 +38,10 @@ public:
     bool canUndo() const;
     bool canRedo() const;
     bool dirty() const;
-    QImage image(const QString &id) const;
+    QImage preview() const { return m_preview; }
+    QImage cropPreview() const { return m_fullPreview; }
+    QImage originalPreview() const;
+    QImage thumbnail(int index) const;
     QUrl suggestedExport() const;
     void setPicker(FilePicker *picker);
     Q_INVOKABLE void openPicker();
@@ -88,17 +91,4 @@ private:
     int m_activeControl = -1;
     FilePicker *m_picker = nullptr;
     bool m_busy = false;
-};
-
-class PhotoProvider : public QQuickImageProvider {
-public:
-    explicit PhotoProvider(const Backend &backend) : QQuickImageProvider(Image), m_backend(backend) {}
-    QImage requestImage(const QString &id, QSize *size, const QSize &) override {
-        const QImage image = m_backend.image(id);
-        if (size)
-            *size = image.size();
-        return image;
-    }
-private:
-    const Backend &m_backend;
 };
