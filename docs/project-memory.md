@@ -9,6 +9,7 @@ Read this before planning a change. Keep durable decisions here and use GitHub I
 - The desktop app and CLI share the image renderer. Tone and rotation run first, crop uses rotated coordinates, and effects apply to the cropped frame.
 - The [architecture guide](architecture.md) defines where editor state, imaging logic, platform integration, and Qt Quick UI belong.
 - `bin/test` builds the app and runs the offscreen suite. GitHub Actions runs it for PRs and pushes to `main` using packages from Arch. [CI setup](https://github.com/Jertoc/photolab/pull/1)
+- Photo Lab retains one selected original preview and uses a 64 MiB cache for thumbnails requested by visible filmstrip items. New library views should use the incremental photo model and release thumbnail requests when items leave view. Thumbnail generation can still require a full source decode. [Preview PR #48](https://github.com/Jertoc/photolab/pull/48)
 
 ## After a merge
 
