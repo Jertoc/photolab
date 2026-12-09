@@ -38,6 +38,8 @@ See the [project architecture](docs/architecture.md) for the source layout and w
 
 Follow the [development workflow](docs/development-workflow.md) to take a feature from definition through review and merge. Read [project memory](docs/project-memory.md) before starting a plan.
 
+The [feature roadmap](docs/roadmap.md) groups planned additions into individually reviewable GitHub issues.
+
 ## Command line
 
 ```sh
