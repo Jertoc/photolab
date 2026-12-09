@@ -1,0 +1,32 @@
+#pragma once
+
+#include "editor/backend.h"
+
+#include <QQuickImageProvider>
+
+class PhotoProvider : public QQuickImageProvider {
+public:
+    explicit PhotoProvider(const Backend &backend) : QQuickImageProvider(Image), m_backend(backend) {}
+
+    QImage requestImage(const QString &id, QSize *size, const QSize &) override {
+        QImage image;
+        if (id.startsWith("thumb/")) {
+            bool valid;
+            const int index = id.mid(6).toInt(&valid);
+            if (valid)
+                image = m_backend.thumbnail(index);
+        } else if (id.startsWith("original/")) {
+            image = m_backend.originalPreview();
+        } else if (id.startsWith("crop/")) {
+            image = m_backend.cropPreview();
+        } else {
+            image = m_backend.preview();
+        }
+        if (size)
+            *size = image.size();
+        return image;
+    }
+
+private:
+    const Backend &m_backend;
+};

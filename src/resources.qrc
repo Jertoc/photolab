@@ -1,11 +1,11 @@
 <RCC>
     <qresource prefix="/">
-        <file alias="Main.qml">Main.qml</file>
-        <file alias="CropOverlay.qml">CropOverlay.qml</file>
-        <file alias="agent-skill.md">agent-skill.md</file>
+        <file alias="Main.qml">ui/Main.qml</file>
+        <file alias="CropOverlay.qml">ui/CropOverlay.qml</file>
+        <file alias="agent-skill.md">app/agent-skill.md</file>
         <file alias="photolab.svg">../share/photolab.svg</file>
-        <file alias="i18n/en.json">i18n/en.json</file>
-        <file alias="i18n/da.json">i18n/da.json</file>
-        <file alias="i18n/ar.json">i18n/ar.json</file>
+        <file alias="i18n/en.json">ui/i18n/en.json</file>
+        <file alias="i18n/da.json">ui/i18n/da.json</file>
+        <file alias="i18n/ar.json">ui/i18n/ar.json</file>
     </qresource>
 </RCC>

@@ -32,6 +32,10 @@ cmake --install build --prefix ~/.local
 
 Open the Omarchy launcher with **Super+Space** and search for **Photo Lab**.
 
+## Development
+
+See the [project architecture](docs/architecture.md) for the source layout and where to add formats, effects, and UI features.
+
 ## Command line
 
 ```sh

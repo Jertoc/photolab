@@ -1,5 +1,6 @@
 #include "cli.h"
-#include "photo.h"
+#include "imaging/develop.h"
+#include "imaging/photo_io.h"
 
 #include <QDir>
 #include <QFile>

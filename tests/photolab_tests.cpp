@@ -1,4 +1,5 @@
 #include <QDir>
+#include <QDirIterator>
 #include <QFile>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -13,9 +14,11 @@
 #include <QTemporaryDir>
 #include <QtTest>
 
-#include "backend.h"
-#include "theme.h"
-#include "translator.h"
+#include "editor/backend.h"
+#include "imaging/develop.h"
+#include "platform/theme.h"
+#include "platform/translator.h"
+#include "ui/photoprovider.h"
 
 namespace {
 
@@ -72,7 +75,9 @@ QStringList placeholders(const QString &text) {
 // single quotes count. A text that isn't a literal can't be in a catalog.
 QMap<QString, bool> translatables(const QString &folder, QStringList *problems) {
     QMap<QString, bool> found;
-    for (const QFileInfo &info : QDir(folder).entryInfoList({"*.qml", "*.js", "*.cpp", "*.h"}, QDir::Files)) {
+    QDirIterator sources(folder, {"*.qml", "*.js", "*.cpp", "*.h"}, QDir::Files, QDirIterator::Subdirectories);
+    while (sources.hasNext()) {
+        const QFileInfo info(sources.next());
         QFile file(info.filePath());
         if (!file.open(QIODevice::ReadOnly))
             continue;
@@ -186,7 +191,7 @@ private slots:
         backend.adjust(Adjustments::Exposure, 100);
         backend.finishAdjustment();
         QVERIFY(backend.dirty());
-        QVERIFY(backend.image("edit/").pixelColor(0, 0).red() > 72);
+        QVERIFY(backend.preview().pixelColor(0, 0).red() > 72);
         backend.undo();
         QVERIFY(!backend.dirty());
         QVERIFY(!backend.canUndo());
@@ -218,7 +223,7 @@ private slots:
         QTRY_VERIFY(!backend.busy());
         backend.applyCrop(QRectF(0, 0, 0.5, 0.25));
         QCOMPARE(backend.dimensions(), QSize(800, 300));
-        QCOMPARE(backend.image("edit/").size(), QSize(640, 240));
+        QCOMPARE(backend.preview().size(), QSize(640, 240));
 
         backend.rotate(true);
         QCOMPARE(backend.dimensions(), QSize(300, 800));
@@ -277,15 +282,15 @@ private slots:
         Backend backend;
         backend.importPhotos({QUrl::fromLocalFile(input)});
         QTRY_VERIFY(!backend.busy());
-        const auto before = backend.image("edit/").pixelColor(0, 0);
+        const auto before = backend.preview().pixelColor(0, 0);
         backend.adjust(Adjustments::Vignette, -100);
         backend.finishAdjustment();
-        const auto edited = backend.image("edit/").pixelColor(0, 0);
+        const auto edited = backend.preview().pixelColor(0, 0);
         QVERIFY(edited.red() < before.red());
         backend.undo();
-        QCOMPARE(backend.image("edit/").pixelColor(0, 0), before);
+        QCOMPARE(backend.preview().pixelColor(0, 0), before);
         backend.redo();
-        QCOMPARE(backend.image("edit/").pixelColor(0, 0), edited);
+        QCOMPARE(backend.preview().pixelColor(0, 0), edited);
         const auto output = dir.filePath("effect.png");
         backend.exportPhoto(QUrl::fromLocalFile(output));
         QTRY_VERIFY(!backend.busy());
@@ -304,7 +309,7 @@ private slots:
         backend.importPhotos({QUrl::fromLocalFile(path)});
         QTRY_VERIFY(!backend.busy());
         QCOMPARE(backend.dimensions(), QSize(8, 12));
-        const QImage original = backend.image("original/");
+        const QImage original = backend.originalPreview();
         QCOMPARE(original.pixelColor(3, 2), QColor(16, 112, 208, 128));
         QCOMPARE(original.pixelColor(3, 9), QColor(208, 48, 32));
 
@@ -435,10 +440,10 @@ private slots:
         // en.json is what translators work from: every text the sources
         // translate is in it, as itself or, when counted, as its English
         // plural forms, and nothing else is.
-        const QString sources = QFileInfo(QFINDTESTDATA("../src/Main.qml")).absolutePath();
+        const QString sources = QFileInfo(QFINDTESTDATA("../src/resources.qrc")).absolutePath();
         QStringList problems;
         const QMap<QString, bool> used = translatables(sources, &problems);
-        const QJsonObject english = readCatalog(sources + "/i18n/en.json");
+        const QJsonObject english = readCatalog(sources + "/ui/i18n/en.json");
         for (auto it = used.begin(); it != used.end(); ++it) {
             const QJsonValue value = english.value(it.key());
             if (value.isUndefined())
@@ -459,7 +464,7 @@ private slots:
         // A catalog may lack a string (it shows in English meanwhile), but what
         // it has translates something in en.json, with the same placeholders,
         // and a counted string has every form its language uses.
-        const QString folder = QFileInfo(QFINDTESTDATA("../src/i18n/en.json")).absolutePath();
+        const QString folder = QFileInfo(QFINDTESTDATA("../src/ui/i18n/en.json")).absolutePath();
         const QJsonObject english = readCatalog(folder + "/en.json");
         QStringList problems;
         for (const QFileInfo &file : QDir(folder).entryInfoList({"*.json"}, QDir::Files)) {
