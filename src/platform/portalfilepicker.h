@@ -16,6 +16,8 @@ public:
 
     void openPhotos() override;
     void exportPhoto(const QUrl &suggestedUrl) override;
+    void saveCatalogBackup(const QUrl &suggestedUrl) override;
+    void openCatalogBackup() override;
 
 private slots:
     void handleResponse(uint response, const QVariantMap &results);
@@ -24,7 +26,9 @@ private:
     enum class Action {
         None,
         Open,
-        Export
+        Export,
+        CatalogBackup,
+        CatalogRestore
     };
 
     void requestFile(const QString &method, const QString &title,

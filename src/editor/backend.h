@@ -30,6 +30,11 @@ class Backend : public QObject {
     Q_PROPERTY(bool catalogSaving READ catalogSaving NOTIFY catalogChanged)
     Q_PROPERTY(QString catalogLoadError READ catalogLoadError NOTIFY catalogChanged)
     Q_PROPERTY(QString catalogSaveError READ catalogSaveError NOTIFY catalogChanged)
+    Q_PROPERTY(bool canBackupCatalog READ canBackupCatalog NOTIFY catalogAvailabilityChanged)
+    Q_PROPERTY(bool canRestoreCatalog READ canRestoreCatalog NOTIFY catalogAvailabilityChanged)
+    Q_PROPERTY(bool catalogTransfer READ catalogTransfer NOTIFY catalogChanged)
+    Q_PROPERTY(QString catalogTransferError READ catalogTransferError NOTIFY catalogChanged)
+    Q_PROPERTY(QString catalogRecoveryPath READ catalogRecoveryPath NOTIFY catalogChanged)
 public:
     explicit Backend(QObject *parent = nullptr) : QObject(parent) {}
     QVariantList photos() const;
@@ -49,6 +54,11 @@ public:
     bool catalogSaving() const { return m_catalogSaving; }
     QString catalogLoadError() const { return m_catalogLoadError; }
     QString catalogSaveError() const { return m_catalogSaveError; }
+    bool canBackupCatalog() const;
+    bool canRestoreCatalog() const;
+    bool catalogTransfer() const { return m_catalogTransfer; }
+    QString catalogTransferError() const { return m_catalogTransferError; }
+    QString catalogRecoveryPath() const { return m_catalogRecoveryPath; }
     void openCatalog(const QString &path, const QList<QUrl> &initialPhotos = {});
     Q_INVOKABLE void retryCatalogSave();
     Q_INVOKABLE void retrySource();
@@ -63,6 +73,10 @@ public:
     void setPicker(FilePicker *picker);
     Q_INVOKABLE void openPicker();
     Q_INVOKABLE void exportCurrent();
+    Q_INVOKABLE void chooseCatalogBackupDestination();
+    Q_INVOKABLE void chooseCatalogBackupSource();
+    Q_INVOKABLE void createCatalogBackup(const QUrl &url);
+    Q_INVOKABLE void restoreCatalogBackup(const QUrl &url);
 
     Q_INVOKABLE void importPhotos(const QList<QUrl> &urls);
     Q_INVOKABLE void exportPhoto(const QUrl &url);
@@ -83,6 +97,9 @@ signals:
     void busyChanged();
     void thumbnailsChanged();
     void catalogChanged();
+    void catalogAvailabilityChanged();
+    void catalogRestoreSelected(const QUrl &url);
+    void catalogRestored();
     void statusChanged(int status);
     void pickerFailed(const QString &message);
 
@@ -105,6 +122,9 @@ private:
     void push(const Adjustments &edits, bool rebuildBase = true);
     static Photo decodePhoto(const QString &path);
     void loadNextPreview();
+    void applyCatalog(const CatalogContents &catalog);
+    void beginCatalogTransfer();
+    void finishCatalogTransfer(const QString &error, int successStatus);
     void queueCurrentEdit();
     void queueCatalogSave();
     void startCatalogSave();
@@ -121,6 +141,7 @@ private:
     int m_nextThumbnail = 0;
     int m_thumbnailRevision = 0;
     bool m_loadingPreview = false;
+    int m_catalogGeneration = 0;
     QString m_catalogPath;
     std::shared_ptr<QLockFile> m_catalogLock;
     QString m_catalogLoadError;
@@ -128,4 +149,7 @@ private:
     QList<CatalogPhoto> m_pendingChanges;
     bool m_catalogSaving = false;
     bool m_saveRequested = false;
+    bool m_catalogTransfer = false;
+    QString m_catalogTransferError;
+    QString m_catalogRecoveryPath;
 };
