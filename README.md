@@ -10,7 +10,7 @@ Photo Lab saves the filmstrip, selected photo, and current edits in a local cata
 
 Open **Catalog → Back up catalog** to save the library, saved selection, and edit recipes to a SQLite backup. Back up the original photos separately.
 
-To recover, open **Catalog → Restore catalog**, select a backup, and confirm. Photo Lab validates the backup before replacing the active catalog. Its previous catalog is kept in the `catalog-recovery/` folder next to the active database, under Photo Lab’s local application data directory (normally `~/.local/share/photolab/catalog-recovery/`). If the catalog cannot be opened, the same menu offers restore when Photo Lab can take ownership of the catalog. Close any other application using the database before restoring.
+To recover, open **Catalog → Restore catalog**, select a backup, and confirm. Photo Lab validates the backup before replacing the active catalog. Its previous catalog is kept in the `catalog-recovery/` folder next to the active database, under Photo Lab’s local application data directory (normally `~/.local/share/photolab/catalog-recovery/`). If the catalog cannot be opened, the same menu offers restore when Photo Lab can take ownership of the catalog. Recovery keeps an unreadable catalog and any SQLite companion files together in the recovery folder. Close other applications using the database before restoring. If a backup destination has existing SQLite journal files, choose a new filename.
 
 ## Shortcuts
 

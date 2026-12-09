@@ -18,6 +18,7 @@
 #include <QUuid>
 #include <QTemporaryDir>
 #include <QtTest>
+#include <fcntl.h>
 
 #include "editor/backend.h"
 #include "editor/filepicker.h"
@@ -527,7 +528,38 @@ private slots:
         QCOMPARE(inputBackup.readAll(), backupBytes);
     }
 
-    void restoresAnUnreadableCatalogAndKeepsItsBytes() {
+    void refusesToBackUpOverExistingJournalFiles() {
+        QTemporaryDir dir;
+        const QString catalog = dir.filePath("source.sqlite3");
+        const QString backup = dir.filePath("backup.sqlite3");
+        const QString alias = dir.filePath("alias.sqlite3");
+        const auto source = loadCatalog(catalog);
+        QVERIFY2(source.error.isEmpty(), qPrintable(source.error));
+        QVERIFY(backupCatalog(catalog, backup).isEmpty());
+        QFile previous(backup);
+        QVERIFY(previous.open(QIODevice::ReadOnly));
+        const auto previousBytes = previous.readAll();
+        previous.close();
+
+        QVERIFY(QFile::link(backup, alias));
+        const auto journal = backup + "-journal";
+        const QByteArray journalBytes = "journal belonging to the previous backup";
+        QVERIFY(write(journal, journalBytes));
+        QVERIFY(backupCatalog(catalog, backup).contains("journal files"));
+        QVERIFY(backupCatalog(catalog, alias).contains("journal files"));
+        QVERIFY(previous.open(QIODevice::ReadOnly));
+        QCOMPARE(previous.readAll(), previousBytes);
+        QFile sidecar(journal);
+        QVERIFY(sidecar.open(QIODevice::ReadOnly));
+        QCOMPARE(sidecar.readAll(), journalBytes);
+
+        const QString orphan = dir.filePath("orphan.sqlite3");
+        QVERIFY(write(orphan + "-wal", "orphaned write-ahead log"));
+        QVERIFY(backupCatalog(catalog, orphan).contains("journal files"));
+        QVERIFY(!QFileInfo::exists(orphan));
+    }
+
+    void restoresAnUnreadableCatalogAndArchivesAllItsFiles() {
         QTemporaryDir dir;
         const auto damaged = dir.filePath("damaged.sqlite3");
         const auto backup = dir.filePath("backup.sqlite3");
@@ -545,18 +577,28 @@ private slots:
         QVERIFY(backend.canRestoreCatalog());
         QVERIFY(!backend.canBackupCatalog());
 
-        // Leave a SQLite sidecar in place to simulate a catalog that cannot be swapped safely.
-        const auto journal = damaged + "-journal";
-        QVERIFY(write(journal, "pending journal"));
-        backend.restoreCatalogBackup(QUrl::fromLocalFile(backup));
-        QTRY_VERIFY(!backend.catalogTransfer());
-        QVERIFY(!backend.catalogTransferError().isEmpty());
-        QFile original(damaged);
-        QVERIFY(original.open(QIODevice::ReadOnly));
-        QCOMPARE(original.readAll(), damagedBytes);
-        original.close();
+        const QList<QByteArray> suffixes{"-journal", "-wal", "-shm"};
+        for (const auto &suffix : suffixes)
+            QVERIFY(write(damaged + QString::fromLatin1(suffix), "original bytes from " + suffix));
 
-        QVERIFY(QFile::remove(journal));
+        // An external SQLite client can hold a POSIX lock even if Photo Lab
+        // could not open the catalog. Refusing recovery must preserve every file.
+        {
+            QFile original(damaged);
+            QVERIFY(original.open(QIODevice::ReadWrite));
+            struct flock active{};
+            active.l_type = F_WRLCK;
+            active.l_whence = SEEK_SET;
+            QCOMPARE(fcntl(original.handle(), F_SETLK, &active), 0);
+
+            backend.restoreCatalogBackup(QUrl::fromLocalFile(backup));
+            QTRY_VERIFY(!backend.catalogTransfer());
+            QVERIFY(backend.catalogTransferError().contains("lock"));
+            QCOMPARE(original.readAll(), damagedBytes);
+            for (const auto &suffix : suffixes)
+                QVERIFY(QFileInfo::exists(damaged + QString::fromLatin1(suffix)));
+        }
+
         backend.restoreCatalogBackup(QUrl::fromLocalFile(backup));
         QTRY_VERIFY(!backend.catalogTransfer());
         QVERIFY2(backend.catalogTransferError().isEmpty(), qPrintable(backend.catalogTransferError()));
@@ -567,6 +609,13 @@ private slots:
         QFile archived(backend.catalogRecoveryPath());
         QVERIFY(archived.open(QIODevice::ReadOnly));
         QCOMPARE(archived.readAll(), damagedBytes);
+        for (const auto &suffix : suffixes) {
+            const QString name = QString::fromLatin1(suffix);
+            QVERIFY(!QFileInfo::exists(damaged + name));
+            QFile companion(backend.catalogRecoveryPath() + name);
+            QVERIFY(companion.open(QIODevice::ReadOnly));
+            QCOMPARE(companion.readAll(), "original bytes from " + suffix);
+        }
     }
 
     void migratesAnOlderCatalogAndRollsBackFailedWrites() {
