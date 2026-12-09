@@ -9,17 +9,20 @@
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QTextStream>
+#include <limits>
 
 namespace {
 const char *help = R"(Photo Lab 0.1.0
 photolab open [PHOTO...]
 photolab check INPUT [--json]
 photolab export INPUT OUTPUT [--exposure EV] [--contrast N] [--highlights N]
-    [--shadows N] [--saturation N] [--warmth N] [--rotate DEGREES] [--json]
+    [--shadows N] [--saturation N] [--warmth N] [--rotate DEGREES]
+    [--crop X,Y,WIDTH,HEIGHT] [--json]
 photolab skill install [--json]
 
 OUTPUT must end in .jpg, .jpeg, or .png. Exposure is -3 to 3 EV, other
 adjustments are -100 to 100, and rotation is 0, 90, 180, or 270 degrees.
+Crop uses zero-based pixel coordinates after rotation.
 )";
 
 int fail(const QString &message, bool json) {
@@ -89,8 +92,26 @@ int runCommand(QStringList args) {
         const QStringList controls{"--exposure", "--contrast", "--highlights", "--shadows", "--saturation", "--warmth"};
         while (args.size() >= 2) {
             const auto option = args.takeFirst();
+            const auto argument = args.takeFirst();
+            if (option == "--crop") {
+                const auto parts = argument.split(',');
+                std::array<int, 4> coordinates{};
+                bool valid = parts.size() == qsizetype(coordinates.size());
+                for (qsizetype i = 0; valid && i < parts.size(); ++i) {
+                    bool ok;
+                    coordinates[i] = parts[i].toInt(&ok);
+                    valid = ok && coordinates[i] >= (i < 2 ? 0 : 1);
+                }
+                if (!valid)
+                    return fail("Crop requires X,Y,WIDTH,HEIGHT.", json);
+                if (coordinates[2] > std::numeric_limits<int>::max() - coordinates[0] ||
+                    coordinates[3] > std::numeric_limits<int>::max() - coordinates[1])
+                    return fail("Crop exceeds the photo bounds.", json);
+                edits.crop = QRect(coordinates[0], coordinates[1], coordinates[2], coordinates[3]);
+                continue;
+            }
             bool ok;
-            const auto value = args.takeFirst().toDouble(&ok);
+            const auto value = argument.toDouble(&ok);
             const auto index = controls.indexOf(option);
             if (!ok || !qIsFinite(value))
                 return fail("Invalid value for " + option, json);
@@ -109,6 +130,9 @@ int runCommand(QStringList args) {
     const QImage source = readPhoto(input);
     if (source.isNull())
         return fail("Could not open the input photo.", json);
+    const QRect bounds(QPoint(), rotatedSize(source.size(), edits.rotation));
+    if (!edits.crop.isEmpty() && !bounds.contains(edits.crop))
+        return fail("Crop exceeds the photo bounds.", json);
     const QImage result = output.isEmpty() ? source : developPhoto(source, edits);
     if (!output.isEmpty() && !writePhoto(result, output))
         return fail("Export failed. Choose a writable JPEG or PNG destination.", json);

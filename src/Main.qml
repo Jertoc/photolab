@@ -23,6 +23,7 @@ ApplicationWindow {
     readonly property bool rightToLeft: Qt.application.layoutDirection === Qt.RightToLeft
     readonly property bool compact: height < 660
     property bool original: false
+    property bool cropping: false
     property int statusCode: 0
     property string pickerError: ""
     property bool discardConfirmed: false
@@ -58,6 +59,19 @@ ApplicationWindow {
     }
     function importPhotos() { backend.openPicker() }
     function exportPhoto() { backend.exportCurrent() }
+    function rotatePhoto(clockwise) {
+        win.original = false
+        backend.rotate(clockwise)
+    }
+    function startCrop() {
+        win.original = false
+        cropOverlay.selection = backend.cropRect
+        win.cropping = true
+    }
+    function applyCrop() {
+        backend.applyCrop(cropOverlay.selection)
+        win.cropping = false
+    }
 
     onClosing: function(event) {
         if (backend.dirty && !discardConfirmed) {
@@ -66,12 +80,16 @@ ApplicationWindow {
         }
     }
 
-    Shortcut { sequence: "Ctrl+O"; enabled: !backend.busy; onActivated: win.importPhotos() }
-    Shortcut { sequence: "Ctrl+S"; enabled: win.hasPhoto && !backend.busy; onActivated: win.exportPhoto() }
-    Shortcut { sequence: "Space"; enabled: win.hasPhoto && !help.opened && !discard.opened; onActivated: win.original = !win.original }
-    Shortcut { sequence: "Ctrl+Z"; enabled: backend.canUndo; onActivated: backend.undo() }
-    Shortcut { sequence: "Ctrl+Shift+Z"; enabled: backend.canRedo; onActivated: backend.redo() }
-    Shortcut { sequence: "Ctrl+R"; enabled: win.hasPhoto; onActivated: backend.rotate() }
+    Shortcut { sequence: "Ctrl+O"; enabled: !backend.busy && !win.cropping; onActivated: win.importPhotos() }
+    Shortcut { sequence: "Ctrl+S"; enabled: win.hasPhoto && !backend.busy && !win.cropping; onActivated: win.exportPhoto() }
+    Shortcut { sequence: "Space"; enabled: win.hasPhoto && !win.cropping && !help.opened && !discard.opened; onActivated: win.original = !win.original }
+    Shortcut { sequence: "Ctrl+Z"; enabled: backend.canUndo && !win.cropping; onActivated: backend.undo() }
+    Shortcut { sequence: "Ctrl+Shift+Z"; enabled: backend.canRedo && !win.cropping; onActivated: backend.redo() }
+    Shortcut { sequence: "Ctrl+R"; enabled: win.hasPhoto && !win.cropping; onActivated: win.rotatePhoto(true) }
+    Shortcut { sequence: "Ctrl+Shift+R"; enabled: win.hasPhoto && !win.cropping; onActivated: win.rotatePhoto(false) }
+    Shortcut { sequence: "C"; enabled: win.hasPhoto && !backend.busy && !win.cropping && !help.opened && !discard.opened; onActivated: win.startCrop() }
+    Shortcut { sequences: ["Return", "Enter"]; enabled: win.cropping && !help.opened && !discard.opened; onActivated: win.applyCrop() }
+    Shortcut { sequence: "Escape"; enabled: win.cropping && !help.opened && !discard.opened; onActivated: win.cropping = false }
     Shortcut { sequence: "?"; onActivated: help.open() }
     Shortcut { sequence: "Q"; onActivated: win.close() }
 
@@ -90,12 +108,12 @@ ApplicationWindow {
                 spacing: 12
                 Label { text: "Photo Lab"; font.pixelSize: 25; font.weight: Font.DemiBold }
                 Item { Layout.fillWidth: true }
-                ActionButton { text: qsTr("Import"); enabled: !backend.busy; onClicked: win.importPhotos() }
+                ActionButton { text: qsTr("Import"); enabled: !backend.busy && !win.cropping; onClicked: win.importPhotos() }
                 ActionButton { text: qsTr("Shortcuts"); onClicked: help.open() }
                 ActionButton {
                     text: qsTr("Export")
                     highlighted: true
-                    enabled: win.hasPhoto && !backend.busy
+                    enabled: win.hasPhoto && !backend.busy && !win.cropping
                     onClicked: win.exportPhoto()
                 }
             }
@@ -122,11 +140,13 @@ ApplicationWindow {
                             Layout.fillHeight: true
 
                             Image {
+                                id: preview
                                 anchors.fill: parent
                                 visible: win.hasPhoto
                                 fillMode: Image.PreserveAspectFit
                                 cache: false
-                                source: win.hasPhoto ? "image://photos/" + (win.original ? "original/" + backend.selected : "edit/" + backend.revision) : ""
+                                source: win.hasPhoto ? "image://photos/" + (win.original ? "original/" + backend.selected
+                                    : (win.cropping ? "crop/" : "edit/") + backend.revision) : ""
                             }
 
                             ColumnLayout {
@@ -159,7 +179,7 @@ ApplicationWindow {
 
                             DropArea {
                                 anchors.fill: parent
-                                enabled: !backend.busy
+                                enabled: !backend.busy && !win.cropping
                                 onDropped: function(drop) {
                                     if (drop.hasUrls) {
                                         backend.importPhotos(drop.urls)
@@ -175,10 +195,42 @@ ApplicationWindow {
                                     radius: theme.radius
                                 }
                             }
+                            CropOverlay {
+                                id: cropOverlay
+                                objectName: "cropOverlay"
+                                anchors.centerIn: preview
+                                width: preview.paintedWidth
+                                height: preview.paintedHeight
+                                visible: win.cropping
+                            }
+                        }
+
+                        Label {
+                            Layout.fillWidth: true
+                            visible: win.cropping
+                            wrapMode: Text.Wrap
+                            text: qsTr("Drag on the photo to select the area to keep.")
+                        }
+
+                        Flow {
+                            Layout.fillWidth: true
+                            visible: win.cropping
+                            spacing: 6
+                            ActionButton {
+                                text: qsTr("Apply crop")
+                                highlighted: true
+                                enabled: cropOverlay.selection.width > 0 && cropOverlay.selection.height > 0
+                                onClicked: win.applyCrop()
+                            }
+                            ActionButton {
+                                text: qsTr("Clear crop")
+                                onClicked: cropOverlay.selection = Qt.rect(0, 0, 1, 1)
+                            }
+                            ActionButton { text: qsTr("Cancel"); onClicked: win.cropping = false }
                         }
 
                         RowLayout {
-                            visible: win.hasPhoto
+                            visible: win.hasPhoto && !win.cropping
                             Layout.fillWidth: true
                             Label {
                                 Layout.fillWidth: true
@@ -281,7 +333,7 @@ ApplicationWindow {
                                         to: -from
                                         stepSize: adjustment.index === 0 ? 5 : 1
                                         value: backend.values[adjustment.index]
-                                        enabled: win.hasPhoto
+                                        enabled: win.hasPhoto && !win.cropping
                                         Accessible.name: adjustment.modelData
                                         onMoved: {
                                             backend.adjust(adjustment.index, value)
@@ -292,9 +344,42 @@ ApplicationWindow {
                                     }
                                 }
                             }
-                            RowLayout {
-                                ActionButton { text: qsTr("Rotate"); enabled: win.hasPhoto; onClicked: backend.rotate() }
-                                ActionButton { text: qsTr("Reset"); enabled: win.hasPhoto; onClicked: backend.reset() }
+                            GridLayout {
+                                columns: 2
+                                rowSpacing: 2
+                                Layout.fillWidth: true
+                                ActionButton {
+                                    Layout.fillWidth: true
+                                    Layout.preferredHeight: 38
+                                    horizontalPadding: 3
+                                    text: qsTr("Crop")
+                                    enabled: win.hasPhoto && !backend.busy && !win.cropping
+                                    onClicked: win.startCrop()
+                                }
+                                ActionButton {
+                                    Layout.fillWidth: true
+                                    Layout.preferredHeight: 38
+                                    horizontalPadding: 3
+                                    text: qsTr("Reset")
+                                    enabled: win.hasPhoto && !win.cropping
+                                    onClicked: backend.reset()
+                                }
+                                ActionButton {
+                                    Layout.fillWidth: true
+                                    Layout.preferredHeight: 38
+                                    horizontalPadding: 3
+                                    text: qsTr("Rotate left")
+                                    enabled: win.hasPhoto && !win.cropping
+                                    onClicked: win.rotatePhoto(false)
+                                }
+                                ActionButton {
+                                    Layout.fillWidth: true
+                                    Layout.preferredHeight: 38
+                                    horizontalPadding: 3
+                                    text: qsTr("Rotate right")
+                                    enabled: win.hasPhoto && !win.cropping
+                                    onClicked: win.rotatePhoto(true)
+                                }
                             }
                         }
                     }
@@ -318,6 +403,7 @@ ApplicationWindow {
                     width: 105
                     height: 77
                     Accessible.name: modelData
+                    enabled: !win.cropping
                     onClicked: {
                         backend.select(index)
                         win.original = false
@@ -396,7 +482,9 @@ ApplicationWindow {
                 model: [
                     [qsTr("Import photos"), "Ctrl+O"], [qsTr("Export photo"), "Ctrl+S"],
                     [qsTr("Compare with original"), "Space"], [qsTr("Undo"), "Ctrl+Z"],
-                    [qsTr("Redo"), "Ctrl+Shift+Z"], [qsTr("Rotate"), "Ctrl+R"],
+                    [qsTr("Redo"), "Ctrl+Shift+Z"], [qsTr("Crop"), "C"],
+                    [qsTr("Apply crop"), "Enter"], [qsTr("Cancel crop"), "Esc"],
+                    [qsTr("Rotate right"), "Ctrl+R"], [qsTr("Rotate left"), "Ctrl+Shift+R"],
                     [qsTr("Quit"), "Q"], [qsTr("Keyboard shortcuts"), "?"]
                 ]
                 delegate: RowLayout {

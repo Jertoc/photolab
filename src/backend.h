@@ -16,6 +16,7 @@ class Backend : public QObject {
     Q_PROPERTY(QVariantList values READ values NOTIFY changed)
     Q_PROPERTY(QVariantList histogram READ histogram NOTIFY changed)
     Q_PROPERTY(QString name READ name NOTIFY changed)
+    Q_PROPERTY(QRectF cropRect READ cropRect NOTIFY changed)
     Q_PROPERTY(QSize dimensions READ dimensions NOTIFY changed)
     Q_PROPERTY(bool canUndo READ canUndo NOTIFY changed)
     Q_PROPERTY(bool canRedo READ canRedo NOTIFY changed)
@@ -28,6 +29,7 @@ public:
     QVariantList histogram() const { return m_histogram; }
     QString name() const;
     QSize dimensions() const;
+    QRectF cropRect() const;
     int selected() const { return m_selected; }
     int revision() const { return m_revision; }
     bool busy() const { return m_busy; }
@@ -48,7 +50,8 @@ public:
     Q_INVOKABLE void undo();
     Q_INVOKABLE void redo();
     Q_INVOKABLE void reset();
-    Q_INVOKABLE void rotate();
+    Q_INVOKABLE void rotate(bool clockwise);
+    Q_INVOKABLE void applyCrop(const QRectF &rect);
 
 signals:
     void changed();
@@ -73,6 +76,7 @@ private:
     void push(const Adjustments &edits);
     QList<Photo> m_photos;
     QImage m_preview;
+    QImage m_fullPreview;
     QVariantList m_histogram;
     int m_selected = -1;
     int m_revision = 0;

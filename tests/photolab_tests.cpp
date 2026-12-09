@@ -191,7 +191,7 @@ private slots:
         QVERIFY(!backend.dirty());
         QVERIFY(!backend.canUndo());
         backend.redo();
-        backend.rotate();
+        backend.rotate(true);
         QCOMPARE(backend.dimensions(), QSize(20, 32));
 
         backend.exportPhoto(QUrl::fromLocalFile(path));
@@ -202,6 +202,45 @@ private slots:
         QTRY_VERIFY(!backend.busy());
         QCOMPARE(QImage(exportPath).size(), QSize(20, 32));
         QVERIFY(!backend.dirty());
+    }
+
+    void cropsAndRotatesAtFullResolution() {
+        QTemporaryDir dir;
+        QImage source(1600, 1200, QImage::Format_RGB32);
+        source.fill(Qt::red);
+        for (int y = 0; y < 300; ++y)
+            for (int x = 0; x < 800; ++x)
+                source.setPixelColor(x, y, Qt::blue);
+        const auto input = dir.filePath("source.png");
+        QVERIFY(source.save(input));
+        Backend backend;
+        backend.importPhotos({QUrl::fromLocalFile(input)});
+        QTRY_VERIFY(!backend.busy());
+        backend.applyCrop(QRectF(0, 0, 0.5, 0.25));
+        QCOMPARE(backend.dimensions(), QSize(800, 300));
+        QCOMPARE(backend.image("edit/").size(), QSize(640, 240));
+
+        backend.rotate(true);
+        QCOMPARE(backend.dimensions(), QSize(300, 800));
+        QCOMPARE(backend.cropRect(), QRectF(0.75, 0, 0.25, 0.5));
+        backend.rotate(false);
+        QCOMPARE(backend.cropRect(), QRectF(0, 0, 0.5, 0.25));
+        backend.undo();
+        QCOMPARE(backend.dimensions(), QSize(300, 800));
+        backend.undo();
+        QCOMPARE(backend.dimensions(), QSize(800, 300));
+        backend.redo();
+
+        const auto output = dir.filePath("crop.png");
+        backend.exportPhoto(QUrl::fromLocalFile(output));
+        QTRY_VERIFY(!backend.busy());
+        QImage exported(output);
+        QCOMPARE(exported.size(), QSize(300, 800));
+        QCOMPARE(exported.pixelColor(150, 400), QColor(Qt::blue));
+
+        backend.applyCrop(QRectF(0, 0, 1, 1));
+        QCOMPARE(backend.dimensions(), QSize(1200, 1600));
+        QCOMPARE(QImage(input).size(), QSize(1600, 1200));
     }
 
     void importsAvifWithOrientationAndAlpha() {
@@ -439,7 +478,7 @@ private slots:
         window->requestActivate();
         QVERIFY(QTest::qWaitForWindowActive(window));
 
-        QImage photo(30, 20, QImage::Format_RGB32);
+        QImage photo(32, 20, QImage::Format_RGB32);
         photo.fill(Qt::gray);
         const auto path = dir.filePath("photo.png");
         QVERIFY(photo.save(path));
@@ -452,7 +491,29 @@ private slots:
         QTest::keyClick(window, Qt::Key_Space);
         QCOMPARE(compare->property("text").toString(), QString("Show edit"));
         QTest::keyClick(window, Qt::Key_R, Qt::ControlModifier);
-        QCOMPARE(backend.dimensions(), QSize(20, 30));
+        QCOMPARE(backend.dimensions(), QSize(20, 32));
+
+        QTest::keyClick(window, Qt::Key_C);
+        auto *crop = item(window->contentItem(), "cropOverlay");
+        QVERIFY(crop);
+        QTRY_VERIFY(crop->isVisible() && crop->width() > 100);
+        const auto start = crop->mapToScene(QPointF(crop->width() / 4, crop->height() / 4)).toPoint();
+        const auto end = crop->mapToScene(QPointF(crop->width() * 3 / 4, crop->height() * 3 / 4)).toPoint();
+        QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, start);
+        QTest::mouseMove(window, end);
+        QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, end);
+        QTest::keyClick(window, Qt::Key_Escape);
+        QVERIFY(!crop->isVisible());
+        QCOMPARE(backend.dimensions(), QSize(20, 32));
+
+        QTest::keyClick(window, Qt::Key_C);
+        QTRY_VERIFY(crop->isVisible());
+        QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, start);
+        QTest::mouseMove(window, end);
+        QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, end);
+        QTest::keyClick(window, Qt::Key_Return);
+        QVERIFY(!crop->isVisible());
+        QCOMPARE(backend.dimensions(), QSize(10, 16));
 
         auto *help = window->findChild<QObject *>("help");
         QTest::keyClick(window, '?');

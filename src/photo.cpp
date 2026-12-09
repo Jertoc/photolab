@@ -100,6 +100,25 @@ QImage readPhoto(const QString &path) {
     return image;
 }
 
+QSize rotatedSize(QSize size, int rotation) {
+    if (rotation % 2)
+        size.transpose();
+    return size;
+}
+
+QImage cropPhoto(const QImage &image, const QRect &crop, QSize fullSize) {
+    if (crop.isEmpty() || image.isNull())
+        return image;
+    // Round each boundary separately so the preview covers the same area as the export.
+    const double scaleX = double(image.width()) / fullSize.width();
+    const double scaleY = double(image.height()) / fullSize.height();
+    const int x = std::clamp(qRound(crop.x() * scaleX), 0, image.width() - 1);
+    const int y = std::clamp(qRound(crop.y() * scaleY), 0, image.height() - 1);
+    const int right = qRound((crop.x() + crop.width()) * scaleX);
+    const int bottom = qRound((crop.y() + crop.height()) * scaleY);
+    return image.copy(x, y, std::max(1, right - x), std::max(1, bottom - y));
+}
+
 QImage developPhoto(const QImage &source, const Adjustments &edits) {
     if (source.isNull())
         return {};
@@ -134,7 +153,9 @@ QImage developPhoto(const QImage &source, const Adjustments &edits) {
                             channel(luma + (b - luma) * saturation + lift - warmth * t), qAlpha(pixel));
         }
     }
-    return edits.rotation ? image.transformed(QTransform().rotate(edits.rotation * 90)) : image;
+    if (edits.rotation)
+        image = image.transformed(QTransform().rotate(edits.rotation * 90));
+    return cropPhoto(image, edits.crop, rotatedSize(source.size(), edits.rotation));
 }
 
 bool writePhoto(const QImage &image, const QString &path) {

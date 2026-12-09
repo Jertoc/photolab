@@ -20,10 +20,19 @@ QString Backend::name() const {
 QSize Backend::dimensions() const {
     if (m_selected < 0)
         return {};
-    auto size = m_photos[m_selected].size;
-    if (m_photos[m_selected].edits().rotation % 2)
-        size.transpose();
-    return size;
+    const auto &photo = m_photos[m_selected];
+    return photo.edits().crop.isEmpty() ? rotatedSize(photo.size, photo.edits().rotation) : photo.edits().crop.size();
+}
+
+QRectF Backend::cropRect() const {
+    const QRectF full(0, 0, 1, 1);
+    if (m_selected < 0 || m_photos[m_selected].edits().crop.isEmpty())
+        return full;
+    const auto &photo = m_photos[m_selected];
+    const auto size = rotatedSize(photo.size, photo.edits().rotation);
+    const auto rect = photo.edits().crop;
+    return {double(rect.x()) / size.width(), double(rect.y()) / size.height(),
+            double(rect.width()) / size.width(), double(rect.height()) / size.height()};
 }
 
 QVariantList Backend::values() const {
@@ -56,7 +65,7 @@ QImage Backend::image(const QString &id) const {
     }
     if (id.startsWith("original/") && m_selected >= 0)
         return m_photos[m_selected].original;
-    return m_preview;
+    return id.startsWith("crop/") ? m_fullPreview : m_preview;
 }
 
 QUrl Backend::suggestedExport() const {
@@ -158,7 +167,12 @@ void Backend::select(int index) {
 }
 
 void Backend::refresh() {
-    m_preview = developPhoto(m_photos[m_selected].original, m_photos[m_selected].edits());
+    const auto &photo = m_photos[m_selected];
+    auto edits = photo.edits();
+    const QRect crop = edits.crop;
+    edits.crop = {};
+    m_fullPreview = developPhoto(photo.original, edits);
+    m_preview = cropPhoto(m_fullPreview, crop, rotatedSize(photo.size, edits.rotation));
     std::array<int, 64> bins{};
     for (int y = 0; y < m_preview.height(); y += 3) {
         const auto *line = reinterpret_cast<const QRgb *>(m_preview.constScanLine(y));
@@ -228,13 +242,42 @@ void Backend::reset() {
         push({});
 }
 
-void Backend::rotate() {
+void Backend::rotate(bool clockwise) {
     finishAdjustment();
-    if (m_selected >= 0) {
-        auto edits = m_photos[m_selected].edits();
-        edits.rotation = (edits.rotation + 1) % 4;
-        push(edits);
+    if (m_selected < 0)
+        return;
+    const auto &photo = m_photos[m_selected];
+    auto edits = photo.edits();
+    const auto size = rotatedSize(photo.size, edits.rotation);
+    const QRect crop = edits.crop;
+    if (!crop.isEmpty()) {
+        edits.crop = clockwise
+            ? QRect(size.height() - crop.y() - crop.height(), crop.x(), crop.height(), crop.width())
+            : QRect(crop.y(), size.width() - crop.x() - crop.width(), crop.height(), crop.width());
     }
+    edits.rotation = (edits.rotation + (clockwise ? 1 : 3)) % 4;
+    push(edits);
+}
+
+void Backend::applyCrop(const QRectF &rect) {
+    if (m_selected < 0 || !qIsFinite(rect.left()) || !qIsFinite(rect.top()) ||
+        !qIsFinite(rect.right()) || !qIsFinite(rect.bottom()))
+        return;
+    const auto bounded = rect.intersected(QRectF(0, 0, 1, 1));
+    if (bounded.isEmpty())
+        return;
+
+    finishAdjustment();
+    const auto &photo = m_photos[m_selected];
+    auto edits = photo.edits();
+    const auto size = rotatedSize(photo.size, edits.rotation);
+    const int x = std::min(size.width() - 1, qRound(bounded.left() * size.width()));
+    const int y = std::min(size.height() - 1, qRound(bounded.top() * size.height()));
+    const int right = qRound(bounded.right() * size.width());
+    const int bottom = qRound(bounded.bottom() * size.height());
+    const QRect crop(x, y, std::max(1, right - x), std::max(1, bottom - y));
+    edits.crop = crop.size() == size ? QRect() : crop;
+    push(edits);
 }
 
 void Backend::setPicker(FilePicker *picker) {

@@ -2,7 +2,7 @@
 
 ![Photo Lab showing two imported photos, a luminance histogram, and development controls](docs/photo-lab.webp)
 
-Photo Lab is a Qt Quick photo editor for Omarchy. Import local images via the native file picker or drag and drop. Select a photo in the filmstrip, adjust exposure, contrast, highlights, shadows, saturation, and warmth, or rotate it. Compare your edits with the original and export a full-resolution JPEG or PNG copy.
+Photo Lab is a Qt Quick photo editor for Omarchy. Import local images via the native file picker or drag and drop. Select a photo in the filmstrip, adjust exposure, contrast, highlights, shadows, saturation, and warmth, or crop and rotate it. In crop mode, drag a box over the area to keep and press Enter. Reopen Crop to expand the selection or clear it. Compare your edits with the original and export a full-resolution JPEG or PNG copy.
 
 The filmstrip and edit history are held for the current session. Export edits before quitting. JPEG, PNG, and AVIF are supported for import, as are other formats provided by Qt image plugins and camera RAW formats supported by LibRaw. RAW images are developed to 8-bit sRGB for editing.
 
@@ -14,7 +14,9 @@ The filmstrip and edit history are held for the current session. Export edits be
 | Ctrl+S | Export the selected photo |
 | Space | Toggle the original preview |
 | Ctrl+Z / Ctrl+Shift+Z | Undo / redo |
-| Ctrl+R | Rotate clockwise |
+| C | Open crop mode |
+| Enter / Esc | Apply or cancel the crop |
+| Ctrl+R / Ctrl+Shift+R | Rotate clockwise / counterclockwise |
 | ? | Show shortcuts |
 | Q | Quit |
 
@@ -34,7 +36,7 @@ Open the Omarchy launcher with **Super+Space** and search for **Photo Lab**.
 ```sh
 photolab open photo.jpg
 photolab check photo.dng --json
-photolab export photo.jpg edited.png --exposure 0.5 --warmth 12 --json
+photolab export photo.jpg edited.png --rotate 90 --crop 10,20,400,300 --json
 photolab --help
 ```
 
