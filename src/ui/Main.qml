@@ -19,7 +19,9 @@ ApplicationWindow {
 
     readonly property color panel: Qt.tint(theme.background, Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.05))
     readonly property color line: Qt.tint(theme.background, Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.18))
-    readonly property bool hasPhoto: backend.selected >= 0
+    readonly property bool hasSelection: backend.selected >= 0
+    readonly property bool hasPhoto: backend.sourceReady
+    readonly property bool canImport: !backend.busy && !backend.catalogLoadError && !win.cropping
     readonly property bool rightToLeft: Qt.application.layoutDirection === Qt.RightToLeft
     readonly property bool compact: height < 660
     property bool original: false
@@ -27,6 +29,7 @@ ApplicationWindow {
     property int statusCode: 0
     property string pickerError: ""
     property bool discardConfirmed: false
+    property bool quitWhenSaved: false
 
     component ActionButton: Button {
         id: action
@@ -73,6 +76,12 @@ ApplicationWindow {
             win.pickerError = ""
         }
         function onPickerFailed(message) { win.pickerError = message }
+        function onCatalogChanged() {
+            if (win.quitWhenSaved && !backend.catalogSaving) {
+                win.quitWhenSaved = false
+                Qt.callLater(win.close)
+            }
+        }
     }
     function importPhotos() { backend.openPicker() }
     function exportPhoto() { backend.exportCurrent() }
@@ -91,13 +100,22 @@ ApplicationWindow {
     }
 
     onClosing: function(event) {
-        if (backend.dirty && !discardConfirmed) {
+        backend.finishAdjustment()
+        if (discardConfirmed)
+            return
+        if (backend.catalogSaving) {
+            event.accepted = false
+            win.quitWhenSaved = true
+        } else if (backend.catalogSaveError) {
+            event.accepted = false
+            catalogQuit.open()
+        } else if (!backend.catalogEnabled && backend.dirty) {
             event.accepted = false
             discard.open()
         }
     }
 
-    Shortcut { sequence: "Ctrl+O"; enabled: !backend.busy && !win.cropping; onActivated: win.importPhotos() }
+    Shortcut { sequence: "Ctrl+O"; enabled: win.canImport; onActivated: win.importPhotos() }
     Shortcut { sequence: "Ctrl+S"; enabled: win.hasPhoto && !backend.busy && !win.cropping; onActivated: win.exportPhoto() }
     Shortcut { sequence: "Space"; enabled: win.hasPhoto && !win.cropping && !help.opened && !discard.opened; onActivated: win.original = !win.original }
     Shortcut { sequence: "Ctrl+Z"; enabled: backend.canUndo && !win.cropping; onActivated: backend.undo() }
@@ -126,7 +144,7 @@ ApplicationWindow {
                 spacing: 12
                 Label { text: "Photo Lab"; font.pixelSize: 25; font.weight: Font.DemiBold }
                 Item { Layout.fillWidth: true }
-                ActionButton { text: qsTr("Import"); enabled: !backend.busy && !win.cropping; onClicked: win.importPhotos() }
+                ActionButton { text: qsTr("Import"); enabled: win.canImport; onClicked: win.importPhotos() }
                 ActionButton { text: qsTr("Shortcuts"); onClicked: help.open() }
                 ActionButton {
                     text: qsTr("Export")
@@ -163,14 +181,14 @@ ApplicationWindow {
                                 visible: win.hasPhoto
                                 fillMode: Image.PreserveAspectFit
                                 cache: false
-                                source: win.hasPhoto ? "image://photos/" + (win.original ? "original/" + backend.selected
+                                source: win.hasPhoto ? "image://photos/" + (win.original ? "original/" + backend.selected + "/" + backend.revision
                                     : (win.cropping ? "crop/" : "edit/") + backend.revision) : ""
                             }
 
                             ColumnLayout {
                                 anchors.centerIn: parent
                                 width: Math.min(320, parent.width)
-                                visible: !win.hasPhoto
+                                visible: !win.hasSelection && !backend.busy && !backend.catalogLoadError
                                 spacing: 12
                                 Label {
                                     Layout.fillWidth: true
@@ -195,9 +213,29 @@ ApplicationWindow {
                                 }
                             }
 
+                            ColumnLayout {
+                                anchors.centerIn: parent
+                                width: Math.min(380, parent.width)
+                                visible: win.hasSelection && !win.hasPhoto
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: backend.sourceMissing
+                                        ? qsTr("The original photo is unavailable or its dimensions changed.")
+                                        : qsTr("Loading the photo…")
+                                    wrapMode: Text.Wrap
+                                    horizontalAlignment: Text.AlignHCenter
+                                }
+                                ActionButton {
+                                    Layout.alignment: Qt.AlignHCenter
+                                    visible: backend.sourceMissing
+                                    text: qsTr("Reload original")
+                                    onClicked: backend.retrySource()
+                                }
+                            }
+
                             DropArea {
                                 anchors.fill: parent
-                                enabled: !backend.busy && !win.cropping
+                                enabled: win.canImport
                                 onDropped: function(drop) {
                                     if (drop.hasUrls) {
                                         backend.importPhotos(drop.urls)
@@ -248,7 +286,7 @@ ApplicationWindow {
                         }
 
                         RowLayout {
-                            visible: win.hasPhoto && !win.cropping
+                            visible: win.hasSelection && !win.cropping
                             Layout.fillWidth: true
                             Label {
                                 Layout.fillWidth: true
@@ -268,6 +306,7 @@ ApplicationWindow {
                             }
                             ActionButton {
                                 objectName: "compare"
+                                enabled: win.hasPhoto
                                 text: win.original ? qsTr("Show edit") : qsTr("Show original")
                                 onClicked: win.original = !win.original
                             }
@@ -422,7 +461,7 @@ ApplicationWindow {
                 id: strip
                 Layout.fillWidth: true
                 Layout.preferredHeight: 81
-                visible: win.hasPhoto
+                visible: win.hasSelection
                 orientation: ListView.Horizontal
                 spacing: 8
                 clip: true
@@ -451,7 +490,8 @@ ApplicationWindow {
                         Image {
                             Layout.fillWidth: true
                             Layout.preferredHeight: 42
-                            source: "image://photos/thumb/" + tile.index
+                            cache: false
+                            source: "image://photos/thumb/" + tile.index + "/" + backend.thumbnailRevision
                             fillMode: Image.PreserveAspectCrop
                             clip: true
                         }
@@ -466,13 +506,31 @@ ApplicationWindow {
                 }
             }
 
+            RowLayout {
+                Layout.fillWidth: true
+                visible: !!backend.catalogLoadError || !!backend.catalogSaveError
+                Label {
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
+                    textFormat: Text.PlainText
+                    text: backend.catalogLoadError
+                        ? qsTr("Could not open the photo catalog. %1").arg(backend.catalogLoadError)
+                        : qsTr("Could not save to the photo catalog. %1").arg(backend.catalogSaveError)
+                }
+                ActionButton {
+                    visible: !!backend.catalogSaveError
+                    text: qsTr("Retry save")
+                    onClicked: backend.retryCatalogSave()
+                }
+            }
+
             Label {
                 Layout.fillWidth: true
                 elide: Text.ElideRight
                 textFormat: Text.PlainText
                 opacity: 0.8
-                visible: text.length > 0
-                text: backend.busy ? qsTr("Processing photos…") : win.pickerError || [
+                visible: text.length > 0 && !backend.catalogLoadError && !backend.catalogSaveError
+                text: win.quitWhenSaved && backend.catalogSaving ? qsTr("Saving the catalog…") : backend.busy ? qsTr("Processing photos…") : win.pickerError || [
                     "", qsTr("No new photos to import."), qsTr("Some files could not be opened."),
                     qsTr("Choose a different filename to protect the original."),
                     qsTr("Photo exported."), qsTr("Export failed. Choose a writable JPEG or PNG destination."),
@@ -526,6 +584,34 @@ ApplicationWindow {
                     Label { text: parent.modelData[1]; color: theme.accent }
                 }
             }
+        }
+    }
+
+    AppDialog {
+        id: catalogQuit
+        implicitWidth: 380
+        title: qsTr("Quit without saving catalog changes?")
+        footer: DialogButtonBox {
+            alignment: Qt.AlignRight
+            LayoutMirroring.enabled: win.rightToLeft
+            LayoutMirroring.childrenInherit: true
+            ActionButton {
+                text: qsTr("Discard")
+                onClicked: {
+                    catalogQuit.close()
+                    win.discardConfirmed = true
+                    win.close()
+                }
+            }
+            ActionButton {
+                text: qsTr("Retry save")
+                onClicked: {
+                    catalogQuit.close()
+                    win.quitWhenSaved = true
+                    backend.retryCatalogSave()
+                }
+            }
+            ActionButton { text: qsTr("Cancel"); onClicked: catalogQuit.close() }
         }
     }
 
