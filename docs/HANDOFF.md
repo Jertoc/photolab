@@ -6,11 +6,11 @@ Read this when joining the project, resuming work, or switching agents. [AGENTS.
 
 | Item | Verified state |
 | --- | --- |
-| Snapshot | December 9, 2026. GitHub `main` is `4916cc0`, the merge of catalog recovery. |
-| Current documentation work | Local branch `docs/multi-agent-handoff`, based on `4916cc0`. The starting working tree was clean. Six docs/instruction files now await maintainer approval for a single local checkpoint commit. |
+| Snapshot | December 9, 2026. GitHub `main` is `ce585bd`, the merge of [handoff PR #47](https://github.com/Jertoc/photolab/pull/47). |
+| Current feature work | `feature/5-on-demand-previews` is based on `ce585bd`. The local checkpoint covers the preview implementation, tests, and docs. The branch awaits maintainer approval to push. |
 | Catalog work | [Issue #4](https://github.com/Jertoc/photolab/issues/4) is closed. Persistence [PR #45](https://github.com/Jertoc/photolab/pull/45) and backup/recovery [PR #46](https://github.com/Jertoc/photolab/pull/46) are merged. |
 | Separate local work | `docs/architecture-audit` ends at `3766400`. It contains an earlier audit and an approved direction for catalog recovery. Review it as a separate docs change and reconcile overlapping README or instruction updates if bringing it forward. |
-| Verification | Backup/recovery passed [GitHub Actions at `0ff81f7`](https://github.com/Jertoc/photolab/actions/runs/48399391063). `bin/test` passed locally on merged main for this handoff. The CLI empty-output bug was reproduced with the checked-in AVIF fixture. |
+| Verification | Backup/recovery passed [GitHub Actions at `0ff81f7`](https://github.com/Jertoc/photolab/actions/runs/48399391063). `bin/test` passed locally on the feature branch, including a QML filmstrip scroll test and tests for progressive import, cache eviction, and canceled thumbnail requests. The CLI empty-output bug was reproduced with the checked-in AVIF fixture. |
 
 ## Completed
 
@@ -19,12 +19,18 @@ Read this when joining the project, resuming work, or switching agents. [AGENTS.
 - A local SQLite catalog saves photo references, import order, selection, and the current edit recipe. Backups validate before restore. Recovery preserves the previous catalog and companion files and protects live catalogs and existing journals.
 - Arch-based pull request CI, issue and pull request templates, and the seven-stage development workflow. [Roadmap tracker](https://github.com/Jertoc/photolab/issues/43)
 
+- The first valid photo becomes editable while import continues. The filmstrip requests thumbnails for visible photos, and the backend keeps them in a 64 MiB cache.
+
 ## Unfinished work and known issues
 
-- **Next recommended feature:** Plan [issue #5, Library grid, folder browsing, and scalable previews](https://github.com/Jertoc/photolab/issues/5). Start by measuring current decode and thumbnail behavior on a representative fixture set. Propose a small grid/detail slice, a bounded cache strategy, and measurable acceptance criteria. Check for an active implementer or PR and get approval before building.
+- **Next task:** Review and test the on-demand preview slice of [issue #5](https://github.com/Jertoc/photolab/issues/5). The next slice is the library grid and folder browsing. Get maintainer approval before building it. Fit and 1:1 zoom are planned for a third slice.
 - **Confirmed CLI bug:** `photolab export INPUT "" --json` returns success and reports the input path without creating an export. File or confirm a separate bug issue and add a small regression test before changing the parser.
 - **Catalog limitations:** Undo history is session-local, and backups contain catalog data and edit recipes. General relinking and offline originals are tracked in [issue #6](https://github.com/Jertoc/photolab/issues/6). A second GUI process cannot take the same catalog lock. Photo Lab does not yet forward file-open requests to the first window.
 - **Performance and fidelity risks:** Thumbnail work can decode entire source files, and some preview rendering runs on the UI thread. The current renderer works in 8-bit sRGB. Profile performance before redesigning the preview scheduler, and get approval before changing recipe compatibility or color behavior. [Full feature backlog](roadmap.md)
+
+## Preview benchmark
+
+In one headless run per version using the same 80 synthetic JPEGs at 12–24 MP, time to the first editable photo during import went from 3,803 ms to 79 ms. Peak import memory went from 479 MiB to 254 MiB. On reopen, time to the first editable photo went from 75 ms to 99 ms and peak memory went from 172 MiB to 247 MiB. The original version loaded all 80 thumbnails, while the updated probe requested eight. These figures describe that workload and measure backend readiness.
 
 ## Architecture and environment
 

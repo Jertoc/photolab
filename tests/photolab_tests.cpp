@@ -313,6 +313,77 @@ private slots:
         QCOMPARE(QImage(input).pixelColor(0, 0), before);
     }
 
+    void importsProgressivelyWithoutLoadingEveryThumbnail() {
+        QTemporaryDir dir;
+        QList<QUrl> urls;
+        QImage source(136, 88, QImage::Format_RGB32);
+        for (int i = 0; i < 20; ++i) {
+            source.fill(QColor(i, 60, 120));
+            const auto path = dir.filePath(QString("photo-%1.png").arg(i));
+            QVERIFY(source.save(path));
+            urls.append(QUrl::fromLocalFile(path));
+        }
+
+        Backend backend;
+        int firstEditableCount = 0;
+        connect(&backend, &Backend::changed, this, [&] {
+            if (firstEditableCount == 0 && backend.sourceReady() && backend.busy())
+                firstEditableCount = backend.photoModel()->rowCount();
+        });
+        QSignalSpy rows(backend.photoModel(), &QAbstractItemModel::rowsInserted);
+        QSignalSpy resets(backend.photoModel(), &QAbstractItemModel::modelReset);
+        backend.importPhotos(urls);
+        QTRY_VERIFY(!backend.busy());
+        QCOMPARE(firstEditableCount, 1);
+        QCOMPARE(backend.photoModel()->rowCount(), urls.size());
+        QCOMPARE(rows.size(), 3); // First photo, a full batch, then the remainder.
+        QVERIFY(resets.isEmpty());
+        QVERIFY(backend.sourceReady());
+        for (int row = 0; row < urls.size(); ++row)
+            QVERIFY(backend.thumbnail(row).isNull());
+
+        backend.select(19);
+        QTRY_VERIFY(backend.sourceReady());
+        QCOMPARE(backend.originalPreview().pixelColor(5, 5), QColor(19, 60, 120));
+    }
+
+    void cancelsUndemandedThumbnailsAndEvictsOldEntries() {
+        QTemporaryDir dir;
+        const QString first = dir.filePath("first.png");
+        const QString second = dir.filePath("second.png");
+        const QString third = dir.filePath("third.png");
+        QImage source(136, 88, QImage::Format_RGB32);
+        source.fill(Qt::red);
+        QVERIFY(source.save(first));
+        source.fill(Qt::green);
+        QVERIFY(source.save(second));
+        source.fill(Qt::blue);
+        QVERIFY(source.save(third));
+
+        Backend backend(nullptr, 64); // Enough for one decoded 136 by 88 thumbnail.
+        backend.importPhotos({QUrl::fromLocalFile(first), QUrl::fromLocalFile(second), QUrl::fromLocalFile(third)});
+        QTRY_VERIFY(!backend.busy());
+        QSignalSpy updates(&backend, &Backend::thumbnailChanged);
+        backend.requestThumbnail(first);
+        QVERIFY(!backend.thumbnail(0).isNull());
+        backend.releaseThumbnail(first);
+
+        backend.requestThumbnail(second);
+        backend.releaseThumbnail(second);
+        backend.requestThumbnail(third);
+        QTRY_VERIFY(!backend.thumbnail(2).isNull());
+        QCOMPARE(backend.thumbnail(2).pixelColor(5, 5), QColor(Qt::blue));
+        QVERIFY(backend.thumbnail(1).isNull());
+        QVERIFY(backend.thumbnail(0).isNull());
+        QCOMPARE(updates.size(), 2);
+
+        backend.releaseThumbnail(third);
+        backend.requestThumbnail(second);
+        QTRY_VERIFY(!backend.thumbnail(1).isNull());
+        QCOMPARE(backend.thumbnail(1).pixelColor(5, 5), QColor(Qt::green));
+        QVERIFY(backend.thumbnail(2).isNull());
+    }
+
     void restoresCatalogEditsAndSelection() {
         QTemporaryDir dir;
         const QString path = dir.filePath("catalog.sqlite3");
@@ -342,6 +413,7 @@ private slots:
             backend.adjust(Adjustments::Exposure, 80);
             backend.finishAdjustment();
             backend.select(1);
+            QTRY_VERIFY(backend.sourceReady());
             backend.adjust(Adjustments::Glow, 30);
             backend.finishAdjustment();
             backend.applyCrop(QRectF(0, 0, 0.5, 0.75));
@@ -970,6 +1042,24 @@ private slots:
         QTRY_VERIFY(!restore->property("visible").toBool());
         QVERIFY(!backend.catalogTransfer());
         QCOMPARE(backend.dimensions(), QSize(10, 16));
+
+        auto *strip = item(window->contentItem(), "filmstrip");
+        QVERIFY(strip);
+        QList<QUrl> roll;
+        for (int i = 0; i < 18; ++i) {
+            const QString extra = dir.filePath(QString("roll-%1.png").arg(i));
+            QVERIFY(photo.save(extra));
+            roll.append(QUrl::fromLocalFile(extra));
+        }
+        backend.importPhotos(roll);
+        QTRY_VERIFY(!backend.busy());
+        QTRY_VERIFY(!backend.thumbnail(1).isNull());
+        const int last = backend.photoModel()->rowCount() - 1;
+        QVERIFY(backend.thumbnail(last).isNull());
+        QTRY_VERIFY(strip->property("contentWidth").toDouble() > strip->width());
+        strip->setProperty("contentX", strip->property("contentWidth").toDouble() - strip->width());
+        QTRY_VERIFY(!backend.thumbnail(last).isNull());
+        QCOMPARE(backend.selected(), 1);
 
         backend.adjust(Adjustments::Exposure, 50);
         QTest::keyClick(window, Qt::Key_Q);

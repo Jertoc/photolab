@@ -1,7 +1,9 @@
 #pragma once
 
 #include "catalog.h"
+#include "photolistmodel.h"
 
+#include <QCache>
 #include <QObject>
 #include <QImage>
 #include <QUrl>
@@ -10,7 +12,7 @@
 class FilePicker;
 class Backend : public QObject {
     Q_OBJECT
-    Q_PROPERTY(QVariantList photos READ photos NOTIFY photosChanged)
+    Q_PROPERTY(QAbstractItemModel *photoModel READ photoModel CONSTANT)
     Q_PROPERTY(int selected READ selected NOTIFY changed)
     Q_PROPERTY(int revision READ revision NOTIFY changed)
     Q_PROPERTY(QVariantList values READ values NOTIFY changed)
@@ -25,7 +27,6 @@ class Backend : public QObject {
     Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
     Q_PROPERTY(bool sourceReady READ sourceReady NOTIFY changed)
     Q_PROPERTY(bool sourceMissing READ sourceMissing NOTIFY changed)
-    Q_PROPERTY(int thumbnailRevision READ thumbnailRevision NOTIFY thumbnailsChanged)
     Q_PROPERTY(bool catalogEnabled READ catalogEnabled NOTIFY catalogChanged)
     Q_PROPERTY(bool catalogSaving READ catalogSaving NOTIFY catalogChanged)
     Q_PROPERTY(QString catalogLoadError READ catalogLoadError NOTIFY catalogChanged)
@@ -36,7 +37,8 @@ class Backend : public QObject {
     Q_PROPERTY(QString catalogTransferError READ catalogTransferError NOTIFY catalogChanged)
     Q_PROPERTY(QString catalogRecoveryPath READ catalogRecoveryPath NOTIFY catalogChanged)
 public:
-    explicit Backend(QObject *parent = nullptr) : QObject(parent) {}
+    explicit Backend(QObject *parent = nullptr, qsizetype thumbnailCacheKiB = 64 * 1024);
+    QAbstractItemModel *photoModel() { return &m_photoModel; }
     QVariantList photos() const;
     QVariantList values() const;
     int firstEffectControl() const { return Adjustments::Texture; }
@@ -49,7 +51,6 @@ public:
     bool busy() const { return m_busy; }
     bool sourceReady() const;
     bool sourceMissing() const;
-    int thumbnailRevision() const { return m_thumbnailRevision; }
     bool catalogEnabled() const { return !m_catalogPath.isEmpty(); }
     bool catalogSaving() const { return m_catalogSaving; }
     QString catalogLoadError() const { return m_catalogLoadError; }
@@ -67,8 +68,10 @@ public:
     bool dirty() const;
     QImage preview() const { return m_preview; }
     QImage cropPreview() const { return m_fullPreview; }
-    QImage originalPreview() const;
+    QImage originalPreview() const { return m_originalPreview; }
     QImage thumbnail(int index) const;
+    Q_INVOKABLE void requestThumbnail(const QString &path);
+    Q_INVOKABLE void releaseThumbnail(const QString &path);
     QUrl suggestedExport() const;
     void setPicker(FilePicker *picker);
     Q_INVOKABLE void openPicker();
@@ -93,9 +96,8 @@ public:
 
 signals:
     void changed();
-    void photosChanged();
     void busyChanged();
-    void thumbnailsChanged();
+    void thumbnailChanged(const QString &path);
     void catalogChanged();
     void catalogAvailabilityChanged();
     void catalogRestoreSelected(const QUrl &url);
@@ -108,9 +110,6 @@ private:
         QString path;
         QString id;
         QSize size;
-        QImage original;
-        QImage thumbnail;
-        bool thumbnailChecked = false;
         bool missing = false;
         QList<Adjustments> history{Adjustments{}};
         int step = 0;
@@ -120,8 +119,10 @@ private:
     void setBusy(bool busy);
     void refresh(bool rebuildBase = true);
     void push(const Adjustments &edits, bool rebuildBase = true);
-    static Photo decodePhoto(const QString &path);
-    void loadNextPreview();
+    void activatePhoto(int index, QImage original = {});
+    void loadSelectedPreview();
+    void loadNextThumbnail();
+    void cacheThumbnail(const QString &path, QImage image);
     void applyCatalog(const CatalogContents &catalog);
     void beginCatalogTransfer();
     void finishCatalogTransfer(const QString &error, int successStatus);
@@ -129,6 +130,13 @@ private:
     void queueCatalogSave();
     void startCatalogSave();
     QList<Photo> m_photos;
+    PhotoListModel m_photoModel;
+    QCache<QString, QImage> m_thumbnails;
+    QHash<QString, int> m_thumbnailDemand;
+    QStringList m_thumbnailQueue;
+    QString m_loadingThumbnail;
+    int m_thumbnailGeneration = 0;
+    QImage m_originalPreview;
     QImage m_preview;
     QImage m_fullPreview;
     QVariantList m_histogram;
@@ -138,8 +146,6 @@ private:
     int m_activeControl = -1;
     FilePicker *m_picker = nullptr;
     bool m_busy = false;
-    int m_nextThumbnail = 0;
-    int m_thumbnailRevision = 0;
     bool m_loadingPreview = false;
     int m_catalogGeneration = 0;
     QString m_catalogPath;
