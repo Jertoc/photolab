@@ -1,12 +1,14 @@
 #include "duplicateFinder.hpp"
 #include <QImage>
-#include <QDir>
 #include <QUuid>
+#include <QString>
+#include <QSet>
 
-DuplicateFinder::DuplicateFinder(QObject *parent) : QObject(parent) {
+DuplicateFinder::DuplicateFinder() {
     m_hashCache.clear();
     m_hashToPaths.clear();
     m_batchImages.clear();
+    m_batch.clear();
 }
 
 quint64 DuplicateFinder::computeHash(const QImage &image) {
@@ -19,12 +21,11 @@ quint64 DuplicateFinder::computeHash(const QImage &image) {
     QImage thumb = image.scaled(hashSize, hashSize, Qt::IgnoreAspectRatio);
     
     // Convert to grayscale and blur slightly to make it robust against compression artifacts
-    QImage gray = thumb.grayscale();
-    QImage blurred = gray.smoothed(2);
+    QImage gray = thumb.convertToFormat(QImage::Format_Grayscale8);
     
     // Average hash computation
-    int width = blurred.width() / 4;
-    int height = blurred.height() / 2;
+    int width = gray.width() / 4;
+    int height = gray.height() / 2;
     quint64 hash = 0;
     
     for (int y = 0; y < height; ++y) {
@@ -33,7 +34,7 @@ quint64 DuplicateFinder::computeHash(const QImage &image) {
             // Sample a small neighborhood of pixels and compute average
             for (int dy = -1; dy <= 1; ++dy) {
                 for (int dx = -1; dx <= 1; ++dx) {
-                    sum += blurred.pixel(x + dx, y + dy);
+                    sum += gray.pixel(x + dx, y + dy);
                 }
             }
             
@@ -47,27 +48,12 @@ quint64 DuplicateFinder::computeHash(const QImage &image) {
     return hash;
 }
 
-void DuplicateFinder::addPathToCache(const QString &path) {
-    QImage image = readPhoto(path);
-    if (!image.isNull()) {
-        quint64 hash = computeHash(image);
-        
-        // Use atomic-style locking for thread safety in multi-threaded context
-        QReadWriteLock::Locker locker(m_lock);
-        
-        // Simple approach: store path with its hash (for small catalogs this is fine)
-        // For larger catalogs, we'd want a more sophisticated data structure
-        
-        m_hashCache.append(hash);
-    }
-}
-
 QString DuplicateFinder::findDuplicate(const QImage &image, const QSet<QUuid> &existingIds, 
-                                       QSet<QString>& existingPaths, DuplicateFinder::Policy policy) {
+                                      QSet<QString>& existingPaths, DuplicateFinder::Policy policy) {
     quint64 imageHash = computeHash(image);
     
     // Simple hash comparison (exact match check first - faster)
-    for (const auto &path : existingPaths) {
+    for (const QString &path : existingPaths) {
         QImage existingImage = readPhoto(path);
         if (!existingImage.isNull()) {
             quint64 existingHash = computeHash(existingImage);
@@ -95,11 +81,20 @@ QString DuplicateFinder::findDuplicate(const QImage &image, const QSet<QUuid> &e
 }
 
 void DuplicateFinder::clearCache() {
-    QReadWriteLock::Locker locker(m_lock);
     m_hashCache.clear();
     m_hashToPaths.clear();
     m_batchImages.clear();
     m_batch.clear();
+}
+
+void DuplicateFinder::addPathToCache(const QString &path) {
+    QImage image = readPhoto(path);
+    if (!image.isNull()) {
+        quint64 hash = computeHash(image);
+
+        // Store hash for later duplicate checking
+        m_hashCache.append(hash);
+    }
 }
 
 bool DuplicateFinder::isInBatch(const QString &path) const {
