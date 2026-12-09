@@ -36,6 +36,8 @@ Open the Omarchy launcher with **Super+Space** and search for **Photo Lab**.
 
 See the [project architecture](docs/architecture.md) for the source layout and where to add formats, effects, and UI features.
 
+Follow the [development workflow](docs/development-workflow.md) to take a feature from definition through review and merge. Read [project memory](docs/project-memory.md) before starting a plan.
+
 ## Command line
 
 ```sh
