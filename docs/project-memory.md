@@ -5,7 +5,7 @@ Read this before planning a change. Keep durable decisions here and use GitHub I
 ## Current decisions
 
 - Photo Lab is a Qt Quick desktop app for Omarchy. It follows the active Omarchy theme and language and uses the native file chooser.
-- The editor keeps per-photo edits and undo history in the current session. Export creates a full-resolution JPEG or PNG copy and protects imported originals.
+- The SQLite catalog persists photo references, import order, selected photo, and each photo’s current edit recipe. Undo history is session-local. Export creates a full-resolution JPEG or PNG copy and protects imported originals.
 - The desktop app and CLI share the image renderer. Tone and rotation run first, crop uses rotated coordinates, and effects apply to the cropped frame.
 - The [architecture guide](architecture.md) defines where editor state, imaging logic, platform integration, and Qt Quick UI belong.
 - `bin/test` builds the app and runs the offscreen suite. GitHub Actions runs it for PRs and pushes to `main` using packages from Arch. [CI setup](https://github.com/Jertoc/photolab/pull/1)

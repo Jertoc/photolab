@@ -1,13 +1,17 @@
 #include "catalog.h"
+#include "imaging/photo_io.h"
 
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLockFile>
+#include <QSaveFile>
 #include <QSqlDatabase>
 #include <QSqlError>
 #include <QSqlQuery>
+#include <QTemporaryDir>
 #include <QUuid>
 
 namespace {
@@ -19,12 +23,16 @@ constexpr auto controls = std::array{
 };
 static_assert(controls.size() == Adjustments::Count);
 
+enum class OpenMode { Create, Existing, ReadOnly };
+
 class Connection {
 public:
-    Connection(const QString &path, bool create) : name(QUuid::createUuid().toString()),
+    Connection(const QString &path, OpenMode mode) : name(QUuid::createUuid().toString()),
         database(QSqlDatabase::addDatabase("QSQLITE", name)) {
         database.setDatabaseName(path);
-        if (!create && !QFileInfo::exists(path)) {
+        if (mode == OpenMode::ReadOnly)
+            database.setConnectOptions(QStringLiteral("QSQLITE_OPEN_READONLY"));
+        if (mode != OpenMode::Create && !QFileInfo::exists(path)) {
             error = QStringLiteral("The catalog file is missing.");
             return;
         }
@@ -151,7 +159,9 @@ CatalogContents loadCatalog(const QString &path) {
         return result;
     }
 
-    Connection connection(path, true);
+    // An unreadable catalog still needs its lock so only this window can recover it.
+    result.lock = std::move(lock);
+    Connection connection(path, OpenMode::Create);
     result.error = connection.error;
     if (result.error.isEmpty())
         result.error = migrate(connection.database);
@@ -179,12 +189,11 @@ CatalogContents loadCatalog(const QString &path) {
     }
     if (query.next())
         result.selection = query.value(0).toString();
-    result.lock = std::move(lock);
     return result;
 }
 
 QString saveCatalog(const QString &path, const QList<CatalogPhoto> &photos, const QString &selection) {
-    Connection connection(path, false);
+    Connection connection(path, OpenMode::Existing);
     if (!connection.error.isEmpty())
         return connection.error;
     auto &database = connection.database;
@@ -221,4 +230,157 @@ QString saveCatalog(const QString &path, const QList<CatalogPhoto> &photos, cons
     const QString error = query.lastError().isValid() ? query.lastError().text() : database.lastError().text();
     database.rollback();
     return error;
+}
+
+namespace {
+QString makeSnapshot(const QString &source, const QString &destination) {
+    Connection connection(source, OpenMode::ReadOnly);
+    if (!connection.error.isEmpty())
+        return connection.error;
+    QSqlQuery query(connection.database);
+    if (!query.exec("PRAGMA application_id") || !query.next())
+        return query.lastError().text();
+    if (query.value(0).toInt() != applicationId)
+        return QStringLiteral("This database is not a Photo Lab catalog.");
+    query.finish();
+    if (!query.exec("PRAGMA user_version") || !query.next())
+        return query.lastError().text();
+    const int version = query.value(0).toInt();
+    if (version < 1 || version > schemaVersion)
+        return QStringLiteral("Unsupported catalog version %1.").arg(version);
+    query.finish();
+
+    if (!query.prepare("VACUUM INTO ?"))
+        return query.lastError().text();
+    query.addBindValue(destination);
+    if (!query.exec())
+        return query.lastError().text();
+    return {};
+}
+
+QString copyAtomically(const QString &source, const QString &destination) {
+    QFile input(source);
+    if (!input.open(QIODevice::ReadOnly))
+        return input.errorString();
+
+    QSaveFile output(destination);
+    output.setDirectWriteFallback(false);
+    if (!output.open(QIODevice::WriteOnly) ||
+        !output.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner))
+        return output.errorString();
+
+    while (!input.atEnd()) {
+        const QByteArray data = input.read(1024 * 1024);
+        if (data.isEmpty())
+            return input.errorString();
+        if (output.write(data) != data.size())
+            return output.errorString();
+    }
+    return output.commit() ? QString() : output.errorString();
+}
+
+bool isLiveCatalogFile(const QString &path, const QString &other) {
+    for (const QString &suffix : {QString(), QStringLiteral("-wal"), QStringLiteral("-shm"),
+                                  QStringLiteral("-journal"), QStringLiteral(".lock")}) {
+        if (sameFile(path + suffix, other))
+            return true;
+    }
+    return false;
+}
+
+bool hasJournalFiles(const QString &path) {
+    for (const auto &suffix : {"-journal", "-wal", "-shm"}) {
+        if (QFileInfo::exists(path + suffix))
+            return true;
+    }
+    return false;
+}
+
+QString verifySnapshot(const QString &path) {
+    Connection connection(path, OpenMode::ReadOnly);
+    if (!connection.error.isEmpty())
+        return connection.error;
+    QSqlQuery query(connection.database);
+    if (!query.exec("PRAGMA integrity_check") || !query.next())
+        return query.lastError().text();
+    if (query.value(0).toString() != "ok" || query.next())
+        return QStringLiteral("The catalog backup failed its integrity check.");
+    return {};
+}
+}
+
+QString backupCatalog(const QString &path, const QString &destination) {
+    if (isLiveCatalogFile(path, destination))
+        return QStringLiteral("Choose a destination outside the active catalog files.");
+    QTemporaryDir staging;
+    if (!staging.isValid())
+        return staging.errorString();
+    const auto snapshot = staging.filePath("snapshot.sqlite3");
+    const auto error = makeSnapshot(path, snapshot);
+    return error.isEmpty() ? copyAtomically(snapshot, destination) : error;
+}
+
+CatalogRestore restoreCatalog(const QString &path, const QString &source, bool currentReadable) {
+    CatalogRestore result;
+    if (isLiveCatalogFile(path, source)) {
+        result.error = QStringLiteral("Choose a backup file rather than the active catalog.");
+        return result;
+    }
+
+    QTemporaryDir staging;
+    if (!staging.isValid()) {
+        result.error = staging.errorString();
+        return result;
+    }
+    const auto candidate = staging.filePath("backup.sqlite3");
+    result.error = makeSnapshot(source, candidate);
+    if (result.error.isEmpty())
+        result.error = verifySnapshot(candidate);
+    if (!result.error.isEmpty())
+        return result;
+    result.catalog = loadCatalog(candidate);
+    result.catalog.lock.reset();
+    if (!result.catalog.error.isEmpty()) {
+        result.error = result.catalog.error;
+        return result;
+    }
+
+    // Rebuild only Photo Lab's schema and data. A backup can contain unrelated SQLite objects.
+    const auto replacement = staging.filePath("replacement.sqlite3");
+    {
+        const auto empty = loadCatalog(replacement);
+        result.error = empty.error;
+        if (result.error.isEmpty())
+            result.error = saveCatalog(replacement, result.catalog.photos, result.catalog.selection);
+    }
+    if (!result.error.isEmpty())
+        return result;
+
+    // Replacing the main database is only safe after its journal files are gone.
+    const QString journalError = QStringLiteral(
+        "The active catalog has SQLite journal files. Close other database tools and try again.");
+    if (hasJournalFiles(path)) {
+        result.error = journalError;
+        return result;
+    }
+    if (QFileInfo::exists(path)) {
+        const auto recoveryDir = QFileInfo(path).absoluteDir().filePath("catalog-recovery");
+        if (!QDir().mkpath(recoveryDir)) {
+            result.error = QStringLiteral("Could not create the catalog recovery folder.");
+            return result;
+        }
+        QTemporaryDir recovery(QDir(recoveryDir).filePath("before-restore-XXXXXX"));
+        if (!recovery.isValid()) {
+            result.error = recovery.errorString();
+            return result;
+        }
+        const QString previous = recovery.filePath("catalog.sqlite3");
+        result.error = currentReadable ? backupCatalog(path, previous) : copyAtomically(path, previous);
+        if (!result.error.isEmpty())
+            return result;
+        recovery.setAutoRemove(false);
+        result.recoveryPath = previous;
+    }
+    result.error = hasJournalFiles(path) ? journalError : copyAtomically(replacement, path);
+    return result;
 }

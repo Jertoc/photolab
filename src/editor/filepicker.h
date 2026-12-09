@@ -14,9 +14,13 @@ public:
 
     virtual void openPhotos() = 0;
     virtual void exportPhoto(const QUrl &suggestedUrl) = 0;
+    virtual void saveCatalogBackup(const QUrl &suggestedUrl) = 0;
+    virtual void openCatalogBackup() = 0;
 
 signals:
     void openSelected(const QList<QUrl> &urls);
     void exportSelected(const QUrl &url);
+    void catalogBackupDestinationSelected(const QUrl &url);
+    void catalogBackupSourceSelected(const QUrl &url);
     void failed(const QString &message);
 };
