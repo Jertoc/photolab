@@ -14,6 +14,7 @@ class Backend : public QObject {
     Q_PROPERTY(int selected READ selected NOTIFY changed)
     Q_PROPERTY(int revision READ revision NOTIFY changed)
     Q_PROPERTY(QVariantList values READ values NOTIFY changed)
+    Q_PROPERTY(int firstEffectControl READ firstEffectControl CONSTANT)
     Q_PROPERTY(QVariantList histogram READ histogram NOTIFY changed)
     Q_PROPERTY(QString name READ name NOTIFY changed)
     Q_PROPERTY(QRectF cropRect READ cropRect NOTIFY changed)
@@ -26,6 +27,7 @@ public:
     explicit Backend(QObject *parent = nullptr) : QObject(parent) {}
     QVariantList photos() const;
     QVariantList values() const;
+    int firstEffectControl() const { return Adjustments::Texture; }
     QVariantList histogram() const { return m_histogram; }
     QString name() const;
     QSize dimensions() const;
@@ -45,6 +47,8 @@ public:
     Q_INVOKABLE void importPhotos(const QList<QUrl> &urls);
     Q_INVOKABLE void exportPhoto(const QUrl &url);
     Q_INVOKABLE void select(int index);
+    Q_INVOKABLE int controlMinimum(int control) const;
+    Q_INVOKABLE int controlMaximum(int control) const;
     Q_INVOKABLE void adjust(int control, int value);
     Q_INVOKABLE void finishAdjustment();
     Q_INVOKABLE void undo();
@@ -72,8 +76,8 @@ private:
         const Adjustments &edits() const { return history[step]; }
     };
     void setBusy(bool busy);
-    void refresh();
-    void push(const Adjustments &edits);
+    void refresh(bool rebuildBase = true);
+    void push(const Adjustments &edits, bool rebuildBase = true);
     QList<Photo> m_photos;
     QImage m_preview;
     QImage m_fullPreview;

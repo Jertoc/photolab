@@ -243,6 +243,56 @@ private slots:
         QCOMPARE(QImage(input).size(), QSize(1600, 1200));
     }
 
+    void appliesEachEffectWithoutChangingAlpha() {
+        QImage source(96, 72, QImage::Format_ARGB32);
+        for (int y = 0; y < source.height(); ++y) {
+            for (int x = 0; x < source.width(); ++x) {
+                const int tone = (x < 48 ? 60 : 200) + (x + y) % 14;
+                source.setPixelColor(x, y, QColor(tone, tone, tone, x < 5 ? 128 : 255));
+            }
+        }
+        const QImage base = developPhoto(source, {});
+        for (int control = Adjustments::Texture; control < Adjustments::Count; ++control) {
+            Adjustments edits;
+            edits.values[control] = 100;
+            const QImage effect = developPhoto(source, edits);
+            QVERIFY2(effect != base, qPrintable(QString("Control %1 did not affect pixels").arg(control)));
+            QCOMPARE(effect, developPhoto(source, edits));
+            QCOMPARE(effect.pixelColor(0, 0).alpha(), 128);
+        }
+
+        Adjustments vignette;
+        vignette.values[Adjustments::Vignette] = -100;
+        const auto darkEdges = developPhoto(source, vignette);
+        QVERIFY(darkEdges.pixelColor(0, 0).red() < base.pixelColor(0, 0).red());
+        QCOMPARE(darkEdges.pixelColor(48, 36), base.pixelColor(48, 36));
+    }
+
+    void exportsEffectsWithUndoAndRedo() {
+        QTemporaryDir dir;
+        QImage source(150, 120, QImage::Format_ARGB32);
+        source.fill(QColor(120, 140, 180, 230));
+        const auto input = dir.filePath("source.png");
+        QVERIFY(source.save(input));
+        Backend backend;
+        backend.importPhotos({QUrl::fromLocalFile(input)});
+        QTRY_VERIFY(!backend.busy());
+        const auto before = backend.image("edit/").pixelColor(0, 0);
+        backend.adjust(Adjustments::Vignette, -100);
+        backend.finishAdjustment();
+        const auto edited = backend.image("edit/").pixelColor(0, 0);
+        QVERIFY(edited.red() < before.red());
+        backend.undo();
+        QCOMPARE(backend.image("edit/").pixelColor(0, 0), before);
+        backend.redo();
+        QCOMPARE(backend.image("edit/").pixelColor(0, 0), edited);
+        const auto output = dir.filePath("effect.png");
+        backend.exportPhoto(QUrl::fromLocalFile(output));
+        QTRY_VERIFY(!backend.busy());
+        QCOMPARE(QImage(output).pixelColor(0, 0), edited);
+        QCOMPARE(QImage(input).pixelColor(0, 0), before);
+    }
+
     void importsAvifWithOrientationAndAlpha() {
         const QString fixture = QFINDTESTDATA("fixtures/oriented-alpha.avif");
         QVERIFY(!fixture.isEmpty());
@@ -514,6 +564,19 @@ private slots:
         QTest::keyClick(window, Qt::Key_Return);
         QVERIFY(!crop->isVisible());
         QCOMPARE(backend.dimensions(), QSize(10, 16));
+
+        auto *tabs = item(window->contentItem(), "adjustmentTabs");
+        QVERIFY(tabs);
+        QCOMPARE(tabs->property("currentIndex").toInt(), 0);
+        QTest::keyClick(window, Qt::Key_E);
+        QTRY_COMPARE(tabs->property("currentIndex").toInt(), 1);
+        auto *grain = item(window->contentItem(), QString("adjustmentSlider%1").arg(Adjustments::Grain));
+        QVERIFY(grain && grain->isVisible());
+        grain->forceActiveFocus();
+        QTest::keyClick(window, Qt::Key_Right);
+        QCOMPARE(backend.values()[Adjustments::Grain].toInt(), 1);
+        QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier);
+        QCOMPARE(backend.values()[Adjustments::Grain].toInt(), 0);
 
         auto *help = window->findChild<QObject *>("help");
         QTest::keyClick(window, '?');

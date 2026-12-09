@@ -166,13 +166,12 @@ void Backend::select(int index) {
     }
 }
 
-void Backend::refresh() {
+void Backend::refresh(bool rebuildBase) {
     const auto &photo = m_photos[m_selected];
-    auto edits = photo.edits();
-    const QRect crop = edits.crop;
-    edits.crop = {};
-    m_fullPreview = developPhoto(photo.original, edits);
-    m_preview = cropPhoto(m_fullPreview, crop, rotatedSize(photo.size, edits.rotation));
+    const auto &edits = photo.edits();
+    if (rebuildBase)
+        m_fullPreview = developBasePhoto(photo.original, edits);
+    m_preview = applyEffects(cropPhoto(m_fullPreview, edits.crop, rotatedSize(photo.size, edits.rotation)), edits);
     std::array<int, 64> bins{};
     for (int y = 0; y < m_preview.height(); y += 3) {
         const auto *line = reinterpret_cast<const QRgb *>(m_preview.constScanLine(y));
@@ -187,14 +186,22 @@ void Backend::refresh() {
     emit changed();
 }
 
-void Backend::push(const Adjustments &edits) {
+void Backend::push(const Adjustments &edits, bool rebuildBase) {
     auto &photo = m_photos[m_selected];
     if (photo.edits() == edits)
         return;
     photo.history.resize(photo.step + 1);
     photo.history.append(edits);
     ++photo.step;
-    refresh();
+    refresh(rebuildBase);
+}
+
+int Backend::controlMinimum(int control) const {
+    return Adjustments::minimum(static_cast<Adjustments::Control>(control));
+}
+
+int Backend::controlMaximum(int control) const {
+    return Adjustments::maximum(static_cast<Adjustments::Control>(control));
 }
 
 void Backend::adjust(int control, int value) {
@@ -202,17 +209,18 @@ void Backend::adjust(int control, int value) {
         return;
     auto &photo = m_photos[m_selected];
     auto edits = photo.edits();
-    value = std::clamp(value, control == Adjustments::Exposure ? -300 : -100,
-                             control == Adjustments::Exposure ? 300 : 100);
+    const auto kind = static_cast<Adjustments::Control>(control);
+    value = std::clamp(value, Adjustments::minimum(kind), Adjustments::maximum(kind));
     if (edits.values[control] == value)
         return;
     edits.values[control] = value;
+    const bool rebuildBase = kind < Adjustments::Texture;
     if (m_activeControl == control) {
         photo.history[photo.step] = edits;
-        refresh();
+        refresh(rebuildBase);
     } else {
         m_activeControl = control;
-        push(edits);
+        push(edits, rebuildBase);
     }
 }
 

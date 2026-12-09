@@ -17,11 +17,13 @@ photolab open [PHOTO...]
 photolab check INPUT [--json]
 photolab export INPUT OUTPUT [--exposure EV] [--contrast N] [--highlights N]
     [--shadows N] [--saturation N] [--warmth N] [--rotate DEGREES]
-    [--crop X,Y,WIDTH,HEIGHT] [--json]
+    [--crop X,Y,WIDTH,HEIGHT] [--texture N] [--clarity N] [--dehaze N]
+    [--vignette N] [--grain N] [--glow N] [--json]
 photolab skill install [--json]
 
 OUTPUT must end in .jpg, .jpeg, or .png. Exposure is -3 to 3 EV, other
-adjustments are -100 to 100, and rotation is 0, 90, 180, or 270 degrees.
+adjustments are -100 to 100 (grain and glow are 0 to 100).
+Rotation is 0, 90, 180, or 270 degrees.
 Crop uses zero-based pixel coordinates after rotation.
 )";
 
@@ -89,7 +91,8 @@ int runCommand(QStringList args) {
         output = args.takeFirst();
         if (sameFile(input, output))
             return fail("Choose a different filename to protect the original.", json);
-        const QStringList controls{"--exposure", "--contrast", "--highlights", "--shadows", "--saturation", "--warmth"};
+        const QStringList controls{"--exposure", "--contrast", "--highlights", "--shadows", "--saturation", "--warmth",
+                                   "--texture", "--clarity", "--dehaze", "--vignette", "--grain", "--glow"};
         while (args.size() >= 2) {
             const auto option = args.takeFirst();
             const auto argument = args.takeFirst();
@@ -117,12 +120,15 @@ int runCommand(QStringList args) {
                 return fail("Invalid value for " + option, json);
             if (option == "--rotate" && (value == 0 || value == 90 || value == 180 || value == 270))
                 edits.rotation = int(value) / 90;
-            else if (index == 0 && qAbs(value) <= 3)
-                edits.values[index] = qRound(value * 100);
-            else if (index > 0 && qAbs(value) <= 100)
-                edits.values[index] = qRound(value);
-            else
+            else if (index >= 0) {
+                const auto control = static_cast<Adjustments::Control>(index);
+                const double sliderValue = control == Adjustments::Exposure ? value * 100 : value;
+                if (sliderValue < Adjustments::minimum(control) || sliderValue > Adjustments::maximum(control))
+                    return fail("Invalid option or value: " + option, json);
+                edits.values[index] = qRound(sliderValue);
+            } else {
                 return fail("Invalid option or value: " + option, json);
+            }
         }
         if (!args.isEmpty())
             return fail("Missing value for " + args.first(), json);

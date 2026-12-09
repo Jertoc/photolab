@@ -49,6 +49,23 @@ ApplicationWindow {
         }
     }
 
+    component AdjustmentTab: TabButton {
+        id: tab
+        height: effectTabs.height
+        padding: 0
+        Material.roundedScale: theme.radius
+        contentItem: Label {
+            text: tab.text
+            color: tab.checked ? theme.accent : theme.foreground
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+        }
+        background: Rectangle {
+            color: tab.activeFocus || tab.hovered ? win.line : "transparent"
+            radius: theme.radius
+        }
+    }
+
     Connections {
         target: backend
         function onStatusChanged(code) {
@@ -90,6 +107,7 @@ ApplicationWindow {
     Shortcut { sequence: "C"; enabled: win.hasPhoto && !backend.busy && !win.cropping && !help.opened && !discard.opened; onActivated: win.startCrop() }
     Shortcut { sequences: ["Return", "Enter"]; enabled: win.cropping && !help.opened && !discard.opened; onActivated: win.applyCrop() }
     Shortcut { sequence: "Escape"; enabled: win.cropping && !help.opened && !discard.opened; onActivated: win.cropping = false }
+    Shortcut { sequence: "E"; enabled: !help.opened && !discard.opened; onActivated: effectTabs.currentIndex = 1 - effectTabs.currentIndex }
     Shortcut { sequence: "?"; onActivated: help.open() }
     Shortcut { sequence: "Q"; onActivated: win.close() }
 
@@ -273,7 +291,16 @@ ApplicationWindow {
                         ColumnLayout {
                             width: parent.width
                             spacing: win.compact ? 2 : 4
-                            Label { text: qsTr("Develop"); font.pixelSize: 21; font.weight: Font.DemiBold }
+                            TabBar {
+                                id: effectTabs
+                                objectName: "adjustmentTabs"
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: win.compact ? 30 : 36
+                                background: Rectangle { color: win.panel; radius: theme.radius }
+
+                                AdjustmentTab { text: qsTr("Develop") }
+                                AdjustmentTab { text: qsTr("Effects") }
+                            }
                             Label { text: qsTr("Histogram"); opacity: 0.8 }
                             Rectangle {
                                 Layout.fillWidth: true
@@ -304,11 +331,14 @@ ApplicationWindow {
                             }
 
                             Repeater {
-                                model: [qsTr("Exposure"), qsTr("Contrast"), qsTr("Highlights"), qsTr("Shadows"), qsTr("Saturation"), qsTr("Warmth")]
+                                model: effectTabs.currentIndex === 0
+                                    ? [qsTr("Exposure"), qsTr("Contrast"), qsTr("Highlights"), qsTr("Shadows"), qsTr("Saturation"), qsTr("Warmth")]
+                                    : [qsTr("Texture"), qsTr("Clarity"), qsTr("Dehaze"), qsTr("Vignette"), qsTr("Grain"), qsTr("Glow")]
                                 delegate: ColumnLayout {
                                     id: adjustment
                                     required property int index
                                     required property string modelData
+                                    readonly property int control: index + (effectTabs.currentIndex === 0 ? 0 : backend.firstEffectControl)
                                     Layout.fillWidth: true
                                     spacing: 0
                                     RowLayout {
@@ -318,9 +348,9 @@ ApplicationWindow {
                                             opacity: 0.8
                                             text: {
                                                 const language = translator.language
-                                                const value = backend.values[adjustment.index]
+                                                const value = backend.values[adjustment.control]
                                                 const locale = Qt.locale()
-                                                return adjustment.index === 0
+                                                return adjustment.control === 0
                                                     ? qsTr("%1 EV").arg((value / 100).toLocaleString(locale, 'f', 2))
                                                     : value.toLocaleString(locale, 'f', 0)
                                             }
@@ -329,14 +359,16 @@ ApplicationWindow {
                                     Slider {
                                         Layout.fillWidth: true
                                         Layout.preferredHeight: win.compact ? 18 : 26
-                                        from: adjustment.index === 0 ? -300 : -100
-                                        to: -from
-                                        stepSize: adjustment.index === 0 ? 5 : 1
-                                        value: backend.values[adjustment.index]
+                                        objectName: "adjustmentSlider" + adjustment.control
+                                        from: backend.controlMinimum(adjustment.control)
+                                        to: backend.controlMaximum(adjustment.control)
+                                        stepSize: adjustment.control === 0 ? 5 : 1
+                                        value: backend.values[adjustment.control]
                                         enabled: win.hasPhoto && !win.cropping
                                         Accessible.name: adjustment.modelData
                                         onMoved: {
-                                            backend.adjust(adjustment.index, value)
+                                            win.original = false
+                                            backend.adjust(adjustment.control, value)
                                             if (!pressed)
                                                 backend.finishAdjustment()
                                         }
@@ -485,6 +517,7 @@ ApplicationWindow {
                     [qsTr("Redo"), "Ctrl+Shift+Z"], [qsTr("Crop"), "C"],
                     [qsTr("Apply crop"), "Enter"], [qsTr("Cancel crop"), "Esc"],
                     [qsTr("Rotate right"), "Ctrl+R"], [qsTr("Rotate left"), "Ctrl+Shift+R"],
+                    [qsTr("Switch adjustment tabs"), "E"],
                     [qsTr("Quit"), "Q"], [qsTr("Keyboard shortcuts"), "?"]
                 ]
                 delegate: RowLayout {
