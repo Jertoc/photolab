@@ -25,6 +25,7 @@ target_link_libraries(photolab_imaging PUBLIC Qt6::Gui PRIVATE PkgConfig::LibRaw
 
 add_library(photolab_editor STATIC
   src/editor/backend.cpp
+  src/editor/photolistmodel.cpp
   src/editor/catalog.cpp
   src/editor/filepicker.h)
 target_include_directories(photolab_editor PUBLIC src)

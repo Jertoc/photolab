@@ -20,6 +20,8 @@ The editor defines the file picker interface. The desktop entry point supplies t
 2. The editor renders a reduced-size preview using the shared imaging code. The Qt Quick image provider exposes it to the window.
 3. Export opens the source at full resolution, applies the same rendering stages, and saves the result atomically. The command line uses the same decoder, renderer, and writer.
 
+The photo list model publishes incremental rows as import progresses. The first valid photo becomes editable while the rest of the import continues. The filmstrip requests thumbnails as photos enter view, and the backend keeps thumbnails in a 64 MiB cache alongside the selected photo’s editable preview. Decoding a thumbnail can still require reading the full source image.
+
 Rendering applies tone and rotation first, crops in rotated image coordinates, and then applies effects to the cropped frame. The editor caches the uncropped base preview for the crop tool and reuses it while effects sliders move.
 
 ## Where to make the next change

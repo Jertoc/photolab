@@ -497,21 +497,59 @@ ApplicationWindow {
 
             ListView {
                 id: strip
+                objectName: "filmstrip"
                 Layout.fillWidth: true
                 Layout.preferredHeight: 81
                 visible: win.hasSelection
                 orientation: ListView.Horizontal
                 spacing: 8
                 clip: true
-                model: backend.photos
+                cacheBuffer: 0
+                model: backend.photoModel
                 currentIndex: backend.selected
                 delegate: Button {
                     id: tile
                     required property int index
-                    required property string modelData
+                    required property string photoName
+                    required property string photoPath
+                    property bool initialized: false
+                    property string requestedPath: ""
+                    property int thumbnailRevision: 0
+                    readonly property bool inViewport: visible &&
+                        x < strip.contentX + strip.width && x + width > strip.contentX
+
+                    function syncThumbnailRequest() {
+                        if (!initialized)
+                            return
+                        const path = inViewport ? photoPath : ""
+                        if (path === requestedPath)
+                            return
+                        if (requestedPath)
+                            backend.releaseThumbnail(requestedPath)
+                        requestedPath = path
+                        if (requestedPath)
+                            backend.requestThumbnail(requestedPath)
+                    }
+
+                    Component.onCompleted: {
+                        initialized = true
+                        syncThumbnailRequest()
+                    }
+                    Component.onDestruction: if (requestedPath && backend) backend.releaseThumbnail(requestedPath)
+                    onInViewportChanged: syncThumbnailRequest()
+                    onPhotoPathChanged: syncThumbnailRequest()
+
+                    Connections {
+                        target: backend
+                        function onThumbnailChanged(path) {
+                            if (path === tile.requestedPath)
+                                ++tile.thumbnailRevision
+                        }
+                    }
+
                     width: 105
                     height: 77
-                    Accessible.name: modelData
+                    Accessible.name: photoName
                     enabled: !win.cropping && !backend.catalogTransfer
                     onClicked: {
                         backend.select(index)
@@ -529,13 +567,14 @@ ApplicationWindow {
                             Layout.fillWidth: true
                             Layout.preferredHeight: 42
                             cache: false
-                            source: "image://photos/thumb/" + tile.index + "/" + backend.thumbnailRevision
+                            source: tile.requestedPath
+                                ? "image://photos/thumb/" + tile.index + "/" + tile.thumbnailRevision : ""
                             fillMode: Image.PreserveAspectCrop
                             clip: true
                         }
                         Label {
                             Layout.fillWidth: true
-                            text: tile.modelData
+                            text: tile.photoName
                             textFormat: Text.PlainText
                             elide: Text.ElideMiddle
                             font.pixelSize: 11
