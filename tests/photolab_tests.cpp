@@ -204,6 +204,28 @@ private slots:
         QVERIFY(!backend.dirty());
     }
 
+    void importsAvifWithOrientationAndAlpha() {
+        const QString fixture = QFINDTESTDATA("fixtures/oriented-alpha.avif");
+        QVERIFY(!fixture.isEmpty());
+        QTemporaryDir dir;
+        const QString path = dir.filePath("photo.AVIF");
+        QVERIFY(QFile::copy(fixture, path));
+
+        Backend backend;
+        backend.importPhotos({QUrl::fromLocalFile(path)});
+        QTRY_VERIFY(!backend.busy());
+        QCOMPARE(backend.dimensions(), QSize(8, 12));
+        const QImage original = backend.image("original/");
+        QCOMPARE(original.pixelColor(3, 2), QColor(16, 112, 208, 128));
+        QCOMPARE(original.pixelColor(3, 9), QColor(208, 48, 32));
+
+        const auto output = dir.filePath("edit.png");
+        backend.exportPhoto(QUrl::fromLocalFile(output));
+        QTRY_VERIFY(!backend.busy());
+        QCOMPARE(QImage(output).size(), QSize(8, 12));
+        QCOMPARE(QImage(output).pixelColor(3, 2).alpha(), 128);
+    }
+
     void themeFallsBack() {
         QTemporaryDir dir;
         Theme theme(dir.path());

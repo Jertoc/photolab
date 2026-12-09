@@ -4,7 +4,7 @@
 
 Photo Lab is a Qt Quick photo editor for Omarchy. Import local images via the native file picker or drag and drop. Select a photo in the filmstrip, adjust exposure, contrast, highlights, shadows, saturation, and warmth, or rotate it. Compare your edits with the original and export a full-resolution JPEG or PNG copy.
 
-The filmstrip and edit history are held for the current session. Export edits before quitting. JPEG and PNG are supported for import, as are other formats provided by Qt image plugins and camera RAW formats supported by LibRaw. RAW images are developed to 8-bit sRGB for editing.
+The filmstrip and edit history are held for the current session. Export edits before quitting. JPEG, PNG, and AVIF are supported for import, as are other formats provided by Qt image plugins and camera RAW formats supported by LibRaw. RAW images are developed to 8-bit sRGB for editing.
 
 ## Shortcuts
 
@@ -20,7 +20,7 @@ The filmstrip and edit history are held for the current session. Export edits be
 
 ## Build and install
 
-On Arch, install a C++17 compiler, CMake, pkgconf, qt6-base, qt6-declarative, qt6-svg, and libraw. Qt image format plugins add support for formats such as TIFF and WebP. The native chooser uses xdg-desktop-portal and the desktop's file-picker backend.
+On Arch, install a C++17 compiler, CMake, pkgconf, qt6-base, qt6-declarative, qt6-svg, libraw, and libavif 1.3 or later. Qt image format plugins add support for formats such as TIFF and WebP. The native chooser uses xdg-desktop-portal and the desktop's file-picker backend.
 
 ```sh
 bin/test

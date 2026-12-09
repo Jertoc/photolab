@@ -68,7 +68,7 @@ void registerPortalFilterTypes() {
 }
 
 PortalFileFilters photoFilters() {
-    PortalFilterRules rules{{1, QStringLiteral("image/*")}};
+    PortalFilterRules rules{{1, QStringLiteral("image/*")}, {0, QStringLiteral("*.[aA][vV][iI][fF]")}};
     for (const auto &extension : {"dng", "cr2", "cr3", "nef", "arw", "raf", "orf", "rw2", "pef"})
         rules.append({0, QStringLiteral("*.[%1%2]%3").arg(
             QChar::fromLatin1(extension[0]), QChar::fromLatin1(extension[0]).toUpper(),
