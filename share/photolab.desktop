@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Photo Lab
+Comment=Develop and export photos
+Comment[da]=Fremkald og eksportér fotos
+Comment[ar]=حرّر الصور وصدّرها
+Exec=photolab open %F
+Icon=photolab
+Terminal=false
+Categories=Graphics;Photography;
+StartupWMClass=photolab
