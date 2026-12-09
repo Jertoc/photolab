@@ -77,6 +77,13 @@ PortalFileFilters photoFilters() {
             {PortalFilePicker::tr("All files"), {{0, QStringLiteral("*")}}}};
 }
 
+PortalFileFilters catalogFilters() {
+    return {{PortalFilePicker::tr("Photo Lab catalog backups"),
+             {{0, QStringLiteral("*.[sS][qQ][lL][iI][tT][eE]3")},
+              {0, QStringLiteral("*.[sS][qQ][lL][iI][tT][eE]")}}},
+            {PortalFilePicker::tr("All files"), {{0, QStringLiteral("*")}}}};
+}
+
 QString portalToken() {
     return QStringLiteral("photolab_%1").arg(QRandomGenerator::global()->generate());
 }
@@ -123,6 +130,23 @@ void PortalFilePicker::exportPhoto(const QUrl &suggestedUrl) {
     options.insert(QStringLiteral("current_name"), target.fileName());
     requestFile(QStringLiteral("SaveFile"), tr("Export photo"),
                 options, Action::Export);
+}
+
+void PortalFilePicker::saveCatalogBackup(const QUrl &suggestedUrl) {
+    const QFileInfo target(suggestedUrl.toLocalFile());
+    QVariantMap options;
+    options.insert(QStringLiteral("modal"), true);
+    options.insert(QStringLiteral("current_folder"), portalPathBytes(target.absolutePath()));
+    options.insert(QStringLiteral("current_name"), target.fileName());
+    options.insert(QStringLiteral("filters"), QVariant::fromValue(catalogFilters()));
+    requestFile(QStringLiteral("SaveFile"), tr("Back up catalog"), options, Action::CatalogBackup);
+}
+
+void PortalFilePicker::openCatalogBackup() {
+    QVariantMap options;
+    options.insert(QStringLiteral("modal"), true);
+    options.insert(QStringLiteral("filters"), QVariant::fromValue(catalogFilters()));
+    requestFile(QStringLiteral("OpenFile"), tr("Choose a catalog backup"), options, Action::CatalogRestore);
 }
 
 bool PortalFilePicker::connectToRequestPath(const QString &path) {
@@ -236,6 +260,10 @@ void PortalFilePicker::handleResponse(uint response, const QVariantMap &results)
         emit openSelected(urls);
     } else if (action == Action::Export) {
         emit exportSelected(QUrl(uris.first()));
+    } else if (action == Action::CatalogBackup) {
+        emit catalogBackupDestinationSelected(QUrl(uris.first()));
+    } else if (action == Action::CatalogRestore) {
+        emit catalogBackupSourceSelected(QUrl(uris.first()));
     }
 }
 

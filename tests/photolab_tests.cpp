@@ -18,14 +18,24 @@
 #include <QUuid>
 #include <QTemporaryDir>
 #include <QtTest>
+#include <fcntl.h>
 
 #include "editor/backend.h"
+#include "editor/filepicker.h"
 #include "imaging/develop.h"
 #include "platform/theme.h"
 #include "platform/translator.h"
 #include "ui/photoprovider.h"
 
 namespace {
+
+class CatalogTestPicker : public FilePicker {
+public:
+    void openPhotos() override {}
+    void exportPhoto(const QUrl &) override {}
+    void saveCatalogBackup(const QUrl &) override {}
+    void openCatalogBackup() override {}
+};
 
 bool write(const QString &path, const QByteArray &contents) {
     QFile file(path);
@@ -424,6 +434,190 @@ private slots:
         QCOMPARE(reopened.values()[Adjustments::Exposure].toInt(), 70);
     }
 
+    void backsUpAndRestoresTheCatalog() {
+        QTemporaryDir dir;
+        const QString catalog = dir.filePath("catalog.sqlite3");
+        const QString backup = dir.filePath("before.sqlite3");
+        const QString one = dir.filePath("one.png");
+        const QString two = dir.filePath("two.png");
+        QImage source(32, 20, QImage::Format_RGB32);
+        source.fill(Qt::gray);
+        QVERIFY(source.save(one));
+        source.fill(Qt::blue);
+        QVERIFY(source.save(two));
+        QFile original(one);
+        QVERIFY(original.open(QIODevice::ReadOnly));
+        const QByteArray originalBytes = original.readAll();
+        original.close();
+
+        Backend backend;
+        backend.openCatalog(catalog, {QUrl::fromLocalFile(one)});
+        QTRY_VERIFY(backend.sourceReady() && backend.canBackupCatalog());
+        backend.adjust(Adjustments::Exposure, 50);
+        backend.finishAdjustment();
+        backend.rotate(true);
+        QTRY_VERIFY(backend.canBackupCatalog());
+        const QImage backedUpPreview = backend.preview();
+
+        QSignalSpy status(&backend, &Backend::statusChanged);
+        backend.createCatalogBackup(QUrl::fromLocalFile(one));
+        QCOMPARE(status.last().first().toInt(), 3);
+        backend.createCatalogBackup(QUrl::fromLocalFile(catalog));
+        QTRY_VERIFY(!backend.catalogTransfer());
+        QVERIFY(!backend.catalogTransferError().isEmpty());
+
+        backend.createCatalogBackup(QUrl::fromLocalFile(backup));
+        QTRY_VERIFY(!backend.catalogTransfer());
+        QVERIFY2(backend.catalogTransferError().isEmpty(), qPrintable(backend.catalogTransferError()));
+        QCOMPARE(status.last().first().toInt(), 7);
+        QFile inputBackup(backup);
+        QVERIFY(inputBackup.open(QIODevice::ReadOnly));
+        const auto backupBytes = inputBackup.readAll();
+        inputBackup.close();
+
+        backend.importPhotos({QUrl::fromLocalFile(two)});
+        QTRY_VERIFY(backend.photos().size() == 2 && backend.canBackupCatalog());
+        backend.adjust(Adjustments::Glow, 80);
+        backend.finishAdjustment();
+        QTRY_VERIFY(backend.canRestoreCatalog());
+
+        const QString other = dir.filePath("invalid.sqlite3");
+        QVERIFY(write(other, "not a catalog"));
+        backend.restoreCatalogBackup(QUrl::fromLocalFile(other));
+        QTRY_VERIFY(!backend.catalogTransfer());
+        QVERIFY(!backend.catalogTransferError().isEmpty());
+        QCOMPARE(backend.photos().size(), 2);
+        QCOMPARE(backend.values()[Adjustments::Glow].toInt(), 80);
+
+        const QString future = dir.filePath("future.sqlite3");
+        QVERIFY(QFile::copy(backup, future));
+        const QString connection = QUuid::createUuid().toString();
+        {
+            auto database = QSqlDatabase::addDatabase("QSQLITE", connection);
+            database.setDatabaseName(future);
+            QVERIFY(database.open());
+            QSqlQuery query(database);
+            QVERIFY(query.exec("PRAGMA user_version = 999"));
+        }
+        QSqlDatabase::removeDatabase(connection);
+        backend.restoreCatalogBackup(QUrl::fromLocalFile(future));
+        QTRY_VERIFY(!backend.catalogTransfer());
+        QVERIFY(backend.catalogTransferError().contains("999"));
+        QCOMPARE(backend.photos().size(), 2);
+        QCOMPARE(backend.values()[Adjustments::Glow].toInt(), 80);
+
+        QSignalSpy restored(&backend, &Backend::catalogRestored);
+        backend.restoreCatalogBackup(QUrl::fromLocalFile(backup));
+        QTRY_VERIFY(!backend.catalogTransfer() && backend.sourceReady());
+        QVERIFY2(backend.catalogTransferError().isEmpty(), qPrintable(backend.catalogTransferError()));
+        QCOMPARE(restored.size(), 1);
+        QCOMPARE(status.last().first().toInt(), 8);
+        QCOMPARE(backend.photos(), QVariantList({"one.png"}));
+        QCOMPARE(backend.dimensions(), QSize(20, 32));
+        QCOMPARE(backend.preview(), backedUpPreview);
+        QVERIFY(!backend.canUndo());
+
+        const auto previous = loadCatalog(backend.catalogRecoveryPath());
+        QVERIFY2(previous.error.isEmpty(), qPrintable(previous.error));
+        QCOMPARE(previous.photos.size(), 2);
+        QCOMPARE(previous.photos[1].edits.values[Adjustments::Glow], 80);
+        QCOMPARE(previous.selection, previous.photos[1].id);
+        QVERIFY(original.open(QIODevice::ReadOnly));
+        QCOMPARE(original.readAll(), originalBytes);
+        QVERIFY(inputBackup.open(QIODevice::ReadOnly));
+        QCOMPARE(inputBackup.readAll(), backupBytes);
+    }
+
+    void refusesToBackUpOverExistingJournalFiles() {
+        QTemporaryDir dir;
+        const QString catalog = dir.filePath("source.sqlite3");
+        const QString backup = dir.filePath("backup.sqlite3");
+        const QString alias = dir.filePath("alias.sqlite3");
+        const auto source = loadCatalog(catalog);
+        QVERIFY2(source.error.isEmpty(), qPrintable(source.error));
+        QVERIFY(backupCatalog(catalog, backup).isEmpty());
+        QFile previous(backup);
+        QVERIFY(previous.open(QIODevice::ReadOnly));
+        const auto previousBytes = previous.readAll();
+        previous.close();
+
+        QVERIFY(QFile::link(backup, alias));
+        const auto journal = backup + "-journal";
+        const QByteArray journalBytes = "journal belonging to the previous backup";
+        QVERIFY(write(journal, journalBytes));
+        QVERIFY(backupCatalog(catalog, backup).contains("journal files"));
+        QVERIFY(backupCatalog(catalog, alias).contains("journal files"));
+        QVERIFY(previous.open(QIODevice::ReadOnly));
+        QCOMPARE(previous.readAll(), previousBytes);
+        QFile sidecar(journal);
+        QVERIFY(sidecar.open(QIODevice::ReadOnly));
+        QCOMPARE(sidecar.readAll(), journalBytes);
+
+        const QString orphan = dir.filePath("orphan.sqlite3");
+        QVERIFY(write(orphan + "-wal", "orphaned write-ahead log"));
+        QVERIFY(backupCatalog(catalog, orphan).contains("journal files"));
+        QVERIFY(!QFileInfo::exists(orphan));
+    }
+
+    void restoresAnUnreadableCatalogAndArchivesAllItsFiles() {
+        QTemporaryDir dir;
+        const auto damaged = dir.filePath("damaged.sqlite3");
+        const auto backup = dir.filePath("backup.sqlite3");
+        const QByteArray damagedBytes = "unreadable original catalog";
+        QVERIFY(write(damaged, damagedBytes));
+        {
+            const auto empty = loadCatalog(backup);
+            QVERIFY2(empty.error.isEmpty(), qPrintable(empty.error));
+        }
+
+        Backend backend;
+        backend.openCatalog(damaged);
+        QTRY_VERIFY(!backend.busy());
+        QVERIFY(!backend.catalogLoadError().isEmpty());
+        QVERIFY(backend.canRestoreCatalog());
+        QVERIFY(!backend.canBackupCatalog());
+
+        const QList<QByteArray> suffixes{"-journal", "-wal", "-shm"};
+        for (const auto &suffix : suffixes)
+            QVERIFY(write(damaged + QString::fromLatin1(suffix), "original bytes from " + suffix));
+
+        // An external SQLite client can hold a POSIX lock even if Photo Lab
+        // could not open the catalog. Refusing recovery must preserve every file.
+        {
+            QFile original(damaged);
+            QVERIFY(original.open(QIODevice::ReadWrite));
+            struct flock active{};
+            active.l_type = F_WRLCK;
+            active.l_whence = SEEK_SET;
+            QCOMPARE(fcntl(original.handle(), F_SETLK, &active), 0);
+
+            backend.restoreCatalogBackup(QUrl::fromLocalFile(backup));
+            QTRY_VERIFY(!backend.catalogTransfer());
+            QVERIFY(backend.catalogTransferError().contains("lock"));
+            QCOMPARE(original.readAll(), damagedBytes);
+            for (const auto &suffix : suffixes)
+                QVERIFY(QFileInfo::exists(damaged + QString::fromLatin1(suffix)));
+        }
+
+        backend.restoreCatalogBackup(QUrl::fromLocalFile(backup));
+        QTRY_VERIFY(!backend.catalogTransfer());
+        QVERIFY2(backend.catalogTransferError().isEmpty(), qPrintable(backend.catalogTransferError()));
+        QVERIFY(backend.catalogLoadError().isEmpty());
+        QVERIFY(backend.canBackupCatalog());
+        QVERIFY(backend.photos().isEmpty());
+
+        QFile archived(backend.catalogRecoveryPath());
+        QVERIFY(archived.open(QIODevice::ReadOnly));
+        QCOMPARE(archived.readAll(), damagedBytes);
+        for (const auto &suffix : suffixes) {
+            const QString name = QString::fromLatin1(suffix);
+            QVERIFY(!QFileInfo::exists(damaged + name));
+            QFile companion(backend.catalogRecoveryPath() + name);
+            QVERIFY(companion.open(QIODevice::ReadOnly));
+            QCOMPARE(companion.readAll(), "original bytes from " + suffix);
+        }
+    }
+
     void migratesAnOlderCatalogAndRollsBackFailedWrites() {
         QTemporaryDir dir;
         const auto path = dir.filePath("older.sqlite3");
@@ -688,6 +882,8 @@ private slots:
         QCoreApplication::installTranslator(&translator);
         Theme theme(dir.path());
         Backend backend;
+        CatalogTestPicker picker;
+        backend.setPicker(&picker);
 
         QQmlApplicationEngine engine;
         engine.addImageProvider("photos", new PhotoProvider(backend));
@@ -764,6 +960,16 @@ private slots:
         // A Material popup animates out: `opened` drops at once, `visible` after.
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!help->property("visible").toBool());
+
+        QTRY_VERIFY(backend.canRestoreCatalog());
+        emit picker.catalogBackupSourceSelected(QUrl::fromLocalFile(dir.filePath("backup.sqlite3")));
+        auto *restore = window->findChild<QObject *>("restoreCatalogDialog");
+        QVERIFY(restore);
+        QTRY_VERIFY(restore->property("opened").toBool());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!restore->property("visible").toBool());
+        QVERIFY(!backend.catalogTransfer());
+        QCOMPARE(backend.dimensions(), QSize(10, 16));
 
         backend.adjust(Adjustments::Exposure, 50);
         QTest::keyClick(window, Qt::Key_Q);

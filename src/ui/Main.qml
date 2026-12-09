@@ -21,7 +21,8 @@ ApplicationWindow {
     readonly property color line: Qt.tint(theme.background, Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.18))
     readonly property bool hasSelection: backend.selected >= 0
     readonly property bool hasPhoto: backend.sourceReady
-    readonly property bool canImport: !backend.busy && !backend.catalogLoadError && !win.cropping
+    readonly property bool canEdit: win.hasPhoto && !backend.catalogTransfer && !restoreDialog.opened
+    readonly property bool canImport: !backend.busy && !backend.catalogLoadError && !win.cropping && !restoreDialog.opened
     readonly property bool rightToLeft: Qt.application.layoutDirection === Qt.RightToLeft
     readonly property bool compact: height < 660
     property bool original: false
@@ -30,6 +31,7 @@ ApplicationWindow {
     property string pickerError: ""
     property bool discardConfirmed: false
     property bool quitWhenSaved: false
+    property url restoreSource
 
     component ActionButton: Button {
         id: action
@@ -76,6 +78,16 @@ ApplicationWindow {
             win.pickerError = ""
         }
         function onPickerFailed(message) { win.pickerError = message }
+        function onCatalogRestoreSelected(url) {
+            if (!backend.canRestoreCatalog)
+                return
+            win.restoreSource = url
+            restoreDialog.open()
+        }
+        function onCatalogRestored() {
+            win.original = false
+            win.cropping = false
+        }
         function onCatalogChanged() {
             if (win.quitWhenSaved && !backend.catalogSaving) {
                 win.quitWhenSaved = false
@@ -100,6 +112,10 @@ ApplicationWindow {
     }
 
     onClosing: function(event) {
+        if (backend.catalogTransfer) {
+            event.accepted = false
+            return
+        }
         backend.finishAdjustment()
         if (discardConfirmed)
             return
@@ -116,13 +132,13 @@ ApplicationWindow {
     }
 
     Shortcut { sequence: "Ctrl+O"; enabled: win.canImport; onActivated: win.importPhotos() }
-    Shortcut { sequence: "Ctrl+S"; enabled: win.hasPhoto && !backend.busy && !win.cropping; onActivated: win.exportPhoto() }
-    Shortcut { sequence: "Space"; enabled: win.hasPhoto && !win.cropping && !help.opened && !discard.opened; onActivated: win.original = !win.original }
-    Shortcut { sequence: "Ctrl+Z"; enabled: backend.canUndo && !win.cropping; onActivated: backend.undo() }
-    Shortcut { sequence: "Ctrl+Shift+Z"; enabled: backend.canRedo && !win.cropping; onActivated: backend.redo() }
-    Shortcut { sequence: "Ctrl+R"; enabled: win.hasPhoto && !win.cropping; onActivated: win.rotatePhoto(true) }
-    Shortcut { sequence: "Ctrl+Shift+R"; enabled: win.hasPhoto && !win.cropping; onActivated: win.rotatePhoto(false) }
-    Shortcut { sequence: "C"; enabled: win.hasPhoto && !backend.busy && !win.cropping && !help.opened && !discard.opened; onActivated: win.startCrop() }
+    Shortcut { sequence: "Ctrl+S"; enabled: win.canEdit && !backend.busy && !win.cropping; onActivated: win.exportPhoto() }
+    Shortcut { sequence: "Space"; enabled: win.canEdit && !win.cropping && !help.opened && !discard.opened; onActivated: win.original = !win.original }
+    Shortcut { sequence: "Ctrl+Z"; enabled: win.canEdit && backend.canUndo && !win.cropping; onActivated: backend.undo() }
+    Shortcut { sequence: "Ctrl+Shift+Z"; enabled: win.canEdit && backend.canRedo && !win.cropping; onActivated: backend.redo() }
+    Shortcut { sequence: "Ctrl+R"; enabled: win.canEdit && !win.cropping; onActivated: win.rotatePhoto(true) }
+    Shortcut { sequence: "Ctrl+Shift+R"; enabled: win.canEdit && !win.cropping; onActivated: win.rotatePhoto(false) }
+    Shortcut { sequence: "C"; enabled: win.canEdit && !backend.busy && !win.cropping && !help.opened && !discard.opened; onActivated: win.startCrop() }
     Shortcut { sequences: ["Return", "Enter"]; enabled: win.cropping && !help.opened && !discard.opened; onActivated: win.applyCrop() }
     Shortcut { sequence: "Escape"; enabled: win.cropping && !help.opened && !discard.opened; onActivated: win.cropping = false }
     Shortcut { sequence: "E"; enabled: !help.opened && !discard.opened; onActivated: effectTabs.currentIndex = 1 - effectTabs.currentIndex }
@@ -145,11 +161,32 @@ ApplicationWindow {
                 Label { text: "Photo Lab"; font.pixelSize: 25; font.weight: Font.DemiBold }
                 Item { Layout.fillWidth: true }
                 ActionButton { text: qsTr("Import"); enabled: win.canImport; onClicked: win.importPhotos() }
+                ActionButton {
+                    id: catalogButton
+                    text: qsTr("Catalog")
+                    visible: backend.catalogEnabled
+                    enabled: !backend.busy && !win.cropping
+                    onClicked: catalogMenu.open()
+                    Menu {
+                        id: catalogMenu
+                        y: catalogButton.height
+                        MenuItem {
+                            text: qsTr("Back up catalog…")
+                            enabled: backend.canBackupCatalog
+                            onTriggered: backend.chooseCatalogBackupDestination()
+                        }
+                        MenuItem {
+                            text: qsTr("Restore catalog…")
+                            enabled: backend.canRestoreCatalog
+                            onTriggered: backend.chooseCatalogBackupSource()
+                        }
+                    }
+                }
                 ActionButton { text: qsTr("Shortcuts"); onClicked: help.open() }
                 ActionButton {
                     text: qsTr("Export")
                     highlighted: true
-                    enabled: win.hasPhoto && !backend.busy && !win.cropping
+                    enabled: win.canEdit && !backend.busy && !win.cropping
                     onClicked: win.exportPhoto()
                 }
             }
@@ -228,6 +265,7 @@ ApplicationWindow {
                                 ActionButton {
                                     Layout.alignment: Qt.AlignHCenter
                                     visible: backend.sourceMissing
+                                    enabled: !backend.catalogTransfer
                                     text: qsTr("Reload original")
                                     onClicked: backend.retrySource()
                                 }
@@ -403,7 +441,7 @@ ApplicationWindow {
                                         to: backend.controlMaximum(adjustment.control)
                                         stepSize: adjustment.control === 0 ? 5 : 1
                                         value: backend.values[adjustment.control]
-                                        enabled: win.hasPhoto && !win.cropping
+                                        enabled: win.canEdit && !win.cropping
                                         Accessible.name: adjustment.modelData
                                         onMoved: {
                                             win.original = false
@@ -424,7 +462,7 @@ ApplicationWindow {
                                     Layout.preferredHeight: 38
                                     horizontalPadding: 3
                                     text: qsTr("Crop")
-                                    enabled: win.hasPhoto && !backend.busy && !win.cropping
+                                    enabled: win.canEdit && !backend.busy && !win.cropping
                                     onClicked: win.startCrop()
                                 }
                                 ActionButton {
@@ -432,7 +470,7 @@ ApplicationWindow {
                                     Layout.preferredHeight: 38
                                     horizontalPadding: 3
                                     text: qsTr("Reset")
-                                    enabled: win.hasPhoto && !win.cropping
+                                    enabled: win.canEdit && !win.cropping
                                     onClicked: backend.reset()
                                 }
                                 ActionButton {
@@ -440,7 +478,7 @@ ApplicationWindow {
                                     Layout.preferredHeight: 38
                                     horizontalPadding: 3
                                     text: qsTr("Rotate left")
-                                    enabled: win.hasPhoto && !win.cropping
+                                    enabled: win.canEdit && !win.cropping
                                     onClicked: win.rotatePhoto(false)
                                 }
                                 ActionButton {
@@ -448,7 +486,7 @@ ApplicationWindow {
                                     Layout.preferredHeight: 38
                                     horizontalPadding: 3
                                     text: qsTr("Rotate right")
-                                    enabled: win.hasPhoto && !win.cropping
+                                    enabled: win.canEdit && !win.cropping
                                     onClicked: win.rotatePhoto(true)
                                 }
                             }
@@ -474,7 +512,7 @@ ApplicationWindow {
                     width: 105
                     height: 77
                     Accessible.name: modelData
-                    enabled: !win.cropping
+                    enabled: !win.cropping && !backend.catalogTransfer
                     onClicked: {
                         backend.select(index)
                         win.original = false
@@ -526,15 +564,30 @@ ApplicationWindow {
 
             Label {
                 Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                textFormat: Text.PlainText
+                visible: !!backend.catalogTransferError
+                text: qsTr("Catalog operation failed. %1").arg(backend.catalogTransferError)
+            }
+
+            Label {
+                Layout.fillWidth: true
                 elide: Text.ElideRight
                 textFormat: Text.PlainText
                 opacity: 0.8
-                visible: text.length > 0 && !backend.catalogLoadError && !backend.catalogSaveError
-                text: win.quitWhenSaved && backend.catalogSaving ? qsTr("Saving the catalog…") : backend.busy ? qsTr("Processing photos…") : win.pickerError || [
+                visible: text.length > 0 && !backend.catalogTransferError &&
+                         (backend.catalogTransfer || (!backend.catalogLoadError && !backend.catalogSaveError))
+                text: backend.catalogTransfer ? qsTr("Working on the catalog…")
+                    : win.quitWhenSaved && backend.catalogSaving ? qsTr("Saving the catalog…")
+                    : backend.busy ? qsTr("Processing photos…") : win.pickerError || [
                     "", qsTr("No new photos to import."), qsTr("Some files could not be opened."),
                     qsTr("Choose a different filename to protect the original."),
                     qsTr("Photo exported."), qsTr("Export failed. Choose a writable JPEG or PNG destination."),
-                    qsTr("The selected photo changed. Open Export again.")
+                    qsTr("The selected photo changed. Open Export again."),
+                    qsTr("Catalog backup saved."),
+                    backend.catalogRecoveryPath
+                        ? qsTr("Catalog restored. The previous catalog is in the recovery folder.")
+                        : qsTr("Catalog restored.")
                 ][win.statusCode]
             }
         }
@@ -584,6 +637,33 @@ ApplicationWindow {
                     Label { text: parent.modelData[1]; color: theme.accent }
                 }
             }
+        }
+    }
+
+    AppDialog {
+        id: restoreDialog
+        objectName: "restoreCatalogDialog"
+        implicitWidth: 400
+        title: qsTr("Restore this catalog backup?")
+        closePolicy: Popup.CloseOnEscape
+        footer: DialogButtonBox {
+            alignment: Qt.AlignRight
+            LayoutMirroring.enabled: win.rightToLeft
+            LayoutMirroring.childrenInherit: true
+            ActionButton {
+                text: qsTr("Restore")
+                enabled: backend.canRestoreCatalog
+                onClicked: {
+                    restoreDialog.close()
+                    backend.restoreCatalogBackup(win.restoreSource)
+                }
+            }
+            ActionButton { text: qsTr("Cancel"); onClicked: restoreDialog.close() }
+        }
+        contentItem: Label {
+            wrapMode: Text.Wrap
+            LayoutMirroring.enabled: win.rightToLeft
+            text: qsTr("This replaces the active library and saved edits. Photo Lab keeps a copy of the previous catalog. Original photos stay in their folders.")
         }
     }
 

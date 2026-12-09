@@ -22,5 +22,13 @@ struct CatalogContents {
     std::shared_ptr<QLockFile> lock;
 };
 
+struct CatalogRestore {
+    CatalogContents catalog;
+    QString recoveryPath;
+    QString error;
+};
+
 CatalogContents loadCatalog(const QString &path);
 QString saveCatalog(const QString &path, const QList<CatalogPhoto> &photos, const QString &selection);
+QString backupCatalog(const QString &path, const QString &destination);
+CatalogRestore restoreCatalog(const QString &path, const QString &source, bool currentReadable);
