@@ -13,6 +13,7 @@ struct CatalogPhoto {
     QString path;
     QSize size;
     Adjustments edits;
+    QString folder;
 };
 
 struct CatalogContents {
