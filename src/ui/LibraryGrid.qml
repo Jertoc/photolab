@@ -349,7 +349,7 @@ Item {
                 enabled: !library.activeSmart
                 Accessible.name: qsTr("Sort photos")
                 model: [qsTr("Library order"), qsTr("Newest imported"), qsTr("Filename"), qsTr("Highest rating")]
-                onActivated: library.applyFilters()
+                onActivated: { library.applyFilters(); library.focusGrid() }
             }
             Button {
                 objectName: "libraryFilterToggle"
@@ -357,7 +357,10 @@ Item {
                 checkable: true
                 checked: library.showFilters
                 highlighted: library.filtersActive
-                onClicked: library.showFilters = checked
+                onClicked: {
+                    library.showFilters = checked
+                    library.focusGrid()
+                }
             }
         }
 
@@ -370,7 +373,7 @@ Item {
                 enabled: !library.activeSmart
                 Accessible.name: qsTr("Minimum rating")
                 model: [qsTr("Any rating"), "★", "★★", "★★★", "★★★★", "★★★★★"]
-                onActivated: library.applyFilters()
+                onActivated: { library.applyFilters(); library.focusGrid() }
             }
             ComboBox {
                 id: flagFilter
@@ -378,7 +381,7 @@ Item {
                 enabled: !library.activeSmart
                 Accessible.name: qsTr("Filter by flag")
                 model: [qsTr("Any flag"), qsTr("Picked"), qsTr("Rejected"), qsTr("Unflagged")]
-                onActivated: library.applyFilters()
+                onActivated: { library.applyFilters(); library.focusGrid() }
             }
             ComboBox {
                 id: labelFilter
@@ -386,7 +389,7 @@ Item {
                 enabled: !library.activeSmart
                 Accessible.name: qsTr("Filter by color label")
                 model: [qsTr("Any label")].concat(colorLabelPicker.model)
-                onActivated: library.applyFilters()
+                onActivated: { library.applyFilters(); library.focusGrid() }
             }
             Button {
                 text: qsTr("Clear filters")
@@ -397,6 +400,7 @@ Item {
                     flagFilter.currentIndex = 0
                     labelFilter.currentIndex = 0
                     library.applyFilters()
+                    library.focusGrid()
                 }
             }
             Button {

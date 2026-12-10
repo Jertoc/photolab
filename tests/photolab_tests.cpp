@@ -2001,6 +2001,19 @@ private slots:
         ratingFilter->setProperty("currentIndex", 4);
         QVERIFY(QMetaObject::invokeMethod(ratingFilter, "activated", Q_ARG(int, 4)));
         QTRY_COMPARE(grid->property("count").toInt(), 1);
+        // Choosing a filter returns focus to the grid, so culling keys keep working.
+        QTRY_VERIFY(grid->hasActiveFocus());
+        // Escape closes an open dropdown and leaves the library showing.
+        auto *sort = item(window->contentItem(), "librarySort");
+        QVERIFY(sort);
+        auto *sortPopup = sort->property("popup").value<QObject *>();
+        QVERIFY(sortPopup && sort->isVisible());
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier,
+                          sort->mapToScene(QPointF(sort->width() / 2, sort->height() / 2)).toPoint());
+        QTRY_VERIFY(sortPopup->property("opened").toBool());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!sortPopup->property("visible").toBool());
+        QVERIFY(window->property("showLibrary").toBool());
 
         picker->setProperty("currentIndex", 0);
         QVERIFY(QMetaObject::invokeMethod(picker, "activated", Q_ARG(int, 0)));
@@ -2118,6 +2131,27 @@ private slots:
         QTRY_VERIFY(!restore->property("visible").toBool());
         QVERIFY(!backend.catalogTransfer());
         QCOMPARE(backend.dimensions(), QSize(10, 16));
+
+        // Editing shortcuts must not reach the photo behind an open dialog.
+        QVERIFY(QDir(dir.path()).mkpath("card"));
+        QVERIFY(photo.save(dir.filePath("card/next.png")));
+        auto *blockingDialog = window->findChild<QObject *>("importSelectionDialog");
+        QVERIFY(blockingDialog);
+        emit picker.importFolderSelected(QUrl::fromLocalFile(dir.filePath("card")));
+        QTRY_VERIFY(blockingDialog->property("opened").toBool());
+        const QString compareText = compare->property("text").toString();
+        const int tabIndex = tabs->property("currentIndex").toInt();
+        QTest::keyClick(window, Qt::Key_Space);
+        QTest::keyClick(window, Qt::Key_C);
+        QTest::keyClick(window, Qt::Key_R, Qt::ControlModifier);
+        QTest::keyClick(window, Qt::Key_E);
+        QCOMPARE(compare->property("text").toString(), compareText);
+        QVERIFY(!window->property("cropping").toBool());
+        QCOMPARE(backend.dimensions(), QSize(10, 16));
+        QCOMPARE(tabs->property("currentIndex").toInt(), tabIndex);
+        QVERIFY(QMetaObject::invokeMethod(blockingDialog, "reject"));
+        QTRY_VERIFY(!blockingDialog->property("visible").toBool());
+        QCOMPARE(backend.photoModel()->rowCount(), 1);
 
         auto *strip = item(window->contentItem(), "filmstrip");
         QVERIFY(strip);
