@@ -244,6 +244,7 @@
   "Not written: the sidecar isn't a regular file.": "Ikke skrevet: sidecar-filen er ikke en almindelig fil.",
   "Not written: the sidecar's name refers to the original photo.": "Ikke skrevet: sidecar-filens navn henviser til selve originalen.",
   "Not written: the sidecar isn't valid XMP, so Photo Lab won't replace it.": "Ikke skrevet: sidecar-filen er ikke gyldig XMP, så Photo Lab erstatter den ikke.",
+  "Not written: the sidecar holds content Photo Lab can't keep safely.": "Ikke skrevet: sidecar-filen indeholder indhold, som Photo Lab ikke kan bevare sikkert.",
   "Not written: the sidecar is larger than 8 MiB.": "Ikke skrevet: sidecar-filen er større end 8 MiB.",
   "The sidecar couldn't be written.": "Sidecar-filen kunne ikke skrives.",
   "Not written: the sidecar is read-only.": "Ikke skrevet: sidecar-filen er skrivebeskyttet."

@@ -244,6 +244,7 @@
   "Not written: the sidecar isn't a regular file.": "لم يُكتب: الملف الجانبي ليس ملفًا عاديًا.",
   "Not written: the sidecar's name refers to the original photo.": "لم يُكتب: اسم الملف الجانبي يشير إلى الصورة الأصلية.",
   "Not written: the sidecar isn't valid XMP, so Photo Lab won't replace it.": "لم يُكتب: الملف الجانبي ليس XMP صالحًا، لذا لن يستبدله Photo Lab.",
+  "Not written: the sidecar holds content Photo Lab can't keep safely.": "لم تتم الكتابة: يحتوي الملف الجانبي على محتوى لا يستطيع Photo Lab الاحتفاظ به بأمان.",
   "Not written: the sidecar is larger than 8 MiB.": "لم يُكتب: الملف الجانبي أكبر من 8 ميبيبايت.",
   "The sidecar couldn't be written.": "تعذرت كتابة الملف الجانبي.",
   "Not written: the sidecar is read-only.": "لم يُكتب: الملف الجانبي للقراءة فقط."

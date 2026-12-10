@@ -116,6 +116,23 @@ QList<UnmergeableSidecar> unmergeableSidecars() {
         // rdf:resource, which Exiv2 writes back as a plain literal.
         {meta + "<rdf:RDF " + rdf + "><rdf:Description rdf:about=\"\" xmlns:f=\"http://f/\">"
                 "<f:a rdf:resource=\"http://example.com/RESOURCE\"/></rdf:Description></rdf:RDF></x:xmpmeta>", lossy},
+        // Managed properties in forms Exiv2 holds as separate keys, which would read as type="Bag" and
+        // write back without the items: a keyword with a qualifier, a keyword with a language, a
+        // creator with a role, and a title item with a qualifier.
+        {meta + "<rdf:RDF " + rdf + "><rdf:Description rdf:about=\"\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" "
+                "xmlns:my=\"http://my/\"><dc:subject><rdf:Bag><rdf:li rdf:parseType=\"Resource\"><rdf:value>Dog</rdf:value>"
+                "<my:q>qual</my:q></rdf:li><rdf:li>Cat</rdf:li></rdf:Bag></dc:subject></rdf:Description></rdf:RDF></x:xmpmeta>",
+         lossy},
+        {meta + "<rdf:RDF " + rdf + "><rdf:Description rdf:about=\"\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\">"
+                "<dc:subject><rdf:Bag><rdf:li xml:lang=\"en\">Dog</rdf:li><rdf:li>Cat</rdf:li></rdf:Bag></dc:subject>"
+                "</rdf:Description></rdf:RDF></x:xmpmeta>", lossy},
+        {meta + "<rdf:RDF " + rdf + "><rdf:Description rdf:about=\"\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" "
+                "xmlns:my=\"http://my/\"><dc:creator><rdf:Seq><rdf:li rdf:parseType=\"Resource\"><rdf:value>Ann</rdf:value>"
+                "<my:role>photographer</my:role></rdf:li></rdf:Seq></dc:creator></rdf:Description></rdf:RDF></x:xmpmeta>",
+         lossy},
+        {meta + "<rdf:RDF " + rdf + "><rdf:Description rdf:about=\"\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\">"
+                "<dc:creator><rdf:Seq><rdf:li xml:lang=\"en\">Ann</rdf:li></rdf:Seq></dc:creator>"
+                "</rdf:Description></rdf:RDF></x:xmpmeta>", lossy},
         // Only the loss guard notices: Exiv2 drops an rdf:datatype qualifier without an error.
         {meta + "<rdf:RDF " + rdf + "><rdf:Description rdf:about=\"\" xmlns:f=\"http://f/\">"
                 "<f:a rdf:datatype=\"http://www.w3.org/2001/XMLSchema#int\">5</f:a></rdf:Description></rdf:RDF>"

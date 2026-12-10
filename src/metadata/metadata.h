@@ -48,6 +48,10 @@ struct SidecarRead {
     // field below the stamp is empty.
     bool readOk = false;
     QString error;
+    // True when the file is well-formed XMP that Photo Lab can't keep safely: Exiv2 would decode it
+    // only in part, or a field Photo Lab manages has a form it can't read and write back exactly,
+    // such as a keyword with a qualifier or a language. readOk is then false.
+    bool unsafe = false;
     // Lowercase hex SHA-256 of the bytes read, their count, and the file's modification time in
     // nanoseconds. Set whenever the bytes were read, even if they didn't parse.
     QString sha256;
@@ -89,6 +93,8 @@ struct SidecarMerge {
     // False when the existing bytes aren't well-formed XMP or Exiv2 failed; error then says why.
     bool ok = false;
     QString error;
+    // True when the refusal is because the result would lose content, as SidecarRead::unsafe.
+    bool unsafe = false;
     // The new sidecar: an XML declaration and an XMP packet without a packet wrapper, UTF-8.
     QByteArray bytes;
 };
@@ -99,5 +105,12 @@ struct SidecarMerge {
 // keywords the catalog would refuse. A field whose value already reads back as fields has it is
 // left exactly as it was; an empty field removes the property; xmp:MetadataDate is set to now.
 // Refuses existing bytes that readSidecar would refuse (not well-formed XMP, or XMP that Exiv2 would
-// decode only in part), so such a sidecar is never overwritten.
+// decode only in part), so such a sidecar is never overwritten. The result is checked before it is
+// returned: everything outside the managed fields is still there, each managed field holds exactly
+// what was intended, and the fields read back as fields.
 SidecarMerge mergeSidecar(const QByteArray &existing, const SidecarFields &fields);
+
+// The rule the catalog compares keywords by (keywordKey in the editor): trimmed, case folded, and in
+// Unicode form C. Repeated here because the metadata module doesn't depend on the editor; a test
+// keeps the two in step.
+QString keywordFold(const QString &keyword);

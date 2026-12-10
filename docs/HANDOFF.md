@@ -120,7 +120,20 @@ More follow-ups from the fourth review:
 - The write runs on the UI thread; move it off if large sidecars or slow folders make it noticeable.
 - `rdf:ID` and `rdf:about` values are dropped by a rewrite (the guard ignores them).
 - A replaced sidecar takes the writer's owner and group, as any rename does.
-- `keywordFold` in `src/metadata` repeats the editor's `keywordKey` rule, since the metadata module doesn't depend on the editor; keep them in step.
+- `keywordFold` in `src/metadata` repeats the editor's `keywordKey` rule, since the metadata module doesn't depend on the editor; an editor test checks they agree on tricky inputs.
+
+The fifth review, of head `92d7a65`, found data loss in the managed properties. A `dc:subject` or `dc:creator` item with a qualifier or an `xml:lang` makes Exiv2 hold the array as separate keys with the text `type="Bag"` at its head. Import seeded that text as a keyword, removing it and writing dropped every keyword, and an added keyword was reported written but never reached the file. The fix:
+- **Managed forms.** On read and merge, each managed property must have its expected Exiv2 type with nothing nested under it, or the file is refused; the reader never takes an array head's `type=...` text as a value.
+- **Checked output.** The second guard no longer skips the managed properties. Each rewritten property must hold exactly the planned statements, the rest must be kept, and the merged file must decode with every read check and read back as the catalog's values.
+- **Lock.** `readSourceMetadata` takes the same lock around `readMetadata`, so a registry reset can't free entries during a worker's decode. Source-metadata reads are now serialized; revisit if import slows.
+- **Reason.** Unsafe refusals are `cantMergeSafely` ("Not written: the sidecar holds content Photo Lab can't keep safely.", en, da, ar), not `malformed`.
+- **Language tags.** `xml:lang` compares without case, and a new title replaces an `X-Default` entry.
+
+Tests cover qualified and `xml:lang` items in `dc:subject` and `dc:creator` (import unreadable with nothing seeded; write, overwrite, and load refused with the file unchanged), merged output reading back as the catalog's values, language-tag case, the new UI message, and `keywordFold` against `keywordKey`. A file rebinding `photoshop` is now refused when a capture time would be written into it.
+
+Follow-ups from the fifth review:
+- The guard ignores whitespace-only differences in values and empty containers (an empty `rdf:Bag` that disappears is not counted as a loss).
+- Exiv2's output can carry a redundant `xmlns:xml` declaration; it is cosmetic.
 
 **Next:** slice 7b, embedding metadata on export ("Include metadata" on by default, Orientation 1, GPS only with "Include location"), after 7a merges.
 

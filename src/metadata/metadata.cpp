@@ -320,9 +320,20 @@ QString captionText(QString text) {
 }
 
 // A language alternative's x-default text, else its first; a plain value's text.
+// Whether value is only the head of an array or struct whose items Exiv2 holds as separate keys,
+// as it does when an item has a qualifier or a language. Its text is then type="Bag" or similar,
+// never a value to read.
+bool isNestedValue(const Exiv2::Value &value) {
+    const auto *xmpValue = dynamic_cast<const Exiv2::XmpValue *>(&value);
+    return xmpValue && value.typeId() == Exiv2::xmpText &&
+           (xmpValue->xmpArrayType() != Exiv2::XmpValue::xaNone || xmpValue->xmpStruct() != Exiv2::XmpValue::xsNone);
+}
+
 QString langAltText(const Exiv2::XmpData &xmp, const char *key) {
     const auto *datum = findXmp(xmp, key);
     if (!datum)
+        return {};
+    if (isNestedValue(datum->value()))
         return {};
     if (const auto *alt = dynamic_cast<const Exiv2::LangAltValue *>(&datum->value())) {
         const auto it = alt->value_.find("x-default");
@@ -339,6 +350,8 @@ QStringList xmpItems(const Exiv2::XmpData &xmp, const char *key) {
     if (!datum)
         return {};
     QStringList items;
+    if (isNestedValue(datum->value()))
+        return {};
     if (const auto *array = dynamic_cast<const Exiv2::XmpArrayValue *>(&datum->value())) {
         for (size_t i = 0; i < array->count(); ++i)
             items.append(cleanText(array->toString(i)));
@@ -355,12 +368,6 @@ bool isKeyword(const QString &name) {
     if (name.isEmpty() || name.size() > MetadataLimits::maxKeywordLength)
         return false;
     return std::none_of(name.cbegin(), name.cend(), [](QChar c) { return c.category() == QChar::Other_Control; });
-}
-
-// The catalog's keyword key (keywordKey in the editor), so keywords compare as the catalog does:
-// trimmed, case folded, and in Unicode form C.
-QString keywordFold(const QString &keyword) {
-    return keyword.trimmed().normalized(QString::NormalizationForm_C).toCaseFolded().normalized(QString::NormalizationForm_C);
 }
 
 const QString &rdfNamespace() {
@@ -447,7 +454,9 @@ bool isXmpDocument(const QByteArray &bytes) {
 // decoding a file binds each prefix it uses to that file's URI, even over a built-in such as crs or
 // photoshop. The binding outlives the call, so a later encode of another file would write its
 // properties under the earlier file's URI. Each decode therefore starts from a cleared registry
-// (Exiv2::XmpProperties::unregisterNs) and holds this lock until its encode is done.
+// (Exiv2::XmpProperties::unregisterNs) and holds this lock until its encode is done. Every other use
+// of the registry, such as decoding the XMP inside a photo, holds it too, so a reset never frees an
+// entry another thread is using.
 std::mutex sidecarMutex;
 
 // The normalized statements of a sidecar's RDF, with how often each appears, for comparing a file
@@ -492,7 +501,9 @@ private:
 
 public:
     static QString entryKey(const QStringList &path, const QString &name, const QString &lang, const QString &value) {
-        return path.join(QChar(0x1e)) + QChar(0x1f) + name + QChar(0x1f) + lang + QChar(0x1f) + value.trimmed();
+        // Language tags are case-insensitive, so X-Default is x-default.
+        return path.join(QChar(0x1e)) + QChar(0x1f) + name + QChar(0x1f) + lang.toLower() + QChar(0x1f) +
+               value.trimmed();
     }
 
 private:
@@ -666,15 +677,14 @@ bool keepsEveryStatement(const RdfStatements &original, const RdfStatements &out
     return true;
 }
 
-// The properties a merge may change; every other statement must survive it.
-const QSet<QString> &managedProperties() {
-    static const QSet<QString> names{
-        "{http://purl.org/dc/elements/1.1/}title",       "{http://purl.org/dc/elements/1.1/}description",
-        "{http://purl.org/dc/elements/1.1/}rights",      "{http://purl.org/dc/elements/1.1/}creator",
-        "{http://purl.org/dc/elements/1.1/}subject",     "{http://ns.adobe.com/exif/1.0/}DateTimeOriginal",
-        "{http://ns.adobe.com/photoshop/1.0/}DateCreated", "{http://ns.adobe.com/xap/1.0/}MetadataDate",
-    };
-    return names;
+// The statements of output whose path starts at property, with how often each appears.
+QHash<QString, int> statementsOf(const RdfStatements &statements, const QString &property) {
+    QHash<QString, int> found;
+    for (auto it = statements.entries.cbegin(); it != statements.entries.cend(); ++it) {
+        if (statements.topProperty.value(it.key()) == property)
+            found.insert(it.key(), it.value());
+    }
+    return found;
 }
 
 QString encodePacket(const Exiv2::XmpData &xmp, bool *ok) {
@@ -682,6 +692,43 @@ QString encodePacket(const Exiv2::XmpData &xmp, bool *ok) {
     *ok = Exiv2::XmpParser::encode(packet, xmp, Exiv2::XmpParser::omitPacketWrapper |
                                                      Exiv2::XmpParser::useCompactFormat) == 0;
     return QString::fromStdString(packet);
+}
+
+// The Exiv2 forms Photo Lab reads and writes for the properties it manages. A file holding one in
+// another form, or with anything nested under it (an item with a qualifier or a language, a
+// qualifier on the property), can't be merged exactly, so it is refused.
+QString managedFormError(const Exiv2::XmpData &xmp) {
+    struct Form {
+        const char *key;
+        std::initializer_list<Exiv2::TypeId> types;
+    };
+    static const Form forms[] = {
+        {"Xmp.dc.title", {Exiv2::langAlt}},
+        {"Xmp.dc.description", {Exiv2::langAlt}},
+        {"Xmp.dc.rights", {Exiv2::langAlt}},
+        {"Xmp.dc.creator", {Exiv2::xmpSeq, Exiv2::xmpBag}},
+        {"Xmp.dc.subject", {Exiv2::xmpBag, Exiv2::xmpSeq}},
+        {"Xmp.exif.DateTimeOriginal", {Exiv2::xmpText}},
+        {"Xmp.photoshop.DateCreated", {Exiv2::xmpText}},
+        {"Xmp.xmp.MetadataDate", {Exiv2::xmpText}},
+        {"Xmp.lr.hierarchicalSubject", {Exiv2::xmpBag, Exiv2::xmpSeq}},
+    };
+    for (const auto &datum : xmp) {
+        const std::string key = datum.key();
+        for (const auto &form : forms) {
+            const std::string name = form.key;
+            if (key == name) {
+                const auto type = datum.typeId();
+                if (std::find(form.types.begin(), form.types.end(), type) == form.types.end() ||
+                    isNestedValue(datum.value()))
+                    return QStringLiteral("%1 has a form Photo Lab can't keep.").arg(QString::fromStdString(name));
+            } else if (key.size() > name.size() && key.compare(0, name.size(), name) == 0 &&
+                       (key[name.size()] == '[' || key[name.size()] == '/')) {
+                return QStringLiteral("%1 has a form Photo Lab can't keep.").arg(QString::fromStdString(name));
+            }
+        }
+    }
+    return {};
 }
 
 const QString &unsafeError() {
@@ -694,18 +741,27 @@ const QString &unsafeError() {
 // empty string, or why not. The caller holds sidecarMutex. The loss guard re-encodes the decoded XMP
 // unchanged and requires every statement of the file to be in that encoding, under the same
 // namespace URIs and in the same structure.
-QString decodeSidecar(const QByteArray &bytes, Exiv2::XmpData &xmp, RdfStatements *statements = nullptr) {
+// The managed properties must also be in the forms Photo Lab reads and writes exactly; when unsafe is
+// given it is set for a refusal of well-formed XMP.
+QString decodeSidecar(const QByteArray &bytes, Exiv2::XmpData &xmp, RdfStatements *statements = nullptr,
+                      bool *unsafe = nullptr) {
     if (bytes.trimmed().isEmpty() || !isXmpDocument(bytes))
         return QStringLiteral("The sidecar is not well-formed XMP.");
     // Start from Exiv2's built-in namespaces, not the bindings of the last file decoded.
     Exiv2::XmpProperties::unregisterNs();
     if (Exiv2::XmpParser::decode(xmp, bytes.toStdString()) != 0)
         return QStringLiteral("The sidecar is not well-formed XMP.");
+    if (unsafe)
+        *unsafe = true;
+    if (!managedFormError(xmp).isEmpty())
+        return unsafeError();
     const RdfStatements original = RdfWalker(bytes).walk();
     bool encoded = false;
     const QString packet = encodePacket(xmp, &encoded);
     if (!encoded || !keepsEveryStatement(original, RdfWalker(packet.toUtf8()).walk()))
         return unsafeError();
+    if (unsafe)
+        *unsafe = false;
     if (statements)
         *statements = original;
     return {};
@@ -822,6 +878,8 @@ SourceMetadata readSourceMetadata(const QString &path) {
             result.error = QStringLiteral("Exiv2 could not open the file.");
             return result;
         }
+        // Decoding the photo's XMP uses Exiv2's namespace registry, which a sidecar read resets.
+        std::lock_guard<std::mutex> lock(sidecarMutex);
         image->readMetadata();
         result.readOk = true;
         readFields(image->exifData(), image->xmpData(), result);
@@ -901,7 +959,7 @@ SidecarRead readSidecar(const QString &path, QByteArray *bytesRead) {
         Exiv2::XmpData xmp;
         // A sidecar Photo Lab couldn't merge into without loss isn't read either, so import never
         // records its stamp and a write never replaces it.
-        result.error = decodeSidecar(bytes, xmp);
+        result.error = decodeSidecar(bytes, xmp, nullptr, &result.unsafe);
         if (result.error.isEmpty()) {
             result.readOk = true;
             readSidecarFields(xmp, result);
@@ -915,6 +973,7 @@ SidecarRead readSidecar(const QString &path, QByteArray *bytesRead) {
         // A file that didn't parse gives no fields, only its stamp.
         SidecarRead failed;
         failed.error = result.error;
+        failed.unsafe = result.unsafe;
         failed.sha256 = result.sha256;
         failed.size = result.size;
         failed.mtimeNs = result.mtimeNs;
@@ -947,8 +1006,13 @@ void setLangAlt(Exiv2::XmpData &xmp, const char *key, const QString &text) {
     }
     Exiv2::LangAltValue alt;
     if (const auto *datum = findXmp(xmp, key)) {
-        if (const auto *old = dynamic_cast<const Exiv2::LangAltValue *>(&datum->value()))
-            alt.value_ = old->value_;
+        if (const auto *old = dynamic_cast<const Exiv2::LangAltValue *>(&datum->value())) {
+            // Language tags ignore case, so an X-Default is the default being replaced.
+            for (const auto &[lang, value] : old->value_) {
+                if (QString::fromStdString(lang).compare(QLatin1String("x-default"), Qt::CaseInsensitive) != 0)
+                    alt.value_[lang] = value;
+            }
+        }
     }
     alt.value_["x-default"] = text.toStdString();
     setProperty(xmp, key, alt);
@@ -998,27 +1062,82 @@ QStringList pruneHierarchy(Exiv2::XmpData &xmp, const QSet<QString> &removed) {
     return pruned;
 }
 
-// Merges fields into xmp. Returns the lr:hierarchicalSubject entries removed with their keywords.
-QStringList mergeFields(Exiv2::XmpData &xmp, const SidecarFields &fields) {
+const QString dcNamespace = QStringLiteral("http://purl.org/dc/elements/1.1/");
+
+QString expandedName(const QString &uri, const char *local) {
+    return QLatin1Char('{') + uri + QLatin1Char('}') + QLatin1String(local);
+}
+
+// What a merge changed, so its output can be checked against what was intended.
+struct MergePlan {
+    // The lr:hierarchicalSubject entries removed with their keywords, as written.
     QStringList pruned;
+    // The managed properties the merge rewrote, by expanded name, with exactly the statements each
+    // must have in the output. A rewritten language alternative named in otherLanguages also keeps
+    // the original's statements in other languages.
+    QHash<QString, QHash<QString, int>> rewritten;
+    QSet<QString> otherLanguages;
+    // The names the creator field splits into, as written.
+    QStringList creatorNames;
+    // The capture time written to both date properties, or empty when they were left alone.
+    QString capturedAt;
+};
+
+// The reader joins dc:creator with "; ", so a joined value splits back into its names.
+QStringList creatorNames(const QString &creator) {
+    QStringList names;
+    for (const auto &name : creator.split(QStringLiteral("; "))) {
+        if (!name.trimmed().isEmpty())
+            names.append(name.trimmed());
+    }
+    return names;
+}
+
+void planLangAlt(MergePlan &plan, const QString &property, const QString &text) {
+    auto &statements = plan.rewritten[property];
+    if (!text.isEmpty()) {
+        ++statements[RdfWalker::entryKey({property}, QStringLiteral("Alt[]"), QStringLiteral("x-default"), text)];
+        plan.otherLanguages.insert(property);
+    }
+}
+
+void planArray(MergePlan &plan, const QString &property, Exiv2::TypeId type, const QStringList &items) {
+    auto &statements = plan.rewritten[property];
+    for (int i = 0; i < items.size(); ++i) {
+        const QString kind = type == Exiv2::xmpSeq ? QStringLiteral("Seq[%1]").arg(i + 1) : QStringLiteral("Bag[]");
+        ++statements[RdfWalker::entryKey({property}, kind, {}, items[i])];
+    }
+}
+
+void planText(MergePlan &plan, const QString &property, const QString &value) {
+    ++plan.rewritten[property][RdfWalker::entryKey({}, property, {}, value)];
+}
+
+// Merges fields into xmp and returns what it changed.
+MergePlan mergeFields(Exiv2::XmpData &xmp, const SidecarFields &fields) {
+    MergePlan plan;
     // Each field is compared with what readSidecar reads, so an unchanged one keeps its exact form
     // in the file: its other languages, a creator list, or the date property it came from.
     SidecarRead current;
     readSidecarFields(xmp, current);
-    if (current.title != fields.title)
-        setLangAlt(xmp, "Xmp.dc.title", fields.title);
-    if (current.caption != fields.caption)
-        setLangAlt(xmp, "Xmp.dc.description", fields.caption);
-    if (current.copyright != fields.copyright)
-        setLangAlt(xmp, "Xmp.dc.rights", fields.copyright);
-    if (current.creator != fields.creator) {
-        // The reader joins dc:creator with "; ", so a joined value splits back into its names.
-        QStringList names;
-        for (const auto &name : fields.creator.split(QStringLiteral("; "))) {
-            if (!name.trimmed().isEmpty())
-                names.append(name.trimmed());
+    const struct {
+        const char *key, *local;
+        const QString &now, &wanted;
+    } langAlts[] = {
+        {"Xmp.dc.title", "title", current.title, fields.title},
+        {"Xmp.dc.description", "description", current.caption, fields.caption},
+        {"Xmp.dc.rights", "rights", current.copyright, fields.copyright},
+    };
+    for (const auto &field : langAlts) {
+        if (field.now != field.wanted) {
+            setLangAlt(xmp, field.key, field.wanted);
+            planLangAlt(plan, expandedName(dcNamespace, field.local), field.wanted);
         }
-        setArray(xmp, "Xmp.dc.creator", Exiv2::xmpSeq, names);
+    }
+    if (current.creator != fields.creator) {
+        plan.creatorNames = creatorNames(fields.creator);
+        setArray(xmp, "Xmp.dc.creator", Exiv2::xmpSeq, plan.creatorNames);
+        planArray(plan, expandedName(dcNamespace, "creator"), Exiv2::xmpSeq, plan.creatorNames);
     }
     const QSet<QString> currentKeywords(current.keywords.cbegin(), current.keywords.cend());
     const QSet<QString> newKeywords(fields.keywords.cbegin(), fields.keywords.cend());
@@ -1033,6 +1152,7 @@ QStringList mergeFields(Exiv2::XmpData &xmp, const SidecarFields &fields) {
             }
         });
         setArray(xmp, "Xmp.dc.subject", Exiv2::xmpBag, items);
+        planArray(plan, expandedName(dcNamespace, "subject"), Exiv2::xmpBag, items);
         // A keyword the file has and the catalog no longer does was removed in Photo Lab, so it
         // leaves Lightroom's hierarchy too, or Lightroom would bring it back.
         QSet<QString> kept;
@@ -1043,7 +1163,7 @@ QStringList mergeFields(Exiv2::XmpData &xmp, const SidecarFields &fields) {
             if (!kept.contains(keywordFold(keyword)))
                 removed.insert(keywordFold(keyword));
         }
-        pruned = pruneHierarchy(xmp, removed);
+        plan.pruned = pruneHierarchy(xmp, removed);
     }
     if (!fields.capturedAt.isEmpty()) {
         const QString currentDate =
@@ -1052,12 +1172,67 @@ QStringList mergeFields(Exiv2::XmpData &xmp, const SidecarFields &fields) {
             // The first date the reader tries, and the IPTC date other apps show.
             xmp["Xmp.exif.DateTimeOriginal"] = fields.capturedAt.toStdString();
             xmp["Xmp.photoshop.DateCreated"] = fields.capturedAt.toStdString();
+            plan.capturedAt = fields.capturedAt;
+            planText(plan, QStringLiteral("{http://ns.adobe.com/exif/1.0/}DateTimeOriginal"), fields.capturedAt);
+            planText(plan, QStringLiteral("{http://ns.adobe.com/photoshop/1.0/}DateCreated"), fields.capturedAt);
         }
     }
     // Lightroom and others compare this to decide which copy of the metadata is newer.
     const QDateTime now = QDateTime::currentDateTime();
-    xmp["Xmp.xmp.MetadataDate"] = now.toOffsetFromUtc(now.offsetFromUtc()).toString(Qt::ISODate).toStdString();
-    return pruned;
+    const QString metadataDate = now.toOffsetFromUtc(now.offsetFromUtc()).toString(Qt::ISODate);
+    xmp["Xmp.xmp.MetadataDate"] = metadataDate.toStdString();
+    planText(plan, QStringLiteral("{http://ns.adobe.com/xap/1.0/}MetadataDate"), metadataDate);
+    return plan;
+}
+
+// Whether merged holds exactly what plan intended, given the original file's statements: everything
+// outside the rewritten properties is kept (less the pruned hierarchy entries), and each rewritten
+// property has exactly its planned statements.
+bool followsPlan(const RdfStatements &original, const RdfStatements &merged, const MergePlan &plan) {
+    QHash<QString, int> removed;
+    const QString hierarchy = QStringLiteral("{http://ns.adobe.com/lightroom/1.0/}hierarchicalSubject");
+    for (const auto &entry : plan.pruned) {
+        for (const QString &kind : {QStringLiteral("Bag[]"), QStringLiteral("Alt[]")})
+            ++removed[RdfWalker::entryKey({hierarchy}, kind, {}, entry)];
+    }
+    const QSet<QString> rewritten(plan.rewritten.keyBegin(), plan.rewritten.keyEnd());
+    if (!keepsEveryStatement(original, merged, rewritten, removed))
+        return false;
+    for (auto it = plan.rewritten.cbegin(); it != plan.rewritten.cend(); ++it) {
+        QHash<QString, int> expected = it.value();
+        if (plan.otherLanguages.contains(it.key())) {
+            const auto kept = statementsOf(original, it.key());
+            for (auto entry = kept.cbegin(); entry != kept.cend(); ++entry) {
+                if (entry.key().section(QChar(0x1f), 2, 2) != QLatin1String("x-default"))
+                    expected[entry.key()] += entry.value();
+            }
+        }
+        if (statementsOf(merged, it.key()) != expected)
+            return false;
+    }
+    return true;
+}
+
+// Whether the fields of a merged sidecar, decoded again into back, read as the fields written.
+bool readsBackAs(const Exiv2::XmpData &back, const SidecarFields &fields, const MergePlan &plan) {
+    SidecarRead read;
+    readSidecarFields(back, read);
+    if (read.title != fields.title || read.caption != fields.caption || read.copyright != fields.copyright)
+        return false;
+    if (read.creator != fields.creator && read.creator != plan.creatorNames.join(QStringLiteral("; ")))
+        return false;
+    const QSet<QString> readKeywords(read.keywords.cbegin(), read.keywords.cend());
+    const QSet<QString> keywords(fields.keywords.cbegin(), fields.keywords.cend());
+    if (readKeywords != keywords || read.keywords.size() != fields.keywords.size())
+        return false;
+    if (!plan.capturedAt.isEmpty()) {
+        for (const char *key : {"Xmp.exif.DateTimeOriginal", "Xmp.photoshop.DateCreated"}) {
+            const auto *datum = findXmp(back, key);
+            if (!datum || QString::fromStdString(datum->toString()) != plan.capturedAt)
+                return false;
+        }
+    }
+    return true;
 }
 } // namespace
 
@@ -1071,11 +1246,11 @@ SidecarMerge mergeSidecar(const QByteArray &existing, const SidecarFields &field
         Exiv2::XmpData xmp;
         RdfStatements original;
         if (!existing.isEmpty()) {
-            result.error = decodeSidecar(existing, xmp, &original);
+            result.error = decodeSidecar(existing, xmp, &original, &result.unsafe);
             if (!result.error.isEmpty())
                 return result;
         }
-        const QStringList pruned = mergeFields(xmp, fields);
+        const MergePlan plan = mergeFields(xmp, fields);
         std::string packet;
         if (Exiv2::XmpParser::encode(packet, xmp,
                                      Exiv2::XmpParser::omitPacketWrapper | Exiv2::XmpParser::useCompactFormat) != 0 ||
@@ -1084,18 +1259,15 @@ SidecarMerge mergeSidecar(const QByteArray &existing, const SidecarFields &field
             return result;
         }
         const QByteArray encoded(packet.data(), qsizetype(packet.size()));
-        // The final check: everything in the file besides the fields Photo Lab manages is in the
-        // merged packet, under the same namespaces and in the same structure.
-        // The pruned hierarchy entries are the only other statements that may go.
-        QHash<QString, int> removed;
-        for (const auto &entry : pruned) {
-            const QString property = QStringLiteral("{http://ns.adobe.com/lightroom/1.0/}hierarchicalSubject");
-            for (const QString &kind : {QStringLiteral("Bag[]"), QStringLiteral("Alt[]")})
-                ++removed[RdfWalker::entryKey({property}, kind, {}, entry)];
-        }
-        if (!existing.isEmpty() &&
-            !keepsEveryStatement(original, RdfWalker(encoded).walk(), managedProperties(), removed)) {
+        // The final checks. The merged packet holds everything in the file besides what the merge
+        // meant to change, under the same namespaces and in the same structure, and each property it
+        // rewrote holds exactly what was meant. Decoded again, it passes every check a read makes and
+        // its fields read as the ones written, so a write never reports values that aren't there.
+        Exiv2::XmpData back;
+        if (!followsPlan(original, RdfWalker(encoded).walk(), plan) || !decodeSidecar(encoded, back).isEmpty() ||
+            !readsBackAs(back, fields, plan)) {
             result.error = unsafeError();
+            result.unsafe = true;
             return result;
         }
         result.bytes = QByteArrayLiteral("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n") + encoded;
@@ -1108,4 +1280,8 @@ SidecarMerge mergeSidecar(const QByteArray &existing, const SidecarFields &field
         result.error = QStringLiteral("Could not merge the sidecar.");
     }
     return result;
+}
+
+QString keywordFold(const QString &keyword) {
+    return keyword.trimmed().normalized(QString::NormalizationForm_C).toCaseFolded().normalized(QString::NormalizationForm_C);
 }

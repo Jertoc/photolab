@@ -719,11 +719,75 @@ private slots:
             QCOMPARE(read.error, sidecars[i].error);
             QVERIFY(read.title.isEmpty() && read.keywords.isEmpty());
             QCOMPARE(read.sha256.size(), 64);
+            const bool unsafe = sidecars[i].error.contains("merged safely");
+            QCOMPARE(read.unsafe, unsafe);
             const auto merged = mergeSidecar(sidecars[i].bytes, fields);
             QVERIFY2(!merged.ok, sidecars[i].bytes.constData());
             QCOMPARE(merged.error, sidecars[i].error);
+            QCOMPARE(merged.unsafe, unsafe);
             QVERIFY(merged.bytes.isEmpty());
         }
+    }
+
+    void mergedSidecarsReadBackAsTheFieldsWritten() {
+        // Every field a write reports is in the file it wrote: merged into each realistic sidecar and
+        // into an empty one, the result reads back as exactly the catalog's values.
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        SidecarFields fields;
+        fields.title = "Havn ved skumring";
+        fields.caption = "First line\nSecond line";
+        fields.creator = "Ann Example; Bo Eksempel";
+        fields.copyright = "© 2024 Ann Example";
+        fields.keywords = {"Sea", "Ærø", "Straße"};
+        fields.capturedAt = "2024-06-15T14:30:45+02:00";
+        auto sidecars = realisticSidecars();
+        sidecars.prepend(QByteArray());
+        for (int i = 0; i < sidecars.size(); ++i) {
+            const auto merged = mergeSidecar(sidecars[i], fields);
+            QVERIFY2(merged.ok, qPrintable(QString::number(i) + ": " + merged.error));
+            const QString path = dir.filePath(QString("back-%1.xmp").arg(i));
+            QFile file(path);
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            file.write(merged.bytes);
+            file.close();
+            const auto read = readSidecar(path);
+            QVERIFY2(read.readOk, qPrintable(read.error));
+            QCOMPARE(read.title, fields.title);
+            QCOMPARE(read.caption, fields.caption);
+            QCOMPARE(read.creator, fields.creator);
+            QCOMPARE(read.copyright, fields.copyright);
+            QCOMPARE(QSet<QString>(read.keywords.cbegin(), read.keywords.cend()),
+                     QSet<QString>(fields.keywords.cbegin(), fields.keywords.cend()));
+            QCOMPARE(read.capturedAt, QString("2024-06-15T14:30:45"));
+            QCOMPARE(read.utcOffsetMinutes, std::optional<int>(120));
+        }
+    }
+
+    void languageTagsCompareWithoutCase() {
+        // xml:lang is case-insensitive: X-Default and EN-US are kept, not refused, and a new title
+        // replaces the X-Default text while keeping EN-US.
+        const QByteArray sidecar =
+            "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">"
+            "<rdf:Description rdf:about=\"\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\">"
+            "<dc:title><rdf:Alt><rdf:li xml:lang=\"X-Default\">Harbour</rdf:li><rdf:li xml:lang=\"EN-US\">Harbor</rdf:li>"
+            "</rdf:Alt></dc:title></rdf:Description></rdf:RDF></x:xmpmeta>";
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath("lang.xmp");
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write(sidecar);
+        file.close();
+        const auto read = readSidecar(path);
+        QVERIFY2(read.readOk, qPrintable(read.error));
+        QCOMPARE(read.title, QString("Harbour"));
+        SidecarFields fields;
+        fields.title = "Quay";
+        const auto merged = mergeSidecar(sidecar, fields);
+        QVERIFY2(merged.ok, qPrintable(merged.error));
+        QVERIFY(merged.bytes.contains(">Quay<") && merged.bytes.contains(">Harbor<"));
+        QVERIFY(!merged.bytes.contains(">Harbour<"));
     }
 
     void readsAndMergesRealisticSidecars() {
@@ -856,8 +920,13 @@ private slots:
         SidecarFields fields;
         fields.title = "Photo Lab";
         fields.keywords = {"Sea"};
-        fields.capturedAt = "2024-06-15T14:30:45";
         QVERIFY(mergeSidecar(namespacePoisoningSidecar(), fields).ok);
+        // In that file the photoshop prefix names another namespace, so a capture time written there
+        // would land under the wrong URI: the merge refuses it instead.
+        fields.capturedAt = "2024-06-15T14:30:45";
+        const auto rebound = mergeSidecar(namespacePoisoningSidecar(), fields);
+        QVERIFY(!rebound.ok);
+        QVERIFY(rebound.unsafe);
 
         const QByteArray lightroom = realisticSidecars().first();
         const auto merged = mergeSidecar(lightroom, fields);
