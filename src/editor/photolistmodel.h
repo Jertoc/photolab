@@ -48,6 +48,12 @@ public:
     QString folder() const { return m_folder; }
     void setFolder(const QString &folder);
     void setAlbumPaths(bool active, const QStringList &paths);
+    struct StackDisplay {
+        QStringList paths;
+        bool expanded;
+    };
+    void setStacks(const QList<StackDisplay> &stacks);
+    const LibraryFilter &libraryFilter() const { return m_filter; }
     Q_INVOKABLE void setLibraryFilter(const QString &search, int minimumRating, int flag, int label, int order);
     Q_INVOKABLE int rowForPath(const QString &path) const;
     Q_INVOKABLE QString pathAt(int row) const;
@@ -66,10 +72,13 @@ private:
     bool m_albumActive = false;
     QHash<QString, qsizetype> m_albumRanks;
     QString m_folder;
-    QString m_search;
-    int m_minimumRating = 0;
-    int m_flag = 2;
-    int m_label = -1;
-    enum SortOrder { LibraryOrder, NewestFirst, NameAscending, RatingDescending };
-    SortOrder m_order = LibraryOrder;
+    LibraryFilter m_filter;
+    struct StackPosition {
+        QString head;
+        qsizetype offset;
+        bool hidden;
+    };
+    QHash<QString, StackPosition> m_stacks;
+    bool groupsStacks() const;
+    void updateSort();
 };

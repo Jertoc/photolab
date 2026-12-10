@@ -27,10 +27,28 @@ struct CatalogPhoto {
 
 inline const QString QuickCollectionId = QStringLiteral("quick-collection");
 
+struct LibraryFilter {
+    enum Order { LibraryOrder, NewestFirst, NameAscending, RatingDescending };
+
+    QString search;
+    int minimumRating = 0;
+    int flag = 2;
+    int label = -1;
+    int order = LibraryOrder;
+
+    bool isValid() const {
+        return minimumRating >= 0 && minimumRating <= 5 && flag >= -1 && flag <= 2 &&
+               label >= -1 && label <= 5 && order >= LibraryOrder && order <= RatingDescending;
+    }
+};
+
 struct CatalogAlbum {
+    enum Kind { Manual, Smart, Stack };
     QString id;
     QString name;
     QStringList photoIds;
+    Kind kind = Manual;
+    LibraryFilter filter{};
 };
 
 struct CatalogContents {

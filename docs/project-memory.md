@@ -17,6 +17,8 @@ Read this before planning a change. Keep durable decisions here and use GitHub I
 
 - Manual albums and the Quick Collection store ordered references to stable catalog photo IDs. A photo can belong to multiple albums, and removing a membership leaves the photo and its other memberships in the catalog.
 
+- Stack membership is independent of manual albums and uses ordered photo IDs. Expanded stack state is session-local. Smart collections persist validated filter rules and reevaluate against the current library metadata.
+
 ## After a merge
 
 Add or update a decision when the change affects future work. Record the decision, any consequence a future contributor needs to know, and a link to the merged PR. Keep feature progress and completion in the linked issue.

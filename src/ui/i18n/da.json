@@ -1,4 +1,11 @@
 {
+  "Smart: %1": "Smart: %1",
+  "Save smart collection": "Gem smart samling",
+  "Collection name": "Samlingens navn",
+  "Stack marked photos": "Stabl markerede fotos",
+  "Collapse stack (%1)": "Fold stak sammen (%1)",
+  "Expand stack (%1)": "Fold stak ud (%1)",
+  "Unstack photos": "Opløs fotostak",
   "Search filenames": "Søg i filnavne",
   "Sort photos": "Sortér fotos",
   "Library order": "Biblioteksrækkefølge",
