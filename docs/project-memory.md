@@ -27,6 +27,8 @@ Read this before planning a change. Keep durable decisions here and use GitHub I
 
 - Offline originals: cached 512 px previews and SHA-256 source fingerprints live in `<catalog>.previews` (128 MiB cap). Eviction keeps the fingerprint. A source whose bytes no longer match is offline, and relinking requires a matching fingerprint. When a file at the saved path decodes at the same size but its bytes changed, for example after a metadata edit in another app, Photo Lab offers "Use the changed file". Only on that confirmation does it record the new fingerprint, keeping the photo ID and edits. Files of a different size are never offered. The maintainer chose this rule on December 10, 2026. [PR #59](https://github.com/Jertoc/photolab/pull/59), [PR #60](https://github.com/Jertoc/photolab/pull/60)
 
+- Fingerprint checks skip re-hashing an original while its size, modification time in nanoseconds, device, and inode all equal the values recorded at its last successful verification. Any difference triggers a full SHA-256 check, and only a match records the new values. A tool that rewrites a file but restores its exact size and timestamp goes undetected until the next full check. The stamp persists in a `.verified` file beside the preview record, so records without one still load and need one full hash. The maintainer approved this rule on December 10, 2026, in issue #85.
+
 - `bin/finish-pr` merges only a head that contains the reviewed `main`, so the tree CI tested is the tree that merges. When `main` moves, update the branch, rerun CI, and review again. [PR #66](https://github.com/Jertoc/photolab/pull/66)
 
 ## After a merge

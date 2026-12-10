@@ -27,25 +27,31 @@ namespace {
 const QSize previewBounds(1280, 1280);
 const QSize thumbnailBounds(136, 88);
 
-QByteArray importFingerprint(const QFileInfo &info, const std::function<bool()> &cancelled) {
-    QFile file(info.filePath());
-    if (!file.open(QIODevice::ReadOnly) || file.size() != info.size())
-        return {};
-    const auto hash = hashImportFile(file, cancelled);
-    return sameFileVersion(info, QFileInfo(file.fileName())) ? hash : QByteArray{};
-}
-
 QImage resizedPreview(const QImage &image, const QSize &bounds) {
     if (image.width() <= bounds.width() && image.height() <= bounds.height())
         return image;
     return image.scaled(bounds, Qt::KeepAspectRatio, Qt::SmoothTransformation);
 }
+
+// Saves the offline preview and records the stamp of the bytes the fingerprint came from.
+void saveVerifiedOriginal(const QString &catalog, const QString &id, const Fingerprint &fingerprint,
+                          const QImage &image) {
+    saveOfflinePreview(catalog, id, {fingerprint.digest, resizedPreview(image, QSize(512, 512))});
+    recordVerifiedOriginal(catalog, id, fingerprint);
+}
+
 void cacheOriginal(const QString &catalog, const QString &id, const QFileInfo &source, const QImage &image) {
     if (catalog.isEmpty() || id.isEmpty() || !sameFileVersion(source, QFileInfo(source.filePath())))
         return;
-    const auto digest = importFingerprint(source, [] { return false; });
-    if (!digest.isEmpty())
-        saveOfflinePreview(catalog, id, {digest, resizedPreview(image, QSize(512, 512))});
+    const auto fingerprint = fingerprintFile(source, [] { return false; });
+    if (!fingerprint.digest.isEmpty())
+        saveVerifiedOriginal(catalog, id, fingerprint, image);
+}
+
+// Whether the photo's file still matches its saved fingerprint. See fingerprintcache.h.
+bool sourceMatches(const QString &catalog, const QString &id, const OfflinePreview &cached,
+                   const QFileInfo &source) {
+    return originalMatches(catalog, id, cached.fingerprint, cached.verified, source);
 }
 
 }
@@ -295,11 +301,14 @@ void Backend::loadSelectedPreview() {
         source.stat();
         const QImage image = readPhoto(path);
         const auto cached = readOfflinePreview(catalog, id);
-        const bool matches = cached.fingerprint.isEmpty() ||
-                             cached.fingerprint == importFingerprint(source, [] { return false; });
+        const bool matches = sourceMatches(catalog, id, cached, source);
         if (image.size() == expectedSize && matches && sameFileVersion(source, QFileInfo(path))) {
             if (cached.image.isNull()) {
-                cacheOriginal(catalog, id, source, image);
+                // A verified fingerprint is reused for an evicted preview instead of hashing again.
+                if (cached.fingerprint.isEmpty())
+                    cacheOriginal(catalog, id, source, image);
+                else
+                    saveOfflinePreview(catalog, id, {cached.fingerprint, resizedPreview(image, QSize(512, 512))});
                 pruneOfflinePreviews(catalog);
             }
             return Preview{resizedPreview(image, previewBounds), false};
@@ -373,8 +382,7 @@ void Backend::loadNextThumbnail() {
         source.stat();
         const QImage image = readPhoto(path);
         const auto cached = readOfflinePreview(catalog, id);
-        const bool matches = cached.fingerprint.isEmpty() ||
-                             cached.fingerprint == importFingerprint(source, [] { return false; });
+        const bool matches = sourceMatches(catalog, id, cached, source);
         if (image.size() == expectedSize && matches && sameFileVersion(source, QFileInfo(path)))
             return resizedPreview(image, thumbnailBounds);
         return resizedPreview(cached.image, thumbnailBounds);
@@ -428,11 +436,11 @@ void Backend::acceptChangedSource() {
         const QImage image = readPhoto(photo.path);
         if (image.isNull() || image.size() != photo.size)
             return Accepted{tr("The changed file could not be read or no longer matches this photo's size."), {}};
-        const auto digest = importFingerprint(source, [] { return false; });
-        if (digest.isEmpty() || !sameFileVersion(source, QFileInfo(photo.path)))
+        const auto fingerprint = fingerprintFile(source, [] { return false; });
+        if (fingerprint.digest.isEmpty() || !sameFileVersion(source, QFileInfo(photo.path)))
             return Accepted{tr("The replacement could not be read or changed during verification."), {}};
-        saveOfflinePreview(catalog, photo.id, {digest, resizedPreview(image, QSize(512, 512))});
-        if (readOfflinePreview(catalog, photo.id).fingerprint != digest)
+        saveVerifiedOriginal(catalog, photo.id, fingerprint, image);
+        if (readOfflinePreview(catalog, photo.id).fingerprint != fingerprint.digest)
             return Accepted{tr("The changed file could not be recorded. Try again."), {}};
         return Accepted{{}, resizedPreview(image, previewBounds)};
     }));
@@ -503,8 +511,8 @@ void Backend::relinkOriginal(const QUrl &url) {
             return Relink{tr("This original has no cached fingerprint. Restore it to its saved location."), {}};
         QFileInfo source(target);
         source.stat();
-        const auto digest = importFingerprint(source, [] { return false; });
-        if (expected.fingerprint != digest)
+        // A match records the new file's stamp, so it opens without another hash once relinked.
+        if (!sourceMatches(catalog, photo.id, expected, source))
             return Relink{tr("This file does not match the original."), {}};
         const QImage image = readPhoto(target);
         if (image.size() != photo.size || !sameFileVersion(source, QFileInfo(target)))
@@ -862,24 +870,24 @@ void Backend::startImport(const QList<QUrl> &urls, const QString &destination, c
             }
 
             auto &originals = originalsBySize[size];
-            QByteArray fingerprint;
+            Fingerprint fingerprint;
             if (!originals.pending.isEmpty() || !originals.fingerprints.isEmpty())
-                fingerprint = importFingerprint(info, cancelled);
-            if (!fingerprint.isEmpty()) {
-                const auto matches = originals.fingerprints.values(fingerprint);
+                fingerprint = fingerprintFile(info, cancelled);
+            if (!fingerprint.digest.isEmpty()) {
+                const auto matches = originals.fingerprints.values(fingerprint.digest);
                 bool duplicate = std::any_of(matches.cbegin(), matches.cend(), [](const QFileInfo &original) {
                     return sameFileVersion(original, QFileInfo(original.filePath()));
                 });
                 while (!duplicate && !originals.pending.isEmpty() && !cancelled()) {
                     const QFileInfo original = originals.pending.takeLast();
-                    const auto originalFingerprint = importFingerprint(original, cancelled);
+                    const auto originalFingerprint = fingerprintFile(original, cancelled).digest;
                     if (!originalFingerprint.isEmpty())
                         originals.fingerprints.insert(originalFingerprint, original);
-                    duplicate = originalFingerprint == fingerprint;
+                    duplicate = originalFingerprint == fingerprint.digest;
                 }
                 // Reading same-size originals can take long enough for the candidate to change.
                 if (!sameFileVersion(info, QFileInfo(path))) {
-                    fingerprint.clear();
+                    fingerprint = {};
                 } else if (duplicate) {
                     ++duplicates;
                     continue;
@@ -888,7 +896,9 @@ void Backend::startImport(const QList<QUrl> &urls, const QString &destination, c
             if (cancelled())
                 break;
 
-            const QString accepted = copying ? copyImportFile(info, destination, reservedPathKeys, cancelled, prefix) : path;
+            FileStamp copiedStamp;
+            const QString accepted = copying
+                ? copyImportFile(info, destination, reservedPathKeys, cancelled, prefix, &copiedStamp) : path;
             if (accepted.isEmpty()) {
                 if (cancelled())
                     break;
@@ -900,19 +910,22 @@ void Backend::startImport(const QList<QUrl> &urls, const QString &destination, c
             QFileInfo acceptedInfo = accepted == path ? info : QFileInfo(accepted);
             if (accepted != path)
                 acceptedInfo.stat();
-            if (fingerprint.isEmpty())
+            if (fingerprint.digest.isEmpty())
                 originals.pending.append(acceptedInfo);
             else
-                originals.fingerprints.insert(fingerprint, acceptedInfo);
+                originals.fingerprints.insert(fingerprint.digest, acceptedInfo);
 
             Photo photo;
             photo.path = accepted;
             photo.size = image.size();
             if (!catalog.isEmpty()) {
                 photo.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
-                if (!fingerprint.isEmpty() && sameFileVersion(acceptedInfo, QFileInfo(accepted)))
-                    saveOfflinePreview(catalog, photo.id, {fingerprint, resizedPreview(image, QSize(512, 512))});
-                else
+                if (!fingerprint.digest.isEmpty() && sameFileVersion(acceptedInfo, QFileInfo(accepted))) {
+                    // A copy has its own stamp, recorded only when it is the inode that was verified.
+                    if (accepted != path)
+                        fingerprint.stamp = copiedStamp;
+                    saveVerifiedOriginal(catalog, photo.id, fingerprint, image);
+                } else
                     cacheOriginal(catalog, photo.id, acceptedInfo, image);
                 if (++cacheWrites % 32 == 0)
                     pruneOfflinePreviews(catalog);
@@ -967,8 +980,7 @@ void Backend::exportPhoto(const QUrl &url) {
                                          id = m_photos[index].id, catalog = m_catalogPath] {
         QFileInfo sourceInfo(source);
         sourceInfo.stat();
-        const auto expected = readOfflinePreview(catalog, id).fingerprint;
-        if (!expected.isEmpty() && expected != importFingerprint(sourceInfo, [] { return false; }))
+        if (!sourceMatches(catalog, id, readOfflinePreview(catalog, id), sourceInfo))
             return false;
         const QImage image = readPhoto(source);
         if (image.size() != expectedSize || !sameFileVersion(sourceInfo, QFileInfo(source)))
@@ -1037,8 +1049,7 @@ void Backend::loadCompare() {
             source.stat();
             const auto cached = readOfflinePreview(catalog, photo.id);
             const QImage image = readPhoto(photo.path);
-            const bool matches = cached.fingerprint.isEmpty() ||
-                cached.fingerprint == importFingerprint(source, [] { return false; });
+            const bool matches = sourceMatches(catalog, photo.id, cached, source);
             const QImage preview = image.size() == photo.size && matches &&
                 sameFileVersion(source, QFileInfo(photo.path))
                 ? resizedPreview(image, previewBounds) : cached.image;
@@ -1338,8 +1349,7 @@ void Backend::loadDetail() {
                                          id = photo.id, catalog = m_catalogPath] {
         QFileInfo info(path);
         info.stat();
-        const auto expected = readOfflinePreview(catalog, id).fingerprint;
-        if (!expected.isEmpty() && expected != importFingerprint(info, [] { return false; }))
+        if (!sourceMatches(catalog, id, readOfflinePreview(catalog, id), info))
             return QImage{};
         const QImage source = readPhoto(path);
         if (source.size() != size || !sameFileVersion(info, QFileInfo(path)))

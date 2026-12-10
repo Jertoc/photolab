@@ -29,6 +29,7 @@
 #include <sys/stat.h>
 #include "editor/backend.h"
 #include "editor/filepicker.h"
+#include "editor/fingerprintcache.h"
 #include "editor/importcopy.h"
 #include "editor/offlinepreview.h"
 #include "imaging/develop.h"
@@ -568,6 +569,8 @@ private slots:
             QVERIFY(!backend.sourceChanged());
             QCOMPARE(backend.values().at(Adjustments::Exposure).toInt(), 30);
         }
+        // Accepting records the changed file's stamp with its fingerprint.
+        QCOMPARE(readOfflinePreview(catalog, loadCatalog(catalog).photos.first().id).verified, fileStamp(source));
         {
             // The new fingerprint persists, so the file opens normally from now on.
             Backend backend;
@@ -588,6 +591,128 @@ private slots:
             QTest::qWait(50);
             QVERIFY(!backend.catalogTransfer() && backend.sourceMissing());
         }
+    }
+
+    void skipsRehashingOnlyWhileTheFileStampMatches() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto catalog = dir.filePath("catalog.sqlite3");
+        const auto source = dir.filePath("original.bin");
+        QVERIFY(write(source, QByteArray(4096, 'a')));
+        const auto stampFile = [&](const QString &id) {
+            const auto key = QCryptographicHash::hash(id.toUtf8(), QCryptographicHash::Sha256).toHex();
+            return QDir(catalog + ".previews").filePath(QString::fromLatin1(key) + ".verified");
+        };
+        const auto matches = [&] {
+            QFileInfo info(source);
+            info.stat();
+            const auto cached = readOfflinePreview(catalog, "photo");
+            return originalMatches(catalog, "photo", cached.fingerprint, cached.verified, info);
+        };
+        const auto setModified = [&](const QDateTime &time) {
+            QFile file(source);
+            return file.open(QIODevice::ReadWrite) && file.setFileTime(time, QFileDevice::FileModificationTime);
+        };
+
+        // A record in the format written before stamps existed: fingerprint and preview only.
+        const auto fingerprint = fingerprintFile(QFileInfo(source), [] { return false; });
+        QCOMPARE(fingerprint.digest.size(), 32);
+        QImage image(8, 8, QImage::Format_RGB32);
+        image.fill(Qt::green);
+        saveOfflinePreview(catalog, "photo", {fingerprint.digest, image});
+        QVERIFY(!readOfflinePreview(catalog, "photo").verified.isValid());
+
+        // It needs one full hash, after which the same file is trusted from its stamp.
+        auto hashes = fingerprint_testing::hashCount();
+        QVERIFY(matches());
+        QCOMPARE(fingerprint_testing::hashCount(), hashes + 1);
+        QVERIFY(matches());
+        QVERIFY(matches());
+        QCOMPARE(fingerprint_testing::hashCount(), hashes + 1);
+        QVERIFY(QFileInfo::exists(stampFile("photo")));
+
+        // The stamp persists for a new process.
+        fingerprint_testing::forgetVerified();
+        QCOMPARE(readOfflinePreview(catalog, "photo").verified, fingerprint.stamp);
+        QVERIFY(matches());
+        QCOMPARE(fingerprint_testing::hashCount(), hashes + 1);
+
+        // Touching the file forces a full check, which records the new stamp.
+        QVERIFY(setModified(QDateTime::currentDateTimeUtc().addSecs(5)));
+        QVERIFY(matches());
+        QCOMPARE(fingerprint_testing::hashCount(), hashes + 2);
+        QVERIFY(matches());
+        QCOMPARE(fingerprint_testing::hashCount(), hashes + 2);
+
+        // A same-size rewrite with a new modification time is detected and never recorded.
+        QVERIFY(write(source, QByteArray(4096, 'b')));
+        QVERIFY(setModified(QDateTime::currentDateTimeUtc().addSecs(10)));
+        hashes = fingerprint_testing::hashCount();
+        QVERIFY(!matches());
+        QVERIFY(!matches());
+        QCOMPARE(fingerprint_testing::hashCount(), hashes + 2);
+        fingerprint_testing::forgetVerified();
+        QVERIFY(!matches());
+
+        // A stamp file left from another fingerprint is ignored.
+        const auto changed = fingerprintFile(QFileInfo(source), [] { return false; });
+        saveOfflinePreview(catalog, "photo", {changed.digest, image});
+        QVERIFY(!readOfflinePreview(catalog, "photo").verified.isValid());
+        QVERIFY(matches());
+        QCOMPARE(readOfflinePreview(catalog, "photo").verified, changed.stamp);
+
+        // A copy import reports the stamp of the copy whose bytes it verified.
+        QVERIFY(QDir(dir.path()).mkdir("copies"));
+        FileStamp copiedStamp;
+        QFileInfo info(source);
+        info.stat();
+        const auto copied = copyImportFile(info, dir.filePath("copies"), {}, [] { return false; }, {}, &copiedStamp);
+        QVERIFY(!copied.isEmpty());
+        QVERIFY(copiedStamp.isValid());
+        QCOMPARE(copiedStamp, fileStamp(copied));
+        QVERIFY(copiedStamp != changed.stamp);
+    }
+
+    void reopensUnchangedOriginalsWithoutHashing() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto catalog = dir.filePath("catalog.sqlite3");
+        const auto first = dir.filePath("first.png");
+        const auto second = dir.filePath("second.png");
+        QImage image(40, 24, QImage::Format_RGB32);
+        image.fill(Qt::cyan);
+        QVERIFY(image.save(first));
+        image.fill(Qt::red);
+        QVERIFY(image.save(second));
+        {
+            Backend backend;
+            backend.openCatalog(catalog, {QUrl::fromLocalFile(first), QUrl::fromLocalFile(second)});
+            QTRY_VERIFY(backend.sourceReady() && !backend.busy() && !backend.catalogSaving());
+            QTRY_COMPARE(backend.photoModel()->rowCount(), 2);
+        }
+        // Import recorded each file's stamp, so a reopened catalog and repeated selection read no file
+        // just to check it.
+        fingerprint_testing::forgetVerified();
+        const auto hashes = fingerprint_testing::hashCount();
+        {
+            Backend backend;
+            backend.openCatalog(catalog);
+            QTRY_VERIFY(backend.sourceReady() && !backend.busy());
+            for (int round = 0; round < 3; ++round) {
+                for (int index : {1, 0}) {
+                    backend.select(index);
+                    QTRY_VERIFY(backend.sourceReady() && backend.selected() == index);
+                }
+            }
+            QCOMPARE(fingerprint_testing::hashCount(), hashes);
+        }
+        // Rewriting the selected file in place is still found on the next load.
+        image.fill(Qt::magenta);
+        QVERIFY(image.save(first));
+        Backend backend;
+        backend.openCatalog(catalog);
+        QTRY_VERIFY(backend.sourceMissing() && !backend.busy());
+        QVERIFY(backend.sourceChanged());
     }
 
     void displaysOfflinePreviewAndRelinksVerifiedOriginal_data() {
@@ -686,6 +811,8 @@ private slots:
         QCOMPARE(contents.photos.first().culling.label, 5);
         QCOMPARE(contents.albums.first().photoIds, QStringList{id});
         QCOMPARE(contents.photos.first().edits.values[Adjustments::Exposure], 30);
+        // Relinking records the new file's stamp, so it opens without another full hash.
+        QCOMPARE(readOfflinePreview(catalog, id).verified, fileStamp(moved));
     }
 };
 
