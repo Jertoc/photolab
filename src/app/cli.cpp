@@ -3,6 +3,7 @@
 #include "editor/catalog.h"
 #include "imaging/develop.h"
 #include "imaging/photo_io.h"
+#include "metadata/metadata.h"
 
 #include <QDir>
 #include <QFile>
@@ -124,8 +125,13 @@ int runCommand(QStringList args) {
         if (!args.isEmpty())
             return fail("Use photolab --version.", json);
         const int schema = catalogSchemaVersion();
-        report({{"version", "0.1.0"}, {"commit", PHOTOLAB_COMMIT}, {"catalogVersion", schema}},
-               QString("Photo Lab 0.1.0\nCommit: %1\nCatalog schema: %2").arg(PHOTOLAB_COMMIT).arg(schema), json);
+        const QString exiv2 = exiv2Version();
+        report({{"version", "0.1.0"}, {"commit", PHOTOLAB_COMMIT}, {"catalogVersion", schema}, {"exiv2", exiv2}},
+               QString("Photo Lab 0.1.0\nCommit: %1\nCatalog schema: %2\nExiv2: %3")
+                   .arg(PHOTOLAB_COMMIT)
+                   .arg(schema)
+                   .arg(exiv2),
+               json);
         return 0;
     }
     if (command == "catalog-version") {

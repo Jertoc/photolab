@@ -1,16 +1,19 @@
 # Photo Lab architecture
 
-Photo Lab builds a single executable. Its CMake libraries separate the editor, the image pipeline, and the Omarchy integration so those areas can evolve independently.
+Photo Lab builds a single executable. Its CMake libraries separate the editor, the image pipeline, photo metadata, and the Omarchy integration so those areas can evolve independently.
 
 | Directory | Responsibility |
 | --- | --- |
 | `src/app/` | Desktop startup, command-line parsing, and the bundled agent skill |
 | `src/editor/` | Photo state, editing, catalog, import, and offline originals, split into focused parts behind `Backend` (see [Editor parts](#editor-parts)). Storage helpers: the SQLite catalog with backup and recovery (`catalog`), copy-import file handling (`importcopy`), the offline preview cache (`offlinepreview`), fingerprint stamps (`fingerprintcache`), shared original-file checks (`originalcheck`), and the library filter model (`photolistmodel`) |
 | `src/imaging/` | Adjustment settings, image decoding and saving, tone and geometry, and effects |
+| `src/metadata/` | EXIF, IPTC, and XMP through Exiv2 (`metadata`). Exiv2 is linked privately and its headers stay inside this library; the interface uses Qt types only |
 | `src/platform/` | Native file picker, live Hyprland and Omarchy theme updates, and language selection |
 | `src/ui/` | Qt Quick layout (`Main.qml` composes the window and holds window-level state; `EditorToolbar.qml`, `PhotoView.qml` with `SourceBanner.qml`, `AdjustmentPanel.qml`, `Filmstrip.qml`, `CatalogErrors.qml`, and `OperationStatus.qml` make up the editor; `WindowShortcuts.qml` holds the shortcuts; the `*Dialog.qml` files build on `AppDialog.qml`, and controls use `ActionButton.qml`; `LibraryGrid.qml` for the library, `PhotoReview.qml` for compare and survey, `CropOverlay.qml`), keyboard shortcuts, the preview image provider, and translation catalogs |
 | `tests/` | Offscreen Qt tests, one executable per area (`build/photolab_catalog_tests backsUpAndRestoresTheCatalog` runs one test), shared helpers, and image fixtures |
 | `share/` | Desktop launcher entry and app icon |
+
+Library dependencies point one way. `photolab_imaging` and `photolab_metadata` depend only on Qt and their codec libraries (LibRaw and libavif, or Exiv2), not on each other. `photolab_editor` links both, `photolab_platform` links the editor, and the `photolab` executable links the editor and platform. The command line reaches the metadata library through the editor.
 
 The editor defines the file picker interface. The desktop entry point supplies the portal implementation, so the editor can be used without a desktop portal.
 
