@@ -29,6 +29,7 @@
 #include <algorithm>
 #include <sys/stat.h>
 #include "editor/backend.h"
+#include "editor/catalogsession.h"
 #include "editor/collections.h"
 #include "editor/filepicker.h"
 #include "editor/fingerprintcache.h"
@@ -85,6 +86,66 @@ struct CollectionsFixture {
         for (int row = 0; row < model.rowCount(); ++row)
             paths.append(model.pathAt(row));
         return paths;
+    }
+};
+
+// A CatalogSession on a temporary catalog whose signals are logged in events.
+struct SessionFixture {
+    QTemporaryDir dir;
+    PhotoLibrary library;
+    CatalogSession session{library};
+    QStringList events;
+    bool gate = true;
+    int albumReads = 0;
+    QStringList restoredIds;
+
+    SessionFixture() {
+        session.setTransferGate([this] { return gate; });
+        session.setAlbumsProvider([this] {
+            ++albumReads;
+            return QList<CatalogAlbum>{{QuickCollectionId, "Quick Collection", {}}};
+        });
+        QObject::connect(&session, &CatalogSession::loaded, [this] { session.setBusy(false); });
+        QObject::connect(&session, &CatalogSession::busyChanged, [this] { events << "busy"; });
+        QObject::connect(&session, &CatalogSession::catalogAvailabilityChanged, [this] { events << "availability"; });
+        QObject::connect(&session, &CatalogSession::catalogChanged,
+                         [this] { events << (session.saving() ? "changed saving" : "changed"); });
+        QObject::connect(&session, &CatalogSession::statusChanged,
+                         [this](int status) { events << QString("status %1").arg(status); });
+        QObject::connect(&session, &CatalogSession::restored, [this](const CatalogContents &catalog) {
+            events << "restored";
+            for (const auto &photo : catalog.photos)
+                restoredIds << photo.id;
+        });
+        QObject::connect(&session, &CatalogSession::catalogRestored, [this] { events << "catalogRestored"; });
+        QObject::connect(&session, &CatalogSession::transferFinished, [this] { events << "transferFinished"; });
+    }
+
+    QString path() const { return dir.filePath("catalog.sqlite3"); }
+    // Opens the catalog and waits until it is no longer busy, then clears the events.
+    bool open() {
+        session.open(path());
+        const bool opened = QTest::qWaitFor([this] { return !session.busy(); });
+        events.clear();
+        return opened;
+    }
+    static CatalogPhoto photo(const QString &id) {
+        return {id, "/photos/" + id + ".jpg", QSize(4, 3), {}, "/photos", {}};
+    }
+    // The saved photo ids in import order.
+    QStringList savedIds() const {
+        QStringList ids;
+        {
+            auto database = QSqlDatabase::addDatabase("QSQLITE", "session-test");
+            database.setDatabaseName(path());
+            if (database.open()) {
+                QSqlQuery query("SELECT id FROM photos ORDER BY import_order", database);
+                while (query.next())
+                    ids << query.value(0).toString();
+            }
+        }
+        QSqlDatabase::removeDatabase("session-test");
+        return ids;
     }
 };
 } // namespace
@@ -180,6 +241,159 @@ private slots:
         QCOMPARE(library.count(), 0);
         QCOMPARE(library.model()->rowCount(), 0);
         QVERIFY(library.selectedId().isEmpty());
+    }
+
+    void catalogSessionSignalsBusyThenAvailability() {
+        SessionFixture fixture;
+        fixture.session.setBusy(true);
+        QCOMPARE(fixture.events, QStringList({"busy", "availability"}));
+        QVERIFY(fixture.session.busy());
+        fixture.session.setBusy(false);
+        QCOMPARE(fixture.events, QStringList({"busy", "availability", "busy", "availability"}));
+    }
+
+    void catalogSessionChainsExactlyOneFollowUpSave() {
+        SessionFixture fixture;
+        QVERIFY(fixture.open());
+        QVERIFY(fixture.session.writable());
+        fixture.session.enqueue(SessionFixture::photo("a"));
+        fixture.session.queueSave();
+        QVERIFY(fixture.session.saving());
+        QVERIFY(!fixture.session.canRestore());
+        // Two requests during the running save make one follow-up save.
+        fixture.session.enqueue(SessionFixture::photo("b"));
+        fixture.session.queueSave();
+        fixture.session.enqueue(SessionFixture::photo("c"));
+        fixture.session.queueSave();
+        QTRY_VERIFY(!fixture.session.saving());
+        QCOMPARE(fixture.events, QStringList({"availability", "changed saving", "availability", "changed saving",
+                                              "changed", "availability"}));
+        QVERIFY(fixture.session.saveError().isEmpty());
+        QVERIFY(fixture.session.canRestore());
+        QCOMPARE(fixture.savedIds(), QStringList({"a", "b", "c"}));
+        QCOMPARE(fixture.albumReads, 0);
+    }
+
+    void catalogSessionKeepsFailedChangesUntilRetry() {
+        SessionFixture fixture;
+        QVERIFY(fixture.open());
+        const QString aside = fixture.dir.filePath("aside.sqlite3");
+        QVERIFY(QFile::rename(fixture.path(), aside));
+        fixture.session.enqueue(SessionFixture::photo("a"));
+        fixture.session.markAlbumsDirty();
+        fixture.session.queueSave();
+        QTRY_VERIFY(!fixture.session.saving());
+        QVERIFY(!fixture.session.saveError().isEmpty());
+        QCOMPARE(fixture.albumReads, 1);
+        QVERIFY(!fixture.session.canRestore());
+        // No save starts while the failure waits for a retry.
+        fixture.events.clear();
+        fixture.session.enqueue(SessionFixture::photo("b"));
+        fixture.session.queueSave();
+        QVERIFY(!fixture.session.saving());
+        QVERIFY(fixture.events.isEmpty());
+
+        QVERIFY(QFile::rename(aside, fixture.path()));
+        fixture.session.retrySave();
+        QVERIFY(fixture.session.saving());
+        QVERIFY(fixture.session.saveError().isEmpty());
+        QTRY_VERIFY(!fixture.session.saving());
+        QVERIFY(fixture.session.saveError().isEmpty());
+        QCOMPARE(fixture.savedIds(), QStringList({"a", "b"}));
+        // The albums stayed dirty for the retry, which wrote them.
+        QCOMPARE(fixture.albumReads, 2);
+        fixture.session.queueSave();
+        QTRY_VERIFY(!fixture.session.saving());
+        QCOMPARE(fixture.albumReads, 2);
+        QVERIFY(fixture.session.canRestore());
+    }
+
+    void catalogSessionNeverWritesACatalogThatFailedToLoad() {
+        SessionFixture fixture;
+        QVERIFY(write(fixture.path(), "not a database"));
+        int loaded = 0;
+        QObject::connect(&fixture.session, &CatalogSession::loaded, [&] { ++loaded; });
+        QVERIFY(fixture.open());
+        QCOMPARE(loaded, 0);
+        QVERIFY(!fixture.session.loadError().isEmpty());
+        QVERIFY(fixture.session.locked());
+        QVERIFY(!fixture.session.writable());
+        QVERIFY(fixture.session.canRestore());
+        QVERIFY(!fixture.session.canBackup());
+        fixture.session.enqueue(SessionFixture::photo("a"));
+        fixture.session.markAlbumsDirty();
+        fixture.session.queueSave();
+        QVERIFY(!fixture.session.saving());
+        QVERIFY(fixture.events.isEmpty());
+        QCOMPARE(fixture.albumReads, 0);
+        QFile file(fixture.path());
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QCOMPARE(file.readAll(), QByteArray("not a database"));
+    }
+
+    void catalogSessionTransfersWaitForTheGate() {
+        SessionFixture fixture;
+        QVERIFY(fixture.open());
+        const QString backup = fixture.dir.filePath("backup.sqlite3");
+        fixture.gate = false;
+        QVERIFY(!fixture.session.canRestore());
+        QVERIFY(!fixture.session.canBackup());
+        fixture.session.createBackup(QUrl::fromLocalFile(backup));
+        fixture.session.restoreBackup(QUrl::fromLocalFile(backup));
+        QVERIFY(!fixture.session.transfer());
+        QVERIFY(fixture.events.isEmpty());
+        fixture.gate = true;
+        QVERIFY(fixture.session.canBackup());
+        fixture.session.setBusy(true);
+        QVERIFY(!fixture.session.canRestore());
+        fixture.session.setBusy(false);
+        QVERIFY(!QFileInfo::exists(backup));
+    }
+
+    void catalogSessionBacksUpAndRestores() {
+        SessionFixture fixture;
+        QVERIFY(fixture.open());
+        PhotoLibrary::Photo photo;
+        photo.path = fixture.dir.filePath("photo.sqlite3");
+        QVERIFY(write(photo.path, "photo"));
+        fixture.library.replace({photo}, -1);
+        fixture.session.createBackup(QUrl::fromLocalFile(photo.path));
+        QCOMPARE(fixture.events, QStringList({"status 3"}));
+        QCOMPARE(QFile(photo.path).size(), 5);
+
+        // The wrong suffix is refused without starting a transfer.
+        fixture.events.clear();
+        const QString wrong = fixture.dir.filePath("backup.txt");
+        fixture.session.createBackup(QUrl::fromLocalFile(wrong));
+        QCOMPARE(fixture.events, QStringList({"changed"}));
+        QVERIFY(!fixture.session.transferError().isEmpty());
+        QVERIFY(!fixture.session.transfer());
+        QVERIFY(!QFileInfo::exists(wrong));
+
+        fixture.session.enqueue(SessionFixture::photo("a"));
+        fixture.session.queueSave();
+        QTRY_VERIFY(fixture.session.canBackup());
+        fixture.events.clear();
+        const QString backup = fixture.dir.filePath("backup.sqlite3");
+        fixture.session.createBackup(QUrl::fromLocalFile(backup));
+        QVERIFY(fixture.session.transfer());
+        QVERIFY(fixture.session.transferError().isEmpty());
+        QTRY_VERIFY(!fixture.session.transfer());
+        QCOMPARE(fixture.events, QStringList({"busy", "availability", "changed", "busy", "availability", "changed",
+                                              "status 7", "transferFinished"}));
+        QVERIFY(QFileInfo::exists(backup));
+
+        fixture.session.enqueue(SessionFixture::photo("b"));
+        fixture.session.queueSave();
+        QTRY_VERIFY(fixture.session.canRestore());
+        QCOMPARE(fixture.savedIds(), QStringList({"a", "b"}));
+        fixture.events.clear();
+        fixture.session.restoreBackup(QUrl::fromLocalFile(backup));
+        QTRY_VERIFY(!fixture.session.transfer());
+        QCOMPARE(fixture.events, QStringList({"busy", "availability", "changed", "restored", "catalogRestored",
+                                              "busy", "availability", "changed", "status 8", "transferFinished"}));
+        QCOMPARE(fixture.restoredIds, QStringList({"a"}));
+        QCOMPARE(fixture.savedIds(), QStringList({"a"}));
     }
 
     void thumbnailCacheCountsDemandAndOffersOnce() {

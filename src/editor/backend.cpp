@@ -29,26 +29,44 @@ const QSize previewBounds(1280, 1280);
 }
 
 Backend::Backend(QObject *parent, qsizetype thumbnailCacheKiB)
-    : QObject(parent), m_thumbnails(
-          m_library, [this] { return m_catalogPath; },
-          [this] { return !m_catalogTransfer && !m_loadingPreview; }, thumbnailCacheKiB),
-      m_collections(m_library, {[this] { return catalogWritable(); },
-                                [this] { return m_catalogTransfer; },
+    : QObject(parent), m_catalog(m_library), m_thumbnails(
+          m_library, [this] { return m_catalog.path(); },
+          [this] { return !m_catalog.transfer() && !m_loadingPreview; }, thumbnailCacheKiB),
+      m_collections(m_library, {[this] { return m_catalog.writable(); },
+                                [this] { return m_catalog.transfer(); },
                                 [this] {
-                                    m_albumsDirty = true;
-                                    queueCatalogSave();
+                                    m_catalog.markAlbumsDirty();
+                                    m_catalog.queueSave();
                                 },
                                 [this](int row) {
                                     const auto &photo = m_library.photo(row);
-                                    m_pendingChanges.append({photo.id, photo.path, photo.size, photo.edits(), "",
-                                                             photo.culling});
-                                    queueCatalogSave();
+                                    m_catalog.enqueue({photo.id, photo.path, photo.size, photo.edits(), "",
+                                                       photo.culling});
+                                    m_catalog.queueSave();
                                 }}) {
+    m_catalog.setAlbumsProvider([this] { return m_collections.albumList(); });
+    m_catalog.setTransferGate([this] { return m_activeControl < 0; });
+    connect(&m_catalog, &CatalogSession::busyChanged, this, &Backend::busyChanged);
+    connect(&m_catalog, &CatalogSession::catalogAvailabilityChanged, this, &Backend::catalogAvailabilityChanged);
+    connect(&m_catalog, &CatalogSession::catalogChanged, this, &Backend::catalogChanged);
+    connect(&m_catalog, &CatalogSession::statusChanged, this, &Backend::statusChanged);
+    connect(&m_catalog, &CatalogSession::loaded, this, [this](const CatalogContents &catalog) {
+        applyCatalog(catalog);
+        m_catalog.setBusy(false);
+        if (const auto initialPhotos = std::exchange(m_initialPhotos, {}); !initialPhotos.isEmpty())
+            importPhotos(initialPhotos);
+    });
+    connect(&m_catalog, &CatalogSession::restored, this, &Backend::applyCatalog);
+    connect(&m_catalog, &CatalogSession::catalogRestored, this, &Backend::catalogRestored);
+    connect(&m_catalog, &CatalogSession::transferFinished, this, [this] {
+        loadSelectedPreview();
+        m_thumbnails.loadNext();
+    });
     connect(&m_thumbnails, &ThumbnailCache::thumbnailChanged, this, &Backend::thumbnailChanged);
     connect(&m_collections, &CollectionsController::albumsChanged, this, &Backend::albumsChanged);
     connect(&m_collections, &CollectionsController::photoCullingChanged, this, &Backend::photoCullingChanged);
     connect(&m_sourceWatcher, &QFileSystemWatcher::fileChanged, this, [this](const QString &path) {
-        if (m_library.selected() < 0 || m_catalogTransfer || m_library.selectedPhoto().path != path)
+        if (m_library.selected() < 0 || m_catalog.transfer() || m_library.selectedPhoto().path != path)
             return;
         ++m_sourceGeneration;
         m_originalPreview = {};
@@ -74,27 +92,8 @@ bool Backend::sourceChanged() const {
 void Backend::openCatalog(const QString &path, const QList<QUrl> &initialPhotos) {
     if (path.isEmpty() || catalogEnabled())
         return;
-    m_catalogPath = path;
-    setBusy(true);
-    emit catalogChanged();
-    auto *watcher = new QFutureWatcher<CatalogContents>(this);
-    auto lock = std::make_shared<QEventLoopLocker>();
-    connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, lock, initialPhotos] {
-        const auto catalog = watcher->result();
-        watcher->deleteLater();
-        m_catalogLock = catalog.lock;
-        m_catalogLoadError = catalog.error;
-        emit catalogChanged();
-        if (!m_catalogLoadError.isEmpty()) {
-            setBusy(false);
-            return;
-        }
-        applyCatalog(catalog);
-        setBusy(false);
-        if (!initialPhotos.isEmpty())
-            importPhotos(initialPhotos);
-    });
-    watcher->setFuture(QtConcurrent::run([path] { return loadCatalog(path); }));
+    m_initialPhotos = initialPhotos;
+    m_catalog.open(path);
 }
 
 void Backend::applyCatalog(const CatalogContents &catalog) {
@@ -105,7 +104,7 @@ void Backend::applyCatalog(const CatalogContents &catalog) {
     m_relinkSelection.clear();
     m_activeControl = -1;
     m_collections.replaceAlbums(catalog.albums);
-    m_albumsDirty = false;
+    m_catalog.clearAlbumsDirty();
 
     QList<Photo> photos;
     int selected = -1;
@@ -132,14 +131,6 @@ void Backend::applyCatalog(const CatalogContents &catalog) {
     loadSelectedPreview();
 }
 
-bool Backend::canRestoreCatalog() const {
-    return m_catalogLock && !m_busy && !m_catalogSaving && !m_saveRequested && m_activeControl < 0;
-}
-
-bool Backend::canBackupCatalog() const {
-    return canRestoreCatalog() && m_catalogLoadError.isEmpty();
-}
-
 void Backend::chooseCatalogBackupDestination() {
     if (!m_picker || !canBackupCatalog())
         return;
@@ -154,76 +145,12 @@ void Backend::chooseCatalogBackupSource() {
         m_picker->openCatalogBackup();
 }
 
-void Backend::beginCatalogTransfer() {
-    m_catalogTransfer = true;
-    m_catalogTransferError.clear();
-    setBusy(true);
-    emit catalogChanged();
-}
-
-void Backend::finishCatalogTransfer(const QString &error, int successStatus) {
-    m_catalogTransferError = error;
-    m_catalogTransfer = false;
-    setBusy(false);
-    emit catalogChanged();
-    if (error.isEmpty())
-        emit statusChanged(successStatus);
-    loadSelectedPreview();
-    m_thumbnails.loadNext();
-}
-
 void Backend::createCatalogBackup(const QUrl &url) {
-    if (!canBackupCatalog() || !url.isLocalFile())
-        return;
-    const QString destination = url.toLocalFile();
-    if (std::any_of(m_library.photos().cbegin(), m_library.photos().cend(), [&](const Photo &photo) {
-            return sameFile(photo.path, destination);
-        })) {
-        emit statusChanged(3);
-        return;
-    }
-    const QString suffix = QFileInfo(destination).suffix().toLower();
-    if (suffix != "sqlite3" && suffix != "sqlite") {
-        m_catalogTransferError = tr("Choose a .sqlite3 or .sqlite file for the catalog backup.");
-        emit catalogChanged();
-        return;
-    }
-    beginCatalogTransfer();
-    auto *watcher = new QFutureWatcher<QString>(this);
-    auto eventLock = std::make_shared<QEventLoopLocker>();
-    connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, eventLock] {
-        const QString error = watcher->result();
-        watcher->deleteLater();
-        finishCatalogTransfer(error, 7);
-    });
-    watcher->setFuture(QtConcurrent::run([path = m_catalogPath, destination, catalogLock = m_catalogLock] {
-        Q_UNUSED(catalogLock);
-        return backupCatalog(path, destination);
-    }));
+    m_catalog.createBackup(url);
 }
 
 void Backend::restoreCatalogBackup(const QUrl &url) {
-    if (!canRestoreCatalog() || !url.isLocalFile())
-        return;
-    beginCatalogTransfer();
-    auto *watcher = new QFutureWatcher<CatalogRestore>(this);
-    auto eventLock = std::make_shared<QEventLoopLocker>();
-    connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, eventLock] {
-        const auto result = watcher->result();
-        watcher->deleteLater();
-        if (result.error.isEmpty()) {
-            m_catalogLoadError.clear();
-            m_catalogRecoveryPath = result.recoveryPath;
-            applyCatalog(result.catalog);
-            emit catalogRestored();
-        }
-        finishCatalogTransfer(result.error, 8);
-    });
-    watcher->setFuture(QtConcurrent::run([path = m_catalogPath, source = url.toLocalFile(),
-                                        readable = m_catalogLoadError.isEmpty(), catalogLock = m_catalogLock] {
-        Q_UNUSED(catalogLock);
-        return restoreCatalog(path, source, readable);
-    }));
+    m_catalog.restoreBackup(url);
 }
 
 void Backend::watchSelectedSource() {
@@ -238,7 +165,7 @@ void Backend::watchSelectedSource() {
 }
 
 void Backend::loadSelectedPreview() {
-    if (m_loadingPreview || m_catalogTransfer || !m_catalogLoadError.isEmpty() ||
+    if (m_loadingPreview || m_catalog.transfer() || !m_catalog.loadError().isEmpty() ||
         m_library.selected() < 0 || sourceReady() || sourceMissing())
         return;
 
@@ -269,7 +196,7 @@ void Backend::loadSelectedPreview() {
         m_thumbnails.loadNext();
     });
     watcher->setFuture(QtConcurrent::run([path = photo.path, expectedSize = photo.size,
-                                         id = photo.id, catalog = m_catalogPath] {
+                                         id = photo.id, catalog = m_catalog.path()] {
         QFileInfo source(path);
         source.stat();
         const QImage image = readPhoto(path);
@@ -304,7 +231,7 @@ void Backend::releaseThumbnail(const QString &path) {
 }
 
 void Backend::retrySource() {
-    if (m_catalogTransfer || !sourceMissing())
+    if (m_catalog.transfer() || !sourceMissing())
         return;
     m_thumbnails.remove(m_library.selectedPhoto().path);
     m_originalPreview = {};
@@ -317,7 +244,7 @@ void Backend::retrySource() {
 void Backend::acceptChangedSource() {
     if (!sourceChanged() || !canBackupCatalog())
         return;
-    beginCatalogTransfer();
+    m_catalog.beginTransfer();
     struct Accepted {
         QString error;
         QImage preview;
@@ -339,9 +266,9 @@ void Backend::acceptChangedSource() {
             watchSelectedSource();
             refresh();
         }
-        finishCatalogTransfer(result.error, 13);
+        m_catalog.finishTransfer(result.error, 13);
     });
-    watcher->setFuture(QtConcurrent::run([catalog = m_catalogPath, catalogLock = m_catalogLock, photo] {
+    watcher->setFuture(QtConcurrent::run([catalog = m_catalog.path(), catalogLock = m_catalog.lock(), photo] {
         Q_UNUSED(catalogLock);
         // Verify again: the file may have changed since the offline check.
         QFileInfo source(photo.path);
@@ -380,12 +307,11 @@ void Backend::relinkOriginal(const QUrl &url) {
     if (target.isEmpty() || std::any_of(m_library.photos().cbegin(), m_library.photos().cend(), [&](const Photo &other) {
             return importPathKey(other.path) == targetKey;
         })) {
-        m_catalogTransferError = tr("Choose an available file that isn’t already in the catalog.");
-        emit catalogChanged();
+        m_catalog.setTransferError(tr("Choose an available file that isn’t already in the catalog."));
         return;
     }
 
-    beginCatalogTransfer();
+    m_catalog.beginTransfer();
     struct Relink {
         QString error;
         QImage preview;
@@ -408,9 +334,9 @@ void Backend::relinkOriginal(const QUrl &url) {
             watchSelectedSource();
             refresh();
         }
-        finishCatalogTransfer(result.error, 10);
+        m_catalog.finishTransfer(result.error, 10);
     });
-    watcher->setFuture(QtConcurrent::run([catalog = m_catalogPath, catalogLock = m_catalogLock,
+    watcher->setFuture(QtConcurrent::run([catalog = m_catalog.path(), catalogLock = m_catalog.lock(),
                                          photo, target] {
         Q_UNUSED(catalogLock);
         const auto expected = readOfflinePreview(catalog, photo.id);
@@ -430,68 +356,15 @@ void Backend::relinkOriginal(const QUrl &url) {
 }
 
 void Backend::queueCurrentEdit() {
-    if (!m_catalogLock || m_library.selected() < 0)
+    if (!m_catalog.locked() || m_library.selected() < 0)
         return;
     const auto &photo = m_library.selectedPhoto();
-    m_pendingChanges.append({photo.id, photo.path, photo.size, photo.edits(), "", photo.culling});
-    queueCatalogSave();
-}
-
-bool Backend::catalogWritable() const {
-    // A catalog that failed to load stays locked for restore, but must never be written.
-    return m_catalogLock && !m_catalogTransfer && m_catalogLoadError.isEmpty();
-}
-
-void Backend::queueCatalogSave() {
-    if (!m_catalogLock || !m_catalogLoadError.isEmpty())
-        return;
-    m_saveRequested = true;
-    startCatalogSave();
-}
-
-void Backend::startCatalogSave() {
-    if (m_catalogSaving || !m_saveRequested || !m_catalogSaveError.isEmpty())
-        return;
-    m_catalogSaving = true;
-    m_saveRequested = false;
-    emit catalogAvailabilityChanged();
-    const QList<CatalogPhoto> changes = std::exchange(m_pendingChanges, {});
-    const auto albums = std::exchange(m_albumsDirty, false)
-        ? std::optional{m_collections.albumList()} : std::nullopt;
-    const QString selection = m_library.selectedId();
-    emit catalogChanged();
-
-    auto *watcher = new QFutureWatcher<QString>(this);
-    auto eventLock = std::make_shared<QEventLoopLocker>();
-    connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, eventLock, changes, savedAlbums = albums.has_value()] {
-        const QString error = watcher->result();
-        watcher->deleteLater();
-        if (!error.isEmpty()) {
-            m_pendingChanges = changes + m_pendingChanges;
-            m_albumsDirty |= savedAlbums;
-            m_saveRequested = true;
-            m_catalogSaveError = error;
-        }
-        m_catalogSaving = false;
-        if (m_saveRequested && m_catalogSaveError.isEmpty())
-            startCatalogSave();
-        else {
-            emit catalogChanged();
-            emit catalogAvailabilityChanged();
-        }
-    });
-    watcher->setFuture(QtConcurrent::run([path = m_catalogPath, changes, selection, albums, catalogLock = m_catalogLock] {
-        // Keep the process lock until the worker has closed its database connection.
-        Q_UNUSED(catalogLock);
-        return saveCatalog(path, changes, selection, albums);
-    }));
+    m_catalog.enqueue({photo.id, photo.path, photo.size, photo.edits(), "", photo.culling});
+    m_catalog.queueSave();
 }
 
 void Backend::retryCatalogSave() {
-    if (m_catalogSaveError.isEmpty())
-        return;
-    m_catalogSaveError.clear();
-    startCatalogSave();
+    m_catalog.retrySave();
 }
 
 QVariantList Backend::photos() const {
@@ -558,18 +431,12 @@ QUrl Backend::suggestedExport() const {
     return QUrl::fromLocalFile(info.absolutePath() + '/' + info.completeBaseName() + "-edited.jpg");
 }
 
-void Backend::setBusy(bool busy) {
-    m_busy = busy;
-    emit busyChanged();
-    emit catalogAvailabilityChanged();
-}
-
 void Backend::importPhotos(const QList<QUrl> &urls) {
     startImport(urls, {});
 }
 
 void Backend::importCopies(const QList<QUrl> &urls, const QString &destination, const QString &prefix) {
-    if (m_busy || !m_catalogLoadError.isEmpty())
+    if (m_catalog.busy() || !m_catalog.loadError().isEmpty())
         return;
     const QFileInfo folder(destination);
     const QString path = folder.canonicalFilePath();
@@ -585,12 +452,12 @@ void Backend::importCopies(const QList<QUrl> &urls, const QString &destination, 
 }
 
 void Backend::chooseImportFolder() {
-    if (m_picker && !m_busy && m_catalogLoadError.isEmpty())
+    if (m_picker && !m_catalog.busy() && m_catalog.loadError().isEmpty())
         m_picker->openImportFolder();
 }
 
 void Backend::scanImportFolder(const QUrl &url) {
-    if (m_busy || !m_catalogLoadError.isEmpty() || !url.isLocalFile())
+    if (m_catalog.busy() || !m_catalog.loadError().isEmpty() || !url.isLocalFile())
         return;
     const QFileInfo folder(url.toLocalFile());
     const QString root = folder.canonicalFilePath();
@@ -598,13 +465,13 @@ void Backend::scanImportFolder(const QUrl &url) {
         emit statusChanged(12);
         return;
     }
-    setBusy(true);
+    m_catalog.setBusy(true);
     auto *watcher = new QFutureWatcher<QVariantList>(this);
     auto lock = std::make_shared<QEventLoopLocker>();
     connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, lock] {
         const auto files = watcher->result();
         watcher->deleteLater();
-        setBusy(false);
+        m_catalog.setBusy(false);
         if (files.isEmpty())
             emit statusChanged(1);
         else
@@ -639,7 +506,7 @@ void Backend::cancelCopyImport() {
 }
 
 void Backend::startImport(const QList<QUrl> &urls, const QString &destination, const QString &prefix) {
-    if (m_busy || !m_catalogLoadError.isEmpty())
+    if (m_catalog.busy() || !m_catalog.loadError().isEmpty())
         return;
     if (urls.isEmpty()) {
         emit statusChanged(1);
@@ -685,7 +552,7 @@ void Backend::startImport(const QList<QUrl> &urls, const QString &destination, c
     for (const auto &photo : m_library.photos())
         existingPaths.append(photo.path);
 
-    setBusy(true);
+    m_catalog.setBusy(true);
     if (copying) {
         m_copyCancellation = std::make_shared<std::atomic_bool>(false);
         emit copyImportChanged();
@@ -701,8 +568,8 @@ void Backend::startImport(const QList<QUrl> &urls, const QString &destination, c
             // Extract folder path from file path for library grid filtering
             QString folder = QFileInfo(photo.path).dir().absolutePath();
             
-            if (m_catalogLock) {
-                m_pendingChanges.append({photo.id, photo.path, photo.size, photo.edits(), folder, photo.culling});
+            if (m_catalog.locked()) {
+                m_catalog.enqueue({photo.id, photo.path, photo.size, photo.edits(), folder, photo.culling});
             }
         }
         const int start = m_library.count();
@@ -710,7 +577,7 @@ void Backend::startImport(const QList<QUrl> &urls, const QString &destination, c
         if (batch.selectFirst)
             activatePhoto(start, std::move(batch.firstPreview));
         else
-            queueCatalogSave();
+            m_catalog.queueSave();
     });
     connect(watcher, &QFutureWatcherBase::finished, this,
             [this, watcher, lock, firstRow, copying, knownPaths] {
@@ -723,13 +590,13 @@ void Backend::startImport(const QList<QUrl> &urls, const QString &destination, c
             m_copyCancellation.reset();
             emit copyImportFinished(completed, result.failed, result.cancelled);
         }
-        setBusy(false);
+        m_catalog.setBusy(false);
         if (copying)
             emit copyImportChanged();
     });
     watcher->setFuture(QtConcurrent::run([paths, existingPaths, destination, prefix, copying, unavailable,
                                           cancellation = m_copyCancellation,
-                                          catalog = m_catalogLock ? m_catalogPath : QString{}](QPromise<ImportBatch> &promise) {
+                                          catalog = m_catalog.locked() ? m_catalog.path() : QString{}](QPromise<ImportBatch> &promise) {
         const auto cancelled = [&] { return cancellation && cancellation->load(); };
         struct OriginalGroup {
             QList<QFileInfo> pending;
@@ -852,7 +719,7 @@ void Backend::startImport(const QList<QUrl> &urls, const QString &destination, c
 }
 
 void Backend::exportPhoto(const QUrl &url) {
-    if (m_busy || !sourceReady() || !url.isLocalFile())
+    if (m_catalog.busy() || !sourceReady() || !url.isLocalFile())
         return;
     const QString path = url.toLocalFile();
     if (std::any_of(m_library.photos().cbegin(), m_library.photos().cend(), [&](const Photo &p) {
@@ -861,7 +728,7 @@ void Backend::exportPhoto(const QUrl &url) {
         emit statusChanged(3);
         return;
     }
-    setBusy(true);
+    m_catalog.setBusy(true);
     const int index = m_library.selected();
     const QString source = m_library.photo(index).path;
     const Adjustments edits = m_library.photo(index).edits();
@@ -873,11 +740,11 @@ void Backend::exportPhoto(const QUrl &url) {
         if (success)
             m_library.photo(index).exported = edits;
         emit statusChanged(success ? 4 : 5);
-        setBusy(false);
+        m_catalog.setBusy(false);
         emit changed();
     });
     watcher->setFuture(QtConcurrent::run([source, path, edits, expectedSize = m_library.photo(index).size,
-                                         id = m_library.photo(index).id, catalog = m_catalogPath] {
+                                         id = m_library.photo(index).id, catalog = m_catalog.path()] {
         QFileInfo sourceInfo(source);
         sourceInfo.stat();
         if (!sourceMatches(catalog, id, readOfflinePreview(catalog, id), sourceInfo))
@@ -942,7 +809,7 @@ void Backend::loadCompare() {
         }
         watcher->deleteLater();
     });
-    watcher->setFuture(QtConcurrent::run([photos, catalog = m_catalogPath] {
+    watcher->setFuture(QtConcurrent::run([photos, catalog = m_catalog.path()] {
         QList<QImage> previews;
         for (const auto &photo : photos) {
             QFileInfo source(photo.path);
@@ -1018,7 +885,7 @@ void Backend::setPhotoCulling(int row, int rating, int flag, int label) {
 }
 
 void Backend::select(int index) {
-    if (!m_catalogTransfer && index >= 0 && index < m_library.count() && index != m_library.selected())
+    if (!m_catalog.transfer() && index >= 0 && index < m_library.count() && index != m_library.selected())
         activatePhoto(index);
 }
 
@@ -1033,7 +900,7 @@ void Backend::activatePhoto(int index, QImage original) {
     if (sourceReady())
         m_thumbnails.offer(path, m_originalPreview);
     refresh();
-    queueCatalogSave();
+    m_catalog.queueSave();
     loadSelectedPreview();
 }
 
@@ -1075,7 +942,7 @@ void Backend::loadDetail() {
     });
     watcher->setFuture(QtConcurrent::run([path = photo.path, size = photo.size,
                                          edits = photo.edits(), mode = m_detailMode,
-                                         id = photo.id, catalog = m_catalogPath] {
+                                         id = photo.id, catalog = m_catalog.path()] {
         QFileInfo info(path);
         info.stat();
         if (!sourceMatches(catalog, id, readOfflinePreview(catalog, id), info))
@@ -1144,7 +1011,7 @@ int Backend::controlMaximum(int control) const {
 }
 
 void Backend::adjust(int control, int value) {
-    if (m_catalogTransfer || !sourceReady() || control < 0 || control >= Adjustments::Count)
+    if (m_catalog.transfer() || !sourceReady() || control < 0 || control >= Adjustments::Count)
         return;
     auto &photo = m_library.selectedPhoto();
     auto edits = photo.edits();
@@ -1176,7 +1043,7 @@ void Backend::finishAdjustment() {
 
 void Backend::undo() {
     finishAdjustment();
-    if (!m_catalogTransfer && canUndo()) {
+    if (!m_catalog.transfer() && canUndo()) {
         --m_library.selectedPhoto().step;
         refresh();
         queueCurrentEdit();
@@ -1185,7 +1052,7 @@ void Backend::undo() {
 
 void Backend::redo() {
     finishAdjustment();
-    if (!m_catalogTransfer && canRedo()) {
+    if (!m_catalog.transfer() && canRedo()) {
         ++m_library.selectedPhoto().step;
         refresh();
         queueCurrentEdit();
@@ -1194,13 +1061,13 @@ void Backend::redo() {
 
 void Backend::reset() {
     finishAdjustment();
-    if (!m_catalogTransfer && sourceReady())
+    if (!m_catalog.transfer() && sourceReady())
         push({});
 }
 
 void Backend::rotate(bool clockwise) {
     finishAdjustment();
-    if (m_catalogTransfer || !sourceReady())
+    if (m_catalog.transfer() || !sourceReady())
         return;
     const auto &photo = m_library.selectedPhoto();
     auto edits = photo.edits();
@@ -1216,7 +1083,7 @@ void Backend::rotate(bool clockwise) {
 }
 
 void Backend::applyCrop(const QRectF &rect) {
-    if (m_catalogTransfer || !sourceReady() || !qIsFinite(rect.left()) || !qIsFinite(rect.top()) ||
+    if (m_catalog.transfer() || !sourceReady() || !qIsFinite(rect.left()) || !qIsFinite(rect.top()) ||
         !qIsFinite(rect.right()) || !qIsFinite(rect.bottom()))
         return;
     const auto bounded = rect.intersected(QRectF(0, 0, 1, 1));
@@ -1260,17 +1127,17 @@ void Backend::setPicker(FilePicker *picker) {
 }
 
 void Backend::chooseImportDestination() {
-    if (m_picker && !m_busy)
+    if (m_picker && !m_catalog.busy())
         m_picker->openImportDestination();
 }
 
 void Backend::openPicker() {
-    if (m_picker && !m_busy && m_catalogLoadError.isEmpty())
+    if (m_picker && !m_catalog.busy() && m_catalog.loadError().isEmpty())
         m_picker->openPhotos();
 }
 
 void Backend::exportCurrent() {
-    if (m_picker && !m_busy && sourceReady()) {
+    if (m_picker && !m_catalog.busy() && sourceReady()) {
         m_exportSelection = m_library.selected();
         m_picker->exportPhoto(suggestedExport());
     }
