@@ -39,6 +39,7 @@
 #include "platform/translator.h"
 #include "ui/photoprovider.h"
 
+#include "metadata_fixtures.h"
 #include "test_helpers.h"
 
 using namespace photolab_test;
@@ -221,6 +222,72 @@ private slots:
         const auto result = QJsonDocument::fromJson(process.readAllStandardOutput()).object();
         QCOMPARE(result.value("path").toString(), fixture);
         QVERIFY(result.value("width").toInt() > 0);
+    }
+
+    void cliCheckReportsMetadataAndLocationOnlyOnRequest() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString photo = dir.filePath("stamped.jpg");
+        const QString problem = writeStampedPhoto(photo, completeMetadata());
+        QVERIFY2(problem.isEmpty(), qPrintable(problem));
+        const QString executable = QDir(QCoreApplication::applicationDirPath()).filePath("photolab");
+        const auto run = [&](const QStringList &args) {
+            QProcess process;
+            process.start(executable, args);
+            process.waitForFinished(10000);
+            return std::tuple{process.exitCode(), process.readAllStandardOutput(), process.readAllStandardError()};
+        };
+
+        const auto [code, out, err] = run({"check", photo, "--json"});
+        QVERIFY2(code == 0, err.constData());
+        const auto result = QJsonDocument::fromJson(out).object();
+        QCOMPARE(result.value("width").toInt(), 32);
+        const auto metadata = result.value("metadata").toObject();
+        QCOMPARE(metadata.value("capturedAt").toString(), QString("2024-06-15T14:30:45"));
+        QCOMPARE(metadata.value("utcOffsetMinutes").toInt(), -180);
+        QCOMPARE(metadata.value("make").toString(), QString("Photo Lab Test"));
+        QCOMPARE(metadata.value("model").toString(), QString("Fixture One"));
+        QCOMPARE(metadata.value("lens").toString(), QString("Test Lens 35mm F1.4"));
+        QCOMPARE(metadata.value("focalLengthMm").toDouble(), 35.0);
+        QVERIFY(qFuzzyCompare(metadata.value("fNumber").toDouble(), 1.4));
+        QVERIFY(qFuzzyCompare(metadata.value("exposureSeconds").toDouble(), 0.004));
+        QCOMPARE(metadata.value("iso").toInt(), 400);
+        // Location is personal: it stays out unless asked for.
+        QVERIFY2(!metadata.contains("gpsLatitude") && !metadata.contains("gpsLongitude"), out.constData());
+        QVERIFY(!metadata.contains("error"));
+
+        const auto [plainCode, plainOut, plainErr] = run({"check", photo});
+        QVERIFY2(plainCode == 0, plainErr.constData());
+        QCOMPARE(QString::fromUtf8(plainOut), QString("32 × 24\n"
+                                                      "Captured: 2024-06-15T14:30:45-03:00\n"
+                                                      "Camera: Photo Lab Test Fixture One\n"
+                                                      "Lens: Test Lens 35mm F1.4\n"
+                                                      "Exposure: 35 mm, f/1.4, 1/250 s, ISO 400\n"));
+
+        const auto [locatedCode, locatedOut, locatedErr] = run({"--include-location", "check", photo, "--json"});
+        QVERIFY2(locatedCode == 0, locatedErr.constData());
+        const auto located = QJsonDocument::fromJson(locatedOut).object().value("metadata").toObject();
+        QVERIFY(qFuzzyCompare(located.value("gpsLatitude").toDouble(), -33.88));
+        QVERIFY(qFuzzyCompare(located.value("gpsLongitude").toDouble(), -151.21));
+        const auto [locatedPlainCode, locatedPlainOut, locatedPlainErr] = run({"check", photo, "--include-location"});
+        QVERIFY2(locatedPlainCode == 0, locatedPlainErr.constData());
+        QVERIFY2(locatedPlainOut.endsWith("Location: -33.880000, -151.210000\n"), locatedPlainOut.constData());
+
+        // A photo without metadata reports nulls, and the flag belongs to check alone.
+        const QString bare = dir.filePath("bare.png");
+        QImage pixels(8, 6, QImage::Format_RGB32);
+        pixels.fill(Qt::gray);
+        QVERIFY(pixels.save(bare));
+        const auto [bareCode, bareOut, bareErr] = run({"check", bare, "--json", "--include-location"});
+        QVERIFY2(bareCode == 0, bareErr.constData());
+        const auto empty = QJsonDocument::fromJson(bareOut).object().value("metadata").toObject();
+        for (const auto &key : {"capturedAt", "utcOffsetMinutes", "make", "model", "lens", "focalLengthMm", "fNumber",
+                                "exposureSeconds", "iso", "gpsLatitude", "gpsLongitude"})
+            QVERIFY2(empty.contains(key) && empty.value(key).isNull(), key);
+        const auto [exportCode, exportOut, exportErr] =
+            run({"export", photo, dir.filePath("out.png"), "--include-location", "--json"});
+        QCOMPARE(exportCode, 1);
+        QVERIFY(exportErr.contains("only applies to check"));
     }
 };
 

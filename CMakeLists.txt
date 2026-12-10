@@ -73,6 +73,10 @@ target_link_libraries(photolab PRIVATE photolab_editor photolab_platform Qt6::Qu
 # `build/photolab_catalog_tests backsUpAndRestoresTheCatalog`. The tests load
 # the real Main.qml, so the shared support library carries the resources too.
 enable_testing()
+# Tests stamp generated photos with Exiv2 instead of committing binary fixtures.
+add_library(photolab_metadata_fixtures STATIC tests/metadata_fixtures.cpp)
+target_include_directories(photolab_metadata_fixtures PUBLIC tests)
+target_link_libraries(photolab_metadata_fixtures PUBLIC photolab_metadata Qt6::Core PRIVATE Qt6::Gui PkgConfig::Exiv2)
 add_library(photolab_test_support OBJECT tests/test_helpers.cpp src/resources.qrc)
 target_link_libraries(photolab_test_support PUBLIC photolab_editor photolab_platform Qt6::QuickControls2 Qt6::Sql Qt6::Test)
 foreach(area imaging catalog editor backend_signal cli ui)
@@ -83,9 +87,10 @@ foreach(area imaging catalog editor backend_signal cli ui)
   add_test(NAME ${name} COMMAND ${name})
   set_tests_properties(${name} PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)
 endforeach()
+target_link_libraries(photolab_cli_tests PRIVATE photolab_metadata_fixtures)
 # The metadata library needs neither the editor nor the UI.
 add_executable(photolab_metadata_tests tests/metadata_tests.cpp)
-target_link_libraries(photolab_metadata_tests PRIVATE photolab_metadata Qt6::Concurrent Qt6::Test)
+target_link_libraries(photolab_metadata_tests PRIVATE photolab_metadata photolab_metadata_fixtures Qt6::Concurrent Qt6::Test)
 add_test(NAME photolab_metadata_tests COMMAND photolab_metadata_tests)
 set_tests_properties(photolab_metadata_tests PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)
 
