@@ -1568,6 +1568,9 @@ private slots:
                 }
             }
             QCOMPARE(fingerprint_testing::hashCount(), hashes);
+            // Selecting queues a catalog save. Destroying the backend drops a save still queued behind
+            // one in flight, so wait for the final selection to be stored before reopening.
+            QTRY_VERIFY(!backend.catalogSaving());
         }
         // Rewriting the selected file in place is still found on the next load.
         image.fill(Qt::magenta);
@@ -1581,7 +1584,9 @@ private slots:
         }
         Backend backend;
         backend.openCatalog(catalog);
-        QTRY_VERIFY(backend.sourceMissing() && !backend.busy());
+        QTRY_VERIFY(!backend.busy());
+        QCOMPARE(backend.selected(), 0);
+        QTRY_VERIFY(backend.sourceMissing());
         QVERIFY(backend.sourceChanged());
     }
 
