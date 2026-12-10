@@ -795,6 +795,32 @@ QString saveCatalog(const QString &path, const QList<CatalogPhoto> &photos, cons
     return error;
 }
 
+bool isValidCaptureOverride(const QString &text) {
+    return isIsoDateTime(text, true);
+}
+
+QString saveSourceMetadata(const QString &catalog, const QString &id, const SourceMetadataRecord &record) {
+    CatalogPhoto photo;
+    photo.id = id;
+    photo.source = record;
+    if (!validMetadata(photo))
+        return invalidMetadataError();
+    Connection connection(catalog, OpenMode::Existing);
+    if (!connection.error.isEmpty())
+        return connection.error;
+    auto &database = connection.database;
+    if (!database.transaction())
+        return database.lastError().text();
+    // Foreign keys are on, so a photo the catalog doesn't hold fails the insert.
+    QString error = writeMetadata(database, {photo});
+    if (error.isEmpty() && database.commit())
+        return {};
+    if (error.isEmpty())
+        error = database.lastError().text();
+    database.rollback();
+    return error;
+}
+
 QString relinkCatalogPhoto(const QString &catalog, const QString &id,
                            const QString &previousPath, const QString &newPath) {
     Connection connection(catalog, OpenMode::Existing);

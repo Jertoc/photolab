@@ -13,6 +13,7 @@ Item {
     property bool openedFromLibrary: false
     // Help or the discard confirmation is open.
     property bool dialogOpen: false
+    // A text field has focus: the library search or a field on the Info tab.
     property bool editingSearch: false
     property bool albumDialogOpen: false
 
@@ -31,16 +32,16 @@ Item {
     Shortcut { sequence: "Ctrl+L"; enabled: shortcuts.canSwitchView && !shortcuts.dialogOpen; onActivated: shortcuts.toggleLibrary() }
     Shortcut { sequence: "Ctrl+O"; enabled: shortcuts.canImport; onActivated: shortcuts.importPhotos() }
     Shortcut { sequence: "Ctrl+S"; enabled: shortcuts.canEdit && !backend.busy && !shortcuts.cropping; onActivated: shortcuts.exportPhoto() }
-    Shortcut { sequence: "Space"; autoRepeat: false; enabled: shortcuts.canEdit && !shortcuts.cropping && !shortcuts.dialogOpen; onActivated: shortcuts.toggleOriginal() }
+    Shortcut { sequence: "Space"; autoRepeat: false; enabled: shortcuts.canEdit && !shortcuts.cropping && !shortcuts.dialogOpen && !shortcuts.editingSearch; onActivated: shortcuts.toggleOriginal() }
     Shortcut { sequence: "Ctrl+Z"; enabled: shortcuts.canEdit && backend.canUndo && !shortcuts.cropping; onActivated: backend.undo() }
     Shortcut { sequence: "Ctrl+Shift+Z"; enabled: shortcuts.canEdit && backend.canRedo && !shortcuts.cropping; onActivated: backend.redo() }
     Shortcut { sequence: "Ctrl+R"; enabled: shortcuts.canEdit && !shortcuts.cropping; onActivated: shortcuts.rotatePhoto(true) }
     Shortcut { sequence: "Ctrl+Shift+R"; enabled: shortcuts.canEdit && !shortcuts.cropping; onActivated: shortcuts.rotatePhoto(false) }
-    Shortcut { sequence: "C"; enabled: shortcuts.canEdit && !backend.busy && !shortcuts.cropping && !shortcuts.dialogOpen; onActivated: shortcuts.startCrop() }
+    Shortcut { sequence: "C"; enabled: shortcuts.canEdit && !backend.busy && !shortcuts.cropping && !shortcuts.dialogOpen && !shortcuts.editingSearch; onActivated: shortcuts.startCrop() }
     Shortcut { sequences: ["Return", "Enter"]; enabled: shortcuts.cropping && !shortcuts.dialogOpen; onActivated: shortcuts.applyCrop() }
     Shortcut { sequence: "Escape"; enabled: shortcuts.cropping && !shortcuts.dialogOpen; onActivated: shortcuts.cancelCrop() }
     Shortcut { sequence: "Escape"; enabled: (shortcuts.showLibrary || shortcuts.openedFromLibrary) && !shortcuts.editingSearch && shortcuts.canSwitchView && !shortcuts.dialogOpen; onActivated: shortcuts.toggleLibrary() }
-    Shortcut { sequence: "E"; autoRepeat: false; enabled: !shortcuts.showLibrary && !shortcuts.dialogOpen; onActivated: shortcuts.switchAdjustmentTab() }
+    Shortcut { sequence: "E"; autoRepeat: false; enabled: !shortcuts.showLibrary && !shortcuts.dialogOpen && !shortcuts.editingSearch; onActivated: shortcuts.switchAdjustmentTab() }
     Shortcut { sequence: "?"; enabled: !shortcuts.albumDialogOpen && !shortcuts.editingSearch; onActivated: shortcuts.showHelp() }
     Shortcut { sequence: "Q"; enabled: !shortcuts.albumDialogOpen && !shortcuts.editingSearch; onActivated: shortcuts.quit() }
 }

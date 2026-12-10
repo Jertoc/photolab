@@ -1,4 +1,4 @@
-// The real window offscreen, its shortcuts, the theme, and translations.
+// The real window offscreen, its shortcuts, the Info tab, the theme, and translations.
 #include <QColorSpace>
 #include <QDir>
 #include <QDirIterator>
@@ -18,6 +18,8 @@
 #include <QQuickStyle>
 #include <QQuickWindow>
 #include <QRegularExpression>
+#include <QScopeGuard>
+#include <QSemaphore>
 #include <QSqlDatabase>
 #include <QSqlQuery>
 #include <QUuid>
@@ -514,6 +516,224 @@ private slots:
         QVERIFY(write(dir.filePath("language"), "en\n"));
         QTRY_COMPARE(translator.language(), QString("en"));
         QCoreApplication::removeTranslator(&translator);
+    }
+
+    void windowShowsTheInfoTab() {
+        // The Info tab: the source details with the location hidden until asked for, editable fields with
+        // accessible names that save on Return, and its strings in English, Danish, and Arabic.
+        QTemporaryDir dir;
+        QVERIFY(write(dir.filePath("language"), "en\n"));
+        Translator translator(dir.filePath("language"));
+        QCoreApplication::installTranslator(&translator);
+        const auto uninstall = qScopeGuard([&] { QCoreApplication::removeTranslator(&translator); });
+        metadata_controller_testing::setSourceReader([](const QString &) {
+            SourceMetadataRecord record;
+            record.readOk = true;
+            record.make = "Fujifilm";
+            record.model = "X-T5";
+            record.capturedAt = "2024-06-15T14:30:45";
+            record.fNumber = 2.8;
+            record.exposureSeconds = 0.004;
+            record.iso = 200;
+            record.gpsLatitude = 55.676098;
+            record.gpsLongitude = 12.568337;
+            return record;
+        });
+        const auto restoreReader = qScopeGuard([] { metadata_controller_testing::setSourceReader({}); });
+        Theme theme(dir.path());
+        Backend backend;
+        CatalogTestPicker picker;
+        backend.setPicker(&picker);
+        QQmlApplicationEngine engine;
+        engine.addImageProvider("photos", new PhotoProvider(backend));
+        connect(&translator, &Translator::changed, &engine, &QQmlEngine::retranslate);
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        QImage photo(32, 20, QImage::Format_RGB32);
+        photo.fill(Qt::gray);
+        const auto path = dir.filePath("photo.png");
+        QVERIFY(photo.save(path));
+        backend.openCatalog(dir.filePath("catalog.sqlite3"), {QUrl::fromLocalFile(path)});
+        QTRY_VERIFY(backend.sourceReady() && !backend.catalogSaving());
+
+        auto *tabs = item(window->contentItem(), "adjustmentTabs");
+        auto *panel = item(window->contentItem(), "metadataPanel");
+        QVERIFY(tabs && panel && item(window->contentItem(), "infoTab"));
+        QVERIFY(!panel->isVisible());
+        tabs->setProperty("currentIndex", 2);
+        QTRY_VERIFY(panel->isVisible());
+        QVERIFY(!item(window->contentItem(), QString("adjustmentSlider%1").arg(Adjustments::Exposure)));
+
+        // Every visible text in the panel.
+        const auto shownTexts = [&] {
+            QStringList texts;
+            QList<QQuickItem *> pending{panel};
+            while (!pending.isEmpty()) {
+                auto *next = pending.takeFirst();
+                if (!next->isVisible())
+                    continue;
+                const QString text = next->property("text").toString();
+                if (!text.isEmpty())
+                    texts << text;
+                pending << next->childItems();
+            }
+            return texts;
+        };
+        QTRY_VERIFY(shownTexts().contains("f/2.8"));
+        QVERIFY(shownTexts().contains("Fujifilm X-T5"));
+        QVERIFY(shownTexts().contains("1/250 s"));
+        QVERIFY(shownTexts().contains("2024-06-15 14:30:45 (time zone unknown)"));
+
+        // The location is only said to exist; its coordinates appear on request.
+        auto *recorded = item(window->contentItem(), "locationRecorded");
+        auto *coordinates = item(window->contentItem(), "locationText");
+        auto *reveal = item(window->contentItem(), "revealLocation");
+        QVERIFY(recorded && coordinates && reveal);
+        QVERIFY(recorded->isVisible() && reveal->isVisible() && !coordinates->isVisible());
+        for (const auto &text : shownTexts())
+            QVERIFY2(!text.contains("55.6") && !text.contains("12.5"), qPrintable(text));
+        QVERIFY(QMetaObject::invokeMethod(reveal, "clicked"));
+        QTRY_VERIFY(coordinates->isVisible());
+        QCOMPARE(coordinates->property("text").toString(), QString("55.676098, 12.568337"));
+        QVERIFY(QMetaObject::invokeMethod(reveal, "clicked"));
+        QTRY_VERIFY(!coordinates->isVisible());
+
+        // Each field has its own accessible name.
+        const QStringList keys{"title", "caption", "creator", "copyright", "captureOverride"};
+        const auto accessibleName = [&](QQuickItem *field) {
+            QQmlExpression name(qmlContext(field), field, "Accessible.name");
+            return name.evaluate().toString();
+        };
+        QStringList names;
+        for (const auto &key : keys) {
+            auto *field = item(window->contentItem(), "metadataField-" + key);
+            QVERIFY2(field && field->isVisible() && field->isEnabled(), qPrintable(key));
+            names << accessibleName(field);
+            QVERIFY2(!names.last().isEmpty(), qPrintable(key));
+        }
+        QCOMPARE(names, (QStringList{"Title", "Caption", "Creator", "Copyright", "Capture time override"}));
+
+        // Typing into a field leaves the single-key shortcuts alone (Q quits, E switches tabs), and Return
+        // saves the trimmed text.
+        auto *title = item(window->contentItem(), "metadataField-title");
+        title->forceActiveFocus();
+        for (const char key : std::string(" Quay E "))
+            QTest::keyClick(window, key);
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_COMPARE(backend.metadata().value("title").toString(), QString("Quay E"));
+        QCOMPARE(title->property("text").toString(), QString("Quay E"));
+        QVERIFY(window->isVisible());
+        QCOMPARE(tabs->property("currentIndex").toInt(), 2);
+        QTRY_VERIFY(!backend.catalogSaving());
+        QVERIFY(backend.catalogSaveError().isEmpty());
+        // A change from the backend reaches the field.
+        QCOMPARE(backend.setMetadataField("creator", "Ada"), QString());
+        QCOMPARE(item(window->contentItem(), "metadataField-creator")->property("text").toString(), QString("Ada"));
+        // An invalid capture time is refused and marked, and saves nothing.
+        auto *capture = item(window->contentItem(), "metadataField-captureOverride");
+        capture->forceActiveFocus();
+        for (const char key : std::string("yesterday"))
+            QTest::keyClick(window, key);
+        QTest::keyClick(window, Qt::Key_Return);
+        const QString formatError("Not saved: use the form 2024-06-15 14:30:45, optionally with +02:00");
+        QTRY_COMPARE(capture->property("error").toString(), formatError);
+        QVERIFY(item(window->contentItem(), "metadataError-captureOverride")->isVisible());
+        QCOMPARE(backend.metadata().value("captureOverride").toString(), QString());
+        QVERIFY(accessibleName(capture) == "Capture time override");
+        title->forceActiveFocus();
+        QTRY_COMPARE(capture->property("text").toString(), QString("yesterday"));
+
+        // Text left in a field when a backup starts isn't saved, and says why rather than blaming the format.
+        struct Hold {
+            QSemaphore entered;
+            QSemaphore release;
+        };
+        const auto hold = std::make_shared<Hold>();
+        catalog_session_testing::setTransferHook([hold] {
+            hold->entered.release();
+            hold->release.acquire();
+        });
+        const auto releaseTransfer = qScopeGuard([hold] {
+            hold->release.release(10);
+            catalog_session_testing::setTransferHook({});
+        });
+        auto *copyright = item(window->contentItem(), "metadataField-copyright");
+        copyright->forceActiveFocus();
+        for (const char key : std::string("Ann"))
+            QTest::keyClick(window, key);
+        QTRY_VERIFY(backend.canBackupCatalog());
+        backend.createCatalogBackup(QUrl::fromLocalFile(dir.filePath("backup.sqlite3")));
+        QTRY_VERIFY(hold->entered.available() > 0);
+        title->forceActiveFocus();
+        QTRY_COMPARE(copyright->property("error").toString(),
+                     QString("Not saved: the catalog can't be changed right now."));
+        QVERIFY(item(window->contentItem(), "metadataError-copyright")->isVisible());
+        QCOMPARE(backend.metadata().value("copyright").toString(), QString());
+        hold->release.release();
+        QTRY_VERIFY(!backend.catalogTransfer());
+        copyright->forceActiveFocus();
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_COMPARE(backend.metadata().value("copyright").toString(), QString("Ann"));
+        QCOMPARE(copyright->property("error").toString(), QString());
+
+        // Text typed but not committed when another photo is selected is saved to the photo it was typed
+        // for, even when both photos hold the same value, and never to the new one.
+        QImage second(32, 20, QImage::Format_RGB32);
+        second.fill(Qt::darkGray);
+        const auto secondPath = dir.filePath("second.png");
+        QVERIFY(second.save(secondPath));
+        backend.importPhotos({QUrl::fromLocalFile(secondPath)});
+        QTRY_VERIFY(backend.selected() == 1 && backend.sourceReady() && !backend.busy() && !backend.catalogSaving());
+        auto *captionField = item(window->contentItem(), "metadataField-caption");
+        QTRY_COMPARE(captionField->property("text").toString(), QString());
+        captionField->forceActiveFocus();
+        for (const char key : std::string("Typed"))
+            QTest::keyClick(window, key);
+        backend.select(0);
+        QTRY_VERIFY(backend.selected() == 0 && backend.sourceReady());
+        QCOMPARE(captionField->property("text").toString(), QString());
+        title->forceActiveFocus();
+        QTRY_VERIFY(!backend.catalogSaving());
+        QCOMPARE(backend.metadata().value("caption").toString(), QString());
+        backend.select(1);
+        QTRY_VERIFY(backend.selected() == 1 && backend.sourceReady());
+        QCOMPARE(backend.metadata().value("caption").toString(), QString("Typed"));
+        QCOMPARE(captionField->property("text").toString(), QString("Typed"));
+
+        // Every string the tab shows is in all three catalogs.
+        const QStringList strings{"Info", "Camera details", "Captured", "%1 (UTC%2)", "%1 (time zone unknown)",
+                                  "Camera", "Lens", "Focal length", "Aperture", "Shutter", "ISO",
+                                  "Location recorded", "Show location", "Hide location", "Hide", "Description",
+                                  "Title", "Caption", "Creator", "Copyright", "Capture time override",
+                                  "Keywords", "The file's metadata could not be read."};
+        const QString folder = QFileInfo(QFINDTESTDATA("../src/ui/i18n/en.json")).absolutePath();
+        for (const auto &language : {"en", "da", "ar"}) {
+            const QJsonObject catalog = readCatalog(folder + "/" + language + ".json");
+            for (const auto &text : strings)
+                QVERIFY2(!catalog.value(text).toString().isEmpty(), qPrintable(QString(language) + ": " + text));
+        }
+
+        // In Arabic the tab is translated and its text runs right to left.
+        QCOMPARE(title->property("effectiveHorizontalAlignment").toInt(), int(Qt::AlignLeft));
+        QVERIFY(write(dir.filePath("language"), "ar\n"));
+        QTRY_COMPARE(translator.language(), QString("ar"));
+        QTRY_COMPARE(item(window->contentItem(), "infoTab")->property("text").toString(), QString("معلومات"));
+        QVERIFY(shownTexts().contains("الموقع مسجّل"));
+        QCOMPARE(accessibleName(title), QString("العنوان"));
+        QTRY_COMPARE(title->property("effectiveHorizontalAlignment").toInt(), int(Qt::AlignRight));
+        QVERIFY(write(dir.filePath("language"), "da\n"));
+        QTRY_COMPARE(translator.language(), QString("da"));
+        QTRY_COMPARE(item(window->contentItem(), "infoTab")->property("text").toString(), QString("Info"));
+        QCOMPARE(accessibleName(title), QString("Titel"));
+        QTRY_COMPARE(title->property("effectiveHorizontalAlignment").toInt(), int(Qt::AlignLeft));
+        QVERIFY(write(dir.filePath("language"), "en\n"));
+        QTRY_COMPARE(translator.language(), QString("en"));
     }
 
     void libraryReview_data() {

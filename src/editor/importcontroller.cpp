@@ -17,6 +17,7 @@
 #include "fingerprintcache.h"
 #include "imaging/photo_io.h"
 #include "importcopy.h"
+#include "metadatacontroller.h"
 #include "offlinepreview.h"
 #include "originalcheck.h"
 #include "photolibrary.h"
@@ -174,8 +175,11 @@ void ImportController::start(const QList<QUrl> &urls, const QString &destination
         for (const auto &photo : std::as_const(batch.photos)) {
             // Imported photos carry their folder, for the library's folder filter.
             const QString folder = QFileInfo(photo.path).dir().absolutePath();
-            if (m_catalog.locked())
-                m_catalog.enqueue({photo.id, photo.path, photo.size, photo.edits(), folder, photo.culling});
+            if (m_catalog.locked()) {
+                CatalogPhoto record{photo.id, photo.path, photo.size, photo.edits(), folder, photo.culling};
+                record.source = photo.source;
+                m_catalog.enqueue(record);
+            }
         }
         const int start = m_library.count();
         m_library.append(std::move(batch.photos));
@@ -290,6 +294,8 @@ void ImportController::start(const QList<QUrl> &urls, const QString &destination
             PhotoLibrary::Photo photo;
             photo.path = accepted;
             photo.size = image.size();
+            // The file's own metadata is cached with the photo, so it shows while offline too.
+            photo.source = readSourceRecord(accepted);
             if (!catalog.isEmpty()) {
                 photo.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
                 if (!fingerprint.digest.isEmpty() && sameFileVersion(acceptedInfo, QFileInfo(accepted))) {
