@@ -15,6 +15,7 @@ public:
     ~PortalFilePicker() override;
 
     void openPhotos() override;
+    void openImportFolder() override;
     void openReplacementPhoto() override;
     void openImportDestination() override;
     void exportPhoto(const QUrl &suggestedUrl) override;
@@ -30,11 +31,13 @@ private:
         Open,
         Relink,
         ImportDestination,
+        ImportFolder,
         Export,
         CatalogBackup,
         CatalogRestore
     };
 
+    void requestFolder(const QString &title, Action action);
     void requestFile(const QString &method, const QString &title,
                      QVariantMap options, Action action);
     bool connectToRequestPath(const QString &path);
