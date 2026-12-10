@@ -5,7 +5,7 @@ Photo Lab builds a single executable. Its CMake libraries separate the editor, t
 | Directory | Responsibility |
 | --- | --- |
 | `src/app/` | Desktop startup, command-line parsing, and the bundled agent skill |
-| `src/editor/` | Imported photos, selection, per-photo edit history, preview state, the SQLite catalog with backup and recovery, the open catalog session with its lock, save queue, and transfers (`catalogsession`), culling, albums, stacks and smart collections (`collections`), the library filter model, the photo list and selection (`photolibrary`), original-file checks (`originalcheck`), demand-driven thumbnail loading and caching (`thumbnailcache`), asynchronous import, copy import and folder scans with duplicate detection and the import pickers (`importcontroller`), copy import file handling (`importcopy`), loading and checking the selected original with its file watcher, retry, accepting a changed file and relinking (`offlineoriginals`), the offline preview cache (`offlinepreview`), and the selected photo's preview, histogram, undo history, adjustments, crop and rotation, detail and compare renders, and asynchronous export (`editsession`); `backend` exposes these parts to QML |
+| `src/editor/` | Photo state, editing, catalog, import, and offline originals, split into focused parts behind `Backend` (see [Editor parts](#editor-parts)). Storage helpers: the SQLite catalog with backup and recovery (`catalog`), copy-import file handling (`importcopy`), the offline preview cache (`offlinepreview`), fingerprint stamps (`fingerprintcache`), and the library filter model (`photolistmodel`) |
 | `src/imaging/` | Adjustment settings, image decoding and saving, tone and geometry, and effects |
 | `src/platform/` | Native file picker, live Hyprland and Omarchy theme updates, and language selection |
 | `src/ui/` | Qt Quick layout (`Main.qml` composes the window and holds window-level state; `EditorToolbar.qml`, `PhotoView.qml` with `SourceBanner.qml`, `AdjustmentPanel.qml`, `Filmstrip.qml`, `CatalogErrors.qml`, and `OperationStatus.qml` make up the editor; `WindowShortcuts.qml` holds the shortcuts; the `*Dialog.qml` files build on `AppDialog.qml`, and controls use `ActionButton.qml`; `LibraryGrid.qml` for the library, `PhotoReview.qml` for compare and survey, `CropOverlay.qml`), keyboard shortcuts, the preview image provider, and translation catalogs |
@@ -13,6 +13,24 @@ Photo Lab builds a single executable. Its CMake libraries separate the editor, t
 | `share/` | Desktop launcher entry and app icon |
 
 The editor defines the file picker interface. The desktop entry point supplies the portal implementation, so the editor can be used without a desktop portal.
+
+## Editor parts
+
+`Backend` is the only object QML sees. It keeps every property, signal, and invokable that QML and the tests use, forwards them to the parts below, and runs the few sequences that span several parts: applying a loaded or restored catalog, selecting a photo, and routing file-picker answers. Each part is a plain `QObject` that `Backend` holds by value. Workers capture values only, and each part owns the `QFutureWatcher`s whose results change its own state.
+
+| Part | Owns |
+| --- | --- |
+| `PhotoLibrary` (`photolibrary`) | The photo list with each photo's edit history, the selection, the list and library models, and the catalog generation |
+| `CatalogSession` (`catalogsession`) | The open catalog: path, lock, load and save errors, busy state, the save queue, and backup and restore transfers |
+| `ThumbnailCache` (`thumbnailcache`) | Thumbnails on demand, with a memory budget and one background load at a time |
+| `CollectionsController` (`collections`) | Albums, the Quick Collection, stacks, smart collections, and culling |
+| `ImportController` (`importcontroller`) | Reference import, copy import, folder scans, duplicate detection, and the import pickers |
+| `OfflineOriginals` (`offlineoriginals`) | Loading and checking the selected original, its file watcher, retry, accepting a changed file, and relinking |
+| `EditSession` (`editsession`) | The selected photo's preview and histogram, adjustments, undo, crop and rotation, detail and compare renders, and export |
+
+Dependencies point one way: `PhotoLibrary` ← `CatalogSession` ← `ThumbnailCache` ← `OfflineOriginals` ← `EditSession`, with `ImportController` using the library and session, and `CollectionsController` using the library plus callbacks. A part never reaches back into `Backend`; it reports through signals or injected callbacks.
+
+`tests/backend_signal_tests.cpp` records the order of every `Backend` signal through a long scripted session and compares it with `tests/fixtures/backend_signals.txt`. QML reacts to that order, so the fixture is a behavior contract: when a change alters a line, fix the code, unless the new order is intended and reviewed. New scenario steps are generated from the code before a change, with `PHOTOLAB_UPDATE_SIGNAL_FIXTURE=1`.
 
 ## How an edit reaches the screen and export
 
@@ -28,8 +46,9 @@ Rendering applies tone and rotation first, crops in rotated image coordinates, a
 
 - **Add a format.** Extend `src/imaging/photo_io.cpp`. Add an image fixture when the format needs regression coverage, and update the native chooser filter if needed.
 - **Add an adjustment.** Add its name to the `Adjustments::Control` enum and one row, in the same position, to `adjustmentTable` in `src/imaging/adjustments.h`: catalog key, CLI flag, slider label, range, CLI scale and unit, and group (develop or effects). Implement its pixel math in `develop.cpp` (develop) or `effects.cpp` (effects), and add the label's translations to `src/ui/i18n/`. The slider, its tab, the CLI option and help, range checks, and catalog key all come from the row. A compile-time check keeps the table in enum order. Never change an existing catalog key, and update the range sentence in the CLI help and `tests/fixtures/help.txt` together.
+- **Add an editor feature.** Put its state and logic in the part that owns that area, or add a new part when none fits, following the pattern above. Add the QML-facing property or invokable to `Backend` as a forwarder. Cover the part with a unit test that needs no window, and extend the signal recorder when the feature emits `Backend` signals.
 - **Add a panel or interaction.** Put its QML in `src/ui/` and register new QML files in `src/resources.qrc`. Keep edit state in the editor and put translatable strings in `src/ui/i18n/`.
 - **Add catalog data or edit history.** Start in the editor. The SQLite catalog (schema v6) stores photo references, order, folder, current edits, selection, ratings, flags and color labels, albums and the Quick Collection, stacks, and smart collection rules, all keyed by stable photo IDs. Undo history lives in the editor session. A schema change needs maintainer approval, a migration from every earlier version, and backup and restore coverage. Keep storage outside the image renderer and route user actions through the editor.
-- **Work with offline originals.** `offlinepreview` keeps 512 px previews and source fingerprints in `<catalog>.previews`, capped at 128 MiB. A photo whose file no longer matches its fingerprint is treated as offline, and relinking only accepts a file with the same fingerprint. Every load checks the original through `originalMatches` in `fingerprintcache`. It skips the SHA-256 while the file's size, modification time in nanoseconds, device, and inode equal the stamp recorded at its last successful check, and hashes in full otherwise. Stamps come from the descriptor that was hashed, are kept in memory, and persist in a `.verified` file beside each record that names the fingerprint it belongs to. Import, relink, and accepting a changed original record the new stamp.
+- **Work with offline originals.** `offlinepreview` keeps 512 px previews and source fingerprints in `<catalog>.previews`, capped at 128 MiB. A photo whose file no longer matches its fingerprint is treated as offline, and relinking only accepts a file with the same fingerprint. Every load checks the original through `originalMatches` in `fingerprintcache`. It skips the SHA-256 while the file's size, modification time in nanoseconds, device, and inode equal the stamp recorded at its last successful check, and hashes in full otherwise. Stamps come from the descriptor that was hashed, are kept in memory, and persist in a `.verified` file beside each record that names the fingerprint it belongs to. Import, relink, and accepting a changed original record the new stamp. A stamp is recorded only once the file has been unmodified for two seconds, so coarse filesystem timestamps can’t hide a same-tick rewrite.
 
 Run `bin/test` after changing a module. It builds the app and runs the tests, including the real window offscreen, translations, and image export.
