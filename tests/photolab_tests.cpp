@@ -1273,6 +1273,31 @@ private slots:
         QVERIFY(!QFileInfo::exists(orphan));
     }
 
+    void refusesCatalogChangesAfterALoadFailure() {
+        QTemporaryDir dir;
+        const auto damaged = dir.filePath("damaged.sqlite3");
+        const QByteArray damagedBytes = "unreadable original catalog";
+        QVERIFY(write(damaged, damagedBytes));
+        Backend backend;
+        backend.openCatalog(damaged);
+        QTRY_VERIFY(!backend.busy());
+        QVERIFY(!backend.catalogLoadError().isEmpty());
+        QVERIFY(backend.canRestoreCatalog());
+
+        // Album actions must not try to write the damaged catalog or block restore.
+        backend.createAlbum("Trip");
+        backend.createSmartCollection("Best");
+        QVERIFY(backend.createStack({}).isEmpty());
+        QTest::qWait(50);
+        QVERIFY(backend.albums().isEmpty());
+        QVERIFY(!backend.catalogSaving());
+        QVERIFY(backend.catalogSaveError().isEmpty());
+        QVERIFY(backend.canRestoreCatalog());
+        QFile file(damaged);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QCOMPARE(file.readAll(), damagedBytes);
+    }
+
     void restoresAnUnreadableCatalogAndArchivesAllItsFiles() {
         QTemporaryDir dir;
         const auto damaged = dir.filePath("damaged.sqlite3");
