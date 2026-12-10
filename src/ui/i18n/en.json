@@ -207,5 +207,14 @@
   "Keywords": "Keywords",
   "Not saved: the catalog can't be changed right now.": "Not saved: the catalog can't be changed right now.",
   "Not saved: the photo is no longer in the library.": "Not saved: the photo is no longer in the library.",
-  "Not saved: this value can't be stored.": "Not saved: this value can't be stored."
+  "Not saved: this value can't be stored.": "Not saved: this value can't be stored.",
+  "Keyword %1": "Keyword %1",
+  "Remove keyword %1": "Remove keyword %1",
+  "Press Delete to remove it.": "Press Delete to remove it.",
+  "Add keywords": "Add keywords",
+  "Separate several keywords with commas.": "Separate several keywords with commas.",
+  "Add keyword %1": "Add keyword %1",
+  "Not saved: a keyword can be at most 256 characters, on one line.": "Not saved: a keyword can be at most 256 characters, on one line.",
+  "Keywords (all must match)": "Keywords (all must match)",
+  "Filter by keywords": "Filter by keywords"
 }

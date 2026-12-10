@@ -86,6 +86,7 @@ Item {
             return
         const rule = activeSmart?.rule
         searchField.text = rule?.search ?? ""
+        keywordFilter.text = (rule?.keywords ?? []).join(", ")
         ratingFilter.currentIndex = rule?.rating ?? 0
         flagFilter.currentIndex = [2, 1, -1, 0].indexOf(rule?.flag ?? 2)
         labelFilter.currentIndex = (rule?.label ?? -1) + 1
@@ -94,10 +95,13 @@ Item {
         displayedSmartRule = Boolean(rule)
     }
 
-    readonly property bool editingSearch: searchField.activeFocus
+    readonly property bool editingSearch: searchField.activeFocus || keywordFilter.activeFocus
     property bool showFilters: false
+    // The keyword filter's names: separated by commas, as in the Info tab.
+    readonly property var filterKeywords: keywordFilter.text.split(/[,\u060c]/).map(name => name.trim())
+        .filter(name => name !== "")
     readonly property bool filtersActive: ratingFilter.currentIndex > 0 ||
-        flagFilter.currentIndex > 0 || labelFilter.currentIndex > 0
+        flagFilter.currentIndex > 0 || labelFilter.currentIndex > 0 || filterKeywords.length > 0
 
     function applyFilters() {
         searchDelay.stop()
@@ -106,7 +110,7 @@ Item {
         const path = currentPath
         libraryModel.setLibraryFilter(searchField.text, ratingFilter.currentIndex,
                                       [2, 1, -1, 0][flagFilter.currentIndex],
-                                      labelFilter.currentIndex - 1, sortPicker.currentIndex)
+                                      labelFilter.currentIndex - 1, sortPicker.currentIndex, filterKeywords)
         grid.forceLayout()
         const row = libraryModel.rowForPath(path)
         grid.currentIndex = row >= 0 ? row : grid.count > 0 ? 0 : -1
@@ -391,11 +395,29 @@ Item {
                 model: [qsTr("Any label")].concat(colorLabelPicker.model)
                 onActivated: { library.applyFilters(); library.focusGrid() }
             }
+            // Photos must carry every keyword listed, whatever its case or Unicode form.
+            TextField {
+                id: keywordFilter
+                objectName: "libraryKeywordFilter"
+                Layout.fillWidth: true
+                Layout.minimumWidth: 120
+                enabled: !library.activeSmart
+                placeholderText: qsTr("Keywords (all must match)")
+                Accessible.name: qsTr("Filter by keywords")
+                Accessible.description: qsTr("Separate several keywords with commas.")
+                onTextChanged: searchDelay.restart()
+                onAccepted: {
+                    library.applyFilters()
+                    library.focusGrid()
+                }
+                Keys.onEscapePressed: library.focusGrid()
+            }
             Button {
                 text: qsTr("Clear filters")
                 enabled: !library.activeSmart && (library.filtersActive || searchField.text.length > 0)
                 onClicked: {
                     searchField.clear()
+                    keywordFilter.clear()
                     ratingFilter.currentIndex = 0
                     flagFilter.currentIndex = 0
                     labelFilter.currentIndex = 0
