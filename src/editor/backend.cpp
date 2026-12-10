@@ -562,6 +562,10 @@ void Backend::startImport(const QList<QUrl> &urls, const QString &destination) {
                 originalsBySize[info.size()].pending.append(info);
         }
 
+        QSet<QString> reservedPaths;
+        if (copying)
+            reservedPaths = QSet<QString>(existingPaths.cbegin(), existingPaths.cend());
+
         ImportBatch batch;
         bool first = true;
         int duplicates = 0;
@@ -605,13 +609,15 @@ void Backend::startImport(const QList<QUrl> &urls, const QString &destination) {
             if (cancelled())
                 break;
 
-            const QString accepted = copying ? copyImportFile(info, destination, cancelled) : path;
+            const QString accepted = copying ? copyImportFile(info, destination, reservedPaths, cancelled) : path;
             if (accepted.isEmpty()) {
                 if (cancelled())
                     break;
                 ++failed;
                 continue;
             }
+            if (copying)
+                reservedPaths.insert(accepted);
             QFileInfo acceptedInfo = accepted == path ? info : QFileInfo(accepted);
             if (accepted != path)
                 acceptedInfo.stat();
