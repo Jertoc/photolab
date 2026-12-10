@@ -1126,11 +1126,15 @@ private slots:
         QList<QUrl> roll;
         QVERIFY(QDir(dir.path()).mkdir("roll"));
         const QString folder = dir.filePath("roll");
+        const int currentTile = 60;
+        const QSize fullSize(1600, 1200);
+        QImage largePhoto(fullSize, QImage::Format_RGB32);
         QImage rollPhoto = photo;
         for (int i = 0; i < 1000; ++i) {
             const QString extra = QDir(folder).filePath(QString("roll-%1.png").arg(i));
-            rollPhoto.fill(QColor(i % 256, 60, 120));
-            QVERIFY(rollPhoto.save(extra));
+            QImage &fixture = i == currentTile ? largePhoto : rollPhoto;
+            fixture.fill(QColor(i % 256, 60, 120));
+            QVERIFY(fixture.save(extra));
             roll.append(QUrl::fromLocalFile(extra));
         }
         auto *importDialog = window->findChild<QObject *>("importSelectionDialog");
@@ -1174,7 +1178,6 @@ private slots:
         QTRY_COMPARE(grid->property("count").toInt(), roll.size());
         // Let the grid apply its deferred position restore after changing filters.
         QCoreApplication::processEvents();
-        const int currentTile = 60;
         grid->setProperty("currentIndex", currentTile - 1);
         QTest::keyClick(window, Qt::Key_Right);
         QTRY_COMPARE(grid->property("currentIndex").toInt(), currentTile);
@@ -1183,7 +1186,10 @@ private slots:
         centerTile.evaluate();
         QVERIFY2(!centerTile.hasError(), qPrintable(centerTile.error().toString()));
         QTRY_VERIFY(!backend.thumbnail(currentTile + 1).isNull());
-        const double gridOffset = grid->property("contentY").toDouble();
+        const auto gridOffset = [grid] {
+            return grid->property("contentY").toDouble() - grid->property("originY").toDouble();
+        };
+        const double savedOffset = gridOffset();
         QVERIFY(backend.thumbnail(350).isNull());
         QCOMPARE(backend.selected(), 1);
         QTest::keyClick(window, Qt::Key_Return);
@@ -1191,10 +1197,45 @@ private slots:
         QCOMPARE(backend.selected(), currentTile + 1);
         QTRY_VERIFY(backend.sourceReady());
         QCOMPARE(backend.originalPreview().pixelColor(0, 0), QColor(currentTile, 60, 120));
-        QVERIFY(QMetaObject::invokeMethod(libraryToggle, "clicked"));
+        QVERIFY(backend.originalPreview().width() < fullSize.width());
+
+        auto *zoom = item(window->contentItem(), "detailZoom");
+        auto *viewport = item(window->contentItem(), "detailViewport");
+        auto *detail = item(window->contentItem(), "detailPhoto");
+        QVERIFY(zoom && viewport && detail);
+        QVERIFY(!viewport->isVisible());
+        QVERIFY(QMetaObject::invokeMethod(zoom, "clicked"));
+        QTRY_VERIFY(viewport->isVisible());
+        QTRY_COMPARE(qRound(detail->width() * window->effectiveDevicePixelRatio()), fullSize.width());
+        QCOMPARE(backend.detailImage().size(), fullSize);
+        backend.rotate(true);
+        QTRY_COMPARE(backend.detailImage().size(), fullSize.transposed());
+        QTest::keyClick(window, Qt::Key_Space);
+        QTRY_COMPARE(backend.detailImage().size(), fullSize);
+        QTRY_COMPARE(qRound(detail->width() * window->effectiveDevicePixelRatio()), fullSize.width());
+        QVERIFY(viewport->property("contentHeight").toDouble() > viewport->height());
+        const QPoint center = viewport->mapToScene(QPointF(viewport->width() / 2, viewport->height() / 2)).toPoint();
+        const double centeredY = viewport->property("contentY").toDouble();
+        QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, center);
+        QTest::mouseMove(window, center - QPoint(0, 40));
+        QTest::mouseMove(window, center - QPoint(0, 90));
+        QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, center - QPoint(0, 90));
+        QTRY_VERIFY(viewport->property("contentY").toDouble() > centeredY);
+        const QSize initialWindowSize = window->size();
+        const QSize resizedWindowSize = initialWindowSize + QSize(50, 30);
+        window->resize(resizedWindowSize);
+        QTRY_COMPARE(window->size(), resizedWindowSize);
+        QCOMPARE(qRound(detail->width() * window->effectiveDevicePixelRatio()), fullSize.width());
+        window->resize(initialWindowSize);
+        QTRY_COMPARE(window->size(), initialWindowSize);
+        QVERIFY(QMetaObject::invokeMethod(zoom, "clicked"));
+        QTRY_VERIFY(!viewport->isVisible());
+        QVERIFY(backend.detailImage().isNull());
+
+        QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(grid->isVisible() && grid->hasActiveFocus());
         QTRY_COMPARE(grid->property("currentIndex").toInt(), currentTile);
-        QTRY_VERIFY(qAbs(grid->property("contentY").toDouble() - gridOffset) < 2);
+        QTRY_VERIFY(qAbs(gridOffset() - savedOffset) < 2);
         QCOMPARE(backend.libraryModel()->folder(), folder);
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!grid->isVisible());

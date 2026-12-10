@@ -40,6 +40,8 @@ class Backend : public QObject {
     Q_PROPERTY(bool catalogTransfer READ catalogTransfer NOTIFY catalogChanged)
     Q_PROPERTY(QString catalogTransferError READ catalogTransferError NOTIFY catalogChanged)
     Q_PROPERTY(QString catalogRecoveryPath READ catalogRecoveryPath NOTIFY catalogChanged)
+    Q_PROPERTY(bool detailReady READ detailReady NOTIFY detailChanged)
+    Q_PROPERTY(bool detailFailed READ detailFailed NOTIFY detailChanged)
 public:
     explicit Backend(QObject *parent = nullptr, qsizetype thumbnailCacheKiB = 64 * 1024);
     PhotoListModel *photoModel() const { return m_photoModel; }
@@ -74,6 +76,10 @@ public:
     QImage preview() const { return m_preview; }
     QImage cropPreview() const { return m_fullPreview; }
     QImage originalPreview() const { return m_originalPreview; }
+    QImage detailImage() const { return m_detailImage; }
+    bool detailReady() const { return !m_detailImage.isNull(); }
+    bool detailFailed() const { return m_detailFailed; }
+    Q_INVOKABLE void setDetailZoom(bool enabled, bool original);
     QImage thumbnail(int index) const;
     Q_INVOKABLE void requestThumbnail(const QString &path);
     Q_INVOKABLE void releaseThumbnail(const QString &path);
@@ -106,6 +112,7 @@ public:
 
 signals:
     void changed();
+    void detailChanged();
     void busyChanged();
     void thumbnailChanged(const QString &path);
     void catalogChanged();
@@ -129,6 +136,8 @@ private:
     };
     void setBusy(bool busy);
     void refresh(bool rebuildBase = true);
+    void updateDetail();
+    void loadDetail();
     void push(const Adjustments &edits, bool rebuildBase = true);
     void activatePhoto(int index, QImage original = {});
     void loadSelectedPreview();
@@ -148,6 +157,12 @@ private:
     QStringList m_thumbnailQueue;
     QString m_loadingThumbnail;
     int m_thumbnailGeneration = 0;
+    enum DetailMode { Fit, OriginalPixels, EditedPixels };
+    DetailMode m_detailMode = Fit;
+    QImage m_detailImage;
+    int m_detailGeneration = 0;
+    bool m_loadingDetail = false;
+    bool m_detailFailed = false;
     QImage m_originalPreview;
     QImage m_preview;
     QImage m_fullPreview;

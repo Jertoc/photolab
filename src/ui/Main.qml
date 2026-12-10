@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Window
 import QtQuick.Controls.Material
 import QtQuick.Layouts
 
@@ -27,6 +28,11 @@ ApplicationWindow {
     readonly property bool canSwitchView: !win.cropping && !backend.catalogTransfer && !backend.catalogLoadError && !restoreDialog.opened && !importDialog.opened
     readonly property bool compact: height < 660
     property bool showLibrary: false
+    property bool openedFromLibrary: false
+    property bool actualPixels: false
+    readonly property bool wantsDetail: win.canEdit && !win.cropping && win.actualPixels
+    onWantsDetailChanged: backend.setDetailZoom(wantsDetail, original)
+    onOriginalChanged: backend.setDetailZoom(wantsDetail, original)
     property bool original: false
     property bool cropping: false
     property int statusCode: 0
@@ -75,6 +81,13 @@ ApplicationWindow {
 
     Connections {
         target: backend
+        property int selectedRow: -1
+        function onChanged() {
+            if (selectedRow !== backend.selected) {
+                selectedRow = backend.selected
+                win.actualPixels = false
+            }
+        }
         function onStatusChanged(code) {
             win.statusCode = code
             win.pickerError = ""
@@ -95,6 +108,8 @@ ApplicationWindow {
         function onCatalogRestored() {
             win.original = false
             win.cropping = false
+            win.actualPixels = false
+            win.openedFromLibrary = false
         }
         function onCatalogChanged() {
             if (win.quitWhenSaved && !backend.catalogSaving) {
@@ -106,6 +121,8 @@ ApplicationWindow {
     function toggleLibrary() {
         if (showLibrary)
             library.rememberPosition()
+        openedFromLibrary = false
+        actualPixels = false
         showLibrary = !showLibrary
     }
 
@@ -117,6 +134,7 @@ ApplicationWindow {
     }
     function startCrop() {
         win.original = false
+        win.actualPixels = false
         cropOverlay.selection = backend.cropRect
         win.cropping = true
     }
@@ -156,7 +174,7 @@ ApplicationWindow {
     Shortcut { sequence: "C"; enabled: win.canEdit && !backend.busy && !win.cropping && !help.opened && !discard.opened; onActivated: win.startCrop() }
     Shortcut { sequences: ["Return", "Enter"]; enabled: win.cropping && !help.opened && !discard.opened; onActivated: win.applyCrop() }
     Shortcut { sequence: "Escape"; enabled: win.cropping && !help.opened && !discard.opened; onActivated: win.cropping = false }
-    Shortcut { sequence: "Escape"; enabled: win.showLibrary && win.canSwitchView && !help.opened && !discard.opened; onActivated: win.toggleLibrary() }
+    Shortcut { sequence: "Escape"; enabled: (win.showLibrary || win.openedFromLibrary) && win.canSwitchView && !help.opened && !discard.opened; onActivated: win.toggleLibrary() }
     Shortcut { sequence: "E"; enabled: !win.showLibrary && !help.opened && !discard.opened; onActivated: effectTabs.currentIndex = 1 - effectTabs.currentIndex }
     Shortcut { sequence: "?"; onActivated: help.open() }
     Shortcut { sequence: "Q"; onActivated: win.close() }
@@ -228,6 +246,8 @@ ApplicationWindow {
                         return
                     backend.select(sourceRow)
                     win.original = false
+                    win.actualPixels = false
+                    win.openedFromLibrary = true
                     win.showLibrary = false
                 }
             }
@@ -257,11 +277,48 @@ ApplicationWindow {
                             Image {
                                 id: preview
                                 anchors.fill: parent
-                                visible: win.hasPhoto
+                                visible: win.hasPhoto && !detailViewport.visible
                                 fillMode: Image.PreserveAspectFit
                                 cache: false
                                 source: win.hasPhoto ? "image://photos/" + (win.original ? "original/" + backend.selected + "/" + backend.revision
                                     : (win.cropping ? "crop/" : "edit/") + backend.revision) : ""
+                            }
+
+                            Flickable {
+                                id: detailViewport
+                                objectName: "detailViewport"
+                                anchors.fill: parent
+                                visible: win.wantsDetail && backend.detailReady
+                                clip: true
+                                boundsBehavior: Flickable.StopAtBounds
+                                contentWidth: Math.max(width, detailPhoto.width)
+                                contentHeight: Math.max(height, detailPhoto.height)
+                                ScrollBar.horizontal: ScrollBar {}
+                                ScrollBar.vertical: ScrollBar {}
+
+                                onVisibleChanged: if (visible) Qt.callLater(centerPhoto)
+
+                                function centerPhoto() {
+                                    if (!visible)
+                                        return
+                                    contentX = (contentWidth - width) / 2
+                                    contentY = (contentHeight - height) / 2
+                                }
+
+                                Image {
+                                    id: detailPhoto
+                                    objectName: "detailPhoto"
+                                    x: (detailViewport.contentWidth - width) / 2
+                                    y: (detailViewport.contentHeight - height) / 2
+                                    // Qt 6.11 exposes the window ratio, including fractional Wayland scaling.
+                                    readonly property real pixelRatio: win["devicePixelRatio"] ?? Screen.devicePixelRatio
+                                    width: implicitWidth / pixelRatio
+                                    height: implicitHeight / pixelRatio
+                                    cache: false
+                                    source: detailViewport.visible
+                                        ? "image://photos/detail/" + backend.revision + "/" + win.original : ""
+                                    onStatusChanged: if (status === Image.Ready) Qt.callLater(detailViewport.centerPhoto)
+                                }
                             }
 
                             ColumnLayout {
@@ -365,6 +422,14 @@ ApplicationWindow {
                             ActionButton { text: qsTr("Cancel"); onClicked: win.cropping = false }
                         }
 
+                        Label {
+                            Layout.fillWidth: true
+                            visible: win.wantsDetail && !backend.detailReady
+                            wrapMode: Text.Wrap
+                            text: backend.detailFailed ? qsTr("Full-resolution view unavailable.")
+                                                        : qsTr("Loading the photo…")
+                        }
+
                         RowLayout {
                             visible: win.hasSelection && !win.cropping
                             Layout.fillWidth: true
@@ -383,6 +448,13 @@ ApplicationWindow {
                                     return qsTr("%1 × %2").arg(backend.dimensions.width.toLocaleString(Qt.locale(), 'f', 0))
                                                            .arg(backend.dimensions.height.toLocaleString(Qt.locale(), 'f', 0))
                                 }
+                            }
+                            ActionButton {
+                                objectName: "detailZoom"
+                                enabled: win.hasPhoto
+                                text: win.actualPixels ? qsTr("Fit") : qsTr("1:1")
+                                Accessible.name: win.actualPixels ? qsTr("Fit photo to view") : qsTr("Show actual pixels")
+                                onClicked: win.actualPixels = !win.actualPixels
                             }
                             ActionButton {
                                 objectName: "compare"

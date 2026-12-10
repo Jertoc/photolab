@@ -6,8 +6,8 @@ Read this when joining the project, resuming work, or switching agents. [AGENTS.
 
 | Item | Verified state |
 | --- | --- |
-| Snapshot | December 9, 2026. GitHub `main` was verified at `6e690a5`, the merge of [import PR #50](https://github.com/Jertoc/photolab/pull/50). |
-| Current checkpoint work | `feature/5-library-grid` in the separate `photolab-library-grid` worktree, with conflicts against `6e690a5` resolved for [PR #51](https://github.com/Jertoc/photolab/pull/51). Issue #5 remains open. |
+| Snapshot | December 9, 2026. GitHub `main` was verified at `6da3461`, the merge of [library grid PR #51](https://github.com/Jertoc/photolab/pull/51). |
+| Current checkpoint work | `feature/5-detail-zoom` in the `photolab-detail-zoom` worktree is based on `6da3461`. The detail changes and their window test are ready for PR review. [Issue #5](https://github.com/Jertoc/photolab/issues/5) remains open. |
 | Catalog work | [Issue #4](https://github.com/Jertoc/photolab/issues/4) is closed. Persistence [PR #45](https://github.com/Jertoc/photolab/pull/45) and backup/recovery [PR #46](https://github.com/Jertoc/photolab/pull/46) are merged. |
 | Separate local work | `docs/architecture-audit` ends at `3766400`. It contains an earlier audit and an approved direction for catalog recovery. Review it as a separate docs change and reconcile overlapping README or instruction updates if bringing it forward. |
 | Verification | Backup/recovery passed [GitHub Actions at `0ff81f7`](https://github.com/Jertoc/photolab/actions/runs/48399391063). `bin/test` passed locally on the feature branch, including a QML filmstrip scroll test and tests for progressive import, cache eviction, and canceled thumbnail requests. A fresh review found no blockers at `e31e342`, and [Arch CI passed for that head](https://github.com/Jertoc/photolab/actions/runs/48406236289). The CLI empty-output bug was reproduced with the checked-in AVIF fixture. |
@@ -25,7 +25,9 @@ Read this when joining the project, resuming work, or switching agents. [AGENTS.
 
 After the conflict resolution, `bin/test --repeat until-fail:3` passed all three runs. The merged window test covers the import confirmation and the grid, and uses Qt's index positioning after the deferred filter layout completes.
 
-`bin/test` passed in 5.53 seconds on the separate worktree. The tests covered folder derivation, model reset, and a real QML grid with 1,000 imported PNGs. The UI test checked filtered selection against the selected photo's pixels, an untouched offscreen thumbnail, and restoration of scroll position and focus. The grid also passed `qmllint` and rendered at 750 × 540 and 1160 × 760 in the offscreen app. GitHub Actions and independent review remain pending publication.
+`bin/test` passed in 5.53 seconds on the separate worktree. The tests covered folder derivation, model reset, and a real QML grid with 1,000 imported PNGs. The UI test checked filtered selection against the selected photo's pixels, an untouched offscreen thumbnail, and restoration of scroll position and focus. The grid also passed `qmllint` and rendered at 750 × 540 and 1160 × 760 in the offscreen app. [GitHub Actions passed for the merged PR head `26de1aa`](https://github.com/Jertoc/photolab/actions/runs/48450771459/job/148826103078).
+
+The detail view starts in Fit. The 1:1 mode reads the original and renders the current recipe off the UI thread. It keeps one detail render in flight, discards superseded results, and releases the full-resolution image in Fit or in the grid. The viewport maps image pixels to physical display pixels and pans within the image bounds. Escape returns from a grid-opened photo to the saved folder, tile, and scroll position. `bin/test --repeat until-fail:2` passed both runs. The offscreen window test uses a 1,600 × 1,200 source and checks native pixel sizing, rotation, original comparison, mouse drag, window resize, and the grid round trip. The same window test passed on Wayland with fractional scaling after switching to the window pixel ratio on Qt 6.11 and newer. A staged installation opened the AVIF fixture on Wayland with an isolated catalog. CI for the detail changes remains pending.
 
 ## Issue #6 recovery
 
