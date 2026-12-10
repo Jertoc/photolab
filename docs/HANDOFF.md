@@ -95,7 +95,6 @@ Slice 7 is split in two PRs for review. Slice 7a, on `feature/9-sidecar-write` f
 - A creator name containing "; " is split into two names on write.
 - A rewrite drops the file's XML comments, its `xpacket` wrapper, and `x:xmptk`.
 - Several `rdf:about` subjects are merged into one.
-- An `rdf:resource` value is written back as a literal.
 - The merged output can grow past the 8 MiB read limit.
 - The `foo.jpg.jpg` file and darktable's `foo.jpg.xmp` name can collide.
 
@@ -107,7 +106,23 @@ The third review, of head `0675fc0`, found more XMP that Exiv2 decodes only in p
 
 Shared fixtures in `tests/metadata_fixtures` list every shape, including one only the guard catches (an `rdf:datatype` qualifier). Metadata and editor tests show each is unreadable on import, refused for write and overwrite, and left byte for byte unchanged. The overwrite confirmation now says "any capture time override" instead of "capture time".
 
-**Open question:** removing a keyword rewrites `dc:subject` but leaves `lr:hierarchicalSubject` as it was, so Lightroom may bring the keyword back from the hierarchy. **Next:** slice 7b, embedding metadata on export ("Include metadata" on by default, Orientation 1, GPS only with "Include location"), after 7a merges.
+The fourth review, of head `51b88c4`, found that the value-only guard missed namespace and structure changes. Exiv2's process-wide registry kept a file's prefix bindings, so reading a file that rebinds `crs` made the next Lightroom write use the wrong URI. One prefix bound to two URIs, a URI without a trailing `/` or `#`, `rdf:nodeID` structs, and `rdf:resource` also passed. The fix:
+- **Registry reset.** Every decode, and the encode that follows, runs under a lock from `Exiv2::XmpProperties::unregisterNs()`.
+- **Structural guard.** It compares multisets of normalized RDF statements (property path and namespace URIs exactly, `xml:lang`, value; attribute and element forms, `rdf:Description` and `parseType="Resource"` treated alike; `Seq` positions kept). It refuses `rdf:nodeID` and `rdf:resource` outright, and runs again on the merged output, where only managed properties and pruned hierarchy entries may change.
+- **Compare-and-swap.** The hash just before the rename reads the bytes without parsing them.
+
+Tests cover a poisoning file followed by a Lightroom write, each new shape refused and left byte for byte unchanged, and realistic Lightroom (masks, Look), darktable (history), digiKam (regions), Capture One or Bridge (several descriptions), Exiv2, and Photo Lab output reading and merging.
+
+**Maintainer decision (December 10, 2026):** a write that removes keywords also prunes the matching `lr:hierarchicalSubject` leaves, matched by `keywordKey`; ancestors stay, nothing is added, an emptied hierarchy is removed, and the overwrite confirmation says so in en, da, and ar. The merged-output guard permits exactly the pruned entries. A hierarchy stored as a `Seq` is refused when pruning would move entries. Tests cover pruning, case-insensitive matching, a write that removes nothing, and a non-pruned change being refused.
+
+More follow-ups from the fourth review:
+- A crafted file can make Exiv2's decode cost grow quadratically; the 8 MiB limit bounds it but doesn't make it cheap.
+- The write runs on the UI thread; move it off if large sidecars or slow folders make it noticeable.
+- `rdf:ID` and `rdf:about` values are dropped by a rewrite (the guard ignores them).
+- A replaced sidecar takes the writer's owner and group, as any rename does.
+- `keywordFold` in `src/metadata` repeats the editor's `keywordKey` rule, since the metadata module doesn't depend on the editor; keep them in step.
+
+**Next:** slice 7b, embedding metadata on export ("Include metadata" on by default, Orientation 1, GPS only with "Include location"), after 7a merges.
 
 ## December 10, 2026 review fixes
 

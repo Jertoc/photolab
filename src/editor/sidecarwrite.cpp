@@ -54,13 +54,49 @@ SidecarWrite finished(SidecarWrite result, SidecarWrite::Status status, const QS
     return result;
 }
 
-// The hash of the sidecar now at target, or empty when it can't be read (gone, or swapped for a
-// symlink or a special file).
+// The hash of the sidecar now at target, without parsing it, or empty when it can't be read: gone,
+// swapped for a symlink or a special file, or past the read limit. read receives its size and
+// modification time. The same checks as readSidecar: lstat first, so nothing but a regular file is
+// opened, then O_NOFOLLOW | O_NONBLOCK and fstat for a file swapped in between.
 QString currentHash(const QString &target, SidecarRead *read = nullptr) {
-    const SidecarRead found = readSidecar(target);
     if (read)
-        *read = found;
-    return found.sha256;
+        *read = SidecarRead{};
+    const QByteArray encoded = QFile::encodeName(target);
+    struct stat entry {};
+    if (::lstat(encoded.constData(), &entry) != 0 || !S_ISREG(entry.st_mode) ||
+        entry.st_size > MetadataLimits::maxSidecarBytes)
+        return {};
+    const int descriptor = ::open(encoded.constData(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    if (descriptor < 0)
+        return {};
+    struct stat opened {};
+    QCryptographicHash hash(QCryptographicHash::Sha256);
+    qint64 total = 0;
+    bool ok = ::fstat(descriptor, &opened) == 0 && S_ISREG(opened.st_mode);
+    char buffer[65536];
+    while (ok) {
+        const ssize_t count = ::read(descriptor, buffer, sizeof buffer);
+        if (count < 0 && errno == EINTR)
+            continue;
+        if (count <= 0) {
+            ok = count == 0;
+            break;
+        }
+        total += count;
+        if (total > MetadataLimits::maxSidecarBytes) {
+            ok = false;
+            break;
+        }
+        hash.addData(QByteArrayView(buffer, count));
+    }
+    ::close(descriptor);
+    if (!ok)
+        return {};
+    if (read) {
+        read->size = total;
+        read->mtimeNs = modifiedNs(opened);
+    }
+    return QString::fromLatin1(hash.result().toHex());
 }
 } // namespace
 

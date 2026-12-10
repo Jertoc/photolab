@@ -37,9 +37,19 @@ struct UnmergeableSidecar {
 };
 
 // Sidecars Exiv2 decodes without an error but incompletely, so a write would lose content: the RDF
-// namespace under another prefix, content beside rdf:RDF in x:xmpmeta, and a value only the loss
-// guard notices (an rdf:datatype qualifier Exiv2 drops).
+// namespace under another prefix, content beside rdf:RDF in x:xmpmeta, and what only the structural
+// loss guard notices (one prefix bound to two URIs, a URI without a trailing / or #, rdf:nodeID,
+// rdf:resource, and an rdf:datatype qualifier).
 QList<UnmergeableSidecar> unmergeableSidecars();
+
+// Sidecars as real apps write them, which must read and merge: Lightroom with masks and a Look,
+// darktable with its history, digiKam with face regions, Capture One or Bridge with several
+// descriptions, and Exiv2's own encoding. Each holds the keyword "Sea".
+QList<QByteArray> realisticSidecars();
+
+// A sidecar that binds the crs and photoshop prefixes to other URIs, which once leaked into the next
+// file Exiv2 encoded.
+QByteArray namespacePoisoningSidecar();
 
 // The values of a photo with a full set of camera fields, a UTC offset, and a
 // location in the southern and western hemispheres.

@@ -3,6 +3,8 @@
 #include "metadata/metadata.h"
 
 #include <QColor>
+#include <QCoreApplication>
+#include <QDir>
 #include <QFile>
 #include <QImage>
 
@@ -100,11 +102,181 @@ QList<UnmergeableSidecar> unmergeableSidecars() {
         {meta + "<?app keep this?>" + block + "</x:xmpmeta>", malformed},
         // Text beside the root.
         {meta + block + "</x:xmpmeta>trailing", malformed},
+        // Two descriptions binding one prefix to different URIs: Exiv2 puts both under one of them.
+        {meta + "<rdf:RDF " + rdf + "><rdf:Description rdf:about=\"\" xmlns:foo=\"http://a/\"><foo:one>ONE</foo:one>"
+                "</rdf:Description><rdf:Description rdf:about=\"\" xmlns:foo=\"http://b/\"><foo:two>TWO</foo:two>"
+                "</rdf:Description></rdf:RDF></x:xmpmeta>", lossy},
+        // A namespace URI without a trailing / or #: Exiv2 adds one, which is another namespace.
+        {meta + "<rdf:RDF " + rdf + "><rdf:Description rdf:about=\"\" xmlns:MicrosoftPhoto=\"http://ns.microsoft.com/photo/1.0\">"
+                "<MicrosoftPhoto:Rating>50</MicrosoftPhoto:Rating></rdf:Description></rdf:RDF></x:xmpmeta>", lossy},
+        // A struct given by rdf:nodeID: Exiv2 flattens its fields into top-level properties.
+        {meta + "<rdf:RDF " + rdf + "><rdf:Description rdf:about=\"\" xmlns:f=\"http://f/\"><f:a rdf:nodeID=\"n1\"/>"
+                "</rdf:Description><rdf:Description rdf:nodeID=\"n1\" xmlns:f=\"http://f/\"><f:b>NODE</f:b>"
+                "</rdf:Description></rdf:RDF></x:xmpmeta>", lossy},
+        // rdf:resource, which Exiv2 writes back as a plain literal.
+        {meta + "<rdf:RDF " + rdf + "><rdf:Description rdf:about=\"\" xmlns:f=\"http://f/\">"
+                "<f:a rdf:resource=\"http://example.com/RESOURCE\"/></rdf:Description></rdf:RDF></x:xmpmeta>", lossy},
         // Only the loss guard notices: Exiv2 drops an rdf:datatype qualifier without an error.
         {meta + "<rdf:RDF " + rdf + "><rdf:Description rdf:about=\"\" xmlns:f=\"http://f/\">"
                 "<f:a rdf:datatype=\"http://www.w3.org/2001/XMLSchema#int\">5</f:a></rdf:Description></rdf:RDF>"
                 "</x:xmpmeta>", lossy},
     };
+}
+
+QList<QByteArray> realisticSidecars() {
+    const QByteArray lightroom =
+        "<?xpacket begin=\"\xEF\xBB\xBF\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n"
+        "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\" x:xmptk=\"Adobe XMP Core 7.0-c000 1.000000, 0000/00/00-00:00:00        \">\n"
+        " <rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\n"
+        "  <rdf:Description rdf:about=\"\"\n"
+        "    xmlns:xmp=\"http://ns.adobe.com/xap/1.0/\"\n"
+        "    xmlns:tiff=\"http://ns.adobe.com/tiff/1.0/\"\n"
+        "    xmlns:exif=\"http://ns.adobe.com/exif/1.0/\"\n"
+        "    xmlns:dc=\"http://purl.org/dc/elements/1.1/\"\n"
+        "    xmlns:photoshop=\"http://ns.adobe.com/photoshop/1.0/\"\n"
+        "    xmlns:xmpMM=\"http://ns.adobe.com/xap/1.0/mm/\"\n"
+        "    xmlns:stEvt=\"http://ns.adobe.com/xap/1.0/sType/ResourceEvent#\"\n"
+        "    xmlns:crs=\"http://ns.adobe.com/camera-raw-settings/1.0/\"\n"
+        "    xmlns:lr=\"http://ns.adobe.com/lightroom/1.0/\"\n"
+        "   xmp:Rating=\"3\"\n"
+        "   xmp:CreatorTool=\"Adobe Photoshop Lightroom Classic 13.0 (Macintosh)\"\n"
+        "   tiff:Make=\"Canon\"\n"
+        "   exif:ExposureTime=\"1/250\"\n"
+        "   photoshop:City=\"Copenhagen\"\n"
+        "   xmpMM:InstanceID=\"xmp.iid:0b8e1a2c\"\n"
+        "   crs:Version=\"16.0\"\n"
+        "   crs:ProcessVersion=\"15.4\"\n"
+        "   crs:WhiteBalance=\"As Shot\"\n"
+        "   crs:Exposure2012=\"+0.50\"\n"
+        "   crs:HasSettings=\"True\">\n"
+        "   <exif:Flash exif:Fired=\"False\" exif:Return=\"0\" exif:Mode=\"2\" exif:Function=\"False\" exif:RedEyeMode=\"False\"/>\n"
+        "   <dc:subject><rdf:Bag><rdf:li>Sea</rdf:li><rdf:li>Copenhagen</rdf:li></rdf:Bag></dc:subject>\n"
+        "   <lr:hierarchicalSubject><rdf:Bag><rdf:li>Places|Denmark|Copenhagen</rdf:li></rdf:Bag></lr:hierarchicalSubject>\n"
+        "   <xmpMM:History><rdf:Seq>\n"
+        "    <rdf:li stEvt:action=\"saved\" stEvt:instanceID=\"xmp.iid:0b8e1a2c\" stEvt:when=\"2024-06-16T10:00:00+02:00\" stEvt:softwareAgent=\"Adobe Photoshop Lightroom Classic 13.0 (Macintosh)\" stEvt:changed=\"/metadata\"/>\n"
+        "   </rdf:Seq></xmpMM:History>\n"
+        "   <crs:ToneCurvePV2012><rdf:Seq><rdf:li>0, 0</rdf:li><rdf:li>255, 255</rdf:li></rdf:Seq></crs:ToneCurvePV2012>\n"
+        "   <crs:Look><rdf:Description crs:Name=\"Adobe Color\" crs:Amount=\"1\" crs:UUID=\"B952C231111CD8E0ECCF14B86BAA7077\" crs:SupportsAmount=\"false\" crs:SupportsMonochrome=\"false\" crs:SupportsOutputReferred=\"false\">\n"
+        "    <crs:Group><rdf:Alt><rdf:li xml:lang=\"x-default\">Profiles</rdf:li></rdf:Alt></crs:Group>\n"
+        "    <crs:Parameters><rdf:Description crs:Version=\"16.0\" crs:ProcessVersion=\"15.4\" crs:ConvertToGrayscale=\"False\"/></crs:Parameters>\n"
+        "   </rdf:Description></crs:Look>\n"
+        "   <crs:MaskGroupBasedCorrections><rdf:Seq>\n"
+        "    <rdf:li><rdf:Description crs:What=\"Correction\" crs:CorrectionAmount=\"1\" crs:CorrectionActive=\"true\" crs:CorrectionName=\"Sky\" crs:LocalExposure2012=\"-0.35\">\n"
+        "     <crs:CorrectionMasks><rdf:Seq>\n"
+        "      <rdf:li crs:What=\"Mask/Image\" crs:MaskActive=\"true\" crs:MaskName=\"Select Sky\" crs:MaskBlendMode=\"0\" crs:MaskInverted=\"false\" crs:MaskValue=\"1\" crs:MaskSubType=\"2\"/>\n"
+        "     </rdf:Seq></crs:CorrectionMasks>\n"
+        "    </rdf:Description></rdf:li>\n"
+        "   </rdf:Seq></crs:MaskGroupBasedCorrections>\n"
+        "  </rdf:Description>\n"
+        " </rdf:RDF>\n"
+        "</x:xmpmeta>\n"
+        "<?xpacket end=\"w\"?>\n";
+    const QByteArray darktable =
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+        "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\" x:xmptk=\"XMP Core 4.4.0-Exiv2\">\n"
+        " <rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\n"
+        "  <rdf:Description rdf:about=\"\"\n"
+        "    xmlns:exif=\"http://ns.adobe.com/exif/1.0/\"\n"
+        "    xmlns:xmp=\"http://ns.adobe.com/xap/1.0/\"\n"
+        "    xmlns:xmpMM=\"http://ns.adobe.com/xap/1.0/mm/\"\n"
+        "    xmlns:dc=\"http://purl.org/dc/elements/1.1/\"\n"
+        "    xmlns:darktable=\"http://darktable.sf.net/\"\n"
+        "   exif:DateTimeOriginal=\"2024:06:15 14:30:45\"\n"
+        "   xmp:Rating=\"1\"\n"
+        "   xmpMM:DerivedFrom=\"IMG_0001.CR2\"\n"
+        "   darktable:import_timestamp=\"63852134400000000\"\n"
+        "   darktable:change_timestamp=\"63852134460000000\"\n"
+        "   darktable:xmp_version=\"5\"\n"
+        "   darktable:raw_params=\"0\"\n"
+        "   darktable:auto_presets_applied=\"1\"\n"
+        "   darktable:history_end=\"2\"\n"
+        "   darktable:iop_order_version=\"4\">\n"
+        "   <dc:subject><rdf:Bag><rdf:li>Sea</rdf:li></rdf:Bag></dc:subject>\n"
+        "   <darktable:masks_history><rdf:Seq/></darktable:masks_history>\n"
+        "   <darktable:history><rdf:Seq>\n"
+        "    <rdf:li darktable:num=\"0\" darktable:operation=\"rawprepare\" darktable:enabled=\"1\" darktable:modversion=\"2\" darktable:params=\"000000000000000000000000\" darktable:multi_name=\"\" darktable:multi_priority=\"0\" darktable:blendop_version=\"13\" darktable:blendop_params=\"gz08eJxjYGBgYAFiCQYYOOHEgAZY0QVwggZ7CB6LnRgFAEA6BTY=\"/>\n"
+        "    <rdf:li darktable:num=\"1\" darktable:operation=\"exposure\" darktable:enabled=\"1\" darktable:modversion=\"6\" darktable:params=\"00000000000080b9cdcc4c3f\" darktable:multi_name=\"\" darktable:multi_priority=\"0\" darktable:blendop_version=\"13\" darktable:blendop_params=\"gz08eJxjYGBgYAFiCQYYOOHEgAZY0QVwggZ7CB6LnRgFAEA6BTY=\"/>\n"
+        "   </rdf:Seq></darktable:history>\n"
+        "  </rdf:Description>\n"
+        " </rdf:RDF>\n"
+        "</x:xmpmeta>\n";
+    const QByteArray digikam =
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+        "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\" x:xmptk=\"XMP Core 4.4.0-Exiv2\">\n"
+        " <rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\n"
+        "  <rdf:Description rdf:about=\"\"\n"
+        "    xmlns:dc=\"http://purl.org/dc/elements/1.1/\"\n"
+        "    xmlns:digiKam=\"http://www.digikam.org/ns/1.0/\"\n"
+        "    xmlns:mwg-rs=\"http://www.metadataworkinggroup.com/schemas/regions/\"\n"
+        "    xmlns:stDim=\"http://ns.adobe.com/xap/1.0/sType/Dimensions#\"\n"
+        "    xmlns:stArea=\"http://ns.adobe.com/xmp/sType/Area#\"\n"
+        "    xmlns:MP=\"http://ns.microsoft.com/photo/1.2/\"\n"
+        "    xmlns:MPRI=\"http://ns.microsoft.com/photo/1.2/t/RegionInfo#\"\n"
+        "    xmlns:MPReg=\"http://ns.microsoft.com/photo/1.2/t/Region#\">\n"
+        "   <dc:subject><rdf:Bag><rdf:li>Sea</rdf:li></rdf:Bag></dc:subject>\n"
+        "   <digiKam:TagsList><rdf:Seq><rdf:li>People/Ada</rdf:li><rdf:li>Sea</rdf:li></rdf:Seq></digiKam:TagsList>\n"
+        "   <mwg-rs:Regions rdf:parseType=\"Resource\">\n"
+        "    <mwg-rs:AppliedToDimensions stDim:w=\"4000\" stDim:h=\"3000\" stDim:unit=\"pixel\"/>\n"
+        "    <mwg-rs:RegionList><rdf:Bag>\n"
+        "     <rdf:li><rdf:Description mwg-rs:Name=\"Ada\" mwg-rs:Type=\"Face\">\n"
+        "      <mwg-rs:Area stArea:x=\"0.5\" stArea:y=\"0.4\" stArea:w=\"0.1\" stArea:h=\"0.12\" stArea:unit=\"normalized\"/>\n"
+        "     </rdf:Description></rdf:li>\n"
+        "    </rdf:Bag></mwg-rs:RegionList>\n"
+        "   </mwg-rs:Regions>\n"
+        "   <MP:RegionInfo rdf:parseType=\"Resource\">\n"
+        "    <MPRI:Regions><rdf:Bag>\n"
+        "     <rdf:li MPReg:PersonDisplayName=\"Ada\" MPReg:Rectangle=\"0.45, 0.34, 0.1, 0.12\"/>\n"
+        "    </rdf:Bag></MPRI:Regions>\n"
+        "   </MP:RegionInfo>\n"
+        "  </rdf:Description>\n"
+        " </rdf:RDF>\n"
+        "</x:xmpmeta>\n";
+    const QByteArray captureOne =
+        "<?xpacket begin=\"\xEF\xBB\xBF\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n"
+        "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\" x:xmptk=\"Adobe XMP Core 5.6-c140\">\n"
+        "<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\n"
+        " <rdf:Description rdf:about=\"\" xmlns:xmp=\"http://ns.adobe.com/xap/1.0/\">\n"
+        "  <xmp:Rating>4</xmp:Rating>\n"
+        "  <xmp:Label>Red</xmp:Label>\n"
+        " </rdf:Description>\n"
+        " <rdf:Description rdf:about=\"\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\">\n"
+        "  <dc:subject><rdf:Bag><rdf:li>Sea</rdf:li></rdf:Bag></dc:subject>\n"
+        "  <dc:creator><rdf:Seq><rdf:li>Ada</rdf:li></rdf:Seq></dc:creator>\n"
+        " </rdf:Description>\n"
+        " <rdf:Description rdf:about=\"\" xmlns:Iptc4xmpCore=\"http://iptc.org/std/Iptc4xmpCore/1.0/xmlns/\">\n"
+        "  <Iptc4xmpCore:CreatorContactInfo rdf:parseType=\"Resource\">\n"
+        "   <Iptc4xmpCore:CiAdrCity>Copenhagen</Iptc4xmpCore:CiAdrCity>\n"
+        "   <Iptc4xmpCore:CiEmailWork>ada@example.com</Iptc4xmpCore:CiEmailWork>\n"
+        "  </Iptc4xmpCore:CreatorContactInfo>\n"
+        "  <Iptc4xmpCore:Location>Harbour</Iptc4xmpCore:Location>\n"
+        " </rdf:Description>\n"
+        " <rdf:Description rdf:about=\"\" xmlns:exif=\"http://ns.adobe.com/exif/1.0/\">\n"
+        "  <exif:Flash rdf:parseType=\"Resource\">\n"
+        "   <exif:Fired>False</exif:Fired>\n"
+        "   <exif:Mode>2</exif:Mode>\n"
+        "  </exif:Flash>\n"
+        " </rdf:Description>\n"
+        "</rdf:RDF>\n"
+        "</x:xmpmeta>\n"
+        "<?xpacket end=\"w\"?>\n";
+    QList<QByteArray> sidecars{lightroom, darktable, digikam, captureOne};
+    // Exiv2's own encoding, as the test helper and earlier Photo Lab writes produce it.
+    const QString path = QDir::temp().filePath(QString("photolab-realistic-%1.xmp").arg(QCoreApplication::applicationPid()));
+    if (writeSidecar(path, {{"Xmp.dc.subject", "Sea"}, {"Xmp.dc.title", "lang=x-default Harbour"},
+                            {"Xmp.xmp.Rating", "2"}}).isEmpty()) {
+        QFile file(path);
+        if (file.open(QIODevice::ReadOnly))
+            sidecars.append(file.readAll());
+        QFile::remove(path);
+    }
+    return sidecars;
+}
+
+QByteArray namespacePoisoningSidecar() {
+    return "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">"
+           "<rdf:Description rdf:about=\"\" xmlns:crs=\"http://example.org/my-settings/\" "
+           "xmlns:photoshop=\"http://example.org/my-photoshop/\" crs:Exposure2012=\"POISON\" "
+           "photoshop:City=\"POISON\"/></rdf:RDF></x:xmpmeta>";
 }
 
 QList<MetadataValue> completeMetadata() {

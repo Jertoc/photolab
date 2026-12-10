@@ -9,6 +9,7 @@
 #include <QTemporaryDir>
 #include <QtConcurrent>
 #include <QtTest>
+#include <exiv2/exiv2.hpp>
 #include <cmath>
 #include <numeric>
 #include <vector>
@@ -723,6 +724,153 @@ private slots:
             QCOMPARE(merged.error, sidecars[i].error);
             QVERIFY(merged.bytes.isEmpty());
         }
+    }
+
+    void readsAndMergesRealisticSidecars() {
+        // Lightroom (masks, a Look, history), darktable (history attributes), digiKam (regions),
+        // Capture One or Bridge (several descriptions), and Exiv2's encoding all read and merge, and so
+        // does Photo Lab's own output of each.
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        SidecarFields fields;
+        fields.title = "Photo Lab";
+        fields.keywords = {"Quay", "Sea"};
+        const auto sidecars = realisticSidecars();
+        QCOMPARE(sidecars.size(), 5);
+        for (int i = 0; i < sidecars.size(); ++i) {
+            const QString path = dir.filePath(QString("real-%1.xmp").arg(i));
+            QFile file(path);
+            QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            file.write(sidecars[i]);
+            file.close();
+            const auto read = readSidecar(path);
+            QVERIFY2(read.readOk, qPrintable(QString::number(i) + ": " + read.error));
+            QVERIFY2(read.keywords.contains("Sea"), qPrintable(QString::number(i)));
+            const auto merged = mergeSidecar(sidecars[i], fields);
+            QVERIFY2(merged.ok, qPrintable(QString::number(i) + ": " + merged.error));
+            QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            file.write(merged.bytes);
+            file.close();
+            const auto again = readSidecar(path);
+            QVERIFY2(again.readOk, qPrintable(QString::number(i) + ": " + again.error));
+            QCOMPARE(again.title, QString("Photo Lab"));
+            QCOMPARE(again.keywords, (QStringList{"Quay", "Sea"}));
+            const auto twice = mergeSidecar(merged.bytes, fields);
+            QVERIFY2(twice.ok, qPrintable(QString::number(i) + ": " + twice.error));
+        }
+    }
+
+    void removedKeywordsLeaveLightroomsHierarchy() {
+        const QByteArray sidecar =
+            "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">"
+            "<rdf:Description rdf:about=\"\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" "
+            "xmlns:lr=\"http://ns.adobe.com/lightroom/1.0/\">"
+            "<dc:subject><rdf:Bag><rdf:li>copenhagen</rdf:li><rdf:li>Denmark</rdf:li><rdf:li>Sea</rdf:li></rdf:Bag></dc:subject>"
+            "<lr:hierarchicalSubject><rdf:Bag><rdf:li>Places|Denmark|Copenhagen</rdf:li><rdf:li>Places|Denmark</rdf:li>"
+            "<rdf:li>COPENHAGEN</rdf:li><rdf:li>Nature|Sea</rdf:li><rdf:li>Places|Copenhagen|Nyhavn</rdf:li>"
+            "</rdf:Bag></lr:hierarchicalSubject></rdf:Description></rdf:RDF></x:xmpmeta>";
+        const auto hierarchy = [](const QByteArray &bytes) {
+            Exiv2::XmpData xmp;
+            if (Exiv2::XmpParser::decode(xmp, bytes.toStdString()) != 0)
+                return QStringList{"undecodable"};
+            QStringList items;
+            const auto it = xmp.findKey(Exiv2::XmpKey("Xmp.lr.hierarchicalSubject"));
+            if (it == xmp.end())
+                return items;
+            for (size_t i = 0; i < size_t(it->count()); ++i)
+                items.append(QString::fromStdString(it->toString(long(i))));
+            return items;
+        };
+        const auto hierarchyElement = [](const QByteArray &bytes) {
+            const qsizetype start = bytes.indexOf("<lr:hierarchicalSubject>");
+            const qsizetype end = bytes.indexOf("</lr:hierarchicalSubject>");
+            return start < 0 || end < 0 ? QByteArray() : bytes.mid(start, end - start);
+        };
+
+        // Removing "Copenhagen", matched without regard to case, prunes the entries ending in it and
+        // keeps those where it is only an ancestor, in order.
+        SidecarFields fields;
+        fields.keywords = {"Denmark", "Sea"};
+        const auto pruned = mergeSidecar(sidecar, fields);
+        QVERIFY2(pruned.ok, qPrintable(pruned.error));
+        QCOMPARE(hierarchy(pruned.bytes), (QStringList{"Places|Denmark", "Nature|Sea", "Places|Copenhagen|Nyhavn"}));
+
+        // A write that removes no keyword leaves the hierarchy as Exiv2 encodes it, even when
+        // keywords are added.
+        fields.keywords = {"copenhagen", "Denmark", "Sea", "Harbour"};
+        const auto added = mergeSidecar(sidecar, fields);
+        QVERIFY2(added.ok, qPrintable(added.error));
+        fields.title = "Only the title";
+        fields.keywords = {"copenhagen", "Denmark", "Sea"};
+        const auto titled = mergeSidecar(sidecar, fields);
+        QVERIFY2(titled.ok, qPrintable(titled.error));
+        Exiv2::XmpData decoded;
+        QCOMPARE(Exiv2::XmpParser::decode(decoded, sidecar.toStdString()), 0);
+        std::string reencoded;
+        QCOMPARE(Exiv2::XmpParser::encode(reencoded, decoded,
+                                          Exiv2::XmpParser::omitPacketWrapper | Exiv2::XmpParser::useCompactFormat),
+                 0);
+        const QByteArray expected = hierarchyElement(QByteArray::fromStdString(reencoded));
+        QVERIFY(!expected.isEmpty());
+        QCOMPARE(hierarchyElement(added.bytes), expected);
+        QCOMPARE(hierarchyElement(titled.bytes), expected);
+
+        // Removing every keyword whose entries make up the hierarchy removes the property.
+        const QByteArray single =
+            "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">"
+            "<rdf:Description rdf:about=\"\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" "
+            "xmlns:lr=\"http://ns.adobe.com/lightroom/1.0/\">"
+            "<dc:subject><rdf:Bag><rdf:li>Sea</rdf:li></rdf:Bag></dc:subject>"
+            "<lr:hierarchicalSubject><rdf:Bag><rdf:li>Nature|Sea</rdf:li></rdf:Bag></lr:hierarchicalSubject>"
+            "</rdf:Description></rdf:RDF></x:xmpmeta>";
+        const auto emptied = mergeSidecar(single, SidecarFields{});
+        QVERIFY2(emptied.ok, qPrintable(emptied.error));
+        QVERIFY(!emptied.bytes.contains("hierarchicalSubject"));
+
+        // Only the pruned entries may go. In a Seq, pruning one moves the entries after it, which
+        // the guard counts as a change it can't allow, so nothing is merged.
+        QByteArray ordered = single;
+        ordered.replace("<lr:hierarchicalSubject><rdf:Bag><rdf:li>Nature|Sea</rdf:li></rdf:Bag>",
+                        "<lr:hierarchicalSubject><rdf:Seq><rdf:li>Nature|Sea</rdf:li><rdf:li>Places|Quay</rdf:li></rdf:Seq>");
+        QVERIFY(ordered.contains("rdf:Seq"));
+        const auto moved = mergeSidecar(ordered, SidecarFields{});
+        QVERIFY(!moved.ok);
+        QCOMPARE(moved.error, QString("The sidecar holds content Photo Lab can't keep, so it can't be merged safely."));
+        // Without a removed keyword the same file merges, its hierarchy untouched.
+        fields = SidecarFields{};
+        fields.keywords = {"Sea"};
+        QVERIFY(mergeSidecar(ordered, fields).ok);
+    }
+
+    void keepsBuiltInNamespacesAfterAFileRebindsThem() {
+        // A file binding crs and photoshop to other URIs once changed Exiv2's process-wide registry, so
+        // the next Lightroom file was written with its Camera Raw settings in the wrong namespace.
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString poison = dir.filePath("poison.xmp");
+        QFile file(poison);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write(namespacePoisoningSidecar());
+        file.close();
+        QVERIFY(readSidecar(poison).readOk);
+        SidecarFields fields;
+        fields.title = "Photo Lab";
+        fields.keywords = {"Sea"};
+        fields.capturedAt = "2024-06-15T14:30:45";
+        QVERIFY(mergeSidecar(namespacePoisoningSidecar(), fields).ok);
+
+        const QByteArray lightroom = realisticSidecars().first();
+        const auto merged = mergeSidecar(lightroom, fields);
+        QVERIFY2(merged.ok, qPrintable(merged.error));
+        QVERIFY(merged.bytes.contains("xmlns:crs=\"http://ns.adobe.com/camera-raw-settings/1.0/\""));
+        QVERIFY(merged.bytes.contains("xmlns:photoshop=\"http://ns.adobe.com/photoshop/1.0/\""));
+        QVERIFY(!merged.bytes.contains("example.org"));
+        // A new sidecar after the poisoned read uses the built-in URIs too.
+        QVERIFY(readSidecar(poison).readOk);
+        const auto fresh = mergeSidecar({}, fields);
+        QVERIFY2(fresh.ok, qPrintable(fresh.error));
+        QVERIFY(fresh.bytes.contains("xmlns:photoshop=\"http://ns.adobe.com/photoshop/1.0/\""));
+        QVERIFY(!fresh.bytes.contains("example.org"));
     }
 
     void readSidecarReturnsTheBytesItHashed() {
