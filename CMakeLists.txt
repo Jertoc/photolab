@@ -82,6 +82,9 @@ endforeach()
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 add_test(NAME deploy_local_tests
          COMMAND Python3::Interpreter -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/deploy_local_tests.py)
+# bin/pr-status's reading of review comments, from JSON fixtures.
+add_test(NAME pr_status_tests
+         COMMAND Python3::Interpreter -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/pr_status_tests.py)
 
 # `cmake --install build --prefix ~/.local` puts the app in the launcher
 # before it is packaged; a package installs the same files under /usr.
