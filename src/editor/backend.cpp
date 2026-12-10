@@ -1399,12 +1399,19 @@ void Backend::push(const Adjustments &edits, bool rebuildBase) {
         queueCurrentEdit();
 }
 
+QStringList Backend::controlLabels() const {
+    QStringList labels;
+    for (const auto &row : adjustmentTable)
+        labels << QString::fromUtf8(row.label);
+    return labels;
+}
+
 int Backend::controlMinimum(int control) const {
-    return Adjustments::minimum(static_cast<Adjustments::Control>(control));
+    return control >= 0 && control < Adjustments::Count ? adjustmentTable[control].minimum : 0;
 }
 
 int Backend::controlMaximum(int control) const {
-    return Adjustments::maximum(static_cast<Adjustments::Control>(control));
+    return control >= 0 && control < Adjustments::Count ? adjustmentTable[control].maximum : 0;
 }
 
 void Backend::adjust(int control, int value) {
@@ -1419,7 +1426,7 @@ void Backend::adjust(int control, int value) {
     if (m_activeControl != control)
         finishAdjustment();
     edits.values[control] = value;
-    const bool rebuildBase = kind < Adjustments::Texture;
+    const bool rebuildBase = adjustmentTable[kind].group == AdjustmentGroup::Develop;
     if (m_activeControl == control) {
         photo.history[photo.step] = edits;
         refresh(rebuildBase);

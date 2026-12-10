@@ -61,16 +61,6 @@ QImage developBasePhoto(const QImage &source, const Adjustments &edits) {
     return image;
 }
 
-int Adjustments::minimum(Control control) {
-    if (control == Exposure)
-        return -300;
-    return control == Grain || control == Glow ? 0 : -100;
-}
-
-int Adjustments::maximum(Control control) {
-    return control == Exposure ? 300 : 100;
-}
-
 QImage developPhoto(const QImage &source, const Adjustments &edits) {
     const auto image = developBasePhoto(source, edits);
     return applyEffects(cropPhoto(image, edits.crop, rotatedSize(source.size(), edits.rotation)), edits);
