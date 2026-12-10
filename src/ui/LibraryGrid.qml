@@ -477,10 +477,10 @@ Item {
                 visible: library.reviewPaths.length >= 2
                 enabled: library.canStackMarked
                 onClicked: {
-                    library.editor.createStack(library.reviewPaths)
-                    const cover = library.reviewPaths[0]
+                    const cover = library.editor.createStack(library.reviewPaths)
                     library.reviewPaths = []
-                    library.focusStackPhoto(cover)
+                    if (cover)
+                        library.focusStackPhoto(cover)
                 }
             }
             Button {
