@@ -549,11 +549,14 @@ void Backend::importPhotos(const QList<QUrl> &urls) {
                         originals.fingerprints.insert(originalFingerprint, original);
                     duplicate = originalFingerprint == fingerprint;
                 }
-                if (duplicate) {
-                    ++duplicates;
-                    continue;
+                // Reading same-size originals can take long enough for the candidate to change.
+                if (sameFileVersion(info, QFileInfo(path))) {
+                    if (duplicate) {
+                        ++duplicates;
+                        continue;
+                    }
+                    originals.fingerprints.insert(fingerprint, info);
                 }
-                originals.fingerprints.insert(fingerprint, info);
             }
             Photo photo;
             photo.path = path;

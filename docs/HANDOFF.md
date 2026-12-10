@@ -7,7 +7,7 @@ Read this when joining the project, resuming work, or switching agents. [AGENTS.
 | Item | Verified state |
 | --- | --- |
 | Snapshot | December 9, 2026. GitHub `main` was verified at `763c34a`. The CLI fix [PR #53](https://github.com/Jertoc/photolab/pull/53) and detail zoom [PR #54](https://github.com/Jertoc/photolab/pull/54) are merged. Issues #52 and #5 are closed. |
-| Current checkpoint work | `feature/6-reference-dedup` in the `photolab-reference-dedup` worktree is based on `763c34a`. The approved reference deduplication slice is implemented locally. Importer, QML status, translations, tests, and documentation are uncommitted. [Issue #6](https://github.com/Jertoc/photolab/issues/6) remains open. |
+| Current checkpoint work | `feature/6-reference-dedup` in the `photolab-reference-dedup` worktree is based on `763c34a`. The reference deduplication slice is in draft [PR #55](https://github.com/Jertoc/photolab/pull/55) at `2aab4c1`. The review fix and this checkpoint are uncommitted. [Issue #6](https://github.com/Jertoc/photolab/issues/6) remains open. |
 | Catalog work | [Issue #4](https://github.com/Jertoc/photolab/issues/4) is closed. Persistence [PR #45](https://github.com/Jertoc/photolab/pull/45) and backup/recovery [PR #46](https://github.com/Jertoc/photolab/pull/46) are merged. |
 | Separate local work | `docs/architecture-audit` ends at `3766400`. It contains an earlier audit and an approved direction for catalog recovery. Review it as a separate docs change and reconcile overlapping README or instruction updates if bringing it forward. |
 | Verification | Backup/recovery passed [GitHub Actions at `0ff81f7`](https://github.com/Jertoc/photolab/actions/runs/48399391063). `bin/test` passed locally on the feature branch, including a QML filmstrip scroll test and tests for progressive import, cache eviction, and canceled thumbnail requests. A fresh review found no blockers at `e31e342`, and [Arch CI passed for that head](https://github.com/Jertoc/photolab/actions/runs/48406236289). The CLI empty-output bug was reproduced with the checked-in AVIF fixture. |
@@ -31,7 +31,7 @@ The detail view starts in Fit. The 1:1 mode reads the original and renders the c
 
 ## Issue #6 reference import verification
 
-The import worker skips byte-identical files across paths using temporary, size-grouped SHA-256 fingerprints. The picker reports the skip count separately from unreadable files. The full suite passed twice with `bin/test --repeat until-fail:2`. The Wayland window test passed with 1,000 distinct photos and a renamed duplicate. It confirmed the status count and the grid round trip. Earlier Wayland runs exposed a dialog dismissal timeout and a focus-sensitive zoom comparison test. The passing test uses the Compare button for the zoom check and retains the existing Space shortcut check earlier in the test. No PR or CI run exists yet.
+The import worker skips byte-identical files across paths using temporary, size-grouped SHA-256 fingerprints. The picker reports the skip count separately from unreadable files. The full suite passed twice with `bin/test --repeat until-fail:2`. The Wayland window test passed with 1,000 distinct photos and a renamed duplicate. It confirmed the status count and the grid round trip. Earlier Wayland runs exposed a dialog dismissal timeout and a focus-sensitive zoom comparison test. The passing test uses the Compare button for the zoom check and retains the existing Space shortcut check earlier in the test. [GitHub Actions passed](https://github.com/Jertoc/photolab/actions/runs/48460232982/job/148858452767) on `2aab4c1`. Fresh review requested a final candidate version check because its bytes could change while other originals were being hashed. The local correction performs that check before skipping a candidate or caching its fingerprint. `bin/test` passed after the correction. The corrected commit still requires CI and review.
 
 ## Issue #6 recovery
 
@@ -43,7 +43,7 @@ The previous prototype failed QML startup, decoded whole imports on the UI threa
 
 ## Unfinished work and known issues
 
-- **Next task:** Review and publish the [issue #6 reference import slice](06-reference-dedup-plan.md) after maintainer approval to commit and push. Copy mode, relinking, and offline previews remain follow-up slices.
+- **Next task:** Commit and push the review fix after maintainer approval, verify CI and review on the corrected head, then merge PR #55. The separate `photolab-copy-import` worktree contains a proposed cancellable copy-import plan. Relinking and offline previews remain follow-up slices.
 - **Catalog limitations:** Undo history is session-local, and backups contain catalog data and edit recipes. General relinking and offline originals are tracked in [issue #6](https://github.com/Jertoc/photolab/issues/6). A second GUI process cannot take the same catalog lock. Photo Lab does not yet forward file-open requests to the first window.
 - **Performance and fidelity risks:** Thumbnail work can decode entire source files, and some preview rendering runs on the UI thread. The current renderer works in 8-bit sRGB. Profile performance before redesigning the preview scheduler, and get approval before changing recipe compatibility or color behavior. [Full feature backlog](roadmap.md)
 
