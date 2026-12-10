@@ -14,6 +14,41 @@ Item {
     required property real cornerRadius
     signal photoActivated(int sourceRow)
 
+    property var reviewPaths: []
+    property string reviewMode: ""
+    readonly property string currentPath: grid.currentItem?.photoPath ?? ""
+    readonly property bool currentMarked: reviewPaths.includes(currentPath)
+    readonly property bool reviewing: reviewMode !== ""
+
+    function toggleReviewPath() {
+        if (currentPath === "")
+            return
+        reviewPaths = currentMarked ? reviewPaths.filter(path => path !== currentPath)
+                                    : [...reviewPaths, currentPath]
+        focusGrid()
+    }
+
+    function openReview(mode) {
+        if (mode === "compare" ? reviewPaths.length !== 2 : reviewPaths.length < 2)
+            return
+        rememberPosition()
+        reviewMode = mode
+    }
+
+    function closeReview() {
+        if (reviewMode === "compare")
+            editor.setComparePaths([])
+        reviewMode = ""
+        Qt.callLater(restorePosition)
+    }
+
+    onVisibleChanged: {
+        if (visible)
+            Qt.callLater(restorePosition)
+        else if (reviewing)
+            closeReview()
+    }
+
     property string focusedPath: ""
     property real savedOffset: 0
     readonly property int currentSourceRow: grid.currentItem?.sourceRow ?? -1
@@ -54,13 +89,8 @@ Item {
         savedOffset = grid.contentY - grid.originY
     }
 
-    onVisibleChanged: {
-        if (visible)
-            Qt.callLater(restorePosition)
-    }
-
     function restorePosition() {
-        if (!visible)
+        if (!visible || reviewing)
             return
         grid.forceLayout()
         const row = libraryModel.rowForPath(focusedPath)
@@ -72,6 +102,8 @@ Item {
     Connections {
         target: library.libraryModel
         function onModelReset() {
+            library.closeReview()
+            library.reviewPaths = library.reviewPaths.filter(path => library.libraryModel.sourceRowForPath(path) >= 0)
             if (library.libraryModel.rowForPath(library.focusedPath) < 0) {
                 library.focusedPath = ""
                 library.savedOffset = 0
@@ -80,8 +112,25 @@ Item {
         }
     }
 
+    Loader {
+        anchors.fill: parent
+        active: library.reviewing
+        sourceComponent: PhotoReview {
+            editor: library.editor
+            compare: library.reviewMode === "compare"
+            paths: library.reviewPaths
+            onBack: library.closeReview()
+            onRemovePhoto: function(path) {
+                library.reviewPaths = library.reviewPaths.filter(entry => entry !== path)
+                if (library.reviewPaths.length === 0)
+                    library.closeReview()
+            }
+        }
+    }
+
     ColumnLayout {
         anchors.fill: parent
+        visible: !library.reviewing
 
         ComboBox {
             id: folderPicker
@@ -133,6 +182,27 @@ Item {
             }
         }
 
+        RowLayout {
+            Layout.fillWidth: true
+            Button {
+                text: library.currentMarked ? qsTr("Unmark photo") : qsTr("Mark photo")
+                enabled: library.canCull
+                onClicked: library.toggleReviewPath()
+            }
+            Button {
+                objectName: "openPhotoCompare"
+                text: qsTr("Compare")
+                enabled: library.reviewPaths.length === 2 && !library.editor.catalogTransfer
+                onClicked: library.openReview("compare")
+            }
+            Button {
+                objectName: "openPhotoSurvey"
+                text: qsTr("Survey (%1)").arg(library.reviewPaths.length)
+                enabled: library.reviewPaths.length >= 2 && !library.editor.catalogTransfer
+                onClicked: library.openReview("survey")
+            }
+        }
+
         GridView {
             id: grid
             objectName: "libraryGrid"
@@ -159,6 +229,12 @@ Item {
                     return
                 event.accepted = true
             }
+            Shortcut {
+                sequence: "Space"
+                autoRepeat: false
+                enabled: grid.activeFocus && library.visible && !library.reviewing && library.canCull
+                onActivated: library.toggleReviewPath()
+            }
             Keys.onReturnPressed: library.openPhoto(library.libraryModel.pathAt(currentIndex))
             Keys.onEnterPressed: library.openPhoto(library.libraryModel.pathAt(currentIndex))
 
@@ -180,7 +256,7 @@ Item {
                     const revision = cullingRevision
                     return library.editor.photoCulling(sourceRow)
                 }
-                readonly property bool inViewport: library.visible && visible &&
+                readonly property bool inViewport: library.visible && !library.reviewing && visible &&
                     y < grid.contentY + grid.height && y + height > grid.contentY
 
                 function syncThumbnail() {
@@ -224,7 +300,8 @@ Item {
                 background: Rectangle {
                     radius: library.cornerRadius
                     color: library.panelColor
-                    border.color: grid.currentIndex === tile.index ? library.accentColor : library.borderColor
+                    border.color: grid.currentIndex === tile.index || library.reviewPaths.includes(tile.photoPath)
+                        ? library.accentColor : library.borderColor
                     border.width: grid.currentIndex === tile.index ? 2 : 1
                 }
 
