@@ -76,7 +76,7 @@ Item {
     }
     readonly property bool canStackMarked: {
         const revision = stackRevision
-        return stackMode && reviewPaths.length >= 2 && editor.canCreateStack(reviewPaths)
+        return stackMode && !editor.catalogTransfer && reviewPaths.length >= 2 && editor.canCreateStack(reviewPaths)
     }
 
     onActiveSmartChanged: {
@@ -191,6 +191,16 @@ Item {
             if (row < 0 || row === library.currentSourceRow)
                 ++library.cullingRevision
         }
+    }
+
+    function focusStackPhoto(path) {
+        grid.forceLayout()
+        const row = libraryModel.rowForPath(path)
+        if (row >= 0) {
+            grid.currentIndex = row
+            grid.positionViewAtIndex(row, GridView.Contain)
+        }
+        focusGrid()
     }
 
     function focusGrid() {
@@ -470,9 +480,7 @@ Item {
                     library.editor.createStack(library.reviewPaths)
                     const cover = library.reviewPaths[0]
                     library.reviewPaths = []
-                    grid.forceLayout()
-                    grid.currentIndex = library.libraryModel.rowForPath(cover)
-                    library.focusGrid()
+                    library.focusStackPhoto(cover)
                 }
             }
             Button {
@@ -483,8 +491,9 @@ Item {
                     : qsTr("Expand stack (%1)").arg(library.currentStack.size)
                 enabled: !library.editor.catalogTransfer
                 onClicked: {
+                    const path = library.currentStack.expanded ? library.currentStack.cover : library.currentPath
                     library.editor.toggleStack(library.currentStack.id)
-                    library.focusGrid()
+                    library.focusStackPhoto(path)
                 }
             }
             Button {
