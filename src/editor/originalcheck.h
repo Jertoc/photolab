@@ -10,6 +10,10 @@ struct OfflinePreview;
 
 // Checks and caches of a photo's original file, shared by the editor's workers. Safe on any thread.
 
+// The bounds of the selected photo's editable preview. Import scales its first photo to the same
+// bounds, so that photo opens without another read.
+inline constexpr QSize previewBounds(1280, 1280);
+
 // Scales image down to fit bounds; a smaller image is returned unchanged.
 QImage resizedPreview(const QImage &image, const QSize &bounds);
 

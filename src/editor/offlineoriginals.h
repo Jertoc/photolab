@@ -5,6 +5,7 @@
 #include <QObject>
 #include <QString>
 #include <QUrl>
+#include <functional>
 
 class CatalogSession;
 class FilePicker;
@@ -68,3 +69,9 @@ private:
     QString m_relinkSelection;
     QFileSystemWatcher m_sourceWatcher;
 };
+
+namespace offline_originals_testing {
+// Runs in each preview worker after it has read the original and compared it with the saved
+// fingerprint, so a test can hold the worker there while the file changes. Empty removes it.
+void setPreviewCheckedHook(std::function<void()> hook);
+}
