@@ -20,7 +20,7 @@ After approval, fetch and verify `origin/main`, then create `feature/5-library-g
 
 - Add `src/ui/LibraryGrid.qml` and register it in [src/resources.qrc](../src/resources.qrc). Use one vertical Qt Quick `GridView` for the active filter, with a column count driven by available width. Use the existing Omarchy theme and translation infrastructure. Add translated labels in the existing catalogs.
 - Give tiles their filename and visible selection state. Arrow keys move focus, Enter opens the focused photo, and Escape or a visible Back action returns from detail to the grid. Make the folder selector reachable by keyboard. Respect right-to-left layout.
-- Use the existing [thumbnail request/release API](../src/editor/backend.cpp:220) and its 64 MiB cache. Request by `photoPath` only while a tile intersects the visible grid and the grid is active. Release when a tile is hidden, recycled, changes path, or is destroyed. Match thumbnail notifications against the tile’s current path.
+- Use the existing [thumbnail request/release API](../src/editor/backend.cpp) and its 64 MiB cache. Request by `photoPath` only while a tile intersects the visible grid and the grid is active. Release when a tile is hidden, recycled, changes path, or is destroyed. Match thumbnail notifications against the tile’s current path.
 - The [image provider](../src/ui/photoprovider.h) expects a source-model row in thumbnail URLs. Expose the current source row through the filtered model or resolve it from the photo path. Refresh the URL when the path or source-row mapping changes. Never use the grid delegate index as the provider’s source row. Preserve the current preview size and decode pipeline for this slice.
 
 ## 3. Wire navigation and restore state

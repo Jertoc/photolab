@@ -6,18 +6,18 @@ Read this when joining the project, resuming work, or switching agents. [AGENTS.
 
 | Item | Verified state |
 | --- | --- |
-| Snapshot | GitHub `main` was verified at `6777a32`. Reference dedup [PR #55](https://github.com/Jertoc/photolab/pull/55) and cancellable copy import [PR #56](https://github.com/Jertoc/photolab/pull/56) are merged. |
-| Current checkpoint work | `feature/6-relink-original` implements the remaining [issue #6](https://github.com/Jertoc/photolab/issues/6) acceptance criteria. Folder scanning and prefix rules join cached, read-only offline previews and verified relinking. |
-| Catalog work | [Issue #4](https://github.com/Jertoc/photolab/issues/4) is closed. Persistence [PR #45](https://github.com/Jertoc/photolab/pull/45) and backup/recovery [PR #46](https://github.com/Jertoc/photolab/pull/46) are merged. |
-| Separate local work | `docs/architecture-audit` ends at `3766400`. It contains an earlier audit and an approved direction for catalog recovery. Review it as a separate docs change and reconcile overlapping README or instruction updates if bringing it forward. |
-| Verification | Backup/recovery passed [GitHub Actions at `0ff81f7`](https://github.com/Jertoc/photolab/actions/runs/48399391063). `bin/test` passed locally on the feature branch, including a QML filmstrip scroll test and tests for progressive import, cache eviction, and canceled thumbnail requests. A fresh review found no blockers at `e31e342`, and [Arch CI passed for that head](https://github.com/Jertoc/photolab/actions/runs/48406236289). The CLI empty-output bug was reproduced with the checked-in AVIF fixture. |
+| Snapshot | GitHub `main` was verified at `0466c99` on December 10, 2026, after [PR #65](https://github.com/Jertoc/photolab/pull/65) merged. Issues #4 through #8 are closed. |
+| Merge gate | [PR #66](https://github.com/Jertoc/photolab/pull/66) makes `bin/finish-pr` require a head that contains the reviewed `main`, and count only the Test workflow's Build and test job. Check its state on GitHub. |
+| Next issue | [Issue #9](https://github.com/Jertoc/photolab/issues/9), photo metadata, keywords, and sidecars. It now also owns keyword conditions for smart collections, moved from #8 by maintainer decision. |
+| Local work not on GitHub | `chore/delivery-tools` at `403d402` in the `photolab-delivery` worktree adds `bin/deploy-local`, `bin/pr-status`, `bin/test-ui`, and catalog and test changes. It is unpushed and its owner is unrecorded; the maintainer asked to leave it untouched. `docs/architecture-audit` at `3766400` holds an earlier audit; review it as a separate docs change if bringing it forward. |
+| Verification | PR #65 passed `bin/test`, a fresh review (Ready at `1c6dbbc` on base `73edbcc`), and [GitHub Actions](https://github.com/Jertoc/photolab/actions/runs/48555416872). |
 
 ## Completed
 
 - Native file import, filmstrip and original preview, global Develop and Effects controls, crop and rotation, and session undo/redo.
 - JPEG/PNG export, AVIF and supported RAW import, and CLI check/export with JSON output. The desktop and CLI share the renderer.
 - A local SQLite catalog saves photo references, import order, selection, and the current edit recipe. Backups validate before restore. Recovery preserves the previous catalog and companion files and protects live catalogs and existing journals.
-- Arch-based pull request CI, issue and pull request templates, and the seven-stage development workflow. [Roadmap tracker](https://github.com/Jertoc/photolab/issues/43)
+- Arch-based pull request CI, issue and pull request templates, and the issue delivery workflow with `bin/finish-pr`. [Roadmap tracker](https://github.com/Jertoc/photolab/issues/43)
 
 - The first valid photo becomes editable while import continues. The filmstrip requests thumbnails for visible photos, and the backend keeps them in a 64 MiB cache.
 
@@ -43,13 +43,13 @@ Merged [PR #56](https://github.com/Jertoc/photolab/pull/56) follows the [copy-im
 
 ## Issue #6 recovery
 
-The follow-up on `fix/offline-original-fingerprint` starts from merged main at `53d76cc`. Preview eviction keeps the source fingerprint in the existing cache record. The regression test exercises eviction, rejection of a replacement with the same dimensions at the saved path, blocked export, and verified relinking. `bin/test -V` passed all 42 local checks. The fix is in the local working tree. Preview records removed by earlier versions still have no fingerprint to verify.
+The follow-up on `fix/offline-original-fingerprint` starts from merged main at `53d76cc`. Preview eviction keeps the source fingerprint in the existing cache record. The regression test exercises eviction, rejection of a replacement with the same dimensions at the saved path, blocked export, and verified relinking. `bin/test -V` passed all 42 local checks. The fix merged in [PR #60](https://github.com/Jertoc/photolab/pull/60). Preview records removed by earlier versions still have no fingerprint to verify.
 
 The catalog fix on `feature/6-import-workflow` repairs both defects identified in the issue #5 plan review. Version 2 catalogs proceed directly to the folder migration, and recipe saves preserve the stored folder. `bin/test -V` passed all 29 checks, including upgrades from versions 1 and 2 and folder retention after saving an edit.
 
 The previous prototype failed QML startup, decoded whole imports on the UI thread, and could save proposed filenames that had no corresponding file. The recovery restores the progressive reference importer from main and uses a QML confirmation dialog for the complete native picker selection. Reference import skips previously cataloged canonical paths, and drag-and-drop and command-line file opening still reach the same importer. The duplicate-finder prototype remains outside the app build.
 
-`bin/test` passed after the recovery. The window test canceled one picker selection, then confirmed and imported all 18 files in another. The original-protection and progressive-import tests passed, and the rebuilt app opened the checked-in AVIF offscreen. The pre-repair working-tree patch and removed dialog prototype are in `/tmp/photolab-import-before-repair.lfLN9X` for this session.
+`bin/test` passed after the recovery. The window test canceled one picker selection, then confirmed and imported all 18 files in another. The original-protection and progressive-import tests passed, and the rebuilt app opened the checked-in AVIF offscreen.
 
 ## Issue #7 keyboard culling
 
@@ -69,11 +69,23 @@ The library controls start from merged main at `64073d1`. Filename search and mi
 
 ## Issue #8 stacks and smart collections
 
-The last slice starts from merged main at `73edbcc`. The approved v6 migration preserves manual albums and adds persistent stacks and typed smart collection rules. Stacks group marked photos in unfiltered All Photos under Library order. Other views show matching photos individually. Smart collections watch live filename and culling metadata. Stack membership and rules survive restart and catalog restore. All 49 offscreen checks and the two relevant Wayland window flows passed.
+The last slice starts from merged main at `73edbcc`. The approved v6 migration preserves manual albums and adds persistent stacks and typed smart collection rules. Stacks group marked photos in unfiltered All Photos under Library order. Other views show matching photos individually. Smart collections watch live filename and culling metadata. Stack membership and rules survive restart and catalog restore. All 49 offscreen checks and the two relevant Wayland window flows passed. A fresh review found that marking photos out of library order made a later photo the cover; the fix sorts stack members by library order and the test marks in reverse. The v6 migration and the move of keyword rules to #9 were approved on [issue #8](https://github.com/Jertoc/photolab/issues/8#issuecomment-7587376018). PR #65 merged at `0466c99` and closed #8.
 
 ## Unfinished work and known issues
 
-- **Next task:** Verify the stacks and smart collections PR and close issue #8 when it merges. Photo metadata and keywords follow in issue #9. Watch folders and editable offline previews remain later roadmap work.
+- **Next task:** Plan issue #9. Watch folders and editable offline previews remain later roadmap work.
+- **Open findings from the December 10, 2026 code review of `73edbcc`.** None has an issue yet. Each needs one, or a fix PR, before it is fixed.
+  - Merge gate: GitHub cannot pin a merge's base, so a `main` that moves between the final check and the merge is still only detected afterwards. Branch protection's "require branches to be up to date" setting would close that window. Changing it is a maintainer decision.
+  - Offline originals: an original rewritten in place by another tool, such as a metadata writer, no longer matches its fingerprint. It stays offline, and neither Retry nor relinking accepts it.
+  - Copy import fails on every file when the destination lacks `RENAME_NOREPLACE`, as on NFS and sshfs, with no fallback or specific error.
+  - Catalog: restoring over a readable catalog doesn't lock out other SQLite clients. A failed restore can leave an unannounced `catalog-recovery/before-restore-*` folder. Album changes aren't refused in the backend after a catalog load failure. `Backend::folders()` and `photosForFolder()` read the save queue and are unused. The `folder` column is empty for migrated photos.
+  - Every preview, thumbnail, compare, and detail load hashes the whole original.
+  - CLI: `export` silently overwrites an existing destination. `photolab --json check x.jpg` opens the GUI.
+  - Imaging: Qt's 256 MB image allocation limit rejects photos of roughly 100 MP and larger. JPEG export of transparent images doesn't flatten alpha. Several TIFF-based RAW extensions (nrw, srw, 3fr, iiq, and others) are missing from the RAW list. The Romanian plural rule returns "few" for 101, 201, and so on.
+  - `src/imaging/duplicateFinder.*` and `importWorkflowIntegration.hpp` are unbuilt, broken prototypes and can be deleted.
+  - UI: editing shortcuts (Space, C, Enter, Ctrl+Z, Ctrl+R) act behind the Import and Quit dialogs. Escape conflicts with open library menus. Sort and filter controls keep focus, so grid shortcuts stop working. Space and E auto-repeat in the editor. The help dialog omits Esc and Enter.
+  - Stacks and smart collections: a stack that drops below two members makes the catalog fail to load. Opening a smart collection replaces the session filters. An empty rule can be saved.
+  - Tests: the translation test allows missing keys, no test covers right-to-left layout, two Hyprland "nothing happens" checks use fixed waits, and the grid shortcuts P, U, and 0 and the Sort control are untested in the window.
 - **Catalog limitations:** Undo history is session-local. Backups contain catalog data and edit recipes. Offline previews rebuild from online originals and may be evicted. A second GUI process cannot take the same catalog lock. Photo Lab does not yet forward file-open requests to the first window.
 - **Performance and fidelity risks:** Thumbnail work can decode entire source files, and some preview rendering runs on the UI thread. The current renderer works in 8-bit sRGB. Profile performance before redesigning the preview scheduler, and get approval before changing recipe compatibility or color behavior. [Full feature backlog](roadmap.md)
 

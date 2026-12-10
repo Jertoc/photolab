@@ -14,9 +14,9 @@ Summarize the user-visible behavior and any architectural decisions.
 
 ## Fresh AI review
 
-Record the reviewed commit SHA, verdict, and a link to the review. Note how any blocking findings were resolved.
+Record the reviewed head and base SHAs, the verdict, and a link to the review. Note how any blocking findings were resolved. The head must contain the reviewed `main` for `bin/finish-pr` to merge it.
 
-## Maintainer approval and follow-up
+## Maintainer decisions and follow-up
 
-- [ ] Maintainer reviewed the result and approved the merge.
+- [ ] Any decision reserved in AGENTS.md (catalog schema, compatibility, module boundaries, user-data migrations, permissions) has recorded maintainer approval. Link it.
 - [ ] After merge, confirm issue status and note any project memory or documentation updates.

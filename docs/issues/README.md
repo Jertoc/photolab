@@ -2,19 +2,19 @@
 
 This index covers every GitHub issue in the December 9, 2026 snapshot. GitHub holds the live issue status. Before starting, read [AGENTS.md](../../AGENTS.md), [the handoff](../HANDOFF.md), [the architecture guide](../architecture.md), and the one guide for your assigned issue.
 
-Give Qwen this prompt and replace `NN` with your issue number.
+Give your coding agent this prompt and replace `NN` with your issue number. Naming the issue authorizes delivery under [AGENTS.md](../../AGENTS.md#issue-delivery).
 
-> Read AGENTS.md and docs/issues/NN.md. Check the current Git branch, worktrees, local changes, and issue or pull request status. Identify what already works and what overlaps existing work. Propose one independently testable slice with the files you expect to touch and the evidence you will collect. Stop for maintainer approval before editing application code.
+> Deliver issue #NN through its acceptance criteria. Read AGENTS.md, docs/HANDOFF.md, and docs/issues/NN.md. Check the current Git branch, worktrees, local changes, and issue or pull request status. Plan the slices, run tests and independent review, and continue through fixes, pushes, and merges under the Photo Lab issue delivery workflow. Stop for decisions AGENTS.md reserves for the maintainer.
 
 ## Work one slice at a time
 
 1. Confirm the target base, the active implementer, and the exact acceptance checks. If GitHub is unavailable, record which statuses or commits you could not verify. Review existing dirty files before building or switching branches.
-2. Follow the [seven-stage workflow](../development-workflow.md). Continue the assigned branch if it already holds the slice. Otherwise use a feature branch from the verified base. Get approval before changing catalog schema, recipe compatibility, module boundaries, dependencies, or processing providers. Keep the following slice in planning until this one is tested, independently reviewed and approved.
+2. Follow the [delivery workflow](../development-workflow.md). Continue the assigned branch if it already holds the slice. Otherwise use a feature branch from the verified base. Get maintainer approval before changing catalog schema, recipe compatibility, module boundaries, dependencies, or processing providers, and record it on the issue. Start the following slice once this one is tested, independently reviewed, and merged.
 3. Keep originals and existing outputs safe. Use temporary catalogs and synthetic fixtures. Preserve old catalog recipes, keep image processing shared by CLI and GUI, and put expensive work outside the UI thread.
 4. For QML, check the actual Qt property types, register new resources in `src/resources.qrc`, and update the translation catalogs for user-visible strings. Run `bin/test` to load the real QML window. Render the rebuilt binary offscreen and look at the affected UI in compact and normal layouts. Exercise keyboard and RTL behavior where the change affects it. A C++ build alone cannot catch unsupported QML properties or clipped controls.
-5. Record tests, manual checks, gaps, reviewed SHA and follow-up in the handoff. Approval for a slice covers implementation. Follow AGENTS.md for separate commit, push, and merge approvals. Link partial work to its issue and leave it open.
+5. Record tests, manual checks, gaps, reviewed SHA and follow-up in the handoff. Commits, pushes, review fixes, and merges through `bin/finish-pr` are covered by the issue authorization in AGENTS.md. Link partial work to its issue and leave it open.
 
-For issue #6, inspect the in-progress import branch before starting new work. For issue #5, preview loading has merged and the grid is the next slice. Provider-backed features start with a decision and offline test fixtures.
+Issues #4 through #8 are complete. Check [the handoff](../HANDOFF.md) for the next issue and any local work that is not on GitHub. Provider-backed features start with a decision and offline test fixtures.
 
 ## Library, culling, and delivery
 
