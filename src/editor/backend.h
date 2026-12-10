@@ -1,10 +1,9 @@
 #pragma once
 
 #include "catalog.h"
+#include "collections.h"
 #include "photolibrary.h"
 #include "thumbnailcache.h"
-
-#include <QSet>
 
 #include <QAbstractItemModel>
 #include <QFileSystemWatcher>
@@ -124,7 +123,7 @@ public:
     Q_INVOKABLE void select(int index);
     Q_INVOKABLE QVariantMap photoCulling(int row) const;
     QVariantList albums() const;
-    QString activeAlbum() const { return m_activeAlbum; }
+    QString activeAlbum() const { return m_collections.activeAlbum(); }
     Q_INVOKABLE void selectAlbum(const QString &id);
     Q_INVOKABLE void createAlbum(const QString &name);
     Q_INVOKABLE void createSmartCollection(const QString &name);
@@ -190,18 +189,14 @@ private:
     void queueCurrentEdit();
     bool catalogWritable() const;
     void queueCatalogSave();
-    CatalogAlbum *findAlbum(const QString &id);
-    void setAlbumMembership(const QString &id, int row, bool included);
-    void refreshAlbumFilter();
-    void refreshStacks();
-    QStringList stackPhotoIds(const QStringList &paths) const;
-    void queueAlbumSave();
     void startCatalogSave();
     // Declared first: the other members read the photos and selection it holds.
     PhotoLibrary m_library;
     // Reads the catalog path and the transfer and preview state through callbacks, so it can come
     // before the members holding them.
     ThumbnailCache m_thumbnails;
+    // Reads catalog writability and queues saves through callbacks into the members below.
+    CollectionsController m_collections;
     enum DetailMode { Fit, OriginalPixels, EditedPixels };
     DetailMode m_detailMode = Fit;
     QImage m_detailImage;
@@ -232,10 +227,7 @@ private:
     QString m_catalogLoadError;
     QString m_catalogSaveError;
     QList<CatalogPhoto> m_pendingChanges;
-    QList<CatalogAlbum> m_albums;
-    QString m_activeAlbum;
     bool m_albumsDirty = false;
-    QSet<QString> m_expandedStacks;
     bool m_catalogSaving = false;
     bool m_saveRequested = false;
     bool m_catalogTransfer = false;
