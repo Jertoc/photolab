@@ -17,17 +17,24 @@ mode=${4:-}
 repo=Jertoc/photolab
 read_pr() {
     gh pr view "$pr" --repo "$repo" \
-        --json baseRefName,baseRefOid,headRefOid,isCrossRepository,isDraft,mergeable,state,statusCheckRollup
+        --json baseRefName,headRefOid,isCrossRepository,isDraft,mergeable,state,statusCheckRollup
 }
 
 verify_identity() {
-    jq -e --arg head "$head" --arg base "$base" '
+    jq -e --arg head "$head" '
         .state == "OPEN" and .baseRefName == "main" and (.isCrossRepository | not)
-        and .headRefOid == $head and .baseRefOid == $base
+        and .headRefOid == $head
     ' >/dev/null <<< "$1" || {
-        echo "PR #$pr is outside the reviewed repository, base, or head. Verify its current state and review again." >&2
+        echo "PR #$pr is outside the reviewed repository or head. Verify its current state and review again." >&2
         return 1
     }
+    # The PR payload can retain an older base SHA after another PR merges.
+    local live_base
+    live_base=$(gh api "repos/$repo/git/ref/heads/main" --jq '.object.sha') || return 1
+    if [[ $live_base != "$base" ]]; then
+        echo "Main is at $live_base, but the review used $base. Review again against current main." >&2
+        return 1
+    fi
 }
 
 # GitHub can take a few seconds to register checks after a push.
