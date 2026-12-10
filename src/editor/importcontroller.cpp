@@ -21,11 +21,6 @@
 #include "originalcheck.h"
 #include "photolibrary.h"
 
-namespace {
-// Matches the editor's preview, so the first photo opens without another read.
-const QSize previewBounds(1280, 1280);
-} // namespace
-
 ImportController::ImportController(PhotoLibrary &library, CatalogSession &catalog)
     : m_library(library), m_catalog(catalog) {}
 
