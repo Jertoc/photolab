@@ -6,11 +6,12 @@ Read this when joining the project, resuming work, or switching agents. [AGENTS.
 
 | Item | Verified state |
 | --- | --- |
-| Snapshot | GitHub `main` was verified at `0466c99` on December 10, 2026, after [PR #65](https://github.com/Jertoc/photolab/pull/65) merged. Issues #4 through #8 are closed. |
-| Merge gate | [PR #66](https://github.com/Jertoc/photolab/pull/66) merged at `2b97a62`. `bin/finish-pr` now requires a head that contains the reviewed `main` and counts only the Test workflow's Build and test job. |
-| Next issue | [Issue #9](https://github.com/Jertoc/photolab/issues/9), photo metadata, keywords, and sidecars. It now also owns keyword conditions for smart collections, moved from #8 by maintainer decision. |
+| Snapshot | GitHub `main` was verified at `178ce9b` on December 10, 2026, after the review-fix PRs listed below merged. Issues #4 through #8 are closed. |
+| Merge gate | `bin/finish-pr` requires a head that contains the reviewed `main` and counts only the Test workflow's Build and test job ([PR #66](https://github.com/Jertoc/photolab/pull/66)). After each merge, every other open PR must merge the new `main`, pass CI again, and get a quick re-review before its own merge. |
+| Next issue | [Issue #9](https://github.com/Jertoc/photolab/issues/9), photo metadata, keywords, and sidecars. It also owns keyword conditions for smart collections, moved from #8 by maintainer decision. |
 | Local work not on GitHub | `chore/delivery-tools` at `403d402` in the `photolab-delivery` worktree adds `bin/deploy-local`, `bin/pr-status`, `bin/test-ui`, and catalog and test changes. It is unpushed and its owner is unrecorded; the maintainer asked to leave it untouched. `docs/architecture-audit` at `3766400` holds an earlier audit; review it as a separate docs change if bringing it forward. |
-| Verification | PR #65 passed `bin/test`, a fresh review (Ready at `1c6dbbc` on base `73edbcc`, [recorded on the PR](https://github.com/Jertoc/photolab/pull/65)), and [GitHub Actions](https://github.com/Jertoc/photolab/actions/runs/48555416872). |
+| Agent permissions | The maintainer's local Claude Code settings allow the delivery loop without prompts: `bin/test`, `bin/build`, `bin/finish-pr`, read and create `gh` commands, and ordinary git branch work. Force pushes, pushes to `main`, and `gh pr merge` are denied, so merges go through `bin/finish-pr` only. These settings are local to the maintainer's machine, not part of the repository. |
+| Verification | Each PR below passed `bin/test`, a fresh review recorded on the PR, and GitHub Actions before `bin/finish-pr` merged it. |
 
 ## Completed
 
@@ -71,19 +72,35 @@ The library controls start from merged main at `64073d1`. Filename search and mi
 
 The last slice starts from merged main at `73edbcc`. The approved v6 migration preserves manual albums and adds persistent stacks and typed smart collection rules. Stacks group marked photos in unfiltered All Photos under Library order. Other views show matching photos individually. Smart collections watch live filename and culling metadata. Stack membership and rules survive restart and catalog restore. All 49 offscreen checks and the two relevant Wayland window flows passed. A fresh review found that marking photos out of library order made a later photo the cover; the fix sorts stack members by library order and the test marks in reverse. The v6 migration and the move of keyword rules to #9 were approved on [issue #8](https://github.com/Jertoc/photolab/issues/8#issuecomment-7587376018). PR #65 merged at `0466c99` and closed #8.
 
+## December 10, 2026 review fixes
+
+A code review of `73edbcc` and PR #65 produced the findings below. Each fix has an issue, a regression test, and a fresh review recorded on its PR.
+
+| Finding | Fix |
+| --- | --- |
+| `export` silently overwrote an existing destination; `--json` before the command opened the GUI | [PR #69](https://github.com/Jertoc/photolab/pull/69) (#68): export refuses an existing file or symlink without `--overwrite`, publishes with a no-replace rename, and flags may precede the command. |
+| Album, stack, and culling changes were accepted after a catalog load failure | [PR #75](https://github.com/Jertoc/photolab/pull/75) (#74): the backend refuses catalog changes and saves while a load error is shown. |
+| Qt's 256 MB decode limit rejected photos of roughly 100 MP and larger; folder import and the picker used different RAW lists | [PR #73](https://github.com/Jertoc/photolab/pull/73) (#72): a 4 GiB limit and one shared `rawPhotoExtensions()` list. |
+| Sort and filter controls kept focus; Space and E auto-repeated; the help dialog omitted Esc and Enter | [PR #71](https://github.com/Jertoc/photolab/pull/71) (#70). |
+| Unbuilt duplicate-finder prototype and unused `Backend` folder functions; JPEG export kept transparent pixels' colors; `x3f` listed though LibRaw is built without X3F | [PR #77](https://github.com/Jertoc/photolab/pull/77) (#76): removed, alpha flattened onto white for JPEG, `x3f` dropped. |
+| Copy import failed on every file on NFS and sshfs, which lack `RENAME_NOREPLACE`; copies were owner-only | [PR #79](https://github.com/Jertoc/photolab/pull/79) (#78): shared `publishWithoutReplacing` (rename, then hard link, then exclusive copy); copies get the usual new-file mode. |
+| An original rewritten in place by another app stayed offline for good | [PR #81](https://github.com/Jertoc/photolab/pull/81) (#80): by maintainer decision, a same-size file with new bytes is shown as changed and accepted only after "Use the changed file", keeping the photo ID and edits. |
+| A stack below two members made the catalog fail to load | [PR #83](https://github.com/Jertoc/photolab/pull/83) (#82): loading drops undersized stacks and trims overlaps; saving stays strict. |
+
+Two reported findings did not reproduce and are kept only as regression tests: shortcuts acting behind modal dialogs (modal dialogs already block window shortcuts) and Escape conflicting with open library menus (the popup handles Escape first). A suspected Romanian plural error was wrong: current CLDR rules match the translation.
+
 ## Unfinished work and known issues
 
 - **Next task:** Plan issue #9. Watch folders and editable offline previews remain later roadmap work.
-- **Open findings from the December 10, 2026 code review of `73edbcc`, extended to the PR #65 code merged at `0466c99`.** None has an issue yet. Each needs one, or a fix PR, before it is fixed.
-  - Merge gate: GitHub cannot pin a merge's base, so a `main` that moves between the final check and the merge is still only detected afterwards. Branch protection's "require branches to be up to date" setting would close that window. Changing it is a maintainer decision.
-  - Offline originals: an original rewritten in place by another tool, such as a metadata writer, no longer matches its fingerprint. It stays offline, and neither Retry nor relinking accepts it.
-  - Catalog: restoring over a readable catalog doesn't lock out other SQLite clients. A failed restore can leave an unannounced `catalog-recovery/before-restore-*` folder. Album changes aren't refused in the backend after a catalog load failure. The `folder` column is empty for migrated photos.
+- **Remaining review findings.** None has an issue yet; each needs one, or a fix PR, before it is fixed.
+  - Merge gate: GitHub cannot pin a merge's base, so a `main` that moves between the final check and the merge is only detected afterwards. Branch protection's "require branches to be up to date" setting would close that window. Changing it is a maintainer decision.
+  - Catalog: restoring over a readable catalog doesn't lock out other SQLite clients. A failed restore can leave an unannounced `catalog-recovery/before-restore-*` folder. The `folder` column is empty for migrated photos.
   - Every preview, thumbnail, compare, and detail load hashes the whole original.
-  - CLI: `export` silently overwrites an existing destination. `photolab --json check x.jpg` opens the GUI.
-  - Imaging: Qt's 256 MB image allocation limit rejects photos of roughly 100 MP and larger. Several TIFF-based RAW extensions (nrw, srw, 3fr, iiq, and others) are missing from the RAW list.
-  - UI: editing shortcuts (Space, C, Enter, Ctrl+Z, Ctrl+R) act behind the Import and Quit dialogs. Escape conflicts with open library menus. Sort and filter controls keep focus, so grid shortcuts stop working. Space and E auto-repeat in the editor. The help dialog omits Esc and Enter.
-  - Stacks and smart collections: a stack that drops below two members makes the catalog fail to load. Opening a smart collection replaces the session filters. An empty rule can be saved.
-  - Tests: the translation test allows missing keys, no test covers right-to-left layout, two Hyprland "nothing happens" checks use fixed waits, and the grid shortcuts P, U, and 0 and the Sort control are untested in the window.
+  - Copy import: a crash during the copy fallback can leave a partial file under the published name, and cancellation isn't checked during that copy.
+  - Smart collections: opening one replaces the session filters, and an empty rule can be saved.
+  - UI: Tab doesn't reach the filter row from the grid.
+  - Tests: the translation test allows missing keys, no test covers right-to-left layout, two Hyprland "nothing happens" checks use fixed waits, and the grid shortcuts P, U, and 0 are untested in the window.
+  - GitHub issue bodies for older issues still say "The maintainer approves and merges", which predates the agent merge workflow in AGENTS.md.
 - **Catalog limitations:** Undo history is session-local. Backups contain catalog data and edit recipes. Offline previews rebuild from online originals and may be evicted. A second GUI process cannot take the same catalog lock. Photo Lab does not yet forward file-open requests to the first window.
 - **Performance and fidelity risks:** Thumbnail work can decode entire source files, and some preview rendering runs on the UI thread. The current renderer works in 8-bit sRGB. Profile performance before redesigning the preview scheduler, and get approval before changing recipe compatibility or color behavior. [Full feature backlog](roadmap.md)
 
