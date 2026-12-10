@@ -5,6 +5,8 @@
 
 #include <QCryptographicHash>
 #include <QDate>
+#include <QDateTime>
+#include <QSet>
 #include <QFile>
 #include <QFileInfo>
 #include <QTime>
@@ -478,8 +480,10 @@ SourceMetadata readSourceMetadata(const QString &path) {
     return result;
 }
 
-SidecarRead readSidecar(const QString &path) {
+SidecarRead readSidecar(const QString &path, QByteArray *bytesRead) {
     SidecarRead result;
+    if (bytesRead)
+        bytesRead->clear();
     // lstat refuses a symlink or a non-regular file before anything is opened, since opening a
     // device can have effects. The open repeats the checks for a file swapped in meanwhile:
     // O_NOFOLLOW refuses a symlink, O_NONBLOCK keeps a FIFO from blocking, and fstat refuses
@@ -534,6 +538,8 @@ SidecarRead readSidecar(const QString &path) {
     result.sha256 = QString::fromLatin1(QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex());
     result.size = bytes.size();
     result.mtimeNs = modifiedNs(after);
+    if (bytesRead)
+        *bytesRead = bytes;
     try {
         ensureExiv2Initialized();
         Exiv2::XmpData xmp;
@@ -556,6 +562,133 @@ SidecarRead readSidecar(const QString &path) {
         failed.size = result.size;
         failed.mtimeNs = result.mtimeNs;
         result = failed;
+    }
+    return result;
+}
+
+namespace {
+// Removes key and anything nested under it (qualifiers, struct fields, array items).
+void eraseProperty(Exiv2::XmpData &xmp, const char *key) {
+    auto it = xmp.findKey(Exiv2::XmpKey(key));
+    if (it != xmp.end())
+        xmp.eraseFamily(it);
+}
+
+void setProperty(Exiv2::XmpData &xmp, const char *key, const Exiv2::Value &value) {
+    auto it = xmp.findKey(Exiv2::XmpKey(key));
+    if (it != xmp.end())
+        it->setValue(&value);
+    else
+        xmp.add(Exiv2::XmpKey(key), &value);
+}
+
+// Sets the x-default text of a language alternative, keeping its other languages; empty removes it.
+void setLangAlt(Exiv2::XmpData &xmp, const char *key, const QString &text) {
+    if (text.isEmpty()) {
+        eraseProperty(xmp, key);
+        return;
+    }
+    Exiv2::LangAltValue alt;
+    if (const auto *datum = findXmp(xmp, key)) {
+        if (const auto *old = dynamic_cast<const Exiv2::LangAltValue *>(&datum->value()))
+            alt.value_ = old->value_;
+    }
+    alt.value_["x-default"] = text.toStdString();
+    setProperty(xmp, key, alt);
+}
+
+// Sets an ordered or unordered array of text items; no items removes it.
+void setArray(Exiv2::XmpData &xmp, const char *key, Exiv2::TypeId type, const QStringList &items) {
+    if (items.isEmpty()) {
+        eraseProperty(xmp, key);
+        return;
+    }
+    Exiv2::XmpArrayValue array(type);
+    for (const auto &item : items)
+        array.read(item.toStdString());
+    setProperty(xmp, key, array);
+}
+
+QString offsetText(int minutes) {
+    return QString::asprintf("%c%02d:%02d", minutes < 0 ? '-' : '+', std::abs(minutes) / 60, std::abs(minutes) % 60);
+}
+
+void mergeFields(Exiv2::XmpData &xmp, const SidecarFields &fields) {
+    // Each field is compared with what readSidecar reads, so an unchanged one keeps its exact form
+    // in the file: its other languages, a creator list, or the date property it came from.
+    SidecarRead current;
+    readSidecarFields(xmp, current);
+    if (current.title != fields.title)
+        setLangAlt(xmp, "Xmp.dc.title", fields.title);
+    if (current.caption != fields.caption)
+        setLangAlt(xmp, "Xmp.dc.description", fields.caption);
+    if (current.copyright != fields.copyright)
+        setLangAlt(xmp, "Xmp.dc.rights", fields.copyright);
+    if (current.creator != fields.creator) {
+        // The reader joins dc:creator with "; ", so a joined value splits back into its names.
+        QStringList names;
+        for (const auto &name : fields.creator.split(QStringLiteral("; "))) {
+            if (!name.trimmed().isEmpty())
+                names.append(name.trimmed());
+        }
+        setArray(xmp, "Xmp.dc.creator", Exiv2::xmpSeq, names);
+    }
+    const QSet<QString> currentKeywords(current.keywords.cbegin(), current.keywords.cend());
+    const QSet<QString> newKeywords(fields.keywords.cbegin(), fields.keywords.cend());
+    if (currentKeywords != newKeywords || current.keywords.size() != fields.keywords.size()) {
+        // Items the reader drops (too long, or holding a control character) were never the
+        // catalog's to remove, so they are kept after the catalog's keywords.
+        QStringList items = fields.keywords;
+        attempt([&] {
+            for (const auto &item : xmpItems(xmp, "Xmp.dc.subject")) {
+                if (!isKeyword(item.trimmed().normalized(QString::NormalizationForm_C)))
+                    items.append(item);
+            }
+        });
+        setArray(xmp, "Xmp.dc.subject", Exiv2::xmpBag, items);
+    }
+    if (!fields.capturedAt.isEmpty()) {
+        const QString currentDate =
+            current.capturedAt + (current.utcOffsetMinutes ? offsetText(*current.utcOffsetMinutes) : QString());
+        if (currentDate != fields.capturedAt) {
+            // The first date the reader tries, and the IPTC date other apps show.
+            xmp["Xmp.exif.DateTimeOriginal"] = fields.capturedAt.toStdString();
+            xmp["Xmp.photoshop.DateCreated"] = fields.capturedAt.toStdString();
+        }
+    }
+    // Lightroom and others compare this to decide which copy of the metadata is newer.
+    const QDateTime now = QDateTime::currentDateTime();
+    xmp["Xmp.xmp.MetadataDate"] = now.toOffsetFromUtc(now.offsetFromUtc()).toString(Qt::ISODate).toStdString();
+}
+} // namespace
+
+SidecarMerge mergeSidecar(const QByteArray &existing, const SidecarFields &fields) {
+    SidecarMerge result;
+    try {
+        ensureExiv2Initialized();
+        Exiv2::XmpData xmp;
+        if (!existing.isEmpty() &&
+            (existing.trimmed().isEmpty() || Exiv2::XmpParser::decode(xmp, existing.toStdString()) != 0)) {
+            result.error = QStringLiteral("The sidecar is not well-formed XMP.");
+            return result;
+        }
+        mergeFields(xmp, fields);
+        std::string packet;
+        if (Exiv2::XmpParser::encode(packet, xmp,
+                                     Exiv2::XmpParser::omitPacketWrapper | Exiv2::XmpParser::useCompactFormat) != 0 ||
+            packet.empty()) {
+            result.error = QStringLiteral("Exiv2 could not encode the sidecar.");
+            return result;
+        }
+        result.bytes = QByteArrayLiteral("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n") +
+                       QByteArray(packet.data(), qsizetype(packet.size()));
+        result.ok = true;
+    } catch (const std::exception &error) {
+        result = SidecarMerge{};
+        result.error = QStringLiteral("Could not merge the sidecar: %1").arg(QString::fromLocal8Bit(error.what()));
+    } catch (...) {
+        result = SidecarMerge{};
+        result.error = QStringLiteral("Could not merge the sidecar.");
     }
     return result;
 }
