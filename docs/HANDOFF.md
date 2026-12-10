@@ -43,6 +43,8 @@ Merged [PR #56](https://github.com/Jertoc/photolab/pull/56) follows the [copy-im
 
 ## Issue #6 recovery
 
+The follow-up on `fix/offline-original-fingerprint` starts from merged main at `53d76cc`. Preview eviction keeps the source fingerprint in the existing cache record. The regression test exercises eviction, rejection of a replacement with the same dimensions at the saved path, blocked export, and verified relinking. `bin/test -V` passed all 42 local checks. The fix is in the local working tree. Preview records removed by earlier versions still have no fingerprint to verify.
+
 The catalog fix on `feature/6-import-workflow` repairs both defects identified in the issue #5 plan review. Version 2 catalogs proceed directly to the folder migration, and recipe saves preserve the stored folder. `bin/test -V` passed all 29 checks, including upgrades from versions 1 and 2 and folder retention after saving an edit.
 
 The previous prototype failed QML startup, decoded whole imports on the UI thread, and could save proposed filenames that had no corresponding file. The recovery restores the progressive reference importer from main and uses a QML confirmation dialog for the complete native picker selection. Reference import skips previously cataloged canonical paths, and drag-and-drop and command-line file opening still reach the same importer. The duplicate-finder prototype remains outside the app build.
