@@ -2701,10 +2701,10 @@ private slots:
         SidecarFixture f;
         QVERIFY(f.start());
         QStringList paths;
-        for (int i = 1; i <= 8; ++i)
+        for (int i = 1; i <= 9; ++i)
             paths << f.photo(QString("IMG_000%1.png").arg(i));
         QVERIFY(f.importPaths(paths));
-        QCOMPARE(f.library.count(), 8);
+        QCOMPARE(f.library.count(), 9);
         // A symlink, even to a valid sidecar; a FIFO, which must not block; malformed XML; a folder;
         // a hard link to the original itself; and a file over the read limit.
         QVERIFY(SidecarFixture::writeBytes(f.dir.filePath("elsewhere.xmp"), foreignSidecar("Elsewhere")));
@@ -2714,6 +2714,11 @@ private slots:
         QVERIFY(QDir().mkdir(f.shoot("IMG_0004.xmp")));
         QCOMPARE(::link(QFile::encodeName(paths[4]).constData(), QFile::encodeName(f.shoot("IMG_0005.xmp")).constData()), 0);
         QVERIFY(SidecarFixture::writeBytes(f.shoot("IMG_0006.xmp"), QByteArray(MetadataLimits::maxSidecarBytes + 1, ' ')));
+        // A valid sidecar the user can't write, for example one locked with mode 0444: a rename would
+        // replace it anyway, so it is refused, even with its stamp recorded.
+        QVERIFY(SidecarFixture::writeBytes(f.shoot("IMG_0009.xmp"), foreignSidecar("Locked")));
+        QCOMPARE(::chmod(QFile::encodeName(f.shoot("IMG_0009.xmp")).constData(), 0444), 0);
+        f.library.photo(f.row("IMG_0009.png")).metadata.sidecarSha256 = sha256Of(f.shoot("IMG_0009.xmp"));
         // The malformed file is refused even when its stamp is the recorded one.
         f.library.photo(f.row("IMG_0003.png")).metadata.sidecarSha256 = sha256Of(f.shoot("IMG_0003.xmp"));
 
@@ -2721,7 +2726,8 @@ private slots:
         const auto elsewhere = folderSnapshot(f.dir.path()).value("elsewhere.xmp");
         const QList<QPair<QString, QString>> expected{
             {"IMG_0001.png", "symlink"}, {"IMG_0002.png", "notRegular"}, {"IMG_0003.png", "malformed"},
-            {"IMG_0004.png", "notRegular"}, {"IMG_0005.png", "original"}, {"IMG_0006.png", "tooLarge"}};
+            {"IMG_0004.png", "notRegular"}, {"IMG_0005.png", "original"}, {"IMG_0006.png", "tooLarge"},
+            {"IMG_0009.png", "readOnlyFile"}};
         for (const auto &[name, reason] : expected) {
             for (const bool overwrite : {false, true}) {
                 const QString key = f.key(name);

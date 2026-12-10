@@ -21,7 +21,8 @@ struct SidecarWrite {
         // The sidecar isn't the one Photo Lab last read or wrote, so nothing was written. sha256 is
         // the hash of the file found, which an explicit overwrite must still match.
         Conflict,
-        // Never written: reason is "symlink", "notRegular", "original", "malformed", or "tooLarge".
+        // Never written: reason is "symlink", "notRegular", "original", "malformed", "tooLarge", or
+        // "readOnlyFile" (an existing sidecar the user can't write).
         Refused,
         // An error while writing; reason holds the message. Nothing was replaced.
         Failed,
@@ -39,7 +40,7 @@ struct SidecarWrite {
 //
 // When no sidecar exists, a new one is created, and never replaces a file that appears meanwhile.
 // When one exists, it is refused if it is a symlink, not a regular file, the original itself (a hard
-// link), larger than the read limit, or not well-formed XMP; and it is a conflict, with nothing
+// link), larger than the read limit, not writable by the user, or not well-formed XMP; and it is a conflict, with nothing
 // written, unless its bytes hash to expectedSha256. Otherwise the metadata is merged into its XMP
 // in memory, keeping every field Photo Lab doesn't manage, written to a temporary file in the same
 // folder with the sidecar's mode and fsynced, and renamed over the sidecar only if the sidecar still

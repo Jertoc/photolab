@@ -934,6 +934,47 @@ private slots:
         backend.select(0);
         QTRY_VERIFY(backend.selected() == 0 && backend.sourceReady() && !backend.catalogSaving());
 
+        // Two photos in conflict: an overwrite half confirmed on one never carries over to the other,
+        // which shows its own notice and needs both clicks.
+        const QString secondSidecar = dir.filePath("second.xmp");
+        QVERIFY(write(sidecarPath, foreign("Theirs again").constData()));
+        QVERIFY(QMetaObject::invokeMethod(writeButton, "clicked"));
+        QTRY_VERIFY(banner->isVisible());
+        backend.select(1);
+        QTRY_VERIFY(backend.selected() == 1 && backend.sourceReady());
+        QVERIFY(write(secondSidecar, foreign("Changed second").constData()));
+        QVERIFY(QMetaObject::invokeMethod(writeButton, "clicked"));
+        QTRY_VERIFY(banner->isVisible());
+        backend.select(0);
+        QTRY_VERIFY(backend.selected() == 0 && backend.sourceReady());
+        QTRY_VERIFY(banner->isVisible());
+        QVERIFY(QMetaObject::invokeMethod(overwrite, "clicked"));
+        QTRY_VERIFY(confirm->isVisible());
+        backend.select(1);
+        QTRY_VERIFY(backend.selected() == 1 && backend.sourceReady());
+        QTRY_COMPARE(item(window->contentItem(), "sidecarConflictText")->property("text").toString(),
+                     QString("second.xmp has changed since Photo Lab last read or wrote it. Nothing was written."));
+        QVERIFY(banner->isVisible() && overwrite->isVisible() && !confirm->isVisible());
+        const QByteArray secondBytes = fileBytes(secondSidecar);
+        QVERIFY(QMetaObject::invokeMethod(overwrite, "clicked"));
+        QTRY_VERIFY(confirm->isVisible());
+        QCOMPARE(fileBytes(secondSidecar), secondBytes);
+        QVERIFY(QMetaObject::invokeMethod(confirm, "clicked"));
+        QTRY_COMPARE(sidecarStatus->property("text").toString(), QString("Written to sidecar second.xmp"));
+        QVERIFY(fileBytes(secondSidecar) != secondBytes);
+        // Back on the first photo, still in conflict and not confirming; its overwrite takes both clicks too.
+        const QByteArray firstBytes = fileBytes(sidecarPath);
+        backend.select(0);
+        QTRY_VERIFY(backend.selected() == 0 && backend.sourceReady());
+        QTRY_VERIFY(banner->isVisible());
+        QVERIFY(overwrite->isVisible() && !confirm->isVisible());
+        QVERIFY(QMetaObject::invokeMethod(overwrite, "clicked"));
+        QTRY_VERIFY(confirm->isVisible());
+        QCOMPARE(fileBytes(sidecarPath), firstBytes);
+        QVERIFY(QMetaObject::invokeMethod(confirm, "clicked"));
+        QTRY_COMPARE(sidecarStatus->property("text").toString(), QString("Written to sidecar photo.xmp"));
+        QTRY_VERIFY(!backend.catalogSaving());
+
         // Every string the tab shows is in all three catalogs.
         const QStringList strings{"Info", "Camera details", "Captured", "%1 (UTC%2)", "%1 (time zone unknown)",
                                   "Camera", "Lens", "Focal length", "Aperture", "Shutter", "ISO",
@@ -963,7 +1004,8 @@ private slots:
                                   "Not written: the sidecar isn't a regular file.",
                                   "Not written: the sidecar's name refers to the original photo.",
                                   "Not written: the sidecar isn't valid XMP, so Photo Lab won't replace it.",
-                                  "Not written: the sidecar is larger than 8 MiB.", "The sidecar couldn't be written."};
+                                  "Not written: the sidecar is larger than 8 MiB.", "The sidecar couldn't be written.",
+                                  "Not written: the sidecar is read-only."};
         const QString folder = QFileInfo(QFINDTESTDATA("../src/ui/i18n/en.json")).absolutePath();
         for (const auto &language : {"en", "da", "ar"}) {
             const QJsonObject catalog = readCatalog(folder + "/" + language + ".json");

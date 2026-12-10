@@ -106,6 +106,12 @@ SidecarWrite writeSidecarFile(const QString &photoPath, const PhotoMetadata &met
             return finished(result, SidecarWrite::Refused, QStringLiteral("original"));
         if (entry.st_size > MetadataLimits::maxSidecarBytes)
             return finished(result, SidecarWrite::Refused, QStringLiteral("tooLarge"));
+        // A rename replaces a file whatever its mode, so a sidecar the user can't write, for example
+        // one locked with mode 0444, is refused here. The owner's write bit is checked too, since
+        // access() lets root write anything.
+        const bool ownWithoutWriteBit = entry.st_uid == ::geteuid() && !(entry.st_mode & S_IWUSR);
+        if (ownWithoutWriteBit || ::access(encodedTarget.constData(), W_OK) != 0)
+            return finished(result, SidecarWrite::Refused, QStringLiteral("readOnlyFile"));
         const SidecarRead read = readSidecar(target, &existing);
         if (read.sha256.isEmpty())
             return finished(result, SidecarWrite::Failed, read.error);
@@ -141,8 +147,12 @@ SidecarWrite writeSidecarFile(const QString &photoPath, const PhotoMetadata &met
         return finished(result, SidecarWrite::Failed, staged.errorString());
     struct stat written {};
     // The replacement keeps the sidecar's mode; a new sidecar gets the mode a new file normally gets.
-    if (::fchmod(staged.handle(), mode) != 0 || staged.write(merged.bytes) != merged.bytes.size() || !staged.flush() ||
-        ::fsync(staged.handle()) != 0 || ::fstat(staged.handle(), &written) != 0)
+    // Each step reports its own error, captured before anything else can change errno.
+    if (::fchmod(staged.handle(), mode) != 0)
+        return finished(result, SidecarWrite::Failed, errorText(errno));
+    if (staged.write(merged.bytes) != merged.bytes.size() || !staged.flush())
+        return finished(result, SidecarWrite::Failed, staged.errorString());
+    if (::fsync(staged.handle()) != 0 || ::fstat(staged.handle(), &written) != 0)
         return finished(result, SidecarWrite::Failed, errorText(errno));
     const QByteArray stagedPath = QFile::encodeName(staged.fileName());
     beforeReplace();
