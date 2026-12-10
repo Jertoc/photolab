@@ -1,4 +1,11 @@
 {
+  "Smart: %1": "Smart: %1",
+  "Save smart collection": "Save smart collection",
+  "Collection name": "Collection name",
+  "Stack marked photos": "Stack marked photos",
+  "Collapse stack (%1)": "Collapse stack (%1)",
+  "Expand stack (%1)": "Expand stack (%1)",
+  "Unstack photos": "Unstack photos",
   "Search filenames": "Search filenames",
   "Sort photos": "Sort photos",
   "Library order": "Library order",

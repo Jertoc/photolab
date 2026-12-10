@@ -1,4 +1,11 @@
 {
+  "Smart: %1": "ذكية: %1",
+  "Save smart collection": "حفظ مجموعة ذكية",
+  "Collection name": "اسم المجموعة",
+  "Stack marked photos": "تكديس الصور المحددة",
+  "Collapse stack (%1)": "طي المكدس (%1)",
+  "Expand stack (%1)": "توسيع المكدس (%1)",
+  "Unstack photos": "فك تكديس الصور",
   "Search filenames": "البحث في أسماء الملفات",
   "Sort photos": "ترتيب الصور",
   "Library order": "ترتيب المكتبة",

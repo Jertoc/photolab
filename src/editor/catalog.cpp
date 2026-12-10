@@ -8,18 +8,18 @@
 #include <QJsonObject>
 #include <QLockFile>
 #include <QSaveFile>
+#include <QSet>
 #include <QSqlDatabase>
 #include <QSqlError>
 #include <QSqlQuery>
 #include <QTemporaryDir>
 #include <QUuid>
-#include <algorithm>
 #include <cerrno>
 #include <fcntl.h>
 #include <system_error>
 
 namespace {
-constexpr int schemaVersion = 5;
+constexpr int schemaVersion = 6;
 constexpr int applicationId = 0x50484c42;  // PHLB
 constexpr auto controls = std::array{
     "exposure", "contrast", "highlights", "shadows", "saturation", "warmth",
@@ -59,6 +59,56 @@ public:
     QSqlDatabase database;
     QString error;
 };
+
+QString encodeLibraryFilter(const LibraryFilter &filter) {
+    const QJsonObject object{{"search", filter.search}, {"minimumRating", filter.minimumRating},
+                             {"flag", filter.flag}, {"label", filter.label}, {"order", filter.order}};
+    return QString::fromUtf8(QJsonDocument(object).toJson(QJsonDocument::Compact));
+}
+
+bool decodeLibraryFilter(const QString &encoded, LibraryFilter &filter) {
+    const auto object = QJsonDocument::fromJson(encoded.toUtf8()).object();
+    if (!object.value("search").isString())
+        return false;
+    filter = {object.value("search").toString(), object.value("minimumRating").toInt(-1),
+              object.value("flag").toInt(-2), object.value("label").toInt(-2),
+              object.value("order").toInt(-1)};
+    return filter.isValid();
+}
+
+bool validAlbums(const QList<CatalogAlbum> &albums) {
+    bool hasQuickCollection = false;
+    QSet<QString> stacked;
+    for (const auto &album : albums) {
+        if (album.id == QuickCollectionId) {
+            if (album.kind != CatalogAlbum::Manual)
+                return false;
+            hasQuickCollection = true;
+        } else if (album.id.isEmpty() || album.name.trimmed().isEmpty()) {
+            return false;
+        }
+        switch (album.kind) {
+        case CatalogAlbum::Manual:
+            break;
+        case CatalogAlbum::Smart:
+            if (!album.photoIds.isEmpty() || !album.filter.isValid())
+                return false;
+            break;
+        case CatalogAlbum::Stack:
+            if (album.photoIds.size() < 2)
+                return false;
+            for (const auto &id : album.photoIds) {
+                if (stacked.contains(id))
+                    return false;
+                stacked.insert(id);
+            }
+            break;
+        default:
+            return false;
+        }
+    }
+    return hasQuickCollection;
+}
 
 QString encodeRecipe(const Adjustments &edits) {
     QJsonObject recipe{{"rotation", edits.rotation}};
@@ -157,7 +207,7 @@ QString migrate(QSqlDatabase &database) {
           && query.exec("ALTER TABLE photos ADD COLUMN color_label INTEGER NOT NULL DEFAULT 0 CHECK(color_label BETWEEN 0 AND 5)")
           && query.exec("PRAGMA user_version = 4");
     }
-    if (ok) {
+    if (ok && version < 5) {
         ok = query.exec("CREATE TABLE albums (id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, "
                         "position INTEGER NOT NULL UNIQUE, CHECK(id = 'quick-collection' OR length(trim(name)) > 0))")
           && query.exec("CREATE TABLE album_members (album_id TEXT NOT NULL REFERENCES albums(id) ON DELETE CASCADE, "
@@ -165,6 +215,11 @@ QString migrate(QSqlDatabase &database) {
                         "PRIMARY KEY (album_id, photo_id), UNIQUE (album_id, position))")
           && query.exec("INSERT INTO albums VALUES ('quick-collection', '', 0)")
           && query.exec("PRAGMA user_version = 5");
+    }
+    if (ok) {
+        ok = query.exec("ALTER TABLE albums ADD COLUMN kind INTEGER NOT NULL DEFAULT 0 CHECK(kind BETWEEN 0 AND 2)")
+          && query.exec("ALTER TABLE albums ADD COLUMN rule TEXT NOT NULL DEFAULT ''")
+          && query.exec("PRAGMA user_version = 6");
     }
     if (ok && database.commit())
         return {};
@@ -229,43 +284,46 @@ CatalogContents loadCatalog(const QString &path) {
         result.error = QStringLiteral("The catalog contains an invalid album membership.");
         return result;
     }
-    if (!query.exec("SELECT albums.id, albums.name, album_members.photo_id FROM albums "
+    if (!query.exec("SELECT albums.id, albums.name, album_members.photo_id, albums.kind, albums.rule FROM albums "
                     "LEFT JOIN album_members ON album_members.album_id = albums.id "
                     "ORDER BY albums.position, album_members.position")) {
         result.error = query.lastError().text();
         return result;
     }
-    bool hasQuickCollection = false;
     while (query.next()) {
         const QString id = query.value(0).toString();
         if (result.albums.isEmpty() || result.albums.constLast().id != id) {
-            const QString name = query.value(1).toString();
-            if (id.isEmpty() || (id != QuickCollectionId && name.trimmed().isEmpty())) {
-                result.error = QStringLiteral("The catalog contains an invalid album.");
+            const int kind = query.value(3).toInt();
+            CatalogAlbum album{id, query.value(1).toString(), {}, static_cast<CatalogAlbum::Kind>(kind)};
+            if (kind < CatalogAlbum::Manual || kind > CatalogAlbum::Stack ||
+                (album.kind == CatalogAlbum::Smart && !decodeLibraryFilter(query.value(4).toString(), album.filter))) {
+                result.error = QStringLiteral("The catalog contains an invalid collection rule.");
                 return result;
             }
-            hasQuickCollection |= id == QuickCollectionId;
-            result.albums.append(CatalogAlbum{id, name, {}});
+            result.albums.append(std::move(album));
         }
         if (!query.value(2).isNull())
             result.albums.last().photoIds.append(query.value(2).toString());
     }
     if (query.lastError().isValid())
         result.error = query.lastError().text();
-    else if (!hasQuickCollection)
-        result.error = QStringLiteral("The catalog is missing its Quick Collection.");
+    else if (!validAlbums(result.albums))
+        result.error = QStringLiteral("The catalog contains invalid album, stack, or smart collection data.");
     return result;
 }
 
 namespace {
 bool writeAlbums(QSqlQuery &query, const QList<CatalogAlbum> &albums) {
     if (!query.exec("DELETE FROM albums") ||
-        !query.prepare("INSERT INTO albums(id, name, position) VALUES (?, ?, ?)"))
+        !query.prepare("INSERT INTO albums(id, name, position, kind, rule) VALUES (?, ?, ?, ?, ?)"))
         return false;
     for (qsizetype index = 0; index < albums.size(); ++index) {
         query.bindValue(0, albums[index].id);
         query.bindValue(1, albums[index].name.isNull() ? QStringLiteral("") : albums[index].name);
         query.bindValue(2, index);
+        query.bindValue(3, albums[index].kind);
+        query.bindValue(4, albums[index].kind == CatalogAlbum::Smart
+                            ? encodeLibraryFilter(albums[index].filter) : QStringLiteral(""));
         if (!query.exec())
             return false;
     }
@@ -319,11 +377,9 @@ QString saveCatalog(const QString &path, const QList<CatalogPhoto> &photos, cons
         }
     }
 
-    if (albums && std::none_of(albums->cbegin(), albums->cend(), [](const CatalogAlbum &album) {
-            return album.id == QuickCollectionId;
-        })) {
+    if (albums && !validAlbums(*albums)) {
         database.rollback();
-        return QStringLiteral("The catalog is missing its Quick Collection.");
+        return QStringLiteral("The catalog contains invalid album, stack, or smart collection data.");
     }
     if (albums && !writeAlbums(query, *albums)) {
         const QString error = query.lastError().text();

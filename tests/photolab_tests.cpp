@@ -1074,6 +1074,78 @@ private slots:
         QCOMPARE(QImage(second).pixelColor(0, 0), QColor(Qt::blue));
     }
 
+    void retainsStacksAndReactiveSmartRulesAcrossRestore() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto catalog = dir.filePath("catalog.sqlite3");
+        const auto backup = dir.filePath("collections-backup.sqlite3");
+        QStringList paths;
+        QList<QUrl> urls;
+        QImage image(32, 20, QImage::Format_RGB32);
+        for (int i = 0; i < 3; ++i) {
+            image.fill(QColor(60 + i * 50, 40, 90));
+            const auto path = dir.filePath(QString("photo-%1.png").arg(i));
+            QVERIFY(image.save(path));
+            paths.append(path);
+            urls.append(QUrl::fromLocalFile(path));
+        }
+        QString smart;
+        QString stack;
+        {
+            Backend backend;
+            backend.openCatalog(catalog, urls);
+            QTRY_VERIFY(backend.sourceReady() && backend.canBackupCatalog());
+            auto *library = backend.libraryModel();
+            backend.setPhotoCulling(2, 5, 1, 2);
+            library->setLibraryFilter("PHOTO", 4, 2, -1, 3);
+            backend.createSmartCollection("Rated photos");
+            smart = backend.albums()[1].toMap().value("id").toString();
+            library->setLibraryFilter({}, 0, 2, -1, 0);
+            QVERIFY(backend.canCreateStack({paths[0], paths[2]}));
+            backend.createStack({paths[0], paths[2]});
+            stack = backend.photoStack(0).value("id").toString();
+            QVERIFY(!stack.isEmpty());
+            QVERIFY(!backend.canCreateStack({paths[0], paths[1]}));
+            QCOMPARE(library->rowCount(), 2);
+            backend.toggleStack(stack);
+            QCOMPARE(library->rowCount(), 3);
+            QCOMPARE(library->pathAt(1), paths[2]);
+            QCOMPARE(library->pathAt(2), paths[1]);
+            backend.toggleStack(stack);
+            QCOMPARE(library->rowCount(), 2);
+            backend.selectAlbum(smart);
+            QCOMPARE(library->rowCount(), 1);
+            QCOMPARE(library->pathAt(0), paths[2]);
+            backend.setPhotoCulling(0, 4, 1, 2);
+            QCOMPARE(library->rowCount(), 2);
+            backend.setPhotoCulling(2, 1, 1, 2);
+            QCOMPARE(library->rowCount(), 1);
+            QCOMPARE(library->pathAt(0), paths[0]);
+            QTRY_VERIFY(backend.canBackupCatalog());
+            backend.createCatalogBackup(QUrl::fromLocalFile(backup));
+            QTRY_VERIFY(!backend.catalogTransfer());
+            QVERIFY2(backend.catalogTransferError().isEmpty(), qPrintable(backend.catalogTransferError()));
+        }
+        Backend reopened;
+        reopened.openCatalog(catalog);
+        QTRY_VERIFY(reopened.sourceReady() && reopened.canRestoreCatalog());
+        QCOMPARE(reopened.photoStack(0).value("id").toString(), stack);
+        QCOMPARE(reopened.libraryModel()->rowCount(), 2);
+        reopened.unstack(stack);
+        QCOMPARE(reopened.libraryModel()->rowCount(), 3);
+        QTRY_VERIFY(reopened.canRestoreCatalog());
+        reopened.restoreCatalogBackup(QUrl::fromLocalFile(backup));
+        QTRY_VERIFY(!reopened.catalogTransfer());
+        QVERIFY2(reopened.catalogTransferError().isEmpty(), qPrintable(reopened.catalogTransferError()));
+        QCOMPARE(reopened.photoStack(2).value("id").toString(), stack);
+        reopened.selectAlbum(smart);
+        QCOMPARE(reopened.libraryModel()->rowCount(), 1);
+        QCOMPARE(reopened.libraryModel()->pathAt(0), paths[0]);
+        QCOMPARE(reopened.photoModel()->rowCount(), 3);
+        for (const auto &path : paths)
+            QVERIFY(QFileInfo::exists(path));
+    }
+
     void backsUpAndRestoresTheCatalog() {
         QTemporaryDir dir;
         const QString catalog = dir.filePath("catalog.sqlite3");
@@ -1264,6 +1336,7 @@ private slots:
         QTest::newRow("version-2") << 2;
         QTest::newRow("version-3") << 3;
         QTest::newRow("version-4") << 4;
+        QTest::newRow("version-5") << 5;
     }
 
     void migratesAnOlderCatalogAndRollsBackFailedWrites() {
@@ -1303,6 +1376,14 @@ private slots:
                 QVERIFY(query.exec("ALTER TABLE photos ADD COLUMN color_label INTEGER NOT NULL DEFAULT 0"));
                 QVERIFY(query.exec("UPDATE photos SET rating = 4, flag = -1, color_label = 2"));
             }
+            if (version >= 5) {
+                QVERIFY(query.exec("CREATE TABLE albums (id TEXT PRIMARY KEY, name TEXT NOT NULL, position INTEGER NOT NULL UNIQUE)"));
+                QVERIFY(query.exec("CREATE TABLE album_members (album_id TEXT NOT NULL REFERENCES albums(id) ON DELETE CASCADE, "
+                                   "photo_id TEXT NOT NULL REFERENCES photos(id) ON DELETE CASCADE, position INTEGER NOT NULL, "
+                                   "PRIMARY KEY (album_id, photo_id), UNIQUE (album_id, position))"));
+                QVERIFY(query.exec("INSERT INTO albums VALUES ('quick-collection', '', 0), ('album', 'Existing album', 1)"));
+                QVERIFY(query.exec("INSERT INTO album_members VALUES ('album', 'id', 0)"));
+            }
         }
         QSqlDatabase::removeDatabase(connection);
 
@@ -1316,12 +1397,16 @@ private slots:
         const auto locked = loadCatalog(path);
         QVERIFY(!locked.error.isEmpty());
 
-        QCOMPARE(migrated.photos[0].culling.rating, version == 4 ? 4 : 0);
-        QCOMPARE(migrated.photos[0].culling.flag, version == 4 ? -1 : 0);
-        QCOMPARE(migrated.photos[0].culling.label, version == 4 ? 2 : 0);
-        QCOMPARE(migrated.albums.size(), 1);
+        QCOMPARE(migrated.photos[0].culling.rating, version >= 4 ? 4 : 0);
+        QCOMPARE(migrated.photos[0].culling.flag, version >= 4 ? -1 : 0);
+        QCOMPARE(migrated.photos[0].culling.label, version >= 4 ? 2 : 0);
+        QCOMPARE(migrated.albums.size(), version == 5 ? 2 : 1);
         QCOMPARE(migrated.albums.first().id, QuickCollectionId);
         QVERIFY(migrated.albums.first().photoIds.isEmpty());
+        if (version == 5) {
+            QCOMPARE(migrated.albums[1].kind, CatalogAlbum::Manual);
+            QCOMPARE(migrated.albums[1].photoIds, QStringList{"id"});
+        }
         auto update = migrated.photos[0];
         update.culling = {5, -1, 3};
         update.edits.values[Adjustments::Exposure] = 60;
@@ -1768,6 +1853,25 @@ private slots:
         ratingFilter->setProperty("currentIndex", 4);
         QVERIFY(QMetaObject::invokeMethod(ratingFilter, "activated", Q_ARG(int, 4)));
         QTRY_COMPARE(grid->property("count").toInt(), 1);
+
+        picker->setProperty("currentIndex", 0);
+        QVERIFY(QMetaObject::invokeMethod(picker, "activated", Q_ARG(int, 0)));
+        auto *saveSmart = item(window->contentItem(), "saveSmartCollection");
+        QVERIFY(saveSmart && saveSmart->isEnabled());
+        QVERIFY(QMetaObject::invokeMethod(saveSmart, "clicked"));
+        QTRY_VERIFY(createDialog->property("opened").toBool());
+        name->setProperty("text", "Four stars");
+        QVERIFY(QMetaObject::invokeMethod(createDialog, "accept"));
+        QTRY_COMPARE(backend.albums().size(), 3);
+        picker->setProperty("currentIndex", 3);
+        QVERIFY(QMetaObject::invokeMethod(picker, "activated", Q_ARG(int, 3)));
+        QTRY_COMPARE(grid->property("count").toInt(), 1);
+        QTRY_VERIFY(!ratingFilter->isEnabled());
+        QTRY_VERIFY(grid->hasActiveFocus());
+        QTest::keyClick(window, Qt::Key_3);
+        QTRY_COMPARE(grid->property("count").toInt(), 0);
+        QCOMPARE(backend.photoModel()->rowCount(), 1);
+        QVERIFY(QFileInfo::exists(photo));
         QTRY_VERIFY(backend.canBackupCatalog());
     }
 
@@ -2016,6 +2120,23 @@ private slots:
             QVERIFY(QFileInfo::exists(roll[row].toLocalFile()));
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(grid->isVisible() && grid->hasActiveFocus());
+        auto *stackMarked = item(window->contentItem(), "createLibraryStack");
+        auto *expandStack = item(window->contentItem(), "toggleLibraryStack");
+        auto *unstack = item(window->contentItem(), "unstackLibraryPhotos");
+        QVERIFY(stackMarked && expandStack && unstack);
+        backend.libraryModel()->setFolder({});
+        QTRY_COMPARE(grid->property("count").toInt(), 1 + roll.size());
+        QTRY_VERIFY(stackMarked->isEnabled());
+        QVERIFY(QMetaObject::invokeMethod(stackMarked, "clicked"));
+        QTRY_COMPARE(grid->property("count").toInt(), roll.size());
+        QTRY_VERIFY(expandStack->isVisible());
+        QVERIFY(QMetaObject::invokeMethod(expandStack, "clicked"));
+        QTRY_COMPARE(grid->property("count").toInt(), 1 + roll.size());
+        QVERIFY(QMetaObject::invokeMethod(unstack, "clicked"));
+        QTRY_COMPARE(grid->property("count").toInt(), 1 + roll.size());
+        backend.libraryModel()->setFolder(folder);
+        QTRY_COMPARE(grid->property("count").toInt(), roll.size());
+        QCoreApplication::processEvents();
         grid->setProperty("currentIndex", currentTile);
         centerTile.evaluate();
         QVERIFY2(!centerTile.hasError(), qPrintable(centerTile.error().toString()));
