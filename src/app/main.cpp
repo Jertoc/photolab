@@ -22,7 +22,10 @@
 #include "ui/photoprovider.h"
 
 int main(int argc, char *argv[]) {
-    if (argc > 1 && isCommand(argv[1])) {
+    QStringList args;
+    for (int i = 1; i < argc; ++i)
+        args.append(QString::fromLocal8Bit(argv[i]));
+    if (isCommandLine(args)) {
         QCoreApplication app(argc, argv);
         return runCommand(app.arguments().mid(1));
     }
