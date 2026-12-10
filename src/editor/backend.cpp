@@ -18,9 +18,7 @@ Backend::Backend(QObject *parent, qsizetype thumbnailCacheKiB)
                                     m_catalog.queueSave();
                                 },
                                 [this](int row) {
-                                    const auto &photo = m_library.photo(row);
-                                    m_catalog.enqueue({photo.id, photo.path, photo.size, photo.edits(), "",
-                                                       photo.culling});
+                                    m_catalog.enqueuePhoto(m_library.photo(row));
                                     m_catalog.queueSave();
                                 }}),
       m_import(m_library, m_catalog), m_originals(m_library, m_catalog, m_thumbnails),
@@ -81,24 +79,8 @@ void Backend::applyCatalog(const CatalogContents &catalog) {
     m_edit.forgetSelection();
     m_collections.replaceAlbums(catalog.albums);
     m_catalog.clearAlbumsDirty();
-
-    QList<Photo> photos;
-    int selected = -1;
-    for (const auto &record : catalog.photos) {
-        Photo photo;
-        photo.path = record.path;
-        photo.id = record.id;
-        photo.size = record.size;
-        photo.culling = record.culling;
-        photo.history = {record.edits};
-        if (record.id == catalog.selection)
-            selected = photos.size();
-        photos.append(std::move(photo));
-    }
-    if (!photos.isEmpty() && selected < 0)
-        selected = 0;
     // A new generation: in-flight workers retain their slots until completion but their old results are discarded.
-    m_library.replace(std::move(photos), selected);
+    m_library.replaceFromCatalog(catalog);
     m_collections.refreshStacks();
     emit albumsChanged();
     emit photoCullingChanged(-1);
