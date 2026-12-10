@@ -45,6 +45,9 @@ public:
     int generation() const { return m_generation; }
     // Replaces every photo, selects a row, rebuilds the photo model, and starts a new generation.
     void replace(QList<Photo> photos, int selected);
+    // Replaces every photo with the catalog's, as replace does, and selects the catalog's saved
+    // selection, or the first photo when that isn't found.
+    void replaceFromCatalog(const CatalogContents &catalog);
     // Adds photos at the end of the library and of the photo model.
     void append(QList<Photo> photos);
     // Rebuilds the photo model from the photos, for example after a path changes.

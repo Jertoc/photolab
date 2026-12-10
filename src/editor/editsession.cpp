@@ -18,10 +18,6 @@
 #include "originalcheck.h"
 #include "photolibrary.h"
 
-namespace {
-const QSize previewBounds(1280, 1280);
-} // namespace
-
 EditSession::EditSession(PhotoLibrary &library, CatalogSession &catalog, const OfflineOriginals &originals)
     : m_library(library), m_catalog(catalog), m_originals(originals) {}
 
@@ -243,7 +239,7 @@ void EditSession::queueCurrentEdit() {
     if (!m_catalog.locked() || m_library.selected() < 0)
         return;
     const auto &photo = m_library.selectedPhoto();
-    m_catalog.enqueue({photo.id, photo.path, photo.size, photo.edits(), "", photo.culling});
+    m_catalog.enqueuePhoto(photo);
     m_catalog.queueSave();
 }
 
