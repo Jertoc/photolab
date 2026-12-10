@@ -1028,7 +1028,7 @@ private slots:
 
         // A keyword value that isn't an array of valid keyword strings fails the load.
         const QString prefix = R"({"search":"","minimumRating":0,"flag":2,"label":-1,"order":0,"keywords":)";
-        for (const QString keywordsValue : {QString(R"("Beach")"), QString("[1]"), QString(R"(["Beach",null])"),
+        for (const QString &keywordsValue : {QString(R"("Beach")"), QString("[1]"), QString(R"(["Beach",null])"),
                                             QString(R"({"0":"Beach"})"), QString(R"([""])"), QString(R"(["ab"])"),
                                             QString("[\"" + QString(257, 'x') + "\"]")}) {
             QVERIFY(runSql(path, {"UPDATE albums SET rule = '" + prefix + keywordsValue + "}' WHERE id = 'keywords'"}).isEmpty());
