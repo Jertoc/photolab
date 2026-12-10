@@ -31,5 +31,7 @@ struct CatalogRestore {
 
 CatalogContents loadCatalog(const QString &path);
 QString saveCatalog(const QString &path, const QList<CatalogPhoto> &photos, const QString &selection);
+QString relinkCatalogPhoto(const QString &catalog, const QString &id,
+                           const QString &previousPath, const QString &newPath);
 QString backupCatalog(const QString &path, const QString &destination);
 CatalogRestore restoreCatalog(const QString &path, const QString &source, bool currentReadable);

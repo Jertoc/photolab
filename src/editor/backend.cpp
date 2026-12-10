@@ -1,8 +1,10 @@
 #include "backend.h"
 #include <QDateTime>
 #include <QDir>
+#include <QDirIterator>
 #include <QEventLoopLocker>
 #include <QFutureWatcher>
+#include <QImageReader>
 #include "photolistmodel.h"  // Full definition needed for PhotoListModel member
 #include <QLockFile>
 #include <QPromise>
@@ -18,6 +20,7 @@
 #include "imaging/photo_io.h"
 #include "filepicker.h"
 #include "importcopy.h"
+#include "offlinepreview.h"
 
 namespace {
 const QSize previewBounds(1280, 1280);
@@ -36,14 +39,33 @@ QImage resizedPreview(const QImage &image, const QSize &bounds) {
         return image;
     return image.scaled(bounds, Qt::KeepAspectRatio, Qt::SmoothTransformation);
 }
+void cacheOriginal(const QString &catalog, const QString &id, const QFileInfo &source, const QImage &image) {
+    if (catalog.isEmpty() || id.isEmpty() || !sameFileVersion(source, QFileInfo(source.filePath())))
+        return;
+    const auto digest = importFingerprint(source, [] { return false; });
+    if (!digest.isEmpty())
+        saveOfflinePreview(catalog, id, {digest, resizedPreview(image, QSize(512, 512))});
+}
+
 }
 
 Backend::Backend(QObject *parent, qsizetype thumbnailCacheKiB)
     : QObject(parent), m_thumbnails(thumbnailCacheKiB), m_photoModel(new PhotoListModel(this)),
-      m_libraryModel(*m_photoModel) {}
+      m_libraryModel(*m_photoModel) {
+    connect(&m_sourceWatcher, &QFileSystemWatcher::fileChanged, this, [this](const QString &path) {
+        if (m_selected < 0 || m_catalogTransfer || m_photos[m_selected].path != path)
+            return;
+        ++m_sourceGeneration;
+        m_originalPreview = {};
+        m_photos[m_selected].missing = false;
+        m_thumbnails.remove(path);
+        refresh();
+        loadSelectedPreview();
+    });
+}
 
 bool Backend::sourceReady() const {
-    return m_selected >= 0 && !m_originalPreview.isNull();
+    return m_selected >= 0 && !m_photos[m_selected].missing && !m_originalPreview.isNull();
 }
 
 bool Backend::sourceMissing() const {
@@ -84,6 +106,7 @@ void Backend::applyCatalog(const CatalogContents &catalog) {
     m_thumbnailQueue.clear();
     m_originalPreview = {};
     m_exportSelection = -1;
+    m_relinkSelection.clear();
     m_selected = -1;
     m_activeControl = -1;
     m_photos.clear();
@@ -104,6 +127,7 @@ void Backend::applyCatalog(const CatalogContents &catalog) {
         m_selected = 0;
     
     m_photoModel->replace(paths);
+    watchSelectedSource();
     refresh();
     loadSelectedPreview();
 }
@@ -202,6 +226,17 @@ void Backend::restoreCatalogBackup(const QUrl &url) {
     }));
 }
 
+void Backend::watchSelectedSource() {
+    const QString path = m_selected >= 0 ? m_photos[m_selected].path : QString{};
+    const auto watched = m_sourceWatcher.files();
+    if (watched.contains(path))
+        return;
+    if (!watched.isEmpty())
+        m_sourceWatcher.removePaths(watched);
+    if (QFileInfo(path).isFile())
+        m_sourceWatcher.addPath(path);
+}
+
 void Backend::loadSelectedPreview() {
     if (m_loadingPreview || m_catalogTransfer || !m_catalogLoadError.isEmpty() ||
         m_selected < 0 || sourceReady() || sourceMissing())
@@ -209,25 +244,45 @@ void Backend::loadSelectedPreview() {
 
     m_loadingPreview = true;
     const auto &photo = m_photos[m_selected];
-    auto *watcher = new QFutureWatcher<QImage>(this);
+    struct Preview {
+        QImage image;
+        bool missing = false;
+    };
+    auto *watcher = new QFutureWatcher<Preview>(this);
     connect(watcher, &QFutureWatcherBase::finished, this,
-            [this, watcher, index = m_selected, generation = m_catalogGeneration, path = photo.path] {
-        const QImage preview = watcher->result();
+            [this, watcher, index = m_selected, generation = m_catalogGeneration,
+             sourceGeneration = m_sourceGeneration, path = photo.path] {
+        const auto preview = watcher->result();
         watcher->deleteLater();
         m_loadingPreview = false;
-        if (generation == m_catalogGeneration && index == m_selected) {
-            m_photos[index].missing = preview.isNull();
-            m_originalPreview = preview;
-            if (!preview.isNull() && m_thumbnailDemand.contains(path) && !m_thumbnails.contains(path))
-                cacheThumbnail(path, resizedPreview(preview, thumbnailBounds));
+        if (generation == m_catalogGeneration && sourceGeneration == m_sourceGeneration &&
+            index == m_selected && m_photos[index].path == path) {
+            m_photos[index].missing = preview.missing;
+            m_originalPreview = preview.image;
+            watchSelectedSource();
+            if (!preview.image.isNull() && m_thumbnailDemand.contains(path) && !m_thumbnails.contains(path))
+                cacheThumbnail(path, resizedPreview(preview.image, thumbnailBounds));
             refresh();
         }
         loadSelectedPreview();
         loadNextThumbnail();
     });
-    watcher->setFuture(QtConcurrent::run([path = photo.path, expectedSize = photo.size] {
+    watcher->setFuture(QtConcurrent::run([path = photo.path, expectedSize = photo.size,
+                                         id = photo.id, catalog = m_catalogPath] {
+        QFileInfo source(path);
+        source.stat();
         const QImage image = readPhoto(path);
-        return image.size() == expectedSize ? resizedPreview(image, previewBounds) : QImage();
+        const auto cached = readOfflinePreview(catalog, id);
+        const bool matches = cached.fingerprint.isEmpty() ||
+                             cached.fingerprint == importFingerprint(source, [] { return false; });
+        if (image.size() == expectedSize && matches && sameFileVersion(source, QFileInfo(path))) {
+            if (cached.image.isNull()) {
+                cacheOriginal(catalog, id, source, image);
+                pruneOfflinePreviews(catalog);
+            }
+            return Preview{resizedPreview(image, previewBounds), false};
+        }
+        return Preview{cached.image, true};
     }));
 }
 
@@ -237,7 +292,7 @@ void Backend::requestThumbnail(const QString &path) {
     ++m_thumbnailDemand[path];
     if (m_thumbnails.contains(path))
         return;
-    if (sourceReady() && m_photos[m_selected].path == path) {
+    if ((sourceReady() || offlinePreviewReady()) && m_photos[m_selected].path == path) {
         cacheThumbnail(path, resizedPreview(m_originalPreview, thumbnailBounds));
         return;
     }
@@ -286,18 +341,98 @@ void Backend::loadNextThumbnail() {
             cacheThumbnail(path, image);
         loadNextThumbnail();
     });
-    watcher->setFuture(QtConcurrent::run([path, expectedSize = m_photos[row].size] {
+    watcher->setFuture(QtConcurrent::run([path, expectedSize = m_photos[row].size,
+                                         id = m_photos[row].id, catalog = m_catalogPath] {
+        QFileInfo source(path);
+        source.stat();
         const QImage image = readPhoto(path);
-        return image.size() == expectedSize ? resizedPreview(image, thumbnailBounds) : QImage();
+        const auto cached = readOfflinePreview(catalog, id);
+        const bool matches = cached.fingerprint.isEmpty() ||
+                             cached.fingerprint == importFingerprint(source, [] { return false; });
+        if (image.size() == expectedSize && matches && sameFileVersion(source, QFileInfo(path)))
+            return resizedPreview(image, thumbnailBounds);
+        return resizedPreview(cached.image, thumbnailBounds);
     }));
 }
 
 void Backend::retrySource() {
     if (m_catalogTransfer || !sourceMissing())
         return;
+    m_thumbnails.remove(m_photos[m_selected].path);
+    m_originalPreview = {};
     m_photos[m_selected].missing = false;
-    emit changed();
+    refresh();
     loadSelectedPreview();
+}
+
+void Backend::chooseReplacement() {
+    if (!m_picker || !sourceMissing() || !canBackupCatalog())
+        return;
+    m_relinkSelection = m_photos[m_selected].id;
+    m_picker->openReplacementPhoto();
+}
+
+void Backend::relinkOriginal(const QUrl &url) {
+    if (!sourceMissing() || !canBackupCatalog() || !url.isLocalFile())
+        return;
+    const auto photo = m_photos[m_selected];
+    QFileInfo source(url.toLocalFile());
+    const QString target = source.canonicalFilePath();
+    if (target == photo.path) {
+        retrySource();
+        return;
+    }
+    const auto targetKey = importPathKey(target);
+    if (target.isEmpty() || std::any_of(m_photos.cbegin(), m_photos.cend(), [&](const Photo &other) {
+            return importPathKey(other.path) == targetKey;
+        })) {
+        m_catalogTransferError = tr("Choose an available file that isn’t already in the catalog.");
+        emit catalogChanged();
+        return;
+    }
+
+    beginCatalogTransfer();
+    struct Relink {
+        QString error;
+        QImage preview;
+    };
+    auto *watcher = new QFutureWatcher<Relink>(this);
+    auto eventLock = std::make_shared<QEventLoopLocker>();
+    connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, eventLock, target] {
+        const auto result = watcher->result();
+        watcher->deleteLater();
+        if (result.error.isEmpty()) {
+            auto &photo = m_photos[m_selected];
+            m_thumbnails.remove(photo.path);
+            photo.path = target;
+            photo.missing = false;
+            m_originalPreview = result.preview;
+            QStringList paths;
+            for (const auto &entry : std::as_const(m_photos))
+                paths.append(entry.path);
+            m_photoModel->replace(paths);
+            watchSelectedSource();
+            refresh();
+        }
+        finishCatalogTransfer(result.error, 10);
+    });
+    watcher->setFuture(QtConcurrent::run([catalog = m_catalogPath, catalogLock = m_catalogLock,
+                                         photo, target] {
+        Q_UNUSED(catalogLock);
+        const auto expected = readOfflinePreview(catalog, photo.id);
+        if (expected.fingerprint.isEmpty())
+            return Relink{tr("This original has no cached fingerprint. Restore it to its saved location."), {}};
+        QFileInfo source(target);
+        source.stat();
+        const auto digest = importFingerprint(source, [] { return false; });
+        if (expected.fingerprint != digest)
+            return Relink{tr("This file does not match the original."), {}};
+        const QImage image = readPhoto(target);
+        if (image.size() != photo.size || !sameFileVersion(source, QFileInfo(target)))
+            return Relink{tr("The replacement could not be read or changed during verification."), {}};
+        return Relink{relinkCatalogPhoto(catalog, photo.id, photo.path, target),
+                      resizedPreview(image, previewBounds)};
+    }));
 }
 
 void Backend::queueCurrentEdit() {
@@ -432,7 +567,7 @@ void Backend::importPhotos(const QList<QUrl> &urls) {
     startImport(urls, {});
 }
 
-void Backend::importCopies(const QList<QUrl> &urls, const QString &destination) {
+void Backend::importCopies(const QList<QUrl> &urls, const QString &destination, const QString &prefix) {
     if (m_busy || !m_catalogLoadError.isEmpty())
         return;
     const QFileInfo folder(destination);
@@ -441,7 +576,58 @@ void Backend::importCopies(const QList<QUrl> &urls, const QString &destination) 
         emit statusChanged(9);
         return;
     }
-    startImport(urls, path);
+    if (prefix.contains('/') || prefix.contains(QChar(92)) || prefix.contains(QChar::Null)) {
+        emit statusChanged(11);
+        return;
+    }
+    startImport(urls, path, prefix);
+}
+
+void Backend::chooseImportFolder() {
+    if (m_picker && !m_busy && m_catalogLoadError.isEmpty())
+        m_picker->openImportFolder();
+}
+
+void Backend::scanImportFolder(const QUrl &url) {
+    if (m_busy || !m_catalogLoadError.isEmpty() || !url.isLocalFile())
+        return;
+    const QFileInfo folder(url.toLocalFile());
+    const QString root = folder.canonicalFilePath();
+    if (!folder.isDir() || root.isEmpty() || !folder.isReadable()) {
+        emit statusChanged(12);
+        return;
+    }
+    setBusy(true);
+    auto *watcher = new QFutureWatcher<QVariantList>(this);
+    auto lock = std::make_shared<QEventLoopLocker>();
+    connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, lock] {
+        const auto files = watcher->result();
+        watcher->deleteLater();
+        setBusy(false);
+        if (files.isEmpty())
+            emit statusChanged(1);
+        else
+            emit importFolderScanned(files);
+    });
+    watcher->setFuture(QtConcurrent::run([root] {
+        QSet<QByteArray> extensions{"avif", "dng", "cr2", "cr3", "nef", "arw", "raf", "orf", "rw2", "pef"};
+        const auto formats = QImageReader::supportedImageFormats();
+        for (const auto &format : formats)
+            extensions.insert(format);
+        QStringList paths;
+        QDirIterator files(root, QDir::Files | QDir::Readable | QDir::NoSymLinks, QDirIterator::Subdirectories);
+        while (files.hasNext()) {
+            const auto path = files.next();
+            if (extensions.contains(QFileInfo(path).suffix().toLower().toLatin1()))
+                paths.append(path);
+        }
+        paths.sort(Qt::CaseInsensitive);
+        QVariantList result;
+        const QDir folder(root);
+        for (const auto &path : std::as_const(paths))
+            result.append(QVariantMap{{"url", QUrl::fromLocalFile(path)}, {"name", folder.relativeFilePath(path)}});
+        return result;
+    }));
 }
 
 void Backend::cancelCopyImport() {
@@ -449,7 +635,7 @@ void Backend::cancelCopyImport() {
         emit copyImportChanged();
 }
 
-void Backend::startImport(const QList<QUrl> &urls, const QString &destination) {
+void Backend::startImport(const QList<QUrl> &urls, const QString &destination, const QString &prefix) {
     if (m_busy || !m_catalogLoadError.isEmpty())
         return;
     if (urls.isEmpty()) {
@@ -516,7 +702,6 @@ void Backend::startImport(const QList<QUrl> &urls, const QString &destination) {
             QString folder = QFileInfo(photo.path).dir().absolutePath();
             
             if (m_catalogLock) {
-                photo.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
                 m_pendingChanges.append({photo.id, photo.path, photo.size, photo.edits(), folder});
             }
         }
@@ -545,8 +730,9 @@ void Backend::startImport(const QList<QUrl> &urls, const QString &destination) {
         if (copying)
             emit copyImportChanged();
     });
-    watcher->setFuture(QtConcurrent::run([paths, existingPaths, destination, copying, unavailable,
-                                          cancellation = m_copyCancellation](QPromise<ImportBatch> &promise) {
+    watcher->setFuture(QtConcurrent::run([paths, existingPaths, destination, prefix, copying, unavailable,
+                                          cancellation = m_copyCancellation,
+                                          catalog = m_catalogLock ? m_catalogPath : QString{}](QPromise<ImportBatch> &promise) {
         const auto cancelled = [&] { return cancellation && cancellation->load(); };
         struct OriginalGroup {
             QList<QFileInfo> pending;
@@ -573,6 +759,7 @@ void Backend::startImport(const QList<QUrl> &urls, const QString &destination) {
         bool first = true;
         int duplicates = 0;
         int failed = copying ? unavailable : 0;
+        int cacheWrites = 0;
         for (const auto &path : paths) {
             if (cancelled())
                 break;
@@ -612,7 +799,7 @@ void Backend::startImport(const QList<QUrl> &urls, const QString &destination) {
             if (cancelled())
                 break;
 
-            const QString accepted = copying ? copyImportFile(info, destination, reservedPathKeys, cancelled) : path;
+            const QString accepted = copying ? copyImportFile(info, destination, reservedPathKeys, cancelled, prefix) : path;
             if (accepted.isEmpty()) {
                 if (cancelled())
                     break;
@@ -632,6 +819,15 @@ void Backend::startImport(const QList<QUrl> &urls, const QString &destination) {
             Photo photo;
             photo.path = accepted;
             photo.size = image.size();
+            if (!catalog.isEmpty()) {
+                photo.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+                if (!fingerprint.isEmpty() && sameFileVersion(acceptedInfo, QFileInfo(accepted)))
+                    saveOfflinePreview(catalog, photo.id, {fingerprint, resizedPreview(image, QSize(512, 512))});
+                else
+                    cacheOriginal(catalog, photo.id, acceptedInfo, image);
+                if (++cacheWrites % 32 == 0)
+                    pruneOfflinePreviews(catalog);
+            }
             batch.photos.append(std::move(photo));
             if (first) {
                 batch.firstPreview = resizedPreview(image, previewBounds);
@@ -648,6 +844,7 @@ void Backend::startImport(const QList<QUrl> &urls, const QString &destination) {
         batch.duplicates = duplicates;
         batch.failed = failed;
         batch.cancelled = cancelled();
+        pruneOfflinePreviews(catalog);
         promise.addResult(std::move(batch));
     }));
 }
@@ -677,9 +874,15 @@ void Backend::exportPhoto(const QUrl &url) {
         setBusy(false);
         emit changed();
     });
-    watcher->setFuture(QtConcurrent::run([source, path, edits, expectedSize = m_photos[index].size] {
+    watcher->setFuture(QtConcurrent::run([source, path, edits, expectedSize = m_photos[index].size,
+                                         id = m_photos[index].id, catalog = m_catalogPath] {
+        QFileInfo sourceInfo(source);
+        sourceInfo.stat();
+        const auto expected = readOfflinePreview(catalog, id).fingerprint;
+        if (!expected.isEmpty() && expected != importFingerprint(sourceInfo, [] { return false; }))
+            return false;
         const QImage image = readPhoto(source);
-        if (image.size() != expectedSize)
+        if (image.size() != expectedSize || !sameFileVersion(sourceInfo, QFileInfo(source)))
             return false;
         return writePhoto(developPhoto(image, edits), path);
     }));
@@ -692,7 +895,10 @@ void Backend::select(int index) {
 
 void Backend::activatePhoto(int index, QImage original) {
     finishAdjustment();
+    ++m_sourceGeneration;
     m_selected = index;
+    m_photos[index].missing = false;
+    watchSelectedSource();
     m_originalPreview = std::move(original);
     const auto &path = m_photos[index].path;
     if (sourceReady() && m_thumbnailDemand.contains(path) && !m_thumbnails.contains(path))
@@ -739,9 +945,15 @@ void Backend::loadDetail() {
         watcher->deleteLater();
     });
     watcher->setFuture(QtConcurrent::run([path = photo.path, size = photo.size,
-                                         edits = photo.edits(), mode = m_detailMode] {
+                                         edits = photo.edits(), mode = m_detailMode,
+                                         id = photo.id, catalog = m_catalogPath] {
+        QFileInfo info(path);
+        info.stat();
+        const auto expected = readOfflinePreview(catalog, id).fingerprint;
+        if (!expected.isEmpty() && expected != importFingerprint(info, [] { return false; }))
+            return QImage{};
         const QImage source = readPhoto(path);
-        if (source.size() != size)
+        if (source.size() != size || !sameFileVersion(info, QFileInfo(path)))
             return QImage{};
         return mode == OriginalPixels ? source : developPhoto(source, edits);
     }));
@@ -892,6 +1104,11 @@ void Backend::applyCrop(const QRectF &rect) {
 void Backend::setPicker(FilePicker *picker) {
     m_picker = picker;
     connect(picker, &FilePicker::openSelected, this, &Backend::importSelectionReady);
+    connect(picker, &FilePicker::importFolderSelected, this, &Backend::scanImportFolder);
+    connect(picker, &FilePicker::replacementPhotoSelected, this, [this](const QUrl &url) {
+        if (m_selected >= 0 && m_photos[m_selected].id == std::exchange(m_relinkSelection, {}))
+            relinkOriginal(url);
+    });
     connect(picker, &FilePicker::importDestinationSelected, this, [this](const QUrl &url) {
         if (url.isLocalFile())
             emit importDestinationSelected(url.toLocalFile());

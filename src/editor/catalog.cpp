@@ -243,6 +243,25 @@ QString saveCatalog(const QString &path, const QList<CatalogPhoto> &photos, cons
     return error;
 }
 
+QString relinkCatalogPhoto(const QString &catalog, const QString &id,
+                           const QString &previousPath, const QString &newPath) {
+    Connection connection(catalog, OpenMode::Existing);
+    if (!connection.error.isEmpty())
+        return connection.error;
+    QSqlQuery query(connection.database);
+    if (!query.prepare("UPDATE photos SET path = ?, folder = ? WHERE id = ? AND path = ?"))
+        return query.lastError().text();
+    query.addBindValue(newPath);
+    query.addBindValue(QFileInfo(newPath).absolutePath());
+    query.addBindValue(id);
+    query.addBindValue(previousPath);
+    if (!query.exec())
+        return query.lastError().text();
+    if (query.numRowsAffected() != 1)
+        return QObject::tr("The original’s catalog entry changed. Try again.");
+    return {};
+}
+
 namespace {
 QString makeSnapshot(const QString &source, const QString &destination) {
     Connection connection(source, OpenMode::ReadOnly);

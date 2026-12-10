@@ -40,10 +40,11 @@ QByteArray hashImportFile(QIODevice &file, const std::function<bool()> &cancelle
 }
 
 QString copyImportFile(const QFileInfo &source, const QString &destination,
-                       const QSet<QString> &reservedPathKeys, const std::function<bool()> &cancelled) {
+                       const QSet<QString> &reservedPathKeys, const std::function<bool()> &cancelled,
+                       const QString &prefix) {
     if (cancelled() || !sameFileVersion(source, QFileInfo(source.filePath())))
         return {};
-    if (source.absolutePath() == destination)
+    if (source.absolutePath() == destination && prefix.isEmpty())
         return source.filePath();
 
     QFile original(source.filePath());
@@ -73,7 +74,7 @@ QString copyImportFile(const QFileInfo &source, const QString &destination,
 
     const QByteArray stagedPath = QFile::encodeName(staged.fileName());
     const QString extension = source.suffix().isEmpty() ? QString{} : "." + source.suffix();
-    QString path = folder.filePath(source.fileName());
+    QString path = folder.filePath(prefix + source.fileName());
     for (quint64 suffix = 2; !cancelled(); ++suffix) {
         if (!sameFileVersion(source, QFileInfo(source.filePath())))
             return {};
@@ -88,7 +89,7 @@ QString copyImportFile(const QFileInfo &source, const QString &destination,
             if (errno != EEXIST)
                 return {};
         }
-        path = folder.filePath(source.completeBaseName() + QString(" (%1)").arg(suffix) + extension);
+        path = folder.filePath(prefix + source.completeBaseName() + QString(" (%1)").arg(suffix) + extension);
     }
     return {};
 }

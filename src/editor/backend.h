@@ -7,6 +7,7 @@
 
 #include <QAbstractItemModel>
 #include <QCache>
+#include <QFileSystemWatcher>
 #include <QObject>
 #include <QImage>
 #include <QUrl>
@@ -35,6 +36,7 @@ class Backend : public QObject {
     Q_PROPERTY(bool copyImportCancelling READ copyImportCancelling NOTIFY copyImportChanged)
     Q_PROPERTY(bool sourceReady READ sourceReady NOTIFY changed)
     Q_PROPERTY(bool sourceMissing READ sourceMissing NOTIFY changed)
+    Q_PROPERTY(bool offlinePreviewReady READ offlinePreviewReady NOTIFY changed)
     Q_PROPERTY(bool catalogEnabled READ catalogEnabled NOTIFY catalogChanged)
     Q_PROPERTY(bool catalogSaving READ catalogSaving NOTIFY catalogChanged)
     Q_PROPERTY(QString catalogLoadError READ catalogLoadError NOTIFY catalogChanged)
@@ -64,6 +66,7 @@ public:
     bool copyImportCancelling() const { return m_copyCancellation && m_copyCancellation->load(); }
     bool sourceReady() const;
     bool sourceMissing() const;
+    bool offlinePreviewReady() const { return sourceMissing() && !m_originalPreview.isNull(); }
     bool catalogEnabled() const { return !m_catalogPath.isEmpty(); }
     bool catalogSaving() const { return m_catalogSaving; }
     QString catalogLoadError() const { return m_catalogLoadError; }
@@ -76,6 +79,8 @@ public:
     void openCatalog(const QString &path, const QList<QUrl> &initialPhotos = {});
     Q_INVOKABLE void retryCatalogSave();
     Q_INVOKABLE void retrySource();
+    Q_INVOKABLE void chooseReplacement();
+    Q_INVOKABLE void relinkOriginal(const QUrl &url);
     bool canUndo() const;
     bool canRedo() const;
     bool dirty() const;
@@ -104,7 +109,9 @@ public:
     Q_INVOKABLE QVariantList photosFilteredByFolder(const QString &folder) const;  // Photos filtered by folder name
 
     Q_INVOKABLE void importPhotos(const QList<QUrl> &urls);
-    Q_INVOKABLE void importCopies(const QList<QUrl> &urls, const QString &destination);
+    Q_INVOKABLE void importCopies(const QList<QUrl> &urls, const QString &destination, const QString &prefix = {});
+    Q_INVOKABLE void chooseImportFolder();
+    Q_INVOKABLE void scanImportFolder(const QUrl &url);
     Q_INVOKABLE void chooseImportDestination();
     Q_INVOKABLE void cancelCopyImport();
     Q_INVOKABLE void exportPhoto(const QUrl &url);
@@ -128,6 +135,7 @@ signals:
     void catalogAvailabilityChanged();
     void importDuplicatesSkipped(int count);
     void importDestinationSelected(const QString &path);
+    void importFolderScanned(const QVariantList &files);
     void copyImportChanged();
     void copyImportFinished(int completed, int failed, bool cancelled);
     void importSelectionReady(const QList<QUrl> &urls);
@@ -148,13 +156,14 @@ private:
         const Adjustments &edits() const { return history[step]; }
     };
     void setBusy(bool busy);
-    void startImport(const QList<QUrl> &urls, const QString &destination);
+    void startImport(const QList<QUrl> &urls, const QString &destination, const QString &prefix = {});
     void refresh(bool rebuildBase = true);
     void updateDetail();
     void loadDetail();
     void push(const Adjustments &edits, bool rebuildBase = true);
     void activatePhoto(int index, QImage original = {});
     void loadSelectedPreview();
+    void watchSelectedSource();
     void loadNextThumbnail();
     void cacheThumbnail(const QString &path, QImage image);
     void applyCatalog(const CatalogContents &catalog);
@@ -184,11 +193,14 @@ private:
     int m_selected = -1;
     int m_revision = 0;
     int m_exportSelection = -1;
+    QString m_relinkSelection;
     int m_activeControl = -1;
     FilePicker *m_picker = nullptr;
     bool m_busy = false;
     std::shared_ptr<std::atomic_bool> m_copyCancellation;
     bool m_loadingPreview = false;
+    int m_sourceGeneration = 0;
+    QFileSystemWatcher m_sourceWatcher;
     int m_catalogGeneration = 0;
     QString m_catalogPath;
     std::shared_ptr<QLockFile> m_catalogLock;

@@ -88,6 +88,8 @@ ApplicationWindow {
         target: backend
         property int selectedRow: -1
         function onChanged() {
+            if (!backend.sourceReady)
+                win.cropping = false
             if (selectedRow !== backend.selected) {
                 selectedRow = backend.selected
                 win.actualPixels = false
@@ -122,6 +124,12 @@ ApplicationWindow {
             if (!win.canImport || urls.length === 0)
                 return
             importDialog.selectedUrls = urls
+            importDialog.open()
+        }
+        function onImportFolderScanned(files) {
+            if (!win.canImport || files.length === 0)
+                return
+            importDialog.folderFiles = files
             importDialog.open()
         }
         function onCatalogRestoreSelected(url) {
@@ -233,6 +241,11 @@ ApplicationWindow {
                 }
                 ActionButton { text: qsTr("Import"); enabled: win.canImport; onClicked: win.importPhotos() }
                 ActionButton {
+                    text: qsTr("Import folder")
+                    enabled: win.canImport
+                    onClicked: backend.chooseImportFolder()
+                }
+                ActionButton {
                     id: catalogButton
                     text: qsTr("Catalog")
                     visible: backend.catalogEnabled
@@ -307,12 +320,14 @@ ApplicationWindow {
 
                             Image {
                                 id: preview
+                                objectName: "fittedPhoto"
                                 anchors.fill: parent
-                                visible: win.hasPhoto && !detailViewport.visible
+                                visible: (win.hasPhoto || backend.offlinePreviewReady) && !detailViewport.visible
                                 fillMode: Image.PreserveAspectFit
                                 cache: false
-                                source: win.hasPhoto ? "image://photos/" + (win.original ? "original/" + backend.selected + "/" + backend.revision
-                                    : (win.cropping ? "crop/" : "edit/") + backend.revision) : ""
+                                source: (win.hasPhoto || backend.offlinePreviewReady)
+                                    ? "image://photos/" + (win.hasPhoto && win.original ? "original/" + backend.selected + "/" + backend.revision
+                                    : (win.hasPhoto && win.cropping ? "crop/" : "edit/") + backend.revision) : ""
                             }
 
                             Flickable {
@@ -383,22 +398,14 @@ ApplicationWindow {
                             ColumnLayout {
                                 anchors.centerIn: parent
                                 width: Math.min(380, parent.width)
-                                visible: win.hasSelection && !win.hasPhoto
+                                visible: win.hasSelection && !win.hasPhoto && !backend.sourceMissing
                                 Label {
                                     Layout.fillWidth: true
-                                    text: backend.sourceMissing
-                                        ? qsTr("The original photo is unavailable or its dimensions changed.")
-                                        : qsTr("Loading the photo…")
+                                    text: qsTr("Loading the photo…")
                                     wrapMode: Text.Wrap
                                     horizontalAlignment: Text.AlignHCenter
                                 }
-                                ActionButton {
-                                    Layout.alignment: Qt.AlignHCenter
-                                    visible: backend.sourceMissing
-                                    enabled: !backend.catalogTransfer
-                                    text: qsTr("Reload original")
-                                    onClicked: backend.retrySource()
-                                }
+
                             }
 
                             DropArea {
@@ -459,6 +466,31 @@ ApplicationWindow {
                             wrapMode: Text.Wrap
                             text: backend.detailFailed ? qsTr("Full-resolution view unavailable.")
                                                         : qsTr("Loading the photo…")
+                        }
+
+                        Label {
+                            Layout.fillWidth: true
+                            visible: backend.sourceMissing
+                            wrapMode: Text.Wrap
+                            text: backend.offlinePreviewReady
+                                ? qsTr("Showing a cached preview. Locate the original to edit or export at full resolution.")
+                                : qsTr("The original is unavailable. Restore it to its saved location to edit or export.")
+                        }
+
+                        RowLayout {
+                            visible: backend.sourceMissing
+                            ActionButton {
+                                objectName: "locateOriginal"
+                                visible: backend.offlinePreviewReady
+                                enabled: backend.canBackupCatalog
+                                text: qsTr("Locate original")
+                                onClicked: backend.chooseReplacement()
+                            }
+                            ActionButton {
+                                enabled: !backend.catalogTransfer
+                                text: qsTr("Reload original")
+                                onClicked: backend.retrySource()
+                            }
                         }
 
                         RowLayout {
@@ -777,7 +809,10 @@ ApplicationWindow {
                         backend.catalogRecoveryPath
                             ? qsTr("Catalog restored. The previous catalog is in the recovery folder.")
                             : qsTr("Catalog restored."),
-                        qsTr("Choose an existing writable folder for copies.")
+                        qsTr("Choose an existing writable folder for copies."),
+                        qsTr("Original relinked."),
+                        qsTr("A filename prefix cannot contain path separators."),
+                        qsTr("Choose a readable source folder.")
                     ][win.statusCode]
                     readonly property string copyStatus: win.copiedPhotos < 0 ? ""
                         : win.copyCancelled ? qsTr("Copy import cancelled. Photos added (%1).").arg(win.copiedPhotos)
@@ -860,11 +895,28 @@ ApplicationWindow {
         title: qsTr("Import photos")
         closePolicy: Popup.CloseOnEscape
         property var selectedUrls: []
+        property var folderFiles: []
+        property var excludedRows: ({})
         property string destination: ""
         readonly property bool copyMode: importMode.currentIndex === 1
+        readonly property int selectionCount: folderFiles.length > 0
+            ? folderFiles.length - Object.keys(excludedRows).length : selectedUrls.length
+
+        function setIncluded(row, included) {
+            const exclusions = Object.assign({}, excludedRows)
+            if (included)
+                delete exclusions[row]
+            else
+                exclusions[row] = true
+            excludedRows = exclusions
+        }
+
         onClosed: {
             selectedUrls = []
+            folderFiles = []
+            excludedRows = ({})
             destination = ""
+            importPrefix.text = ""
             importMode.currentIndex = 0
         }
         footer: DialogButtonBox {
@@ -876,16 +928,19 @@ ApplicationWindow {
                 objectName: "confirmImport"
                 text: qsTr("Import")
                 highlighted: true
-                enabled: !backend.busy && importDialog.selectedUrls.length > 0 &&
-                         (!importDialog.copyMode || importDialog.destination.length > 0)
+                enabled: !backend.busy && importDialog.selectionCount > 0 &&
+                         (!importDialog.copyMode || (importDialog.destination.length > 0 && importPrefix.acceptableInput))
                 onClicked: importDialog.accept()
             }
         }
         onAccepted: {
+            const urls = folderFiles.length > 0
+                ? folderFiles.filter((file, index) => !excludedRows[index]).map(file => file.url)
+                : selectedUrls
             if (copyMode)
-                backend.importCopies(selectedUrls, destination)
+                backend.importCopies(urls, destination, importPrefix.text)
             else
-                backend.importPhotos(selectedUrls)
+                backend.importPhotos(urls)
         }
         contentItem: ColumnLayout {
             LayoutMirroring.enabled: win.rightToLeft
@@ -903,9 +958,37 @@ ApplicationWindow {
                 Layout.fillWidth: true
                 wrapMode: Text.Wrap
                 text: importDialog.copyMode
-                    ? qsTr("Copy %1 selected files into the chosen folder?").arg(importDialog.selectedUrls.length)
+                    ? qsTr("Copy %1 selected files into the chosen folder?").arg(importDialog.selectionCount)
                     : qsTr("Add %1 selected files to the catalog? The originals will stay in their current folders.")
-                        .arg(importDialog.selectedUrls.length)
+                        .arg(importDialog.selectionCount)
+            }
+
+            ListView {
+                objectName: "folderImportFiles"
+                Layout.fillWidth: true
+                Layout.preferredHeight: Math.min(190, contentHeight)
+                visible: importDialog.folderFiles.length > 0
+                clip: true
+                model: importDialog.folderFiles
+                ScrollBar.vertical: ScrollBar {}
+                delegate: CheckBox {
+                    required property var modelData
+                    required property int index
+                    width: ListView.view.width
+                    text: modelData.name
+                    checked: !importDialog.excludedRows[index]
+                    onToggled: importDialog.setIncluded(index, checked)
+                }
+            }
+
+            TextField {
+                id: importPrefix
+                objectName: "importPrefix"
+                Layout.fillWidth: true
+                visible: importDialog.copyMode
+                placeholderText: qsTr("Filename prefix (optional)")
+                Accessible.name: placeholderText
+                validator: RegularExpressionValidator { regularExpression: /^[^/\\]*$/ }
             }
 
             ActionButton {

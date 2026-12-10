@@ -120,13 +120,28 @@ void PortalFilePicker::openPhotos() {
     requestFile(QStringLiteral("OpenFile"), tr("Import photos"), options, Action::Open);
 }
 
+void PortalFilePicker::openReplacementPhoto() {
+    QVariantMap options;
+    options.insert(QStringLiteral("modal"), true);
+    options.insert(QStringLiteral("current_folder"), portalPathBytes(openFolder()));
+    options.insert(QStringLiteral("filters"), QVariant::fromValue(photoFilters()));
+    requestFile(QStringLiteral("OpenFile"), tr("Locate original"), options, Action::Relink);
+}
+
 void PortalFilePicker::openImportDestination() {
+    requestFolder(tr("Choose a destination folder"), Action::ImportDestination);
+}
+
+void PortalFilePicker::openImportFolder() {
+    requestFolder(tr("Import folder"), Action::ImportFolder);
+}
+
+void PortalFilePicker::requestFolder(const QString &title, Action action) {
     QVariantMap options;
     options.insert(QStringLiteral("modal"), true);
     options.insert(QStringLiteral("directory"), true);
     options.insert(QStringLiteral("current_folder"), portalPathBytes(openFolder()));
-    requestFile(QStringLiteral("OpenFile"), tr("Choose a destination folder"), options,
-                Action::ImportDestination);
+    requestFile(QStringLiteral("OpenFile"), title, options, action);
 }
 
 void PortalFilePicker::exportPhoto(const QUrl &suggestedUrl) {
@@ -267,6 +282,10 @@ void PortalFilePicker::handleResponse(uint response, const QVariantMap &results)
         for (const QString &uri : uris)
             urls.append(QUrl(uri));
         emit openSelected(urls);
+    } else if (action == Action::Relink) {
+        emit replacementPhotoSelected(QUrl(uris.first()));
+    } else if (action == Action::ImportFolder) {
+        emit importFolderSelected(QUrl(uris.first()));
     } else if (action == Action::ImportDestination) {
         emit importDestinationSelected(QUrl(uris.first()));
     } else if (action == Action::Export) {
