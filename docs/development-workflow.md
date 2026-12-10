@@ -49,7 +49,7 @@ bin/test-ui survey
 bin/test-ui all --wayland
 ```
 
-Each build records its commit, with `-dirty` when tracked files have uncommitted changes. `photolab --version` prints the version, commit, and catalog schema, and `photolab --version --json` gives the same fields as `version`, `commit`, and `catalogVersion`. `photolab catalog-version` prints only the schema.
+Each build records its commit, with `-dirty` when tracked files have uncommitted changes. `photolab --version` prints the version, commit, catalog schema, and Exiv2 version, and `photolab --version --json` gives the same fields as `version`, `commit`, `catalogVersion`, and `exiv2`. `photolab catalog-version` prints only the schema.
 
 When the feature needs hands-on testing, use `bin/deploy-local` to build the current worktree, report the commit and whether it contains working-tree changes, install it under `~/.local`, and point the desktop entry at the installed executable. The command requests a normal window close on Hyprland, waits for Photo Lab to exit, and reopens the installed build. If the app has an unresolved save prompt, deployment stops before replacing the build. When the installed build can upgrade the live catalog schema, the command saves and verifies a SQLite snapshot before installation. An older build is rejected if the catalog already uses a newer schema. At the end it prints the deployed commit and catalog schema.
 
