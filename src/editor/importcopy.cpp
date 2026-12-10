@@ -42,7 +42,9 @@ QByteArray hashImportFile(QIODevice &file, const std::function<bool()> &cancelle
 
 QString copyImportFile(const QFileInfo &source, const QString &destination,
                        const QSet<QString> &reservedPathKeys, const std::function<bool()> &cancelled,
-                       const QString &prefix) {
+                       const QString &prefix, FileStamp *published) {
+    if (published)
+        *published = {};
     if (cancelled() || !sameFileVersion(source, QFileInfo(source.filePath())))
         return {};
     if (source.absolutePath() == destination && prefix.isEmpty())
@@ -73,6 +75,8 @@ QString copyImportFile(const QFileInfo &source, const QString &destination,
         !staged.seek(0) || hashImportFile(staged, cancelled) != sourceHash.result() ||
         ::fsync(staged.handle()) != 0)
         return {};
+    // The stamp of the descriptor whose bytes were just verified against the source.
+    const FileStamp stagedStamp = fileStamp(staged.handle());
 
     const QByteArray stagedPath = QFile::encodeName(staged.fileName());
     const QString extension = source.suffix().isEmpty() ? QString{} : "." + source.suffix();
@@ -87,6 +91,10 @@ QString copyImportFile(const QFileInfo &source, const QString &destination,
             int error = 0;
             if (publishWithoutReplacing(stagedPath, target, &error)) {
                 staged.setAutoRemove(false);
+                // A rename or link keeps the verified inode. A copy fallback makes a new one,
+                // which is left for its first load to hash.
+                if (published && fileStamp(path) == stagedStamp)
+                    *published = stagedStamp;
                 return path;
             }
             if (error != EEXIST)
