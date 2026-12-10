@@ -170,13 +170,19 @@ void CatalogSession::restoreBackup(const QUrl &url) {
     connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, eventLock] {
         const auto result = watcher->result();
         watcher->deleteLater();
-        if (result.error.isEmpty()) {
+        QString error = result.error;
+        if (error.isEmpty()) {
             m_loadError.clear();
             m_recoveryPath = result.recoveryPath;
             emit restored(result.catalog);
             emit catalogRestored();
+        } else if (!result.recoveryPath.isEmpty()) {
+            // A failed restore can still have preserved the catalog it would have replaced.
+            m_recoveryPath = result.recoveryPath;
+            error += QLatin1Char(' ') + tr("A copy of the catalog from before the restore is in %1.")
+                .arg(QFileInfo(result.recoveryPath).absolutePath());
         }
-        finishTransfer(result.error, 8);
+        finishTransfer(error, 8);
     });
     watcher->setFuture(QtConcurrent::run([path = m_path, source = url.toLocalFile(),
                                           readable = m_loadError.isEmpty(), catalogLock = m_lock] {

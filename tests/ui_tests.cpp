@@ -432,6 +432,13 @@ private slots:
         QVERIFY(QMetaObject::invokeMethod(picker, "activated", Q_ARG(int, 0)));
         auto *saveSmart = item(window->contentItem(), "saveSmartCollection");
         QVERIFY(saveSmart && saveSmart->isEnabled());
+        // Without a condition there is no rule to save.
+        ratingFilter->setProperty("currentIndex", 0);
+        QVERIFY(QMetaObject::invokeMethod(ratingFilter, "activated", Q_ARG(int, 0)));
+        QTRY_VERIFY(!saveSmart->isEnabled());
+        ratingFilter->setProperty("currentIndex", 4);
+        QVERIFY(QMetaObject::invokeMethod(ratingFilter, "activated", Q_ARG(int, 4)));
+        QTRY_VERIFY(saveSmart->isEnabled());
         QVERIFY(QMetaObject::invokeMethod(saveSmart, "clicked"));
         QTRY_VERIFY(createDialog->property("opened").toBool());
         name->setProperty("text", "Four stars");

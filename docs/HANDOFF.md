@@ -114,10 +114,10 @@ Follow-ups from review (the shared preview bound, the shared catalog enqueue, `P
 - **Next task:** Plan issue #9. Watch folders and editable offline previews remain later roadmap work.
 - **Remaining review findings.** None has an issue yet; each needs one, or a fix PR, before it is fixed.
   - Merge gate: GitHub cannot pin a merge's base, so a `main` that moves between the final check and the merge is only detected afterwards. Branch protection's "require branches to be up to date" setting would close that window. Changing it is a maintainer decision.
-  - Catalog: restoring over a readable catalog doesn't lock out other SQLite clients. A failed restore can leave an unannounced `catalog-recovery/before-restore-*` folder. The `folder` column is empty for migrated photos.
+  - Catalog: the `folder` column is empty for migrated photos.
   - Every preview, thumbnail, compare, and detail load hashes the whole original.
   - Copy import: a crash during the copy fallback can leave a partial file under the published name, and cancellation isn't checked during that copy.
-  - Smart collections: opening one replaces the session filters, and an empty rule can be saved.
+  - Smart collections: opening one replaces the session filters (a product decision).
   - UI: Tab doesn't reach the filter row from the grid.
   - Tests: the translation test allows missing keys, no test covers right-to-left layout, two Hyprland "nothing happens" checks use fixed waits, and the grid shortcuts P, U, and 0 are untested in the window.
   - GitHub issue bodies for older issues still say "The maintainer approves and merges", which predates the agent merge workflow in AGENTS.md.
