@@ -49,7 +49,18 @@ add_library(photolab_platform STATIC
 target_include_directories(photolab_platform PUBLIC src)
 target_link_libraries(photolab_platform PUBLIC photolab_editor Qt6::Gui Qt6::Network PRIVATE Qt6::DBus)
 
+# The commit is read on every build, not only at configure time, so
+# `photolab --version` names the commit the executable was built from.
+set(buildinfo_dir ${CMAKE_CURRENT_BINARY_DIR}/generated)
+add_custom_target(photolab_buildinfo
+  COMMAND ${CMAKE_COMMAND} -DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR} -DOUTPUT=${buildinfo_dir}/buildinfo.h
+          -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/BuildInfo.cmake
+  BYPRODUCTS ${buildinfo_dir}/buildinfo.h
+  VERBATIM)
+
 add_executable(photolab src/app/main.cpp src/app/cli.cpp src/resources.qrc)
+add_dependencies(photolab photolab_buildinfo)
+target_include_directories(photolab PRIVATE ${buildinfo_dir})
 target_link_libraries(photolab PRIVATE photolab_editor photolab_platform Qt6::QuickControls2)
 
 # One test executable per area, each runnable alone, for example
@@ -66,6 +77,11 @@ foreach(area imaging catalog editor backend_signal cli ui)
   add_test(NAME ${name} COMMAND ${name})
   set_tests_properties(${name} PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)
 endforeach()
+
+# bin/deploy-local's guard against installing an older build.
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+add_test(NAME deploy_local_tests
+         COMMAND Python3::Interpreter -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/deploy_local_tests.py)
 
 # `cmake --install build --prefix ~/.local` puts the app in the launcher
 # before it is packaged; a package installs the same files under /usr.

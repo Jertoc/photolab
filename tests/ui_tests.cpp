@@ -509,6 +509,136 @@ private slots:
         QCoreApplication::removeTranslator(&translator);
     }
 
+    void libraryReview_data() {
+        QTest::addColumn<QString>("feature");
+        QTest::newRow("culling") << QString("culling");
+        QTest::newRow("compare") << QString("compare");
+        QTest::newRow("survey") << QString("survey");
+    }
+
+    void libraryReview() {
+        QFETCH(QString, feature);
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        Translator translator(dir.filePath("language"));
+        Theme theme(dir.path());
+        Backend backend;
+        QQmlApplicationEngine engine;
+        engine.addImageProvider("photos", new PhotoProvider(backend));
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+
+        QList<QUrl> photos;
+        const QList<QSize> sizes{QSize(180, 120), QSize(120, 160), QSize(160, 100)};
+        const QList<QColor> colors{Qt::red, Qt::blue, Qt::green};
+        for (int index = 0; index < sizes.size(); ++index) {
+            QImage image(sizes[index], QImage::Format_RGB32);
+            image.fill(colors[index]);
+            const QString path = dir.filePath(QString("photo-%1.png").arg(index));
+            QVERIFY(image.save(path));
+            photos.append(QUrl::fromLocalFile(path));
+        }
+        backend.openCatalog(dir.filePath("catalog.sqlite3"), photos);
+        QTRY_VERIFY(!backend.busy() && backend.sourceReady());
+        QTRY_COMPARE(backend.photoModel()->rowCount(), photos.size());
+        auto *libraryToggle = item(window->contentItem(), "libraryToggle");
+        auto *grid = item(window->contentItem(), "libraryGrid");
+        QVERIFY(libraryToggle && grid);
+        QVERIFY(QMetaObject::invokeMethod(libraryToggle, "clicked"));
+        QTRY_VERIFY(grid->isVisible() && grid->hasActiveFocus());
+        QTRY_COMPARE(grid->property("currentIndex").toInt(), 0);
+
+        if (feature == "culling") {
+            QTest::keyClick(window, Qt::Key_5);
+            QTest::keyClick(window, Qt::Key_X);
+            QCOMPARE(backend.photoCulling(0).value("rating").toInt(), 5);
+            QCOMPARE(backend.photoCulling(0).value("flag").toInt(), -1);
+            QCOMPARE(backend.photoCulling(1).value("rating").toInt(), 0);
+            backend.setPhotoCulling(0, 5, -1, 5);
+            auto *tile = qobject_cast<QQuickItem *>(grid->property("currentItem").value<QObject *>());
+            QVERIFY(tile);
+            auto *label = item(tile, "libraryTileCulling");
+            QVERIFY(label);
+            QTRY_VERIFY(label->property("text").toString().startsWith("Rejected"));
+            QVERIFY(label->property("text").toString().contains("Purple"));
+            QTRY_VERIFY(label->width() > 0 &&
+                        tile->boundingRect().contains(label->mapRectToItem(tile, label->boundingRect())));
+            QTRY_VERIFY(!backend.catalogSaving());
+            return;
+        }
+
+        const int count = feature == "compare" ? 2 : 3;
+        auto *openSurvey = item(window->contentItem(), "openPhotoSurvey");
+        QVERIFY(openSurvey);
+        for (int index = 0; index < count; ++index) {
+            grid->setProperty("currentIndex", index);
+            const auto currentPath = [grid] {
+                const auto *tile = grid->property("currentItem").value<QObject *>();
+                return tile ? tile->property("photoPath").toString() : QString{};
+            };
+            QTRY_COMPARE(currentPath(), photos[index].toLocalFile());
+            QTest::keyClick(window, Qt::Key_Space);
+            QTRY_COMPARE(openSurvey->property("text").toString(), QString("Survey (%1)").arg(index + 1));
+        }
+        if (feature == "compare") {
+            auto *openCompare = item(window->contentItem(), "openPhotoCompare");
+            QVERIFY(openCompare);
+            QTRY_VERIFY(openCompare->isEnabled());
+            QVERIFY(QMetaObject::invokeMethod(openCompare, "clicked"));
+            QTRY_VERIFY(!backend.compareLoading() && backend.comparePreviewAvailable(0) &&
+                        backend.comparePreviewAvailable(1));
+            QCOMPARE(backend.comparePreview(0).pixelColor(0, 0), QColor(Qt::red));
+            QCOMPARE(backend.comparePreview(1).pixelColor(0, 0), QColor(Qt::blue));
+            auto *compareLeft = item(window->contentItem(), "compareImage0");
+            auto *compareRight = item(window->contentItem(), "compareImage1");
+            auto *compareViewport = item(window->contentItem(), "compareViewport0");
+            auto *compareZoom = item(window->contentItem(), "compareZoomIn");
+            QVERIFY(compareLeft && compareRight && compareViewport && compareZoom);
+            QTRY_VERIFY(compareLeft->width() > 0 && compareRight->width() > 0);
+            const qreal leftFit = compareLeft->width();
+            const qreal rightFit = compareRight->width();
+            for (int step = 0; step < 5; ++step)
+                QVERIFY(QMetaObject::invokeMethod(compareZoom, "clicked"));
+            QTRY_VERIFY(compareLeft->width() > leftFit && compareRight->width() > rightFit);
+            QVERIFY(qAbs(compareLeft->width() / leftFit - compareRight->width() / rightFit) < 0.01);
+            const qreal leftX = compareLeft->x();
+            const qreal rightX = compareRight->x();
+            const QPoint compareCenter = compareViewport->mapToScene(compareViewport->boundingRect().center()).toPoint();
+            QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, compareCenter);
+            QTest::mouseMove(window, compareCenter + QPoint(25, 0));
+            QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, compareCenter + QPoint(25, 0));
+            QTRY_VERIFY(compareLeft->x() > leftX && compareRight->x() > rightX);
+            QVERIFY(qAbs((compareLeft->x() - leftX) / compareLeft->width() -
+                         (compareRight->x() - rightX) / compareRight->width()) < 0.01);
+            QTest::keyClick(window, Qt::Key_Escape);
+            QTRY_VERIFY(grid->isVisible() && grid->hasActiveFocus());
+            QTRY_VERIFY(!backend.comparePreviewAvailable(0) && !backend.comparePreviewAvailable(1));
+        } else {
+            QVERIFY(openSurvey->isEnabled());
+            QVERIFY(QMetaObject::invokeMethod(openSurvey, "clicked"));
+            auto *survey = item(window->contentItem(), "photoSurvey");
+            QVERIFY(survey);
+            QTRY_COMPARE(survey->property("count").toInt(), 3);
+            auto *removeSurveyPhoto = item(survey, "removeSurveyPhoto");
+            QVERIFY(removeSurveyPhoto);
+            QVERIFY(QMetaObject::invokeMethod(removeSurveyPhoto, "clicked"));
+            QTRY_COMPARE(survey->property("count").toInt(), 2);
+            QCOMPARE(backend.photoModel()->rowCount(), photos.size());
+            for (const auto &photo : photos)
+                QVERIFY(QFileInfo::exists(photo.toLocalFile()));
+            QTest::keyClick(window, Qt::Key_Escape);
+            QTRY_VERIFY(grid->isVisible() && grid->hasActiveFocus());
+        }
+    }
+
     void windowLoadsAndAnswersTheKeyboard() {
         // A temp language and theme, so the test never depends on the desktop's.
         QTemporaryDir dir;
@@ -714,67 +844,17 @@ private slots:
         QVERIFY(cullingLabel->property("text").toString().contains("Purple"));
         const QRectF labelBounds = cullingLabel->mapRectToItem(focusedTile, cullingLabel->boundingRect());
         QVERIFY(focusedTile->boundingRect().contains(labelBounds));
-        auto *openSurvey = item(window->contentItem(), "openPhotoSurvey");
-        QVERIFY(openSurvey);
+        // libraryReview covers compare and survey; mark two photos for the stack check.
         QTRY_VERIFY(grid->hasActiveFocus());
-        QTest::keyClick(window, Qt::Key_Space);
-        QTRY_COMPARE(openSurvey->property("text").toString(), QString("Survey (1)"));
-        grid->setProperty("currentIndex", currentTile + 1);
         const auto currentGridPath = [grid] {
             const auto *current = grid->property("currentItem").value<QObject *>();
             return current ? current->property("photoPath").toString() : QString{};
         };
-        QTRY_COMPARE(currentGridPath(), roll[currentTile + 1].toLocalFile());
-        QTest::keyClick(window, Qt::Key_Space);
-        auto *openCompare = item(window->contentItem(), "openPhotoCompare");
-        QVERIFY(openCompare);
-        QTRY_VERIFY(openCompare->isEnabled());
-        QVERIFY(QMetaObject::invokeMethod(openCompare, "clicked"));
-        QTRY_VERIFY(!backend.compareLoading() && backend.comparePreviewAvailable(0) &&
-                    backend.comparePreviewAvailable(1));
-        QCOMPARE(backend.comparePreview(0).pixelColor(0, 0), QColor(currentTile, 60, 120));
-        QCOMPARE(backend.comparePreview(1).pixelColor(0, 0), QColor(currentTile + 1, 60, 120));
-        auto *compareLeft = item(window->contentItem(), "compareImage0");
-        auto *compareRight = item(window->contentItem(), "compareImage1");
-        auto *compareViewport = item(window->contentItem(), "compareViewport0");
-        auto *compareZoom = item(window->contentItem(), "compareZoomIn");
-        QVERIFY(compareLeft && compareRight && compareViewport && compareZoom);
-        QTRY_VERIFY(compareLeft->width() > 0 && compareRight->width() > 0);
-        const qreal leftFit = compareLeft->width();
-        const qreal rightFit = compareRight->width();
-        for (int step = 0; step < 5; ++step)
-            QVERIFY(QMetaObject::invokeMethod(compareZoom, "clicked"));
-        QTRY_VERIFY(compareLeft->width() > leftFit && compareRight->width() > rightFit);
-        QVERIFY(qAbs(compareLeft->width() / leftFit - compareRight->width() / rightFit) < 0.01);
-        const qreal leftX = compareLeft->x();
-        const qreal rightX = compareRight->x();
-        const QPoint compareCenter = compareViewport->mapToScene(compareViewport->boundingRect().center()).toPoint();
-        QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, compareCenter);
-        QTest::mouseMove(window, compareCenter + QPoint(25, 0));
-        QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, compareCenter + QPoint(25, 0));
-        QTRY_VERIFY(compareLeft->x() > leftX && compareRight->x() > rightX);
-        QVERIFY(qAbs((compareLeft->x() - leftX) / compareLeft->width() -
-                     (compareRight->x() - rightX) / compareRight->width()) < 0.01);
-        QTest::keyClick(window, Qt::Key_Escape);
-        QTRY_VERIFY(grid->isVisible() && grid->hasActiveFocus());
-        QTRY_VERIFY(!backend.comparePreviewAvailable(0) && !backend.comparePreviewAvailable(1));
-        grid->setProperty("currentIndex", currentTile + 2);
-        QTRY_COMPARE(grid->property("currentIndex").toInt(), currentTile + 2);
-        QTest::keyClick(window, Qt::Key_Space);
-        QVERIFY(openSurvey->isEnabled());
-        QVERIFY(QMetaObject::invokeMethod(openSurvey, "clicked"));
-        auto *survey = item(window->contentItem(), "photoSurvey");
-        QVERIFY(survey);
-        QTRY_COMPARE(survey->property("count").toInt(), 3);
-        auto *removeSurveyPhoto = item(survey, "removeSurveyPhoto");
-        QVERIFY(removeSurveyPhoto);
-        QVERIFY(QMetaObject::invokeMethod(removeSurveyPhoto, "clicked"));
-        QTRY_COMPARE(survey->property("count").toInt(), 2);
-        QCOMPARE(backend.photoModel()->rowCount(), 1 + roll.size());
-        for (int row = currentTile; row <= currentTile + 2; ++row)
-            QVERIFY(QFileInfo::exists(roll[row].toLocalFile()));
-        QTest::keyClick(window, Qt::Key_Escape);
-        QTRY_VERIFY(grid->isVisible() && grid->hasActiveFocus());
+        for (int row = currentTile + 1; row <= currentTile + 2; ++row) {
+            grid->setProperty("currentIndex", row);
+            QTRY_COMPARE(currentGridPath(), roll[row].toLocalFile());
+            QTest::keyClick(window, Qt::Key_Space);
+        }
         auto *stackMarked = item(window->contentItem(), "createLibraryStack");
         auto *expandStack = item(window->contentItem(), "toggleLibraryStack");
         auto *unstack = item(window->contentItem(), "unstackLibraryPhotos");

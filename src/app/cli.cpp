@@ -1,4 +1,6 @@
 #include "cli.h"
+#include "buildinfo.h"
+#include "editor/catalog.h"
 #include "imaging/develop.h"
 #include "imaging/photo_io.h"
 
@@ -44,6 +46,8 @@ const QString &help() {
                                                "photolab open [PHOTO...]\n"
                                                "photolab check INPUT [--json]\n")
         + exportUsage() + QStringLiteral(R"(photolab skill install [--json]
+photolab catalog-version [--json]
+photolab --version [--json]
 
 OUTPUT must end in .jpg, .jpeg, or .png. Export refuses an existing OUTPUT
 unless --overwrite is given, and never replaces INPUT. Exposure is -3 to 3 EV, other
@@ -92,7 +96,7 @@ int installSkill(bool json) {
 }
 
 bool isCommand(const QString &arg) {
-    return QStringList{"check", "export", "skill", "--help", "-h", "--version"}.contains(arg);
+    return QStringList{"check", "export", "skill", "catalog-version", "--help", "-h", "--version"}.contains(arg);
 }
 
 bool isCommandLine(const QStringList &args) {
@@ -117,7 +121,18 @@ int runCommand(QStringList args) {
         return 0;
     }
     if (command == "--version") {
-        report({{"version", "0.1.0"}}, "0.1.0", json);
+        if (!args.isEmpty())
+            return fail("Use photolab --version.", json);
+        const int schema = catalogSchemaVersion();
+        report({{"version", "0.1.0"}, {"commit", PHOTOLAB_COMMIT}, {"catalogVersion", schema}},
+               QString("Photo Lab 0.1.0\nCommit: %1\nCatalog schema: %2").arg(PHOTOLAB_COMMIT).arg(schema), json);
+        return 0;
+    }
+    if (command == "catalog-version") {
+        if (!args.isEmpty())
+            return fail("Use photolab catalog-version.", json);
+        const int version = catalogSchemaVersion();
+        report({{"catalogVersion", version}}, QString::number(version), json);
         return 0;
     }
     if (command == "skill")

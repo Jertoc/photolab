@@ -1,0 +1,261 @@
+#!/usr/bin/env python3
+import argparse
+import json
+import os
+from pathlib import Path
+import shutil
+import sqlite3
+import subprocess
+import tempfile
+import time
+from contextlib import closing
+
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def output(*command):
+    return subprocess.check_output(command, text=True).strip()
+
+
+def run(*command):
+    subprocess.run(command, check=True)
+
+
+def app_processes():
+    result = subprocess.run(
+        ["pgrep", "-u", str(os.getuid()), "-x", "photolab"],
+        text=True, capture_output=True,
+    )
+    if result.returncode not in (0, 1):
+        result.check_returncode()
+    running = {}
+    for pid in map(int, result.stdout.split()):
+        try:
+            running[pid] = Path(os.readlink(f"/proc/{pid}/exe"))
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+    return running
+
+
+def close_windows():
+    running = app_processes()
+    if not running:
+        return
+    windows = json.loads(output("hyprctl", "-j", "clients"))
+    app_windows = [client for client in windows if client["pid"] in running]
+    if running.keys() - {client["pid"] for client in app_windows}:
+        raise RuntimeError("Close the running Photo Lab process before deploying.")
+    for client in app_windows:
+        run("hyprctl", "dispatch", "closewindow", f"address:{client['address']}")
+    deadline = time.monotonic() + 10
+    while app_processes():
+        if time.monotonic() >= deadline:
+            raise RuntimeError("Photo Lab is still open. Finish any save prompt and rerun deployment.")
+        time.sleep(0.25)
+
+
+def backup_catalog(catalog, target_version):
+    if not catalog.exists():
+        return None
+    with closing(sqlite3.connect(catalog.as_uri() + "?mode=ro", uri=True)) as source:
+        version = source.execute("PRAGMA user_version").fetchone()[0]
+        if version > target_version:
+            raise RuntimeError(f"Catalog version {version} is newer than this build ({target_version}).")
+        if version == target_version:
+            return None
+        fd, name = tempfile.mkstemp(
+            prefix=f"pre-v{target_version}-", suffix=".sqlite3", dir=catalog.parent
+        )
+        os.close(fd)
+        snapshot = Path(name)
+        try:
+            with closing(sqlite3.connect(snapshot)) as destination:
+                source.backup(destination)
+                if destination.execute("PRAGMA quick_check").fetchone() != ("ok",):
+                    raise RuntimeError("Catalog backup failed its integrity check.")
+        except Exception:
+            snapshot.unlink()
+            raise
+        return snapshot
+
+
+def install_file(source, destination):
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    fd, name = tempfile.mkstemp(dir=destination.parent)
+    os.close(fd)
+    temporary = Path(name)
+    try:
+        shutil.copy2(source, temporary)
+        temporary.replace(destination)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def launcher_text(template, executable):
+    # Escape the quoted Exec argument, then apply Desktop Entry value escaping.
+    quoted = str(executable).replace("%", "%%")
+    for character in ("\\", '"', "`", "$"):
+        quoted = quoted.replace(character, "\\" + character)
+    quoted = quoted.replace("\\", "\\\\")
+    if "\n" in quoted or "\r" in quoted:
+        raise RuntimeError("The installation path cannot contain a line break.")
+    lines = template.splitlines()
+    if lines.count("Exec=photolab open %F") != 1:
+        raise RuntimeError("Unexpected Photo Lab launcher command.")
+    return "\n".join(
+        f'Exec="{quoted}" open %F' if line == "Exec=photolab open %F" else line
+        for line in lines
+    ) + "\n"
+
+
+def reopen(executable):
+    command = ["systemd-run", "--user", "--collect", "--quiet"]
+    for name in ("WAYLAND_DISPLAY", "DISPLAY", "XDG_DATA_HOME", "HYPRLAND_INSTANCE_SIGNATURE"):
+        if name in os.environ:
+            command.append(f"--setenv={name}={os.environ[name]}")
+    run(*command, str(executable), "open")
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        running = {pid for pid, path in app_processes().items() if path == executable.resolve()}
+        if running and os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
+            windows = json.loads(output("hyprctl", "-j", "clients"))
+            running.intersection_update(client["pid"] for client in windows)
+        if running:
+            print("Opened the installed Photo Lab executable.")
+            return
+        time.sleep(0.25)
+    raise RuntimeError("Photo Lab did not start from the installed executable.")
+
+
+def build_identity(executable):
+    """Return the `--version --json` fields of a Photo Lab executable, or None.
+
+    Builds from before the command reported a commit, or that fail to run, count as unknown.
+    """
+    try:
+        result = subprocess.run(
+            [str(executable), "--version", "--json"], text=True, capture_output=True, timeout=30,
+            env={**os.environ, "QT_QPA_PLATFORM": "offscreen"},
+        )
+        identity = json.loads(result.stdout)
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return None
+    if result.returncode != 0 or not isinstance(identity, dict) or not identity.get("commit"):
+        return None
+    return identity
+
+
+def git(repo, *args):
+    return subprocess.run(["git", "-C", str(repo), *args], text=True, capture_output=True)
+
+
+def contains(repo, ancestor, descendant):
+    return git(repo, "merge-base", "--is-ancestor", ancestor, descendant).returncode == 0
+
+
+def refresh_main(repo):
+    """Fetch origin/main, and return its commit; tolerate an offline or missing remote."""
+    try:
+        fetched = subprocess.run(["git", "-C", str(repo), "fetch", "--quiet", "origin", "main"],
+                                 capture_output=True, text=True, timeout=60)
+        if fetched.returncode != 0:
+            print("Warning: could not fetch origin/main; using the last fetched copy.", flush=True)
+    except subprocess.TimeoutExpired:
+        print("Warning: fetching origin/main timed out; using the last fetched copy.", flush=True)
+    result = git(repo, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/main^{commit}")
+    return result.stdout.strip() if result.returncode == 0 else None
+
+
+def older_build_reason(repo, installed_executable, deploying, main_commit):
+    """Explain why deploying would replace a newer or diverged build, or return None.
+
+    `deploying` is the full commit being built; `main_commit` is origin/main, if known.
+    """
+    if not installed_executable.exists():
+        return None
+    identity = build_identity(installed_executable)
+    commit = (identity or {}).get("commit", "unknown").removesuffix("-dirty")
+    if commit == "unknown":
+        print(f"The installed build at {installed_executable} does not report its commit; "
+              "treating it as an older build.", flush=True)
+        return None
+    resolved = git(repo, "rev-parse", "--verify", "--quiet", f"{commit}^{{commit}}")
+    if resolved.returncode != 0:
+        return (f"The installed build comes from commit {commit}, which this repository does not have, "
+                "so it may be newer than this build.")
+    installed = resolved.stdout.strip()
+    if not contains(repo, installed, deploying):
+        return (f"The installed build ({installed[:12]}) is not contained in the build being deployed "
+                f"({deploying[:12]}), so deploying would install an older or diverged build.")
+    if main_commit and not contains(repo, deploying, main_commit) and contains(repo, installed, main_commit):
+        return (f"The installed build ({installed[:12]}) is on origin/main, but the build being deployed "
+                f"({deploying[:12]}) is not.")
+    return None
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Build and install this Photo Lab worktree for the current user.")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--stage", type=Path, metavar="DIR",
+                      help="install to a staging prefix without using the live catalog or desktop")
+    mode.add_argument("--no-reopen", action="store_true", help="leave Photo Lab closed after installation")
+    parser.add_argument("--allow-older", action="store_true",
+                        help="replace an installed build even when it is newer than, or diverged from, this one")
+    args = parser.parse_args()
+    local_prefix = Path.home() / ".local"
+    desktop_home = Path(os.environ.get("XDG_DATA_HOME", ""))
+    if not desktop_home.is_absolute():
+        desktop_home = local_prefix / "share"
+    prefix = args.stage.resolve() if args.stage else local_prefix
+    data = prefix / "share" if args.stage else desktop_home
+    executable = prefix / "bin/photolab"
+    desktop = data / "applications/photolab.desktop"
+    if args.stage and (
+        executable.resolve() == (local_prefix / "bin/photolab").resolve() or
+        desktop.resolve() == (desktop_home / "applications/photolab.desktop").resolve()
+    ):
+        parser.error("--stage requires a separate installation directory")
+
+    commit = output("git", "-C", str(ROOT), "rev-parse", "HEAD")
+    dirty = bool(output("git", "-C", str(ROOT), "status", "--porcelain"))
+    reason = older_build_reason(ROOT, executable, commit, refresh_main(ROOT))
+    if reason and not args.allow_older:
+        raise RuntimeError(f"{reason} Deploy from a branch that contains it, or pass --allow-older.")
+    if reason:
+        print(f"Warning: {reason} Continuing because --allow-older was given.", flush=True)
+    print(f"Building {commit}" + (" with working-tree changes" if dirty else ""), flush=True)
+    run(str(ROOT / "bin/build"))
+    with tempfile.TemporaryDirectory(prefix="photolab-install-") as build_prefix:
+        staged = Path(build_prefix)
+        run("cmake", "--install", str(ROOT / "build"), "--prefix", build_prefix)
+        binary = staged / "bin/photolab"
+        version = int(output(str(binary), "catalog-version"))
+        built = (build_identity(binary) or {}).get("commit", "unknown")
+        if not commit.startswith(built.removesuffix("-dirty")) or built == "unknown":
+            raise RuntimeError(f"The build reports commit {built}, not {commit[:12]}. Rebuild and try again.")
+        staged_desktop = staged / "share/applications/photolab.desktop"
+        launcher = launcher_text(staged_desktop.read_text(), executable)
+        staged_desktop.write_text(launcher)
+        if not args.stage:
+            close_windows()
+            snapshot = backup_catalog(data / "photolab/catalog.sqlite3", version)
+            if snapshot:
+                print(f"Catalog backup saved to {snapshot}")
+        install_file(staged / "share/icons/hicolor/scalable/apps/photolab.svg",
+                     data / "icons/hicolor/scalable/apps/photolab.svg")
+        install_file(staged / "share/licenses/photolab/LICENSE", data / "licenses/photolab/LICENSE")
+        install_file(binary, executable)
+        install_file(staged_desktop, desktop)
+        if executable.read_bytes() != binary.read_bytes() or desktop.read_text() != launcher:
+            raise RuntimeError("Installed executable or launcher differs from the staged build.")
+    print(f"Launcher: {desktop}\nExecutable: {executable}\nCommit: {built}\nCatalog schema: {version}")
+    if not args.stage and not args.no_reopen:
+        reopen(executable)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, RuntimeError, sqlite3.Error, subprocess.CalledProcessError) as error:
+        raise SystemExit(f"deploy-local: {error}") from None

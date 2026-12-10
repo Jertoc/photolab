@@ -28,6 +28,7 @@
 #include <algorithm>
 #include <sys/stat.h>
 #include "editor/backend.h"
+#include "editor/catalog.h"
 #include "editor/filepicker.h"
 #include "editor/importcopy.h"
 #include "editor/offlinepreview.h"
@@ -64,6 +65,42 @@ private slots:
         QCOMPARE(process.exitCode(), 0);
         QCOMPARE(QJsonDocument::fromJson(process.readAllStandardOutput()).object().value("help").toString(),
                  QString::fromUtf8(text));
+    }
+
+    void cliReportsVersionCommitAndCatalogSchema() {
+        // bin/deploy-local reads these fields to refuse installing an older build.
+        const QString executable = QDir(QCoreApplication::applicationDirPath()).filePath("photolab");
+        const QString schema = QString::number(catalogSchemaVersion());
+        const QRegularExpression commit("^([0-9a-f]{7,40}(-dirty)?|unknown)$");
+        QProcess process;
+        process.start(executable, {"--version", "--json"});
+        QVERIFY2(process.waitForFinished(10000), qPrintable(process.errorString()));
+        QCOMPARE(process.exitCode(), 0);
+        const auto version = QJsonDocument::fromJson(process.readAllStandardOutput()).object();
+        QCOMPARE(version.value("version").toString(), QString("0.1.0"));
+        QVERIFY2(commit.match(version.value("commit").toString()).hasMatch(),
+                 qPrintable(version.value("commit").toString()));
+        QCOMPARE(version.value("catalogVersion").toInt(), catalogSchemaVersion());
+
+        process.start(executable, {"--version"});
+        QVERIFY2(process.waitForFinished(10000), qPrintable(process.errorString()));
+        QCOMPARE(process.exitCode(), 0);
+        QCOMPARE(QString::fromUtf8(process.readAllStandardOutput()),
+                 QString("Photo Lab 0.1.0\nCommit: %1\nCatalog schema: %2\n")
+                     .arg(version.value("commit").toString(), schema));
+
+        process.start(executable, {"catalog-version"});
+        QVERIFY2(process.waitForFinished(10000), qPrintable(process.errorString()));
+        QCOMPARE(process.exitCode(), 0);
+        QCOMPARE(QString::fromUtf8(process.readAllStandardOutput()), schema + '\n');
+        process.start(executable, {"catalog-version", "--json"});
+        QVERIFY2(process.waitForFinished(10000), qPrintable(process.errorString()));
+        QCOMPARE(process.exitCode(), 0);
+        QCOMPARE(QJsonDocument::fromJson(process.readAllStandardOutput()).object().value("catalogVersion").toInt(),
+                 catalogSchemaVersion());
+        process.start(executable, {"catalog-version", "extra"});
+        QVERIFY2(process.waitForFinished(10000), qPrintable(process.errorString()));
+        QCOMPARE(process.exitCode(), 1);
     }
 
     void cliExportScalesExposureAndChecksRanges() {
