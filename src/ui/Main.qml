@@ -21,10 +21,12 @@ ApplicationWindow {
     readonly property color line: Qt.tint(theme.background, Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.18))
     readonly property bool hasSelection: backend.selected >= 0
     readonly property bool hasPhoto: backend.sourceReady
-    readonly property bool canEdit: win.hasPhoto && !backend.catalogTransfer && !restoreDialog.opened
+    readonly property bool canEdit: !win.showLibrary && win.hasPhoto && !backend.catalogTransfer && !restoreDialog.opened
     readonly property bool canImport: !backend.busy && !backend.catalogLoadError && !win.cropping && !restoreDialog.opened && !importDialog.opened
     readonly property bool rightToLeft: Qt.application.layoutDirection === Qt.RightToLeft
+    readonly property bool canSwitchView: !win.cropping && !backend.catalogTransfer && !backend.catalogLoadError && !restoreDialog.opened && !importDialog.opened
     readonly property bool compact: height < 660
+    property bool showLibrary: false
     property bool original: false
     property bool cropping: false
     property int statusCode: 0
@@ -101,6 +103,12 @@ ApplicationWindow {
             }
         }
     }
+    function toggleLibrary() {
+        if (showLibrary)
+            library.rememberPosition()
+        showLibrary = !showLibrary
+    }
+
     function importPhotos() { backend.openPicker() }
     function exportPhoto() { backend.exportCurrent() }
     function rotatePhoto(clockwise) {
@@ -137,6 +145,7 @@ ApplicationWindow {
         }
     }
 
+    Shortcut { sequence: "Ctrl+L"; enabled: win.canSwitchView && !help.opened && !discard.opened; onActivated: win.toggleLibrary() }
     Shortcut { sequence: "Ctrl+O"; enabled: win.canImport; onActivated: win.importPhotos() }
     Shortcut { sequence: "Ctrl+S"; enabled: win.canEdit && !backend.busy && !win.cropping; onActivated: win.exportPhoto() }
     Shortcut { sequence: "Space"; enabled: win.canEdit && !win.cropping && !help.opened && !discard.opened; onActivated: win.original = !win.original }
@@ -147,7 +156,8 @@ ApplicationWindow {
     Shortcut { sequence: "C"; enabled: win.canEdit && !backend.busy && !win.cropping && !help.opened && !discard.opened; onActivated: win.startCrop() }
     Shortcut { sequences: ["Return", "Enter"]; enabled: win.cropping && !help.opened && !discard.opened; onActivated: win.applyCrop() }
     Shortcut { sequence: "Escape"; enabled: win.cropping && !help.opened && !discard.opened; onActivated: win.cropping = false }
-    Shortcut { sequence: "E"; enabled: !help.opened && !discard.opened; onActivated: effectTabs.currentIndex = 1 - effectTabs.currentIndex }
+    Shortcut { sequence: "Escape"; enabled: win.showLibrary && win.canSwitchView && !help.opened && !discard.opened; onActivated: win.toggleLibrary() }
+    Shortcut { sequence: "E"; enabled: !win.showLibrary && !help.opened && !discard.opened; onActivated: effectTabs.currentIndex = 1 - effectTabs.currentIndex }
     Shortcut { sequence: "?"; onActivated: help.open() }
     Shortcut { sequence: "Q"; onActivated: win.close() }
 
@@ -166,6 +176,12 @@ ApplicationWindow {
                 spacing: 12
                 Label { text: "Photo Lab"; font.pixelSize: 25; font.weight: Font.DemiBold }
                 Item { Layout.fillWidth: true }
+                ActionButton {
+                    objectName: "libraryToggle"
+                    text: win.showLibrary ? qsTr("Detail") : qsTr("Library")
+                    enabled: win.canSwitchView
+                    onClicked: win.toggleLibrary()
+                }
                 ActionButton { text: qsTr("Import"); enabled: win.canImport; onClicked: win.importPhotos() }
                 ActionButton {
                     id: catalogButton
@@ -197,10 +213,30 @@ ApplicationWindow {
                 }
             }
 
+            LibraryGrid {
+                id: library
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                visible: win.showLibrary
+                editor: backend
+                panelColor: win.panel
+                borderColor: win.line
+                accentColor: theme.accent
+                cornerRadius: theme.radius
+                onPhotoActivated: function(sourceRow) {
+                    if (backend.catalogTransfer)
+                        return
+                    backend.select(sourceRow)
+                    win.original = false
+                    win.showLibrary = false
+                }
+            }
+
             RowLayout {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 spacing: 14
+                visible: !win.showLibrary
 
                 Rectangle {
                     Layout.fillWidth: true
@@ -506,7 +542,7 @@ ApplicationWindow {
                 objectName: "filmstrip"
                 Layout.fillWidth: true
                 Layout.preferredHeight: 81
-                visible: win.hasSelection
+                visible: !win.showLibrary && win.hasSelection
                 orientation: ListView.Horizontal
                 spacing: 8
                 clip: true
@@ -668,6 +704,7 @@ ApplicationWindow {
             LayoutMirroring.childrenInherit: true
             Repeater {
                 model: [
+                    [qsTr("Library"), "Ctrl+L"],
                     [qsTr("Import photos"), "Ctrl+O"], [qsTr("Export photo"), "Ctrl+S"],
                     [qsTr("Compare with original"), "Space"], [qsTr("Undo"), "Ctrl+Z"],
                     [qsTr("Redo"), "Ctrl+Shift+Z"], [qsTr("Crop"), "C"],

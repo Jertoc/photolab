@@ -16,6 +16,7 @@ class FilePicker;
 class Backend : public QObject {
     Q_OBJECT
     Q_PROPERTY(QAbstractItemModel *photoModel READ photoModel CONSTANT)
+    Q_PROPERTY(LibraryPhotoModel *libraryModel READ libraryModel CONSTANT)
     Q_PROPERTY(int selected READ selected NOTIFY changed)
     Q_PROPERTY(int revision READ revision NOTIFY changed)
     Q_PROPERTY(QVariantList values READ values NOTIFY changed)
@@ -41,9 +42,8 @@ class Backend : public QObject {
     Q_PROPERTY(QString catalogRecoveryPath READ catalogRecoveryPath NOTIFY catalogChanged)
 public:
     explicit Backend(QObject *parent = nullptr, qsizetype thumbnailCacheKiB = 64 * 1024);
-    
-    // Returns the photo model pointer (always non-null after constructor)
-    PhotoListModel* photoModel() const { return m_photoModel; }
+    PhotoListModel *photoModel() const { return m_photoModel; }
+    LibraryPhotoModel *libraryModel() { return &m_libraryModel; }
     QVariantList photos() const;
     QVariantList values() const;
     int firstEffectControl() const { return Adjustments::Texture; }
@@ -90,7 +90,7 @@ public:
     Q_INVOKABLE QVariantList folders() const;  // Returns list of unique folder paths from catalog
     Q_INVOKABLE QVariantList photosForFolder(const QString &folder) const;  // Photos in specific folder (or all if empty)
     Q_INVOKABLE QVariantList photosFilteredByFolder(const QString &folder) const;  // Photos filtered by folder name
-    
+
     Q_INVOKABLE void importPhotos(const QList<QUrl> &urls);
     Q_INVOKABLE void exportPhoto(const QUrl &url);
     Q_INVOKABLE void select(int index);
@@ -142,7 +142,8 @@ private:
     void startCatalogSave();
     QList<Photo> m_photos;
     QCache<QString, QImage> m_thumbnails;
-    PhotoListModel* m_photoModel = nullptr;
+    PhotoListModel *m_photoModel;
+    LibraryPhotoModel m_libraryModel;
     QHash<QString, int> m_thumbnailDemand;
     QStringList m_thumbnailQueue;
     QString m_loadingThumbnail;

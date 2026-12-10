@@ -1,4 +1,8 @@
 {
+  "All folders": "كل المجلدات",
+  "Detail": "التفاصيل",
+  "Library": "المكتبة",
+  "Source folder": "مجلد المصدر",
   "%1 EV": "%1 EV",
   "%1 × %2": "%1 × %2",
   "Add %1 selected files to the catalog? The originals will stay in their current folders.": "هل تريد إضافة %1 من الملفات المحددة إلى الكتالوج؟ ستبقى الملفات الأصلية في مجلداتها الحالية.",

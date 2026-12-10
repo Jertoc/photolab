@@ -1,195 +1,173 @@
+pragma ComponentBehavior: Bound
+
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 
-// Library Grid View - Issue #5 implementation (v1.0)
-// Displays photos grouped by source folder in horizontal scrollable grid
-//
-// Usage in Main.qml:
-//   libraryView: LibraryGrid { visible: win.viewMode === LibraryView }
-//
-// Properties exposed to parent window:
-//   tileWidth - Width of each thumbnail tile (default: 160)
-//   theme - Color scheme ("light" or "dark")
+Item {
+    id: library
+    required property var editor
+    readonly property var libraryModel: editor.libraryModel
+    required property color panelColor
+    required property color borderColor
+    required property color accentColor
+    required property real cornerRadius
+    signal photoActivated(int sourceRow)
 
-LibraryGrid {
-    id: libraryGrid
-    
-    // Tile configuration properties
-    property real tileWidth: 160
-    property int spacing: 8
-    property string theme: backend.theme || "light"
-    
-    // Internal storage for folders list
-    property var _folders: []
-    
-    // Readonly folder list (populated automatically when model available)
-    readonly property var folders: libraryGrid._folders.length > 0 ? 
-                                   libraryGrid._folders : 
-                                   libraryGrid._collectFolders()
-    
-    function _collectFolders() {
-        if (!backend || !backend.photoModel) {
-            return []
+    property string focusedPath: ""
+    property real savedOffset: 0
+
+    function focusGrid() {
+        grid.forceActiveFocus()
+    }
+
+    function openPhoto(path) {
+        const sourceRow = libraryModel.sourceRowForPath(path)
+        if (sourceRow < 0)
+            return
+        rememberPosition(path)
+        photoActivated(sourceRow)
+    }
+
+    function rememberPosition(path = libraryModel.pathAt(grid.currentIndex)) {
+        focusedPath = path
+        savedOffset = grid.contentY - grid.originY
+    }
+
+    onVisibleChanged: {
+        if (visible)
+            Qt.callLater(restorePosition)
+    }
+
+    function restorePosition() {
+        if (!visible)
+            return
+        grid.forceLayout()
+        const row = libraryModel.rowForPath(focusedPath)
+        grid.currentIndex = row < 0 && grid.count > 0 ? 0 : row
+        grid.contentY = grid.originY + Math.max(0, Math.min(savedOffset, grid.contentHeight - grid.height))
+        focusGrid()
+    }
+
+    Connections {
+        target: library.libraryModel
+        function onModelReset() {
+            if (library.libraryModel.rowForPath(library.focusedPath) < 0) {
+                library.focusedPath = ""
+                library.savedOffset = 0
+            }
+            Qt.callLater(library.restorePosition)
         }
-        
-        var seen = {}
-        for (var row = 0; row < backend.photoModel.rowCount(); ++row) {
-            var idx = backend.photoModel.index(row, 0)
-            var pathData = backend.photoModel.data(idx, Qt.DisplayRole).toString() || ""
-            
-            if (!pathData) continue
-            
-            // Extract folder from full path using substring
-            var lastSlash = pathData.lastIndexOf("/")
-            if (lastSlash >= 0) {
-                seen[pathData.substring(0, lastSlash)] = true
-            } else {
-                seen["Uncategorized"] = true
+    }
+
+    ColumnLayout {
+        anchors.fill: parent
+
+        ComboBox {
+            id: folderPicker
+            objectName: "libraryFolder"
+            Layout.fillWidth: true
+            Accessible.name: qsTr("Source folder")
+            model: [qsTr("All folders")].concat(library.libraryModel.folders)
+            currentIndex: Math.max(0, library.libraryModel.folders.indexOf(library.libraryModel.folder) + 1)
+            onActivated: function(index) {
+                library.libraryModel.folder = index === 0 ? "" : library.libraryModel.folders[index - 1]
+                library.focusedPath = ""
+                library.savedOffset = 0
+                library.restorePosition()
             }
         }
-        
-        return Object.keys(seen).sort()
-    }
-    
-    // Populate folders when component is created and model is ready
-    Component.onCompleted: {
-        if (backend && backend.photoModel) {
-            _folders = _collectFolders()
-        } else {
-            // Schedule refresh for next frame when model becomes available
-            setTimeout(function() {
-                if (model.length > 0) {
-                    _folders = _collectFolders()
+
+        GridView {
+            id: grid
+            objectName: "libraryGrid"
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            clip: true
+            cacheBuffer: 0
+            cellWidth: width / Math.max(1, Math.floor(width / 145))
+            cellHeight: 112
+            activeFocusOnTab: true
+            keyNavigationEnabled: true
+            model: library.libraryModel
+            ScrollBar.vertical: ScrollBar {}
+            Keys.onReturnPressed: library.openPhoto(library.libraryModel.pathAt(currentIndex))
+            Keys.onEnterPressed: library.openPhoto(library.libraryModel.pathAt(currentIndex))
+
+            delegate: Button {
+                id: tile
+                required property int index
+                required property string photoName
+                required property string photoPath
+                required property int sourceRow
+                width: grid.cellWidth - 8
+                height: grid.cellHeight - 8
+                Accessible.name: photoName
+                hoverEnabled: true
+                property bool initialized: false
+                property string requestedPath: ""
+                property int thumbnailRevision: 0
+                readonly property bool inViewport: library.visible && visible &&
+                    y < grid.contentY + grid.height && y + height > grid.contentY
+
+                function syncThumbnail() {
+                    if (!initialized)
+                        return
+                    const path = inViewport ? photoPath : ""
+                    if (path === requestedPath)
+                        return
+                    if (requestedPath)
+                        library.editor.releaseThumbnail(requestedPath)
+                    requestedPath = path
+                    if (requestedPath)
+                        library.editor.requestThumbnail(requestedPath)
                 }
-            }, 10)
-        }
-    }
-    
-    // Function to get photos for a specific folder from backend
-    function getPhotosForFolder(folderName) {
-        return backend.photosFilteredByFolder(folderName) || []
-    }
-    
-    // Main scroll container with horizontal scrolling
-    ScrollView {
-        anchors.fill: parent
-        clip: true
-        
-        Rectangle {
-            anchors.fill: parent
-            color: Qt.tint(libraryGrid.theme, Qt.rgba(0.95, 0.96, 0.97, 1))
-            
-            Item {
-                anchors.fill: parent
-                
-                // Repeater showing one section per folder
-                Repeater {
-                    id: folderGroupsRepeater
-                    
-                    model: libraryGrid.folders || []
-                    
-                    delegate: FolderGroupItem {
-                        property string folderName: currentData
-                        
-                        Rectangle {
-                            anchors.fill: parent
-                            color: Qt.tint(libraryGrid.theme, Qt.rgba(0.93, 0.94, 0.95, 1))
-                            
-                            RowLayout {
-                                anchors.fill: parent
-                                
-                                // Left side - folder label (80px)
-                                Rectangle {
-                                    Layout.preferredWidth: 80
-                                    height: parent.height
-                                    
-                                    color: Qt.tint(libraryGrid.theme, Qt.rgba(0.87, 0.88, 0.89, 1))
-                                    
-                                    Label {
-                                        anchors.centerIn: parent
-                                        text: folderName || "Uncategorized"
-                                        font.pixelSize: 12
-                                        elide: Text.ElideMiddle
-                                    }
-                                }
-                                
-                                // Right side - grid of thumbnail tiles for this folder
-                                GridView {
-                                    Layout.fillWidth: true
-                                    clip: true
-                                    
-                                    cellWidth: libraryGrid.tileWidth + spacing * 2
-                                    cellHeight: Math.max(80, 
-                                                 (libraryGrid.tileWidth + spacing * 2) * 0.66)
-                                    
-                                    model: libraryGrid.getPhotosForFolder(folderName)
-                                    
-                                    delegate: ThumbnailTile {}
-                                }
-                            }
-                        }
+
+                Component.onCompleted: {
+                    initialized = true
+                    syncThumbnail()
+                }
+                Component.onDestruction: if (requestedPath && library.editor) library.editor.releaseThumbnail(requestedPath)
+                onInViewportChanged: syncThumbnail()
+                onPhotoPathChanged: syncThumbnail()
+
+                Connections {
+                    target: library.editor
+                    function onThumbnailChanged(path) {
+                        if (path === tile.requestedPath)
+                            ++tile.thumbnailRevision
                     }
                 }
-            }
-        }
-    }
-}
 
-// Folder group item containing label and thumbnail grid
-FolderGroupItem {
-    property string folder: ""
-    
-    Rectangle {
-        anchors.fill: parent
-        
-        color: Qt.tint(theme, Qt.rgba(0.93, 0.94, 0.95, 1))
-        
-        RowLayout {
-            anchors.fill: parent
-            
-            // Folder label on left (80px)
-            Rectangle {
-                Layout.preferredWidth: 80
-                height: parent.height
-                
-                color: Qt.tint(theme, Qt.rgba(0.87, 0.88, 0.89, 1))
-                
-                Label {
-                    anchors.centerIn: parent
-                    text: folder || "Uncategorized"
-                    font.pixelSize: 12
-                    elide: Text.ElideMiddle
+                onClicked: {
+                    grid.currentIndex = index
+                    library.openPhoto(photoPath)
                 }
-            }
-            
-            // Thumbnail grid for photos in this folder
-            GridView {
-                Layout.fillWidth: true
-                clip: true
-                
-                cellWidth: LibraryGrid.tileWidth + spacing * 2
-                cellHeight: Math.max(80, (cellWidth) * 0.66)
-                
-                model: libraryGrid.getPhotosForFolder(folder)
-                
-                delegate: ThumbnailTile {}
-            }
-        }
-    }
-}
 
-// Thumbnail tile for single photo in grid
-ThumbnailTile {
-    Rectangle {
-        width: parent.width
-        height: Math.max(80, (parent.width) * 0.66)
-        
-        color: Qt.tint(libraryGrid.theme, Qt.rgba(0.88, 0.89, 0.90, 1))
-        
-        onClicked: {
-            if (contextModel.row >= 0) {
-                backend.select(contextModel.row)
+                background: Rectangle {
+                    radius: library.cornerRadius
+                    color: library.panelColor
+                    border.color: grid.currentIndex === tile.index ? library.accentColor : library.borderColor
+                    border.width: grid.currentIndex === tile.index ? 2 : 1
+                }
+
+                contentItem: ColumnLayout {
+                    spacing: 4
+                    Image {
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        cache: false
+                        source: tile.requestedPath
+                            ? "image://photos/thumb/" + tile.sourceRow + "/" + tile.thumbnailRevision : ""
+                        fillMode: Image.PreserveAspectFit
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        text: tile.photoName
+                        textFormat: Text.PlainText
+                        elide: Text.ElideMiddle
+                    }
+                }
             }
         }
     }
