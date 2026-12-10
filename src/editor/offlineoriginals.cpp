@@ -15,6 +15,7 @@
 #include "fingerprintcache.h"
 #include "imaging/photo_io.h"
 #include "importcopy.h"
+#include "metadatacontroller.h"
 #include "offlinepreview.h"
 #include "originalcheck.h"
 #include "photolibrary.h"
@@ -120,6 +121,8 @@ void OfflineOriginals::loadSelectedPreview() {
             m_originalPreview = preview.image;
             watchSelectedSource();
             m_thumbnails.offer(path, preview.image);
+            if (!preview.missing)
+                emit originalLoaded(index);
             emit sourceUpdated();
         }
         loadSelectedPreview();
@@ -170,6 +173,8 @@ void OfflineOriginals::acceptChangedSource() {
     struct Accepted {
         QString error;
         QImage preview;
+        SourceMetadataRecord source;
+        bool sourceSaved = false;
     };
     auto *watcher = new QFutureWatcher<Accepted>(this);
     auto eventLock = std::make_shared<QEventLoopLocker>();
@@ -182,6 +187,13 @@ void OfflineOriginals::acceptChangedSource() {
             m_thumbnails.remove(selected.path);
             selected.missing = false;
             selected.changed = false;
+            selected.source = result.source;
+            if (!result.sourceSaved) {
+                // Saved with the next catalog save instead.
+                MetadataParts parts;
+                parts.source = true;
+                m_catalog.enqueuePhoto(selected, parts);
+            }
             m_originalPreview = result.preview;
             // Replace a thumbnail already on screen with the accepted file's.
             m_thumbnails.offer(selected.path, result.preview);
@@ -197,14 +209,17 @@ void OfflineOriginals::acceptChangedSource() {
         source.stat();
         const QImage image = readPhoto(photo.path);
         if (image.isNull() || image.size() != photo.size)
-            return Accepted{tr("The changed file could not be read or no longer matches this photo's size."), {}};
+            return Accepted{tr("The changed file could not be read or no longer matches this photo's size."), {}, {}, false};
         const auto fingerprint = fingerprintFile(source, [] { return false; });
         if (fingerprint.digest.isEmpty() || !sameFileVersion(source, QFileInfo(photo.path)))
-            return Accepted{tr("The replacement could not be read or changed during verification."), {}};
+            return Accepted{tr("The replacement could not be read or changed during verification."), {}, {}, false};
         saveVerifiedOriginal(catalog, photo.id, fingerprint, image);
         if (readOfflinePreview(catalog, photo.id).fingerprint != fingerprint.digest)
-            return Accepted{tr("The changed file could not be recorded. Try again."), {}};
-        return Accepted{{}, resizedPreview(image, previewBounds)};
+            return Accepted{tr("The changed file could not be recorded. Try again."), {}, {}, false};
+        // A new fingerprint means new bytes: read the source metadata again, even after a failed read.
+        const auto metadata = readSourceRecord(photo.path);
+        const bool saved = saveSourceMetadata(catalog, photo.id, metadata).isEmpty();
+        return Accepted{{}, resizedPreview(image, previewBounds), metadata, saved};
     }));
 }
 

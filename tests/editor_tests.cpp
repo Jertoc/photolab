@@ -1,4 +1,4 @@
-// The editor backend: library filters, import and copy import, offline originals, thumbnails, and undo.
+// The editor backend: library filters, photo metadata, import and copy import, offline originals, thumbnails, and undo.
 #include <QScopeGuard>
 #include <QColorSpace>
 #include <QDir>
@@ -39,6 +39,7 @@
 #include "editor/fingerprintcache.h"
 #include "editor/importcontroller.h"
 #include "editor/importcopy.h"
+#include "editor/metadatacontroller.h"
 #include "editor/offlineoriginals.h"
 #include "editor/offlinepreview.h"
 #include "editor/originalcheck.h"
@@ -295,6 +296,63 @@ struct OriginalsFixture {
         return std::exchange(events, {});
     }
 };
+
+// An OriginalsFixture with a MetadataController wired as Backend wires it, counting metadataChanged.
+struct MetadataFixture : OriginalsFixture {
+    MetadataController metadata{library, session};
+    int changes = 0;
+    mutable int snapshots = 0;
+
+    MetadataFixture() {
+        QObject::connect(&originals, &OfflineOriginals::originalLoaded, &metadata, &MetadataController::originalLoaded);
+        QObject::connect(&metadata, &MetadataController::metadataChanged, [this] { ++changes; });
+    }
+    // Waits for the source read and the catalog save in progress.
+    bool settle() {
+        return QTest::qWaitFor([this] { return !metadata.reading() && !session.saving() && !originals.loading(); });
+    }
+    // The catalog file's contents now, read from a snapshot since the session holds its lock.
+    CatalogContents contents() const {
+        const QString snapshot = dir.filePath(QString("snapshot-%1.sqlite3").arg(++snapshots));
+        const QString error = backupCatalog(catalog(), snapshot);
+        if (!error.isEmpty())
+            return {{}, {}, {}, error, {}};
+        return loadCatalog(snapshot);
+    }
+    // The photo's row as the catalog file holds it now.
+    CatalogPhoto stored(const QString &id) const {
+        for (const auto &photo : contents().photos) {
+            if (photo.id == id)
+                return photo;
+        }
+        return {};
+    }
+};
+
+// Counts source reads and answers them from a function, until it goes out of scope.
+struct SourceReader {
+    std::shared_ptr<std::atomic<int>> reads = std::make_shared<std::atomic<int>>(0);
+    explicit SourceReader(std::function<SourceMetadataRecord(const QString &)> answer) {
+        metadata_controller_testing::setSourceReader([reads = reads, answer](const QString &path) {
+            ++*reads;
+            return answer(path);
+        });
+    }
+    ~SourceReader() { metadata_controller_testing::setSourceReader({}); }
+};
+
+SourceMetadataRecord cameraRecord(const QString &make) {
+    SourceMetadataRecord record;
+    record.readOk = true;
+    record.make = make;
+    record.model = make + " One";
+    record.capturedAt = "2024-06-15T14:30:45";
+    record.fNumber = 2.8;
+    record.exposureSeconds = 0.004;
+    record.gpsLatitude = 55.676098;
+    record.gpsLongitude = 12.568337;
+    return record;
+}
 
 // An OriginalsFixture with an EditSession wired as Backend wires it. Its signals, and each catalog save
 // it starts, are logged in edits.
@@ -2002,6 +2060,177 @@ private slots:
         QCOMPARE(f.originals.originalPreview().pixelColor(0, 0), QColor(Qt::cyan));
         QCOMPARE(f.events.count("updated"), 1);
         QCOMPARE(f.events.last(), "updated");
+    }
+
+    void metadataControllerEditsPersistAndReload() {
+        SourceReader reader([](const QString &) { return cameraRecord("Nikon"); });
+        MetadataFixture f;
+        QVERIFY(!f.metadata.setField("title", "Nothing selected"));
+        const auto path = f.image("a.png", Qt::cyan);
+        QVERIFY(f.open({path}));
+        QVERIFY(f.show(0) && f.settle());
+        f.changes = 0;
+
+        // Trimmed, one line for the title, several for the caption.
+        QVERIFY(f.metadata.setField("title", "  Harbour\nat dawn  "));
+        QVERIFY(f.metadata.setField("caption", " First line\r\nSecond line \n"));
+        QVERIFY(f.metadata.setField("creator", "Ada"));
+        QVERIFY(f.metadata.setField("copyright", "\u00a9 2024 Ada"));
+        QVERIFY(f.metadata.setField("captureOverride", "2024-06-15 14:30"));
+        QCOMPARE(f.changes, 5);
+        // An unchanged value is accepted without a change; an unknown field or a bad time is refused.
+        QVERIFY(f.metadata.setField("creator", " Ada "));
+        QVERIFY(!f.metadata.setField("lens", "50 mm"));
+        QVERIFY(!f.metadata.setField("captureOverride", "2024-02-30T10:00:00"));
+        QVERIFY(!f.metadata.setField("captureOverride", "2024-06-15T10:00:00+15:00"));
+        QCOMPARE(f.changes, 5);
+
+        const auto shown = f.metadata.metadata();
+        QCOMPARE(shown.value("title").toString(), QString("Harbour at dawn"));
+        QCOMPARE(shown.value("caption").toString(), QString("First line\nSecond line"));
+        QCOMPARE(shown.value("captureOverride").toString(), QString("2024-06-15T14:30:00"));
+        // Metadata edits stay out of the adjustment undo history.
+        QCOMPARE(f.library.photo(0).history.size(), 1);
+
+        QVERIFY(f.settle());
+        QVERIFY(f.session.saveError().isEmpty());
+        const auto stored = f.stored("a");
+        QVERIFY(stored.metadata);
+        QCOMPARE(stored.metadata->title, QString("Harbour at dawn"));
+        QCOMPARE(stored.metadata->copyright, QString("\u00a9 2024 Ada"));
+        QCOMPARE(stored.metadata->captureOverride, QString("2024-06-15T14:30:00"));
+
+        // A reloaded catalog shows the same values.
+        f.library.replaceFromCatalog(f.contents());
+        QCOMPARE(f.metadata.metadata(), shown);
+
+        // Clearing a field stores it empty.
+        QVERIFY(f.metadata.setField("captureOverride", ""));
+        QVERIFY(f.settle());
+        QCOMPARE(f.stored("a").metadata->captureOverride, QString());
+    }
+
+    void metadataControllerLimitsFieldLengths() {
+        QCOMPARE(MetadataController::cleanedValue("title", QString(300, 'x'))->size(), MetadataController::MaxLineLength);
+        QCOMPARE(MetadataController::cleanedValue("caption", QString(2500, 'x'))->size(), MetadataController::MaxCaptionLength);
+        QCOMPARE(*MetadataController::cleanedValue("creator", QString(MetadataController::MaxLineLength, 'y')),
+                 QString(MetadataController::MaxLineLength, 'y'));
+        // A cut never splits a surrogate pair, and the result is trimmed again.
+        const QString emoji = QString::fromUtf8("\xF0\x9F\x98\x80");
+        QCOMPARE(*MetadataController::cleanedValue("title", QString(255, 'x') + emoji), QString(255, 'x'));
+        QCOMPARE(*MetadataController::cleanedValue("title", QString(250, 'x') + QString(10, ' ') + "z"), QString(250, 'x'));
+        QCOMPARE(*MetadataController::cleanedValue("captureOverride", " 2024-06-15T14:30:45.5Z "),
+                 QString("2024-06-15T14:30:45.5Z"));
+        QCOMPARE(*MetadataController::cleanedValue("captureOverride", "2024-06-15 14:30+02:00"),
+                 QString("2024-06-15T14:30:00+02:00"));
+        QVERIFY(!MetadataController::cleanedValue("captureOverride", "15/06/2024"));
+    }
+
+    void metadataControllerReadsAMissingSourceOnceAndAgainForANewFingerprint() {
+        fingerprint_testing::setSettleSeconds(0);
+        const auto restore = qScopeGuard([] { fingerprint_testing::setSettleSeconds(2); });
+        auto readable = std::make_shared<std::atomic_bool>(false);
+        SourceReader reader([readable](const QString &) {
+            return readable->load() ? cameraRecord("Canon") : SourceMetadataRecord{};
+        });
+        MetadataFixture f;
+        const auto path = f.image("a.png", Qt::cyan);
+        QVERIFY(f.open({path}));
+        QVERIFY(!f.library.photo(0).source);
+
+        // The original loads, so its missing source is read on a worker and saved, failure and all.
+        QVERIFY(f.show(0) && f.settle());
+        QCOMPARE(reader.reads->load(), 1);
+        QCOMPARE(f.changes, 1);
+        QVERIFY(f.library.photo(0).source && !f.library.photo(0).source->readOk);
+        QVERIFY(f.stored("a").source && !f.stored("a").source->readOk);
+        QVERIFY(f.metadata.sourceMetadata().value("cached").toBool());
+        QVERIFY(!f.metadata.sourceMetadata().value("readOk").toBool());
+
+        // Reopened and loaded again, the failed read isn't retried.
+        f.library.replaceFromCatalog(f.contents());
+        f.library.setSelected(-1);
+        readable->store(true);
+        QVERIFY(f.show(0) && f.settle());
+        QVERIFY(f.originals.sourceReady());
+        QCOMPARE(reader.reads->load(), 1);
+
+        // Another app rewrites the file; accepting it records a new fingerprint and reads it again.
+        QVERIFY(OriginalsFixture::rewrite(path, Qt::magenta));
+        f.library.setSelected(-1);
+        QVERIFY(f.show(0));
+        QVERIFY(f.originals.sourceChanged());
+        f.originals.acceptChangedSource();
+        f.finish();
+        QVERIFY(f.settle());
+        QVERIFY(f.originals.sourceReady());
+        QCOMPARE(reader.reads->load(), 2);
+        QVERIFY(f.library.photo(0).source == cameraRecord("Canon"));
+        QVERIFY(f.stored("a").source == cameraRecord("Canon"));
+
+        // Shown without coordinates, which only sourceLocation gives.
+        const auto source = f.metadata.sourceMetadata();
+        QCOMPARE(source.value("camera").toString(), QString("Canon One"));
+        QCOMPARE(source.value("capturedAt").toString(), QString("2024-06-15 14:30:45"));
+        QCOMPARE(source.value("utcOffset").toString(), QString());
+        QCOMPARE(source.value("aperture").toString(), QString("f/2.8"));
+        QCOMPARE(source.value("shutter").toString(), QString("1/250 s"));
+        QVERIFY(source.value("hasLocation").toBool());
+        for (const auto &value : source) {
+            QVERIFY(!value.toString().contains("55.67"));
+            QVERIFY(!value.toString().contains("12.56"));
+        }
+        QCOMPARE(f.metadata.sourceLocation().value("text").toString(), QString("55.676098, 12.568337"));
+    }
+
+    void metadataControllerDiscardsStaleReads() {
+        struct Hold {
+            QSemaphore entered;
+            QSemaphore release;
+        };
+        const auto hold = std::make_shared<Hold>();
+        SourceReader reader([hold](const QString &) {
+            hold->entered.release();
+            hold->release.acquire();
+            return cameraRecord("Leica");
+        });
+        const auto cleanup = qScopeGuard([hold] { hold->release.release(100); });
+        MetadataFixture f;
+        const auto a = f.image("a.png", Qt::cyan);
+        const auto b = f.image("b.png", Qt::red);
+        QVERIFY(f.open({a, b}));
+
+        // The catalog is replaced while the read runs: a new generation, so the result is dropped.
+        QVERIFY(f.show(0));
+        QVERIFY(hold->entered.tryAcquire(1, 5000));
+        f.library.replaceFromCatalog(f.contents());
+        hold->release.release();
+        QVERIFY(f.settle());
+        QVERIFY(!f.library.photo(0).source);
+        QVERIFY(!f.stored("a").source);
+
+        // The photo's path changes while the read runs, as a relink does: dropped too.
+        f.library.setSelected(-1);
+        QVERIFY(f.show(1));
+        QVERIFY(hold->entered.tryAcquire(1, 5000));
+        f.library.photo(1).path = a;
+        hold->release.release();
+        QVERIFY(f.settle());
+        QVERIFY(!f.library.photo(1).source);
+        QVERIFY(!f.stored("b").source);
+        QCOMPARE(f.changes, 0);
+
+        // A current read is kept.
+        f.library.photo(1).path = b;
+        f.library.setSelected(-1);
+        QVERIFY(f.show(1));
+        QVERIFY(hold->entered.tryAcquire(1, 5000));
+        hold->release.release();
+        QVERIFY(f.settle());
+        QVERIFY(f.library.photo(1).source == cameraRecord("Leica"));
+        QVERIFY(f.stored("b").source == cameraRecord("Leica"));
+        QCOMPARE(f.changes, 1);
+        QCOMPARE(reader.reads->load(), 3);
     }
 
     void editSessionTruncatesRedoOnANewEdit() {

@@ -1,0 +1,239 @@
+#include "metadatacontroller.h"
+
+#include <QEventLoopLocker>
+#include <QFileInfo>
+#include <QFutureWatcher>
+#include <QMutex>
+#include <QRegularExpression>
+#include <QtConcurrentRun>
+#include <cmath>
+#include <memory>
+#include <utility>
+
+#include "catalogsession.h"
+#include "importcopy.h"
+#include "metadata/metadata.h"
+#include "photolibrary.h"
+
+namespace {
+QMutex readerMutex;
+std::function<SourceMetadataRecord(const QString &)> testReader;
+
+// "1/250 s" when the time is within 1% of a whole-number fraction of a second, otherwise
+// decimal seconds ("0.6 s", "2 s"), as `photolab check` prints it.
+QString exposureText(double seconds) {
+    if (seconds < 1) {
+        const double reciprocal = 1 / seconds;
+        const double nearest = std::round(reciprocal);
+        if (nearest >= 2 && std::abs(reciprocal - nearest) <= 0.01 * reciprocal)
+            return QString("1/%1 s").arg(qint64(nearest));
+    }
+    return QString::number(seconds, 'g', 4) + " s";
+}
+
+QString utcOffsetText(int minutes) {
+    return QString::asprintf("%c%02d:%02d", minutes < 0 ? '-' : '+', std::abs(minutes) / 60, std::abs(minutes) % 60);
+}
+
+// Drops a high surrogate left at the end by a cut, so a character is never split.
+QString limited(QString text, int length) {
+    if (text.size() > length) {
+        text.truncate(length);
+        if (!text.isEmpty() && text.back().isHighSurrogate())
+            text.chop(1);
+    }
+    return text.trimmed();
+}
+} // namespace
+
+namespace metadata_controller_testing {
+void setSourceReader(std::function<SourceMetadataRecord(const QString &)> reader) {
+    QMutexLocker lock(&readerMutex);
+    testReader = std::move(reader);
+}
+}
+
+SourceMetadataRecord readSourceRecord(const QString &path) {
+    std::function<SourceMetadataRecord(const QString &)> reader;
+    {
+        QMutexLocker lock(&readerMutex);
+        reader = testReader;
+    }
+    if (reader)
+        return reader(path);
+    const SourceMetadata metadata = readSourceMetadata(path);
+    SourceMetadataRecord record;
+    record.readOk = metadata.readOk;
+    if (!metadata.readOk)
+        return record;
+    record.capturedAt = metadata.capturedAt;
+    record.utcOffsetMinutes = metadata.utcOffsetMinutes;
+    record.make = metadata.make;
+    record.model = metadata.model;
+    record.lens = metadata.lens;
+    record.focalLengthMm = metadata.focalLengthMm;
+    record.fNumber = metadata.fNumber;
+    record.exposureSeconds = metadata.exposureSeconds;
+    record.iso = metadata.iso;
+    record.gpsLatitude = metadata.gpsLatitude;
+    record.gpsLongitude = metadata.gpsLongitude;
+    return record;
+}
+
+MetadataController::MetadataController(PhotoLibrary &library, CatalogSession &catalog)
+    : m_library(library), m_catalog(catalog) {}
+
+QVariantMap MetadataController::metadata() const {
+    if (m_library.selected() < 0)
+        return {};
+    const auto &metadata = m_library.selectedPhoto().metadata;
+    return {{"title", metadata.title}, {"caption", metadata.caption}, {"creator", metadata.creator},
+            {"copyright", metadata.copyright}, {"captureOverride", metadata.captureOverride},
+            {"keywords", metadata.keywords}};
+}
+
+QVariantMap MetadataController::sourceMetadata() const {
+    if (m_library.selected() < 0 || !m_library.selectedPhoto().source)
+        return {{"cached", false}};
+    const auto &source = *m_library.selectedPhoto().source;
+    QString camera = source.model;
+    // Many cameras repeat the make in the model ("Canon" and "Canon EOS R5").
+    if (!source.make.isEmpty() && !camera.startsWith(source.make, Qt::CaseInsensitive))
+        camera = QStringList{source.make, camera}.join(' ').trimmed();
+    QString captured = source.capturedAt;
+    captured.replace('T', ' ');
+    return {{"cached", true},
+            {"readOk", source.readOk},
+            {"capturedAt", captured},
+            {"utcOffset", source.utcOffsetMinutes ? utcOffsetText(*source.utcOffsetMinutes) : QString()},
+            {"camera", camera},
+            {"lens", source.lens},
+            {"focalLength", source.focalLengthMm ? QString::number(*source.focalLengthMm, 'g', 4) + " mm" : QString()},
+            {"aperture", source.fNumber ? "f/" + QString::number(*source.fNumber, 'g', 3) : QString()},
+            {"shutter", source.exposureSeconds ? exposureText(*source.exposureSeconds) : QString()},
+            {"iso", source.iso ? QString::number(*source.iso) : QString()},
+            {"hasLocation", source.gpsLatitude.has_value() && source.gpsLongitude.has_value()}};
+}
+
+QVariantMap MetadataController::sourceLocation() const {
+    if (m_library.selected() < 0 || !m_library.selectedPhoto().source)
+        return {};
+    const auto &source = *m_library.selectedPhoto().source;
+    if (!source.gpsLatitude || !source.gpsLongitude)
+        return {};
+    return {{"latitude", *source.gpsLatitude}, {"longitude", *source.gpsLongitude},
+            {"text", QString("%1, %2").arg(QString::number(*source.gpsLatitude, 'f', 6),
+                                           QString::number(*source.gpsLongitude, 'f', 6))}};
+}
+
+std::optional<QString> MetadataController::cleanedValue(const QString &field, const QString &value) {
+    if (field == "caption") {
+        QString text = value;
+        text.replace("\r\n", "\n").replace('\r', '\n');
+        return limited(text.trimmed(), MaxCaptionLength);
+    }
+    if (field == "title" || field == "creator" || field == "copyright") {
+        QString text = value;
+        // One line: line breaks and other control characters become spaces.
+        for (auto &c : text) {
+            if (c.category() == QChar::Other_Control)
+                c = ' ';
+        }
+        return limited(text.trimmed(), MaxLineLength);
+    }
+    if (field == "captureOverride") {
+        QString text = value.trimmed();
+        if (text.isEmpty())
+            return text;
+        // Accept a space for the "T", and minutes without seconds: "2024-06-15 14:30".
+        static const QRegularExpression date(QStringLiteral("^(\\d{4}-\\d{2}-\\d{2})[ T](\\d{2}:\\d{2})(.*)$"));
+        static const QRegularExpression seconds(QStringLiteral("^:\\d{2}"));
+        if (const auto match = date.match(text); match.hasMatch()) {
+            const QString rest = match.captured(3);
+            text = match.captured(1) + 'T' + match.captured(2) + (seconds.match(rest).hasMatch() ? "" : ":00") + rest;
+        }
+        if (!isValidCaptureOverride(text))
+            return std::nullopt;
+        return text;
+    }
+    return std::nullopt;
+}
+
+bool MetadataController::setField(const QString &field, const QString &value) {
+    if (m_library.selected() < 0 || !m_catalog.writable())
+        return false;
+    const auto cleaned = cleanedValue(field, value);
+    if (!cleaned)
+        return false;
+    auto &photo = m_library.selectedPhoto();
+    PhotoMetadata metadata = photo.metadata;
+    QString &target = field == "title"     ? metadata.title
+                      : field == "caption" ? metadata.caption
+                      : field == "creator" ? metadata.creator
+                      : field == "copyright" ? metadata.copyright
+                                             : metadata.captureOverride;
+    if (target == *cleaned)
+        return true;
+    target = *cleaned;
+    photo.metadata = metadata;
+    MetadataParts parts;
+    parts.edited = true;
+    m_catalog.enqueuePhoto(photo, parts);
+    m_catalog.queueSave();
+    emit metadataChanged();
+    return true;
+}
+
+void MetadataController::originalLoaded(int row) {
+    if (!m_library.contains(row) || m_library.photo(row).source)
+        return;
+    const auto &photo = m_library.photo(row);
+    const Request request{m_library.generation(), row, photo.id, photo.path};
+    if (m_reading)
+        m_pending = request;
+    else
+        startRead(request);
+}
+
+void MetadataController::startRead(const Request &request) {
+    m_reading = true;
+    auto *watcher = new QFutureWatcher<std::optional<SourceMetadataRecord>>(this);
+    auto eventLock = std::make_shared<QEventLoopLocker>();
+    connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, eventLock, request] {
+        const auto record = watcher->result();
+        watcher->deleteLater();
+        m_reading = false;
+        // Drop a result from an earlier catalog, for a moved original, or for a photo whose
+        // record arrived another way meanwhile.
+        if (record && request.generation == m_library.generation() && m_library.contains(request.row)) {
+            auto &photo = m_library.photo(request.row);
+            if (photo.id == request.id && photo.path == request.path && !photo.source) {
+                photo.source = *record;
+                if (m_catalog.locked() && m_catalog.loadError().isEmpty()) {
+                    MetadataParts parts;
+                    parts.source = true;
+                    m_catalog.enqueuePhoto(photo, parts);
+                    // During a transfer it waits for the next save instead.
+                    if (m_catalog.writable())
+                        m_catalog.queueSave();
+                }
+                if (request.row == m_library.selected())
+                    emit metadataChanged();
+            }
+        }
+        if (const auto next = std::exchange(m_pending, std::nullopt)) {
+            if (next->generation == m_library.generation() && m_library.contains(next->row) &&
+                !m_library.photo(next->row).source && m_library.photo(next->row).path == next->path)
+                startRead(*next);
+        }
+    });
+    watcher->setFuture(QtConcurrent::run([path = request.path]() -> std::optional<SourceMetadataRecord> {
+        QFileInfo before(path);
+        before.stat();
+        auto record = readSourceRecord(path);
+        // A file rewritten during the read may no longer be the verified original.
+        if (!sameFileVersion(before, QFileInfo(path)))
+            return std::nullopt;
+        return record;
+    }));
+}

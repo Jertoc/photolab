@@ -22,7 +22,7 @@ Backend::Backend(QObject *parent, qsizetype thumbnailCacheKiB)
                                     m_catalog.queueSave();
                                 }}),
       m_import(m_library, m_catalog), m_originals(m_library, m_catalog, m_thumbnails),
-      m_edit(m_library, m_catalog, m_originals) {
+      m_edit(m_library, m_catalog, m_originals), m_metadata(m_library, m_catalog) {
     m_catalog.setAlbumsProvider([this] { return m_collections.albumList(); });
     m_catalog.setTransferGate([this] { return m_edit.activeControl() < 0; });
     connect(&m_catalog, &CatalogSession::busyChanged, this, &Backend::busyChanged);
@@ -53,6 +53,8 @@ Backend::Backend(QObject *parent, qsizetype thumbnailCacheKiB)
     connect(&m_import, &ImportController::firstPhotoReady, this,
             [this](int row, const QImage &preview) { activatePhoto(row, preview); });
     connect(&m_originals, &OfflineOriginals::sourceUpdated, this, [this] { m_edit.refresh(); });
+    connect(&m_originals, &OfflineOriginals::originalLoaded, &m_metadata, &MetadataController::originalLoaded);
+    connect(&m_metadata, &MetadataController::metadataChanged, this, &Backend::metadataChanged);
     connect(&m_originals, &OfflineOriginals::relinked, this, [this] {
         m_collections.refreshAlbumFilter();
         m_library.rebuildModel();
