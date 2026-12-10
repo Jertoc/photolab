@@ -109,7 +109,7 @@ private slots:
                                    "catalogAvailabilityChanged", "importDuplicatesSkipped",
                                    "importDestinationSelected", "importFolderScanned", "copyImportChanged",
                                    "copyImportFinished", "importSelectionReady", "catalogRestoreSelected",
-                                   "catalogRestored", "statusChanged", "pickerFailed"};
+                                   "catalogRestored", "statusChanged", "pickerFailed", "metadataChanged"};
         QCOMPARE(recorder.signalNames(), expected);
     }
 
@@ -384,6 +384,20 @@ private slots:
         QVERIFY(backend.comparePreviewAvailable(0) && backend.comparePreviewAvailable(1));
         backend.setComparePaths({paths[0]});
         QVERIFY(step("compare-clear", always));
+
+        // Metadata. Import cached cyan.png's source metadata, so selecting it reads nothing and reports
+        // the new photo through changed alone. An edit emits metadataChanged and saves once; repeating it
+        // and an invalid capture time change nothing.
+        backend.select(0);
+        QVERIFY(step("metadata-select", [&] {
+            return backend.sourceReady() && backend.selected() == 0 && !backend.metadataReading();
+        }));
+        QVERIFY(backend.sourceMetadata().value("cached").toBool());
+        QCOMPARE(backend.setMetadataField("title", "  Harbour  "), QString());
+        QCOMPARE(backend.setMetadataField("title", "Harbour"), QString());
+        QCOMPARE(backend.setMetadataField("captureOverride", "yesterday"), QString("invalid"));
+        QVERIFY(step("metadata-edit", always));
+        QCOMPARE(backend.metadata().value("title").toString(), QString("Harbour"));
 
         const QString fixture = QFINDTESTDATA("fixtures/backend_signals.txt");
         if (qEnvironmentVariableIsSet("PHOTOLAB_UPDATE_SIGNAL_FIXTURE")) {

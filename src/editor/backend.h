@@ -5,6 +5,7 @@
 #include "collections.h"
 #include "editsession.h"
 #include "importcontroller.h"
+#include "metadatacontroller.h"
 #include "offlineoriginals.h"
 #include "photolibrary.h"
 #include "thumbnailcache.h"
@@ -53,6 +54,12 @@ class Backend : public QObject {
     Q_PROPERTY(QString catalogRecoveryPath READ catalogRecoveryPath NOTIFY catalogChanged)
     Q_PROPERTY(bool detailReady READ detailReady NOTIFY detailChanged)
     Q_PROPERTY(bool detailFailed READ detailFailed NOTIFY detailChanged)
+    // The selected photo's metadata. metadataChanged reports a change in place (an edit, or a lazily
+    // read source); selecting a photo, loading a catalog, or accepting a changed original emits
+    // changed instead, so QML reads these in bindings that also depend on selected.
+    Q_PROPERTY(QVariantMap metadata READ metadata NOTIFY metadataChanged)
+    // Without coordinates: hasLocation only. sourceLocation() gives them when the user asks.
+    Q_PROPERTY(QVariantMap sourceMetadata READ sourceMetadata NOTIFY metadataChanged)
 public:
     explicit Backend(QObject *parent = nullptr, qsizetype thumbnailCacheKiB = 64 * 1024);
     PhotoListModel *photoModel() const { return m_library.model(); }
@@ -150,6 +157,16 @@ public:
     Q_INVOKABLE void reset();
     Q_INVOKABLE void rotate(bool clockwise);
     Q_INVOKABLE void applyCrop(const QRectF &rect);
+    QVariantMap metadata() const { return m_metadata.metadata(); }
+    QVariantMap sourceMetadata() const { return m_metadata.sourceMetadata(); }
+    Q_INVOKABLE QVariantMap sourceLocation() const { return m_metadata.sourceLocation(); }
+    // Commits title, caption, creator, copyright, or captureOverride of the photo with key photo
+    // (metadata.photo), or of the selected photo. Returns "" when saved, else why it was refused:
+    // "missing", "readOnly", or "invalid".
+    Q_INVOKABLE QString setMetadataField(const QString &field, const QString &value, const QString &photo = {}) {
+        return m_metadata.setField(field, value, photo);
+    }
+    bool metadataReading() const { return m_metadata.reading(); }
 
 signals:
     void changed();
@@ -171,6 +188,7 @@ signals:
     void catalogRestored();
     void statusChanged(int status);
     void pickerFailed(const QString &message);
+    void metadataChanged();
 
 private:
     using Photo = PhotoLibrary::Photo;
@@ -193,6 +211,8 @@ private:
     // The selected photo's preview, history, adjustments, detail and compare renders, and export. The
     // catalog session's transfer gate reads its active control through a callback.
     EditSession m_edit;
+    // The selected photo's editable metadata and the lazily filled source metadata cache.
+    MetadataController m_metadata;
     FilePicker *m_picker = nullptr;
     // Imported once the catalog opened by openCatalog has loaded.
     QList<QUrl> m_initialPhotos;

@@ -22,6 +22,12 @@ public:
         QList<Adjustments> history{Adjustments{}};
         int step = 0;
         Adjustments exported;
+        // The user's title, caption, creator, copyright, capture-time override, and keywords;
+        // empty when the catalog holds none. Edits aren't part of the adjustment history.
+        PhotoMetadata metadata;
+        // The file's own metadata as last read, nullopt until it has been. A failed read is
+        // kept with readOk false, so it isn't retried until the original's fingerprint changes.
+        std::optional<SourceMetadataRecord> source;
         const Adjustments &edits() const { return history[step]; }
     };
 
