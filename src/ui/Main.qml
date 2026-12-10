@@ -477,7 +477,7 @@ ApplicationWindow {
                             visible: backend.sourceMissing
                             wrapMode: Text.Wrap
                             text: backend.sourceChanged
-                                ? qsTr("This file changed since import, for example in another app. Use the changed file to keep editing it, or locate the original.")
+                                ? qsTr("This file changed since import, for example in another app. Use the changed file to keep editing it.")
                                 : backend.offlinePreviewReady
                                 ? qsTr("Showing a cached preview. Locate the original to edit or export at full resolution.")
                                 : qsTr("The original is unavailable. Restore it to its saved location to edit or export.")
