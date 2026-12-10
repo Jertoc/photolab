@@ -1,5 +1,7 @@
 #pragma once
 
+#include "catalog.h"
+
 #include <QAbstractListModel>
 #include <QHash>
 #include <QStringList>
@@ -15,12 +17,13 @@ public:
     QVariant data(const QModelIndex &index, int role) const override;
     QHash<int, QByteArray> roleNames() const override;
 
-    enum Role { NameRole = Qt::UserRole + 1, PathRole, FolderRole, SourceRowRole };
+    enum Role { NameRole = Qt::UserRole + 1, PathRole, FolderRole, SourceRowRole, RatingRole, FlagRole, ColorLabelRole };
     static int folderRole() { return FolderRole; }
     QStringList folders() const;
     int rowForPath(const QString &path) const;
     void append(const QStringList &paths);
-    void replace(const QStringList &paths);
+    void replace(const QStringList &paths, const QList<Culling> &culling = {});
+    void setCulling(int row, const Culling &culling);
 
 signals:
     void foldersChanged();
@@ -29,6 +32,7 @@ private:
     void addPaths(const QStringList &paths);
 
     QStringList m_paths;
+    QList<Culling> m_culling;
     QHash<QString, int> m_rows;
     QSet<QString> m_folders;
 };
@@ -44,6 +48,7 @@ public:
     QString folder() const { return m_folder; }
     void setFolder(const QString &folder);
     void setAlbumPaths(bool active, const QStringList &paths);
+    Q_INVOKABLE void setLibraryFilter(const QString &search, int minimumRating, int flag, int label, int order);
     Q_INVOKABLE int rowForPath(const QString &path) const;
     Q_INVOKABLE QString pathAt(int row) const;
     Q_INVOKABLE int sourceRowForPath(const QString &path) const;
@@ -61,4 +66,10 @@ private:
     bool m_albumActive = false;
     QHash<QString, qsizetype> m_albumRanks;
     QString m_folder;
+    QString m_search;
+    int m_minimumRating = 0;
+    int m_flag = 2;
+    int m_label = -1;
+    enum SortOrder { LibraryOrder, NewestFirst, NameAscending, RatingDescending };
+    SortOrder m_order = LibraryOrder;
 };

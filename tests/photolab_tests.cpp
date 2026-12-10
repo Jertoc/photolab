@@ -323,6 +323,44 @@ private slots:
         QCOMPARE(QImage(input).pixelColor(0, 0), before);
     }
 
+    void filtersAndSortsLibraryMetadata() {
+        const QString zebra = "/photos/coast/Zebra.jpg";
+        const QString alpha = "/photos/coast/alpha.jpg";
+        const QString beta = "/photos/forest/Beta.jpg";
+        PhotoListModel photos;
+        photos.replace({zebra, alpha, beta}, {{4, 1, 3}, {2, -1, 3}, {5, 1, 0}});
+        LibraryPhotoModel library(photos);
+
+        library.setLibraryFilter("  .JPG ", 0, 2, -1, 2);
+        QCOMPARE(library.rowCount(), 3);
+        QCOMPARE(library.pathAt(0), alpha);
+        QCOMPARE(library.pathAt(1), beta);
+        QCOMPARE(library.sourceRowForPath(library.pathAt(0)), 1);
+
+        library.setFolder("/photos/coast");
+        library.setLibraryFilter("", 3, 1, 3, 3);
+        QCOMPARE(library.rowCount(), 1);
+        QCOMPARE(library.pathAt(0), zebra);
+        photos.setCulling(1, {5, 1, 3});
+        QCOMPARE(library.rowCount(), 2);
+        QCOMPARE(library.pathAt(0), alpha);
+        photos.setCulling(0, {4, -1, 3});
+        QCOMPARE(library.rowCount(), 1);
+
+        library.setFolder({});
+        library.setAlbumPaths(true, {zebra, alpha});
+        library.setLibraryFilter("", 0, 2, -1, 0);
+        QCOMPARE(library.rowCount(), 2);
+        QCOMPARE(library.pathAt(0), zebra);
+        library.setLibraryFilter("", 0, 2, -1, 1);
+        QCOMPARE(library.pathAt(0), alpha);
+        library.setLibraryFilter("beta", 0, 2, -1, 1);
+        QCOMPARE(library.rowCount(), 0);
+        library.setAlbumPaths(false, {});
+        QCOMPARE(library.rowCount(), 1);
+        QCOMPARE(library.pathAt(0), beta);
+    }
+
     void filtersLargeLibraryByFullFolderPath() {
         PhotoListModel photos;
         LibraryPhotoModel library(photos);
@@ -1703,6 +1741,33 @@ private slots:
         QTRY_COMPARE(grid->property("count").toInt(), 1);
         QCOMPARE(backend.libraryModel()->pathAt(0), photo);
         QVERIFY(QFileInfo::exists(photo));
+
+        auto *search = item(window->contentItem(), "librarySearch");
+        QVERIFY(search);
+        search->forceActiveFocus();
+        QTRY_VERIFY(search->hasActiveFocus());
+        QTest::keyClick(window, Qt::Key_Q);
+        QTRY_COMPARE(search->property("text").toString(), QString("q"));
+        QVERIFY(window->isVisible());
+        QTRY_COMPARE(grid->property("count").toInt(), 0);
+        QTest::keyClick(window, Qt::Key_Backspace);
+        QTRY_VERIFY(search->property("text").toString().isEmpty());
+        QTRY_COMPARE(grid->property("count").toInt(), 1);
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(grid->hasActiveFocus());
+
+        auto *filterToggle = item(window->contentItem(), "libraryFilterToggle");
+        auto *ratingFilter = item(window->contentItem(), "libraryRatingFilter");
+        QVERIFY(filterToggle && ratingFilter);
+        QTest::keyClick(window, Qt::Key_4);
+        QVERIFY(QMetaObject::invokeMethod(filterToggle, "click"));
+        QTRY_VERIFY(ratingFilter->isVisible());
+        ratingFilter->setProperty("currentIndex", 5);
+        QVERIFY(QMetaObject::invokeMethod(ratingFilter, "activated", Q_ARG(int, 5)));
+        QTRY_COMPARE(grid->property("count").toInt(), 0);
+        ratingFilter->setProperty("currentIndex", 4);
+        QVERIFY(QMetaObject::invokeMethod(ratingFilter, "activated", Q_ARG(int, 4)));
+        QTRY_COMPARE(grid->property("count").toInt(), 1);
         QTRY_VERIFY(backend.canBackupCatalog());
     }
 

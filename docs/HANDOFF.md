@@ -63,9 +63,13 @@ The compare and survey slice starts from merged main at `d8f9f8b`. Mark photos i
 
 The first issue #8 slice starts from merged main at `c795f5b`. The approved catalog v5 migration adds ordered albums and memberships keyed by photo ID. The library can create and browse albums, add an existing photo to multiple albums, and remove a membership. Press B on a focused tile to toggle its Quick Collection membership. Album data travels through restart, backup, restore, and relinking. All 46 offscreen checks and the focused Wayland album test passed. The albums slice uses temporary catalogs for verification and leaves the installed app on issue #7.
 
+## Issue #8 library search and sorting
+
+The library controls start from merged main at `64073d1`. Filename search and minimum rating, flag, and color filters compose with the active folder or album. Sorting supports library order, newest import, filename, and highest rating. These controls last for the current session, and culling changes update them immediately. This slice keeps catalog v5. All 47 offscreen checks and the focused Wayland library test passed.
+
 ## Unfinished work and known issues
 
-- **Next task:** Finish PR delivery for the manual albums slice of issue #8, then continue with stacks and smart collections. Issue #7 closed when PR #62 merged. Watch folders and editable offline previews remain later roadmap work.
+- **Next task:** Finish PR delivery for library search and sorting. Issue #8 still needs stacks and saved smart collection rules. Watch folders and editable offline previews remain later roadmap work.
 - **Catalog limitations:** Undo history is session-local. Backups contain catalog data and edit recipes. Offline previews rebuild from online originals and may be evicted. A second GUI process cannot take the same catalog lock. Photo Lab does not yet forward file-open requests to the first window.
 - **Performance and fidelity risks:** Thumbnail work can decode entire source files, and some preview rendering runs on the UI thread. The current renderer works in 8-bit sRGB. Profile performance before redesigning the preview scheduler, and get approval before changing recipe compatibility or color behavior. [Full feature backlog](roadmap.md)
 
