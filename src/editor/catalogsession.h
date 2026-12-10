@@ -1,0 +1,106 @@
+#pragma once
+
+#include "catalog.h"
+
+#include <QList>
+#include <QObject>
+#include <QString>
+#include <QUrl>
+#include <functional>
+#include <memory>
+
+class PhotoLibrary;
+
+// The open catalog file: its path, process lock, load and save errors, the busy flag, the queue of
+// photo and album changes waiting to be saved, and backup and restore transfers. One save runs at a
+// time; changes queued meanwhile go into a single follow-up save. A failed save keeps its changes
+// until retrySave. A catalog that failed to load stays locked so it can be restored, but is never
+// written. Loading and restoring hand the catalog's contents to the owner through loaded and
+// restored, which applies them to the library.
+class CatalogSession : public QObject {
+    Q_OBJECT
+public:
+    explicit CatalogSession(const PhotoLibrary &library);
+
+    QString path() const { return m_path; }
+    bool enabled() const { return !m_path.isEmpty(); }
+    // Whether this process holds the catalog's lock.
+    bool locked() const { return bool(m_lock); }
+    // Workers capture this, so the lock outlives their database connections.
+    std::shared_ptr<QLockFile> lock() const { return m_lock; }
+    bool busy() const { return m_busy; }
+    bool saving() const { return m_saving; }
+    QString loadError() const { return m_loadError; }
+    QString saveError() const { return m_saveError; }
+    bool transfer() const { return m_transfer; }
+    QString transferError() const { return m_transferError; }
+    QString recoveryPath() const { return m_recoveryPath; }
+    // Whether photo and album changes may be written now.
+    bool writable() const;
+    bool canRestore() const;
+    bool canBackup() const;
+
+    // Supplies the albums to write when a save starts after markAlbumsDirty.
+    void setAlbumsProvider(std::function<QList<CatalogAlbum>()> albums) { m_albums = std::move(albums); }
+    // Whether a backup or restore may start now, besides the session's own state.
+    void setTransferGate(std::function<bool()> gate) { m_transferGate = std::move(gate); }
+
+    // Emits busyChanged, then catalogAvailabilityChanged.
+    void setBusy(bool busy);
+    // Loads the catalog at path once. On success emits loaded with busy still set; the owner
+    // applies the contents and clears busy.
+    void open(const QString &path);
+
+    // Adds a photo to the next save without starting it.
+    void enqueue(const CatalogPhoto &photo) { m_pendingChanges.append(photo); }
+    // Writes the albums with the next save.
+    void markAlbumsDirty() { m_albumsDirty = true; }
+    // Drops an album write that is no longer wanted, after a new catalog's albums were applied.
+    void clearAlbumsDirty() { m_albumsDirty = false; }
+    // Asks for a save, starting it unless one is running or a failed save awaits retrySave.
+    void queueSave();
+    void retrySave();
+
+    // Marks a transfer as running and sets busy.
+    void beginTransfer();
+    // Records the transfer's result, clears busy, emits statusChanged(successStatus) on success,
+    // then transferFinished.
+    void finishTransfer(const QString &error, int successStatus);
+    // Shows error as a transfer error without running a transfer.
+    void setTransferError(const QString &error);
+
+    void createBackup(const QUrl &url);
+    void restoreBackup(const QUrl &url);
+
+signals:
+    void catalogChanged();
+    void catalogAvailabilityChanged();
+    void busyChanged();
+    void statusChanged(int status);
+    void catalogRestored();
+    // The catalog opened by open, still busy.
+    void loaded(const CatalogContents &catalog);
+    // A restored catalog to apply, before catalogRestored.
+    void restored(const CatalogContents &catalog);
+    // Any transfer ended, after its status.
+    void transferFinished();
+
+private:
+    void startSave();
+
+    const PhotoLibrary &m_library;
+    std::function<QList<CatalogAlbum>()> m_albums;
+    std::function<bool()> m_transferGate;
+    QString m_path;
+    std::shared_ptr<QLockFile> m_lock;
+    QString m_loadError;
+    QString m_saveError;
+    bool m_busy = false;
+    QList<CatalogPhoto> m_pendingChanges;
+    bool m_albumsDirty = false;
+    bool m_saving = false;
+    bool m_saveRequested = false;
+    bool m_transfer = false;
+    QString m_transferError;
+    QString m_recoveryPath;
+};
