@@ -48,7 +48,7 @@ Open a new conversation in the Photo Lab workspace and provide the issue link, P
 
 > Review <PR URL> against its base and the approved plan on <issue URL>. Inspect the diff yourself and use the local tests and GitHub check results as evidence. Report findings in severity order with file and line references, note any verification gaps, and give a verdict of Ready or Changes requested. Include the commit SHA you reviewed. Leave implementation changes to the build session.
 
-Record the review on the PR or in the handoff. If changes are requested, fix them, push, and repeat testing and fresh review for the updated commit. Any change in head or base requires a current review before merge.
+Record the review on the PR or in the handoff. If changes are requested, fix them, push, and repeat testing and fresh review for the updated commit. If the PR head or base changes before the merge request, review the current diff again.
 
 ## Merge the reviewed PR
 
@@ -58,7 +58,7 @@ Run this after local verification, a Ready verdict, and resolution of any materi
 bin/finish-pr PR_NUMBER REVIEWED_HEAD_SHA REVIEWED_BASE_SHA --merge
 ```
 
-Omit `--merge` to check without changing the PR. The command uses the installed, authenticated GitHub CLI and `jq`. If tests fail, fix and push the issue branch. If review or GitHub checks report an unexpected head or base, review the current diff again. The command uses the reviewed head as the merge condition and checks the repository's required Photo Lab build result.
+Omit `--merge` to check without changing the PR. The command uses the installed, authenticated GitHub CLI and `jq`. If tests fail, fix and push the issue branch. If review or GitHub checks report an unexpected head or base, review the current diff again. The command checks the repository's Photo Lab build result and passes the reviewed head as GitHub’s merge condition. GitHub applies its branch protections to the base. If main advances after the final check, the command reports the different integration base after merge and requires a fresh review of the resulting commit before continuing.
 
 ## Hand off or checkpoint
 
