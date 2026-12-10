@@ -1,6 +1,7 @@
 #include <QDir>
 #include <QDirIterator>
 #include <QCryptographicHash>
+#include <QDateTime>
 #include <QLockFile>
 #include <QFile>
 #include <QJsonDocument>
@@ -807,7 +808,14 @@ private slots:
         QVERIFY(readOfflinePreview(catalog, "photo").image.isNull());
     }
 
+    void displaysOfflinePreviewAndRelinksVerifiedOriginal_data() {
+        QTest::addColumn<bool>("evictPreview");
+        QTest::newRow("cached-preview") << false;
+        QTest::newRow("evicted-preview") << true;
+    }
+
     void displaysOfflinePreviewAndRelinksVerifiedOriginal() {
+        QFETCH(bool, evictPreview);
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
         const auto catalog = dir.filePath("catalog.sqlite3");
@@ -834,15 +842,37 @@ private slots:
             QCOMPARE(contents.photos.size(), 1);
             id = contents.photos.first().id;
         }
+        if (evictPreview) {
+            const auto fingerprint = readOfflinePreview(catalog, id).fingerprint;
+            QCOMPARE(fingerprint.size(), 32);
+            const QDir cache(catalog + ".previews");
+            const auto records = cache.entryList({"*.preview"}, QDir::Files);
+            QCOMPARE(records.size(), 1);
+            QFile originalRecord(cache.filePath(records.first()));
+            QVERIFY(originalRecord.open(QIODevice::ReadWrite));
+            QVERIFY(originalRecord.setFileTime(QDateTime::currentDateTimeUtc().addDays(-1),
+                                               QFileDevice::FileModificationTime));
+            originalRecord.close();
+            // A sparse record consumes the preview budget without writing 128 MiB.
+            QFile filler(cache.filePath(QString(64, 'a') + ".preview"));
+            QVERIFY(filler.open(QIODevice::WriteOnly | QIODevice::NewOnly));
+            QVERIFY(filler.resize(128 * 1024 * 1024 + 32));
+            filler.close();
+            pruneOfflinePreviews(catalog);
+            const auto pruned = readOfflinePreview(catalog, id);
+            QVERIFY(pruned.image.isNull());
+            QCOMPARE(pruned.fingerprint, fingerprint);
+        }
         QVERIFY(QFile::rename(source, moved));
         QVERIFY(QFile::copy(wrong, source));
         {
             Backend offline;
             offline.openCatalog(catalog);
-            QTRY_VERIFY(offline.offlinePreviewReady() && !offline.busy());
-            QVERIFY(offline.sourceMissing());
+            QTRY_VERIFY(offline.sourceMissing() && !offline.busy());
             QVERIFY(!offline.sourceReady());
-            QCOMPARE(offline.originalPreview().pixelColor(0, 0), QColor(Qt::cyan));
+            QCOMPARE(offline.offlinePreviewReady(), !evictPreview);
+            if (!evictPreview)
+                QCOMPARE(offline.originalPreview().pixelColor(0, 0), QColor(Qt::cyan));
             offline.exportPhoto(QUrl::fromLocalFile(exported));
             QVERIFY(!QFileInfo::exists(exported));
             offline.relinkOriginal(QUrl::fromLocalFile(wrong));
