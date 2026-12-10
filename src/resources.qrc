@@ -10,6 +10,7 @@
         <file alias="PhotoView.qml">ui/PhotoView.qml</file>
         <file alias="SourceBanner.qml">ui/SourceBanner.qml</file>
         <file alias="AdjustmentPanel.qml">ui/AdjustmentPanel.qml</file>
+        <file alias="MetadataPanel.qml">ui/MetadataPanel.qml</file>
         <file alias="Filmstrip.qml">ui/Filmstrip.qml</file>
         <file alias="CatalogErrors.qml">ui/CatalogErrors.qml</file>
         <file alias="OperationStatus.qml">ui/OperationStatus.qml</file>

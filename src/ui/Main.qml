@@ -180,7 +180,7 @@ ApplicationWindow {
         showLibrary: win.showLibrary
         openedFromLibrary: win.openedFromLibrary
         dialogOpen: help.opened || discard.opened
-        editingSearch: library.editingSearch
+        editingSearch: library.editingSearch || adjustmentPanel.editingText
         albumDialogOpen: library.albumDialogOpen
         onToggleLibrary: win.toggleLibrary()
         onImportPhotos: win.importPhotos()
