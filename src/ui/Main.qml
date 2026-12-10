@@ -152,6 +152,10 @@ ApplicationWindow {
         }
     }
     function toggleLibrary() {
+        if (showLibrary && library.reviewing) {
+            library.closeReview()
+            return
+        }
         if (showLibrary)
             library.rememberPosition()
         openedFromLibrary = false
@@ -871,6 +875,7 @@ ApplicationWindow {
             Repeater {
                 model: [
                     [qsTr("Library"), "Ctrl+L"],
+                    [qsTr("Mark a photo for review"), "Space"],
                     [qsTr("Rate in the library"), "0–5"],
                     [qsTr("Pick, reject, or clear flag in the library"), "P / X / U"],
                     [qsTr("Import photos"), "Ctrl+O"], [qsTr("Export photo"), "Ctrl+S"],
