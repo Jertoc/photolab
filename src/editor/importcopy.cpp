@@ -13,6 +13,11 @@ namespace {
 constexpr qsizetype chunkSize = 256 * 1024;
 }
 
+QString importPathKey(const QString &path) {
+    // Reserve aliases on case-insensitive and Unicode-normalizing storage, even when offline.
+    return path.toCaseFolded().normalized(QString::NormalizationForm_D);
+}
+
 bool sameFileVersion(const QFileInfo &before, const QFileInfo &after) {
     return after.isFile() && before.size() == after.size() &&
            before.lastModified() == after.lastModified() &&
@@ -35,7 +40,7 @@ QByteArray hashImportFile(QIODevice &file, const std::function<bool()> &cancelle
 }
 
 QString copyImportFile(const QFileInfo &source, const QString &destination,
-                       const QSet<QString> &reservedPaths, const std::function<bool()> &cancelled) {
+                       const QSet<QString> &reservedPathKeys, const std::function<bool()> &cancelled) {
     if (cancelled() || !sameFileVersion(source, QFileInfo(source.filePath())))
         return {};
     if (source.absolutePath() == destination)
@@ -73,7 +78,7 @@ QString copyImportFile(const QFileInfo &source, const QString &destination,
         if (!sameFileVersion(source, QFileInfo(source.filePath())))
             return {};
         // Missing originals still occupy their catalog paths.
-        if (!reservedPaths.contains(path)) {
+        if (!reservedPathKeys.contains(importPathKey(path))) {
             const QByteArray target = QFile::encodeName(path);
             // Publish atomically without overwriting another file, even on a name race.
             if (::renameat2(AT_FDCWD, stagedPath.constData(), AT_FDCWD, target.constData(), RENAME_NOREPLACE) == 0) {

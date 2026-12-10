@@ -481,23 +481,31 @@ private slots:
         QCOMPARE(files.size(), 4);
     }
 
+    void reservesPathsOfOfflineCatalogCopies_data() {
+        QTest::addColumn<QString>("originalName");
+        QTest::newRow("same-name") << QString("photo.bmp");
+        QTest::newRow("case-alias") << QString("PHOTO.BMP");
+    }
+
     void reservesPathsOfOfflineCatalogCopies() {
+        QFETCH(QString, originalName);
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
         QVERIFY(QDir(dir.path()).mkdir("copies"));
         const auto destination = dir.filePath("copies");
         const auto catalog = dir.filePath("catalog.sqlite3");
+        const auto firstSource = dir.filePath(originalName);
         const auto source = dir.filePath("photo.bmp");
-        const auto offline = QDir(destination).filePath("photo.bmp");
+        const auto offline = QDir(destination).filePath(originalName);
         const auto replacement = QDir(destination).filePath("photo (2).bmp");
         QImage image(24, 18, QImage::Format_RGB32);
         image.fill(Qt::cyan);
-        QVERIFY(image.save(source));
+        QVERIFY(image.save(firstSource));
         {
             Backend backend;
             backend.openCatalog(catalog);
             QTRY_VERIFY(!backend.busy());
-            backend.importCopies({QUrl::fromLocalFile(source)}, destination);
+            backend.importCopies({QUrl::fromLocalFile(firstSource)}, destination);
             QTRY_VERIFY(!backend.busy() && !backend.catalogSaving());
             QCOMPARE(backend.photoModel()->rowForPath(offline), 0);
         }
