@@ -90,19 +90,24 @@ Rectangle {
             }
 
             Repeater {
+                // English labels from the adjustment table, in control order.
                 model: effectTabs.currentIndex === 0
-                    ? [qsTr("Exposure"), qsTr("Contrast"), qsTr("Highlights"), qsTr("Shadows"), qsTr("Saturation"), qsTr("Warmth")]
-                    : [qsTr("Texture"), qsTr("Clarity"), qsTr("Dehaze"), qsTr("Vignette"), qsTr("Grain"), qsTr("Glow")]
+                    ? backend.controlLabels.slice(0, backend.firstEffectControl)
+                    : backend.controlLabels.slice(backend.firstEffectControl)
                 delegate: ColumnLayout {
                     id: adjustment
                     required property int index
                     required property string modelData
                     readonly property int control: index + (effectTabs.currentIndex === 0 ? 0 : backend.firstEffectControl)
+                    readonly property string label: {
+                        const language = translator.language
+                        return qsTranslate("Adjustments", modelData)
+                    }
                     Layout.fillWidth: true
                     spacing: 0
                     RowLayout {
                         Layout.fillWidth: true
-                        Label { Layout.fillWidth: true; text: adjustment.modelData }
+                        Label { Layout.fillWidth: true; text: adjustment.label }
                         Label {
                             opacity: 0.8
                             text: {
@@ -124,7 +129,7 @@ Rectangle {
                         stepSize: adjustment.control === 0 ? 5 : 1
                         value: backend.values[adjustment.control]
                         enabled: panel.canEdit && !panel.cropping
-                        Accessible.name: adjustment.modelData
+                        Accessible.name: adjustment.label
                         onMoved: {
                             panel.adjusting()
                             backend.adjust(adjustment.control, value)
