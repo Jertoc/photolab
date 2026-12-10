@@ -47,6 +47,7 @@ ColumnLayout {
     // never to the new one, and the location is hidden again.
     onPhotoChanged: {
         hideLocation()
+        sidecarMessage = ""
         for (const field of fields) {
             commit(field)
             sync(field)
@@ -65,6 +66,7 @@ ColumnLayout {
     }
     function discardTypedText() {
         hideLocation()
+        sidecarMessage = ""
         for (const field of fields)
             sync(field)
         keywordEditor.clear()
@@ -96,6 +98,37 @@ ColumnLayout {
         return key === "captureOverride"
             ? qsTr("Not saved: use the form 2024-06-15 14:30:45, optionally with +02:00")
             : qsTr("Not saved: this value can't be stored.")
+    }
+
+    // Why the last sidecar action on the photo shown did nothing; cleared for another photo.
+    property string sidecarMessage: ""
+    // Saves typed text first, so the sidecar holds what the fields show.
+    function writeSidecar(overwrite) {
+        for (const field of fields)
+            commit(field)
+        const result = overwrite ? backend.overwriteSidecar(info.photo) : backend.writeSidecar(info.photo)
+        sidecarMessage = sidecarText(result)
+    }
+    function loadSidecar() {
+        const result = backend.loadSidecar(info.photo)
+        sidecarMessage = result === "none" ? qsTr("Not loaded: there is no sidecar.")
+            : result === "unreadable" ? qsTr("Not loaded: the sidecar can't be read.")
+            : result === "readOnly" ? qsTr("Not loaded: the catalog can't be changed right now.")
+            : sidecarText(result)
+    }
+    function sidecarText(result) {
+        switch (result) {
+        case "": case "conflict": return ""
+        case "readOnly": return qsTr("Not written: the catalog can't be changed right now.")
+        case "missing": return qsTr("Not written: the photo is no longer in the library.")
+        case "offline": return qsTr("Not written: the original isn't at its saved location.")
+        case "symlink": return qsTr("Not written: the sidecar is a symbolic link.")
+        case "notRegular": return qsTr("Not written: the sidecar isn't a regular file.")
+        case "original": return qsTr("Not written: the sidecar's name refers to the original photo.")
+        case "malformed": return qsTr("Not written: the sidecar isn't valid XMP, so Photo Lab won't replace it.")
+        case "tooLarge": return qsTr("Not written: the sidecar is larger than 8 MiB.")
+        default: return qsTr("The sidecar couldn't be written.")
+        }
     }
 
     function hideLocation() {
@@ -223,7 +256,7 @@ ColumnLayout {
     }
 
     SectionTitle { text: qsTr("Description") }
-    // Where the fields came from at import. Read-only: writing a sidecar is a separate action.
+    // Where the fields came from, or that they were written. Writing is the explicit action below.
     Label {
         objectName: "sidecarStatus"
         Layout.fillWidth: true
@@ -235,8 +268,91 @@ ColumnLayout {
         text: info.metadata.sidecar === "read"
               ? (info.metadata.sidecarName ? qsTr("Read from sidecar %1").arg(info.metadata.sidecarName)
                                            : qsTr("Read from sidecar"))
+              : info.metadata.sidecar === "written"
+              ? (info.metadata.sidecarName ? qsTr("Written to sidecar %1").arg(info.metadata.sidecarName)
+                                           : qsTr("Written to sidecar"))
               : info.metadata.sidecar === "unreadable" ? qsTr("Sidecar unreadable")
               : info.metadata.sidecar === "none" ? qsTr("No sidecar") : ""
+    }
+    // A write found a sidecar Photo Lab hadn't read or written, and wrote nothing. Overwriting asks
+    // a second time.
+    Rectangle {
+        id: conflictBanner
+        objectName: "sidecarConflict"
+        property bool confirming: false
+        readonly property bool shown: info.metadata.sidecar === "conflict"
+        Layout.fillWidth: true
+        Layout.preferredHeight: conflictColumn.implicitHeight + 16
+        visible: shown
+        onShownChanged: confirming = false
+        radius: theme.radius
+        color: "transparent"
+        border.color: theme.accent
+        Accessible.role: Accessible.AlertMessage
+        Accessible.name: conflictText.text
+
+        ColumnLayout {
+            id: conflictColumn
+            anchors.fill: parent
+            anchors.margins: 8
+            spacing: 4
+            Label {
+                id: conflictText
+                objectName: "sidecarConflictText"
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                horizontalAlignment: Text.AlignLeft
+                textFormat: Text.PlainText
+                text: conflictBanner.confirming
+                      ? qsTr("Replace the title, caption, creator, copyright, capture time, and keywords in %1 with Photo Lab's? Its other fields are kept.")
+                            .arg(info.metadata.sidecarName ?? "")
+                      : qsTr("%1 has changed since Photo Lab last read or wrote it. Nothing was written.")
+                            .arg(info.metadata.sidecarName ?? "")
+            }
+            Flow {
+                Layout.fillWidth: true
+                spacing: 6
+                ActionButton {
+                    objectName: "loadSidecar"
+                    visible: !conflictBanner.confirming
+                    enabled: info.canEdit
+                    text: qsTr("Load from sidecar")
+                    Accessible.name: text
+                    onClicked: info.loadSidecar()
+                }
+                ActionButton {
+                    objectName: "overwriteSidecar"
+                    visible: !conflictBanner.confirming
+                    enabled: info.canEdit
+                    text: qsTr("Overwrite sidecar")
+                    Accessible.name: text
+                    onClicked: {
+                        conflictBanner.confirming = true
+                        confirmOverwrite.forceActiveFocus()
+                    }
+                }
+                ActionButton {
+                    id: confirmOverwrite
+                    objectName: "confirmOverwriteSidecar"
+                    visible: conflictBanner.confirming
+                    enabled: info.canEdit
+                    highlighted: true
+                    text: qsTr("Overwrite")
+                    Accessible.name: qsTr("Confirm overwriting the sidecar")
+                    onClicked: {
+                        conflictBanner.confirming = false
+                        info.writeSidecar(true)
+                    }
+                }
+                ActionButton {
+                    objectName: "cancelOverwriteSidecar"
+                    visible: conflictBanner.confirming
+                    text: qsTr("Cancel")
+                    Accessible.name: qsTr("Cancel overwriting the sidecar")
+                    onClicked: conflictBanner.confirming = false
+                }
+            }
+        }
     }
     MetadataField { id: titleField; key: "title"; label: qsTr("Title") }
     FieldError { field: titleField }
@@ -281,5 +397,26 @@ ColumnLayout {
         keywords: info.metadata.keywords ?? []
         canEdit: info.canEdit
         compact: info.compact
+    }
+
+    // Writes the catalog's fields beside the original, only when asked.
+    ActionButton {
+        objectName: "writeSidecar"
+        Layout.topMargin: info.compact ? 4 : 8
+        enabled: info.canEdit && info.metadata.sidecar !== "conflict"
+        text: qsTr("Write metadata to sidecar")
+        Accessible.name: text
+        Accessible.description: qsTr("Writes the title, caption, creator, copyright, capture time, and keywords to an XMP file beside the original")
+        onClicked: info.writeSidecar(false)
+    }
+    Label {
+        objectName: "sidecarMessage"
+        Layout.fillWidth: true
+        visible: text !== ""
+        wrapMode: Text.Wrap
+        color: theme.accent
+        horizontalAlignment: Text.AlignLeft
+        textFormat: Text.PlainText
+        text: info.sidecarMessage
     }
 }

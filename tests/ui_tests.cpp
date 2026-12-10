@@ -856,6 +856,84 @@ private slots:
         backend.select(0);
         QTRY_VERIFY(backend.selected() == 0 && backend.sourceReady());
 
+        // Writing the sidecar: only on request, beside the original, as "<basename>.xmp".
+        const QString sidecarPath = dir.filePath("photo.xmp");
+        const auto fileBytes = [](const QString &path) {
+            QFile file(path);
+            return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+        };
+        const auto foreign = [](const QString &title) {
+            return QString("<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">"
+                           "<rdf:Description rdf:about=\"\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\">"
+                           "<dc:title><rdf:Alt><rdf:li xml:lang=\"x-default\">%1</rdf:li></rdf:Alt></dc:title>"
+                           "</rdf:Description></rdf:RDF></x:xmpmeta>").arg(title).toUtf8();
+        };
+        QVERIFY(!QFileInfo::exists(sidecarPath));
+        const QByteArray originalBytes = fileBytes(path);
+        auto *writeButton = item(window->contentItem(), "writeSidecar");
+        QVERIFY(writeButton && writeButton->isVisible() && writeButton->isEnabled());
+        QCOMPARE(accessibleName(writeButton), QString("Write metadata to sidecar"));
+        QVERIFY(QMetaObject::invokeMethod(writeButton, "clicked"));
+        QTRY_COMPARE(sidecarStatus->property("text").toString(), QString("Written to sidecar photo.xmp"));
+        QVERIFY(QFileInfo::exists(sidecarPath));
+        QCOMPARE(fileBytes(path), originalBytes);
+        // Another app changes it: the next write is a conflict, shown in a banner, and writes nothing.
+        QVERIFY(write(sidecarPath, foreign("Theirs").constData()));
+        QByteArray changedBytes = fileBytes(sidecarPath);
+        QVERIFY(QMetaObject::invokeMethod(writeButton, "clicked"));
+        auto *banner = item(window->contentItem(), "sidecarConflict");
+        QTRY_VERIFY(banner && banner->isVisible());
+        QCOMPARE(item(window->contentItem(), "sidecarConflictText")->property("text").toString(),
+                 QString("photo.xmp has changed since Photo Lab last read or wrote it. Nothing was written."));
+        QCOMPARE(accessibleName(banner), QString("photo.xmp has changed since Photo Lab last read or wrote it. Nothing was written."));
+        QVERIFY(!writeButton->isEnabled());
+        QCOMPARE(fileBytes(sidecarPath), changedBytes);
+        // Overwriting asks a second time, and Cancel writes nothing.
+        auto *overwrite = item(window->contentItem(), "overwriteSidecar");
+        auto *confirm = item(window->contentItem(), "confirmOverwriteSidecar");
+        QVERIFY(overwrite && confirm && overwrite->isVisible() && !confirm->isVisible());
+        QCOMPARE(accessibleName(overwrite), QString("Overwrite sidecar"));
+        QVERIFY(QMetaObject::invokeMethod(overwrite, "clicked"));
+        QTRY_VERIFY(confirm->isVisible() && confirm->hasActiveFocus());
+        QCOMPARE(accessibleName(confirm), QString("Confirm overwriting the sidecar"));
+        QVERIFY(QMetaObject::invokeMethod(item(window->contentItem(), "cancelOverwriteSidecar"), "clicked"));
+        QTRY_VERIFY(!confirm->isVisible() && overwrite->isVisible());
+        QCOMPARE(fileBytes(sidecarPath), changedBytes);
+        // Load from sidecar takes the other app's title into the field.
+        QVERIFY(QMetaObject::invokeMethod(item(window->contentItem(), "loadSidecar"), "clicked"));
+        QTRY_COMPARE(backend.metadata().value("title").toString(), QString("Theirs"));
+        QTRY_COMPARE(title->property("text").toString(), QString("Theirs"));
+        // Its keywords too: the sidecar has none, so the photo's are gone.
+        QCOMPARE(backend.keywords(), QStringList());
+        QTRY_VERIFY(!item(window->contentItem(), "keywordChip-Beach"));
+        QTRY_VERIFY(!banner->isVisible());
+        QCOMPARE(sidecarStatus->property("text").toString(), QString("Read from sidecar photo.xmp"));
+        QCOMPARE(fileBytes(sidecarPath), changedBytes);
+        // Another conflict, overwritten after confirming: Photo Lab's title replaces the other app's.
+        QCOMPARE(backend.setMetadataField("title", "Mine", backend.metadata().value("photo").toString()), QString());
+        QCOMPARE(backend.addKeyword("Beach, Dusk", backend.metadata().value("photo").toString()), QString());
+        QVERIFY(write(sidecarPath, foreign("Again").constData()));
+        QVERIFY(QMetaObject::invokeMethod(writeButton, "clicked"));
+        QTRY_VERIFY(banner->isVisible());
+        QVERIFY(QMetaObject::invokeMethod(overwrite, "clicked"));
+        QTRY_VERIFY(confirm->isVisible());
+        QVERIFY(QMetaObject::invokeMethod(confirm, "clicked"));
+        QTRY_COMPARE(sidecarStatus->property("text").toString(), QString("Written to sidecar photo.xmp"));
+        QVERIFY(!banner->isVisible());
+        QVERIFY(fileBytes(sidecarPath).contains("Mine") && !fileBytes(sidecarPath).contains("Again"));
+        QCOMPARE(fileBytes(path), originalBytes);
+        // A refusal says why under the button: a malformed sidecar is never replaced.
+        QVERIFY(write(sidecarPath, "<x:xmpmeta><unclosed></x:xmpmeta>"));
+        QVERIFY(QMetaObject::invokeMethod(writeButton, "clicked"));
+        QTRY_COMPARE(item(window->contentItem(), "sidecarMessage")->property("text").toString(),
+                     QString("Not written: the sidecar isn't valid XMP, so Photo Lab won't replace it."));
+        QCOMPARE(fileBytes(sidecarPath), QByteArray("<x:xmpmeta><unclosed></x:xmpmeta>"));
+        backend.select(1);
+        QTRY_VERIFY(backend.selected() == 1 && backend.sourceReady());
+        QTRY_VERIFY(!item(window->contentItem(), "sidecarMessage")->isVisible());
+        backend.select(0);
+        QTRY_VERIFY(backend.selected() == 0 && backend.sourceReady() && !backend.catalogSaving());
+
         // Every string the tab shows is in all three catalogs.
         const QStringList strings{"Info", "Camera details", "Captured", "%1 (UTC%2)", "%1 (time zone unknown)",
                                   "Camera", "Lens", "Focal length", "Aperture", "Shutter", "ISO",
@@ -868,7 +946,24 @@ private slots:
                                   "Keywords (all must match)", "Filter by keywords", "Read from sidecar %1",
                                   "Read from sidecar", "Sidecar unreadable", "No sidecar",
                                   "Imported without unreadable sidecars (%1).",
-                                  "Two different sidecars found; used the one without the file extension (%1)."};
+                                  "Two different sidecars found; used the one without the file extension (%1).",
+                                  "Written to sidecar %1", "Written to sidecar",
+                                  "Replace the title, caption, creator, copyright, capture time, and keywords in %1 with Photo Lab's? Its other fields are kept.",
+                                  "%1 has changed since Photo Lab last read or wrote it. Nothing was written.",
+                                  "Load from sidecar", "Overwrite sidecar", "Overwrite", "Cancel",
+                                  "Confirm overwriting the sidecar", "Cancel overwriting the sidecar",
+                                  "Write metadata to sidecar",
+                                  "Writes the title, caption, creator, copyright, capture time, and keywords to an XMP file beside the original",
+                                  "Not loaded: there is no sidecar.", "Not loaded: the sidecar can't be read.",
+                                  "Not loaded: the catalog can't be changed right now.",
+                                  "Not written: the catalog can't be changed right now.",
+                                  "Not written: the photo is no longer in the library.",
+                                  "Not written: the original isn't at its saved location.",
+                                  "Not written: the sidecar is a symbolic link.",
+                                  "Not written: the sidecar isn't a regular file.",
+                                  "Not written: the sidecar's name refers to the original photo.",
+                                  "Not written: the sidecar isn't valid XMP, so Photo Lab won't replace it.",
+                                  "Not written: the sidecar is larger than 8 MiB.", "The sidecar couldn't be written."};
         const QString folder = QFileInfo(QFINDTESTDATA("../src/ui/i18n/en.json")).absolutePath();
         for (const auto &language : {"en", "da", "ar"}) {
             const QJsonObject catalog = readCatalog(folder + "/" + language + ".json");
@@ -883,6 +978,9 @@ private slots:
         QTRY_COMPARE(item(window->contentItem(), "infoTab")->property("text").toString(), QString("معلومات"));
         QVERIFY(shownTexts().contains("الموقع مسجّل"));
         QCOMPARE(accessibleName(title), QString("العنوان"));
+        QCOMPARE(accessibleName(writeButton), QString("كتابة البيانات الوصفية إلى ملف جانبي"));
+        QTRY_COMPARE(sidecarStatus->property("text").toString(), QString("كُتبت إلى الملف الجانبي photo.xmp"));
+        QTRY_COMPARE(sidecarStatus->property("effectiveHorizontalAlignment").toInt(), int(Qt::AlignRight));
         QTRY_COMPARE(title->property("effectiveHorizontalAlignment").toInt(), int(Qt::AlignRight));
         // The chips flow from the right, and keep their names.
         auto *chips = item(window->contentItem(), "keywordChips");

@@ -12,9 +12,10 @@
 // The generation counts catalog replacements, so workers can drop results from an earlier catalog.
 class PhotoLibrary : public QObject {
 public:
-    // What import found beside the original. Kept for this session only: a photo loaded from the
-    // catalog is SidecarUnknown, and its recorded sidecar stamp tells whether one was read.
-    enum SidecarState { SidecarUnknown, SidecarNone, SidecarRead, SidecarUnreadable };
+    // What import found beside the original, or that Photo Lab wrote it. Kept for this session only:
+    // a photo loaded from the catalog is SidecarUnknown, and its recorded sidecar stamp tells
+    // whether one was read or written.
+    enum SidecarState { SidecarUnknown, SidecarNone, SidecarRead, SidecarUnreadable, SidecarWritten };
 
     struct Photo {
         QString path;
@@ -33,8 +34,13 @@ public:
         // kept with readOk false, so it isn't retried until the original's fingerprint changes.
         std::optional<SourceMetadataRecord> source;
         SidecarState sidecarState = SidecarUnknown;
-        // The sidecar's file name, when import found one this session.
+        // The sidecar's file name, when import found one or Photo Lab wrote one this session.
         QString sidecarName;
+        // A write found a sidecar Photo Lab hadn't read or written, and wrote nothing. The hash is
+        // that file's, which "Overwrite sidecar" must still find (empty when it couldn't be read).
+        // For this session only.
+        bool sidecarConflict = false;
+        QString sidecarConflictSha256;
         const Adjustments &edits() const { return history[step]; }
     };
 
