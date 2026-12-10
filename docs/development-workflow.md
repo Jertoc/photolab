@@ -79,9 +79,15 @@ Record the review on the PR or in the handoff. If changes are requested, fix the
 
 ## Merge the reviewed PR
 
-Use `bin/pr-status [PR_NUMBER]` to see the issue references, PR head, live base, CI results, and merge state from GitHub. It also shows the latest exact-SHA approval in the PR comments when it recognizes this format.
+Use `bin/pr-status [PR_NUMBER]` to see the issue references, PR head, live base, CI results, and merge state from GitHub. It also shows the verdict of the latest review comment and the head and base from the latest Ready review. Record a review as a PR comment that starts with a heading ending in the verdict and states both full SHAs:
 
-> Fresh review approved head `REVIEWED_HEAD_SHA` against live base `REVIEWED_BASE_SHA`.
+```markdown
+## Fresh AI review — Ready
+
+Head `REVIEWED_HEAD_SHA`, base `REVIEWED_BASE_SHA`. CI passes.
+```
+
+Use `## Fresh AI review — Changes requested` for the other verdict, and a heading such as `## Re-review after the CI failure — Ready` for a repeat review. Only the comment's first heading counts, and any other verdict, such as `Not ready`, is treated as not Ready. A Ready review without both full SHAs never matches the current head and base. When a comment mentions several heads, put the final head and base last. A line that starts with the older `Fresh review approved head SHA against live base SHA`, with each SHA in backticks, still counts as Ready. Text inside code fences is ignored.
 
 For a review recorded elsewhere, pass the two full SHAs with `bin/pr-status PR_NUMBER REVIEWED_HEAD_SHA REVIEWED_BASE_SHA`. The status command only reads GitHub. Use `bin/finish-pr` for the actual merge check.
 
