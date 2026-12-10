@@ -3,6 +3,7 @@
 #include <QRegularExpression>
 #include <QFileInfo>
 #include <QVariant>
+#include <utility>
 
 int PhotoListModel::rowCount(const QModelIndex &parent) const {
     return parent.isValid() ? 0 : m_paths.size();
@@ -102,4 +103,29 @@ QString LibraryPhotoModel::pathAt(int row) const {
 
 int LibraryPhotoModel::sourceRowForPath(const QString &path) const {
     return m_photos.rowForPath(path);
+}
+
+
+void LibraryPhotoModel::setAlbumPaths(bool active, const QStringList &paths) {
+    QHash<QString, qsizetype> ranks;
+    for (qsizetype index = 0; index < paths.size(); ++index)
+        ranks.insert(paths[index], index);
+    if (m_albumActive == active && m_albumRanks == ranks)
+        return;
+    m_albumActive = active;
+    m_albumRanks = std::move(ranks);
+    invalidate();
+    sort(active ? 0 : -1);
+}
+
+bool LibraryPhotoModel::filterAcceptsRow(int sourceRow, const QModelIndex &parent) const {
+    if (!QSortFilterProxyModel::filterAcceptsRow(sourceRow, parent))
+        return false;
+    return !m_albumActive ||
+        m_albumRanks.contains(m_photos.index(sourceRow, 0, parent).data(PhotoListModel::PathRole).toString());
+}
+
+bool LibraryPhotoModel::lessThan(const QModelIndex &left, const QModelIndex &right) const {
+    return m_albumRanks.value(left.data(PhotoListModel::PathRole).toString()) <
+           m_albumRanks.value(right.data(PhotoListModel::PathRole).toString());
 }
