@@ -1,5 +1,6 @@
 #include "catalog.h"
 #include "imaging/photo_io.h"
+#include "metadata/limits.h"
 
 #include <QDir>
 #include <QFile>
@@ -208,15 +209,26 @@ bool isIsoDateTime(const QString &text, bool allowOffset) {
         return false;
     if (match.captured(8).isEmpty())
         return true;
-    return allowOffset && part(11) < 60 && part(10) * 60 + part(11) <= 840;
+    return allowOffset && part(11) < 60 && part(10) * 60 + part(11) <= MetadataLimits::maxUtcOffsetMinutes;
 }
 
-bool isValidKeyword(const QString &name) {
-    const QString trimmed = name.trimmed();
-    if (trimmed.isEmpty() || trimmed.size() > 256)
+// A keyword as shown: trimmed, in Unicode NFC so composed and decomposed accents are one spelling.
+QString keywordName(const QString &keyword) {
+    return keyword.trimmed().normalized(QString::NormalizationForm_C);
+}
+
+bool isValidKeyword(const QString &keyword) {
+    const QString name = keywordName(keyword);
+    if (name.isEmpty() || name.size() > 256)
         return false;
-    return std::none_of(trimmed.cbegin(), trimmed.cend(),
-                        [](QChar c) { return c.category() == QChar::Other_Control; });
+    return std::none_of(name.cbegin(), name.cend(), [](QChar c) { return c.category() == QChar::Other_Control; });
+}
+
+// What makes two keywords the same: the NFC name, case-folded and normalized again. Qt folds
+// one character to one, so "Ä" matches "ä" and "ẞ" matches "ß", but "ß" and "ss" stay
+// different keywords, as German "Maße" and "Masse" are different words.
+QString keywordKey(const QString &keyword) {
+    return keywordName(keyword).toCaseFolded().normalized(QString::NormalizationForm_C);
 }
 
 bool inRange(const std::optional<double> &value, double minimum, double maximum, bool exclusiveMinimum = false) {
@@ -236,27 +248,28 @@ bool validMetadata(const CatalogPhoto &photo) {
     }
     if (const auto &source = photo.source) {
         if ((!source->capturedAt.isEmpty() && !isIsoDateTime(source->capturedAt, false)) ||
-            (source->utcOffsetMinutes && std::abs(*source->utcOffsetMinutes) > 840) ||
-            !inRange(source->focalLengthMm, 0, 100000, true) || !inRange(source->fNumber, 0, 1000, true) ||
-            !inRange(source->exposureSeconds, 0, 1e6, true) ||
-            (source->iso && (*source->iso < 1 || *source->iso > 10'000'000)) ||
-            !inRange(source->gpsLatitude, -90, 90) || !inRange(source->gpsLongitude, -180, 180) ||
+            (source->utcOffsetMinutes && std::abs(*source->utcOffsetMinutes) > MetadataLimits::maxUtcOffsetMinutes) ||
+            !inRange(source->focalLengthMm, 0, MetadataLimits::maxFocalLengthMm, true) ||
+            !inRange(source->fNumber, 0, MetadataLimits::maxFNumber, true) ||
+            !inRange(source->exposureSeconds, 0, MetadataLimits::maxExposureSeconds, true) ||
+            (source->iso && (*source->iso < 1 || *source->iso > MetadataLimits::maxIso)) ||
+            !inRange(source->gpsLatitude, -MetadataLimits::maxLatitude, MetadataLimits::maxLatitude) ||
+            !inRange(source->gpsLongitude, -MetadataLimits::maxLongitude, MetadataLimits::maxLongitude) ||
             source->gpsLatitude.has_value() != source->gpsLongitude.has_value())
             return false;
     }
     return true;
 }
 
-// Keywords trimmed, without case-insensitive repeats; the first spelling wins.
+// Keyword names (see keywordName) without repeats by keywordKey; the first spelling wins.
 QStringList normalizedKeywords(const QStringList &keywords) {
     QStringList result;
     QSet<QString> seen;
     for (const auto &keyword : keywords) {
-        const QString trimmed = keyword.trimmed();
-        const QString folded = trimmed.toCaseFolded();
-        if (!seen.contains(folded)) {
-            seen.insert(folded);
-            result.append(trimmed);
+        const QString key = keywordKey(keyword);
+        if (!seen.contains(key)) {
+            seen.insert(key);
+            result.append(keywordName(keyword));
         }
     }
     return result;
@@ -339,8 +352,8 @@ QString writeMetadata(QSqlDatabase &database, const QList<CatalogPhoto> &photos)
                         "capture_override = excluded.capture_override, sidecar_sha256 = excluded.sidecar_sha256, "
                         "sidecar_size = excluded.sidecar_size, sidecar_mtime_ns = excluded.sidecar_mtime_ns");
         prepare(clearKeywords, "DELETE FROM photo_keywords WHERE photo_id = ?");
-        prepare(addKeyword, "INSERT OR IGNORE INTO keywords(name) VALUES (?)");
-        prepare(findKeyword, "SELECT id FROM keywords WHERE name = ?");
+        prepare(addKeyword, "INSERT OR IGNORE INTO keywords(name, name_key) VALUES (?, ?)");
+        prepare(findKeyword, "SELECT id FROM keywords WHERE name_key = ?");
         prepare(link, "INSERT OR IGNORE INTO photo_keywords(photo_id, keyword_id) VALUES (?, ?)");
     }
     if (anySource)
@@ -372,10 +385,12 @@ QString writeMetadata(QSqlDatabase &database, const QList<CatalogPhoto> &photos)
             if (!clearKeywords.exec())
                 return clearKeywords.lastError().text();
             for (const auto &keyword : normalizedKeywords(metadata->keywords)) {
+                const QString key = keywordKey(keyword);
                 addKeyword.bindValue(0, keyword);
+                addKeyword.bindValue(1, key);
                 if (!addKeyword.exec())
                     return addKeyword.lastError().text();
-                findKeyword.bindValue(0, keyword);
+                findKeyword.bindValue(0, key);
                 if (!findKeyword.exec())
                     return findKeyword.lastError().text();
                 if (!findKeyword.next())
@@ -448,19 +463,20 @@ QString readMetadata(QSqlDatabase &database, QList<CatalogPhoto> &photos) {
     if (query.lastError().isValid())
         return query.lastError().text();
 
-    if (!query.exec("SELECT photo_keywords.photo_id, keywords.name FROM photo_keywords "
+    if (!query.exec("SELECT photo_keywords.photo_id, keywords.name, keywords.name_key FROM photo_keywords "
                     "JOIN keywords ON keywords.id = photo_keywords.keyword_id "
-                    "ORDER BY photo_keywords.photo_id, keywords.name COLLATE NOCASE, keywords.name"))
+                    "ORDER BY photo_keywords.photo_id, keywords.name_key"))
         return query.lastError().text();
     while (query.next()) {
         const auto row = rows.constFind(query.value(0).toString());
         const QString name = query.value(1).toString();
-        if (row == rows.cend() || !isValidKeyword(name))
+        // A key that doesn't match its name would let the same keyword be saved twice.
+        if (row == rows.cend() || !isValidKeyword(name) || query.value(2).toString() != keywordKey(name))
             return invalidMetadataError();
         auto &metadata = photos[*row].metadata;
         if (!metadata)
             metadata = PhotoMetadata{};
-        metadata->keywords.append(name.trimmed());
+        metadata->keywords.append(keywordName(name));
     }
     if (query.lastError().isValid())
         return query.lastError().text();
@@ -573,7 +589,9 @@ QString migrate(QSqlDatabase &database) {
                         "caption TEXT NOT NULL DEFAULT '', creator TEXT NOT NULL DEFAULT '', "
                         "copyright TEXT NOT NULL DEFAULT '', capture_override TEXT NULL, sidecar_sha256 TEXT NULL, "
                         "sidecar_size INTEGER NULL, sidecar_mtime_ns INTEGER NULL)")
-          && query.exec("CREATE TABLE keywords (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE)")
+          // name is the display spelling; name_key, its case-folded NFC form, makes keywords unique.
+          && query.exec("CREATE TABLE keywords (id INTEGER PRIMARY KEY, name TEXT NOT NULL, "
+                        "name_key TEXT NOT NULL UNIQUE)")
           && query.exec("CREATE TABLE photo_keywords (photo_id TEXT NOT NULL REFERENCES photos(id) ON DELETE CASCADE, "
                         "keyword_id INTEGER NOT NULL REFERENCES keywords(id) ON DELETE CASCADE, "
                         "PRIMARY KEY (photo_id, keyword_id))")

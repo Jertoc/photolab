@@ -29,6 +29,7 @@
 #include <algorithm>
 #include <functional>
 #include <limits>
+#include <cmath>
 #include <utility>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -38,6 +39,9 @@
 #include "editor/offlinepreview.h"
 #include "imaging/develop.h"
 #include "imaging/photo_io.h"
+#include "metadata/limits.h"
+#include "metadata/metadata.h"
+#include "metadata_fixtures.h"
 #include "platform/theme.h"
 #include "platform/translator.h"
 #include "ui/photoprovider.h"
@@ -965,7 +969,7 @@ private slots:
 
         // Keyword names are unique case-insensitively, and the first spelling saved wins.
         QCOMPARE(sqlValue(path, "SELECT count(*) FROM keywords").toInt(), 5);
-        QCOMPARE(sqlValue(path, "SELECT name FROM keywords WHERE name = 'BEACH'").toString(), QString("Beach"));
+        QCOMPARE(sqlValue(path, "SELECT name FROM keywords WHERE name_key = 'beach'").toString(), QString("Beach"));
         QVERIFY(sqlValue(path, "SELECT capture_override IS NULL FROM photo_metadata WHERE photo_id = 'p2'").toBool());
         QVERIFY(sqlValue(path, "SELECT make IS NULL AND focal_mm IS NULL FROM source_metadata WHERE photo_id = 'p2'").toBool());
 
@@ -1168,9 +1172,10 @@ private slots:
         QTest::addColumn<QStringList>("statements");
         QTest::addColumn<bool>("foreignKeys");
         const auto keyword = [](const QString &name) {
-            return QStringList{"INSERT INTO keywords(id, name) VALUES (100, " + name + ")",
+            return QStringList{"INSERT INTO keywords(id, name, name_key) VALUES (100, " + name + ", 'k')",
                                "INSERT INTO photo_keywords VALUES ('p1', 100)"};
         };
+        QTest::newRow("key not matching its name") << keyword("'Beach'") << true;
         const auto source = [](const QString &columns, const QString &values) {
             return QStringList{"INSERT INTO source_metadata(photo_id, read_ok, " + columns + ") VALUES ('p1', 1, " +
                                values + ")"};
@@ -1285,6 +1290,147 @@ private slots:
         QVERIFY2(loaded.error.isEmpty(), qPrintable(loaded.error));
         QVERIFY(loaded.photos[0].source == edge.source);
         QCOMPARE(loaded.photos[0].metadata->keywords.size(), 2);
+    }
+
+    void matchesKeywordsByCaseFoldedUnicode() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath("catalog.sqlite3");
+        auto catalog = loadCatalog(path);
+        QVERIFY2(catalog.error.isEmpty(), qPrintable(catalog.error));
+        const QString composed = QString::fromUtf8("Café");
+        const QString decomposed = QString::fromUtf8("Café");
+        QVERIFY(composed != decomposed);
+
+        const auto photo = [&](const QString &id, const QStringList &keywords) {
+            CatalogPhoto result{id, dir.filePath(id + ".png"), QSize(32, 20), {}, dir.path()};
+            result.metadata = PhotoMetadata{};
+            result.metadata->keywords = keywords;
+            return result;
+        };
+        // Non-ASCII case and accent forms match across photos and within one. "ß" folds to
+        // itself, not "ss", so "Straße" and "STRASSE" stay two keywords; capital "ẞ" matches "ß".
+        const QList<CatalogPhoto> photos{
+            photo("p1", {QString::fromUtf8("Ärger"), composed, QString::fromUtf8("Straße")}),
+            photo("p2", {QString::fromUtf8("ärger"), decomposed, "STRASSE", QString::fromUtf8("STRAẞE")}),
+            photo("p3", {QString::fromUtf8("ÄRGER"), QString::fromUtf8("ärger")})};
+        QVERIFY(saveCatalog(path, photos, "p1").isEmpty());
+        catalog.lock.reset();
+
+        QCOMPARE(sqlValue(path, "SELECT count(*) FROM keywords").toInt(), 4);
+        QCOMPARE(sqlValue(path, "SELECT name FROM keywords WHERE name_key = 'caf' || char(233)").toString(), composed);
+        QCOMPARE(sqlValue(path, "SELECT count(*) FROM keywords WHERE name = 'Cafe' || char(769)").toInt(), 0);
+
+        const auto loaded = loadCatalog(path);
+        QVERIFY2(loaded.error.isEmpty(), qPrintable(loaded.error));
+        // Ordered by the folded form, in code point order; the first spelling saved is shown.
+        QCOMPARE(loaded.photos[0].metadata->keywords,
+                 QStringList({composed, QString::fromUtf8("Straße"), QString::fromUtf8("Ärger")}));
+        QCOMPARE(loaded.photos[1].metadata->keywords,
+                 QStringList({composed, "STRASSE", QString::fromUtf8("Straße"), QString::fromUtf8("Ärger")}));
+        QCOMPARE(loaded.photos[2].metadata->keywords, QStringList({QString::fromUtf8("Ärger")}));
+    }
+
+    void savesEveryValueWithinTheSharedMetadataLimits() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath("catalog.sqlite3");
+        auto catalog = loadCatalog(path);
+        QVERIFY2(catalog.error.isEmpty(), qPrintable(catalog.error));
+        CatalogPhoto photo{"p1", dir.filePath("one.png"), QSize(32, 20), {}, dir.path()};
+        auto highest = sampleSource();
+        highest.utcOffsetMinutes = MetadataLimits::maxUtcOffsetMinutes;
+        highest.focalLengthMm = MetadataLimits::maxFocalLengthMm;
+        highest.fNumber = MetadataLimits::maxFNumber;
+        highest.exposureSeconds = MetadataLimits::maxExposureSeconds;
+        highest.iso = MetadataLimits::maxIso;
+        highest.gpsLatitude = MetadataLimits::maxLatitude;
+        highest.gpsLongitude = MetadataLimits::maxLongitude;
+        auto lowest = highest;
+        lowest.utcOffsetMinutes = -MetadataLimits::maxUtcOffsetMinutes;
+        lowest.focalLengthMm = lowest.fNumber = lowest.exposureSeconds = std::numeric_limits<double>::min();
+        lowest.iso = 1;
+        lowest.gpsLatitude = -MetadataLimits::maxLatitude;
+        lowest.gpsLongitude = -MetadataLimits::maxLongitude;
+        for (const auto &source : {highest, lowest}) {
+            photo.source = source;
+            QVERIFY(saveCatalog(path, {photo}, "p1").isEmpty());
+        }
+
+        // One step past any limit is refused.
+        const QList<std::function<void(SourceMetadataRecord &)>> beyond{
+            [](SourceMetadataRecord &s) { s.utcOffsetMinutes = MetadataLimits::maxUtcOffsetMinutes + 1; },
+            [](SourceMetadataRecord &s) { s.focalLengthMm = std::nextafter(MetadataLimits::maxFocalLengthMm, 1e300); },
+            [](SourceMetadataRecord &s) { s.fNumber = std::nextafter(MetadataLimits::maxFNumber, 1e300); },
+            [](SourceMetadataRecord &s) { s.exposureSeconds = std::nextafter(MetadataLimits::maxExposureSeconds, 1e300); },
+            [](SourceMetadataRecord &s) { s.iso = MetadataLimits::maxIso + 1; },
+            [](SourceMetadataRecord &s) { s.gpsLatitude = std::nextafter(MetadataLimits::maxLatitude, 1e300); },
+            [](SourceMetadataRecord &s) { s.fNumber = 0.0; }};
+        for (const auto &change : beyond) {
+            photo.source = highest;
+            change(*photo.source);
+            QCOMPARE(saveCatalog(path, {photo}, "p1"), QString("The catalog contains invalid metadata."));
+        }
+        catalog.lock.reset();
+        const auto loaded = loadCatalog(path);
+        QVERIFY2(loaded.error.isEmpty(), qPrintable(loaded.error));
+        QVERIFY(loaded.photos[0].source == lowest);
+    }
+
+    void savesAnythingTheMetadataReaderReturnsInOneBatch() {
+        // Out-of-range, malformed, and unreadable files all read into records the catalog
+        // accepts, so one odd file can never block a save of the whole batch.
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString nul(QChar(0));
+        const QList<QList<MetadataValue>> stamps{
+            completeMetadata(),
+            {{"Exif.Photo.FNumber", "65535/1"}, {"Exif.Photo.FocalLength", "20000/1"},
+             {"Exif.Photo.ExposureTime", "2000000/1"}, {"Exif.Photo.DateTimeOriginal", "2024:01:01 00:00:00"},
+             {"Exif.Photo.OffsetTimeOriginal", "+14:59"}, {"Exif.GPSInfo.GPSLatitudeRef", "N"},
+             {"Exif.GPSInfo.GPSLatitude", "91/1 0/1 0/1"}, {"Exif.GPSInfo.GPSLongitudeRef", "E"},
+             {"Exif.GPSInfo.GPSLongitude", "181/1 0/1 0/1"}, {"Exif.Photo.ISOSpeedRatings", "65535"},
+             {"Exif.Photo.ISOSpeed", "4000000000"}},
+            {{"Exif.Photo.DateTimeOriginal", "0000:00:00 00:00:00"}, {"Exif.Photo.OffsetTimeOriginal", "-14:00"}},
+            {{"Exif.Photo.DateTimeOriginal", "2024:02:29 23:59:59"}, {"Exif.Photo.SubSecTimeOriginal", "123456789"},
+             {"Exif.Photo.OffsetTimeOriginal", "+14:00"}, {"Exif.Image.Make", "Padded" + nul + nul}},
+            {{"Xmp.photoshop.DateCreated", "2022-08-09T10:11:12.5-12:00"}},
+            {{"Exif.Photo.FNumber", "1000/1"}, {"Exif.Photo.FocalLength", "10000/1"},
+             {"Exif.Photo.ExposureTime", "1000000/1"}}};
+        QList<CatalogPhoto> photos;
+        for (int index = 0; index < stamps.size(); ++index) {
+            const QString file = dir.filePath(QString("stamped-%1.jpg").arg(index));
+            const QString problem = writeStampedPhoto(file, stamps[index]);
+            QVERIFY2(problem.isEmpty(), qPrintable(problem));
+            photos.append(CatalogPhoto{QString("p%1").arg(index), file, QSize(32, 24), {}, dir.path()});
+        }
+        const QString garbage = dir.filePath("garbage.jpg");
+        QVERIFY(write(garbage, QByteArray("not a photo ").repeated(40)));
+        photos.append(CatalogPhoto{"garbage", garbage, QSize(32, 24), {}, dir.path()});
+        photos.append(CatalogPhoto{"missing", dir.filePath("missing.jpg"), QSize(32, 24), {}, dir.path()});
+        for (auto &photo : photos) {
+            const auto read = readSourceMetadata(photo.path);
+            photo.source = SourceMetadataRecord{read.readOk, read.capturedAt, read.utcOffsetMinutes, read.make,
+                                                read.model, read.lens, read.focalLengthMm, read.fNumber,
+                                                read.exposureSeconds, read.iso, read.gpsLatitude, read.gpsLongitude};
+        }
+        // The out-of-range file reads as missing values, not as values the catalog would refuse.
+        const auto &odd = *photos[1].source;
+        QVERIFY(odd.readOk && !odd.fNumber && !odd.focalLengthMm && !odd.exposureSeconds);
+        QVERIFY(!odd.utcOffsetMinutes && !odd.gpsLatitude && !odd.gpsLongitude);
+        QVERIFY(photos[5].source->fNumber == MetadataLimits::maxFNumber);
+
+        const QString path = dir.filePath("catalog.sqlite3");
+        auto catalog = loadCatalog(path);
+        QVERIFY2(catalog.error.isEmpty(), qPrintable(catalog.error));
+        const QString error = saveCatalog(path, photos, "p0");
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+        catalog.lock.reset();
+        const auto loaded = loadCatalog(path);
+        QVERIFY2(loaded.error.isEmpty(), qPrintable(loaded.error));
+        QCOMPARE(loaded.photos.size(), photos.size());
+        for (int index = 0; index < photos.size(); ++index)
+            QVERIFY2(loaded.photos[index].source == photos[index].source, qPrintable(photos[index].id));
     }
 
     void refusesACatalogNewerThanThisBuild() {

@@ -1,4 +1,5 @@
 #include "metadata/metadata.h"
+#include "metadata/limits.h"
 
 #include <exiv2/exiv2.hpp>
 
@@ -90,13 +91,13 @@ std::optional<double> rationalAt(const Exiv2::Value &value, size_t n) {
     return std::isfinite(result) ? std::optional<double>(result) : std::nullopt;
 }
 
-// A single positive rational, such as a focal length or an f-number.
-std::optional<double> positiveRational(const Exiv2::ExifData &exif, const char *key) {
+// A single positive rational no larger than maximum, such as a focal length or an f-number.
+std::optional<double> positiveRational(const Exiv2::ExifData &exif, const char *key, double maximum) {
     const auto *datum = findExif(exif, key);
     if (!datum || datum->count() != 1)
         return std::nullopt;
     const auto value = rationalAt(datum->value(), 0);
-    return value && *value > 0 ? value : std::nullopt;
+    return value && *value > 0 && *value <= maximum ? value : std::nullopt;
 }
 
 std::optional<int> positiveInteger(const Exiv2::ExifData &exif, const char *key) {
@@ -113,7 +114,7 @@ std::optional<int> positiveInteger(const Exiv2::ExifData &exif, const char *key)
         return std::nullopt;
     }
     const int64_t value = datum->value().toInt64(0);
-    if (!datum->value().ok() || value <= 0 || value > 10'000'000)
+    if (!datum->value().ok() || value <= 0 || value > MetadataLimits::maxIso)
         return std::nullopt;
     return int(value);
 }
@@ -156,13 +157,13 @@ QString exifDateTime(const QString &text) {
                      number(text, 14, 2), number(text, 17, 2));
 }
 
-// "+hh:mm" or "-hh:mm" at from, as minutes east of UTC.
+// "+hh:mm" or "-hh:mm" at from, as minutes east of UTC, within ±14:00.
 std::optional<int> offsetAt(const QString &text, int from) {
     if (text.size() != from + 6 || (text[from] != '+' && text[from] != '-') || !digits(text, from + 1, 2) ||
         text[from + 3] != ':' || !digits(text, from + 4, 2))
         return std::nullopt;
     const int hours = number(text, from + 1, 2), minutes = number(text, from + 4, 2);
-    if (hours > 14 || minutes > 59)
+    if (minutes > 59 || hours * 60 + minutes > MetadataLimits::maxUtcOffsetMinutes)
         return std::nullopt;
     return (text[from] == '-' ? -1 : 1) * (hours * 60 + minutes);
 }
@@ -289,15 +290,17 @@ void readFields(const Exiv2::ExifData &exif, const Exiv2::XmpData &xmp, SourceMe
     attempt([&] { result.make = exifText(exif, "Exif.Image.Make"); });
     attempt([&] { result.model = exifText(exif, "Exif.Image.Model"); });
     attempt([&] { result.lens = lensText(exif); });
-    attempt([&] { result.focalLengthMm = positiveRational(exif, "Exif.Photo.FocalLength"); });
-    attempt([&] { result.fNumber = positiveRational(exif, "Exif.Photo.FNumber"); });
-    attempt([&] { result.exposureSeconds = positiveRational(exif, "Exif.Photo.ExposureTime"); });
+    attempt([&] { result.focalLengthMm = positiveRational(exif, "Exif.Photo.FocalLength", MetadataLimits::maxFocalLengthMm); });
+    attempt([&] { result.fNumber = positiveRational(exif, "Exif.Photo.FNumber", MetadataLimits::maxFNumber); });
+    attempt([&] {
+        result.exposureSeconds = positiveRational(exif, "Exif.Photo.ExposureTime", MetadataLimits::maxExposureSeconds);
+    });
     attempt([&] { result.iso = isoValue(exif); });
     attempt([&] {
         const auto latitude = coordinate(exif, "Exif.GPSInfo.GPSLatitude", "Exif.GPSInfo.GPSLatitudeRef", QLatin1Char('N'),
-                                         QLatin1Char('S'), 90);
-        const auto longitude =
-            coordinate(exif, "Exif.GPSInfo.GPSLongitude", "Exif.GPSInfo.GPSLongitudeRef", QLatin1Char('E'), QLatin1Char('W'), 180);
+                                         QLatin1Char('S'), MetadataLimits::maxLatitude);
+        const auto longitude = coordinate(exif, "Exif.GPSInfo.GPSLongitude", "Exif.GPSInfo.GPSLongitudeRef",
+                                          QLatin1Char('E'), QLatin1Char('W'), MetadataLimits::maxLongitude);
         if (latitude && longitude) {
             result.gpsLatitude = latitude;
             result.gpsLongitude = longitude;

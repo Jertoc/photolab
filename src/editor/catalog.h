@@ -23,8 +23,9 @@ struct PhotoMetadata {
     // ("2024-06-15T14:30:45", optional fractional seconds) with an optional
     // "Z" or "+hh:mm" offset. Empty when unset.
     QString captureOverride;
-    // Flat names, unique case-insensitively. Saving trims them and drops case-insensitive
-    // repeats; loading returns them in case-insensitive alphabetical order.
+    // Flat names, unique by their case-folded Unicode NFC form ("Ärger" and "ärger" are one
+    // keyword; "ß" and "ss" are two). Saving trims them, normalizes them to NFC, and drops
+    // repeats, keeping the first spelling; loading returns them ordered by that folded form.
     QStringList keywords;
     // The sidecar as Photo Lab last read or wrote it: lowercase hex SHA-256, size in bytes,
     // and modification time in nanoseconds. Empty or unset when there is none.
@@ -42,6 +43,7 @@ struct PhotoMetadata {
 
 // The read-only metadata cached from a photo file, so offline photos still show it. The
 // fields mirror the metadata library's SourceMetadata; the catalog doesn't depend on it.
+// Numbers and offsets must lie within metadata/limits.h, the bounds the reader applies.
 struct SourceMetadataRecord {
     bool readOk = false;
     // Local wall-clock time, "2024-06-15T14:30:45" with optional fractional seconds. Empty when unknown.
