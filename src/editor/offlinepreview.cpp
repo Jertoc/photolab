@@ -1,6 +1,7 @@
 #include "offlinepreview.h"
 
 #include <QCryptographicHash>
+#include <QDataStream>
 #include <QDir>
 #include <QFile>
 #include <QImageReader>
@@ -11,6 +12,8 @@ namespace {
 constexpr qint64 maxRecordBytes = 2 * 1024 * 1024;
 constexpr qint64 maxCacheBytes = 128 * 1024 * 1024;
 constexpr int digestBytes = 32;
+constexpr quint32 verifiedMagic = 0x504c5631; // "PLV1"
+constexpr qint64 verifiedBytes = 4 + digestBytes + 4 * 8;
 
 QDir cacheDirectory(const QString &catalog) {
     return QDir(catalog + ".previews");
@@ -33,9 +36,30 @@ bool createCache(const QDir &directory) {
     return marker.open(QIODevice::WriteOnly | QIODevice::NewOnly);
 }
 
-QString recordPath(const QString &catalog, const QString &id) {
+QString recordPath(const QString &catalog, const QString &id, const char *extension = ".preview") {
     const auto key = QCryptographicHash::hash(id.toUtf8(), QCryptographicHash::Sha256).toHex();
-    return cacheDirectory(catalog).filePath(QString::fromLatin1(key) + ".preview");
+    return cacheDirectory(catalog).filePath(QString::fromLatin1(key) + QLatin1String(extension));
+}
+
+// A `.verified` file names the fingerprint it belongs to, so it is ignored once the record's
+// fingerprint changes, whichever of the two files was written last. Older versions ignore it.
+FileStamp readVerified(const QString &catalog, const QString &id, const QByteArray &fingerprint) {
+    const QString path = recordPath(catalog, id, ".verified");
+    if (QFileInfo(path).isSymLink())
+        return {};
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly) || file.size() != verifiedBytes)
+        return {};
+    QDataStream in(&file);
+    quint32 magic = 0;
+    QByteArray digest(digestBytes, Qt::Uninitialized);
+    FileStamp stamp;
+    in >> magic;
+    in.readRawData(digest.data(), digestBytes);
+    in >> stamp.size >> stamp.mtimeNs >> stamp.device >> stamp.inode;
+    if (in.status() != QDataStream::Ok || magic != verifiedMagic || digest != fingerprint)
+        return {};
+    return stamp;
 }
 
 bool evictPreview(const QString &path) {
@@ -66,13 +90,14 @@ OfflinePreview readOfflinePreview(const QString &catalog, const QString &id) {
         return {};
     const QByteArray fingerprint = file.read(digestBytes);
     if (file.size() == digestBytes)
-        return {fingerprint, {}};
+        return {fingerprint, {}, readVerified(catalog, id, fingerprint)};
     QImageReader reader(&file, "png");
     const QSize size = reader.size();
     if (fingerprint.size() != digestBytes || !size.isValid() || size.width() > 512 || size.height() > 512)
         return {};
     const QImage image = reader.read();
-    return image.isNull() ? OfflinePreview{} : OfflinePreview{fingerprint, image};
+    return image.isNull() ? OfflinePreview{}
+                          : OfflinePreview{fingerprint, image, readVerified(catalog, id, fingerprint)};
 }
 
 void saveOfflinePreview(const QString &catalog, const QString &id, const OfflinePreview &preview) {
@@ -88,6 +113,26 @@ void saveOfflinePreview(const QString &catalog, const QString &id, const Offline
         return;
     if (file.write(preview.fingerprint) == digestBytes && preview.image.save(&file, "PNG") &&
         file.size() <= maxRecordBytes)
+        file.commit();
+}
+
+void saveVerifiedStamp(const QString &catalog, const QString &id, const Fingerprint &fingerprint) {
+    if (catalog.isEmpty() || id.isEmpty() || fingerprint.digest.size() != digestBytes ||
+        !fingerprint.stamp.isValid())
+        return;
+    const QString path = recordPath(catalog, id, ".verified");
+    if (!createCache(cacheDirectory(catalog)) || QFileInfo(path).isSymLink())
+        return;
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly) ||
+        !file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner))
+        return;
+    QDataStream out(&file);
+    const auto &stamp = fingerprint.stamp;
+    out << verifiedMagic;
+    out.writeRawData(fingerprint.digest.constData(), digestBytes);
+    out << stamp.size << stamp.mtimeNs << stamp.device << stamp.inode;
+    if (out.status() == QDataStream::Ok)
         file.commit();
 }
 
