@@ -88,7 +88,7 @@ public:
     // modification time. Returns an empty string when written; otherwise, having written nothing,
     // "missing", "readOnly", "offline" (the original isn't at its path), "conflict" (the sidecar
     // isn't the one Photo Lab last read or wrote; metadata.sidecar becomes "conflict"), "symlink",
-    // "notRegular", "original", "malformed", "tooLarge", or "failed". Runs on the calling thread;
+    // "notRegular", "original", "malformed", "tooLarge", "readOnlyFile", or "failed". Runs on the calling thread;
     // a sidecar is a few kilobytes.
     QString writeSidecar(const QString &photoKey = {});
     // After a conflict, and the user's second confirmation: writes as writeSidecar does, merging into

@@ -185,7 +185,7 @@ public:
     // Writes the photo's metadata to "<basename>.xmp" beside its original, only when the user asks.
     // Returns "" when written, else why nothing was written: "conflict" (metadata.sidecar becomes
     // "conflict"), "missing", "readOnly", "offline", "symlink", "notRegular", "original",
-    // "malformed", "tooLarge", or "failed".
+    // "malformed", "tooLarge", "readOnlyFile", or "failed".
     Q_INVOKABLE QString writeSidecar(const QString &photo = {}) { return m_metadata.writeSidecar(photo); }
     // After a conflict and a second confirmation: replaces the sidecar found then, if unchanged since.
     Q_INVOKABLE QString overwriteSidecar(const QString &photo = {}) { return m_metadata.overwriteSidecar(photo); }

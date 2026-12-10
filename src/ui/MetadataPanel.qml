@@ -48,6 +48,8 @@ ColumnLayout {
     onPhotoChanged: {
         hideLocation()
         sidecarMessage = ""
+        // Another photo can be in conflict too; its overwrite must be confirmed on its own.
+        conflictBanner.confirming = false
         for (const field of fields) {
             commit(field)
             sync(field)
@@ -67,6 +69,7 @@ ColumnLayout {
     function discardTypedText() {
         hideLocation()
         sidecarMessage = ""
+        conflictBanner.confirming = false
         for (const field of fields)
             sync(field)
         keywordEditor.clear()
@@ -127,6 +130,7 @@ ColumnLayout {
         case "original": return qsTr("Not written: the sidecar's name refers to the original photo.")
         case "malformed": return qsTr("Not written: the sidecar isn't valid XMP, so Photo Lab won't replace it.")
         case "tooLarge": return qsTr("Not written: the sidecar is larger than 8 MiB.")
+        case "readOnlyFile": return qsTr("Not written: the sidecar is read-only.")
         default: return qsTr("The sidecar couldn't be written.")
         }
     }
