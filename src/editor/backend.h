@@ -199,6 +199,7 @@ private:
     void beginCatalogTransfer();
     void finishCatalogTransfer(const QString &error, int successStatus);
     void queueCurrentEdit();
+    bool catalogWritable() const;
     void queueCatalogSave();
     CatalogAlbum *findAlbum(const QString &id);
     void setAlbumMembership(const QString &id, int row, bool included);
