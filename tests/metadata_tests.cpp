@@ -1,5 +1,10 @@
 // The Exiv2 metadata library.
+#include <QCryptographicHash>
+#include <QDateTime>
+#include <QDir>
 #include <QFile>
+#include <QFileInfo>
+#include <sys/stat.h>
 #include <QRegularExpression>
 #include <QTemporaryDir>
 #include <QtConcurrent>
@@ -385,6 +390,153 @@ private slots:
             QCOMPARE(text(metadata.iso), QString::number(100 + i));
             QCOMPARE(text(metadata.utcOffsetMinutes), QString(i % 2 ? "60" : "unset"));
         }
+    }
+
+    void readsEverySidecarField() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath("IMG_0001.xmp");
+        const QString problem = writeSidecar(path, {
+            {"Xmp.dc.title", "lang=x-default  Harbour at dawn "},
+            {"Xmp.dc.description", "lang=x-default First line\nSecond line"},
+            {"Xmp.dc.creator", "Ada"},
+            {"Xmp.dc.creator", "Grace"},
+            {"Xmp.dc.rights", "lang=x-default © 2024 Ada"},
+            {"Xmp.dc.subject", "Beach"},
+            {"Xmp.dc.subject", " Harbour "},
+            {"Xmp.exif.DateTimeOriginal", "2024-06-15T14:30:45.12+02:00"},
+            {"Xmp.xmp.Rating", "4"},
+        });
+        QVERIFY2(problem.isEmpty(), qPrintable(problem));
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const QByteArray bytes = file.readAll();
+        const QDateTime modified = QFileInfo(path).lastModified();
+
+        const auto sidecar = readSidecar(path);
+        QVERIFY2(sidecar.readOk, qPrintable(sidecar.error));
+        QCOMPARE(sidecar.title, QString("Harbour at dawn"));
+        QCOMPARE(sidecar.caption, QString("First line\nSecond line"));
+        QCOMPARE(sidecar.creator, QString("Ada; Grace"));
+        QCOMPARE(sidecar.copyright, QString("© 2024 Ada"));
+        QCOMPARE(sidecar.keywords, (QStringList{"Beach", "Harbour"}));
+        QCOMPARE(sidecar.capturedAt, QString("2024-06-15T14:30:45.12"));
+        QCOMPARE(text(sidecar.utcOffsetMinutes), QString("120"));
+        QCOMPARE(text(sidecar.rating), QString("4"));
+        // The stamp describes the exact bytes read.
+        QCOMPARE(sidecar.sha256, QString::fromLatin1(QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex()));
+        QCOMPARE(sidecar.size, std::optional<qint64>(bytes.size()));
+        struct stat status {};
+        QCOMPARE(::stat(QFile::encodeName(path).constData(), &status), 0);
+        QCOMPARE(sidecar.mtimeNs,
+                 std::optional<qint64>(qint64(status.st_mtim.tv_sec) * 1000000000 + status.st_mtim.tv_nsec));
+        // Reading leaves the file as it was.
+        QVERIFY(file.seek(0));
+        QCOMPARE(file.readAll(), bytes);
+        QCOMPARE(QFileInfo(path).lastModified(), modified);
+    }
+
+    void readsSidecarDatesInOrderWithOffsetsOnlyWhenStated() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath("dates.xmp");
+        // No exif:DateTimeOriginal: photoshop:DateCreated comes before xmp:CreateDate, and has no offset.
+        QString problem = writeSidecar(path, {{"Xmp.xmp.CreateDate", "2020-01-01T10:00:00+05:00"},
+                                              {"Xmp.photoshop.DateCreated", "2024-06-15T14:30:45"}});
+        QVERIFY2(problem.isEmpty(), qPrintable(problem));
+        auto sidecar = readSidecar(path);
+        QVERIFY2(sidecar.readOk, qPrintable(sidecar.error));
+        QCOMPARE(sidecar.capturedAt, QString("2024-06-15T14:30:45"));
+        QCOMPARE(text(sidecar.utcOffsetMinutes), QString("unset"));
+        problem = writeSidecar(path, {{"Xmp.xmp.CreateDate", "2020-01-01T10:00:00Z"}, {"Xmp.xmp.Rating", "9"}});
+        QVERIFY2(problem.isEmpty(), qPrintable(problem));
+        sidecar = readSidecar(path);
+        QCOMPARE(sidecar.capturedAt, QString("2020-01-01T10:00:00"));
+        QCOMPARE(text(sidecar.utcOffsetMinutes), QString("0"));
+        // A rating outside -1 to 5 is left out; nothing else is set.
+        QCOMPARE(text(sidecar.rating), QString("unset"));
+        QVERIFY(sidecar.title.isEmpty() && sidecar.keywords.isEmpty());
+    }
+
+    void readsHandWrittenSidecarsAndKeepsUnknownFieldsInTheFile() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath("lightroom.xmp");
+        // A title in two languages without x-default takes the first, as Exiv2 orders them; an unknown
+        // namespace is parsed without complaint; keywords that are blank, too long, or hold a control
+        // character are dropped, and a decomposed "é" is normalized.
+        const QString longKeyword(MetadataLimits::maxKeywordLength + 1, 'k');
+        const QByteArray xml = QString(
+            "<?xpacket begin=\"\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n"
+            "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\">\n"
+            " <rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\n"
+            "  <rdf:Description rdf:about=\"\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\"\n"
+            "    xmlns:lr=\"http://ns.adobe.com/lightroom/1.0/\" xmlns:acme=\"http://example.com/acme/1.0/\"\n"
+            "    acme:Secret=\"keep me\">\n"
+            "   <dc:title><rdf:Alt><rdf:li xml:lang=\"fr\">Port</rdf:li><rdf:li xml:lang=\"en\">Harbour</rdf:li></rdf:Alt></dc:title>\n"
+            "   <dc:subject><rdf:Bag>\n"
+            "    <rdf:li>Cafe&#x301;</rdf:li><rdf:li>   </rdf:li><rdf:li>%1</rdf:li><rdf:li>bad&#x9;word</rdf:li><rdf:li>Sea</rdf:li>\n"
+            "   </rdf:Bag></dc:subject>\n"
+            "   <lr:hierarchicalSubject><rdf:Bag><rdf:li>Places|Denmark|Copenhagen</rdf:li></rdf:Bag></lr:hierarchicalSubject>\n"
+            "   <acme:Notes>Unknown to Photo Lab</acme:Notes>\n"
+            "  </rdf:Description>\n"
+            " </rdf:RDF>\n"
+            "</x:xmpmeta>\n"
+            "<?xpacket end=\"w\"?>\n")
+            .arg(longKeyword).toUtf8();
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        QCOMPARE(file.write(xml), qint64(xml.size()));
+        file.close();
+        const auto sidecar = readSidecar(path);
+        QVERIFY2(sidecar.readOk, qPrintable(sidecar.error));
+        QVERIFY(sidecar.title == "Port" || sidecar.title == "Harbour");
+        QCOMPARE(sidecar.keywords, (QStringList{"Café", "Sea"}));
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QCOMPARE(file.readAll(), xml);
+        QVERIFY(xml.contains("acme:Secret=\"keep me\""));
+    }
+
+    void refusesMalformedOversizeAndSpecialSidecars() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto writeFile = [&](const QString &name, const QByteArray &bytes) {
+            QFile file(dir.filePath(name));
+            return file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size();
+        };
+        // Malformed XML: an error, the stamp of the bytes, and no fields.
+        const QByteArray malformed = "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf="
+                                     "\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"><rdf:Description>"
+                                     "<dc:title>unclosed</x:xmpmeta>";
+        QVERIFY(writeFile("malformed.xmp", malformed));
+        auto sidecar = readSidecar(dir.filePath("malformed.xmp"));
+        QVERIFY(!sidecar.readOk);
+        QVERIFY(!sidecar.error.isEmpty());
+        QVERIFY(sidecar.title.isEmpty() && sidecar.keywords.isEmpty() && sidecar.capturedAt.isEmpty());
+        QCOMPARE(sidecar.size, std::optional<qint64>(malformed.size()));
+        QCOMPARE(sidecar.sha256.size(), 64);
+        // Empty and non-XML files.
+        QVERIFY(writeFile("empty.xmp", ""));
+        QVERIFY(!readSidecar(dir.filePath("empty.xmp")).readOk);
+        QVERIFY(writeFile("text.xmp", "just some text"));
+        QVERIFY(!readSidecar(dir.filePath("text.xmp")).readOk);
+        // Larger than the limit: refused unread, so there is no stamp.
+        QVERIFY(writeFile("large.xmp", QByteArray(MetadataLimits::maxSidecarBytes + 1, ' ')));
+        sidecar = readSidecar(dir.filePath("large.xmp"));
+        QVERIFY(!sidecar.readOk);
+        QVERIFY2(sidecar.error.contains("larger"), qPrintable(sidecar.error));
+        QVERIFY(sidecar.sha256.isEmpty() && !sidecar.size);
+        // A symlink is never followed, even to a valid sidecar; a folder or a missing file is refused.
+        QCOMPARE(writeSidecar(dir.filePath("real.xmp"), {{"Xmp.dc.subject", "Linked"}}), QString());
+        QVERIFY(readSidecar(dir.filePath("real.xmp")).readOk);
+        QVERIFY(QFile::link(dir.filePath("real.xmp"), dir.filePath("link.xmp")));
+        sidecar = readSidecar(dir.filePath("link.xmp"));
+        QVERIFY(!sidecar.readOk);
+        QVERIFY2(sidecar.error.contains("symbolic link"), qPrintable(sidecar.error));
+        QVERIFY(sidecar.keywords.isEmpty());
+        QVERIFY(QDir(dir.path()).mkdir("folder.xmp"));
+        QVERIFY(!readSidecar(dir.filePath("folder.xmp")).readOk);
+        QVERIFY(!readSidecar(dir.filePath("absent.xmp")).readOk);
     }
 };
 

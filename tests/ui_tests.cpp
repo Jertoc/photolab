@@ -609,6 +609,10 @@ private slots:
         QVERIFY(shownTexts().contains("Fujifilm X-T5"));
         QVERIFY(shownTexts().contains("1/250 s"));
         QVERIFY(shownTexts().contains("2024-06-15 14:30:45 (time zone unknown)"));
+        // The sidecar status line: import found none beside this photo.
+        auto *sidecarStatus = item(window->contentItem(), "sidecarStatus");
+        QVERIFY(sidecarStatus && sidecarStatus->isVisible());
+        QCOMPARE(sidecarStatus->property("text").toString(), QString("No sidecar"));
 
         // The location is only said to exist; its coordinates appear on request.
         auto *recorded = item(window->contentItem(), "locationRecorded");
@@ -708,8 +712,16 @@ private slots:
         second.fill(Qt::darkGray);
         const auto secondPath = dir.filePath("second.png");
         QVERIFY(second.save(secondPath));
+        // Its sidecar is read on import, and the Info tab says which file the fields came from.
+        QVERIFY(write(dir.filePath("second.xmp"),
+                      "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">"
+                      "<rdf:Description rdf:about=\"\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\">"
+                      "<dc:creator><rdf:Seq><rdf:li>Sidecar Author</rdf:li></rdf:Seq></dc:creator>"
+                      "</rdf:Description></rdf:RDF></x:xmpmeta>"));
         backend.importPhotos({QUrl::fromLocalFile(secondPath)});
         QTRY_VERIFY(backend.selected() == 1 && backend.sourceReady() && !backend.busy() && !backend.catalogSaving());
+        QTRY_COMPARE(sidecarStatus->property("text").toString(), QString("Read from sidecar second.xmp"));
+        QCOMPARE(backend.metadata().value("creator").toString(), QString("Sidecar Author"));
         auto *captionField = item(window->contentItem(), "metadataField-caption");
         QTRY_COMPARE(captionField->property("text").toString(), QString());
         captionField->forceActiveFocus();
@@ -830,6 +842,20 @@ private slots:
         QCOMPARE(backend.metadata().value("title").toString(), titleBefore);
         QCOMPARE(backend.keywords(), QStringList({"Beach", "Dusk"}));
 
+        // A sidecar that can't be read is a note under the import, and its photo imports without it.
+        QImage third(32, 20, QImage::Format_RGB32);
+        third.fill(Qt::darkCyan);
+        const auto thirdPath = dir.filePath("third.png");
+        QVERIFY(third.save(thirdPath));
+        QVERIFY(write(dir.filePath("third.xmp"), "<x:xmpmeta><unclosed></x:xmpmeta>"));
+        backend.importPhotos({QUrl::fromLocalFile(thirdPath)});
+        QTRY_VERIFY(backend.selected() == 2 && backend.sourceReady() && !backend.busy() && !backend.catalogSaving());
+        QTRY_COMPARE(sidecarStatus->property("text").toString(), QString("Sidecar unreadable"));
+        QTRY_COMPARE(item(window->contentItem(), "operationStatus")->property("text").toString(),
+                     QString("Imported without unreadable sidecars (1)."));
+        backend.select(0);
+        QTRY_VERIFY(backend.selected() == 0 && backend.sourceReady());
+
         // Every string the tab shows is in all three catalogs.
         const QStringList strings{"Info", "Camera details", "Captured", "%1 (UTC%2)", "%1 (time zone unknown)",
                                   "Camera", "Lens", "Focal length", "Aperture", "Shutter", "ISO",
@@ -839,7 +865,10 @@ private slots:
                                   "Remove keyword %1", "Press Delete to remove it.", "Add keywords",
                                   "Separate several keywords with commas.", "Add keyword %1",
                                   "Not saved: a keyword can be at most 256 characters, on one line.",
-                                  "Keywords (all must match)", "Filter by keywords"};
+                                  "Keywords (all must match)", "Filter by keywords", "Read from sidecar %1",
+                                  "Read from sidecar", "Sidecar unreadable", "No sidecar",
+                                  "Imported without unreadable sidecars (%1).",
+                                  "Two different sidecars found; used the one without the file extension (%1)."};
         const QString folder = QFileInfo(QFINDTESTDATA("../src/ui/i18n/en.json")).absolutePath();
         for (const auto &language : {"en", "da", "ar"}) {
             const QJsonObject catalog = readCatalog(folder + "/" + language + ".json");

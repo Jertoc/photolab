@@ -216,5 +216,11 @@
   "Add keyword %1": "Tilføj nøgleordet %1",
   "Not saved: a keyword can be at most 256 characters, on one line.": "Ikke gemt: et nøgleord må højst have 256 tegn og stå på én linje.",
   "Keywords (all must match)": "Nøgleord (alle skal passe)",
-  "Filter by keywords": "Filtrer efter nøgleord"
+  "Filter by keywords": "Filtrer efter nøgleord",
+  "Imported without unreadable sidecars (%1).": "Importeret uden ulæselige sidecar-filer (%1).",
+  "Two different sidecars found; used the one without the file extension (%1).": "To forskellige sidecar-filer fundet; brugte den uden filendelsen (%1).",
+  "Read from sidecar %1": "Læst fra sidecar-filen %1",
+  "Read from sidecar": "Læst fra sidecar-fil",
+  "Sidecar unreadable": "Sidecar-filen kunne ikke læses",
+  "No sidecar": "Ingen sidecar-fil"
 }

@@ -3,13 +3,20 @@
 
 #include <exiv2/exiv2.hpp>
 
+#include <QCryptographicHash>
 #include <QDate>
 #include <QFile>
 #include <QFileInfo>
 #include <QTime>
 
+#include <algorithm>
+#include <cerrno>
 #include <cmath>
 #include <mutex>
+
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 namespace {
 std::mutex xmpMutex;
@@ -285,6 +292,122 @@ QString lensText(const Exiv2::ExifData &exif) {
     return lens;
 }
 
+// Drops a high surrogate left at the end by a cut, so a character is never split.
+QString limited(QString text, int length) {
+    if (text.size() > length) {
+        text.truncate(length);
+        if (!text.isEmpty() && text.back().isHighSurrogate())
+            text.chop(1);
+    }
+    return text.trimmed();
+}
+
+// One line: control characters, line breaks included, become spaces.
+QString oneLine(QString text, int length) {
+    for (auto &c : text) {
+        if (c.category() == QChar::Other_Control)
+            c = ' ';
+    }
+    return limited(text.trimmed(), length);
+}
+
+QString captionText(QString text) {
+    text.replace("\r\n", "\n").replace('\r', '\n');
+    return limited(text.trimmed(), MetadataLimits::maxCaptionLength);
+}
+
+// A language alternative's x-default text, else its first; a plain value's text.
+QString langAltText(const Exiv2::XmpData &xmp, const char *key) {
+    const auto *datum = findXmp(xmp, key);
+    if (!datum)
+        return {};
+    if (const auto *alt = dynamic_cast<const Exiv2::LangAltValue *>(&datum->value())) {
+        const auto it = alt->value_.find("x-default");
+        if (it != alt->value_.end())
+            return cleanText(it->second);
+        return alt->value_.empty() ? QString() : cleanText(alt->value_.begin()->second);
+    }
+    return cleanText(datum->toString());
+}
+
+// An array's items, or a plain value as one item, without empty ones.
+QStringList xmpItems(const Exiv2::XmpData &xmp, const char *key) {
+    const auto *datum = findXmp(xmp, key);
+    if (!datum)
+        return {};
+    QStringList items;
+    if (const auto *array = dynamic_cast<const Exiv2::XmpArrayValue *>(&datum->value())) {
+        for (size_t i = 0; i < array->count(); ++i)
+            items.append(cleanText(array->toString(i)));
+    } else {
+        items.append(cleanText(datum->toString()));
+    }
+    items.removeAll(QString());
+    return items;
+}
+
+// The catalog's keyword rule (isValidKeyword in the editor): not blank, at most
+// maxKeywordLength, and no control characters.
+bool isKeyword(const QString &name) {
+    if (name.isEmpty() || name.size() > MetadataLimits::maxKeywordLength)
+        return false;
+    return std::none_of(name.cbegin(), name.cend(), [](QChar c) { return c.category() == QChar::Other_Control; });
+}
+
+void readSidecarFields(const Exiv2::XmpData &xmp, SidecarRead &result) {
+    attempt([&] { result.title = oneLine(langAltText(xmp, "Xmp.dc.title"), MetadataLimits::maxLineLength); });
+    attempt([&] { result.caption = captionText(langAltText(xmp, "Xmp.dc.description")); });
+    attempt([&] { result.copyright = oneLine(langAltText(xmp, "Xmp.dc.rights"), MetadataLimits::maxLineLength); });
+    attempt([&] {
+        result.creator = oneLine(xmpItems(xmp, "Xmp.dc.creator").join("; "), MetadataLimits::maxLineLength);
+    });
+    attempt([&] {
+        for (const auto &item : xmpItems(xmp, "Xmp.dc.subject")) {
+            const QString name = item.trimmed().normalized(QString::NormalizationForm_C);
+            if (isKeyword(name))
+                result.keywords.append(name);
+        }
+    });
+    attempt([&] {
+        const auto dates = xmpCaptureDates(xmp);
+        if (!dates.empty()) {
+            result.capturedAt = dates.front().wallClock;
+            result.utcOffsetMinutes = dates.front().offset;
+        }
+    });
+    attempt([&] {
+        if (const auto *datum = findXmp(xmp, "Xmp.xmp.Rating")) {
+            bool ok = false;
+            const int rating = cleanText(datum->toString()).toInt(&ok);
+            if (ok && rating >= -1 && rating <= 5)
+                result.rating = rating;
+        }
+    });
+}
+
+// Reads at most limit + 1 bytes from descriptor, so a file that grew past the limit is noticed
+// without reading all of it.
+bool readBounded(int descriptor, qint64 limit, QByteArray &bytes) {
+    bytes.clear();
+    char buffer[65536];
+    while (bytes.size() <= limit) {
+        const ssize_t count = ::read(descriptor, buffer, sizeof buffer);
+        if (count < 0) {
+            if (errno == EINTR)
+                continue;
+            return false;
+        }
+        if (count == 0)
+            break;
+        bytes.append(buffer, qsizetype(std::min<qint64>(count, limit + 1 - bytes.size())));
+    }
+    return true;
+}
+
+qint64 modifiedNs(const struct stat &status) {
+    return qint64(status.st_mtim.tv_sec) * 1000000000 + status.st_mtim.tv_nsec;
+}
+
 void readFields(const Exiv2::ExifData &exif, const Exiv2::XmpData &xmp, SourceMetadata &result) {
     attempt([&] { readCaptureTime(exif, xmp, result); });
     attempt([&] { result.make = exifText(exif, "Exif.Image.Make"); });
@@ -351,6 +474,71 @@ SourceMetadata readSourceMetadata(const QString &path) {
     } catch (...) {
         result = SourceMetadata{};
         result.error = QStringLiteral("Could not read metadata.");
+    }
+    return result;
+}
+
+SidecarRead readSidecar(const QString &path) {
+    SidecarRead result;
+    // O_NOFOLLOW refuses a symlink; O_NONBLOCK keeps a FIFO from blocking the open, and fstat then
+    // refuses anything that isn't a regular file. The file is only ever opened for reading.
+    const int descriptor = ::open(QFile::encodeName(path).constData(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    if (descriptor < 0) {
+        result.error = errno == ELOOP    ? QStringLiteral("The sidecar is a symbolic link.")
+                       : errno == ENOENT ? QStringLiteral("The sidecar does not exist.")
+                                         : QStringLiteral("The sidecar could not be opened.");
+        return result;
+    }
+    struct stat before {};
+    struct stat after {};
+    QByteArray bytes;
+    const bool regular = ::fstat(descriptor, &before) == 0 && S_ISREG(before.st_mode);
+    const bool small = regular && before.st_size <= MetadataLimits::maxSidecarBytes;
+    const bool read = small && readBounded(descriptor, MetadataLimits::maxSidecarBytes, bytes) &&
+                      ::fstat(descriptor, &after) == 0;
+    ::close(descriptor);
+    if (!regular) {
+        result.error = QStringLiteral("The sidecar is not a regular file.");
+        return result;
+    }
+    if (!small || (read && bytes.size() > MetadataLimits::maxSidecarBytes)) {
+        result.error = QStringLiteral("The sidecar is larger than %1 MiB.")
+                           .arg(MetadataLimits::maxSidecarBytes / (1024 * 1024));
+        return result;
+    }
+    if (!read) {
+        result.error = QStringLiteral("The sidecar could not be read.");
+        return result;
+    }
+    if (modifiedNs(before) != modifiedNs(after) || after.st_size != bytes.size()) {
+        result.error = QStringLiteral("The sidecar changed while it was read.");
+        return result;
+    }
+    result.sha256 = QString::fromLatin1(QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex());
+    result.size = bytes.size();
+    result.mtimeNs = modifiedNs(after);
+    try {
+        ensureExiv2Initialized();
+        Exiv2::XmpData xmp;
+        if (bytes.trimmed().isEmpty() || Exiv2::XmpParser::decode(xmp, bytes.toStdString()) != 0) {
+            result.error = QStringLiteral("The sidecar is not well-formed XMP.");
+        } else {
+            result.readOk = true;
+            readSidecarFields(xmp, result);
+        }
+    } catch (const std::exception &error) {
+        result.error = QStringLiteral("Could not read the sidecar: %1").arg(QString::fromLocal8Bit(error.what()));
+    } catch (...) {
+        result.error = QStringLiteral("Could not read the sidecar.");
+    }
+    if (!result.readOk) {
+        // A file that didn't parse gives no fields, only its stamp.
+        SidecarRead failed;
+        failed.error = result.error;
+        failed.sha256 = result.sha256;
+        failed.size = result.size;
+        failed.mtimeNs = result.mtimeNs;
+        result = failed;
     }
     return result;
 }

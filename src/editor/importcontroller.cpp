@@ -21,6 +21,7 @@
 #include "offlinepreview.h"
 #include "originalcheck.h"
 #include "photolibrary.h"
+#include "sidecarimport.h"
 
 ImportController::ImportController(PhotoLibrary &library, CatalogSession &catalog)
     : m_library(library), m_catalog(catalog) {}
@@ -152,6 +153,9 @@ void ImportController::start(const QList<QUrl> &urls, const QString &destination
         bool selectFirst = false;
         int duplicates = 0;
         int failed = 0;
+        // Sidecars that couldn't be read, and photos with two differing sidecars.
+        int sidecarsUnreadable = 0;
+        int sidecarsDiffering = 0;
         bool cancelled = false;
     };
 
@@ -172,12 +176,25 @@ void ImportController::start(const QList<QUrl> &urls, const QString &destination
         auto batch = watcher->resultAt(result);
         if (batch.photos.isEmpty())
             return;
-        for (const auto &photo : std::as_const(batch.photos)) {
+        // Keywords a photo already in the library uses keep that spelling, as the catalog would.
+        QHash<QString, QString> spellings;
+        for (const auto &photo : m_library.photos()) {
+            for (const auto &keyword : photo.metadata.keywords)
+                spellings.insert(keywordKey(keyword), keyword);
+        }
+        for (auto &photo : batch.photos) {
+            for (auto &keyword : photo.metadata.keywords)
+                keyword = spellings.value(keywordKey(keyword), keyword);
+            for (const auto &keyword : std::as_const(photo.metadata.keywords))
+                spellings.insert(keywordKey(keyword), keyword);
             // Imported photos carry their folder, for the library's folder filter.
             const QString folder = QFileInfo(photo.path).dir().absolutePath();
             if (m_catalog.locked()) {
                 CatalogPhoto record{photo.id, photo.path, photo.size, photo.edits(), folder, photo.culling};
                 record.source = photo.source;
+                // Only a sidecar that was read seeds metadata; otherwise the new photo has none.
+                if (photo.sidecarState == PhotoLibrary::SidecarRead)
+                    record.metadata = photo.metadata;
                 m_catalog.enqueue(record);
             }
         }
@@ -195,6 +212,8 @@ void ImportController::start(const QList<QUrl> &urls, const QString &destination
         watcher->deleteLater();
         emit statusChanged(!copying && result.failed ? 2 : 0);
         emit importDuplicatesSkipped(result.duplicates + (copying ? knownPaths : 0));
+        if (result.sidecarsUnreadable || result.sidecarsDiffering)
+            emit importSidecarNotes(result.sidecarsUnreadable, result.sidecarsDiffering);
         if (copying) {
             m_copyCancellation.reset();
             emit copyImportFinished(completed, result.failed, result.cancelled);
@@ -229,6 +248,8 @@ void ImportController::start(const QList<QUrl> &urls, const QString &destination
         }
 
         ImportBatch batch;
+        SidecarFinder sidecars;
+        int sidecarsUnreadable = 0, sidecarsDiffering = 0;
         bool first = true;
         int duplicates = 0;
         int failed = copying ? unavailable : 0;
@@ -296,6 +317,25 @@ void ImportController::start(const QList<QUrl> &urls, const QString &destination
             photo.size = image.size();
             // The file's own metadata is cached with the photo, so it shows while offline too.
             photo.source = readSourceRecord(accepted);
+            // The sidecar beside the chosen file, only read. A copy's sidecar stays beside the
+            // source: it seeds the metadata, but its stamp isn't recorded for the copy.
+            const SidecarImport sidecar = sidecars.read(path, photo.source->capturedAt, accepted == path);
+            photo.sidecarName = sidecar.name;
+            if (sidecar.differing)
+                ++sidecarsDiffering;
+            switch (sidecar.state) {
+            case SidecarImport::None:
+                photo.sidecarState = PhotoLibrary::SidecarNone;
+                break;
+            case SidecarImport::Unreadable:
+                photo.sidecarState = PhotoLibrary::SidecarUnreadable;
+                ++sidecarsUnreadable;
+                break;
+            case SidecarImport::Read:
+                photo.sidecarState = PhotoLibrary::SidecarRead;
+                photo.metadata = sidecar.metadata;
+                break;
+            }
             if (!catalog.isEmpty()) {
                 photo.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
                 if (!fingerprint.digest.isEmpty() && sameFileVersion(acceptedInfo, QFileInfo(accepted))) {
@@ -323,6 +363,8 @@ void ImportController::start(const QList<QUrl> &urls, const QString &destination
         // Publish the final duplicate count even when the last photo batch was already sent.
         batch.duplicates = duplicates;
         batch.failed = failed;
+        batch.sidecarsUnreadable = sidecarsUnreadable;
+        batch.sidecarsDiffering = sidecarsDiffering;
         batch.cancelled = cancelled();
         pruneOfflinePreviews(catalog);
         promise.addResult(std::move(batch));

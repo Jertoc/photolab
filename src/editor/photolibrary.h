@@ -12,6 +12,10 @@
 // The generation counts catalog replacements, so workers can drop results from an earlier catalog.
 class PhotoLibrary : public QObject {
 public:
+    // What import found beside the original. Kept for this session only: a photo loaded from the
+    // catalog is SidecarUnknown, and its recorded sidecar stamp tells whether one was read.
+    enum SidecarState { SidecarUnknown, SidecarNone, SidecarRead, SidecarUnreadable };
+
     struct Photo {
         QString path;
         QString id;
@@ -28,6 +32,9 @@ public:
         // The file's own metadata as last read, nullopt until it has been. A failed read is
         // kept with readOk false, so it isn't retried until the original's fingerprint changes.
         std::optional<SourceMetadataRecord> source;
+        SidecarState sidecarState = SidecarUnknown;
+        // The sidecar's file name, when import found one this session.
+        QString sidecarName;
         const Adjustments &edits() const { return history[step]; }
     };
 

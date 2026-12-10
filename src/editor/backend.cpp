@@ -47,6 +47,7 @@ Backend::Backend(QObject *parent, qsizetype thumbnailCacheKiB)
     connect(&m_collections, &CollectionsController::photoCullingChanged, this, &Backend::photoCullingChanged);
     connect(&m_import, &ImportController::statusChanged, this, &Backend::statusChanged);
     connect(&m_import, &ImportController::importDuplicatesSkipped, this, &Backend::importDuplicatesSkipped);
+    connect(&m_import, &ImportController::importSidecarNotes, this, &Backend::importSidecarNotes);
     connect(&m_import, &ImportController::importDestinationSelected, this, &Backend::importDestinationSelected);
     connect(&m_import, &ImportController::importFolderScanned, this, &Backend::importFolderScanned);
     connect(&m_import, &ImportController::copyImportChanged, this, &Backend::copyImportChanged);

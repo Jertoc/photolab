@@ -4,6 +4,7 @@
 // here: Exiv2 is linked privately, so no Exiv2 header reaches dependents.
 
 #include <QString>
+#include <QStringList>
 #include <optional>
 
 // Sets Exiv2 up once per process: the XMP toolkit gets a lock so threads can
@@ -39,3 +40,34 @@ struct SourceMetadata {
 // Reads the EXIF and XMP embedded in the file at path. Never throws, and is
 // safe to call from several threads at once: each call opens its own image.
 SourceMetadata readSourceMetadata(const QString &path);
+
+// An XMP sidecar as read from disk. The hash, size, and modification time describe the exact bytes
+// that were parsed, so a later write can tell whether the file changed since.
+struct SidecarRead {
+    // False when the file couldn't be read or isn't well-formed XMP; error then says why and every
+    // field below the stamp is empty.
+    bool readOk = false;
+    QString error;
+    // Lowercase hex SHA-256 of the bytes read, their count, and the file's modification time in
+    // nanoseconds. Set whenever the bytes were read, even if they didn't parse.
+    QString sha256;
+    std::optional<qint64> size, mtimeNs;
+    // dc:title and dc:rights (the x-default language, else the first), dc:description, and
+    // dc:creator joined with "; ". Trimmed, one line except the caption, and cut to the lengths
+    // in limits.h without splitting a character.
+    QString title, caption, creator, copyright;
+    // dc:subject, trimmed and in Unicode NFC, in file order. A keyword that is blank, longer than
+    // maxKeywordLength, or holds a control character is dropped. lr:hierarchicalSubject is not read.
+    QStringList keywords;
+    // The first valid date of exif:DateTimeOriginal, photoshop:DateCreated, and xmp:CreateDate,
+    // as SourceMetadata::capturedAt, with its offset only when that date states one.
+    QString capturedAt;
+    std::optional<int> utcOffsetMinutes;
+    // xmp:Rating (-1 to 5), for information: Photo Lab's ratings belong to the catalog.
+    std::optional<int> rating;
+};
+
+// Reads the XMP sidecar at path. Never throws and is safe on any thread. Refuses a symlink, a file
+// that isn't regular, and one larger than maxSidecarBytes, without parsing it. Only reads: the file
+// is opened read-only and never written.
+SidecarRead readSidecar(const QString &path);

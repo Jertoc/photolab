@@ -223,6 +223,21 @@ ColumnLayout {
     }
 
     SectionTitle { text: qsTr("Description") }
+    // Where the fields came from at import. Read-only: writing a sidecar is a separate action.
+    Label {
+        objectName: "sidecarStatus"
+        Layout.fillWidth: true
+        visible: text !== ""
+        wrapMode: Text.Wrap
+        opacity: 0.8
+        horizontalAlignment: Text.AlignLeft
+        textFormat: Text.PlainText
+        text: info.metadata.sidecar === "read"
+              ? (info.metadata.sidecarName ? qsTr("Read from sidecar %1").arg(info.metadata.sidecarName)
+                                           : qsTr("Read from sidecar"))
+              : info.metadata.sidecar === "unreadable" ? qsTr("Sidecar unreadable")
+              : info.metadata.sidecar === "none" ? qsTr("No sidecar") : ""
+    }
     MetadataField { id: titleField; key: "title"; label: qsTr("Title") }
     FieldError { field: titleField }
     TextArea {
