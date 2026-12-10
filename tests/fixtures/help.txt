@@ -1,0 +1,14 @@
+Photo Lab 0.1.0
+photolab open [PHOTO...]
+photolab check INPUT [--json]
+photolab export INPUT OUTPUT [--exposure EV] [--contrast N] [--highlights N]
+    [--shadows N] [--saturation N] [--warmth N] [--rotate DEGREES]
+    [--crop X,Y,WIDTH,HEIGHT] [--texture N] [--clarity N] [--dehaze N]
+    [--vignette N] [--grain N] [--glow N] [--overwrite] [--json]
+photolab skill install [--json]
+
+OUTPUT must end in .jpg, .jpeg, or .png. Export refuses an existing OUTPUT
+unless --overwrite is given, and never replaces INPUT. Exposure is -3 to 3 EV, other
+adjustments are -100 to 100 (grain and glow are 0 to 100).
+Rotation is 0, 90, 180, or 270 degrees.
+Crop uses zero-based pixel coordinates after rotation.

@@ -449,6 +449,66 @@ private slots:
         QTRY_VERIFY(backend.canBackupCatalog());
     }
 
+    void windowShowsTheAdjustmentLabels() {
+        // The slider labels come from the adjustment table and still read, and
+        // translate, as the list Main.qml used to spell out.
+        QTemporaryDir dir;
+        QVERIFY(write(dir.filePath("language"), "en\n"));
+        Translator translator(dir.filePath("language"));
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        Backend backend;
+        CatalogTestPicker picker;
+        backend.setPicker(&picker);
+        QQmlApplicationEngine engine;
+        engine.addImageProvider("photos", new PhotoProvider(backend));
+        connect(&translator, &Translator::changed, &engine, &QQmlEngine::retranslate);
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        QImage photo(32, 20, QImage::Format_RGB32);
+        photo.fill(Qt::gray);
+        const auto path = dir.filePath("photo.png");
+        QVERIFY(photo.save(path));
+        backend.openCatalog(dir.filePath("catalog.sqlite3"), {QUrl::fromLocalFile(path)});
+        QTRY_VERIFY(backend.sourceReady() && !backend.catalogSaving());
+
+        auto *tabs = item(window->contentItem(), "adjustmentTabs");
+        QVERIFY(tabs);
+        const auto shown = [&] {
+            QStringList labels;
+            for (int tab : {0, 1}) {
+                tabs->setProperty("currentIndex", tab);
+                for (int control = 0; control < Adjustments::Count; ++control) {
+                    auto *slider = item(window->contentItem(), QString("adjustmentSlider%1").arg(control));
+                    if (slider && slider->isVisible())
+                        labels << slider->parentItem()->property("label").toString();
+                }
+            }
+            tabs->setProperty("currentIndex", 0);
+            return labels;
+        };
+        QCOMPARE(shown(), (QStringList{"Exposure", "Contrast", "Highlights", "Shadows", "Saturation", "Warmth",
+                                       "Texture", "Clarity", "Dehaze", "Vignette", "Grain", "Glow"}));
+        QVERIFY(write(dir.filePath("language"), "da\n"));
+        QTRY_COMPARE(translator.language(), QString("da"));
+        QCOMPARE(shown(), (QStringList{"Eksponering", "Kontrast", "Højlys", "Skygger", "Mætning", "Varme",
+                                       "Tekstur", "Klarhed", "Fjern dis", "Vignettering", "Korn", "Glød"}));
+        QVERIFY(write(dir.filePath("language"), "ar\n"));
+        QTRY_COMPARE(translator.language(), QString("ar"));
+        QCOMPARE(shown(), (QStringList{"التعريض", "التباين", "المناطق الساطعة", "الظلال", "التشبّع", "الدفء",
+                                       "الملمس", "الوضوح", "إزالة الضباب", "تظليل الحواف", "التحبّب", "التوهّج"}));
+        // Back to English, which also restores the locale and left-to-right layout.
+        QVERIFY(write(dir.filePath("language"), "en\n"));
+        QTRY_COMPARE(translator.language(), QString("en"));
+        QCoreApplication::removeTranslator(&translator);
+    }
+
     void windowLoadsAndAnswersTheKeyboard() {
         // A temp language and theme, so the test never depends on the desktop's.
         QTemporaryDir dir;
