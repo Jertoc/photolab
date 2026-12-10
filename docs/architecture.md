@@ -8,7 +8,7 @@ Photo Lab builds a single executable. Its CMake libraries separate the editor, t
 | `src/editor/` | Imported photos, selection, per-photo edit history, preview state, the SQLite catalog with backup and recovery, culling, albums, stacks and smart collections, the library filter model, copy import (`importcopy`), the offline preview cache (`offlinepreview`), and asynchronous import and export |
 | `src/imaging/` | Adjustment settings, image decoding and saving, tone and geometry, and effects |
 | `src/platform/` | Native file picker, live Hyprland and Omarchy theme updates, and language selection |
-| `src/ui/` | Qt Quick layout (`Main.qml` for the editor, `LibraryGrid.qml` for the library, `PhotoReview.qml` for compare and survey, `CropOverlay.qml`), keyboard shortcuts, the preview image provider, and translation catalogs |
+| `src/ui/` | Qt Quick layout (`Main.qml` for the application window and editor, `LibraryGrid.qml` for the library, `PhotoReview.qml` for compare and survey, `CropOverlay.qml`), keyboard shortcuts, the preview image provider, and translation catalogs |
 | `tests/` | Offscreen Qt tests and image fixtures |
 | `share/` | Desktop launcher entry and app icon |
 

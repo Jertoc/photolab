@@ -7,10 +7,10 @@ Read this when joining the project, resuming work, or switching agents. [AGENTS.
 | Item | Verified state |
 | --- | --- |
 | Snapshot | GitHub `main` was verified at `0466c99` on December 10, 2026, after [PR #65](https://github.com/Jertoc/photolab/pull/65) merged. Issues #4 through #8 are closed. |
-| Merge gate | [PR #66](https://github.com/Jertoc/photolab/pull/66) makes `bin/finish-pr` require a head that contains the reviewed `main`, and count only the Test workflow's Build and test job. Check its state on GitHub. |
+| Merge gate | [PR #66](https://github.com/Jertoc/photolab/pull/66) merged at `2b97a62`. `bin/finish-pr` now requires a head that contains the reviewed `main` and counts only the Test workflow's Build and test job. |
 | Next issue | [Issue #9](https://github.com/Jertoc/photolab/issues/9), photo metadata, keywords, and sidecars. It now also owns keyword conditions for smart collections, moved from #8 by maintainer decision. |
 | Local work not on GitHub | `chore/delivery-tools` at `403d402` in the `photolab-delivery` worktree adds `bin/deploy-local`, `bin/pr-status`, `bin/test-ui`, and catalog and test changes. It is unpushed and its owner is unrecorded; the maintainer asked to leave it untouched. `docs/architecture-audit` at `3766400` holds an earlier audit; review it as a separate docs change if bringing it forward. |
-| Verification | PR #65 passed `bin/test`, a fresh review (Ready at `1c6dbbc` on base `73edbcc`), and [GitHub Actions](https://github.com/Jertoc/photolab/actions/runs/48555416872). |
+| Verification | PR #65 passed `bin/test`, a fresh review (Ready at `1c6dbbc` on base `73edbcc`, [recorded on the PR](https://github.com/Jertoc/photolab/pull/65)), and [GitHub Actions](https://github.com/Jertoc/photolab/actions/runs/48555416872). |
 
 ## Completed
 
@@ -74,14 +74,14 @@ The last slice starts from merged main at `73edbcc`. The approved v6 migration p
 ## Unfinished work and known issues
 
 - **Next task:** Plan issue #9. Watch folders and editable offline previews remain later roadmap work.
-- **Open findings from the December 10, 2026 code review of `73edbcc`.** None has an issue yet. Each needs one, or a fix PR, before it is fixed.
+- **Open findings from the December 10, 2026 code review of `73edbcc`, extended to the PR #65 code merged at `0466c99`.** None has an issue yet. Each needs one, or a fix PR, before it is fixed.
   - Merge gate: GitHub cannot pin a merge's base, so a `main` that moves between the final check and the merge is still only detected afterwards. Branch protection's "require branches to be up to date" setting would close that window. Changing it is a maintainer decision.
   - Offline originals: an original rewritten in place by another tool, such as a metadata writer, no longer matches its fingerprint. It stays offline, and neither Retry nor relinking accepts it.
   - Copy import fails on every file when the destination lacks `RENAME_NOREPLACE`, as on NFS and sshfs, with no fallback or specific error.
   - Catalog: restoring over a readable catalog doesn't lock out other SQLite clients. A failed restore can leave an unannounced `catalog-recovery/before-restore-*` folder. Album changes aren't refused in the backend after a catalog load failure. `Backend::folders()` and `photosForFolder()` read the save queue and are unused. The `folder` column is empty for migrated photos.
   - Every preview, thumbnail, compare, and detail load hashes the whole original.
   - CLI: `export` silently overwrites an existing destination. `photolab --json check x.jpg` opens the GUI.
-  - Imaging: Qt's 256 MB image allocation limit rejects photos of roughly 100 MP and larger. JPEG export of transparent images doesn't flatten alpha. Several TIFF-based RAW extensions (nrw, srw, 3fr, iiq, and others) are missing from the RAW list. The Romanian plural rule returns "few" for 101, 201, and so on.
+  - Imaging: Qt's 256 MB image allocation limit rejects photos of roughly 100 MP and larger. JPEG export of transparent images doesn't flatten alpha. Several TIFF-based RAW extensions (nrw, srw, 3fr, iiq, and others) are missing from the RAW list.
   - `src/imaging/duplicateFinder.*` and `importWorkflowIntegration.hpp` are unbuilt, broken prototypes and can be deleted.
   - UI: editing shortcuts (Space, C, Enter, Ctrl+Z, Ctrl+R) act behind the Import and Quit dialogs. Escape conflicts with open library menus. Sort and filter controls keep focus, so grid shortcuts stop working. Space and E auto-repeat in the editor. The help dialog omits Esc and Enter.
   - Stacks and smart collections: a stack that drops below two members makes the catalog fail to load. Opening a smart collection replaces the session filters. An empty rule can be saved.

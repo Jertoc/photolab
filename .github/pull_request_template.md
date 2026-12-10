@@ -18,5 +18,5 @@ Record the reviewed head and base SHAs, the verdict, and a link to the review. N
 
 ## Maintainer decisions and follow-up
 
-- [ ] Any decision reserved in AGENTS.md (catalog schema, compatibility, module boundaries, user-data migrations, permissions) has recorded maintainer approval. Link it.
+- [ ] Any of the decisions AGENTS.md reserves for the maintainer: catalog schema, compatibility guarantees, major module boundaries, migrations affecting user data, credentials or permissions, and destructive or history-rewriting actions has recorded maintainer approval. Link it.
 - [ ] After merge, confirm issue status and note any project memory or documentation updates.
