@@ -118,6 +118,7 @@ void Backend::applyCatalog(const CatalogContents &catalog) {
     refreshAlbumFilter();
 
     QStringList paths;
+    QList<Culling> culling;
     for (const auto &record : catalog.photos) {
         Photo photo;
         photo.path = record.path;
@@ -128,12 +129,13 @@ void Backend::applyCatalog(const CatalogContents &catalog) {
         if (record.id == catalog.selection)
             m_selected = m_photos.size();
         paths.append(photo.path);
+        culling.append(photo.culling);
         m_photos.append(std::move(photo));
     }
     if (!m_photos.isEmpty() && m_selected < 0)
         m_selected = 0;
     
-    m_photoModel->replace(paths);
+    m_photoModel->replace(paths, culling);
     emit albumsChanged();
     emit photoCullingChanged(-1);
     watchSelectedSource();
@@ -417,10 +419,13 @@ void Backend::relinkOriginal(const QUrl &url) {
             photo.missing = false;
             m_originalPreview = result.preview;
             QStringList paths;
-            for (const auto &entry : std::as_const(m_photos))
+            QList<Culling> culling;
+            for (const auto &entry : std::as_const(m_photos)) {
                 paths.append(entry.path);
+                culling.append(entry.culling);
+            }
             refreshAlbumFilter();
-            m_photoModel->replace(paths);
+            m_photoModel->replace(paths, culling);
             watchSelectedSource();
             refresh();
         }
@@ -1072,6 +1077,7 @@ void Backend::setPhotoCulling(int row, int rating, int flag, int label) {
     if (photo.culling.rating == rating && photo.culling.flag == flag && photo.culling.label == label)
         return;
     photo.culling = {rating, flag, label};
+    m_photoModel->setCulling(row, photo.culling);
     m_pendingChanges.append({photo.id, photo.path, photo.size, photo.edits(), "", photo.culling});
     queueCatalogSave();
     emit photoCullingChanged(row);

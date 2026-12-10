@@ -217,10 +217,10 @@ ApplicationWindow {
     Shortcut { sequence: "C"; enabled: win.canEdit && !backend.busy && !win.cropping && !help.opened && !discard.opened; onActivated: win.startCrop() }
     Shortcut { sequences: ["Return", "Enter"]; enabled: win.cropping && !help.opened && !discard.opened; onActivated: win.applyCrop() }
     Shortcut { sequence: "Escape"; enabled: win.cropping && !help.opened && !discard.opened; onActivated: win.cropping = false }
-    Shortcut { sequence: "Escape"; enabled: (win.showLibrary || win.openedFromLibrary) && win.canSwitchView && !help.opened && !discard.opened; onActivated: win.toggleLibrary() }
+    Shortcut { sequence: "Escape"; enabled: (win.showLibrary || win.openedFromLibrary) && !library.editingSearch && win.canSwitchView && !help.opened && !discard.opened; onActivated: win.toggleLibrary() }
     Shortcut { sequence: "E"; enabled: !win.showLibrary && !help.opened && !discard.opened; onActivated: effectTabs.currentIndex = 1 - effectTabs.currentIndex }
-    Shortcut { sequence: "?"; enabled: !library.albumDialogOpen; onActivated: help.open() }
-    Shortcut { sequence: "Q"; enabled: !library.albumDialogOpen; onActivated: win.close() }
+    Shortcut { sequence: "?"; enabled: !library.albumDialogOpen && !library.editingSearch; onActivated: help.open() }
+    Shortcut { sequence: "Q"; enabled: !library.albumDialogOpen && !library.editingSearch; onActivated: win.close() }
 
     Item {
         anchors.fill: parent
