@@ -1,0 +1,84 @@
+#pragma once
+
+#include "catalog.h"
+
+#include <QList>
+#include <QObject>
+#include <QSet>
+#include <QString>
+#include <QStringList>
+#include <QVariantList>
+#include <QVariantMap>
+#include <functional>
+
+class PhotoLibrary;
+
+// Albums, the Quick Collection, smart collections, stacks, and per-photo culling for the library's
+// photos. It applies the active collection and the stacks to the library model. It never writes the
+// catalog itself: writes are refused unless writable allows them, and changed albums or a changed
+// photo are handed to albumsDirty or photoChanged, which queue the save.
+class CollectionsController : public QObject {
+    Q_OBJECT
+public:
+    struct Callbacks {
+        // Whether the catalog may be written now.
+        std::function<bool()> writable;
+        // Whether a catalog transfer is running; stacks can't be expanded or collapsed meanwhile.
+        std::function<bool()> transferActive;
+        // Queues an album save after the albums changed, before albumsChanged.
+        std::function<void()> albumsDirty;
+        // Queues a photo's save after its culling changed, before photoCullingChanged.
+        std::function<void(int row)> photoChanged;
+    };
+
+    CollectionsController(PhotoLibrary &library, Callbacks callbacks);
+
+    const QList<CatalogAlbum> &albumList() const { return m_albums; }
+    // The albums and smart collections for QML, without stacks.
+    QVariantList albums() const;
+    QString activeAlbum() const { return m_activeAlbum; }
+
+    // Takes a new catalog's albums: leaves any smart collection's filter, clears the active
+    // collection and the expanded stacks, and applies the now empty album filter. Emits nothing;
+    // the caller refreshes the stacks once the photos are in place.
+    void replaceAlbums(const QList<CatalogAlbum> &albums);
+
+    void selectAlbum(const QString &id);
+    void createAlbum(const QString &name);
+    void createSmartCollection(const QString &name);
+    bool canCreateStack(const QStringList &paths) const;
+    // Returns the cover's path, or an empty string when no stack was made.
+    QString createStack(const QStringList &paths);
+    QVariantMap photoStack(int row) const;
+    void toggleStack(const QString &id);
+    void unstack(const QString &id);
+    void addPhotoToAlbum(const QString &id, int row);
+    void removePhotoFromAlbum(const QString &id, int row);
+    void toggleQuickCollection(int row);
+
+    QVariantMap photoCulling(int row) const;
+    void setPhotoCulling(int row, int rating, int flag, int label);
+
+    // Applies the active manual album's photos to the library model.
+    void refreshAlbumFilter();
+    // Applies the stacks to the library model; a smart collection shows none.
+    void refreshStacks();
+
+signals:
+    void albumsChanged();
+    void photoCullingChanged(int row);
+
+private:
+    const CatalogAlbum *findAlbum(const QString &id) const;
+    CatalogAlbum *findAlbum(const QString &id);
+    void setAlbumMembership(const QString &id, int row, bool included);
+    // Ids of the photos at paths in library order, or none if any is unknown or already stacked.
+    QStringList stackPhotoIds(const QStringList &paths) const;
+    void queueAlbumSave();
+
+    PhotoLibrary &m_library;
+    Callbacks m_callbacks;
+    QList<CatalogAlbum> m_albums;
+    QString m_activeAlbum;
+    QSet<QString> m_expandedStacks;
+};

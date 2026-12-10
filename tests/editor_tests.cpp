@@ -29,6 +29,7 @@
 #include <algorithm>
 #include <sys/stat.h>
 #include "editor/backend.h"
+#include "editor/collections.h"
 #include "editor/filepicker.h"
 #include "editor/fingerprintcache.h"
 #include "editor/importcopy.h"
@@ -44,6 +45,49 @@
 #include "test_helpers.h"
 
 using namespace photolab_test;
+
+namespace {
+// Three photos and a CollectionsController whose callbacks and signals are logged in events.
+struct CollectionsFixture {
+    const QString a = "/photos/a.jpg", b = "/photos/b.jpg", c = "/photos/c.jpg";
+    PhotoLibrary library;
+    bool writable = true;
+    bool transfer = false;
+    QStringList events;
+    std::function<void()> onDirty;
+    CollectionsController collections{
+        library, {[this] { return writable; }, [this] { return transfer; },
+                  [this] {
+                      events << "dirty";
+                      if (onDirty)
+                          onDirty();
+                  },
+                  [this](int row) { events << QString("photo %1").arg(row); }}};
+
+    CollectionsFixture() {
+        QList<PhotoLibrary::Photo> photos;
+        for (const auto &path : {a, b, c}) {
+            PhotoLibrary::Photo photo;
+            photo.path = path;
+            photo.id = QFileInfo(path).baseName();
+            photos.append(photo);
+        }
+        library.replace(photos, -1);
+        QObject::connect(&collections, &CollectionsController::albumsChanged, [this] { events << "albumsChanged"; });
+        QObject::connect(&collections, &CollectionsController::photoCullingChanged,
+                         [this](int row) { events << QString("culling %1").arg(row); });
+    }
+
+    // The library model's paths in display order.
+    QStringList visible() {
+        QStringList paths;
+        auto &model = library.libraryModel();
+        for (int row = 0; row < model.rowCount(); ++row)
+            paths.append(model.pathAt(row));
+        return paths;
+    }
+};
+} // namespace
 
 class EditorTests : public QObject {
     Q_OBJECT
@@ -253,6 +297,170 @@ private slots:
         cache.request(a);
         QTRY_VERIFY(cache.contains(a));
         QCOMPARE(changes.size(), 3);
+    }
+
+    void collectionsStackPhotosInLibraryOrder() {
+        CollectionsFixture f;
+        QStringList visibleWhenSaved;
+        f.onDirty = [&] { visibleWhenSaved = f.visible(); };
+
+        QVERIFY(!f.collections.canCreateStack({f.a}));
+        QVERIFY(!f.collections.canCreateStack({f.a, "/photos/unknown.jpg"}));
+        QVERIFY(f.collections.canCreateStack({f.c, f.a}));
+        // Marked last, the earliest photo in the library still becomes the cover.
+        QCOMPARE(f.collections.createStack({f.c, f.a}), f.a);
+        QCOMPARE(f.events, (QStringList{"dirty", "albumsChanged"}));
+        // The stack was shown before the save was queued.
+        QCOMPARE(visibleWhenSaved, (QStringList{f.a, f.b}));
+        QCOMPARE(f.collections.albumList().size(), 1);
+        const auto &stack = f.collections.albumList().first();
+        QCOMPARE(stack.kind, CatalogAlbum::Stack);
+        QCOMPARE(stack.photoIds, (QStringList{"a", "c"}));
+        QCOMPARE(stack.name, QString("a.jpg"));
+        QVERIFY(f.collections.albums().isEmpty()); // Stacks aren't listed as albums.
+
+        const auto info = f.collections.photoStack(2);
+        QCOMPARE(info.value("id").toString(), stack.id);
+        QCOMPARE(info.value("size").toInt(), 2);
+        QCOMPARE(info.value("cover").toString(), f.a);
+        QVERIFY(!info.value("expanded").toBool());
+        QVERIFY(f.collections.photoStack(1).isEmpty());
+        QVERIFY(f.collections.photoStack(3).isEmpty());
+
+        // A photo belongs to one stack at most.
+        QVERIFY(!f.collections.canCreateStack({f.a, f.b}));
+        QVERIFY(f.collections.createStack({f.b, f.c}).isEmpty());
+
+        f.events.clear();
+        f.transfer = true;
+        f.collections.toggleStack(stack.id);
+        QVERIFY(f.events.isEmpty());
+        f.transfer = false;
+        f.collections.toggleStack(stack.id);
+        QCOMPARE(f.events, QStringList{"albumsChanged"}); // Expanding isn't saved.
+        QVERIFY(f.collections.photoStack(0).value("expanded").toBool());
+        QCOMPARE(f.visible(), (QStringList{f.a, f.c, f.b}));
+
+        f.events.clear();
+        f.collections.unstack(stack.id);
+        QCOMPARE(f.events, (QStringList{"dirty", "albumsChanged"}));
+        QVERIFY(f.collections.albumList().isEmpty());
+        QCOMPARE(f.visible(), (QStringList{f.a, f.b, f.c}));
+    }
+
+    void collectionsApplyManualAndSmartFilters() {
+        CollectionsFixture f;
+        f.collections.createAlbum("  ");
+        QVERIFY(f.events.isEmpty());
+        f.collections.createAlbum(" Picks ");
+        QCOMPARE(f.events, (QStringList{"dirty", "albumsChanged"}));
+        const auto album = f.collections.albums().first().toMap();
+        QCOMPARE(album.value("name").toString(), QString("Picks"));
+        QVERIFY(!album.value("smart").toBool());
+        const QString picks = album.value("id").toString();
+        f.collections.addPhotoToAlbum(picks, 2);
+        f.collections.addPhotoToAlbum(picks, 0);
+        f.collections.addPhotoToAlbum(picks, 3); // Outside the library.
+
+        f.events.clear();
+        f.collections.selectAlbum(picks);
+        QCOMPARE(f.events, QStringList{"albumsChanged"}); // Selecting isn't saved.
+        QCOMPARE(f.collections.activeAlbum(), picks);
+        QCOMPARE(f.visible(), (QStringList{f.c, f.a})); // Album order.
+        f.collections.removePhotoFromAlbum(picks, 2);
+        QCOMPARE(f.visible(), QStringList{f.a});
+
+        // A smart collection keeps the library filter it was created with.
+        f.library.setCulling(1, {4, 0, 0});
+        f.collections.selectAlbum({});
+        QCOMPARE(f.visible(), (QStringList{f.a, f.b, f.c}));
+        f.library.libraryModel().setLibraryFilter({}, 3, 2, -1, LibraryFilter::LibraryOrder);
+        f.collections.createSmartCollection("Rated");
+        f.library.libraryModel().setLibraryFilter({}, 0, 2, -1, LibraryFilter::LibraryOrder);
+        const auto smart = f.collections.albums().last().toMap();
+        QVERIFY(smart.value("smart").toBool());
+        QCOMPARE(smart.value("rating").toInt(), 3);
+        f.collections.selectAlbum(smart.value("id").toString());
+        QCOMPARE(f.library.libraryModel().libraryFilter().minimumRating, 3);
+        QCOMPARE(f.visible(), QStringList{f.b});
+        // Smart collections hold no photos.
+        f.events.clear();
+        f.collections.addPhotoToAlbum(smart.value("id").toString(), 0);
+        QVERIFY(f.events.isEmpty());
+        // Leaving it restores the default filter.
+        f.collections.selectAlbum({});
+        QCOMPARE(f.library.libraryModel().libraryFilter().minimumRating, 0);
+        QCOMPARE(f.visible(), (QStringList{f.a, f.b, f.c}));
+        f.collections.selectAlbum("missing");
+        QVERIFY(f.collections.activeAlbum().isEmpty());
+
+        // A new catalog's albums leave the smart collection and its filter.
+        f.collections.selectAlbum(smart.value("id").toString());
+        f.events.clear();
+        f.collections.replaceAlbums({});
+        QVERIFY(f.events.isEmpty());
+        QVERIFY(f.collections.activeAlbum().isEmpty());
+        QCOMPARE(f.library.libraryModel().libraryFilter().minimumRating, 0);
+    }
+
+    void collectionsValidateCulling() {
+        CollectionsFixture f;
+        for (const auto &[row, rating, flag, label] : {std::tuple{-1, 1, 0, 0}, {3, 1, 0, 0}, {0, -1, 0, 0}, {0, 6, 0, 0},
+                                                       {0, 1, -2, 0}, {0, 1, 2, 0}, {0, 1, 0, -1}, {0, 1, 0, 6}})
+            f.collections.setPhotoCulling(row, rating, flag, label);
+        QVERIFY(f.events.isEmpty());
+        f.collections.setPhotoCulling(1, 5, -1, 5);
+        QCOMPARE(f.events, (QStringList{"photo 1", "culling 1"}));
+        QCOMPARE(f.library.photo(1).culling.rating, 5);
+        const auto culling = f.collections.photoCulling(1);
+        QCOMPARE(culling.value("rating").toInt(), 5);
+        QCOMPARE(culling.value("flag").toInt(), -1);
+        QCOMPARE(culling.value("label").toInt(), 5);
+        QVERIFY(f.collections.photoCulling(3).isEmpty());
+        // An unchanged value is not saved again.
+        f.collections.setPhotoCulling(1, 5, -1, 5);
+        QCOMPARE(f.events.size(), 2);
+    }
+
+    void collectionsToggleQuickCollection() {
+        CollectionsFixture f;
+        f.collections.toggleQuickCollection(1); // No Quick Collection in this catalog.
+        QVERIFY(f.events.isEmpty());
+        f.collections.replaceAlbums({CatalogAlbum{QuickCollectionId, "Quick Collection", {}}});
+        QVERIFY(f.collections.albums().first().toMap().value("quick").toBool());
+        f.collections.toggleQuickCollection(1);
+        QCOMPARE(f.collections.albumList().first().photoIds, QStringList{"b"});
+        QCOMPARE(f.events, (QStringList{"dirty", "albumsChanged"}));
+        f.collections.selectAlbum(QuickCollectionId);
+        QCOMPARE(f.visible(), QStringList{f.b});
+        f.collections.toggleQuickCollection(1);
+        QVERIFY(f.collections.albumList().first().photoIds.isEmpty());
+        QVERIFY(f.visible().isEmpty());
+        f.collections.toggleQuickCollection(5);
+        QCOMPARE(f.events.size(), 5);
+    }
+
+    void collectionsRefuseWritesWhenNotWritable() {
+        CollectionsFixture f;
+        f.collections.replaceAlbums({CatalogAlbum{QuickCollectionId, "Quick Collection", {}},
+                                     CatalogAlbum{"stack", "a.jpg", {"a", "b"}, CatalogAlbum::Stack}});
+        f.writable = false;
+        f.collections.createAlbum("Picks");
+        f.collections.createSmartCollection("Rated");
+        QVERIFY(!f.collections.canCreateStack({f.b, f.c}));
+        QVERIFY(f.collections.createStack({f.b, f.c}).isEmpty());
+        f.collections.unstack("stack");
+        f.collections.addPhotoToAlbum(QuickCollectionId, 0);
+        f.collections.toggleQuickCollection(0);
+        f.collections.setPhotoCulling(0, 3, 1, 1);
+        QVERIFY(f.events.isEmpty());
+        QCOMPARE(f.collections.albumList().size(), 2);
+        QVERIFY(f.collections.albumList().first().photoIds.isEmpty());
+        QCOMPARE(f.library.photo(0).culling.rating, 0);
+        // Browsing still works.
+        f.collections.selectAlbum(QuickCollectionId);
+        f.collections.toggleStack("stack");
+        QCOMPARE(f.events, (QStringList{"albumsChanged", "albumsChanged"}));
     }
 
     void filtersAndSortsLibraryMetadata() {

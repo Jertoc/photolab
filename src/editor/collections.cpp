@@ -1,0 +1,255 @@
+#include "collections.h"
+
+#include "photolibrary.h"
+
+#include <QFileInfo>
+#include <QHash>
+#include <QUuid>
+#include <algorithm>
+#include <utility>
+
+CollectionsController::CollectionsController(PhotoLibrary &library, Callbacks callbacks)
+    : m_library(library), m_callbacks(std::move(callbacks)) {}
+
+QVariantList CollectionsController::albums() const {
+    QVariantList result;
+    for (const auto &album : m_albums) {
+        if (album.kind == CatalogAlbum::Stack)
+            continue;
+        const auto &filter = album.filter;
+        result.append(QVariantMap{{"id", album.id}, {"name", album.name},
+                                  {"quick", album.id == QuickCollectionId}, {"smart", album.kind == CatalogAlbum::Smart},
+                                  {"search", filter.search}, {"rating", filter.minimumRating},
+                                  {"flag", filter.flag}, {"label", filter.label}, {"order", filter.order}});
+    }
+    return result;
+}
+
+const CatalogAlbum *CollectionsController::findAlbum(const QString &id) const {
+    const auto album = std::find_if(m_albums.cbegin(), m_albums.cend(), [&](const CatalogAlbum &entry) {
+        return entry.id == id;
+    });
+    return album == m_albums.cend() ? nullptr : &*album;
+}
+
+CatalogAlbum *CollectionsController::findAlbum(const QString &id) {
+    return const_cast<CatalogAlbum *>(std::as_const(*this).findAlbum(id));
+}
+
+void CollectionsController::replaceAlbums(const QList<CatalogAlbum> &albums) {
+    const auto *previousCollection = findAlbum(m_activeAlbum);
+    if (previousCollection && previousCollection->kind == CatalogAlbum::Smart)
+        m_library.libraryModel().setLibraryFilter({}, 0, 2, -1, LibraryFilter::LibraryOrder);
+    m_albums = albums;
+    m_expandedStacks.clear();
+    m_activeAlbum.clear();
+    refreshAlbumFilter();
+}
+
+void CollectionsController::selectAlbum(const QString &id) {
+    const auto *collection = findAlbum(id);
+    if (id == m_activeAlbum || (!id.isEmpty() && (!collection || collection->kind == CatalogAlbum::Stack)))
+        return;
+    const auto *previous = findAlbum(m_activeAlbum);
+    const bool wasSmart = previous && previous->kind == CatalogAlbum::Smart;
+    const bool isSmart = collection && collection->kind == CatalogAlbum::Smart;
+    m_activeAlbum = id;
+    if (!id.isEmpty())
+        m_library.libraryModel().setFolder({});
+    if (isSmart || wasSmart) {
+        const auto filter = isSmart ? collection->filter : LibraryFilter{};
+        m_library.libraryModel().setLibraryFilter(filter.search, filter.minimumRating, filter.flag, filter.label, filter.order);
+    }
+    refreshAlbumFilter();
+    refreshStacks();
+    emit albumsChanged();
+}
+
+void CollectionsController::createAlbum(const QString &name) {
+    const QString title = name.trimmed();
+    if (!m_callbacks.writable() || title.isEmpty())
+        return;
+    m_albums.append(CatalogAlbum{QUuid::createUuid().toString(QUuid::WithoutBraces), title, {}});
+    queueAlbumSave();
+}
+
+void CollectionsController::createSmartCollection(const QString &name) {
+    const QString title = name.trimmed();
+    if (!m_callbacks.writable() || title.isEmpty())
+        return;
+    m_albums.append(CatalogAlbum{QUuid::createUuid().toString(QUuid::WithoutBraces), title, {},
+                                CatalogAlbum::Smart, m_library.libraryModel().libraryFilter()});
+    queueAlbumSave();
+}
+
+QStringList CollectionsController::stackPhotoIds(const QStringList &paths) const {
+    QStringList ids;
+    QSet<QString> used;
+    for (const auto &album : m_albums) {
+        if (album.kind == CatalogAlbum::Stack)
+            used.unite(QSet<QString>(album.photoIds.cbegin(), album.photoIds.cend()));
+    }
+    QList<int> rows;
+    for (const auto &path : paths) {
+        const int row = m_library.rowForPath(path);
+        if (row < 0 || used.contains(m_library.photo(row).id))
+            return {};
+        rows.append(row);
+        used.insert(m_library.photo(row).id);
+    }
+    // Stacks keep library order, so the earliest photo is the cover regardless of mark order.
+    std::sort(rows.begin(), rows.end());
+    for (const int row : rows)
+        ids.append(m_library.photo(row).id);
+    return ids;
+}
+
+bool CollectionsController::canCreateStack(const QStringList &paths) const {
+    return paths.size() >= 2 && m_callbacks.writable() && stackPhotoIds(paths).size() >= 2;
+}
+
+QString CollectionsController::createStack(const QStringList &paths) {
+    if (!m_callbacks.writable())
+        return {};
+    const QStringList ids = stackPhotoIds(paths);
+    if (ids.size() < 2)
+        return {};
+    const auto &photos = m_library.photos();
+    const auto cover = std::find_if(photos.cbegin(), photos.cend(), [&](const PhotoLibrary::Photo &photo) {
+        return photo.id == ids.first();
+    });
+    m_albums.append(CatalogAlbum{QUuid::createUuid().toString(QUuid::WithoutBraces),
+                                QFileInfo(cover->path).fileName(), ids, CatalogAlbum::Stack});
+    // The library shows the stack before the save is queued.
+    refreshStacks();
+    queueAlbumSave();
+    return cover->path;
+}
+
+QVariantMap CollectionsController::photoStack(int row) const {
+    if (!m_library.contains(row))
+        return {};
+    const auto &photos = m_library.photos();
+    for (const auto &stack : m_albums) {
+        if (stack.kind != CatalogAlbum::Stack || !stack.photoIds.contains(m_library.photo(row).id))
+            continue;
+        const auto cover = std::find_if(photos.cbegin(), photos.cend(), [&](const PhotoLibrary::Photo &photo) {
+            return photo.id == stack.photoIds.first();
+        });
+        return {{"id", stack.id}, {"size", stack.photoIds.size()},
+                {"expanded", m_expandedStacks.contains(stack.id)},
+                {"cover", cover == photos.cend() ? QString{} : cover->path}};
+    }
+    return {};
+}
+
+void CollectionsController::toggleStack(const QString &id) {
+    const auto *stack = findAlbum(id);
+    if (!stack || stack->kind != CatalogAlbum::Stack || m_callbacks.transferActive())
+        return;
+    if (!m_expandedStacks.remove(id))
+        m_expandedStacks.insert(id);
+    refreshStacks();
+    emit albumsChanged();
+}
+
+void CollectionsController::unstack(const QString &id) {
+    const auto *stack = findAlbum(id);
+    if (!m_callbacks.writable() || !stack || stack->kind != CatalogAlbum::Stack)
+        return;
+    m_albums.removeIf([&](const CatalogAlbum &album) { return album.id == id; });
+    m_expandedStacks.remove(id);
+    refreshStacks();
+    queueAlbumSave();
+}
+
+void CollectionsController::addPhotoToAlbum(const QString &id, int row) {
+    setAlbumMembership(id, row, true);
+}
+
+void CollectionsController::removePhotoFromAlbum(const QString &id, int row) {
+    setAlbumMembership(id, row, false);
+}
+
+void CollectionsController::toggleQuickCollection(int row) {
+    const auto *album = findAlbum(QuickCollectionId);
+    if (album && m_library.contains(row))
+        setAlbumMembership(QuickCollectionId, row, !album->photoIds.contains(m_library.photo(row).id));
+}
+
+void CollectionsController::setAlbumMembership(const QString &id, int row, bool included) {
+    if (!m_callbacks.writable() || !m_library.contains(row))
+        return;
+    auto *album = findAlbum(id);
+    if (!album || album->kind != CatalogAlbum::Manual || album->photoIds.contains(m_library.photo(row).id) == included)
+        return;
+    if (included)
+        album->photoIds.append(m_library.photo(row).id);
+    else
+        album->photoIds.removeOne(m_library.photo(row).id);
+    if (id == m_activeAlbum)
+        refreshAlbumFilter();
+    queueAlbumSave();
+}
+
+void CollectionsController::refreshAlbumFilter() {
+    const auto *album = findAlbum(m_activeAlbum);
+    if (!album || album->kind != CatalogAlbum::Manual) {
+        m_library.libraryModel().setAlbumPaths(false, {});
+        return;
+    }
+    QHash<QString, QString> pathsById;
+    for (const auto &photo : m_library.photos())
+        pathsById.insert(photo.id, photo.path);
+    QStringList paths;
+    for (const auto &id : album->photoIds)
+        paths.append(pathsById.value(id));
+    m_library.libraryModel().setAlbumPaths(true, paths);
+}
+
+void CollectionsController::refreshStacks() {
+    const auto *collection = findAlbum(m_activeAlbum);
+    if (collection && collection->kind == CatalogAlbum::Smart) {
+        m_library.libraryModel().setStacks({});
+        return;
+    }
+    QList<LibraryPhotoModel::StackDisplay> stacks;
+    QHash<QString, QString> pathsById;
+    for (const auto &photo : m_library.photos())
+        pathsById.insert(photo.id, photo.path);
+    for (const auto &album : m_albums) {
+        if (album.kind != CatalogAlbum::Stack)
+            continue;
+        QStringList paths;
+        for (const auto &id : album.photoIds)
+            paths.append(pathsById.value(id));
+        stacks.append(LibraryPhotoModel::StackDisplay{std::move(paths), m_expandedStacks.contains(album.id)});
+    }
+    m_library.libraryModel().setStacks(stacks);
+}
+
+void CollectionsController::queueAlbumSave() {
+    // The facade marks the albums dirty and queues the save, which emits catalogAvailabilityChanged
+    // and catalogChanged before albumsChanged.
+    m_callbacks.albumsDirty();
+    emit albumsChanged();
+}
+
+QVariantMap CollectionsController::photoCulling(int row) const {
+    if (!m_library.contains(row))
+        return {};
+    const auto &culling = m_library.photo(row).culling;
+    return {{"rating", culling.rating}, {"flag", culling.flag}, {"label", culling.label}};
+}
+
+void CollectionsController::setPhotoCulling(int row, int rating, int flag, int label) {
+    if (!m_callbacks.writable() || !m_library.contains(row) ||
+        rating < 0 || rating > 5 || flag < -1 || flag > 1 || label < 0 || label > 5)
+        return;
+    const auto &photo = m_library.photo(row);
+    if (photo.culling.rating == rating && photo.culling.flag == flag && photo.culling.label == label)
+        return;
+    m_library.setCulling(row, {rating, flag, label});
+    m_callbacks.photoChanged(row);
+    emit photoCullingChanged(row);
+}
