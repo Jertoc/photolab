@@ -19,10 +19,11 @@ photolab check INPUT [--json]
 photolab export INPUT OUTPUT [--exposure EV] [--contrast N] [--highlights N]
     [--shadows N] [--saturation N] [--warmth N] [--rotate DEGREES]
     [--crop X,Y,WIDTH,HEIGHT] [--texture N] [--clarity N] [--dehaze N]
-    [--vignette N] [--grain N] [--glow N] [--json]
+    [--vignette N] [--grain N] [--glow N] [--overwrite] [--json]
 photolab skill install [--json]
 
-OUTPUT must end in .jpg, .jpeg, or .png. Exposure is -3 to 3 EV, other
+OUTPUT must end in .jpg, .jpeg, or .png. Export refuses an existing OUTPUT
+unless --overwrite is given, and never replaces INPUT. Exposure is -3 to 3 EV, other
 adjustments are -100 to 100 (grain and glow are 0 to 100).
 Rotation is 0, 90, 180, or 270 degrees.
 Crop uses zero-based pixel coordinates after rotation.
@@ -69,9 +70,23 @@ bool isCommand(const QString &arg) {
     return QStringList{"check", "export", "skill", "--help", "-h", "--version"}.contains(arg);
 }
 
+bool isCommandLine(const QStringList &args) {
+    // --json may come before the command, so it does not decide between the CLI and the GUI.
+    for (const auto &arg : args) {
+        if (arg != "--json")
+            return isCommand(arg);
+    }
+    return false;
+}
+
 int runCommand(QStringList args) {
     const bool json = args.removeAll("--json") > 0;
+    const bool overwrite = args.removeAll("--overwrite") > 0;
+    if (args.isEmpty())
+        return fail("Invalid arguments. See photolab --help.", json);
     const QString command = args.takeFirst();
+    if (overwrite && command != "export")
+        return fail("--overwrite only applies to export.", json);
     if (command == "--help" || command == "-h") {
         report({{"help", help}}, QString::fromUtf8(help).trimmed(), json);
         return 0;
@@ -95,6 +110,9 @@ int runCommand(QStringList args) {
             return fail("Choose a destination filename for export.", json);
         if (sameFile(input, output))
             return fail("Choose a different filename to protect the original.", json);
+        const QFileInfo destination(output);
+        if (!overwrite && (destination.exists() || destination.isSymLink()))
+            return fail("The destination already exists. Choose a new filename or pass --overwrite.", json);
         const QStringList controls{"--exposure", "--contrast", "--highlights", "--shadows", "--saturation", "--warmth",
                                    "--texture", "--clarity", "--dehaze", "--vignette", "--grain", "--glow"};
         while (args.size() >= 2) {
