@@ -35,6 +35,7 @@ class Backend : public QObject {
     Q_PROPERTY(bool copyImportCancelling READ copyImportCancelling NOTIFY copyImportChanged)
     Q_PROPERTY(bool sourceReady READ sourceReady NOTIFY changed)
     Q_PROPERTY(bool sourceMissing READ sourceMissing NOTIFY changed)
+    Q_PROPERTY(bool offlinePreviewReady READ offlinePreviewReady NOTIFY changed)
     Q_PROPERTY(bool catalogEnabled READ catalogEnabled NOTIFY catalogChanged)
     Q_PROPERTY(bool catalogSaving READ catalogSaving NOTIFY catalogChanged)
     Q_PROPERTY(QString catalogLoadError READ catalogLoadError NOTIFY catalogChanged)
@@ -64,6 +65,7 @@ public:
     bool copyImportCancelling() const { return m_copyCancellation && m_copyCancellation->load(); }
     bool sourceReady() const;
     bool sourceMissing() const;
+    bool offlinePreviewReady() const { return sourceMissing() && !m_originalPreview.isNull(); }
     bool catalogEnabled() const { return !m_catalogPath.isEmpty(); }
     bool catalogSaving() const { return m_catalogSaving; }
     QString catalogLoadError() const { return m_catalogLoadError; }
@@ -76,6 +78,8 @@ public:
     void openCatalog(const QString &path, const QList<QUrl> &initialPhotos = {});
     Q_INVOKABLE void retryCatalogSave();
     Q_INVOKABLE void retrySource();
+    Q_INVOKABLE void chooseReplacement();
+    Q_INVOKABLE void relinkOriginal(const QUrl &url);
     bool canUndo() const;
     bool canRedo() const;
     bool dirty() const;
@@ -184,6 +188,7 @@ private:
     int m_selected = -1;
     int m_revision = 0;
     int m_exportSelection = -1;
+    QString m_relinkSelection;
     int m_activeControl = -1;
     FilePicker *m_picker = nullptr;
     bool m_busy = false;

@@ -35,6 +35,7 @@ namespace {
 class CatalogTestPicker : public FilePicker {
 public:
     void openPhotos() override {}
+    void openReplacementPhoto() override {}
     void openImportDestination() override { ++destinationRequests; }
     int destinationRequests = 0;
     void exportPhoto(const QUrl &) override {}
@@ -742,6 +743,65 @@ private slots:
         QTRY_VERIFY(!reopened.catalogSaving());
         QCOMPARE(hash(first), firstHash);
         QCOMPARE(hash(second), secondHash);
+    }
+
+    void displaysOfflinePreviewAndRelinksVerifiedOriginal() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto catalog = dir.filePath("catalog.sqlite3");
+        const auto source = dir.filePath("original.png");
+        const auto moved = dir.filePath("moved.png");
+        const auto wrong = dir.filePath("wrong.png");
+        const auto exported = dir.filePath("export.png");
+        QImage image(40, 24, QImage::Format_RGB32);
+        image.fill(Qt::cyan);
+        QVERIFY(image.save(source));
+        image.fill(Qt::red);
+        QVERIFY(image.save(wrong));
+        QString id;
+        {
+            Backend backend;
+            backend.openCatalog(catalog, {QUrl::fromLocalFile(source)});
+            QTRY_VERIFY(backend.sourceReady() && !backend.busy() && !backend.catalogSaving());
+            backend.adjust(Adjustments::Exposure, 30);
+            backend.finishAdjustment();
+            QTRY_VERIFY(!backend.catalogSaving());
+        }
+        {
+            const auto contents = loadCatalog(catalog);
+            QCOMPARE(contents.photos.size(), 1);
+            id = contents.photos.first().id;
+        }
+        QVERIFY(QFile::rename(source, moved));
+        {
+            Backend offline;
+            offline.openCatalog(catalog);
+            QTRY_VERIFY(offline.offlinePreviewReady() && !offline.busy());
+            QVERIFY(offline.sourceMissing());
+            QVERIFY(!offline.sourceReady());
+            QCOMPARE(offline.originalPreview().pixelColor(0, 0), QColor(Qt::cyan));
+            offline.exportPhoto(QUrl::fromLocalFile(exported));
+            QVERIFY(!QFileInfo::exists(exported));
+            offline.relinkOriginal(QUrl::fromLocalFile(wrong));
+            QTRY_VERIFY(!offline.catalogTransfer());
+            QVERIFY(!offline.catalogTransferError().isEmpty());
+            QCOMPARE(offline.photoModel()->rowForPath(source), 0);
+            offline.relinkOriginal(QUrl::fromLocalFile(moved));
+            QTRY_VERIFY(offline.sourceReady() && !offline.catalogTransfer());
+            QVERIFY(offline.catalogTransferError().isEmpty());
+            QCOMPARE(offline.selected(), 0);
+            QCOMPARE(offline.values().at(Adjustments::Exposure).toInt(), 30);
+            QCOMPARE(offline.photoModel()->rowForPath(moved), 0);
+            offline.exportPhoto(QUrl::fromLocalFile(exported));
+            QTRY_VERIFY(!offline.busy());
+            QVERIFY(QFileInfo::exists(exported));
+            QCOMPARE(QImage(moved).pixelColor(0, 0), QColor(Qt::cyan));
+        }
+        const auto contents = loadCatalog(catalog);
+        QCOMPARE(contents.photos.size(), 1);
+        QCOMPARE(contents.photos.first().id, id);
+        QCOMPARE(contents.photos.first().path, moved);
+        QCOMPARE(contents.photos.first().edits.values[Adjustments::Exposure], 30);
     }
 
     void retainsCatalogRecordsForMissingOriginals() {
