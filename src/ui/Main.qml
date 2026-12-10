@@ -308,7 +308,7 @@ ApplicationWindow {
                             Image {
                                 id: preview
                                 anchors.fill: parent
-                                visible: win.hasPhoto && !detailViewport.visible
+                                visible: (win.hasPhoto || backend.offlinePreviewReady) && !detailViewport.visible
                                 fillMode: Image.PreserveAspectFit
                                 cache: false
                                 source: win.hasPhoto ? "image://photos/" + (win.original ? "original/" + backend.selected + "/" + backend.revision
@@ -383,22 +383,14 @@ ApplicationWindow {
                             ColumnLayout {
                                 anchors.centerIn: parent
                                 width: Math.min(380, parent.width)
-                                visible: win.hasSelection && !win.hasPhoto
+                                visible: win.hasSelection && !win.hasPhoto && !backend.sourceMissing
                                 Label {
                                     Layout.fillWidth: true
-                                    text: backend.sourceMissing
-                                        ? qsTr("The original photo is unavailable or its dimensions changed.")
-                                        : qsTr("Loading the photo…")
+                                    text: qsTr("Loading the photo…")
                                     wrapMode: Text.Wrap
                                     horizontalAlignment: Text.AlignHCenter
                                 }
-                                ActionButton {
-                                    Layout.alignment: Qt.AlignHCenter
-                                    visible: backend.sourceMissing
-                                    enabled: !backend.catalogTransfer
-                                    text: qsTr("Reload original")
-                                    onClicked: backend.retrySource()
-                                }
+
                             }
 
                             DropArea {
@@ -459,6 +451,31 @@ ApplicationWindow {
                             wrapMode: Text.Wrap
                             text: backend.detailFailed ? qsTr("Full-resolution view unavailable.")
                                                         : qsTr("Loading the photo…")
+                        }
+
+                        Label {
+                            Layout.fillWidth: true
+                            visible: backend.sourceMissing
+                            wrapMode: Text.Wrap
+                            text: backend.offlinePreviewReady
+                                ? qsTr("Showing a cached preview. Locate the original to edit or export at full resolution.")
+                                : qsTr("The original is unavailable. Restore it to its saved location to edit or export.")
+                        }
+
+                        RowLayout {
+                            visible: backend.sourceMissing
+                            ActionButton {
+                                objectName: "locateOriginal"
+                                visible: backend.offlinePreviewReady
+                                enabled: backend.canBackupCatalog
+                                text: qsTr("Locate original")
+                                onClicked: backend.chooseReplacement()
+                            }
+                            ActionButton {
+                                enabled: !backend.catalogTransfer
+                                text: qsTr("Reload original")
+                                onClicked: backend.retrySource()
+                            }
                         }
 
                         RowLayout {
@@ -777,7 +794,8 @@ ApplicationWindow {
                         backend.catalogRecoveryPath
                             ? qsTr("Catalog restored. The previous catalog is in the recovery folder.")
                             : qsTr("Catalog restored."),
-                        qsTr("Choose an existing writable folder for copies.")
+                        qsTr("Choose an existing writable folder for copies."),
+                        qsTr("Original relinked.")
                     ][win.statusCode]
                     readonly property string copyStatus: win.copiedPhotos < 0 ? ""
                         : win.copyCancelled ? qsTr("Copy import cancelled. Photos added (%1).").arg(win.copiedPhotos)
