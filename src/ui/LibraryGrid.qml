@@ -406,8 +406,10 @@ Item {
             Button {
                 objectName: "saveSmartCollection"
                 text: qsTr("Save smart collection")
+                // A smart collection needs at least one condition; the sort order alone is not one.
                 enabled: library.editor.catalogEnabled && !library.editor.catalogTransfer &&
-                    library.editor.activeAlbum === "" && library.libraryModel.folder === ""
+                    library.editor.activeAlbum === "" && library.libraryModel.folder === "" &&
+                    (library.filtersActive || searchField.text.trim().length > 0)
                 onClicked: {
                     library.applyFilters()
                     newAlbum.creatingSmart = true
