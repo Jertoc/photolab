@@ -851,6 +851,62 @@ private slots:
         QVERIFY(readOfflinePreview(catalog, "photo").image.isNull());
     }
 
+    void acceptsAChangedOriginalOnlyAfterConfirmation() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto catalog = dir.filePath("catalog.sqlite3");
+        const auto source = dir.filePath("original.png");
+        QImage image(40, 24, QImage::Format_RGB32);
+        image.fill(Qt::cyan);
+        QVERIFY(image.save(source));
+        {
+            Backend backend;
+            backend.openCatalog(catalog, {QUrl::fromLocalFile(source)});
+            QTRY_VERIFY(backend.sourceReady() && !backend.busy() && !backend.catalogSaving());
+            backend.adjust(Adjustments::Exposure, 30);
+            backend.finishAdjustment();
+            QTRY_VERIFY(!backend.catalogSaving());
+        }
+        // Another app rewrites the file in place: same size, different bytes.
+        image.fill(Qt::magenta);
+        QVERIFY(image.save(source));
+        {
+            Backend backend;
+            backend.openCatalog(catalog);
+            QTRY_VERIFY(backend.sourceMissing() && !backend.busy());
+            QVERIFY(backend.sourceChanged());
+            QVERIFY(!backend.sourceReady());
+            // Nothing is accepted until the user confirms.
+            QTest::qWait(50);
+            QVERIFY(backend.sourceMissing());
+            backend.acceptChangedSource();
+            QTRY_VERIFY(backend.sourceReady() && !backend.catalogTransfer());
+            QVERIFY(backend.catalogTransferError().isEmpty());
+            QVERIFY(!backend.sourceChanged());
+            QCOMPARE(backend.values().at(Adjustments::Exposure).toInt(), 30);
+        }
+        {
+            // The new fingerprint persists, so the file opens normally from now on.
+            Backend backend;
+            backend.openCatalog(catalog);
+            QTRY_VERIFY(backend.sourceReady() && !backend.busy());
+            QCOMPARE(backend.values().at(Adjustments::Exposure).toInt(), 30);
+        }
+        // A file of a different size is not offered as the same photo.
+        QImage other(30, 30, QImage::Format_RGB32);
+        other.fill(Qt::yellow);
+        QVERIFY(other.save(source));
+        {
+            Backend backend;
+            backend.openCatalog(catalog);
+            QTRY_VERIFY(backend.sourceMissing() && !backend.busy());
+            QVERIFY(!backend.sourceChanged());
+            backend.acceptChangedSource();
+            QTest::qWait(50);
+            QVERIFY(!backend.catalogTransfer() && backend.sourceMissing());
+        }
+    }
+
     void displaysOfflinePreviewAndRelinksVerifiedOriginal_data() {
         QTest::addColumn<bool>("evictPreview");
         QTest::newRow("cached-preview") << false;
@@ -916,6 +972,8 @@ private slots:
             QTRY_VERIFY(offline.sourceMissing() && !offline.busy());
             QVERIFY(!offline.sourceReady());
             QCOMPARE(offline.offlinePreviewReady(), !evictPreview);
+            // A same-size file with other bytes at the saved path is offered as a changed original.
+            QVERIFY(offline.sourceChanged());
             if (!evictPreview)
                 QCOMPARE(offline.originalPreview().pixelColor(0, 0), QColor(Qt::cyan));
             offline.exportPhoto(QUrl::fromLocalFile(exported));
