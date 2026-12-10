@@ -1,0 +1,70 @@
+#pragma once
+
+#include <QFileSystemWatcher>
+#include <QImage>
+#include <QObject>
+#include <QString>
+#include <QUrl>
+
+class CatalogSession;
+class FilePicker;
+class PhotoLibrary;
+class ThumbnailCache;
+
+// The selected photo's original file. A worker reads it into the original preview after checking it
+// against its saved fingerprint; a file that is gone or no longer matches leaves the photo missing,
+// shown from its cached offline preview. A same-size file with different bytes is flagged changed
+// and stays offline until the user accepts it. A missing original can be retried, or relinked to a
+// file elsewhere that matches its fingerprint. The selected file is watched, so an edit to it on
+// disk reloads the preview. Accepting and relinking are catalog transfers.
+class OfflineOriginals : public QObject {
+    Q_OBJECT
+public:
+    OfflineOriginals(PhotoLibrary &library, CatalogSession &catalog, ThumbnailCache &thumbnails);
+
+    // The picker shared with the rest of the editor; it asks for replacement photos.
+    void setPicker(FilePicker *picker) { m_picker = picker; }
+
+    QImage originalPreview() const { return m_originalPreview; }
+    // Whether a preview worker is running.
+    bool loading() const { return m_loadingPreview; }
+    bool sourceReady() const;
+    bool sourceMissing() const;
+    // The saved path holds a readable photo of the same size whose bytes no longer match the fingerprint.
+    bool sourceChanged() const;
+    bool offlinePreviewReady() const { return sourceMissing() && !m_originalPreview.isNull(); }
+
+    // Forgets the preview and any pending replacement choice, for a new catalog.
+    void reset();
+    // Selects row and shows original as its preview until the worker has checked the file.
+    void select(int row, QImage original);
+    // Watches the selected photo's file, and only it.
+    void watchSelectedSource();
+    // Starts a worker for the selected photo's preview unless one is running or nothing is needed.
+    void loadSelectedPreview();
+
+    void retrySource();
+    // Accepts the changed file at the saved path as this photo's original, after the user confirms.
+    void acceptChangedSource();
+    void chooseReplacement();
+    // The picker's answer to chooseReplacement; dropped if the selection changed since.
+    void replacementSelected(const QUrl &url);
+    void relinkOriginal(const QUrl &url);
+
+signals:
+    // The selected photo's preview or source state changed; the owner refreshes the edit.
+    void sourceUpdated();
+    // The selected photo now has a new path; the owner refilters and rebuilds the library views.
+    void relinked();
+
+private:
+    PhotoLibrary &m_library;
+    CatalogSession &m_catalog;
+    ThumbnailCache &m_thumbnails;
+    FilePicker *m_picker = nullptr;
+    QImage m_originalPreview;
+    bool m_loadingPreview = false;
+    int m_sourceGeneration = 0;
+    QString m_relinkSelection;
+    QFileSystemWatcher m_sourceWatcher;
+};

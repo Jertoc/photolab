@@ -35,7 +35,9 @@
 #include "editor/fingerprintcache.h"
 #include "editor/importcontroller.h"
 #include "editor/importcopy.h"
+#include "editor/offlineoriginals.h"
 #include "editor/offlinepreview.h"
+#include "editor/originalcheck.h"
 #include "editor/photolibrary.h"
 #include "editor/thumbnailcache.h"
 #include "imaging/develop.h"
@@ -204,6 +206,87 @@ struct ImportFixture {
     // Waits until the session is no longer busy, then returns and clears the events.
     QStringList finish() {
         if (!QTest::qWaitFor([this] { return !session.busy(); }))
+            events << "timed out";
+        return std::exchange(events, {});
+    }
+};
+
+// OfflineOriginals over a real catalog session and thumbnail cache. Its signals and the session's
+// transfer results are logged in events; a finished transfer reloads the preview, as Backend does.
+struct OriginalsFixture {
+    QTemporaryDir dir;
+    PhotoLibrary library;
+    CatalogSession session{library};
+    ThumbnailCache thumbnails{library, [this] { return session.path(); },
+                              [this] { return !session.transfer() && !originals.loading(); }, 1024};
+    OfflineOriginals originals{library, session, thumbnails};
+    CatalogTestPicker picker;
+    QStringList events;
+
+    OriginalsFixture() {
+        session.setTransferGate([] { return true; });
+        session.setAlbumsProvider([] { return QList<CatalogAlbum>{}; });
+        originals.setPicker(&picker);
+        QObject::connect(&session, &CatalogSession::loaded, [this] { session.setBusy(false); });
+        QObject::connect(&session, &CatalogSession::statusChanged,
+                         [this](int status) { events << QString("status %1").arg(status); });
+        QObject::connect(&session, &CatalogSession::transferFinished, [this] {
+            events << "transferFinished";
+            originals.loadSelectedPreview();
+        });
+        QObject::connect(&originals, &OfflineOriginals::sourceUpdated, [this] {
+            events << (originals.originalPreview().isNull() ? "updated blank" : "updated");
+        });
+        QObject::connect(&originals, &OfflineOriginals::relinked, [this] { events << "relinked"; });
+    }
+
+    QString catalog() const { return dir.filePath("catalog.sqlite3"); }
+    // Saves a 40x24 photo of color and returns its canonical path.
+    QString image(const QString &name, const QColor &color) {
+        QImage photo(40, 24, QImage::Format_RGB32);
+        photo.fill(color);
+        const QString path = dir.filePath(name);
+        return photo.save(path) ? QFileInfo(path).canonicalFilePath() : QString();
+    }
+    // Rewrites path in place with color, with a later modification time as a real later edit has.
+    static bool rewrite(const QString &path, const QColor &color) {
+        QImage photo(40, 24, QImage::Format_RGB32);
+        photo.fill(color);
+        QFile file(path);
+        return photo.save(path) && file.open(QIODevice::ReadWrite) &&
+               file.setFileTime(QDateTime::currentDateTimeUtc().addSecs(30), QFileDevice::FileModificationTime);
+    }
+    // Opens the catalog holding paths, each with a verified fingerprint and offline preview, with
+    // nothing selected.
+    bool open(const QStringList &paths) {
+        session.open(catalog());
+        if (!QTest::qWaitFor([this] { return !session.busy(); }))
+            return false;
+        QList<PhotoLibrary::Photo> photos;
+        for (const auto &path : paths) {
+            PhotoLibrary::Photo photo;
+            photo.path = path;
+            photo.id = QFileInfo(path).baseName();
+            photo.size = QImage(path).size();
+            session.enqueue({photo.id, photo.path, photo.size, {}, QFileInfo(path).absolutePath(), {}});
+            cacheOriginal(catalog(), photo.id, QFileInfo(path), QImage(path));
+            photos.append(photo);
+        }
+        library.replace(photos, -1);
+        session.queueSave();
+        const bool saved = QTest::qWaitFor([this] { return !session.saving(); });
+        events.clear();
+        return saved;
+    }
+    // Selects row without a preview and waits for its preview worker.
+    bool show(int row) {
+        originals.select(row, {});
+        originals.loadSelectedPreview();
+        return QTest::qWaitFor([this] { return !originals.loading(); });
+    }
+    // Waits for the transfer and preview worker in progress to finish, then returns and clears the events.
+    QStringList finish() {
+        if (!QTest::qWaitFor([this] { return !session.transfer() && !originals.loading(); }))
             events << "timed out";
         return std::exchange(events, {});
     }
@@ -1692,6 +1775,126 @@ private slots:
         QCOMPARE(contents.photos.first().edits.values[Adjustments::Exposure], 30);
         // Relinking records the new file's stamp, so it opens without another full hash.
         QCOMPARE(readOfflinePreview(catalog, id).verified, fileStamp(moved));
+    }
+
+    void offlineOriginalsShowsTheCachedPreviewOfAMissingFile() {
+        OriginalsFixture f;
+        const auto path = f.image("a.png", Qt::cyan);
+        QVERIFY(f.open({path}));
+        QVERIFY(QFile::remove(path));
+        QVERIFY(f.show(0));
+        QVERIFY(f.originals.sourceMissing());
+        QVERIFY(!f.originals.sourceChanged());
+        QVERIFY(!f.originals.sourceReady());
+        QVERIFY(f.originals.offlinePreviewReady());
+        QCOMPARE(f.originals.originalPreview().pixelColor(0, 0), QColor(Qt::cyan));
+        QCOMPARE(f.events, QStringList{"updated"});
+        // Retrying a still-missing file shows it again from the cache.
+        f.events.clear();
+        f.originals.retrySource();
+        QVERIFY(f.originals.loading());
+        QCOMPARE(f.finish(), (QStringList{"updated blank", "updated"}));
+        QVERIFY(f.originals.offlinePreviewReady());
+    }
+
+    void offlineOriginalsFlagsAndAcceptsAChangedFile() {
+        fingerprint_testing::setSettleSeconds(0);
+        const auto restore = qScopeGuard([] { fingerprint_testing::setSettleSeconds(2); });
+        OriginalsFixture f;
+        const auto path = f.image("a.png", Qt::cyan);
+        QVERIFY(f.open({path}));
+        const auto before = readOfflinePreview(f.catalog(), "a");
+        QVERIFY(OriginalsFixture::rewrite(path, Qt::magenta));
+        QVERIFY(f.show(0));
+        // Same size, other bytes: offline and flagged changed, still showing the cached preview.
+        QVERIFY(f.originals.sourceMissing());
+        QVERIFY(f.originals.sourceChanged());
+        QCOMPARE(f.originals.originalPreview().pixelColor(0, 0), QColor(Qt::cyan));
+        f.events.clear();
+
+        f.originals.acceptChangedSource();
+        QVERIFY(f.session.transfer());
+        QCOMPARE(f.finish(), (QStringList{"updated", "status 13", "transferFinished"}));
+        QVERIFY(f.originals.sourceReady());
+        QVERIFY(!f.originals.sourceChanged());
+        QCOMPARE(f.originals.originalPreview().pixelColor(0, 0), QColor(Qt::magenta));
+        QVERIFY(f.session.transferError().isEmpty());
+        // The accepted file's fingerprint replaces the old one, with the stamp it was taken at.
+        const auto after = readOfflinePreview(f.catalog(), "a");
+        QVERIFY(after.fingerprint != before.fingerprint);
+        QCOMPARE(after.verified, fileStamp(path));
+    }
+
+    void offlineOriginalsRelinksOnlyAVerifiedFileOutsideTheCatalog() {
+        fingerprint_testing::setSettleSeconds(0);
+        const auto restore = qScopeGuard([] { fingerprint_testing::setSettleSeconds(2); });
+        OriginalsFixture f;
+        const auto a = f.image("a.png", Qt::cyan);
+        const auto b = f.image("b.png", Qt::red);
+        const auto wrong = f.image("wrong.png", Qt::green);
+        QVERIFY(f.open({a, b}));
+        const auto moved = f.dir.filePath("moved.png");
+        QVERIFY(QFile::rename(a, moved));
+        QVERIFY(f.show(0));
+        QVERIFY(f.originals.sourceMissing());
+        f.events.clear();
+
+        // A file already in the catalog is refused without a transfer.
+        f.originals.relinkOriginal(QUrl::fromLocalFile(b));
+        QVERIFY(!f.session.transfer());
+        QVERIFY(!f.session.transferError().isEmpty());
+        // A file whose bytes don't match the fingerprint is refused by the worker.
+        f.originals.relinkOriginal(QUrl::fromLocalFile(wrong));
+        QVERIFY(f.session.transfer());
+        QCOMPARE(f.finish(), QStringList{"transferFinished"});
+        QVERIFY(!f.session.transferError().isEmpty());
+        QCOMPARE(f.library.photo(0).path, a);
+        QVERIFY(f.originals.sourceMissing());
+
+        // A picker answer is used only for the photo it was asked for.
+        f.originals.replacementSelected(QUrl::fromLocalFile(moved));
+        QVERIFY(!f.session.transfer());
+        f.originals.chooseReplacement();
+        QCOMPARE(f.picker.replacementRequests, 1);
+        QVERIFY(f.show(1));
+        f.originals.replacementSelected(QUrl::fromLocalFile(moved));
+        QVERIFY(!f.session.transfer());
+        QVERIFY(f.show(0));
+        f.events.clear();
+        f.originals.chooseReplacement();
+        QCOMPARE(f.picker.replacementRequests, 2);
+        f.originals.replacementSelected(QUrl::fromLocalFile(moved));
+        QVERIFY(f.session.transfer());
+        QCOMPARE(f.finish(), (QStringList{"relinked", "updated", "status 10", "transferFinished"}));
+        QVERIFY(f.session.transferError().isEmpty());
+        QVERIFY(f.originals.sourceReady());
+        QCOMPARE(f.library.photo(0).path, moved);
+        QCOMPARE(readOfflinePreview(f.catalog(), "a").verified, fileStamp(moved));
+    }
+
+    void offlineOriginalsReloadsWhenTheWatchedFileChanges() {
+        OriginalsFixture f;
+        const auto path = f.image("a.png", Qt::cyan);
+        QVERIFY(f.open({path}));
+        QVERIFY(f.show(0));
+        QVERIFY(f.originals.sourceReady());
+        f.events.clear();
+
+        // Ignored while a transfer holds the catalog.
+        f.session.beginTransfer();
+        QVERIFY(OriginalsFixture::rewrite(path, Qt::cyan));
+        QTest::qWait(200);
+        QVERIFY(f.events.isEmpty());
+        QVERIFY(f.originals.sourceReady());
+        f.session.finishTransfer({}, 0);
+        f.events.clear();
+
+        // The watcher drops the preview at once, then the worker reloads it.
+        QVERIFY(OriginalsFixture::rewrite(path, Qt::cyan));
+        QTRY_VERIFY(f.events.contains("updated blank"));
+        QTRY_VERIFY(f.originals.sourceReady() && !f.originals.loading());
+        QCOMPARE(f.events.first(), "updated blank");
+        QCOMPARE(f.events.last(), "updated");
     }
 };
 
