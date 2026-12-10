@@ -40,25 +40,34 @@ fi
 jq -r --arg live "$live_base" --arg head "${2:-}" --arg base "${3:-}" '
     # A review comment starts with a heading such as "## Fresh AI review — Ready"
     # or "## Re-review after the CI failure — Changes requested", then states
-    # "Head `SHA`, base `SHA`". When it mentions several heads, the last
-    # head/base pair is the final one. The older one-line form
+    # "Head `SHA`, base `SHA`". Only the first heading line is read, and the
+    # verdict must end it after a dash or colon. A review heading with any other
+    # verdict, such as "Not ready", counts as not Ready. When a comment mentions
+    # several heads, the last head/base pair is the final one. The older line
     # "Fresh review approved head `SHA` against live base `SHA`" also counts as Ready.
+    def shas($re): [capture($re; "gi")] | last // {};
     def receipt:
         . as $body |
         ([$body | split("\n")[] | select(test("^#{1,6} "))][0] // "") as $heading |
-        ([$body | capture("(?i)(?:fresh review )?approved head `(?<head>[0-9a-f]{40})` against (?:live )?base `(?<base>[0-9a-f]{40})`"; "g")] | last) as $approved |
-        if ($heading | test("(?i)review")) and ($heading | test("(?i)(ready|changes requested)\\W*$")) then
-            {verdict: (if $heading | test("(?i)changes requested\\W*$") then "Changes requested" else "Ready" end)}
-            + ([$body | capture("(?i)\\bhead `(?<head>[0-9a-f]{40})`[^`]*base `(?<base>[0-9a-f]{40})`"; "g")] | last // {})
-        elif $approved != null then $approved + {verdict: "Ready"}
-        else empty
+        if $heading | test("(?i)review") then
+            ($heading | capture("(?i)(?:\\s[—–-]|:)\\s*\\**\\s*(?<v>ready|changes requested)\\s*\\**\\s*$") // {v: ""}).v as $v |
+            {verdict: (if ($heading | test("(?i)\\bnot\\W*ready")) then "Not Ready (unrecognized verdict)"
+                       elif ($v | ascii_downcase) == "ready" then "Ready"
+                       elif ($v | ascii_downcase) == "changes requested" then "Changes requested"
+                       else "Not Ready (unrecognized verdict)"
+                       end)}
+            + ($body | shas("\\bhead `(?<head>[0-9a-f]{40})`[^`]*base `(?<base>[0-9a-f]{40})`"))
+        else
+            ($body | shas("(?:fresh review )?approved head `(?<head>[0-9a-f]{40})` against (?:live )?base `(?<base>[0-9a-f]{40})`")) as $approved |
+            if $approved.head != null then $approved + {verdict: "Ready"} else empty end
         end;
     ([.closingIssuesReferences[].number] +
         [.body | scan("(?i)(?:part of|issue) #([0-9]+)")[] | tonumber] | unique) as $issues |
+    ([.comments[] | .body | receipt]) as $receipts |
     (if $head != "" then {head: $head, base: $base, source: "provided"}
-     else ([.comments[] | .body | receipt] | map(select(.verdict == "Ready" and .head != null)) | last // null)
+     else ($receipts | map(select(.verdict == "Ready")) | last // null)
      end) as $review |
-    ([.comments[] | .body | receipt] | last // null) as $latest |
+    ($receipts | last // null) as $latest |
     "PR #\(.number)  \(.state)\(if .isDraft then " (draft)" else "" end)  \(.url)",
     "Issues: \(if $issues == [] then "none recorded" else $issues | map("#" + tostring) | join(", ") end)",
     "PR head: \(.headRefOid)",
@@ -66,14 +75,18 @@ jq -r --arg live "$live_base" --arg head "${2:-}" --arg base "${3:-}" '
     (if $latest == null then "Review verdict: no review comment recognized"
      else "Review verdict: \($latest.verdict) (latest review comment)"
      end),
-    (if $review == null then "Reviewed head/base: no exact-SHA Ready review recorded"
+    (if $review == null then "Reviewed head/base: no Ready review recorded"
+     elif $review.head == null then "Reviewed head/base: the last Ready review records no full head and base SHAs"
      else "Reviewed head: \($review.head)",
-          "Reviewed base: \($review.base)",
-          "Review: \(if .state != "OPEN" then "historical"
-                     elif $review.source != "provided" and $latest.verdict != "Ready" then "a later review requested changes"
-                     elif $review.head == .headRefOid and $review.base == $live then "matches current head and base"
-                     else "head or base changed"
-                     end)"
+          "Reviewed base: \($review.base)"
+     end),
+    (if $review == null then empty
+     else "Review: \(if .state != "OPEN" then "historical"
+                    elif $review.source != "provided" and $latest.verdict != "Ready" then "the latest review is not Ready"
+                    elif $review.head == null then "SHAs not recorded; cannot match the current head and base"
+                    elif $review.head == .headRefOid and $review.base == $live then "matches current head and base"
+                    else "head or base changed"
+                    end)"
      end),
     (if .statusCheckRollup == [] then "CI: no checks reported"
      else .statusCheckRollup[] | "CI: \(.name // .context) — \(if (.conclusion // "") != "" then .conclusion else .status // .state // "UNKNOWN" end)"
