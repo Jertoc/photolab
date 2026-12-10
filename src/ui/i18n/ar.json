@@ -171,5 +171,10 @@
   "Vignette": "تظليل الحواف",
   "Warmth": "الدفء",
   "Working on the catalog…": "جارٍ العمل على الكتالوج…",
-  "Your edits are kept for this session. Export any photos you want to keep before quitting.": "تُحفظ تعديلاتك خلال هذه الجلسة. صدّر الصور التي تريد الاحتفاظ بها قبل الخروج."
+  "Your edits are kept for this session. Export any photos you want to keep before quitting.": "تُحفظ تعديلاتك خلال هذه الجلسة. صدّر الصور التي تريد الاحتفاظ بها قبل الخروج.",
+  "This file changed since import, for example in another app. Use the changed file to keep editing it.": "تغيّر هذا الملف منذ الاستيراد، مثلًا في تطبيق آخر. استخدم الملف المعدّل لمتابعة تحريره.",
+  "Use the changed file": "استخدم الملف المعدّل",
+  "Using the changed file as the original.": "يُستخدم الملف المعدّل الآن كأصل.",
+  "The changed file could not be read or no longer matches this photo's size.": "تعذّرت قراءة الملف المعدّل أو لم يعد يطابق حجم هذه الصورة.",
+  "The changed file could not be recorded. Try again.": "تعذّر تسجيل الملف المعدّل. حاول مجددًا."
 }
