@@ -18,4 +18,14 @@ inline constexpr int maxIso = 10'000'000;
 inline constexpr double maxLatitude = 90;
 inline constexpr double maxLongitude = 180;
 
+// Editable text, in UTF-16 code units after trimming: one line for a title, creator, or copyright,
+// several for a caption (the IPTC caption limit), and one line for a keyword.
+inline constexpr int maxLineLength = 256;
+inline constexpr int maxCaptionLength = 2000;
+inline constexpr int maxKeywordLength = 256;
+
+// The largest sidecar readSidecar reads; a larger file is refused unread. Real sidecars are a few
+// kilobytes, and Lightroom's with a full develop history stay well under a megabyte.
+inline constexpr long long maxSidecarBytes = 8LL * 1024 * 1024;
+
 } // namespace MetadataLimits

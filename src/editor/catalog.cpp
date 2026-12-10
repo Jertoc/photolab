@@ -41,7 +41,7 @@ QString keywordKey(const QString &keyword) {
 
 bool isValidKeyword(const QString &keyword) {
     const QString name = keywordName(keyword);
-    if (name.isEmpty() || name.size() > 256)
+    if (name.isEmpty() || name.size() > MetadataLimits::maxKeywordLength)
         return false;
     return std::none_of(name.cbegin(), name.cend(), [](QChar c) { return c.category() == QChar::Other_Control; });
 }

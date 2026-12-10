@@ -216,5 +216,11 @@
   "Add keyword %1": "Add keyword %1",
   "Not saved: a keyword can be at most 256 characters, on one line.": "Not saved: a keyword can be at most 256 characters, on one line.",
   "Keywords (all must match)": "Keywords (all must match)",
-  "Filter by keywords": "Filter by keywords"
+  "Filter by keywords": "Filter by keywords",
+  "Imported without unreadable sidecars (%1).": "Imported without unreadable sidecars (%1).",
+  "Two different sidecars found; used the one without the file extension (%1).": "Two different sidecars found; used the one without the file extension (%1).",
+  "Read from sidecar %1": "Read from sidecar %1",
+  "Read from sidecar": "Read from sidecar",
+  "Sidecar unreadable": "Sidecar unreadable",
+  "No sidecar": "No sidecar"
 }

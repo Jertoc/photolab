@@ -23,6 +23,12 @@ struct MetadataValue {
 // Returns an empty string on success, otherwise what went wrong.
 QString writeStampedPhoto(const QString &path, const QList<MetadataValue> &values);
 
+// Encodes values (all "Xmp." keys) as an XMP packet with Exiv2's XmpParser::encode and writes
+// it to path, as a sidecar. Repeating an array key such as "Xmp.dc.subject" adds an item, and a
+// language alternative takes Exiv2's form, for example "lang=x-default Harbour". Returns an empty
+// string on success, otherwise what went wrong.
+QString writeSidecar(const QString &path, const QList<MetadataValue> &values);
+
 // The values of a photo with a full set of camera fields, a UTC offset, and a
 // location in the southern and western hemispheres.
 QList<MetadataValue> completeMetadata();

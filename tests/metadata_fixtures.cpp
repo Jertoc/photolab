@@ -48,6 +48,29 @@ QString writeStampedPhoto(const QString &path, const QList<MetadataValue> &value
     return {};
 }
 
+QString writeSidecar(const QString &path, const QList<MetadataValue> &values) {
+    try {
+        ensureExiv2Initialized();
+        Exiv2::XmpData xmp;
+        for (const auto &entry : values) {
+            if (!entry.key.startsWith("Xmp."))
+                return "Not an XMP key: " + entry.key;
+            if (xmp[entry.key.toStdString()].setValue(entry.value.toStdString()) != 0)
+                return "Exiv2 rejected " + entry.key + " = " + entry.value;
+        }
+        std::string packet;
+        if (Exiv2::XmpParser::encode(packet, xmp) != 0)
+            return "Exiv2 could not encode the sidecar " + path;
+        QFile file(path);
+        if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate) ||
+            file.write(packet.data(), qint64(packet.size())) != qint64(packet.size()))
+            return "Could not write " + path;
+    } catch (const std::exception &error) {
+        return QString("Exiv2 could not encode %1: %2").arg(path, QString::fromLocal8Bit(error.what()));
+    }
+    return {};
+}
+
 QList<MetadataValue> completeMetadata() {
     return {
         {"Exif.Image.Make", "Photo Lab Test"},
