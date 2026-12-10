@@ -289,6 +289,27 @@ private slots:
         QCOMPARE(exportCode, 1);
         QVERIFY(exportErr.contains("only applies to check"));
     }
+
+    void cliCheckPrintsExposureAsAFractionOnlyWhenItIsOne() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString executable = QDir(QCoreApplication::applicationDirPath()).filePath("photolab");
+        const QList<std::pair<QString, QString>> cases{
+            {"1/250", "1/250 s"}, {"10/2500", "1/250 s"}, {"333/1000", "1/3 s"}, {"1/4", "1/4 s"},
+            {"6/10", "0.6 s"},    {"3/10", "0.3 s"},      {"4/5", "0.8 s"},      {"2/1", "2 s"},
+            {"25/10", "2.5 s"}};
+        for (const auto &[stored, printed] : cases) {
+            const QString photo = dir.filePath("exposure.jpg");
+            QFile::remove(photo);
+            const QString problem = writeStampedPhoto(photo, {{"Exif.Photo.ExposureTime", stored}});
+            QVERIFY2(problem.isEmpty(), qPrintable(problem));
+            QProcess process;
+            process.start(executable, {"check", photo});
+            QVERIFY(process.waitForFinished(10000));
+            QCOMPARE(process.exitCode(), 0);
+            QCOMPARE(QString::fromUtf8(process.readAllStandardOutput()), "32 × 24\nExposure: " + printed + "\n");
+        }
+    }
 };
 
 QTEST_MAIN(CliTests)

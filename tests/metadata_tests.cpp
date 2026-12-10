@@ -199,6 +199,62 @@ private slots:
         QVERIFY2(near(metadata.fNumber, 8), qPrintable(describe(metadata)));
     }
 
+    void handlesPlaceholderAndPaddedValues() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+
+        // Cameras without a clock write an all-zero date. It is no capture time, so its
+        // offset is dropped with it, while the other fields still read.
+        const QString zero = dir.filePath("zero-date.jpg");
+        STAMP(zero, (QList<MetadataValue>{{"Exif.Photo.DateTimeOriginal", "0000:00:00 00:00:00"},
+                                          {"Exif.Photo.OffsetTimeOriginal", "+02:00"},
+                                          {"Exif.Image.Make", "Clockless"}}));
+        const auto zeroDate = readSourceMetadata(zero);
+        QVERIFY2(zeroDate.readOk, qPrintable(describe(zeroDate)));
+        QVERIFY2(zeroDate.capturedAt.isEmpty() && !zeroDate.utcOffsetMinutes, qPrintable(describe(zeroDate)));
+        QCOMPARE(zeroDate.make, QString("Clockless"));
+
+        // Fixed-width ASCII fields padded with NULs or spaces read as their text alone.
+        const QString nul(QChar(0));
+        const QString padded = dir.filePath("padded.jpg");
+        STAMP(padded, (QList<MetadataValue>{{"Exif.Image.Make", "Canon" + nul + nul + nul},
+                                            {"Exif.Image.Model", "  EOS R5   "},
+                                            {"Exif.Photo.LensModel", "RF 50mm   " + nul + nul},
+                                            {"Exif.Photo.DateTimeOriginal", "2021:02:03 04:05:06" + nul}}));
+        const auto paddedValues = readSourceMetadata(padded);
+        QVERIFY2(paddedValues.readOk, qPrintable(describe(paddedValues)));
+        QCOMPARE(paddedValues.make, QString("Canon"));
+        QCOMPARE(paddedValues.model, QString("EOS R5"));
+        QCOMPARE(paddedValues.lens, QString("RF 50mm"));
+        QCOMPARE(paddedValues.capturedAt, QString("2021-02-03T04:05:06"));
+
+        // An offset without its colon isn't EXIF's "+hh:mm", so it stays unset rather than guessed.
+        const QString compact = dir.filePath("compact-offset.jpg");
+        STAMP(compact, (QList<MetadataValue>{{"Exif.Photo.DateTimeOriginal", "2023:01:02 03:04:05"},
+                                             {"Exif.Photo.OffsetTimeOriginal", "+0530"}}));
+        const auto compactOffset = readSourceMetadata(compact);
+        QVERIFY2(compactOffset.readOk, qPrintable(describe(compactOffset)));
+        QCOMPARE(compactOffset.capturedAt, QString("2023-01-02T03:04:05"));
+        QVERIFY2(!compactOffset.utcOffsetMinutes, qPrintable(describe(compactOffset)));
+
+        // A latitude past the pole is no location, even beside a valid longitude; the pole itself is.
+        const QString beyond = dir.filePath("beyond-pole.jpg");
+        STAMP(beyond, (QList<MetadataValue>{{"Exif.GPSInfo.GPSLatitudeRef", "N"},
+                                            {"Exif.GPSInfo.GPSLatitude", "91/1 0/1 0/1"},
+                                            {"Exif.GPSInfo.GPSLongitudeRef", "E"},
+                                            {"Exif.GPSInfo.GPSLongitude", "20/1 0/1 0/1"}}));
+        const auto beyondPole = readSourceMetadata(beyond);
+        QVERIFY2(beyondPole.readOk, qPrintable(describe(beyondPole)));
+        QVERIFY2(!beyondPole.gpsLatitude && !beyondPole.gpsLongitude, qPrintable(describe(beyondPole)));
+        const QString pole = dir.filePath("pole.jpg");
+        STAMP(pole, (QList<MetadataValue>{{"Exif.GPSInfo.GPSLatitudeRef", "N"},
+                                          {"Exif.GPSInfo.GPSLatitude", "90/1 0/1 0/1"},
+                                          {"Exif.GPSInfo.GPSLongitudeRef", "E"},
+                                          {"Exif.GPSInfo.GPSLongitude", "20/1 0/1 0/1"}}));
+        const auto atPole = readSourceMetadata(pole);
+        QVERIFY2(near(atPole.gpsLatitude, 90) && near(atPole.gpsLongitude, 20), qPrintable(describe(atPole)));
+    }
+
     void reportsUnreadableFilesWithoutThrowing() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
@@ -208,15 +264,46 @@ private slots:
         QVERIFY(source.open(QIODevice::ReadOnly));
         const QByteArray bytes = source.readAll();
 
-        // Cut inside the EXIF segment: whatever Exiv2 makes of it, nothing from the cut-off part survives.
+        // Cut the file at points throughout its EXIF segment. Whatever Exiv2 makes of each
+        // cut, reading returns without crashing, and every field it reports is either unset
+        // or exactly the stamped value: nothing garbled from a half-read entry.
+        const auto exif = bytes.indexOf(QByteArray("Exif\0\0", 6));
+        QVERIFY2(exif >= 4 && quint8(bytes[exif - 4]) == 0xFF && quint8(bytes[exif - 3]) == 0xE1,
+                 "the stamped JPEG has no EXIF APP1 segment");
+        const int segmentLength = (quint8(bytes[exif - 2]) << 8) | quint8(bytes[exif - 1]);
+        const qsizetype segmentEnd = exif - 2 + segmentLength;
+        QVERIFY(segmentEnd <= bytes.size() && segmentLength > 64);
+        const auto stamped = readSourceMetadata(complete);
+        QVERIFY(stamped.readOk && !stamped.make.isEmpty() && stamped.gpsLatitude);
         const QString truncated = dir.filePath("truncated.jpg");
-        QFile cut(truncated);
-        QVERIFY(cut.open(QIODevice::WriteOnly) && cut.write(bytes.left(40)) == 40);
-        cut.close();
-        const auto partial = readSourceMetadata(truncated);
-        QVERIFY2(partial.readOk || !partial.error.isEmpty(), qPrintable(describe(partial)));
-        QVERIFY2(partial.capturedAt.isEmpty() && partial.make.isEmpty() && !partial.gpsLatitude,
-                 qPrintable(describe(partial)));
+        int cuts = 0;
+        for (qsizetype length = exif + 6; length < segmentEnd; length += qMax<qsizetype>(1, segmentLength / 24)) {
+            QFile cut(truncated);
+            QVERIFY(cut.open(QIODevice::WriteOnly | QIODevice::Truncate) && cut.write(bytes.left(length)) == length);
+            cut.close();
+            const auto partial = readSourceMetadata(truncated);
+            const QString context = QString("cut at %1 of %2: %3").arg(length).arg(bytes.size()).arg(describe(partial));
+            QVERIFY2(partial.readOk || !partial.error.isEmpty(), qPrintable(context));
+            const auto sameOrEmpty = [](const QString &value, const QString &expected) {
+                return value.isEmpty() || value == expected;
+            };
+            const auto sameOrUnset = [](const auto &value, const auto &expected) { return !value || value == expected; };
+            QVERIFY2(sameOrEmpty(partial.capturedAt, stamped.capturedAt) && sameOrEmpty(partial.make, stamped.make) &&
+                         sameOrEmpty(partial.model, stamped.model) && sameOrEmpty(partial.lens, stamped.lens),
+                     qPrintable(context));
+            QVERIFY2(sameOrUnset(partial.utcOffsetMinutes, stamped.utcOffsetMinutes) &&
+                         sameOrUnset(partial.focalLengthMm, stamped.focalLengthMm) &&
+                         sameOrUnset(partial.fNumber, stamped.fNumber) &&
+                         sameOrUnset(partial.exposureSeconds, stamped.exposureSeconds) &&
+                         sameOrUnset(partial.iso, stamped.iso) &&
+                         sameOrUnset(partial.gpsLatitude, stamped.gpsLatitude) &&
+                         sameOrUnset(partial.gpsLongitude, stamped.gpsLongitude),
+                     qPrintable(context));
+            // The location stays a pair even when only part of the GPS directory survives.
+            QVERIFY2(partial.gpsLatitude.has_value() == partial.gpsLongitude.has_value(), qPrintable(context));
+            ++cuts;
+        }
+        QVERIFY(cuts >= 20);
 
         const QString garbage = dir.filePath("garbage.jpg");
         QFile noise(garbage);

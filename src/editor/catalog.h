@@ -16,6 +16,54 @@ struct Culling {
     int label = 0;
 };
 
+// A photo's editable metadata, stored in the catalog apart from the file's own (schema v7).
+struct PhotoMetadata {
+    QString title, caption, creator, copyright;
+    // A capture time the user set, replacing the file's: ISO 8601 local time
+    // ("2024-06-15T14:30:45", optional fractional seconds) with an optional
+    // "Z" or "+hh:mm" offset. Empty when unset.
+    QString captureOverride;
+    // Flat names, unique case-insensitively. Saving trims them and drops case-insensitive
+    // repeats; loading returns them in case-insensitive alphabetical order.
+    QStringList keywords;
+    // The sidecar as Photo Lab last read or wrote it: lowercase hex SHA-256, size in bytes,
+    // and modification time in nanoseconds. Empty or unset when there is none.
+    QString sidecarSha256;
+    std::optional<qint64> sidecarSize, sidecarMtimeNs;
+
+    bool operator==(const PhotoMetadata &other) const {
+        return title == other.title && caption == other.caption && creator == other.creator &&
+               copyright == other.copyright && captureOverride == other.captureOverride &&
+               keywords == other.keywords && sidecarSha256 == other.sidecarSha256 &&
+               sidecarSize == other.sidecarSize && sidecarMtimeNs == other.sidecarMtimeNs;
+    }
+    bool operator!=(const PhotoMetadata &other) const { return !(*this == other); }
+};
+
+// The read-only metadata cached from a photo file, so offline photos still show it. The
+// fields mirror the metadata library's SourceMetadata; the catalog doesn't depend on it.
+struct SourceMetadataRecord {
+    bool readOk = false;
+    // Local wall-clock time, "2024-06-15T14:30:45" with optional fractional seconds. Empty when unknown.
+    QString capturedAt;
+    // Unset when the file doesn't state it; never guessed.
+    std::optional<int> utcOffsetMinutes;
+    QString make, model, lens;
+    std::optional<double> focalLengthMm, fNumber, exposureSeconds;
+    std::optional<int> iso;
+    // Decimal degrees, set only as a pair.
+    std::optional<double> gpsLatitude, gpsLongitude;
+
+    bool operator==(const SourceMetadataRecord &other) const {
+        return readOk == other.readOk && capturedAt == other.capturedAt &&
+               utcOffsetMinutes == other.utcOffsetMinutes && make == other.make && model == other.model &&
+               lens == other.lens && focalLengthMm == other.focalLengthMm && fNumber == other.fNumber &&
+               exposureSeconds == other.exposureSeconds && iso == other.iso &&
+               gpsLatitude == other.gpsLatitude && gpsLongitude == other.gpsLongitude;
+    }
+    bool operator!=(const SourceMetadataRecord &other) const { return !(*this == other); }
+};
+
 struct CatalogPhoto {
     QString id;
     QString path;
@@ -23,6 +71,11 @@ struct CatalogPhoto {
     Adjustments edits;
     QString folder;
     Culling culling{};
+    // On save, nullopt leaves the photo's stored metadata rows untouched, so saving edits or
+    // culling can't wipe them; a value replaces them, keywords included. On load, set when
+    // the catalog has rows for the photo.
+    std::optional<PhotoMetadata> metadata = std::nullopt;
+    std::optional<SourceMetadataRecord> source = std::nullopt;
 };
 
 inline const QString QuickCollectionId = QStringLiteral("quick-collection");

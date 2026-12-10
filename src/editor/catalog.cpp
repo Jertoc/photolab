@@ -4,22 +4,31 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QDate>
+#include <QHash>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLockFile>
+#include <QRegularExpression>
 #include <QSaveFile>
 #include <QSet>
 #include <QSqlDatabase>
 #include <QSqlError>
 #include <QSqlQuery>
 #include <QTemporaryDir>
+#include <QTime>
 #include <QUuid>
+#include <QVariant>
+#include <algorithm>
 #include <cerrno>
+#include <cmath>
+#include <cstdlib>
+#include <limits>
 #include <fcntl.h>
 #include <system_error>
 
 namespace {
-constexpr int schemaVersion = 6;
+constexpr int schemaVersion = 7;
 constexpr int applicationId = 0x50484c42;  // PHLB
 
 enum class OpenMode { Create, Existing, ReadOnly };
@@ -182,6 +191,313 @@ bool decodeRecipe(const QString &stored, const QSize &size, Adjustments &edits) 
     return true;
 }
 
+QString invalidMetadataError() {
+    return QStringLiteral("The catalog contains invalid metadata.");
+}
+
+// ISO 8601 "YYYY-MM-DDThh:mm:ss" with up to nine fractional digits naming a real date and
+// time, optionally followed by "Z" or "+hh:mm"/"-hh:mm" within ±14:00 when allowOffset.
+bool isIsoDateTime(const QString &text, bool allowOffset) {
+    static const QRegularExpression pattern(QStringLiteral(
+        "^(\\d{4})-(\\d{2})-(\\d{2})T(\\d{2}):(\\d{2}):(\\d{2})(\\.\\d{1,9})?(Z|([+-])(\\d{2}):(\\d{2}))?$"));
+    const auto match = pattern.match(text);
+    if (!match.hasMatch())
+        return false;
+    const auto part = [&](int n) { return match.captured(n).toInt(); };
+    if (!QDate(part(1), part(2), part(3)).isValid() || !QTime(part(4), part(5), part(6)).isValid())
+        return false;
+    if (match.captured(8).isEmpty())
+        return true;
+    return allowOffset && part(11) < 60 && part(10) * 60 + part(11) <= 840;
+}
+
+bool isValidKeyword(const QString &name) {
+    const QString trimmed = name.trimmed();
+    if (trimmed.isEmpty() || trimmed.size() > 256)
+        return false;
+    return std::none_of(trimmed.cbegin(), trimmed.cend(),
+                        [](QChar c) { return c.category() == QChar::Other_Control; });
+}
+
+bool inRange(const std::optional<double> &value, double minimum, double maximum, bool exclusiveMinimum = false) {
+    if (!value)
+        return true;
+    return std::isfinite(*value) && (exclusiveMinimum ? *value > minimum : *value >= minimum) && *value <= maximum;
+}
+
+bool validMetadata(const CatalogPhoto &photo) {
+    if (const auto &metadata = photo.metadata) {
+        static const QRegularExpression sha256(QStringLiteral("^[0-9a-f]{64}$"));
+        if ((!metadata->captureOverride.isEmpty() && !isIsoDateTime(metadata->captureOverride, true)) ||
+            (!metadata->sidecarSha256.isEmpty() && !sha256.match(metadata->sidecarSha256).hasMatch()) ||
+            (metadata->sidecarSize && *metadata->sidecarSize < 0) ||
+            !std::all_of(metadata->keywords.cbegin(), metadata->keywords.cend(), isValidKeyword))
+            return false;
+    }
+    if (const auto &source = photo.source) {
+        if ((!source->capturedAt.isEmpty() && !isIsoDateTime(source->capturedAt, false)) ||
+            (source->utcOffsetMinutes && std::abs(*source->utcOffsetMinutes) > 840) ||
+            !inRange(source->focalLengthMm, 0, 100000, true) || !inRange(source->fNumber, 0, 1000, true) ||
+            !inRange(source->exposureSeconds, 0, 1e6, true) ||
+            (source->iso && (*source->iso < 1 || *source->iso > 10'000'000)) ||
+            !inRange(source->gpsLatitude, -90, 90) || !inRange(source->gpsLongitude, -180, 180) ||
+            source->gpsLatitude.has_value() != source->gpsLongitude.has_value())
+            return false;
+    }
+    return true;
+}
+
+// Keywords trimmed, without case-insensitive repeats; the first spelling wins.
+QStringList normalizedKeywords(const QStringList &keywords) {
+    QStringList result;
+    QSet<QString> seen;
+    for (const auto &keyword : keywords) {
+        const QString trimmed = keyword.trimmed();
+        const QString folded = trimmed.toCaseFolded();
+        if (!seen.contains(folded)) {
+            seen.insert(folded);
+            result.append(trimmed);
+        }
+    }
+    return result;
+}
+
+QVariant nullable(const QString &text) {
+    return text.isEmpty() ? QVariant() : QVariant(text);
+}
+
+template <typename T> QVariant nullable(const std::optional<T> &value) {
+    return value ? QVariant::fromValue(*value) : QVariant();
+}
+
+// A stored INTEGER, or NULL. Other storage classes are invalid.
+bool readInteger(const QVariant &value, std::optional<qint64> &result) {
+    result.reset();
+    if (value.isNull())
+        return true;
+    switch (value.metaType().id()) {
+    case QMetaType::Int:
+    case QMetaType::LongLong:
+        result = value.toLongLong();
+        return true;
+    default:
+        return false;
+    }
+}
+
+bool readInteger(const QVariant &value, std::optional<int> &result) {
+    std::optional<qint64> wide;
+    result.reset();
+    if (!readInteger(value, wide))
+        return false;
+    if (!wide)
+        return true;
+    if (*wide < std::numeric_limits<int>::min() || *wide > std::numeric_limits<int>::max())
+        return false;
+    result = int(*wide);
+    return true;
+}
+
+// A stored REAL or INTEGER, or NULL.
+bool readReal(const QVariant &value, std::optional<double> &result) {
+    result.reset();
+    if (value.isNull())
+        return true;
+    switch (value.metaType().id()) {
+    case QMetaType::Double:
+    case QMetaType::Int:
+    case QMetaType::LongLong:
+        result = value.toDouble();
+        return true;
+    default:
+        return false;
+    }
+}
+
+// Writes the metadata of every photo that carries a value, leaving the rest untouched,
+// and removes keywords no photo uses any more. Runs inside the caller's transaction.
+QString writeMetadata(QSqlDatabase &database, const QList<CatalogPhoto> &photos) {
+    const bool anyMetadata = std::any_of(photos.cbegin(), photos.cend(),
+                                         [](const CatalogPhoto &photo) { return photo.metadata.has_value(); });
+    const bool anySource = std::any_of(photos.cbegin(), photos.cend(),
+                                       [](const CatalogPhoto &photo) { return photo.source.has_value(); });
+    if (!anyMetadata && !anySource)
+        return {};
+
+    QSqlQuery fields(database), clearKeywords(database), addKeyword(database), findKeyword(database),
+        link(database), source(database), cleanup(database);
+    QString error;
+    const auto prepare = [&](QSqlQuery &query, const char *statement) {
+        if (error.isEmpty() && !query.prepare(QString::fromLatin1(statement)))
+            error = query.lastError().text();
+    };
+    if (anyMetadata) {
+        prepare(fields, "INSERT INTO photo_metadata(photo_id, title, caption, creator, copyright, capture_override, "
+                        "sidecar_sha256, sidecar_size, sidecar_mtime_ns) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                        "ON CONFLICT(photo_id) DO UPDATE SET title = excluded.title, caption = excluded.caption, "
+                        "creator = excluded.creator, copyright = excluded.copyright, "
+                        "capture_override = excluded.capture_override, sidecar_sha256 = excluded.sidecar_sha256, "
+                        "sidecar_size = excluded.sidecar_size, sidecar_mtime_ns = excluded.sidecar_mtime_ns");
+        prepare(clearKeywords, "DELETE FROM photo_keywords WHERE photo_id = ?");
+        prepare(addKeyword, "INSERT OR IGNORE INTO keywords(name) VALUES (?)");
+        prepare(findKeyword, "SELECT id FROM keywords WHERE name = ?");
+        prepare(link, "INSERT OR IGNORE INTO photo_keywords(photo_id, keyword_id) VALUES (?, ?)");
+    }
+    if (anySource)
+        prepare(source, "INSERT INTO source_metadata(photo_id, read_ok, captured_at, utc_offset_min, make, model, lens, "
+                        "focal_mm, f_number, exposure_s, iso, gps_lat, gps_lon) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                        "ON CONFLICT(photo_id) DO UPDATE SET read_ok = excluded.read_ok, "
+                        "captured_at = excluded.captured_at, utc_offset_min = excluded.utc_offset_min, "
+                        "make = excluded.make, model = excluded.model, lens = excluded.lens, "
+                        "focal_mm = excluded.focal_mm, f_number = excluded.f_number, "
+                        "exposure_s = excluded.exposure_s, iso = excluded.iso, gps_lat = excluded.gps_lat, "
+                        "gps_lon = excluded.gps_lon");
+    if (!error.isEmpty())
+        return error;
+
+    for (const auto &photo : photos) {
+        if (const auto &metadata = photo.metadata) {
+            const QStringList values{photo.id, metadata->title, metadata->caption, metadata->creator,
+                                     metadata->copyright};
+            for (int index = 0; index < values.size(); ++index)
+                fields.bindValue(index, values[index].isNull() ? QStringLiteral("") : values[index]);
+            fields.bindValue(5, nullable(metadata->captureOverride));
+            fields.bindValue(6, nullable(metadata->sidecarSha256));
+            fields.bindValue(7, nullable(metadata->sidecarSize));
+            fields.bindValue(8, nullable(metadata->sidecarMtimeNs));
+            if (!fields.exec())
+                return fields.lastError().text();
+            clearKeywords.bindValue(0, photo.id);
+            if (!clearKeywords.exec())
+                return clearKeywords.lastError().text();
+            for (const auto &keyword : normalizedKeywords(metadata->keywords)) {
+                addKeyword.bindValue(0, keyword);
+                if (!addKeyword.exec())
+                    return addKeyword.lastError().text();
+                findKeyword.bindValue(0, keyword);
+                if (!findKeyword.exec())
+                    return findKeyword.lastError().text();
+                if (!findKeyword.next())
+                    return QStringLiteral("Could not find a saved keyword.");
+                const qint64 keywordId = findKeyword.value(0).toLongLong();
+                findKeyword.finish();
+                link.bindValue(0, photo.id);
+                link.bindValue(1, keywordId);
+                if (!link.exec())
+                    return link.lastError().text();
+            }
+        }
+        if (const auto &record = photo.source) {
+            source.bindValue(0, photo.id);
+            source.bindValue(1, record->readOk ? 1 : 0);
+            source.bindValue(2, nullable(record->capturedAt));
+            source.bindValue(3, nullable(record->utcOffsetMinutes));
+            source.bindValue(4, nullable(record->make));
+            source.bindValue(5, nullable(record->model));
+            source.bindValue(6, nullable(record->lens));
+            source.bindValue(7, nullable(record->focalLengthMm));
+            source.bindValue(8, nullable(record->fNumber));
+            source.bindValue(9, nullable(record->exposureSeconds));
+            source.bindValue(10, nullable(record->iso));
+            source.bindValue(11, nullable(record->gpsLatitude));
+            source.bindValue(12, nullable(record->gpsLongitude));
+            if (!source.exec())
+                return source.lastError().text();
+        }
+    }
+    if (anyMetadata &&
+        !cleanup.exec("DELETE FROM keywords WHERE NOT EXISTS "
+                      "(SELECT 1 FROM photo_keywords WHERE photo_keywords.keyword_id = keywords.id)"))
+        return cleanup.lastError().text();
+    return {};
+}
+
+// Reads the metadata tables into photos. Returns an error for a broken reference, a value of
+// the wrong type, or one that fails validation.
+QString readMetadata(QSqlDatabase &database, QList<CatalogPhoto> &photos) {
+    QSqlQuery query(database);
+    for (const char *table : {"photo_metadata", "photo_keywords", "source_metadata"}) {
+        if (!query.exec(QStringLiteral("PRAGMA foreign_key_check(%1)").arg(QLatin1String(table))))
+            return query.lastError().text();
+        if (query.next())
+            return invalidMetadataError();
+    }
+    QHash<QString, qsizetype> rows;
+    for (qsizetype index = 0; index < photos.size(); ++index)
+        rows.insert(photos[index].id, index);
+
+    if (!query.exec("SELECT photo_id, title, caption, creator, copyright, capture_override, sidecar_sha256, "
+                    "sidecar_size, sidecar_mtime_ns FROM photo_metadata"))
+        return query.lastError().text();
+    while (query.next()) {
+        const auto row = rows.constFind(query.value(0).toString());
+        if (row == rows.cend())
+            return invalidMetadataError();
+        PhotoMetadata metadata;
+        metadata.title = query.value(1).toString();
+        metadata.caption = query.value(2).toString();
+        metadata.creator = query.value(3).toString();
+        metadata.copyright = query.value(4).toString();
+        metadata.captureOverride = query.value(5).toString();
+        metadata.sidecarSha256 = query.value(6).toString();
+        if (!readInteger(query.value(7), metadata.sidecarSize) || !readInteger(query.value(8), metadata.sidecarMtimeNs))
+            return invalidMetadataError();
+        photos[*row].metadata = std::move(metadata);
+    }
+    if (query.lastError().isValid())
+        return query.lastError().text();
+
+    if (!query.exec("SELECT photo_keywords.photo_id, keywords.name FROM photo_keywords "
+                    "JOIN keywords ON keywords.id = photo_keywords.keyword_id "
+                    "ORDER BY photo_keywords.photo_id, keywords.name COLLATE NOCASE, keywords.name"))
+        return query.lastError().text();
+    while (query.next()) {
+        const auto row = rows.constFind(query.value(0).toString());
+        const QString name = query.value(1).toString();
+        if (row == rows.cend() || !isValidKeyword(name))
+            return invalidMetadataError();
+        auto &metadata = photos[*row].metadata;
+        if (!metadata)
+            metadata = PhotoMetadata{};
+        metadata->keywords.append(name.trimmed());
+    }
+    if (query.lastError().isValid())
+        return query.lastError().text();
+
+    if (!query.exec("SELECT photo_id, read_ok, captured_at, utc_offset_min, make, model, lens, focal_mm, f_number, "
+                    "exposure_s, iso, gps_lat, gps_lon FROM source_metadata"))
+        return query.lastError().text();
+    while (query.next()) {
+        const auto row = rows.constFind(query.value(0).toString());
+        std::optional<qint64> readOk;
+        if (row == rows.cend() || !readInteger(query.value(1), readOk) || !readOk || (*readOk != 0 && *readOk != 1))
+            return invalidMetadataError();
+        SourceMetadataRecord record;
+        record.readOk = *readOk == 1;
+        record.capturedAt = query.value(2).toString();
+        record.make = query.value(4).toString();
+        record.model = query.value(5).toString();
+        record.lens = query.value(6).toString();
+        if (!readInteger(query.value(3), record.utcOffsetMinutes) || !readReal(query.value(7), record.focalLengthMm) ||
+            !readReal(query.value(8), record.fNumber) || !readReal(query.value(9), record.exposureSeconds) ||
+            !readInteger(query.value(10), record.iso) || !readReal(query.value(11), record.gpsLatitude) ||
+            !readReal(query.value(12), record.gpsLongitude))
+            return invalidMetadataError();
+        photos[*row].source = std::move(record);
+    }
+    if (query.lastError().isValid())
+        return query.lastError().text();
+
+    for (auto &photo : photos) {
+        if (photo.metadata)
+            photo.metadata->keywords = normalizedKeywords(photo.metadata->keywords);
+        if (!validMetadata(photo))
+            return invalidMetadataError();
+    }
+    return {};
+}
+
 QString migrate(QSqlDatabase &database) {
     QSqlQuery query(database);
     if (!query.exec("PRAGMA user_version") || !query.next())
@@ -244,10 +560,29 @@ QString migrate(QSqlDatabase &database) {
           && query.exec("INSERT INTO albums VALUES ('quick-collection', '', 0)")
           && query.exec("PRAGMA user_version = 5");
     }
-    if (ok) {
+    if (ok && version < 6) {
         ok = query.exec("ALTER TABLE albums ADD COLUMN kind INTEGER NOT NULL DEFAULT 0 CHECK(kind BETWEEN 0 AND 2)")
           && query.exec("ALTER TABLE albums ADD COLUMN rule TEXT NOT NULL DEFAULT ''")
           && query.exec("PRAGMA user_version = 6");
+    }
+    if (ok && version < 7) {
+        // Editable metadata and keywords, and the cached source metadata. Existing photos get
+        // no rows: the source cache fills in when an original next loads.
+        ok = query.exec("CREATE TABLE photo_metadata (photo_id TEXT NOT NULL PRIMARY KEY "
+                        "REFERENCES photos(id) ON DELETE CASCADE, title TEXT NOT NULL DEFAULT '', "
+                        "caption TEXT NOT NULL DEFAULT '', creator TEXT NOT NULL DEFAULT '', "
+                        "copyright TEXT NOT NULL DEFAULT '', capture_override TEXT NULL, sidecar_sha256 TEXT NULL, "
+                        "sidecar_size INTEGER NULL, sidecar_mtime_ns INTEGER NULL)")
+          && query.exec("CREATE TABLE keywords (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE)")
+          && query.exec("CREATE TABLE photo_keywords (photo_id TEXT NOT NULL REFERENCES photos(id) ON DELETE CASCADE, "
+                        "keyword_id INTEGER NOT NULL REFERENCES keywords(id) ON DELETE CASCADE, "
+                        "PRIMARY KEY (photo_id, keyword_id))")
+          && query.exec("CREATE INDEX photo_keywords_keyword ON photo_keywords(keyword_id)")
+          && query.exec("CREATE TABLE source_metadata (photo_id TEXT NOT NULL PRIMARY KEY "
+                        "REFERENCES photos(id) ON DELETE CASCADE, read_ok INTEGER NOT NULL, captured_at TEXT, "
+                        "utc_offset_min INTEGER, make TEXT, model TEXT, lens TEXT, focal_mm REAL, f_number REAL, "
+                        "exposure_s REAL, iso INTEGER, gps_lat REAL, gps_lon REAL)")
+          && query.exec("PRAGMA user_version = 7");
     }
     if (ok && database.commit())
         return {};
@@ -308,6 +643,9 @@ CatalogContents loadCatalog(const QString &path) {
     }
     if (query.next())
         result.selection = query.value(0).toString();
+    result.error = readMetadata(connection.database, result.photos);
+    if (!result.error.isEmpty())
+        return result;
     if (!query.exec("PRAGMA foreign_key_check(album_members)")) {
         result.error = query.lastError().text();
         return result;
@@ -379,6 +717,8 @@ bool writeAlbums(QSqlQuery &query, const QList<CatalogAlbum> &albums) {
 
 QString saveCatalog(const QString &path, const QList<CatalogPhoto> &photos, const QString &selection,
                     const std::optional<QList<CatalogAlbum>> &albums) {
+    if (!std::all_of(photos.cbegin(), photos.cend(), validMetadata))
+        return invalidMetadataError();
     Connection connection(path, OpenMode::Existing);
     if (!connection.error.isEmpty())
         return connection.error;
@@ -410,6 +750,10 @@ QString saveCatalog(const QString &path, const QList<CatalogPhoto> &photos, cons
             database.rollback();
             return error;
         }
+    }
+    if (const QString error = writeMetadata(database, photos); !error.isEmpty()) {
+        database.rollback();
+        return error;
     }
 
     if (albums && !validAlbums(*albums)) {
