@@ -34,23 +34,33 @@ void PhotoLibrary::replaceFromCatalog(const CatalogContents &catalog) {
 
 void PhotoLibrary::append(QList<Photo> photos) {
     QStringList paths;
-    for (const auto &photo : std::as_const(photos))
+    QList<QStringList> keywords;
+    for (const auto &photo : std::as_const(photos)) {
         paths.append(photo.path);
+        keywords.append(photo.metadata.keywords);
+    }
     m_photos.append(std::move(photos));
-    m_model->append(paths);
+    m_model->append(paths, keywords);
 }
 
 void PhotoLibrary::rebuildModel() {
     QStringList paths;
     QList<Culling> culling;
+    QList<QStringList> keywords;
     for (const auto &photo : std::as_const(m_photos)) {
         paths.append(photo.path);
         culling.append(photo.culling);
+        keywords.append(photo.metadata.keywords);
     }
-    m_model->replace(paths, culling);
+    m_model->replace(paths, culling, keywords);
 }
 
 void PhotoLibrary::setCulling(int row, const Culling &culling) {
     m_photos[row].culling = culling;
     m_model->setCulling(row, culling);
+}
+
+void PhotoLibrary::setKeywords(int row, const QStringList &keywords) {
+    m_photos[row].metadata.keywords = keywords;
+    m_model->setKeywords(row, keywords);
 }

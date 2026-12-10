@@ -20,7 +20,8 @@ QVariantList CollectionsController::albums() const {
         result.append(QVariantMap{{"id", album.id}, {"name", album.name},
                                   {"quick", album.id == QuickCollectionId}, {"smart", album.kind == CatalogAlbum::Smart},
                                   {"search", filter.search}, {"rating", filter.minimumRating},
-                                  {"flag", filter.flag}, {"label", filter.label}, {"order", filter.order}});
+                                  {"flag", filter.flag}, {"label", filter.label}, {"order", filter.order},
+                                  {"keywords", filter.keywords}});
     }
     return result;
 }
@@ -58,7 +59,8 @@ void CollectionsController::selectAlbum(const QString &id) {
         m_library.libraryModel().setFolder({});
     if (isSmart || wasSmart) {
         const auto filter = isSmart ? collection->filter : LibraryFilter{};
-        m_library.libraryModel().setLibraryFilter(filter.search, filter.minimumRating, filter.flag, filter.label, filter.order);
+        m_library.libraryModel().setLibraryFilter(filter.search, filter.minimumRating, filter.flag, filter.label,
+                                                  filter.order, filter.keywords);
     }
     refreshAlbumFilter();
     refreshStacks();

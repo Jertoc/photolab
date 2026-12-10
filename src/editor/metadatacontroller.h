@@ -58,6 +58,23 @@ public:
     // The key metadata() and setField use for photo: its catalog id, or its path without a catalog.
     static QString photoKey(const PhotoLibrary::Photo &photo);
 
+    // The selected photo's keywords, ordered as the catalog loads them. Empty without a selection.
+    QStringList keywords() const;
+    // Adds keywords to the photo with photoKey, or the selected photo: text may hold several,
+    // separated by commas (or Arabic commas). Each is trimmed and normalized to NFC; one the photo already has (by
+    // keywordKey, so case and Unicode form don't count) is skipped, and one another photo uses is
+    // added in that photo's spelling, as the catalog would store it. Returns an empty string when
+    // saved or unchanged; otherwise, adding nothing, "missing", "readOnly", or "invalid" (a keyword
+    // longer than 256 characters or holding a control character). Not part of the undo history.
+    QString addKeyword(const QString &text, const QString &photoKey = {});
+    // Removes the keyword matching text by keywordKey. Returns as addKeyword does; a keyword the
+    // photo doesn't have changes nothing.
+    QString removeKeyword(const QString &text, const QString &photoKey = {});
+    // Up to MaxSuggestions keywords of the library's photos whose keywordKey starts with prefix's,
+    // in keywordKey order, leaving out those the selected photo already has.
+    QStringList keywordSuggestions(const QString &prefix) const;
+    static constexpr int MaxSuggestions = 20;
+
     // The original at row loaded and matched its fingerprint; reads its source metadata on a
     // worker when none is cached. One read runs at a time; the latest request waits for it.
     void originalLoaded(int row);
@@ -81,6 +98,10 @@ private:
         QString path;
     };
     void startRead(const Request &request);
+    // The library row of the photo with key, or of the selected photo when it is empty; -1 if none.
+    int rowFor(const QString &key) const;
+    // Stores the row's new keywords, queues the save, and updates the model and the panel.
+    void saveKeywords(int row, const QStringList &keywords);
 
     PhotoLibrary &m_library;
     CatalogSession &m_catalog;
