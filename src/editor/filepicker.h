@@ -13,12 +13,14 @@ public:
     virtual ~FilePicker() = default;
 
     virtual void openPhotos() = 0;
+    virtual void openImportDestination() = 0;
     virtual void exportPhoto(const QUrl &suggestedUrl) = 0;
     virtual void saveCatalogBackup(const QUrl &suggestedUrl) = 0;
     virtual void openCatalogBackup() = 0;
 
 signals:
     void openSelected(const QList<QUrl> &urls);
+    void importDestinationSelected(const QUrl &url);
     void exportSelected(const QUrl &url);
     void catalogBackupDestinationSelected(const QUrl &url);
     void catalogBackupSourceSelected(const QUrl &url);
