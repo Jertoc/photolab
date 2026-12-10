@@ -63,6 +63,24 @@ Item {
     }))
     readonly property var libraryChoices: [{id: "", text: qsTr("All photos")}].concat(albumChoices)
 
+    readonly property bool editingSearch: searchField.activeFocus
+    property bool showFilters: false
+    readonly property bool filtersActive: ratingFilter.currentIndex > 0 ||
+        flagFilter.currentIndex > 0 || labelFilter.currentIndex > 0
+
+    function applyFilters() {
+        searchDelay.stop()
+        const path = currentPath
+        libraryModel.setLibraryFilter(searchField.text, ratingFilter.currentIndex,
+                                      [2, 1, -1, 0][flagFilter.currentIndex],
+                                      labelFilter.currentIndex - 1, sortPicker.currentIndex)
+        grid.forceLayout()
+        const row = libraryModel.rowForPath(path)
+        grid.currentIndex = row >= 0 ? row : grid.count > 0 ? 0 : -1
+        if (grid.currentIndex >= 0)
+            grid.positionViewAtIndex(grid.currentIndex, GridView.Contain)
+    }
+
     function switchAlbum(id) {
         editor.selectAlbum(id)
         focusedPath = ""
@@ -251,6 +269,79 @@ Item {
                 library.focusedPath = ""
                 library.savedOffset = 0
                 library.restorePosition()
+            }
+        }
+
+        RowLayout {
+            Layout.fillWidth: true
+            TextField {
+                id: searchField
+                objectName: "librarySearch"
+                Layout.fillWidth: true
+                placeholderText: qsTr("Search filenames")
+                onTextChanged: searchDelay.restart()
+                onAccepted: {
+                    library.applyFilters()
+                    library.focusGrid()
+                }
+                Keys.onEscapePressed: library.focusGrid()
+                Timer {
+                    id: searchDelay
+                    interval: 120
+                    onTriggered: library.applyFilters()
+                }
+            }
+            ComboBox {
+                id: sortPicker
+                objectName: "librarySort"
+                Accessible.name: qsTr("Sort photos")
+                model: [qsTr("Library order"), qsTr("Newest imported"), qsTr("Filename"), qsTr("Highest rating")]
+                onActivated: library.applyFilters()
+            }
+            Button {
+                objectName: "libraryFilterToggle"
+                text: qsTr("Filters")
+                checkable: true
+                checked: library.showFilters
+                highlighted: library.filtersActive
+                onClicked: library.showFilters = checked
+            }
+        }
+
+        RowLayout {
+            visible: library.showFilters
+            Layout.fillWidth: true
+            ComboBox {
+                id: ratingFilter
+                objectName: "libraryRatingFilter"
+                Accessible.name: qsTr("Minimum rating")
+                model: [qsTr("Any rating"), "★", "★★", "★★★", "★★★★", "★★★★★"]
+                onActivated: library.applyFilters()
+            }
+            ComboBox {
+                id: flagFilter
+                objectName: "libraryFlagFilter"
+                Accessible.name: qsTr("Filter by flag")
+                model: [qsTr("Any flag"), qsTr("Picked"), qsTr("Rejected"), qsTr("Unflagged")]
+                onActivated: library.applyFilters()
+            }
+            ComboBox {
+                id: labelFilter
+                objectName: "libraryLabelFilter"
+                Accessible.name: qsTr("Filter by color label")
+                model: [qsTr("Any label")].concat(colorLabelPicker.model)
+                onActivated: library.applyFilters()
+            }
+            Button {
+                text: qsTr("Clear filters")
+                enabled: library.filtersActive || searchField.text.length > 0
+                onClicked: {
+                    searchField.clear()
+                    ratingFilter.currentIndex = 0
+                    flagFilter.currentIndex = 0
+                    labelFilter.currentIndex = 0
+                    library.applyFilters()
+                }
             }
         }
 
