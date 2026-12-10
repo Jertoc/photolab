@@ -1,0 +1,693 @@
+// The editor backend: library filters, import and copy import, offline originals, thumbnails, and undo.
+#include <QColorSpace>
+#include <QDir>
+#include <QDirIterator>
+#include <QCryptographicHash>
+#include <QDateTime>
+#include <QLockFile>
+#include <QFile>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QLocalServer>
+#include <QLocalSocket>
+#include <QProcess>
+#include <QQmlApplicationEngine>
+#include <QQmlContext>
+#include <QQmlExpression>
+#include <QQuickItem>
+#include <QQuickStyle>
+#include <QQuickWindow>
+#include <QRegularExpression>
+#include <QSqlDatabase>
+#include <QSqlQuery>
+#include <QUuid>
+#include <QTemporaryDir>
+#include <QtTest>
+#include <fcntl.h>
+#include <tuple>
+#include <algorithm>
+#include <sys/stat.h>
+#include "editor/backend.h"
+#include "editor/filepicker.h"
+#include "editor/importcopy.h"
+#include "editor/offlinepreview.h"
+#include "imaging/develop.h"
+#include "imaging/photo_io.h"
+#include "platform/theme.h"
+#include "platform/translator.h"
+#include "ui/photoprovider.h"
+
+#include "test_helpers.h"
+
+using namespace photolab_test;
+
+class EditorTests : public QObject {
+    Q_OBJECT
+
+private slots:
+    void initTestCase() { QQuickStyle::setStyle("Material"); }
+
+    void exportsEffectsWithUndoAndRedo() {
+        QTemporaryDir dir;
+        QImage source(150, 120, QImage::Format_ARGB32);
+        source.fill(QColor(120, 140, 180, 230));
+        const auto input = dir.filePath("source.png");
+        QVERIFY(source.save(input));
+        Backend backend;
+        backend.importPhotos({QUrl::fromLocalFile(input)});
+        QTRY_VERIFY(!backend.busy());
+        const auto before = backend.preview().pixelColor(0, 0);
+        backend.adjust(Adjustments::Vignette, -100);
+        backend.finishAdjustment();
+        const auto edited = backend.preview().pixelColor(0, 0);
+        QVERIFY(edited.red() < before.red());
+        backend.undo();
+        QCOMPARE(backend.preview().pixelColor(0, 0), before);
+        backend.redo();
+        QCOMPARE(backend.preview().pixelColor(0, 0), edited);
+        const auto output = dir.filePath("effect.png");
+        backend.exportPhoto(QUrl::fromLocalFile(output));
+        QTRY_VERIFY(!backend.busy());
+        QCOMPARE(QImage(output).pixelColor(0, 0), edited);
+        QCOMPARE(QImage(input).pixelColor(0, 0), before);
+    }
+
+    void filtersAndSortsLibraryMetadata() {
+        const QString zebra = "/photos/coast/Zebra.jpg";
+        const QString alpha = "/photos/coast/alpha.jpg";
+        const QString beta = "/photos/forest/Beta.jpg";
+        PhotoListModel photos;
+        photos.replace({zebra, alpha, beta}, {{4, 1, 3}, {2, -1, 3}, {5, 1, 0}});
+        LibraryPhotoModel library(photos);
+
+        library.setLibraryFilter("  .JPG ", 0, 2, -1, 2);
+        QCOMPARE(library.rowCount(), 3);
+        QCOMPARE(library.pathAt(0), alpha);
+        QCOMPARE(library.pathAt(1), beta);
+        QCOMPARE(library.sourceRowForPath(library.pathAt(0)), 1);
+
+        library.setFolder("/photos/coast");
+        library.setLibraryFilter("", 3, 1, 3, 3);
+        QCOMPARE(library.rowCount(), 1);
+        QCOMPARE(library.pathAt(0), zebra);
+        photos.setCulling(1, {5, 1, 3});
+        QCOMPARE(library.rowCount(), 2);
+        QCOMPARE(library.pathAt(0), alpha);
+        photos.setCulling(0, {4, -1, 3});
+        QCOMPARE(library.rowCount(), 1);
+
+        library.setFolder({});
+        library.setAlbumPaths(true, {zebra, alpha});
+        library.setLibraryFilter("", 0, 2, -1, 0);
+        QCOMPARE(library.rowCount(), 2);
+        QCOMPARE(library.pathAt(0), zebra);
+        library.setLibraryFilter("", 0, 2, -1, 1);
+        QCOMPARE(library.pathAt(0), alpha);
+        library.setLibraryFilter("beta", 0, 2, -1, 1);
+        QCOMPARE(library.rowCount(), 0);
+        library.setAlbumPaths(false, {});
+        QCOMPARE(library.rowCount(), 1);
+        QCOMPARE(library.pathAt(0), beta);
+    }
+
+    void filtersLargeLibraryByFullFolderPath() {
+        PhotoListModel photos;
+        LibraryPhotoModel library(photos);
+        QStringList paths;
+        for (int i = 0; i < 1000; ++i) {
+            const QString parent = i % 2 == 0 ? "/offline/Photos" : "/other/Photos";
+            paths.append(parent + QString("/photo-%1.png").arg(i));
+        }
+        photos.append(paths);
+        QCOMPARE(library.folders(), QStringList({"/offline/Photos", "/other/Photos"}));
+        library.setFolder("/other/Photos");
+        QCOMPARE(library.rowCount(), 500);
+        QCOMPARE(library.pathAt(0), paths[1]);
+        QCOMPARE(library.sourceRowForPath(paths[11]), 11);
+        QCOMPARE(library.rowForPath(paths[11]), 5);
+        QCOMPARE(library.rowForPath(paths[10]), -1);
+        photos.append({"/another folder/ü.png"});
+        QCOMPARE(library.folders().size(), 3);
+        QCOMPARE(library.rowCount(), 500);
+        photos.replace({"/replacement/image.png"});
+        QCOMPARE(library.folder(), QString());
+        QCOMPARE(library.rowCount(), 1);
+        QCOMPARE(library.pathAt(0), QString("/replacement/image.png"));
+    }
+
+    void skipsExactReferenceDuplicates() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QVERIFY(QDir(dir.path()).mkdir("copies"));
+        const auto photo = dir.filePath("photo.bmp");
+        const auto exactCopy = dir.filePath("copies/copy.bmp");
+        const auto distinct = dir.filePath("distinct.bmp");
+        const auto laterCopy = dir.filePath("later-copy.bmp");
+        const auto damaged = dir.filePath("damaged.bmp");
+        const auto catalog = dir.filePath("catalog.sqlite3");
+        QImage original(20, 12, QImage::Format_RGB32);
+        original.fill(Qt::red);
+        QVERIFY(original.save(photo));
+        QVERIFY(QFile::copy(photo, exactCopy));
+        QImage other = original;
+        other.fill(Qt::blue);
+        QVERIFY(other.save(distinct));
+        QCOMPARE(QFileInfo(photo).size(), QFileInfo(distinct).size());
+        QFile invalid(damaged);
+        QVERIFY(invalid.open(QIODevice::WriteOnly));
+        QCOMPARE(invalid.write("invalid photo"), 13);
+        invalid.close();
+
+        const auto fingerprint = [](const QString &path) {
+            QFile file(path);
+            if (!file.open(QIODevice::ReadOnly))
+                return QByteArray{};
+            return QCryptographicHash::hash(file.readAll(), QCryptographicHash::Sha256);
+        };
+        const auto originalHash = fingerprint(photo);
+        {
+            Backend backend;
+            QSignalSpy duplicates(&backend, &Backend::importDuplicatesSkipped);
+            QSignalSpy status(&backend, &Backend::statusChanged);
+            backend.openCatalog(catalog);
+            QTRY_VERIFY(!backend.busy());
+            backend.importPhotos({QUrl::fromLocalFile(photo), QUrl::fromLocalFile(exactCopy),
+                                  QUrl::fromLocalFile(distinct), QUrl::fromLocalFile(damaged)});
+            QTRY_VERIFY(!backend.busy() && !backend.catalogSaving());
+            QCOMPARE(backend.photoModel()->rowCount(), 2);
+            QCOMPARE(backend.photoModel()->rowForPath(exactCopy), -1);
+            QCOMPARE(backend.selected(), 0);
+            QCOMPARE(duplicates.last().first().toInt(), 1);
+            QCOMPARE(status.last().first().toInt(), 2);
+            backend.adjust(Adjustments::Exposure, 25);
+            backend.finishAdjustment();
+            QTRY_VERIFY(!backend.catalogSaving());
+            backend.importPhotos({QUrl::fromLocalFile(photo)});
+            QCOMPARE(backend.photoModel()->rowCount(), 2);
+            QCOMPARE(status.last().first().toInt(), 1);
+        }
+
+        Backend reopened;
+        QSignalSpy duplicates(&reopened, &Backend::importDuplicatesSkipped);
+        reopened.openCatalog(catalog);
+        QTRY_VERIFY(reopened.sourceReady() && !reopened.busy());
+        reopened.importPhotos({QUrl::fromLocalFile(exactCopy)});
+        QTRY_VERIFY(!reopened.busy());
+        QCOMPARE(duplicates.last().first().toInt(), 1);
+        QCOMPARE(reopened.photoModel()->rowCount(), 2);
+        QCOMPARE(reopened.selected(), 0);
+        QCOMPARE(reopened.values().at(Adjustments::Exposure).toInt(), 25);
+        QCOMPARE(fingerprint(photo), originalHash);
+        QCOMPARE(fingerprint(exactCopy), originalHash);
+
+        // An offline original cannot establish that a new path is a duplicate.
+        QVERIFY(QFile::rename(photo, laterCopy));
+        reopened.importPhotos({QUrl::fromLocalFile(exactCopy)});
+        QTRY_VERIFY(!reopened.busy() && !reopened.catalogSaving());
+        QCOMPARE(duplicates.last().first().toInt(), 0);
+        QCOMPARE(reopened.photoModel()->rowCount(), 3);
+        QCOMPARE(reopened.photoModel()->rowForPath(photo), 0);
+        QCOMPARE(fingerprint(laterCopy), originalHash);
+    }
+
+    void scansNestedPhotoFoldersAndCopiesSelectedFilesWithPrefix() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QVERIFY(QDir(dir.path()).mkpath("card/DCIM"));
+        QVERIFY(QDir(dir.path()).mkdir("out"));
+        const auto root = dir.filePath("card");
+        const auto destination = dir.filePath("out");
+        const auto first = dir.filePath("card/DCIM/first.bmp");
+        const auto second = dir.filePath("card/DCIM/second.bmp");
+        QImage image(20, 24, QImage::Format_RGB32);
+        image.fill(Qt::cyan);
+        QVERIFY(image.save(first));
+        image.fill(Qt::red);
+        QVERIFY(image.save(second));
+        QVERIFY(write(dir.filePath("card/DCIM/notes.txt"), "not a photo"));
+
+        Backend backend;
+        QSignalSpy scan(&backend, &Backend::importFolderScanned);
+        backend.scanImportFolder(QUrl::fromLocalFile(root));
+        QTRY_COMPARE(scan.size(), 1);
+        const auto files = scan.first().first().toList();
+        QCOMPARE(files.size(), 2);
+        QCOMPARE(files.at(0).toMap().value("name").toString(), QString("DCIM/first.bmp"));
+        QCOMPARE(files.at(1).toMap().value("name").toString(), QString("DCIM/second.bmp"));
+        const auto selected = files.at(1).toMap().value("url").toUrl();
+        backend.importCopies({selected}, destination, "../");
+        QCOMPARE(backend.photoModel()->rowCount(), 0);
+        backend.importCopies({selected}, destination, "trip-");
+        QTRY_VERIFY(!backend.busy());
+        QCOMPARE(backend.photoModel()->rowCount(), 1);
+        const auto copied = QDir(destination).filePath("trip-second.bmp");
+        QCOMPARE(backend.photoModel()->rowForPath(copied), 0);
+        QCOMPARE(QImage(copied).pixelColor(0, 0), QColor(Qt::red));
+        QVERIFY(QFileInfo::exists(second));
+        QVERIFY(QFileInfo::exists(first));
+    }
+
+    void copiesReferencesWithoutOverwritingDestination() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QVERIFY(QDir(dir.path()).mkdir("copies"));
+        const auto destination = dir.filePath("copies");
+        const auto catalog = dir.filePath("catalog.sqlite3");
+        const auto original = dir.filePath("photo.bmp");
+        const auto occupied = QDir(destination).filePath("photo.bmp");
+        const auto numbered = QDir(destination).filePath("photo (2).bmp");
+        const auto copied = QDir(destination).filePath("photo (3).bmp");
+        const auto alreadyThere = QDir(destination).filePath("existing.bmp");
+        QImage image(24, 18, QImage::Format_RGB32);
+        image.fill(Qt::cyan);
+        QVERIFY(image.save(original));
+        QVERIFY(write(occupied, "keep this file"));
+        QVERIFY(write(numbered, "keep this file too"));
+        image.fill(Qt::green);
+        QVERIFY(image.save(alreadyThere));
+
+        const auto hash = [](const QString &path) {
+            QFile file(path);
+            return file.open(QIODevice::ReadOnly) ? hashImportFile(file, [] { return false; }) : QByteArray{};
+        };
+        const auto originalHash = hash(original);
+        const auto occupiedHash = hash(occupied);
+        const auto numberedHash = hash(numbered);
+        {
+            Backend backend;
+            QSignalSpy done(&backend, &Backend::copyImportFinished);
+            QSignalSpy status(&backend, &Backend::statusChanged);
+            backend.openCatalog(catalog);
+            QTRY_VERIFY(!backend.busy());
+            backend.importCopies({QUrl::fromLocalFile(original)}, occupied);
+            QCOMPARE(status.last().first().toInt(), 9);
+            QCOMPARE(backend.photoModel()->rowCount(), 0);
+            backend.importCopies({QUrl::fromLocalFile(original), QUrl::fromLocalFile(alreadyThere)}, destination);
+            QTRY_COMPARE(done.size(), 1);
+            QTRY_VERIFY(!backend.catalogSaving());
+            QCOMPARE(done.first(), QList<QVariant>({2, 0, false}));
+            QCOMPARE(backend.photoModel()->rowForPath(copied), 0);
+            QCOMPARE(backend.photoModel()->rowForPath(alreadyThere), 1);
+            QCOMPARE(backend.photoModel()->rowForPath(original), -1);
+            QCOMPARE(hash(copied), originalHash);
+            QCOMPARE(hash(occupied), occupiedHash);
+            QCOMPARE(hash(numbered), numberedHash);
+        }
+
+        Backend reopened;
+        QSignalSpy done(&reopened, &Backend::copyImportFinished);
+        QSignalSpy duplicates(&reopened, &Backend::importDuplicatesSkipped);
+        reopened.openCatalog(catalog);
+        QTRY_VERIFY(reopened.sourceReady() && !reopened.busy());
+        QCOMPARE(reopened.photoModel()->rowForPath(copied), 0);
+        reopened.importCopies({QUrl::fromLocalFile(original), QUrl::fromLocalFile(alreadyThere)}, destination);
+        QTRY_COMPARE(done.size(), 1);
+        QCOMPARE(done.first(), QList<QVariant>({0, 0, false}));
+        QCOMPARE(duplicates.last().first().toInt(), 2);
+        QCOMPARE(reopened.photoModel()->rowCount(), 2);
+        QCOMPARE(hash(original), originalHash);
+        const auto files = QDir(destination).entryList(QDir::Files | QDir::Hidden);
+        QCOMPARE(files.size(), 4);
+    }
+
+    void reservesPathsOfOfflineCatalogCopies_data() {
+        QTest::addColumn<QString>("originalName");
+        QTest::newRow("same-name") << QString("photo.bmp");
+        QTest::newRow("case-alias") << QString("PHOTO.BMP");
+    }
+
+    void reservesPathsOfOfflineCatalogCopies() {
+        QFETCH(QString, originalName);
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QVERIFY(QDir(dir.path()).mkdir("copies"));
+        const auto destination = dir.filePath("copies");
+        const auto catalog = dir.filePath("catalog.sqlite3");
+        const auto firstSource = dir.filePath(originalName);
+        const auto source = dir.filePath("photo.bmp");
+        const auto offline = QDir(destination).filePath(originalName);
+        const auto replacement = QDir(destination).filePath("photo (2).bmp");
+        QImage image(24, 18, QImage::Format_RGB32);
+        image.fill(Qt::cyan);
+        QVERIFY(image.save(firstSource));
+        {
+            Backend backend;
+            backend.openCatalog(catalog);
+            QTRY_VERIFY(!backend.busy());
+            backend.importCopies({QUrl::fromLocalFile(firstSource)}, destination);
+            QTRY_VERIFY(!backend.busy() && !backend.catalogSaving());
+            QCOMPARE(backend.photoModel()->rowForPath(offline), 0);
+        }
+
+        QVERIFY(QFile::remove(offline));
+        image.fill(Qt::magenta);
+        QVERIFY(image.save(source));
+        {
+            Backend backend;
+            backend.openCatalog(catalog);
+            QTRY_VERIFY(backend.sourceMissing() && !backend.busy());
+            backend.importCopies({QUrl::fromLocalFile(source)}, destination);
+            QTRY_VERIFY(!backend.busy() && !backend.catalogSaving());
+            QVERIFY(backend.catalogSaveError().isEmpty());
+            QVERIFY(!QFileInfo::exists(offline));
+            QCOMPARE(QImage(replacement).pixelColor(0, 0), QColor(Qt::magenta));
+            QCOMPARE(backend.photoModel()->rowForPath(offline), 0);
+            QCOMPARE(backend.photoModel()->rowForPath(replacement), 1);
+        }
+
+        Backend reopened;
+        reopened.openCatalog(catalog);
+        QTRY_VERIFY(reopened.sourceReady() && !reopened.busy());
+        QCOMPARE(reopened.photoModel()->rowCount(), 2);
+        QCOMPARE(reopened.photoModel()->rowForPath(offline), 0);
+        QCOMPARE(reopened.photoModel()->rowForPath(replacement), 1);
+        QCOMPARE(reopened.originalPreview().pixelColor(0, 0), QColor(Qt::magenta));
+    }
+
+    void discardsInterruptedStagingFiles() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QVERIFY(QDir(dir.path()).mkdir("copies"));
+        const auto destination = dir.filePath("copies");
+        const auto path = dir.filePath("large.bmp");
+        const auto moved = dir.filePath("moved.bmp");
+        const QByteArray source(1024 * 1024, 'a');
+        QVERIFY(write(path, source));
+
+        const auto stagingHasData = [&] {
+            const auto files = QDir(destination).entryInfoList(QDir::Files | QDir::Hidden);
+            return !files.isEmpty() && files.first().size() > 0;
+        };
+        QFileInfo info(path);
+        info.stat();
+        // The third check is after the first chunk was written.
+        int checks = 0;
+        const auto cancel = [&] { return ++checks >= 3; };
+        QVERIFY(copyImportFile(info, destination, {}, cancel).isEmpty());
+        QVERIFY(checks >= 3);
+        QVERIFY(QDir(destination).entryList(QDir::Files | QDir::Hidden).isEmpty());
+
+        bool disconnected = false;
+        const auto disconnect = [&] {
+            if (!disconnected && stagingHasData())
+                disconnected = QFile::rename(path, moved);
+            return false;
+        };
+        QVERIFY(copyImportFile(info, destination, {}, disconnect).isEmpty());
+        QVERIFY(disconnected);
+        QVERIFY(QDir(destination).entryList(QDir::Files | QDir::Hidden).isEmpty());
+        QFile preserved(moved);
+        QVERIFY(preserved.open(QIODevice::ReadOnly));
+        QCOMPARE(preserved.readAll(), source);
+    }
+
+    void cancellingCopyImportKeepsCompletedPhotos() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QVERIFY(QDir(dir.path()).mkdir("copies"));
+        const auto destination = dir.filePath("copies");
+        const auto catalog = dir.filePath("catalog.sqlite3");
+        const auto first = dir.filePath("first.bmp");
+        const auto second = dir.filePath("second.bmp");
+        const auto copiedFirst = QDir(destination).filePath("first.bmp");
+        const auto copiedSecond = QDir(destination).filePath("second.bmp");
+        QImage small(24, 18, QImage::Format_RGB32);
+        small.fill(Qt::cyan);
+        QVERIFY(small.save(first));
+        QImage large(4096, 3072, QImage::Format_RGB32);
+        large.fill(Qt::blue);
+        QVERIFY(large.save(second));
+
+        {
+            Backend backend;
+            backend.openCatalog(catalog);
+            QTRY_VERIFY(!backend.busy());
+            connect(backend.photoModel(), &QAbstractItemModel::rowsInserted, &backend,
+                    [&] { backend.cancelCopyImport(); });
+            QSignalSpy done(&backend, &Backend::copyImportFinished);
+            backend.importCopies({QUrl::fromLocalFile(first), QUrl::fromLocalFile(second)}, destination);
+            QTRY_COMPARE(done.size(), 1);
+            QTRY_VERIFY(!backend.catalogSaving());
+            QCOMPARE(done.first(), QList<QVariant>({1, 0, true}));
+            QCOMPARE(backend.photoModel()->rowForPath(copiedFirst), 0);
+            QVERIFY(!QFileInfo::exists(copiedSecond));
+            QCOMPARE(QDir(destination).entryList(QDir::Files | QDir::Hidden), QStringList{"first.bmp"});
+        }
+
+        Backend reopened;
+        reopened.openCatalog(catalog);
+        QTRY_VERIFY(reopened.sourceReady());
+        QCOMPARE(reopened.photoModel()->rowCount(), 1);
+        QCOMPARE(reopened.photoModel()->rowForPath(copiedFirst), 0);
+    }
+
+    void importsProgressivelyWithoutLoadingEveryThumbnail() {
+        QTemporaryDir dir;
+        QList<QUrl> urls;
+        QImage source(136, 88, QImage::Format_RGB32);
+        for (int i = 0; i < 20; ++i) {
+            source.fill(QColor(i, 60, 120));
+            const auto path = dir.filePath(QString("photo-%1.png").arg(i));
+            QVERIFY(source.save(path));
+            urls.append(QUrl::fromLocalFile(path));
+        }
+
+        Backend backend;
+        int firstEditableCount = 0;
+        connect(&backend, &Backend::changed, this, [&] {
+            if (firstEditableCount == 0 && backend.sourceReady() && backend.busy())
+                firstEditableCount = backend.photoModel()->rowCount();
+        });
+        QSignalSpy rows(backend.photoModel(), &QAbstractItemModel::rowsInserted);
+        QSignalSpy resets(backend.photoModel(), &QAbstractItemModel::modelReset);
+        backend.importPhotos(urls);
+        QTRY_VERIFY(!backend.busy());
+        QCOMPARE(firstEditableCount, 1);
+        QCOMPARE(backend.photoModel()->rowCount(), urls.size());
+        QCOMPARE(rows.size(), 3); // First photo, a full batch, then the remainder.
+        QVERIFY(resets.isEmpty());
+        QVERIFY(backend.sourceReady());
+        for (int row = 0; row < urls.size(); ++row)
+            QVERIFY(backend.thumbnail(row).isNull());
+
+        backend.select(19);
+        QTRY_VERIFY(backend.sourceReady());
+        QCOMPARE(backend.originalPreview().pixelColor(5, 5), QColor(19, 60, 120));
+    }
+
+    void cancelsUndemandedThumbnailsAndEvictsOldEntries() {
+        QTemporaryDir dir;
+        const QString first = dir.filePath("first.png");
+        const QString second = dir.filePath("second.png");
+        const QString third = dir.filePath("third.png");
+        QImage source(136, 88, QImage::Format_RGB32);
+        source.fill(Qt::red);
+        QVERIFY(source.save(first));
+        source.fill(Qt::green);
+        QVERIFY(source.save(second));
+        source.fill(Qt::blue);
+        QVERIFY(source.save(third));
+
+        Backend backend(nullptr, 64); // Enough for one decoded 136 by 88 thumbnail.
+        backend.importPhotos({QUrl::fromLocalFile(first), QUrl::fromLocalFile(second), QUrl::fromLocalFile(third)});
+        QTRY_VERIFY(!backend.busy());
+        QSignalSpy updates(&backend, &Backend::thumbnailChanged);
+        backend.requestThumbnail(first);
+        QVERIFY(!backend.thumbnail(0).isNull());
+        backend.releaseThumbnail(first);
+
+        backend.requestThumbnail(second);
+        backend.releaseThumbnail(second);
+        backend.requestThumbnail(third);
+        QTRY_VERIFY(!backend.thumbnail(2).isNull());
+        QCOMPARE(backend.thumbnail(2).pixelColor(5, 5), QColor(Qt::blue));
+        QVERIFY(backend.thumbnail(1).isNull());
+        QVERIFY(backend.thumbnail(0).isNull());
+        QCOMPARE(updates.size(), 2);
+
+        backend.releaseThumbnail(third);
+        backend.requestThumbnail(second);
+        QTRY_VERIFY(!backend.thumbnail(1).isNull());
+        QCOMPARE(backend.thumbnail(1).pixelColor(5, 5), QColor(Qt::green));
+        QVERIFY(backend.thumbnail(2).isNull());
+    }
+
+    void offlineCachePreservesFilesInUnownedDirectories() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QVERIFY(QDir(dir.path()).mkdir("existing"));
+        const auto existing = dir.filePath("existing");
+        const auto userPreview = QDir(existing).filePath(QString(64, 'a') + ".preview");
+        QFile file(userPreview);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        QVERIFY(file.resize(129 * 1024 * 1024));
+        file.close();
+
+        const auto catalog = dir.filePath("catalog.sqlite3");
+        QVERIFY(QFile::link(existing, catalog + ".previews"));
+        QImage image(20, 20, QImage::Format_RGB32);
+        image.fill(Qt::red);
+        saveOfflinePreview(catalog, "photo", {QByteArray(32, 'b'), image});
+        pruneOfflinePreviews(catalog);
+        QVERIFY(QFileInfo::exists(userPreview));
+        QCOMPARE(QDir(existing).entryList(QDir::Files | QDir::Hidden).size(), 1);
+        QVERIFY(readOfflinePreview(catalog, "photo").image.isNull());
+    }
+
+    void acceptsAChangedOriginalOnlyAfterConfirmation() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto catalog = dir.filePath("catalog.sqlite3");
+        const auto source = dir.filePath("original.png");
+        QImage image(40, 24, QImage::Format_RGB32);
+        image.fill(Qt::cyan);
+        QVERIFY(image.save(source));
+        {
+            Backend backend;
+            backend.openCatalog(catalog, {QUrl::fromLocalFile(source)});
+            QTRY_VERIFY(backend.sourceReady() && !backend.busy() && !backend.catalogSaving());
+            backend.adjust(Adjustments::Exposure, 30);
+            backend.finishAdjustment();
+            QTRY_VERIFY(!backend.catalogSaving());
+        }
+        // Another app rewrites the file in place: same size, different bytes.
+        image.fill(Qt::magenta);
+        QVERIFY(image.save(source));
+        {
+            Backend backend;
+            backend.openCatalog(catalog);
+            QTRY_VERIFY(backend.sourceMissing() && !backend.busy());
+            QVERIFY(backend.sourceChanged());
+            QVERIFY(!backend.sourceReady());
+            // Nothing is accepted until the user confirms.
+            QTest::qWait(50);
+            QVERIFY(backend.sourceMissing());
+            backend.acceptChangedSource();
+            QTRY_VERIFY(backend.sourceReady() && !backend.catalogTransfer());
+            QVERIFY(backend.catalogTransferError().isEmpty());
+            QVERIFY(!backend.sourceChanged());
+            QCOMPARE(backend.values().at(Adjustments::Exposure).toInt(), 30);
+        }
+        {
+            // The new fingerprint persists, so the file opens normally from now on.
+            Backend backend;
+            backend.openCatalog(catalog);
+            QTRY_VERIFY(backend.sourceReady() && !backend.busy());
+            QCOMPARE(backend.values().at(Adjustments::Exposure).toInt(), 30);
+        }
+        // A file of a different size is not offered as the same photo.
+        QImage other(30, 30, QImage::Format_RGB32);
+        other.fill(Qt::yellow);
+        QVERIFY(other.save(source));
+        {
+            Backend backend;
+            backend.openCatalog(catalog);
+            QTRY_VERIFY(backend.sourceMissing() && !backend.busy());
+            QVERIFY(!backend.sourceChanged());
+            backend.acceptChangedSource();
+            QTest::qWait(50);
+            QVERIFY(!backend.catalogTransfer() && backend.sourceMissing());
+        }
+    }
+
+    void displaysOfflinePreviewAndRelinksVerifiedOriginal_data() {
+        QTest::addColumn<bool>("evictPreview");
+        QTest::newRow("cached-preview") << false;
+        QTest::newRow("evicted-preview") << true;
+    }
+
+    void displaysOfflinePreviewAndRelinksVerifiedOriginal() {
+        QFETCH(bool, evictPreview);
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto catalog = dir.filePath("catalog.sqlite3");
+        const auto source = dir.filePath("original.png");
+        const auto moved = dir.filePath("moved.png");
+        const auto wrong = dir.filePath("wrong.png");
+        const auto exported = dir.filePath("export.png");
+        QImage image(40, 24, QImage::Format_RGB32);
+        image.fill(Qt::cyan);
+        QVERIFY(image.save(source));
+        image.fill(Qt::red);
+        QVERIFY(image.save(wrong));
+        QString id;
+        {
+            Backend backend;
+            backend.openCatalog(catalog, {QUrl::fromLocalFile(source)});
+            QTRY_VERIFY(backend.sourceReady() && !backend.busy() && !backend.catalogSaving());
+            backend.setPhotoCulling(0, 4, 1, 5);
+            backend.toggleQuickCollection(0);
+            backend.adjust(Adjustments::Exposure, 30);
+            backend.finishAdjustment();
+            QTRY_VERIFY(!backend.catalogSaving());
+        }
+        {
+            const auto contents = loadCatalog(catalog);
+            QCOMPARE(contents.photos.size(), 1);
+            id = contents.photos.first().id;
+        }
+        if (evictPreview) {
+            const auto fingerprint = readOfflinePreview(catalog, id).fingerprint;
+            QCOMPARE(fingerprint.size(), 32);
+            const QDir cache(catalog + ".previews");
+            const auto records = cache.entryList({"*.preview"}, QDir::Files);
+            QCOMPARE(records.size(), 1);
+            QFile originalRecord(cache.filePath(records.first()));
+            QVERIFY(originalRecord.open(QIODevice::ReadWrite));
+            QVERIFY(originalRecord.setFileTime(QDateTime::currentDateTimeUtc().addDays(-1),
+                                               QFileDevice::FileModificationTime));
+            originalRecord.close();
+            // A sparse record consumes the preview budget without writing 128 MiB.
+            QFile filler(cache.filePath(QString(64, 'a') + ".preview"));
+            QVERIFY(filler.open(QIODevice::WriteOnly | QIODevice::NewOnly));
+            QVERIFY(filler.resize(128 * 1024 * 1024 + 32));
+            filler.close();
+            pruneOfflinePreviews(catalog);
+            const auto pruned = readOfflinePreview(catalog, id);
+            QVERIFY(pruned.image.isNull());
+            QCOMPARE(pruned.fingerprint, fingerprint);
+        }
+        QVERIFY(QFile::rename(source, moved));
+        QVERIFY(QFile::copy(wrong, source));
+        {
+            Backend offline;
+            offline.openCatalog(catalog);
+            QTRY_VERIFY(offline.sourceMissing() && !offline.busy());
+            QVERIFY(!offline.sourceReady());
+            QCOMPARE(offline.offlinePreviewReady(), !evictPreview);
+            // A same-size file with other bytes at the saved path is offered as a changed original.
+            QVERIFY(offline.sourceChanged());
+            if (!evictPreview)
+                QCOMPARE(offline.originalPreview().pixelColor(0, 0), QColor(Qt::cyan));
+            offline.exportPhoto(QUrl::fromLocalFile(exported));
+            QVERIFY(!QFileInfo::exists(exported));
+            offline.relinkOriginal(QUrl::fromLocalFile(wrong));
+            QTRY_VERIFY(!offline.catalogTransfer());
+            QVERIFY(!offline.catalogTransferError().isEmpty());
+            QCOMPARE(offline.photoModel()->rowForPath(source), 0);
+            offline.relinkOriginal(QUrl::fromLocalFile(moved));
+            QTRY_VERIFY(offline.sourceReady() && !offline.catalogTransfer());
+            QVERIFY(offline.catalogTransferError().isEmpty());
+            QCOMPARE(offline.selected(), 0);
+            QCOMPARE(offline.values().at(Adjustments::Exposure).toInt(), 30);
+            QCOMPARE(offline.photoModel()->rowForPath(moved), 0);
+            offline.exportPhoto(QUrl::fromLocalFile(exported));
+            QTRY_VERIFY(!offline.busy());
+            QVERIFY(QFileInfo::exists(exported));
+            QCOMPARE(QImage(moved).pixelColor(0, 0), QColor(Qt::cyan));
+            QCOMPARE(QImage(source).pixelColor(0, 0), QColor(Qt::red));
+        }
+        const auto contents = loadCatalog(catalog);
+        QCOMPARE(contents.photos.size(), 1);
+        QCOMPARE(contents.photos.first().id, id);
+        QCOMPARE(contents.photos.first().path, moved);
+        QCOMPARE(contents.photos.first().culling.rating, 4);
+        QCOMPARE(contents.photos.first().culling.flag, 1);
+        QCOMPARE(contents.photos.first().culling.label, 5);
+        QCOMPARE(contents.albums.first().photoIds, QStringList{id});
+        QCOMPARE(contents.photos.first().edits.values[Adjustments::Exposure], 30);
+    }
+};
+
+QTEST_MAIN(EditorTests)
+#include "editor_tests.moc"
