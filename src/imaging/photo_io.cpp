@@ -1,15 +1,21 @@
 #include "photo_io.h"
 
 #include <QColorSpace>
+#include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QImageReader>
 #include <QImageWriter>
 #include <QSaveFile>
+#include <QTemporaryFile>
 #include <avif/avif.h>
 #include <libraw/libraw.h>
 #include <memory>
+#include <cerrno>
+#include <fcntl.h>
+#include <stdio.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 namespace {
 bool isAvif(const QString &path) {
@@ -109,18 +115,49 @@ QImage readPhoto(const QString &path) {
     return image;
 }
 
-bool writePhoto(const QImage &image, const QString &path) {
+namespace {
+bool encodePhoto(const QImage &image, QIODevice &device, const QString &suffix) {
+    QImageWriter writer(&device, suffix.toLatin1());
+    if (suffix != "png")
+        writer.setQuality(95);
+    return writer.write(image);
+}
+
+bool writeNewPhoto(const QImage &image, const QString &path, const QString &suffix) {
+    QTemporaryFile staged(QFileInfo(path).absoluteDir().filePath(".photolab-export-XXXXXX"));
+    if (!staged.open())
+        return false;
+    // Give the export the permissions a newly created file gets, not the temporary file's owner-only mode.
+    const mode_t mask = ::umask(0);
+    ::umask(mask);
+    if (::fchmod(staged.handle(), 0666 & ~mask) != 0 || !encodePhoto(image, staged, suffix) || !staged.flush() ||
+        ::fsync(staged.handle()) != 0)
+        return false;
+    const QByteArray from = QFile::encodeName(staged.fileName());
+    const QByteArray to = QFile::encodeName(path);
+    // Publish without replacing anything at the destination, even if it appeared during the write.
+    if (::renameat2(AT_FDCWD, from.constData(), AT_FDCWD, to.constData(), RENAME_NOREPLACE) == 0) {
+        staged.setAutoRemove(false);
+        return true;
+    }
+    if (errno != EINVAL && errno != ENOSYS)
+        return false;
+    // Filesystems without RENAME_NOREPLACE: link() also refuses an existing name. The staged name is removed on return.
+    return ::link(from.constData(), to.constData()) == 0;
+}
+}
+
+bool writePhoto(const QImage &image, const QString &path, bool replace) {
     const QString suffix = QFileInfo(path).suffix().toLower();
     if (image.isNull() || (suffix != "jpg" && suffix != "jpeg" && suffix != "png"))
         return false;
+    if (!replace)
+        return writeNewPhoto(image, path, suffix);
     QSaveFile file(path);
     file.setDirectWriteFallback(false);
     if (!file.open(QIODevice::WriteOnly))
         return false;
-    QImageWriter writer(&file, suffix.toLatin1());
-    if (suffix != "png")
-        writer.setQuality(95);
-    return writer.write(image) && file.commit();
+    return encodePhoto(image, file, suffix) && file.commit();
 }
 
 bool sameFile(const QString &first, const QString &second) {

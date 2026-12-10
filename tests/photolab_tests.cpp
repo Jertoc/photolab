@@ -22,6 +22,9 @@
 #include <QTemporaryDir>
 #include <QtTest>
 #include <fcntl.h>
+#include <tuple>
+#include <algorithm>
+#include <sys/stat.h>
 
 #include "editor/backend.h"
 #include "editor/filepicker.h"
@@ -1274,6 +1277,31 @@ private slots:
         QVERIFY(!QFileInfo::exists(orphan));
     }
 
+    void refusesCatalogChangesAfterALoadFailure() {
+        QTemporaryDir dir;
+        const auto damaged = dir.filePath("damaged.sqlite3");
+        const QByteArray damagedBytes = "unreadable original catalog";
+        QVERIFY(write(damaged, damagedBytes));
+        Backend backend;
+        backend.openCatalog(damaged);
+        QTRY_VERIFY(!backend.busy());
+        QVERIFY(!backend.catalogLoadError().isEmpty());
+        QVERIFY(backend.canRestoreCatalog());
+
+        // Album actions must not try to write the damaged catalog or block restore.
+        backend.createAlbum("Trip");
+        backend.createSmartCollection("Best");
+        QVERIFY(backend.createStack({}).isEmpty());
+        QTest::qWait(50);
+        QVERIFY(backend.albums().isEmpty());
+        QVERIFY(!backend.catalogSaving());
+        QVERIFY(backend.catalogSaveError().isEmpty());
+        QVERIFY(backend.canRestoreCatalog());
+        QFile file(damaged);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QCOMPARE(file.readAll(), damagedBytes);
+    }
+
     void restoresAnUnreadableCatalogAndArchivesAllItsFiles() {
         QTemporaryDir dir;
         const auto damaged = dir.filePath("damaged.sqlite3");
@@ -1481,6 +1509,107 @@ private slots:
         const QImage decoded = readPhoto(path);
         QCOMPARE(decoded.size(), QSize(9000, 8000));
         QVERIFY(rawPhotoExtensions().contains("nrw") && rawPhotoExtensions().contains("srw"));
+    }
+
+    void cliExportProtectsExistingDestinations() {
+        const QString fixture = QFINDTESTDATA("fixtures/oriented-alpha.avif");
+        QVERIFY(!fixture.isEmpty());
+        const QString executable = QDir(QCoreApplication::applicationDirPath()).filePath("photolab");
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto run = [&](const QStringList &args) {
+            QProcess process;
+            process.start(executable, args);
+            process.waitForFinished(10000);
+            return std::tuple{process.exitCode(), process.readAllStandardOutput(), process.readAllStandardError()};
+        };
+        const QByteArray existing("an earlier export");
+        const QString output = dir.filePath("existing.png");
+        const QString other = dir.filePath("other.png");
+        const QString link = dir.filePath("link.png");
+        for (const auto &path : {output, other}) {
+            QFile file(path);
+            QVERIFY(file.open(QIODevice::WriteOnly) && file.write(existing) == existing.size());
+        }
+        QVERIFY(QFile::link(other, link));
+        const QString dangling = dir.filePath("dangling.png");
+        QVERIFY(QFile::link(dir.filePath("nowhere.png"), dangling));
+        const auto contents = [](const QString &path) {
+            QFile file(path);
+            return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+        };
+
+        for (const auto &target : {output, link, dangling}) {
+            const auto [code, out, err] = run({"export", fixture, target, "--json"});
+            QCOMPARE(code, 1);
+            QVERIFY(out.isEmpty());
+            QVERIFY(QJsonDocument::fromJson(err).object().value("error").toString().contains("already exists"));
+        }
+        QCOMPARE(contents(output), existing);
+        QCOMPARE(contents(other), existing);
+        QVERIFY(QFileInfo(link).isSymLink());
+        QVERIFY(QFileInfo(dangling).isSymLink() && !QFileInfo::exists(dir.filePath("nowhere.png")));
+
+        // A new export gets ordinary file permissions and leaves no staging file behind.
+        const QString fresh = dir.filePath("fresh.png");
+        const auto [freshCode, freshOut, freshErr] = run({"--overwrite", "export", fixture, fresh, "--json"});
+        QVERIFY2(freshCode == 0, freshErr.constData());
+        const auto entries = QDir(dir.path()).entryList(QDir::Files | QDir::Hidden | QDir::System);
+        QVERIFY2(std::none_of(entries.cbegin(), entries.cend(), [](const QString &name) { return name.startsWith(".photolab-export"); }),
+                 qPrintable(entries.join(", ")));
+        QVERIFY(QFile::remove(fresh));
+        const auto [newCode, newOut, newErr] = run({"export", fixture, fresh, "--json"});
+        QVERIFY2(newCode == 0, newErr.constData());
+        QVERIFY(!QImage(fresh).isNull());
+        const mode_t mask = ::umask(0);
+        ::umask(mask);
+        struct stat info{};
+        QVERIFY(::stat(QFile::encodeName(fresh).constData(), &info) == 0);
+        QCOMPARE(info.st_mode & 0777, 0666 & ~mask);
+
+        const auto [code, out, err] = run({"export", fixture, output, "--overwrite", "--json"});
+        QVERIFY2(code == 0, err.constData());
+        QCOMPARE(QJsonDocument::fromJson(out).object().value("path").toString(), output);
+        QVERIFY(!QImage(output).isNull());
+
+        const auto [copyCode, copyOut, copyErr] = run({"export", fixture, fixture, "--overwrite", "--json"});
+        QCOMPARE(copyCode, 1);
+        QVERIFY(copyErr.contains("protect the original"));
+
+        const auto [checkCode, checkOut, checkErr] = run({"check", fixture, "--overwrite", "--json"});
+        QCOMPARE(checkCode, 1);
+        QVERIFY(checkErr.contains("only applies to export"));
+    }
+
+    void exclusiveWriteNeverReplacesAFile() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QImage image(8, 6, QImage::Format_RGB32);
+        image.fill(Qt::red);
+        // Something appearing at the destination after any earlier check must survive the write.
+        const QString path = dir.filePath("raced.jpg");
+        QFile existing(path);
+        QVERIFY(existing.open(QIODevice::WriteOnly) && existing.write("keep") == 4);
+        existing.close();
+        QVERIFY(!writePhoto(image, path, false));
+        QVERIFY(existing.open(QIODevice::ReadOnly));
+        QCOMPARE(existing.readAll(), QByteArray("keep"));
+        QCOMPARE(QDir(dir.path()).entryList(QDir::Files | QDir::Hidden | QDir::System), QStringList{"raced.jpg"});
+        QVERIFY(writePhoto(image, dir.filePath("new.jpg"), false));
+        QVERIFY(!QImage(dir.filePath("new.jpg")).isNull());
+    }
+
+    void cliAcceptsJsonBeforeTheCommand() {
+        const QString fixture = QFINDTESTDATA("fixtures/oriented-alpha.avif");
+        QVERIFY(!fixture.isEmpty());
+        const QString executable = QDir(QCoreApplication::applicationDirPath()).filePath("photolab");
+        QProcess process;
+        process.start(executable, {"--json", "check", fixture});
+        QVERIFY2(process.waitForFinished(10000), qPrintable(process.errorString()));
+        QCOMPARE(process.exitCode(), 0);
+        const auto result = QJsonDocument::fromJson(process.readAllStandardOutput()).object();
+        QCOMPARE(result.value("path").toString(), fixture);
+        QVERIFY(result.value("width").toInt() > 0);
     }
 
     void importsAvifWithOrientationAndAlpha() {

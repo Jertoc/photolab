@@ -464,8 +464,13 @@ void Backend::queueCurrentEdit() {
     queueCatalogSave();
 }
 
+bool Backend::catalogWritable() const {
+    // A catalog that failed to load stays locked for restore, but must never be written.
+    return m_catalogLock && !m_catalogTransfer && m_catalogLoadError.isEmpty();
+}
+
 void Backend::queueCatalogSave() {
-    if (!m_catalogLock)
+    if (!m_catalogLock || !m_catalogLoadError.isEmpty())
         return;
     m_saveRequested = true;
     startCatalogSave();
@@ -1029,7 +1034,7 @@ void Backend::selectAlbum(const QString &id) {
 
 void Backend::createAlbum(const QString &name) {
     const QString title = name.trimmed();
-    if (!m_catalogLock || m_catalogTransfer || title.isEmpty())
+    if (!catalogWritable() || title.isEmpty())
         return;
     m_albums.append(CatalogAlbum{QUuid::createUuid().toString(QUuid::WithoutBraces), title, {}});
     queueAlbumSave();
@@ -1037,7 +1042,7 @@ void Backend::createAlbum(const QString &name) {
 
 void Backend::createSmartCollection(const QString &name) {
     const QString title = name.trimmed();
-    if (!m_catalogLock || m_catalogTransfer || title.isEmpty())
+    if (!catalogWritable() || title.isEmpty())
         return;
     m_albums.append(CatalogAlbum{QUuid::createUuid().toString(QUuid::WithoutBraces), title, {},
                                 CatalogAlbum::Smart, m_libraryModel.libraryFilter()});
@@ -1067,11 +1072,11 @@ QStringList Backend::stackPhotoIds(const QStringList &paths) const {
 }
 
 bool Backend::canCreateStack(const QStringList &paths) const {
-    return paths.size() >= 2 && m_catalogLock && !m_catalogTransfer && stackPhotoIds(paths).size() >= 2;
+    return paths.size() >= 2 && catalogWritable() && stackPhotoIds(paths).size() >= 2;
 }
 
 QString Backend::createStack(const QStringList &paths) {
-    if (!m_catalogLock || m_catalogTransfer)
+    if (!catalogWritable())
         return {};
     const QStringList ids = stackPhotoIds(paths);
     if (ids.size() < 2)
@@ -1114,7 +1119,7 @@ void Backend::toggleStack(const QString &id) {
 
 void Backend::unstack(const QString &id) {
     const auto *stack = findAlbum(id);
-    if (!m_catalogLock || m_catalogTransfer || !stack || stack->kind != CatalogAlbum::Stack)
+    if (!catalogWritable() || !stack || stack->kind != CatalogAlbum::Stack)
         return;
     m_albums.removeIf([&](const CatalogAlbum &album) { return album.id == id; });
     m_expandedStacks.remove(id);
@@ -1137,7 +1142,7 @@ void Backend::toggleQuickCollection(int row) {
 }
 
 void Backend::setAlbumMembership(const QString &id, int row, bool included) {
-    if (!m_catalogLock || m_catalogTransfer || row < 0 || row >= m_photos.size())
+    if (!catalogWritable() || row < 0 || row >= m_photos.size())
         return;
     auto *album = findAlbum(id);
     if (!album || album->kind != CatalogAlbum::Manual || album->photoIds.contains(m_photos[row].id) == included)
@@ -1201,7 +1206,7 @@ QVariantMap Backend::photoCulling(int row) const {
 }
 
 void Backend::setPhotoCulling(int row, int rating, int flag, int label) {
-    if (!m_catalogLock || m_catalogTransfer || row < 0 || row >= m_photos.size() ||
+    if (!catalogWritable() || row < 0 || row >= m_photos.size() ||
         rating < 0 || rating > 5 || flag < -1 || flag > 1 || label < 0 || label > 5)
         return;
     auto &photo = m_photos[row];
