@@ -66,5 +66,11 @@ if jq -e '.isDraft' >/dev/null <<< "$details"; then
 fi
 
 gh pr merge "$pr" --repo "$repo" --merge --match-head-commit "$head"
-gh pr view "$pr" --repo "$repo" --json state,mergeCommit \
-    --jq 'if .state == "MERGED" then "Merged at " + .mergeCommit.oid else error("Merge is still pending") end'
+merge=$(gh pr view "$pr" --repo "$repo" --json state,mergeCommit \
+    --jq 'if .state == "MERGED" then .mergeCommit.oid else error("Merge is still pending") end')
+printf 'Merged PR #%s at %s.\n' "$pr" "$merge"
+merged_base=$(gh api "repos/$repo/git/commits/$merge" --jq '.parents[0].sha')
+if [[ $merged_base != "$base" ]]; then
+    echo "Main moved during the merge. Review integration commit $merge against $merged_base before continuing." >&2
+    exit 1
+fi
