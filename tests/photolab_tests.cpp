@@ -1,3 +1,4 @@
+#include <QColorSpace>
 #include <QDir>
 #include <QDirIterator>
 #include <QCryptographicHash>
@@ -1655,6 +1656,36 @@ private slots:
         QCOMPARE(QDir(dir.path()).entryList(QDir::Files | QDir::Hidden | QDir::System), QStringList{"raced.jpg"});
         QVERIFY(writePhoto(image, dir.filePath("new.jpg"), false));
         QVERIFY(!QImage(dir.filePath("new.jpg")).isNull());
+    }
+
+    void jpegExportFlattensAlphaOntoWhite() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QImage image(16, 16, QImage::Format_ARGB32);
+        image.setColorSpace(QColorSpace::DisplayP3);
+        // Fully transparent pixels whose stored RGB is pure red, with one opaque blue column.
+        image.fill(qRgba(255, 0, 0, 0));
+        for (int y = 0; y < image.height(); ++y)
+            image.setPixel(0, y, qRgba(0, 0, 255, 255));
+
+        const QString jpeg = dir.filePath("flat.jpg");
+        QVERIFY(writePhoto(image, jpeg, false));
+        const QImage flat(jpeg);
+        QVERIFY(!flat.isNull());
+        QVERIFY(!flat.hasAlphaChannel());
+        QCOMPARE(flat.colorSpace(), QColorSpace(QColorSpace::DisplayP3));
+        const QColor transparent = flat.pixelColor(12, 8);
+        QVERIFY2(transparent.red() > 240 && transparent.green() > 240 && transparent.blue() > 240,
+                 qPrintable(transparent.name()));
+        const QColor opaque = flat.pixelColor(0, 8);
+        QVERIFY2(opaque.blue() > 200 && opaque.red() < 60, qPrintable(opaque.name()));
+
+        const QString png = dir.filePath("alpha.png");
+        QVERIFY(writePhoto(image, png, false));
+        const QImage kept(png);
+        QVERIFY(kept.hasAlphaChannel());
+        QCOMPARE(qAlpha(kept.pixel(12, 8)), 0);
+        QCOMPARE(qAlpha(kept.pixel(0, 8)), 255);
     }
 
     void cliAcceptsJsonBeforeTheCommand() {
