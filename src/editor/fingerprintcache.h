@@ -50,4 +50,7 @@ namespace fingerprint_testing {
 quint64 hashCount();
 // Forgets verifications held in memory, as a new process would.
 void forgetVerified();
+// Sets how long after its modification a file's stamp may be trusted, in seconds. Zero trusts
+// every stamp, so tests that write files and check them at once can exercise the cache.
+void setSettleSeconds(int seconds);
 }
