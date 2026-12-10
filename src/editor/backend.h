@@ -1,6 +1,7 @@
 #pragma once
 
 #include "catalog.h"
+#include "catalogsession.h"
 #include "collections.h"
 #include "photolibrary.h"
 #include "thumbnailcache.h"
@@ -67,7 +68,7 @@ public:
     QRectF cropRect() const;
     int selected() const { return m_library.selected(); }
     int revision() const { return m_revision; }
-    bool busy() const { return m_busy; }
+    bool busy() const { return m_catalog.busy(); }
     bool copyImportActive() const { return bool(m_copyCancellation); }
     bool copyImportCancelling() const { return m_copyCancellation && m_copyCancellation->load(); }
     bool sourceReady() const;
@@ -75,15 +76,15 @@ public:
     // The saved path holds a readable photo of the same size whose bytes no longer match the fingerprint.
     bool sourceChanged() const;
     bool offlinePreviewReady() const { return sourceMissing() && !m_originalPreview.isNull(); }
-    bool catalogEnabled() const { return !m_catalogPath.isEmpty(); }
-    bool catalogSaving() const { return m_catalogSaving; }
-    QString catalogLoadError() const { return m_catalogLoadError; }
-    QString catalogSaveError() const { return m_catalogSaveError; }
-    bool canBackupCatalog() const;
-    bool canRestoreCatalog() const;
-    bool catalogTransfer() const { return m_catalogTransfer; }
-    QString catalogTransferError() const { return m_catalogTransferError; }
-    QString catalogRecoveryPath() const { return m_catalogRecoveryPath; }
+    bool catalogEnabled() const { return m_catalog.enabled(); }
+    bool catalogSaving() const { return m_catalog.saving(); }
+    QString catalogLoadError() const { return m_catalog.loadError(); }
+    QString catalogSaveError() const { return m_catalog.saveError(); }
+    bool canBackupCatalog() const { return m_catalog.canBackup(); }
+    bool canRestoreCatalog() const { return m_catalog.canRestore(); }
+    bool catalogTransfer() const { return m_catalog.transfer(); }
+    QString catalogTransferError() const { return m_catalog.transferError(); }
+    QString catalogRecoveryPath() const { return m_catalog.recoveryPath(); }
     void openCatalog(const QString &path, const QList<QUrl> &initialPhotos = {});
     Q_INVOKABLE void retryCatalogSave();
     Q_INVOKABLE void retrySource();
@@ -173,7 +174,6 @@ signals:
 
 private:
     using Photo = PhotoLibrary::Photo;
-    void setBusy(bool busy);
     void startImport(const QList<QUrl> &urls, const QString &destination, const QString &prefix = {});
     void refresh(bool rebuildBase = true);
     void updateDetail();
@@ -184,18 +184,16 @@ private:
     void loadSelectedPreview();
     void watchSelectedSource();
     void applyCatalog(const CatalogContents &catalog);
-    void beginCatalogTransfer();
-    void finishCatalogTransfer(const QString &error, int successStatus);
     void queueCurrentEdit();
-    bool catalogWritable() const;
-    void queueCatalogSave();
-    void startCatalogSave();
     // Declared first: the other members read the photos and selection it holds.
     PhotoLibrary m_library;
+    // Reads the selection when a save starts; albums and the edit state come through callbacks set
+    // in the constructor.
+    CatalogSession m_catalog;
     // Reads the catalog path and the transfer and preview state through callbacks, so it can come
     // before the members holding them.
     ThumbnailCache m_thumbnails;
-    // Reads catalog writability and queues saves through callbacks into the members below.
+    // Reads catalog writability and queues saves through callbacks into the catalog session.
     CollectionsController m_collections;
     enum DetailMode { Fit, OriginalPixels, EditedPixels };
     DetailMode m_detailMode = Fit;
@@ -217,20 +215,10 @@ private:
     QString m_relinkSelection;
     int m_activeControl = -1;
     FilePicker *m_picker = nullptr;
-    bool m_busy = false;
     std::shared_ptr<std::atomic_bool> m_copyCancellation;
     bool m_loadingPreview = false;
     int m_sourceGeneration = 0;
     QFileSystemWatcher m_sourceWatcher;
-    QString m_catalogPath;
-    std::shared_ptr<QLockFile> m_catalogLock;
-    QString m_catalogLoadError;
-    QString m_catalogSaveError;
-    QList<CatalogPhoto> m_pendingChanges;
-    bool m_albumsDirty = false;
-    bool m_catalogSaving = false;
-    bool m_saveRequested = false;
-    bool m_catalogTransfer = false;
-    QString m_catalogTransferError;
-    QString m_catalogRecoveryPath;
+    // Imported once the catalog opened by openCatalog has loaded.
+    QList<QUrl> m_initialPhotos;
 };
