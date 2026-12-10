@@ -833,6 +833,7 @@ private slots:
             Backend backend;
             backend.openCatalog(catalog, {QUrl::fromLocalFile(source)});
             QTRY_VERIFY(backend.sourceReady() && !backend.busy() && !backend.catalogSaving());
+            backend.setPhotoCulling(0, 4, 1, 5);
             backend.adjust(Adjustments::Exposure, 30);
             backend.finishAdjustment();
             QTRY_VERIFY(!backend.catalogSaving());
@@ -895,6 +896,9 @@ private slots:
         QCOMPARE(contents.photos.size(), 1);
         QCOMPARE(contents.photos.first().id, id);
         QCOMPARE(contents.photos.first().path, moved);
+        QCOMPARE(contents.photos.first().culling.rating, 4);
+        QCOMPARE(contents.photos.first().culling.flag, 1);
+        QCOMPARE(contents.photos.first().culling.label, 5);
         QCOMPARE(contents.photos.first().edits.values[Adjustments::Exposure], 30);
     }
 
@@ -1147,6 +1151,7 @@ private slots:
         QTest::addColumn<int>("version");
         QTest::newRow("version-1") << 1;
         QTest::newRow("version-2") << 2;
+        QTest::newRow("version-3") << 3;
     }
 
     void migratesAnOlderCatalogAndRollsBackFailedWrites() {
@@ -1168,13 +1173,17 @@ private slots:
             query.addBindValue(photoPath);
             query.addBindValue(QString(R"({"exposure":120,"rotation":1})"));
             QVERIFY(query.exec());
-            if (version == 2) {
+            if (version >= 2) {
                 QVERIFY(query.exec("ALTER TABLE photos ADD COLUMN import_order INTEGER NOT NULL DEFAULT 0"));
                 QVERIFY(query.exec("UPDATE photos SET import_order = rowid"));
                 QVERIFY(query.exec("CREATE UNIQUE INDEX photos_import_order ON photos(import_order)"));
                 QVERIFY(query.exec("CREATE TABLE catalog_state (singleton INTEGER PRIMARY KEY CHECK(singleton = 1), "
                                    "selection TEXT NOT NULL)"));
                 QVERIFY(query.exec("INSERT INTO catalog_state VALUES (1, 'id')"));
+            }
+            if (version >= 3) {
+                QVERIFY(query.exec("ALTER TABLE photos ADD COLUMN folder TEXT NOT NULL DEFAULT ''"));
+                QVERIFY(query.exec("CREATE INDEX photos_folder ON photos(folder)"));
             }
         }
         QSqlDatabase::removeDatabase(connection);
@@ -1184,12 +1193,16 @@ private slots:
         QCOMPARE(migrated.photos.size(), 1);
         QCOMPARE(migrated.photos[0].edits.rotation, 1);
         QCOMPARE(migrated.photos[0].edits.values[Adjustments::Exposure], 120);
-        const QString initialSelection = version == 2 ? QStringLiteral("id") : QString();
+        const QString initialSelection = version >= 2 ? QStringLiteral("id") : QString();
         QCOMPARE(migrated.selection, initialSelection);
         const auto locked = loadCatalog(path);
         QVERIFY(!locked.error.isEmpty());
 
+        QCOMPARE(migrated.photos[0].culling.rating, 0);
+        QCOMPARE(migrated.photos[0].culling.flag, 0);
+        QCOMPARE(migrated.photos[0].culling.label, 0);
         auto update = migrated.photos[0];
+        update.culling = {5, -1, 3};
         update.edits.values[Adjustments::Exposure] = 60;
         auto conflict = update;
         conflict.id = "other";
@@ -1205,6 +1218,9 @@ private slots:
         QVERIFY2(reopened.error.isEmpty(), qPrintable(reopened.error));
         QCOMPARE(reopened.photos[0].edits.values[Adjustments::Exposure], 60);
         QCOMPARE(reopened.selection, update.id);
+        QCOMPARE(reopened.photos[0].culling.rating, 5);
+        QCOMPARE(reopened.photos[0].culling.flag, -1);
+        QCOMPARE(reopened.photos[0].culling.label, 3);
     }
 
     void keepsImportedFolderWhenSavingAnEdit() {
@@ -1660,7 +1676,10 @@ private slots:
         const int last = backend.photoModel()->rowCount() - 1;
         QVERIFY(backend.thumbnail(last).isNull());
         QTRY_VERIFY(strip->property("contentWidth").toDouble() > strip->width());
-        strip->setProperty("contentX", strip->property("contentWidth").toDouble() - strip->width());
+        QQmlExpression showLastThumbnail(qmlContext(strip), strip,
+                                         QString("positionViewAtIndex(%1, ListView.End)").arg(last));
+        showLastThumbnail.evaluate();
+        QVERIFY2(!showLastThumbnail.hasError(), qPrintable(showLastThumbnail.error().toString()));
         QTRY_VERIFY(!backend.thumbnail(last).isNull());
         QCOMPARE(backend.selected(), 1);
 
@@ -1684,11 +1703,25 @@ private slots:
         grid->setProperty("currentIndex", currentTile - 1);
         QTest::keyClick(window, Qt::Key_Right);
         QTRY_COMPARE(grid->property("currentIndex").toInt(), currentTile);
+        QTest::keyClick(window, Qt::Key_5);
+        QTest::keyClick(window, Qt::Key_X);
+        QCOMPARE(backend.photoCulling(currentTile + 1).value("rating").toInt(), 5);
+        QCOMPARE(backend.photoCulling(currentTile + 1).value("flag").toInt(), -1);
+        QCOMPARE(backend.photoCulling(1).value("rating").toInt(), 0);
         QQmlExpression centerTile(qmlContext(grid), grid,
                                  QString("positionViewAtIndex(%1, GridView.Center)").arg(currentTile));
         centerTile.evaluate();
         QVERIFY2(!centerTile.hasError(), qPrintable(centerTile.error().toString()));
         QTRY_VERIFY(!backend.thumbnail(currentTile + 1).isNull());
+        backend.setPhotoCulling(currentTile + 1, 5, -1, 5);
+        auto *focusedTile = qobject_cast<QQuickItem *>(grid->property("currentItem").value<QObject *>());
+        QVERIFY(focusedTile);
+        auto *cullingLabel = item(focusedTile, "libraryTileCulling");
+        QVERIFY(cullingLabel);
+        QTRY_VERIFY(cullingLabel->property("text").toString().startsWith("Rejected"));
+        QVERIFY(cullingLabel->property("text").toString().contains("Purple"));
+        const QRectF labelBounds = cullingLabel->mapRectToItem(focusedTile, cullingLabel->boundingRect());
+        QVERIFY(focusedTile->boundingRect().contains(labelBounds));
         const auto gridOffset = [grid] {
             return grid->property("contentY").toDouble() - grid->property("originY").toDouble();
         };

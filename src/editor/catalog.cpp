@@ -18,7 +18,7 @@
 #include <system_error>
 
 namespace {
-constexpr int schemaVersion = 3;
+constexpr int schemaVersion = 4;
 constexpr int applicationId = 0x50484c42;  // PHLB
 constexpr auto controls = std::array{
     "exposure", "contrast", "highlights", "shadows", "saturation", "warmth",
@@ -139,11 +139,17 @@ QString migrate(QSqlDatabase &database) {
                         "selection TEXT NOT NULL)")
           && query.exec("PRAGMA user_version = 2");
     }
-    if (ok) {
+    if (ok && version < 3) {
         // Add folder column for library grid grouping
         ok = query.exec("ALTER TABLE photos ADD COLUMN folder TEXT NOT NULL DEFAULT ''")
           && query.exec("CREATE INDEX photos_folder ON photos(folder)")
           && query.exec("PRAGMA user_version = 3");
+    }
+    if (ok) {
+        ok = query.exec("ALTER TABLE photos ADD COLUMN rating INTEGER NOT NULL DEFAULT 0 CHECK(rating BETWEEN 0 AND 5)")
+          && query.exec("ALTER TABLE photos ADD COLUMN flag INTEGER NOT NULL DEFAULT 0 CHECK(flag BETWEEN -1 AND 1)")
+          && query.exec("ALTER TABLE photos ADD COLUMN color_label INTEGER NOT NULL DEFAULT 0 CHECK(color_label BETWEEN 0 AND 5)")
+          && query.exec("PRAGMA user_version = 4");
     }
     if (ok && database.commit())
         return {};
@@ -178,14 +184,15 @@ CatalogContents loadCatalog(const QString &path) {
         return result;
 
     QSqlQuery query(connection.database);
-    if (!query.exec("SELECT id, path, width, height, recipe, folder FROM photos ORDER BY import_order")) {
+    if (!query.exec("SELECT id, path, width, height, recipe, folder, rating, flag, color_label FROM photos ORDER BY import_order")) {
         result.error = query.lastError().text();
         return result;
     }
     while (query.next()) {
         CatalogPhoto photo{query.value(0).toString(), query.value(1).toString(),
                            QSize(query.value(2).toInt(), query.value(3).toInt()), {},
-                           query.value(5).toString()};
+                           query.value(5).toString(),
+                           {query.value(6).toInt(), query.value(7).toInt(), query.value(8).toInt()}};
         if (photo.id.isEmpty() || !QFileInfo(photo.path).isAbsolute() || photo.size.isEmpty() ||
             !decodeRecipe(query.value(4).toString(), photo.size, photo.edits)) {
             result.error = QStringLiteral("The catalog contains an invalid photo record.");
@@ -211,9 +218,10 @@ QString saveCatalog(const QString &path, const QList<CatalogPhoto> &photos, cons
         return database.lastError().text();
 
     QSqlQuery query(database);
-    if (!query.prepare("INSERT INTO photos(id, path, width, height, recipe, import_order, folder) "
-                       "VALUES (?, ?, ?, ?, ?, (SELECT COALESCE(MAX(import_order), 0) + 1 FROM photos), ?) "
-                       "ON CONFLICT(id) DO UPDATE SET recipe = excluded.recipe")) {
+    if (!query.prepare("INSERT INTO photos(id, path, width, height, recipe, import_order, folder, rating, flag, color_label) "
+                       "VALUES (?, ?, ?, ?, ?, (SELECT COALESCE(MAX(import_order), 0) + 1 FROM photos), ?, ?, ?, ?) "
+                       "ON CONFLICT(id) DO UPDATE SET recipe = excluded.recipe, rating = excluded.rating, "
+                       "flag = excluded.flag, color_label = excluded.color_label")) {
         const QString error = query.lastError().text();
         database.rollback();
         return error;
@@ -225,6 +233,9 @@ QString saveCatalog(const QString &path, const QList<CatalogPhoto> &photos, cons
         query.bindValue(3, photo.size.height());
         query.bindValue(4, encodeRecipe(photo.edits));
         query.bindValue(5, photo.folder);
+        query.bindValue(6, photo.culling.rating);
+        query.bindValue(7, photo.culling.flag);
+        query.bindValue(8, photo.culling.label);
         if (!query.exec()) {
             const QString error = query.lastError().text();
             database.rollback();

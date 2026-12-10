@@ -16,6 +16,26 @@ Item {
 
     property string focusedPath: ""
     property real savedOffset: 0
+    readonly property int currentSourceRow: grid.currentItem?.sourceRow ?? -1
+    readonly property bool canCull: currentSourceRow >= 0 && !editor.catalogTransfer
+    property int cullingRevision: 0
+    readonly property var currentCulling: {
+        const revision = cullingRevision
+        return editor.photoCulling(currentSourceRow)
+    }
+
+    function setCulling(rating, flag, label) {
+        if (canCull)
+            editor.setPhotoCulling(currentSourceRow, rating, flag, label)
+    }
+
+    Connections {
+        target: library.editor
+        function onPhotoCullingChanged(row) {
+            if (row < 0 || row === library.currentSourceRow)
+                ++library.cullingRevision
+        }
+    }
 
     function focusGrid() {
         grid.forceActiveFocus()
@@ -78,6 +98,41 @@ Item {
             }
         }
 
+        RowLayout {
+            Layout.fillWidth: true
+            ComboBox {
+                Accessible.name: qsTr("Rating")
+                enabled: library.canCull
+                model: [qsTr("Unrated"), "★", "★★", "★★★", "★★★★", "★★★★★"]
+                currentIndex: library.currentCulling.rating ?? 0
+                onActivated: function(index) {
+                    library.setCulling(index, library.currentCulling.flag, library.currentCulling.label)
+                    library.focusGrid()
+                }
+            }
+            ComboBox {
+                Accessible.name: qsTr("Flag")
+                enabled: library.canCull
+                model: [qsTr("Rejected"), qsTr("Unflagged"), qsTr("Picked")]
+                currentIndex: (library.currentCulling.flag ?? 0) + 1
+                onActivated: function(index) {
+                    library.setCulling(library.currentCulling.rating, index - 1, library.currentCulling.label)
+                    library.focusGrid()
+                }
+            }
+            ComboBox {
+                id: colorLabelPicker
+                Accessible.name: qsTr("Color label")
+                enabled: library.canCull
+                model: [qsTr("No label"), qsTr("Red"), qsTr("Yellow"), qsTr("Green"), qsTr("Blue"), qsTr("Purple")]
+                currentIndex: library.currentCulling.label ?? 0
+                onActivated: function(index) {
+                    library.setCulling(library.currentCulling.rating, library.currentCulling.flag, index)
+                    library.focusGrid()
+                }
+            }
+        }
+
         GridView {
             id: grid
             objectName: "libraryGrid"
@@ -91,6 +146,19 @@ Item {
             keyNavigationEnabled: true
             model: library.libraryModel
             ScrollBar.vertical: ScrollBar {}
+            Keys.onPressed: function(event) {
+                if (!library.canCull ||
+                        (event.modifiers !== Qt.NoModifier && event.modifiers !== Qt.KeypadModifier))
+                    return
+                const culling = library.currentCulling
+                if (event.key >= Qt.Key_0 && event.key <= Qt.Key_5)
+                    library.setCulling(event.key - Qt.Key_0, culling.flag, culling.label)
+                else if (event.key === Qt.Key_P || event.key === Qt.Key_X || event.key === Qt.Key_U)
+                    library.setCulling(culling.rating, event.key === Qt.Key_P ? 1 : event.key === Qt.Key_X ? -1 : 0, culling.label)
+                else
+                    return
+                event.accepted = true
+            }
             Keys.onReturnPressed: library.openPhoto(library.libraryModel.pathAt(currentIndex))
             Keys.onEnterPressed: library.openPhoto(library.libraryModel.pathAt(currentIndex))
 
@@ -107,6 +175,11 @@ Item {
                 property bool initialized: false
                 property string requestedPath: ""
                 property int thumbnailRevision: 0
+                property int cullingRevision: 0
+                readonly property var culling: {
+                    const revision = cullingRevision
+                    return library.editor.photoCulling(sourceRow)
+                }
                 readonly property bool inViewport: library.visible && visible &&
                     y < grid.contentY + grid.height && y + height > grid.contentY
 
@@ -133,6 +206,10 @@ Item {
 
                 Connections {
                     target: library.editor
+                    function onPhotoCullingChanged(row) {
+                        if (row < 0 || row === tile.sourceRow)
+                            ++tile.cullingRevision
+                    }
                     function onThumbnailChanged(path) {
                         if (path === tile.requestedPath)
                             ++tile.thumbnailRevision
@@ -160,6 +237,24 @@ Item {
                         source: tile.requestedPath
                             ? "image://photos/thumb/" + tile.sourceRow + "/" + tile.thumbnailRevision : ""
                         fillMode: Image.PreserveAspectFit
+                    }
+                    Label {
+                        objectName: "libraryTileCulling"
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        visible: text.length > 0
+                        textFormat: Text.PlainText
+                        elide: Text.ElideRight
+                        text: {
+                            const labels = []
+                            if (tile.culling.flag !== 0)
+                                labels.push(tile.culling.flag > 0 ? qsTr("Picked") : qsTr("Rejected"))
+                            if (tile.culling.rating > 0)
+                                labels.push("★".repeat(tile.culling.rating))
+                            if (tile.culling.label > 0)
+                                labels.push(colorLabelPicker.model[tile.culling.label])
+                            return labels.join(" · ")
+                        }
                     }
                     Label {
                         Layout.fillWidth: true
