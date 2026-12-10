@@ -2,6 +2,8 @@
 
 #include "catalog.h"
 
+#include <QSet>
+
 // Include PhotoListModel for type-complete pointer (no circular dependency)
 #include "photolistmodel.h"
 
@@ -124,6 +126,12 @@ public:
     QString activeAlbum() const { return m_activeAlbum; }
     Q_INVOKABLE void selectAlbum(const QString &id);
     Q_INVOKABLE void createAlbum(const QString &name);
+    Q_INVOKABLE void createSmartCollection(const QString &name);
+    Q_INVOKABLE bool canCreateStack(const QStringList &paths) const;
+    Q_INVOKABLE QString createStack(const QStringList &paths);
+    Q_INVOKABLE QVariantMap photoStack(int row) const;
+    Q_INVOKABLE void toggleStack(const QString &id);
+    Q_INVOKABLE void unstack(const QString &id);
     Q_INVOKABLE void addPhotoToAlbum(const QString &id, int row);
     Q_INVOKABLE void removePhotoFromAlbum(const QString &id, int row);
     Q_INVOKABLE void toggleQuickCollection(int row);
@@ -195,6 +203,8 @@ private:
     CatalogAlbum *findAlbum(const QString &id);
     void setAlbumMembership(const QString &id, int row, bool included);
     void refreshAlbumFilter();
+    void refreshStacks();
+    QStringList stackPhotoIds(const QStringList &paths) const;
     void queueAlbumSave();
     void startCatalogSave();
     QList<Photo> m_photos;
@@ -240,6 +250,7 @@ private:
     QList<CatalogAlbum> m_albums;
     QString m_activeAlbum;
     bool m_albumsDirty = false;
+    QSet<QString> m_expandedStacks;
     bool m_catalogSaving = false;
     bool m_saveRequested = false;
     bool m_catalogTransfer = false;
