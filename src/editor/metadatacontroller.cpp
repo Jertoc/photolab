@@ -94,10 +94,19 @@ MetadataController::MetadataController(PhotoLibrary &library, CatalogSession &ca
 QVariantMap MetadataController::metadata() const {
     if (m_library.selected() < 0)
         return {};
-    const auto &metadata = m_library.selectedPhoto().metadata;
-    return {{"photo", photoKey(m_library.selectedPhoto())}, {"title", metadata.title}, {"caption", metadata.caption}, {"creator", metadata.creator},
+    const auto &photo = m_library.selectedPhoto();
+    const auto &metadata = photo.metadata;
+    // Import's finding this session; for a photo loaded from the catalog, whether a sidecar's stamp
+    // is recorded (its name isn't stored).
+    QString sidecar = QStringLiteral("none");
+    if (photo.sidecarState == PhotoLibrary::SidecarRead ||
+        (photo.sidecarState == PhotoLibrary::SidecarUnknown && !metadata.sidecarSha256.isEmpty()))
+        sidecar = QStringLiteral("read");
+    else if (photo.sidecarState == PhotoLibrary::SidecarUnreadable)
+        sidecar = QStringLiteral("unreadable");
+    return {{"photo", photoKey(photo)}, {"title", metadata.title}, {"caption", metadata.caption}, {"creator", metadata.creator},
             {"copyright", metadata.copyright}, {"captureOverride", metadata.captureOverride},
-            {"keywords", metadata.keywords}};
+            {"keywords", metadata.keywords}, {"sidecar", sidecar}, {"sidecarName", photo.sidecarName}};
 }
 
 QVariantMap MetadataController::sourceMetadata() const {
@@ -217,6 +226,20 @@ void sortKeywords(QStringList &keywords) {
         return keywordKey(left).toUcs4() < keywordKey(right).toUcs4();
     });
 }
+}
+
+QStringList orderedKeywords(const QStringList &keywords) {
+    QStringList result;
+    QSet<QString> keys;
+    for (const auto &keyword : keywords) {
+        const QString key = keywordKey(keyword);
+        if (!keys.contains(key)) {
+            keys.insert(key);
+            result.append(keywordName(keyword));
+        }
+    }
+    sortKeywords(result);
+    return result;
 }
 
 void MetadataController::saveKeywords(int row, const QStringList &keywords) {

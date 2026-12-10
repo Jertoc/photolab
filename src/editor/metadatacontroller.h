@@ -1,6 +1,7 @@
 #pragma once
 
 #include "catalog.h"
+#include "metadata/limits.h"
 #include "photolibrary.h"
 
 #include <QObject>
@@ -14,6 +15,10 @@ class CatalogSession;
 // Reads the file at path with the metadata library into the catalog's form. A file it can't read
 // gives a record with readOk false and nothing else. Never throws; safe on any thread.
 SourceMetadataRecord readSourceRecord(const QString &path);
+
+// Keywords as the catalog would load them: repeats by keywordKey dropped, keeping the first
+// spelling, and the rest ordered by keywordKey in code point order.
+QStringList orderedKeywords(const QStringList &keywords);
 
 // The selected photo's metadata: the user's editable fields, and the cache of the file's own
 // metadata. Edits are trimmed and limited in length, saved through the catalog session's queue as
@@ -33,13 +38,15 @@ class MetadataController : public QObject {
 public:
     // Characters kept after trimming: one line for the title, creator, and copyright, and
     // several for the caption (the IPTC caption limit).
-    static constexpr int MaxLineLength = 256;
-    static constexpr int MaxCaptionLength = 2000;
+    static constexpr int MaxLineLength = MetadataLimits::maxLineLength;
+    static constexpr int MaxCaptionLength = MetadataLimits::maxCaptionLength;
 
     MetadataController(PhotoLibrary &library, CatalogSession &catalog);
 
     // The selected photo's editable metadata: photo (the key setField takes), title, caption,
-    // creator, copyright, captureOverride, and keywords (read-only here). Empty without a selection.
+    // creator, copyright, captureOverride, and keywords (read-only here), and the sidecar import
+    // found: sidecar ("read", "unreadable", or "none") and sidecarName (empty when not known, as
+    // for a photo loaded from the catalog). Empty without a selection.
     QVariantMap metadata() const;
     // The selected photo's cached source metadata, formatted for display: cached, readOk,
     // capturedAt ("2024-06-15 14:30:45"), utcOffset ("+02:00", empty when unknown), camera, lens,

@@ -48,11 +48,13 @@
 #include "editor/photolibrary.h"
 #include "editor/thumbnailcache.h"
 #include "imaging/develop.h"
+#include "metadata/limits.h"
 #include "imaging/photo_io.h"
 #include "platform/theme.h"
 #include "platform/translator.h"
 #include "ui/photoprovider.h"
 
+#include "metadata_fixtures.h"
 #include "test_helpers.h"
 
 using namespace photolab_test;
@@ -331,6 +333,95 @@ struct MetadataFixture : OriginalsFixture {
         return {};
     }
 };
+
+// A MetadataFixture on an open, empty catalog with an ImportController, for imports that read
+// sidecars. Photos go in the "shoot" folder, apart from the catalog and its previews.
+struct SidecarFixture : MetadataFixture {
+    ImportController import{library, session};
+    QStringList notes;
+
+    SidecarFixture() {
+        QObject::connect(&import, &ImportController::importSidecarNotes, [this](int unreadable, int differing) {
+            notes << QString("unreadable %1 differing %2").arg(unreadable).arg(differing);
+        });
+    }
+    QString shoot(const QString &name = {}) const { return dir.filePath("shoot/" + name); }
+    bool start() { return QDir().mkpath(shoot()) && open({}); }
+    // Writes a small photo, by the name's suffix, and returns its canonical path. Its name is stamped
+    // into it, so no two photos are byte duplicates.
+    QString photo(const QString &name, QList<MetadataValue> values = {}) {
+        values.append({"Exif.Image.ImageDescription", name});
+        const QString problem = writeStampedPhoto(shoot(name), values);
+        return problem.isEmpty() ? QFileInfo(shoot(name)).canonicalFilePath() : QString();
+    }
+    static bool writeBytes(const QString &path, const QByteArray &bytes) {
+        QFile file(path);
+        return file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size();
+    }
+    // Imports paths by reference and waits for the import and its save.
+    bool importPaths(const QStringList &paths) {
+        QList<QUrl> urls;
+        for (const auto &path : paths)
+            urls << QUrl::fromLocalFile(path);
+        import.importPhotos(urls);
+        return finishImport();
+    }
+    // Waits for the import, then saves: the first photo of an import waits for its owner to select
+    // it, which Backend does and this fixture doesn't.
+    bool finishImport() {
+        if (!QTest::qWaitFor([this] { return !session.busy(); }))
+            return false;
+        session.queueSave();
+        return QTest::qWaitFor([this] { return !session.saving(); });
+    }
+    int row(const QString &name) const {
+        for (int i = 0; i < library.count(); ++i) {
+            if (QFileInfo(library.photo(i).path).fileName() == name)
+                return i;
+        }
+        return -1;
+    }
+    // The Info tab's view of the photo named name.
+    QVariantMap shown(const QString &name) {
+        library.setSelected(row(name));
+        return metadata.metadata();
+    }
+};
+
+// Every entry of folder with its bytes (a symlink's target text) and modification time in
+// nanoseconds, not following symlinks, so a test can prove an import changed nothing there.
+QMap<QString, QPair<QByteArray, qint64>> folderSnapshot(const QString &folder) {
+    QMap<QString, QPair<QByteArray, qint64>> entries;
+    for (const auto &name : QDir(folder).entryList(QDir::AllEntries | QDir::System | QDir::Hidden | QDir::NoDotAndDotDot)) {
+        const QString path = QDir(folder).filePath(name);
+        struct stat status {};
+        if (::lstat(QFile::encodeName(path).constData(), &status) != 0)
+            continue;
+        QByteArray bytes;
+        if (S_ISLNK(status.st_mode)) {
+            bytes = QFile::encodeName(QFileInfo(path).symLinkTarget());
+        } else if (S_ISREG(status.st_mode)) {
+            QFile file(path);
+            if (file.open(QIODevice::ReadOnly))
+                bytes = file.readAll();
+        }
+        entries.insert(name, {bytes, qint64(status.st_mtim.tv_sec) * 1000000000 + status.st_mtim.tv_nsec});
+    }
+    return entries;
+}
+
+QString sha256Of(const QString &path) {
+    QFile file(path);
+    return file.open(QIODevice::ReadOnly)
+        ? QString::fromLatin1(QCryptographicHash::hash(file.readAll(), QCryptographicHash::Sha256).toHex())
+        : QString();
+}
+
+qint64 mtimeNsOf(const QString &path) {
+    struct stat status {};
+    return ::stat(QFile::encodeName(path).constData(), &status) == 0
+        ? qint64(status.st_mtim.tv_sec) * 1000000000 + status.st_mtim.tv_nsec : -1;
+}
 
 // Counts source reads and answers them from a function, until it goes out of scope.
 struct SourceReader {
@@ -2197,6 +2288,154 @@ private slots:
         QCOMPARE(*MetadataController::cleanedValue("captureOverride", "2024-06-15 14:30+02:00"),
                  QString("2024-06-15T14:30:00+02:00"));
         QVERIFY(!MetadataController::cleanedValue("captureOverride", "15/06/2024"));
+    }
+
+    void importSeedsMetadataFromSidecarsWithoutChangingThem() {
+        SidecarFixture f;
+        QVERIFY(f.start());
+        // A RAW+JPEG pair stands in as a JPEG and a PNG sharing a basename. The JPEG records the capture
+        // second the sidecar names; the PNG records no capture time.
+        const QString jpeg = f.photo("IMG_0001.jpg", {{"Exif.Photo.DateTimeOriginal", "2024:06:15 14:30:45"}});
+        const QString png = f.photo("IMG_0001.png");
+        QVERIFY(!jpeg.isEmpty() && !png.isEmpty());
+        QCOMPARE(writeSidecar(f.shoot("IMG_0001.xmp"), {
+            {"Xmp.dc.title", "lang=x-default Harbour at dawn"},
+            {"Xmp.dc.description", "lang=x-default First line\nSecond line"},
+            {"Xmp.dc.creator", "Ada"},
+            {"Xmp.dc.rights", "lang=x-default © 2024 Ada"},
+            {"Xmp.dc.subject", "Harbour"},
+            {"Xmp.dc.subject", "beach"},
+            // A repeat by keywordKey, and one too long for the catalog: dropped, not fatal.
+            {"Xmp.dc.subject", "BEACH"},
+            {"Xmp.dc.subject", QString(MetadataLimits::maxKeywordLength + 1, 'k')},
+            {"Xmp.exif.DateTimeOriginal", "2024-06-15T14:30:45+02:00"},
+            // For information only: ratings stay the catalog's.
+            {"Xmp.xmp.Rating", "5"},
+        }), QString());
+        // darktable's name beside the PNG, with other bytes: the basename sidecar still wins, noted.
+        QCOMPARE(writeSidecar(f.shoot("IMG_0001.png.xmp"), {{"Xmp.dc.title", "lang=x-default darktable"}}), QString());
+        // Only darktable's name: it is read. Hand-written, with a field in a namespace Photo Lab doesn't know.
+        const QString onlyLong = f.photo("IMG_0002.png");
+        QVERIFY(SidecarFixture::writeBytes(
+            f.shoot("IMG_0002.png.xmp"),
+            "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">"
+            "<rdf:Description rdf:about=\"\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" "
+            "xmlns:acme=\"http://example.com/acme/1.0/\" acme:Kept=\"yes\">"
+            "<dc:subject><rdf:Bag><rdf:li>Sea</rdf:li></rdf:Bag></dc:subject>"
+            "<acme:Notes>Unknown field</acme:Notes></rdf:Description></rdf:RDF></x:xmpmeta>"));
+        // Case variants are not the sidecar's name: an upper-case extension or basename is ignored.
+        const QString upperExtension = f.photo("IMG_0003.png");
+        QCOMPARE(writeSidecar(f.shoot("IMG_0003.XMP"), {{"Xmp.dc.title", "lang=x-default Upper"}}), QString());
+        const QString lowerBase = f.photo("img_0004.png");
+        QCOMPARE(writeSidecar(f.shoot("IMG_0004.xmp"), {{"Xmp.dc.title", "lang=x-default Other case"}}), QString());
+        // Malformed XML: noted, and the photo imports without it.
+        const QString malformed = f.photo("IMG_0005.png");
+        QVERIFY(SidecarFixture::writeBytes(f.shoot("IMG_0005.xmp"), "<x:xmpmeta><rdf:RDF><unclosed></x:xmpmeta>"));
+        // A symlink is never followed, even to a valid sidecar.
+        const QString linked = f.photo("IMG_0006.png");
+        QCOMPARE(writeSidecar(f.dir.filePath("elsewhere.xmp"), {{"Xmp.dc.title", "lang=x-default Elsewhere"}}), QString());
+        QVERIFY(QFile::link(f.dir.filePath("elsewhere.xmp"), f.shoot("IMG_0006.xmp")));
+        // Larger than the limit: refused unread.
+        const QString oversize = f.photo("IMG_0007.png");
+        QVERIFY(SidecarFixture::writeBytes(f.shoot("IMG_0007.xmp"), QByteArray(MetadataLimits::maxSidecarBytes + 1, ' ')));
+        const QString none = f.photo("IMG_0008.png");
+
+        const auto before = folderSnapshot(f.shoot());
+        const auto elsewhere = folderSnapshot(f.dir.path()).value("elsewhere.xmp");
+        QVERIFY(f.importPaths({jpeg, png, onlyLong, upperExtension, lowerBase, malformed, linked, oversize, none}));
+        QCOMPARE(f.library.count(), 9);
+        // Nothing beside the originals changed or appeared: every original and sidecar keeps its bytes and
+        // modification time, and so does the symlink's target.
+        QCOMPARE(folderSnapshot(f.shoot()), before);
+        QCOMPARE(folderSnapshot(f.dir.path()).value("elsewhere.xmp"), elsewhere);
+        QCOMPARE(f.notes, QStringList{"unreadable 3 differing 1"});
+        QVERIFY(f.session.saveError().isEmpty());
+
+        // Both photos of the pair read IMG_0001.xmp, and record its hash, size, and modification time.
+        const QString sidecar = f.shoot("IMG_0001.xmp");
+        for (const QString name : {"IMG_0001.jpg", "IMG_0001.png"}) {
+            const auto &photo = f.library.photo(f.row(name));
+            QCOMPARE(photo.metadata.title, QString("Harbour at dawn"));
+            QCOMPARE(photo.metadata.caption, QString("First line\nSecond line"));
+            QCOMPARE(photo.metadata.creator, QString("Ada"));
+            QCOMPARE(photo.metadata.copyright, QString("© 2024 Ada"));
+            QCOMPARE(photo.metadata.keywords, (QStringList{"beach", "Harbour"}));
+            QCOMPARE(photo.metadata.sidecarSha256, sha256Of(sidecar));
+            QCOMPARE(photo.metadata.sidecarSize, std::optional<qint64>(QFileInfo(sidecar).size()));
+            QCOMPARE(photo.metadata.sidecarMtimeNs, std::optional<qint64>(mtimeNsOf(sidecar)));
+            QCOMPARE(photo.culling.rating, 0);
+            const auto stored = f.stored(photo.id);
+            QVERIFY2(stored.metadata, qPrintable(name));
+            QCOMPARE(*stored.metadata, photo.metadata);
+            QCOMPARE(stored.culling.rating, 0);
+            QCOMPARE(f.shown(name).value("sidecar").toString(), QString("read"));
+            QCOMPARE(f.shown(name).value("sidecarName").toString(), QString("IMG_0001.xmp"));
+        }
+        // The sidecar's date names the JPEG's own capture second, so it adds nothing there; the PNG has
+        // none, so the date and its stated offset become the override.
+        QCOMPARE(f.library.photo(f.row("IMG_0001.jpg")).metadata.captureOverride, QString());
+        QCOMPARE(f.library.photo(f.row("IMG_0001.png")).metadata.captureOverride, QString("2024-06-15T14:30:45+02:00"));
+
+        QCOMPARE(f.library.photo(f.row("IMG_0002.png")).metadata.keywords, QStringList{"Sea"});
+        QCOMPARE(f.shown("IMG_0002.png").value("sidecarName").toString(), QString("IMG_0002.png.xmp"));
+        QCOMPARE(f.library.photo(f.row("IMG_0002.png")).metadata.sidecarSha256, sha256Of(f.shoot("IMG_0002.png.xmp")));
+        for (const QString name : {"IMG_0003.png", "img_0004.png", "IMG_0008.png"}) {
+            QCOMPARE(f.shown(name).value("sidecar").toString(), QString("none"));
+            QCOMPARE(f.library.photo(f.row(name)).metadata, PhotoMetadata{});
+            QVERIFY2(!f.stored(f.library.photo(f.row(name)).id).metadata, qPrintable(name));
+        }
+        for (const QString name : {"IMG_0005.png", "IMG_0006.png", "IMG_0007.png"}) {
+            QCOMPARE(f.shown(name).value("sidecar").toString(), QString("unreadable"));
+            QCOMPARE(f.library.photo(f.row(name)).metadata, PhotoMetadata{});
+            QVERIFY2(!f.stored(f.library.photo(f.row(name)).id).metadata, qPrintable(name));
+        }
+
+        // After a reload the recorded stamp still says a sidecar was read; its name isn't stored.
+        f.library.replaceFromCatalog(f.contents());
+        QCOMPARE(f.shown("IMG_0001.png").value("sidecar").toString(), QString("read"));
+        QCOMPARE(f.shown("IMG_0001.png").value("sidecarName").toString(), QString());
+        QCOMPARE(f.shown("IMG_0005.png").value("sidecar").toString(), QString("none"));
+        QCOMPARE(folderSnapshot(f.shoot()), before);
+    }
+
+    void importKeepsCatalogMetadataAndCopiesLeaveSidecarsBehind() {
+        SidecarFixture f;
+        QVERIFY(f.start());
+        const QString path = f.photo("IMG_0010.png");
+        QCOMPARE(writeSidecar(f.shoot("IMG_0010.xmp"), {{"Xmp.dc.title", "lang=x-default From sidecar"}}), QString());
+        QVERIFY(f.importPaths({path}));
+        const QString id = f.library.photo(0).id;
+        QCOMPARE(f.library.photo(0).metadata.title, QString("From sidecar"));
+        f.library.setSelected(0);
+        QCOMPARE(f.metadata.setField("title", "Edited"), QString());
+        QVERIFY(f.settle());
+
+        // The sidecar changes; importing the same path, or the same bytes under another name with its
+        // own sidecar, adds nothing and leaves the catalog's metadata alone.
+        QCOMPARE(writeSidecar(f.shoot("IMG_0010.xmp"), {{"Xmp.dc.title", "lang=x-default Changed"}}), QString());
+        QVERIFY(QFile::copy(path, f.shoot("IMG_0011.png")));
+        QCOMPARE(writeSidecar(f.shoot("IMG_0011.xmp"), {{"Xmp.dc.title", "lang=x-default Duplicate"}}), QString());
+        QVERIFY(f.importPaths({path, f.shoot("IMG_0011.png")}));
+        QCOMPARE(f.library.count(), 1);
+        QCOMPARE(f.library.photo(0).metadata.title, QString("Edited"));
+        QCOMPARE(f.stored(id).metadata->title, QString("Edited"));
+
+        // A copy import reads the sidecar beside the source to seed the copy, but neither copies it
+        // nor records its stamp, since it isn't beside the cataloged copy.
+        const QString source = f.photo("IMG_0012.png");
+        QCOMPARE(writeSidecar(f.shoot("IMG_0012.xmp"), {{"Xmp.dc.subject", "Copied"}}), QString());
+        const auto before = folderSnapshot(f.shoot());
+        QVERIFY(QDir().mkpath(f.dir.filePath("copies")));
+        f.import.importCopies({QUrl::fromLocalFile(source)}, f.dir.filePath("copies"));
+        QVERIFY(f.finishImport());
+        QCOMPARE(f.library.count(), 2);
+        const auto &copy = f.library.photo(1);
+        QCOMPARE(copy.metadata.keywords, QStringList{"Copied"});
+        QVERIFY(copy.metadata.sidecarSha256.isEmpty() && !copy.metadata.sidecarSize && !copy.metadata.sidecarMtimeNs);
+        QCOMPARE(f.stored(copy.id).metadata->keywords, QStringList{"Copied"});
+        QCOMPARE(QDir(f.dir.filePath("copies")).entryList(QDir::Files), QStringList{"IMG_0012.png"});
+        QCOMPARE(folderSnapshot(f.shoot()), before);
+        QVERIFY(f.notes.isEmpty());
     }
 
     void metadataControllerReadsAMissingSourceOnceAndAgainForANewFingerprint() {
