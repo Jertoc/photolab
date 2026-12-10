@@ -58,7 +58,7 @@ Run this after local verification, a Ready verdict, and resolution of any materi
 bin/finish-pr PR_NUMBER REVIEWED_HEAD_SHA REVIEWED_BASE_SHA --merge
 ```
 
-Omit `--merge` to check without changing the PR. The command uses the installed, authenticated GitHub CLI and `jq`. If tests fail, fix and push the issue branch. If review or GitHub checks report an unexpected head or base, review the current diff again. The command checks the repository's Photo Lab build result and passes the reviewed head as GitHub’s merge condition. GitHub applies its branch protections to the base. If main advances after the final check, the command reports the different integration base after merge and requires a fresh review of the resulting commit before continuing.
+Omit `--merge` to check without changing the PR. The PR branch must contain the reviewed `main`. CI tests the branch merged with `main` as it was when the run started, so a branch that is behind could merge a combination CI never tested. When `main` moves, merge or rebase it into the branch, wait for CI, and review the new head. The command uses the installed, authenticated GitHub CLI and `jq`. If tests fail, fix and push the issue branch. If review or GitHub checks report an unexpected head or base, review the current diff again. The command checks the repository's Photo Lab build result and passes the reviewed head as GitHub’s merge condition. GitHub applies its branch protections to the base. If main advances after the final check, the command reports the different integration base after merge and requires a fresh review of the resulting commit before continuing.
 
 ## Hand off or checkpoint
 
