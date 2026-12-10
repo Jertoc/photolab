@@ -35,13 +35,25 @@ verify_identity() {
         echo "Main is at $live_base, but the review used $base. Review again against current main." >&2
         return 1
     fi
+    # CI tests the PR merged with main as it was when the run started, and GitHub
+    # does not rerun it when main moves. Requiring the head to contain the reviewed
+    # main makes the tested tree and the merged tree the same, whenever CI ran.
+    local relation
+    relation=$(gh api "repos/$repo/compare/$base...$head" --jq '.status') || return 1
+    if [[ $relation != ahead && $relation != identical ]]; then
+        echo "PR #$pr does not contain main at $base. Merge or rebase main into the branch, rerun CI, and review the new head." >&2
+        return 1
+    fi
 }
+
+# Only the Photo Lab workflow's job counts, and every run of it on the head must pass.
+photolab_check='[.statusCheckRollup[] | select(.name == "Build and test" and .workflowName == "Test")]'
 
 # GitHub can take a few seconds to register checks after a push.
 for attempt in {1..12}; do
     details=$(read_pr)
     verify_identity "$details"
-    if jq -e 'any(.statusCheckRollup[]; .name == "Build and test")' >/dev/null <<< "$details"; then
+    if jq -e "$photolab_check | length > 0" >/dev/null <<< "$details"; then
         break
     fi
     if [[ $attempt == 12 ]]; then
@@ -54,10 +66,10 @@ timeout 20m gh pr checks "$pr" --repo "$repo" --watch --interval 10
 
 details=$(read_pr)
 verify_identity "$details"
-if ! jq -e '
-    .mergeable == "MERGEABLE"
-    and any(.statusCheckRollup[]; .name == "Build and test" and .conclusion == "SUCCESS")
-' >/dev/null <<< "$details"; then
+if ! jq -e "
+    .mergeable == \"MERGEABLE\"
+    and ($photolab_check | length > 0 and all(.conclusion == \"SUCCESS\"))
+" >/dev/null <<< "$details"; then
     echo "PR #$pr needs a clean merge and a successful Photo Lab Build and test check." >&2
     exit 1
 fi
@@ -77,6 +89,7 @@ merge=$(gh pr view "$pr" --repo "$repo" --json state,mergeCommit \
     --jq 'if .state == "MERGED" then .mergeCommit.oid else error("Merge is still pending") end')
 printf 'Merged PR #%s at %s.\n' "$pr" "$merge"
 merged_base=$(gh api "repos/$repo/git/commits/$merge" --jq '.parents[0].sha')
+# GitHub cannot pin the base of a merge, so a main that moves after the final check is only detected here.
 if [[ $merged_base != "$base" ]]; then
     echo "Main moved during the merge. Review integration commit $merge against $merged_base before continuing." >&2
     exit 1
