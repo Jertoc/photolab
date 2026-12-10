@@ -47,6 +47,43 @@ class ImagingTests : public QObject {
 private slots:
     void initTestCase() { QQuickStyle::setStyle("Material"); }
 
+    void adjustmentTableIsConsistent() {
+        // One row per control, in enum order, with unique keys and flags and
+        // a range that holds the neutral value 0.
+        QCOMPARE(int(adjustmentTable.size()), int(Adjustments::Count));
+        QSet<QString> keys, flags, labels;
+        for (int i = 0; i < Adjustments::Count; ++i) {
+            const auto &row = adjustmentTable[i];
+            QCOMPARE(int(row.control), i);
+            keys << row.key;
+            flags << row.flag;
+            labels << row.label;
+            QCOMPARE(QString(row.flag), "--" + QString(row.key));
+            QVERIFY(row.minimum <= 0 && row.maximum > 0);
+            QCOMPARE(Adjustments::minimum(row.control), row.minimum);
+            QCOMPARE(Adjustments::maximum(row.control), row.maximum);
+            QVERIFY(row.cliScale > 0 && QString(row.cliUnit).size() > 0);
+            QCOMPARE(row.group, i < firstEffectControl() ? AdjustmentGroup::Develop : AdjustmentGroup::Effects);
+        }
+        QCOMPARE(keys.size(), int(Adjustments::Count));
+        QCOMPARE(flags.size(), int(Adjustments::Count));
+        QCOMPARE(labels.size(), int(Adjustments::Count));
+        QCOMPARE(firstEffectControl(), int(Adjustments::Texture));
+
+        // Catalogs store these keys: they never change.
+        QStringList stored;
+        for (const auto &row : adjustmentTable)
+            stored << row.key;
+        QCOMPARE(stored, (QStringList{"exposure", "contrast", "highlights", "shadows", "saturation", "warmth",
+                                      "texture", "clarity", "dehaze", "vignette", "grain", "glow"}));
+        // The ranges the controls always had: exposure in hundredths of an EV.
+        QCOMPARE(adjustmentTable[Adjustments::Exposure].minimum, -300);
+        QCOMPARE(adjustmentTable[Adjustments::Exposure].maximum, 300);
+        QCOMPARE(adjustmentTable[Adjustments::Exposure].cliScale, 100);
+        for (const auto control : {Adjustments::Grain, Adjustments::Glow})
+            QCOMPARE(adjustmentTable[control].minimum, 0);
+    }
+
     void developsExportsAndProtectsTheOriginal() {
         QTemporaryDir dir;
         QImage source(32, 20, QImage::Format_RGB32);
