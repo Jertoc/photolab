@@ -47,7 +47,7 @@ The follow-up on `fix/offline-original-fingerprint` starts from merged main at `
 
 The catalog fix on `feature/6-import-workflow` repairs both defects identified in the issue #5 plan review. Version 2 catalogs proceed directly to the folder migration, and recipe saves preserve the stored folder. `bin/test -V` passed all 29 checks, including upgrades from versions 1 and 2 and folder retention after saving an edit.
 
-The previous prototype failed QML startup, decoded whole imports on the UI thread, and could save proposed filenames that had no corresponding file. The recovery restores the progressive reference importer from main and uses a QML confirmation dialog for the complete native picker selection. Reference import skips previously cataloged canonical paths, and drag-and-drop and command-line file opening still reach the same importer. The duplicate-finder prototype remains outside the app build.
+The previous prototype failed QML startup, decoded whole imports on the UI thread, and could save proposed filenames that had no corresponding file. The recovery restores the progressive reference importer from main and uses a QML confirmation dialog for the complete native picker selection. Reference import skips previously cataloged canonical paths, and drag-and-drop and command-line file opening still reach the same importer.
 
 `bin/test` passed after the recovery. The window test canceled one picker selection, then confirmed and imported all 18 files in another. The original-protection and progressive-import tests passed, and the rebuilt app opened the checked-in AVIF offscreen.
 
@@ -77,11 +77,10 @@ The last slice starts from merged main at `73edbcc`. The approved v6 migration p
 - **Open findings from the December 10, 2026 code review of `73edbcc`, extended to the PR #65 code merged at `0466c99`.** None has an issue yet. Each needs one, or a fix PR, before it is fixed.
   - Merge gate: GitHub cannot pin a merge's base, so a `main` that moves between the final check and the merge is still only detected afterwards. Branch protection's "require branches to be up to date" setting would close that window. Changing it is a maintainer decision.
   - Offline originals: an original rewritten in place by another tool, such as a metadata writer, no longer matches its fingerprint. It stays offline, and neither Retry nor relinking accepts it.
-  - Catalog: restoring over a readable catalog doesn't lock out other SQLite clients. A failed restore can leave an unannounced `catalog-recovery/before-restore-*` folder. Album changes aren't refused in the backend after a catalog load failure. `Backend::folders()` and `photosForFolder()` read the save queue and are unused. The `folder` column is empty for migrated photos.
+  - Catalog: restoring over a readable catalog doesn't lock out other SQLite clients. A failed restore can leave an unannounced `catalog-recovery/before-restore-*` folder. Album changes aren't refused in the backend after a catalog load failure. The `folder` column is empty for migrated photos.
   - Every preview, thumbnail, compare, and detail load hashes the whole original.
   - CLI: `export` silently overwrites an existing destination. `photolab --json check x.jpg` opens the GUI.
-  - Imaging: Qt's 256 MB image allocation limit rejects photos of roughly 100 MP and larger. JPEG export of transparent images doesn't flatten alpha. Several TIFF-based RAW extensions (nrw, srw, 3fr, iiq, and others) are missing from the RAW list.
-  - `src/imaging/duplicateFinder.*` and `importWorkflowIntegration.hpp` are unbuilt, broken prototypes and can be deleted.
+  - Imaging: Qt's 256 MB image allocation limit rejects photos of roughly 100 MP and larger. Several TIFF-based RAW extensions (nrw, srw, 3fr, iiq, and others) are missing from the RAW list.
   - UI: editing shortcuts (Space, C, Enter, Ctrl+Z, Ctrl+R) act behind the Import and Quit dialogs. Escape conflicts with open library menus. Sort and filter controls keep focus, so grid shortcuts stop working. Space and E auto-repeat in the editor. The help dialog omits Esc and Enter.
   - Stacks and smart collections: a stack that drops below two members makes the catalog fail to load. Opening a smart collection replaces the session filters. An empty rule can be saved.
   - Tests: the translation test allows missing keys, no test covers right-to-left layout, two Hyprland "nothing happens" checks use fixed waits, and the grid shortcuts P, U, and 0 and the Sort control are untested in the window.

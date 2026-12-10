@@ -6,6 +6,7 @@
 #include <QFileInfo>
 #include <QImageReader>
 #include <QImageWriter>
+#include <QPainter>
 #include <QSaveFile>
 #include <QTemporaryFile>
 #include <avif/avif.h>
@@ -76,7 +77,7 @@ QImage readAvif(const QString &path) {
 const QStringList &rawPhotoExtensions() {
     static const QStringList extensions{"3fr", "arw", "cr2", "cr3", "crw", "dcr", "dng", "erf", "iiq", "kdc",
                                         "mef", "mos", "mrw", "nef", "nrw", "orf", "pef", "raf", "raw", "rw2",
-                                        "rwl", "sr2", "srf", "srw", "x3f"};
+                                        "rwl", "sr2", "srf", "srw"};
     return extensions;
 }
 
@@ -116,11 +117,24 @@ QImage readPhoto(const QString &path) {
 }
 
 namespace {
+// JPEG has no alpha. Transparent pixels can hold arbitrary RGB, so composite over opaque white first.
+QImage flattenOntoWhite(const QImage &image) {
+    QImage flat(image.size(), QImage::Format_RGB32);
+    flat.setColorSpace(image.colorSpace());
+    flat.setDevicePixelRatio(image.devicePixelRatio());
+    flat.fill(Qt::white);
+    QPainter painter(&flat);
+    painter.drawImage(0, 0, image);
+    painter.end();
+    return flat;
+}
+
 bool encodePhoto(const QImage &image, QIODevice &device, const QString &suffix) {
     QImageWriter writer(&device, suffix.toLatin1());
-    if (suffix != "png")
-        writer.setQuality(95);
-    return writer.write(image);
+    if (suffix == "png")
+        return writer.write(image);
+    writer.setQuality(95);
+    return writer.write(image.hasAlphaChannel() ? flattenOntoWhite(image) : image);
 }
 
 bool writeNewPhoto(const QImage &image, const QString &path, const QString &suffix) {
@@ -128,9 +142,7 @@ bool writeNewPhoto(const QImage &image, const QString &path, const QString &suff
     if (!staged.open())
         return false;
     // Give the export the permissions a newly created file gets, not the temporary file's owner-only mode.
-    const mode_t mask = ::umask(0);
-    ::umask(mask);
-    if (::fchmod(staged.handle(), 0666 & ~mask) != 0 || !encodePhoto(image, staged, suffix) || !staged.flush() ||
+    if (::fchmod(staged.handle(), newFileMode()) != 0 || !encodePhoto(image, staged, suffix) || !staged.flush() ||
         ::fsync(staged.handle()) != 0)
         return false;
     // Publish without replacing anything at the destination, even if it appeared during the write.
@@ -161,11 +173,20 @@ bool copyToNewFile(const QByteArray &stagedPath, const QByteArray &target, int *
         ::close(source);
         return false;
     }
-    // From here on the target is the file just created, so removing it on failure is safe.
+    // From here on the target is the file just created. Remove it on failure only while the name still
+    // refers to that file, so a file someone else put there meanwhile survives.
+    struct stat created {};
+    const bool identified = ::fstat(output, &created) == 0;
+    const auto removeCreated = [&] {
+        struct stat current {};
+        if (identified && ::lstat(target.constData(), &current) == 0 && current.st_dev == created.st_dev &&
+            current.st_ino == created.st_ino)
+            ::unlink(target.constData());
+    };
     const auto fail = [&](int code) {
+        removeCreated();
         ::close(output);
         ::close(source);
-        ::unlink(target.constData());
         *error = code;
         return false;
     };
@@ -198,7 +219,7 @@ bool copyToNewFile(const QByteArray &stagedPath, const QByteArray &target, int *
     const int closeError = errno;
     ::close(source);
     if (closed != 0) {
-        ::unlink(target.constData());
+        removeCreated();
         *error = closeError;
         return false;
     }
@@ -254,6 +275,21 @@ bool writePhoto(const QImage &image, const QString &path, bool replace) {
     if (!file.open(QIODevice::WriteOnly))
         return false;
     return encodePhoto(image, file, suffix) && file.commit();
+}
+
+mode_t newFileMode() {
+    QFile status(QStringLiteral("/proc/self/status"));
+    if (status.open(QIODevice::ReadOnly)) {
+        for (const QByteArray &line : status.readAll().split('\n')) {
+            if (!line.startsWith("Umask:"))
+                continue;
+            bool ok = false;
+            const uint mask = line.mid(6).trimmed().toUInt(&ok, 8);
+            if (ok)
+                return 0666 & ~mode_t(mask);
+        }
+    }
+    return 0644;
 }
 
 bool sameFile(const QString &first, const QString &second) {

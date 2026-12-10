@@ -4,6 +4,7 @@
 #include <QImage>
 #include <QString>
 #include <QStringList>
+#include <sys/types.h>
 
 // Camera RAW extensions decoded with LibRaw, lowercase. TIFF-based RAWs must not go to Qt's TIFF reader, which returns the embedded thumbnail.
 const QStringList &rawPhotoExtensions();
@@ -11,10 +12,14 @@ QImage readPhoto(const QString &path);
 // With replace false, the write fails rather than replace an existing file or symlink, even one created during the write.
 bool writePhoto(const QImage &image, const QString &path, bool replace = true);
 bool sameFile(const QString &first, const QString &second);
+// The mode open(O_CREAT, 0666) would give a new file under the process umask. Thread-safe: it reads
+// the umask from /proc instead of changing it.
+mode_t newFileMode();
 
 // Publishes stagedPath at target without ever replacing an existing file or symlink there.
 // Tries an atomic no-replace rename, then a hard link, then an exclusive create and copy, so
 // filesystems without RENAME_NOREPLACE or hard links (NFS, sshfs, some FUSE) still work.
+// The copy step is not atomic: a crash mid-copy can leave a partial file at target.
 // On success the staged name no longer exists. On failure *error holds the errno; EEXIST means
 // the target name is taken and the caller may try another name.
 bool publishWithoutReplacing(const QByteArray &stagedPath, const QByteArray &target, int *error);

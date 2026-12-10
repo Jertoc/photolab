@@ -7,6 +7,7 @@
 #include <QDir>
 #include <QTemporaryFile>
 #include <cerrno>
+#include <sys/stat.h>
 #include <unistd.h>
 
 namespace {
@@ -52,7 +53,8 @@ QString copyImportFile(const QFileInfo &source, const QString &destination,
         return {};
     const QDir folder(destination);
     QTemporaryFile staged(folder.filePath(".photolab-import-XXXXXX"));
-    if (!staged.open())
+    // Copies get the permissions a new file normally gets, not the temporary file's owner-only mode.
+    if (!staged.open() || ::fchmod(staged.handle(), newFileMode()) != 0)
         return {};
 
     QCryptographicHash sourceHash(QCryptographicHash::Sha256);

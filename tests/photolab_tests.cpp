@@ -1,3 +1,4 @@
+#include <QColorSpace>
 #include <QDir>
 #include <QDirIterator>
 #include <QCryptographicHash>
@@ -1599,6 +1600,24 @@ private slots:
         QVERIFY(!QImage(dir.filePath("new.jpg")).isNull());
     }
 
+    void copiedAndExportedFilesGetTheUsualPermissions() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const mode_t mask = ::umask(0);
+        ::umask(mask);
+        QCOMPARE(newFileMode(), mode_t(0666 & ~mask));
+        QImage image(6, 4, QImage::Format_RGB32);
+        image.fill(Qt::green);
+        const QString source = dir.filePath("source.png");
+        QVERIFY(image.save(source));
+        QVERIFY(QDir(dir.path()).mkdir("copies"));
+        const QString copied = copyImportFile(QFileInfo(source), dir.filePath("copies"), {}, [] { return false; });
+        QVERIFY(!copied.isEmpty());
+        struct stat info {};
+        QVERIFY(::stat(QFile::encodeName(copied).constData(), &info) == 0);
+        QCOMPARE(info.st_mode & 0777, mode_t(0666 & ~mask));
+    }
+
     void publishingNeverReplacesAnExistingName_data() {
         QTest::addColumn<photo_io_detail::PublishStep>("start");
         QTest::newRow("rename") << photo_io_detail::PublishStep::Rename;
@@ -1652,6 +1671,36 @@ private slots:
         struct stat status {};
         QVERIFY(::stat(QFile::encodeName(fresh).constData(), &status) == 0);
         QCOMPARE(status.st_mode & 07777, mode_t(0640));
+    }
+
+    void jpegExportFlattensAlphaOntoWhite() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QImage image(16, 16, QImage::Format_ARGB32);
+        image.setColorSpace(QColorSpace::DisplayP3);
+        // Fully transparent pixels whose stored RGB is pure red, with one opaque blue column.
+        image.fill(qRgba(255, 0, 0, 0));
+        for (int y = 0; y < image.height(); ++y)
+            image.setPixel(0, y, qRgba(0, 0, 255, 255));
+
+        const QString jpeg = dir.filePath("flat.jpg");
+        QVERIFY(writePhoto(image, jpeg, false));
+        const QImage flat(jpeg);
+        QVERIFY(!flat.isNull());
+        QVERIFY(!flat.hasAlphaChannel());
+        QCOMPARE(flat.colorSpace(), QColorSpace(QColorSpace::DisplayP3));
+        const QColor transparent = flat.pixelColor(12, 8);
+        QVERIFY2(transparent.red() > 240 && transparent.green() > 240 && transparent.blue() > 240,
+                 qPrintable(transparent.name()));
+        const QColor opaque = flat.pixelColor(0, 8);
+        QVERIFY2(opaque.blue() > 200 && opaque.red() < 60, qPrintable(opaque.name()));
+
+        const QString png = dir.filePath("alpha.png");
+        QVERIFY(writePhoto(image, png, false));
+        const QImage kept(png);
+        QVERIFY(kept.hasAlphaChannel());
+        QCOMPARE(qAlpha(kept.pixel(12, 8)), 0);
+        QCOMPARE(qAlpha(kept.pixel(0, 8)), 255);
     }
 
     void cliAcceptsJsonBeforeTheCommand() {
