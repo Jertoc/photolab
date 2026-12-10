@@ -23,9 +23,9 @@ ApplicationWindow {
     readonly property bool hasSelection: backend.selected >= 0
     readonly property bool hasPhoto: backend.sourceReady
     readonly property bool canEdit: !win.showLibrary && win.hasPhoto && !backend.catalogTransfer && !restoreDialog.opened
-    readonly property bool canImport: !backend.busy && !backend.catalogLoadError && !win.cropping && !restoreDialog.opened && !importDialog.opened
+    readonly property bool canImport: !backend.busy && !backend.catalogLoadError && !win.cropping && !restoreDialog.opened && !importDialog.opened && !library.albumDialogOpen
     readonly property bool rightToLeft: Qt.application.layoutDirection === Qt.RightToLeft
-    readonly property bool canSwitchView: !win.cropping && !backend.catalogTransfer && !backend.catalogLoadError && !restoreDialog.opened && !importDialog.opened
+    readonly property bool canSwitchView: !win.cropping && !backend.catalogTransfer && !backend.catalogLoadError && !restoreDialog.opened && !importDialog.opened && !library.albumDialogOpen
     readonly property bool compact: height < 660
     property bool showLibrary: false
     property bool openedFromLibrary: false
@@ -219,8 +219,8 @@ ApplicationWindow {
     Shortcut { sequence: "Escape"; enabled: win.cropping && !help.opened && !discard.opened; onActivated: win.cropping = false }
     Shortcut { sequence: "Escape"; enabled: (win.showLibrary || win.openedFromLibrary) && win.canSwitchView && !help.opened && !discard.opened; onActivated: win.toggleLibrary() }
     Shortcut { sequence: "E"; enabled: !win.showLibrary && !help.opened && !discard.opened; onActivated: effectTabs.currentIndex = 1 - effectTabs.currentIndex }
-    Shortcut { sequence: "?"; onActivated: help.open() }
-    Shortcut { sequence: "Q"; onActivated: win.close() }
+    Shortcut { sequence: "?"; enabled: !library.albumDialogOpen; onActivated: help.open() }
+    Shortcut { sequence: "Q"; enabled: !library.albumDialogOpen; onActivated: win.close() }
 
     Item {
         anchors.fill: parent
@@ -876,6 +876,7 @@ ApplicationWindow {
                 model: [
                     [qsTr("Library"), "Ctrl+L"],
                     [qsTr("Mark a photo for review"), "Space"],
+                    [qsTr("Toggle Quick Collection membership"), "B"],
                     [qsTr("Rate in the library"), "0–5"],
                     [qsTr("Pick, reject, or clear flag in the library"), "P / X / U"],
                     [qsTr("Import photos"), "Ctrl+O"], [qsTr("Export photo"), "Ctrl+S"],

@@ -834,6 +834,7 @@ private slots:
             backend.openCatalog(catalog, {QUrl::fromLocalFile(source)});
             QTRY_VERIFY(backend.sourceReady() && !backend.busy() && !backend.catalogSaving());
             backend.setPhotoCulling(0, 4, 1, 5);
+            backend.toggleQuickCollection(0);
             backend.adjust(Adjustments::Exposure, 30);
             backend.finishAdjustment();
             QTRY_VERIFY(!backend.catalogSaving());
@@ -899,6 +900,7 @@ private slots:
         QCOMPARE(contents.photos.first().culling.rating, 4);
         QCOMPARE(contents.photos.first().culling.flag, 1);
         QCOMPARE(contents.photos.first().culling.label, 5);
+        QCOMPARE(contents.albums.first().photoIds, QStringList{id});
         QCOMPARE(contents.photos.first().edits.values[Adjustments::Exposure], 30);
     }
 
@@ -961,6 +963,77 @@ private slots:
         reopened.openCatalog(catalog);
         QTRY_VERIFY(reopened.sourceReady());
         QCOMPARE(reopened.values()[Adjustments::Exposure].toInt(), 70);
+    }
+
+    void persistsOrderedAlbumMembershipAcrossRestartAndRestore() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString catalog = dir.filePath("albums.sqlite3");
+        const QString backup = dir.filePath("backup.sqlite3");
+        const QString first = dir.filePath("first.png");
+        const QString second = dir.filePath("second.png");
+        QImage image(32, 20, QImage::Format_RGB32);
+        image.fill(Qt::red);
+        QVERIFY(image.save(first));
+        image.fill(Qt::blue);
+        QVERIFY(image.save(second));
+        QString firstAlbum;
+        QString secondAlbum;
+        {
+            Backend backend;
+            backend.openCatalog(catalog, {QUrl::fromLocalFile(first), QUrl::fromLocalFile(second)});
+            QTRY_VERIFY(backend.sourceReady() && backend.canBackupCatalog());
+            backend.createAlbum("First album");
+            backend.createAlbum("Second album");
+            QCOMPARE(backend.albums().size(), 3);
+            firstAlbum = backend.albums()[1].toMap().value("id").toString();
+            secondAlbum = backend.albums()[2].toMap().value("id").toString();
+            backend.addPhotoToAlbum(firstAlbum, 1);
+            backend.addPhotoToAlbum(firstAlbum, 0);
+            backend.addPhotoToAlbum(firstAlbum, 1);
+            backend.addPhotoToAlbum(secondAlbum, 0);
+            backend.toggleQuickCollection(0);
+            backend.selectAlbum(firstAlbum);
+            QCOMPARE(backend.libraryModel()->rowCount(), 2);
+            QCOMPARE(backend.libraryModel()->pathAt(0), second);
+            QCOMPARE(backend.libraryModel()->pathAt(1), first);
+            QTRY_VERIFY(backend.canBackupCatalog());
+            backend.createCatalogBackup(QUrl::fromLocalFile(backup));
+            QTRY_VERIFY(!backend.catalogTransfer());
+            QVERIFY2(backend.catalogTransferError().isEmpty(), qPrintable(backend.catalogTransferError()));
+            backend.removePhotoFromAlbum(firstAlbum, 0);
+            QCOMPARE(backend.libraryModel()->rowCount(), 1);
+            backend.selectAlbum(secondAlbum);
+            QCOMPARE(backend.libraryModel()->pathAt(0), first);
+            QTRY_VERIFY(backend.canBackupCatalog());
+        }
+
+        {
+            const auto contents = loadCatalog(catalog);
+            QVERIFY2(contents.error.isEmpty(), qPrintable(contents.error));
+            auto invalid = contents.albums;
+            invalid[1].photoIds.append("missing-photo-id");
+            QVERIFY(!saveCatalog(catalog, {}, contents.selection, invalid).isEmpty());
+        }
+        Backend reopened;
+        reopened.openCatalog(catalog);
+        QTRY_VERIFY(reopened.sourceReady() && reopened.canRestoreCatalog());
+        reopened.selectAlbum(firstAlbum);
+        QCOMPARE(reopened.libraryModel()->rowCount(), 1);
+        QCOMPARE(reopened.libraryModel()->pathAt(0), second);
+        reopened.selectAlbum(QuickCollectionId);
+        QCOMPARE(reopened.libraryModel()->pathAt(0), first);
+        reopened.restoreCatalogBackup(QUrl::fromLocalFile(backup));
+        QTRY_VERIFY(!reopened.catalogTransfer());
+        QVERIFY2(reopened.catalogTransferError().isEmpty(), qPrintable(reopened.catalogTransferError()));
+        reopened.selectAlbum(firstAlbum);
+        QCOMPARE(reopened.libraryModel()->rowCount(), 2);
+        QCOMPARE(reopened.libraryModel()->pathAt(0), second);
+        QCOMPARE(reopened.libraryModel()->pathAt(1), first);
+        reopened.selectAlbum(secondAlbum);
+        QCOMPARE(reopened.libraryModel()->pathAt(0), first);
+        QCOMPARE(QImage(first).pixelColor(0, 0), QColor(Qt::red));
+        QCOMPARE(QImage(second).pixelColor(0, 0), QColor(Qt::blue));
     }
 
     void backsUpAndRestoresTheCatalog() {
@@ -1152,6 +1225,7 @@ private slots:
         QTest::newRow("version-1") << 1;
         QTest::newRow("version-2") << 2;
         QTest::newRow("version-3") << 3;
+        QTest::newRow("version-4") << 4;
     }
 
     void migratesAnOlderCatalogAndRollsBackFailedWrites() {
@@ -1185,6 +1259,12 @@ private slots:
                 QVERIFY(query.exec("ALTER TABLE photos ADD COLUMN folder TEXT NOT NULL DEFAULT ''"));
                 QVERIFY(query.exec("CREATE INDEX photos_folder ON photos(folder)"));
             }
+            if (version >= 4) {
+                QVERIFY(query.exec("ALTER TABLE photos ADD COLUMN rating INTEGER NOT NULL DEFAULT 0"));
+                QVERIFY(query.exec("ALTER TABLE photos ADD COLUMN flag INTEGER NOT NULL DEFAULT 0"));
+                QVERIFY(query.exec("ALTER TABLE photos ADD COLUMN color_label INTEGER NOT NULL DEFAULT 0"));
+                QVERIFY(query.exec("UPDATE photos SET rating = 4, flag = -1, color_label = 2"));
+            }
         }
         QSqlDatabase::removeDatabase(connection);
 
@@ -1198,9 +1278,12 @@ private slots:
         const auto locked = loadCatalog(path);
         QVERIFY(!locked.error.isEmpty());
 
-        QCOMPARE(migrated.photos[0].culling.rating, 0);
-        QCOMPARE(migrated.photos[0].culling.flag, 0);
-        QCOMPARE(migrated.photos[0].culling.label, 0);
+        QCOMPARE(migrated.photos[0].culling.rating, version == 4 ? 4 : 0);
+        QCOMPARE(migrated.photos[0].culling.flag, version == 4 ? -1 : 0);
+        QCOMPARE(migrated.photos[0].culling.label, version == 4 ? 2 : 0);
+        QCOMPARE(migrated.albums.size(), 1);
+        QCOMPARE(migrated.albums.first().id, QuickCollectionId);
+        QVERIFY(migrated.albums.first().photoIds.isEmpty());
         auto update = migrated.photos[0];
         update.culling = {5, -1, 3};
         update.edits.values[Adjustments::Exposure] = 60;
@@ -1536,6 +1619,91 @@ private slots:
         QTRY_VERIFY(backend.sourceReady() && !backend.catalogTransfer());
         QCOMPARE(backend.photoModel()->rowForPath(moved), relinkRow);
 
+    }
+
+    void libraryCreatesAndBrowsesAlbums() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        Translator translator(dir.filePath("language"));
+        Theme theme(dir.path());
+        Backend backend;
+        QQmlApplicationEngine engine;
+        engine.addImageProvider("photos", new PhotoProvider(backend));
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+
+        const auto photo = dir.filePath("photo.png");
+        QImage image(32, 20, QImage::Format_RGB32);
+        image.fill(Qt::green);
+        QVERIFY(image.save(photo));
+        backend.openCatalog(dir.filePath("catalog.sqlite3"), {QUrl::fromLocalFile(photo)});
+        QTRY_VERIFY(backend.sourceReady() && backend.canBackupCatalog());
+        auto *libraryToggle = item(window->contentItem(), "libraryToggle");
+        auto *grid = item(window->contentItem(), "libraryGrid");
+        QVERIFY(libraryToggle && grid);
+        QVERIFY(QMetaObject::invokeMethod(libraryToggle, "clicked"));
+        QTRY_VERIFY(grid->isVisible() && grid->hasActiveFocus());
+        QTRY_COMPARE(grid->property("count").toInt(), 1);
+
+        auto *newAlbum = item(window->contentItem(), "createLibraryAlbum");
+        auto *createDialog = window->findChild<QObject *>("newAlbumDialog");
+        QVERIFY(newAlbum && createDialog);
+        QVERIFY(QMetaObject::invokeMethod(newAlbum, "clicked"));
+        QTRY_VERIFY(createDialog->property("opened").toBool());
+        QTest::keyClick(window, Qt::Key_L, Qt::ControlModifier);
+        QVERIFY(grid->isVisible());
+        QVERIFY(createDialog->property("opened").toBool());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!createDialog->property("visible").toBool() && grid->hasActiveFocus());
+        QVERIFY(QMetaObject::invokeMethod(newAlbum, "clicked"));
+        QTRY_VERIFY(createDialog->property("opened").toBool());
+        auto *name = item(window->contentItem(), "newAlbumName");
+        if (!name)
+            name = window->findChild<QQuickItem *>("newAlbumName");
+        QVERIFY(name);
+        name->setProperty("text", "Portfolio");
+        QVERIFY(QMetaObject::invokeMethod(createDialog, "accept"));
+        QTRY_COMPARE(backend.albums().size(), 2);
+
+        auto *add = item(window->contentItem(), "addLibraryPhotoToAlbum");
+        auto *addDialog = window->findChild<QObject *>("addToAlbumDialog");
+        QVERIFY(add && addDialog);
+        QVERIFY(QMetaObject::invokeMethod(add, "clicked"));
+        QTRY_VERIFY(addDialog->property("opened").toBool());
+        auto *destination = window->findChild<QQuickItem *>("albumDestination");
+        QVERIFY(destination);
+        destination->setProperty("currentIndex", 1);
+        QVERIFY(QMetaObject::invokeMethod(addDialog, "accept"));
+        QTRY_VERIFY(grid->hasActiveFocus());
+        QTest::keyClick(window, Qt::Key_B);
+
+        auto *picker = item(window->contentItem(), "libraryAlbum");
+        QVERIFY(picker);
+        picker->setProperty("currentIndex", 2);
+        QVERIFY(QMetaObject::invokeMethod(picker, "activated", Q_ARG(int, 2)));
+        QTRY_COMPARE(grid->property("count").toInt(), 1);
+        QCOMPARE(backend.libraryModel()->pathAt(0), photo);
+
+        auto *remove = item(window->contentItem(), "removeLibraryPhotoFromAlbum");
+        QVERIFY(remove && remove->isVisible());
+        QTRY_VERIFY(remove->isEnabled());
+        QVERIFY(QMetaObject::invokeMethod(remove, "clicked"));
+        QTRY_COMPARE(grid->property("count").toInt(), 0);
+        picker->setProperty("currentIndex", 1);
+        QVERIFY(QMetaObject::invokeMethod(picker, "activated", Q_ARG(int, 1)));
+        QTRY_COMPARE(backend.activeAlbum(), QuickCollectionId);
+        QTRY_COMPARE(grid->property("count").toInt(), 1);
+        QCOMPARE(backend.libraryModel()->pathAt(0), photo);
+        QVERIFY(QFileInfo::exists(photo));
+        QTRY_VERIFY(backend.canBackupCatalog());
     }
 
     void windowLoadsAndAnswersTheKeyboard() {

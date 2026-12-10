@@ -59,9 +59,13 @@ The first slice on `feature/7-keyboard-culling` starts from `52da644`. The appro
 
 The compare and survey slice starts from merged main at `d8f9f8b`. Mark photos in the library with Space or the toolbar. Compare uses two independent source previews with a shared zoom and normalized center. Survey keeps marked paths in order and removes references without changing the catalog or originals. Review marks last for the current session. Catalog ratings, flags, and color labels remain persistent. All 43 offscreen checks and the focused Wayland window test passed. The window test verifies normalized zoom and pan with different aspect ratios, removing a photo from a three-photo survey, and preserving the catalog and original files.
 
+## Issue #8 manual albums
+
+The first issue #8 slice starts from merged main at `c795f5b`. The approved catalog v5 migration adds ordered albums and memberships keyed by photo ID. The library can create and browse albums, add an existing photo to multiple albums, and remove a membership. Press B on a focused tile to toggle its Quick Collection membership. Album data travels through restart, backup, restore, and relinking. All 46 offscreen checks and the focused Wayland album test passed. The albums slice uses temporary catalogs for verification and leaves the installed app on issue #7.
+
 ## Unfinished work and known issues
 
-- **Next task:** Verify compare and survey on the exact issue #7 pull-request head before closing the issue. Watch folders and editable offline previews remain later roadmap work.
+- **Next task:** Finish PR delivery for the manual albums slice of issue #8, then continue with stacks and smart collections. Issue #7 closed when PR #62 merged. Watch folders and editable offline previews remain later roadmap work.
 - **Catalog limitations:** Undo history is session-local. Backups contain catalog data and edit recipes. Offline previews rebuild from online originals and may be evicted. A second GUI process cannot take the same catalog lock. Photo Lab does not yet forward file-open requests to the first window.
 - **Performance and fidelity risks:** Thumbnail work can decode entire source files, and some preview rendering runs on the UI thread. The current renderer works in 8-bit sRGB. Profile performance before redesigning the preview scheduler, and get approval before changing recipe compatibility or color behavior. [Full feature backlog](roadmap.md)
 

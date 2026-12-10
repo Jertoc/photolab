@@ -15,6 +15,8 @@ Read this before planning a change. Keep durable decisions here and use GitHub I
 
 - Library ratings, pick/reject flags, and color labels persist by catalog photo ID. Compare and survey use session-local review marks. Survey removal only removes a review reference.
 
+- Manual albums and the Quick Collection store ordered references to stable catalog photo IDs. A photo can belong to multiple albums, and removing a membership leaves the photo and its other memberships in the catalog.
+
 ## After a merge
 
 Add or update a decision when the change affects future work. Record the decision, any consequence a future contributor needs to know, and a link to the merged PR. Keep feature progress and completion in the linked issue.

@@ -43,6 +43,7 @@ public:
     QStringList folders() const;
     QString folder() const { return m_folder; }
     void setFolder(const QString &folder);
+    void setAlbumPaths(bool active, const QStringList &paths);
     Q_INVOKABLE int rowForPath(const QString &path) const;
     Q_INVOKABLE QString pathAt(int row) const;
     Q_INVOKABLE int sourceRowForPath(const QString &path) const;
@@ -51,7 +52,13 @@ signals:
     void foldersChanged();
     void folderChanged();
 
+protected:
+    bool filterAcceptsRow(int sourceRow, const QModelIndex &parent) const override;
+    bool lessThan(const QModelIndex &left, const QModelIndex &right) const override;
+
 private:
     PhotoListModel &m_photos;
+    bool m_albumActive = false;
+    QHash<QString, qsizetype> m_albumRanks;
     QString m_folder;
 };
