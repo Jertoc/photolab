@@ -1079,8 +1079,14 @@ QVariantMap Backend::photoStack(int row) const {
     if (row < 0 || row >= m_photos.size())
         return {};
     for (const auto &stack : m_albums) {
-        if (stack.kind == CatalogAlbum::Stack && stack.photoIds.contains(m_photos[row].id))
-            return {{"id", stack.id}, {"size", stack.photoIds.size()}, {"expanded", m_expandedStacks.contains(stack.id)}};
+        if (stack.kind != CatalogAlbum::Stack || !stack.photoIds.contains(m_photos[row].id))
+            continue;
+        const auto cover = std::find_if(m_photos.cbegin(), m_photos.cend(), [&](const Photo &photo) {
+            return photo.id == stack.photoIds.first();
+        });
+        return {{"id", stack.id}, {"size", stack.photoIds.size()},
+                {"expanded", m_expandedStacks.contains(stack.id)},
+                {"cover", cover == m_photos.cend() ? QString{} : cover->path}};
     }
     return {};
 }
