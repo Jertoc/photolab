@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+    echo "Usage: bin/test-ui {culling|compare|survey|all} [--wayland]"
+}
+if [[ ${1:-} == --help ]]; then
+    usage
+    exit 0
+fi
+if [[ $# -lt 1 || $# -gt 2 ]]; then
+    usage >&2
+    exit 2
+fi
+case "$1" in
+    culling|compare|survey) row="libraryReview:$1" ;;
+    all) row=libraryReview ;;
+    *) usage >&2; exit 2 ;;
+esac
+platform=offscreen
+if [[ $# == 2 ]]; then
+    if [[ $2 != --wayland ]]; then
+        usage >&2
+        exit 2
+    fi
+    platform=wayland
+fi
+root="$(cd "$(dirname "$0")/.." && pwd)"
+"$root/bin/build"
+QT_QPA_PLATFORM="$platform" "$root/build/photolab_ui_tests" "$row"

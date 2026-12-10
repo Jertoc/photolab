@@ -40,7 +40,34 @@ git switch --no-track -c feature/12-slider-reset origin/main
 
 Use the PR template to record what changed and how you verified it. In a draft PR, add `Closes #12` for work that fully resolves issue 12. Add a regular issue link for partial work so GitHub keeps the issue open after merge.
 
-For a UI change, build and run an offscreen preview with `omarchy agent look app -- ./build/photolab`. When the feature needs hands-on testing, install the build locally with `cmake --install build --prefix ~/.local` and reopen Photo Lab from the launcher.
+For a UI change, build and run an offscreen preview with `omarchy agent look app -- ./build/photolab`. Use the focused tests for changes to culling, compare, or survey. They run the `libraryReview` rows of `build/photolab_ui_tests`, and each opens a temporary catalog with three sample photos. The full suite and CI run these cases as well.
+
+```sh
+bin/test-ui culling
+bin/test-ui compare --wayland
+bin/test-ui survey
+bin/test-ui all --wayland
+```
+
+Each build records its commit, with `-dirty` when tracked files have uncommitted changes. `photolab --version` prints the version, commit, and catalog schema, and `photolab --version --json` gives the same fields as `version`, `commit`, and `catalogVersion`. `photolab catalog-version` prints only the schema.
+
+When the feature needs hands-on testing, use `bin/deploy-local` to build the current worktree, report the commit and whether it contains working-tree changes, install it under `~/.local`, and point the desktop entry at the installed executable. The command requests a normal window close on Hyprland, waits for Photo Lab to exit, and reopens the installed build. If the app has an unresolved save prompt, deployment stops before replacing the build. When the installed build can upgrade the live catalog schema, the command saves and verifies a SQLite snapshot before installation. An older build is rejected if the catalog already uses a newer schema. At the end it prints the deployed commit and catalog schema.
+
+Before building, the command reads the installed build's commit with `photolab --version --json` and refuses to replace it when:
+
+- the installed commit is not contained in the commit being deployed, so the install would go back to an older or diverged build, or this repository does not have the installed commit;
+- the installed commit is on `origin/main` but the commit being deployed is not. The command fetches `origin/main` first and uses the last fetched copy when offline.
+
+An installed build that does not report a commit predates this check and is treated as older. Pass `--allow-older` to replace a newer build on purpose, for example to try a feature branch.
+
+```sh
+bin/deploy-local
+bin/deploy-local --no-reopen
+bin/deploy-local --stage /tmp/photolab-stage
+bin/deploy-local --allow-older
+```
+
+Deployment uses Python 3 with SQLite support. The Hyprland restart uses `hyprctl` and the user systemd session. Staging writes only to the supplied installation prefix and leaves the live app and catalog alone; the commit check applies to the staged executable.
 
 ## Hand off to a fresh reviewer
 
@@ -51,6 +78,12 @@ Open a new conversation in the Photo Lab workspace and provide the issue link, P
 Record the review on the PR or in the handoff. If changes are requested, fix them, push, and repeat testing and fresh review for the updated commit. If the PR head or base changes before the merge request, review the current diff again.
 
 ## Merge the reviewed PR
+
+Use `bin/pr-status [PR_NUMBER]` to see the issue references, PR head, live base, CI results, and merge state from GitHub. It also shows the latest exact-SHA approval in the PR comments when it recognizes this format.
+
+> Fresh review approved head `REVIEWED_HEAD_SHA` against live base `REVIEWED_BASE_SHA`.
+
+For a review recorded elsewhere, pass the two full SHAs with `bin/pr-status PR_NUMBER REVIEWED_HEAD_SHA REVIEWED_BASE_SHA`. The status command only reads GitHub. Use `bin/finish-pr` for the actual merge check.
 
 Run this after local verification, a Ready verdict, and resolution of any material verification gaps. Use the full SHAs from the independent review.
 

@@ -252,6 +252,10 @@ QString migrate(QSqlDatabase &database) {
 }
 }
 
+int catalogSchemaVersion() {
+    return schemaVersion;
+}
+
 CatalogContents loadCatalog(const QString &path) {
     CatalogContents result;
     if (!QDir().mkpath(QFileInfo(path).absolutePath())) {
