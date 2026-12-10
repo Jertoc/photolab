@@ -28,8 +28,11 @@ backup: busyChanged catalogAvailabilityChanged catalogChanged busyChanged catalo
 edit-after-backup: catalogAvailabilityChanged detailChanged changed catalogAvailabilityChanged catalogChanged catalogAvailabilityChanged | saved: catalogChanged catalogAvailabilityChanged
 restore: busyChanged catalogAvailabilityChanged catalogChanged compareChanged albumsChanged photoCullingChanged(-1) detailChanged changed catalogRestored busyChanged catalogAvailabilityChanged catalogChanged statusChanged(8) detailChanged changed
 missing: detailChanged changed catalogAvailabilityChanged catalogChanged detailChanged changed | saved: catalogChanged catalogAvailabilityChanged
+retry-missing: detailChanged changed detailChanged changed
 relink: busyChanged catalogAvailabilityChanged catalogChanged detailChanged changed busyChanged catalogAvailabilityChanged catalogChanged statusChanged(10)
 export: busyChanged catalogAvailabilityChanged statusChanged(4) busyChanged catalogAvailabilityChanged changed
+changed-source: detailChanged changed catalogAvailabilityChanged catalogChanged detailChanged changed | saved: catalogChanged catalogAvailabilityChanged
+accept-changed: busyChanged catalogAvailabilityChanged catalogChanged detailChanged changed busyChanged catalogAvailabilityChanged catalogChanged statusChanged(13)
 import-destination: importDestinationSelected(copies)
 copy-import-invalid: statusChanged(9) statusChanged(11)
 copy-import: busyChanged catalogAvailabilityChanged copyImportChanged detailChanged changed catalogAvailabilityChanged catalogChanged statusChanged(0) importDuplicatesSkipped(1) copyImportFinished(1,0,false) busyChanged catalogAvailabilityChanged copyImportChanged | saved: catalogChanged catalogAvailabilityChanged
