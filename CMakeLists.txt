@@ -88,16 +88,19 @@ foreach(area imaging catalog editor backend_signal cli ui)
   set_tests_properties(${name} PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)
 endforeach()
 target_link_libraries(photolab_cli_tests PRIVATE photolab_metadata_fixtures)
+target_link_libraries(photolab_catalog_tests PRIVATE photolab_metadata_fixtures)
 # The metadata library needs neither the editor nor the UI.
 add_executable(photolab_metadata_tests tests/metadata_tests.cpp)
 target_link_libraries(photolab_metadata_tests PRIVATE photolab_metadata photolab_metadata_fixtures Qt6::Concurrent Qt6::Test)
 add_test(NAME photolab_metadata_tests COMMAND photolab_metadata_tests)
 set_tests_properties(photolab_metadata_tests PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)
 
-# bin/deploy-local's guard against installing an older build.
+# bin/deploy-local's guard against installing an older build, and its snapshot of an
+# older catalog before an upgrade (checked against this build's schema).
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 add_test(NAME deploy_local_tests
          COMMAND Python3::Interpreter -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/deploy_local_tests.py)
+set_tests_properties(deploy_local_tests PROPERTIES ENVIRONMENT "PHOTOLAB_EXECUTABLE=$<TARGET_FILE:photolab>")
 # bin/pr-status's reading of review comments, from JSON fixtures.
 add_test(NAME pr_status_tests
          COMMAND Python3::Interpreter -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/pr_status_tests.py)

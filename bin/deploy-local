@@ -55,7 +55,19 @@ def close_windows():
         time.sleep(0.25)
 
 
+def catalog_version(executable):
+    """Return the catalog schema a Photo Lab executable reads and writes."""
+    return int(subprocess.check_output(
+        [str(executable), "catalog-version"], text=True, timeout=30,
+        env={**os.environ, "QT_QPA_PLATFORM": "offscreen"},
+    ).strip())
+
+
 def backup_catalog(catalog, target_version):
+    """Snapshot a catalog older than target_version beside it, as pre-v<target>-*.sqlite3.
+
+    Returns the snapshot's path, or None when there is no catalog or it is already current.
+    """
     if not catalog.exists():
         return None
     with closing(sqlite3.connect(catalog.as_uri() + "?mode=ro", uri=True)) as source:
@@ -230,7 +242,7 @@ def main():
         staged = Path(build_prefix)
         run("cmake", "--install", str(ROOT / "build"), "--prefix", build_prefix)
         binary = staged / "bin/photolab"
-        version = int(output(str(binary), "catalog-version"))
+        version = catalog_version(binary)
         built = (build_identity(binary) or {}).get("commit", "unknown")
         if not commit.startswith(built.removesuffix("-dirty")) or built == "unknown":
             raise RuntimeError(f"The build reports commit {built}, not {commit[:12]}. Rebuild and try again.")

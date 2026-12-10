@@ -109,6 +109,18 @@ QJsonObject metadataJson(const SourceMetadata &metadata, bool includeLocation) {
     return object;
 }
 
+// Exposure time as photographers write it: "1/250 s" when the time is within 1% of a
+// whole-number fraction of a second, otherwise decimal seconds ("0.6 s", "2 s").
+QString exposureText(double seconds) {
+    if (seconds < 1) {
+        const double reciprocal = 1 / seconds;
+        const double nearest = std::round(reciprocal);
+        if (nearest >= 2 && std::abs(reciprocal - nearest) <= 0.01 * reciprocal)
+            return QString("1/%1 s").arg(qint64(nearest));
+    }
+    return QString::number(seconds, 'g', 4) + " s";
+}
+
 QString utcOffset(int minutes) {
     return QString::asprintf("%c%02d:%02d", minutes < 0 ? '-' : '+', std::abs(minutes) / 60, std::abs(minutes) % 60);
 }
@@ -129,10 +141,8 @@ QString metadataText(const SourceMetadata &metadata, bool includeLocation) {
         exposure << QString::number(*metadata.focalLengthMm, 'g', 4) + " mm";
     if (metadata.fNumber)
         exposure << "f/" + QString::number(*metadata.fNumber, 'g', 3);
-    if (metadata.exposureSeconds) {
-        const double seconds = *metadata.exposureSeconds;
-        exposure << (seconds < 1 ? QString("1/%1 s").arg(qRound(1 / seconds)) : QString::number(seconds, 'g', 4) + " s");
-    }
+    if (metadata.exposureSeconds)
+        exposure << exposureText(*metadata.exposureSeconds);
     if (metadata.iso)
         exposure << QString("ISO %1").arg(*metadata.iso);
     if (!exposure.isEmpty())
