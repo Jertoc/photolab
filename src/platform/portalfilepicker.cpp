@@ -120,6 +120,15 @@ void PortalFilePicker::openPhotos() {
     requestFile(QStringLiteral("OpenFile"), tr("Import photos"), options, Action::Open);
 }
 
+void PortalFilePicker::openImportDestination() {
+    QVariantMap options;
+    options.insert(QStringLiteral("modal"), true);
+    options.insert(QStringLiteral("directory"), true);
+    options.insert(QStringLiteral("current_folder"), portalPathBytes(openFolder()));
+    requestFile(QStringLiteral("OpenFile"), tr("Choose a destination folder"), options,
+                Action::ImportDestination);
+}
+
 void PortalFilePicker::exportPhoto(const QUrl &suggestedUrl) {
     const QFileInfo target(suggestedUrl.toLocalFile());
 
@@ -258,6 +267,8 @@ void PortalFilePicker::handleResponse(uint response, const QVariantMap &results)
         for (const QString &uri : uris)
             urls.append(QUrl(uri));
         emit openSelected(urls);
+    } else if (action == Action::ImportDestination) {
+        emit importDestinationSelected(QUrl(uris.first()));
     } else if (action == Action::Export) {
         emit exportSelected(QUrl(uris.first()));
     } else if (action == Action::CatalogBackup) {

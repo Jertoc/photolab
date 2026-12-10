@@ -15,6 +15,7 @@ public:
     ~PortalFilePicker() override;
 
     void openPhotos() override;
+    void openImportDestination() override;
     void exportPhoto(const QUrl &suggestedUrl) override;
     void saveCatalogBackup(const QUrl &suggestedUrl) override;
     void openCatalogBackup() override;
@@ -26,6 +27,7 @@ private:
     enum class Action {
         None,
         Open,
+        ImportDestination,
         Export,
         CatalogBackup,
         CatalogRestore
