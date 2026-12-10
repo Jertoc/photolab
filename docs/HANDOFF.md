@@ -92,6 +92,10 @@ Slice 7 is split in two PRs for review. Slice 7a, on `feature/9-sidecar-write` f
 - Case-duplicate `dc:subject` items are rewritten.
 - A temp file is left behind after a crash.
 - `syncFolder` errors are ignored.
+- A creator name containing "; " is split into two names on write.
+- A rewrite drops the file's XML comments, its `xpacket` wrapper, and `x:xmptk`.
+
+The re-review of head `9fc880f` asked for three more changes, made in a further commit. Well-formed XML that isn't shaped like XMP, which Exiv2 decodes as empty XMP without an error, is now refused by `readSidecar` and `mergeSidecar`: import reports it unreadable, and write and overwrite refuse it as malformed and leave it unchanged. Running as root, a sidecar with no write bits is refused. A replacement keeps only the `0777` permission bits.
 
 **Open question:** removing a keyword rewrites `dc:subject` but leaves `lr:hierarchicalSubject` as it was, so Lightroom may bring the keyword back from the hierarchy. **Next:** slice 7b, embedding metadata on export ("Include metadata" on by default, Orientation 1, GPS only with "Include location"), after 7a merges.
 

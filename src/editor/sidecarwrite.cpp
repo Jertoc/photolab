@@ -107,10 +107,11 @@ SidecarWrite writeSidecarFile(const QString &photoPath, const PhotoMetadata &met
         if (entry.st_size > MetadataLimits::maxSidecarBytes)
             return finished(result, SidecarWrite::Refused, QStringLiteral("tooLarge"));
         // A rename replaces a file whatever its mode, so a sidecar the user can't write, for example
-        // one locked with mode 0444, is refused here. The owner's write bit is checked too, since
-        // access() lets root write anything.
+        // one locked with mode 0444, is refused here. access() lets root write anything, so the mode
+        // bits are checked too: the owner's for the user's own file, and for root, any write bit.
         const bool ownWithoutWriteBit = entry.st_uid == ::geteuid() && !(entry.st_mode & S_IWUSR);
-        if (ownWithoutWriteBit || ::access(encodedTarget.constData(), W_OK) != 0)
+        const bool rootWithoutWriteBits = ::geteuid() == 0 && !(entry.st_mode & (S_IWUSR | S_IWGRP | S_IWOTH));
+        if (ownWithoutWriteBit || rootWithoutWriteBits || ::access(encodedTarget.constData(), W_OK) != 0)
             return finished(result, SidecarWrite::Refused, QStringLiteral("readOnlyFile"));
         const SidecarRead read = readSidecar(target, &existing);
         if (read.sha256.isEmpty())
@@ -127,7 +128,7 @@ SidecarWrite writeSidecarFile(const QString &photoPath, const PhotoMetadata &met
             return finished(result, SidecarWrite::Conflict);
         }
         existingHash = read.sha256;
-        mode = entry.st_mode & 07777;
+        mode = entry.st_mode & 0777;
     }
 
     SidecarFields fields;
@@ -146,7 +147,8 @@ SidecarWrite writeSidecarFile(const QString &photoPath, const PhotoMetadata &met
     if (!staged.open())
         return finished(result, SidecarWrite::Failed, staged.errorString());
     struct stat written {};
-    // The replacement keeps the sidecar's mode; a new sidecar gets the mode a new file normally gets.
+    // The replacement keeps the sidecar's permission bits, never setuid, setgid, or sticky; a new
+    // sidecar gets the mode a new file normally gets.
     // Each step reports its own error, captured before anything else can change errno.
     if (::fchmod(staged.handle(), mode) != 0)
         return finished(result, SidecarWrite::Failed, errorText(errno));

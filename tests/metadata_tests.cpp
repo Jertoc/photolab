@@ -631,6 +631,74 @@ private slots:
         QVERIFY(!mergeSidecar("just some text", fields).ok);
     }
 
+    void refusesWellFormedXmlThatIsNotXmp() {
+        // Exiv2 decodes these as empty XMP without an error; they are some other app's files, so they
+        // read as malformed and are never merged into.
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QList<QByteArray> others{
+            "<?xml version=\"1.0\"?><foo>bar</foo>",
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?><settings><preset name=\"x\">important</preset></settings>",
+            "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><settings>important</settings></x:xmpmeta>",
+            "<?xml version=\"1.0\"?><x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><notes>keep</notes>"
+            "<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"/></x:xmpmeta>",
+            // The right local names in the wrong namespaces.
+            "<x:xmpmeta xmlns:x=\"urn:other\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"/></x:xmpmeta>",
+            "<rdf:RDF xmlns:rdf=\"urn:other\"/>",
+            // A DTD, which could declare entities, is refused before anything is decoded.
+            "<?xml version=\"1.0\"?><!DOCTYPE x:xmpmeta [<!ENTITY e \"x\">]><x:xmpmeta xmlns:x=\"adobe:ns:meta/\">"
+            "<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"/></x:xmpmeta>",
+        };
+        SidecarFields fields;
+        fields.title = "Photo Lab";
+        for (int i = 0; i < others.size(); ++i) {
+            const QString path = dir.filePath(QString("other-%1.xmp").arg(i));
+            QFile file(path);
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            file.write(others[i]);
+            file.close();
+            const auto read = readSidecar(path);
+            QVERIFY2(!read.readOk, others[i].constData());
+            QCOMPARE(read.error, QString("The sidecar is not well-formed XMP."));
+            QCOMPARE(read.sha256.size(), 64);
+            QVERIFY2(!mergeSidecar(others[i], fields).ok, others[i].constData());
+        }
+
+        // The layouts real apps write still read: a bare rdf:RDF, x:xmpmeta with an xpacket wrapper
+        // and comments (Lightroom, Capture One), and darktable's declaration before x:xmpmeta.
+        const QList<QByteArray> xmp{
+            "<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"><rdf:Description rdf:about=\"\" "
+            "xmlns:dc=\"http://purl.org/dc/elements/1.1/\"><dc:subject><rdf:Bag><rdf:li>Sea</rdf:li></rdf:Bag>"
+            "</dc:subject></rdf:Description></rdf:RDF>",
+            "<?xpacket begin=\"\xEF\xBB\xBF\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n<!-- written by an app -->\n"
+            "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\" x:xmptk=\"Adobe XMP Core 7.0\">\n <!-- a comment -->\n"
+            " <rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"><rdf:Description rdf:about=\"\" "
+            "xmlns:dc=\"http://purl.org/dc/elements/1.1/\"><dc:subject><rdf:Bag><rdf:li>Sea</rdf:li></rdf:Bag>"
+            "</dc:subject></rdf:Description></rdf:RDF>\n</x:xmpmeta>\n<?xpacket end=\"w\"?>\n",
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<x:xmpmeta xmlns:x=\"adobe:ns:meta/\" x:xmptk=\"XMP Core 4.4.0-Exiv2\">\n"
+            " <rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"><rdf:Description rdf:about=\"\" "
+            "xmlns:dc=\"http://purl.org/dc/elements/1.1/\"><dc:subject><rdf:Bag><rdf:li>Sea</rdf:li></rdf:Bag>"
+            "</dc:subject></rdf:Description></rdf:RDF>\n</x:xmpmeta>\n",
+        };
+        for (int i = 0; i < xmp.size(); ++i) {
+            const QString path = dir.filePath(QString("xmp-%1.xmp").arg(i));
+            QFile file(path);
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            file.write(xmp[i]);
+            file.close();
+            const auto read = readSidecar(path);
+            QVERIFY2(read.readOk, qPrintable(QString::number(i) + ": " + read.error));
+            QCOMPARE(read.keywords, QStringList{"Sea"});
+            QVERIFY2(mergeSidecar(xmp[i], fields).ok, qPrintable(QString::number(i)));
+        }
+        // Exiv2's own encoding, which the test sidecars and Photo Lab's writes use, reads too.
+        QCOMPARE(writeSidecar(dir.filePath("exiv2.xmp"), {{"Xmp.dc.subject", "Sea"}}), QString());
+        QVERIFY(readSidecar(dir.filePath("exiv2.xmp")).readOk);
+        const auto merged = mergeSidecar({}, fields);
+        QVERIFY(merged.ok);
+        QVERIFY(mergeSidecar(merged.bytes, fields).ok);
+    }
+
     void readSidecarReturnsTheBytesItHashed() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
