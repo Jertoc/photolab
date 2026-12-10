@@ -103,6 +103,7 @@
   "Catalog": "الكتالوج",
   "Catalog backup saved.": "حُفظت نسخة الكتالوج الاحتياطية.",
   "Catalog operation failed. %1": "فشلت عملية الكتالوج. %1",
+  "A copy of the catalog from before the restore is in %1.": "توجد نسخة من الكتالوج من قبل الاستعادة في %1.",
   "Catalog restored.": "استُعيد الكتالوج.",
   "Catalog restored. The previous catalog is in the recovery folder.": "استُعيد الكتالوج. الكتالوج السابق في مجلد الاسترداد.",
   "Choose a .sqlite3 or .sqlite file for the catalog backup.": "اختر ملفًا بامتداد .sqlite3 أو .sqlite للنسخة الاحتياطية.",

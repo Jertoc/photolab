@@ -40,6 +40,10 @@ struct LibraryFilter {
         return minimumRating >= 0 && minimumRating <= 5 && flag >= -1 && flag <= 2 &&
                label >= -1 && label <= 5 && order >= LibraryOrder && order <= RatingDescending;
     }
+    // Whether the filter excludes any photo. The order alone is not a condition.
+    bool hasConditions() const {
+        return !search.trimmed().isEmpty() || minimumRating > 0 || flag != 2 || label != -1;
+    }
 };
 
 struct CatalogAlbum {
