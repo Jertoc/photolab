@@ -2542,12 +2542,13 @@ private slots:
         QCOMPARE(f.shown("IMG_0001.png").value("sidecar").toString(), QString("written"));
         QCOMPARE(f.shown("IMG_0001.png").value("sidecarName").toString(), QString("IMG_0001.xmp"));
 
-        // Writing again replaces Photo Lab's own file without a conflict, and keeps its mode.
+        // Writing again replaces Photo Lab's own file without a conflict, and keeps its permission
+        // bits, but never a setuid bit.
         const auto mode = [&] {
             struct stat status {};
             return ::lstat(QFile::encodeName(sidecar).constData(), &status) == 0 ? int(status.st_mode & 07777) : -1;
         };
-        QCOMPARE(::chmod(QFile::encodeName(sidecar).constData(), 0640), 0);
+        QCOMPARE(::chmod(QFile::encodeName(sidecar).constData(), 04640), 0);
         QCOMPARE(f.metadata.setField("title", "Harbour at dawn", key), QString());
         QCOMPARE(f.metadata.writeSidecar(key), QString());
         QVERIFY(f.settle());
@@ -2754,6 +2755,42 @@ private slots:
         QCOMPARE(f.metadata.loadSidecar(f.key("IMG_0003.png")), QString("unreadable"));
         QCOMPARE(f.metadata.loadSidecar(f.key("IMG_0008.png")), QString("none"));
         QCOMPARE(folderSnapshot(f.shoot()), before);
+    }
+
+    void otherAppsXmlBesideAPhotoIsUnreadableAndNeverReplaced() {
+        // Well-formed XML that isn't XMP, such as another app's settings saved under the sidecar's name:
+        // import reports it unreadable and records no stamp, and write and overwrite refuse it, leaving
+        // it byte for byte as it was.
+        SidecarFixture f;
+        QVERIFY(f.start());
+        const QList<QByteArray> others{
+            "<?xml version=\"1.0\"?><foo>bar</foo>",
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?><settings><preset name=\"x\">important</preset></settings>",
+            "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><settings>important</settings></x:xmpmeta>",
+        };
+        QStringList paths;
+        for (int i = 0; i < others.size(); ++i) {
+            paths << f.photo(QString("IMG_000%1.png").arg(i + 1));
+            QVERIFY(SidecarFixture::writeBytes(f.shoot(QString("IMG_000%1.xmp").arg(i + 1)), others[i]));
+        }
+        const auto before = folderSnapshot(f.shoot());
+        QVERIFY(f.importPaths(paths));
+        QCOMPARE(f.notes, QStringList{"unreadable 3 differing 0"});
+        for (int i = 0; i < others.size(); ++i) {
+            const QString name = QString("IMG_000%1.png").arg(i + 1);
+            QCOMPARE(f.shown(name).value("sidecar").toString(), QString("unreadable"));
+            QCOMPARE(f.library.photo(f.row(name)).metadata, PhotoMetadata{});
+            QCOMPARE(f.metadata.setField("title", "Photo Lab", f.key(name)), QString());
+            QCOMPARE(f.metadata.writeSidecar(f.key(name)), QString("malformed"));
+            QCOMPARE(f.metadata.overwriteSidecar(f.key(name)), QString("malformed"));
+            // Even with its hash recorded, as if it had once been read.
+            f.library.photo(f.row(name)).metadata.sidecarSha256 = sha256Of(f.shoot(QString("IMG_000%1.xmp").arg(i + 1)));
+            QCOMPARE(f.metadata.writeSidecar(f.key(name)), QString("malformed"));
+            QCOMPARE(f.metadata.loadSidecar(f.key(name)), QString("unreadable"));
+        }
+        QVERIFY(f.settle());
+        QCOMPARE(folderSnapshot(f.shoot()), before);
+        QVERIFY(stagedLeftovers(f.shoot()).isEmpty());
     }
 
     void metadataControllerReadsAMissingSourceOnceAndAgainForANewFingerprint() {

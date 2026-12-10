@@ -10,6 +10,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QTime>
+#include <QXmlStreamReader>
 
 #include <algorithm>
 #include <cerrno>
@@ -356,6 +357,44 @@ bool isKeyword(const QString &name) {
     return std::none_of(name.cbegin(), name.cend(), [](QChar c) { return c.category() == QChar::Other_Control; });
 }
 
+// Whether bytes are shaped like an XMP packet: past the prolog (the XML declaration, processing
+// instructions such as xpacket, comments, and whitespace), the document element is rdf:RDF, or
+// x:xmpmeta whose first element is rdf:RDF. Exiv2 decodes other well-formed XML, such as an app's
+// settings file, as empty XMP without an error, which would let a write replace that file. A DTD is
+// refused, so no entity is ever declared. Only the start is read; Exiv2 parses the whole packet.
+bool isXmpDocument(const QByteArray &bytes) {
+    static const QString rdf = QStringLiteral("http://www.w3.org/1999/02/22-rdf-syntax-ns#");
+    static const QString meta = QStringLiteral("adobe:ns:meta/");
+    QXmlStreamReader xml(bytes);
+    // The next element at this level, skipping what may come before it; false at anything else.
+    const auto nextElement = [&xml] {
+        while (!xml.atEnd()) {
+            switch (xml.readNext()) {
+            case QXmlStreamReader::StartDocument:
+            case QXmlStreamReader::Comment:
+            case QXmlStreamReader::ProcessingInstruction:
+                continue;
+            case QXmlStreamReader::Characters:
+                if (xml.isWhitespace())
+                    continue;
+                return false;
+            case QXmlStreamReader::StartElement:
+                return true;
+            default:
+                return false;
+            }
+        }
+        return false;
+    };
+    if (!nextElement())
+        return false;
+    if (xml.namespaceUri() == rdf && xml.name() == QLatin1String("RDF"))
+        return true;
+    if (xml.namespaceUri() != meta || xml.name() != QLatin1String("xmpmeta") || !nextElement())
+        return false;
+    return xml.namespaceUri() == rdf && xml.name() == QLatin1String("RDF");
+}
+
 void readSidecarFields(const Exiv2::XmpData &xmp, SidecarRead &result) {
     attempt([&] { result.title = oneLine(langAltText(xmp, "Xmp.dc.title"), MetadataLimits::maxLineLength); });
     attempt([&] { result.caption = captionText(langAltText(xmp, "Xmp.dc.description")); });
@@ -543,7 +582,7 @@ SidecarRead readSidecar(const QString &path, QByteArray *bytesRead) {
     try {
         ensureExiv2Initialized();
         Exiv2::XmpData xmp;
-        if (bytes.trimmed().isEmpty() || Exiv2::XmpParser::decode(xmp, bytes.toStdString()) != 0) {
+        if (bytes.trimmed().isEmpty() || !isXmpDocument(bytes) || Exiv2::XmpParser::decode(xmp, bytes.toStdString()) != 0) {
             result.error = QStringLiteral("The sidecar is not well-formed XMP.");
         } else {
             result.readOk = true;
@@ -668,7 +707,7 @@ SidecarMerge mergeSidecar(const QByteArray &existing, const SidecarFields &field
         ensureExiv2Initialized();
         Exiv2::XmpData xmp;
         if (!existing.isEmpty() &&
-            (existing.trimmed().isEmpty() || Exiv2::XmpParser::decode(xmp, existing.toStdString()) != 0)) {
+            (existing.trimmed().isEmpty() || !isXmpDocument(existing) || Exiv2::XmpParser::decode(xmp, existing.toStdString()) != 0)) {
             result.error = QStringLiteral("The sidecar is not well-formed XMP.");
             return result;
         }
