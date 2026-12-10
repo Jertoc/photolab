@@ -412,6 +412,9 @@ void Backend::acceptChangedSource() {
             selected.missing = false;
             selected.changed = false;
             m_originalPreview = result.preview;
+            // Replace a thumbnail already on screen with the accepted file's.
+            if (m_thumbnailDemand.contains(selected.path))
+                cacheThumbnail(selected.path, resizedPreview(result.preview, thumbnailBounds));
             watchSelectedSource();
             refresh();
         }
