@@ -45,6 +45,7 @@ public:
 
     void selectAlbum(const QString &id);
     void createAlbum(const QString &name);
+    // Saves the current library filter as a smart collection. Refuses a filter without conditions.
     void createSmartCollection(const QString &name);
     bool canCreateStack(const QStringList &paths) const;
     // Returns the cover's path, or an empty string when no stack was made.

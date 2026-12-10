@@ -777,6 +777,14 @@ private slots:
         f.library.setCulling(1, {4, 0, 0});
         f.collections.selectAlbum({});
         QCOMPARE(f.visible(), (QStringList{f.a, f.b, f.c}));
+        // A rule without conditions is refused; a sort order alone is not a condition.
+        const int albumCount = f.collections.albums().size();
+        f.events.clear();
+        f.collections.createSmartCollection("Everything");
+        f.library.libraryModel().setLibraryFilter("  ", 0, 2, -1, LibraryFilter::NameAscending);
+        f.collections.createSmartCollection("Sorted");
+        QVERIFY(f.events.isEmpty());
+        QCOMPARE(f.collections.albums().size(), albumCount);
         f.library.libraryModel().setLibraryFilter({}, 3, 2, -1, LibraryFilter::LibraryOrder);
         f.collections.createSmartCollection("Rated");
         f.library.libraryModel().setLibraryFilter({}, 0, 2, -1, LibraryFilter::LibraryOrder);

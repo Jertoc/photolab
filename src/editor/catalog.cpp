@@ -26,11 +26,16 @@ enum class OpenMode { Create, Existing, ReadOnly };
 
 class Connection {
 public:
-    Connection(const QString &path, OpenMode mode) : name(QUuid::createUuid().toString()),
+    // busyTimeout, in milliseconds, replaces the driver's default wait for other clients' locks.
+    Connection(const QString &path, OpenMode mode, int busyTimeout = -1) : name(QUuid::createUuid().toString()),
         database(QSqlDatabase::addDatabase("QSQLITE", name)) {
         database.setDatabaseName(path);
+        QStringList options;
         if (mode == OpenMode::ReadOnly)
-            database.setConnectOptions(QStringLiteral("QSQLITE_OPEN_READONLY"));
+            options.append(QStringLiteral("QSQLITE_OPEN_READONLY"));
+        if (busyTimeout >= 0)
+            options.append(QStringLiteral("QSQLITE_BUSY_TIMEOUT=%1").arg(busyTimeout));
+        database.setConnectOptions(options.join(';'));
         if (mode != OpenMode::Create && !QFileInfo::exists(path)) {
             error = QStringLiteral("The catalog file is missing.");
             return;
@@ -448,11 +453,8 @@ QString relinkCatalogPhoto(const QString &catalog, const QString &id,
 }
 
 namespace {
-QString makeSnapshot(const QString &source, const QString &destination) {
-    Connection connection(source, OpenMode::ReadOnly);
-    if (!connection.error.isEmpty())
-        return connection.error;
-    QSqlQuery query(connection.database);
+QString makeSnapshot(QSqlDatabase &database, const QString &destination) {
+    QSqlQuery query(database);
     if (!query.exec("PRAGMA application_id") || !query.next())
         return query.lastError().text();
     if (query.value(0).toInt() != applicationId)
@@ -471,6 +473,13 @@ QString makeSnapshot(const QString &source, const QString &destination) {
     if (!query.exec())
         return query.lastError().text();
     return {};
+}
+
+QString makeSnapshot(const QString &source, const QString &destination) {
+    Connection connection(source, OpenMode::ReadOnly);
+    if (!connection.error.isEmpty())
+        return connection.error;
+    return makeSnapshot(connection.database, destination);
 }
 
 QStringList journalSuffixes(const QString &path) {
@@ -692,14 +701,35 @@ CatalogRestore restoreCatalog(const QString &path, const QString &source, bool c
             return result;
         }
 
+        // Other SQLite clients keep the replaced file open, so a transaction of theirs that
+        // straddled the swap would be lost or leave a journal beside the restored catalog. Hold an
+        // exclusive lock from the recovery copy until the swap, and refuse while anyone else has
+        // the catalog open in a transaction. Connections in this process are locked out as well.
+        Connection guard(path, OpenMode::Existing, 500);
+        result.error = guard.error;
+        QSqlQuery lock(guard.database);
+        if (result.error.isEmpty() && (!lock.exec("PRAGMA locking_mode = EXCLUSIVE") ||
+                                       !lock.exec("BEGIN EXCLUSIVE") || !lock.exec("COMMIT")))
+            result.error = QStringLiteral(
+                "Another program is using the active catalog. Close other database tools and try again.");
+        if (result.error.isEmpty() && !journalSuffixes(path).isEmpty())
+            result.error = journalError;
+        if (!result.error.isEmpty())
+            return result;
+
+        const auto snapshot = staging.filePath("previous.sqlite3");
         const QString previous = recovery.filePath("catalog.sqlite3");
-        result.error = backupCatalog(path, previous);
+        result.error = makeSnapshot(guard.database, snapshot);
+        if (result.error.isEmpty())
+            result.error = copyAtomically(snapshot, previous, Destination::StandaloneCatalog);
         if (!result.error.isEmpty())
             return result;
         recovery.setAutoRemove(false);
         result.recoveryPath = previous;
+        result.error = !journalSuffixes(path).isEmpty()
+            ? journalError : copyAtomically(replacement, path, Destination::StandaloneCatalog);
+        return result;
     }
-    result.error = !journalSuffixes(path).isEmpty()
-        ? journalError : copyAtomically(replacement, path, Destination::StandaloneCatalog);
+    result.error = copyAtomically(replacement, path, Destination::StandaloneCatalog);
     return result;
 }
