@@ -1,0 +1,279 @@
+// Guards the order of Backend's signals across a scripted session, so splitting Backend into parts
+// (issue #85) can't silently reorder what QML observes.
+//
+// Every Backend signal is recorded with its arguments, step by step, and compared with
+// fixtures/backend_signals.txt, which was captured from the code before the split. Each step waits until
+// the backend is idle. A catalog save finishes on a worker, so its closing `catalogChanged` and
+// `catalogAvailabilityChanged` are moved to the end of the step as `saved:`; each step queues at most one
+// save, so that is the only interleaving left to chance.
+//
+// To update the fixture after an intended change: PHOTOLAB_UPDATE_SIGNAL_FIXTURE=1 build/photolab_backend_signal_tests
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QMetaMethod>
+#include <QQuickStyle>
+#include <QScopeGuard>
+#include <QSignalSpy>
+#include <QTemporaryDir>
+#include <QtTest>
+#include <memory>
+#include <vector>
+
+#include "editor/backend.h"
+#include "editor/fingerprintcache.h"
+
+class SignalRecorder : public QObject {
+    Q_OBJECT
+public:
+    explicit SignalRecorder(Backend &backend) : m_backend(backend) {
+        const QMetaObject &meta = Backend::staticMetaObject;
+        const QMetaMethod record = metaObject()->method(metaObject()->indexOfSlot("record()"));
+        for (int i = meta.methodOffset(); i < meta.methodCount(); ++i) {
+            const QMetaMethod signal = meta.method(i);
+            if (signal.methodType() != QMetaMethod::Signal)
+                continue;
+            // The spy connects first, so its arguments are ready when record() runs.
+            m_spies[i] = std::make_shared<QSignalSpy>(&backend, signal);
+            connect(&backend, signal, this, record);
+            m_signals.append(QString::fromLatin1(signal.name()));
+        }
+    }
+
+    QStringList signalNames() const { return m_signals; }
+
+    // The step's signals in order, with save completions moved to the end.
+    QString take() {
+        QString line = m_events.join(' ');
+        if (!m_saved.isEmpty())
+            line += (line.isEmpty() ? "" : " ") + QStringLiteral("| saved: ") + m_saved.join(' ');
+        m_events.clear();
+        m_saved.clear();
+        return line;
+    }
+
+public slots:
+    void record() {
+        const int index = senderSignalIndex();
+        const QMetaMethod signal = Backend::staticMetaObject.method(index);
+        auto &spy = *m_spies.value(index);
+        QString event = QString::fromLatin1(signal.name());
+        QStringList arguments;
+        for (const auto &argument : spy.takeLast())
+            arguments.append(describe(argument));
+        if (!arguments.isEmpty())
+            event += '(' + arguments.join(',') + ')';
+        const bool saving = m_backend.catalogSaving();
+        // Only a finished save turns catalogSaving off; it then emits catalogAvailabilityChanged next.
+        const bool saveDone = (event == "catalogChanged" && m_wasSaving && !saving) ||
+                              (event == "catalogAvailabilityChanged" && m_afterSaveDone);
+        m_afterSaveDone = event == "catalogChanged" && saveDone;
+        m_wasSaving = saving;
+        (saveDone ? m_saved : m_events).append(event);
+    }
+
+private:
+    static QString describe(const QVariant &value) {
+        if (value.metaType() == QMetaType::fromType<QString>())
+            return QFileInfo(value.toString()).fileName();
+        if (value.metaType() == QMetaType::fromType<QUrl>())
+            return value.toUrl().fileName();
+        if (value.metaType() == QMetaType::fromType<QVariantList>())
+            return QString::number(value.toList().size());
+        if (value.metaType() == QMetaType::fromType<QList<QUrl>>())
+            return QString::number(value.value<QList<QUrl>>().size());
+        return value.toString();
+    }
+
+    Backend &m_backend;
+    QHash<int, std::shared_ptr<QSignalSpy>> m_spies;
+    QStringList m_signals;
+    QStringList m_events;
+    QStringList m_saved;
+    bool m_wasSaving = false;
+    bool m_afterSaveDone = false;
+};
+
+class BackendSignalTests : public QObject {
+    Q_OBJECT
+
+private slots:
+    void initTestCase() { QQuickStyle::setStyle("Material"); }
+
+    void recordsEverySignal() {
+        Backend backend;
+        SignalRecorder recorder(backend);
+        const QStringList expected{"changed", "photoCullingChanged", "albumsChanged", "compareChanged",
+                                   "detailChanged", "busyChanged", "thumbnailChanged", "catalogChanged",
+                                   "catalogAvailabilityChanged", "importDuplicatesSkipped",
+                                   "importDestinationSelected", "importFolderScanned", "copyImportChanged",
+                                   "copyImportFinished", "importSelectionReady", "catalogRestoreSelected",
+                                   "catalogRestored", "statusChanged", "pickerFailed"};
+        QCOMPARE(recorder.signalNames(), expected);
+    }
+
+    void keepsSignalOrderAcrossASession() {
+        // The scenario writes files and verifies them at once, so trust stamps without the settle window.
+        fingerprint_testing::setSettleSeconds(0);
+        const auto restore = qScopeGuard([] { fingerprint_testing::setSettleSeconds(2); });
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto catalog = dir.filePath("catalog.sqlite3");
+        const auto backup = dir.filePath("backup.sqlite3");
+        const QStringList colors{"cyan", "red", "green", "blue"};
+        QStringList paths;
+        for (const auto &color : colors) {
+            QImage image(40, 24, QImage::Format_RGB32);
+            image.fill(QColor::fromString(color));
+            paths.append(dir.filePath(color + ".png"));
+            QVERIFY(image.save(paths.last()));
+        }
+        const auto moved = dir.filePath("moved.png");
+        {
+            Backend setup;
+            setup.openCatalog(catalog, {QUrl::fromLocalFile(paths[0]), QUrl::fromLocalFile(paths[1]),
+                                        QUrl::fromLocalFile(paths[2])});
+            QTRY_VERIFY(setup.sourceReady() && !setup.busy() && !setup.catalogSaving());
+            QCOMPARE(setup.photoModel()->rowCount(), 3);
+        }
+
+        Backend backend;
+        SignalRecorder recorder(backend);
+        QStringList actual;
+        const auto idle = [&] { return !backend.busy() && !backend.catalogSaving() && !backend.catalogTransfer(); };
+        // Waits for the step's condition, lets late events arrive, and records the step.
+        const auto step = [&](const QString &name, const std::function<bool()> &done) {
+            if (!QTest::qWaitFor([&] { return done() && idle(); }, 10000))
+                return false;
+            QTest::qWait(30);
+            if (!done() || !idle())
+                return false;
+            actual.append(name + ": " + recorder.take());
+            return true;
+        };
+        const auto always = [] { return true; };
+
+        backend.openCatalog(catalog);
+        QVERIFY(step("open", [&] { return backend.sourceReady() && backend.selected() == 0; }));
+
+        backend.select(1);
+        QVERIFY(step("select", [&] { return backend.sourceReady() && backend.selected() == 1; }));
+
+        backend.adjust(Adjustments::Exposure, 10);
+        backend.adjust(Adjustments::Exposure, 20);
+        backend.adjust(Adjustments::Exposure, 30);
+        backend.finishAdjustment();
+        QVERIFY(step("drag", always));
+        QVERIFY(backend.canUndo());
+
+        backend.adjust(Adjustments::Vignette, -40);
+        backend.finishAdjustment();
+        QVERIFY(step("effect", always));
+
+        backend.undo();
+        QVERIFY(step("undo", always));
+        backend.redo();
+        QVERIFY(step("redo", always));
+        backend.rotate(true);
+        QVERIFY(step("rotate", always));
+        backend.applyCrop(QRectF(0.1, 0.1, 0.5, 0.5));
+        QVERIFY(step("crop", always));
+
+        backend.setDetailZoom(true, false);
+        QVERIFY(step("detail-on", [&] { return backend.detailReady(); }));
+        backend.setDetailZoom(false, false);
+        QVERIFY(step("detail-off", always));
+
+        backend.setComparePaths({paths[0], paths[1]});
+        QVERIFY(step("compare", [&] { return !backend.compareLoading(); }));
+
+        backend.requestThumbnail(paths[2]);
+        QVERIFY(step("thumbnail", [&] { return !backend.thumbnail(2).isNull(); }));
+        backend.requestThumbnail(paths[1]);
+        QVERIFY(step("thumbnail-selected", [&] { return !backend.thumbnail(1).isNull(); }));
+        backend.releaseThumbnail(paths[2]);
+        backend.releaseThumbnail(paths[1]);
+        QVERIFY(step("thumbnail-release", always));
+
+        backend.createAlbum("Trip");
+        QVERIFY(step("album-create", always));
+        const auto albums = backend.albums();
+        QString album;
+        for (const auto &entry : albums) {
+            if (entry.toMap().value("name") == "Trip")
+                album = entry.toMap().value("id").toString();
+        }
+        QVERIFY(!album.isEmpty());
+        backend.addPhotoToAlbum(album, 0);
+        QVERIFY(step("album-add", always));
+        backend.selectAlbum(album);
+        QVERIFY(step("album-select", always));
+        backend.removePhotoFromAlbum(album, 0);
+        QVERIFY(step("album-remove", always));
+        backend.selectAlbum({});
+        QVERIFY(step("album-leave", always));
+
+        QVERIFY(backend.canCreateStack({paths[0], paths[2]}));
+        QCOMPARE(backend.createStack({paths[2], paths[0]}), paths[0]);
+        QVERIFY(step("stack-create", always));
+        const QString stack = backend.photoStack(0).value("id").toString();
+        QVERIFY(!stack.isEmpty());
+        backend.toggleStack(stack);
+        QVERIFY(step("stack-toggle", always));
+        backend.unstack(stack);
+        QVERIFY(step("stack-unstack", always));
+
+        backend.setPhotoCulling(0, 3, 1, 2);
+        QVERIFY(step("culling", always));
+        backend.toggleQuickCollection(0);
+        QVERIFY(step("quick-collection", always));
+
+        backend.importPhotos({QUrl::fromLocalFile(paths[3])});
+        QVERIFY(step("import", [&] { return backend.photoModel()->rowCount() == 4 && backend.sourceReady(); }));
+        QCOMPARE(backend.selected(), 3);
+
+        backend.select(1);
+        QVERIFY(step("select-again", [&] { return backend.sourceReady() && backend.selected() == 1; }));
+
+        backend.createCatalogBackup(QUrl::fromLocalFile(backup));
+        QVERIFY(step("backup", always));
+        QVERIFY(QFileInfo::exists(backup));
+
+        backend.adjust(Adjustments::Contrast, 15);
+        backend.finishAdjustment();
+        QVERIFY(step("edit-after-backup", always));
+
+        backend.restoreCatalogBackup(QUrl::fromLocalFile(backup));
+        QVERIFY(step("restore", [&] { return backend.sourceReady(); }));
+        QVERIFY(backend.catalogTransferError().isEmpty());
+
+        QVERIFY(QFile::rename(paths[2], moved));
+        backend.select(2);
+        QVERIFY(step("missing", [&] { return backend.sourceMissing() && backend.selected() == 2; }));
+
+        backend.relinkOriginal(QUrl::fromLocalFile(moved));
+        QVERIFY(step("relink", [&] { return backend.sourceReady(); }));
+        QVERIFY(backend.catalogTransferError().isEmpty());
+
+        backend.exportPhoto(QUrl::fromLocalFile(dir.filePath("export.png")));
+        QVERIFY(step("export", always));
+        QVERIFY(QFileInfo::exists(dir.filePath("export.png")));
+
+        const QString fixture = QFINDTESTDATA("fixtures/backend_signals.txt");
+        if (qEnvironmentVariableIsSet("PHOTOLAB_UPDATE_SIGNAL_FIXTURE")) {
+            QFile file(fixture);
+            QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text));
+            file.write((actual.join('\n') + '\n').toUtf8());
+            QSKIP("Updated the signal fixture.");
+        }
+        QFile file(fixture);
+        QVERIFY2(file.open(QIODevice::ReadOnly | QIODevice::Text), qPrintable(fixture));
+        const QStringList expected = QString::fromUtf8(file.readAll()).split('\n', Qt::SkipEmptyParts);
+        for (qsizetype i = 0; i < std::max(expected.size(), actual.size()); ++i)
+            QCOMPARE(actual.value(i), expected.value(i));
+    }
+};
+
+QTEST_MAIN(BackendSignalTests)
+#include "backend_signal_tests.moc"
