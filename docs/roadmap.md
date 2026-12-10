@@ -4,9 +4,9 @@ The roadmap uses Lightroom desktop and Lightroom Classic as references and track
 
 Photo Lab already has native import, a session filmstrip, JPEG/PNG/AVIF and supported RAW decoding, global tone and color controls, six basic effects, crop and 90° rotation, session undo/redo, an original preview, and single-photo JPEG or PNG export. The roadmap extends those capabilities.
 
-**Start with [#4](https://github.com/Jertoc/photolab/issues/4) to persist the photo catalog and edits.** Once its first slice is defined, approve its plan before building on a separate branch. Break larger issues into smaller pull requests when their components can be tested independently.
+Issues #4 through #8 are complete. [The handoff](HANDOFF.md) names the next issue. Break larger issues into smaller pull requests when their components can be tested independently.
 
-Before starting the next major feature, run the local and GitHub Actions test suite, record a manual check where it matters, and have a fresh AI session review the exact commit. The maintainer approves and merges, then the issue status and any durable project decisions are updated.
+Before starting the next major feature, run the local and GitHub Actions test suite, record a manual check where it matters, and have a fresh AI session review the exact commit. Merges follow the [delivery workflow](development-workflow.md), then the issue status and any durable project decisions are updated.
 
 [GitHub tracking issue](https://github.com/Jertoc/photolab/issues/43) · [Per-issue implementation guides](issues/README.md)
 
