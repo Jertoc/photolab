@@ -57,7 +57,8 @@ public:
     // applies the contents and clears busy.
     void open(const QString &path);
 
-    // Adds a photo to the next save without starting it.
+    // Adds a photo to the next save without starting it. Never while a transfer runs: a restore would
+    // otherwise write the photo's earlier state into the restored catalog.
     void enqueue(const CatalogPhoto &photo) { m_pendingChanges.append(photo); }
     // Adds a library photo's current edits and culling to the next save, keeping its saved folder,
     // with its edited metadata or cached source metadata when parts asks for them.
@@ -120,3 +121,9 @@ private:
     QString m_transferError;
     QString m_recoveryPath;
 };
+
+namespace catalog_session_testing {
+// Runs at the start of each backup and restore worker, so a test can hold a transfer while other
+// work finishes. Empty removes it.
+void setTransferHook(std::function<void()> hook);
+}

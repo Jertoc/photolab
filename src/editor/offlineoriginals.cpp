@@ -182,18 +182,14 @@ void OfflineOriginals::acceptChangedSource() {
     connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, eventLock, id = photo.id] {
         const auto result = watcher->result();
         watcher->deleteLater();
+        bool saveSource = false;
         if (result.error.isEmpty() && m_library.selected() >= 0 && m_library.selectedPhoto().id == id) {
             auto &selected = m_library.selectedPhoto();
             m_thumbnails.remove(selected.path);
             selected.missing = false;
             selected.changed = false;
             selected.source = result.source;
-            if (!result.sourceSaved) {
-                // Saved with the next catalog save instead.
-                MetadataParts parts;
-                parts.source = true;
-                m_catalog.enqueuePhoto(selected, parts);
-            }
+            saveSource = !result.sourceSaved;
             m_originalPreview = result.preview;
             // Replace a thumbnail already on screen with the accepted file's.
             m_thumbnails.offer(selected.path, result.preview);
@@ -201,6 +197,13 @@ void OfflineOriginals::acceptChangedSource() {
             emit sourceUpdated();
         }
         m_catalog.finishTransfer(result.error, 13);
+        // A record the transfer couldn't write is saved normally, once nothing is queued during a transfer.
+        if (saveSource && m_library.selected() >= 0 && m_library.selectedPhoto().id == id && m_catalog.writable()) {
+            MetadataParts parts;
+            parts.source = true;
+            m_catalog.enqueuePhoto(m_library.selectedPhoto(), parts);
+            m_catalog.queueSave();
+        }
     });
     watcher->setFuture(QtConcurrent::run([catalog = m_catalog.path(), catalogLock = m_catalog.lock(), photo] {
         Q_UNUSED(catalogLock);

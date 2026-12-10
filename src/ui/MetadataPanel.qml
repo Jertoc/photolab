@@ -38,9 +38,51 @@ ColumnLayout {
         { label: qsTr("ISO"), value: info.source.iso ?? "" }
     ].filter(detail => detail.value !== "")
 
-    // A new photo starts with its location hidden again.
-    property int shownPhoto: backend.selected
-    onShownPhotoChanged: hideLocation()
+    // The key of the photo shown, which setMetadataField takes.
+    readonly property string photo: info.metadata.photo ?? ""
+    readonly property var fields: [titleField, caption, creatorField, copyrightField, captureOverride]
+
+    // On another photo, text typed but not yet committed is saved to the photo it was typed for,
+    // never to the new one, and the location is hidden again.
+    onPhotoChanged: {
+        hideLocation()
+        for (const field of fields) {
+            commit(field)
+            sync(field)
+        }
+    }
+    Component.onCompleted: {
+        for (const field of fields)
+            sync(field)
+    }
+
+    // Shows the stored value of the photo now shown.
+    function sync(field) {
+        field.photoKey = info.photo
+        field.synced = field.stored
+        field.text = field.stored
+        field.error = ""
+    }
+    // Saves the field's text to the photo it was typed for, or shows why it wasn't saved.
+    function commit(field) {
+        if (field.text === field.synced)
+            return
+        const result = backend.setMetadataField(field.key, field.text, field.photoKey)
+        field.error = errorText(field.key, result)
+        if (result === "" && field.photoKey === info.photo)
+            sync(field)
+    }
+    function errorText(key, result) {
+        if (result === "")
+            return ""
+        if (result === "readOnly")
+            return qsTr("Not saved: the catalog can't be changed right now.")
+        if (result === "missing")
+            return qsTr("Not saved: the photo is no longer in the library.")
+        return key === "captureOverride"
+            ? qsTr("Not saved: use the form 2024-06-15 14:30:45, optionally with +02:00")
+            : qsTr("Not saved: this value can't be stored.")
+    }
 
     function hideLocation() {
         locationShown = false
@@ -60,28 +102,38 @@ ColumnLayout {
         horizontalAlignment: Text.AlignLeft
     }
 
-    // One editable field: shows the saved value, and commits when editing finishes.
+    // One editable line: shows the saved value, and commits when editing finishes. photoKey, synced,
+    // and error are kept by sync and commit above.
     component MetadataField: TextField {
         id: field
         required property string key
         property string label
         readonly property string stored: info.metadata[key] ?? ""
-        property bool invalid: false
+        property string photoKey
+        property string synced
+        property string error
         Layout.fillWidth: true
         objectName: "metadataField-" + key
         enabled: info.canEdit
-        text: stored
         maximumLength: 256
         horizontalAlignment: Text.AlignLeft
         placeholderText: label
         Accessible.name: label
-        Accessible.description: invalid ? qsTr("Not saved: use the form 2024-06-15 14:30:45, optionally with +02:00") : ""
-        onStoredChanged: { text = stored; invalid = false }
-        onEditingFinished: {
-            invalid = !backend.setMetadataField(key, text)
-            if (!invalid)
-                text = Qt.binding(() => field.stored)
-        }
+        Accessible.description: error
+        // A value saved or loaded meanwhile replaces the text unless the user has changed it.
+        onStoredChanged: if (text === synced) info.sync(field)
+        onEditingFinished: info.commit(field)
+    }
+    // Why the field above it wasn't saved.
+    component FieldError: Label {
+        required property Item field
+        objectName: "metadataError-" + field.key
+        Layout.fillWidth: true
+        visible: field.error !== ""
+        wrapMode: Text.Wrap
+        color: theme.accent
+        horizontalAlignment: Text.AlignLeft
+        text: field.error
     }
 
     SectionTitle { text: qsTr("Camera details") }
@@ -158,40 +210,38 @@ ColumnLayout {
 
     SectionTitle { text: qsTr("Description") }
     MetadataField { id: titleField; key: "title"; label: qsTr("Title") }
+    FieldError { field: titleField }
     TextArea {
         id: caption
-        objectName: "metadataField-caption"
+        readonly property string key: "caption"
         readonly property string stored: info.metadata.caption ?? ""
+        property string photoKey
+        property string synced
+        property string error
+        objectName: "metadataField-caption"
         Layout.fillWidth: true
         Layout.minimumHeight: info.compact ? 48 : 72
         enabled: info.canEdit
-        text: stored
         wrapMode: TextEdit.Wrap
         horizontalAlignment: Text.AlignLeft
         placeholderText: qsTr("Caption")
         Accessible.name: qsTr("Caption")
-        onStoredChanged: text = stored
-        onEditingFinished: {
-            if (backend.setMetadataField("caption", text))
-                text = Qt.binding(() => caption.stored)
-        }
+        Accessible.description: error
+        onStoredChanged: if (text === synced) info.sync(caption)
+        onEditingFinished: info.commit(caption)
     }
+    FieldError { field: caption }
     MetadataField { id: creatorField; key: "creator"; label: qsTr("Creator") }
+    FieldError { field: creatorField }
     MetadataField { id: copyrightField; key: "copyright"; label: qsTr("Copyright") }
+    FieldError { field: copyrightField }
     MetadataField {
         id: captureOverride
         key: "captureOverride"
         label: qsTr("Capture time override")
         placeholderText: qsTr("Capture time override (2024-06-15 14:30)")
     }
-    Label {
-        Layout.fillWidth: true
-        visible: captureOverride.invalid
-        wrapMode: Text.Wrap
-        color: theme.accent
-        horizontalAlignment: Text.AlignLeft
-        text: qsTr("Not saved: use the form 2024-06-15 14:30:45, optionally with +02:00")
-    }
+    FieldError { field: captureOverride }
 
     SectionTitle {
         text: qsTr("Keywords")

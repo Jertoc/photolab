@@ -204,5 +204,8 @@
   "Capture time override": "وقت التقاط مخصّص",
   "Capture time override (2024-06-15 14:30)": "وقت التقاط مخصّص (2024-06-15 14:30)",
   "Not saved: use the form 2024-06-15 14:30:45, optionally with +02:00": "لم يُحفظ: استخدم الصيغة 2024-06-15 14:30:45، ويمكن إضافة +02:00",
-  "Keywords": "الكلمات المفتاحية"
+  "Keywords": "الكلمات المفتاحية",
+  "Not saved: the catalog can't be changed right now.": "لم يُحفظ: لا يمكن تعديل الكتالوج الآن.",
+  "Not saved: the photo is no longer in the library.": "لم يُحفظ: لم تعد الصورة في المكتبة.",
+  "Not saved: this value can't be stored.": "لم يُحفظ: لا يمكن حفظ هذه القيمة."
 }

@@ -204,5 +204,8 @@
   "Capture time override": "Capture time override",
   "Capture time override (2024-06-15 14:30)": "Capture time override (2024-06-15 14:30)",
   "Not saved: use the form 2024-06-15 14:30:45, optionally with +02:00": "Not saved: use the form 2024-06-15 14:30:45, optionally with +02:00",
-  "Keywords": "Keywords"
+  "Keywords": "Keywords",
+  "Not saved: the catalog can't be changed right now.": "Not saved: the catalog can't be changed right now.",
+  "Not saved: the photo is no longer in the library.": "Not saved: the photo is no longer in the library.",
+  "Not saved: this value can't be stored.": "Not saved: this value can't be stored."
 }

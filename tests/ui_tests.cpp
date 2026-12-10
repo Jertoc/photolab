@@ -19,6 +19,7 @@
 #include <QQuickWindow>
 #include <QRegularExpression>
 #include <QScopeGuard>
+#include <QSemaphore>
 #include <QSqlDatabase>
 #include <QSqlQuery>
 #include <QUuid>
@@ -632,7 +633,7 @@ private slots:
         QTRY_VERIFY(!backend.catalogSaving());
         QVERIFY(backend.catalogSaveError().isEmpty());
         // A change from the backend reaches the field.
-        QVERIFY(backend.setMetadataField("creator", "Ada"));
+        QCOMPARE(backend.setMetadataField("creator", "Ada"), QString());
         QCOMPARE(item(window->contentItem(), "metadataField-creator")->property("text").toString(), QString("Ada"));
         // An invalid capture time is refused and marked, and saves nothing.
         auto *capture = item(window->contentItem(), "metadataField-captureOverride");
@@ -640,12 +641,70 @@ private slots:
         for (const char key : std::string("yesterday"))
             QTest::keyClick(window, key);
         QTest::keyClick(window, Qt::Key_Return);
-        QTRY_VERIFY(capture->property("invalid").toBool());
+        const QString formatError("Not saved: use the form 2024-06-15 14:30:45, optionally with +02:00");
+        QTRY_COMPARE(capture->property("error").toString(), formatError);
+        QVERIFY(item(window->contentItem(), "metadataError-captureOverride")->isVisible());
         QCOMPARE(backend.metadata().value("captureOverride").toString(), QString());
         QVERIFY(accessibleName(capture) == "Capture time override");
         title->forceActiveFocus();
-        QTRY_COMPARE(item(window->contentItem(), "metadataField-captureOverride")->property("text").toString(),
-                     QString("yesterday"));
+        QTRY_COMPARE(capture->property("text").toString(), QString("yesterday"));
+
+        // Text left in a field when a backup starts isn't saved, and says why rather than blaming the format.
+        struct Hold {
+            QSemaphore entered;
+            QSemaphore release;
+        };
+        const auto hold = std::make_shared<Hold>();
+        catalog_session_testing::setTransferHook([hold] {
+            hold->entered.release();
+            hold->release.acquire();
+        });
+        const auto releaseTransfer = qScopeGuard([hold] {
+            hold->release.release(10);
+            catalog_session_testing::setTransferHook({});
+        });
+        auto *copyright = item(window->contentItem(), "metadataField-copyright");
+        copyright->forceActiveFocus();
+        for (const char key : std::string("Ann"))
+            QTest::keyClick(window, key);
+        QTRY_VERIFY(backend.canBackupCatalog());
+        backend.createCatalogBackup(QUrl::fromLocalFile(dir.filePath("backup.sqlite3")));
+        QTRY_VERIFY(hold->entered.available() > 0);
+        title->forceActiveFocus();
+        QTRY_COMPARE(copyright->property("error").toString(),
+                     QString("Not saved: the catalog can't be changed right now."));
+        QVERIFY(item(window->contentItem(), "metadataError-copyright")->isVisible());
+        QCOMPARE(backend.metadata().value("copyright").toString(), QString());
+        hold->release.release();
+        QTRY_VERIFY(!backend.catalogTransfer());
+        copyright->forceActiveFocus();
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_COMPARE(backend.metadata().value("copyright").toString(), QString("Ann"));
+        QCOMPARE(copyright->property("error").toString(), QString());
+
+        // Text typed but not committed when another photo is selected is saved to the photo it was typed
+        // for, even when both photos hold the same value, and never to the new one.
+        QImage second(32, 20, QImage::Format_RGB32);
+        second.fill(Qt::darkGray);
+        const auto secondPath = dir.filePath("second.png");
+        QVERIFY(second.save(secondPath));
+        backend.importPhotos({QUrl::fromLocalFile(secondPath)});
+        QTRY_VERIFY(backend.selected() == 1 && backend.sourceReady() && !backend.busy() && !backend.catalogSaving());
+        auto *captionField = item(window->contentItem(), "metadataField-caption");
+        QTRY_COMPARE(captionField->property("text").toString(), QString());
+        captionField->forceActiveFocus();
+        for (const char key : std::string("Typed"))
+            QTest::keyClick(window, key);
+        backend.select(0);
+        QTRY_VERIFY(backend.selected() == 0 && backend.sourceReady());
+        QCOMPARE(captionField->property("text").toString(), QString());
+        title->forceActiveFocus();
+        QTRY_VERIFY(!backend.catalogSaving());
+        QCOMPARE(backend.metadata().value("caption").toString(), QString());
+        backend.select(1);
+        QTRY_VERIFY(backend.selected() == 1 && backend.sourceReady());
+        QCOMPARE(backend.metadata().value("caption").toString(), QString("Typed"));
+        QCOMPARE(captionField->property("text").toString(), QString("Typed"));
 
         // Every string the tab shows is in all three catalogs.
         const QStringList strings{"Info", "Camera details", "Captured", "%1 (UTC%2)", "%1 (time zone unknown)",

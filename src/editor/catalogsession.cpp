@@ -7,10 +7,33 @@
 #include <QFileInfo>
 #include <QFutureWatcher>
 #include <QLockFile>
+#include <QMutex>
 #include <QtConcurrentRun>
 #include <algorithm>
 #include <optional>
 #include <utility>
+
+namespace {
+QMutex transferHookMutex;
+std::function<void()> transferHook;
+
+void transferStarted() {
+    std::function<void()> hook;
+    {
+        QMutexLocker lock(&transferHookMutex);
+        hook = transferHook;
+    }
+    if (hook)
+        hook();
+}
+} // namespace
+
+namespace catalog_session_testing {
+void setTransferHook(std::function<void()> hook) {
+    QMutexLocker lock(&transferHookMutex);
+    transferHook = std::move(hook);
+}
+}
 
 CatalogSession::CatalogSession(const PhotoLibrary &library)
     : m_library(library), m_albums([] { return QList<CatalogAlbum>{}; }), m_transferGate([] { return true; }) {}
@@ -157,6 +180,7 @@ void CatalogSession::createBackup(const QUrl &url) {
     });
     watcher->setFuture(QtConcurrent::run([path = m_path, destination, catalogLock = m_lock] {
         Q_UNUSED(catalogLock);
+        transferStarted();
         return backupCatalog(path, destination);
     }));
 }
@@ -174,6 +198,8 @@ void CatalogSession::restoreBackup(const QUrl &url) {
         if (error.isEmpty()) {
             m_loadError.clear();
             m_recoveryPath = result.recoveryPath;
+            // Changes queued for the replaced catalog must not reach the restored one.
+            m_pendingChanges.clear();
             emit restored(result.catalog);
             emit catalogRestored();
         } else if (!result.recoveryPath.isEmpty()) {
@@ -187,6 +213,7 @@ void CatalogSession::restoreBackup(const QUrl &url) {
     watcher->setFuture(QtConcurrent::run([path = m_path, source = url.toLocalFile(),
                                           readable = m_loadError.isEmpty(), catalogLock = m_lock] {
         Q_UNUSED(catalogLock);
+        transferStarted();
         return restoreCatalog(path, source, readable);
     }));
 }
