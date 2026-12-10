@@ -2757,6 +2757,14 @@ private slots:
         QCOMPARE(folderSnapshot(f.shoot()), before);
     }
 
+    void sidecarKeywordRuleMatchesTheCatalogs() {
+        // src/metadata repeats keywordKey as keywordFold to prune the keyword hierarchy; they must agree.
+        const QStringList inputs{"Sea", "SEA", "  sea  ", "\tSea\n", "Straße", "STRASSE", "ẞ", "Ärø", "A\u0308rø",
+                                 "ÅNGSTRÖM", "Å", "Å", "İstanbul", "ǅ", "ﬁ", "Σίσυφος", "ΣΊΣΥΦΟΣ", "", "  "};
+        for (const auto &input : inputs)
+            QVERIFY2(keywordFold(input) == keywordKey(input), qPrintable(input));
+    }
+
     void otherAppsXmlBesideAPhotoIsUnreadableAndNeverReplaced() {
         // Well-formed XML that isn't XMP, such as another app's settings saved under the sidecar's name,
         // and XMP that Exiv2 would decode only in part: import reports each unreadable and records no
@@ -2768,8 +2776,11 @@ private slots:
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?><settings><preset name=\"x\">important</preset></settings>",
             "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><settings>important</settings></x:xmpmeta>",
         };
-        for (const auto &sidecar : unmergeableSidecars())
+        QStringList reasons(others.size(), QString("malformed"));
+        for (const auto &sidecar : unmergeableSidecars()) {
             others << sidecar.bytes;
+            reasons << (sidecar.error.contains("merged safely") ? QString("cantMergeSafely") : QString("malformed"));
+        }
         const auto name = [](int i, const QString &suffix) { return QString("IMG_%1.").arg(i + 1, 4, 10, QChar('0')) + suffix; };
         QStringList paths;
         for (int i = 0; i < others.size(); ++i) {
@@ -2784,12 +2795,12 @@ private slots:
             QVERIFY2(f.shown(photo).value("sidecar").toString() == "unreadable", others[i].constData());
             QCOMPARE(f.library.photo(f.row(photo)).metadata, PhotoMetadata{});
             QCOMPARE(f.metadata.setField("title", "Photo Lab", f.key(photo)), QString());
-            QCOMPARE(f.metadata.writeSidecar(f.key(photo)), QString("malformed"));
-            QCOMPARE(f.metadata.overwriteSidecar(f.key(photo)), QString("malformed"));
+            QCOMPARE(f.metadata.writeSidecar(f.key(photo)), reasons[i]);
+            QCOMPARE(f.metadata.overwriteSidecar(f.key(photo)), reasons[i]);
             // Even with its hash recorded, as if it had once been read.
             f.library.photo(f.row(photo)).metadata.sidecarSha256 = sha256Of(f.shoot(name(i, "xmp")));
-            QCOMPARE(f.metadata.writeSidecar(f.key(photo)), QString("malformed"));
-            QCOMPARE(f.metadata.overwriteSidecar(f.key(photo)), QString("malformed"));
+            QCOMPARE(f.metadata.writeSidecar(f.key(photo)), reasons[i]);
+            QCOMPARE(f.metadata.overwriteSidecar(f.key(photo)), reasons[i]);
             QCOMPARE(f.metadata.loadSidecar(f.key(photo)), QString("unreadable"));
         }
         QVERIFY(f.settle());

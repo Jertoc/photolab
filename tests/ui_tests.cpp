@@ -928,6 +928,17 @@ private slots:
         QTRY_COMPARE(item(window->contentItem(), "sidecarMessage")->property("text").toString(),
                      QString("Not written: the sidecar isn't valid XMP, so Photo Lab won't replace it."));
         QCOMPARE(fileBytes(sidecarPath), QByteArray("<x:xmpmeta><unclosed></x:xmpmeta>"));
+        // XMP Photo Lab can't keep safely, such as a keyword with a language, has its own reason.
+        const QByteArray qualified =
+            "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">"
+            "<rdf:Description rdf:about=\"\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\"><dc:subject><rdf:Bag>"
+            "<rdf:li xml:lang=\"en\">Dog</rdf:li><rdf:li>Cat</rdf:li></rdf:Bag></dc:subject></rdf:Description>"
+            "</rdf:RDF></x:xmpmeta>";
+        QVERIFY(write(sidecarPath, qualified.constData()));
+        QVERIFY(QMetaObject::invokeMethod(writeButton, "clicked"));
+        QTRY_COMPARE(item(window->contentItem(), "sidecarMessage")->property("text").toString(),
+                     QString("Not written: the sidecar holds content Photo Lab can't keep safely."));
+        QCOMPARE(fileBytes(sidecarPath), qualified);
         backend.select(1);
         QTRY_VERIFY(backend.selected() == 1 && backend.sourceReady());
         QTRY_VERIFY(!item(window->contentItem(), "sidecarMessage")->isVisible());
@@ -1004,6 +1015,7 @@ private slots:
                                   "Not written: the sidecar isn't a regular file.",
                                   "Not written: the sidecar's name refers to the original photo.",
                                   "Not written: the sidecar isn't valid XMP, so Photo Lab won't replace it.",
+                                  "Not written: the sidecar holds content Photo Lab can't keep safely.",
                                   "Not written: the sidecar is larger than 8 MiB.", "The sidecar couldn't be written.",
                                   "Not written: the sidecar is read-only."};
         const QString folder = QFileInfo(QFINDTESTDATA("../src/ui/i18n/en.json")).absolutePath();

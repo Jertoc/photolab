@@ -129,6 +129,7 @@ ColumnLayout {
         case "notRegular": return qsTr("Not written: the sidecar isn't a regular file.")
         case "original": return qsTr("Not written: the sidecar's name refers to the original photo.")
         case "malformed": return qsTr("Not written: the sidecar isn't valid XMP, so Photo Lab won't replace it.")
+        case "cantMergeSafely": return qsTr("Not written: the sidecar holds content Photo Lab can't keep safely.")
         case "tooLarge": return qsTr("Not written: the sidecar is larger than 8 MiB.")
         case "readOnlyFile": return qsTr("Not written: the sidecar is read-only.")
         default: return qsTr("The sidecar couldn't be written.")

@@ -21,7 +21,7 @@ struct SidecarWrite {
         // The sidecar isn't the one Photo Lab last read or wrote, so nothing was written. sha256 is
         // the hash of the file found, which an explicit overwrite must still match.
         Conflict,
-        // Never written: reason is "symlink", "notRegular", "original", "malformed", "tooLarge", or
+        // Never written: reason is "symlink", "notRegular", "original", "malformed", "cantMergeSafely", "tooLarge", or
         // "readOnlyFile" (an existing sidecar the user can't write).
         Refused,
         // An error while writing; reason holds the message. Nothing was replaced.

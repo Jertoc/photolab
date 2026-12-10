@@ -152,9 +152,11 @@ SidecarWrite writeSidecarFile(const QString &photoPath, const PhotoMetadata &met
         const SidecarRead read = readSidecar(target, &existing);
         if (read.sha256.isEmpty())
             return finished(result, SidecarWrite::Failed, read.error);
-        // A malformed file is never overwritten, even after a conflict was confirmed.
+        // A malformed file, or one Photo Lab can't keep safely, is never overwritten, even after a
+        // conflict was confirmed.
         if (!read.readOk)
-            return finished(result, SidecarWrite::Refused, QStringLiteral("malformed"));
+            return finished(result, SidecarWrite::Refused,
+                            read.unsafe ? QStringLiteral("cantMergeSafely") : QStringLiteral("malformed"));
         // Compared with the file about to be replaced, not with whichever sidecar was read at import:
         // when only darktable's name existed then, its hash never matches this file.
         if (read.sha256 != expectedSha256) {
@@ -175,6 +177,8 @@ SidecarWrite writeSidecarFile(const QString &photoPath, const PhotoMetadata &met
     fields.capturedAt = metadata.captureOverride;
     fields.keywords = metadata.keywords;
     const SidecarMerge merged = mergeSidecar(existing, fields);
+    if (merged.unsafe)
+        return finished(result, SidecarWrite::Refused, QStringLiteral("cantMergeSafely"));
     if (!merged.ok)
         return finished(result, exists ? SidecarWrite::Refused : SidecarWrite::Failed,
                         exists ? QStringLiteral("malformed") : merged.error);
