@@ -45,7 +45,8 @@ public:
 
     // The selected photo's editable metadata: photo (the key setField takes), title, caption,
     // creator, copyright, captureOverride, and keywords (read-only here), and the sidecar import
-    // found: sidecar ("read", "unreadable", or "none") and sidecarName (empty when not known, as
+    // found: sidecar ("read", "unreadable", "none", or empty when unknown, as for a photo loaded from
+    // the catalog without a recorded sidecar stamp) and sidecarName (empty when not known, as
     // for a photo loaded from the catalog). Empty without a selection.
     QVariantMap metadata() const;
     // The selected photo's cached source metadata, formatted for display: cached, readOk,

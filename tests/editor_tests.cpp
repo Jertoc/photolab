@@ -2339,16 +2339,19 @@ private slots:
         const QString oversize = f.photo("IMG_0007.png");
         QVERIFY(SidecarFixture::writeBytes(f.shoot("IMG_0007.xmp"), QByteArray(MetadataLimits::maxSidecarBytes + 1, ' ')));
         const QString none = f.photo("IMG_0008.png");
+        // A FIFO in the sidecar's place is refused without opening it, so it can't block the import.
+        const QString fifo = f.photo("IMG_0009.png");
+        QCOMPARE(::mkfifo(QFile::encodeName(f.shoot("IMG_0009.xmp")).constData(), 0600), 0);
 
         const auto before = folderSnapshot(f.shoot());
         const auto elsewhere = folderSnapshot(f.dir.path()).value("elsewhere.xmp");
-        QVERIFY(f.importPaths({jpeg, png, onlyLong, upperExtension, lowerBase, malformed, linked, oversize, none}));
-        QCOMPARE(f.library.count(), 9);
+        QVERIFY(f.importPaths({jpeg, png, onlyLong, upperExtension, lowerBase, malformed, linked, oversize, none, fifo}));
+        QCOMPARE(f.library.count(), 10);
         // Nothing beside the originals changed or appeared: every original and sidecar keeps its bytes and
         // modification time, and so does the symlink's target.
         QCOMPARE(folderSnapshot(f.shoot()), before);
         QCOMPARE(folderSnapshot(f.dir.path()).value("elsewhere.xmp"), elsewhere);
-        QCOMPARE(f.notes, QStringList{"unreadable 3 differing 1"});
+        QCOMPARE(f.notes, QStringList{"unreadable 4 differing 1"});
         QVERIFY(f.session.saveError().isEmpty());
 
         // Both photos of the pair read IMG_0001.xmp, and record its hash, size, and modification time.
@@ -2384,7 +2387,7 @@ private slots:
             QCOMPARE(f.library.photo(f.row(name)).metadata, PhotoMetadata{});
             QVERIFY2(!f.stored(f.library.photo(f.row(name)).id).metadata, qPrintable(name));
         }
-        for (const QString name : {"IMG_0005.png", "IMG_0006.png", "IMG_0007.png"}) {
+        for (const QString name : {"IMG_0005.png", "IMG_0006.png", "IMG_0007.png", "IMG_0009.png"}) {
             QCOMPARE(f.shown(name).value("sidecar").toString(), QString("unreadable"));
             QCOMPARE(f.library.photo(f.row(name)).metadata, PhotoMetadata{});
             QVERIFY2(!f.stored(f.library.photo(f.row(name)).id).metadata, qPrintable(name));
@@ -2394,8 +2397,42 @@ private slots:
         f.library.replaceFromCatalog(f.contents());
         QCOMPARE(f.shown("IMG_0001.png").value("sidecar").toString(), QString("read"));
         QCOMPARE(f.shown("IMG_0001.png").value("sidecarName").toString(), QString());
-        QCOMPARE(f.shown("IMG_0005.png").value("sidecar").toString(), QString("none"));
+        // Without a recorded stamp nothing is known after a reload, so nothing is claimed: not for an
+        // unreadable sidecar, and not for a photo that had none.
+        for (const QString name : {"IMG_0005.png", "IMG_0008.png"}) {
+            QCOMPARE(f.shown(name).value("sidecar").toString(), QString());
+            QCOMPARE(f.shown(name).value("sidecarName").toString(), QString());
+        }
         QCOMPARE(folderSnapshot(f.shoot()), before);
+    }
+
+    void sidecarStatusIsUnknownForPhotosCatalogedBeforeSidecarImport() {
+        // A photo saved before import read sidecars, with metadata but no sidecar stamp, claims nothing,
+        // even with a sidecar beside it now; one with a recorded stamp says it was read.
+        SidecarFixture f;
+        QVERIFY(f.start());
+        const QString older = f.photo("OLD_0001.png");
+        const QString stamped = f.photo("OLD_0002.png");
+        QCOMPARE(writeSidecar(f.shoot("OLD_0001.xmp"), {{"Xmp.dc.title", "lang=x-default Beside"}}), QString());
+        CatalogPhoto first{"old-1", older, QSize(32, 24), {}, f.shoot(), {}};
+        first.metadata = PhotoMetadata{};
+        first.metadata->title = "Typed earlier";
+        CatalogPhoto second{"old-2", stamped, QSize(32, 24), {}, f.shoot(), {}};
+        second.metadata = PhotoMetadata{};
+        second.metadata->sidecarSha256 = QString(64, 'a');
+        second.metadata->sidecarSize = 10;
+        second.metadata->sidecarMtimeNs = 1;
+        f.session.enqueue(first);
+        f.session.enqueue(second);
+        f.session.queueSave();
+        QVERIFY(QTest::qWaitFor([&] { return !f.session.saving(); }));
+        QVERIFY(f.session.saveError().isEmpty());
+        f.library.replaceFromCatalog(f.contents());
+        QCOMPARE(f.library.count(), 2);
+        QCOMPARE(f.shown("OLD_0001.png").value("sidecar").toString(), QString());
+        QCOMPARE(f.shown("OLD_0001.png").value("title").toString(), QString("Typed earlier"));
+        QCOMPARE(f.shown("OLD_0002.png").value("sidecar").toString(), QString("read"));
+        QCOMPARE(f.shown("OLD_0002.png").value("sidecarName").toString(), QString());
     }
 
     void importKeepsCatalogMetadataAndCopiesLeaveSidecarsBehind() {
@@ -2436,6 +2473,11 @@ private slots:
         QCOMPARE(QDir(f.dir.filePath("copies")).entryList(QDir::Files), QStringList{"IMG_0012.png"});
         QCOMPARE(folderSnapshot(f.shoot()), before);
         QVERIFY(f.notes.isEmpty());
+        // This session it says where the fields came from; after a reload, with no stamp, nothing.
+        QCOMPARE(f.shown("IMG_0012.png").value("sidecar").toString(), QString("read"));
+        f.library.replaceFromCatalog(f.contents());
+        QCOMPARE(f.shown("IMG_0012.png").value("sidecar").toString(), QString());
+        QCOMPARE(f.shown("IMG_0012.png").value("keywords").toStringList(), QStringList{"Copied"});
     }
 
     void metadataControllerReadsAMissingSourceOnceAndAgainForANewFingerprint() {

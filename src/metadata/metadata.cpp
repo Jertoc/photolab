@@ -480,9 +480,26 @@ SourceMetadata readSourceMetadata(const QString &path) {
 
 SidecarRead readSidecar(const QString &path) {
     SidecarRead result;
-    // O_NOFOLLOW refuses a symlink; O_NONBLOCK keeps a FIFO from blocking the open, and fstat then
-    // refuses anything that isn't a regular file. The file is only ever opened for reading.
-    const int descriptor = ::open(QFile::encodeName(path).constData(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    // lstat refuses a symlink or a non-regular file before anything is opened, since opening a
+    // device can have effects. The open repeats the checks for a file swapped in meanwhile:
+    // O_NOFOLLOW refuses a symlink, O_NONBLOCK keeps a FIFO from blocking, and fstat refuses
+    // anything that isn't a regular file. The file is only ever opened for reading.
+    const QByteArray encoded = QFile::encodeName(path);
+    struct stat entry {};
+    if (::lstat(encoded.constData(), &entry) != 0) {
+        result.error = errno == ENOENT ? QStringLiteral("The sidecar does not exist.")
+                                       : QStringLiteral("The sidecar could not be opened.");
+        return result;
+    }
+    if (S_ISLNK(entry.st_mode)) {
+        result.error = QStringLiteral("The sidecar is a symbolic link.");
+        return result;
+    }
+    if (!S_ISREG(entry.st_mode)) {
+        result.error = QStringLiteral("The sidecar is not a regular file.");
+        return result;
+    }
+    const int descriptor = ::open(encoded.constData(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
     if (descriptor < 0) {
         result.error = errno == ELOOP    ? QStringLiteral("The sidecar is a symbolic link.")
                        : errno == ENOENT ? QStringLiteral("The sidecar does not exist.")
