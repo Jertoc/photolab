@@ -34,6 +34,7 @@
 #include "editor/importcopy.h"
 #include "editor/offlinepreview.h"
 #include "editor/photolibrary.h"
+#include "editor/thumbnailcache.h"
 #include "imaging/develop.h"
 #include "imaging/photo_io.h"
 #include "platform/theme.h"
@@ -135,6 +136,123 @@ private slots:
         QCOMPARE(library.count(), 0);
         QCOMPARE(library.model()->rowCount(), 0);
         QVERIFY(library.selectedId().isEmpty());
+    }
+
+    void thumbnailCacheCountsDemandAndOffersOnce() {
+        PhotoLibrary library;
+        PhotoLibrary::Photo a, b;
+        a.path = "/photos/a.jpg";
+        b.path = "/photos/b.jpg";
+        library.replace({a, b}, -1);
+        bool canStart = false; // Keeps workers out of this test.
+        ThumbnailCache cache(library, [] { return QString(); }, [&] { return canStart; }, 1024);
+        QSignalSpy changes(&cache, &ThumbnailCache::thumbnailChanged);
+        QImage preview(400, 300, QImage::Format_RGB32);
+        preview.fill(Qt::red);
+
+        // Paths outside the library and undemanded paths are ignored.
+        cache.request("/photos/unknown.jpg");
+        QVERIFY(!cache.demanded("/photos/unknown.jpg"));
+        cache.offer(a.path, preview);
+        QVERIFY(!cache.contains(a.path));
+        QCOMPARE(changes.size(), 0);
+
+        cache.request(a.path);
+        cache.request(a.path);
+        cache.release(a.path);
+        QVERIFY(cache.demanded(a.path));
+        cache.offer(a.path, QImage());
+        QCOMPARE(changes.size(), 0);
+        cache.offer(a.path, preview);
+        cache.offer(a.path, preview);
+        QCOMPARE(changes.size(), 1);
+        QCOMPARE(changes.at(0).at(0).toString(), a.path);
+        QCOMPARE(cache.image(a.path).size(), QSize(117, 88));
+        cache.release(a.path);
+        QVERIFY(!cache.demanded(a.path));
+        QVERIFY(cache.contains(a.path)); // Released thumbnails stay cached until evicted.
+
+        // A selected preview is used at once instead of queuing a worker.
+        cache.request(b.path, preview);
+        QCOMPARE(changes.size(), 2);
+        QVERIFY(cache.contains(b.path));
+        QVERIFY(!cache.loading());
+
+        cache.remove(b.path);
+        QVERIFY(!cache.contains(b.path));
+        QVERIFY(cache.demanded(b.path));
+        cache.clear();
+        QVERIFY(!cache.contains(a.path));
+        QVERIFY(!cache.demanded(b.path));
+    }
+
+    void thumbnailCacheEvictsWithinItsBudget() {
+        PhotoLibrary library;
+        PhotoLibrary::Photo a, b;
+        a.path = "/photos/a.jpg";
+        b.path = "/photos/b.jpg";
+        library.replace({a, b}, -1);
+        ThumbnailCache cache(library, [] { return QString(); }, [] { return false; }, 64);
+        QImage preview(136, 88, QImage::Format_RGB32); // About 47 KiB, so only one fits.
+        preview.fill(Qt::red);
+        cache.request(a.path, preview);
+        QVERIFY(cache.contains(a.path));
+        cache.request(b.path, preview);
+        QVERIFY(cache.contains(b.path));
+        QVERIFY(!cache.contains(a.path));
+    }
+
+    void thumbnailCacheLoadsOneAtATimeAndDropsStaleWork() {
+        QTemporaryDir dir;
+        PhotoLibrary library;
+        QList<PhotoLibrary::Photo> photos;
+        const QList<std::pair<QString, QColor>> sources{{"a.png", Qt::red}, {"b.png", Qt::green}, {"c.png", Qt::blue}};
+        for (const auto &[name, color] : sources) {
+            QImage source(272, 176, QImage::Format_RGB32);
+            source.fill(color);
+            PhotoLibrary::Photo photo;
+            photo.path = dir.filePath(name);
+            photo.size = source.size();
+            QVERIFY(source.save(photo.path));
+            photos.append(photo);
+        }
+        library.replace(photos, -1);
+        bool canStart = false;
+        int catalogReads = 0;
+        ThumbnailCache cache(
+            library, [&] { ++catalogReads; return QString(); }, [&] { return canStart; }, 1024);
+        QSignalSpy changes(&cache, &ThumbnailCache::thumbnailChanged);
+        const QString a = photos[0].path, b = photos[1].path, c = photos[2].path;
+
+        // Nothing starts while canStart refuses; releasing the last demand drops the queued path.
+        cache.request(a);
+        cache.request(b);
+        QVERIFY(!cache.loading());
+        cache.release(a);
+        canStart = true;
+        cache.loadNext();
+        QVERIFY(cache.loading());
+        cache.request(c); // Waits for the running worker.
+        QCOMPARE(catalogReads, 1);
+        QTRY_COMPARE(changes.size(), 2);
+        QCOMPARE(changes.at(0).at(0).toString(), b);
+        QCOMPARE(changes.at(1).at(0).toString(), c);
+        QCOMPARE(cache.image(b).size(), QSize(136, 88));
+        QCOMPARE(cache.image(b).pixelColor(5, 5), QColor(Qt::green));
+        QVERIFY(!cache.contains(a));
+        QTRY_VERIFY(!cache.loading());
+
+        // A result from a replaced catalog is dropped, even for the same path.
+        cache.request(a);
+        QVERIFY(cache.loading());
+        library.replace(photos, -1);
+        QTRY_VERIFY(!cache.loading());
+        QVERIFY(!cache.contains(a));
+        QCOMPARE(changes.size(), 2);
+        // The new generation loads it again.
+        cache.request(a);
+        QTRY_VERIFY(cache.contains(a));
+        QCOMPARE(changes.size(), 3);
     }
 
     void filtersAndSortsLibraryMetadata() {
