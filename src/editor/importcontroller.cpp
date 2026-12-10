@@ -11,6 +11,7 @@
 #include <QUuid>
 #include <QtConcurrentRun>
 #include <algorithm>
+#include <optional>
 
 #include "catalogsession.h"
 #include "filepicker.h"
@@ -172,21 +173,34 @@ void ImportController::start(const QList<QUrl> &urls, const QString &destination
     const int firstRow = m_library.count();
     auto *watcher = new QFutureWatcher<ImportBatch>(this);
     auto lock = std::make_shared<QEventLoopLocker>();
-    connect(watcher, &QFutureWatcherBase::resultReadyAt, this, [this, watcher](int result) {
+    // Keywords a photo already in the library uses keep that spelling, as the catalog would. The
+    // library's spellings are gathered once per import, on the first batch that carries keywords,
+    // and each batch adds its own. A keyword typed during the import may keep the sidecar's spelling
+    // here; the catalog stores and reloads the first-saved one either way.
+    auto spellings = std::make_shared<std::optional<QHash<QString, QString>>>();
+    connect(watcher, &QFutureWatcherBase::resultReadyAt, this, [this, watcher, spellings](int result) {
         auto batch = watcher->resultAt(result);
         if (batch.photos.isEmpty())
             return;
-        // Keywords a photo already in the library uses keep that spelling, as the catalog would.
-        QHash<QString, QString> spellings;
-        for (const auto &photo : m_library.photos()) {
-            for (const auto &keyword : photo.metadata.keywords)
-                spellings.insert(keywordKey(keyword), keyword);
+        const bool hasKeywords = std::any_of(batch.photos.cbegin(), batch.photos.cend(),
+                                             [](const PhotoLibrary::Photo &photo) { return !photo.metadata.keywords.isEmpty(); });
+        if (hasKeywords && !*spellings) {
+            QHash<QString, QString> known;
+            for (const auto &photo : m_library.photos()) {
+                for (const auto &keyword : photo.metadata.keywords)
+                    known.insert(keywordKey(keyword), keyword);
+            }
+            *spellings = std::move(known);
         }
         for (auto &photo : batch.photos) {
-            for (auto &keyword : photo.metadata.keywords)
-                keyword = spellings.value(keywordKey(keyword), keyword);
-            for (const auto &keyword : std::as_const(photo.metadata.keywords))
-                spellings.insert(keywordKey(keyword), keyword);
+            if (*spellings) {
+                auto &known = **spellings;
+                for (auto &keyword : photo.metadata.keywords) {
+                    const QString key = keywordKey(keyword);
+                    keyword = known.value(key, keyword);
+                    known.insert(key, keyword);
+                }
+            }
             // Imported photos carry their folder, for the library's folder filter.
             const QString folder = QFileInfo(photo.path).dir().absolutePath();
             if (m_catalog.locked()) {

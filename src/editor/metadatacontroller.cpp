@@ -96,14 +96,16 @@ QVariantMap MetadataController::metadata() const {
         return {};
     const auto &photo = m_library.selectedPhoto();
     const auto &metadata = photo.metadata;
-    // Import's finding this session; for a photo loaded from the catalog, whether a sidecar's stamp
-    // is recorded (its name isn't stored).
-    QString sidecar = QStringLiteral("none");
+    // Import's finding this session. For a photo loaded from the catalog only a recorded stamp says
+    // anything (its name isn't stored); without one nothing is known, so nothing is claimed.
+    QString sidecar;
     if (photo.sidecarState == PhotoLibrary::SidecarRead ||
         (photo.sidecarState == PhotoLibrary::SidecarUnknown && !metadata.sidecarSha256.isEmpty()))
         sidecar = QStringLiteral("read");
     else if (photo.sidecarState == PhotoLibrary::SidecarUnreadable)
         sidecar = QStringLiteral("unreadable");
+    else if (photo.sidecarState == PhotoLibrary::SidecarNone)
+        sidecar = QStringLiteral("none");
     return {{"photo", photoKey(photo)}, {"title", metadata.title}, {"caption", metadata.caption}, {"creator", metadata.creator},
             {"copyright", metadata.copyright}, {"captureOverride", metadata.captureOverride},
             {"keywords", metadata.keywords}, {"sidecar", sidecar}, {"sidecarName", photo.sidecarName}};

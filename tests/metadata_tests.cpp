@@ -536,6 +536,11 @@ private slots:
         QVERIFY(sidecar.keywords.isEmpty());
         QVERIFY(QDir(dir.path()).mkdir("folder.xmp"));
         QVERIFY(!readSidecar(dir.filePath("folder.xmp")).readOk);
+        // A FIFO with no writer is refused without being opened, so it can't block.
+        QCOMPARE(::mkfifo(QFile::encodeName(dir.filePath("fifo.xmp")).constData(), 0600), 0);
+        sidecar = readSidecar(dir.filePath("fifo.xmp"));
+        QVERIFY(!sidecar.readOk);
+        QVERIFY2(sidecar.error.contains("regular"), qPrintable(sidecar.error));
         QVERIFY(!readSidecar(dir.filePath("absent.xmp")).readOk);
     }
 };
