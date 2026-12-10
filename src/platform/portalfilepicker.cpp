@@ -1,5 +1,6 @@
 // Adapted from Omacut (https://github.com/omacom/omacut), under the MIT license.
 #include "portalfilepicker.h"
+#include "imaging/photo_io.h"
 
 #include <QDBusConnection>
 #include <QDBusArgument>
@@ -69,10 +70,13 @@ void registerPortalFilterTypes() {
 
 PortalFileFilters photoFilters() {
     PortalFilterRules rules{{1, QStringLiteral("image/*")}, {0, QStringLiteral("*.[aA][vV][iI][fF]")}};
-    for (const auto &extension : {"dng", "cr2", "cr3", "nef", "arw", "raf", "orf", "rw2", "pef"})
-        rules.append({0, QStringLiteral("*.[%1%2]%3").arg(
-            QChar::fromLatin1(extension[0]), QChar::fromLatin1(extension[0]).toUpper(),
-            QString::fromLatin1(extension + 1))});
+    for (const auto &extension : rawPhotoExtensions()) {
+        // Match every letter in either case, so DSC.NeF and dsc.NEF both appear.
+        QString glob = QStringLiteral("*.");
+        for (const QChar letter : extension)
+            glob += letter.isLetter() ? QStringLiteral("[%1%2]").arg(letter, letter.toUpper()) : QString(letter);
+        rules.append({0, glob});
+    }
     return {{PortalFilePicker::tr("Photos"), rules},
             {PortalFilePicker::tr("All files"), {{0, QStringLiteral("*")}}}};
 }
