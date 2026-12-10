@@ -51,9 +51,13 @@ The previous prototype failed QML startup, decoded whole imports on the UI threa
 
 `bin/test` passed after the recovery. The window test canceled one picker selection, then confirmed and imported all 18 files in another. The original-protection and progressive-import tests passed, and the rebuilt app opened the checked-in AVIF offscreen. The pre-repair working-tree patch and removed dialog prototype are in `/tmp/photolab-import-before-repair.lfLN9X` for this session.
 
+## Issue #7 keyboard culling
+
+The first slice on `feature/7-keyboard-culling` starts from `52da644`. The approved catalog v4 migration adds neutral defaults for rating, flag, and color label. They travel with the existing photo ID in saves, backups, and relinks. The filtered library grid applies culling to its focused tile. The flag appears first in a width-bounded metadata line that elides overflow. All 43 checks passed with `bin/test -V`, covering v1–v3 catalog upgrades, focused grid shortcuts, label containment, persistence after reopening, and relinking. The focused Wayland window test also passed after switching the filmstrip test to Qt item positioning. A fresh review against `52da644` found no blockers. The installed build contains this slice. Compare and survey are later slices of issue #7.
+
 ## Unfinished work and known issues
 
-- **Next task:** Verify the issue #6 closing PR against the exact live main base, then confirm issue closure. Watch folders and editable offline previews remain later roadmap work.
+- **Next task:** Take the issue #7 keyboard culling slice through pull-request CI before starting compare and survey. Watch folders and editable offline previews remain later roadmap work.
 - **Catalog limitations:** Undo history is session-local. Backups contain catalog data and edit recipes. Offline previews rebuild from online originals and may be evicted. A second GUI process cannot take the same catalog lock. Photo Lab does not yet forward file-open requests to the first window.
 - **Performance and fidelity risks:** Thumbnail work can decode entire source files, and some preview rendering runs on the UI thread. The current renderer works in 8-bit sRGB. Profile performance before redesigning the preview scheduler, and get approval before changing recipe compatibility or color behavior. [Full feature backlog](roadmap.md)
 

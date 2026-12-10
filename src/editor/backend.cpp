@@ -117,6 +117,7 @@ void Backend::applyCatalog(const CatalogContents &catalog) {
         photo.path = record.path;
         photo.id = record.id;
         photo.size = record.size;
+        photo.culling = record.culling;
         photo.history = {record.edits};
         if (record.id == catalog.selection)
             m_selected = m_photos.size();
@@ -127,6 +128,7 @@ void Backend::applyCatalog(const CatalogContents &catalog) {
         m_selected = 0;
     
     m_photoModel->replace(paths);
+    emit photoCullingChanged(-1);
     watchSelectedSource();
     refresh();
     loadSelectedPreview();
@@ -439,7 +441,7 @@ void Backend::queueCurrentEdit() {
     if (!m_catalogLock || m_selected < 0)
         return;
     const auto &photo = m_photos[m_selected];
-    m_pendingChanges.append({photo.id, photo.path, photo.size, photo.edits(), ""});
+    m_pendingChanges.append({photo.id, photo.path, photo.size, photo.edits(), "", photo.culling});
     queueCatalogSave();
 }
 
@@ -702,7 +704,7 @@ void Backend::startImport(const QList<QUrl> &urls, const QString &destination, c
             QString folder = QFileInfo(photo.path).dir().absolutePath();
             
             if (m_catalogLock) {
-                m_pendingChanges.append({photo.id, photo.path, photo.size, photo.edits(), folder});
+                m_pendingChanges.append({photo.id, photo.path, photo.size, photo.edits(), folder, photo.culling});
             }
         }
         const int start = m_photos.size();
@@ -886,6 +888,26 @@ void Backend::exportPhoto(const QUrl &url) {
             return false;
         return writePhoto(developPhoto(image, edits), path);
     }));
+}
+
+QVariantMap Backend::photoCulling(int row) const {
+    if (row < 0 || row >= m_photos.size())
+        return {};
+    const auto &culling = m_photos[row].culling;
+    return {{"rating", culling.rating}, {"flag", culling.flag}, {"label", culling.label}};
+}
+
+void Backend::setPhotoCulling(int row, int rating, int flag, int label) {
+    if (!m_catalogLock || m_catalogTransfer || row < 0 || row >= m_photos.size() ||
+        rating < 0 || rating > 5 || flag < -1 || flag > 1 || label < 0 || label > 5)
+        return;
+    auto &photo = m_photos[row];
+    if (photo.culling.rating == rating && photo.culling.flag == flag && photo.culling.label == label)
+        return;
+    photo.culling = {rating, flag, label};
+    m_pendingChanges.append({photo.id, photo.path, photo.size, photo.edits(), "", photo.culling});
+    queueCatalogSave();
+    emit photoCullingChanged(row);
 }
 
 void Backend::select(int index) {
