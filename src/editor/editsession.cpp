@@ -1,0 +1,405 @@
+#include "editsession.h"
+
+#include <QEventLoopLocker>
+#include <QFileInfo>
+#include <QFutureWatcher>
+#include <QtConcurrentRun>
+#include <algorithm>
+#include <array>
+#include <memory>
+
+#include "catalogsession.h"
+#include "filepicker.h"
+#include "imaging/develop.h"
+#include "imaging/photo_io.h"
+#include "importcopy.h"
+#include "offlineoriginals.h"
+#include "offlinepreview.h"
+#include "originalcheck.h"
+#include "photolibrary.h"
+
+namespace {
+const QSize previewBounds(1280, 1280);
+} // namespace
+
+EditSession::EditSession(PhotoLibrary &library, CatalogSession &catalog, const OfflineOriginals &originals)
+    : m_library(library), m_catalog(catalog), m_originals(originals) {}
+
+QSize EditSession::dimensions() const {
+    if (m_library.selected() < 0)
+        return {};
+    const auto &photo = m_library.selectedPhoto();
+    return photo.edits().crop.isEmpty() ? rotatedSize(photo.size, photo.edits().rotation) : photo.edits().crop.size();
+}
+
+QRectF EditSession::cropRect() const {
+    const QRectF full(0, 0, 1, 1);
+    if (m_library.selected() < 0 || m_library.selectedPhoto().edits().crop.isEmpty())
+        return full;
+    const auto &photo = m_library.selectedPhoto();
+    const auto size = rotatedSize(photo.size, photo.edits().rotation);
+    const auto rect = photo.edits().crop;
+    return {double(rect.x()) / size.width(), double(rect.y()) / size.height(),
+            double(rect.width()) / size.width(), double(rect.height()) / size.height()};
+}
+
+QVariantList EditSession::values() const {
+    QVariantList list;
+    const Adjustments edits = m_library.selected() < 0 ? Adjustments{} : m_library.selectedPhoto().edits();
+    for (int value : edits.values)
+        list.append(value);
+    return list;
+}
+
+bool EditSession::canUndo() const {
+    return m_originals.sourceReady() && m_library.selectedPhoto().step > 0;
+}
+
+bool EditSession::canRedo() const {
+    return m_originals.sourceReady() && m_library.selectedPhoto().step + 1 < m_library.selectedPhoto().history.size();
+}
+
+bool EditSession::dirty() const {
+    return std::any_of(m_library.photos().cbegin(), m_library.photos().cend(), [](const PhotoLibrary::Photo &photo) {
+        return !(photo.edits() == photo.exported);
+    });
+}
+
+QStringList EditSession::controlLabels() {
+    QStringList labels;
+    for (const auto &row : adjustmentTable)
+        labels << QString::fromUtf8(row.label);
+    return labels;
+}
+
+int EditSession::controlMinimum(int control) {
+    return control >= 0 && control < Adjustments::Count ? adjustmentTable[control].minimum : 0;
+}
+
+int EditSession::controlMaximum(int control) {
+    return control >= 0 && control < Adjustments::Count ? adjustmentTable[control].maximum : 0;
+}
+
+QUrl EditSession::suggestedExport() const {
+    if (m_library.selected() < 0)
+        return {};
+    const QFileInfo info(m_library.selectedPhoto().path);
+    return QUrl::fromLocalFile(info.absolutePath() + '/' + info.completeBaseName() + "-edited.jpg");
+}
+
+void EditSession::forgetSelection() {
+    m_exportSelection = -1;
+    m_activeControl = -1;
+}
+
+void EditSession::setDetailZoom(bool enabled, bool original) {
+    const DetailMode mode = !enabled ? Fit : original ? OriginalPixels : EditedPixels;
+    if (mode == m_detailMode)
+        return;
+    m_detailMode = mode;
+    updateDetail();
+}
+
+void EditSession::updateDetail() {
+    ++m_detailGeneration;
+    m_detailImage = {};
+    m_detailFailed = false;
+    emit detailChanged();
+    loadDetail();
+}
+
+void EditSession::loadDetail() {
+    if (m_loadingDetail || m_detailMode == Fit || !m_originals.sourceReady())
+        return;
+
+    m_loadingDetail = true;
+    const auto &photo = m_library.selectedPhoto();
+    auto *watcher = new QFutureWatcher<QImage>(this);
+    connect(watcher, &QFutureWatcherBase::finished, this,
+            [this, watcher, generation = m_detailGeneration] {
+        m_loadingDetail = false;
+        if (generation == m_detailGeneration) {
+            m_detailImage = watcher->result();
+            m_detailFailed = m_detailImage.isNull();
+            emit detailChanged();
+        } else {
+            // Changes made during rendering require only the latest image.
+            loadDetail();
+        }
+        watcher->deleteLater();
+    });
+    watcher->setFuture(QtConcurrent::run([path = photo.path, size = photo.size,
+                                         edits = photo.edits(), mode = m_detailMode,
+                                         id = photo.id, catalog = m_catalog.path()] {
+        QFileInfo info(path);
+        info.stat();
+        if (!sourceMatches(catalog, id, readOfflinePreview(catalog, id), info))
+            return QImage{};
+        const QImage source = readPhoto(path);
+        if (source.size() != size || !sameFileVersion(info, QFileInfo(path)))
+            return QImage{};
+        return mode == OriginalPixels ? source : developPhoto(source, edits);
+    }));
+}
+
+void EditSession::setComparePaths(const QStringList &paths) {
+    const QStringList pair = paths.size() == 2 && paths[0] != paths[1] &&
+        m_library.rowForPath(paths[0]) >= 0 && m_library.rowForPath(paths[1]) >= 0
+        ? paths : QStringList{};
+    if (pair == m_comparePaths)
+        return;
+    m_comparePaths = pair;
+    ++m_compareGeneration;
+    m_compareLoading = !m_comparePaths.isEmpty();
+    m_comparePreviews.clear();
+    emit compareChanged();
+    loadCompare();
+}
+
+void EditSession::loadCompare() {
+    if (m_compareWorkerActive || m_comparePaths.isEmpty())
+        return;
+
+    struct Source {
+        QString path;
+        QString id;
+        QSize size;
+        Adjustments edits;
+    };
+    QList<Source> photos;
+    for (const auto &path : std::as_const(m_comparePaths)) {
+        const int row = m_library.rowForPath(path);
+        if (row < 0) {
+            setComparePaths({});
+            return;
+        }
+        const auto &photo = m_library.photo(row);
+        photos.append({photo.path, photo.id, photo.size, photo.edits()});
+    }
+
+    m_compareWorkerActive = true;
+    auto *watcher = new QFutureWatcher<QList<QImage>>(this);
+    connect(watcher, &QFutureWatcherBase::finished, this,
+            [this, watcher, generation = m_compareGeneration] {
+        m_compareWorkerActive = false;
+        if (generation == m_compareGeneration) {
+            m_comparePreviews = watcher->result();
+            m_compareLoading = false;
+            emit compareChanged();
+        } else {
+            loadCompare();
+        }
+        watcher->deleteLater();
+    });
+    watcher->setFuture(QtConcurrent::run([photos, catalog = m_catalog.path()] {
+        QList<QImage> previews;
+        for (const auto &photo : photos) {
+            QFileInfo source(photo.path);
+            source.stat();
+            const auto cached = readOfflinePreview(catalog, photo.id);
+            const QImage image = readPhoto(photo.path);
+            const bool matches = sourceMatches(catalog, photo.id, cached, source);
+            const QImage preview = image.size() == photo.size && matches &&
+                sameFileVersion(source, QFileInfo(photo.path))
+                ? resizedPreview(image, previewBounds) : cached.image;
+            const auto developed = developBasePhoto(preview, photo.edits);
+            previews.append(applyEffects(cropPhoto(developed, photo.edits.crop,
+                                                   rotatedSize(photo.size, photo.edits.rotation)), photo.edits));
+        }
+        return previews;
+    }));
+}
+
+void EditSession::refresh(bool rebuildBase) {
+    updateDetail();
+    if (m_library.selected() < 0) {
+        m_fullPreview = {};
+        m_preview = {};
+        m_histogram.clear();
+        ++m_revision;
+        emit changed();
+        return;
+    }
+    const auto &photo = m_library.selectedPhoto();
+    const auto &edits = photo.edits();
+    if (rebuildBase)
+        m_fullPreview = developBasePhoto(m_originals.originalPreview(), edits);
+    m_preview = applyEffects(cropPhoto(m_fullPreview, edits.crop, rotatedSize(photo.size, edits.rotation)), edits);
+    std::array<int, 64> bins{};
+    for (int y = 0; y < m_preview.height(); y += 3) {
+        const auto *line = reinterpret_cast<const QRgb *>(m_preview.constScanLine(y));
+        for (int x = 0; x < m_preview.width(); x += 3)
+            ++bins[qGray(line[x]) / 4];
+    }
+    const int peak = *std::max_element(bins.begin(), bins.end());
+    m_histogram.clear();
+    for (int bin : bins)
+        m_histogram.append(peak ? double(bin) / peak : 0.0);
+    ++m_revision;
+    emit changed();
+}
+
+void EditSession::queueCurrentEdit() {
+    if (!m_catalog.locked() || m_library.selected() < 0)
+        return;
+    const auto &photo = m_library.selectedPhoto();
+    m_catalog.enqueue({photo.id, photo.path, photo.size, photo.edits(), "", photo.culling});
+    m_catalog.queueSave();
+}
+
+void EditSession::push(const Adjustments &edits, bool rebuildBase) {
+    auto &photo = m_library.selectedPhoto();
+    if (photo.edits() == edits)
+        return;
+    photo.history.resize(photo.step + 1);
+    photo.history.append(edits);
+    ++photo.step;
+    refresh(rebuildBase);
+    if (m_activeControl < 0)
+        queueCurrentEdit();
+}
+
+void EditSession::adjust(int control, int value) {
+    if (m_catalog.transfer() || !m_originals.sourceReady() || control < 0 || control >= Adjustments::Count)
+        return;
+    auto &photo = m_library.selectedPhoto();
+    auto edits = photo.edits();
+    const auto kind = static_cast<Adjustments::Control>(control);
+    value = std::clamp(value, Adjustments::minimum(kind), Adjustments::maximum(kind));
+    if (edits.values[control] == value)
+        return;
+    if (m_activeControl != control)
+        finishAdjustment();
+    edits.values[control] = value;
+    const bool rebuildBase = adjustmentTable[kind].group == AdjustmentGroup::Develop;
+    if (m_activeControl == control) {
+        photo.history[photo.step] = edits;
+        refresh(rebuildBase);
+    } else {
+        m_activeControl = control;
+        emit activeControlChanged();
+        push(edits, rebuildBase);
+    }
+}
+
+void EditSession::finishAdjustment() {
+    if (m_activeControl < 0)
+        return;
+    m_activeControl = -1;
+    queueCurrentEdit();
+    emit activeControlChanged();
+}
+
+void EditSession::undo() {
+    finishAdjustment();
+    if (!m_catalog.transfer() && canUndo()) {
+        --m_library.selectedPhoto().step;
+        refresh();
+        queueCurrentEdit();
+    }
+}
+
+void EditSession::redo() {
+    finishAdjustment();
+    if (!m_catalog.transfer() && canRedo()) {
+        ++m_library.selectedPhoto().step;
+        refresh();
+        queueCurrentEdit();
+    }
+}
+
+void EditSession::reset() {
+    finishAdjustment();
+    if (!m_catalog.transfer() && m_originals.sourceReady())
+        push({});
+}
+
+void EditSession::rotate(bool clockwise) {
+    finishAdjustment();
+    if (m_catalog.transfer() || !m_originals.sourceReady())
+        return;
+    const auto &photo = m_library.selectedPhoto();
+    auto edits = photo.edits();
+    const auto size = rotatedSize(photo.size, edits.rotation);
+    const QRect crop = edits.crop;
+    if (!crop.isEmpty()) {
+        edits.crop = clockwise
+            ? QRect(size.height() - crop.y() - crop.height(), crop.x(), crop.height(), crop.width())
+            : QRect(crop.y(), size.width() - crop.x() - crop.width(), crop.height(), crop.width());
+    }
+    edits.rotation = (edits.rotation + (clockwise ? 1 : 3)) % 4;
+    push(edits);
+}
+
+void EditSession::applyCrop(const QRectF &rect) {
+    if (m_catalog.transfer() || !m_originals.sourceReady() || !qIsFinite(rect.left()) || !qIsFinite(rect.top()) ||
+        !qIsFinite(rect.right()) || !qIsFinite(rect.bottom()))
+        return;
+    const auto bounded = rect.intersected(QRectF(0, 0, 1, 1));
+    if (bounded.isEmpty())
+        return;
+
+    finishAdjustment();
+    const auto &photo = m_library.selectedPhoto();
+    auto edits = photo.edits();
+    const auto size = rotatedSize(photo.size, edits.rotation);
+    const int x = std::min(size.width() - 1, qRound(bounded.left() * size.width()));
+    const int y = std::min(size.height() - 1, qRound(bounded.top() * size.height()));
+    const int right = qRound(bounded.right() * size.width());
+    const int bottom = qRound(bounded.bottom() * size.height());
+    const QRect crop(x, y, std::max(1, right - x), std::max(1, bottom - y));
+    edits.crop = crop.size() == size ? QRect() : crop;
+    push(edits);
+}
+
+void EditSession::exportPhoto(const QUrl &url) {
+    if (m_catalog.busy() || !m_originals.sourceReady() || !url.isLocalFile())
+        return;
+    const QString path = url.toLocalFile();
+    if (std::any_of(m_library.photos().cbegin(), m_library.photos().cend(), [&](const PhotoLibrary::Photo &p) {
+            return sameFile(p.path, path);
+        })) {
+        emit statusChanged(3);
+        return;
+    }
+    m_catalog.setBusy(true);
+    const int index = m_library.selected();
+    const QString source = m_library.photo(index).path;
+    const Adjustments edits = m_library.photo(index).edits();
+    auto *watcher = new QFutureWatcher<bool>(this);
+    auto lock = std::make_shared<QEventLoopLocker>();
+    connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, lock, index, edits] {
+        const bool success = watcher->result();
+        watcher->deleteLater();
+        if (success)
+            m_library.photo(index).exported = edits;
+        emit statusChanged(success ? 4 : 5);
+        m_catalog.setBusy(false);
+        emit changed();
+    });
+    watcher->setFuture(QtConcurrent::run([source, path, edits, expectedSize = m_library.photo(index).size,
+                                         id = m_library.photo(index).id, catalog = m_catalog.path()] {
+        QFileInfo sourceInfo(source);
+        sourceInfo.stat();
+        if (!sourceMatches(catalog, id, readOfflinePreview(catalog, id), sourceInfo))
+            return false;
+        const QImage image = readPhoto(source);
+        if (image.size() != expectedSize || !sameFileVersion(sourceInfo, QFileInfo(source)))
+            return false;
+        return writePhoto(developPhoto(image, edits), path);
+    }));
+}
+
+void EditSession::exportCurrent() {
+    if (m_picker && !m_catalog.busy() && m_originals.sourceReady()) {
+        m_exportSelection = m_library.selected();
+        m_picker->exportPhoto(suggestedExport());
+    }
+}
+
+void EditSession::exportSelected(const QUrl &url) {
+    if (m_library.selected() == m_exportSelection)
+        exportPhoto(url);
+    else
+        emit statusChanged(6);
+}
