@@ -128,7 +128,7 @@ public:
     Q_INVOKABLE void createAlbum(const QString &name);
     Q_INVOKABLE void createSmartCollection(const QString &name);
     Q_INVOKABLE bool canCreateStack(const QStringList &paths) const;
-    Q_INVOKABLE void createStack(const QStringList &paths);
+    Q_INVOKABLE QString createStack(const QStringList &paths);
     Q_INVOKABLE QVariantMap photoStack(int row) const;
     Q_INVOKABLE void toggleStack(const QString &id);
     Q_INVOKABLE void unstack(const QString &id);

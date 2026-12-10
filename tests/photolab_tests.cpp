@@ -1101,8 +1101,10 @@ private slots:
             backend.createSmartCollection("Rated photos");
             smart = backend.albums()[1].toMap().value("id").toString();
             library->setLibraryFilter({}, 0, 2, -1, 0);
-            QVERIFY(backend.canCreateStack({paths[0], paths[2]}));
-            backend.createStack({paths[0], paths[2]});
+            // Marking out of library order still stacks in library order with the earliest photo as cover.
+            QVERIFY(backend.canCreateStack({paths[2], paths[0]}));
+            QCOMPARE(backend.createStack({paths[2], paths[0]}), paths[0]);
+            QCOMPARE(backend.photoStack(0).value("cover").toString(), paths[0]);
             stack = backend.photoStack(0).value("id").toString();
             QVERIFY(!stack.isEmpty());
             QVERIFY(!backend.canCreateStack({paths[0], paths[1]}));

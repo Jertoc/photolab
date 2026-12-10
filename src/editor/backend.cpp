@@ -1049,13 +1049,18 @@ QStringList Backend::stackPhotoIds(const QStringList &paths) const {
         if (album.kind == CatalogAlbum::Stack)
             used.unite(QSet<QString>(album.photoIds.cbegin(), album.photoIds.cend()));
     }
+    QList<int> rows;
     for (const auto &path : paths) {
         const int row = m_photoModel->rowForPath(path);
         if (row < 0 || used.contains(m_photos[row].id))
             return {};
-        ids.append(m_photos[row].id);
+        rows.append(row);
         used.insert(m_photos[row].id);
     }
+    // Stacks keep library order, so the earliest photo is the cover regardless of mark order.
+    std::sort(rows.begin(), rows.end());
+    for (const int row : rows)
+        ids.append(m_photos[row].id);
     return ids;
 }
 
@@ -1063,16 +1068,20 @@ bool Backend::canCreateStack(const QStringList &paths) const {
     return paths.size() >= 2 && m_catalogLock && !m_catalogTransfer && stackPhotoIds(paths).size() >= 2;
 }
 
-void Backend::createStack(const QStringList &paths) {
+QString Backend::createStack(const QStringList &paths) {
     if (!m_catalogLock || m_catalogTransfer)
-        return;
+        return {};
     const QStringList ids = stackPhotoIds(paths);
     if (ids.size() < 2)
-        return;
+        return {};
+    const auto cover = std::find_if(m_photos.cbegin(), m_photos.cend(), [&](const Photo &photo) {
+        return photo.id == ids.first();
+    });
     m_albums.append(CatalogAlbum{QUuid::createUuid().toString(QUuid::WithoutBraces),
-                                QFileInfo(paths.first()).fileName(), ids, CatalogAlbum::Stack});
+                                QFileInfo(cover->path).fileName(), ids, CatalogAlbum::Stack});
     refreshStacks();
     queueAlbumSave();
+    return cover->path;
 }
 
 QVariantMap Backend::photoStack(int row) const {
