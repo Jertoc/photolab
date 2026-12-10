@@ -114,6 +114,29 @@ class PrStatusReviewTests(unittest.TestCase):
         self.assertEqual(out["Review verdict"], "Changes requested (latest review comment)")
         self.assertEqual(out["Reviewed head/base"], "no Ready review recorded")
 
+    def test_negated_old_format_is_not_ready(self):
+        out = self.status(pr([f"I have not approved head `{HEAD}` against base `{BASE}`.",
+                              f"Note: fresh review approved head `{HEAD}` against live base `{BASE}` is pending."]))
+        self.assertEqual(out["Review verdict"], "no review comment recognized")
+
+    def test_quoted_old_format_counts(self):
+        out = self.status(pr([f"> Fresh review approved head `{HEAD}` against live base `{BASE}`."]))
+        self.assertEqual(out["Review"], "matches current head and base")
+
+    def test_review_must_be_a_whole_word(self):
+        out = self.status(pr([f"## Preview — Ready\n\nHead `{HEAD}`, base `{BASE}`."]))
+        self.assertEqual(out["Review verdict"], "no review comment recognized")
+
+    def test_fenced_heading_is_ignored(self):
+        body = (f"Template for reviewers:\n\n```markdown\n## Fresh AI review — Ready\n\n"
+                f"Head `{HEAD}`, base `{BASE}`.\n```\n")
+        out = self.status(pr([body]))
+        self.assertEqual(out["Review verdict"], "no review comment recognized")
+        fenced_then_real = (f"```\n## Fresh AI review — Ready\nHead `{HEAD}`, base `{BASE}`.\n```\n"
+                            f"## Fresh AI review — Changes requested\n\nHead `{HEAD}`, base `{BASE}`.")
+        out = self.status(pr([fenced_then_real]))
+        self.assertEqual(out["Review verdict"], "Changes requested (latest review comment)")
+
     def test_old_one_line_format(self):
         out = self.status(pr([f"Fresh review approved head `{HEAD}` against live base `{BASE}`."]))
         self.assertEqual(out["Review verdict"], "Ready (latest review comment)")
