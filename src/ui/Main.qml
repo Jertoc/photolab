@@ -88,6 +88,8 @@ ApplicationWindow {
         target: backend
         property int selectedRow: -1
         function onChanged() {
+            if (!backend.sourceReady)
+                win.cropping = false
             if (selectedRow !== backend.selected) {
                 selectedRow = backend.selected
                 win.actualPixels = false
@@ -325,7 +327,7 @@ ApplicationWindow {
                                 cache: false
                                 source: (win.hasPhoto || backend.offlinePreviewReady)
                                     ? "image://photos/" + (win.hasPhoto && win.original ? "original/" + backend.selected + "/" + backend.revision
-                                    : (win.cropping ? "crop/" : "edit/") + backend.revision) : ""
+                                    : (win.hasPhoto && win.cropping ? "crop/" : "edit/") + backend.revision) : ""
                             }
 
                             Flickable {

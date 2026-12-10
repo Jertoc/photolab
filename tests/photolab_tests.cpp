@@ -1421,6 +1421,77 @@ private slots:
         QVERIFY2(problems.isEmpty(), qPrintable(problems.join('\n')));
     }
 
+    void windowImportsAndRelinksFolderSelection() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        Translator translator(dir.filePath("language"));
+        Theme theme(dir.path());
+        Backend backend;
+        CatalogTestPicker picker;
+        backend.setPicker(&picker);
+
+        QQmlApplicationEngine engine;
+        engine.addImageProvider("photos", new PhotoProvider(backend));
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        backend.openCatalog(dir.filePath("catalog.sqlite3"));
+        QTRY_VERIFY(!backend.busy() && backend.catalogLoadError().isEmpty());
+
+        const auto card = dir.filePath("card");
+        QVERIFY(QDir(dir.path()).mkpath("card/DCIM"));
+        const auto skipped = dir.filePath("card/DCIM/first.bmp");
+        const auto selected = dir.filePath("card/DCIM/second.bmp");
+        QImage copyPhoto(30, 24, QImage::Format_RGB32);
+        copyPhoto.fill(Qt::yellow);
+        QVERIFY(copyPhoto.save(skipped));
+        copyPhoto.fill(Qt::green);
+        QVERIFY(copyPhoto.save(selected));
+        auto *importDialog = window->findChild<QObject *>("importSelectionDialog");
+        QVERIFY(importDialog);
+        auto *confirmImport = importDialog->findChild<QObject *>("confirmImport");
+        QVERIFY(confirmImport);
+        emit picker.importFolderSelected(QUrl::fromLocalFile(card));
+        QTRY_VERIFY(importDialog->property("opened").toBool());
+        QCOMPARE(importDialog->property("selectionCount").toInt(), 2);
+        QQmlExpression excludeFirst(qmlContext(importDialog), importDialog, QString("setIncluded(0, false)"));
+        excludeFirst.evaluate();
+        QVERIFY2(!excludeFirst.hasError(), qPrintable(excludeFirst.error().toString()));
+        QCOMPARE(importDialog->property("selectionCount").toInt(), 1);
+        QVERIFY(QMetaObject::invokeMethod(confirmImport, "clicked"));
+        QTRY_VERIFY(!backend.busy() && !backend.catalogSaving() && !importDialog->property("visible").toBool());
+        const int relinkRow = backend.photoModel()->rowForPath(selected);
+        QVERIFY(relinkRow >= 0);
+        QCOMPARE(backend.photoModel()->rowForPath(skipped), -1);
+
+        QQmlExpression crop(qmlContext(window), window, QString("startCrop()"));
+        crop.evaluate();
+        QVERIFY2(!crop.hasError(), qPrintable(crop.error().toString()));
+        QVERIFY(window->property("cropping").toBool());
+        const auto moved = dir.filePath("moved-folder-photo.bmp");
+        QVERIFY(QFile::rename(selected, moved));
+        QTRY_VERIFY(backend.offlinePreviewReady());
+        QVERIFY(!window->property("cropping").toBool());
+        QVERIFY(!backend.sourceReady());
+        auto *fitted = item(window->contentItem(), "fittedPhoto");
+        QVERIFY(fitted && fitted->isVisible());
+        QTRY_VERIFY(fitted->implicitWidth() > 0);
+        auto *locate = item(window->contentItem(), "locateOriginal");
+        QVERIFY(locate && locate->isVisible());
+        QTRY_VERIFY(locate->property("enabled").toBool());
+        QVERIFY(QMetaObject::invokeMethod(locate, "clicked"));
+        QCOMPARE(picker.replacementRequests, 1);
+        emit picker.replacementPhotoSelected(QUrl::fromLocalFile(moved));
+        QTRY_VERIFY(backend.sourceReady() && !backend.catalogTransfer());
+        QCOMPARE(backend.photoModel()->rowForPath(moved), relinkRow);
+
+    }
+
     void windowLoadsAndAnswersTheKeyboard() {
         // A temp language and theme, so the test never depends on the desktop's.
         QTemporaryDir dir;
@@ -1666,43 +1737,6 @@ private slots:
         QTRY_COMPARE(operationStatus->property("text").toString(),
                      QString("Copy import complete. Photos added (1)."));
         QTRY_VERIFY(!importDialog->property("visible").toBool());
-
-        const auto card = dir.filePath("card");
-        QVERIFY(QDir(dir.path()).mkpath("card/DCIM"));
-        const auto skipped = dir.filePath("card/DCIM/first.bmp");
-        const auto selected = dir.filePath("card/DCIM/second.bmp");
-        copyPhoto.fill(Qt::yellow);
-        QVERIFY(copyPhoto.save(skipped));
-        copyPhoto.fill(Qt::green);
-        QVERIFY(copyPhoto.save(selected));
-        emit picker.importFolderSelected(QUrl::fromLocalFile(card));
-        QTRY_VERIFY(importDialog->property("opened").toBool());
-        QCOMPARE(importDialog->property("selectionCount").toInt(), 2);
-        QQmlExpression excludeFirst(qmlContext(importDialog), importDialog, QString("setIncluded(0, false)"));
-        excludeFirst.evaluate();
-        QVERIFY2(!excludeFirst.hasError(), qPrintable(excludeFirst.error().toString()));
-        QCOMPARE(importDialog->property("selectionCount").toInt(), 1);
-        QVERIFY(QMetaObject::invokeMethod(confirmImport, "clicked"));
-        QTRY_VERIFY(!backend.busy() && !backend.catalogSaving() && !importDialog->property("visible").toBool());
-        const int relinkRow = backend.photoModel()->rowForPath(selected);
-        QVERIFY(relinkRow >= 0);
-        QCOMPARE(backend.photoModel()->rowForPath(skipped), -1);
-
-        const auto moved = dir.filePath("moved-folder-photo.bmp");
-        QVERIFY(QFile::rename(selected, moved));
-        QTRY_VERIFY(backend.offlinePreviewReady());
-        QVERIFY(!backend.sourceReady());
-        auto *fitted = item(window->contentItem(), "fittedPhoto");
-        QVERIFY(fitted && fitted->isVisible());
-        QTRY_VERIFY(fitted->implicitWidth() > 0);
-        auto *locate = item(window->contentItem(), "locateOriginal");
-        QVERIFY(locate && locate->isVisible());
-        QTRY_VERIFY(locate->property("enabled").toBool());
-        QVERIFY(QMetaObject::invokeMethod(locate, "clicked"));
-        QCOMPARE(picker.replacementRequests, 1);
-        emit picker.replacementPhotoSelected(QUrl::fromLocalFile(moved));
-        QTRY_VERIFY(backend.sourceReady() && !backend.catalogTransfer());
-        QCOMPARE(backend.photoModel()->rowForPath(moved), relinkRow);
 
         backend.adjust(Adjustments::Exposure, 50);
         QTest::keyClick(window, Qt::Key_Q);
