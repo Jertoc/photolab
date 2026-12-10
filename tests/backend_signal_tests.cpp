@@ -255,6 +255,9 @@ private slots:
         backend.select(2);
         QVERIFY(step("missing", [&] { return backend.sourceMissing() && backend.selected() == 2; }));
 
+        backend.retrySource();
+        QVERIFY(step("retry-missing", [&] { return backend.sourceMissing(); }));
+
         backend.relinkOriginal(QUrl::fromLocalFile(moved));
         QVERIFY(step("relink", [&] { return backend.sourceReady(); }));
         QVERIFY(backend.catalogTransferError().isEmpty());
@@ -262,6 +265,18 @@ private slots:
         backend.exportPhoto(QUrl::fromLocalFile(dir.filePath("export.png")));
         QVERIFY(step("export", always));
         QVERIFY(QFileInfo::exists(dir.filePath("export.png")));
+
+        // red.png rewritten in place at the same size while not selected, so it isn't watched.
+        {
+            QImage image(40, 24, QImage::Format_RGB32);
+            image.fill(QColor::fromString("darkred"));
+            QVERIFY(image.save(paths[1]));
+        }
+        backend.select(1);
+        QVERIFY(step("changed-source", [&] { return backend.sourceChanged() && backend.selected() == 1; }));
+        backend.acceptChangedSource();
+        QVERIFY(step("accept-changed", [&] { return backend.sourceReady(); }));
+        QVERIFY(backend.catalogTransferError().isEmpty());
 
         // Import pickers, copy import, and folder scans. The source folder holds a new photo, a byte copy of
         // cyan.png under another name, and a photo kept for the cancelled copy import.

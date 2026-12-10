@@ -1,0 +1,262 @@
+#include "offlineoriginals.h"
+
+#include <QEventLoopLocker>
+#include <QFileInfo>
+#include <QFutureWatcher>
+#include <QtConcurrentRun>
+#include <algorithm>
+#include <memory>
+#include <utility>
+
+#include "catalog.h"
+#include "catalogsession.h"
+#include "filepicker.h"
+#include "fingerprintcache.h"
+#include "imaging/photo_io.h"
+#include "importcopy.h"
+#include "offlinepreview.h"
+#include "originalcheck.h"
+#include "photolibrary.h"
+#include "thumbnailcache.h"
+
+namespace {
+const QSize previewBounds(1280, 1280);
+} // namespace
+
+OfflineOriginals::OfflineOriginals(PhotoLibrary &library, CatalogSession &catalog, ThumbnailCache &thumbnails)
+    : m_library(library), m_catalog(catalog), m_thumbnails(thumbnails) {
+    connect(&m_sourceWatcher, &QFileSystemWatcher::fileChanged, this, [this](const QString &path) {
+        if (m_library.selected() < 0 || m_catalog.transfer() || m_library.selectedPhoto().path != path)
+            return;
+        ++m_sourceGeneration;
+        m_originalPreview = {};
+        m_library.selectedPhoto().missing = false;
+        m_thumbnails.remove(path);
+        emit sourceUpdated();
+        loadSelectedPreview();
+    });
+}
+
+bool OfflineOriginals::sourceReady() const {
+    return m_library.selected() >= 0 && !m_library.selectedPhoto().missing && !m_originalPreview.isNull();
+}
+
+bool OfflineOriginals::sourceMissing() const {
+    return m_library.selected() >= 0 && m_library.selectedPhoto().missing;
+}
+
+bool OfflineOriginals::sourceChanged() const {
+    return sourceMissing() && m_library.selectedPhoto().changed;
+}
+
+void OfflineOriginals::reset() {
+    m_originalPreview = {};
+    m_relinkSelection.clear();
+}
+
+void OfflineOriginals::select(int row, QImage original) {
+    ++m_sourceGeneration;
+    m_library.setSelected(row);
+    m_library.photo(row).missing = false;
+    watchSelectedSource();
+    m_originalPreview = std::move(original);
+    if (sourceReady())
+        m_thumbnails.offer(m_library.photo(row).path, m_originalPreview);
+}
+
+void OfflineOriginals::watchSelectedSource() {
+    const QString path = m_library.selected() >= 0 ? m_library.selectedPhoto().path : QString{};
+    const auto watched = m_sourceWatcher.files();
+    if (watched.contains(path))
+        return;
+    if (!watched.isEmpty())
+        m_sourceWatcher.removePaths(watched);
+    if (QFileInfo(path).isFile())
+        m_sourceWatcher.addPath(path);
+}
+
+void OfflineOriginals::loadSelectedPreview() {
+    if (m_loadingPreview || m_catalog.transfer() || !m_catalog.loadError().isEmpty() ||
+        m_library.selected() < 0 || sourceReady() || sourceMissing())
+        return;
+
+    m_loadingPreview = true;
+    const auto &photo = m_library.selectedPhoto();
+    struct Preview {
+        QImage image;
+        bool missing = false;
+        bool changed = false;
+    };
+    auto *watcher = new QFutureWatcher<Preview>(this);
+    connect(watcher, &QFutureWatcherBase::finished, this,
+            [this, watcher, index = m_library.selected(), generation = m_library.generation(),
+             sourceGeneration = m_sourceGeneration, path = photo.path] {
+        const auto preview = watcher->result();
+        watcher->deleteLater();
+        m_loadingPreview = false;
+        if (generation == m_library.generation() && sourceGeneration == m_sourceGeneration &&
+            index == m_library.selected() && m_library.photo(index).path == path) {
+            m_library.photo(index).missing = preview.missing;
+            m_library.photo(index).changed = preview.changed;
+            m_originalPreview = preview.image;
+            watchSelectedSource();
+            m_thumbnails.offer(path, preview.image);
+            emit sourceUpdated();
+        }
+        loadSelectedPreview();
+        m_thumbnails.loadNext();
+    });
+    watcher->setFuture(QtConcurrent::run([path = photo.path, expectedSize = photo.size,
+                                         id = photo.id, catalog = m_catalog.path()] {
+        QFileInfo source(path);
+        source.stat();
+        const QImage image = readPhoto(path);
+        const auto cached = readOfflinePreview(catalog, id);
+        const bool matches = sourceMatches(catalog, id, cached, source);
+        if (image.size() == expectedSize && matches && sameFileVersion(source, QFileInfo(path))) {
+            if (cached.image.isNull()) {
+                // A verified fingerprint is reused for an evicted preview instead of hashing again.
+                if (cached.fingerprint.isEmpty())
+                    cacheOriginal(catalog, id, source, image);
+                else
+                    saveOfflinePreview(catalog, id, {cached.fingerprint, resizedPreview(image, QSize(512, 512))});
+                pruneOfflinePreviews(catalog);
+            }
+            return Preview{resizedPreview(image, previewBounds), false};
+        }
+        // A same-size photo with different bytes was usually rewritten in place, for example by a metadata
+        // editor. It stays offline until the user confirms it with acceptChangedSource().
+        const bool changed = !matches && !image.isNull() && image.size() == expectedSize &&
+                             sameFileVersion(source, QFileInfo(path));
+        return Preview{cached.image, true, changed};
+    }));
+}
+
+void OfflineOriginals::retrySource() {
+    if (m_catalog.transfer() || !sourceMissing())
+        return;
+    m_thumbnails.remove(m_library.selectedPhoto().path);
+    m_originalPreview = {};
+    m_library.selectedPhoto().missing = false;
+    m_library.selectedPhoto().changed = false;
+    emit sourceUpdated();
+    loadSelectedPreview();
+}
+
+void OfflineOriginals::acceptChangedSource() {
+    if (!sourceChanged() || !m_catalog.canBackup())
+        return;
+    m_catalog.beginTransfer();
+    struct Accepted {
+        QString error;
+        QImage preview;
+    };
+    auto *watcher = new QFutureWatcher<Accepted>(this);
+    auto eventLock = std::make_shared<QEventLoopLocker>();
+    const auto photo = m_library.selectedPhoto();
+    connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, eventLock, id = photo.id] {
+        const auto result = watcher->result();
+        watcher->deleteLater();
+        if (result.error.isEmpty() && m_library.selected() >= 0 && m_library.selectedPhoto().id == id) {
+            auto &selected = m_library.selectedPhoto();
+            m_thumbnails.remove(selected.path);
+            selected.missing = false;
+            selected.changed = false;
+            m_originalPreview = result.preview;
+            // Replace a thumbnail already on screen with the accepted file's.
+            m_thumbnails.offer(selected.path, result.preview);
+            watchSelectedSource();
+            emit sourceUpdated();
+        }
+        m_catalog.finishTransfer(result.error, 13);
+    });
+    watcher->setFuture(QtConcurrent::run([catalog = m_catalog.path(), catalogLock = m_catalog.lock(), photo] {
+        Q_UNUSED(catalogLock);
+        // Verify again: the file may have changed since the offline check.
+        QFileInfo source(photo.path);
+        source.stat();
+        const QImage image = readPhoto(photo.path);
+        if (image.isNull() || image.size() != photo.size)
+            return Accepted{tr("The changed file could not be read or no longer matches this photo's size."), {}};
+        const auto fingerprint = fingerprintFile(source, [] { return false; });
+        if (fingerprint.digest.isEmpty() || !sameFileVersion(source, QFileInfo(photo.path)))
+            return Accepted{tr("The replacement could not be read or changed during verification."), {}};
+        saveVerifiedOriginal(catalog, photo.id, fingerprint, image);
+        if (readOfflinePreview(catalog, photo.id).fingerprint != fingerprint.digest)
+            return Accepted{tr("The changed file could not be recorded. Try again."), {}};
+        return Accepted{{}, resizedPreview(image, previewBounds)};
+    }));
+}
+
+void OfflineOriginals::chooseReplacement() {
+    if (!m_picker || !sourceMissing() || !m_catalog.canBackup())
+        return;
+    m_relinkSelection = m_library.selectedPhoto().id;
+    m_picker->openReplacementPhoto();
+}
+
+void OfflineOriginals::replacementSelected(const QUrl &url) {
+    if (m_library.selected() >= 0 && m_library.selectedId() == std::exchange(m_relinkSelection, {}))
+        relinkOriginal(url);
+}
+
+void OfflineOriginals::relinkOriginal(const QUrl &url) {
+    if (!sourceMissing() || !m_catalog.canBackup() || !url.isLocalFile())
+        return;
+    const auto photo = m_library.selectedPhoto();
+    QFileInfo source(url.toLocalFile());
+    const QString target = source.canonicalFilePath();
+    if (target == photo.path) {
+        retrySource();
+        return;
+    }
+    const auto targetKey = importPathKey(target);
+    if (target.isEmpty() || std::any_of(m_library.photos().cbegin(), m_library.photos().cend(),
+                                        [&](const PhotoLibrary::Photo &other) {
+                                            return importPathKey(other.path) == targetKey;
+                                        })) {
+        m_catalog.setTransferError(tr("Choose an available file that isn’t already in the catalog."));
+        return;
+    }
+
+    m_catalog.beginTransfer();
+    struct Relink {
+        QString error;
+        QImage preview;
+    };
+    auto *watcher = new QFutureWatcher<Relink>(this);
+    auto eventLock = std::make_shared<QEventLoopLocker>();
+    connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, eventLock, target] {
+        const auto result = watcher->result();
+        watcher->deleteLater();
+        if (result.error.isEmpty()) {
+            auto &photo = m_library.selectedPhoto();
+            m_thumbnails.remove(photo.path);
+            photo.path = target;
+            photo.missing = false;
+            photo.changed = false;
+            m_originalPreview = result.preview;
+            emit relinked();
+            watchSelectedSource();
+            emit sourceUpdated();
+        }
+        m_catalog.finishTransfer(result.error, 10);
+    });
+    watcher->setFuture(QtConcurrent::run([catalog = m_catalog.path(), catalogLock = m_catalog.lock(),
+                                         photo, target] {
+        Q_UNUSED(catalogLock);
+        const auto expected = readOfflinePreview(catalog, photo.id);
+        if (expected.fingerprint.isEmpty())
+            return Relink{tr("This original has no cached fingerprint. Restore it to its saved location."), {}};
+        QFileInfo source(target);
+        source.stat();
+        // A match records the new file's stamp, so it opens without another hash once relinked.
+        if (!sourceMatches(catalog, photo.id, expected, source))
+            return Relink{tr("This file does not match the original."), {}};
+        const QImage image = readPhoto(target);
+        if (image.size() != photo.size || !sameFileVersion(source, QFileInfo(target)))
+            return Relink{tr("The replacement could not be read or changed during verification."), {}};
+        return Relink{relinkCatalogPhoto(catalog, photo.id, photo.path, target),
+                      resizedPreview(image, previewBounds)};
+    }));
+}
