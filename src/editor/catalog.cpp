@@ -130,7 +130,7 @@ QString migrate(QSqlDatabase &database) {
                         "width INTEGER NOT NULL, height INTEGER NOT NULL, recipe TEXT NOT NULL)")
           && query.exec(QStringLiteral("PRAGMA application_id = %1").arg(applicationId));
     }
-    if (ok) {
+    if (ok && version < 2) {
         // Materialize the legacy import order so it survives backup and VACUUM.
         ok = query.exec("ALTER TABLE photos ADD COLUMN import_order INTEGER NOT NULL DEFAULT 0")
           && query.exec("UPDATE photos SET import_order = rowid")
@@ -213,7 +213,7 @@ QString saveCatalog(const QString &path, const QList<CatalogPhoto> &photos, cons
     QSqlQuery query(database);
     if (!query.prepare("INSERT INTO photos(id, path, width, height, recipe, import_order, folder) "
                        "VALUES (?, ?, ?, ?, ?, (SELECT COALESCE(MAX(import_order), 0) + 1 FROM photos), ?) "
-                       "ON CONFLICT(id) DO UPDATE SET recipe = excluded.recipe, folder = excluded.folder")) {
+                       "ON CONFLICT(id) DO UPDATE SET recipe = excluded.recipe")) {
         const QString error = query.lastError().text();
         database.rollback();
         return error;

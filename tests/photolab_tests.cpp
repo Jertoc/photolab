@@ -716,7 +716,14 @@ private slots:
         }
     }
 
+    void migratesAnOlderCatalogAndRollsBackFailedWrites_data() {
+        QTest::addColumn<int>("version");
+        QTest::newRow("version-1") << 1;
+        QTest::newRow("version-2") << 2;
+    }
+
     void migratesAnOlderCatalogAndRollsBackFailedWrites() {
+        QFETCH(int, version);
         QTemporaryDir dir;
         const auto path = dir.filePath("older.sqlite3");
         const auto photoPath = dir.filePath("photo.png");
@@ -727,13 +734,21 @@ private slots:
             QVERIFY(database.open());
             QSqlQuery query(database);
             QVERIFY(query.exec("PRAGMA application_id = 1346915394")); // PHLB
-            QVERIFY(query.exec("PRAGMA user_version = 1"));
+            QVERIFY(query.exec(QStringLiteral("PRAGMA user_version = %1").arg(version)));
             QVERIFY(query.exec("CREATE TABLE photos (id TEXT NOT NULL PRIMARY KEY, path TEXT NOT NULL UNIQUE, "
                                "width INTEGER NOT NULL, height INTEGER NOT NULL, recipe TEXT NOT NULL)"));
             QVERIFY(query.prepare("INSERT INTO photos VALUES ('id', ?, 32, 20, ?)"));
             query.addBindValue(photoPath);
             query.addBindValue(QString(R"({"exposure":120,"rotation":1})"));
             QVERIFY(query.exec());
+            if (version == 2) {
+                QVERIFY(query.exec("ALTER TABLE photos ADD COLUMN import_order INTEGER NOT NULL DEFAULT 0"));
+                QVERIFY(query.exec("UPDATE photos SET import_order = rowid"));
+                QVERIFY(query.exec("CREATE UNIQUE INDEX photos_import_order ON photos(import_order)"));
+                QVERIFY(query.exec("CREATE TABLE catalog_state (singleton INTEGER PRIMARY KEY CHECK(singleton = 1), "
+                                   "selection TEXT NOT NULL)"));
+                QVERIFY(query.exec("INSERT INTO catalog_state VALUES (1, 'id')"));
+            }
         }
         QSqlDatabase::removeDatabase(connection);
 
@@ -742,7 +757,8 @@ private slots:
         QCOMPARE(migrated.photos.size(), 1);
         QCOMPARE(migrated.photos[0].edits.rotation, 1);
         QCOMPARE(migrated.photos[0].edits.values[Adjustments::Exposure], 120);
-        QVERIFY(migrated.selection.isEmpty());
+        const QString initialSelection = version == 2 ? QStringLiteral("id") : QString();
+        QCOMPARE(migrated.selection, initialSelection);
         const auto locked = loadCatalog(path);
         QVERIFY(!locked.error.isEmpty());
 
@@ -755,13 +771,34 @@ private slots:
         auto reopened = loadCatalog(path);
         QVERIFY2(reopened.error.isEmpty(), qPrintable(reopened.error));
         QCOMPARE(reopened.photos[0].edits.values[Adjustments::Exposure], 120);
-        QVERIFY(reopened.selection.isEmpty());
+        QCOMPARE(reopened.selection, initialSelection);
         QVERIFY(saveCatalog(path, {update}, update.id).isEmpty());
         reopened.lock.reset();
         reopened = loadCatalog(path);
         QVERIFY2(reopened.error.isEmpty(), qPrintable(reopened.error));
         QCOMPARE(reopened.photos[0].edits.values[Adjustments::Exposure], 60);
         QCOMPARE(reopened.selection, update.id);
+    }
+
+    void keepsImportedFolderWhenSavingAnEdit() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath("catalog.sqlite3");
+        auto catalog = loadCatalog(path);
+        QVERIFY2(catalog.error.isEmpty(), qPrintable(catalog.error));
+
+        CatalogPhoto photo{QStringLiteral("id"), dir.filePath("photo.png"), QSize(32, 20), {}, dir.path()};
+        QVERIFY(saveCatalog(path, {photo}, photo.id).isEmpty());
+        photo.folder = QStringLiteral("");
+        photo.edits.values[Adjustments::Exposure] = 60;
+        QVERIFY(saveCatalog(path, {photo}, photo.id).isEmpty());
+        catalog.lock.reset();
+
+        const auto reopened = loadCatalog(path);
+        QVERIFY2(reopened.error.isEmpty(), qPrintable(reopened.error));
+        QCOMPARE(reopened.photos.size(), 1);
+        QCOMPARE(reopened.photos[0].folder, dir.path());
+        QCOMPARE(reopened.photos[0].edits.values[Adjustments::Exposure], 60);
     }
 
     void importsAvifWithOrientationAndAlpha() {

@@ -29,7 +29,7 @@ After the conflict resolution, `bin/test --repeat until-fail:3` passed all three
 
 ## Issue #6 recovery
 
-The import PR merged before catalog fix `69d3f62`. The verified `main` base for PR #51 still has the version 2 catalog migration bug. The catalog fix remains on `feature/6-import-workflow`.
+The catalog fix on `feature/6-import-workflow` repairs both defects identified in the issue #5 plan review. Version 2 catalogs proceed directly to the folder migration, and recipe saves preserve the stored folder. `bin/test -V` passed all 29 checks, including upgrades from versions 1 and 2 and folder retention after saving an edit.
 
 The previous prototype failed QML startup, decoded whole imports on the UI thread, and could save proposed filenames that had no corresponding file. The recovery restores the progressive reference importer from main and uses a QML confirmation dialog for the complete native picker selection. Reference import skips previously cataloged canonical paths, and drag-and-drop and command-line file opening still reach the same importer. The duplicate-finder prototype remains outside the app build.
 
