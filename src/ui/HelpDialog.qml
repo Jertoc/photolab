@@ -1,0 +1,44 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+
+// The list of keyboard shortcuts.
+AppDialog {
+    id: help
+    objectName: "help"
+    title: qsTr("Keyboard shortcuts")
+    implicitWidth: 370
+    footer: DialogButtonBox {
+        alignment: Qt.AlignRight
+        LayoutMirroring.enabled: help.rightToLeft
+        LayoutMirroring.childrenInherit: true
+        ActionButton { text: qsTr("Close"); onClicked: help.close() }
+    }
+    contentItem: ColumnLayout {
+        implicitWidth: 330
+        LayoutMirroring.enabled: help.rightToLeft
+        LayoutMirroring.childrenInherit: true
+        Repeater {
+            model: [
+                [qsTr("Library"), "Ctrl+L"],
+                [qsTr("Open the focused photo"), "Enter"], [qsTr("Back to the library"), "Esc"],
+                [qsTr("Mark a photo for review"), "Space"],
+                [qsTr("Toggle Quick Collection membership"), "B"],
+                [qsTr("Rate in the library"), "0–5"],
+                [qsTr("Pick, reject, or clear flag in the library"), "P / X / U"],
+                [qsTr("Import photos"), "Ctrl+O"], [qsTr("Export photo"), "Ctrl+S"],
+                [qsTr("Compare with original"), "Space"], [qsTr("Undo"), "Ctrl+Z"],
+                [qsTr("Redo"), "Ctrl+Shift+Z"], [qsTr("Crop"), "C"],
+                [qsTr("Apply crop"), "Enter"], [qsTr("Cancel crop"), "Esc"],
+                [qsTr("Rotate right"), "Ctrl+R"], [qsTr("Rotate left"), "Ctrl+Shift+R"],
+                [qsTr("Switch adjustment tabs"), "E"],
+                [qsTr("Quit"), "Q"], [qsTr("Keyboard shortcuts"), "?"]
+            ]
+            delegate: RowLayout {
+                required property var modelData
+                Label { Layout.fillWidth: true; text: parent.modelData[0] }
+                Label { text: parent.modelData[1]; color: theme.accent }
+            }
+        }
+    }
+}
