@@ -142,23 +142,126 @@ bool writeNewPhoto(const QImage &image, const QString &path, const QString &suff
     if (!staged.open())
         return false;
     // Give the export the permissions a newly created file gets, not the temporary file's owner-only mode.
-    const mode_t mask = ::umask(0);
-    ::umask(mask);
-    if (::fchmod(staged.handle(), 0666 & ~mask) != 0 || !encodePhoto(image, staged, suffix) || !staged.flush() ||
+    if (::fchmod(staged.handle(), newFileMode()) != 0 || !encodePhoto(image, staged, suffix) || !staged.flush() ||
         ::fsync(staged.handle()) != 0)
         return false;
-    const QByteArray from = QFile::encodeName(staged.fileName());
-    const QByteArray to = QFile::encodeName(path);
     // Publish without replacing anything at the destination, even if it appeared during the write.
-    if (::renameat2(AT_FDCWD, from.constData(), AT_FDCWD, to.constData(), RENAME_NOREPLACE) == 0) {
-        staged.setAutoRemove(false);
-        return true;
-    }
-    if (errno != EINVAL && errno != ENOSYS)
+    int error = 0;
+    if (!publishWithoutReplacing(QFile::encodeName(staged.fileName()), QFile::encodeName(path), &error))
         return false;
-    // Filesystems without RENAME_NOREPLACE: link() also refuses an existing name. The staged name is removed on return.
-    return ::link(from.constData(), to.constData()) == 0;
+    staged.setAutoRemove(false);
+    return true;
 }
+
+bool copyToNewFile(const QByteArray &stagedPath, const QByteArray &target, int *error) {
+    const int source = ::open(stagedPath.constData(), O_RDONLY | O_CLOEXEC);
+    if (source < 0) {
+        *error = errno;
+        return false;
+    }
+    struct stat status {};
+    if (::fstat(source, &status) != 0) {
+        *error = errno;
+        ::close(source);
+        return false;
+    }
+    const mode_t mode = status.st_mode & 07777;
+    // O_EXCL refuses any existing name, including a dangling symlink.
+    const int output = ::open(target.constData(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, mode);
+    if (output < 0) {
+        *error = errno;
+        ::close(source);
+        return false;
+    }
+    // From here on the target is the file just created. Remove it on failure only while the name still
+    // refers to that file, so a file someone else put there meanwhile survives.
+    struct stat created {};
+    const bool identified = ::fstat(output, &created) == 0;
+    const auto removeCreated = [&] {
+        struct stat current {};
+        if (identified && ::lstat(target.constData(), &current) == 0 && current.st_dev == created.st_dev &&
+            current.st_ino == created.st_ino)
+            ::unlink(target.constData());
+    };
+    const auto fail = [&](int code) {
+        removeCreated();
+        ::close(output);
+        ::close(source);
+        *error = code;
+        return false;
+    };
+    // Match the staged file's mode, as a rename would, regardless of the umask.
+    if (::fchmod(output, mode) != 0)
+        return fail(errno);
+    QByteArray buffer(256 * 1024, Qt::Uninitialized);
+    for (;;) {
+        const ssize_t count = ::read(source, buffer.data(), buffer.size());
+        if (count < 0) {
+            if (errno == EINTR)
+                continue;
+            return fail(errno);
+        }
+        if (count == 0)
+            break;
+        for (ssize_t written = 0; written < count;) {
+            const ssize_t result = ::write(output, buffer.constData() + written, count - written);
+            if (result < 0) {
+                if (errno == EINTR)
+                    continue;
+                return fail(errno);
+            }
+            written += result;
+        }
+    }
+    if (::fsync(output) != 0)
+        return fail(errno);
+    const int closed = ::close(output);
+    const int closeError = errno;
+    ::close(source);
+    if (closed != 0) {
+        removeCreated();
+        *error = closeError;
+        return false;
+    }
+    ::unlink(stagedPath.constData());
+    return true;
+}
+}
+
+bool photo_io_detail::publishWithoutReplacing(const QByteArray &stagedPath, const QByteArray &target, int *error,
+                                              PublishStep start) {
+    int ignored = 0;
+    if (!error)
+        error = &ignored;
+    *error = 0;
+    if (start == PublishStep::Rename) {
+        if (::renameat2(AT_FDCWD, stagedPath.constData(), AT_FDCWD, target.constData(), RENAME_NOREPLACE) == 0)
+            return true;
+        const int code = errno;
+        if (code != EINVAL && code != ENOSYS) {
+            *error = code;
+            return false;
+        }
+        start = PublishStep::Link;
+    }
+    if (start == PublishStep::Link) {
+        // link() also refuses an existing name, including a dangling symlink.
+        if (::link(stagedPath.constData(), target.constData()) == 0) {
+            ::unlink(stagedPath.constData());
+            return true;
+        }
+        const int code = errno;
+        // Filesystems without hard links, such as sshfs, fall through to an exclusive copy.
+        if (code != EPERM && code != ENOTSUP && code != EOPNOTSUPP && code != EXDEV && code != ENOSYS) {
+            *error = code;
+            return false;
+        }
+    }
+    return copyToNewFile(stagedPath, target, error);
+}
+
+bool publishWithoutReplacing(const QByteArray &stagedPath, const QByteArray &target, int *error) {
+    return photo_io_detail::publishWithoutReplacing(stagedPath, target, error, photo_io_detail::PublishStep::Rename);
 }
 
 bool writePhoto(const QImage &image, const QString &path, bool replace) {
@@ -172,6 +275,21 @@ bool writePhoto(const QImage &image, const QString &path, bool replace) {
     if (!file.open(QIODevice::WriteOnly))
         return false;
     return encodePhoto(image, file, suffix) && file.commit();
+}
+
+mode_t newFileMode() {
+    QFile status(QStringLiteral("/proc/self/status"));
+    if (status.open(QIODevice::ReadOnly)) {
+        for (const QByteArray &line : status.readAll().split('\n')) {
+            if (!line.startsWith("Umask:"))
+                continue;
+            bool ok = false;
+            const uint mask = line.mid(6).trimmed().toUInt(&ok, 8);
+            if (ok)
+                return 0666 & ~mode_t(mask);
+        }
+    }
+    return 0644;
 }
 
 bool sameFile(const QString &first, const QString &second) {

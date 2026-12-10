@@ -1600,6 +1600,79 @@ private slots:
         QVERIFY(!QImage(dir.filePath("new.jpg")).isNull());
     }
 
+    void copiedAndExportedFilesGetTheUsualPermissions() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const mode_t mask = ::umask(0);
+        ::umask(mask);
+        QCOMPARE(newFileMode(), mode_t(0666 & ~mask));
+        QImage image(6, 4, QImage::Format_RGB32);
+        image.fill(Qt::green);
+        const QString source = dir.filePath("source.png");
+        QVERIFY(image.save(source));
+        QVERIFY(QDir(dir.path()).mkdir("copies"));
+        const QString copied = copyImportFile(QFileInfo(source), dir.filePath("copies"), {}, [] { return false; });
+        QVERIFY(!copied.isEmpty());
+        struct stat info {};
+        QVERIFY(::stat(QFile::encodeName(copied).constData(), &info) == 0);
+        QCOMPARE(info.st_mode & 0777, mode_t(0666 & ~mask));
+    }
+
+    void publishingNeverReplacesAnExistingName_data() {
+        QTest::addColumn<photo_io_detail::PublishStep>("start");
+        QTest::newRow("rename") << photo_io_detail::PublishStep::Rename;
+        QTest::newRow("link") << photo_io_detail::PublishStep::Link;
+        QTest::newRow("exclusive copy") << photo_io_detail::PublishStep::Copy;
+    }
+
+    void publishingNeverReplacesAnExistingName() {
+        QFETCH(photo_io_detail::PublishStep, start);
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QByteArray content(300 * 1024, Qt::Uninitialized);
+        for (int i = 0; i < content.size(); ++i)
+            content[i] = char(i * 31 % 251);
+        const QString staged = dir.filePath(".staged");
+        QVERIFY(write(staged, content));
+        QVERIFY(::chmod(QFile::encodeName(staged).constData(), 0640) == 0);
+        const auto publish = [&](const QString &target, int *error) {
+            return photo_io_detail::publishWithoutReplacing(QFile::encodeName(staged), QFile::encodeName(target),
+                                                            error, start);
+        };
+
+        const QString existing = dir.filePath("existing.jpg");
+        QVERIFY(write(existing, "keep"));
+        int error = 0;
+        QVERIFY(!publish(existing, &error));
+        QCOMPARE(error, EEXIST);
+        QFile kept(existing);
+        QVERIFY(kept.open(QIODevice::ReadOnly));
+        QCOMPARE(kept.readAll(), QByteArray("keep"));
+
+        // A dangling symlink is an existing name too; nothing may be created through it.
+        const QString dangling = dir.filePath("dangling.jpg");
+        const QString pointee = dir.filePath("pointee.jpg");
+        QVERIFY(QFile::link(pointee, dangling));
+        error = 0;
+        QVERIFY(!publish(dangling, &error));
+        QCOMPARE(error, EEXIST);
+        QVERIFY(QFileInfo(dangling).isSymLink());
+        QVERIFY(!QFileInfo::exists(pointee));
+        QVERIFY(QFileInfo::exists(staged));
+
+        const QString fresh = dir.filePath("fresh.jpg");
+        error = -1;
+        QVERIFY(publish(fresh, &error));
+        QCOMPARE(error, 0);
+        QVERIFY(!QFileInfo::exists(staged));
+        QFile published(fresh);
+        QVERIFY(published.open(QIODevice::ReadOnly));
+        QCOMPARE(published.readAll(), content);
+        struct stat status {};
+        QVERIFY(::stat(QFile::encodeName(fresh).constData(), &status) == 0);
+        QCOMPARE(status.st_mode & 07777, mode_t(0640));
+    }
+
     void jpegExportFlattensAlphaOntoWhite() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
