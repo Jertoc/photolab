@@ -313,6 +313,31 @@ private slots:
         QCOMPARE(QImage(input).pixelColor(0, 0), before);
     }
 
+    void filtersLargeLibraryByFullFolderPath() {
+        PhotoListModel photos;
+        LibraryPhotoModel library(photos);
+        QStringList paths;
+        for (int i = 0; i < 1000; ++i) {
+            const QString parent = i % 2 == 0 ? "/offline/Photos" : "/other/Photos";
+            paths.append(parent + QString("/photo-%1.png").arg(i));
+        }
+        photos.append(paths);
+        QCOMPARE(library.folders(), QStringList({"/offline/Photos", "/other/Photos"}));
+        library.setFolder("/other/Photos");
+        QCOMPARE(library.rowCount(), 500);
+        QCOMPARE(library.pathAt(0), paths[1]);
+        QCOMPARE(library.sourceRowForPath(paths[11]), 11);
+        QCOMPARE(library.rowForPath(paths[11]), 5);
+        QCOMPARE(library.rowForPath(paths[10]), -1);
+        photos.append({"/another folder/ü.png"});
+        QCOMPARE(library.folders().size(), 3);
+        QCOMPARE(library.rowCount(), 500);
+        photos.replace({"/replacement/image.png"});
+        QCOMPARE(library.folder(), QString());
+        QCOMPARE(library.rowCount(), 1);
+        QCOMPARE(library.pathAt(0), QString("/replacement/image.png"));
+    }
+
     void importsProgressivelyWithoutLoadingEveryThumbnail() {
         QTemporaryDir dir;
         QList<QUrl> urls;
@@ -1046,9 +1071,13 @@ private slots:
         auto *strip = item(window->contentItem(), "filmstrip");
         QVERIFY(strip);
         QList<QUrl> roll;
-        for (int i = 0; i < 18; ++i) {
-            const QString extra = dir.filePath(QString("roll-%1.png").arg(i));
-            QVERIFY(photo.save(extra));
+        QVERIFY(QDir(dir.path()).mkdir("roll"));
+        const QString folder = dir.filePath("roll");
+        QImage rollPhoto = photo;
+        for (int i = 0; i < 1000; ++i) {
+            const QString extra = QDir(folder).filePath(QString("roll-%1.png").arg(i));
+            rollPhoto.fill(QColor(i % 256, 60, 120));
+            QVERIFY(rollPhoto.save(extra));
             roll.append(QUrl::fromLocalFile(extra));
         }
         backend.importPhotos(roll);
@@ -1060,6 +1089,45 @@ private slots:
         strip->setProperty("contentX", strip->property("contentWidth").toDouble() - strip->width());
         QTRY_VERIFY(!backend.thumbnail(last).isNull());
         QCOMPARE(backend.selected(), 1);
+
+        auto *libraryToggle = item(window->contentItem(), "libraryToggle");
+        auto *grid = item(window->contentItem(), "libraryGrid");
+        QVERIFY(libraryToggle && grid);
+        QVERIFY(QMetaObject::invokeMethod(libraryToggle, "clicked"));
+        QTRY_VERIFY(grid->isVisible() && grid->hasActiveFocus());
+        auto *folderPicker = item(window->contentItem(), "libraryFolder");
+        QVERIFY(folderPicker);
+        const int folderOption = backend.libraryModel()->folders().indexOf(folder) + 1;
+        QVERIFY(folderOption > 0);
+        QVERIFY(QMetaObject::invokeMethod(folderPicker, "activated", Q_ARG(int, folderOption)));
+        QTRY_COMPARE(grid->property("count").toInt(), roll.size());
+        backend.libraryModel()->setFolder(dir.path());
+        QTRY_COMPARE(grid->property("count").toInt(), 1);
+        backend.libraryModel()->setFolder(folder);
+        QTRY_COMPARE(grid->property("count").toInt(), roll.size());
+        const int currentTile = 60;
+        grid->setProperty("currentIndex", currentTile - 1);
+        QTest::keyClick(window, Qt::Key_Right);
+        QTRY_COMPARE(grid->property("currentIndex").toInt(), currentTile);
+        const int columns = qMax(1, qRound(grid->width() / grid->property("cellWidth").toDouble()));
+        const double offset = (currentTile / columns) * grid->property("cellHeight").toDouble();
+        grid->setProperty("contentY", grid->property("originY").toDouble() + offset);
+        QTRY_VERIFY(!backend.thumbnail(currentTile + 1).isNull());
+        const double gridOffset = grid->property("contentY").toDouble();
+        QVERIFY(backend.thumbnail(350).isNull());
+        QCOMPARE(backend.selected(), 1);
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY(!grid->isVisible());
+        QCOMPARE(backend.selected(), currentTile + 1);
+        QTRY_VERIFY(backend.sourceReady());
+        QCOMPARE(backend.originalPreview().pixelColor(0, 0), QColor(currentTile, 60, 120));
+        QVERIFY(QMetaObject::invokeMethod(libraryToggle, "clicked"));
+        QTRY_VERIFY(grid->isVisible() && grid->hasActiveFocus());
+        QTRY_COMPARE(grid->property("currentIndex").toInt(), currentTile);
+        QTRY_VERIFY(qAbs(grid->property("contentY").toDouble() - gridOffset) < 2);
+        QCOMPARE(backend.libraryModel()->folder(), folder);
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!grid->isVisible());
 
         backend.adjust(Adjustments::Exposure, 50);
         QTest::keyClick(window, Qt::Key_Q);

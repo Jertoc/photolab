@@ -13,6 +13,7 @@ class FilePicker;
 class Backend : public QObject {
     Q_OBJECT
     Q_PROPERTY(QAbstractItemModel *photoModel READ photoModel CONSTANT)
+    Q_PROPERTY(LibraryPhotoModel *libraryModel READ libraryModel CONSTANT)
     Q_PROPERTY(int selected READ selected NOTIFY changed)
     Q_PROPERTY(int revision READ revision NOTIFY changed)
     Q_PROPERTY(QVariantList values READ values NOTIFY changed)
@@ -39,6 +40,7 @@ class Backend : public QObject {
 public:
     explicit Backend(QObject *parent = nullptr, qsizetype thumbnailCacheKiB = 64 * 1024);
     QAbstractItemModel *photoModel() { return &m_photoModel; }
+    LibraryPhotoModel *libraryModel() { return &m_libraryModel; }
     QVariantList photos() const;
     QVariantList values() const;
     int firstEffectControl() const { return Adjustments::Texture; }
@@ -131,6 +133,7 @@ private:
     void startCatalogSave();
     QList<Photo> m_photos;
     PhotoListModel m_photoModel;
+    LibraryPhotoModel m_libraryModel{m_photoModel};
     QCache<QString, QImage> m_thumbnails;
     QHash<QString, int> m_thumbnailDemand;
     QStringList m_thumbnailQueue;
