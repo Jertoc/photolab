@@ -1,0 +1,310 @@
+// Decoding, developing, effects, and writing image files.
+#include <QColorSpace>
+#include <QDir>
+#include <QDirIterator>
+#include <QCryptographicHash>
+#include <QDateTime>
+#include <QLockFile>
+#include <QFile>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QLocalServer>
+#include <QLocalSocket>
+#include <QProcess>
+#include <QQmlApplicationEngine>
+#include <QQmlContext>
+#include <QQmlExpression>
+#include <QQuickItem>
+#include <QQuickStyle>
+#include <QQuickWindow>
+#include <QRegularExpression>
+#include <QSqlDatabase>
+#include <QSqlQuery>
+#include <QUuid>
+#include <QTemporaryDir>
+#include <QtTest>
+#include <fcntl.h>
+#include <tuple>
+#include <algorithm>
+#include <sys/stat.h>
+#include "editor/backend.h"
+#include "editor/filepicker.h"
+#include "editor/importcopy.h"
+#include "editor/offlinepreview.h"
+#include "imaging/develop.h"
+#include "imaging/photo_io.h"
+#include "platform/theme.h"
+#include "platform/translator.h"
+#include "ui/photoprovider.h"
+
+#include "test_helpers.h"
+
+using namespace photolab_test;
+
+class ImagingTests : public QObject {
+    Q_OBJECT
+
+private slots:
+    void initTestCase() { QQuickStyle::setStyle("Material"); }
+
+    void developsExportsAndProtectsTheOriginal() {
+        QTemporaryDir dir;
+        QImage source(32, 20, QImage::Format_RGB32);
+        source.fill(QColor(72, 82, 95));
+        const auto path = dir.filePath("source.png");
+        QVERIFY(source.save(path));
+        Backend backend;
+        QSignalSpy status(&backend, &Backend::statusChanged);
+        backend.importPhotos({QUrl::fromLocalFile(path)});
+        QTRY_VERIFY(!backend.busy());
+        QCOMPARE(backend.name(), QString("source.png"));
+        QCOMPARE(backend.dimensions(), QSize(32, 20));
+
+        backend.adjust(Adjustments::Exposure, 50);
+        backend.adjust(Adjustments::Exposure, 100);
+        backend.finishAdjustment();
+        QVERIFY(backend.dirty());
+        QVERIFY(backend.preview().pixelColor(0, 0).red() > 72);
+        backend.undo();
+        QVERIFY(!backend.dirty());
+        QVERIFY(!backend.canUndo());
+        backend.redo();
+        backend.rotate(true);
+        QCOMPARE(backend.dimensions(), QSize(20, 32));
+
+        backend.exportPhoto(QUrl::fromLocalFile(path));
+        QCOMPARE(status.last().first().toInt(), 3);
+        QCOMPARE(QImage(path).pixelColor(0, 0), QColor(72, 82, 95));
+        const auto exportPath = dir.filePath("result.png");
+        backend.exportPhoto(QUrl::fromLocalFile(exportPath));
+        QTRY_VERIFY(!backend.busy());
+        QCOMPARE(QImage(exportPath).size(), QSize(20, 32));
+        QVERIFY(!backend.dirty());
+    }
+
+    void cropsAndRotatesAtFullResolution() {
+        QTemporaryDir dir;
+        QImage source(1600, 1200, QImage::Format_RGB32);
+        source.fill(Qt::red);
+        for (int y = 0; y < 300; ++y)
+            for (int x = 0; x < 800; ++x)
+                source.setPixelColor(x, y, Qt::blue);
+        const auto input = dir.filePath("source.png");
+        QVERIFY(source.save(input));
+        Backend backend;
+        backend.importPhotos({QUrl::fromLocalFile(input)});
+        QTRY_VERIFY(!backend.busy());
+        backend.applyCrop(QRectF(0, 0, 0.5, 0.25));
+        QCOMPARE(backend.dimensions(), QSize(800, 300));
+        QCOMPARE(backend.preview().size(), QSize(640, 240));
+
+        backend.rotate(true);
+        QCOMPARE(backend.dimensions(), QSize(300, 800));
+        QCOMPARE(backend.cropRect(), QRectF(0.75, 0, 0.25, 0.5));
+        backend.rotate(false);
+        QCOMPARE(backend.cropRect(), QRectF(0, 0, 0.5, 0.25));
+        backend.undo();
+        QCOMPARE(backend.dimensions(), QSize(300, 800));
+        backend.undo();
+        QCOMPARE(backend.dimensions(), QSize(800, 300));
+        backend.redo();
+
+        const auto output = dir.filePath("crop.png");
+        backend.exportPhoto(QUrl::fromLocalFile(output));
+        QTRY_VERIFY(!backend.busy());
+        QImage exported(output);
+        QCOMPARE(exported.size(), QSize(300, 800));
+        QCOMPARE(exported.pixelColor(150, 400), QColor(Qt::blue));
+
+        backend.applyCrop(QRectF(0, 0, 1, 1));
+        QCOMPARE(backend.dimensions(), QSize(1200, 1600));
+        QCOMPARE(QImage(input).size(), QSize(1600, 1200));
+    }
+
+    void appliesEachEffectWithoutChangingAlpha() {
+        QImage source(96, 72, QImage::Format_ARGB32);
+        for (int y = 0; y < source.height(); ++y) {
+            for (int x = 0; x < source.width(); ++x) {
+                const int tone = (x < 48 ? 60 : 200) + (x + y) % 14;
+                source.setPixelColor(x, y, QColor(tone, tone, tone, x < 5 ? 128 : 255));
+            }
+        }
+        const QImage base = developPhoto(source, {});
+        for (int control = Adjustments::Texture; control < Adjustments::Count; ++control) {
+            Adjustments edits;
+            edits.values[control] = 100;
+            const QImage effect = developPhoto(source, edits);
+            QVERIFY2(effect != base, qPrintable(QString("Control %1 did not affect pixels").arg(control)));
+            QCOMPARE(effect, developPhoto(source, edits));
+            QCOMPARE(effect.pixelColor(0, 0).alpha(), 128);
+        }
+
+        Adjustments vignette;
+        vignette.values[Adjustments::Vignette] = -100;
+        const auto darkEdges = developPhoto(source, vignette);
+        QVERIFY(darkEdges.pixelColor(0, 0).red() < base.pixelColor(0, 0).red());
+        QCOMPARE(darkEdges.pixelColor(48, 36), base.pixelColor(48, 36));
+    }
+
+    void readsPhotosAboveQtsDefaultDecodeLimit() {
+        // 9,000 × 8,000 RGB32 needs 288 MB, above Qt's default 256 MiB allocation limit.
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath("large.png");
+        {
+            QImage large(9000, 8000, QImage::Format_RGB32);
+            QVERIFY(!large.isNull());
+            large.fill(Qt::darkCyan);
+            QVERIFY(large.save(path));
+        }
+        const QImage decoded = readPhoto(path);
+        QCOMPARE(decoded.size(), QSize(9000, 8000));
+        QVERIFY(rawPhotoExtensions().contains("nrw") && rawPhotoExtensions().contains("srw"));
+    }
+
+    void exclusiveWriteNeverReplacesAFile() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QImage image(8, 6, QImage::Format_RGB32);
+        image.fill(Qt::red);
+        // Something appearing at the destination after any earlier check must survive the write.
+        const QString path = dir.filePath("raced.jpg");
+        QFile existing(path);
+        QVERIFY(existing.open(QIODevice::WriteOnly) && existing.write("keep") == 4);
+        existing.close();
+        QVERIFY(!writePhoto(image, path, false));
+        QVERIFY(existing.open(QIODevice::ReadOnly));
+        QCOMPARE(existing.readAll(), QByteArray("keep"));
+        QCOMPARE(QDir(dir.path()).entryList(QDir::Files | QDir::Hidden | QDir::System), QStringList{"raced.jpg"});
+        QVERIFY(writePhoto(image, dir.filePath("new.jpg"), false));
+        QVERIFY(!QImage(dir.filePath("new.jpg")).isNull());
+    }
+
+    void copiedAndExportedFilesGetTheUsualPermissions() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const mode_t mask = ::umask(0);
+        ::umask(mask);
+        QCOMPARE(newFileMode(), mode_t(0666 & ~mask));
+        QImage image(6, 4, QImage::Format_RGB32);
+        image.fill(Qt::green);
+        const QString source = dir.filePath("source.png");
+        QVERIFY(image.save(source));
+        QVERIFY(QDir(dir.path()).mkdir("copies"));
+        const QString copied = copyImportFile(QFileInfo(source), dir.filePath("copies"), {}, [] { return false; });
+        QVERIFY(!copied.isEmpty());
+        struct stat info {};
+        QVERIFY(::stat(QFile::encodeName(copied).constData(), &info) == 0);
+        QCOMPARE(info.st_mode & 0777, mode_t(0666 & ~mask));
+    }
+
+    void publishingNeverReplacesAnExistingName_data() {
+        QTest::addColumn<photo_io_detail::PublishStep>("start");
+        QTest::newRow("rename") << photo_io_detail::PublishStep::Rename;
+        QTest::newRow("link") << photo_io_detail::PublishStep::Link;
+        QTest::newRow("exclusive copy") << photo_io_detail::PublishStep::Copy;
+    }
+
+    void publishingNeverReplacesAnExistingName() {
+        QFETCH(photo_io_detail::PublishStep, start);
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QByteArray content(300 * 1024, Qt::Uninitialized);
+        for (int i = 0; i < content.size(); ++i)
+            content[i] = char(i * 31 % 251);
+        const QString staged = dir.filePath(".staged");
+        QVERIFY(write(staged, content));
+        QVERIFY(::chmod(QFile::encodeName(staged).constData(), 0640) == 0);
+        const auto publish = [&](const QString &target, int *error) {
+            return photo_io_detail::publishWithoutReplacing(QFile::encodeName(staged), QFile::encodeName(target),
+                                                            error, start);
+        };
+
+        const QString existing = dir.filePath("existing.jpg");
+        QVERIFY(write(existing, "keep"));
+        int error = 0;
+        QVERIFY(!publish(existing, &error));
+        QCOMPARE(error, EEXIST);
+        QFile kept(existing);
+        QVERIFY(kept.open(QIODevice::ReadOnly));
+        QCOMPARE(kept.readAll(), QByteArray("keep"));
+
+        // A dangling symlink is an existing name too; nothing may be created through it.
+        const QString dangling = dir.filePath("dangling.jpg");
+        const QString pointee = dir.filePath("pointee.jpg");
+        QVERIFY(QFile::link(pointee, dangling));
+        error = 0;
+        QVERIFY(!publish(dangling, &error));
+        QCOMPARE(error, EEXIST);
+        QVERIFY(QFileInfo(dangling).isSymLink());
+        QVERIFY(!QFileInfo::exists(pointee));
+        QVERIFY(QFileInfo::exists(staged));
+
+        const QString fresh = dir.filePath("fresh.jpg");
+        error = -1;
+        QVERIFY(publish(fresh, &error));
+        QCOMPARE(error, 0);
+        QVERIFY(!QFileInfo::exists(staged));
+        QFile published(fresh);
+        QVERIFY(published.open(QIODevice::ReadOnly));
+        QCOMPARE(published.readAll(), content);
+        struct stat status {};
+        QVERIFY(::stat(QFile::encodeName(fresh).constData(), &status) == 0);
+        QCOMPARE(status.st_mode & 07777, mode_t(0640));
+    }
+
+    void jpegExportFlattensAlphaOntoWhite() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QImage image(16, 16, QImage::Format_ARGB32);
+        image.setColorSpace(QColorSpace::DisplayP3);
+        // Fully transparent pixels whose stored RGB is pure red, with one opaque blue column.
+        image.fill(qRgba(255, 0, 0, 0));
+        for (int y = 0; y < image.height(); ++y)
+            image.setPixel(0, y, qRgba(0, 0, 255, 255));
+
+        const QString jpeg = dir.filePath("flat.jpg");
+        QVERIFY(writePhoto(image, jpeg, false));
+        const QImage flat(jpeg);
+        QVERIFY(!flat.isNull());
+        QVERIFY(!flat.hasAlphaChannel());
+        QCOMPARE(flat.colorSpace(), QColorSpace(QColorSpace::DisplayP3));
+        const QColor transparent = flat.pixelColor(12, 8);
+        QVERIFY2(transparent.red() > 240 && transparent.green() > 240 && transparent.blue() > 240,
+                 qPrintable(transparent.name()));
+        const QColor opaque = flat.pixelColor(0, 8);
+        QVERIFY2(opaque.blue() > 200 && opaque.red() < 60, qPrintable(opaque.name()));
+
+        const QString png = dir.filePath("alpha.png");
+        QVERIFY(writePhoto(image, png, false));
+        const QImage kept(png);
+        QVERIFY(kept.hasAlphaChannel());
+        QCOMPARE(qAlpha(kept.pixel(12, 8)), 0);
+        QCOMPARE(qAlpha(kept.pixel(0, 8)), 255);
+    }
+
+    void importsAvifWithOrientationAndAlpha() {
+        const QString fixture = QFINDTESTDATA("fixtures/oriented-alpha.avif");
+        QVERIFY(!fixture.isEmpty());
+        QTemporaryDir dir;
+        const QString path = dir.filePath("photo.AVIF");
+        QVERIFY(QFile::copy(fixture, path));
+
+        Backend backend;
+        backend.importPhotos({QUrl::fromLocalFile(path)});
+        QTRY_VERIFY(!backend.busy());
+        QCOMPARE(backend.dimensions(), QSize(8, 12));
+        const QImage original = backend.originalPreview();
+        QCOMPARE(original.pixelColor(3, 2), QColor(16, 112, 208, 128));
+        QCOMPARE(original.pixelColor(3, 9), QColor(208, 48, 32));
+
+        const auto output = dir.filePath("edit.png");
+        backend.exportPhoto(QUrl::fromLocalFile(output));
+        QTRY_VERIFY(!backend.busy());
+        QCOMPARE(QImage(output).size(), QSize(8, 12));
+        QCOMPARE(QImage(output).pixelColor(3, 2).alpha(), 128);
+    }
+};
+
+QTEST_MAIN(ImagingTests)
+#include "imaging_tests.moc"
