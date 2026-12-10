@@ -684,7 +684,7 @@ private slots:
 
     void trustsStampsOnlyAfterTheSettleWindow() {
         // On filesystems with coarse timestamps, a write in the same tick as a verification keeps
-        // the old stamp, so a freshly modified file must be hashed again on every check.
+        // the old stamp, so a file modified within the settle window must be hashed on every check.
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
         const auto catalog = dir.filePath("catalog.sqlite3");
@@ -693,6 +693,12 @@ private slots:
             QFile file(source);
             QVERIFY(file.open(QIODevice::WriteOnly));
             QVERIFY(file.write(QByteArray(4096, 'a')) == 4096);
+        }
+        {
+            // A modification time ahead of the clock is never settled, however slowly the test runs.
+            QFile file(source);
+            QVERIFY(file.open(QIODevice::ReadWrite));
+            QVERIFY(file.setFileTime(QDateTime::currentDateTimeUtc().addSecs(60), QFileDevice::FileModificationTime));
         }
         const auto fingerprint = fingerprintFile(QFileInfo(source), [] { return false; });
         QImage image(8, 8, QImage::Format_RGB32);
