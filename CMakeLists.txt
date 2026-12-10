@@ -28,6 +28,8 @@ add_library(photolab_editor STATIC
   src/editor/fingerprintcache.cpp
   src/editor/importcopy.cpp
   src/editor/offlinepreview.cpp
+  src/editor/originalcheck.cpp
+  src/editor/photolibrary.cpp
   src/editor/photolistmodel.cpp
   src/editor/catalog.cpp
   src/editor/filepicker.h)

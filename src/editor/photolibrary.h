@@ -1,0 +1,65 @@
+#pragma once
+
+#include "catalog.h"
+#include "photolistmodel.h"
+
+#include <QList>
+#include <QObject>
+#include <QSize>
+#include <QString>
+
+// The open catalog's photos in library order, the selection, and the models the library views show.
+// The generation counts catalog replacements, so workers can drop results from an earlier catalog.
+class PhotoLibrary : public QObject {
+public:
+    struct Photo {
+        QString path;
+        QString id;
+        QSize size;
+        bool missing = false;
+        bool changed = false;
+        Culling culling;
+        QList<Adjustments> history{Adjustments{}};
+        int step = 0;
+        Adjustments exported;
+        const Adjustments &edits() const { return history[step]; }
+    };
+
+    PhotoLibrary();
+
+    const QList<Photo> &photos() const { return m_photos; }
+    int count() const { return int(m_photos.size()); }
+    bool contains(int row) const { return row >= 0 && row < m_photos.size(); }
+    // A reference into the library, so changes to history and status stick. It stays valid until
+    // the next replace or append.
+    Photo &photo(int row) { return m_photos[row]; }
+    const Photo &photo(int row) const { return m_photos[row]; }
+
+    int selected() const { return m_selected; }
+    void setSelected(int row) { m_selected = row; }
+    // Only while a photo is selected.
+    Photo &selectedPhoto() { return m_photos[m_selected]; }
+    const Photo &selectedPhoto() const { return m_photos[m_selected]; }
+    QString selectedId() const { return m_selected >= 0 ? m_photos[m_selected].id : QString(); }
+
+    int generation() const { return m_generation; }
+    // Replaces every photo, selects a row, rebuilds the photo model, and starts a new generation.
+    void replace(QList<Photo> photos, int selected);
+    // Adds photos at the end of the library and of the photo model.
+    void append(QList<Photo> photos);
+    // Rebuilds the photo model from the photos, for example after a path changes.
+    void rebuildModel();
+    void setCulling(int row, const Culling &culling);
+    int rowForPath(const QString &path) const { return m_model->rowForPath(path); }
+
+    PhotoListModel *model() const { return m_model; }
+    LibraryPhotoModel &libraryModel() { return m_libraryModel; }
+    const LibraryPhotoModel &libraryModel() const { return m_libraryModel; }
+
+private:
+    QList<Photo> m_photos;
+    int m_selected = -1;
+    int m_generation = 0;
+    PhotoListModel *m_model;
+    LibraryPhotoModel m_libraryModel;
+};
