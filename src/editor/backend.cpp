@@ -38,6 +38,7 @@ Backend::Backend(QObject *parent, qsizetype thumbnailCacheKiB)
     connect(&m_catalog, &CatalogSession::restored, this, &Backend::applyCatalog);
     connect(&m_catalog, &CatalogSession::catalogRestored, this, &Backend::catalogRestored);
     connect(&m_catalog, &CatalogSession::transferFinished, this, [this] {
+        m_metadata.transferFinished();
         m_originals.loadSelectedPreview();
         m_thumbnails.loadNext();
     });

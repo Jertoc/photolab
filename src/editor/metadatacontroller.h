@@ -1,6 +1,7 @@
 #pragma once
 
 #include "catalog.h"
+#include "photolibrary.h"
 
 #include <QObject>
 #include <QString>
@@ -9,7 +10,6 @@
 #include <optional>
 
 class CatalogSession;
-class PhotoLibrary;
 
 // Reads the file at path with the metadata library into the catalog's form. A file it can't read
 // gives a record with readOk false and nothing else. Never throws; safe on any thread.
@@ -18,6 +18,9 @@ SourceMetadataRecord readSourceRecord(const QString &path);
 // The selected photo's metadata: the user's editable fields, and the cache of the file's own
 // metadata. Edits are trimmed and limited in length, saved through the catalog session's queue as
 // soon as they're committed, and kept out of the adjustment undo history.
+//
+// Nothing is queued while a catalog transfer runs: a read that finishes during one is saved after
+// it, and dropped if a restore replaced the library.
 //
 // The source cache fills in lazily: import reads each new photo, and a photo without a cached
 // record (one from a catalog older than v7) is read on a worker the next time its original loads
@@ -35,8 +38,8 @@ public:
 
     MetadataController(PhotoLibrary &library, CatalogSession &catalog);
 
-    // The selected photo's editable metadata: title, caption, creator, copyright, captureOverride,
-    // and keywords (read-only here). Empty without a selection.
+    // The selected photo's editable metadata: photo (the key setField takes), title, caption,
+    // creator, copyright, captureOverride, and keywords (read-only here). Empty without a selection.
     QVariantMap metadata() const;
     // The selected photo's cached source metadata, formatted for display: cached, readOk,
     // capturedAt ("2024-06-15 14:30:45"), utcOffset ("+02:00", empty when unknown), camera, lens,
@@ -47,15 +50,21 @@ public:
     QVariantMap sourceLocation() const;
 
     // Commits an editable field (title, caption, creator, copyright, or captureOverride) of the
-    // selected photo. Returns false, changing nothing, when the field is unknown, nothing is
-    // selected, the catalog can't be written, or a capture time isn't valid ISO 8601.
-    bool setField(const QString &field, const QString &value);
+    // photo with photoKey, or of the selected photo when it is empty, so text typed for one photo
+    // never lands on the next. Returns an empty string when saved or unchanged; otherwise, changing
+    // nothing, "missing" (no such photo), "readOnly" (the catalog can't be written now), or
+    // "invalid" (an unknown field, or a capture time that isn't valid ISO 8601).
+    QString setField(const QString &field, const QString &value, const QString &photoKey = {});
+    // The key metadata() and setField use for photo: its catalog id, or its path without a catalog.
+    static QString photoKey(const PhotoLibrary::Photo &photo);
 
     // The original at row loaded and matched its fingerprint; reads its source metadata on a
     // worker when none is cached. One read runs at a time; the latest request waits for it.
     void originalLoaded(int row);
     // Whether a source read is running.
     bool reading() const { return m_reading; }
+    // Saves the source records read while a transfer ran, unless a restore replaced the library.
+    void transferFinished();
 
     // The value setField stores for field, or nullopt when it would refuse it.
     static std::optional<QString> cleanedValue(const QString &field, const QString &value);
@@ -77,6 +86,8 @@ private:
     CatalogSession &m_catalog;
     bool m_reading = false;
     std::optional<Request> m_pending;
+    // Reads that finished during a transfer, saved by transferFinished.
+    QList<Request> m_unsaved;
 };
 
 namespace metadata_controller_testing {

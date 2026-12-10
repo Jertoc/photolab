@@ -393,9 +393,9 @@ private slots:
             return backend.sourceReady() && backend.selected() == 0 && !backend.metadataReading();
         }));
         QVERIFY(backend.sourceMetadata().value("cached").toBool());
-        QVERIFY(backend.setMetadataField("title", "  Harbour  "));
-        QVERIFY(backend.setMetadataField("title", "Harbour"));
-        QVERIFY(!backend.setMetadataField("captureOverride", "yesterday"));
+        QCOMPARE(backend.setMetadataField("title", "  Harbour  "), QString());
+        QCOMPARE(backend.setMetadataField("title", "Harbour"), QString());
+        QCOMPARE(backend.setMetadataField("captureOverride", "yesterday"), QString("invalid"));
         QVERIFY(step("metadata-edit", always));
         QCOMPARE(backend.metadata().value("title").toString(), QString("Harbour"));
 

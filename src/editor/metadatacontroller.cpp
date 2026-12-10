@@ -6,6 +6,7 @@
 #include <QMutex>
 #include <QRegularExpression>
 #include <QtConcurrentRun>
+#include <algorithm>
 #include <cmath>
 #include <memory>
 #include <utility>
@@ -80,6 +81,10 @@ SourceMetadataRecord readSourceRecord(const QString &path) {
     return record;
 }
 
+QString MetadataController::photoKey(const PhotoLibrary::Photo &photo) {
+    return photo.id.isEmpty() ? photo.path : photo.id;
+}
+
 MetadataController::MetadataController(PhotoLibrary &library, CatalogSession &catalog)
     : m_library(library), m_catalog(catalog) {}
 
@@ -87,7 +92,7 @@ QVariantMap MetadataController::metadata() const {
     if (m_library.selected() < 0)
         return {};
     const auto &metadata = m_library.selectedPhoto().metadata;
-    return {{"title", metadata.title}, {"caption", metadata.caption}, {"creator", metadata.creator},
+    return {{"photo", photoKey(m_library.selectedPhoto())}, {"title", metadata.title}, {"caption", metadata.caption}, {"creator", metadata.creator},
             {"copyright", metadata.copyright}, {"captureOverride", metadata.captureOverride},
             {"keywords", metadata.keywords}};
 }
@@ -159,13 +164,23 @@ std::optional<QString> MetadataController::cleanedValue(const QString &field, co
     return std::nullopt;
 }
 
-bool MetadataController::setField(const QString &field, const QString &value) {
-    if (m_library.selected() < 0 || !m_catalog.writable())
-        return false;
+QString MetadataController::setField(const QString &field, const QString &value, const QString &photoKey) {
+    int row = m_library.selected();
+    if (!photoKey.isEmpty()) {
+        const auto &photos = m_library.photos();
+        const auto found = std::find_if(photos.cbegin(), photos.cend(), [&](const PhotoLibrary::Photo &photo) {
+            return MetadataController::photoKey(photo) == photoKey;
+        });
+        row = found == photos.cend() ? -1 : int(found - photos.cbegin());
+    }
+    if (row < 0)
+        return QStringLiteral("missing");
+    if (!m_catalog.writable())
+        return QStringLiteral("readOnly");
     const auto cleaned = cleanedValue(field, value);
     if (!cleaned)
-        return false;
-    auto &photo = m_library.selectedPhoto();
+        return QStringLiteral("invalid");
+    auto &photo = m_library.photo(row);
     PhotoMetadata metadata = photo.metadata;
     QString &target = field == "title"     ? metadata.title
                       : field == "caption" ? metadata.caption
@@ -173,15 +188,38 @@ bool MetadataController::setField(const QString &field, const QString &value) {
                       : field == "copyright" ? metadata.copyright
                                              : metadata.captureOverride;
     if (target == *cleaned)
-        return true;
+        return {};
     target = *cleaned;
     photo.metadata = metadata;
     MetadataParts parts;
     parts.edited = true;
     m_catalog.enqueuePhoto(photo, parts);
     m_catalog.queueSave();
-    emit metadataChanged();
-    return true;
+    if (row == m_library.selected())
+        emit metadataChanged();
+    return {};
+}
+
+void MetadataController::transferFinished() {
+    const auto unsaved = std::exchange(m_unsaved, {});
+    if (!m_catalog.writable())
+        return;
+    bool queued = false;
+    for (const auto &request : unsaved) {
+        // A restore replaced the library: its photos keep the restored records, or none, and are
+        // read again when they next load.
+        if (request.generation != m_library.generation() || !m_library.contains(request.row))
+            continue;
+        const auto &photo = m_library.photo(request.row);
+        if (photo.id != request.id || !photo.source)
+            continue;
+        MetadataParts parts;
+        parts.source = true;
+        m_catalog.enqueuePhoto(photo, parts);
+        queued = true;
+    }
+    if (queued)
+        m_catalog.queueSave();
 }
 
 void MetadataController::originalLoaded(int row) {
@@ -209,13 +247,15 @@ void MetadataController::startRead(const Request &request) {
             auto &photo = m_library.photo(request.row);
             if (photo.id == request.id && photo.path == request.path && !photo.source) {
                 photo.source = *record;
-                if (m_catalog.locked() && m_catalog.loadError().isEmpty()) {
+                if (m_catalog.writable()) {
                     MetadataParts parts;
                     parts.source = true;
                     m_catalog.enqueuePhoto(photo, parts);
-                    // During a transfer it waits for the next save instead.
-                    if (m_catalog.writable())
-                        m_catalog.queueSave();
+                    m_catalog.queueSave();
+                } else if (m_catalog.transfer()) {
+                    // Nothing is queued during a transfer, or a restore would receive it. It is
+                    // saved once the transfer ends, if the catalog wasn't replaced.
+                    m_unsaved.append(request);
                 }
                 if (request.row == m_library.selected())
                     emit metadataChanged();

@@ -160,9 +160,11 @@ public:
     QVariantMap metadata() const { return m_metadata.metadata(); }
     QVariantMap sourceMetadata() const { return m_metadata.sourceMetadata(); }
     Q_INVOKABLE QVariantMap sourceLocation() const { return m_metadata.sourceLocation(); }
-    // Commits title, caption, creator, copyright, or captureOverride; false when refused.
-    Q_INVOKABLE bool setMetadataField(const QString &field, const QString &value) {
-        return m_metadata.setField(field, value);
+    // Commits title, caption, creator, copyright, or captureOverride of the photo with key photo
+    // (metadata.photo), or of the selected photo. Returns "" when saved, else why it was refused:
+    // "missing", "readOnly", or "invalid".
+    Q_INVOKABLE QString setMetadataField(const QString &field, const QString &value, const QString &photo = {}) {
+        return m_metadata.setField(field, value, photo);
     }
     bool metadataReading() const { return m_metadata.reading(); }
 

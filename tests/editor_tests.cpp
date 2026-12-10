@@ -22,6 +22,8 @@
 #include <QSemaphore>
 #include <QSqlDatabase>
 #include <QSqlQuery>
+#include <QSqlRecord>
+#include <QSqlError>
 #include <QUuid>
 #include <QTemporaryDir>
 #include <QtTest>
@@ -306,6 +308,7 @@ struct MetadataFixture : OriginalsFixture {
     MetadataFixture() {
         QObject::connect(&originals, &OfflineOriginals::originalLoaded, &metadata, &MetadataController::originalLoaded);
         QObject::connect(&metadata, &MetadataController::metadataChanged, [this] { ++changes; });
+        QObject::connect(&session, &CatalogSession::transferFinished, &metadata, &MetadataController::transferFinished);
     }
     // Waits for the source read and the catalog save in progress.
     bool settle() {
@@ -2065,24 +2068,24 @@ private slots:
     void metadataControllerEditsPersistAndReload() {
         SourceReader reader([](const QString &) { return cameraRecord("Nikon"); });
         MetadataFixture f;
-        QVERIFY(!f.metadata.setField("title", "Nothing selected"));
+        QCOMPARE(f.metadata.setField("title", "Nothing selected"), QString("missing"));
         const auto path = f.image("a.png", Qt::cyan);
         QVERIFY(f.open({path}));
         QVERIFY(f.show(0) && f.settle());
         f.changes = 0;
 
         // Trimmed, one line for the title, several for the caption.
-        QVERIFY(f.metadata.setField("title", "  Harbour\nat dawn  "));
-        QVERIFY(f.metadata.setField("caption", " First line\r\nSecond line \n"));
-        QVERIFY(f.metadata.setField("creator", "Ada"));
-        QVERIFY(f.metadata.setField("copyright", "\u00a9 2024 Ada"));
-        QVERIFY(f.metadata.setField("captureOverride", "2024-06-15 14:30"));
+        QCOMPARE(f.metadata.setField("title", "  Harbour\nat dawn  "), QString());
+        QCOMPARE(f.metadata.setField("caption", " First line\r\nSecond line \n"), QString());
+        QCOMPARE(f.metadata.setField("creator", "Ada"), QString());
+        QCOMPARE(f.metadata.setField("copyright", "\u00a9 2024 Ada"), QString());
+        QCOMPARE(f.metadata.setField("captureOverride", "2024-06-15 14:30"), QString());
         QCOMPARE(f.changes, 5);
         // An unchanged value is accepted without a change; an unknown field or a bad time is refused.
-        QVERIFY(f.metadata.setField("creator", " Ada "));
-        QVERIFY(!f.metadata.setField("lens", "50 mm"));
-        QVERIFY(!f.metadata.setField("captureOverride", "2024-02-30T10:00:00"));
-        QVERIFY(!f.metadata.setField("captureOverride", "2024-06-15T10:00:00+15:00"));
+        QCOMPARE(f.metadata.setField("creator", " Ada "), QString());
+        QCOMPARE(f.metadata.setField("lens", "50 mm"), QString("invalid"));
+        QCOMPARE(f.metadata.setField("captureOverride", "2024-02-30T10:00:00"), QString("invalid"));
+        QCOMPARE(f.metadata.setField("captureOverride", "2024-06-15T10:00:00+15:00"), QString("invalid"));
         QCOMPARE(f.changes, 5);
 
         const auto shown = f.metadata.metadata();
@@ -2105,7 +2108,7 @@ private slots:
         QCOMPARE(f.metadata.metadata(), shown);
 
         // Clearing a field stores it empty.
-        QVERIFY(f.metadata.setField("captureOverride", ""));
+        QCOMPARE(f.metadata.setField("captureOverride", ""), QString());
         QVERIFY(f.settle());
         QCOMPARE(f.stored("a").metadata->captureOverride, QString());
     }
@@ -2181,6 +2184,140 @@ private slots:
             QVERIFY(!value.toString().contains("12.56"));
         }
         QCOMPARE(f.metadata.sourceLocation().value("text").toString(), QString("55.676098, 12.568337"));
+    }
+
+    // A source read held until a catalog transfer is running, then released: with restore, the read must
+    // leave the restored rows alone; with backup, it is saved once the backup ends.
+    void metadataReadFinishingDuringATransfer_data() {
+        QTest::addColumn<bool>("restore");
+        QTest::newRow("restore") << true;
+        QTest::newRow("backup") << false;
+    }
+
+    void metadataReadFinishingDuringATransfer() {
+        QFETCH(bool, restore);
+        fingerprint_testing::setSettleSeconds(0);
+        const auto settle = qScopeGuard([] { fingerprint_testing::setSettleSeconds(2); });
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString catalog = dir.filePath("catalog.sqlite3");
+        const QString backup = dir.filePath("backup.sqlite3");
+        QStringList paths;
+        for (const auto &[name, color] : {std::pair{"a.png", Qt::cyan}, std::pair{"b.png", Qt::red}}) {
+            QImage image(40, 24, QImage::Format_RGB32);
+            image.fill(color);
+            paths << dir.filePath(name);
+            QVERIFY(image.save(paths.last()));
+        }
+        // Runs statements on a catalog file, or reads one photo's rows from every photo table.
+        int connections = 0;
+        const auto sql = [&](const QString &path, const QStringList &statements, const QString &id = {}) {
+            QStringList rows;
+            const QString name = QString("transfer-test-%1").arg(++connections);
+            {
+                auto database = QSqlDatabase::addDatabase("QSQLITE", name);
+                database.setDatabaseName(path);
+                if (!database.open())
+                    return QStringList{"open failed"};
+                QSqlQuery query(database);
+                for (const auto &statement : statements) {
+                    query.prepare(statement);
+                    if (statement.contains('?'))
+                        query.addBindValue(id);
+                    if (!query.exec())
+                        return QStringList{query.lastError().text()};
+                    while (query.next()) {
+                        QStringList values;
+                        for (int column = 0; column < query.record().count(); ++column)
+                            values << query.value(column).toString();
+                        rows << values.join('|');
+                    }
+                }
+            }
+            QSqlDatabase::removeDatabase(name);
+            return rows;
+        };
+        const QStringList photoRows{"SELECT * FROM photos WHERE id = ?", "SELECT * FROM photo_metadata WHERE photo_id = ?",
+                                    "SELECT * FROM source_metadata WHERE photo_id = ?",
+                                    "SELECT * FROM photo_keywords WHERE photo_id = ?"};
+
+        {
+            SourceReader reader([](const QString &) { return cameraRecord("Old"); });
+            Backend setup;
+            setup.openCatalog(catalog, {QUrl::fromLocalFile(paths[0]), QUrl::fromLocalFile(paths[1])});
+            QTRY_VERIFY(setup.sourceReady() && setup.photos().size() == 2 && setup.canBackupCatalog());
+            setup.setPhotoCulling(0, 2, 0, 0);
+            QTRY_VERIFY(!setup.catalogSaving() && setup.canBackupCatalog());
+            setup.createCatalogBackup(QUrl::fromLocalFile(backup));
+            QTRY_VERIFY(!setup.catalogTransfer());
+            QVERIFY(setup.catalogTransferError().isEmpty());
+        }
+        const QStringList ids = sql(catalog, {"SELECT id FROM photos ORDER BY import_order"});
+        QCOMPARE(ids.size(), 2);
+        const QString id = ids[0];
+        // Since the backup, the first photo lost its cached source and changed rating, so it is read again
+        // when it loads, and the photo in memory differs from the backup's.
+        QCOMPARE(sql(catalog, {"DELETE FROM source_metadata", "UPDATE photos SET rating = 5"}), QStringList());
+
+        struct Hold {
+            QSemaphore entered;
+            QSemaphore release;
+            std::atomic<int> calls{0};
+        };
+        const auto read = std::make_shared<Hold>();
+        const auto transfer = std::make_shared<Hold>();
+        SourceReader reader([read](const QString &) {
+            if (read->calls.fetch_add(1) == 0) {
+                read->entered.release();
+                read->release.acquire();
+            }
+            return cameraRecord("Stale");
+        });
+        catalog_session_testing::setTransferHook([transfer] {
+            if (transfer->calls.fetch_add(1) == 0) {
+                transfer->entered.release();
+                transfer->release.acquire();
+            }
+        });
+        const auto cleanup = qScopeGuard([read, transfer] {
+            read->release.release(10);
+            transfer->release.release(10);
+            catalog_session_testing::setTransferHook({});
+        });
+
+        Backend backend;
+        backend.openCatalog(catalog);
+        QTRY_VERIFY_WITH_TIMEOUT(read->entered.available() > 0, 10000);
+        QTRY_VERIFY(backend.canRestoreCatalog());
+        if (restore)
+            backend.restoreCatalogBackup(QUrl::fromLocalFile(backup));
+        else
+            backend.createCatalogBackup(QUrl::fromLocalFile(dir.filePath("second.sqlite3")));
+        QTRY_VERIFY(transfer->entered.available() > 0);
+        QVERIFY(backend.catalogTransfer());
+        // The read finishes while the transfer runs, and writes nothing yet.
+        read->release.release();
+        QTRY_VERIFY(!backend.metadataReading());
+        QVERIFY(backend.catalogTransfer());
+        QCOMPARE(sql(catalog, {"SELECT count(*) FROM source_metadata"}), QStringList{"0"});
+        transfer->release.release();
+        QTRY_VERIFY(!backend.catalogTransfer() && !backend.catalogSaving() && backend.sourceReady());
+        QVERIFY2(backend.catalogTransferError().isEmpty(), qPrintable(backend.catalogTransferError()));
+
+        // A later save, of the other photo.
+        backend.setPhotoCulling(1, 1, 0, 0);
+        QTRY_VERIFY(!backend.catalogSaving());
+        QVERIFY(backend.catalogSaveError().isEmpty());
+        QCOMPARE(read->calls.load(), 1);
+        if (restore) {
+            // The restored catalog keeps the backup's rows for the photo the read was for.
+            QCOMPARE(sql(catalog, photoRows, id), sql(backup, photoRows, id));
+            QCOMPARE(backend.sourceMetadata().value("camera").toString(), QString("Old One"));
+        } else {
+            // The backup left the catalog as it was, so the read is saved after it.
+            QCOMPARE(sql(catalog, {"SELECT make FROM source_metadata WHERE photo_id = ?"}, id), QStringList{"Stale"});
+            QCOMPARE(sql(catalog, {"SELECT rating FROM photos WHERE id = ?"}, id), QStringList{"5"});
+        }
     }
 
     void metadataControllerDiscardsStaleReads() {

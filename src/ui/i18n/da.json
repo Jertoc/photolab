@@ -204,5 +204,8 @@
   "Capture time override": "Tilpasset optagelsestidspunkt",
   "Capture time override (2024-06-15 14:30)": "Tilpasset optagelsestidspunkt (2024-06-15 14:30)",
   "Not saved: use the form 2024-06-15 14:30:45, optionally with +02:00": "Ikke gemt: brug formen 2024-06-15 14:30:45, eventuelt med +02:00",
-  "Keywords": "Nøgleord"
+  "Keywords": "Nøgleord",
+  "Not saved: the catalog can't be changed right now.": "Ikke gemt: kataloget kan ikke ændres lige nu.",
+  "Not saved: the photo is no longer in the library.": "Ikke gemt: billedet er ikke længere i biblioteket.",
+  "Not saved: this value can't be stored.": "Ikke gemt: denne værdi kan ikke gemmes."
 }
