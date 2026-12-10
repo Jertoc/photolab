@@ -10,10 +10,12 @@
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QJsonValue>
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QTextStream>
 #include <algorithm>
+#include <cmath>
 #include <limits>
 
 namespace {
@@ -45,7 +47,7 @@ QString exportUsage() {
 const QString &help() {
     static const QString text = QStringLiteral("Photo Lab 0.1.0\n"
                                                "photolab open [PHOTO...]\n"
-                                               "photolab check INPUT [--json]\n")
+                                               "photolab check INPUT [--include-location] [--json]\n")
         + exportUsage() + QStringLiteral(R"(photolab skill install [--json]
 photolab catalog-version [--json]
 photolab --version [--json]
@@ -55,6 +57,8 @@ unless --overwrite is given, and never replaces INPUT. Exposure is -3 to 3 EV, o
 adjustments are -100 to 100 (grain and glow are 0 to 100).
 Rotation is 0, 90, 180, or 270 degrees.
 Crop uses zero-based pixel coordinates after rotation.
+Check reports the photo's capture metadata; it includes the GPS location only
+with --include-location.
 )");
     return text;
 }
@@ -76,6 +80,69 @@ void report(const QJsonObject &result, const QString &message, bool json) {
     else
         out << message;
     out << '\n';
+}
+
+QJsonValue jsonValue(const QString &text) { return text.isEmpty() ? QJsonValue() : QJsonValue(text); }
+
+template <typename T> QJsonValue jsonValue(const std::optional<T> &value) {
+    return value ? QJsonValue(*value) : QJsonValue();
+}
+
+// Every field is present, null when the photo doesn't record it. The location
+// is personal, so it appears only when asked for.
+QJsonObject metadataJson(const SourceMetadata &metadata, bool includeLocation) {
+    QJsonObject object{{"capturedAt", jsonValue(metadata.capturedAt)},
+                       {"utcOffsetMinutes", jsonValue(metadata.utcOffsetMinutes)},
+                       {"make", jsonValue(metadata.make)},
+                       {"model", jsonValue(metadata.model)},
+                       {"lens", jsonValue(metadata.lens)},
+                       {"focalLengthMm", jsonValue(metadata.focalLengthMm)},
+                       {"fNumber", jsonValue(metadata.fNumber)},
+                       {"exposureSeconds", jsonValue(metadata.exposureSeconds)},
+                       {"iso", jsonValue(metadata.iso)}};
+    if (includeLocation) {
+        object.insert("gpsLatitude", jsonValue(metadata.gpsLatitude));
+        object.insert("gpsLongitude", jsonValue(metadata.gpsLongitude));
+    }
+    if (!metadata.readOk)
+        object.insert("error", metadata.error);
+    return object;
+}
+
+QString utcOffset(int minutes) {
+    return QString::asprintf("%c%02d:%02d", minutes < 0 ? '-' : '+', std::abs(minutes) / 60, std::abs(minutes) % 60);
+}
+
+// One line per known detail, after the dimensions.
+QString metadataText(const SourceMetadata &metadata, bool includeLocation) {
+    QStringList lines;
+    if (!metadata.capturedAt.isEmpty())
+        lines << "Captured: " + metadata.capturedAt +
+                     (metadata.utcOffsetMinutes ? utcOffset(*metadata.utcOffsetMinutes) : QString(" (no time zone)"));
+    const QString camera = QStringList{metadata.make, metadata.model}.join(' ').trimmed();
+    if (!camera.isEmpty())
+        lines << "Camera: " + camera;
+    if (!metadata.lens.isEmpty())
+        lines << "Lens: " + metadata.lens;
+    QStringList exposure;
+    if (metadata.focalLengthMm)
+        exposure << QString::number(*metadata.focalLengthMm, 'g', 4) + " mm";
+    if (metadata.fNumber)
+        exposure << "f/" + QString::number(*metadata.fNumber, 'g', 3);
+    if (metadata.exposureSeconds) {
+        const double seconds = *metadata.exposureSeconds;
+        exposure << (seconds < 1 ? QString("1/%1 s").arg(qRound(1 / seconds)) : QString::number(seconds, 'g', 4) + " s");
+    }
+    if (metadata.iso)
+        exposure << QString("ISO %1").arg(*metadata.iso);
+    if (!exposure.isEmpty())
+        lines << "Exposure: " + exposure.join(", ");
+    if (includeLocation && metadata.gpsLatitude && metadata.gpsLongitude)
+        lines << QString("Location: %1, %2")
+                     .arg(QString::number(*metadata.gpsLatitude, 'f', 6), QString::number(*metadata.gpsLongitude, 'f', 6));
+    if (!metadata.readOk)
+        lines << "Metadata: " + metadata.error;
+    return lines.isEmpty() ? QString() : '\n' + lines.join('\n');
 }
 
 int installSkill(bool json) {
@@ -103,7 +170,7 @@ bool isCommand(const QString &arg) {
 bool isCommandLine(const QStringList &args) {
     // Global flags may come before the command, so they do not decide between the CLI and the GUI.
     for (const auto &arg : args) {
-        if (arg != "--json" && arg != "--overwrite")
+        if (arg != "--json" && arg != "--overwrite" && arg != "--include-location")
             return isCommand(arg);
     }
     return false;
@@ -112,11 +179,14 @@ bool isCommandLine(const QStringList &args) {
 int runCommand(QStringList args) {
     const bool json = args.removeAll("--json") > 0;
     const bool overwrite = args.removeAll("--overwrite") > 0;
+    const bool includeLocation = args.removeAll("--include-location") > 0;
     if (args.isEmpty())
         return fail("Invalid arguments. See photolab --help.", json);
     const QString command = args.takeFirst();
     if (overwrite && command != "export")
         return fail("--overwrite only applies to export.", json);
+    if (includeLocation && command != "check")
+        return fail("--include-location only applies to check.", json);
     if (command == "--help" || command == "-h") {
         report({{"help", help()}}, help().trimmed(), json);
         return 0;
@@ -212,7 +282,17 @@ int runCommand(QStringList args) {
             return fail("The destination already exists. Choose a new filename or pass --overwrite.", json);
         return fail("Export failed. Choose a writable JPEG or PNG destination.", json);
     }
-    report({{"path", exporting ? output : input}, {"width", result.width()}, {"height", result.height()}},
-           QString("%1 × %2").arg(result.width()).arg(result.height()), json);
+    if (exporting) {
+        report({{"path", output}, {"width", result.width()}, {"height", result.height()}},
+               QString("%1 × %2").arg(result.width()).arg(result.height()), json);
+        return 0;
+    }
+    const SourceMetadata metadata = readSourceMetadata(input);
+    report({{"path", input},
+            {"width", result.width()},
+            {"height", result.height()},
+            {"metadata", metadataJson(metadata, includeLocation)}},
+           QString("%1 × %2").arg(result.width()).arg(result.height()) + metadataText(metadata, includeLocation),
+           json);
     return 0;
 }
