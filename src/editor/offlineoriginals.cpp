@@ -3,6 +3,7 @@
 #include <QEventLoopLocker>
 #include <QFileInfo>
 #include <QFutureWatcher>
+#include <QMutex>
 #include <QtConcurrentRun>
 #include <algorithm>
 #include <memory>
@@ -20,8 +21,26 @@
 #include "thumbnailcache.h"
 
 namespace {
-const QSize previewBounds(1280, 1280);
+QMutex previewHookMutex;
+std::function<void()> previewCheckedHook;
+
+void previewChecked() {
+    std::function<void()> hook;
+    {
+        QMutexLocker lock(&previewHookMutex);
+        hook = previewCheckedHook;
+    }
+    if (hook)
+        hook();
+}
 } // namespace
+
+namespace offline_originals_testing {
+void setPreviewCheckedHook(std::function<void()> hook) {
+    QMutexLocker lock(&previewHookMutex);
+    previewCheckedHook = std::move(hook);
+}
+}
 
 OfflineOriginals::OfflineOriginals(PhotoLibrary &library, CatalogSession &catalog, ThumbnailCache &thumbnails)
     : m_library(library), m_catalog(catalog), m_thumbnails(thumbnails) {
@@ -113,6 +132,7 @@ void OfflineOriginals::loadSelectedPreview() {
         const QImage image = readPhoto(path);
         const auto cached = readOfflinePreview(catalog, id);
         const bool matches = sourceMatches(catalog, id, cached, source);
+        previewChecked();
         if (image.size() == expectedSize && matches && sameFileVersion(source, QFileInfo(path))) {
             if (cached.image.isNull()) {
                 // A verified fingerprint is reused for an evicted preview instead of hashing again.
