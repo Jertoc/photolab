@@ -98,6 +98,8 @@
   "Back up catalog…": "Sikkerhedskopiér katalog…",
   "Cancel": "Annuller",
   "Cancel crop": "Annuller beskæring",
+  "Open the focused photo": "Åbn det valgte foto",
+  "Back to the library": "Tilbage til biblioteket",
   "Catalog": "Katalog",
   "Catalog backup saved.": "Katalogets sikkerhedskopi er gemt.",
   "Catalog operation failed. %1": "Kataloghandlingen mislykkedes. %1",
