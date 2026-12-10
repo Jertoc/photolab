@@ -1,12 +1,13 @@
 #include "importcopy.h"
 
+#include "imaging/photo_io.h"
+
 #include <QCryptographicHash>
 #include <QDateTime>
 #include <QDir>
 #include <QTemporaryFile>
 #include <cerrno>
-#include <cstdio>
-#include <fcntl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 namespace {
@@ -52,7 +53,8 @@ QString copyImportFile(const QFileInfo &source, const QString &destination,
         return {};
     const QDir folder(destination);
     QTemporaryFile staged(folder.filePath(".photolab-import-XXXXXX"));
-    if (!staged.open())
+    // Copies get the permissions a new file normally gets, not the temporary file's owner-only mode.
+    if (!staged.open() || ::fchmod(staged.handle(), newFileMode()) != 0)
         return {};
 
     QCryptographicHash sourceHash(QCryptographicHash::Sha256);
@@ -82,11 +84,12 @@ QString copyImportFile(const QFileInfo &source, const QString &destination,
         if (!reservedPathKeys.contains(importPathKey(path))) {
             const QByteArray target = QFile::encodeName(path);
             // Publish atomically without overwriting another file, even on a name race.
-            if (::renameat2(AT_FDCWD, stagedPath.constData(), AT_FDCWD, target.constData(), RENAME_NOREPLACE) == 0) {
+            int error = 0;
+            if (publishWithoutReplacing(stagedPath, target, &error)) {
                 staged.setAutoRemove(false);
                 return path;
             }
-            if (errno != EEXIST)
+            if (error != EEXIST)
                 return {};
         }
         path = folder.filePath(prefix + source.completeBaseName() + QString(" (%1)").arg(suffix) + extension);

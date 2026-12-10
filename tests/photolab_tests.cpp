@@ -1,3 +1,4 @@
+#include <QColorSpace>
 #include <QDir>
 #include <QDirIterator>
 #include <QCryptographicHash>
@@ -1677,6 +1678,109 @@ private slots:
         QCOMPARE(QDir(dir.path()).entryList(QDir::Files | QDir::Hidden | QDir::System), QStringList{"raced.jpg"});
         QVERIFY(writePhoto(image, dir.filePath("new.jpg"), false));
         QVERIFY(!QImage(dir.filePath("new.jpg")).isNull());
+    }
+
+    void copiedAndExportedFilesGetTheUsualPermissions() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const mode_t mask = ::umask(0);
+        ::umask(mask);
+        QCOMPARE(newFileMode(), mode_t(0666 & ~mask));
+        QImage image(6, 4, QImage::Format_RGB32);
+        image.fill(Qt::green);
+        const QString source = dir.filePath("source.png");
+        QVERIFY(image.save(source));
+        QVERIFY(QDir(dir.path()).mkdir("copies"));
+        const QString copied = copyImportFile(QFileInfo(source), dir.filePath("copies"), {}, [] { return false; });
+        QVERIFY(!copied.isEmpty());
+        struct stat info {};
+        QVERIFY(::stat(QFile::encodeName(copied).constData(), &info) == 0);
+        QCOMPARE(info.st_mode & 0777, mode_t(0666 & ~mask));
+    }
+
+    void publishingNeverReplacesAnExistingName_data() {
+        QTest::addColumn<photo_io_detail::PublishStep>("start");
+        QTest::newRow("rename") << photo_io_detail::PublishStep::Rename;
+        QTest::newRow("link") << photo_io_detail::PublishStep::Link;
+        QTest::newRow("exclusive copy") << photo_io_detail::PublishStep::Copy;
+    }
+
+    void publishingNeverReplacesAnExistingName() {
+        QFETCH(photo_io_detail::PublishStep, start);
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QByteArray content(300 * 1024, Qt::Uninitialized);
+        for (int i = 0; i < content.size(); ++i)
+            content[i] = char(i * 31 % 251);
+        const QString staged = dir.filePath(".staged");
+        QVERIFY(write(staged, content));
+        QVERIFY(::chmod(QFile::encodeName(staged).constData(), 0640) == 0);
+        const auto publish = [&](const QString &target, int *error) {
+            return photo_io_detail::publishWithoutReplacing(QFile::encodeName(staged), QFile::encodeName(target),
+                                                            error, start);
+        };
+
+        const QString existing = dir.filePath("existing.jpg");
+        QVERIFY(write(existing, "keep"));
+        int error = 0;
+        QVERIFY(!publish(existing, &error));
+        QCOMPARE(error, EEXIST);
+        QFile kept(existing);
+        QVERIFY(kept.open(QIODevice::ReadOnly));
+        QCOMPARE(kept.readAll(), QByteArray("keep"));
+
+        // A dangling symlink is an existing name too; nothing may be created through it.
+        const QString dangling = dir.filePath("dangling.jpg");
+        const QString pointee = dir.filePath("pointee.jpg");
+        QVERIFY(QFile::link(pointee, dangling));
+        error = 0;
+        QVERIFY(!publish(dangling, &error));
+        QCOMPARE(error, EEXIST);
+        QVERIFY(QFileInfo(dangling).isSymLink());
+        QVERIFY(!QFileInfo::exists(pointee));
+        QVERIFY(QFileInfo::exists(staged));
+
+        const QString fresh = dir.filePath("fresh.jpg");
+        error = -1;
+        QVERIFY(publish(fresh, &error));
+        QCOMPARE(error, 0);
+        QVERIFY(!QFileInfo::exists(staged));
+        QFile published(fresh);
+        QVERIFY(published.open(QIODevice::ReadOnly));
+        QCOMPARE(published.readAll(), content);
+        struct stat status {};
+        QVERIFY(::stat(QFile::encodeName(fresh).constData(), &status) == 0);
+        QCOMPARE(status.st_mode & 07777, mode_t(0640));
+    }
+
+    void jpegExportFlattensAlphaOntoWhite() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QImage image(16, 16, QImage::Format_ARGB32);
+        image.setColorSpace(QColorSpace::DisplayP3);
+        // Fully transparent pixels whose stored RGB is pure red, with one opaque blue column.
+        image.fill(qRgba(255, 0, 0, 0));
+        for (int y = 0; y < image.height(); ++y)
+            image.setPixel(0, y, qRgba(0, 0, 255, 255));
+
+        const QString jpeg = dir.filePath("flat.jpg");
+        QVERIFY(writePhoto(image, jpeg, false));
+        const QImage flat(jpeg);
+        QVERIFY(!flat.isNull());
+        QVERIFY(!flat.hasAlphaChannel());
+        QCOMPARE(flat.colorSpace(), QColorSpace(QColorSpace::DisplayP3));
+        const QColor transparent = flat.pixelColor(12, 8);
+        QVERIFY2(transparent.red() > 240 && transparent.green() > 240 && transparent.blue() > 240,
+                 qPrintable(transparent.name()));
+        const QColor opaque = flat.pixelColor(0, 8);
+        QVERIFY2(opaque.blue() > 200 && opaque.red() < 60, qPrintable(opaque.name()));
+
+        const QString png = dir.filePath("alpha.png");
+        QVERIFY(writePhoto(image, png, false));
+        const QImage kept(png);
+        QVERIFY(kept.hasAlphaChannel());
+        QCOMPARE(qAlpha(kept.pixel(12, 8)), 0);
+        QCOMPARE(qAlpha(kept.pixel(0, 8)), 255);
     }
 
     void cliAcceptsJsonBeforeTheCommand() {

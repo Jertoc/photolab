@@ -108,11 +108,6 @@ public:
     Q_INVOKABLE void createCatalogBackup(const QUrl &url);
     Q_INVOKABLE void restoreCatalogBackup(const QUrl &url);
 
-    // Library Grid View support - Issue #5
-    Q_INVOKABLE QVariantList folders() const;  // Returns list of unique folder paths from catalog
-    Q_INVOKABLE QVariantList photosForFolder(const QString &folder) const;  // Photos in specific folder (or all if empty)
-    Q_INVOKABLE QVariantList photosFilteredByFolder(const QString &folder) const;  // Photos filtered by folder name
-
     Q_INVOKABLE void importPhotos(const QList<QUrl> &urls);
     Q_INVOKABLE void importCopies(const QList<QUrl> &urls, const QString &destination, const QString &prefix = {});
     Q_INVOKABLE void chooseImportFolder();
