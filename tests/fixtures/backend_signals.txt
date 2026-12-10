@@ -42,3 +42,18 @@ folder-scan-empty: busyChanged catalogAvailabilityChanged busyChanged catalogAva
 import-selection: importSelectionReady(2)
 restore-selection: catalogRestoreSelected(backup.sqlite3)
 picker-failed: pickerFailed(Portal unavailable)
+edit-before-reset: catalogAvailabilityChanged detailChanged changed catalogAvailabilityChanged catalogChanged catalogAvailabilityChanged | saved: catalogChanged catalogAvailabilityChanged
+reset: detailChanged changed catalogAvailabilityChanged catalogChanged | saved: catalogChanged catalogAvailabilityChanged
+reset-unchanged: 
+export-over-photo: statusChanged(3)
+export-failure: busyChanged catalogAvailabilityChanged statusChanged(5) busyChanged catalogAvailabilityChanged changed
+export-picked: busyChanged catalogAvailabilityChanged statusChanged(4) busyChanged catalogAvailabilityChanged changed
+select-before-export: detailChanged changed catalogAvailabilityChanged catalogChanged detailChanged changed | saved: catalogChanged catalogAvailabilityChanged
+export-stale-selection: statusChanged(6)
+select-copy: detailChanged changed catalogAvailabilityChanged catalogChanged detailChanged changed | saved: catalogChanged catalogAvailabilityChanged
+detail-failure: detailChanged detailChanged
+detail-failure-off: detailChanged
+compare-again: compareChanged compareChanged
+compare-same: 
+compare-stale: compareChanged compareChanged compareChanged
+compare-clear: compareChanged

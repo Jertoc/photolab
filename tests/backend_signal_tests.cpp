@@ -335,6 +335,56 @@ private slots:
         emit picker.failed("Portal unavailable");
         QVERIFY(step("picker-failed", always));
 
+        // The edit session's remaining paths: reset, failed and refused exports, a failed detail render, and
+        // a compare pair replaced while its worker runs. copies/yellow.png is selected.
+        QCOMPARE(backend.selected(), 4);
+        backend.adjust(Adjustments::Exposure, 25);
+        backend.finishAdjustment();
+        QVERIFY(step("edit-before-reset", always));
+        backend.reset();
+        QVERIFY(step("reset", always));
+        QVERIFY(backend.values().value(Adjustments::Exposure).toInt() == 0);
+        backend.reset();
+        QVERIFY(step("reset-unchanged", always));
+
+        backend.exportPhoto(QUrl::fromLocalFile(paths[0]));
+        QVERIFY(step("export-over-photo", always));
+        backend.exportPhoto(QUrl::fromLocalFile(dir.filePath("absent/export.png")));
+        QVERIFY(step("export-failure", always));
+        backend.exportCurrent();
+        emit picker.exportSelected(QUrl::fromLocalFile(dir.filePath("picked.png")));
+        QVERIFY(step("export-picked", always));
+        QVERIFY(QFileInfo::exists(dir.filePath("picked.png")));
+        backend.exportCurrent();
+        backend.select(0);
+        QVERIFY(step("select-before-export", [&] { return backend.sourceReady() && backend.selected() == 0; }));
+        emit picker.exportSelected(QUrl::fromLocalFile(dir.filePath("stale.png")));
+        QVERIFY(step("export-stale-selection", always));
+        QVERIFY(!QFileInfo::exists(dir.filePath("stale.png")));
+        backend.select(4);
+        QVERIFY(step("select-copy", [&] { return backend.sourceReady() && backend.selected() == 4; }));
+
+        // Renaming the folder hides the original without touching the watched file, so only the detail
+        // render notices.
+        QVERIFY(QDir(dir.path()).rename("copies", "copies-away"));
+        backend.setDetailZoom(true, true);
+        QVERIFY(step("detail-failure", [&] { return backend.detailFailed(); }));
+        QVERIFY(!backend.detailReady());
+        QVERIFY(QDir(dir.path()).rename("copies-away", "copies"));
+        backend.setDetailZoom(false, false);
+        QVERIFY(step("detail-failure-off", [&] { return !backend.detailFailed(); }));
+
+        backend.setComparePaths({paths[0], paths[1]});
+        QVERIFY(step("compare-again", [&] { return !backend.compareLoading(); }));
+        backend.setComparePaths({paths[0], paths[1]});
+        QVERIFY(step("compare-same", always));
+        backend.setComparePaths({paths[0], moved});
+        backend.setComparePaths({moved, paths[3]});
+        QVERIFY(step("compare-stale", [&] { return !backend.compareLoading(); }));
+        QVERIFY(backend.comparePreviewAvailable(0) && backend.comparePreviewAvailable(1));
+        backend.setComparePaths({paths[0]});
+        QVERIFY(step("compare-clear", always));
+
         const QString fixture = QFINDTESTDATA("fixtures/backend_signals.txt");
         if (qEnvironmentVariableIsSet("PHOTOLAB_UPDATE_SIGNAL_FIXTURE")) {
             QFile file(fixture);
