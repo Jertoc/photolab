@@ -7,6 +7,7 @@
 #include <cmath>
 #include <numeric>
 #include <vector>
+#include "metadata/limits.h"
 #include "metadata/metadata.h"
 #include "metadata_fixtures.h"
 
@@ -253,6 +254,40 @@ private slots:
                                           {"Exif.GPSInfo.GPSLongitude", "20/1 0/1 0/1"}}));
         const auto atPole = readSourceMetadata(pole);
         QVERIFY2(near(atPole.gpsLatitude, 90) && near(atPole.gpsLongitude, 20), qPrintable(describe(atPole)));
+    }
+
+    void treatsValuesBeyondTheSharedLimitsAsMissing() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        // Corrupt or placeholder values past metadata/limits.h read as missing, so the
+        // catalog, which applies the same limits, accepts whatever the reader returns.
+        const QString beyond = dir.filePath("beyond.jpg");
+        STAMP(beyond, (QList<MetadataValue>{{"Exif.Image.Make", "Kept"},
+                                            {"Exif.Photo.DateTimeOriginal", "2024:01:01 00:00:00"},
+                                            {"Exif.Photo.OffsetTimeOriginal", "+14:59"},
+                                            {"Exif.Photo.FNumber", "65535/1"},
+                                            {"Exif.Photo.FocalLength", "20000/1"},
+                                            {"Exif.Photo.ExposureTime", "2000000/1"}}));
+        const auto out = readSourceMetadata(beyond);
+        QVERIFY2(out.readOk, qPrintable(describe(out)));
+        QCOMPARE(out.make, QString("Kept"));
+        QCOMPARE(out.capturedAt, QString("2024-01-01T00:00:00"));
+        QVERIFY2(!out.utcOffsetMinutes && !out.fNumber && !out.focalLengthMm && !out.exposureSeconds,
+                 qPrintable(describe(out)));
+
+        // The limits themselves are kept.
+        const QString edge = dir.filePath("edge.jpg");
+        STAMP(edge, (QList<MetadataValue>{{"Exif.Photo.DateTimeOriginal", "2024:01:01 00:00:00"},
+                                          {"Exif.Photo.OffsetTimeOriginal", "-14:00"},
+                                          {"Exif.Photo.FNumber", "1000/1"},
+                                          {"Exif.Photo.FocalLength", "10000/1"},
+                                          {"Exif.Photo.ExposureTime", "1000000/1"}}));
+        const auto in = readSourceMetadata(edge);
+        QVERIFY2(in.readOk, qPrintable(describe(in)));
+        QCOMPARE(text(in.utcOffsetMinutes), QString::number(-MetadataLimits::maxUtcOffsetMinutes));
+        QVERIFY2(near(in.fNumber, MetadataLimits::maxFNumber) && near(in.focalLengthMm, MetadataLimits::maxFocalLengthMm) &&
+                     near(in.exposureSeconds, MetadataLimits::maxExposureSeconds),
+                 qPrintable(describe(in)));
     }
 
     void reportsUnreadableFilesWithoutThrowing() {
