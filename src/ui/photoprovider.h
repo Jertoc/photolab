@@ -19,6 +19,8 @@ public:
                 image = QImage(1, 1, QImage::Format_ARGB32);
                 image.fill(Qt::transparent);
             }
+        } else if (id.startsWith("detail/")) {
+            image = m_backend.detailImage();
         } else if (id.startsWith("original/")) {
             image = m_backend.originalPreview();
         } else if (id.startsWith("crop/")) {

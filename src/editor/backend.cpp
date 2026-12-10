@@ -557,7 +557,53 @@ void Backend::activatePhoto(int index, QImage original) {
     loadSelectedPreview();
 }
 
+void Backend::setDetailZoom(bool enabled, bool original) {
+    const DetailMode mode = !enabled ? Fit : original ? OriginalPixels : EditedPixels;
+    if (mode == m_detailMode)
+        return;
+    m_detailMode = mode;
+    updateDetail();
+}
+
+void Backend::updateDetail() {
+    ++m_detailGeneration;
+    m_detailImage = {};
+    m_detailFailed = false;
+    emit detailChanged();
+    loadDetail();
+}
+
+void Backend::loadDetail() {
+    if (m_loadingDetail || m_detailMode == Fit || !sourceReady())
+        return;
+
+    m_loadingDetail = true;
+    const auto &photo = m_photos[m_selected];
+    auto *watcher = new QFutureWatcher<QImage>(this);
+    connect(watcher, &QFutureWatcherBase::finished, this,
+            [this, watcher, generation = m_detailGeneration] {
+        m_loadingDetail = false;
+        if (generation == m_detailGeneration) {
+            m_detailImage = watcher->result();
+            m_detailFailed = m_detailImage.isNull();
+            emit detailChanged();
+        } else {
+            // Changes made during rendering require only the latest image.
+            loadDetail();
+        }
+        watcher->deleteLater();
+    });
+    watcher->setFuture(QtConcurrent::run([path = photo.path, size = photo.size,
+                                         edits = photo.edits(), mode = m_detailMode] {
+        const QImage source = readPhoto(path);
+        if (source.size() != size)
+            return QImage{};
+        return mode == OriginalPixels ? source : developPhoto(source, edits);
+    }));
+}
+
 void Backend::refresh(bool rebuildBase) {
+    updateDetail();
     if (m_selected < 0) {
         m_fullPreview = {};
         m_preview = {};
