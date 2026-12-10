@@ -34,6 +34,7 @@
 #include "editor/offlinepreview.h"
 #include "imaging/develop.h"
 #include "imaging/photo_io.h"
+#include "metadata/metadata.h"
 #include "platform/theme.h"
 #include "platform/translator.h"
 #include "ui/photoprovider.h"
@@ -81,13 +82,15 @@ private slots:
         QVERIFY2(commit.match(version.value("commit").toString()).hasMatch(),
                  qPrintable(version.value("commit").toString()));
         QCOMPARE(version.value("catalogVersion").toInt(), catalogSchemaVersion());
+        QCOMPARE(version.value("exiv2").toString(), exiv2Version());
+        QVERIFY(!exiv2Version().isEmpty());
 
         process.start(executable, {"--version"});
         QVERIFY2(process.waitForFinished(10000), qPrintable(process.errorString()));
         QCOMPARE(process.exitCode(), 0);
         QCOMPARE(QString::fromUtf8(process.readAllStandardOutput()),
-                 QString("Photo Lab 0.1.0\nCommit: %1\nCatalog schema: %2\n")
-                     .arg(version.value("commit").toString(), schema));
+                 QString("Photo Lab 0.1.0\nCommit: %1\nCatalog schema: %2\nExiv2: %3\n")
+                     .arg(version.value("commit").toString(), schema, exiv2Version()));
 
         process.start(executable, {"catalog-version"});
         QVERIFY2(process.waitForFinished(10000), qPrintable(process.errorString()));
