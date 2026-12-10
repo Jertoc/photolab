@@ -8,10 +8,25 @@
 #include <QHash>
 #include <QMutex>
 #include <atomic>
+#include <ctime>
 #include <sys/stat.h>
 
 namespace {
 std::atomic<quint64> hashes{0};
+// Filesystems such as FAT, exFAT, SMB, and some NFS servers store modification times in coarse
+// ticks, so a write in the same tick as a verification can keep the old stamp. As Git does for its
+// index, a stamp is trusted only once its modification time is safely in the past.
+std::atomic<int> settleSeconds{2};
+
+bool settled(const FileStamp &stamp) {
+    const int window = settleSeconds.load();
+    if (window == 0)
+        return true;
+    struct timespec now {};
+    ::clock_gettime(CLOCK_REALTIME, &now);
+    const qint64 nowNs = qint64(now.tv_sec) * 1000000000 + now.tv_nsec;
+    return stamp.mtimeNs <= nowNs - qint64(window) * 1000000000;
+}
 QMutex memoryMutex;
 QHash<QString, Fingerprint> memory;
 
@@ -78,7 +93,8 @@ bool originalMatches(const QString &catalog, const QString &id, const QByteArray
 }
 
 void recordVerifiedOriginal(const QString &catalog, const QString &id, const Fingerprint &fingerprint) {
-    if (catalog.isEmpty() || id.isEmpty() || fingerprint.digest.isEmpty() || !fingerprint.stamp.isValid())
+    if (catalog.isEmpty() || id.isEmpty() || fingerprint.digest.isEmpty() || !fingerprint.stamp.isValid() ||
+        !settled(fingerprint.stamp))
         return;
     {
         QMutexLocker lock(&memoryMutex);
@@ -90,6 +106,10 @@ void recordVerifiedOriginal(const QString &catalog, const QString &id, const Fin
 namespace fingerprint_testing {
 quint64 hashCount() {
     return hashes.load();
+}
+
+void setSettleSeconds(int seconds) {
+    settleSeconds = seconds;
 }
 
 void forgetVerified() {

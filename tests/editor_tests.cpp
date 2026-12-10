@@ -1,4 +1,5 @@
 // The editor backend: library filters, import and copy import, offline originals, thumbnails, and undo.
+#include <QScopeGuard>
 #include <QColorSpace>
 #include <QDir>
 #include <QDirIterator>
@@ -536,6 +537,10 @@ private slots:
     }
 
     void acceptsAChangedOriginalOnlyAfterConfirmation() {
+        // These checks write files and verify them at once, so trust stamps without the settle window.
+        fingerprint_testing::setSettleSeconds(0);
+        const auto restore = qScopeGuard([] { fingerprint_testing::setSettleSeconds(2); });
+
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
         const auto catalog = dir.filePath("catalog.sqlite3");
@@ -594,6 +599,10 @@ private slots:
     }
 
     void skipsRehashingOnlyWhileTheFileStampMatches() {
+        // These checks write files and verify them at once, so trust stamps without the settle window.
+        fingerprint_testing::setSettleSeconds(0);
+        const auto restore = qScopeGuard([] { fingerprint_testing::setSettleSeconds(2); });
+
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
         const auto catalog = dir.filePath("catalog.sqlite3");
@@ -673,7 +682,53 @@ private slots:
         QVERIFY(copiedStamp != changed.stamp);
     }
 
+    void trustsStampsOnlyAfterTheSettleWindow() {
+        // On filesystems with coarse timestamps, a write in the same tick as a verification keeps
+        // the old stamp, so a freshly modified file must be hashed again on every check.
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto catalog = dir.filePath("catalog.sqlite3");
+        const auto source = dir.filePath("original.bin");
+        {
+            QFile file(source);
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            QVERIFY(file.write(QByteArray(4096, 'a')) == 4096);
+        }
+        const auto fingerprint = fingerprintFile(QFileInfo(source), [] { return false; });
+        QImage image(8, 8, QImage::Format_RGB32);
+        image.fill(Qt::green);
+        saveOfflinePreview(catalog, "photo", {fingerprint.digest, image});
+        const auto matches = [&] {
+            QFileInfo info(source);
+            info.stat();
+            const auto cached = readOfflinePreview(catalog, "photo");
+            return originalMatches(catalog, "photo", cached.fingerprint, cached.verified, info);
+        };
+        fingerprint_testing::forgetVerified();
+        auto hashes = fingerprint_testing::hashCount();
+        QVERIFY(matches());
+        QVERIFY(matches());
+        QCOMPARE(fingerprint_testing::hashCount(), hashes + 2);
+        QVERIFY(!readOfflinePreview(catalog, "photo").verified.isValid());
+
+        // Once the modification time is safely in the past, the stamp is recorded and trusted.
+        {
+            QFile file(source);
+            QVERIFY(file.open(QIODevice::ReadWrite));
+            QVERIFY(file.setFileTime(QDateTime::currentDateTimeUtc().addSecs(-60), QFileDevice::FileModificationTime));
+        }
+        hashes = fingerprint_testing::hashCount();
+        QVERIFY(matches());
+        QVERIFY(matches());
+        QCOMPARE(fingerprint_testing::hashCount(), hashes + 1);
+        QVERIFY(readOfflinePreview(catalog, "photo").verified.isValid());
+    }
+
     void reopensUnchangedOriginalsWithoutHashing() {
+        // These checks write files and verify them at once, so trust stamps without the settle window.
+        fingerprint_testing::setSettleSeconds(0);
+        const auto restore = qScopeGuard([] { fingerprint_testing::setSettleSeconds(2); });
+
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
         const auto catalog = dir.filePath("catalog.sqlite3");
@@ -722,6 +777,10 @@ private slots:
     }
 
     void displaysOfflinePreviewAndRelinksVerifiedOriginal() {
+        // These checks write files and verify them at once, so trust stamps without the settle window.
+        fingerprint_testing::setSettleSeconds(0);
+        const auto restore = qScopeGuard([] { fingerprint_testing::setSettleSeconds(2); });
+
         QFETCH(bool, evictPreview);
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
