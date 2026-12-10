@@ -19,6 +19,7 @@ Item {
     readonly property string currentPath: grid.currentItem?.photoPath ?? ""
     readonly property bool currentMarked: reviewPaths.includes(currentPath)
     readonly property bool reviewing: reviewMode !== ""
+    readonly property bool albumDialogOpen: newAlbum.visible || addToAlbum.visible
 
     function toggleReviewPath() {
         if (currentPath === "")
@@ -45,13 +46,77 @@ Item {
     onVisibleChanged: {
         if (visible)
             Qt.callLater(restorePosition)
-        else if (reviewing)
-            closeReview()
+        else {
+            newAlbum.close()
+            addToAlbum.close()
+            if (reviewing)
+                closeReview()
+        }
     }
 
     property string focusedPath: ""
     property real savedOffset: 0
     readonly property int currentSourceRow: grid.currentItem?.sourceRow ?? -1
+    readonly property var albumChoices: editor.albums.map(album => ({
+        id: album.id,
+        text: album.quick ? qsTr("Quick Collection") : album.name
+    }))
+    readonly property var libraryChoices: [{id: "", text: qsTr("All photos")}].concat(albumChoices)
+
+    function switchAlbum(id) {
+        editor.selectAlbum(id)
+        focusedPath = ""
+        savedOffset = 0
+        restorePosition()
+    }
+
+    Dialog {
+        id: newAlbum
+        objectName: "newAlbumDialog"
+        title: qsTr("New album")
+        modal: true
+        standardButtons: Dialog.Ok | Dialog.Cancel
+        anchors.centerIn: parent
+        onOpened: {
+            albumName.clear()
+            albumName.forceActiveFocus()
+        }
+        onAccepted: {
+            library.editor.createAlbum(albumName.text)
+            library.focusGrid()
+        }
+        onRejected: library.focusGrid()
+        TextField {
+            id: albumName
+            objectName: "newAlbumName"
+            width: 250
+            placeholderText: qsTr("Album name")
+            onAccepted: if (text.trim().length > 0) newAlbum.accept()
+        }
+    }
+
+    Dialog {
+        id: addToAlbum
+        objectName: "addToAlbumDialog"
+        title: qsTr("Add to album")
+        modal: true
+        standardButtons: Dialog.Ok | Dialog.Cancel
+        anchors.centerIn: parent
+        property string sourcePath: ""
+        onAccepted: {
+            library.editor.addPhotoToAlbum(albumDestination.currentValue, library.libraryModel.sourceRowForPath(sourcePath))
+            library.focusGrid()
+        }
+        onRejected: library.focusGrid()
+        ComboBox {
+            id: albumDestination
+            objectName: "albumDestination"
+            width: 250
+            model: library.albumChoices
+            textRole: "text"
+            valueRole: "id"
+        }
+    }
     readonly property bool canCull: currentSourceRow >= 0 && !editor.catalogTransfer
     property int cullingRevision: 0
     readonly property var currentCulling: {
@@ -102,6 +167,8 @@ Item {
     Connections {
         target: library.libraryModel
         function onModelReset() {
+            newAlbum.close()
+            addToAlbum.close()
             library.closeReview()
             library.reviewPaths = library.reviewPaths.filter(path => library.libraryModel.sourceRowForPath(path) >= 0)
             if (library.libraryModel.rowForPath(library.focusedPath) < 0) {
@@ -132,9 +199,49 @@ Item {
         anchors.fill: parent
         visible: !library.reviewing
 
+        RowLayout {
+            Layout.fillWidth: true
+            ComboBox {
+                objectName: "libraryAlbum"
+                Layout.fillWidth: true
+                Accessible.name: qsTr("Albums")
+                model: library.libraryChoices
+                textRole: "text"
+                valueRole: "id"
+                currentIndex: Math.max(0, library.libraryChoices.findIndex(album => album.id === library.editor.activeAlbum))
+                onActivated: library.switchAlbum(currentValue)
+            }
+            Button {
+                objectName: "createLibraryAlbum"
+                text: qsTr("New album")
+                enabled: library.editor.catalogEnabled && !library.editor.catalogTransfer
+                onClicked: newAlbum.open()
+            }
+            Button {
+                objectName: "addLibraryPhotoToAlbum"
+                text: qsTr("Add to album")
+                enabled: library.canCull && library.albumChoices.length > 0
+                onClicked: {
+                    addToAlbum.sourcePath = library.currentPath
+                    addToAlbum.open()
+                }
+            }
+            Button {
+                objectName: "removeLibraryPhotoFromAlbum"
+                text: qsTr("Remove from album")
+                visible: library.editor.activeAlbum !== ""
+                enabled: library.canCull
+                onClicked: {
+                    library.editor.removePhotoFromAlbum(library.editor.activeAlbum, library.currentSourceRow)
+                    library.focusGrid()
+                }
+            }
+        }
+
         ComboBox {
             id: folderPicker
             objectName: "libraryFolder"
+            visible: library.editor.activeAlbum === ""
             Layout.fillWidth: true
             Accessible.name: qsTr("Source folder")
             model: [qsTr("All folders")].concat(library.libraryModel.folders)
@@ -221,7 +328,9 @@ Item {
                         (event.modifiers !== Qt.NoModifier && event.modifiers !== Qt.KeypadModifier))
                     return
                 const culling = library.currentCulling
-                if (event.key >= Qt.Key_0 && event.key <= Qt.Key_5)
+                if (event.key === Qt.Key_B)
+                    library.editor.toggleQuickCollection(library.currentSourceRow)
+                else if (event.key >= Qt.Key_0 && event.key <= Qt.Key_5)
                     library.setCulling(event.key - Qt.Key_0, culling.flag, culling.label)
                 else if (event.key === Qt.Key_P || event.key === Qt.Key_X || event.key === Qt.Key_U)
                     library.setCulling(culling.rating, event.key === Qt.Key_P ? 1 : event.key === Qt.Key_X ? -1 : 0, culling.label)

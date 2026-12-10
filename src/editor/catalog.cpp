@@ -13,12 +13,13 @@
 #include <QSqlQuery>
 #include <QTemporaryDir>
 #include <QUuid>
+#include <algorithm>
 #include <cerrno>
 #include <fcntl.h>
 #include <system_error>
 
 namespace {
-constexpr int schemaVersion = 4;
+constexpr int schemaVersion = 5;
 constexpr int applicationId = 0x50484c42;  // PHLB
 constexpr auto controls = std::array{
     "exposure", "contrast", "highlights", "shadows", "saturation", "warmth",
@@ -39,8 +40,13 @@ public:
             error = QStringLiteral("The catalog file is missing.");
             return;
         }
-        if (!database.open())
+        if (!database.open()) {
             error = database.lastError().text();
+            return;
+        }
+        QSqlQuery query(database);
+        if (!query.exec("PRAGMA foreign_keys = ON"))
+            error = query.lastError().text();
     }
 
     ~Connection() {
@@ -145,11 +151,20 @@ QString migrate(QSqlDatabase &database) {
           && query.exec("CREATE INDEX photos_folder ON photos(folder)")
           && query.exec("PRAGMA user_version = 3");
     }
-    if (ok) {
+    if (ok && version < 4) {
         ok = query.exec("ALTER TABLE photos ADD COLUMN rating INTEGER NOT NULL DEFAULT 0 CHECK(rating BETWEEN 0 AND 5)")
           && query.exec("ALTER TABLE photos ADD COLUMN flag INTEGER NOT NULL DEFAULT 0 CHECK(flag BETWEEN -1 AND 1)")
           && query.exec("ALTER TABLE photos ADD COLUMN color_label INTEGER NOT NULL DEFAULT 0 CHECK(color_label BETWEEN 0 AND 5)")
           && query.exec("PRAGMA user_version = 4");
+    }
+    if (ok) {
+        ok = query.exec("CREATE TABLE albums (id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, "
+                        "position INTEGER NOT NULL UNIQUE, CHECK(id = 'quick-collection' OR length(trim(name)) > 0))")
+          && query.exec("CREATE TABLE album_members (album_id TEXT NOT NULL REFERENCES albums(id) ON DELETE CASCADE, "
+                        "photo_id TEXT NOT NULL REFERENCES photos(id) ON DELETE CASCADE, position INTEGER NOT NULL, "
+                        "PRIMARY KEY (album_id, photo_id), UNIQUE (album_id, position))")
+          && query.exec("INSERT INTO albums VALUES ('quick-collection', '', 0)")
+          && query.exec("PRAGMA user_version = 5");
     }
     if (ok && database.commit())
         return {};
@@ -206,10 +221,71 @@ CatalogContents loadCatalog(const QString &path) {
     }
     if (query.next())
         result.selection = query.value(0).toString();
+    if (!query.exec("PRAGMA foreign_key_check(album_members)")) {
+        result.error = query.lastError().text();
+        return result;
+    }
+    if (query.next()) {
+        result.error = QStringLiteral("The catalog contains an invalid album membership.");
+        return result;
+    }
+    if (!query.exec("SELECT albums.id, albums.name, album_members.photo_id FROM albums "
+                    "LEFT JOIN album_members ON album_members.album_id = albums.id "
+                    "ORDER BY albums.position, album_members.position")) {
+        result.error = query.lastError().text();
+        return result;
+    }
+    bool hasQuickCollection = false;
+    while (query.next()) {
+        const QString id = query.value(0).toString();
+        if (result.albums.isEmpty() || result.albums.constLast().id != id) {
+            const QString name = query.value(1).toString();
+            if (id.isEmpty() || (id != QuickCollectionId && name.trimmed().isEmpty())) {
+                result.error = QStringLiteral("The catalog contains an invalid album.");
+                return result;
+            }
+            hasQuickCollection |= id == QuickCollectionId;
+            result.albums.append(CatalogAlbum{id, name, {}});
+        }
+        if (!query.value(2).isNull())
+            result.albums.last().photoIds.append(query.value(2).toString());
+    }
+    if (query.lastError().isValid())
+        result.error = query.lastError().text();
+    else if (!hasQuickCollection)
+        result.error = QStringLiteral("The catalog is missing its Quick Collection.");
     return result;
 }
 
-QString saveCatalog(const QString &path, const QList<CatalogPhoto> &photos, const QString &selection) {
+namespace {
+bool writeAlbums(QSqlQuery &query, const QList<CatalogAlbum> &albums) {
+    if (!query.exec("DELETE FROM albums") ||
+        !query.prepare("INSERT INTO albums(id, name, position) VALUES (?, ?, ?)"))
+        return false;
+    for (qsizetype index = 0; index < albums.size(); ++index) {
+        query.bindValue(0, albums[index].id);
+        query.bindValue(1, albums[index].name.isNull() ? QStringLiteral("") : albums[index].name);
+        query.bindValue(2, index);
+        if (!query.exec())
+            return false;
+    }
+    if (!query.prepare("INSERT INTO album_members(album_id, photo_id, position) VALUES (?, ?, ?)"))
+        return false;
+    for (const auto &album : albums) {
+        for (qsizetype index = 0; index < album.photoIds.size(); ++index) {
+            query.bindValue(0, album.id);
+            query.bindValue(1, album.photoIds[index]);
+            query.bindValue(2, index);
+            if (!query.exec())
+                return false;
+        }
+    }
+    return true;
+}
+}
+
+QString saveCatalog(const QString &path, const QList<CatalogPhoto> &photos, const QString &selection,
+                    const std::optional<QList<CatalogAlbum>> &albums) {
     Connection connection(path, OpenMode::Existing);
     if (!connection.error.isEmpty())
         return connection.error;
@@ -241,6 +317,18 @@ QString saveCatalog(const QString &path, const QList<CatalogPhoto> &photos, cons
             database.rollback();
             return error;
         }
+    }
+
+    if (albums && std::none_of(albums->cbegin(), albums->cend(), [](const CatalogAlbum &album) {
+            return album.id == QuickCollectionId;
+        })) {
+        database.rollback();
+        return QStringLiteral("The catalog is missing its Quick Collection.");
+    }
+    if (albums && !writeAlbums(query, *albums)) {
+        const QString error = query.lastError().text();
+        database.rollback();
+        return error;
     }
 
     if (query.prepare("INSERT INTO catalog_state(singleton, selection) VALUES (1, ?) "
@@ -491,7 +579,7 @@ CatalogRestore restoreCatalog(const QString &path, const QString &source, bool c
         const auto empty = loadCatalog(replacement);
         result.error = empty.error;
         if (result.error.isEmpty())
-            result.error = saveCatalog(replacement, result.catalog.photos, result.catalog.selection);
+            result.error = saveCatalog(replacement, result.catalog.photos, result.catalog.selection, result.catalog.albums);
     }
     if (!result.error.isEmpty())
         return result;

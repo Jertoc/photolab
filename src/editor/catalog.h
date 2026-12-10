@@ -4,6 +4,8 @@
 
 #include <QList>
 #include <QString>
+#include <QStringList>
+#include <optional>
 #include <memory>
 
 class QLockFile;
@@ -23,8 +25,17 @@ struct CatalogPhoto {
     Culling culling{};
 };
 
+inline const QString QuickCollectionId = QStringLiteral("quick-collection");
+
+struct CatalogAlbum {
+    QString id;
+    QString name;
+    QStringList photoIds;
+};
+
 struct CatalogContents {
     QList<CatalogPhoto> photos;
+    QList<CatalogAlbum> albums;
     QString selection;
     QString error;
     std::shared_ptr<QLockFile> lock;
@@ -37,7 +48,8 @@ struct CatalogRestore {
 };
 
 CatalogContents loadCatalog(const QString &path);
-QString saveCatalog(const QString &path, const QList<CatalogPhoto> &photos, const QString &selection);
+QString saveCatalog(const QString &path, const QList<CatalogPhoto> &photos, const QString &selection,
+                    const std::optional<QList<CatalogAlbum>> &albums = std::nullopt);
 QString relinkCatalogPhoto(const QString &catalog, const QString &id,
                            const QString &previousPath, const QString &newPath);
 QString backupCatalog(const QString &path, const QString &destination);
