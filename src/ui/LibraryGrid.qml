@@ -57,11 +57,42 @@ Item {
     property string focusedPath: ""
     property real savedOffset: 0
     readonly property int currentSourceRow: grid.currentItem?.sourceRow ?? -1
-    readonly property var albumChoices: editor.albums.map(album => ({
+    readonly property var albumChoices: editor.albums.filter(album => !album.smart).map(album => ({
         id: album.id,
         text: album.quick ? qsTr("Quick Collection") : album.name
     }))
-    readonly property var libraryChoices: [{id: "", text: qsTr("All photos")}].concat(albumChoices)
+    readonly property var smartChoices: editor.albums.filter(album => album.smart).map(album => ({
+        id: album.id, text: qsTr("Smart: %1").arg(album.name), rule: album
+    }))
+    readonly property var libraryChoices: [{id: "", text: qsTr("All photos")}].concat(albumChoices, smartChoices)
+    readonly property var activeSmart: smartChoices.find(collection => collection.id === editor.activeAlbum)
+    property bool displayedSmartRule: false
+    property int stackRevision: 0
+    readonly property bool stackMode: editor.activeAlbum === "" && libraryModel.folder === "" &&
+        searchField.text.trim() === "" && !filtersActive && sortPicker.currentIndex === 0
+    readonly property var currentStack: {
+        const revision = stackRevision
+        return editor.photoStack(currentSourceRow)
+    }
+    readonly property bool canStackMarked: {
+        const revision = stackRevision
+        return stackMode && !editor.catalogTransfer && reviewPaths.length >= 2 && editor.canCreateStack(reviewPaths)
+    }
+
+    onActiveSmartChanged: {
+        if (!searchField)
+            return
+        if (!activeSmart && !displayedSmartRule)
+            return
+        const rule = activeSmart?.rule
+        searchField.text = rule?.search ?? ""
+        ratingFilter.currentIndex = rule?.rating ?? 0
+        flagFilter.currentIndex = [2, 1, -1, 0].indexOf(rule?.flag ?? 2)
+        labelFilter.currentIndex = (rule?.label ?? -1) + 1
+        sortPicker.currentIndex = rule?.order ?? 0
+        searchDelay.stop()
+        displayedSmartRule = Boolean(rule)
+    }
 
     readonly property bool editingSearch: searchField.activeFocus
     property bool showFilters: false
@@ -70,6 +101,8 @@ Item {
 
     function applyFilters() {
         searchDelay.stop()
+        if (activeSmart)
+            return
         const path = currentPath
         libraryModel.setLibraryFilter(searchField.text, ratingFilter.currentIndex,
                                       [2, 1, -1, 0][flagFilter.currentIndex],
@@ -91,7 +124,8 @@ Item {
     Dialog {
         id: newAlbum
         objectName: "newAlbumDialog"
-        title: qsTr("New album")
+        property bool creatingSmart: false
+        title: creatingSmart ? qsTr("Save smart collection") : qsTr("New album")
         modal: true
         standardButtons: Dialog.Ok | Dialog.Cancel
         anchors.centerIn: parent
@@ -100,7 +134,10 @@ Item {
             albumName.forceActiveFocus()
         }
         onAccepted: {
-            library.editor.createAlbum(albumName.text)
+            if (creatingSmart)
+                library.editor.createSmartCollection(albumName.text)
+            else
+                library.editor.createAlbum(albumName.text)
             library.focusGrid()
         }
         onRejected: library.focusGrid()
@@ -108,7 +145,7 @@ Item {
             id: albumName
             objectName: "newAlbumName"
             width: 250
-            placeholderText: qsTr("Album name")
+            placeholderText: newAlbum.creatingSmart ? qsTr("Collection name") : qsTr("Album name")
             onAccepted: if (text.trim().length > 0) newAlbum.accept()
         }
     }
@@ -149,10 +186,21 @@ Item {
 
     Connections {
         target: library.editor
+        function onAlbumsChanged() { ++library.stackRevision }
         function onPhotoCullingChanged(row) {
             if (row < 0 || row === library.currentSourceRow)
                 ++library.cullingRevision
         }
+    }
+
+    function focusStackPhoto(path) {
+        grid.forceLayout()
+        const row = libraryModel.rowForPath(path)
+        if (row >= 0) {
+            grid.currentIndex = row
+            grid.positionViewAtIndex(row, GridView.Contain)
+        }
+        focusGrid()
     }
 
     function focusGrid() {
@@ -233,7 +281,10 @@ Item {
                 objectName: "createLibraryAlbum"
                 text: qsTr("New album")
                 enabled: library.editor.catalogEnabled && !library.editor.catalogTransfer
-                onClicked: newAlbum.open()
+                onClicked: {
+                    newAlbum.creatingSmart = false
+                    newAlbum.open()
+                }
             }
             Button {
                 objectName: "addLibraryPhotoToAlbum"
@@ -247,7 +298,7 @@ Item {
             Button {
                 objectName: "removeLibraryPhotoFromAlbum"
                 text: qsTr("Remove from album")
-                visible: library.editor.activeAlbum !== ""
+                visible: library.editor.activeAlbum !== "" && !library.activeSmart
                 enabled: library.canCull
                 onClicked: {
                     library.editor.removePhotoFromAlbum(library.editor.activeAlbum, library.currentSourceRow)
@@ -278,6 +329,7 @@ Item {
                 id: searchField
                 objectName: "librarySearch"
                 Layout.fillWidth: true
+                enabled: !library.activeSmart
                 placeholderText: qsTr("Search filenames")
                 onTextChanged: searchDelay.restart()
                 onAccepted: {
@@ -294,6 +346,7 @@ Item {
             ComboBox {
                 id: sortPicker
                 objectName: "librarySort"
+                enabled: !library.activeSmart
                 Accessible.name: qsTr("Sort photos")
                 model: [qsTr("Library order"), qsTr("Newest imported"), qsTr("Filename"), qsTr("Highest rating")]
                 onActivated: library.applyFilters()
@@ -314,6 +367,7 @@ Item {
             ComboBox {
                 id: ratingFilter
                 objectName: "libraryRatingFilter"
+                enabled: !library.activeSmart
                 Accessible.name: qsTr("Minimum rating")
                 model: [qsTr("Any rating"), "★", "★★", "★★★", "★★★★", "★★★★★"]
                 onActivated: library.applyFilters()
@@ -321,6 +375,7 @@ Item {
             ComboBox {
                 id: flagFilter
                 objectName: "libraryFlagFilter"
+                enabled: !library.activeSmart
                 Accessible.name: qsTr("Filter by flag")
                 model: [qsTr("Any flag"), qsTr("Picked"), qsTr("Rejected"), qsTr("Unflagged")]
                 onActivated: library.applyFilters()
@@ -328,19 +383,31 @@ Item {
             ComboBox {
                 id: labelFilter
                 objectName: "libraryLabelFilter"
+                enabled: !library.activeSmart
                 Accessible.name: qsTr("Filter by color label")
                 model: [qsTr("Any label")].concat(colorLabelPicker.model)
                 onActivated: library.applyFilters()
             }
             Button {
                 text: qsTr("Clear filters")
-                enabled: library.filtersActive || searchField.text.length > 0
+                enabled: !library.activeSmart && (library.filtersActive || searchField.text.length > 0)
                 onClicked: {
                     searchField.clear()
                     ratingFilter.currentIndex = 0
                     flagFilter.currentIndex = 0
                     labelFilter.currentIndex = 0
                     library.applyFilters()
+                }
+            }
+            Button {
+                objectName: "saveSmartCollection"
+                text: qsTr("Save smart collection")
+                enabled: library.editor.catalogEnabled && !library.editor.catalogTransfer &&
+                    library.editor.activeAlbum === "" && library.libraryModel.folder === ""
+                onClicked: {
+                    library.applyFilters()
+                    newAlbum.creatingSmart = true
+                    newAlbum.open()
                 }
             }
         }
@@ -398,6 +465,46 @@ Item {
                 text: qsTr("Survey (%1)").arg(library.reviewPaths.length)
                 enabled: library.reviewPaths.length >= 2 && !library.editor.catalogTransfer
                 onClicked: library.openReview("survey")
+            }
+        }
+
+        RowLayout {
+            Layout.fillWidth: true
+            visible: library.stackMode && (library.reviewPaths.length >= 2 || library.currentStack.id !== undefined)
+            Button {
+                objectName: "createLibraryStack"
+                text: qsTr("Stack marked photos")
+                visible: library.reviewPaths.length >= 2
+                enabled: library.canStackMarked
+                onClicked: {
+                    const cover = library.editor.createStack(library.reviewPaths)
+                    library.reviewPaths = []
+                    if (cover)
+                        library.focusStackPhoto(cover)
+                }
+            }
+            Button {
+                objectName: "toggleLibraryStack"
+                visible: library.currentStack.id !== undefined
+                text: library.currentStack.expanded
+                    ? qsTr("Collapse stack (%1)").arg(library.currentStack.size)
+                    : qsTr("Expand stack (%1)").arg(library.currentStack.size)
+                enabled: !library.editor.catalogTransfer
+                onClicked: {
+                    const path = library.currentStack.expanded ? library.currentStack.cover : library.currentPath
+                    library.editor.toggleStack(library.currentStack.id)
+                    library.focusStackPhoto(path)
+                }
+            }
+            Button {
+                objectName: "unstackLibraryPhotos"
+                visible: library.currentStack.id !== undefined
+                text: qsTr("Unstack photos")
+                enabled: !library.editor.catalogTransfer
+                onClicked: {
+                    library.editor.unstack(library.currentStack.id)
+                    library.focusGrid()
+                }
             }
         }
 
