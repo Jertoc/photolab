@@ -33,6 +33,7 @@
 #include "editor/collections.h"
 #include "editor/filepicker.h"
 #include "editor/fingerprintcache.h"
+#include "editor/importcontroller.h"
 #include "editor/importcopy.h"
 #include "editor/offlinepreview.h"
 #include "editor/photolibrary.h"
@@ -146,6 +147,65 @@ struct SessionFixture {
         }
         QSqlDatabase::removeDatabase("session-test");
         return ids;
+    }
+};
+
+// An ImportController on a library with one photo and an unopened catalog session, whose signals
+// and the session's busy changes are logged in events.
+struct ImportFixture {
+    QTemporaryDir dir;
+    PhotoLibrary library;
+    CatalogSession session{library};
+    ImportController import{library, session};
+    QStringList events;
+    QList<QPair<int, QImage>> firstPhotos;
+    QString existing;
+
+    ImportFixture() {
+        existing = image("existing.png", Qt::cyan);
+        PhotoLibrary::Photo photo;
+        photo.path = existing;
+        photo.size = QSize(40, 24);
+        library.replace({photo}, 0);
+        QObject::connect(&session, &CatalogSession::busyChanged,
+                         [this] { events << (session.busy() ? "busy" : "idle"); });
+        QObject::connect(&import, &ImportController::statusChanged,
+                         [this](int status) { events << QString("status %1").arg(status); });
+        QObject::connect(&import, &ImportController::importDuplicatesSkipped,
+                         [this](int count) { events << QString("duplicates %1").arg(count); });
+        QObject::connect(&import, &ImportController::copyImportChanged, [this] {
+            events << QString("copy %1%2").arg(import.copyActive() ? "active" : "idle",
+                                               import.copyCancelling() ? " cancelling" : "");
+        });
+        QObject::connect(&import, &ImportController::copyImportFinished,
+                         [this](int completed, int failed, bool cancelled) {
+                             events << QString("finished %1 %2 %3").arg(completed).arg(failed).arg(int(cancelled));
+                         });
+        QObject::connect(&import, &ImportController::importFolderScanned,
+                         [this](const QVariantList &files) { events << QString("scanned %1").arg(files.size()); });
+        QObject::connect(&import, &ImportController::importDestinationSelected,
+                         [this](const QString &path) { events << "destination " + QFileInfo(path).fileName(); });
+        QObject::connect(&import, &ImportController::firstPhotoReady,
+                         [this](int row, const QImage &preview) {
+                             events << QString("first %1").arg(row);
+                             firstPhotos.append({row, preview});
+                         });
+    }
+
+    // Saves a 40x24 photo of color under the temporary folder and returns its path.
+    QString image(const QString &name, const QColor &color) {
+        QImage photo(40, 24, QImage::Format_RGB32);
+        photo.fill(color);
+        const QString path = dir.filePath(name);
+        QDir().mkpath(QFileInfo(path).absolutePath());
+        return photo.save(path) ? QFileInfo(path).canonicalFilePath() : QString();
+    }
+    QUrl url(const QString &name) const { return QUrl::fromLocalFile(dir.filePath(name)); }
+    // Waits until the session is no longer busy, then returns and clears the events.
+    QStringList finish() {
+        if (!QTest::qWaitFor([this] { return !session.busy(); }))
+            events << "timed out";
+        return std::exchange(events, {});
     }
 };
 } // namespace
@@ -675,6 +735,138 @@ private slots:
         f.collections.selectAlbum(QuickCollectionId);
         f.collections.toggleStack("stack");
         QCOMPARE(f.events, (QStringList{"albumsChanged", "albumsChanged"}));
+    }
+
+    void importControllerPublishesTheFirstPhotoThenBatches() {
+        ImportFixture f;
+        QList<QUrl> urls;
+        for (int i = 0; i < 20; ++i)
+            urls.append(QUrl::fromLocalFile(f.image(QString("photo-%1.png").arg(i), QColor(i, 60, 120))));
+        QSignalSpy rows(f.library.model(), &QAbstractItemModel::rowsInserted);
+        f.import.importPhotos(urls);
+        QVERIFY(f.session.busy());
+        QCOMPARE(f.finish(), (QStringList{"busy", "first 1", "status 0", "duplicates 0", "idle"}));
+        QCOMPARE(f.library.count(), 21);
+        QCOMPARE(f.firstPhotos.size(), 1);
+        QCOMPARE(f.firstPhotos.first().second.pixelColor(0, 0), QColor(0, 60, 120));
+        // The first photo alone, a full batch, then the remainder, in import order.
+        QCOMPARE(rows.size(), 3);
+        QCOMPARE(rows[0].mid(1), (QList<QVariant>{1, 1}));
+        QCOMPARE(rows[1].mid(1), (QList<QVariant>{2, 1 + ImportController::BatchSize}));
+        QCOMPARE(rows[2].mid(1), (QList<QVariant>{2 + ImportController::BatchSize, 20}));
+        QCOMPARE(f.library.photo(20).path, urls.last().toLocalFile());
+    }
+
+    void importControllerSkipsDuplicatesByFingerprint() {
+        ImportFixture f;
+        // Same bytes as the library's photo under another name, and a new photo.
+        const QString copy = f.dir.filePath("copy.png");
+        QVERIFY(QFile::copy(f.existing, copy));
+        const QString fresh = f.image("fresh.png", Qt::red);
+        f.import.importPhotos({QUrl::fromLocalFile(copy), QUrl::fromLocalFile(fresh), QUrl::fromLocalFile(f.existing)});
+        QCOMPARE(f.finish(), (QStringList{"busy", "first 1", "status 0", "duplicates 1", "idle"}));
+        QCOMPARE(f.library.count(), 2);
+        QCOMPARE(f.library.photo(1).path, fresh);
+
+        // A copy import also counts paths already in the library and fails unavailable files.
+        QVERIFY(QDir(f.dir.path()).mkdir("copies"));
+        const QString other = f.image("other.png", Qt::green);
+        f.import.importCopies({QUrl::fromLocalFile(copy), QUrl::fromLocalFile(fresh), f.url("absent.png"),
+                               QUrl::fromLocalFile(other)},
+                              f.dir.filePath("copies"));
+        QCOMPARE(f.finish(), (QStringList{"busy", "copy active", "first 2", "status 0", "duplicates 2",
+                                          "finished 1 1 0", "idle", "copy idle"}));
+        QCOMPARE(f.library.count(), 3);
+        QCOMPARE(f.library.photo(2).path, QDir(f.dir.filePath("copies")).canonicalPath() + "/other.png");
+        QCOMPARE(QDir(f.dir.filePath("copies")).entryList(QDir::Files), QStringList{"other.png"});
+    }
+
+    void importControllerReportsStatusCodes() {
+        ImportFixture f;
+        QVERIFY(f.session.loadError().isEmpty());
+        f.import.importPhotos({});
+        QCOMPARE(f.finish(), QStringList{"status 1"});
+        // Nothing new to import by reference.
+        f.import.importPhotos({QUrl::fromLocalFile(f.existing), f.url("absent.png")});
+        QCOMPARE(f.finish(), QStringList{"status 1"});
+        // A file that is not a photo fails.
+        QVERIFY(write(f.dir.filePath("notes.png"), "not a photo"));
+        f.import.importPhotos({f.url("notes.png")});
+        QCOMPARE(f.finish(), (QStringList{"busy", "status 2", "duplicates 0", "idle"}));
+        QCOMPARE(f.library.count(), 1);
+        // A copy import with nothing new finishes at once.
+        QVERIFY(QDir(f.dir.path()).mkdir("copies"));
+        f.import.importCopies({QUrl::fromLocalFile(f.existing), f.url("absent.png")}, f.dir.filePath("copies"));
+        QCOMPARE(f.finish(), (QStringList{"status 0", "duplicates 1", "finished 0 1 0"}));
+        f.import.importCopies({QUrl::fromLocalFile(f.existing)}, f.dir.filePath("missing"));
+        f.import.importCopies({QUrl::fromLocalFile(f.existing)}, f.dir.filePath("copies"), "a/b");
+        QCOMPARE(f.finish(), (QStringList{"status 9", "status 11"}));
+
+        f.import.scanFolder(f.url("missing"));
+        QCOMPARE(f.finish(), QStringList{"status 12"});
+        QVERIFY(QDir(f.dir.path()).mkdir("empty"));
+        f.import.scanFolder(f.url("empty"));
+        QCOMPARE(f.finish(), (QStringList{"busy", "idle", "status 1"}));
+        f.image("scan/nested/b.png", Qt::blue);
+        f.image("scan/A.png", Qt::red);
+        QVERIFY(write(f.dir.filePath("scan/readme.txt"), "text"));
+        QVariantList scanned;
+        QObject::connect(&f.import, &ImportController::importFolderScanned,
+                         [&](const QVariantList &files) { scanned = files; });
+        f.import.scanFolder(f.url("scan"));
+        QCOMPARE(f.finish(), (QStringList{"busy", "idle", "scanned 2"}));
+        QCOMPARE(scanned[0].toMap().value("name"), "A.png");
+        QCOMPARE(scanned[1].toMap().value("name"), "nested/b.png");
+
+        // Nothing starts while the session is busy.
+        f.session.setBusy(true);
+        f.events.clear();
+        f.import.importPhotos({});
+        f.import.importCopies({}, f.dir.filePath("missing"));
+        f.import.scanFolder(f.url("missing"));
+        QVERIFY(f.events.isEmpty());
+        f.session.setBusy(false);
+    }
+
+    void importControllerCancelsACopyImport() {
+        ImportFixture f;
+        QVERIFY(QDir(f.dir.path()).mkdir("copies"));
+        const QString fresh = f.image("fresh.png", Qt::red);
+        f.import.cancelCopy();
+        QVERIFY(f.events.isEmpty());
+        // Cancels as the copy import starts, before its worker runs.
+        QObject::connect(&f.import, &ImportController::copyImportChanged, [&] {
+            if (f.import.copyActive()) {
+                f.import.cancelCopy();
+                f.import.cancelCopy();
+            }
+        });
+        f.import.importCopies({QUrl::fromLocalFile(fresh)}, f.dir.filePath("copies"));
+        // The status and counts come before busy clears, and the copy state changes last.
+        QCOMPARE(f.finish(), (QStringList{"busy", "copy active", "copy active cancelling", "status 0", "duplicates 0",
+                                          "finished 0 0 1", "idle", "copy idle"}));
+        QVERIFY(!f.import.copyActive());
+        QCOMPARE(f.library.count(), 1);
+        QVERIFY(QDir(f.dir.filePath("copies")).entryList(QDir::Files | QDir::Hidden).isEmpty());
+    }
+
+    void importControllerAnswersThePicker() {
+        ImportFixture f;
+        CatalogTestPicker picker;
+        f.import.chooseDestination();
+        f.import.setPicker(&picker);
+        f.import.chooseDestination();
+        QCOMPARE(picker.destinationRequests, 1);
+        f.session.setBusy(true);
+        f.import.chooseDestination();
+        QCOMPARE(picker.destinationRequests, 1);
+        f.session.setBusy(false);
+        f.events.clear();
+        emit picker.importDestinationSelected(QUrl("https://example.com/folder"));
+        emit picker.importDestinationSelected(f.url("copies"));
+        QVERIFY(QDir(f.dir.path()).mkdir("scan"));
+        emit picker.importFolderSelected(f.url("scan"));
+        QCOMPARE(f.finish(), (QStringList{"destination copies", "busy", "idle", "status 1"}));
     }
 
     void filtersAndSortsLibraryMetadata() {
