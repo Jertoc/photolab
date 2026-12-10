@@ -399,6 +399,15 @@ private slots:
         QVERIFY(step("metadata-edit", always));
         QCOMPARE(backend.metadata().value("title").toString(), QString("Harbour"));
 
+        // Keywords: adding several at once and removing one each emit metadataChanged and queue a save; a
+        // repeat in another case and removing a keyword the photo lacks change nothing.
+        QCOMPARE(backend.addKeyword("Beach, Harbour"), QString());
+        QCOMPARE(backend.addKeyword("BEACH"), QString());
+        QCOMPARE(backend.removeKeyword("Sunset"), QString());
+        QCOMPARE(backend.removeKeyword("harbour"), QString());
+        QVERIFY(step("keyword-edit", always));
+        QCOMPARE(backend.keywords(), QStringList{"Beach"});
+
         const QString fixture = QFINDTESTDATA("fixtures/backend_signals.txt");
         if (qEnvironmentVariableIsSet("PHOTOLAB_UPDATE_SIGNAL_FIXTURE")) {
             QFile file(fixture);

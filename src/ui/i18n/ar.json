@@ -207,5 +207,14 @@
   "Keywords": "الكلمات المفتاحية",
   "Not saved: the catalog can't be changed right now.": "لم يُحفظ: لا يمكن تعديل الكتالوج الآن.",
   "Not saved: the photo is no longer in the library.": "لم يُحفظ: لم تعد الصورة في المكتبة.",
-  "Not saved: this value can't be stored.": "لم يُحفظ: لا يمكن حفظ هذه القيمة."
+  "Not saved: this value can't be stored.": "لم يُحفظ: لا يمكن حفظ هذه القيمة.",
+  "Keyword %1": "الكلمة المفتاحية %1",
+  "Remove keyword %1": "إزالة الكلمة المفتاحية %1",
+  "Press Delete to remove it.": "اضغط Delete لإزالتها.",
+  "Add keywords": "إضافة كلمات مفتاحية",
+  "Separate several keywords with commas.": "افصل بين الكلمات المفتاحية بفواصل.",
+  "Add keyword %1": "إضافة الكلمة المفتاحية %1",
+  "Not saved: a keyword can be at most 256 characters, on one line.": "لم يُحفظ: يمكن أن تتكون الكلمة المفتاحية من 256 حرفًا على الأكثر في سطر واحد.",
+  "Keywords (all must match)": "كلمات مفتاحية (يجب أن تطابق جميعها)",
+  "Filter by keywords": "التصفية حسب الكلمات المفتاحية"
 }

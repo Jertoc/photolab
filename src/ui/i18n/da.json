@@ -207,5 +207,14 @@
   "Keywords": "Nøgleord",
   "Not saved: the catalog can't be changed right now.": "Ikke gemt: kataloget kan ikke ændres lige nu.",
   "Not saved: the photo is no longer in the library.": "Ikke gemt: billedet er ikke længere i biblioteket.",
-  "Not saved: this value can't be stored.": "Ikke gemt: denne værdi kan ikke gemmes."
+  "Not saved: this value can't be stored.": "Ikke gemt: denne værdi kan ikke gemmes.",
+  "Keyword %1": "Nøgleord %1",
+  "Remove keyword %1": "Fjern nøgleordet %1",
+  "Press Delete to remove it.": "Tryk på Delete for at fjerne det.",
+  "Add keywords": "Tilføj nøgleord",
+  "Separate several keywords with commas.": "Adskil flere nøgleord med kommaer.",
+  "Add keyword %1": "Tilføj nøgleordet %1",
+  "Not saved: a keyword can be at most 256 characters, on one line.": "Ikke gemt: et nøgleord må højst have 256 tegn og stå på én linje.",
+  "Keywords (all must match)": "Nøgleord (alle skal passe)",
+  "Filter by keywords": "Filtrer efter nøgleord"
 }

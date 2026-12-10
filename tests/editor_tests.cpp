@@ -2113,6 +2113,76 @@ private slots:
         QCOMPARE(f.stored("a").metadata->captureOverride, QString());
     }
 
+    void metadataControllerEditsKeywords() {
+        SourceReader reader([](const QString &) { return cameraRecord("Nikon"); });
+        MetadataFixture f;
+        QCOMPARE(f.metadata.addKeyword("Beach"), QString("missing"));
+        const auto a = f.image("a.png", Qt::cyan);
+        const auto b = f.image("b.png", Qt::magenta);
+        QVERIFY(f.open({a, b}));
+        QVERIFY(f.show(0) && f.settle());
+        f.changes = 0;
+
+        // Several at once, trimmed and in NFC, deduplicated by case and Unicode form, and ordered by key.
+        QCOMPARE(f.metadata.addKeyword(" Harbour , beach,,BEACH, A\u0308rger "), QString());
+        QCOMPARE(f.metadata.keywords(), QStringList({"beach", "Harbour", "\u00c4rger"}));
+        QCOMPARE(f.changes, 1);
+        QCOMPARE(f.metadata.metadata().value("keywords").toStringList(), f.metadata.keywords());
+        QCOMPARE(f.library.model()->index(0, 0).data(PhotoListModel::KeywordsRole).toStringList(), f.metadata.keywords());
+        // Repeats in another case or Unicode form, or only separators, change nothing.
+        QCOMPARE(f.metadata.addKeyword("HARBOUR, \u00e4rger"), QString());
+        QCOMPARE(f.metadata.addKeyword(" , "), QString());
+        QCOMPARE(f.changes, 1);
+        // "ß" and "ss" stay two keywords; the Arabic comma separates too.
+        QCOMPARE(f.metadata.addKeyword("Ma\u00dfe\u060cMasse"), QString());
+        QCOMPARE(f.metadata.keywords(), QStringList({"beach", "Harbour", "Masse", "Ma\u00dfe", "\u00c4rger"}));
+        QCOMPARE(f.changes, 2);
+        // An invalid keyword refuses the whole entry.
+        QCOMPARE(f.metadata.addKeyword("Fine, " + QString(257, 'x')), QString("invalid"));
+        QCOMPARE(f.metadata.addKeyword("tab\there"), QString("invalid"));
+        QCOMPARE(f.metadata.addKeyword(QString(256, 'k')), QString());
+        QCOMPARE(f.metadata.removeKeyword(QString(256, 'K')), QString());
+        QVERIFY(!f.metadata.keywords().contains("Fine"));
+        // Removing matches by key; a keyword the photo lacks changes nothing.
+        QCOMPARE(f.metadata.removeKeyword("MASSE"), QString());
+        QCOMPARE(f.metadata.removeKeyword("Masse"), QString());
+        QCOMPARE(f.metadata.keywords(), QStringList({"beach", "Harbour", "Ma\u00dfe", "\u00c4rger"}));
+        // Keywords stay out of the adjustment undo history.
+        QCOMPARE(f.library.photo(0).history.size(), 1);
+
+        // Another photo reuses an existing keyword's spelling, as the catalog stores it.
+        QCOMPARE(f.metadata.addKeyword("BEACH, Sunset", "b"), QString());
+        QCOMPARE(f.library.photo(1).metadata.keywords, QStringList({"beach", "Sunset"}));
+        QCOMPARE(f.metadata.addKeyword("x", "nobody"), QString("missing"));
+
+        // Suggestions come from every photo, by key prefix, without the selected photo's own.
+        QCOMPARE(f.metadata.keywordSuggestions("s"), QStringList({"Sunset"}));
+        QCOMPARE(f.metadata.keywordSuggestions("\u00c4"), QStringList());
+        QCOMPARE(f.metadata.keywordSuggestions(""), QStringList({"Sunset"}));
+        QCOMPARE(f.metadata.removeKeyword("beach"), QString());
+        QCOMPARE(f.metadata.keywordSuggestions(" B"), QStringList({"beach"}));
+        for (int i = 0; i < 30; ++i)
+            QCOMPARE(f.metadata.addKeyword(QString("tag%1").arg(i, 2, 10, QChar('0')), "b"), QString());
+        const auto many = f.metadata.keywordSuggestions("TAG");
+        QCOMPARE(many.size(), MetadataController::MaxSuggestions);
+        QCOMPARE(many.first(), QString("tag00"));
+        QCOMPARE(many.last(), QString("tag19"));
+
+        // Saved, and the same after the catalog is read again.
+        QVERIFY(f.settle());
+        QVERIFY(f.session.saveError().isEmpty());
+        const auto stored = f.stored("a");
+        QVERIFY(stored.metadata);
+        QCOMPARE(stored.metadata->keywords, f.metadata.keywords());
+        QCOMPARE(f.stored("b").metadata->keywords, f.library.photo(1).metadata.keywords);
+        const auto shown = f.metadata.keywords();
+        f.library.replaceFromCatalog(f.contents());
+        f.library.setSelected(0);
+        QCOMPARE(f.metadata.keywords(), shown);
+        QCOMPARE(f.library.model()->index(1, 0).data(PhotoListModel::KeywordsRole).toStringList().size(), 32);
+
+    }
+
     void metadataControllerLimitsFieldLengths() {
         QCOMPARE(MetadataController::cleanedValue("title", QString(300, 'x'))->size(), MetadataController::MaxLineLength);
         QCOMPARE(MetadataController::cleanedValue("caption", QString(2500, 'x'))->size(), MetadataController::MaxCaptionLength);
