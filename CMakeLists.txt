@@ -43,13 +43,20 @@ target_link_libraries(photolab_platform PUBLIC photolab_editor Qt6::Gui Qt6::Net
 add_executable(photolab src/app/main.cpp src/app/cli.cpp src/resources.qrc)
 target_link_libraries(photolab PRIVATE photolab_editor photolab_platform Qt6::QuickControls2)
 
-# The tests load the real Main.qml, so they carry the resources too.
+# One test executable per area, each runnable alone, for example
+# `build/photolab_catalog_tests backsUpAndRestoresTheCatalog`. The tests load
+# the real Main.qml, so the shared support library carries the resources too.
 enable_testing()
-add_executable(photolab_tests tests/photolab_tests.cpp src/resources.qrc)
-add_dependencies(photolab_tests photolab)
-target_link_libraries(photolab_tests PRIVATE photolab_editor photolab_platform Qt6::QuickControls2 Qt6::Sql Qt6::Test)
-add_test(NAME photolab_tests COMMAND photolab_tests)
-set_tests_properties(photolab_tests PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)
+add_library(photolab_test_support OBJECT tests/test_helpers.cpp src/resources.qrc)
+target_link_libraries(photolab_test_support PUBLIC photolab_editor photolab_platform Qt6::QuickControls2 Qt6::Sql Qt6::Test)
+foreach(area imaging catalog editor cli ui)
+  set(name photolab_${area}_tests)
+  add_executable(${name} tests/${area}_tests.cpp)
+  add_dependencies(${name} photolab)
+  target_link_libraries(${name} PRIVATE photolab_test_support)
+  add_test(NAME ${name} COMMAND ${name})
+  set_tests_properties(${name} PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)
+endforeach()
 
 # `cmake --install build --prefix ~/.local` puts the app in the launcher
 # before it is packaged; a package installs the same files under /usr.
