@@ -105,12 +105,8 @@ The maintainer asked for an architecture that's easy to extend and approved spli
 
 CI failures on PR #94 traced to a test that destroyed a `Backend` while its last save was still queued, which a 300 ms `fsync` delay reproduced locally (`LD_PRELOAD` shim). The app's quit path waits for saves. Tests that reopen a catalog must first wait for `!catalogSaving()`.
 
-Follow-ups from review:
+Follow-ups from review (the shared preview bound, the shared catalog enqueue, `PhotoLibrary::replaceFromCatalog`, and a test of the offline preview's source-generation check landed in `refactor/editor-followups`):
 - Desktop export replaces an existing file after the native dialog's overwrite confirmation, as before.
-- No test covers the offline preview's source-generation check.
-- The culling enqueue in `Backend` repeats `EditSession::queueCurrentEdit`.
-- The catalog record-to-photo conversion could move into `PhotoLibrary`.
-- The 1280 px preview bound is defined separately in `editsession.cpp`, `importcontroller.cpp`, and `offlineoriginals.cpp`.
 - On a 50 MB PNG already in memory, the fingerprint cache took a selection from about 144 ms to 118 ms. Decoding now dominates, and cold-disk and RAW timings are unmeasured.
 
 ## Unfinished work and known issues

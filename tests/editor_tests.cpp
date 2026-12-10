@@ -19,6 +19,7 @@
 #include <QQuickStyle>
 #include <QQuickWindow>
 #include <QRegularExpression>
+#include <QSemaphore>
 #include <QSqlDatabase>
 #include <QSqlQuery>
 #include <QUuid>
@@ -26,6 +27,8 @@
 #include <QtTest>
 #include <fcntl.h>
 #include <tuple>
+#include <atomic>
+#include <memory>
 #include <algorithm>
 #include <sys/stat.h>
 #include "editor/backend.h"
@@ -1945,6 +1948,59 @@ private slots:
         QTRY_VERIFY(f.events.contains("updated blank"));
         QTRY_VERIFY(f.originals.sourceReady() && !f.originals.loading());
         QCOMPARE(f.events.first(), "updated blank");
+        QCOMPARE(f.events.last(), "updated");
+    }
+
+    void offlineOriginalsDiscardsAPreviewCheckedBeforeTheFileChangedAgain() {
+        OriginalsFixture f;
+        const auto path = f.image("a.png", Qt::cyan);
+        QVERIFY(f.open({path}));
+        QVERIFY(f.show(0));
+        QVERIFY(f.originals.sourceReady());
+        f.events.clear();
+
+        // The first worker after this point waits, once it has checked the file, until released.
+        struct Hold {
+            QSemaphore entered;
+            QSemaphore release;
+            std::atomic<int> checks{0};
+        };
+        const auto hold = std::make_shared<Hold>();
+        offline_originals_testing::setPreviewCheckedHook([hold] {
+            if (hold->checks.fetch_add(1) == 0) {
+                hold->entered.release();
+                hold->release.acquire();
+            }
+        });
+        const auto cleanup = qScopeGuard([hold] {
+            hold->release.release();
+            offline_originals_testing::setPreviewCheckedHook({});
+        });
+
+        // Another app rewrites the file with different bytes; the worker finds it changed and waits.
+        QVERIFY(OriginalsFixture::rewrite(path, Qt::magenta));
+        QTRY_VERIFY(hold->entered.available() > 0);
+        const auto blanks = f.events.count("updated blank");
+        QVERIFY(blanks > 0);
+
+        // The original bytes come back before that worker reports, so its result is out of date.
+        QVERIFY(OriginalsFixture::rewrite(path, Qt::cyan));
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::ReadWrite));
+        QVERIFY(file.setFileTime(QDateTime::currentDateTimeUtc().addSecs(60), QFileDevice::FileModificationTime));
+        file.close();
+        QTRY_VERIFY(f.events.count("updated blank") > blanks);
+        QTest::qWait(200);
+        QVERIFY(f.originals.loading());
+
+        // The stale result is dropped and a new worker loads the restored file.
+        hold->release.release();
+        QTRY_VERIFY(!f.originals.loading());
+        QVERIFY(!f.originals.sourceMissing());
+        QVERIFY(hold->checks.load() >= 2);
+        QVERIFY(f.originals.sourceReady());
+        QCOMPARE(f.originals.originalPreview().pixelColor(0, 0), QColor(Qt::cyan));
+        QCOMPARE(f.events.count("updated"), 1);
         QCOMPARE(f.events.last(), "updated");
     }
 

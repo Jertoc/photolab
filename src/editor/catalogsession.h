@@ -1,6 +1,7 @@
 #pragma once
 
 #include "catalog.h"
+#include "photolibrary.h"
 
 #include <QList>
 #include <QObject>
@@ -8,8 +9,6 @@
 #include <QUrl>
 #include <functional>
 #include <memory>
-
-class PhotoLibrary;
 
 // The open catalog file: its path, process lock, load and save errors, the busy flag, the queue of
 // photo and album changes waiting to be saved, and backup and restore transfers. One save runs at a
@@ -53,6 +52,10 @@ public:
 
     // Adds a photo to the next save without starting it.
     void enqueue(const CatalogPhoto &photo) { m_pendingChanges.append(photo); }
+    // Adds a library photo's current edits and culling to the next save, keeping its saved folder.
+    void enqueuePhoto(const PhotoLibrary::Photo &photo) {
+        enqueue({photo.id, photo.path, photo.size, photo.edits(), "", photo.culling});
+    }
     // Writes the albums with the next save.
     void markAlbumsDirty() { m_albumsDirty = true; }
     // Drops an album write that is no longer wanted, after a new catalog's albums were applied.
