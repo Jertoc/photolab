@@ -1,20 +1,21 @@
 #include "backend.h"
-#include "imaging/develop.h"
-#include "imaging/photo_io.h"
-#include "filepicker.h"
-
 #include <QDateTime>
 #include <QDir>
 #include <QEventLoopLocker>
-#include <QFileInfo>
 #include <QFutureWatcher>
+#include "photolistmodel.h"  // Full definition needed for PhotoListModel member
 #include <QLockFile>
 #include <QPromise>
+#include <QFileInfo>
 #include <QSet>
 #include <QStandardPaths>
 #include <QUuid>
 #include <QtConcurrentRun>
 #include <utility>
+
+#include "imaging/develop.h"
+#include "imaging/photo_io.h"
+#include "filepicker.h"
 
 namespace {
 const QSize previewBounds(1280, 1280);
@@ -28,7 +29,12 @@ QImage resizedPreview(const QImage &image, const QSize &bounds) {
 }
 
 Backend::Backend(QObject *parent, qsizetype thumbnailCacheKiB)
-    : QObject(parent), m_thumbnails(thumbnailCacheKiB) {}
+    : QObject(parent), m_thumbnails(thumbnailCacheKiB), m_photoModel(nullptr) 
+{
+    // Initialize photo model immediately so it's available for direct instantiation (tests)
+    // The model will be replaced when a catalog is opened via applyCatalog() if needed
+    m_photoModel = new PhotoListModel(this);
+}
 
 bool Backend::sourceReady() const {
     return m_selected >= 0 && !m_originalPreview.isNull();
@@ -90,7 +96,8 @@ void Backend::applyCatalog(const CatalogContents &catalog) {
     }
     if (!m_photos.isEmpty() && m_selected < 0)
         m_selected = 0;
-    m_photoModel.replace(paths);
+    
+    m_photoModel->replace(paths);
     refresh();
     loadSelectedPreview();
 }
@@ -219,7 +226,7 @@ void Backend::loadSelectedPreview() {
 }
 
 void Backend::requestThumbnail(const QString &path) {
-    if (m_photoModel.rowForPath(path) < 0)
+    if (m_photoModel->rowForPath(path) < 0)
         return;
     ++m_thumbnailDemand[path];
     if (m_thumbnails.contains(path))
@@ -259,7 +266,7 @@ void Backend::loadNextThumbnail() {
         return;
 
     const QString path = m_thumbnailQueue.takeFirst();
-    const int row = m_photoModel.rowForPath(path);
+    const int row = m_photoModel->rowForPath(path);
     if (row < 0)
         return;
     m_loadingThumbnail = path;
@@ -291,7 +298,7 @@ void Backend::queueCurrentEdit() {
     if (!m_catalogLock || m_selected < 0)
         return;
     const auto &photo = m_photos[m_selected];
-    m_pendingChanges.append({photo.id, photo.path, photo.size, photo.edits()});
+    m_pendingChanges.append({photo.id, photo.path, photo.size, photo.edits(), ""});
     queueCatalogSave();
 }
 
@@ -418,12 +425,17 @@ void Backend::setBusy(bool busy) {
 void Backend::importPhotos(const QList<QUrl> &urls) {
     if (m_busy || !m_catalogLoadError.isEmpty())
         return;
+    if (urls.isEmpty()) {
+        emit statusChanged(1);
+        return;
+    }
+    
     QStringList paths;
     QSet<QString> pendingPaths;
     for (const auto &url : urls) {
         const auto path = QFileInfo(url.toLocalFile()).canonicalFilePath();
         if (url.isLocalFile() && !path.isEmpty() && !pendingPaths.contains(path) &&
-            m_photoModel.rowForPath(path) < 0) {
+            m_photoModel->rowForPath(path) < 0) {
             paths.append(path);
             pendingPaths.insert(path);
         }
@@ -448,14 +460,20 @@ void Backend::importPhotos(const QList<QUrl> &urls) {
         QStringList addedPaths;
         for (auto &photo : batch.photos) {
             addedPaths.append(photo.path);
+            
+            // Extract folder path from file path for library grid filtering
+            QString folder = QFileInfo(photo.path).dir().absolutePath();
+            
             if (m_catalogLock) {
                 photo.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
-                m_pendingChanges.append({photo.id, photo.path, photo.size, photo.edits()});
+                m_pendingChanges.append({photo.id, photo.path, photo.size, photo.edits(), folder});
             }
         }
         const int start = m_photos.size();
         m_photos.append(std::move(batch.photos));
-        m_photoModel.append(addedPaths);
+        if (m_photoModel) {
+            m_photoModel->append(addedPaths);
+        }
         if (batch.selectFirst)
             activatePhoto(start, std::move(batch.firstPreview));
         else
@@ -686,7 +704,7 @@ void Backend::applyCrop(const QRectF &rect) {
 
 void Backend::setPicker(FilePicker *picker) {
     m_picker = picker;
-    connect(picker, &FilePicker::openSelected, this, &Backend::importPhotos);
+    connect(picker, &FilePicker::openSelected, this, &Backend::importSelectionReady);
     connect(picker, &FilePicker::exportSelected, this, [this](const QUrl &url) {
         if (m_selected == m_exportSelection)
             exportPhoto(url);
@@ -709,3 +727,89 @@ void Backend::exportCurrent() {
         m_picker->exportPhoto(suggestedExport());
     }
 }
+
+// Library Grid View support methods - Issue #5
+
+// Returns list of unique folder paths from catalog photos (using CatalogPhoto struct)
+Q_INVOKABLE QVariantList Backend::folders() const {
+    QVariantList result;
+    
+    // Access pending changes which are CatalogPhoto with folder member
+    QSet<QString> seenFolders;
+    
+    for (const auto &photo : std::as_const(m_pendingChanges)) {
+        if (!photo.path.isEmpty()) {
+            QString folder = photo.folder;
+            
+            // Fallback to path-based extraction if folder is empty
+            if (folder.isEmpty()) {
+                folder = QFileInfo(photo.path).dir().absolutePath();
+            }
+            
+            if (folder.isEmpty()) {
+                folder = "/";
+            }
+            
+            if (!seenFolders.contains(folder)) {
+                seenFolders.insert(folder);
+                result.append(folder);
+            }
+        }
+    }
+    
+    return result;
+}
+
+// Returns photos in a specific folder (using CatalogPhoto struct)
+Q_INVOKABLE QVariantList Backend::photosForFolder(const QString &folder) const {
+    QVariantList result;
+    
+    for (const auto &photo : std::as_const(m_pendingChanges)) {
+        // Extract folder from path if not stored
+        QString photoFolder = photo.folder;
+        
+        if (photoFolder.isEmpty()) {
+            photoFolder = QFileInfo(photo.path).dir().absolutePath();
+        }
+        
+        // Compare folders - simple string match for now
+        if (photoFolder == folder || folder.isEmpty()) {
+            QVariantMap entry;
+            entry["path"] = photo.path;
+            result.append(entry);
+        }
+    }
+    
+    return result;
+}
+
+// Return photos filtered by folder name from model (empty string = all)
+Q_INVOKABLE QVariantList Backend::photosFilteredByFolder(const QString &folder) const {
+    QVariantList result;
+    
+    if (!m_photoModel) {
+        return result;
+    }
+
+    for (int row = 0; row < m_photoModel->rowCount(); ++row) {
+        QModelIndex idx = m_photoModel->index(row, 0);
+        
+        // Get path from model using DisplayRole
+        QString path = m_photoModel->data(idx, Qt::DisplayRole).toString();
+        
+        if (path.isEmpty()) continue;
+        
+        // Extract folder from path for comparison
+        QString photoFolder = QFileInfo(path).dir().absolutePath();
+        
+        // If folder parameter is empty, return all photos
+        // Otherwise filter by matching folder name
+        if (folder.isEmpty() || photoFolder == folder) {
+            result.append(QVariant::fromValue(path));
+        }
+    }
+    
+    return result;
+}
+
+// Library Grid View support methods - Issue #5

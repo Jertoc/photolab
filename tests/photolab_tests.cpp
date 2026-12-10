@@ -1051,8 +1051,22 @@ private slots:
             QVERIFY(photo.save(extra));
             roll.append(QUrl::fromLocalFile(extra));
         }
-        backend.importPhotos(roll);
+        auto *importDialog = window->findChild<QObject *>("importSelectionDialog");
+        QVERIFY(importDialog);
+        emit picker.openSelected(roll.mid(0, 2));
+        QTRY_VERIFY(importDialog->property("opened").toBool());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!importDialog->property("visible").toBool());
+        QCOMPARE(backend.photoModel()->rowCount(), 1);
+
+        emit picker.openSelected(roll);
+        QTRY_VERIFY(importDialog->property("opened").toBool());
+        auto *confirmImport = importDialog->findChild<QObject *>("confirmImport");
+        QVERIFY(confirmImport);
+        QVERIFY(QMetaObject::invokeMethod(confirmImport, "clicked"));
+        QTRY_VERIFY(!importDialog->property("visible").toBool());
         QTRY_VERIFY(!backend.busy());
+        QCOMPARE(backend.photoModel()->rowCount(), 1 + roll.size());
         QTRY_VERIFY(!backend.thumbnail(1).isNull());
         const int last = backend.photoModel()->rowCount() - 1;
         QVERIFY(backend.thumbnail(last).isNull());
