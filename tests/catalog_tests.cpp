@@ -27,6 +27,9 @@
 #include <fcntl.h>
 #include <tuple>
 #include <algorithm>
+#include <functional>
+#include <limits>
+#include <utility>
 #include <sys/stat.h>
 #include <unistd.h>
 #include "editor/backend.h"
@@ -42,6 +45,91 @@
 #include "test_helpers.h"
 
 using namespace photolab_test;
+
+namespace {
+// Runs statements on a catalog through a separate connection, as another SQLite client would.
+QString runSql(const QString &path, const QStringList &statements, bool foreignKeys = true) {
+    const QString connection = QUuid::createUuid().toString();
+    QString error;
+    {
+        auto database = QSqlDatabase::addDatabase("QSQLITE", connection);
+        database.setDatabaseName(path);
+        if (!database.open())
+            error = database.lastError().text();
+        QSqlQuery query(database);
+        if (error.isEmpty() && !query.exec(foreignKeys ? "PRAGMA foreign_keys = ON" : "PRAGMA foreign_keys = OFF"))
+            error = query.lastError().text();
+        for (const auto &statement : statements) {
+            if (!error.isEmpty())
+                break;
+            if (!query.exec(statement))
+                error = statement + ": " + query.lastError().text();
+        }
+    }
+    QSqlDatabase::removeDatabase(connection);
+    return error;
+}
+
+// The first column of the first row a statement returns, or an invalid value.
+QVariant sqlValue(const QString &path, const QString &statement) {
+    const QString connection = QUuid::createUuid().toString();
+    QVariant value;
+    {
+        auto database = QSqlDatabase::addDatabase("QSQLITE", connection);
+        database.setDatabaseName(path);
+        if (database.open()) {
+            QSqlQuery query(database);
+            if (query.exec(statement) && query.next())
+                value = query.value(0);
+        }
+    }
+    QSqlDatabase::removeDatabase(connection);
+    return value;
+}
+
+PhotoMetadata sampleMetadata() {
+    PhotoMetadata metadata;
+    metadata.title = "Harbour at dawn";
+    metadata.caption = "First line\nSecond line";
+    metadata.creator = "Ada Lovelace";
+    metadata.copyright = "© 2024 Ada Lovelace";
+    metadata.captureOverride = "2024-06-15T06:01:02.5+10:00";
+    // A case-insensitive repeat and padding, which saving drops and trims.
+    metadata.keywords = {"Beach", " sunset ", "beach", "Zebra", "apple"};
+    metadata.sidecarSha256 = QString(64, 'a');
+    metadata.sidecarSize = 1234;
+    metadata.sidecarMtimeNs = Q_INT64_C(1718400000123456789);
+    return metadata;
+}
+
+// sampleMetadata() as loading returns it: keywords deduplicated, trimmed, and sorted.
+PhotoMetadata loadedSampleMetadata() {
+    auto metadata = sampleMetadata();
+    metadata.keywords = {"apple", "Beach", "sunset", "Zebra"};
+    return metadata;
+}
+
+SourceMetadataRecord sampleSource() {
+    SourceMetadataRecord source;
+    source.readOk = true;
+    source.capturedAt = "2024-06-15T14:30:45.042";
+    source.utcOffsetMinutes = -180;
+    source.make = "Photo Lab Test";
+    source.model = "Fixture One";
+    source.lens = "Test Lens 35mm F1.4";
+    source.focalLengthMm = 35;
+    source.fNumber = 1.4;
+    source.exposureSeconds = 0.004;
+    source.iso = 400;
+    source.gpsLatitude = -33.88;
+    source.gpsLongitude = -151.21;
+    return source;
+}
+
+QString describeKeywords(const CatalogPhoto &photo) {
+    return photo.metadata ? photo.metadata->keywords.join(", ") : QStringLiteral("(no metadata)");
+}
+}
 
 class CatalogTests : public QObject {
     Q_OBJECT
@@ -630,6 +718,7 @@ private slots:
         QTest::newRow("version-3") << 3;
         QTest::newRow("version-4") << 4;
         QTest::newRow("version-5") << 5;
+        QTest::newRow("version-6") << 6;
     }
 
     void migratesAnOlderCatalogAndRollsBackFailedWrites() {
@@ -677,6 +766,12 @@ private slots:
                 QVERIFY(query.exec("INSERT INTO albums VALUES ('quick-collection', '', 0), ('album', 'Existing album', 1)"));
                 QVERIFY(query.exec("INSERT INTO album_members VALUES ('album', 'id', 0)"));
             }
+            if (version >= 6) {
+                QVERIFY(query.exec("ALTER TABLE albums ADD COLUMN kind INTEGER NOT NULL DEFAULT 0 CHECK(kind BETWEEN 0 AND 2)"));
+                QVERIFY(query.exec("ALTER TABLE albums ADD COLUMN rule TEXT NOT NULL DEFAULT ''"));
+                QVERIFY(query.exec(R"(INSERT INTO albums VALUES ('smart', 'Rated', 2, 1, )"
+                                   R"('{"search":"","minimumRating":3,"flag":2,"label":-1,"order":0}'))"));
+            }
         }
         QSqlDatabase::removeDatabase(connection);
 
@@ -693,13 +788,25 @@ private slots:
         QCOMPARE(migrated.photos[0].culling.rating, version >= 4 ? 4 : 0);
         QCOMPARE(migrated.photos[0].culling.flag, version >= 4 ? -1 : 0);
         QCOMPARE(migrated.photos[0].culling.label, version >= 4 ? 2 : 0);
-        QCOMPARE(migrated.albums.size(), version == 5 ? 2 : 1);
+        QCOMPARE(migrated.albums.size(), version >= 6 ? 3 : version == 5 ? 2 : 1);
         QCOMPARE(migrated.albums.first().id, QuickCollectionId);
         QVERIFY(migrated.albums.first().photoIds.isEmpty());
-        if (version == 5) {
+        if (version >= 5) {
             QCOMPARE(migrated.albums[1].kind, CatalogAlbum::Manual);
             QCOMPARE(migrated.albums[1].photoIds, QStringList{"id"});
         }
+        if (version >= 6) {
+            QCOMPARE(migrated.albums[2].kind, CatalogAlbum::Smart);
+            QCOMPARE(migrated.albums[2].name, QString("Rated"));
+            QCOMPARE(migrated.albums[2].filter.minimumRating, 3);
+        }
+        // The v7 tables exist and start empty: no metadata is invented for existing photos.
+        QCOMPARE(sqlValue(path, "PRAGMA user_version").toInt(), 7);
+        for (const QString table : {"photo_metadata", "keywords", "photo_keywords", "source_metadata"}) {
+            const auto count = sqlValue(path, "SELECT count(*) FROM " + table);
+            QVERIFY2(count.isValid() && count.toInt() == 0, qPrintable(table));
+        }
+        QVERIFY(!migrated.photos[0].metadata && !migrated.photos[0].source);
         auto update = migrated.photos[0];
         update.culling = {5, -1, 3};
         update.edits.values[Adjustments::Exposure] = 60;
@@ -720,6 +827,21 @@ private slots:
         QCOMPARE(reopened.photos[0].culling.rating, 5);
         QCOMPARE(reopened.photos[0].culling.flag, -1);
         QCOMPARE(reopened.photos[0].culling.label, 3);
+        QVERIFY(!reopened.photos[0].metadata && !reopened.photos[0].source);
+
+        // The migrated catalog takes metadata, and keeps everything else beside it.
+        update.metadata = sampleMetadata();
+        update.source = sampleSource();
+        QVERIFY(saveCatalog(path, {update}, update.id).isEmpty());
+        reopened.lock.reset();
+        reopened = loadCatalog(path);
+        QVERIFY2(reopened.error.isEmpty(), qPrintable(reopened.error));
+        QVERIFY(reopened.photos[0].metadata == loadedSampleMetadata());
+        QVERIFY(reopened.photos[0].source == sampleSource());
+        QCOMPARE(reopened.photos[0].edits.values[Adjustments::Exposure], 60);
+        QCOMPARE(reopened.photos[0].edits.rotation, 1);
+        QCOMPARE(reopened.photos[0].culling.rating, 5);
+        QCOMPARE(reopened.albums.size(), version >= 6 ? 3 : version == 5 ? 2 : 1);
     }
 
     void keepsImportedFolderWhenSavingAnEdit() {
@@ -821,6 +943,373 @@ private slots:
         QVERIFY2(restored.error.isEmpty(), qPrintable(restored.error));
         checkContents(restored.catalog);
         checkContents(loadCatalog(target));
+    }
+
+    void roundTripsMetadataKeywordsAndSourceThroughBackupAndRestore() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath("catalog.sqlite3");
+        auto catalog = loadCatalog(path);
+        QVERIFY2(catalog.error.isEmpty(), qPrintable(catalog.error));
+
+        CatalogPhoto first{"p1", dir.filePath("one.png"), QSize(32, 20), {}, dir.path()};
+        first.metadata = sampleMetadata();
+        first.source = sampleSource();
+        CatalogPhoto second{"p2", dir.filePath("two.png"), QSize(32, 20), {}, dir.path()};
+        second.metadata = PhotoMetadata{};
+        second.metadata->keywords = {"BEACH", "Forest"};  // reuses the existing "Beach" keyword
+        second.source = SourceMetadataRecord{};            // read failed: everything unset
+        CatalogPhoto third{"p3", dir.filePath("three.png"), QSize(32, 20), {}, dir.path()};
+        QVERIFY(saveCatalog(path, {first, second, third}, "p1").isEmpty());
+        catalog.lock.reset();
+
+        // Keyword names are unique case-insensitively, and the first spelling saved wins.
+        QCOMPARE(sqlValue(path, "SELECT count(*) FROM keywords").toInt(), 5);
+        QCOMPARE(sqlValue(path, "SELECT name FROM keywords WHERE name = 'BEACH'").toString(), QString("Beach"));
+        QVERIFY(sqlValue(path, "SELECT capture_override IS NULL FROM photo_metadata WHERE photo_id = 'p2'").toBool());
+        QVERIFY(sqlValue(path, "SELECT make IS NULL AND focal_mm IS NULL FROM source_metadata WHERE photo_id = 'p2'").toBool());
+
+        PhotoMetadata secondLoaded;
+        secondLoaded.keywords = {"Beach", "Forest"};
+        const auto check = [&](const CatalogContents &contents) {
+            QVERIFY2(contents.error.isEmpty(), qPrintable(contents.error));
+            QCOMPARE(contents.photos.size(), 3);
+            QVERIFY2(contents.photos[0].metadata == loadedSampleMetadata(), qPrintable(describeKeywords(contents.photos[0])));
+            QVERIFY(contents.photos[0].source == sampleSource());
+            QVERIFY2(contents.photos[1].metadata == secondLoaded, qPrintable(describeKeywords(contents.photos[1])));
+            QVERIFY(contents.photos[1].source == SourceMetadataRecord{});
+            QVERIFY(!contents.photos[2].metadata && !contents.photos[2].source);
+        };
+        auto loaded = loadCatalog(path);
+        check(loaded);
+
+        // Saving what was loaded changes nothing.
+        QVERIFY(saveCatalog(path, loaded.photos, loaded.selection, loaded.albums).isEmpty());
+        loaded.lock.reset();
+        loaded = loadCatalog(path);
+        check(loaded);
+        loaded.lock.reset();
+
+        // Backups carry the metadata tables, and restoring rebuilds them.
+        const QString backup = dir.filePath("backup.sqlite3");
+        QVERIFY(backupCatalog(path, backup).isEmpty());
+        check(loadCatalog(backup));
+        const QString target = dir.filePath("restored.sqlite3");
+        QVERIFY(loadCatalog(target).error.isEmpty());
+        auto restored = restoreCatalog(target, backup, true);
+        QVERIFY2(restored.error.isEmpty(), qPrintable(restored.error));
+        check(restored.catalog);
+        check(loadCatalog(target));
+        QCOMPARE(sqlValue(target, "SELECT count(*) FROM keywords").toInt(), 5);
+
+        // Replacing a photo's keywords removes keywords no photo uses any more, in the same save.
+        first.metadata->keywords = {"apple", "Mountains"};
+        QVERIFY(saveCatalog(path, {first}, "p1").isEmpty());
+        QCOMPARE(sqlValue(path, "SELECT group_concat(name, ',') FROM (SELECT name FROM keywords ORDER BY name COLLATE NOCASE)")
+                     .toString(), QString("apple,Beach,Forest,Mountains"));
+        loaded = loadCatalog(path);
+        QVERIFY2(loaded.error.isEmpty(), qPrintable(loaded.error));
+        QCOMPARE(loaded.photos[0].metadata->keywords, QStringList({"apple", "Mountains"}));
+        QCOMPARE(loaded.photos[1].metadata->keywords, QStringList({"Beach", "Forest"}));
+        loaded.lock.reset();
+
+        // Clearing every keyword and field keeps an empty row; a nullopt source keeps its row.
+        first.metadata = PhotoMetadata{};
+        first.source.reset();
+        QVERIFY(saveCatalog(path, {first}, "p1").isEmpty());
+        loaded = loadCatalog(path);
+        QVERIFY2(loaded.error.isEmpty(), qPrintable(loaded.error));
+        QVERIFY(loaded.photos[0].metadata == PhotoMetadata{});
+        QVERIFY(loaded.photos[0].source == sampleSource());
+        QCOMPARE(sqlValue(path, "SELECT count(*) FROM keywords").toInt(), 2);
+    }
+
+    void savingWithoutMetadataKeepsTheStoredRows() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath("catalog.sqlite3");
+        auto catalog = loadCatalog(path);
+        QVERIFY2(catalog.error.isEmpty(), qPrintable(catalog.error));
+        CatalogPhoto photo{"p1", dir.filePath("one.png"), QSize(32, 20), {}, dir.path()};
+        photo.metadata = sampleMetadata();
+        photo.source = sampleSource();
+        QVERIFY(saveCatalog(path, {photo}, "p1").isEmpty());
+
+        // An edit or culling save from the existing queue carries no metadata.
+        CatalogPhoto edit{"p1", photo.path, photo.size, {}, "", {3, 1, 2}};
+        edit.edits.values[Adjustments::Exposure] = 25;
+        QVERIFY(!edit.metadata && !edit.source);
+        QVERIFY(saveCatalog(path, {edit}, "p1", catalog.albums).isEmpty());
+        catalog.lock.reset();
+        const auto loaded = loadCatalog(path);
+        QVERIFY2(loaded.error.isEmpty(), qPrintable(loaded.error));
+        QCOMPARE(loaded.photos[0].edits.values[Adjustments::Exposure], 25);
+        QCOMPARE(loaded.photos[0].culling.rating, 3);
+        QVERIFY(loaded.photos[0].metadata == loadedSampleMetadata());
+        QVERIFY(loaded.photos[0].source == sampleSource());
+    }
+
+    void keepsMetadataThroughEverySavePath() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString catalog = dir.filePath("catalog.sqlite3");
+        const QString backup = dir.filePath("backup.sqlite3");
+        const QString one = dir.filePath("one.png");
+        const QString two = dir.filePath("two.png");
+        const QString three = dir.filePath("three.png");
+        const QString moved = dir.filePath("moved.png");
+        QImage image(32, 20, QImage::Format_RGB32);
+        for (const auto &[path, color] : {std::pair{one, Qt::red}, std::pair{two, Qt::green}, std::pair{three, Qt::blue}}) {
+            image.fill(color);
+            QVERIFY(image.save(path));
+        }
+        {
+            Backend backend;
+            backend.openCatalog(catalog, {QUrl::fromLocalFile(one), QUrl::fromLocalFile(two)});
+            QTRY_VERIFY(backend.sourceReady() && backend.photos().size() == 2 && backend.canBackupCatalog());
+        }
+
+        // Metadata arrives through a direct save, as the later metadata slices will write it.
+        {
+            auto contents = loadCatalog(catalog);
+            QVERIFY2(contents.error.isEmpty(), qPrintable(contents.error));
+            QCOMPARE(contents.photos.size(), 2);
+            for (auto &photo : contents.photos) {
+                photo.metadata = sampleMetadata();
+                photo.source = sampleSource();
+            }
+            contents.photos[1].metadata->keywords = {"Second"};
+            QVERIFY(saveCatalog(catalog, contents.photos, contents.selection).isEmpty());
+        }
+
+        QString firstId;
+        {
+            // Every save the app makes today: an edit, culling, an album change, an import,
+            // and a backup restored over the catalog.
+            Backend backend;
+            backend.openCatalog(catalog);
+            QTRY_VERIFY(backend.sourceReady() && backend.photos().size() == 2);
+            backend.select(0);
+            QTRY_VERIFY(backend.sourceReady());
+            backend.adjust(Adjustments::Exposure, 40);
+            backend.finishAdjustment();
+            backend.setPhotoCulling(1, 4, 1, 2);
+            backend.toggleQuickCollection(0);
+            backend.importPhotos({QUrl::fromLocalFile(three)});
+            QTRY_VERIFY(backend.photos().size() == 3 && !backend.catalogSaving() && backend.canBackupCatalog());
+            QVERIFY(backend.catalogSaveError().isEmpty());
+            backend.createCatalogBackup(QUrl::fromLocalFile(backup));
+            QTRY_VERIFY(!backend.catalogTransfer());
+            QVERIFY2(backend.catalogTransferError().isEmpty(), qPrintable(backend.catalogTransferError()));
+            QTRY_VERIFY(backend.canRestoreCatalog());
+            backend.restoreCatalogBackup(QUrl::fromLocalFile(backup));
+            QTRY_VERIFY(!backend.catalogTransfer());
+            QVERIFY2(backend.catalogTransferError().isEmpty(), qPrintable(backend.catalogTransferError()));
+            QTRY_VERIFY(backend.sourceReady() && !backend.catalogSaving());
+            QVERIFY(backend.catalogSaveError().isEmpty());
+        }
+
+        // Relinking a moved original. Rows follow catalog order, so row 0 is the first photo.
+        QString firstPath;
+        {
+            const auto contents = loadCatalog(catalog);
+            QVERIFY2(contents.error.isEmpty(), qPrintable(contents.error));
+            firstId = contents.photos[0].id;
+            firstPath = contents.photos[0].path;
+        }
+        QVERIFY(QFile::rename(firstPath, moved));
+        QVERIFY(relinkCatalogPhoto(catalog, firstId, firstPath, moved).isEmpty());
+
+        const auto loaded = loadCatalog(catalog);
+        QVERIFY2(loaded.error.isEmpty(), qPrintable(loaded.error));
+        QCOMPARE(loaded.photos.size(), 3);
+        QCOMPARE(loaded.photos[0].path, moved);
+        QCOMPARE(loaded.photos[0].edits.values[Adjustments::Exposure], 40);
+        QCOMPARE(loaded.photos[1].culling.rating, 4);
+        QCOMPARE(loaded.albums.first().photoIds, QStringList{firstId});
+        QVERIFY2(loaded.photos[0].metadata == loadedSampleMetadata(), qPrintable(describeKeywords(loaded.photos[0])));
+        PhotoMetadata second = loadedSampleMetadata();
+        second.keywords = {"Second"};
+        QVERIFY2(loaded.photos[1].metadata == second, qPrintable(describeKeywords(loaded.photos[1])));
+        QVERIFY(loaded.photos[0].source == sampleSource() && loaded.photos[1].source == sampleSource());
+        QVERIFY(!loaded.photos[2].metadata && !loaded.photos[2].source);
+    }
+
+    void deletingAPhotoCascadesToItsMetadata() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath("catalog.sqlite3");
+        auto catalog = loadCatalog(path);
+        QVERIFY2(catalog.error.isEmpty(), qPrintable(catalog.error));
+        CatalogPhoto first{"p1", dir.filePath("one.png"), QSize(32, 20), {}, dir.path()};
+        first.metadata = sampleMetadata();
+        first.source = sampleSource();
+        CatalogPhoto second{"p2", dir.filePath("two.png"), QSize(32, 20), {}, dir.path()};
+        second.metadata = PhotoMetadata{};
+        second.metadata->keywords = {"beach"};
+        QVERIFY(saveCatalog(path, {first, second}, "p2").isEmpty());
+        catalog.lock.reset();
+
+        QVERIFY2(runSql(path, {"DELETE FROM photos WHERE id = 'p1'"}).isEmpty(), "delete failed");
+        for (const QString table : {"photo_metadata", "photo_keywords", "source_metadata"})
+            QCOMPARE(sqlValue(path, "SELECT count(*) FROM " + table + " WHERE photo_id = 'p1'").toInt(), 0);
+        QCOMPARE(sqlValue(path, "SELECT count(*) FROM photo_keywords WHERE photo_id = 'p2'").toInt(), 1);
+
+        // The orphaned keywords don't stop the catalog loading, and the next metadata save removes them.
+        auto loaded = loadCatalog(path);
+        QVERIFY2(loaded.error.isEmpty(), qPrintable(loaded.error));
+        QCOMPARE(loaded.photos.size(), 1);
+        QCOMPARE(loaded.photos[0].metadata->keywords, QStringList{"Beach"});
+        QVERIFY(saveCatalog(path, loaded.photos, loaded.selection).isEmpty());
+        QCOMPARE(sqlValue(path, "SELECT count(*) FROM keywords").toInt(), 1);
+    }
+
+    void rejectsInvalidStoredMetadata_data() {
+        QTest::addColumn<QStringList>("statements");
+        QTest::addColumn<bool>("foreignKeys");
+        const auto keyword = [](const QString &name) {
+            return QStringList{"INSERT INTO keywords(id, name) VALUES (100, " + name + ")",
+                               "INSERT INTO photo_keywords VALUES ('p1', 100)"};
+        };
+        const auto source = [](const QString &columns, const QString &values) {
+            return QStringList{"INSERT INTO source_metadata(photo_id, read_ok, " + columns + ") VALUES ('p1', 1, " +
+                               values + ")"};
+        };
+        const auto fields = [](const QString &columns, const QString &values) {
+            return QStringList{"INSERT INTO photo_metadata(photo_id, " + columns + ") VALUES ('p1', " + values + ")"};
+        };
+        QTest::newRow("blank keyword") << keyword("'   '") << true;
+        QTest::newRow("long keyword") << keyword("'" + QString(257, 'k') + "'") << true;
+        QTest::newRow("control character") << keyword("'two' || char(10) || 'lines'") << true;
+        QTest::newRow("offset too far east") << source("utc_offset_min", "841") << true;
+        QTest::newRow("offset too far west") << source("utc_offset_min", "-841") << true;
+        QTest::newRow("offset as text") << source("utc_offset_min", "'+02:00'") << true;
+        QTest::newRow("exif-style capture time") << source("captured_at", "'2024:06:15 14:30:45'") << true;
+        QTest::newRow("capture time with offset") << source("captured_at", "'2024-06-15T14:30:45+02:00'") << true;
+        QTest::newRow("impossible capture time") << source("captured_at", "'2024-02-30T10:00:00'") << true;
+        QTest::newRow("zero capture time") << source("captured_at", "'0000-00-00T00:00:00'") << true;
+        QTest::newRow("loose override") << fields("capture_override", "'yesterday'") << true;
+        QTest::newRow("override offset too far") << fields("capture_override", "'2024-06-15T14:30:45+15:00'") << true;
+        QTest::newRow("infinite focal length") << source("focal_mm", "9e999") << true;
+        QTest::newRow("negative exposure") << source("exposure_s", "-0.5") << true;
+        QTest::newRow("f-number as text") << source("f_number", "'f/2.8'") << true;
+        QTest::newRow("zero iso") << source("iso", "0") << true;
+        QTest::newRow("latitude past the pole") << source("gps_lat, gps_lon", "91, 0") << true;
+        QTest::newRow("longitude alone") << source("gps_lon", "10") << true;
+        QTest::newRow("read flag out of range") << QStringList{"INSERT INTO source_metadata(photo_id, read_ok) VALUES ('p1', 2)"} << true;
+        QTest::newRow("malformed sidecar hash") << fields("sidecar_sha256", "'not-a-hash'") << true;
+        QTest::newRow("negative sidecar size") << fields("sidecar_size", "-1") << true;
+        QTest::newRow("metadata for a missing photo")
+            << QStringList{"INSERT INTO photo_metadata(photo_id) VALUES ('ghost')"} << false;
+        QTest::newRow("keyword link to a missing keyword")
+            << QStringList{"INSERT INTO photo_keywords VALUES ('p1', 999)"} << false;
+    }
+
+    void rejectsInvalidStoredMetadata() {
+        QFETCH(QStringList, statements);
+        QFETCH(bool, foreignKeys);
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath("catalog.sqlite3");
+        {
+            auto catalog = loadCatalog(path);
+            QVERIFY2(catalog.error.isEmpty(), qPrintable(catalog.error));
+            CatalogPhoto photo{"p1", dir.filePath("one.png"), QSize(32, 20), {}, dir.path()};
+            QVERIFY(saveCatalog(path, {photo}, "p1").isEmpty());
+        }
+        const QString error = runSql(path, statements, foreignKeys);
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+
+        const auto loaded = loadCatalog(path);
+        QCOMPARE(loaded.error, QString("The catalog contains invalid metadata."));
+        // A backup with the same rows can't be restored either.
+        const QString target = dir.filePath("target.sqlite3");
+        QVERIFY(loadCatalog(target).error.isEmpty());
+        const auto restored = restoreCatalog(target, path, true);
+        QCOMPARE(restored.error, QString("The catalog contains invalid metadata."));
+    }
+
+    void refusesToSaveInvalidMetadata() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath("catalog.sqlite3");
+        auto catalog = loadCatalog(path);
+        QVERIFY2(catalog.error.isEmpty(), qPrintable(catalog.error));
+        const CatalogPhoto valid{"p1", dir.filePath("one.png"), QSize(32, 20), {}, dir.path()};
+        QVERIFY(saveCatalog(path, {valid}, "p1").isEmpty());
+
+        QList<CatalogPhoto> invalid;
+        const auto withMetadata = [&](const std::function<void(PhotoMetadata &)> &change) {
+            auto photo = valid;
+            photo.metadata = PhotoMetadata{};
+            change(*photo.metadata);
+            invalid.append(photo);
+        };
+        const auto withSource = [&](const std::function<void(SourceMetadataRecord &)> &change) {
+            auto photo = valid;
+            photo.source = sampleSource();
+            change(*photo.source);
+            invalid.append(photo);
+        };
+        withMetadata([](PhotoMetadata &m) { m.keywords = {"fine", " \t "}; });
+        withMetadata([](PhotoMetadata &m) { m.keywords = {QString(257, 'k')}; });
+        withMetadata([](PhotoMetadata &m) { m.keywords = {QString("tab") + QChar('\t') + "inside"}; });
+        withMetadata([](PhotoMetadata &m) { m.captureOverride = "2024-13-01T00:00:00"; });
+        withMetadata([](PhotoMetadata &m) { m.sidecarSha256 = QString(64, 'G'); });
+        withSource([](SourceMetadataRecord &s) { s.utcOffsetMinutes = 900; });
+        withSource([](SourceMetadataRecord &s) { s.capturedAt = "2024-06-15 14:30:45"; });
+        withSource([](SourceMetadataRecord &s) { s.exposureSeconds = std::numeric_limits<double>::quiet_NaN(); });
+        withSource([](SourceMetadataRecord &s) { s.focalLengthMm = std::numeric_limits<double>::infinity(); });
+        withSource([](SourceMetadataRecord &s) { s.gpsLatitude = 100; });
+        withSource([](SourceMetadataRecord &s) { s.gpsLongitude.reset(); });
+        withSource([](SourceMetadataRecord &s) { s.iso = 0; });
+        for (int index = 0; index < invalid.size(); ++index) {
+            const QString error = saveCatalog(path, {invalid[index]}, "p1");
+            QVERIFY2(error == "The catalog contains invalid metadata.", qPrintable(QString("case %1: %2").arg(index).arg(error)));
+        }
+        QCOMPARE(sqlValue(path, "SELECT count(*) FROM photo_metadata").toInt(), 0);
+        QCOMPARE(sqlValue(path, "SELECT count(*) FROM source_metadata").toInt(), 0);
+
+        // The limits themselves are valid.
+        auto edge = valid;
+        edge.metadata = PhotoMetadata{};
+        edge.metadata->keywords = {QString(256, 'k'), "Café ☕"};
+        edge.metadata->captureOverride = "2024-06-15T14:30:45Z";
+        edge.source = sampleSource();
+        edge.source->utcOffsetMinutes = -840;
+        edge.source->gpsLatitude = 90;
+        edge.source->gpsLongitude = -180;
+        QVERIFY(saveCatalog(path, {edge}, "p1").isEmpty());
+        catalog.lock.reset();
+        const auto loaded = loadCatalog(path);
+        QVERIFY2(loaded.error.isEmpty(), qPrintable(loaded.error));
+        QVERIFY(loaded.photos[0].source == edge.source);
+        QCOMPARE(loaded.photos[0].metadata->keywords.size(), 2);
+    }
+
+    void refusesACatalogNewerThanThisBuild() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath("catalog.sqlite3");
+        {
+            auto catalog = loadCatalog(path);
+            QVERIFY2(catalog.error.isEmpty(), qPrintable(catalog.error));
+            CatalogPhoto photo{"p1", dir.filePath("one.png"), QSize(32, 20), {}, dir.path()};
+            photo.metadata = sampleMetadata();
+            QVERIFY(saveCatalog(path, {photo}, "p1").isEmpty());
+        }
+        QCOMPARE(catalogSchemaVersion(), 7);
+        QVERIFY(runSql(path, {"PRAGMA user_version = 8"}).isEmpty());
+
+        const auto loaded = loadCatalog(path);
+        QCOMPARE(loaded.error, QString("Unsupported catalog version 8."));
+        QVERIFY(!backupCatalog(path, dir.filePath("backup.sqlite3")).isEmpty());
+        const QString target = dir.filePath("target.sqlite3");
+        QVERIFY(loadCatalog(target).error.isEmpty());
+        QCOMPARE(restoreCatalog(target, path, true).error, QString("Unsupported catalog version 8."));
+        // The newer catalog is left exactly as it was.
+        QCOMPARE(sqlValue(path, "PRAGMA user_version").toInt(), 8);
+        QCOMPARE(sqlValue(path, "SELECT count(*) FROM photo_keywords").toInt(), 4);
     }
 };
 
