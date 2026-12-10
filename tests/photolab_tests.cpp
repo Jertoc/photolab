@@ -1481,6 +1481,86 @@ private slots:
         QCOMPARE(reopened.photos[0].edits.values[Adjustments::Exposure], 60);
     }
 
+    void dropsUndersizedAndOverlappingStacksOnLoad() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath("catalog.sqlite3");
+        auto catalog = loadCatalog(path);
+        QVERIFY2(catalog.error.isEmpty(), qPrintable(catalog.error));
+
+        QList<CatalogPhoto> photos;
+        for (int index = 0; index < 6; ++index) {
+            CatalogPhoto photo{QStringLiteral("p%1").arg(index), dir.filePath(QStringLiteral("%1.png").arg(index)),
+                               QSize(32, 20), {}, dir.path()};
+            photo.edits.values[Adjustments::Exposure] = 10 * (index + 1);
+            photos.append(photo);
+        }
+        auto albums = catalog.albums;
+        albums[0].photoIds = {"p0", "p5"};
+        CatalogAlbum smart{"smart", "Best", {}, CatalogAlbum::Smart};
+        smart.filter.minimumRating = 3;
+        albums.append(CatalogAlbum{"trip", "Trip", {"p1", "p2"}, CatalogAlbum::Manual});
+        albums.append(CatalogAlbum{"single", "Stack", {"p0", "p1"}, CatalogAlbum::Stack});
+        albums.append(smart);
+        albums.append(CatalogAlbum{"first", "Stack", {"p2", "p3"}, CatalogAlbum::Stack});
+        albums.append(CatalogAlbum{"shared", "Stack", {"p4", "p5"}, CatalogAlbum::Stack});
+        albums.append(CatalogAlbum{"emptied", "Stack", {"p4", "p5"}, CatalogAlbum::Stack});
+        QVERIFY(!saveCatalog(path, photos, "p1", albums).isEmpty());  // p4 and p5 in two stacks
+        albums.removeLast();
+        QVERIFY(saveCatalog(path, photos, "p1", albums).isEmpty());
+        catalog.lock.reset();
+
+        // Simulate edits outside Photo Lab: a cascade leaves "single" with one member,
+        // and "shared" and a later stack both claim photos already in "first".
+        const QString connection = QUuid::createUuid().toString();
+        {
+            auto database = QSqlDatabase::addDatabase("QSQLITE", connection);
+            database.setDatabaseName(path);
+            QVERIFY(database.open());
+            QSqlQuery query(database);
+            QVERIFY(query.exec("DELETE FROM album_members WHERE album_id = 'single' AND photo_id = 'p1'"));
+            QVERIFY(query.exec("INSERT INTO album_members VALUES ('shared', 'p2', 2)"));
+            QVERIFY(query.exec("INSERT INTO albums VALUES ('overlap', 'Stack', 9, 2, '')"));
+            QVERIFY(query.exec("INSERT INTO album_members VALUES ('overlap', 'p3', 0)"));
+            QVERIFY(query.exec("INSERT INTO album_members VALUES ('overlap', 'p4', 1)"));
+        }
+        QSqlDatabase::removeDatabase(connection);
+
+        const auto checkContents = [&](const CatalogContents &contents) {
+            QVERIFY2(contents.error.isEmpty(), qPrintable(contents.error));
+            QCOMPARE(contents.photos.size(), photos.size());
+            for (int index = 0; index < photos.size(); ++index) {
+                QCOMPARE(contents.photos[index].id, photos[index].id);
+                QCOMPARE(contents.photos[index].edits.values[Adjustments::Exposure], 10 * (index + 1));
+            }
+            QCOMPARE(contents.selection, QStringLiteral("p1"));
+            QStringList ids;
+            for (const auto &album : contents.albums)
+                ids.append(album.id);
+            QCOMPARE(ids, QStringList({QuickCollectionId, "trip", "smart", "first", "shared"}));
+            QCOMPARE(contents.albums[0].photoIds, QStringList({"p0", "p5"}));
+            QCOMPARE(contents.albums[1].photoIds, QStringList({"p1", "p2"}));
+            QCOMPARE(contents.albums[2].filter.minimumRating, 3);
+            QCOMPARE(contents.albums[3].photoIds, QStringList({"p2", "p3"}));
+            QCOMPARE(contents.albums[4].photoIds, QStringList({"p4", "p5"}));
+        };
+
+        const QString backup = dir.filePath("backup.sqlite3");
+        QVERIFY(backupCatalog(path, backup).isEmpty());
+        auto loaded = loadCatalog(path);
+        checkContents(loaded);
+        QVERIFY(saveCatalog(path, loaded.photos, loaded.selection, loaded.albums).isEmpty());
+        loaded.lock.reset();
+        checkContents(loadCatalog(path));
+
+        const QString target = dir.filePath("restored.sqlite3");
+        QVERIFY(loadCatalog(target).error.isEmpty());
+        const auto restored = restoreCatalog(target, backup, true);
+        QVERIFY2(restored.error.isEmpty(), qPrintable(restored.error));
+        checkContents(restored.catalog);
+        checkContents(loadCatalog(target));
+    }
+
     void cliExportRequiresADestination() {
         const QString fixture = QFINDTESTDATA("fixtures/oriented-alpha.avif");
         QVERIFY(!fixture.isEmpty());

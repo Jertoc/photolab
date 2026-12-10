@@ -21,6 +21,8 @@ Read this before planning a change. Keep durable decisions here and use GitHub I
 
 - Stacks keep library order whatever order photos were marked in, and the earliest photo is the cover. Keyword rules for smart collections belong to issue #9 by maintainer decision. [PR #65](https://github.com/Jertoc/photolab/pull/65)
 
+- Loading a catalog or validating a backup drops stacks left with fewer than two members, keeping a photo only in its first stack by album order, instead of rejecting the catalog. Saves stay strict, and photos, albums, and smart collections are untouched.
+
 - Backup validates before restore. Restoring over a readable catalog first saves a SQLite backup copy of it in `catalog-recovery/before-restore-*/` next to the active database, and is refused while journal files exist. Recovering an unreadable catalog keeps the unreadable file and its SQLite companion files together in the recovery folder. [PR #46](https://github.com/Jertoc/photolab/pull/46)
 
 - Offline originals: cached 512 px previews and SHA-256 source fingerprints live in `<catalog>.previews` (128 MiB cap). Eviction keeps the fingerprint. A source whose bytes no longer match is offline, and relinking requires a matching fingerprint. Editing an original in another tool therefore takes it offline; changing that rule is a compatibility decision. [PR #59](https://github.com/Jertoc/photolab/pull/59), [PR #60](https://github.com/Jertoc/photolab/pull/60)
