@@ -6,6 +6,7 @@
 #include <QFileInfo>
 #include <QImageReader>
 #include <QImageWriter>
+#include <QPainter>
 #include <QSaveFile>
 #include <QTemporaryFile>
 #include <avif/avif.h>
@@ -76,7 +77,7 @@ QImage readAvif(const QString &path) {
 const QStringList &rawPhotoExtensions() {
     static const QStringList extensions{"3fr", "arw", "cr2", "cr3", "crw", "dcr", "dng", "erf", "iiq", "kdc",
                                         "mef", "mos", "mrw", "nef", "nrw", "orf", "pef", "raf", "raw", "rw2",
-                                        "rwl", "sr2", "srf", "srw", "x3f"};
+                                        "rwl", "sr2", "srf", "srw"};
     return extensions;
 }
 
@@ -116,11 +117,24 @@ QImage readPhoto(const QString &path) {
 }
 
 namespace {
+// JPEG has no alpha. Transparent pixels can hold arbitrary RGB, so composite over opaque white first.
+QImage flattenOntoWhite(const QImage &image) {
+    QImage flat(image.size(), QImage::Format_RGB32);
+    flat.setColorSpace(image.colorSpace());
+    flat.setDevicePixelRatio(image.devicePixelRatio());
+    flat.fill(Qt::white);
+    QPainter painter(&flat);
+    painter.drawImage(0, 0, image);
+    painter.end();
+    return flat;
+}
+
 bool encodePhoto(const QImage &image, QIODevice &device, const QString &suffix) {
     QImageWriter writer(&device, suffix.toLatin1());
-    if (suffix != "png")
-        writer.setQuality(95);
-    return writer.write(image);
+    if (suffix == "png")
+        return writer.write(image);
+    writer.setQuality(95);
+    return writer.write(image.hasAlphaChannel() ? flattenOntoWhite(image) : image);
 }
 
 bool writeNewPhoto(const QImage &image, const QString &path, const QString &suffix) {
