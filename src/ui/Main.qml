@@ -37,6 +37,8 @@ ApplicationWindow {
     property bool cropping: false
     property int statusCode: 0
     property int skippedDuplicates: 0
+    property int unreadableSidecars: 0
+    property int differingSidecars: 0
     property int copiedPhotos: -1
     property int failedCopies: 0
     property bool copyCancelled: false
@@ -60,12 +62,18 @@ ApplicationWindow {
         function onStatusChanged(code) {
             win.statusCode = code
             win.skippedDuplicates = 0
+            win.unreadableSidecars = 0
+            win.differingSidecars = 0
             win.copiedPhotos = -1
             win.failedCopies = 0
             win.copyCancelled = false
             win.pickerError = ""
         }
         function onImportDuplicatesSkipped(count) { win.skippedDuplicates = count }
+        function onImportSidecarNotes(unreadable, differing) {
+            win.unreadableSidecars = unreadable
+            win.differingSidecars = differing
+        }
         function onImportDestinationSelected(path) {
             if (importDialog.visible && importDialog.copyMode)
                 importDialog.destination = path
@@ -302,6 +310,8 @@ ApplicationWindow {
                 Layout.fillWidth: true
                 statusCode: win.statusCode
                 skippedDuplicates: win.skippedDuplicates
+                unreadableSidecars: win.unreadableSidecars
+                differingSidecars: win.differingSidecars
                 copiedPhotos: win.copiedPhotos
                 failedCopies: win.failedCopies
                 copyCancelled: win.copyCancelled

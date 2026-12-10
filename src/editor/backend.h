@@ -194,6 +194,7 @@ signals:
     void catalogChanged();
     void catalogAvailabilityChanged();
     void importDuplicatesSkipped(int count);
+    void importSidecarNotes(int unreadable, int differing);
     void importDestinationSelected(const QString &path);
     void importFolderScanned(const QVariantList &files);
     void copyImportChanged();

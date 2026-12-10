@@ -15,9 +15,10 @@ class PhotoLibrary;
 
 // Adds photos to the library: by reference, as copies into a destination folder, or from a scanned
 // folder. A worker reads each photo, skips byte duplicates of photos already in the library by
-// fingerprint, copies when asked, and records each new photo's offline preview and fingerprint
-// stamp. Its results reach the main thread in batches, appended to the library as they arrive: the
-// first photo alone, so it can be shown at once, then BatchSize photos at a time. Imports, scans
+// fingerprint, copies when asked, records each new photo's offline preview and fingerprint stamp,
+// and reads the XMP sidecar beside it (see SidecarFinder), never writing it. Its results reach the
+// main thread in batches, appended to the library as they arrive: the first photo alone, so it can
+// be shown at once, then BatchSize photos at a time. Imports, scans
 // and the import pickers wait while the catalog session is busy, and an import holds busy until it
 // ends.
 class ImportController : public QObject {
@@ -47,6 +48,10 @@ public:
 signals:
     void statusChanged(int status);
     void importDuplicatesSkipped(int count);
+    // After importDuplicatesSkipped, only when there is something to note: sidecars that couldn't be
+    // read (their photos imported without them), and photos beside two differing sidecars, which
+    // used "<basename>.xmp".
+    void importSidecarNotes(int unreadable, int differing);
     void importDestinationSelected(const QString &path);
     void importFolderScanned(const QVariantList &files);
     void copyImportChanged();

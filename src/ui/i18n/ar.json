@@ -216,5 +216,11 @@
   "Add keyword %1": "إضافة الكلمة المفتاحية %1",
   "Not saved: a keyword can be at most 256 characters, on one line.": "لم يُحفظ: يمكن أن تتكون الكلمة المفتاحية من 256 حرفًا على الأكثر في سطر واحد.",
   "Keywords (all must match)": "كلمات مفتاحية (يجب أن تطابق جميعها)",
-  "Filter by keywords": "التصفية حسب الكلمات المفتاحية"
+  "Filter by keywords": "التصفية حسب الكلمات المفتاحية",
+  "Imported without unreadable sidecars (%1).": "استُوردت دون ملفات جانبية غير مقروءة (%1).",
+  "Two different sidecars found; used the one without the file extension (%1).": "وُجد ملفان جانبيان مختلفان؛ استُخدم الملف الذي لا يتضمن امتداد الصورة (%1).",
+  "Read from sidecar %1": "مقروءة من الملف الجانبي %1",
+  "Read from sidecar": "مقروءة من ملف جانبي",
+  "Sidecar unreadable": "تعذّرت قراءة الملف الجانبي",
+  "No sidecar": "لا يوجد ملف جانبي"
 }

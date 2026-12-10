@@ -38,6 +38,7 @@ add_library(photolab_editor STATIC
   src/editor/importcontroller.cpp
   src/editor/importcopy.cpp
   src/editor/metadatacontroller.cpp
+  src/editor/sidecarimport.cpp
   src/editor/offlineoriginals.cpp
   src/editor/offlinepreview.cpp
   src/editor/originalcheck.cpp
@@ -90,6 +91,7 @@ foreach(area imaging catalog editor backend_signal cli ui)
 endforeach()
 target_link_libraries(photolab_cli_tests PRIVATE photolab_metadata_fixtures)
 target_link_libraries(photolab_catalog_tests PRIVATE photolab_metadata_fixtures)
+target_link_libraries(photolab_editor_tests PRIVATE photolab_metadata_fixtures)
 # The metadata library needs neither the editor nor the UI.
 add_executable(photolab_metadata_tests tests/metadata_tests.cpp)
 target_link_libraries(photolab_metadata_tests PRIVATE photolab_metadata photolab_metadata_fixtures Qt6::Concurrent Qt6::Test)

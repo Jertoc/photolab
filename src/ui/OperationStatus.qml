@@ -7,6 +7,9 @@ RowLayout {
     id: messages
     property int statusCode: 0
     property int skippedDuplicates: 0
+    // Import notes: the photos imported, without or with the sidecar named after them.
+    property int unreadableSidecars: 0
+    property int differingSidecars: 0
     property int copiedPhotos: -1
     property int failedCopies: 0
     property bool copyCancelled: false
@@ -50,6 +53,11 @@ RowLayout {
             : backend.busy ? qsTr("Processing photos…") : messages.pickerError ||
             [status, copyStatus,
              messages.skippedDuplicates > 0 ? qsTr("Skipped exact duplicates (%1).").arg(messages.skippedDuplicates) : "",
+             messages.unreadableSidecars > 0
+                ? qsTr("Imported without unreadable sidecars (%1).").arg(messages.unreadableSidecars) : "",
+             messages.differingSidecars > 0
+                ? qsTr("Two different sidecars found; used the one without the file extension (%1).")
+                    .arg(messages.differingSidecars) : "",
              messages.failedCopies > 0 ? qsTr("Could not open or copy files (%1).").arg(messages.failedCopies) : ""]
                 .filter(message => message.length > 0).join(" ")
     }

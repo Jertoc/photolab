@@ -106,7 +106,7 @@ private slots:
         SignalRecorder recorder(backend);
         const QStringList expected{"changed", "photoCullingChanged", "albumsChanged", "compareChanged",
                                    "detailChanged", "busyChanged", "thumbnailChanged", "catalogChanged",
-                                   "catalogAvailabilityChanged", "importDuplicatesSkipped",
+                                   "catalogAvailabilityChanged", "importDuplicatesSkipped", "importSidecarNotes",
                                    "importDestinationSelected", "importFolderScanned", "copyImportChanged",
                                    "copyImportFinished", "importSelectionReady", "catalogRestoreSelected",
                                    "catalogRestored", "statusChanged", "pickerFailed", "metadataChanged"};
@@ -407,6 +407,31 @@ private slots:
         QCOMPARE(backend.removeKeyword("harbour"), QString());
         QVERIFY(step("keyword-edit", always));
         QCOMPARE(backend.keywords(), QStringList{"Beach"});
+
+        // Sidecars on import: a malformed one and a photo beside two differing ones are noted once, after
+        // the duplicate count; the photos import either way.
+        QStringList sidecarPhotos;
+        for (const QString color : {"orange", "navy"}) {
+            QImage image(40, 24, QImage::Format_RGB32);
+            image.fill(QColor::fromString(color));
+            sidecarPhotos.append(dir.filePath(color + ".png"));
+            QVERIFY(image.save(sidecarPhotos.last()));
+        }
+        const QByteArray minimal = "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF "
+                                   "xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"><rdf:Description "
+                                   "rdf:about=\"\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\"><dc:subject><rdf:Bag>"
+                                   "<rdf:li>%1</rdf:li></rdf:Bag></dc:subject></rdf:Description></rdf:RDF></x:xmpmeta>";
+        QVERIFY(photolab_test::write(dir.filePath("orange.xmp"), "<x:xmpmeta><unclosed></x:xmpmeta>"));
+        QVERIFY(photolab_test::write(dir.filePath("navy.xmp"), QString(minimal).arg("Sun").toUtf8()));
+        QVERIFY(photolab_test::write(dir.filePath("navy.png.xmp"), QString(minimal).arg("Moon").toUtf8()));
+        const int rows = backend.photoModel()->rowCount();
+        backend.importPhotos({QUrl::fromLocalFile(sidecarPhotos[0]), QUrl::fromLocalFile(sidecarPhotos[1])});
+        QVERIFY(step("sidecar-import", [&] { return backend.photoModel()->rowCount() == rows + 2 && backend.sourceReady(); }));
+        QCOMPARE(backend.keywords(), QStringList{});
+        backend.select(rows + 1);
+        QVERIFY(step("sidecar-select", [&] { return backend.sourceReady() && backend.selected() == rows + 1; }));
+        QCOMPARE(backend.keywords(), QStringList{"Sun"});
+        QCOMPARE(backend.metadata().value("sidecarName").toString(), QString("navy.xmp"));
 
         const QString fixture = QFINDTESTDATA("fixtures/backend_signals.txt");
         if (qEnvironmentVariableIsSet("PHOTOLAB_UPDATE_SIGNAL_FIXTURE")) {
