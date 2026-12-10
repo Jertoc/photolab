@@ -87,7 +87,7 @@ Use `bin/pr-status [PR_NUMBER]` to see the issue references, PR head, live base,
 Head `REVIEWED_HEAD_SHA`, base `REVIEWED_BASE_SHA`. CI passes.
 ```
 
-Use `## Fresh AI review — Changes requested` for the other verdict, and a heading such as `## Re-review after the CI failure — Ready` for a repeat review. Only the comment's first heading counts, and any other verdict, such as `Not ready`, is treated as not Ready. A Ready review without both full SHAs never matches the current head and base. When a comment mentions several heads, put the final head and base last. The older line `Fresh review approved head SHA against live base SHA`, with each SHA in backticks, still counts as Ready.
+Use `## Fresh AI review — Changes requested` for the other verdict, and a heading such as `## Re-review after the CI failure — Ready` for a repeat review. Only the comment's first heading counts, and any other verdict, such as `Not ready`, is treated as not Ready. A Ready review without both full SHAs never matches the current head and base. When a comment mentions several heads, put the final head and base last. A line that starts with the older `Fresh review approved head SHA against live base SHA`, with each SHA in backticks, still counts as Ready. Text inside code fences is ignored.
 
 For a review recorded elsewhere, pass the two full SHAs with `bin/pr-status PR_NUMBER REVIEWED_HEAD_SHA REVIEWED_BASE_SHA`. The status command only reads GitHub. Use `bin/finish-pr` for the actual merge check.
 
