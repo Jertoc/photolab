@@ -37,6 +37,22 @@ QString recordPath(const QString &catalog, const QString &id) {
     const auto key = QCryptographicHash::hash(id.toUtf8(), QCryptographicHash::Sha256).toHex();
     return cacheDirectory(catalog).filePath(QString::fromLatin1(key) + ".preview");
 }
+
+bool evictPreview(const QString &path) {
+    QFile record(path);
+    if (!record.open(QIODevice::ReadOnly))
+        return false;
+    const QByteArray fingerprint = record.read(digestBytes);
+    record.close();
+    if (fingerprint.size() != digestBytes)
+        return false;
+
+    // Keep the identity at the same path so concurrent readers always see it.
+    QSaveFile replacement(path);
+    return replacement.open(QIODevice::WriteOnly) &&
+           replacement.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner) &&
+           replacement.write(fingerprint) == digestBytes && replacement.commit();
+}
 }
 
 OfflinePreview readOfflinePreview(const QString &catalog, const QString &id) {
@@ -49,6 +65,8 @@ OfflinePreview readOfflinePreview(const QString &catalog, const QString &id) {
     if (!file.open(QIODevice::ReadOnly) || file.size() > maxRecordBytes)
         return {};
     const QByteArray fingerprint = file.read(digestBytes);
+    if (file.size() == digestBytes)
+        return {fingerprint, {}};
     QImageReader reader(&file, "png");
     const QSize size = reader.size();
     if (fingerprint.size() != digestBytes || !size.isValid() || size.width() > 512 || size.height() > 512)
@@ -82,11 +100,12 @@ void pruneOfflinePreviews(const QString &catalog) {
         {QStringLiteral("*.preview")}, QDir::Files | QDir::NoSymLinks, QDir::Time);
     qint64 retained = 0;
     for (const auto &entry : entries) {
-        if (!recordName.match(entry.fileName()).hasMatch())
+        if (!recordName.match(entry.fileName()).hasMatch() || entry.size() <= digestBytes)
             continue;
-        if (entry.size() > maxCacheBytes - retained)
-            QFile::remove(entry.filePath());
-        else
-            retained += entry.size();
+        // The budget covers thumbnails. Each known original keeps its digest.
+        const qint64 previewBytes = entry.size() - digestBytes;
+        if (previewBytes > maxCacheBytes - retained && evictPreview(entry.filePath()))
+            continue;
+        retained += previewBytes;
     }
 }
