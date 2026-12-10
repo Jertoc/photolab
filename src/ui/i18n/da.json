@@ -171,5 +171,10 @@
   "Vignette": "Vignettering",
   "Warmth": "Varme",
   "Working on the catalog…": "Arbejder på kataloget…",
-  "Your edits are kept for this session. Export any photos you want to keep before quitting.": "Dine redigeringer gemmes i denne session. Eksportér de fotos, du vil beholde, før du afslutter."
+  "Your edits are kept for this session. Export any photos you want to keep before quitting.": "Dine redigeringer gemmes i denne session. Eksportér de fotos, du vil beholde, før du afslutter.",
+  "This file changed since import, for example in another app. Use the changed file to keep editing it.": "Filen er ændret siden importen, for eksempel i et andet program. Brug den ændrede fil for at fortsætte redigeringen.",
+  "Use the changed file": "Brug den ændrede fil",
+  "Using the changed file as the original.": "Den ændrede fil bruges nu som original.",
+  "The changed file could not be read or no longer matches this photo's size.": "Den ændrede fil kunne ikke læses eller har ikke længere fotoets størrelse.",
+  "The changed file could not be recorded. Try again.": "Den ændrede fil kunne ikke registreres. Prøv igen."
 }

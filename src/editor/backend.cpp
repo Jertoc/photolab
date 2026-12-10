@@ -73,6 +73,10 @@ bool Backend::sourceMissing() const {
     return m_selected >= 0 && m_photos[m_selected].missing;
 }
 
+bool Backend::sourceChanged() const {
+    return sourceMissing() && m_photos[m_selected].changed;
+}
+
 void Backend::openCatalog(const QString &path, const QList<QUrl> &initialPhotos) {
     if (path.isEmpty() || catalogEnabled())
         return;
@@ -263,6 +267,7 @@ void Backend::loadSelectedPreview() {
     struct Preview {
         QImage image;
         bool missing = false;
+        bool changed = false;
     };
     auto *watcher = new QFutureWatcher<Preview>(this);
     connect(watcher, &QFutureWatcherBase::finished, this,
@@ -274,6 +279,7 @@ void Backend::loadSelectedPreview() {
         if (generation == m_catalogGeneration && sourceGeneration == m_sourceGeneration &&
             index == m_selected && m_photos[index].path == path) {
             m_photos[index].missing = preview.missing;
+            m_photos[index].changed = preview.changed;
             m_originalPreview = preview.image;
             watchSelectedSource();
             if (!preview.image.isNull() && m_thumbnailDemand.contains(path) && !m_thumbnails.contains(path))
@@ -298,7 +304,11 @@ void Backend::loadSelectedPreview() {
             }
             return Preview{resizedPreview(image, previewBounds), false};
         }
-        return Preview{cached.image, true};
+        // A same-size photo with different bytes was usually rewritten in place, for example by a metadata
+        // editor. It stays offline until the user confirms it with acceptChangedSource().
+        const bool changed = !matches && !image.isNull() && image.size() == expectedSize &&
+                             sameFileVersion(source, QFileInfo(path));
+        return Preview{cached.image, true, changed};
     }));
 }
 
@@ -377,8 +387,55 @@ void Backend::retrySource() {
     m_thumbnails.remove(m_photos[m_selected].path);
     m_originalPreview = {};
     m_photos[m_selected].missing = false;
+    m_photos[m_selected].changed = false;
     refresh();
     loadSelectedPreview();
+}
+
+void Backend::acceptChangedSource() {
+    if (!sourceChanged() || !canBackupCatalog())
+        return;
+    beginCatalogTransfer();
+    struct Accepted {
+        QString error;
+        QImage preview;
+    };
+    auto *watcher = new QFutureWatcher<Accepted>(this);
+    auto eventLock = std::make_shared<QEventLoopLocker>();
+    const auto photo = m_photos[m_selected];
+    connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, eventLock, id = photo.id] {
+        const auto result = watcher->result();
+        watcher->deleteLater();
+        if (result.error.isEmpty() && m_selected >= 0 && m_photos[m_selected].id == id) {
+            auto &selected = m_photos[m_selected];
+            m_thumbnails.remove(selected.path);
+            selected.missing = false;
+            selected.changed = false;
+            m_originalPreview = result.preview;
+            // Replace a thumbnail already on screen with the accepted file's.
+            if (m_thumbnailDemand.contains(selected.path))
+                cacheThumbnail(selected.path, resizedPreview(result.preview, thumbnailBounds));
+            watchSelectedSource();
+            refresh();
+        }
+        finishCatalogTransfer(result.error, 13);
+    });
+    watcher->setFuture(QtConcurrent::run([catalog = m_catalogPath, catalogLock = m_catalogLock, photo] {
+        Q_UNUSED(catalogLock);
+        // Verify again: the file may have changed since the offline check.
+        QFileInfo source(photo.path);
+        source.stat();
+        const QImage image = readPhoto(photo.path);
+        if (image.isNull() || image.size() != photo.size)
+            return Accepted{tr("The changed file could not be read or no longer matches this photo's size."), {}};
+        const auto digest = importFingerprint(source, [] { return false; });
+        if (digest.isEmpty() || !sameFileVersion(source, QFileInfo(photo.path)))
+            return Accepted{tr("The replacement could not be read or changed during verification."), {}};
+        saveOfflinePreview(catalog, photo.id, {digest, resizedPreview(image, QSize(512, 512))});
+        if (readOfflinePreview(catalog, photo.id).fingerprint != digest)
+            return Accepted{tr("The changed file could not be recorded. Try again."), {}};
+        return Accepted{{}, resizedPreview(image, previewBounds)};
+    }));
 }
 
 void Backend::chooseReplacement() {
@@ -422,6 +479,7 @@ void Backend::relinkOriginal(const QUrl &url) {
             m_thumbnails.remove(photo.path);
             photo.path = target;
             photo.missing = false;
+            photo.changed = false;
             m_originalPreview = result.preview;
             QStringList paths;
             QList<Culling> culling;
