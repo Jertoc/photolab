@@ -11,6 +11,25 @@ void PhotoLibrary::replace(QList<Photo> photos, int selected) {
     rebuildModel();
 }
 
+void PhotoLibrary::replaceFromCatalog(const CatalogContents &catalog) {
+    QList<Photo> photos;
+    int selected = -1;
+    for (const auto &record : catalog.photos) {
+        Photo photo;
+        photo.path = record.path;
+        photo.id = record.id;
+        photo.size = record.size;
+        photo.culling = record.culling;
+        photo.history = {record.edits};
+        if (record.id == catalog.selection)
+            selected = int(photos.size());
+        photos.append(std::move(photo));
+    }
+    if (!photos.isEmpty() && selected < 0)
+        selected = 0;
+    replace(std::move(photos), selected);
+}
+
 void PhotoLibrary::append(QList<Photo> photos) {
     QStringList paths;
     for (const auto &photo : std::as_const(photos))
