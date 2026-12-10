@@ -110,6 +110,35 @@ bool validAlbums(const QList<CatalogAlbum> &albums) {
     return hasQuickCollection;
 }
 
+// Photo deletion cascades through album_members, so a stack can lose members outside
+// Photo Lab. Load keeps the catalog usable: a photo stays in the first stack that holds
+// it by album order, and stacks left with fewer than two members are dropped.
+void dropUndersizedStacks(QList<CatalogAlbum> &albums, const QList<CatalogPhoto> &photos) {
+    QSet<QString> known;
+    for (const auto &photo : photos)
+        known.insert(photo.id);
+    QSet<QString> stacked;
+    for (auto album = albums.begin(); album != albums.end();) {
+        if (album->kind != CatalogAlbum::Stack) {
+            ++album;
+            continue;
+        }
+        QStringList members;
+        for (const auto &id : std::as_const(album->photoIds)) {
+            if (known.contains(id) && !stacked.contains(id) && !members.contains(id))
+                members.append(id);
+        }
+        if (members.size() < 2) {
+            album = albums.erase(album);
+            continue;
+        }
+        for (const auto &id : std::as_const(members))
+            stacked.insert(id);
+        album->photoIds = members;
+        ++album;
+    }
+}
+
 QString encodeRecipe(const Adjustments &edits) {
     QJsonObject recipe{{"rotation", edits.rotation}};
     for (size_t i = 0; i < controls.size(); ++i)
@@ -305,9 +334,12 @@ CatalogContents loadCatalog(const QString &path) {
         if (!query.value(2).isNull())
             result.albums.last().photoIds.append(query.value(2).toString());
     }
-    if (query.lastError().isValid())
+    if (query.lastError().isValid()) {
         result.error = query.lastError().text();
-    else if (!validAlbums(result.albums))
+        return result;
+    }
+    dropUndersizedStacks(result.albums, result.photos);
+    if (!validAlbums(result.albums))
         result.error = QStringLiteral("The catalog contains invalid album, stack, or smart collection data.");
     return result;
 }
