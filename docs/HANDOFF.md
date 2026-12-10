@@ -99,7 +99,7 @@ The maintainer asked for an architecture that's easy to extend and approved spli
 | [#87](https://github.com/Jertoc/photolab/pull/87) | One adjustment table drives the enum checks, ranges, CLI flags and help, catalog keys, and slider labels. |
 | [#88](https://github.com/Jertoc/photolab/pull/88) | `Main.qml` went from 1,120 to 343 lines, split into 15 components; screenshots are pixel-identical. |
 | [#89](https://github.com/Jertoc/photolab/pull/89) | Originals are re-hashed only when their file stamp changes, with a 2 s settle window. |
-| [#90](https://github.com/Jertoc/photolab/pull/90)–[#97](https://github.com/Jertoc/photolab/pull/97) | `Backend` went from 1,548 to 331 lines, split into seven parts (see the architecture guide), behind a signal-order recorder test. |
+| [#90](https://github.com/Jertoc/photolab/pull/90)–[#94](https://github.com/Jertoc/photolab/pull/94), [#96](https://github.com/Jertoc/photolab/pull/96), [#97](https://github.com/Jertoc/photolab/pull/97) | `Backend` went from 1,548 to 331 lines, split into seven parts (see the architecture guide), behind a signal-order recorder test. |
 | [#95](https://github.com/Jertoc/photolab/pull/95) | Two tests give in-place rewrites a distinct timestamp. |
 
 CI failures on PR #94 traced to a test that destroyed a `Backend` while its last save was still queued, which a 300 ms `fsync` delay reproduced locally (`LD_PRELOAD` shim). The app's quit path waits for saves. Tests that reopen a catalog must first wait for `!catalogSaving()`.
@@ -109,7 +109,7 @@ Follow-ups from review:
 - No test covers the offline preview's source-generation check.
 - The culling enqueue in `Backend` repeats `EditSession::queueCurrentEdit`.
 - The catalog record-to-photo conversion could move into `PhotoLibrary`.
-- The 1280 px preview bound is defined in both `backend.cpp` and `importcontroller.cpp`.
+- The 1280 px preview bound is defined separately in `editsession.cpp`, `importcontroller.cpp`, and `offlineoriginals.cpp`.
 - On a 50 MB PNG already in memory, the fingerprint cache took a selection from about 144 ms to 118 ms. Decoding now dominates, and cold-disk and RAW timings are unmeasured.
 
 ## Unfinished work and known issues

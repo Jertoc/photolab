@@ -5,7 +5,7 @@ Photo Lab builds a single executable. Its CMake libraries separate the editor, t
 | Directory | Responsibility |
 | --- | --- |
 | `src/app/` | Desktop startup, command-line parsing, and the bundled agent skill |
-| `src/editor/` | Photo state, editing, catalog, import, and offline originals, split into focused parts behind `Backend` (see [Editor parts](#editor-parts)). Storage helpers: the SQLite catalog with backup and recovery (`catalog`), copy-import file handling (`importcopy`), the offline preview cache (`offlinepreview`), fingerprint stamps (`fingerprintcache`), and the library filter model (`photolistmodel`) |
+| `src/editor/` | Photo state, editing, catalog, import, and offline originals, split into focused parts behind `Backend` (see [Editor parts](#editor-parts)). Storage helpers: the SQLite catalog with backup and recovery (`catalog`), copy-import file handling (`importcopy`), the offline preview cache (`offlinepreview`), fingerprint stamps (`fingerprintcache`), shared original-file checks (`originalcheck`), and the library filter model (`photolistmodel`) |
 | `src/imaging/` | Adjustment settings, image decoding and saving, tone and geometry, and effects |
 | `src/platform/` | Native file picker, live Hyprland and Omarchy theme updates, and language selection |
 | `src/ui/` | Qt Quick layout (`Main.qml` composes the window and holds window-level state; `EditorToolbar.qml`, `PhotoView.qml` with `SourceBanner.qml`, `AdjustmentPanel.qml`, `Filmstrip.qml`, `CatalogErrors.qml`, and `OperationStatus.qml` make up the editor; `WindowShortcuts.qml` holds the shortcuts; the `*Dialog.qml` files build on `AppDialog.qml`, and controls use `ActionButton.qml`; `LibraryGrid.qml` for the library, `PhotoReview.qml` for compare and survey, `CropOverlay.qml`), keyboard shortcuts, the preview image provider, and translation catalogs |
@@ -28,7 +28,7 @@ The editor defines the file picker interface. The desktop entry point supplies t
 | `OfflineOriginals` (`offlineoriginals`) | Loading and checking the selected original, its file watcher, retry, accepting a changed file, and relinking |
 | `EditSession` (`editsession`) | The selected photo's preview and histogram, adjustments, undo, crop and rotation, detail and compare renders, and export |
 
-Dependencies point one way: `PhotoLibrary` ← `CatalogSession` ← `ThumbnailCache` ← `OfflineOriginals` ← `EditSession`, with `ImportController` using the library and session, and `CollectionsController` using the library plus callbacks. A part never reaches back into `Backend`; it reports through signals or injected callbacks.
+Dependencies point one way. `CatalogSession`, `ThumbnailCache`, and `CollectionsController` use `PhotoLibrary`, the latter two through injected callbacks for anything else. `ImportController` uses the library and session. `OfflineOriginals` uses the library, session, and thumbnails. `EditSession` uses the library, session, and originals. A part never reaches back into `Backend`; it reports through signals or injected callbacks.
 
 `tests/backend_signal_tests.cpp` records the order of every `Backend` signal through a long scripted session and compares it with `tests/fixtures/backend_signals.txt`. QML reacts to that order, so the fixture is a behavior contract: when a change alters a line, fix the code, unless the new order is intended and reviewed. New scenario steps are generated from the code before a change, with `PHOTOLAB_UPDATE_SIGNAL_FIXTURE=1`.
 
