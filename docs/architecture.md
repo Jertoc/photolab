@@ -8,7 +8,7 @@ Photo Lab builds a single executable. Its CMake libraries separate the editor, t
 | `src/editor/` | Imported photos, selection, per-photo edit history, preview state, the SQLite catalog with backup and recovery, culling, albums, stacks and smart collections, the library filter model, copy import (`importcopy`), the offline preview cache (`offlinepreview`), and asynchronous import and export |
 | `src/imaging/` | Adjustment settings, image decoding and saving, tone and geometry, and effects |
 | `src/platform/` | Native file picker, live Hyprland and Omarchy theme updates, and language selection |
-| `src/ui/` | Qt Quick layout (`Main.qml` for the application window and editor, `LibraryGrid.qml` for the library, `PhotoReview.qml` for compare and survey, `CropOverlay.qml`), keyboard shortcuts, the preview image provider, and translation catalogs |
+| `src/ui/` | Qt Quick layout (`Main.qml` composes the window and holds window-level state; `EditorToolbar.qml`, `PhotoView.qml` with `SourceBanner.qml`, `AdjustmentPanel.qml`, `Filmstrip.qml`, `CatalogErrors.qml`, and `OperationStatus.qml` make up the editor; `WindowShortcuts.qml` holds the shortcuts; the `*Dialog.qml` files build on `AppDialog.qml`, and controls use `ActionButton.qml`; `LibraryGrid.qml` for the library, `PhotoReview.qml` for compare and survey, `CropOverlay.qml`), keyboard shortcuts, the preview image provider, and translation catalogs |
 | `tests/` | Offscreen Qt tests, one executable per area (`build/photolab_catalog_tests backsUpAndRestoresTheCatalog` runs one test), shared helpers, and image fixtures |
 | `share/` | Desktop launcher entry and app icon |
 
@@ -16,7 +16,7 @@ The editor defines the file picker interface. The desktop entry point supplies t
 
 ## How an edit reaches the screen and export
 
-1. A control in `src/ui/Main.qml` calls the editor. The editor records the adjustment in that photo’s history.
+1. A slider in `src/ui/AdjustmentPanel.qml` calls the editor. The editor records the adjustment in that photo’s history.
 2. The editor renders a reduced-size preview using the shared imaging code. The Qt Quick image provider exposes it to the window.
 3. Export opens the source at full resolution, applies the same rendering stages, and saves the result atomically. The command line uses the same decoder, renderer, and writer.
 
