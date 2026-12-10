@@ -20,7 +20,7 @@ jobs:
       - name: Install Arch build and test dependencies
         run: |
           pacman -Syu --noconfirm --needed \
-            git base-devel cmake pkgconf dbus \
+            git base-devel cmake pkgconf dbus python \
             qt6-base qt6-declarative qt6-svg libraw libavif ttf-dejavu
 
       - uses: actions/checkout@v4

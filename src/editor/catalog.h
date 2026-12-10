@@ -65,6 +65,8 @@ struct CatalogRestore {
     QString error;
 };
 
+// The schema this build reads and writes; older catalogs migrate up to it.
+int catalogSchemaVersion();
 CatalogContents loadCatalog(const QString &path);
 QString saveCatalog(const QString &path, const QList<CatalogPhoto> &photos, const QString &selection,
                     const std::optional<QList<CatalogAlbum>> &albums = std::nullopt);

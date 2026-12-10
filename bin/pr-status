@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+    echo "Usage: bin/pr-status [PR_NUMBER [REVIEWED_HEAD REVIEWED_BASE]]"
+}
+case "$#" in
+    0|1|3) ;;
+    *) usage >&2; exit 2 ;;
+esac
+if [[ ${1:-} == --help ]]; then
+    usage
+    exit 0
+fi
+if [[ $# -gt 0 && ! $1 =~ ^[1-9][0-9]*$ ]]; then
+    usage >&2
+    exit 2
+fi
+if [[ $# == 3 && (! $2 =~ ^[0-9a-f]{40}$ || ! $3 =~ ^[0-9a-f]{40}$) ]]; then
+    usage >&2
+    exit 2
+fi
+
+cd "$(dirname "$0")/.."
+pr=()
+if [[ $# -gt 0 ]]; then
+    pr=("$1")
+fi
+details=$(gh pr view "${pr[@]}" --json number,url,body,state,isDraft,mergeable,mergeStateStatus,mergeCommit,headRefOid,baseRefName,closingIssuesReferences,statusCheckRollup,comments)
+repo=$(gh repo view --json nameWithOwner --jq .nameWithOwner)
+base=$(jq -r .baseRefName <<< "$details")
+live_base=$(gh api "repos/$repo/git/ref/heads/$base" --jq .object.sha)
+
+jq -r --arg live "$live_base" --arg head "${2:-}" --arg base "${3:-}" '
+    def receipt:
+        # Recognize the exact-head approval format used in Photo Lab PR comments.
+        capture("(?i)(?:fresh review )?approved head `(?<head>[0-9a-f]{40})` against (?:live )?base `(?<base>[0-9a-f]{40})`");
+    ([.closingIssuesReferences[].number] +
+        [.body | scan("(?i)(?:part of|issue) #([0-9]+)")[] | tonumber] | unique) as $issues |
+    (if $head != "" then {head: $head, base: $base, source: "provided"}
+     else ([.comments[] | .body | receipt] | last // null)
+     end) as $review |
+    "PR #\(.number)  \(.state)\(if .isDraft then " (draft)" else "" end)  \(.url)",
+    "Issues: \(if $issues == [] then "none recorded" else $issues | map("#" + tostring) | join(", ") end)",
+    "PR head: \(.headRefOid)",
+    "Live \(.baseRefName): \($live)",
+    (if $review == null then "Reviewed head/base: no exact-SHA approval recorded"
+     else "Reviewed head: \($review.head)",
+          "Reviewed base: \($review.base)",
+          "Review: \(if .state != "OPEN" then "historical"
+                     elif $review.head == .headRefOid and $review.base == $live then "matches current head and base"
+                     else "head or base changed"
+                     end)"
+     end),
+    (if .statusCheckRollup == [] then "CI: no checks reported"
+     else .statusCheckRollup[] | "CI: \(.name // .context) — \(if (.conclusion // "") != "" then .conclusion else .status // .state // "UNKNOWN" end)"
+     end),
+    (if .state == "MERGED" then "Merge commit: \(.mergeCommit.oid)"
+     else "Mergeability: \(.mergeable) (\(.mergeStateStatus))"
+     end)
+' <<< "$details"

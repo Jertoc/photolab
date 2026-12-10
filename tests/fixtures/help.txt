@@ -6,6 +6,8 @@ photolab export INPUT OUTPUT [--exposure EV] [--contrast N] [--highlights N]
     [--crop X,Y,WIDTH,HEIGHT] [--texture N] [--clarity N] [--dehaze N]
     [--vignette N] [--grain N] [--glow N] [--overwrite] [--json]
 photolab skill install [--json]
+photolab catalog-version [--json]
+photolab --version [--json]
 
 OUTPUT must end in .jpg, .jpeg, or .png. Export refuses an existing OUTPUT
 unless --overwrite is given, and never replaces INPUT. Exposure is -3 to 3 EV, other
