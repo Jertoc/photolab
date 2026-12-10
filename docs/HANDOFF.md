@@ -6,7 +6,7 @@ Read this when joining the project, resuming work, or switching agents. [AGENTS.
 
 | Item | Verified state |
 | --- | --- |
-| Snapshot | GitHub `main` was verified at `178ce9b` on December 10, 2026, after the review-fix PRs listed below merged. Issues #4 through #8 are closed. |
+| Snapshot | GitHub `main` was verified at `3bd4bee` on December 10, 2026, after the architecture work for [issue #85](https://github.com/Jertoc/photolab/issues/85) merged. Issues #4 through #8 are closed. |
 | Merge gate | `bin/finish-pr` requires a head that contains the reviewed `main` and counts only the Test workflow's Build and test job ([PR #66](https://github.com/Jertoc/photolab/pull/66)). Because the gate needs the reviewed `main`, the practice is that after each merge every other open PR merges the new `main`, passes CI again, and gets a quick re-review before its own merge. |
 | Next issue | [Issue #9](https://github.com/Jertoc/photolab/issues/9), photo metadata, keywords, and sidecars. It also owns keyword conditions for smart collections, moved from #8 by maintainer decision. |
 | Local work not on GitHub | `chore/delivery-tools` at `403d402` in the `photolab-delivery` worktree adds `bin/deploy-local`, `bin/pr-status`, `bin/test-ui`, and catalog and test changes. It is unpushed and its owner is unrecorded; the maintainer asked to leave it untouched. `docs/architecture-audit` at `3766400` holds an earlier audit; review it as a separate docs change if bringing it forward. |
@@ -88,6 +88,29 @@ A code review of `73edbcc` and PR #65 produced the findings below. Each fix has 
 | A stack below two members made the catalog fail to load | [PR #83](https://github.com/Jertoc/photolab/pull/83) (#82): loading drops undersized stacks and trims overlaps; saving stays strict. |
 
 Two reported findings did not reproduce and are kept only as regression tests: shortcuts acting behind modal dialogs (modal dialogs already block window shortcuts) and Escape conflicting with open library menus (the popup handles Escape first). A suspected Romanian plural error was wrong: current CLDR rules match the translation.
+
+## Issue #85 architecture work
+
+The maintainer asked for an architecture that's easy to extend and approved splitting `Backend` and the fingerprint stamp rule. Each PR passed `bin/test`, a fresh review recorded on the PR, and CI.
+
+| PR | Change |
+| --- | --- |
+| [#86](https://github.com/Jertoc/photolab/pull/86) | Tests split into five executables by area, with shared helpers. |
+| [#87](https://github.com/Jertoc/photolab/pull/87) | One adjustment table drives the enum checks, ranges, CLI flags and help, catalog keys, and slider labels. |
+| [#88](https://github.com/Jertoc/photolab/pull/88) | `Main.qml` went from 1,120 to 343 lines, split into 15 components; screenshots are pixel-identical. |
+| [#89](https://github.com/Jertoc/photolab/pull/89) | Originals are re-hashed only when their file stamp changes, with a 2 s settle window. |
+| [#90](https://github.com/Jertoc/photolab/pull/90)–[#97](https://github.com/Jertoc/photolab/pull/97) | `Backend` went from 1,548 to 331 lines, split into seven parts (see the architecture guide), behind a signal-order recorder test. |
+| [#95](https://github.com/Jertoc/photolab/pull/95) | Two tests give in-place rewrites a distinct timestamp. |
+
+CI failures on PR #94 traced to a test that destroyed a `Backend` while its last save was still queued, which a 300 ms `fsync` delay reproduced locally (`LD_PRELOAD` shim). The app's quit path waits for saves. Tests that reopen a catalog must first wait for `!catalogSaving()`.
+
+Follow-ups from review:
+- Desktop export replaces an existing file after the native dialog's overwrite confirmation, as before.
+- No test covers the offline preview's source-generation check.
+- The culling enqueue in `Backend` repeats `EditSession::queueCurrentEdit`.
+- The catalog record-to-photo conversion could move into `PhotoLibrary`.
+- The 1280 px preview bound is defined in both `backend.cpp` and `importcontroller.cpp`.
+- On a 50 MB PNG already in memory, the fingerprint cache took a selection from about 144 ms to 118 ms. Decoding now dominates, and cold-disk and RAW timings are unmeasured.
 
 ## Unfinished work and known issues
 
