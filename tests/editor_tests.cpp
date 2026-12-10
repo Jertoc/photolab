@@ -31,6 +31,7 @@
 #include "editor/backend.h"
 #include "editor/catalogsession.h"
 #include "editor/collections.h"
+#include "editor/editsession.h"
 #include "editor/filepicker.h"
 #include "editor/fingerprintcache.h"
 #include "editor/importcontroller.h"
@@ -290,6 +291,48 @@ struct OriginalsFixture {
             events << "timed out";
         return std::exchange(events, {});
     }
+};
+
+// An OriginalsFixture with an EditSession wired as Backend wires it. Its signals, and each catalog save
+// it starts, are logged in edits.
+struct EditFixture : OriginalsFixture {
+    EditSession edit{library, session, originals};
+    QStringList edits;
+    bool wasSaving = false;
+
+    EditFixture() {
+        session.setTransferGate([this] { return edit.activeControl() < 0; });
+        edit.setPicker(&picker);
+        QObject::connect(&originals, &OfflineOriginals::sourceUpdated, [this] { edit.refresh(); });
+        QObject::connect(&edit, &EditSession::changed, [this] { edits << "changed"; });
+        QObject::connect(&edit, &EditSession::detailChanged, [this] { edits << "detail"; });
+        QObject::connect(&edit, &EditSession::compareChanged, [this] { edits << "compare"; });
+        QObject::connect(&edit, &EditSession::activeControlChanged,
+                         [this] { edits << QString("active %1").arg(edit.activeControl()); });
+        QObject::connect(&edit, &EditSession::statusChanged,
+                         [this](int status) { edits << QString("status %1").arg(status); });
+        QObject::connect(&session, &CatalogSession::catalogChanged, [this] {
+            if (session.saving() && !wasSaving)
+                edits << "save";
+            wasSaving = session.saving();
+        });
+    }
+
+    // Opens a catalog of 40x24 photos named after their colors, and selects the first with its
+    // preview loaded.
+    bool start(const QList<QColor> &colors) {
+        QStringList paths;
+        for (const auto &color : colors)
+            paths << image(color.name().mid(1) + ".png", color);
+        if (!open(paths) || !show(0) || !originals.sourceReady())
+            return false;
+        const bool idle = QTest::qWaitFor([this] { return !session.saving(); });
+        wasSaving = false;
+        edits.clear();
+        return idle;
+    }
+    QStringList take() { return std::exchange(edits, {}); }
+    const PhotoLibrary::Photo &photo() const { return library.selectedPhoto(); }
 };
 } // namespace
 
@@ -1895,6 +1938,214 @@ private slots:
         QTRY_VERIFY(f.originals.sourceReady() && !f.originals.loading());
         QCOMPARE(f.events.first(), "updated blank");
         QCOMPARE(f.events.last(), "updated");
+    }
+
+    void editSessionTruncatesRedoOnANewEdit() {
+        EditFixture f;
+        QVERIFY(f.start({Qt::cyan}));
+        QVERIFY(!f.edit.canUndo() && !f.edit.canRedo());
+        f.edit.rotate(true);
+        f.edit.rotate(true);
+        QCOMPARE(f.photo().history.size(), 3);
+        f.edit.undo();
+        QCOMPARE(f.photo().step, 1);
+        QVERIFY(f.edit.canUndo() && f.edit.canRedo());
+        f.edit.redo();
+        QCOMPARE(f.photo().step, 2);
+        f.edit.undo();
+        f.edit.undo();
+        QVERIFY(!f.edit.canUndo());
+        f.edit.undo();
+        QCOMPARE(f.photo().step, 0);
+
+        // A new edit drops both undone rotations.
+        f.edit.adjust(Adjustments::Vignette, -20);
+        f.edit.finishAdjustment();
+        QCOMPARE(f.photo().history.size(), 2);
+        QCOMPARE(f.photo().step, 1);
+        QVERIFY(!f.edit.canRedo());
+        QCOMPARE(f.photo().edits().rotation, 0);
+
+        // Reset is an edit too, and a second reset changes nothing.
+        f.edit.reset();
+        QCOMPARE(f.photo().history.size(), 3);
+        QVERIFY(f.photo().edits() == Adjustments{});
+        f.take();
+        f.edit.reset();
+        QCOMPARE(f.photo().history.size(), 3);
+        QVERIFY(f.take().isEmpty());
+        QTRY_VERIFY(!f.session.saving());
+    }
+
+    void editSessionRotatesTheCropWithThePhoto() {
+        EditFixture f;
+        QVERIFY(f.start({Qt::cyan}));
+        f.edit.applyCrop(QRectF(0.25, 0, 0.5, 0.5));
+        QCOMPARE(f.photo().edits().crop, QRect(10, 0, 20, 12));
+        QCOMPARE(f.edit.dimensions(), QSize(20, 12));
+
+        f.edit.rotate(true);
+        QCOMPARE(f.photo().edits().rotation, 1);
+        QCOMPARE(f.photo().edits().crop, QRect(12, 10, 12, 20));
+        QCOMPARE(f.edit.cropRect(), QRectF(0.5, 0.25, 0.5, 0.5));
+        QCOMPARE(f.edit.dimensions(), QSize(12, 20));
+        QCOMPARE(f.edit.preview().size(), QSize(12, 20));
+        QCOMPARE(f.edit.cropPreview().size(), QSize(24, 40));
+
+        f.edit.rotate(false);
+        QCOMPARE(f.photo().edits().rotation, 0);
+        QCOMPARE(f.photo().edits().crop, QRect(10, 0, 20, 12));
+        f.edit.rotate(false);
+        QCOMPARE(f.photo().edits().rotation, 3);
+        QCOMPARE(f.photo().edits().crop, QRect(0, 10, 12, 20));
+
+        // Without a crop, rotation only swaps the dimensions.
+        f.edit.applyCrop(QRectF(0, 0, 1, 1));
+        QVERIFY(f.photo().edits().crop.isNull());
+        QCOMPARE(f.edit.cropRect(), QRectF(0, 0, 1, 1));
+        QCOMPARE(f.edit.dimensions(), QSize(24, 40));
+        QTRY_VERIFY(!f.session.saving());
+    }
+
+    void editSessionClampsCropsAndValues() {
+        EditFixture f;
+        QVERIFY(f.start({Qt::cyan}));
+        // Outside the frame, empty, and non-finite rectangles change nothing.
+        f.edit.applyCrop(QRectF(2, 2, 1, 1));
+        f.edit.applyCrop(QRectF(0, 0, 0, 0.5));
+        f.edit.applyCrop(QRectF(qQNaN(), 0, 0.5, 0.5));
+        f.edit.applyCrop(QRectF(0, 0, qInf(), 0.5));
+        QCOMPARE(f.photo().history.size(), 1);
+        QVERIFY(f.take().isEmpty());
+
+        // Overhanging edges are cut at the frame.
+        f.edit.applyCrop(QRectF(-0.5, -0.5, 1, 1));
+        QCOMPARE(f.photo().edits().crop, QRect(0, 0, 20, 12));
+        f.edit.applyCrop(QRectF(0.5, 0.5, 2, 2));
+        QCOMPARE(f.photo().edits().crop, QRect(20, 12, 20, 12));
+        // A sliver keeps at least one pixel inside the frame.
+        f.edit.applyCrop(QRectF(0.999, 0.999, 0.001, 0.001));
+        QCOMPARE(f.photo().edits().crop, QRect(39, 23, 1, 1));
+
+        const auto exposure = Adjustments::Exposure;
+        f.edit.adjust(exposure, 1000000);
+        QCOMPARE(f.edit.values().value(exposure).toInt(), Adjustments::maximum(exposure));
+        f.edit.adjust(exposure, -1000000);
+        QCOMPARE(f.edit.values().value(exposure).toInt(), Adjustments::minimum(exposure));
+        f.edit.finishAdjustment();
+        QCOMPARE(EditSession::controlMinimum(exposure), Adjustments::minimum(exposure));
+        QCOMPARE(EditSession::controlMaximum(-1), 0);
+        QCOMPARE(EditSession::controlMaximum(Adjustments::Count), 0);
+        QCOMPARE(EditSession::controlLabels().size(), qsizetype(Adjustments::Count));
+        // Unknown controls are ignored.
+        const auto history = f.photo().history.size();
+        f.edit.adjust(-1, 5);
+        f.edit.adjust(Adjustments::Count, 5);
+        QCOMPARE(f.photo().history.size(), history);
+        QTRY_VERIFY(!f.session.saving());
+    }
+
+    void editSessionCoalescesADragIntoOneEntryAndSave() {
+        EditFixture f;
+        QVERIFY(f.start({Qt::cyan}));
+        const int revision = f.edit.revision();
+        f.edit.adjust(Adjustments::Exposure, 10);
+        QCOMPARE(f.edit.activeControl(), int(Adjustments::Exposure));
+        // A drag holds catalog transfers back.
+        QVERIFY(!f.session.canBackup());
+        f.edit.adjust(Adjustments::Exposure, 20);
+        f.edit.adjust(Adjustments::Exposure, 20);
+        f.edit.adjust(Adjustments::Exposure, 30);
+        // One changed per moving adjust, and nothing saved until the drag ends.
+        QCOMPARE(f.take(), (QStringList{"active 0", "detail", "changed", "detail", "changed", "detail", "changed"}));
+        QCOMPARE(f.edit.revision(), revision + 3);
+        QCOMPARE(f.photo().history.size(), 2);
+        f.edit.finishAdjustment();
+        QCOMPARE(f.take(), (QStringList{"save", "active -1"}));
+        QCOMPARE(f.photo().edits().values[Adjustments::Exposure], 30);
+        f.edit.finishAdjustment();
+        QVERIFY(f.take().isEmpty());
+
+        // Moving another control ends the first drag and starts a new entry.
+        f.edit.adjust(Adjustments::Contrast, 5);
+        f.edit.adjust(Adjustments::Exposure, 40);
+        QCOMPARE(f.photo().history.size(), 4);
+        QCOMPARE(f.take(), (QStringList{"active 1", "detail", "changed", "active -1", "active 0", "detail",
+                                        "changed"}));
+        f.edit.undo();
+        QCOMPARE(f.take(), (QStringList{"active -1", "detail", "changed"}));
+        QCOMPARE(f.photo().edits().values[Adjustments::Exposure], 30);
+        QVERIFY(f.edit.dirty());
+        QTRY_VERIFY(!f.session.saving());
+    }
+
+    void editSessionReloadsAStaleCompare() {
+        EditFixture f;
+        QVERIFY(f.start({Qt::cyan, Qt::red, Qt::blue}));
+        const auto cyan = f.library.photo(0).path, red = f.library.photo(1).path, blue = f.library.photo(2).path;
+        // Anything but two different photos of the library clears the pair, which is already clear.
+        f.edit.setComparePaths({cyan, cyan});
+        f.edit.setComparePaths({cyan, f.dir.filePath("absent.png")});
+        f.edit.setComparePaths({cyan});
+        QVERIFY(f.take().isEmpty());
+
+        f.edit.setComparePaths({cyan, red});
+        f.edit.setComparePaths({red, blue});
+        QVERIFY(f.edit.compareLoading());
+        QCOMPARE(f.take(), (QStringList{"compare", "compare"}));
+        // The first worker's result is dropped and the pair loaded again.
+        QTRY_VERIFY(!f.edit.compareLoading());
+        QCOMPARE(f.take(), QStringList{"compare"});
+        QCOMPARE(f.edit.comparePreview(0).pixelColor(0, 0), QColor(Qt::red));
+        QCOMPARE(f.edit.comparePreview(1).pixelColor(0, 0), QColor(Qt::blue));
+        QVERIFY(f.edit.comparePreview(2).isNull());
+
+        f.edit.setComparePaths({red, blue});
+        QVERIFY(f.take().isEmpty());
+        f.edit.setComparePaths({});
+        QCOMPARE(f.take(), QStringList{"compare"});
+        QVERIFY(f.edit.comparePreview(0).isNull());
+    }
+
+    void editSessionReportsAFailedDetailAndExport() {
+        EditFixture f;
+        QVERIFY(f.start({Qt::cyan, Qt::red}));
+        const auto out = f.dir.filePath("out.png");
+        // The folder moved away while the preview stays loaded: the detail render and export fail.
+        // Moving the folder rather than the file keeps the watcher quiet.
+        const auto away = f.dir.path() + "-away";
+        QVERIFY(QDir().rename(f.dir.path(), away));
+        f.edit.setDetailZoom(true, false);
+        QTRY_VERIFY(f.edit.detailFailed());
+        QVERIFY(!f.edit.detailReady());
+        QCOMPARE(f.take(), (QStringList{"detail", "detail"}));
+        f.edit.exportPhoto(QUrl::fromLocalFile(out));
+        QTRY_VERIFY(!f.session.busy());
+        QCOMPARE(f.take(), (QStringList{"status 5", "changed"}));
+        QVERIFY(!QFileInfo::exists(out));
+
+        QVERIFY(QDir().rename(away, f.dir.path()));
+        f.edit.setDetailZoom(true, true);
+        QTRY_VERIFY(f.edit.detailReady());
+        QCOMPARE(f.edit.detailImage().size(), QSize(40, 24));
+        QCOMPARE(f.take(), (QStringList{"detail", "detail"}));
+        f.edit.setDetailZoom(false, false);
+        QCOMPARE(f.take(), QStringList{"detail"});
+
+        // Over a photo of the library: refused at once.
+        f.edit.exportPhoto(QUrl::fromLocalFile(f.library.photo(1).path));
+        QCOMPARE(f.take(), QStringList{"status 3"});
+        // A picker answer for a photo no longer selected is refused.
+        f.edit.exportCurrent();
+        QVERIFY(f.show(1));
+        f.take();
+        f.edit.exportSelected(QUrl::fromLocalFile(out));
+        QCOMPARE(f.take(), QStringList{"status 6"});
+        f.edit.exportCurrent();
+        f.edit.exportSelected(QUrl::fromLocalFile(out));
+        QTRY_VERIFY(!f.session.busy());
+        QCOMPARE(f.take(), (QStringList{"status 4", "changed"}));
+        QVERIFY(QFileInfo::exists(out));
     }
 };
 
