@@ -639,7 +639,9 @@ void Backend::scanImportFolder(const QUrl &url) {
             emit importFolderScanned(files);
     });
     watcher->setFuture(QtConcurrent::run([root] {
-        QSet<QByteArray> extensions{"avif", "dng", "cr2", "cr3", "nef", "arw", "raf", "orf", "rw2", "pef"};
+        QSet<QByteArray> extensions{"avif"};
+        for (const auto &extension : rawPhotoExtensions())
+            extensions.insert(extension.toLatin1());
         const auto formats = QImageReader::supportedImageFormats();
         for (const auto &format : formats)
             extensions.insert(format);
