@@ -209,7 +209,7 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+L"; enabled: win.canSwitchView && !help.opened && !discard.opened; onActivated: win.toggleLibrary() }
     Shortcut { sequence: "Ctrl+O"; enabled: win.canImport; onActivated: win.importPhotos() }
     Shortcut { sequence: "Ctrl+S"; enabled: win.canEdit && !backend.busy && !win.cropping; onActivated: win.exportPhoto() }
-    Shortcut { sequence: "Space"; enabled: win.canEdit && !win.cropping && !help.opened && !discard.opened; onActivated: win.original = !win.original }
+    Shortcut { sequence: "Space"; autoRepeat: false; enabled: win.canEdit && !win.cropping && !help.opened && !discard.opened; onActivated: win.original = !win.original }
     Shortcut { sequence: "Ctrl+Z"; enabled: win.canEdit && backend.canUndo && !win.cropping; onActivated: backend.undo() }
     Shortcut { sequence: "Ctrl+Shift+Z"; enabled: win.canEdit && backend.canRedo && !win.cropping; onActivated: backend.redo() }
     Shortcut { sequence: "Ctrl+R"; enabled: win.canEdit && !win.cropping; onActivated: win.rotatePhoto(true) }
@@ -218,7 +218,7 @@ ApplicationWindow {
     Shortcut { sequences: ["Return", "Enter"]; enabled: win.cropping && !help.opened && !discard.opened; onActivated: win.applyCrop() }
     Shortcut { sequence: "Escape"; enabled: win.cropping && !help.opened && !discard.opened; onActivated: win.cropping = false }
     Shortcut { sequence: "Escape"; enabled: (win.showLibrary || win.openedFromLibrary) && !library.editingSearch && win.canSwitchView && !help.opened && !discard.opened; onActivated: win.toggleLibrary() }
-    Shortcut { sequence: "E"; enabled: !win.showLibrary && !help.opened && !discard.opened; onActivated: effectTabs.currentIndex = 1 - effectTabs.currentIndex }
+    Shortcut { sequence: "E"; autoRepeat: false; enabled: !win.showLibrary && !help.opened && !discard.opened; onActivated: effectTabs.currentIndex = 1 - effectTabs.currentIndex }
     Shortcut { sequence: "?"; enabled: !library.albumDialogOpen && !library.editingSearch; onActivated: help.open() }
     Shortcut { sequence: "Q"; enabled: !library.albumDialogOpen && !library.editingSearch; onActivated: win.close() }
 
@@ -875,6 +875,7 @@ ApplicationWindow {
             Repeater {
                 model: [
                     [qsTr("Library"), "Ctrl+L"],
+                    [qsTr("Open the focused photo"), "Enter"], [qsTr("Back to the library"), "Esc"],
                     [qsTr("Mark a photo for review"), "Space"],
                     [qsTr("Toggle Quick Collection membership"), "B"],
                     [qsTr("Rate in the library"), "0–5"],

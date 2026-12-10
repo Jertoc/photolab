@@ -98,6 +98,8 @@
   "Back up catalog…": "انسخ الكتالوج احتياطيًا…",
   "Cancel": "إلغاء",
   "Cancel crop": "ألغِ الاقتصاص",
+  "Open the focused photo": "افتح الصورة المحددة",
+  "Back to the library": "ارجع إلى المكتبة",
   "Catalog": "الكتالوج",
   "Catalog backup saved.": "حُفظت نسخة الكتالوج الاحتياطية.",
   "Catalog operation failed. %1": "فشلت عملية الكتالوج. %1",
