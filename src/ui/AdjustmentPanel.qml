@@ -1,0 +1,177 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Controls.Material
+import QtQuick.Layouts
+
+// The detail view's side panel: Develop and Effects tabs, the histogram, the
+// adjustment sliders, and the crop, reset, and rotate actions.
+Rectangle {
+    id: panel
+    property color panelColor
+    property color lineColor
+    property bool canEdit: false
+    property bool cropping: false
+    property bool compact: false
+
+    // Emitted before an adjustment changes, so the window shows the edit.
+    signal adjusting()
+    signal startCrop()
+    signal rotate(bool clockwise)
+
+    function switchTab() { effectTabs.currentIndex = 1 - effectTabs.currentIndex }
+
+    component AdjustmentTab: TabButton {
+        id: tab
+        height: effectTabs.height
+        padding: 0
+        Material.roundedScale: theme.radius
+        contentItem: Label {
+            text: tab.text
+            color: tab.checked ? theme.accent : theme.foreground
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+        }
+        background: Rectangle {
+            color: tab.activeFocus || tab.hovered ? panel.lineColor : "transparent"
+            radius: theme.radius
+        }
+    }
+
+    radius: theme.radius
+    border.color: panel.lineColor
+    color: panel.panelColor
+
+    ScrollView {
+        anchors.fill: parent
+        anchors.margins: panel.compact ? 10 : 14
+        contentWidth: availableWidth
+        clip: true
+
+        ColumnLayout {
+            width: parent.width
+            spacing: panel.compact ? 2 : 4
+            TabBar {
+                id: effectTabs
+                objectName: "adjustmentTabs"
+                Layout.fillWidth: true
+                Layout.preferredHeight: panel.compact ? 30 : 36
+                background: Rectangle { color: panel.panelColor; radius: theme.radius }
+
+                AdjustmentTab { text: qsTr("Develop") }
+                AdjustmentTab { text: qsTr("Effects") }
+            }
+            Label { text: qsTr("Histogram"); opacity: 0.8 }
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.preferredHeight: panel.compact ? 40 : 58
+                color: theme.background
+                radius: theme.radius
+                Canvas {
+                    id: graph
+                    anchors.fill: parent
+                    anchors.margins: 5
+                    property var bins: backend.histogram
+                    property color ink: theme.accent
+                    onBinsChanged: requestPaint()
+                    onInkChanged: requestPaint()
+                    onWidthChanged: requestPaint()
+                    onHeightChanged: requestPaint()
+                    onPaint: {
+                        const ctx = getContext("2d")
+                        ctx.clearRect(0, 0, width, height)
+                        ctx.fillStyle = ink
+                        const barWidth = width / bins.length
+                        for (let i = 0; i < bins.length; ++i) {
+                            const barHeight = Math.sqrt(bins[i]) * height
+                            ctx.fillRect(i * barWidth, height - barHeight, Math.max(1, barWidth - 1), barHeight)
+                        }
+                    }
+                }
+            }
+
+            Repeater {
+                model: effectTabs.currentIndex === 0
+                    ? [qsTr("Exposure"), qsTr("Contrast"), qsTr("Highlights"), qsTr("Shadows"), qsTr("Saturation"), qsTr("Warmth")]
+                    : [qsTr("Texture"), qsTr("Clarity"), qsTr("Dehaze"), qsTr("Vignette"), qsTr("Grain"), qsTr("Glow")]
+                delegate: ColumnLayout {
+                    id: adjustment
+                    required property int index
+                    required property string modelData
+                    readonly property int control: index + (effectTabs.currentIndex === 0 ? 0 : backend.firstEffectControl)
+                    Layout.fillWidth: true
+                    spacing: 0
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Label { Layout.fillWidth: true; text: adjustment.modelData }
+                        Label {
+                            opacity: 0.8
+                            text: {
+                                const language = translator.language
+                                const value = backend.values[adjustment.control]
+                                const locale = Qt.locale()
+                                return adjustment.control === 0
+                                    ? qsTr("%1 EV").arg((value / 100).toLocaleString(locale, 'f', 2))
+                                    : value.toLocaleString(locale, 'f', 0)
+                            }
+                        }
+                    }
+                    Slider {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: panel.compact ? 18 : 26
+                        objectName: "adjustmentSlider" + adjustment.control
+                        from: backend.controlMinimum(adjustment.control)
+                        to: backend.controlMaximum(adjustment.control)
+                        stepSize: adjustment.control === 0 ? 5 : 1
+                        value: backend.values[adjustment.control]
+                        enabled: panel.canEdit && !panel.cropping
+                        Accessible.name: adjustment.modelData
+                        onMoved: {
+                            panel.adjusting()
+                            backend.adjust(adjustment.control, value)
+                            if (!pressed)
+                                backend.finishAdjustment()
+                        }
+                        onPressedChanged: if (!pressed) backend.finishAdjustment()
+                    }
+                }
+            }
+            GridLayout {
+                columns: 2
+                rowSpacing: 2
+                Layout.fillWidth: true
+                ActionButton {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 38
+                    horizontalPadding: 3
+                    text: qsTr("Crop")
+                    enabled: panel.canEdit && !backend.busy && !panel.cropping
+                    onClicked: panel.startCrop()
+                }
+                ActionButton {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 38
+                    horizontalPadding: 3
+                    text: qsTr("Reset")
+                    enabled: panel.canEdit && !panel.cropping
+                    onClicked: backend.reset()
+                }
+                ActionButton {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 38
+                    horizontalPadding: 3
+                    text: qsTr("Rotate left")
+                    enabled: panel.canEdit && !panel.cropping
+                    onClicked: panel.rotate(false)
+                }
+                ActionButton {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 38
+                    horizontalPadding: 3
+                    text: qsTr("Rotate right")
+                    enabled: panel.canEdit && !panel.cropping
+                    onClicked: panel.rotate(true)
+                }
+            }
+        }
+    }
+}
