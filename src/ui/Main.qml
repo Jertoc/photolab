@@ -871,6 +871,8 @@ ApplicationWindow {
             Repeater {
                 model: [
                     [qsTr("Library"), "Ctrl+L"],
+                    [qsTr("Rate in the library"), "0–5"],
+                    [qsTr("Pick, reject, or clear flag in the library"), "P / X / U"],
                     [qsTr("Import photos"), "Ctrl+O"], [qsTr("Export photo"), "Ctrl+S"],
                     [qsTr("Compare with original"), "Space"], [qsTr("Undo"), "Ctrl+Z"],
                     [qsTr("Redo"), "Ctrl+Shift+Z"], [qsTr("Crop"), "C"],

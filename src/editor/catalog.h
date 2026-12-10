@@ -8,12 +8,19 @@
 
 class QLockFile;
 
+struct Culling {
+    int rating = 0;
+    int flag = 0;
+    int label = 0;
+};
+
 struct CatalogPhoto {
     QString id;
     QString path;
     QSize size;
     Adjustments edits;
     QString folder;
+    Culling culling{};
 };
 
 struct CatalogContents {

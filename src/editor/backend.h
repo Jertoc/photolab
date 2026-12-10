@@ -116,6 +116,8 @@ public:
     Q_INVOKABLE void cancelCopyImport();
     Q_INVOKABLE void exportPhoto(const QUrl &url);
     Q_INVOKABLE void select(int index);
+    Q_INVOKABLE QVariantMap photoCulling(int row) const;
+    Q_INVOKABLE void setPhotoCulling(int row, int rating, int flag, int label);
     Q_INVOKABLE int controlMinimum(int control) const;
     Q_INVOKABLE int controlMaximum(int control) const;
     Q_INVOKABLE void adjust(int control, int value);
@@ -128,6 +130,7 @@ public:
 
 signals:
     void changed();
+    void photoCullingChanged(int row);
     void detailChanged();
     void busyChanged();
     void thumbnailChanged(const QString &path);
@@ -150,6 +153,7 @@ private:
         QString id;
         QSize size;
         bool missing = false;
+        Culling culling;
         QList<Adjustments> history{Adjustments{}};
         int step = 0;
         Adjustments exported;
