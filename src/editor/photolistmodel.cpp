@@ -3,6 +3,7 @@
 #include <QRegularExpression>
 #include <QFileInfo>
 #include <QVariant>
+#include <algorithm>
 #include <utility>
 
 int PhotoListModel::rowCount(const QModelIndex &parent) const {
@@ -27,50 +28,82 @@ QVariant PhotoListModel::data(const QModelIndex &index, int role) const {
         return m_culling[index.row()].flag;
     if (role == ColorLabelRole)
         return m_culling[index.row()].label;
+    if (role == KeywordsRole)
+        return m_keywords[index.row()];
     return {};
 }
 
 QHash<int, QByteArray> PhotoListModel::roleNames() const {
     return {{NameRole, "photoName"}, {PathRole, "photoPath"},
             {FolderRole, "folder"}, {SourceRowRole, "sourceRow"},
-            {RatingRole, "rating"}, {FlagRole, "flag"}, {ColorLabelRole, "colorLabel"}};
+            {RatingRole, "rating"}, {FlagRole, "flag"}, {ColorLabelRole, "colorLabel"},
+            {KeywordsRole, "keywords"}};
 }
 
 int PhotoListModel::rowForPath(const QString &path) const {
     return m_rows.value(path, -1);
 }
 
-void PhotoListModel::append(const QStringList &paths) {
+void PhotoListModel::append(const QStringList &paths, const QList<QStringList> &keywords) {
     if (paths.isEmpty())
         return;
     const auto previousFolderCount = m_folders.size();
     beginInsertRows({}, m_paths.size(), m_paths.size() + paths.size() - 1);
-    addPaths(paths);
+    addPaths(paths, keywords);
     endInsertRows();
     if (m_folders.size() != previousFolderCount)
         emit foldersChanged();
 }
 
-void PhotoListModel::replace(const QStringList &paths, const QList<Culling> &culling) {
+void PhotoListModel::replace(const QStringList &paths, const QList<Culling> &culling,
+                             const QList<QStringList> &keywords) {
     beginResetModel();
     m_paths.clear();
     m_culling.clear();
+    m_keywords.clear();
+    m_keywordKeys.clear();
     m_rows.clear();
     m_folders.clear();
-    addPaths(paths);
+    addPaths(paths, keywords);
     if (culling.size() == paths.size())
         m_culling = culling;
     endResetModel();
     emit foldersChanged();
 }
 
-void PhotoListModel::addPaths(const QStringList &paths) {
-    for (const auto &path : paths) {
+void PhotoListModel::addPaths(const QStringList &paths, const QList<QStringList> &keywords) {
+    const bool withKeywords = keywords.size() == paths.size();
+    for (qsizetype i = 0; i < paths.size(); ++i) {
+        const auto &path = paths[i];
         m_rows.insert(path, m_paths.size());
         m_paths.append(path);
         m_culling.append(Culling{});
+        m_keywords.append(withKeywords ? keywords[i] : QStringList());
+        m_keywordKeys.append(keywordKeys(m_keywords.constLast()));
         m_folders.insert(QFileInfo(path).absolutePath());
     }
+}
+
+QSet<QString> PhotoListModel::keywordKeys(const QStringList &keywords) {
+    QSet<QString> keys;
+    for (const auto &keyword : keywords)
+        keys.insert(keywordKey(keyword));
+    return keys;
+}
+
+void PhotoListModel::setKeywords(int row, const QStringList &keywords) {
+    if (row < 0 || row >= m_keywords.size() || m_keywords[row] == keywords)
+        return;
+    m_keywords[row] = keywords;
+    m_keywordKeys[row] = keywordKeys(keywords);
+    emit dataChanged(index(row, 0), index(row, 0), {KeywordsRole});
+}
+
+bool PhotoListModel::hasKeywords(int row, const QStringList &keys) const {
+    if (row < 0 || row >= m_keywordKeys.size())
+        return keys.isEmpty();
+    const auto &carried = m_keywordKeys[row];
+    return std::all_of(keys.cbegin(), keys.cend(), [&](const QString &key) { return carried.contains(key); });
 }
 
 void PhotoListModel::setCulling(int row, const Culling &culling) {
@@ -89,6 +122,14 @@ QStringList PhotoListModel::folders() const {
 LibraryPhotoModel::LibraryPhotoModel(PhotoListModel &photos) : m_photos(photos) {
     setFilterRole(PhotoListModel::FolderRole);
     setSourceModel(&photos);
+    // A keyword change re-evaluates a keyword rule at once, so a smart collection follows it live.
+    connect(&photos, &PhotoListModel::dataChanged, this,
+            [this](const QModelIndex &, const QModelIndex &, const QList<int> &roles) {
+                if (!m_keywordKeys.isEmpty() && roles.contains(PhotoListModel::KeywordsRole)) {
+                    invalidate();
+                    updateSort();
+                }
+            });
     connect(&photos, &PhotoListModel::foldersChanged, this, [this] {
         if (!m_folder.isEmpty() && !folders().contains(m_folder))
             setFolder({});
@@ -148,8 +189,7 @@ void LibraryPhotoModel::setStacks(const QList<StackDisplay> &stacks) {
 }
 
 bool LibraryPhotoModel::groupsStacks() const {
-    return !m_albumActive && m_folder.isEmpty() && m_filter.search.isEmpty() &&
-           m_filter.minimumRating == 0 && m_filter.flag == 2 && m_filter.label == -1 &&
+    return !m_albumActive && m_folder.isEmpty() && !m_filter.hasConditions() &&
            m_filter.order == LibraryFilter::LibraryOrder;
 }
 
@@ -158,13 +198,25 @@ void LibraryPhotoModel::updateSort() {
          (!m_stacks.isEmpty() && groupsStacks()) ? 0 : -1);
 }
 
-void LibraryPhotoModel::setLibraryFilter(const QString &search, int minimumRating, int flag, int label, int order) {
-    const LibraryFilter filter{search.trimmed(), minimumRating, flag, label, order};
+void LibraryPhotoModel::setLibraryFilter(const QString &search, int minimumRating, int flag, int label, int order,
+                                         const QStringList &keywords) {
+    LibraryFilter filter{search.trimmed(), minimumRating, flag, label, order, {}};
+    QStringList keys;
+    for (const auto &keyword : keywords) {
+        const QString name = keywordName(keyword);
+        const QString key = keywordKey(name);
+        if (name.isEmpty() || keys.contains(key))
+            continue;
+        filter.keywords.append(name);
+        keys.append(key);
+    }
     if (!filter.isValid() ||
         (filter.search == m_filter.search && filter.minimumRating == m_filter.minimumRating &&
-         filter.flag == m_filter.flag && filter.label == m_filter.label && filter.order == m_filter.order))
+         filter.flag == m_filter.flag && filter.label == m_filter.label && filter.order == m_filter.order &&
+         keys == m_keywordKeys))
         return;
     m_filter = filter;
+    m_keywordKeys = keys;
     invalidate();
     updateSort();
 }
@@ -184,7 +236,8 @@ bool LibraryPhotoModel::filterAcceptsRow(int sourceRow, const QModelIndex &paren
     return (m_filter.search.isEmpty() || index.data(PhotoListModel::NameRole).toString().contains(m_filter.search, Qt::CaseInsensitive)) &&
            (m_filter.minimumRating == 0 || index.data(PhotoListModel::RatingRole).toInt() >= m_filter.minimumRating) &&
            (m_filter.flag == 2 || index.data(PhotoListModel::FlagRole).toInt() == m_filter.flag) &&
-           (m_filter.label == -1 || index.data(PhotoListModel::ColorLabelRole).toInt() == m_filter.label);
+           (m_filter.label == -1 || index.data(PhotoListModel::ColorLabelRole).toInt() == m_filter.label) &&
+           m_photos.hasKeywords(sourceRow, m_keywordKeys);
 }
 
 bool LibraryPhotoModel::lessThan(const QModelIndex &left, const QModelIndex &right) const {

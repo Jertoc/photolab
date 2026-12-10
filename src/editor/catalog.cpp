@@ -7,6 +7,7 @@
 #include <QFileInfo>
 #include <QDate>
 #include <QHash>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLockFile>
@@ -27,6 +28,23 @@
 #include <limits>
 #include <fcntl.h>
 #include <system_error>
+
+QString keywordName(const QString &keyword) {
+    return keyword.trimmed().normalized(QString::NormalizationForm_C);
+}
+
+// Qt folds one character to one, so "Ä" matches "ä" and "ẞ" matches "ß", but "ß" and "ss" stay
+// different keywords, as German "Maße" and "Masse" are different words.
+QString keywordKey(const QString &keyword) {
+    return keywordName(keyword).toCaseFolded().normalized(QString::NormalizationForm_C);
+}
+
+bool isValidKeyword(const QString &keyword) {
+    const QString name = keywordName(keyword);
+    if (name.isEmpty() || name.size() > 256)
+        return false;
+    return std::none_of(name.cbegin(), name.cend(), [](QChar c) { return c.category() == QChar::Other_Control; });
+}
 
 namespace {
 constexpr int schemaVersion = 7;
@@ -70,19 +88,33 @@ public:
     QString error;
 };
 
+// A rule without keywords has no "keywords" key, as rules saved before schema v7 do.
 QString encodeLibraryFilter(const LibraryFilter &filter) {
-    const QJsonObject object{{"search", filter.search}, {"minimumRating", filter.minimumRating},
-                             {"flag", filter.flag}, {"label", filter.label}, {"order", filter.order}};
+    QJsonObject object{{"search", filter.search}, {"minimumRating", filter.minimumRating},
+                       {"flag", filter.flag}, {"label", filter.label}, {"order", filter.order}};
+    if (!filter.keywords.isEmpty())
+        object.insert("keywords", QJsonArray::fromStringList(filter.keywords));
     return QString::fromUtf8(QJsonDocument(object).toJson(QJsonDocument::Compact));
 }
 
+// "keywords" is optional; when present it must be an array of valid keyword strings.
 bool decodeLibraryFilter(const QString &encoded, LibraryFilter &filter) {
     const auto object = QJsonDocument::fromJson(encoded.toUtf8()).object();
     if (!object.value("search").isString())
         return false;
     filter = {object.value("search").toString(), object.value("minimumRating").toInt(-1),
               object.value("flag").toInt(-2), object.value("label").toInt(-2),
-              object.value("order").toInt(-1)};
+              object.value("order").toInt(-1), {}};
+    if (object.contains("keywords")) {
+        const QJsonValue keywords = object.value("keywords");
+        if (!keywords.isArray())
+            return false;
+        for (const auto &keyword : keywords.toArray()) {
+            if (!keyword.isString())
+                return false;
+            filter.keywords.append(keyword.toString());
+        }
+    }
     return filter.isValid();
 }
 
@@ -210,25 +242,6 @@ bool isIsoDateTime(const QString &text, bool allowOffset) {
     if (match.captured(8).isEmpty())
         return true;
     return allowOffset && part(11) < 60 && part(10) * 60 + part(11) <= MetadataLimits::maxUtcOffsetMinutes;
-}
-
-// A keyword as shown: trimmed, in Unicode NFC so composed and decomposed accents are one spelling.
-QString keywordName(const QString &keyword) {
-    return keyword.trimmed().normalized(QString::NormalizationForm_C);
-}
-
-bool isValidKeyword(const QString &keyword) {
-    const QString name = keywordName(keyword);
-    if (name.isEmpty() || name.size() > 256)
-        return false;
-    return std::none_of(name.cbegin(), name.cend(), [](QChar c) { return c.category() == QChar::Other_Control; });
-}
-
-// What makes two keywords the same: the NFC name, case-folded and normalized again. Qt folds
-// one character to one, so "Ä" matches "ä" and "ẞ" matches "ß", but "ß" and "ss" stay
-// different keywords, as German "Maße" and "Masse" are different words.
-QString keywordKey(const QString &keyword) {
-    return keywordName(keyword).toCaseFolded().normalized(QString::NormalizationForm_C);
 }
 
 bool inRange(const std::optional<double> &value, double minimum, double maximum, bool exclusiveMinimum = false) {

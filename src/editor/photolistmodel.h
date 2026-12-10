@@ -17,22 +17,31 @@ public:
     QVariant data(const QModelIndex &index, int role) const override;
     QHash<int, QByteArray> roleNames() const override;
 
-    enum Role { NameRole = Qt::UserRole + 1, PathRole, FolderRole, SourceRowRole, RatingRole, FlagRole, ColorLabelRole };
+    enum Role { NameRole = Qt::UserRole + 1, PathRole, FolderRole, SourceRowRole, RatingRole, FlagRole, ColorLabelRole,
+                KeywordsRole };
     static int folderRole() { return FolderRole; }
     QStringList folders() const;
     int rowForPath(const QString &path) const;
-    void append(const QStringList &paths);
-    void replace(const QStringList &paths, const QList<Culling> &culling = {});
+    // keywords, when given, holds one list per path.
+    void append(const QStringList &paths, const QList<QStringList> &keywords = {});
+    void replace(const QStringList &paths, const QList<Culling> &culling = {}, const QList<QStringList> &keywords = {});
     void setCulling(int row, const Culling &culling);
+    // Replaces the row's keywords; a library filter with a keyword rule re-evaluates the row.
+    void setKeywords(int row, const QStringList &keywords);
+    // Whether the row carries every keyword in keys, which are keywordKey forms.
+    bool hasKeywords(int row, const QStringList &keys) const;
 
 signals:
     void foldersChanged();
 
 private:
-    void addPaths(const QStringList &paths);
+    void addPaths(const QStringList &paths, const QList<QStringList> &keywords);
+    static QSet<QString> keywordKeys(const QStringList &keywords);
 
     QStringList m_paths;
     QList<Culling> m_culling;
+    QList<QStringList> m_keywords;
+    QList<QSet<QString>> m_keywordKeys;
     QHash<QString, int> m_rows;
     QSet<QString> m_folders;
 };
@@ -54,7 +63,10 @@ public:
     };
     void setStacks(const QList<StackDisplay> &stacks);
     const LibraryFilter &libraryFilter() const { return m_filter; }
-    Q_INVOKABLE void setLibraryFilter(const QString &search, int minimumRating, int flag, int label, int order);
+    // keywords are names a photo must all carry; blank ones are dropped and repeats by keywordKey
+    // removed. A keyword the catalog couldn't store leaves the filter unchanged.
+    Q_INVOKABLE void setLibraryFilter(const QString &search, int minimumRating, int flag, int label, int order,
+                                      const QStringList &keywords = {});
     Q_INVOKABLE int rowForPath(const QString &path) const;
     Q_INVOKABLE QString pathAt(int row) const;
     Q_INVOKABLE int sourceRowForPath(const QString &path) const;
@@ -73,6 +85,8 @@ private:
     QHash<QString, qsizetype> m_albumRanks;
     QString m_folder;
     LibraryFilter m_filter;
+    // m_filter.keywords as keywordKey forms.
+    QStringList m_keywordKeys;
     struct StackPosition {
         QString head;
         qsizetype offset;
