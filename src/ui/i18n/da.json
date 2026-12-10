@@ -1,4 +1,8 @@
 {
+  "Import folder": "Importér mappe",
+  "Filename prefix (optional)": "Filnavnspræfiks (valgfrit)",
+  "A filename prefix cannot contain path separators.": "Et filnavnspræfiks må ikke indeholde stiseparatorer.",
+  "Choose a readable source folder.": "Vælg en læsbar kildemappe.",
   "Locate original": "Find original",
   "Showing a cached preview. Locate the original to edit or export at full resolution.": "Viser en gemt forhåndsvisning. Find originalen for at redigere eller eksportere i fuld opløsning.",
   "The original is unavailable. Restore it to its saved location to edit or export.": "Originalen er utilgængelig. Gendan den på den gemte placering for at redigere eller eksportere.",

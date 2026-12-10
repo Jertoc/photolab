@@ -13,6 +13,7 @@ public:
     virtual ~FilePicker() = default;
 
     virtual void openPhotos() = 0;
+    virtual void openImportFolder() = 0;
     virtual void openReplacementPhoto() = 0;
     virtual void openImportDestination() = 0;
     virtual void exportPhoto(const QUrl &suggestedUrl) = 0;
@@ -21,6 +22,7 @@ public:
 
 signals:
     void openSelected(const QList<QUrl> &urls);
+    void importFolderSelected(const QUrl &url);
     void replacementPhotoSelected(const QUrl &url);
     void importDestinationSelected(const QUrl &url);
     void exportSelected(const QUrl &url);

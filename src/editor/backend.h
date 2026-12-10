@@ -7,6 +7,7 @@
 
 #include <QAbstractItemModel>
 #include <QCache>
+#include <QFileSystemWatcher>
 #include <QObject>
 #include <QImage>
 #include <QUrl>
@@ -108,7 +109,9 @@ public:
     Q_INVOKABLE QVariantList photosFilteredByFolder(const QString &folder) const;  // Photos filtered by folder name
 
     Q_INVOKABLE void importPhotos(const QList<QUrl> &urls);
-    Q_INVOKABLE void importCopies(const QList<QUrl> &urls, const QString &destination);
+    Q_INVOKABLE void importCopies(const QList<QUrl> &urls, const QString &destination, const QString &prefix = {});
+    Q_INVOKABLE void chooseImportFolder();
+    Q_INVOKABLE void scanImportFolder(const QUrl &url);
     Q_INVOKABLE void chooseImportDestination();
     Q_INVOKABLE void cancelCopyImport();
     Q_INVOKABLE void exportPhoto(const QUrl &url);
@@ -132,6 +135,7 @@ signals:
     void catalogAvailabilityChanged();
     void importDuplicatesSkipped(int count);
     void importDestinationSelected(const QString &path);
+    void importFolderScanned(const QVariantList &files);
     void copyImportChanged();
     void copyImportFinished(int completed, int failed, bool cancelled);
     void importSelectionReady(const QList<QUrl> &urls);
@@ -152,13 +156,14 @@ private:
         const Adjustments &edits() const { return history[step]; }
     };
     void setBusy(bool busy);
-    void startImport(const QList<QUrl> &urls, const QString &destination);
+    void startImport(const QList<QUrl> &urls, const QString &destination, const QString &prefix = {});
     void refresh(bool rebuildBase = true);
     void updateDetail();
     void loadDetail();
     void push(const Adjustments &edits, bool rebuildBase = true);
     void activatePhoto(int index, QImage original = {});
     void loadSelectedPreview();
+    void watchSelectedSource();
     void loadNextThumbnail();
     void cacheThumbnail(const QString &path, QImage image);
     void applyCatalog(const CatalogContents &catalog);
@@ -194,6 +199,8 @@ private:
     bool m_busy = false;
     std::shared_ptr<std::atomic_bool> m_copyCancellation;
     bool m_loadingPreview = false;
+    int m_sourceGeneration = 0;
+    QFileSystemWatcher m_sourceWatcher;
     int m_catalogGeneration = 0;
     QString m_catalogPath;
     std::shared_ptr<QLockFile> m_catalogLock;

@@ -4,6 +4,7 @@
 #include <QDir>
 #include <QFile>
 #include <QImageReader>
+#include <QRegularExpression>
 #include <QSaveFile>
 
 namespace {
@@ -15,6 +16,23 @@ QDir cacheDirectory(const QString &catalog) {
     return QDir(catalog + ".previews");
 }
 
+bool ownedCache(const QDir &directory) {
+    const QFileInfo root(directory.path());
+    const QFileInfo marker(directory.filePath(".photolab-cache-v1"));
+    return root.isDir() && !root.isSymLink() && marker.isFile() && !marker.isSymLink();
+}
+
+bool createCache(const QDir &directory) {
+    if (ownedCache(directory))
+        return true;
+    const QFileInfo root(directory.path());
+    // Only a directory created here may receive the ownership marker.
+    if (root.exists() || root.isSymLink() || !QDir(root.absolutePath()).mkdir(root.fileName()))
+        return false;
+    QFile marker(directory.filePath(".photolab-cache-v1"));
+    return marker.open(QIODevice::WriteOnly | QIODevice::NewOnly);
+}
+
 QString recordPath(const QString &catalog, const QString &id) {
     const auto key = QCryptographicHash::hash(id.toUtf8(), QCryptographicHash::Sha256).toHex();
     return cacheDirectory(catalog).filePath(QString::fromLatin1(key) + ".preview");
@@ -24,7 +42,10 @@ QString recordPath(const QString &catalog, const QString &id) {
 OfflinePreview readOfflinePreview(const QString &catalog, const QString &id) {
     if (catalog.isEmpty() || id.isEmpty())
         return {};
-    QFile file(recordPath(catalog, id));
+    const QString path = recordPath(catalog, id);
+    if (!ownedCache(cacheDirectory(catalog)) || QFileInfo(path).isSymLink())
+        return {};
+    QFile file(path);
     if (!file.open(QIODevice::ReadOnly) || file.size() > maxRecordBytes)
         return {};
     const QByteArray fingerprint = file.read(digestBytes);
@@ -40,9 +61,10 @@ void saveOfflinePreview(const QString &catalog, const QString &id, const Offline
     if (catalog.isEmpty() || id.isEmpty() || preview.fingerprint.size() != digestBytes || preview.image.isNull())
         return;
     const auto directory = cacheDirectory(catalog);
-    if (!QDir().mkpath(directory.path()))
+    const QString path = recordPath(catalog, id);
+    if (!createCache(directory) || QFileInfo(path).isSymLink())
         return;
-    QSaveFile file(recordPath(catalog, id));
+    QSaveFile file(path);
     if (!file.open(QIODevice::WriteOnly) ||
         !file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner))
         return;
@@ -52,12 +74,16 @@ void saveOfflinePreview(const QString &catalog, const QString &id, const Offline
 }
 
 void pruneOfflinePreviews(const QString &catalog) {
-    if (catalog.isEmpty())
+    const auto directory = cacheDirectory(catalog);
+    if (catalog.isEmpty() || !ownedCache(directory))
         return;
-    const auto entries = cacheDirectory(catalog).entryInfoList(
+    static const QRegularExpression recordName(QStringLiteral("^[0-9a-f]{64}\\.preview$"));
+    const auto entries = directory.entryInfoList(
         {QStringLiteral("*.preview")}, QDir::Files | QDir::NoSymLinks, QDir::Time);
     qint64 retained = 0;
     for (const auto &entry : entries) {
+        if (!recordName.match(entry.fileName()).hasMatch())
+            continue;
         if (entry.size() > maxCacheBytes - retained)
             QFile::remove(entry.filePath());
         else

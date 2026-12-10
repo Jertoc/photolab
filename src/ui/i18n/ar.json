@@ -1,4 +1,8 @@
 {
+  "Import folder": "استيراد مجلد",
+  "Filename prefix (optional)": "بادئة اسم الملف (اختيارية)",
+  "A filename prefix cannot contain path separators.": "لا يمكن أن تحتوي بادئة اسم الملف على فواصل المسار.",
+  "Choose a readable source folder.": "اختر مجلد مصدر قابلاً للقراءة.",
   "Locate original": "تحديد موقع الأصل",
   "Showing a cached preview. Locate the original to edit or export at full resolution.": "تُعرض معاينة مخزّنة. حدّد موقع الأصل للتحرير أو التصدير بالدقة الكاملة.",
   "The original is unavailable. Restore it to its saved location to edit or export.": "الأصل غير متاح. أعده إلى موقعه المحفوظ للتحرير أو التصدير.",
