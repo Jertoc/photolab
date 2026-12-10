@@ -6,12 +6,11 @@ Read this when joining the project, resuming work, or switching agents. [AGENTS.
 
 | Item | Verified state |
 | --- | --- |
-| Snapshot | December 9, 2026. GitHub `main` was verified at `4185a0f` during the issue #6 review. [Preview PR #48](https://github.com/Jertoc/photolab/pull/48) is merged. |
-| Current checkpoint work | Issue #5 Library Grid View implementation complete. All tests pass (27/27). Branch `feature/6-import-workflow` at local `8052557`. |
+| Snapshot | December 9, 2026. GitHub `main` was verified at `6e690a5`, the merge of [import PR #50](https://github.com/Jertoc/photolab/pull/50). |
+| Current checkpoint work | `feature/5-library-grid` in the separate `photolab-library-grid` worktree, with conflicts against `6e690a5` resolved for [PR #51](https://github.com/Jertoc/photolab/pull/51). Issue #5 remains open. |
 | Catalog work | [Issue #4](https://github.com/Jertoc/photolab/issues/4) is closed. Persistence [PR #45](https://github.com/Jertoc/photolab/pull/45) and backup/recovery [PR #46](https://github.com/Jertoc/photolab/pull/46) are merged. |
 | Separate local work | `docs/architecture-audit` ends at `3766400`. It contains an earlier audit and an approved direction for catalog recovery. Review it as a separate docs change and reconcile overlapping README or instruction updates if bringing it forward. |
-| Verification | Backup/recovery passed [GitHub Actions at `0ff81f7`](https://github.com/Jertoc/photolab/actions/runs/48399391063). `bin/test` passed locally on the feature branch, including a QML filmstrip scroll test and tests for progressive import, cache eviction, and canceled thumbnail requests. A fresh review found no blockers at `e31e342`, and [Arch CI passed for that head](https://github.com/Jertoc/photolab/actions/runs/48406236289). The CLI empty-output bug was reproduced with the checked-in AVIF fixture. The issue #5 plan review reproduced the two folder-storage defects with in-memory SQLite. |
-| Issue #5 status | **RESOLVED**: PhotoListModel initialization fixed in Backend constructor to enable direct instantiation for tests and library grid view integration. All Q_INVOKABLE methods (`folders()`, `photosForFolder()`, `photosFilteredByFolder()`) implemented. |
+| Verification | Backup/recovery passed [GitHub Actions at `0ff81f7`](https://github.com/Jertoc/photolab/actions/runs/48399391063). `bin/test` passed locally on the feature branch, including a QML filmstrip scroll test and tests for progressive import, cache eviction, and canceled thumbnail requests. A fresh review found no blockers at `e31e342`, and [Arch CI passed for that head](https://github.com/Jertoc/photolab/actions/runs/48406236289). The CLI empty-output bug was reproduced with the checked-in AVIF fixture. |
 
 ## Completed
 
@@ -22,9 +21,11 @@ Read this when joining the project, resuming work, or switching agents. [AGENTS.
 
 - The first valid photo becomes editable while import continues. The filmstrip requests thumbnails for visible photos, and the backend keeps them in a 64 MiB cache.
 
-## Issue #5 plan review
+## Issue #5 verification
 
-Commit `8052557` is a local catalog experiment on the issue #6 branch. Opening a v2 catalog through that migration attempts to add the existing `import_order` column again. The new recipe upsert also overwrites the folder value with an empty string on edits. The review reproduced both SQL behaviors in memory. Keep that commit out of the grid branch. The revised plan derives folders from existing catalog paths and resolves filtered selection by path. [Revised implementation plan](issues/05-library-grid-plan.md)
+After the conflict resolution, `bin/test --repeat until-fail:3` passed all three runs. The merged window test covers the import confirmation and the grid, and uses Qt's index positioning after the deferred filter layout completes.
+
+`bin/test` passed in 5.53 seconds on the separate worktree. The tests covered folder derivation, model reset, and a real QML grid with 1,000 imported PNGs. The UI test checked filtered selection against the selected photo's pixels, an untouched offscreen thumbnail, and restoration of scroll position and focus. The grid also passed `qmllint` and rendered at 750 × 540 and 1160 × 760 in the offscreen app. GitHub Actions and independent review remain pending publication.
 
 ## Issue #6 recovery
 
@@ -36,8 +37,7 @@ The previous prototype failed QML startup, decoded whole imports on the UI threa
 
 ## Unfinished work and known issues
 
-- **Next task:** Obtain approval for the revised issue #5 plan, then start the grid and folder browsing slice on a dedicated branch from verified `origin/main`.
-- **Library follow-up:** Add fit, 1:1 zoom, and pan in single-photo detail after the grid slice passes review.
+- **Next task:** Review the issue #5 grid slice. The Library action and Ctrl+L open the grid, which filters by parent path and returns to the same folder, focused tile and scroll position after detail. Folder filtering derives parent directories from photo paths. Fit, 1:1 zoom and pan remain a separate detail-view slice. [Implementation plan](05-library-grid-plan.md)
 - **Confirmed CLI bug:** `photolab export INPUT "" --json` returns success and reports the input path without creating an export. File or confirm a separate bug issue and add a small regression test before changing the parser.
 - **Catalog limitations:** Undo history is session-local, and backups contain catalog data and edit recipes. General relinking and offline originals are tracked in [issue #6](https://github.com/Jertoc/photolab/issues/6). A second GUI process cannot take the same catalog lock. Photo Lab does not yet forward file-open requests to the first window.
 - **Performance and fidelity risks:** Thumbnail work can decode entire source files, and some preview rendering runs on the UI thread. The current renderer works in 8-bit sRGB. Profile performance before redesigning the preview scheduler, and get approval before changing recipe compatibility or color behavior. [Full feature backlog](roadmap.md)

@@ -29,12 +29,8 @@ QImage resizedPreview(const QImage &image, const QSize &bounds) {
 }
 
 Backend::Backend(QObject *parent, qsizetype thumbnailCacheKiB)
-    : QObject(parent), m_thumbnails(thumbnailCacheKiB), m_photoModel(nullptr) 
-{
-    // Initialize photo model immediately so it's available for direct instantiation (tests)
-    // The model will be replaced when a catalog is opened via applyCatalog() if needed
-    m_photoModel = new PhotoListModel(this);
-}
+    : QObject(parent), m_thumbnails(thumbnailCacheKiB), m_photoModel(new PhotoListModel(this)),
+      m_libraryModel(*m_photoModel) {}
 
 bool Backend::sourceReady() const {
     return m_selected >= 0 && !m_originalPreview.isNull();

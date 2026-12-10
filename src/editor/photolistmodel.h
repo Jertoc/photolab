@@ -3,30 +3,55 @@
 #include <QAbstractListModel>
 #include <QHash>
 #include <QStringList>
+#include <QSet>
+#include <QSortFilterProxyModel>
 
 class PhotoListModel : public QAbstractListModel {
     Q_OBJECT
 public:
-    explicit PhotoListModel(QObject *parent = nullptr);
+    using QAbstractListModel::QAbstractListModel;
+
     int rowCount(const QModelIndex &parent = {}) const override;
     QVariant data(const QModelIndex &index, int role) const override;
     QHash<int, QByteArray> roleNames() const override;
 
-    // Folder grouping support for library grid view
-    static int folderRole();
-    
-    // Returns model row index for a given photo path (or -1 if not found)
+    enum Role { NameRole = Qt::UserRole + 1, PathRole, FolderRole, SourceRowRole };
+    static int folderRole() { return FolderRole; }
+    QStringList folders() const;
     int rowForPath(const QString &path) const;
     void append(const QStringList &paths);
     void replace(const QStringList &paths);
 
+signals:
+    void foldersChanged();
+
 private:
-    enum Role { NameRole = Qt::UserRole + 1, PathRole, FolderRole };
-    // Returns folder name for a given photo path (extracted from path if not stored)
-    QString folderForPath(const QString &path) const;
     void addPaths(const QStringList &paths);
 
     QStringList m_paths;
     QHash<QString, int> m_rows;
-    QHash<QString, QString> m_folderForPath;  // path -> folder mapping
+    QSet<QString> m_folders;
+};
+
+class LibraryPhotoModel : public QSortFilterProxyModel {
+    Q_OBJECT
+    Q_PROPERTY(QStringList folders READ folders NOTIFY foldersChanged)
+    Q_PROPERTY(QString folder READ folder WRITE setFolder NOTIFY folderChanged)
+
+public:
+    explicit LibraryPhotoModel(PhotoListModel &photos);
+    QStringList folders() const;
+    QString folder() const { return m_folder; }
+    void setFolder(const QString &folder);
+    Q_INVOKABLE int rowForPath(const QString &path) const;
+    Q_INVOKABLE QString pathAt(int row) const;
+    Q_INVOKABLE int sourceRowForPath(const QString &path) const;
+
+signals:
+    void foldersChanged();
+    void folderChanged();
+
+private:
+    PhotoListModel &m_photos;
+    QString m_folder;
 };
