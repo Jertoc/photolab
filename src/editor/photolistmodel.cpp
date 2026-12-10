@@ -25,7 +25,7 @@ QVariant PhotoListModel::data(const QModelIndex &index, int role) const {
 
 QHash<int, QByteArray> PhotoListModel::roleNames() const {
     return {{NameRole, "photoName"}, {PathRole, "photoPath"},
-            {FolderRole, "photoFolder"}, {SourceRowRole, "sourceRow"}};
+            {FolderRole, "folder"}, {SourceRowRole, "sourceRow"}};
 }
 
 int PhotoListModel::rowForPath(const QString &path) const {
