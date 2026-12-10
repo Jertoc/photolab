@@ -47,6 +47,45 @@ class CliTests : public QObject {
 private slots:
     void initTestCase() { QQuickStyle::setStyle("Material"); }
 
+    void cliHelpIsUnchanged() {
+        // The help is built from the adjustment table; it reads exactly as it
+        // did when it was written by hand.
+        QFile expected(QFINDTESTDATA("fixtures/help.txt"));
+        QVERIFY(expected.open(QIODevice::ReadOnly));
+        const QByteArray text = expected.readAll();
+        const QString executable = QDir(QCoreApplication::applicationDirPath()).filePath("photolab");
+        QProcess process;
+        process.start(executable, {"--help"});
+        QVERIFY2(process.waitForFinished(10000), qPrintable(process.errorString()));
+        QCOMPARE(process.exitCode(), 0);
+        QCOMPARE(process.readAllStandardOutput(), text.trimmed() + '\n');
+        process.start(executable, {"--help", "--json"});
+        QVERIFY2(process.waitForFinished(10000), qPrintable(process.errorString()));
+        QCOMPARE(process.exitCode(), 0);
+        QCOMPARE(QJsonDocument::fromJson(process.readAllStandardOutput()).object().value("help").toString(),
+                 QString::fromUtf8(text));
+    }
+
+    void cliExportScalesExposureAndChecksRanges() {
+        const QString fixture = QFINDTESTDATA("fixtures/oriented-alpha.avif");
+        QVERIFY(!fixture.isEmpty());
+        const QString executable = QDir(QCoreApplication::applicationDirPath()).filePath("photolab");
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto run = [&](const QStringList &extra) {
+            QProcess process;
+            process.start(executable, QStringList{"export", fixture, dir.filePath("out.png"), "--overwrite"} + extra);
+            process.waitForFinished(10000);
+            return process.exitCode();
+        };
+        QCOMPARE(run({"--exposure", "3"}), 0);
+        QCOMPARE(run({"--exposure", "3.01"}), 1);
+        QCOMPARE(run({"--exposure", "-3", "--contrast", "-100", "--glow", "100"}), 0);
+        QCOMPARE(run({"--contrast", "101"}), 1);
+        QCOMPARE(run({"--grain", "-1"}), 1);
+        QCOMPARE(run({"--sharpness", "1"}), 1);
+    }
+
     void cliExportRequiresADestination() {
         const QString fixture = QFINDTESTDATA("fixtures/oriented-alpha.avif");
         QVERIFY(!fixture.isEmpty());

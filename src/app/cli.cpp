@@ -10,24 +10,49 @@
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QTextStream>
+#include <algorithm>
 #include <limits>
 
 namespace {
-const char *help = R"(Photo Lab 0.1.0
-photolab open [PHOTO...]
-photolab check INPUT [--json]
-photolab export INPUT OUTPUT [--exposure EV] [--contrast N] [--highlights N]
-    [--shadows N] [--saturation N] [--warmth N] [--rotate DEGREES]
-    [--crop X,Y,WIDTH,HEIGHT] [--texture N] [--clarity N] [--dehaze N]
-    [--vignette N] [--grain N] [--glow N] [--overwrite] [--json]
-photolab skill install [--json]
+// The export options, wrapped as `photolab --help` has always shown them:
+// develop controls, rotation and crop, then the effects.
+QString exportUsage() {
+    QStringList options;
+    const auto add = [&](AdjustmentGroup group) {
+        for (const auto &row : adjustmentTable)
+            if (row.group == group)
+                options << QString("[%1 %2]").arg(row.flag, row.cliUnit);
+    };
+    add(AdjustmentGroup::Develop);
+    options << "[--rotate DEGREES]" << "[--crop X,Y,WIDTH,HEIGHT]";
+    add(AdjustmentGroup::Effects);
+    options << "[--overwrite]" << "[--json]";
+
+    QString usage, line = "photolab export INPUT OUTPUT";
+    for (const auto &option : options) {
+        if (line.size() + 1 + option.size() > 79) {
+            usage += line + '\n';
+            line = "   ";
+        }
+        line += ' ' + option;
+    }
+    return usage + line + '\n';
+}
+
+const QString &help() {
+    static const QString text = QStringLiteral("Photo Lab 0.1.0\n"
+                                               "photolab open [PHOTO...]\n"
+                                               "photolab check INPUT [--json]\n")
+        + exportUsage() + QStringLiteral(R"(photolab skill install [--json]
 
 OUTPUT must end in .jpg, .jpeg, or .png. Export refuses an existing OUTPUT
 unless --overwrite is given, and never replaces INPUT. Exposure is -3 to 3 EV, other
 adjustments are -100 to 100 (grain and glow are 0 to 100).
 Rotation is 0, 90, 180, or 270 degrees.
 Crop uses zero-based pixel coordinates after rotation.
-)";
+)");
+    return text;
+}
 
 int fail(const QString &message, bool json) {
     QTextStream err(stderr);
@@ -88,7 +113,7 @@ int runCommand(QStringList args) {
     if (overwrite && command != "export")
         return fail("--overwrite only applies to export.", json);
     if (command == "--help" || command == "-h") {
-        report({{"help", help}}, QString::fromUtf8(help).trimmed(), json);
+        report({{"help", help()}}, help().trimmed(), json);
         return 0;
     }
     if (command == "--version") {
@@ -113,8 +138,6 @@ int runCommand(QStringList args) {
         const QFileInfo destination(output);
         if (!overwrite && (destination.exists() || destination.isSymLink()))
             return fail("The destination already exists. Choose a new filename or pass --overwrite.", json);
-        const QStringList controls{"--exposure", "--contrast", "--highlights", "--shadows", "--saturation", "--warmth",
-                                   "--texture", "--clarity", "--dehaze", "--vignette", "--grain", "--glow"};
         while (args.size() >= 2) {
             const auto option = args.takeFirst();
             const auto argument = args.takeFirst();
@@ -137,17 +160,17 @@ int runCommand(QStringList args) {
             }
             bool ok;
             const auto value = argument.toDouble(&ok);
-            const auto index = controls.indexOf(option);
+            const auto row = std::find_if(adjustmentTable.cbegin(), adjustmentTable.cend(),
+                                          [&](const AdjustmentDescriptor &d) { return option == QLatin1String(d.flag); });
             if (!ok || !qIsFinite(value))
                 return fail("Invalid value for " + option, json);
             if (option == "--rotate" && (value == 0 || value == 90 || value == 180 || value == 270))
                 edits.rotation = int(value) / 90;
-            else if (index >= 0) {
-                const auto control = static_cast<Adjustments::Control>(index);
-                const double sliderValue = control == Adjustments::Exposure ? value * 100 : value;
-                if (sliderValue < Adjustments::minimum(control) || sliderValue > Adjustments::maximum(control))
+            else if (row != adjustmentTable.cend()) {
+                const double sliderValue = value * row->cliScale;
+                if (sliderValue < row->minimum || sliderValue > row->maximum)
                     return fail("Invalid option or value: " + option, json);
-                edits.values[index] = qRound(sliderValue);
+                edits.values[row->control] = qRound(sliderValue);
             } else {
                 return fail("Invalid option or value: " + option, json);
             }
