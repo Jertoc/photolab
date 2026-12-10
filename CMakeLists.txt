@@ -44,6 +44,7 @@ target_link_libraries(photolab PRIVATE photolab_editor photolab_platform Qt6::Qu
 # The tests load the real Main.qml, so they carry the resources too.
 enable_testing()
 add_executable(photolab_tests tests/photolab_tests.cpp src/resources.qrc)
+add_dependencies(photolab_tests photolab)
 target_link_libraries(photolab_tests PRIVATE photolab_editor photolab_platform Qt6::QuickControls2 Qt6::Sql Qt6::Test)
 add_test(NAME photolab_tests COMMAND photolab_tests)
 set_tests_properties(photolab_tests PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)
