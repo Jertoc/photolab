@@ -1,0 +1,46 @@
+import QtQuick
+
+// The window's keyboard shortcuts. Each Shortcut keeps the default window
+// context, so it works wherever focus is in the window. Keep HelpDialog's list
+// in step with these.
+Item {
+    id: shortcuts
+    property bool canSwitchView: false
+    property bool canImport: false
+    property bool canEdit: false
+    property bool cropping: false
+    property bool showLibrary: false
+    property bool openedFromLibrary: false
+    // Help or the discard confirmation is open.
+    property bool dialogOpen: false
+    property bool editingSearch: false
+    property bool albumDialogOpen: false
+
+    signal toggleLibrary()
+    signal importPhotos()
+    signal exportPhoto()
+    signal toggleOriginal()
+    signal rotatePhoto(bool clockwise)
+    signal startCrop()
+    signal applyCrop()
+    signal cancelCrop()
+    signal switchAdjustmentTab()
+    signal showHelp()
+    signal quit()
+
+    Shortcut { sequence: "Ctrl+L"; enabled: shortcuts.canSwitchView && !shortcuts.dialogOpen; onActivated: shortcuts.toggleLibrary() }
+    Shortcut { sequence: "Ctrl+O"; enabled: shortcuts.canImport; onActivated: shortcuts.importPhotos() }
+    Shortcut { sequence: "Ctrl+S"; enabled: shortcuts.canEdit && !backend.busy && !shortcuts.cropping; onActivated: shortcuts.exportPhoto() }
+    Shortcut { sequence: "Space"; autoRepeat: false; enabled: shortcuts.canEdit && !shortcuts.cropping && !shortcuts.dialogOpen; onActivated: shortcuts.toggleOriginal() }
+    Shortcut { sequence: "Ctrl+Z"; enabled: shortcuts.canEdit && backend.canUndo && !shortcuts.cropping; onActivated: backend.undo() }
+    Shortcut { sequence: "Ctrl+Shift+Z"; enabled: shortcuts.canEdit && backend.canRedo && !shortcuts.cropping; onActivated: backend.redo() }
+    Shortcut { sequence: "Ctrl+R"; enabled: shortcuts.canEdit && !shortcuts.cropping; onActivated: shortcuts.rotatePhoto(true) }
+    Shortcut { sequence: "Ctrl+Shift+R"; enabled: shortcuts.canEdit && !shortcuts.cropping; onActivated: shortcuts.rotatePhoto(false) }
+    Shortcut { sequence: "C"; enabled: shortcuts.canEdit && !backend.busy && !shortcuts.cropping && !shortcuts.dialogOpen; onActivated: shortcuts.startCrop() }
+    Shortcut { sequences: ["Return", "Enter"]; enabled: shortcuts.cropping && !shortcuts.dialogOpen; onActivated: shortcuts.applyCrop() }
+    Shortcut { sequence: "Escape"; enabled: shortcuts.cropping && !shortcuts.dialogOpen; onActivated: shortcuts.cancelCrop() }
+    Shortcut { sequence: "Escape"; enabled: (shortcuts.showLibrary || shortcuts.openedFromLibrary) && !shortcuts.editingSearch && shortcuts.canSwitchView && !shortcuts.dialogOpen; onActivated: shortcuts.toggleLibrary() }
+    Shortcut { sequence: "E"; autoRepeat: false; enabled: !shortcuts.showLibrary && !shortcuts.dialogOpen; onActivated: shortcuts.switchAdjustmentTab() }
+    Shortcut { sequence: "?"; enabled: !shortcuts.albumDialogOpen && !shortcuts.editingSearch; onActivated: shortcuts.showHelp() }
+    Shortcut { sequence: "Q"; enabled: !shortcuts.albumDialogOpen && !shortcuts.editingSearch; onActivated: shortcuts.quit() }
+}
