@@ -73,6 +73,10 @@ The library controls start from merged main at `64073d1`. Filename search and mi
 
 The last slice starts from merged main at `73edbcc`. The approved v6 migration preserves manual albums and adds persistent stacks and typed smart collection rules. Stacks group marked photos in unfiltered All Photos under Library order. Other views show matching photos individually. Smart collections watch live filename and culling metadata. Stack membership and rules survive restart and catalog restore. All 49 offscreen checks and the two relevant Wayland window flows passed. A fresh review found that marking photos out of library order made a later photo the cover; the fix sorts stack members by library order and the test marks in reverse. The v6 migration and the move of keyword rules to #9 were approved on [issue #8](https://github.com/Jertoc/photolab/issues/8#issuecomment-7587376018). PR #65 merged at `0466c99` and closed #8.
 
+## Issue #9 metadata, keywords, and sidecars
+
+Progress on the approved 7-slice plan: slice 1, the Exiv2 dependency, merged as [PR #103](https://github.com/Jertoc/photolab/pull/103) at `63748e6`. Slice 2, on `feature/9-read-source-metadata`, adds `readSourceMetadata` (capture time with a UTC offset that is never guessed, camera, lens, exposure, and GPS), test photos stamped by Exiv2 at test time, and a `metadata` object in `photolab check`, with the location only behind `--include-location`. Exiv2 isn't installed on the development machine, so slice 2's tests ran only in CI. Slice 3, the v7 schema, is next.
+
 ## December 10, 2026 review fixes
 
 A code review of `73edbcc` and PR #65 produced the findings below. Each fix has an issue, a regression test, and a fresh review recorded on its PR.

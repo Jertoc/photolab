@@ -1,6 +1,6 @@
 Photo Lab 0.1.0
 photolab open [PHOTO...]
-photolab check INPUT [--json]
+photolab check INPUT [--include-location] [--json]
 photolab export INPUT OUTPUT [--exposure EV] [--contrast N] [--highlights N]
     [--shadows N] [--saturation N] [--warmth N] [--rotate DEGREES]
     [--crop X,Y,WIDTH,HEIGHT] [--texture N] [--clarity N] [--dehaze N]
@@ -14,3 +14,5 @@ unless --overwrite is given, and never replaces INPUT. Exposure is -3 to 3 EV, o
 adjustments are -100 to 100 (grain and glow are 0 to 100).
 Rotation is 0, 90, 180, or 270 degrees.
 Crop uses zero-based pixel coordinates after rotation.
+Check reports the photo's capture metadata; it includes the GPS location only
+with --include-location.

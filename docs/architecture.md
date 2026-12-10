@@ -7,7 +7,7 @@ Photo Lab builds a single executable. Its CMake libraries separate the editor, t
 | `src/app/` | Desktop startup, command-line parsing, and the bundled agent skill |
 | `src/editor/` | Photo state, editing, catalog, import, and offline originals, split into focused parts behind `Backend` (see [Editor parts](#editor-parts)). Storage helpers: the SQLite catalog with backup and recovery (`catalog`), copy-import file handling (`importcopy`), the offline preview cache (`offlinepreview`), fingerprint stamps (`fingerprintcache`), shared original-file checks (`originalcheck`), and the library filter model (`photolistmodel`) |
 | `src/imaging/` | Adjustment settings, image decoding and saving, tone and geometry, and effects |
-| `src/metadata/` | EXIF, IPTC, and XMP through Exiv2 (`metadata`). Exiv2 is linked privately and its headers stay inside this library; the interface uses Qt types only |
+| `src/metadata/` | EXIF, IPTC, and XMP through Exiv2 (`metadata`). Exiv2 is linked privately and its headers stay inside this library; the interface uses Qt types only. `readSourceMetadata` returns a file's read-only `SourceMetadata`: capture time, camera, lens, exposure, and GPS (see [Source metadata](#source-metadata)) |
 | `src/platform/` | Native file picker, live Hyprland and Omarchy theme updates, and language selection |
 | `src/ui/` | Qt Quick layout (`Main.qml` composes the window and holds window-level state; `EditorToolbar.qml`, `PhotoView.qml` with `SourceBanner.qml`, `AdjustmentPanel.qml`, `Filmstrip.qml`, `CatalogErrors.qml`, and `OperationStatus.qml` make up the editor; `WindowShortcuts.qml` holds the shortcuts; the `*Dialog.qml` files build on `AppDialog.qml`, and controls use `ActionButton.qml`; `LibraryGrid.qml` for the library, `PhotoReview.qml` for compare and survey, `CropOverlay.qml`), keyboard shortcuts, the preview image provider, and translation catalogs |
 | `tests/` | Offscreen Qt tests, one executable per area (`build/photolab_catalog_tests backsUpAndRestoresTheCatalog` runs one test), shared helpers, and image fixtures |
@@ -34,6 +34,17 @@ The editor defines the file picker interface. The desktop entry point supplies t
 Dependencies point one way. `CatalogSession`, `ThumbnailCache`, and `CollectionsController` use `PhotoLibrary`, the latter two through injected callbacks for anything else. `ImportController` uses the library and session. `OfflineOriginals` uses the library, session, and thumbnails. `EditSession` uses the library, session, and originals. A part never reaches back into `Backend`; it reports through signals or injected callbacks.
 
 `tests/backend_signal_tests.cpp` records the order of every `Backend` signal through a long scripted session and compares it with `tests/fixtures/backend_signals.txt`. QML reacts to that order, so the fixture is a behavior contract: when a change alters a line, fix the code, unless the new order is intended and reviewed. New scenario steps are generated from the code before a change, with `PHOTOLAB_UPDATE_SIGNAL_FIXTURE=1`.
+
+## Source metadata
+
+`readSourceMetadata(path)` opens its own Exiv2 image on each call, so workers may read files in parallel. It never throws: a file Exiv2 can't open returns `readOk = false` with an `error`, and a missing or malformed field (an impossible date, a zero denominator, an unexpected type) is left empty instead of failing the read.
+
+- **Capture time** is the local wall clock from `DateTimeOriginal`, plus `SubSecTimeOriginal` as fractional seconds. Without an EXIF date, the first XMP date (`exif:DateTimeOriginal`, `photoshop:DateCreated`, `xmp:CreateDate`) is used.
+- **UTC offset** comes from `OffsetTimeOriginal`, or else from an XMP date with an explicit offset that names the same second. Otherwise it is unset; it is never guessed from the reader's time zone.
+- **Camera and exposure** use the standard EXIF tags: make, model, `LensModel` (or the maker note's lens name), focal length, f-number, exposure time, and ISO.
+- **GPS** converts degrees, minutes, and seconds with their N/S/E/W references to signed decimal degrees. Latitude and longitude are set only as a valid pair.
+
+Tests generate their photos with `tests/metadata_fixtures`, which writes a small JPEG or PNG and stamps it with Exiv2, so no binary metadata fixtures are committed. `photolab check` prints this metadata, and adds the location only with `--include-location`.
 
 ## How an edit reaches the screen and export
 
