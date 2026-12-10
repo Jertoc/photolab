@@ -2758,35 +2758,39 @@ private slots:
     }
 
     void otherAppsXmlBesideAPhotoIsUnreadableAndNeverReplaced() {
-        // Well-formed XML that isn't XMP, such as another app's settings saved under the sidecar's name:
-        // import reports it unreadable and records no stamp, and write and overwrite refuse it, leaving
-        // it byte for byte as it was.
+        // Well-formed XML that isn't XMP, such as another app's settings saved under the sidecar's name,
+        // and XMP that Exiv2 would decode only in part: import reports each unreadable and records no
+        // stamp, and write and overwrite refuse it, leaving it byte for byte as it was.
         SidecarFixture f;
         QVERIFY(f.start());
-        const QList<QByteArray> others{
+        QList<QByteArray> others{
             "<?xml version=\"1.0\"?><foo>bar</foo>",
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?><settings><preset name=\"x\">important</preset></settings>",
             "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><settings>important</settings></x:xmpmeta>",
         };
+        for (const auto &sidecar : unmergeableSidecars())
+            others << sidecar.bytes;
+        const auto name = [](int i, const QString &suffix) { return QString("IMG_%1.").arg(i + 1, 4, 10, QChar('0')) + suffix; };
         QStringList paths;
         for (int i = 0; i < others.size(); ++i) {
-            paths << f.photo(QString("IMG_000%1.png").arg(i + 1));
-            QVERIFY(SidecarFixture::writeBytes(f.shoot(QString("IMG_000%1.xmp").arg(i + 1)), others[i]));
+            paths << f.photo(name(i, "png"));
+            QVERIFY(SidecarFixture::writeBytes(f.shoot(name(i, "xmp")), others[i]));
         }
         const auto before = folderSnapshot(f.shoot());
         QVERIFY(f.importPaths(paths));
-        QCOMPARE(f.notes, QStringList{"unreadable 3 differing 0"});
+        QCOMPARE(f.notes, QStringList{QString("unreadable %1 differing 0").arg(others.size())});
         for (int i = 0; i < others.size(); ++i) {
-            const QString name = QString("IMG_000%1.png").arg(i + 1);
-            QCOMPARE(f.shown(name).value("sidecar").toString(), QString("unreadable"));
-            QCOMPARE(f.library.photo(f.row(name)).metadata, PhotoMetadata{});
-            QCOMPARE(f.metadata.setField("title", "Photo Lab", f.key(name)), QString());
-            QCOMPARE(f.metadata.writeSidecar(f.key(name)), QString("malformed"));
-            QCOMPARE(f.metadata.overwriteSidecar(f.key(name)), QString("malformed"));
+            const QString photo = name(i, "png");
+            QVERIFY2(f.shown(photo).value("sidecar").toString() == "unreadable", others[i].constData());
+            QCOMPARE(f.library.photo(f.row(photo)).metadata, PhotoMetadata{});
+            QCOMPARE(f.metadata.setField("title", "Photo Lab", f.key(photo)), QString());
+            QCOMPARE(f.metadata.writeSidecar(f.key(photo)), QString("malformed"));
+            QCOMPARE(f.metadata.overwriteSidecar(f.key(photo)), QString("malformed"));
             // Even with its hash recorded, as if it had once been read.
-            f.library.photo(f.row(name)).metadata.sidecarSha256 = sha256Of(f.shoot(QString("IMG_000%1.xmp").arg(i + 1)));
-            QCOMPARE(f.metadata.writeSidecar(f.key(name)), QString("malformed"));
-            QCOMPARE(f.metadata.loadSidecar(f.key(name)), QString("unreadable"));
+            f.library.photo(f.row(photo)).metadata.sidecarSha256 = sha256Of(f.shoot(name(i, "xmp")));
+            QCOMPARE(f.metadata.writeSidecar(f.key(photo)), QString("malformed"));
+            QCOMPARE(f.metadata.overwriteSidecar(f.key(photo)), QString("malformed"));
+            QCOMPARE(f.metadata.loadSidecar(f.key(photo)), QString("unreadable"));
         }
         QVERIFY(f.settle());
         QCOMPARE(folderSnapshot(f.shoot()), before);

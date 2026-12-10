@@ -94,8 +94,18 @@ Slice 7 is split in two PRs for review. Slice 7a, on `feature/9-sidecar-write` f
 - `syncFolder` errors are ignored.
 - A creator name containing "; " is split into two names on write.
 - A rewrite drops the file's XML comments, its `xpacket` wrapper, and `x:xmptk`.
+- Several `rdf:about` subjects are merged into one.
+- An `rdf:resource` value is written back as a literal.
+- The merged output can grow past the 8 MiB read limit.
+- The `foo.jpg.jpg` file and darktable's `foo.jpg.xmp` name can collide.
 
 The re-review of head `9fc880f` asked for three more changes, made in a further commit. Well-formed XML that isn't shaped like XMP, which Exiv2 decodes as empty XMP without an error, is now refused by `readSidecar` and `mergeSidecar`: import reports it unreadable, and write and overwrite refuse it as malformed and leave it unchanged. Running as root, a sidecar with no write bits is refused. A replacement keeps only the `0777` permission bits.
+
+The third review, of head `0675fc0`, found more XMP that Exiv2 decodes only in part. These shapes passed the check: the RDF namespace under another prefix or as the default namespace, and content beside `rdf:RDF` in `x:xmpmeta` (custom elements, a second `rdf:RDF`, a loose `rdf:Description`, an `x:extra` sibling, a processing instruction). The fix has two parts:
+- **Stricter shape check.** It now walks the whole document and requires the literal `rdf` prefix.
+- **Loss guard.** A general backstop compares every text and attribute value of the original with Exiv2's unchanged re-encoding, and refuses the file if any is missing.
+
+Shared fixtures in `tests/metadata_fixtures` list every shape, including one only the guard catches (an `rdf:datatype` qualifier). Metadata and editor tests show each is unreadable on import, refused for write and overwrite, and left byte for byte unchanged. The overwrite confirmation now says "any capture time override" instead of "capture time".
 
 **Open question:** removing a keyword rewrites `dc:subject` but leaves `lr:hierarchicalSubject` as it was, so Lightroom may bring the keyword back from the hierarchy. **Next:** slice 7b, embedding metadata on export ("Include metadata" on by default, Orientation 1, GPS only with "Include location"), after 7a merges.
 

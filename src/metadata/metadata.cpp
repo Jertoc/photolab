@@ -357,42 +357,143 @@ bool isKeyword(const QString &name) {
     return std::none_of(name.cbegin(), name.cend(), [](QChar c) { return c.category() == QChar::Other_Control; });
 }
 
-// Whether bytes are shaped like an XMP packet: past the prolog (the XML declaration, processing
-// instructions such as xpacket, comments, and whitespace), the document element is rdf:RDF, or
-// x:xmpmeta whose first element is rdf:RDF. Exiv2 decodes other well-formed XML, such as an app's
-// settings file, as empty XMP without an error, which would let a write replace that file. A DTD is
-// refused, so no entity is ever declared. Only the start is read; Exiv2 parses the whole packet.
+const QString &rdfNamespace() {
+    static const QString uri = QStringLiteral("http://www.w3.org/1999/02/22-rdf-syntax-ns#");
+    return uri;
+}
+
+const QString &metaNamespace() {
+    static const QString uri = QStringLiteral("adobe:ns:meta/");
+    return uri;
+}
+
+// Whether the whole of bytes is laid out as an XMP packet that Exiv2 decodes completely. Exiv2
+// decodes other XML without an error but drops what it doesn't expect, which a write would then lose:
+// it reads a document as empty unless the RDF namespace uses the prefix "rdf", and it ignores
+// anything in x:xmpmeta besides its first rdf:RDF. So:
+// - Before and after the document element there are only the XML declaration, processing
+//   instructions such as xpacket, comments, and whitespace. A DTD is refused, so no entity is ever
+//   declared.
+// - The document element is x:xmpmeta (namespace adobe:ns:meta/, any prefix) holding exactly one
+//   rdf:RDF and only whitespace and comments besides, or rdf:RDF itself.
+// - Every element and attribute in the RDF namespace is written with the prefix "rdf".
+// - No processing instruction appears inside the document element.
+// What rdf:RDF holds is checked by keepsEveryValue once Exiv2 has decoded it.
 bool isXmpDocument(const QByteArray &bytes) {
-    static const QString rdf = QStringLiteral("http://www.w3.org/1999/02/22-rdf-syntax-ns#");
-    static const QString meta = QStringLiteral("adobe:ns:meta/");
     QXmlStreamReader xml(bytes);
-    // The next element at this level, skipping what may come before it; false at anything else.
-    const auto nextElement = [&xml] {
-        while (!xml.atEnd()) {
-            switch (xml.readNext()) {
-            case QXmlStreamReader::StartDocument:
-            case QXmlStreamReader::Comment:
-            case QXmlStreamReader::ProcessingInstruction:
-                continue;
-            case QXmlStreamReader::Characters:
-                if (xml.isWhitespace())
-                    continue;
+    bool metaRoot = false;
+    bool rdfSeen = false;
+    bool rootSeen = false;
+    int depth = 0;
+    while (!xml.atEnd()) {
+        switch (xml.readNext()) {
+        case QXmlStreamReader::StartDocument:
+        case QXmlStreamReader::EndDocument:
+        case QXmlStreamReader::Comment:
+            continue;
+        case QXmlStreamReader::ProcessingInstruction:
+            if (depth > 0)
                 return false;
-            case QXmlStreamReader::StartElement:
-                return true;
-            default:
+            continue;
+        case QXmlStreamReader::Characters:
+            // Text outside the root, or beside rdf:RDF in x:xmpmeta, isn't XMP.
+            if ((depth == 0 || (metaRoot && depth == 1)) && !xml.isWhitespace())
                 return false;
+            continue;
+        case QXmlStreamReader::StartElement: {
+            if (xml.namespaceUri() == rdfNamespace() && xml.prefix() != QLatin1String("rdf"))
+                return false;
+            for (const auto &attribute : xml.attributes()) {
+                if (attribute.namespaceUri() == rdfNamespace() && attribute.prefix() != QLatin1String("rdf"))
+                    return false;
+            }
+            const bool isRdf = xml.namespaceUri() == rdfNamespace() && xml.name() == QLatin1String("RDF");
+            if (depth == 0) {
+                if (rootSeen)
+                    return false;
+                rootSeen = true;
+                if (xml.namespaceUri() == metaNamespace() && xml.name() == QLatin1String("xmpmeta"))
+                    metaRoot = true;
+                else if (isRdf)
+                    rdfSeen = true;
+                else
+                    return false;
+            } else if (metaRoot && depth == 1) {
+                if (!isRdf || rdfSeen)
+                    return false;
+                rdfSeen = true;
+            }
+            ++depth;
+            continue;
+        }
+        case QXmlStreamReader::EndElement:
+            --depth;
+            continue;
+        default:
+            // A DTD, an entity reference, or an error.
+            return false;
+        }
+    }
+    return !xml.hasError() && rdfSeen && depth == 0;
+}
+
+// Every non-blank text node and attribute value of an XML document, trimmed, with how often each
+// appears. With skipSyntax, attributes that only shape the document are left out: namespace
+// declarations (never reported as attributes), rdf:about, rdf:parseType, rdf:ID, and rdf:nodeID,
+// and x:xmptk, which Exiv2 replaces with its own.
+QHash<QString, int> documentValues(const QByteArray &bytes, bool skipSyntax) {
+    QHash<QString, int> values;
+    QXmlStreamReader xml(bytes);
+    while (!xml.atEnd()) {
+        const auto token = xml.readNext();
+        if (token == QXmlStreamReader::Characters) {
+            const QString text = xml.text().toString().trimmed();
+            if (!text.isEmpty())
+                ++values[text];
+        } else if (token == QXmlStreamReader::StartElement) {
+            for (const auto &attribute : xml.attributes()) {
+                if (skipSyntax) {
+                    if (attribute.namespaceUri() == metaNamespace())
+                        continue;
+                    if (attribute.namespaceUri() == rdfNamespace() &&
+                        (attribute.name() == QLatin1String("about") || attribute.name() == QLatin1String("parseType") ||
+                         attribute.name() == QLatin1String("ID") || attribute.name() == QLatin1String("nodeID")))
+                        continue;
+                }
+                const QString value = attribute.value().toString().trimmed();
+                if (!value.isEmpty())
+                    ++values[value];
             }
         }
+    }
+    return values;
+}
+
+// The guard against shapes nobody thought of: whether every value of the original document is
+// still there, as often, once Exiv2 has decoded it and encoded it again unchanged. A value Exiv2
+// dropped would be lost by a write, so such a file is never merged. A false refusal is acceptable;
+// a false pass isn't.
+bool keepsEveryValue(const QByteArray &original, const Exiv2::XmpData &xmp) {
+    std::string packet;
+    if (Exiv2::XmpParser::encode(packet, xmp, Exiv2::XmpParser::omitPacketWrapper | Exiv2::XmpParser::useCompactFormat) != 0)
         return false;
-    };
-    if (!nextElement())
-        return false;
-    if (xml.namespaceUri() == rdf && xml.name() == QLatin1String("RDF"))
-        return true;
-    if (xml.namespaceUri() != meta || xml.name() != QLatin1String("xmpmeta") || !nextElement())
-        return false;
-    return xml.namespaceUri() == rdf && xml.name() == QLatin1String("RDF");
+    const QHash<QString, int> kept = documentValues(QByteArray::fromStdString(packet), false);
+    const QHash<QString, int> values = documentValues(original, true);
+    for (auto it = values.cbegin(); it != values.cend(); ++it) {
+        if (kept.value(it.key()) < it.value())
+            return false;
+    }
+    return true;
+}
+
+// Decodes bytes into xmp when Photo Lab can merge into them without losing anything. Returns an
+// empty string, or why not.
+QString decodeSidecar(const QByteArray &bytes, Exiv2::XmpData &xmp) {
+    if (bytes.trimmed().isEmpty() || !isXmpDocument(bytes) || Exiv2::XmpParser::decode(xmp, bytes.toStdString()) != 0)
+        return QStringLiteral("The sidecar is not well-formed XMP.");
+    if (!keepsEveryValue(bytes, xmp))
+        return QStringLiteral("The sidecar holds content Photo Lab can't keep, so it can't be merged safely.");
+    return {};
 }
 
 void readSidecarFields(const Exiv2::XmpData &xmp, SidecarRead &result) {
@@ -582,9 +683,10 @@ SidecarRead readSidecar(const QString &path, QByteArray *bytesRead) {
     try {
         ensureExiv2Initialized();
         Exiv2::XmpData xmp;
-        if (bytes.trimmed().isEmpty() || !isXmpDocument(bytes) || Exiv2::XmpParser::decode(xmp, bytes.toStdString()) != 0) {
-            result.error = QStringLiteral("The sidecar is not well-formed XMP.");
-        } else {
+        // A sidecar Photo Lab couldn't merge into without loss isn't read either, so import never
+        // records its stamp and a write never replaces it.
+        result.error = decodeSidecar(bytes, xmp);
+        if (result.error.isEmpty()) {
             result.readOk = true;
             readSidecarFields(xmp, result);
         }
@@ -706,10 +808,10 @@ SidecarMerge mergeSidecar(const QByteArray &existing, const SidecarFields &field
     try {
         ensureExiv2Initialized();
         Exiv2::XmpData xmp;
-        if (!existing.isEmpty() &&
-            (existing.trimmed().isEmpty() || !isXmpDocument(existing) || Exiv2::XmpParser::decode(xmp, existing.toStdString()) != 0)) {
-            result.error = QStringLiteral("The sidecar is not well-formed XMP.");
-            return result;
+        if (!existing.isEmpty()) {
+            result.error = decodeSidecar(existing, xmp);
+            if (!result.error.isEmpty())
+                return result;
         }
         mergeFields(xmp, fields);
         std::string packet;

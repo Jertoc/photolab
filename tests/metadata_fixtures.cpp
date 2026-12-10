@@ -71,6 +71,42 @@ QString writeSidecar(const QString &path, const QList<MetadataValue> &values) {
     return {};
 }
 
+QList<UnmergeableSidecar> unmergeableSidecars() {
+    const QString malformed = "The sidecar is not well-formed XMP.";
+    const QString lossy = "The sidecar holds content Photo Lab can't keep, so it can't be merged safely.";
+    const QByteArray rdf = "xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"";
+    const QByteArray meta = "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\">";
+    const QByteArray block = "<rdf:RDF " + rdf + "><rdf:Description rdf:about=\"\" xmlns:f=\"http://f/\">"
+                             "<f:a>KEPT</f:a></rdf:Description></rdf:RDF>";
+    return {
+        // The RDF namespace under another prefix, or as the default namespace.
+        {meta + "<r:RDF xmlns:r=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"><r:Description r:about=\"\" "
+                "xmlns:f=\"http://f/\"><f:a>PREFIX</f:a></r:Description></r:RDF></x:xmpmeta>", malformed},
+        {"<r:RDF xmlns:r=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"><r:Description r:about=\"\" "
+         "xmlns:f=\"http://f/\"><f:a>PREFIX</f:a></r:Description></r:RDF>", malformed},
+        {"<RDF xmlns=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"><Description xmlns:f=\"http://f/\">"
+         "<f:a>DEFAULT</f:a></Description></RDF>", malformed},
+        // An rdf:about attribute under another prefix, on an otherwise ordinary packet.
+        {meta + "<rdf:RDF " + rdf + " xmlns:r=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">"
+                "<rdf:Description r:about=\"\" xmlns:f=\"http://f/\"><f:a>ATTRIBUTE</f:a></rdf:Description>"
+                "</rdf:RDF></x:xmpmeta>", malformed},
+        // Content beside rdf:RDF in x:xmpmeta, which Exiv2 ignores.
+        {meta + block + "<custom><preset>IMPORTANT</preset></custom></x:xmpmeta>", malformed},
+        {meta + block + "<rdf:RDF " + rdf + "><rdf:Description rdf:about=\"\" xmlns:f=\"http://f/\">"
+                "<f:b>SECOND</f:b></rdf:Description></rdf:RDF></x:xmpmeta>", malformed},
+        {meta + block + "<rdf:Description " + rdf + " rdf:about=\"\" xmlns:f=\"http://f/\"><f:b>LOOSE</f:b>"
+                "</rdf:Description></x:xmpmeta>", malformed},
+        {meta + block + "<x:extra>EXTRA</x:extra></x:xmpmeta>", malformed},
+        {meta + "<?app keep this?>" + block + "</x:xmpmeta>", malformed},
+        // Text beside the root.
+        {meta + block + "</x:xmpmeta>trailing", malformed},
+        // Only the loss guard notices: Exiv2 drops an rdf:datatype qualifier without an error.
+        {meta + "<rdf:RDF " + rdf + "><rdf:Description rdf:about=\"\" xmlns:f=\"http://f/\">"
+                "<f:a rdf:datatype=\"http://www.w3.org/2001/XMLSchema#int\">5</f:a></rdf:Description></rdf:RDF>"
+                "</x:xmpmeta>", lossy},
+    };
+}
+
 QList<MetadataValue> completeMetadata() {
     return {
         {"Exif.Image.Make", "Photo Lab Test"},
