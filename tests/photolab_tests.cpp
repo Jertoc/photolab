@@ -481,6 +481,52 @@ private slots:
         QCOMPARE(files.size(), 4);
     }
 
+    void reservesPathsOfOfflineCatalogCopies() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QVERIFY(QDir(dir.path()).mkdir("copies"));
+        const auto destination = dir.filePath("copies");
+        const auto catalog = dir.filePath("catalog.sqlite3");
+        const auto source = dir.filePath("photo.bmp");
+        const auto offline = QDir(destination).filePath("photo.bmp");
+        const auto replacement = QDir(destination).filePath("photo (2).bmp");
+        QImage image(24, 18, QImage::Format_RGB32);
+        image.fill(Qt::cyan);
+        QVERIFY(image.save(source));
+        {
+            Backend backend;
+            backend.openCatalog(catalog);
+            QTRY_VERIFY(!backend.busy());
+            backend.importCopies({QUrl::fromLocalFile(source)}, destination);
+            QTRY_VERIFY(!backend.busy() && !backend.catalogSaving());
+            QCOMPARE(backend.photoModel()->rowForPath(offline), 0);
+        }
+
+        QVERIFY(QFile::remove(offline));
+        image.fill(Qt::magenta);
+        QVERIFY(image.save(source));
+        {
+            Backend backend;
+            backend.openCatalog(catalog);
+            QTRY_VERIFY(backend.sourceMissing() && !backend.busy());
+            backend.importCopies({QUrl::fromLocalFile(source)}, destination);
+            QTRY_VERIFY(!backend.busy() && !backend.catalogSaving());
+            QVERIFY(backend.catalogSaveError().isEmpty());
+            QVERIFY(!QFileInfo::exists(offline));
+            QCOMPARE(QImage(replacement).pixelColor(0, 0), QColor(Qt::magenta));
+            QCOMPARE(backend.photoModel()->rowForPath(offline), 0);
+            QCOMPARE(backend.photoModel()->rowForPath(replacement), 1);
+        }
+
+        Backend reopened;
+        reopened.openCatalog(catalog);
+        QTRY_VERIFY(reopened.sourceReady() && !reopened.busy());
+        QCOMPARE(reopened.photoModel()->rowCount(), 2);
+        QCOMPARE(reopened.photoModel()->rowForPath(offline), 0);
+        QCOMPARE(reopened.photoModel()->rowForPath(replacement), 1);
+        QCOMPARE(reopened.originalPreview().pixelColor(0, 0), QColor(Qt::magenta));
+    }
+
     void discardsInterruptedStagingFiles() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
@@ -500,7 +546,7 @@ private slots:
         // The third check is after the first chunk was written.
         int checks = 0;
         const auto cancel = [&] { return ++checks >= 3; };
-        QVERIFY(copyImportFile(info, destination, cancel).isEmpty());
+        QVERIFY(copyImportFile(info, destination, {}, cancel).isEmpty());
         QVERIFY(checks >= 3);
         QVERIFY(QDir(destination).entryList(QDir::Files | QDir::Hidden).isEmpty());
 
@@ -510,7 +556,7 @@ private slots:
                 disconnected = QFile::rename(path, moved);
             return false;
         };
-        QVERIFY(copyImportFile(info, destination, disconnect).isEmpty());
+        QVERIFY(copyImportFile(info, destination, {}, disconnect).isEmpty());
         QVERIFY(disconnected);
         QVERIFY(QDir(destination).entryList(QDir::Files | QDir::Hidden).isEmpty());
         QFile preserved(moved);

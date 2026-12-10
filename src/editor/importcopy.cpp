@@ -35,7 +35,7 @@ QByteArray hashImportFile(QIODevice &file, const std::function<bool()> &cancelle
 }
 
 QString copyImportFile(const QFileInfo &source, const QString &destination,
-                       const std::function<bool()> &cancelled) {
+                       const QSet<QString> &reservedPaths, const std::function<bool()> &cancelled) {
     if (cancelled() || !sameFileVersion(source, QFileInfo(source.filePath())))
         return {};
     if (source.absolutePath() == destination)
@@ -72,14 +72,17 @@ QString copyImportFile(const QFileInfo &source, const QString &destination,
     for (quint64 suffix = 2; !cancelled(); ++suffix) {
         if (!sameFileVersion(source, QFileInfo(source.filePath())))
             return {};
-        const QByteArray target = QFile::encodeName(path);
-        // Publish atomically without overwriting another file, even on a name race.
-        if (::renameat2(AT_FDCWD, stagedPath.constData(), AT_FDCWD, target.constData(), RENAME_NOREPLACE) == 0) {
-            staged.setAutoRemove(false);
-            return path;
+        // Missing originals still occupy their catalog paths.
+        if (!reservedPaths.contains(path)) {
+            const QByteArray target = QFile::encodeName(path);
+            // Publish atomically without overwriting another file, even on a name race.
+            if (::renameat2(AT_FDCWD, stagedPath.constData(), AT_FDCWD, target.constData(), RENAME_NOREPLACE) == 0) {
+                staged.setAutoRemove(false);
+                return path;
+            }
+            if (errno != EEXIST)
+                return {};
         }
-        if (errno != EEXIST)
-            return {};
         path = folder.filePath(source.completeBaseName() + QString(" (%1)").arg(suffix) + extension);
     }
     return {};
