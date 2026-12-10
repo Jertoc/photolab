@@ -13,6 +13,7 @@ find_package(Qt6 REQUIRED COMPONENTS Core Concurrent Gui Network Qml Quick Quick
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(LibRaw REQUIRED IMPORTED_TARGET libraw)
 pkg_check_modules(LibAvif REQUIRED IMPORTED_TARGET libavif>=1.3)
+pkg_check_modules(Exiv2 REQUIRED IMPORTED_TARGET exiv2>=0.28)
 
 add_compile_options(-Wall -Wextra)
 
@@ -22,6 +23,11 @@ add_library(photolab_imaging STATIC
   src/imaging/photo_io.cpp)
 target_include_directories(photolab_imaging PUBLIC src)
 target_link_libraries(photolab_imaging PUBLIC Qt6::Gui PRIVATE PkgConfig::LibRaw PkgConfig::LibAvif)
+
+# Exiv2 stays private: the metadata interface uses Qt types only.
+add_library(photolab_metadata STATIC src/metadata/metadata.cpp)
+target_include_directories(photolab_metadata PUBLIC src)
+target_link_libraries(photolab_metadata PUBLIC Qt6::Core PRIVATE PkgConfig::Exiv2)
 
 add_library(photolab_editor STATIC
   src/editor/backend.cpp
@@ -40,7 +46,7 @@ add_library(photolab_editor STATIC
   src/editor/catalog.cpp
   src/editor/filepicker.h)
 target_include_directories(photolab_editor PUBLIC src)
-target_link_libraries(photolab_editor PUBLIC photolab_imaging PRIVATE Qt6::Concurrent Qt6::Sql)
+target_link_libraries(photolab_editor PUBLIC photolab_imaging photolab_metadata PRIVATE Qt6::Concurrent Qt6::Sql)
 
 add_library(photolab_platform STATIC
   src/platform/portalfilepicker.cpp
@@ -77,6 +83,11 @@ foreach(area imaging catalog editor backend_signal cli ui)
   add_test(NAME ${name} COMMAND ${name})
   set_tests_properties(${name} PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)
 endforeach()
+# The metadata library needs neither the editor nor the UI.
+add_executable(photolab_metadata_tests tests/metadata_tests.cpp)
+target_link_libraries(photolab_metadata_tests PRIVATE photolab_metadata Qt6::Concurrent Qt6::Test)
+add_test(NAME photolab_metadata_tests COMMAND photolab_metadata_tests)
+set_tests_properties(photolab_metadata_tests PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)
 
 # bin/deploy-local's guard against installing an older build.
 find_package(Python3 REQUIRED COMPONENTS Interpreter)

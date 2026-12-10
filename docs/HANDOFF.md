@@ -136,7 +136,7 @@ In one headless run per version using the same 80 synthetic JPEGs at 12–24 MP,
 | Editor and storage | [`src/editor/`](../src/editor/backend.cpp) owns photo state, asynchronous tasks, undo, catalog and recovery. |
 | Imaging | [`src/imaging/`](../src/imaging/develop.cpp) contains decoding, the shared tone/rotation → crop → effects pipeline, and file writing. |
 | UI and Linux | [`src/ui/`](../src/ui/Main.qml) is Qt Quick/QML with Material controls and JSON translations. [`src/platform/`](../src/platform/portalfilepicker.cpp) handles the Linux file picker and Omarchy theme, language, and Hyprland integration. |
-| Build dependencies | C++17 compiler, CMake (declared minimum 3.21), pkgconf, Qt 6 including Qt Quick and Qt SQL/QSQLITE, LibRaw, and libavif 1.3 or newer. The native chooser uses XDG Desktop Portal. The [Arch CI workflow](../.github/workflows/test.yml) lists the packages used in CI. |
+| Build dependencies | C++17 compiler, CMake (declared minimum 3.21), pkgconf, Qt 6 including Qt Quick and Qt SQL/QSQLITE, LibRaw, libavif 1.3 or newer, and Exiv2 0.28 or newer. The native chooser uses XDG Desktop Portal. The [Arch CI workflow](../.github/workflows/test.yml) lists the packages used in CI. |
 
 ```sh
 bin/build
