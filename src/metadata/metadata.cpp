@@ -357,6 +357,12 @@ bool isKeyword(const QString &name) {
     return std::none_of(name.cbegin(), name.cend(), [](QChar c) { return c.category() == QChar::Other_Control; });
 }
 
+// The catalog's keyword key (keywordKey in the editor), so keywords compare as the catalog does:
+// trimmed, case folded, and in Unicode form C.
+QString keywordFold(const QString &keyword) {
+    return keyword.trimmed().normalized(QString::NormalizationForm_C).toCaseFolded().normalized(QString::NormalizationForm_C);
+}
+
 const QString &rdfNamespace() {
     static const QString uri = QStringLiteral("http://www.w3.org/1999/02/22-rdf-syntax-ns#");
     return uri;
@@ -437,62 +443,271 @@ bool isXmpDocument(const QByteArray &bytes) {
     return !xml.hasError() && rdfSeen && depth == 0;
 }
 
-// Every non-blank text node and attribute value of an XML document, trimmed, with how often each
-// appears. With skipSyntax, attributes that only shape the document are left out: namespace
-// declarations (never reported as attributes), rdf:about, rdf:parseType, rdf:ID, and rdf:nodeID,
-// and x:xmptk, which Exiv2 replaces with its own.
-QHash<QString, int> documentValues(const QByteArray &bytes, bool skipSyntax) {
-    QHash<QString, int> values;
-    QXmlStreamReader xml(bytes);
-    while (!xml.atEnd()) {
-        const auto token = xml.readNext();
-        if (token == QXmlStreamReader::Characters) {
-            const QString text = xml.text().toString().trimmed();
-            if (!text.isEmpty())
-                ++values[text];
-        } else if (token == QXmlStreamReader::StartElement) {
-            for (const auto &attribute : xml.attributes()) {
-                if (skipSyntax) {
-                    if (attribute.namespaceUri() == metaNamespace())
-                        continue;
-                    if (attribute.namespaceUri() == rdfNamespace() &&
-                        (attribute.name() == QLatin1String("about") || attribute.name() == QLatin1String("parseType") ||
-                         attribute.name() == QLatin1String("ID") || attribute.name() == QLatin1String("nodeID")))
-                        continue;
-                }
-                const QString value = attribute.value().toString().trimmed();
-                if (!value.isEmpty())
-                    ++values[value];
+// Serializes every sidecar decode and encode. Exiv2 keeps one process-wide namespace registry, and
+// decoding a file binds each prefix it uses to that file's URI, even over a built-in such as crs or
+// photoshop. The binding outlives the call, so a later encode of another file would write its
+// properties under the earlier file's URI. Each decode therefore starts from a cleared registry
+// (Exiv2::XmpProperties::unregisterNs) and holds this lock until its encode is done.
+std::mutex sidecarMutex;
+
+// The normalized statements of a sidecar's RDF, with how often each appears, for comparing a file
+// with Exiv2's encoding of it. Each entry is the path of enclosing properties (namespace URI and
+// local name, and for an array item the array kind and, in a Seq, its position), the property's own
+// namespace URI and local name, its xml:lang, and its trimmed text. Equivalent RDF forms give the
+// same entries: a property attribute and a property element, rdf:Description and
+// rdf:parseType="Resource" wrappers, and Bag and Alt items in any order. URIs are compared exactly.
+// supported is false for anything this model doesn't cover, which is then never merged:
+// rdf:nodeID, rdf:resource, rdf:datatype, other rdf:parseType values, typed nodes, and mixed content.
+struct RdfStatements {
+    bool supported = true;
+    QHash<QString, int> entries;
+    // The first property of each entry's path, or the property itself, by entry.
+    QHash<QString, QString> topProperty;
+};
+
+class RdfWalker {
+public:
+    explicit RdfWalker(const QByteArray &bytes) : m_xml(bytes) {}
+
+    RdfStatements walk() {
+        while (!m_xml.atEnd() && m_result.supported) {
+            if (m_xml.readNext() == QXmlStreamReader::StartElement) {
+                if (isRdf(QLatin1String("RDF")))
+                    rdf();
+            }
+        }
+        if (m_xml.hasError())
+            m_result.supported = false;
+        return m_result;
+    }
+
+private:
+    static QString nameOf(const QStringView uri, const QStringView local) {
+        return QLatin1Char('{') + uri.toString() + QLatin1Char('}') + local.toString();
+    }
+    bool isRdf(QLatin1String local) const {
+        return m_xml.namespaceUri() == rdfNamespace() && m_xml.name() == local;
+    }
+    void unsupported() { m_result.supported = false; }
+
+public:
+    static QString entryKey(const QStringList &path, const QString &name, const QString &lang, const QString &value) {
+        return path.join(QChar(0x1e)) + QChar(0x1f) + name + QChar(0x1f) + lang + QChar(0x1f) + value.trimmed();
+    }
+
+private:
+    void add(const QStringList &path, const QString &name, const QString &lang, const QString &value) {
+        const QString entry = entryKey(path, name, lang, value);
+        ++m_result.entries[entry];
+        m_result.topProperty.insert(entry, path.isEmpty() ? name : path.first());
+    }
+
+    // At rdf:RDF: its children are node elements.
+    void rdf() {
+        while (!m_xml.atEnd() && m_result.supported) {
+            switch (m_xml.readNext()) {
+            case QXmlStreamReader::StartElement:
+                if (isRdf(QLatin1String("Description")))
+                    node({});
+                else
+                    unsupported();
+                break;
+            case QXmlStreamReader::EndElement:
+                return;
+            case QXmlStreamReader::Characters:
+                if (!m_xml.isWhitespace())
+                    unsupported();
+                break;
+            default:
+                break;
             }
         }
     }
-    return values;
-}
 
-// The guard against shapes nobody thought of: whether every value of the original document is
-// still there, as often, once Exiv2 has decoded it and encoded it again unchanged. A value Exiv2
-// dropped would be lost by a write, so such a file is never merged. A false refusal is acceptable;
-// a false pass isn't.
-bool keepsEveryValue(const QByteArray &original, const Exiv2::XmpData &xmp) {
-    std::string packet;
-    if (Exiv2::XmpParser::encode(packet, xmp, Exiv2::XmpParser::omitPacketWrapper | Exiv2::XmpParser::useCompactFormat) != 0)
+    // Attributes of a node element, or of a property element standing for a struct: each one that
+    // isn't RDF syntax is a property of the node at path.
+    bool nodeAttributes(const QStringList &path, const QXmlStreamAttributes &attributes) {
+        bool any = false;
+        for (const auto &attribute : attributes) {
+            if (attribute.namespaceUri() == rdfNamespace()) {
+                // rdf:about and rdf:ID name the subject; nothing else is supported here.
+                if (attribute.name() != QLatin1String("about") && attribute.name() != QLatin1String("ID"))
+                    unsupported();
+                continue;
+            }
+            if (attribute.namespaceUri() == QLatin1String("http://www.w3.org/XML/1998/namespace")) {
+                unsupported();
+                continue;
+            }
+            add(path, nameOf(attribute.namespaceUri(), attribute.name()), {}, attribute.value().toString());
+            any = true;
+        }
+        return any;
+    }
+
+    // At a node element (rdf:Description) for the resource at path: its attributes and child
+    // elements are its properties.
+    void node(const QStringList &path) {
+        nodeAttributes(path, m_xml.attributes());
+        while (!m_xml.atEnd() && m_result.supported) {
+            switch (m_xml.readNext()) {
+            case QXmlStreamReader::StartElement:
+                property(path, nameOf(m_xml.namespaceUri(), m_xml.name()));
+                break;
+            case QXmlStreamReader::EndElement:
+                return;
+            case QXmlStreamReader::Characters:
+                if (!m_xml.isWhitespace())
+                    unsupported();
+                break;
+            default:
+                break;
+            }
+        }
+    }
+
+    // At a property element named name (or an rdf:li, named by its array position) of the resource
+    // at path.
+    void property(const QStringList &path, const QString &name) {
+        QString lang;
+        bool resource = false;
+        QXmlStreamAttributes fields;
+        for (const auto &attribute : m_xml.attributes()) {
+            if (attribute.namespaceUri() == rdfNamespace()) {
+                if (attribute.name() == QLatin1String("parseType") && attribute.value() == QLatin1String("Resource"))
+                    resource = true;
+                else if (attribute.name() != QLatin1String("ID"))
+                    unsupported();
+            } else if (attribute.namespaceUri() == QLatin1String("http://www.w3.org/XML/1998/namespace")) {
+                if (attribute.name() == QLatin1String("lang"))
+                    lang = attribute.value().toString();
+                else
+                    unsupported();
+            } else {
+                fields.append(attribute);
+            }
+        }
+        const QStringList inner = path + QStringList{name};
+        const bool hasFields = nodeAttributes(inner, fields);
+        QString text;
+        bool children = false;
+        while (!m_xml.atEnd() && m_result.supported) {
+            switch (m_xml.readNext()) {
+            case QXmlStreamReader::Characters:
+                text += m_xml.text();
+                break;
+            case QXmlStreamReader::StartElement:
+                children = true;
+                if (resource)
+                    property(inner, nameOf(m_xml.namespaceUri(), m_xml.name()));
+                else if (isRdf(QLatin1String("Description")))
+                    node(inner);
+                else if (isRdf(QLatin1String("Bag")) || isRdf(QLatin1String("Seq")) || isRdf(QLatin1String("Alt")))
+                    array(inner, m_xml.name().toString());
+                else
+                    unsupported();
+                break;
+            case QXmlStreamReader::EndElement:
+                if ((children || resource || hasFields) && !text.trimmed().isEmpty())
+                    unsupported();
+                else if ((children || resource || hasFields) && !lang.isEmpty())
+                    unsupported();
+                else if (!children && !resource && !hasFields)
+                    add(path, name, lang, text);
+                return;
+            default:
+                break;
+            }
+        }
+    }
+
+    // At rdf:Bag, rdf:Seq, or rdf:Alt: its rdf:li items. A Seq keeps each item's position; Bag and Alt
+    // items compare in any order.
+    void array(const QStringList &path, const QString &kind) {
+        int position = 0;
+        while (!m_xml.atEnd() && m_result.supported) {
+            switch (m_xml.readNext()) {
+            case QXmlStreamReader::StartElement:
+                if (!isRdf(QLatin1String("li"))) {
+                    unsupported();
+                    break;
+                }
+                ++position;
+                property(path, kind == QLatin1String("Seq") ? QString("Seq[%1]").arg(position) : kind + "[]");
+                break;
+            case QXmlStreamReader::EndElement:
+                return;
+            case QXmlStreamReader::Characters:
+                if (!m_xml.isWhitespace())
+                    unsupported();
+                break;
+            default:
+                break;
+            }
+        }
+    }
+
+    QXmlStreamReader m_xml;
+    RdfStatements m_result;
+};
+
+// Whether every statement of original outside the properties in skipped is in output at least as
+// often, less the statements in removed, which may go. Both must be fully supported.
+bool keepsEveryStatement(const RdfStatements &original, const RdfStatements &output, const QSet<QString> &skipped = {},
+                         const QHash<QString, int> &removed = {}) {
+    if (!original.supported || !output.supported)
         return false;
-    const QHash<QString, int> kept = documentValues(QByteArray::fromStdString(packet), false);
-    const QHash<QString, int> values = documentValues(original, true);
-    for (auto it = values.cbegin(); it != values.cend(); ++it) {
-        if (kept.value(it.key()) < it.value())
+    for (auto it = original.entries.cbegin(); it != original.entries.cend(); ++it) {
+        if (skipped.contains(original.topProperty.value(it.key())))
+            continue;
+        if (output.entries.value(it.key()) + removed.value(it.key()) < it.value())
             return false;
     }
     return true;
 }
 
-// Decodes bytes into xmp when Photo Lab can merge into them without losing anything. Returns an
-// empty string, or why not.
-QString decodeSidecar(const QByteArray &bytes, Exiv2::XmpData &xmp) {
-    if (bytes.trimmed().isEmpty() || !isXmpDocument(bytes) || Exiv2::XmpParser::decode(xmp, bytes.toStdString()) != 0)
+// The properties a merge may change; every other statement must survive it.
+const QSet<QString> &managedProperties() {
+    static const QSet<QString> names{
+        "{http://purl.org/dc/elements/1.1/}title",       "{http://purl.org/dc/elements/1.1/}description",
+        "{http://purl.org/dc/elements/1.1/}rights",      "{http://purl.org/dc/elements/1.1/}creator",
+        "{http://purl.org/dc/elements/1.1/}subject",     "{http://ns.adobe.com/exif/1.0/}DateTimeOriginal",
+        "{http://ns.adobe.com/photoshop/1.0/}DateCreated", "{http://ns.adobe.com/xap/1.0/}MetadataDate",
+    };
+    return names;
+}
+
+QString encodePacket(const Exiv2::XmpData &xmp, bool *ok) {
+    std::string packet;
+    *ok = Exiv2::XmpParser::encode(packet, xmp, Exiv2::XmpParser::omitPacketWrapper |
+                                                     Exiv2::XmpParser::useCompactFormat) == 0;
+    return QString::fromStdString(packet);
+}
+
+const QString &unsafeError() {
+    static const QString error =
+        QStringLiteral("The sidecar holds content Photo Lab can't keep, so it can't be merged safely.");
+    return error;
+}
+
+// Decodes bytes into xmp when Photo Lab can merge into them without losing anything, and returns an
+// empty string, or why not. The caller holds sidecarMutex. The loss guard re-encodes the decoded XMP
+// unchanged and requires every statement of the file to be in that encoding, under the same
+// namespace URIs and in the same structure.
+QString decodeSidecar(const QByteArray &bytes, Exiv2::XmpData &xmp, RdfStatements *statements = nullptr) {
+    if (bytes.trimmed().isEmpty() || !isXmpDocument(bytes))
         return QStringLiteral("The sidecar is not well-formed XMP.");
-    if (!keepsEveryValue(bytes, xmp))
-        return QStringLiteral("The sidecar holds content Photo Lab can't keep, so it can't be merged safely.");
+    // Start from Exiv2's built-in namespaces, not the bindings of the last file decoded.
+    Exiv2::XmpProperties::unregisterNs();
+    if (Exiv2::XmpParser::decode(xmp, bytes.toStdString()) != 0)
+        return QStringLiteral("The sidecar is not well-formed XMP.");
+    const RdfStatements original = RdfWalker(bytes).walk();
+    bool encoded = false;
+    const QString packet = encodePacket(xmp, &encoded);
+    if (!encoded || !keepsEveryStatement(original, RdfWalker(packet.toUtf8()).walk()))
+        return unsafeError();
+    if (statements)
+        *statements = original;
     return {};
 }
 
@@ -682,6 +897,7 @@ SidecarRead readSidecar(const QString &path, QByteArray *bytesRead) {
         *bytesRead = bytes;
     try {
         ensureExiv2Initialized();
+        std::lock_guard<std::mutex> lock(sidecarMutex);
         Exiv2::XmpData xmp;
         // A sidecar Photo Lab couldn't merge into without loss isn't read either, so import never
         // records its stamp and a write never replaces it.
@@ -754,7 +970,37 @@ QString offsetText(int minutes) {
     return QString::asprintf("%c%02d:%02d", minutes < 0 ? '-' : '+', std::abs(minutes) / 60, std::abs(minutes) % 60);
 }
 
-void mergeFields(Exiv2::XmpData &xmp, const SidecarFields &fields) {
+const char *const hierarchyKey = "Xmp.lr.hierarchicalSubject";
+
+// Removes from Lightroom's keyword hierarchy every entry whose leaf, the last "|"-separated
+// component, is one of the removed keywords (keywordFold forms). Entries where a removed keyword is
+// only an ancestor stay, and the rest keep their order, spelling, and array kind. Returns the
+// entries removed, as written.
+QStringList pruneHierarchy(Exiv2::XmpData &xmp, const QSet<QString> &removed) {
+    QStringList pruned;
+    const auto *datum = findXmp(xmp, hierarchyKey);
+    if (!datum || removed.isEmpty())
+        return pruned;
+    const auto *array = dynamic_cast<const Exiv2::XmpArrayValue *>(&datum->value());
+    if (!array)
+        return pruned;
+    const Exiv2::TypeId type = array->typeId();
+    QStringList kept;
+    for (size_t i = 0; i < array->count(); ++i) {
+        const QString entry = QString::fromStdString(array->toString(i));
+        if (removed.contains(keywordFold(entry.section(QLatin1Char('|'), -1))))
+            pruned.append(entry);
+        else
+            kept.append(entry);
+    }
+    if (!pruned.isEmpty())
+        setArray(xmp, hierarchyKey, type, kept);
+    return pruned;
+}
+
+// Merges fields into xmp. Returns the lr:hierarchicalSubject entries removed with their keywords.
+QStringList mergeFields(Exiv2::XmpData &xmp, const SidecarFields &fields) {
+    QStringList pruned;
     // Each field is compared with what readSidecar reads, so an unchanged one keeps its exact form
     // in the file: its other languages, a creator list, or the date property it came from.
     SidecarRead current;
@@ -787,6 +1033,17 @@ void mergeFields(Exiv2::XmpData &xmp, const SidecarFields &fields) {
             }
         });
         setArray(xmp, "Xmp.dc.subject", Exiv2::xmpBag, items);
+        // A keyword the file has and the catalog no longer does was removed in Photo Lab, so it
+        // leaves Lightroom's hierarchy too, or Lightroom would bring it back.
+        QSet<QString> kept;
+        for (const auto &keyword : fields.keywords)
+            kept.insert(keywordFold(keyword));
+        QSet<QString> removed;
+        for (const auto &keyword : current.keywords) {
+            if (!kept.contains(keywordFold(keyword)))
+                removed.insert(keywordFold(keyword));
+        }
+        pruned = pruneHierarchy(xmp, removed);
     }
     if (!fields.capturedAt.isEmpty()) {
         const QString currentDate =
@@ -800,6 +1057,7 @@ void mergeFields(Exiv2::XmpData &xmp, const SidecarFields &fields) {
     // Lightroom and others compare this to decide which copy of the metadata is newer.
     const QDateTime now = QDateTime::currentDateTime();
     xmp["Xmp.xmp.MetadataDate"] = now.toOffsetFromUtc(now.offsetFromUtc()).toString(Qt::ISODate).toStdString();
+    return pruned;
 }
 } // namespace
 
@@ -807,13 +1065,17 @@ SidecarMerge mergeSidecar(const QByteArray &existing, const SidecarFields &field
     SidecarMerge result;
     try {
         ensureExiv2Initialized();
+        std::lock_guard<std::mutex> lock(sidecarMutex);
+        // A new sidecar is encoded with the built-in namespaces too, never an earlier file's.
+        Exiv2::XmpProperties::unregisterNs();
         Exiv2::XmpData xmp;
+        RdfStatements original;
         if (!existing.isEmpty()) {
-            result.error = decodeSidecar(existing, xmp);
+            result.error = decodeSidecar(existing, xmp, &original);
             if (!result.error.isEmpty())
                 return result;
         }
-        mergeFields(xmp, fields);
+        const QStringList pruned = mergeFields(xmp, fields);
         std::string packet;
         if (Exiv2::XmpParser::encode(packet, xmp,
                                      Exiv2::XmpParser::omitPacketWrapper | Exiv2::XmpParser::useCompactFormat) != 0 ||
@@ -821,8 +1083,22 @@ SidecarMerge mergeSidecar(const QByteArray &existing, const SidecarFields &field
             result.error = QStringLiteral("Exiv2 could not encode the sidecar.");
             return result;
         }
-        result.bytes = QByteArrayLiteral("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n") +
-                       QByteArray(packet.data(), qsizetype(packet.size()));
+        const QByteArray encoded(packet.data(), qsizetype(packet.size()));
+        // The final check: everything in the file besides the fields Photo Lab manages is in the
+        // merged packet, under the same namespaces and in the same structure.
+        // The pruned hierarchy entries are the only other statements that may go.
+        QHash<QString, int> removed;
+        for (const auto &entry : pruned) {
+            const QString property = QStringLiteral("{http://ns.adobe.com/lightroom/1.0/}hierarchicalSubject");
+            for (const QString &kind : {QStringLiteral("Bag[]"), QStringLiteral("Alt[]")})
+                ++removed[RdfWalker::entryKey({property}, kind, {}, entry)];
+        }
+        if (!existing.isEmpty() &&
+            !keepsEveryStatement(original, RdfWalker(encoded).walk(), managedProperties(), removed)) {
+            result.error = unsafeError();
+            return result;
+        }
+        result.bytes = QByteArrayLiteral("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n") + encoded;
         result.ok = true;
     } catch (const std::exception &error) {
         result = SidecarMerge{};
