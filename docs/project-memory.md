@@ -13,6 +13,8 @@ Read this before planning a change. Keep durable decisions here and use GitHub I
 - Detail view opens in Fit. The 1:1 view renders full-resolution source pixels off the UI thread, keeps one full-resolution render in flight, and releases its image on returning to Fit or the grid. Crop continues to use the fitted preview. [Detail zoom PR #54](https://github.com/Jertoc/photolab/pull/54)
 - Reference import compares exact content with temporary worker-owned fingerprints. Missing originals provide no duplicate match, and duplicate detection keeps the existing catalog entry and edit recipe. [Reference import PR #55](https://github.com/Jertoc/photolab/pull/55)
 
+- Library ratings, pick/reject flags, and color labels persist by catalog photo ID. Compare and survey use session-local review marks. Survey removal only removes a review reference.
+
 ## After a merge
 
 Add or update a decision when the change affects future work. Record the decision, any consequence a future contributor needs to know, and a link to the merged PR. Keep feature progress and completion in the linked issue.

@@ -18,6 +18,7 @@
 class FilePicker;
 class Backend : public QObject {
     Q_OBJECT
+    Q_PROPERTY(bool compareLoading READ compareLoading NOTIFY compareChanged)
     Q_PROPERTY(QAbstractItemModel *photoModel READ photoModel CONSTANT)
     Q_PROPERTY(LibraryPhotoModel *libraryModel READ libraryModel CONSTANT)
     Q_PROPERTY(int selected READ selected NOTIFY changed)
@@ -117,6 +118,10 @@ public:
     Q_INVOKABLE void exportPhoto(const QUrl &url);
     Q_INVOKABLE void select(int index);
     Q_INVOKABLE QVariantMap photoCulling(int row) const;
+    Q_INVOKABLE void setComparePaths(const QStringList &paths);
+    QImage comparePreview(int slot) const;
+    Q_INVOKABLE bool comparePreviewAvailable(int slot) const { return !comparePreview(slot).isNull(); }
+    bool compareLoading() const { return m_compareLoading; }
     Q_INVOKABLE void setPhotoCulling(int row, int rating, int flag, int label);
     Q_INVOKABLE int controlMinimum(int control) const;
     Q_INVOKABLE int controlMaximum(int control) const;
@@ -131,6 +136,7 @@ public:
 signals:
     void changed();
     void photoCullingChanged(int row);
+    void compareChanged();
     void detailChanged();
     void busyChanged();
     void thumbnailChanged(const QString &path);
@@ -164,6 +170,7 @@ private:
     void refresh(bool rebuildBase = true);
     void updateDetail();
     void loadDetail();
+    void loadCompare();
     void push(const Adjustments &edits, bool rebuildBase = true);
     void activatePhoto(int index, QImage original = {});
     void loadSelectedPreview();
@@ -190,6 +197,11 @@ private:
     int m_detailGeneration = 0;
     bool m_loadingDetail = false;
     bool m_detailFailed = false;
+    QStringList m_comparePaths;
+    QList<QImage> m_comparePreviews;
+    int m_compareGeneration = 0;
+    bool m_compareLoading = false;
+    bool m_compareWorkerActive = false;
     QImage m_originalPreview;
     QImage m_preview;
     QImage m_fullPreview;
