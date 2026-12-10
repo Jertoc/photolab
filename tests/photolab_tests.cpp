@@ -340,6 +340,81 @@ private slots:
         QCOMPARE(library.pathAt(0), QString("/replacement/image.png"));
     }
 
+    void skipsExactReferenceDuplicates() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QVERIFY(QDir(dir.path()).mkdir("copies"));
+        const auto photo = dir.filePath("photo.bmp");
+        const auto exactCopy = dir.filePath("copies/copy.bmp");
+        const auto distinct = dir.filePath("distinct.bmp");
+        const auto laterCopy = dir.filePath("later-copy.bmp");
+        const auto damaged = dir.filePath("damaged.bmp");
+        const auto catalog = dir.filePath("catalog.sqlite3");
+        QImage original(20, 12, QImage::Format_RGB32);
+        original.fill(Qt::red);
+        QVERIFY(original.save(photo));
+        QVERIFY(QFile::copy(photo, exactCopy));
+        QImage other = original;
+        other.fill(Qt::blue);
+        QVERIFY(other.save(distinct));
+        QCOMPARE(QFileInfo(photo).size(), QFileInfo(distinct).size());
+        QFile invalid(damaged);
+        QVERIFY(invalid.open(QIODevice::WriteOnly));
+        QCOMPARE(invalid.write("invalid photo"), 13);
+        invalid.close();
+
+        const auto fingerprint = [](const QString &path) {
+            QFile file(path);
+            if (!file.open(QIODevice::ReadOnly))
+                return QByteArray{};
+            return QCryptographicHash::hash(file.readAll(), QCryptographicHash::Sha256);
+        };
+        const auto originalHash = fingerprint(photo);
+        {
+            Backend backend;
+            QSignalSpy duplicates(&backend, &Backend::importDuplicatesSkipped);
+            QSignalSpy status(&backend, &Backend::statusChanged);
+            backend.openCatalog(catalog);
+            QTRY_VERIFY(!backend.busy());
+            backend.importPhotos({QUrl::fromLocalFile(photo), QUrl::fromLocalFile(exactCopy),
+                                  QUrl::fromLocalFile(distinct), QUrl::fromLocalFile(damaged)});
+            QTRY_VERIFY(!backend.busy() && !backend.catalogSaving());
+            QCOMPARE(backend.photoModel()->rowCount(), 2);
+            QCOMPARE(backend.photoModel()->rowForPath(exactCopy), -1);
+            QCOMPARE(backend.selected(), 0);
+            QCOMPARE(duplicates.last().first().toInt(), 1);
+            QCOMPARE(status.last().first().toInt(), 2);
+            backend.adjust(Adjustments::Exposure, 25);
+            backend.finishAdjustment();
+            QTRY_VERIFY(!backend.catalogSaving());
+            backend.importPhotos({QUrl::fromLocalFile(photo)});
+            QCOMPARE(backend.photoModel()->rowCount(), 2);
+            QCOMPARE(status.last().first().toInt(), 1);
+        }
+
+        Backend reopened;
+        QSignalSpy duplicates(&reopened, &Backend::importDuplicatesSkipped);
+        reopened.openCatalog(catalog);
+        QTRY_VERIFY(reopened.sourceReady() && !reopened.busy());
+        reopened.importPhotos({QUrl::fromLocalFile(exactCopy)});
+        QTRY_VERIFY(!reopened.busy());
+        QCOMPARE(duplicates.last().first().toInt(), 1);
+        QCOMPARE(reopened.photoModel()->rowCount(), 2);
+        QCOMPARE(reopened.selected(), 0);
+        QCOMPARE(reopened.values().at(Adjustments::Exposure).toInt(), 25);
+        QCOMPARE(fingerprint(photo), originalHash);
+        QCOMPARE(fingerprint(exactCopy), originalHash);
+
+        // An offline original cannot establish that a new path is a duplicate.
+        QVERIFY(QFile::rename(photo, laterCopy));
+        reopened.importPhotos({QUrl::fromLocalFile(exactCopy)});
+        QTRY_VERIFY(!reopened.busy() && !reopened.catalogSaving());
+        QCOMPARE(duplicates.last().first().toInt(), 0);
+        QCOMPARE(reopened.photoModel()->rowCount(), 3);
+        QCOMPARE(reopened.photoModel()->rowForPath(photo), 0);
+        QCOMPARE(fingerprint(laterCopy), originalHash);
+    }
+
     void importsProgressivelyWithoutLoadingEveryThumbnail() {
         QTemporaryDir dir;
         QList<QUrl> urls;
@@ -1134,6 +1209,7 @@ private slots:
             const QString extra = QDir(folder).filePath(QString("roll-%1.png").arg(i));
             QImage &fixture = i == currentTile ? largePhoto : rollPhoto;
             fixture.fill(QColor(i % 256, 60, 120));
+            fixture.setPixelColor(fixture.width() - 1, fixture.height() - 1, QColor(i / 256, 0, 0));
             QVERIFY(fixture.save(extra));
             roll.append(QUrl::fromLocalFile(extra));
         }
@@ -1145,7 +1221,9 @@ private slots:
         QTRY_VERIFY(!importDialog->property("visible").toBool());
         QCOMPARE(backend.photoModel()->rowCount(), 1);
 
-        emit picker.openSelected(roll);
+        const auto duplicate = dir.filePath("duplicate.png");
+        QVERIFY(QFile::copy(roll.first().toLocalFile(), duplicate));
+        emit picker.openSelected(roll + QList<QUrl>{QUrl::fromLocalFile(duplicate)});
         QTRY_VERIFY(importDialog->property("opened").toBool());
         auto *confirmImport = importDialog->findChild<QObject *>("confirmImport");
         QVERIFY(confirmImport);
@@ -1153,6 +1231,9 @@ private slots:
         QTRY_VERIFY(!importDialog->property("visible").toBool());
         QTRY_VERIFY(!backend.busy());
         QCOMPARE(backend.photoModel()->rowCount(), 1 + roll.size());
+        auto *operationStatus = item(window->contentItem(), "operationStatus");
+        QVERIFY(operationStatus);
+        QTRY_COMPARE(operationStatus->property("text").toString(), QString("Skipped exact duplicates (1)."));
         QTRY_VERIFY(!backend.thumbnail(1).isNull());
         const int last = backend.photoModel()->rowCount() - 1;
         QVERIFY(backend.thumbnail(last).isNull());
@@ -1210,7 +1291,7 @@ private slots:
         QCOMPARE(backend.detailImage().size(), fullSize);
         backend.rotate(true);
         QTRY_COMPARE(backend.detailImage().size(), fullSize.transposed());
-        QTest::keyClick(window, Qt::Key_Space);
+        QVERIFY(QMetaObject::invokeMethod(compare, "clicked"));
         QTRY_COMPARE(backend.detailImage().size(), fullSize);
         QTRY_COMPARE(qRound(detail->width() * window->effectiveDevicePixelRatio()), fullSize.width());
         QVERIFY(viewport->property("contentHeight").toDouble() > viewport->height());
