@@ -3,6 +3,7 @@
 #include "catalog.h"
 #include "catalogsession.h"
 #include "collections.h"
+#include "editsession.h"
 #include "importcontroller.h"
 #include "offlineoriginals.h"
 #include "photolibrary.h"
@@ -57,16 +58,16 @@ public:
     PhotoListModel *photoModel() const { return m_library.model(); }
     LibraryPhotoModel *libraryModel() { return &m_library.libraryModel(); }
     QVariantList photos() const;
-    QVariantList values() const;
+    QVariantList values() const { return m_edit.values(); }
     int firstEffectControl() const { return ::firstEffectControl(); }
     // English source text, one per control in enum order; QML translates it.
-    QStringList controlLabels() const;
-    QVariantList histogram() const { return m_histogram; }
+    QStringList controlLabels() const { return EditSession::controlLabels(); }
+    QVariantList histogram() const { return m_edit.histogram(); }
     QString name() const;
-    QSize dimensions() const;
-    QRectF cropRect() const;
+    QSize dimensions() const { return m_edit.dimensions(); }
+    QRectF cropRect() const { return m_edit.cropRect(); }
     int selected() const { return m_library.selected(); }
-    int revision() const { return m_revision; }
+    int revision() const { return m_edit.revision(); }
     bool busy() const { return m_catalog.busy(); }
     bool copyImportActive() const { return m_import.copyActive(); }
     bool copyImportCancelling() const { return m_import.copyCancelling(); }
@@ -91,20 +92,20 @@ public:
     Q_INVOKABLE void acceptChangedSource();
     Q_INVOKABLE void chooseReplacement();
     Q_INVOKABLE void relinkOriginal(const QUrl &url);
-    bool canUndo() const;
-    bool canRedo() const;
-    bool dirty() const;
-    QImage preview() const { return m_preview; }
-    QImage cropPreview() const { return m_fullPreview; }
+    bool canUndo() const { return m_edit.canUndo(); }
+    bool canRedo() const { return m_edit.canRedo(); }
+    bool dirty() const { return m_edit.dirty(); }
+    QImage preview() const { return m_edit.preview(); }
+    QImage cropPreview() const { return m_edit.cropPreview(); }
     QImage originalPreview() const { return m_originals.originalPreview(); }
-    QImage detailImage() const { return m_detailImage; }
-    bool detailReady() const { return !m_detailImage.isNull(); }
-    bool detailFailed() const { return m_detailFailed; }
+    QImage detailImage() const { return m_edit.detailImage(); }
+    bool detailReady() const { return m_edit.detailReady(); }
+    bool detailFailed() const { return m_edit.detailFailed(); }
     Q_INVOKABLE void setDetailZoom(bool enabled, bool original);
     QImage thumbnail(int index) const;
     Q_INVOKABLE void requestThumbnail(const QString &path);
     Q_INVOKABLE void releaseThumbnail(const QString &path);
-    QUrl suggestedExport() const;
+    QUrl suggestedExport() const { return m_edit.suggestedExport(); }
     void setPicker(FilePicker *picker);
     Q_INVOKABLE void openPicker();
     Q_INVOKABLE void exportCurrent();
@@ -136,12 +137,12 @@ public:
     Q_INVOKABLE void removePhotoFromAlbum(const QString &id, int row);
     Q_INVOKABLE void toggleQuickCollection(int row);
     Q_INVOKABLE void setComparePaths(const QStringList &paths);
-    QImage comparePreview(int slot) const;
+    QImage comparePreview(int slot) const { return m_edit.comparePreview(slot); }
     Q_INVOKABLE bool comparePreviewAvailable(int slot) const { return !comparePreview(slot).isNull(); }
-    bool compareLoading() const { return m_compareLoading; }
+    bool compareLoading() const { return m_edit.compareLoading(); }
     Q_INVOKABLE void setPhotoCulling(int row, int rating, int flag, int label);
-    Q_INVOKABLE int controlMinimum(int control) const;
-    Q_INVOKABLE int controlMaximum(int control) const;
+    Q_INVOKABLE int controlMinimum(int control) const { return EditSession::controlMinimum(control); }
+    Q_INVOKABLE int controlMaximum(int control) const { return EditSession::controlMaximum(control); }
     Q_INVOKABLE void adjust(int control, int value);
     Q_INVOKABLE void finishAdjustment();
     Q_INVOKABLE void undo();
@@ -173,14 +174,8 @@ signals:
 
 private:
     using Photo = PhotoLibrary::Photo;
-    void refresh(bool rebuildBase = true);
-    void updateDetail();
-    void loadDetail();
-    void loadCompare();
-    void push(const Adjustments &edits, bool rebuildBase = true);
     void activatePhoto(int index, QImage original = {});
     void applyCatalog(const CatalogContents &catalog);
-    void queueCurrentEdit();
     // Declared first: the other members read the photos and selection it holds.
     PhotoLibrary m_library;
     // Reads the selection when a save starts; albums and the edit state come through callbacks set
@@ -195,23 +190,9 @@ private:
     ImportController m_import;
     // Loads and checks the selected photo's original, and retries, accepts and relinks it.
     OfflineOriginals m_originals;
-    enum DetailMode { Fit, OriginalPixels, EditedPixels };
-    DetailMode m_detailMode = Fit;
-    QImage m_detailImage;
-    int m_detailGeneration = 0;
-    bool m_loadingDetail = false;
-    bool m_detailFailed = false;
-    QStringList m_comparePaths;
-    QList<QImage> m_comparePreviews;
-    int m_compareGeneration = 0;
-    bool m_compareLoading = false;
-    bool m_compareWorkerActive = false;
-    QImage m_preview;
-    QImage m_fullPreview;
-    QVariantList m_histogram;
-    int m_revision = 0;
-    int m_exportSelection = -1;
-    int m_activeControl = -1;
+    // The selected photo's preview, history, adjustments, detail and compare renders, and export. The
+    // catalog session's transfer gate reads its active control through a callback.
+    EditSession m_edit;
     FilePicker *m_picker = nullptr;
     // Imported once the catalog opened by openCatalog has loaded.
     QList<QUrl> m_initialPhotos;

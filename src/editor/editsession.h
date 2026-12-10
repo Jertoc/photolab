@@ -1,0 +1,113 @@
+#pragma once
+
+#include <QImage>
+#include <QObject>
+#include <QRectF>
+#include <QSize>
+#include <QStringList>
+#include <QUrl>
+#include <QVariantList>
+
+class CatalogSession;
+class FilePicker;
+class OfflineOriginals;
+class PhotoLibrary;
+struct Adjustments;
+
+// Editing the selected photo: its preview with histogram, undo history, adjustments, crop and
+// rotation, the 1:1 detail render, the compare pair, and export. A slider drag is one adjustment:
+// the first move pushes a history entry and later moves of the same control replace it, and the edit
+// is saved once the drag finishes. While a drag runs, activeControl() is the control, and the catalog
+// holds transfers back. The preview is rendered from the original preview, which the offline
+// originals own; the uncropped base preview is kept for the crop tool and reused while effects move.
+class EditSession : public QObject {
+    Q_OBJECT
+public:
+    EditSession(PhotoLibrary &library, CatalogSession &catalog, const OfflineOriginals &originals);
+
+    // The picker shared with the rest of the editor; it asks for export destinations.
+    void setPicker(FilePicker *picker) { m_picker = picker; }
+
+    QImage preview() const { return m_preview; }
+    QImage cropPreview() const { return m_fullPreview; }
+    QVariantList histogram() const { return m_histogram; }
+    int revision() const { return m_revision; }
+    // The control a drag is moving, or -1.
+    int activeControl() const { return m_activeControl; }
+    QVariantList values() const;
+    QSize dimensions() const;
+    QRectF cropRect() const;
+    bool canUndo() const;
+    bool canRedo() const;
+    bool dirty() const;
+    // English source text, one per control in enum order; QML translates it.
+    static QStringList controlLabels();
+    static int controlMinimum(int control);
+    static int controlMaximum(int control);
+    QUrl suggestedExport() const;
+
+    QImage detailImage() const { return m_detailImage; }
+    bool detailReady() const { return !m_detailImage.isNull(); }
+    bool detailFailed() const { return m_detailFailed; }
+    void setDetailZoom(bool enabled, bool original);
+
+    void setComparePaths(const QStringList &paths);
+    QImage comparePreview(int slot) const { return m_comparePreviews.value(slot); }
+    bool compareLoading() const { return m_compareLoading; }
+
+    // Forgets the drag and export request for a new catalog, without signals.
+    void forgetSelection();
+    // Renders the selected photo's preview again, emitting detailChanged, then changed. Without
+    // rebuildBase the cached base preview is reused, for effects-only changes.
+    void refresh(bool rebuildBase = true);
+
+    void adjust(int control, int value);
+    void finishAdjustment();
+    void undo();
+    void redo();
+    void reset();
+    void rotate(bool clockwise);
+    void applyCrop(const QRectF &rect);
+
+    void exportPhoto(const QUrl &url);
+    void exportCurrent();
+    // The picker's answer to exportCurrent; refused with status 6 if the selection changed since.
+    void exportSelected(const QUrl &url);
+
+signals:
+    void changed();
+    void detailChanged();
+    void compareChanged();
+    // A drag started or finished.
+    void activeControlChanged();
+    void statusChanged(int status);
+
+private:
+    void push(const Adjustments &edits, bool rebuildBase = true);
+    void queueCurrentEdit();
+    void updateDetail();
+    void loadDetail();
+    void loadCompare();
+
+    PhotoLibrary &m_library;
+    CatalogSession &m_catalog;
+    const OfflineOriginals &m_originals;
+    FilePicker *m_picker = nullptr;
+    enum DetailMode { Fit, OriginalPixels, EditedPixels };
+    DetailMode m_detailMode = Fit;
+    QImage m_detailImage;
+    int m_detailGeneration = 0;
+    bool m_loadingDetail = false;
+    bool m_detailFailed = false;
+    QStringList m_comparePaths;
+    QList<QImage> m_comparePreviews;
+    int m_compareGeneration = 0;
+    bool m_compareLoading = false;
+    bool m_compareWorkerActive = false;
+    QImage m_preview;
+    QImage m_fullPreview;
+    QVariantList m_histogram;
+    int m_revision = 0;
+    int m_exportSelection = -1;
+    int m_activeControl = -1;
+};
