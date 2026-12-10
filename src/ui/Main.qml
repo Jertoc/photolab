@@ -476,13 +476,22 @@ ApplicationWindow {
                             Layout.fillWidth: true
                             visible: backend.sourceMissing
                             wrapMode: Text.Wrap
-                            text: backend.offlinePreviewReady
+                            text: backend.sourceChanged
+                                ? qsTr("This file changed since import, for example in another app. Use the changed file to keep editing it, or locate the original.")
+                                : backend.offlinePreviewReady
                                 ? qsTr("Showing a cached preview. Locate the original to edit or export at full resolution.")
                                 : qsTr("The original is unavailable. Restore it to its saved location to edit or export.")
                         }
 
                         RowLayout {
                             visible: backend.sourceMissing
+                            ActionButton {
+                                objectName: "acceptChangedOriginal"
+                                visible: backend.sourceChanged
+                                enabled: backend.canBackupCatalog
+                                text: qsTr("Use the changed file")
+                                onClicked: backend.acceptChangedSource()
+                            }
                             ActionButton {
                                 objectName: "locateOriginal"
                                 visible: backend.offlinePreviewReady
@@ -816,7 +825,8 @@ ApplicationWindow {
                         qsTr("Choose an existing writable folder for copies."),
                         qsTr("Original relinked."),
                         qsTr("A filename prefix cannot contain path separators."),
-                        qsTr("Choose a readable source folder.")
+                        qsTr("Choose a readable source folder."),
+                        qsTr("Using the changed file as the original.")
                     ][win.statusCode]
                     readonly property string copyStatus: win.copiedPhotos < 0 ? ""
                         : win.copyCancelled ? qsTr("Copy import cancelled. Photos added (%1).").arg(win.copiedPhotos)
