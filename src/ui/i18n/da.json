@@ -225,7 +225,7 @@
   "No sidecar": "Ingen sidecar-fil",
   "Written to sidecar %1": "Skrevet til sidecar-filen %1",
   "Written to sidecar": "Skrevet til sidecar-fil",
-  "Replace the title, caption, creator, copyright, capture time, and keywords in %1 with Photo Lab's? Its other fields are kept.": "Erstat titel, billedtekst, ophavsperson, copyright, optagelsestidspunkt og nøgleord i %1 med Photo Labs? Filens øvrige felter bevares.",
+  "Replace the title, caption, creator, copyright, keywords, and any capture time override in %1 with Photo Lab's? Its other fields are kept.": "Erstat titel, billedtekst, ophavsperson, copyright, nøgleord og et eventuelt tilsidesat optagelsestidspunkt i %1 med Photo Labs? Filens øvrige felter bevares.",
   "%1 has changed since Photo Lab last read or wrote it. Nothing was written.": "%1 er ændret, siden Photo Lab sidst læste eller skrev den. Intet blev skrevet.",
   "Load from sidecar": "Indlæs fra sidecar-fil",
   "Overwrite sidecar": "Overskriv sidecar-fil",

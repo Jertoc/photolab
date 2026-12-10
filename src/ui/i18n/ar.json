@@ -225,7 +225,7 @@
   "No sidecar": "لا يوجد ملف جانبي",
   "Written to sidecar %1": "كُتبت إلى الملف الجانبي %1",
   "Written to sidecar": "كُتبت إلى ملف جانبي",
-  "Replace the title, caption, creator, copyright, capture time, and keywords in %1 with Photo Lab's? Its other fields are kept.": "هل تريد استبدال العنوان والتعليق والمنشئ وحقوق النشر ووقت الالتقاط والكلمات المفتاحية في %1 بقيم Photo Lab؟ تُحفظ حقوله الأخرى.",
+  "Replace the title, caption, creator, copyright, keywords, and any capture time override in %1 with Photo Lab's? Its other fields are kept.": "هل تريد استبدال العنوان والتعليق والمنشئ وحقوق النشر والكلمات المفتاحية وأي وقت التقاط معدَّل في %1 بقيم Photo Lab؟ تُحفظ حقوله الأخرى.",
   "%1 has changed since Photo Lab last read or wrote it. Nothing was written.": "تغيّر %1 منذ آخر مرة قرأه فيها Photo Lab أو كتبه. لم يُكتب شيء.",
   "Load from sidecar": "التحميل من الملف الجانبي",
   "Overwrite sidecar": "الكتابة فوق الملف الجانبي",

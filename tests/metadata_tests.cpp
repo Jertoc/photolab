@@ -699,6 +699,32 @@ private slots:
         QVERIFY(mergeSidecar(merged.bytes, fields).ok);
     }
 
+    void refusesXmpThatExiv2WouldDecodeIncompletely() {
+        // Exiv2 decodes each of these without an error but loses some of it, so a merge would drop
+        // content: they read as not readable, with their stamp, and are never merged into.
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        SidecarFields fields;
+        fields.title = "Photo Lab";
+        const auto sidecars = unmergeableSidecars();
+        for (int i = 0; i < sidecars.size(); ++i) {
+            const QString path = dir.filePath(QString("lossy-%1.xmp").arg(i));
+            QFile file(path);
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            file.write(sidecars[i].bytes);
+            file.close();
+            const auto read = readSidecar(path);
+            QVERIFY2(!read.readOk, sidecars[i].bytes.constData());
+            QCOMPARE(read.error, sidecars[i].error);
+            QVERIFY(read.title.isEmpty() && read.keywords.isEmpty());
+            QCOMPARE(read.sha256.size(), 64);
+            const auto merged = mergeSidecar(sidecars[i].bytes, fields);
+            QVERIFY2(!merged.ok, sidecars[i].bytes.constData());
+            QCOMPARE(merged.error, sidecars[i].error);
+            QVERIFY(merged.bytes.isEmpty());
+        }
+    }
+
     void readSidecarReturnsTheBytesItHashed() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());

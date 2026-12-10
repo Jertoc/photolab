@@ -989,7 +989,7 @@ private slots:
                                   "Imported without unreadable sidecars (%1).",
                                   "Two different sidecars found; used the one without the file extension (%1).",
                                   "Written to sidecar %1", "Written to sidecar",
-                                  "Replace the title, caption, creator, copyright, capture time, and keywords in %1 with Photo Lab's? Its other fields are kept.",
+                                  "Replace the title, caption, creator, copyright, keywords, and any capture time override in %1 with Photo Lab's? Its other fields are kept.",
                                   "%1 has changed since Photo Lab last read or wrote it. Nothing was written.",
                                   "Load from sidecar", "Overwrite sidecar", "Overwrite", "Cancel",
                                   "Confirm overwriting the sidecar", "Cancel overwriting the sidecar",

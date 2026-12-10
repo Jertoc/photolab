@@ -68,7 +68,9 @@ struct SidecarRead {
 };
 
 // Reads the XMP sidecar at path. Never throws and is safe on any thread. Refuses a symlink, a file
-// that isn't regular, and one larger than maxSidecarBytes, without parsing it. Only reads: the file
+// that isn't regular, and one larger than maxSidecarBytes, without parsing it. A file that isn't
+// laid out as an XMP packet, or that Exiv2 would decode only in part (so a merge would lose some of
+// it), reads with readOk false, as malformed XML does. Only reads: the file
 // is opened read-only and never written. When bytes is given, it receives exactly the bytes the
 // stamp describes (whether or not they parsed), so a writer can merge them; it is empty when the
 // file couldn't be read.
@@ -96,5 +98,6 @@ struct SidecarMerge {
 // Everything Photo Lab doesn't manage is kept: unknown namespaces, other languages of a title, and
 // keywords the catalog would refuse. A field whose value already reads back as fields has it is
 // left exactly as it was; an empty field removes the property; xmp:MetadataDate is set to now.
-// Refuses existing bytes that aren't well-formed XMP, so a malformed sidecar is never overwritten.
+// Refuses existing bytes that readSidecar would refuse (not well-formed XMP, or XMP that Exiv2 would
+// decode only in part), so such a sidecar is never overwritten.
 SidecarMerge mergeSidecar(const QByteArray &existing, const SidecarFields &fields);
