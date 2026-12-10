@@ -25,6 +25,7 @@ target_link_libraries(photolab_imaging PUBLIC Qt6::Gui PRIVATE PkgConfig::LibRaw
 
 add_library(photolab_editor STATIC
   src/editor/backend.cpp
+  src/editor/collections.cpp
   src/editor/fingerprintcache.cpp
   src/editor/importcopy.cpp
   src/editor/offlinepreview.cpp
