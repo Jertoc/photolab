@@ -9,6 +9,7 @@
 #include <QLocalSocket>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
+#include <QQmlExpression>
 #include <QQuickItem>
 #include <QQuickStyle>
 #include <QQuickWindow>
@@ -1080,8 +1081,22 @@ private slots:
             QVERIFY(rollPhoto.save(extra));
             roll.append(QUrl::fromLocalFile(extra));
         }
-        backend.importPhotos(roll);
+        auto *importDialog = window->findChild<QObject *>("importSelectionDialog");
+        QVERIFY(importDialog);
+        emit picker.openSelected(roll.mid(0, 2));
+        QTRY_VERIFY(importDialog->property("opened").toBool());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!importDialog->property("visible").toBool());
+        QCOMPARE(backend.photoModel()->rowCount(), 1);
+
+        emit picker.openSelected(roll);
+        QTRY_VERIFY(importDialog->property("opened").toBool());
+        auto *confirmImport = importDialog->findChild<QObject *>("confirmImport");
+        QVERIFY(confirmImport);
+        QVERIFY(QMetaObject::invokeMethod(confirmImport, "clicked"));
+        QTRY_VERIFY(!importDialog->property("visible").toBool());
         QTRY_VERIFY(!backend.busy());
+        QCOMPARE(backend.photoModel()->rowCount(), 1 + roll.size());
         QTRY_VERIFY(!backend.thumbnail(1).isNull());
         const int last = backend.photoModel()->rowCount() - 1;
         QVERIFY(backend.thumbnail(last).isNull());
@@ -1105,13 +1120,16 @@ private slots:
         QTRY_COMPARE(grid->property("count").toInt(), 1);
         backend.libraryModel()->setFolder(folder);
         QTRY_COMPARE(grid->property("count").toInt(), roll.size());
+        // Let the grid apply its deferred position restore after changing filters.
+        QCoreApplication::processEvents();
         const int currentTile = 60;
         grid->setProperty("currentIndex", currentTile - 1);
         QTest::keyClick(window, Qt::Key_Right);
         QTRY_COMPARE(grid->property("currentIndex").toInt(), currentTile);
-        const int columns = qMax(1, qRound(grid->width() / grid->property("cellWidth").toDouble()));
-        const double offset = (currentTile / columns) * grid->property("cellHeight").toDouble();
-        grid->setProperty("contentY", grid->property("originY").toDouble() + offset);
+        QQmlExpression centerTile(qmlContext(grid), grid,
+                                 QString("positionViewAtIndex(%1, GridView.Center)").arg(currentTile));
+        centerTile.evaluate();
+        QVERIFY2(!centerTile.hasError(), qPrintable(centerTile.error().toString()));
         QTRY_VERIFY(!backend.thumbnail(currentTile + 1).isNull());
         const double gridOffset = grid->property("contentY").toDouble();
         QVERIFY(backend.thumbnail(350).isNull());

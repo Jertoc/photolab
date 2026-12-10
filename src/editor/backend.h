@@ -1,8 +1,11 @@
 #pragma once
 
 #include "catalog.h"
+
+// Include PhotoListModel for type-complete pointer (no circular dependency)
 #include "photolistmodel.h"
 
+#include <QAbstractItemModel>
 #include <QCache>
 #include <QObject>
 #include <QImage>
@@ -39,7 +42,7 @@ class Backend : public QObject {
     Q_PROPERTY(QString catalogRecoveryPath READ catalogRecoveryPath NOTIFY catalogChanged)
 public:
     explicit Backend(QObject *parent = nullptr, qsizetype thumbnailCacheKiB = 64 * 1024);
-    QAbstractItemModel *photoModel() { return &m_photoModel; }
+    PhotoListModel *photoModel() const { return m_photoModel; }
     LibraryPhotoModel *libraryModel() { return &m_libraryModel; }
     QVariantList photos() const;
     QVariantList values() const;
@@ -83,6 +86,11 @@ public:
     Q_INVOKABLE void createCatalogBackup(const QUrl &url);
     Q_INVOKABLE void restoreCatalogBackup(const QUrl &url);
 
+    // Library Grid View support - Issue #5
+    Q_INVOKABLE QVariantList folders() const;  // Returns list of unique folder paths from catalog
+    Q_INVOKABLE QVariantList photosForFolder(const QString &folder) const;  // Photos in specific folder (or all if empty)
+    Q_INVOKABLE QVariantList photosFilteredByFolder(const QString &folder) const;  // Photos filtered by folder name
+
     Q_INVOKABLE void importPhotos(const QList<QUrl> &urls);
     Q_INVOKABLE void exportPhoto(const QUrl &url);
     Q_INVOKABLE void select(int index);
@@ -102,6 +110,7 @@ signals:
     void thumbnailChanged(const QString &path);
     void catalogChanged();
     void catalogAvailabilityChanged();
+    void importSelectionReady(const QList<QUrl> &urls);
     void catalogRestoreSelected(const QUrl &url);
     void catalogRestored();
     void statusChanged(int status);
@@ -132,9 +141,9 @@ private:
     void queueCatalogSave();
     void startCatalogSave();
     QList<Photo> m_photos;
-    PhotoListModel m_photoModel;
-    LibraryPhotoModel m_libraryModel{m_photoModel};
     QCache<QString, QImage> m_thumbnails;
+    PhotoListModel *m_photoModel;
+    LibraryPhotoModel m_libraryModel;
     QHash<QString, int> m_thumbnailDemand;
     QStringList m_thumbnailQueue;
     QString m_loadingThumbnail;

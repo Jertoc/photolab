@@ -9,11 +9,14 @@
 class PhotoListModel : public QAbstractListModel {
     Q_OBJECT
 public:
+    using QAbstractListModel::QAbstractListModel;
+
     int rowCount(const QModelIndex &parent = {}) const override;
     QVariant data(const QModelIndex &index, int role) const override;
     QHash<int, QByteArray> roleNames() const override;
 
     enum Role { NameRole = Qt::UserRole + 1, PathRole, FolderRole, SourceRowRole };
+    static int folderRole() { return FolderRole; }
     QStringList folders() const;
     int rowForPath(const QString &path) const;
     void append(const QStringList &paths);

@@ -22,9 +22,9 @@ ApplicationWindow {
     readonly property bool hasSelection: backend.selected >= 0
     readonly property bool hasPhoto: backend.sourceReady
     readonly property bool canEdit: !win.showLibrary && win.hasPhoto && !backend.catalogTransfer && !restoreDialog.opened
-    readonly property bool canImport: !backend.busy && !backend.catalogLoadError && !win.cropping && !restoreDialog.opened
+    readonly property bool canImport: !backend.busy && !backend.catalogLoadError && !win.cropping && !restoreDialog.opened && !importDialog.opened
     readonly property bool rightToLeft: Qt.application.layoutDirection === Qt.RightToLeft
-    readonly property bool canSwitchView: !win.cropping && !backend.catalogTransfer && !backend.catalogLoadError && !restoreDialog.opened
+    readonly property bool canSwitchView: !win.cropping && !backend.catalogTransfer && !backend.catalogLoadError && !restoreDialog.opened && !importDialog.opened
     readonly property bool compact: height < 660
     property bool showLibrary: false
     property bool original: false
@@ -80,6 +80,12 @@ ApplicationWindow {
             win.pickerError = ""
         }
         function onPickerFailed(message) { win.pickerError = message }
+        function onImportSelectionReady(urls) {
+            if (!win.canImport || urls.length === 0)
+                return
+            importDialog.selectedUrls = urls
+            importDialog.open()
+        }
         function onCatalogRestoreSelected(url) {
             if (!backend.canRestoreCatalog)
                 return
@@ -150,7 +156,7 @@ ApplicationWindow {
     Shortcut { sequence: "C"; enabled: win.canEdit && !backend.busy && !win.cropping && !help.opened && !discard.opened; onActivated: win.startCrop() }
     Shortcut { sequences: ["Return", "Enter"]; enabled: win.cropping && !help.opened && !discard.opened; onActivated: win.applyCrop() }
     Shortcut { sequence: "Escape"; enabled: win.cropping && !help.opened && !discard.opened; onActivated: win.cropping = false }
-    Shortcut { sequence: "Escape"; enabled: win.showLibrary && !help.opened && !restoreDialog.opened; onActivated: win.toggleLibrary() }
+    Shortcut { sequence: "Escape"; enabled: win.showLibrary && win.canSwitchView && !help.opened && !discard.opened; onActivated: win.toggleLibrary() }
     Shortcut { sequence: "E"; enabled: !win.showLibrary && !help.opened && !discard.opened; onActivated: effectTabs.currentIndex = 1 - effectTabs.currentIndex }
     Shortcut { sequence: "?"; onActivated: help.open() }
     Shortcut { sequence: "Q"; onActivated: win.close() }
@@ -713,6 +719,36 @@ ApplicationWindow {
                     Label { text: parent.modelData[1]; color: theme.accent }
                 }
             }
+        }
+    }
+
+    AppDialog {
+        id: importDialog
+        objectName: "importSelectionDialog"
+        implicitWidth: 400
+        title: qsTr("Import photos")
+        closePolicy: Popup.CloseOnEscape
+        property var selectedUrls: []
+        onClosed: selectedUrls = []
+        footer: DialogButtonBox {
+            alignment: Qt.AlignRight
+            LayoutMirroring.enabled: win.rightToLeft
+            LayoutMirroring.childrenInherit: true
+            ActionButton { text: qsTr("Cancel"); onClicked: importDialog.reject() }
+            ActionButton {
+                objectName: "confirmImport"
+                text: qsTr("Import")
+                highlighted: true
+                enabled: !backend.busy && importDialog.selectedUrls.length > 0
+                onClicked: importDialog.accept()
+            }
+        }
+        onAccepted: backend.importPhotos(selectedUrls)
+        contentItem: Label {
+            wrapMode: Text.Wrap
+            LayoutMirroring.enabled: win.rightToLeft
+            text: qsTr("Add %1 selected files to the catalog? The originals will stay in their current folders.")
+                .arg(importDialog.selectedUrls.length)
         }
     }
 
