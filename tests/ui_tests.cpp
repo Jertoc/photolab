@@ -418,6 +418,26 @@ private slots:
         QTRY_COMPARE(grid->property("count").toInt(), 1);
         // Choosing a filter returns focus to the grid, so culling keys keep working.
         QTRY_VERIFY(grid->hasActiveFocus());
+        // The keyword filter needs every keyword listed, in any case, and follows keyword changes; typing
+        // in it leaves the single-key shortcuts alone.
+        auto *keywordFilter = item(window->contentItem(), "libraryKeywordFilter");
+        QVERIFY(keywordFilter && keywordFilter->isVisible());
+        QQmlExpression filterName(qmlContext(keywordFilter), keywordFilter, "Accessible.name");
+        QCOMPARE(filterName.evaluate().toString(), QString("Filter by keywords"));
+        keywordFilter->forceActiveFocus();
+        for (const char key : std::string("Quay, sea"))
+            QTest::keyClick(window, key);
+        QVERIFY(window->isVisible());
+        QTRY_COMPARE(grid->property("count").toInt(), 0);
+        QCOMPARE(backend.libraryModel()->libraryFilter().keywords, QStringList({"Quay", "sea"}));
+        QCOMPARE(backend.addKeyword("SEA, quay", backend.metadata().value("photo").toString()), QString());
+        QTRY_COMPARE(grid->property("count").toInt(), 1);
+        QCOMPARE(backend.removeKeyword("Sea", backend.metadata().value("photo").toString()), QString());
+        QTRY_COMPARE(grid->property("count").toInt(), 0);
+        keywordFilter->setProperty("text", QString());
+        QTRY_COMPARE(grid->property("count").toInt(), 1);
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(grid->hasActiveFocus());
         // Escape closes an open dropdown and leaves the library showing.
         auto *sort = item(window->contentItem(), "librarySort");
         QVERIFY(sort);
@@ -706,12 +726,120 @@ private slots:
         QCOMPARE(backend.metadata().value("caption").toString(), QString("Typed"));
         QCOMPARE(captionField->property("text").toString(), QString("Typed"));
 
+        // Keywords: typed with commas and added on Return, without triggering single-key shortcuts.
+        auto *keywordInput = item(window->contentItem(), "keywordInput");
+        QVERIFY(keywordInput && keywordInput->isVisible() && keywordInput->isEnabled());
+        QCOMPARE(accessibleName(keywordInput), QString("Add keywords"));
+        keywordInput->forceActiveFocus();
+        for (const char key : std::string("Quay, Beach,beach"))
+            QTest::keyClick(window, key);
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_COMPARE(backend.keywords(), QStringList({"Beach", "Quay"}));
+        QCOMPARE(keywordInput->property("text").toString(), QString());
+        QVERIFY(window->isVisible());
+        QCOMPARE(tabs->property("currentIndex").toInt(), 2);
+        QQuickItem *beachChip = nullptr;
+        QTRY_VERIFY((beachChip = item(window->contentItem(), "keywordChip-Beach")) && beachChip->isVisible());
+        auto *quayChip = item(window->contentItem(), "keywordChip-Quay");
+        QVERIFY(quayChip);
+        QCOMPARE(accessibleName(beachChip), QString("Keyword Beach"));
+        QCOMPARE(accessibleName(item(window->contentItem(), "removeKeyword-Beach")), QString("Remove keyword Beach"));
+        // Tab from the field before them reaches the chips in order; Delete removes the focused one and
+        // moves to the next, and Backspace removes the last and returns to the field.
+        capture->forceActiveFocus();
+        QTest::keyClick(window, Qt::Key_Tab);
+        QTRY_VERIFY(beachChip->hasActiveFocus());
+        QTest::keyClick(window, Qt::Key_Tab);
+        QTRY_VERIFY(quayChip->hasActiveFocus());
+        QTest::keyClick(window, Qt::Key_Tab, Qt::ShiftModifier);
+        QTRY_VERIFY(beachChip->hasActiveFocus());
+        QTest::keyClick(window, Qt::Key_Delete);
+        QTRY_COMPARE(backend.keywords(), QStringList({"Quay"}));
+        QTRY_VERIFY(item(window->contentItem(), "keywordChip-Quay") &&
+                    item(window->contentItem(), "keywordChip-Quay")->hasActiveFocus());
+        QTest::keyClick(window, Qt::Key_Backspace);
+        QTRY_COMPARE(backend.keywords(), QStringList());
+        QTRY_VERIFY(keywordInput->hasActiveFocus());
+        // The × button removes a keyword too.
+        QCOMPARE(backend.addKeyword("Beach, Harbour"), QString());
+        QTRY_VERIFY(item(window->contentItem(), "removeKeyword-Harbour"));
+        QVERIFY(QMetaObject::invokeMethod(item(window->contentItem(), "removeKeyword-Harbour"), "clicked"));
+        QTRY_COMPARE(backend.keywords(), QStringList({"Beach"}));
+        // An invalid keyword is refused and says why.
+        keywordInput->setProperty("text", QString(257, 'k'));
+        QVERIFY(QMetaObject::invokeMethod(keywordInput, "accepted"));
+        QTRY_VERIFY(item(window->contentItem(), "keywordError")->isVisible());
+        QCOMPARE(item(window->contentItem(), "keywordError")->property("text").toString(),
+                 QString("Not saved: a keyword can be at most 256 characters, on one line."));
+        QCOMPARE(backend.keywords(), QStringList({"Beach"}));
+        keywordInput->setProperty("text", QString());
+
+        // Another photo is offered the keywords already in use, and a suggestion completes the typed one.
+        backend.select(0);
+        QTRY_VERIFY(backend.selected() == 0 && backend.sourceReady());
+        QTRY_VERIFY(!item(window->contentItem(), "keywordChip-Beach"));
+        keywordInput->forceActiveFocus();
+        for (const char key : std::string("Dusk, BE"))
+            QTest::keyClick(window, key);
+        QQuickItem *suggestion = nullptr;
+        QTRY_VERIFY((suggestion = item(window->contentItem(), "keywordSuggestion-Beach")) && suggestion->isVisible());
+        QCOMPARE(accessibleName(suggestion), QString("Add keyword Beach"));
+        QVERIFY(QMetaObject::invokeMethod(suggestion, "clicked"));
+        QTRY_COMPARE(backend.keywords(), QStringList({"Beach", "Dusk"}));
+        QCOMPARE(keywordInput->property("text").toString(), QString());
+        QTRY_VERIFY(!backend.catalogSaving());
+
+        // Text refused while a restore runs belongs to the replaced catalog: once the restore ends it is
+        // discarded, even when the restored catalog holds a photo with the same key, so it can never be
+        // committed there.
+        QTRY_VERIFY(backend.canBackupCatalog() && !backend.catalogSaving());
+        hold->release.release();
+        backend.createCatalogBackup(QUrl::fromLocalFile(dir.filePath("before-restore.sqlite3")));
+        QTRY_VERIFY(!backend.catalogTransfer());
+        QVERIFY2(backend.catalogTransferError().isEmpty(), qPrintable(backend.catalogTransferError()));
+        const QString photoBefore = backend.metadata().value("photo").toString();
+        const QString titleBefore = backend.metadata().value("title").toString();
+        keywordInput->forceActiveFocus();
+        for (const char key : std::string("Late"))
+            QTest::keyClick(window, key);
+        title->forceActiveFocus();
+        title->setProperty("cursorPosition", title->property("text").toString().size());
+        for (const char key : std::string(" late"))
+            QTest::keyClick(window, key);
+        QTRY_VERIFY(backend.canRestoreCatalog());
+        while (hold->entered.tryAcquire()) {}
+        backend.restoreCatalogBackup(QUrl::fromLocalFile(dir.filePath("before-restore.sqlite3")));
+        QTRY_VERIFY(hold->entered.available() > 0);
+        captionField->forceActiveFocus();
+        QTRY_COMPARE(title->property("error").toString(), QString("Not saved: the catalog can't be changed right now."));
+        QCOMPARE(title->property("text").toString(), titleBefore + " late");
+        hold->release.release();
+        QTRY_VERIFY(!backend.catalogTransfer());
+        QVERIFY2(backend.catalogTransferError().isEmpty(), qPrintable(backend.catalogTransferError()));
+        QTRY_VERIFY(backend.sourceReady());
+        QCOMPARE(backend.metadata().value("photo").toString(), photoBefore);
+        QTRY_COMPARE(title->property("text").toString(), titleBefore);
+        QCOMPARE(title->property("error").toString(), QString());
+        QCOMPARE(keywordInput->property("text").toString(), QString());
+        title->forceActiveFocus();
+        QTest::keyClick(window, Qt::Key_Return);
+        keywordInput->forceActiveFocus();
+        QTest::keyClick(window, Qt::Key_Return);
+        captionField->forceActiveFocus();
+        QTRY_VERIFY(!backend.catalogSaving());
+        QCOMPARE(backend.metadata().value("title").toString(), titleBefore);
+        QCOMPARE(backend.keywords(), QStringList({"Beach", "Dusk"}));
+
         // Every string the tab shows is in all three catalogs.
         const QStringList strings{"Info", "Camera details", "Captured", "%1 (UTC%2)", "%1 (time zone unknown)",
                                   "Camera", "Lens", "Focal length", "Aperture", "Shutter", "ISO",
                                   "Location recorded", "Show location", "Hide location", "Hide", "Description",
                                   "Title", "Caption", "Creator", "Copyright", "Capture time override",
-                                  "Keywords", "The file's metadata could not be read."};
+                                  "Keywords", "The file's metadata could not be read.", "Keyword %1",
+                                  "Remove keyword %1", "Press Delete to remove it.", "Add keywords",
+                                  "Separate several keywords with commas.", "Add keyword %1",
+                                  "Not saved: a keyword can be at most 256 characters, on one line.",
+                                  "Keywords (all must match)", "Filter by keywords"};
         const QString folder = QFileInfo(QFINDTESTDATA("../src/ui/i18n/en.json")).absolutePath();
         for (const auto &language : {"en", "da", "ar"}) {
             const QJsonObject catalog = readCatalog(folder + "/" + language + ".json");
@@ -727,10 +855,18 @@ private slots:
         QVERIFY(shownTexts().contains("الموقع مسجّل"));
         QCOMPARE(accessibleName(title), QString("العنوان"));
         QTRY_COMPARE(title->property("effectiveHorizontalAlignment").toInt(), int(Qt::AlignRight));
+        // The chips flow from the right, and keep their names.
+        auto *chips = item(window->contentItem(), "keywordChips");
+        QVERIFY(chips);
+        QTRY_COMPARE(chips->property("effectiveLayoutDirection").toInt(), int(Qt::RightToLeft));
+        QCOMPARE(accessibleName(item(window->contentItem(), "keywordChip-Beach")), QString("الكلمة المفتاحية Beach"));
+        QCOMPARE(keywordInput->property("effectiveHorizontalAlignment").toInt(), int(Qt::AlignRight));
         QVERIFY(write(dir.filePath("language"), "da\n"));
         QTRY_COMPARE(translator.language(), QString("da"));
         QTRY_COMPARE(item(window->contentItem(), "infoTab")->property("text").toString(), QString("Info"));
         QCOMPARE(accessibleName(title), QString("Titel"));
+        QCOMPARE(accessibleName(keywordInput), QString("Tilføj nøgleord"));
+        QTRY_COMPARE(chips->property("effectiveLayoutDirection").toInt(), int(Qt::LeftToRight));
         QTRY_COMPARE(title->property("effectiveHorizontalAlignment").toInt(), int(Qt::AlignLeft));
         QVERIFY(write(dir.filePath("language"), "en\n"));
         QTRY_COMPARE(translator.language(), QString("en"));
