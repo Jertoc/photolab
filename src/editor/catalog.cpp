@@ -21,11 +21,6 @@
 namespace {
 constexpr int schemaVersion = 6;
 constexpr int applicationId = 0x50484c42;  // PHLB
-constexpr auto controls = std::array{
-    "exposure", "contrast", "highlights", "shadows", "saturation", "warmth",
-    "texture", "clarity", "dehaze", "vignette", "grain", "glow"
-};
-static_assert(controls.size() == Adjustments::Count);
 
 enum class OpenMode { Create, Existing, ReadOnly };
 
@@ -141,8 +136,8 @@ void dropUndersizedStacks(QList<CatalogAlbum> &albums, const QList<CatalogPhoto>
 
 QString encodeRecipe(const Adjustments &edits) {
     QJsonObject recipe{{"rotation", edits.rotation}};
-    for (size_t i = 0; i < controls.size(); ++i)
-        recipe.insert(QLatin1String(controls[i]), edits.values[i]);
+    for (const auto &row : adjustmentTable)
+        recipe.insert(QLatin1String(row.key), edits.values[row.control]);
     if (edits.crop.isValid()) {
         recipe.insert("crop", QJsonObject{{"x", edits.crop.x()}, {"y", edits.crop.y()},
                                          {"width", edits.crop.width()}, {"height", edits.crop.height()}});
@@ -160,13 +155,12 @@ bool decodeRecipe(const QString &stored, const QSize &size, Adjustments &edits) 
     if (edits.rotation < 0 || edits.rotation > 3)
         return false;
 
-    for (size_t i = 0; i < controls.size(); ++i) {
-        const auto control = static_cast<Adjustments::Control>(i);
-        const auto storedControl = recipe.value(QLatin1String(controls[i]));
+    for (const auto &row : adjustmentTable) {
+        const auto storedControl = recipe.value(QLatin1String(row.key));
         const int value = storedControl.isUndefined() ? 0 : storedControl.toInt(1000);
-        if (value < Adjustments::minimum(control) || value > Adjustments::maximum(control))
+        if (value < row.minimum || value > row.maximum)
             return false;
-        edits.values[i] = value;
+        edits.values[row.control] = value;
     }
     if (!recipe.contains("crop"))
         return true;

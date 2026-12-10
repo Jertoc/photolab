@@ -49,7 +49,7 @@ double vignetteWeight(int x, int y, int width, int height) {
 
 QImage applyEffects(QImage image, const Adjustments &edits) {
     const auto &v = edits.values;
-    if (image.isNull() || std::all_of(v.begin() + Adjustments::Texture, v.end(), [](int value) { return value == 0; }))
+    if (image.isNull() || std::all_of(v.begin() + firstEffectControl(), v.end(), [](int value) { return value == 0; }))
         return image;
 
     image.convertTo(QImage::Format_ARGB32);

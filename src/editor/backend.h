@@ -29,6 +29,7 @@ class Backend : public QObject {
     Q_PROPERTY(int revision READ revision NOTIFY changed)
     Q_PROPERTY(QVariantList values READ values NOTIFY changed)
     Q_PROPERTY(int firstEffectControl READ firstEffectControl CONSTANT)
+    Q_PROPERTY(QStringList controlLabels READ controlLabels CONSTANT)
     Q_PROPERTY(QVariantList histogram READ histogram NOTIFY changed)
     Q_PROPERTY(QString name READ name NOTIFY changed)
     Q_PROPERTY(QRectF cropRect READ cropRect NOTIFY changed)
@@ -60,7 +61,9 @@ public:
     LibraryPhotoModel *libraryModel() { return &m_libraryModel; }
     QVariantList photos() const;
     QVariantList values() const;
-    int firstEffectControl() const { return Adjustments::Texture; }
+    int firstEffectControl() const { return ::firstEffectControl(); }
+    // English source text, one per control in enum order; QML translates it.
+    QStringList controlLabels() const;
     QVariantList histogram() const { return m_histogram; }
     QString name() const;
     QSize dimensions() const;
