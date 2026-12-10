@@ -37,6 +37,10 @@ ApplicationWindow {
     property bool cropping: false
     property int statusCode: 0
     property int skippedDuplicates: 0
+    property int copiedPhotos: -1
+    property int failedCopies: 0
+    property bool copyCancelled: false
+    property bool quitWhenCopyFinishes: false
     property string pickerError: ""
     property bool discardConfirmed: false
     property bool quitWhenSaved: false
@@ -92,9 +96,27 @@ ApplicationWindow {
         function onStatusChanged(code) {
             win.statusCode = code
             win.skippedDuplicates = 0
+            win.copiedPhotos = -1
+            win.failedCopies = 0
+            win.copyCancelled = false
             win.pickerError = ""
         }
         function onImportDuplicatesSkipped(count) { win.skippedDuplicates = count }
+        function onImportDestinationSelected(path) {
+            if (importDialog.visible && importDialog.copyMode)
+                importDialog.destination = path
+        }
+        function onCopyImportFinished(completed, failed, cancelled) {
+            win.copiedPhotos = completed
+            win.failedCopies = failed
+            win.copyCancelled = cancelled
+        }
+        function onCopyImportChanged() {
+            if (win.quitWhenCopyFinishes && !backend.copyImportActive) {
+                win.quitWhenCopyFinishes = false
+                Qt.callLater(win.close)
+            }
+        }
         function onPickerFailed(message) { win.pickerError = message }
         function onImportSelectionReady(urls) {
             if (!win.canImport || urls.length === 0)
@@ -147,6 +169,12 @@ ApplicationWindow {
     }
 
     onClosing: function(event) {
+        if (backend.copyImportActive) {
+            event.accepted = false
+            win.quitWhenCopyFinishes = true
+            backend.cancelCopyImport()
+            return
+        }
         if (backend.catalogTransfer) {
             event.accepted = false
             return
@@ -726,29 +754,53 @@ ApplicationWindow {
                 text: qsTr("Catalog operation failed. %1").arg(backend.catalogTransferError)
             }
 
-            Label {
-                objectName: "operationStatus"
+            RowLayout {
                 Layout.fillWidth: true
-                elide: Text.ElideRight
-                textFormat: Text.PlainText
-                opacity: 0.8
-                visible: text.length > 0 && !backend.catalogTransferError &&
-                         (backend.catalogTransfer || (!backend.catalogLoadError && !backend.catalogSaveError))
-                readonly property string status: [
-                    "", qsTr("No new photos to import."), qsTr("Some files could not be opened."),
-                    qsTr("Choose a different filename to protect the original."),
-                    qsTr("Photo exported."), qsTr("Export failed. Choose a writable JPEG or PNG destination."),
-                    qsTr("The selected photo changed. Open Export again."),
-                    qsTr("Catalog backup saved."),
-                    backend.catalogRecoveryPath
-                        ? qsTr("Catalog restored. The previous catalog is in the recovery folder.")
-                        : qsTr("Catalog restored.")
-                ][win.statusCode]
-                text: backend.catalogTransfer ? qsTr("Working on the catalog…")
-                    : win.quitWhenSaved && backend.catalogSaving ? qsTr("Saving the catalog…")
-                    : backend.busy ? qsTr("Processing photos…") : win.pickerError ||
-                    [status, win.skippedDuplicates > 0 ? qsTr("Skipped exact duplicates (%1).")
-                        .arg(win.skippedDuplicates) : ""].filter(message => message.length > 0).join(" ")
+                visible: backend.copyImportActive ||
+                         (operationStatus.text.length > 0 && !backend.catalogTransferError &&
+                          (backend.catalogTransfer || (!backend.catalogLoadError && !backend.catalogSaveError)))
+
+                Label {
+                    id: operationStatus
+                    objectName: "operationStatus"
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
+                    textFormat: Text.PlainText
+                    opacity: 0.8
+                    visible: text.length > 0
+                    readonly property string status: [
+                        "", qsTr("No new photos to import."), qsTr("Some files could not be opened."),
+                        qsTr("Choose a different filename to protect the original."),
+                        qsTr("Photo exported."), qsTr("Export failed. Choose a writable JPEG or PNG destination."),
+                        qsTr("The selected photo changed. Open Export again."),
+                        qsTr("Catalog backup saved."),
+                        backend.catalogRecoveryPath
+                            ? qsTr("Catalog restored. The previous catalog is in the recovery folder.")
+                            : qsTr("Catalog restored."),
+                        qsTr("Choose an existing writable folder for copies.")
+                    ][win.statusCode]
+                    readonly property string copyStatus: win.copiedPhotos < 0 ? ""
+                        : win.copyCancelled ? qsTr("Copy import cancelled. Photos added (%1).").arg(win.copiedPhotos)
+                        : qsTr("Copy import complete. Photos added (%1).").arg(win.copiedPhotos)
+                    text: backend.catalogTransfer ? qsTr("Working on the catalog…")
+                        : win.quitWhenSaved && backend.catalogSaving ? qsTr("Saving the catalog…")
+                        : backend.copyImportActive ? (backend.copyImportCancelling
+                            ? qsTr("Cancelling copy import…") : qsTr("Copying photos…"))
+                        : backend.busy ? qsTr("Processing photos…") : win.pickerError ||
+                        [status, copyStatus,
+                         win.skippedDuplicates > 0 ? qsTr("Skipped exact duplicates (%1).").arg(win.skippedDuplicates) : "",
+                         win.failedCopies > 0 ? qsTr("Could not open or copy files (%1).").arg(win.failedCopies) : ""]
+                            .filter(message => message.length > 0).join(" ")
+                }
+
+                ActionButton {
+                    id: cancelCopy
+                    objectName: "cancelCopyImport"
+                    text: qsTr("Cancel copy import")
+                    visible: backend.copyImportActive
+                    enabled: !backend.copyImportCancelling
+                    onClicked: backend.cancelCopyImport()
+                }
             }
         }
     }
@@ -808,7 +860,13 @@ ApplicationWindow {
         title: qsTr("Import photos")
         closePolicy: Popup.CloseOnEscape
         property var selectedUrls: []
-        onClosed: selectedUrls = []
+        property string destination: ""
+        readonly property bool copyMode: importMode.currentIndex === 1
+        onClosed: {
+            selectedUrls = []
+            destination = ""
+            importMode.currentIndex = 0
+        }
         footer: DialogButtonBox {
             alignment: Qt.AlignRight
             LayoutMirroring.enabled: win.rightToLeft
@@ -818,16 +876,63 @@ ApplicationWindow {
                 objectName: "confirmImport"
                 text: qsTr("Import")
                 highlighted: true
-                enabled: !backend.busy && importDialog.selectedUrls.length > 0
+                enabled: !backend.busy && importDialog.selectedUrls.length > 0 &&
+                         (!importDialog.copyMode || importDialog.destination.length > 0)
                 onClicked: importDialog.accept()
             }
         }
-        onAccepted: backend.importPhotos(selectedUrls)
-        contentItem: Label {
-            wrapMode: Text.Wrap
+        onAccepted: {
+            if (copyMode)
+                backend.importCopies(selectedUrls, destination)
+            else
+                backend.importPhotos(selectedUrls)
+        }
+        contentItem: ColumnLayout {
             LayoutMirroring.enabled: win.rightToLeft
-            text: qsTr("Add %1 selected files to the catalog? The originals will stay in their current folders.")
-                .arg(importDialog.selectedUrls.length)
+            LayoutMirroring.childrenInherit: true
+
+            ComboBox {
+                id: importMode
+                objectName: "importMode"
+                Layout.fillWidth: true
+                Accessible.name: qsTr("Import mode")
+                model: [qsTr("Reference in place"), qsTr("Copy to folder")]
+            }
+
+            Label {
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                text: importDialog.copyMode
+                    ? qsTr("Copy %1 selected files into the chosen folder?").arg(importDialog.selectedUrls.length)
+                    : qsTr("Add %1 selected files to the catalog? The originals will stay in their current folders.")
+                        .arg(importDialog.selectedUrls.length)
+            }
+
+            ActionButton {
+                objectName: "chooseImportDestination"
+                visible: importDialog.copyMode
+                text: qsTr("Choose a destination folder")
+                onClicked: {
+                    win.pickerError = ""
+                    backend.chooseImportDestination()
+                }
+            }
+
+            Label {
+                Layout.fillWidth: true
+                visible: importDialog.copyMode && importDialog.destination.length > 0
+                text: importDialog.destination
+                textFormat: Text.PlainText
+                wrapMode: Text.WrapAnywhere
+            }
+
+            Label {
+                Layout.fillWidth: true
+                visible: importDialog.copyMode && win.pickerError.length > 0
+                text: win.pickerError
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+            }
         }
     }
 

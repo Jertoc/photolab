@@ -1,5 +1,4 @@
 #include "backend.h"
-#include <QCryptographicHash>
 #include <QDateTime>
 #include <QDir>
 #include <QEventLoopLocker>
@@ -18,26 +17,18 @@
 #include "imaging/develop.h"
 #include "imaging/photo_io.h"
 #include "filepicker.h"
+#include "importcopy.h"
 
 namespace {
 const QSize previewBounds(1280, 1280);
 const QSize thumbnailBounds(136, 88);
 
-bool sameFileVersion(const QFileInfo &before, const QFileInfo &after) {
-    return after.isFile() && before.size() == after.size() &&
-           before.lastModified() == after.lastModified() &&
-           before.fileTime(QFileDevice::FileMetadataChangeTime) ==
-               after.fileTime(QFileDevice::FileMetadataChangeTime);
-}
-
-QByteArray importFingerprint(const QFileInfo &info) {
+QByteArray importFingerprint(const QFileInfo &info, const std::function<bool()> &cancelled) {
     QFile file(info.filePath());
     if (!file.open(QIODevice::ReadOnly) || file.size() != info.size())
         return {};
-    QCryptographicHash hash(QCryptographicHash::Sha256);
-    if (!hash.addData(&file) || !sameFileVersion(info, QFileInfo(file.fileName())))
-        return {};
-    return hash.result();
+    const auto hash = hashImportFile(file, cancelled);
+    return sameFileVersion(info, QFileInfo(file.fileName())) ? hash : QByteArray{};
 }
 
 QImage resizedPreview(const QImage &image, const QSize &bounds) {
@@ -438,6 +429,27 @@ void Backend::setBusy(bool busy) {
 }
 
 void Backend::importPhotos(const QList<QUrl> &urls) {
+    startImport(urls, {});
+}
+
+void Backend::importCopies(const QList<QUrl> &urls, const QString &destination) {
+    if (m_busy || !m_catalogLoadError.isEmpty())
+        return;
+    const QFileInfo folder(destination);
+    const QString path = folder.canonicalFilePath();
+    if (destination.isEmpty() || path.isEmpty() || !folder.isDir() || !folder.isWritable()) {
+        emit statusChanged(9);
+        return;
+    }
+    startImport(urls, path);
+}
+
+void Backend::cancelCopyImport() {
+    if (m_copyCancellation && !m_copyCancellation->exchange(true))
+        emit copyImportChanged();
+}
+
+void Backend::startImport(const QList<QUrl> &urls, const QString &destination) {
     if (m_busy || !m_catalogLoadError.isEmpty())
         return;
     if (urls.isEmpty()) {
@@ -445,18 +457,28 @@ void Backend::importPhotos(const QList<QUrl> &urls) {
         return;
     }
     
+    const bool copying = !destination.isEmpty();
     QStringList paths;
     QSet<QString> pendingPaths;
+    int unavailable = 0;
+    int knownPaths = 0;
     for (const auto &url : urls) {
-        const auto path = QFileInfo(url.toLocalFile()).canonicalFilePath();
-        if (url.isLocalFile() && !path.isEmpty() && !pendingPaths.contains(path) &&
-            m_photoModel->rowForPath(path) < 0) {
+        const auto path = url.isLocalFile() ? QFileInfo(url.toLocalFile()).canonicalFilePath() : QString{};
+        if (path.isEmpty()) {
+            ++unavailable;
+        } else if (pendingPaths.contains(path) || m_photoModel->rowForPath(path) >= 0) {
+            ++knownPaths;
+        } else {
             paths.append(path);
             pendingPaths.insert(path);
         }
     }
     if (paths.isEmpty()) {
-        emit statusChanged(1);
+        emit statusChanged(copying ? 0 : 1);
+        if (copying) {
+            emit importDuplicatesSkipped(knownPaths);
+            emit copyImportFinished(0, unavailable, false);
+        }
         return;
     }
 
@@ -465,6 +487,8 @@ void Backend::importPhotos(const QList<QUrl> &urls) {
         QImage firstPreview;
         bool selectFirst = false;
         int duplicates = 0;
+        int failed = 0;
+        bool cancelled = false;
     };
 
     QStringList existingPaths;
@@ -473,6 +497,10 @@ void Backend::importPhotos(const QList<QUrl> &urls) {
         existingPaths.append(photo.path);
 
     setBusy(true);
+    if (copying) {
+        m_copyCancellation = std::make_shared<std::atomic_bool>(false);
+        emit copyImportChanged();
+    }
     const int firstRow = m_photos.size();
     auto *watcher = new QFutureWatcher<ImportBatch>(this);
     auto lock = std::make_shared<QEventLoopLocker>();
@@ -502,64 +530,107 @@ void Backend::importPhotos(const QList<QUrl> &urls) {
         else
             queueCatalogSave();
     });
-    connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, lock, firstRow, paths] {
-        const int duplicates = watcher->resultAt(watcher->future().resultCount() - 1).duplicates;
+    connect(watcher, &QFutureWatcherBase::finished, this,
+            [this, watcher, lock, firstRow, copying, knownPaths] {
+        const auto result = watcher->resultAt(watcher->future().resultCount() - 1);
+        const int completed = m_photos.size() - firstRow;
         watcher->deleteLater();
-        emit statusChanged(m_photos.size() - firstRow + duplicates != paths.size() ? 2 : 0);
-        emit importDuplicatesSkipped(duplicates);
+        emit statusChanged(!copying && result.failed ? 2 : 0);
+        emit importDuplicatesSkipped(result.duplicates + (copying ? knownPaths : 0));
+        if (copying) {
+            m_copyCancellation.reset();
+            emit copyImportFinished(completed, result.failed, result.cancelled);
+        }
         setBusy(false);
+        if (copying)
+            emit copyImportChanged();
     });
-    watcher->setFuture(QtConcurrent::run([paths, existingPaths](QPromise<ImportBatch> &promise) {
+    watcher->setFuture(QtConcurrent::run([paths, existingPaths, destination, copying, unavailable,
+                                          cancellation = m_copyCancellation](QPromise<ImportBatch> &promise) {
+        const auto cancelled = [&] { return cancellation && cancellation->load(); };
         struct OriginalGroup {
             QList<QFileInfo> pending;
             QMultiHash<QByteArray, QFileInfo> fingerprints;
         };
         QHash<qint64, OriginalGroup> originalsBySize;
         for (const auto &path : existingPaths) {
+            if (cancelled())
+                break;
             QFileInfo info(path);
             info.stat();
             if (info.isFile())
                 originalsBySize[info.size()].pending.append(info);
         }
 
+        QSet<QString> reservedPathKeys;
+        if (copying) {
+            reservedPathKeys.reserve(existingPaths.size());
+            for (const auto &path : existingPaths)
+                reservedPathKeys.insert(importPathKey(path));
+        }
+
         ImportBatch batch;
         bool first = true;
         int duplicates = 0;
+        int failed = copying ? unavailable : 0;
         for (const auto &path : paths) {
+            if (cancelled())
+                break;
             QFileInfo info(path);
             info.stat();
             const qint64 size = info.size();
             const QImage image = readPhoto(path);
-            if (image.isNull())
+            if (image.isNull()) {
+                ++failed;
                 continue;
+            }
 
             auto &originals = originalsBySize[size];
-            const bool matchingSize = !originals.pending.isEmpty() || !originals.fingerprints.isEmpty();
-            if (!matchingSize) {
-                originals.pending.append(info);
-            } else if (const auto fingerprint = importFingerprint(info); !fingerprint.isEmpty()) {
+            QByteArray fingerprint;
+            if (!originals.pending.isEmpty() || !originals.fingerprints.isEmpty())
+                fingerprint = importFingerprint(info, cancelled);
+            if (!fingerprint.isEmpty()) {
                 const auto matches = originals.fingerprints.values(fingerprint);
                 bool duplicate = std::any_of(matches.cbegin(), matches.cend(), [](const QFileInfo &original) {
                     return sameFileVersion(original, QFileInfo(original.filePath()));
                 });
-                while (!duplicate && !originals.pending.isEmpty()) {
+                while (!duplicate && !originals.pending.isEmpty() && !cancelled()) {
                     const QFileInfo original = originals.pending.takeLast();
-                    const auto originalFingerprint = importFingerprint(original);
+                    const auto originalFingerprint = importFingerprint(original, cancelled);
                     if (!originalFingerprint.isEmpty())
                         originals.fingerprints.insert(originalFingerprint, original);
                     duplicate = originalFingerprint == fingerprint;
                 }
                 // Reading same-size originals can take long enough for the candidate to change.
-                if (sameFileVersion(info, QFileInfo(path))) {
-                    if (duplicate) {
-                        ++duplicates;
-                        continue;
-                    }
-                    originals.fingerprints.insert(fingerprint, info);
+                if (!sameFileVersion(info, QFileInfo(path))) {
+                    fingerprint.clear();
+                } else if (duplicate) {
+                    ++duplicates;
+                    continue;
                 }
             }
+            if (cancelled())
+                break;
+
+            const QString accepted = copying ? copyImportFile(info, destination, reservedPathKeys, cancelled) : path;
+            if (accepted.isEmpty()) {
+                if (cancelled())
+                    break;
+                ++failed;
+                continue;
+            }
+            if (copying)
+                reservedPathKeys.insert(importPathKey(accepted));
+            QFileInfo acceptedInfo = accepted == path ? info : QFileInfo(accepted);
+            if (accepted != path)
+                acceptedInfo.stat();
+            if (fingerprint.isEmpty())
+                originals.pending.append(acceptedInfo);
+            else
+                originals.fingerprints.insert(fingerprint, acceptedInfo);
+
             Photo photo;
-            photo.path = path;
+            photo.path = accepted;
             photo.size = image.size();
             batch.photos.append(std::move(photo));
             if (first) {
@@ -575,6 +646,8 @@ void Backend::importPhotos(const QList<QUrl> &urls) {
         }
         // Publish the final duplicate count even when the last photo batch was already sent.
         batch.duplicates = duplicates;
+        batch.failed = failed;
+        batch.cancelled = cancelled();
         promise.addResult(std::move(batch));
     }));
 }
@@ -819,6 +892,10 @@ void Backend::applyCrop(const QRectF &rect) {
 void Backend::setPicker(FilePicker *picker) {
     m_picker = picker;
     connect(picker, &FilePicker::openSelected, this, &Backend::importSelectionReady);
+    connect(picker, &FilePicker::importDestinationSelected, this, [this](const QUrl &url) {
+        if (url.isLocalFile())
+            emit importDestinationSelected(url.toLocalFile());
+    });
     connect(picker, &FilePicker::exportSelected, this, [this](const QUrl &url) {
         if (m_selected == m_exportSelection)
             exportPhoto(url);
@@ -828,6 +905,11 @@ void Backend::setPicker(FilePicker *picker) {
     connect(picker, &FilePicker::catalogBackupDestinationSelected, this, &Backend::createCatalogBackup);
     connect(picker, &FilePicker::catalogBackupSourceSelected, this, &Backend::catalogRestoreSelected);
     connect(picker, &FilePicker::failed, this, &Backend::pickerFailed);
+}
+
+void Backend::chooseImportDestination() {
+    if (m_picker && !m_busy)
+        m_picker->openImportDestination();
 }
 
 void Backend::openPicker() {
