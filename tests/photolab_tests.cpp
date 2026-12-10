@@ -22,6 +22,7 @@
 #include <QTemporaryDir>
 #include <QtTest>
 #include <fcntl.h>
+#include <tuple>
 
 #include "editor/backend.h"
 #include "editor/filepicker.h"
@@ -1464,6 +1465,69 @@ private slots:
         QVERIFY(process.readAllStandardOutput().isEmpty());
         const auto error = QJsonDocument::fromJson(process.readAllStandardError()).object();
         QVERIFY(error.value("error").toString().contains("destination"));
+    }
+
+    void cliExportProtectsExistingDestinations() {
+        const QString fixture = QFINDTESTDATA("fixtures/oriented-alpha.avif");
+        QVERIFY(!fixture.isEmpty());
+        const QString executable = QDir(QCoreApplication::applicationDirPath()).filePath("photolab");
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto run = [&](const QStringList &args) {
+            QProcess process;
+            process.start(executable, args);
+            process.waitForFinished(10000);
+            return std::tuple{process.exitCode(), process.readAllStandardOutput(), process.readAllStandardError()};
+        };
+        const QByteArray existing("an earlier export");
+        const QString output = dir.filePath("existing.png");
+        const QString other = dir.filePath("other.png");
+        const QString link = dir.filePath("link.png");
+        for (const auto &path : {output, other}) {
+            QFile file(path);
+            QVERIFY(file.open(QIODevice::WriteOnly) && file.write(existing) == existing.size());
+        }
+        QVERIFY(QFile::link(other, link));
+        const auto contents = [](const QString &path) {
+            QFile file(path);
+            return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+        };
+
+        for (const auto &target : {output, link}) {
+            const auto [code, out, err] = run({"export", fixture, target, "--json"});
+            QCOMPARE(code, 1);
+            QVERIFY(out.isEmpty());
+            QVERIFY(QJsonDocument::fromJson(err).object().value("error").toString().contains("already exists"));
+        }
+        QCOMPARE(contents(output), existing);
+        QCOMPARE(contents(other), existing);
+        QVERIFY(QFileInfo(link).isSymLink());
+
+        const auto [code, out, err] = run({"export", fixture, output, "--overwrite", "--json"});
+        QVERIFY2(code == 0, err.constData());
+        QCOMPARE(QJsonDocument::fromJson(out).object().value("path").toString(), output);
+        QVERIFY(!QImage(output).isNull());
+
+        const auto [copyCode, copyOut, copyErr] = run({"export", fixture, fixture, "--overwrite", "--json"});
+        QCOMPARE(copyCode, 1);
+        QVERIFY(copyErr.contains("protect the original"));
+
+        const auto [checkCode, checkOut, checkErr] = run({"check", fixture, "--overwrite", "--json"});
+        QCOMPARE(checkCode, 1);
+        QVERIFY(checkErr.contains("only applies to export"));
+    }
+
+    void cliAcceptsJsonBeforeTheCommand() {
+        const QString fixture = QFINDTESTDATA("fixtures/oriented-alpha.avif");
+        QVERIFY(!fixture.isEmpty());
+        const QString executable = QDir(QCoreApplication::applicationDirPath()).filePath("photolab");
+        QProcess process;
+        process.start(executable, {"--json", "check", fixture});
+        QVERIFY2(process.waitForFinished(10000), qPrintable(process.errorString()));
+        QCOMPARE(process.exitCode(), 0);
+        const auto result = QJsonDocument::fromJson(process.readAllStandardOutput()).object();
+        QCOMPARE(result.value("path").toString(), fixture);
+        QVERIFY(result.value("width").toInt() > 0);
     }
 
     void importsAvifWithOrientationAndAlpha() {
