@@ -10,6 +10,13 @@
 #include <functional>
 #include <memory>
 
+// Which of a photo's metadata a save writes. Each part left out is saved as nullopt, so its
+// stored rows stay untouched: edits and culling don't rewrite metadata they didn't change.
+struct MetadataParts {
+    bool edited = false;
+    bool source = false;
+};
+
 // The open catalog file: its path, process lock, load and save errors, the busy flag, the queue of
 // photo and album changes waiting to be saved, and backup and restore transfers. One save runs at a
 // time; changes queued meanwhile go into a single follow-up save. A failed save keeps its changes
@@ -52,9 +59,15 @@ public:
 
     // Adds a photo to the next save without starting it.
     void enqueue(const CatalogPhoto &photo) { m_pendingChanges.append(photo); }
-    // Adds a library photo's current edits and culling to the next save, keeping its saved folder.
-    void enqueuePhoto(const PhotoLibrary::Photo &photo) {
-        enqueue({photo.id, photo.path, photo.size, photo.edits(), "", photo.culling});
+    // Adds a library photo's current edits and culling to the next save, keeping its saved folder,
+    // with its edited metadata or cached source metadata when parts asks for them.
+    void enqueuePhoto(const PhotoLibrary::Photo &photo, MetadataParts parts = {}) {
+        CatalogPhoto record{photo.id, photo.path, photo.size, photo.edits(), "", photo.culling};
+        if (parts.edited)
+            record.metadata = photo.metadata;
+        if (parts.source)
+            record.source = photo.source;
+        enqueue(record);
     }
     // Writes the albums with the next save.
     void markAlbumsDirty() { m_albumsDirty = true; }

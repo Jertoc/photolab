@@ -17,7 +17,8 @@ class ThumbnailCache;
 // shown from its cached offline preview. A same-size file with different bytes is flagged changed
 // and stays offline until the user accepts it. A missing original can be retried, or relinked to a
 // file elsewhere that matches its fingerprint. The selected file is watched, so an edit to it on
-// disk reloads the preview. Accepting and relinking are catalog transfers.
+// disk reloads the preview. Accepting and relinking are catalog transfers. Accepting a changed file
+// changes the original's fingerprint, so the same transfer reads and saves its source metadata again.
 class OfflineOriginals : public QObject {
     Q_OBJECT
 public:
@@ -57,6 +58,8 @@ signals:
     void sourceUpdated();
     // The selected photo now has a new path; the owner refilters and rebuilds the library views.
     void relinked();
+    // The original at row was read and matched its fingerprint, before sourceUpdated.
+    void originalLoaded(int row);
 
 private:
     PhotoLibrary &m_library;

@@ -1136,7 +1136,37 @@ private slots:
         second.keywords = {"Second"};
         QVERIFY2(loaded.photos[1].metadata == second, qPrintable(describeKeywords(loaded.photos[1])));
         QVERIFY(loaded.photos[0].source == sampleSource() && loaded.photos[1].source == sampleSource());
-        QVERIFY(!loaded.photos[2].metadata && !loaded.photos[2].source);
+        // Import caches the new photo's source metadata, and writes no edited metadata.
+        QVERIFY(!loaded.photos[2].metadata && loaded.photos[2].source);
+    }
+
+    void savesOnePhotosSourceMetadata() {
+        // Accepting a changed original replaces the photo's cached source within its transfer.
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath("catalog.sqlite3");
+        auto catalog = loadCatalog(path);
+        QVERIFY2(catalog.error.isEmpty(), qPrintable(catalog.error));
+        CatalogPhoto photo{"p1", dir.filePath("one.png"), QSize(32, 20), {}, dir.path()};
+        photo.metadata = sampleMetadata();
+        photo.source = SourceMetadataRecord{};
+        QVERIFY(saveCatalog(path, {photo}, "p1").isEmpty());
+        catalog.lock.reset();
+
+        QVERIFY(saveSourceMetadata(path, "p1", sampleSource()).isEmpty());
+        SourceMetadataRecord invalid = sampleSource();
+        invalid.gpsLongitude.reset();
+        QCOMPARE(saveSourceMetadata(path, "p1", invalid), QString("The catalog contains invalid metadata."));
+        QVERIFY(!saveSourceMetadata(path, "absent", sampleSource()).isEmpty());
+        const auto loaded = loadCatalog(path);
+        QVERIFY2(loaded.error.isEmpty(), qPrintable(loaded.error));
+        QCOMPARE(loaded.photos.size(), 1);
+        QVERIFY(loaded.photos[0].source == sampleSource());
+        QVERIFY(loaded.photos[0].metadata == loadedSampleMetadata());
+        QCOMPARE(sqlValue(path, "SELECT count(*) FROM source_metadata").toInt(), 1);
+
+        QVERIFY(isValidCaptureOverride("2024-06-15T14:30:45+02:00"));
+        QVERIFY(!isValidCaptureOverride("2024-06-15 14:30:45"));
     }
 
     void deletingAPhotoCascadesToItsMetadata() {

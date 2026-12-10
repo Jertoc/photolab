@@ -1,0 +1,86 @@
+#pragma once
+
+#include "catalog.h"
+
+#include <QObject>
+#include <QString>
+#include <QVariantMap>
+#include <functional>
+#include <optional>
+
+class CatalogSession;
+class PhotoLibrary;
+
+// Reads the file at path with the metadata library into the catalog's form. A file it can't read
+// gives a record with readOk false and nothing else. Never throws; safe on any thread.
+SourceMetadataRecord readSourceRecord(const QString &path);
+
+// The selected photo's metadata: the user's editable fields, and the cache of the file's own
+// metadata. Edits are trimmed and limited in length, saved through the catalog session's queue as
+// soon as they're committed, and kept out of the adjustment undo history.
+//
+// The source cache fills in lazily: import reads each new photo, and a photo without a cached
+// record (one from a catalog older than v7) is read on a worker the next time its original loads
+// and verifies. The result is saved, a failed read included, so a file Exiv2 can't read isn't read
+// again on every load; it is read again only when the original's fingerprint changes, which
+// OfflineOriginals handles when the user accepts a changed file. A result is dropped when the
+// catalog was replaced, the photo's path changed, or the record was filled meanwhile.
+class MetadataController : public QObject {
+    Q_OBJECT
+public:
+    // Characters kept after trimming: one line for the title, creator, and copyright, and
+    // several for the caption (the IPTC caption limit).
+    static constexpr int MaxLineLength = 256;
+    static constexpr int MaxCaptionLength = 2000;
+
+    MetadataController(PhotoLibrary &library, CatalogSession &catalog);
+
+    // The selected photo's editable metadata: title, caption, creator, copyright, captureOverride,
+    // and keywords (read-only here). Empty without a selection.
+    QVariantMap metadata() const;
+    // The selected photo's cached source metadata, formatted for display: cached, readOk,
+    // capturedAt ("2024-06-15 14:30:45"), utcOffset ("+02:00", empty when unknown), camera, lens,
+    // focalLength, aperture, shutter, iso, and hasLocation. Coordinates are left out on purpose;
+    // sourceLocation gives them only when asked.
+    QVariantMap sourceMetadata() const;
+    // The selected photo's recorded location: latitude, longitude, and text. Empty when none.
+    QVariantMap sourceLocation() const;
+
+    // Commits an editable field (title, caption, creator, copyright, or captureOverride) of the
+    // selected photo. Returns false, changing nothing, when the field is unknown, nothing is
+    // selected, the catalog can't be written, or a capture time isn't valid ISO 8601.
+    bool setField(const QString &field, const QString &value);
+
+    // The original at row loaded and matched its fingerprint; reads its source metadata on a
+    // worker when none is cached. One read runs at a time; the latest request waits for it.
+    void originalLoaded(int row);
+    // Whether a source read is running.
+    bool reading() const { return m_reading; }
+
+    // The value setField stores for field, or nullopt when it would refuse it.
+    static std::optional<QString> cleanedValue(const QString &field, const QString &value);
+
+signals:
+    // The selected photo's metadata changed in place: an edit, or a lazily read source arrived.
+    void metadataChanged();
+
+private:
+    struct Request {
+        int generation = -1;
+        int row = -1;
+        QString id;
+        QString path;
+    };
+    void startRead(const Request &request);
+
+    PhotoLibrary &m_library;
+    CatalogSession &m_catalog;
+    bool m_reading = false;
+    std::optional<Request> m_pending;
+};
+
+namespace metadata_controller_testing {
+// Replaces the metadata library in readSourceRecord, so a test can count reads, make one fail, or
+// hold a worker. Empty restores it.
+void setSourceReader(std::function<SourceMetadataRecord(const QString &path)> reader);
+}

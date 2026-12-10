@@ -21,6 +21,8 @@ void PhotoLibrary::replaceFromCatalog(const CatalogContents &catalog) {
         photo.size = record.size;
         photo.culling = record.culling;
         photo.history = {record.edits};
+        photo.metadata = record.metadata.value_or(PhotoMetadata{});
+        photo.source = record.source;
         if (record.id == catalog.selection)
             selected = int(photos.size());
         photos.append(std::move(photo));

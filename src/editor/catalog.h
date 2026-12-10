@@ -129,6 +129,13 @@ int catalogSchemaVersion();
 CatalogContents loadCatalog(const QString &path);
 QString saveCatalog(const QString &path, const QList<CatalogPhoto> &photos, const QString &selection,
                     const std::optional<QList<CatalogAlbum>> &albums = std::nullopt);
+// Whether text is a capture-time override the catalog accepts: ISO 8601 local time naming a
+// real date and time, with optional fractional seconds and an optional "Z" or "±hh:mm" offset
+// within ±14:00.
+bool isValidCaptureOverride(const QString &text);
+// Replaces one photo's cached source metadata in its own transaction, for a catalog transfer
+// that already holds the catalog (accepting a changed original). The photo must be saved.
+QString saveSourceMetadata(const QString &catalog, const QString &id, const SourceMetadataRecord &record);
 QString relinkCatalogPhoto(const QString &catalog, const QString &id,
                            const QString &previousPath, const QString &newPath);
 QString backupCatalog(const QString &path, const QString &destination);
