@@ -41,6 +41,7 @@ class Backend : public QObject {
     Q_PROPERTY(bool copyImportCancelling READ copyImportCancelling NOTIFY copyImportChanged)
     Q_PROPERTY(bool sourceReady READ sourceReady NOTIFY changed)
     Q_PROPERTY(bool sourceMissing READ sourceMissing NOTIFY changed)
+    Q_PROPERTY(bool sourceChanged READ sourceChanged NOTIFY changed)
     Q_PROPERTY(bool offlinePreviewReady READ offlinePreviewReady NOTIFY changed)
     Q_PROPERTY(bool catalogEnabled READ catalogEnabled NOTIFY catalogChanged)
     Q_PROPERTY(bool catalogSaving READ catalogSaving NOTIFY catalogChanged)
@@ -71,6 +72,8 @@ public:
     bool copyImportCancelling() const { return m_copyCancellation && m_copyCancellation->load(); }
     bool sourceReady() const;
     bool sourceMissing() const;
+    // The saved path holds a readable photo of the same size whose bytes no longer match the fingerprint.
+    bool sourceChanged() const;
     bool offlinePreviewReady() const { return sourceMissing() && !m_originalPreview.isNull(); }
     bool catalogEnabled() const { return !m_catalogPath.isEmpty(); }
     bool catalogSaving() const { return m_catalogSaving; }
@@ -84,6 +87,8 @@ public:
     void openCatalog(const QString &path, const QList<QUrl> &initialPhotos = {});
     Q_INVOKABLE void retryCatalogSave();
     Q_INVOKABLE void retrySource();
+    // Accepts the changed file at the saved path as this photo's original, after the user confirms.
+    Q_INVOKABLE void acceptChangedSource();
     Q_INVOKABLE void chooseReplacement();
     Q_INVOKABLE void relinkOriginal(const QUrl &url);
     bool canUndo() const;
@@ -177,6 +182,7 @@ private:
         QString id;
         QSize size;
         bool missing = false;
+        bool changed = false;
         Culling culling;
         QList<Adjustments> history{Adjustments{}};
         int step = 0;
