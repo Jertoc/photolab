@@ -1,11 +1,9 @@
 #pragma once
 
 #include "catalog.h"
+#include "photolibrary.h"
 
 #include <QSet>
-
-// Include PhotoListModel for type-complete pointer (no circular dependency)
-#include "photolistmodel.h"
 
 #include <QAbstractItemModel>
 #include <QCache>
@@ -57,8 +55,8 @@ class Backend : public QObject {
     Q_PROPERTY(bool detailFailed READ detailFailed NOTIFY detailChanged)
 public:
     explicit Backend(QObject *parent = nullptr, qsizetype thumbnailCacheKiB = 64 * 1024);
-    PhotoListModel *photoModel() const { return m_photoModel; }
-    LibraryPhotoModel *libraryModel() { return &m_libraryModel; }
+    PhotoListModel *photoModel() const { return m_library.model(); }
+    LibraryPhotoModel *libraryModel() { return &m_library.libraryModel(); }
     QVariantList photos() const;
     QVariantList values() const;
     int firstEffectControl() const { return ::firstEffectControl(); }
@@ -68,7 +66,7 @@ public:
     QString name() const;
     QSize dimensions() const;
     QRectF cropRect() const;
-    int selected() const { return m_selected; }
+    int selected() const { return m_library.selected(); }
     int revision() const { return m_revision; }
     bool busy() const { return m_busy; }
     bool copyImportActive() const { return bool(m_copyCancellation); }
@@ -175,18 +173,7 @@ signals:
     void pickerFailed(const QString &message);
 
 private:
-    struct Photo {
-        QString path;
-        QString id;
-        QSize size;
-        bool missing = false;
-        bool changed = false;
-        Culling culling;
-        QList<Adjustments> history{Adjustments{}};
-        int step = 0;
-        Adjustments exported;
-        const Adjustments &edits() const { return history[step]; }
-    };
+    using Photo = PhotoLibrary::Photo;
     void setBusy(bool busy);
     void startImport(const QList<QUrl> &urls, const QString &destination, const QString &prefix = {});
     void refresh(bool rebuildBase = true);
@@ -212,10 +199,9 @@ private:
     QStringList stackPhotoIds(const QStringList &paths) const;
     void queueAlbumSave();
     void startCatalogSave();
-    QList<Photo> m_photos;
+    // Declared first: the other members read the photos and selection it holds.
+    PhotoLibrary m_library;
     QCache<QString, QImage> m_thumbnails;
-    PhotoListModel *m_photoModel;
-    LibraryPhotoModel m_libraryModel;
     QHash<QString, int> m_thumbnailDemand;
     QStringList m_thumbnailQueue;
     QString m_loadingThumbnail;
@@ -235,7 +221,6 @@ private:
     QImage m_preview;
     QImage m_fullPreview;
     QVariantList m_histogram;
-    int m_selected = -1;
     int m_revision = 0;
     int m_exportSelection = -1;
     QString m_relinkSelection;
@@ -246,7 +231,6 @@ private:
     bool m_loadingPreview = false;
     int m_sourceGeneration = 0;
     QFileSystemWatcher m_sourceWatcher;
-    int m_catalogGeneration = 0;
     QString m_catalogPath;
     std::shared_ptr<QLockFile> m_catalogLock;
     QString m_catalogLoadError;

@@ -1,0 +1,32 @@
+open: busyChanged catalogAvailabilityChanged catalogChanged catalogChanged albumsChanged photoCullingChanged(-1) detailChanged changed busyChanged catalogAvailabilityChanged detailChanged changed
+select: detailChanged changed catalogAvailabilityChanged catalogChanged detailChanged changed | saved: catalogChanged catalogAvailabilityChanged
+drag: catalogAvailabilityChanged detailChanged changed detailChanged changed detailChanged changed catalogAvailabilityChanged catalogChanged catalogAvailabilityChanged | saved: catalogChanged catalogAvailabilityChanged
+effect: catalogAvailabilityChanged detailChanged changed catalogAvailabilityChanged catalogChanged catalogAvailabilityChanged | saved: catalogChanged catalogAvailabilityChanged
+undo: detailChanged changed catalogAvailabilityChanged catalogChanged | saved: catalogChanged catalogAvailabilityChanged
+redo: detailChanged changed catalogAvailabilityChanged catalogChanged | saved: catalogChanged catalogAvailabilityChanged
+rotate: detailChanged changed catalogAvailabilityChanged catalogChanged | saved: catalogChanged catalogAvailabilityChanged
+crop: detailChanged changed catalogAvailabilityChanged catalogChanged | saved: catalogChanged catalogAvailabilityChanged
+detail-on: detailChanged detailChanged
+detail-off: detailChanged
+compare: compareChanged compareChanged
+thumbnail: thumbnailChanged(green.png)
+thumbnail-selected: thumbnailChanged(red.png)
+thumbnail-release: 
+album-create: catalogAvailabilityChanged catalogChanged albumsChanged | saved: catalogChanged catalogAvailabilityChanged
+album-add: catalogAvailabilityChanged catalogChanged albumsChanged | saved: catalogChanged catalogAvailabilityChanged
+album-select: albumsChanged
+album-remove: catalogAvailabilityChanged catalogChanged albumsChanged | saved: catalogChanged catalogAvailabilityChanged
+album-leave: albumsChanged
+stack-create: catalogAvailabilityChanged catalogChanged albumsChanged | saved: catalogChanged catalogAvailabilityChanged
+stack-toggle: albumsChanged
+stack-unstack: catalogAvailabilityChanged catalogChanged albumsChanged | saved: catalogChanged catalogAvailabilityChanged
+culling: catalogAvailabilityChanged catalogChanged photoCullingChanged(0) | saved: catalogChanged catalogAvailabilityChanged
+quick-collection: catalogAvailabilityChanged catalogChanged albumsChanged | saved: catalogChanged catalogAvailabilityChanged
+import: busyChanged catalogAvailabilityChanged detailChanged changed catalogAvailabilityChanged catalogChanged statusChanged(0) importDuplicatesSkipped(0) busyChanged catalogAvailabilityChanged | saved: catalogChanged catalogAvailabilityChanged
+select-again: detailChanged changed catalogAvailabilityChanged catalogChanged detailChanged changed | saved: catalogChanged catalogAvailabilityChanged
+backup: busyChanged catalogAvailabilityChanged catalogChanged busyChanged catalogAvailabilityChanged catalogChanged statusChanged(7)
+edit-after-backup: catalogAvailabilityChanged detailChanged changed catalogAvailabilityChanged catalogChanged catalogAvailabilityChanged | saved: catalogChanged catalogAvailabilityChanged
+restore: busyChanged catalogAvailabilityChanged catalogChanged compareChanged albumsChanged photoCullingChanged(-1) detailChanged changed catalogRestored busyChanged catalogAvailabilityChanged catalogChanged statusChanged(8) detailChanged changed
+missing: detailChanged changed catalogAvailabilityChanged catalogChanged detailChanged changed | saved: catalogChanged catalogAvailabilityChanged
+relink: busyChanged catalogAvailabilityChanged catalogChanged detailChanged changed busyChanged catalogAvailabilityChanged catalogChanged statusChanged(10)
+export: busyChanged catalogAvailabilityChanged statusChanged(4) busyChanged catalogAvailabilityChanged changed

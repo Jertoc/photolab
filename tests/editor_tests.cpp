@@ -33,6 +33,7 @@
 #include "editor/fingerprintcache.h"
 #include "editor/importcopy.h"
 #include "editor/offlinepreview.h"
+#include "editor/photolibrary.h"
 #include "imaging/develop.h"
 #include "imaging/photo_io.h"
 #include "platform/theme.h"
@@ -72,6 +73,68 @@ private slots:
         QTRY_VERIFY(!backend.busy());
         QCOMPARE(QImage(output).pixelColor(0, 0), edited);
         QCOMPARE(QImage(input).pixelColor(0, 0), before);
+    }
+
+    void photoLibraryKeepsEditsSelectionAndGeneration() {
+        PhotoLibrary library;
+        QCOMPARE(library.count(), 0);
+        QCOMPARE(library.selected(), -1);
+        QVERIFY(library.selectedId().isEmpty());
+        const int initial = library.generation();
+
+        const auto make = [](const QString &path, const QString &id) {
+            PhotoLibrary::Photo photo;
+            photo.path = path;
+            photo.id = id;
+            photo.size = QSize(4, 3);
+            return photo;
+        };
+        library.replace({make("/photos/a.jpg", "a"), make("/photos/b.jpg", "b")}, 1);
+        QCOMPARE(library.generation(), initial + 1);
+        QCOMPARE(library.count(), 2);
+        QCOMPARE(library.selectedId(), QString("b"));
+        QCOMPARE(library.model()->rowCount(), 2);
+        QCOMPARE(library.rowForPath("/photos/b.jpg"), 1);
+        QCOMPARE(library.libraryModel().rowCount(), 2);
+
+        // photo() is a reference: history changes made through it stay in the library.
+        auto &photo = library.photo(0);
+        Adjustments edits;
+        edits.values[Adjustments::Exposure] = 25;
+        photo.history.append(edits);
+        ++photo.step;
+        photo.missing = true;
+        QCOMPARE(&library.photo(0), &photo);
+        QCOMPARE(library.photo(0).edits().values[Adjustments::Exposure], 25);
+        QVERIFY(library.photo(0).missing);
+        library.setSelected(0);
+        QCOMPARE(library.selectedId(), QString("a"));
+        QCOMPARE(&library.selectedPhoto(), &photo);
+
+        // Appending and culling don't start a new generation.
+        library.append({make("/photos/c.jpg", "c")});
+        library.setCulling(2, {4, 1, 2});
+        QCOMPARE(library.generation(), initial + 1);
+        QCOMPARE(library.count(), 3);
+        QCOMPARE(library.rowForPath("/photos/c.jpg"), 2);
+        QCOMPARE(library.photo(2).culling.rating, 4);
+        const auto index = library.model()->index(2);
+        QCOMPARE(index.data(PhotoListModel::RatingRole).toInt(), 4);
+        QCOMPARE(library.photo(0).edits().values[Adjustments::Exposure], 25);
+
+        // A rebuilt model follows changed paths without a new generation.
+        library.photo(2).path = "/photos/moved/c.jpg";
+        library.rebuildModel();
+        QCOMPARE(library.generation(), initial + 1);
+        QCOMPARE(library.rowForPath("/photos/c.jpg"), -1);
+        QCOMPARE(library.rowForPath("/photos/moved/c.jpg"), 2);
+        QCOMPARE(library.model()->index(2).data(PhotoListModel::RatingRole).toInt(), 4);
+
+        library.replace({}, -1);
+        QCOMPARE(library.generation(), initial + 2);
+        QCOMPARE(library.count(), 0);
+        QCOMPARE(library.model()->rowCount(), 0);
+        QVERIFY(library.selectedId().isEmpty());
     }
 
     void filtersAndSortsLibraryMetadata() {
