@@ -3,6 +3,7 @@
 #include "catalog.h"
 #include "catalogsession.h"
 #include "collections.h"
+#include "importcontroller.h"
 #include "photolibrary.h"
 #include "thumbnailcache.h"
 
@@ -12,8 +13,6 @@
 #include <QImage>
 #include <QUrl>
 #include <QVariantList>
-#include <atomic>
-#include <memory>
 
 class FilePicker;
 class Backend : public QObject {
@@ -69,8 +68,8 @@ public:
     int selected() const { return m_library.selected(); }
     int revision() const { return m_revision; }
     bool busy() const { return m_catalog.busy(); }
-    bool copyImportActive() const { return bool(m_copyCancellation); }
-    bool copyImportCancelling() const { return m_copyCancellation && m_copyCancellation->load(); }
+    bool copyImportActive() const { return m_import.copyActive(); }
+    bool copyImportCancelling() const { return m_import.copyCancelling(); }
     bool sourceReady() const;
     bool sourceMissing() const;
     // The saved path holds a readable photo of the same size whose bytes no longer match the fingerprint.
@@ -174,7 +173,6 @@ signals:
 
 private:
     using Photo = PhotoLibrary::Photo;
-    void startImport(const QList<QUrl> &urls, const QString &destination, const QString &prefix = {});
     void refresh(bool rebuildBase = true);
     void updateDetail();
     void loadDetail();
@@ -195,6 +193,8 @@ private:
     ThumbnailCache m_thumbnails;
     // Reads catalog writability and queues saves through callbacks into the catalog session.
     CollectionsController m_collections;
+    // Adds photos to the library and queues them with the catalog session.
+    ImportController m_import;
     enum DetailMode { Fit, OriginalPixels, EditedPixels };
     DetailMode m_detailMode = Fit;
     QImage m_detailImage;
@@ -215,7 +215,6 @@ private:
     QString m_relinkSelection;
     int m_activeControl = -1;
     FilePicker *m_picker = nullptr;
-    std::shared_ptr<std::atomic_bool> m_copyCancellation;
     bool m_loadingPreview = false;
     int m_sourceGeneration = 0;
     QFileSystemWatcher m_sourceWatcher;
