@@ -3,8 +3,9 @@ import QtQuick.Controls
 import QtQuick.Controls.Material
 import QtQuick.Layouts
 
-// The detail view's side panel: Develop and Effects tabs, the histogram, the
-// adjustment sliders, and the crop, reset, and rotate actions.
+// The detail view's side panel: Develop and Effects tabs, with the histogram, the
+// adjustment sliders, and the crop, reset, and rotate actions, and the Info tab
+// with the photo's metadata.
 Rectangle {
     id: panel
     property color panelColor
@@ -12,13 +13,16 @@ Rectangle {
     property bool canEdit: false
     property bool cropping: false
     property bool compact: false
+    readonly property bool showingInfo: effectTabs.currentIndex === 2
+    readonly property bool editingText: metadataPanel.editingText
 
     // Emitted before an adjustment changes, so the window shows the edit.
     signal adjusting()
     signal startCrop()
     signal rotate(bool clockwise)
 
-    function switchTab() { effectTabs.currentIndex = 1 - effectTabs.currentIndex }
+    // Between Develop and Effects; from Info, back to Develop.
+    function switchTab() { effectTabs.currentIndex = effectTabs.currentIndex === 0 ? 1 : 0 }
 
     component AdjustmentTab: TabButton {
         id: tab
@@ -59,9 +63,18 @@ Rectangle {
 
                 AdjustmentTab { text: qsTr("Develop") }
                 AdjustmentTab { text: qsTr("Effects") }
+                AdjustmentTab { objectName: "infoTab"; text: qsTr("Info") }
             }
-            Label { text: qsTr("Histogram"); opacity: 0.8 }
+            MetadataPanel {
+                id: metadataPanel
+                objectName: "metadataPanel"
+                Layout.fillWidth: true
+                visible: panel.showingInfo
+                compact: panel.compact
+            }
+            Label { text: qsTr("Histogram"); opacity: 0.8; visible: !panel.showingInfo }
             Rectangle {
+                visible: !panel.showingInfo
                 Layout.fillWidth: true
                 Layout.preferredHeight: panel.compact ? 40 : 58
                 color: theme.background
@@ -91,7 +104,8 @@ Rectangle {
 
             Repeater {
                 // English labels from the adjustment table, in control order.
-                model: effectTabs.currentIndex === 0
+                model: panel.showingInfo ? []
+                    : effectTabs.currentIndex === 0
                     ? backend.controlLabels.slice(0, backend.firstEffectControl)
                     : backend.controlLabels.slice(backend.firstEffectControl)
                 delegate: ColumnLayout {
@@ -141,6 +155,7 @@ Rectangle {
                 }
             }
             GridLayout {
+                visible: !panel.showingInfo
                 columns: 2
                 rowSpacing: 2
                 Layout.fillWidth: true
