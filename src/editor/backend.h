@@ -2,11 +2,11 @@
 
 #include "catalog.h"
 #include "photolibrary.h"
+#include "thumbnailcache.h"
 
 #include <QSet>
 
 #include <QAbstractItemModel>
-#include <QCache>
 #include <QFileSystemWatcher>
 #include <QObject>
 #include <QImage>
@@ -184,8 +184,6 @@ private:
     void activatePhoto(int index, QImage original = {});
     void loadSelectedPreview();
     void watchSelectedSource();
-    void loadNextThumbnail();
-    void cacheThumbnail(const QString &path, QImage image);
     void applyCatalog(const CatalogContents &catalog);
     void beginCatalogTransfer();
     void finishCatalogTransfer(const QString &error, int successStatus);
@@ -201,11 +199,9 @@ private:
     void startCatalogSave();
     // Declared first: the other members read the photos and selection it holds.
     PhotoLibrary m_library;
-    QCache<QString, QImage> m_thumbnails;
-    QHash<QString, int> m_thumbnailDemand;
-    QStringList m_thumbnailQueue;
-    QString m_loadingThumbnail;
-    int m_thumbnailGeneration = 0;
+    // Reads the catalog path and the transfer and preview state through callbacks, so it can come
+    // before the members holding them.
+    ThumbnailCache m_thumbnails;
     enum DetailMode { Fit, OriginalPixels, EditedPixels };
     DetailMode m_detailMode = Fit;
     QImage m_detailImage;
