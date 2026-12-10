@@ -50,7 +50,7 @@ target_link_libraries(photolab PRIVATE photolab_editor photolab_platform Qt6::Qu
 enable_testing()
 add_library(photolab_test_support OBJECT tests/test_helpers.cpp src/resources.qrc)
 target_link_libraries(photolab_test_support PUBLIC photolab_editor photolab_platform Qt6::QuickControls2 Qt6::Sql Qt6::Test)
-foreach(area imaging catalog editor cli ui)
+foreach(area imaging catalog editor backend_signal cli ui)
   set(name photolab_${area}_tests)
   add_executable(${name} tests/${area}_tests.cpp)
   add_dependencies(${name} photolab)
