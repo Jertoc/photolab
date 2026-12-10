@@ -107,6 +107,7 @@ void LibraryPhotoModel::setFolder(const QString &folder) {
     const QString pattern = folder.isEmpty() ? QString()
         : QRegularExpression::anchoredPattern(QRegularExpression::escape(folder));
     setFilterRegularExpression(pattern);
+    updateSort();
     emit folderChanged();
 }
 
@@ -133,55 +134,86 @@ void LibraryPhotoModel::setAlbumPaths(bool active, const QStringList &paths) {
     m_albumActive = active;
     m_albumRanks = std::move(ranks);
     invalidate();
-    sort(active || m_order != LibraryOrder ? 0 : -1);
+    updateSort();
+}
+
+void LibraryPhotoModel::setStacks(const QList<StackDisplay> &stacks) {
+    m_stacks.clear();
+    for (const auto &stack : stacks) {
+        for (qsizetype index = 0; index < stack.paths.size(); ++index)
+            m_stacks.insert(stack.paths[index], {stack.paths.first(), index, index > 0 && !stack.expanded});
+    }
+    invalidate();
+    updateSort();
+}
+
+bool LibraryPhotoModel::groupsStacks() const {
+    return !m_albumActive && m_folder.isEmpty() && m_filter.search.isEmpty() &&
+           m_filter.minimumRating == 0 && m_filter.flag == 2 && m_filter.label == -1 &&
+           m_filter.order == LibraryFilter::LibraryOrder;
+}
+
+void LibraryPhotoModel::updateSort() {
+    sort(m_albumActive || m_filter.order != LibraryFilter::LibraryOrder ||
+         (!m_stacks.isEmpty() && groupsStacks()) ? 0 : -1);
 }
 
 void LibraryPhotoModel::setLibraryFilter(const QString &search, int minimumRating, int flag, int label, int order) {
-    if (minimumRating < 0 || minimumRating > 5 || flag < -1 || flag > 2 ||
-        label < -1 || label > 5 || order < LibraryOrder || order > RatingDescending)
+    const LibraryFilter filter{search.trimmed(), minimumRating, flag, label, order};
+    if (!filter.isValid() ||
+        (filter.search == m_filter.search && filter.minimumRating == m_filter.minimumRating &&
+         filter.flag == m_filter.flag && filter.label == m_filter.label && filter.order == m_filter.order))
         return;
-    const QString term = search.trimmed();
-    if (term == m_search && minimumRating == m_minimumRating && flag == m_flag &&
-        label == m_label && order == m_order)
-        return;
-    m_search = term;
-    m_minimumRating = minimumRating;
-    m_flag = flag;
-    m_label = label;
-    m_order = static_cast<SortOrder>(order);
+    m_filter = filter;
     invalidate();
-    sort(m_albumActive || m_order != LibraryOrder ? 0 : -1);
+    updateSort();
 }
 
 bool LibraryPhotoModel::filterAcceptsRow(int sourceRow, const QModelIndex &parent) const {
     if (!QSortFilterProxyModel::filterAcceptsRow(sourceRow, parent))
         return false;
     const auto index = m_photos.index(sourceRow, 0, parent);
-    if (m_albumActive && !m_albumRanks.contains(index.data(PhotoListModel::PathRole).toString()))
+    const QString path = index.data(PhotoListModel::PathRole).toString();
+    if (m_albumActive && !m_albumRanks.contains(path))
         return false;
-    return (m_search.isEmpty() || index.data(PhotoListModel::NameRole).toString().contains(m_search, Qt::CaseInsensitive)) &&
-           (m_minimumRating == 0 || index.data(PhotoListModel::RatingRole).toInt() >= m_minimumRating) &&
-           (m_flag == 2 || index.data(PhotoListModel::FlagRole).toInt() == m_flag) &&
-           (m_label == -1 || index.data(PhotoListModel::ColorLabelRole).toInt() == m_label);
+    if (groupsStacks()) {
+        const auto stack = m_stacks.constFind(path);
+        if (stack != m_stacks.cend() && stack->hidden)
+            return false;
+    }
+    return (m_filter.search.isEmpty() || index.data(PhotoListModel::NameRole).toString().contains(m_filter.search, Qt::CaseInsensitive)) &&
+           (m_filter.minimumRating == 0 || index.data(PhotoListModel::RatingRole).toInt() >= m_filter.minimumRating) &&
+           (m_filter.flag == 2 || index.data(PhotoListModel::FlagRole).toInt() == m_filter.flag) &&
+           (m_filter.label == -1 || index.data(PhotoListModel::ColorLabelRole).toInt() == m_filter.label);
 }
 
 bool LibraryPhotoModel::lessThan(const QModelIndex &left, const QModelIndex &right) const {
-    if (m_order == NewestFirst)
+    if (m_filter.order == LibraryFilter::NewestFirst)
         return left.row() > right.row();
-    if (m_order == NameAscending) {
+    if (m_filter.order == LibraryFilter::NameAscending) {
         const int names = QString::compare(left.data(PhotoListModel::NameRole).toString(),
                                            right.data(PhotoListModel::NameRole).toString(), Qt::CaseInsensitive);
         if (names != 0)
             return names < 0;
     }
-    if (m_order == RatingDescending) {
+    if (m_filter.order == LibraryFilter::RatingDescending) {
         const int leftRating = left.data(PhotoListModel::RatingRole).toInt();
         const int rightRating = right.data(PhotoListModel::RatingRole).toInt();
         if (leftRating != rightRating)
             return leftRating > rightRating;
     }
+    const QString leftPath = left.data(PhotoListModel::PathRole).toString();
+    const QString rightPath = right.data(PhotoListModel::PathRole).toString();
     if (m_albumActive)
-        return m_albumRanks.value(left.data(PhotoListModel::PathRole).toString()) <
-               m_albumRanks.value(right.data(PhotoListModel::PathRole).toString());
+        return m_albumRanks.value(leftPath) < m_albumRanks.value(rightPath);
+    if (groupsStacks() && !m_stacks.isEmpty()) {
+        const auto rank = [this](const QString &path, int row) {
+            const auto stack = m_stacks.constFind(path);
+            if (stack != m_stacks.cend())
+                return std::pair{m_photos.rowForPath(stack->head), stack->offset};
+            return std::pair{row, qsizetype{0}};
+        };
+        return rank(leftPath, left.row()) < rank(rightPath, right.row());
+    }
     return left.row() < right.row();
 }

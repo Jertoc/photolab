@@ -67,9 +67,13 @@ The first issue #8 slice starts from merged main at `c795f5b`. The approved cata
 
 The library controls start from merged main at `64073d1`. Filename search and minimum rating, flag, and color filters compose with the active folder or album. Sorting supports library order, newest import, filename, and highest rating. These controls last for the current session, and culling changes update them immediately. This slice keeps catalog v5. All 47 offscreen checks and the focused Wayland library test passed.
 
+## Issue #8 stacks and smart collections
+
+The last slice starts from merged main at `73edbcc`. The approved v6 migration preserves manual albums and adds persistent stacks and typed smart collection rules. Stacks group marked photos in unfiltered All Photos under Library order. Other views show matching photos individually. Smart collections watch live filename and culling metadata. Stack membership and rules survive restart and catalog restore. All 49 offscreen checks and the two relevant Wayland window flows passed.
+
 ## Unfinished work and known issues
 
-- **Next task:** Finish PR delivery for library search and sorting. Issue #8 still needs stacks and saved smart collection rules. Watch folders and editable offline previews remain later roadmap work.
+- **Next task:** Verify the stacks and smart collections PR and close issue #8 when it merges. Photo metadata and keywords follow in issue #9. Watch folders and editable offline previews remain later roadmap work.
 - **Catalog limitations:** Undo history is session-local. Backups contain catalog data and edit recipes. Offline previews rebuild from online originals and may be evicted. A second GUI process cannot take the same catalog lock. Photo Lab does not yet forward file-open requests to the first window.
 - **Performance and fidelity risks:** Thumbnail work can decode entire source files, and some preview rendering runs on the UI thread. The current renderer works in 8-bit sRGB. Profile performance before redesigning the preview scheduler, and get approval before changing recipe compatibility or color behavior. [Full feature backlog](roadmap.md)
 

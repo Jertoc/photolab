@@ -112,7 +112,11 @@ void Backend::applyCatalog(const CatalogContents &catalog) {
     m_selected = -1;
     m_activeControl = -1;
     m_photos.clear();
+    const auto *previousCollection = findAlbum(m_activeAlbum);
+    if (previousCollection && previousCollection->kind == CatalogAlbum::Smart)
+        m_libraryModel.setLibraryFilter({}, 0, 2, -1, LibraryFilter::LibraryOrder);
     m_albums = catalog.albums;
+    m_expandedStacks.clear();
     m_activeAlbum.clear();
     m_albumsDirty = false;
     refreshAlbumFilter();
@@ -136,6 +140,7 @@ void Backend::applyCatalog(const CatalogContents &catalog) {
         m_selected = 0;
     
     m_photoModel->replace(paths, culling);
+    refreshStacks();
     emit albumsChanged();
     emit photoCullingChanged(-1);
     watchSelectedSource();
@@ -426,6 +431,7 @@ void Backend::relinkOriginal(const QUrl &url) {
             }
             refreshAlbumFilter();
             m_photoModel->replace(paths, culling);
+            refreshStacks();
             watchSelectedSource();
             refresh();
         }
@@ -981,9 +987,15 @@ void Backend::loadCompare() {
 
 QVariantList Backend::albums() const {
     QVariantList result;
-    for (const auto &album : m_albums)
-        result.append(QVariantMap{{"id", album.id},
-                                  {"name", album.name}, {"quick", album.id == QuickCollectionId}});
+    for (const auto &album : m_albums) {
+        if (album.kind == CatalogAlbum::Stack)
+            continue;
+        const auto &filter = album.filter;
+        result.append(QVariantMap{{"id", album.id}, {"name", album.name},
+                                  {"quick", album.id == QuickCollectionId}, {"smart", album.kind == CatalogAlbum::Smart},
+                                  {"search", filter.search}, {"rating", filter.minimumRating},
+                                  {"flag", filter.flag}, {"label", filter.label}, {"order", filter.order}});
+    }
     return result;
 }
 
@@ -995,12 +1007,21 @@ CatalogAlbum *Backend::findAlbum(const QString &id) {
 }
 
 void Backend::selectAlbum(const QString &id) {
-    if (id == m_activeAlbum || (!id.isEmpty() && !findAlbum(id)))
+    const auto *collection = findAlbum(id);
+    if (id == m_activeAlbum || (!id.isEmpty() && (!collection || collection->kind == CatalogAlbum::Stack)))
         return;
+    const auto *previous = findAlbum(m_activeAlbum);
+    const bool wasSmart = previous && previous->kind == CatalogAlbum::Smart;
+    const bool isSmart = collection && collection->kind == CatalogAlbum::Smart;
     m_activeAlbum = id;
     if (!id.isEmpty())
         m_libraryModel.setFolder({});
+    if (isSmart || wasSmart) {
+        const auto filter = isSmart ? collection->filter : LibraryFilter{};
+        m_libraryModel.setLibraryFilter(filter.search, filter.minimumRating, filter.flag, filter.label, filter.order);
+    }
     refreshAlbumFilter();
+    refreshStacks();
     emit albumsChanged();
 }
 
@@ -1009,6 +1030,93 @@ void Backend::createAlbum(const QString &name) {
     if (!m_catalogLock || m_catalogTransfer || title.isEmpty())
         return;
     m_albums.append(CatalogAlbum{QUuid::createUuid().toString(QUuid::WithoutBraces), title, {}});
+    queueAlbumSave();
+}
+
+void Backend::createSmartCollection(const QString &name) {
+    const QString title = name.trimmed();
+    if (!m_catalogLock || m_catalogTransfer || title.isEmpty())
+        return;
+    m_albums.append(CatalogAlbum{QUuid::createUuid().toString(QUuid::WithoutBraces), title, {},
+                                CatalogAlbum::Smart, m_libraryModel.libraryFilter()});
+    queueAlbumSave();
+}
+
+QStringList Backend::stackPhotoIds(const QStringList &paths) const {
+    QStringList ids;
+    QSet<QString> used;
+    for (const auto &album : m_albums) {
+        if (album.kind == CatalogAlbum::Stack)
+            used.unite(QSet<QString>(album.photoIds.cbegin(), album.photoIds.cend()));
+    }
+    QList<int> rows;
+    for (const auto &path : paths) {
+        const int row = m_photoModel->rowForPath(path);
+        if (row < 0 || used.contains(m_photos[row].id))
+            return {};
+        rows.append(row);
+        used.insert(m_photos[row].id);
+    }
+    // Stacks keep library order, so the earliest photo is the cover regardless of mark order.
+    std::sort(rows.begin(), rows.end());
+    for (const int row : rows)
+        ids.append(m_photos[row].id);
+    return ids;
+}
+
+bool Backend::canCreateStack(const QStringList &paths) const {
+    return paths.size() >= 2 && m_catalogLock && !m_catalogTransfer && stackPhotoIds(paths).size() >= 2;
+}
+
+QString Backend::createStack(const QStringList &paths) {
+    if (!m_catalogLock || m_catalogTransfer)
+        return {};
+    const QStringList ids = stackPhotoIds(paths);
+    if (ids.size() < 2)
+        return {};
+    const auto cover = std::find_if(m_photos.cbegin(), m_photos.cend(), [&](const Photo &photo) {
+        return photo.id == ids.first();
+    });
+    m_albums.append(CatalogAlbum{QUuid::createUuid().toString(QUuid::WithoutBraces),
+                                QFileInfo(cover->path).fileName(), ids, CatalogAlbum::Stack});
+    refreshStacks();
+    queueAlbumSave();
+    return cover->path;
+}
+
+QVariantMap Backend::photoStack(int row) const {
+    if (row < 0 || row >= m_photos.size())
+        return {};
+    for (const auto &stack : m_albums) {
+        if (stack.kind != CatalogAlbum::Stack || !stack.photoIds.contains(m_photos[row].id))
+            continue;
+        const auto cover = std::find_if(m_photos.cbegin(), m_photos.cend(), [&](const Photo &photo) {
+            return photo.id == stack.photoIds.first();
+        });
+        return {{"id", stack.id}, {"size", stack.photoIds.size()},
+                {"expanded", m_expandedStacks.contains(stack.id)},
+                {"cover", cover == m_photos.cend() ? QString{} : cover->path}};
+    }
+    return {};
+}
+
+void Backend::toggleStack(const QString &id) {
+    const auto *stack = findAlbum(id);
+    if (!stack || stack->kind != CatalogAlbum::Stack || m_catalogTransfer)
+        return;
+    if (!m_expandedStacks.remove(id))
+        m_expandedStacks.insert(id);
+    refreshStacks();
+    emit albumsChanged();
+}
+
+void Backend::unstack(const QString &id) {
+    const auto *stack = findAlbum(id);
+    if (!m_catalogLock || m_catalogTransfer || !stack || stack->kind != CatalogAlbum::Stack)
+        return;
+    m_albums.removeIf([&](const CatalogAlbum &album) { return album.id == id; });
+    m_expandedStacks.remove(id);
+    refreshStacks();
     queueAlbumSave();
 }
 
@@ -1030,7 +1138,7 @@ void Backend::setAlbumMembership(const QString &id, int row, bool included) {
     if (!m_catalogLock || m_catalogTransfer || row < 0 || row >= m_photos.size())
         return;
     auto *album = findAlbum(id);
-    if (!album || album->photoIds.contains(m_photos[row].id) == included)
+    if (!album || album->kind != CatalogAlbum::Manual || album->photoIds.contains(m_photos[row].id) == included)
         return;
     if (included)
         album->photoIds.append(m_photos[row].id);
@@ -1043,7 +1151,7 @@ void Backend::setAlbumMembership(const QString &id, int row, bool included) {
 
 void Backend::refreshAlbumFilter() {
     const auto *album = findAlbum(m_activeAlbum);
-    if (!album) {
+    if (!album || album->kind != CatalogAlbum::Manual) {
         m_libraryModel.setAlbumPaths(false, {});
         return;
     }
@@ -1054,6 +1162,27 @@ void Backend::refreshAlbumFilter() {
     for (const auto &id : album->photoIds)
         paths.append(pathsById.value(id));
     m_libraryModel.setAlbumPaths(true, paths);
+}
+
+void Backend::refreshStacks() {
+    const auto *collection = findAlbum(m_activeAlbum);
+    if (collection && collection->kind == CatalogAlbum::Smart) {
+        m_libraryModel.setStacks({});
+        return;
+    }
+    QList<LibraryPhotoModel::StackDisplay> stacks;
+    QHash<QString, QString> pathsById;
+    for (const auto &photo : std::as_const(m_photos))
+        pathsById.insert(photo.id, photo.path);
+    for (const auto &album : m_albums) {
+        if (album.kind != CatalogAlbum::Stack)
+            continue;
+        QStringList paths;
+        for (const auto &id : album.photoIds)
+            paths.append(pathsById.value(id));
+        stacks.append(LibraryPhotoModel::StackDisplay{std::move(paths), m_expandedStacks.contains(album.id)});
+    }
+    m_libraryModel.setStacks(stacks);
 }
 
 void Backend::queueAlbumSave() {
