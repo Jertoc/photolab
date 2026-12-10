@@ -4,11 +4,11 @@
 #include "catalogsession.h"
 #include "collections.h"
 #include "importcontroller.h"
+#include "offlineoriginals.h"
 #include "photolibrary.h"
 #include "thumbnailcache.h"
 
 #include <QAbstractItemModel>
-#include <QFileSystemWatcher>
 #include <QObject>
 #include <QImage>
 #include <QUrl>
@@ -70,11 +70,11 @@ public:
     bool busy() const { return m_catalog.busy(); }
     bool copyImportActive() const { return m_import.copyActive(); }
     bool copyImportCancelling() const { return m_import.copyCancelling(); }
-    bool sourceReady() const;
-    bool sourceMissing() const;
+    bool sourceReady() const { return m_originals.sourceReady(); }
+    bool sourceMissing() const { return m_originals.sourceMissing(); }
     // The saved path holds a readable photo of the same size whose bytes no longer match the fingerprint.
-    bool sourceChanged() const;
-    bool offlinePreviewReady() const { return sourceMissing() && !m_originalPreview.isNull(); }
+    bool sourceChanged() const { return m_originals.sourceChanged(); }
+    bool offlinePreviewReady() const { return m_originals.offlinePreviewReady(); }
     bool catalogEnabled() const { return m_catalog.enabled(); }
     bool catalogSaving() const { return m_catalog.saving(); }
     QString catalogLoadError() const { return m_catalog.loadError(); }
@@ -96,7 +96,7 @@ public:
     bool dirty() const;
     QImage preview() const { return m_preview; }
     QImage cropPreview() const { return m_fullPreview; }
-    QImage originalPreview() const { return m_originalPreview; }
+    QImage originalPreview() const { return m_originals.originalPreview(); }
     QImage detailImage() const { return m_detailImage; }
     bool detailReady() const { return !m_detailImage.isNull(); }
     bool detailFailed() const { return m_detailFailed; }
@@ -179,8 +179,6 @@ private:
     void loadCompare();
     void push(const Adjustments &edits, bool rebuildBase = true);
     void activatePhoto(int index, QImage original = {});
-    void loadSelectedPreview();
-    void watchSelectedSource();
     void applyCatalog(const CatalogContents &catalog);
     void queueCurrentEdit();
     // Declared first: the other members read the photos and selection it holds.
@@ -195,6 +193,8 @@ private:
     CollectionsController m_collections;
     // Adds photos to the library and queues them with the catalog session.
     ImportController m_import;
+    // Loads and checks the selected photo's original, and retries, accepts and relinks it.
+    OfflineOriginals m_originals;
     enum DetailMode { Fit, OriginalPixels, EditedPixels };
     DetailMode m_detailMode = Fit;
     QImage m_detailImage;
@@ -206,18 +206,13 @@ private:
     int m_compareGeneration = 0;
     bool m_compareLoading = false;
     bool m_compareWorkerActive = false;
-    QImage m_originalPreview;
     QImage m_preview;
     QImage m_fullPreview;
     QVariantList m_histogram;
     int m_revision = 0;
     int m_exportSelection = -1;
-    QString m_relinkSelection;
     int m_activeControl = -1;
     FilePicker *m_picker = nullptr;
-    bool m_loadingPreview = false;
-    int m_sourceGeneration = 0;
-    QFileSystemWatcher m_sourceWatcher;
     // Imported once the catalog opened by openCatalog has loaded.
     QList<QUrl> m_initialPhotos;
 };
