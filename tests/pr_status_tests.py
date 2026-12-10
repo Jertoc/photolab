@@ -69,12 +69,50 @@ class PrStatusReviewTests(unittest.TestCase):
         ]))
         self.assertEqual(out["Review verdict"], "Changes requested (latest review comment)")
         self.assertEqual(out["Reviewed head"], OLD_HEAD)
-        self.assertEqual(out["Review"], "a later review requested changes")
+        self.assertEqual(out["Review"], "the latest review is not Ready")
 
     def test_changes_requested_only(self):
         out = self.status(pr([f"## Fresh AI review — Changes requested\n\nHead `{HEAD}`, base `{BASE}`."]))
         self.assertEqual(out["Review verdict"], "Changes requested (latest review comment)")
-        self.assertEqual(out["Reviewed head/base"], "no exact-SHA Ready review recorded")
+        self.assertEqual(out["Reviewed head/base"], "no Ready review recorded")
+
+    def test_not_ready_heading_is_not_ready(self):
+        for heading in ["## Fresh AI review — Not ready", "## Fresh AI review — Not Ready — blocking findings",
+                        "## Fresh AI review - not-ready", "## Fresh AI review — Ready?"]:
+            with self.subTest(heading=heading):
+                out = self.status(pr([f"{heading}\n\nHead `{HEAD}`, base `{BASE}`."]))
+                self.assertEqual(out["Review verdict"], "Not Ready (unrecognized verdict) (latest review comment)")
+                self.assertEqual(out["Reviewed head/base"], "no Ready review recorded")
+                self.assertNotIn("Review", out)
+
+    def test_not_ready_after_ready_blocks_match(self):
+        out = self.status(pr([
+            f"## Fresh AI review — Ready\n\nHead `{HEAD}`, base `{BASE}`.",
+            f"## Re-review — Not ready\n\nHead `{HEAD}`, base `{BASE}`.",
+        ]))
+        self.assertEqual(out["Review"], "the latest review is not Ready")
+
+    def test_ready_heading_variants(self):
+        for heading in ["## Fresh AI review: Ready", "## Fresh AI review – **Ready**", "### Re-review - ready"]:
+            with self.subTest(heading=heading):
+                out = self.status(pr([f"{heading}\n\nHead `{HEAD}`, base `{BASE}`."]))
+                self.assertEqual(out["Review"], "matches current head and base")
+
+    def test_ready_without_shas_never_matches(self):
+        out = self.status(pr([
+            f"## Fresh AI review — Ready\n\nHead `{HEAD}`, base `{BASE}`.",
+            f"## Re-review — Changes requested\n\nHead `{HEAD}`, base `{BASE}`.",
+            "## Re-review — Ready\n\nFixed at `1234567`.",
+        ]))
+        self.assertEqual(out["Review verdict"], "Ready (latest review comment)")
+        self.assertEqual(out["Reviewed head/base"], "the last Ready review records no full head and base SHAs")
+        self.assertEqual(out["Review"], "SHAs not recorded; cannot match the current head and base")
+
+    def test_only_first_heading_sets_verdict(self):
+        body = f"## Fresh AI review — Changes requested\n\nHead `{HEAD}`, base `{BASE}`.\n\n### Earlier review — Ready\n"
+        out = self.status(pr([body]))
+        self.assertEqual(out["Review verdict"], "Changes requested (latest review comment)")
+        self.assertEqual(out["Reviewed head/base"], "no Ready review recorded")
 
     def test_old_one_line_format(self):
         out = self.status(pr([f"Fresh review approved head `{HEAD}` against live base `{BASE}`."]))
@@ -88,7 +126,7 @@ class PrStatusReviewTests(unittest.TestCase):
     def test_no_review(self):
         out = self.status(pr(["Looks fine to me."]))
         self.assertEqual(out["Review verdict"], "no review comment recognized")
-        self.assertEqual(out["Reviewed head/base"], "no exact-SHA Ready review recorded")
+        self.assertEqual(out["Reviewed head/base"], "no Ready review recorded")
 
     def test_provided_shas_override_comments(self):
         out = self.status(pr([f"## Fresh AI review — Changes requested\n\nHead `{OLD_HEAD}`, base `{BASE}`."]),
