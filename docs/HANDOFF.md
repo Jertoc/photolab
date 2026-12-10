@@ -55,9 +55,13 @@ The previous prototype failed QML startup, decoded whole imports on the UI threa
 
 The first slice on `feature/7-keyboard-culling` starts from `52da644`. The approved catalog v4 migration adds neutral defaults for rating, flag, and color label. They travel with the existing photo ID in saves, backups, and relinks. The filtered library grid applies culling to its focused tile. The flag appears first in a width-bounded metadata line that elides overflow. All 43 checks passed with `bin/test -V`, covering v1–v3 catalog upgrades, focused grid shortcuts, label containment, persistence after reopening, and relinking. The focused Wayland window test also passed after switching the filmstrip test to Qt item positioning. A fresh review against `52da644` found no blockers. The installed build contains this slice. Compare and survey are later slices of issue #7.
 
+## Issue #7 compare and survey
+
+The compare and survey slice starts from merged main at `d8f9f8b`. Mark photos in the library with Space or the toolbar. Compare uses two independent source previews with a shared zoom and normalized center. Survey keeps marked paths in order and removes references without changing the catalog or originals. Review marks last for the current session. Catalog ratings, flags, and color labels remain persistent. All 43 offscreen checks and the focused Wayland window test passed. The window test verifies normalized zoom and pan with different aspect ratios, removing a photo from a three-photo survey, and preserving the catalog and original files.
+
 ## Unfinished work and known issues
 
-- **Next task:** Take the issue #7 keyboard culling slice through pull-request CI before starting compare and survey. Watch folders and editable offline previews remain later roadmap work.
+- **Next task:** Verify compare and survey on the exact issue #7 pull-request head before closing the issue. Watch folders and editable offline previews remain later roadmap work.
 - **Catalog limitations:** Undo history is session-local. Backups contain catalog data and edit recipes. Offline previews rebuild from online originals and may be evicted. A second GUI process cannot take the same catalog lock. Photo Lab does not yet forward file-open requests to the first window.
 - **Performance and fidelity risks:** Thumbnail work can decode entire source files, and some preview rendering runs on the UI thread. The current renderer works in 8-bit sRGB. Profile performance before redesigning the preview scheduler, and get approval before changing recipe compatibility or color behavior. [Full feature backlog](roadmap.md)
 

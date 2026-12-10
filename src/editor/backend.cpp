@@ -101,6 +101,7 @@ void Backend::openCatalog(const QString &path, const QList<QUrl> &initialPhotos)
 void Backend::applyCatalog(const CatalogContents &catalog) {
     // In-flight workers retain their slots until completion but their old results are discarded.
     ++m_catalogGeneration;
+    setComparePaths({});
     m_thumbnails.clear();
     m_thumbnailDemand.clear();
     m_thumbnailQueue.clear();
@@ -887,6 +888,79 @@ void Backend::exportPhoto(const QUrl &url) {
         if (image.size() != expectedSize || !sameFileVersion(sourceInfo, QFileInfo(source)))
             return false;
         return writePhoto(developPhoto(image, edits), path);
+    }));
+}
+
+void Backend::setComparePaths(const QStringList &paths) {
+    const QStringList pair = paths.size() == 2 && paths[0] != paths[1] &&
+        m_photoModel->rowForPath(paths[0]) >= 0 && m_photoModel->rowForPath(paths[1]) >= 0
+        ? paths : QStringList{};
+    if (pair == m_comparePaths)
+        return;
+    m_comparePaths = pair;
+    ++m_compareGeneration;
+    m_compareLoading = !m_comparePaths.isEmpty();
+    m_comparePreviews.clear();
+    emit compareChanged();
+    loadCompare();
+}
+
+QImage Backend::comparePreview(int slot) const {
+    return m_comparePreviews.value(slot);
+}
+
+void Backend::loadCompare() {
+    if (m_compareWorkerActive || m_comparePaths.isEmpty())
+        return;
+
+    struct Source {
+        QString path;
+        QString id;
+        QSize size;
+        Adjustments edits;
+    };
+    QList<Source> photos;
+    for (const auto &path : std::as_const(m_comparePaths)) {
+        const int row = m_photoModel->rowForPath(path);
+        if (row < 0) {
+            setComparePaths({});
+            return;
+        }
+        const auto &photo = m_photos[row];
+        photos.append({photo.path, photo.id, photo.size, photo.edits()});
+    }
+
+    m_compareWorkerActive = true;
+    auto *watcher = new QFutureWatcher<QList<QImage>>(this);
+    connect(watcher, &QFutureWatcherBase::finished, this,
+            [this, watcher, generation = m_compareGeneration] {
+        m_compareWorkerActive = false;
+        if (generation == m_compareGeneration) {
+            m_comparePreviews = watcher->result();
+            m_compareLoading = false;
+            emit compareChanged();
+        } else {
+            loadCompare();
+        }
+        watcher->deleteLater();
+    });
+    watcher->setFuture(QtConcurrent::run([photos, catalog = m_catalogPath] {
+        QList<QImage> previews;
+        for (const auto &photo : photos) {
+            QFileInfo source(photo.path);
+            source.stat();
+            const auto cached = readOfflinePreview(catalog, photo.id);
+            const QImage image = readPhoto(photo.path);
+            const bool matches = cached.fingerprint.isEmpty() ||
+                cached.fingerprint == importFingerprint(source, [] { return false; });
+            const QImage preview = image.size() == photo.size && matches &&
+                sameFileVersion(source, QFileInfo(photo.path))
+                ? resizedPreview(image, previewBounds) : cached.image;
+            const auto developed = developBasePhoto(preview, photo.edits);
+            previews.append(applyEffects(cropPhoto(developed, photo.edits.crop,
+                                                   rotatedSize(photo.size, photo.edits.rotation)), photo.edits));
+        }
+        return previews;
     }));
 }
 
