@@ -9,7 +9,7 @@ Photo Lab builds a single executable. Its CMake libraries separate the editor, t
 | `src/imaging/` | Adjustment settings, image decoding and saving, tone and geometry, and effects |
 | `src/platform/` | Native file picker, live Hyprland and Omarchy theme updates, and language selection |
 | `src/ui/` | Qt Quick layout (`Main.qml` for the application window and editor, `LibraryGrid.qml` for the library, `PhotoReview.qml` for compare and survey, `CropOverlay.qml`), keyboard shortcuts, the preview image provider, and translation catalogs |
-| `tests/` | Offscreen Qt tests and image fixtures |
+| `tests/` | Offscreen Qt tests, one executable per area (`build/photolab_catalog_tests backsUpAndRestoresTheCatalog` runs one test), shared helpers, and image fixtures |
 | `share/` | Desktop launcher entry and app icon |
 
 The editor defines the file picker interface. The desktop entry point supplies the portal implementation, so the editor can be used without a desktop portal.

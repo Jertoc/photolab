@@ -1,0 +1,829 @@
+// The real window offscreen, its shortcuts, the theme, and translations.
+#include <QColorSpace>
+#include <QDir>
+#include <QDirIterator>
+#include <QCryptographicHash>
+#include <QDateTime>
+#include <QLockFile>
+#include <QFile>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QLocalServer>
+#include <QLocalSocket>
+#include <QProcess>
+#include <QQmlApplicationEngine>
+#include <QQmlContext>
+#include <QQmlExpression>
+#include <QQuickItem>
+#include <QQuickStyle>
+#include <QQuickWindow>
+#include <QRegularExpression>
+#include <QSqlDatabase>
+#include <QSqlQuery>
+#include <QUuid>
+#include <QTemporaryDir>
+#include <QtTest>
+#include <fcntl.h>
+#include <tuple>
+#include <algorithm>
+#include <sys/stat.h>
+#include "editor/backend.h"
+#include "editor/filepicker.h"
+#include "editor/importcopy.h"
+#include "editor/offlinepreview.h"
+#include "imaging/develop.h"
+#include "imaging/photo_io.h"
+#include "platform/theme.h"
+#include "platform/translator.h"
+#include "ui/photoprovider.h"
+
+#include "test_helpers.h"
+
+using namespace photolab_test;
+
+class UiTests : public QObject {
+    Q_OBJECT
+
+private slots:
+    void initTestCase() { QQuickStyle::setStyle("Material"); }
+
+    void themeFallsBack() {
+        QTemporaryDir dir;
+        Theme theme(dir.path());
+        QCOMPARE(theme.accent(), QColor("#FFD60A"));
+        QCOMPARE(theme.accentForeground(), QColor("black"));
+        QVERIFY(!theme.light());
+        QCOMPARE(theme.radius(), 0);
+    }
+
+    void themeReadsThePalette() {
+        QTemporaryDir dir;
+        QVERIFY(QDir(dir.path()).mkpath("theme"));
+        QVERIFY(write(dir.path() + "/theme/colors.toml", "mode = \"light\"\n"
+                                                         "theme_type = \"dark\"\n"
+                                                         "accent = \"#112233\"\n"
+                                                         "bg = #fafafa # paper\n"
+                                                         "foreground = '#202020'\n"
+                                                         "color1 = \"#aa0000\"\n"));
+
+        Theme theme(dir.path());
+        QCOMPARE(theme.accent(), QColor("#112233"));
+        QCOMPARE(theme.accentForeground(), QColor("white"));
+        QCOMPARE(theme.background(), QColor("#fafafa"));
+        QCOMPARE(theme.foreground(), QColor("#202020"));
+        QCOMPARE(theme.colors().value("red").value<QColor>(), QColor("#aa0000"));
+        QVERIFY(theme.light());
+    }
+
+    void themeAsksHyprlandAgainOnlyWhenItReloads() {
+        // The fake Hyprland lives outside the theme directory, whose changes
+        // the Theme also follows.
+        QTemporaryDir dir, hypr;
+        const QString command = fakeHyprctl(hypr.path());
+        QVERIFY(write(hypr.filePath("response.json"), "{\"int\":4}"));
+        QLocalServer events;
+        QVERIFY(events.listen(hypr.filePath("events.sock")));
+
+        // Once on start, and once more when the event socket connects.
+        Theme theme(dir.path(), nullptr, command, events.fullServerName());
+        QTRY_VERIFY(events.hasPendingConnections());
+        QLocalSocket *hyprland = events.nextPendingConnection();
+        QTRY_COMPARE(lines(hypr.filePath("calls")), 2);
+        QTRY_COMPARE(theme.radius(), 4);
+
+        QVERIFY(write(hypr.filePath("response.json"), "{\"int\":10}"));
+        QTest::qWait(300);
+        QCOMPARE(lines(hypr.filePath("calls")), 2);
+        // Events arrive in pieces; only a whole configreloaded line counts.
+        hyprland->write("activewindow>>kitty,~\nconfigrel");
+        hyprland->flush();
+        QTest::qWait(100);
+        QCOMPARE(lines(hypr.filePath("calls")), 2);
+        hyprland->write("oaded>>\n");
+        QTRY_COMPARE(theme.radius(), 10);
+        QCOMPARE(lines(hypr.filePath("calls")), 3);
+    }
+
+    void themeReachesHyprlandOnceItListens() {
+        QTemporaryDir dir, hypr;
+        const QString command = fakeHyprctl(hypr.path());
+        QVERIFY(write(hypr.filePath("response.json"), "{\"int\":4}"));
+        Theme theme(dir.path(), nullptr, command, hypr.filePath("events.sock"));
+        QTRY_COMPARE(theme.radius(), 4);
+
+        QVERIFY(write(hypr.filePath("response.json"), "{\"int\":8}"));
+        QLocalServer events;
+        QVERIFY(events.listen(hypr.filePath("events.sock")));
+        QTRY_VERIFY_WITH_TIMEOUT(events.hasPendingConnections(), 5000);
+        QTRY_COMPARE(theme.radius(), 8);
+    }
+
+    void translatorFallsBackToEnglish() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language", dir.path());
+        QCOMPARE(translator.language(), QString("en"));
+        QVERIFY(translator.translate("Main", "Save").isNull());
+    }
+
+    void translatorFollowsTheLanguageFile() {
+        QTemporaryDir dir;
+        QVERIFY(write(dir.path() + "/language", "pt-BR\n"));
+        QVERIFY(write(dir.path() + "/pt.json", R"({"Save": "Guardar", "Open": "Abrir"})"));
+        QVERIFY(write(dir.path() + "/pt-BR.json", R"({"Save": "Salvar"})"));
+
+        Translator translator(dir.path() + "/language", dir.path());
+        QCOMPARE(translator.language(), QString("pt-BR"));
+        QCOMPARE(translator.translate("Main", "Save"), QString("Salvar"));
+        QCOMPARE(translator.translate("Main", "Open"), QString("Abrir"));
+        QVERIFY(translator.translate("Main", "Quit").isNull());
+    }
+
+    void translatorSeesAFirstPick() {
+        // Before the first pick there is no ~/.config/omarchy to watch.
+        QTemporaryDir dir;
+        QVERIFY(write(dir.path() + "/da.json", R"({"Save": "Gem"})"));
+        Translator translator(dir.path() + "/omarchy/language", dir.path());
+        QVERIFY(QDir(dir.path()).mkpath("omarchy"));
+        QVERIFY(write(dir.path() + "/omarchy/language", "da\n"));
+        QTRY_COMPARE(translator.translate("Main", "Save"), QString("Gem"));
+    }
+
+    void translatorPicksPluralForms() {
+        QTemporaryDir dir;
+        QVERIFY(write(dir.path() + "/language", "ru\n"));
+        QVERIFY(write(dir.path() + "/en.json", R"({"%n clips": {"one": "%n clip", "other": "%n clips"},
+                                                   "%n files": {"one": "%n file", "other": "%n files"}})"));
+        QVERIFY(write(dir.path() + "/ru.json", R"({"%n clips": {"one": "%n клип", "few": "%n клипа", "many": "%n клипов", "other": "%n клипа"}})"));
+
+        Translator translator(dir.path() + "/language", dir.path());
+        QCOMPARE(translator.translate("Main", "%n clips", nullptr, 21), QString("%n клип"));
+        QCOMPARE(translator.translate("Main", "%n clips", nullptr, 22), QString("%n клипа"));
+        QCOMPARE(translator.translate("Main", "%n clips", nullptr, 25), QString("%n клипов"));
+        // An untranslated counted string falls back to English, with English rules.
+        QCOMPARE(translator.translate("Main", "%n files", nullptr, 21), QString("%n files"));
+    }
+
+    void englishCatalogListsEveryString() {
+        // en.json is what translators work from: every text the sources
+        // translate is in it, as itself or, when counted, as its English
+        // plural forms, and nothing else is.
+        const QString sources = QFileInfo(QFINDTESTDATA("../src/resources.qrc")).absolutePath();
+        QStringList problems;
+        const QMap<QString, bool> used = translatables(sources, &problems);
+        const QJsonObject english = readCatalog(sources + "/ui/i18n/en.json");
+        for (auto it = used.begin(); it != used.end(); ++it) {
+            const QJsonValue value = english.value(it.key());
+            if (value.isUndefined())
+                problems << "missing from en.json: " + it.key();
+            else if (it.value() && (value.toObject().keys() != QStringList{"one", "other"}
+                                    || value.toObject().value("other").toString() != it.key()))
+                problems << "counted, so needs its one and other forms: " + it.key();
+            else if (!it.value() && value.toString() != it.key())
+                problems << "should be itself: " + it.key();
+        }
+        for (const QString &key : english.keys())
+            if (!used.contains(key))
+                problems << "in en.json but no source translates it: " + key;
+        QVERIFY2(problems.isEmpty(), qPrintable(problems.join('\n')));
+    }
+
+    void catalogsMatchTheEnglishOne() {
+        // A catalog may lack a string (it shows in English meanwhile), but what
+        // it has translates something in en.json, with the same placeholders,
+        // and a counted string has every form its language uses.
+        const QString folder = QFileInfo(QFINDTESTDATA("../src/ui/i18n/en.json")).absolutePath();
+        const QJsonObject english = readCatalog(folder + "/en.json");
+        QStringList problems;
+        for (const QFileInfo &file : QDir(folder).entryInfoList({"*.json"}, QDir::Files)) {
+            const QString code = file.completeBaseName();
+            const QJsonObject catalog = readCatalog(file.filePath());
+            if (catalog.isEmpty())
+                problems << code + ": not a JSON object, or empty";
+            // Some languages reach a form only at a million ("many" in French).
+            QSet<QString> categories{"other", Translator::pluralCategory(code, 1000000)};
+            for (long long n = 0; n <= 1000; ++n)
+                categories << Translator::pluralCategory(code, n);
+            for (auto it = catalog.begin(); it != catalog.end(); ++it) {
+                const QString where = code + ": " + it.key() + ": ";
+                const QJsonValue source = english.value(it.key());
+                if (source.isUndefined()) {
+                    problems << where + "not in en.json";
+                } else if (source.isString()) {
+                    if (!it.value().isString() || it.value().toString().isEmpty())
+                        problems << where + "needs a translation";
+                    else if (placeholders(it.value().toString()) != placeholders(it.key()))
+                        problems << where + "has other placeholders than the English";
+                } else {
+                    const QJsonObject forms = it.value().toObject();
+                    const QStringList wanted = placeholders(source.toObject().value("other").toString());
+                    for (const QString &category : categories)
+                        if (forms.value(category).toString().isEmpty())
+                            problems << where + "needs its " + category + " form";
+                    // A form other than "other" may say its number in words.
+                    for (auto form = forms.begin(); form != forms.end(); ++form) {
+                        const QStringList has = placeholders(form.value().toString());
+                        QStringList needed = wanted;
+                        if (form.key() != "other")
+                            needed.removeIf([&](const QString &p) { return p.endsWith('n') && !has.contains(p); });
+                        if (has != needed)
+                            problems << where + form.key() + " has other placeholders than the English";
+                    }
+                }
+            }
+        }
+        QVERIFY2(problems.isEmpty(), qPrintable(problems.join('\n')));
+    }
+
+    void windowImportsAndRelinksFolderSelection() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        Translator translator(dir.filePath("language"));
+        Theme theme(dir.path());
+        Backend backend;
+        CatalogTestPicker picker;
+        backend.setPicker(&picker);
+
+        QQmlApplicationEngine engine;
+        engine.addImageProvider("photos", new PhotoProvider(backend));
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        backend.openCatalog(dir.filePath("catalog.sqlite3"));
+        QTRY_VERIFY(!backend.busy() && backend.catalogLoadError().isEmpty());
+
+        const auto card = dir.filePath("card");
+        QVERIFY(QDir(dir.path()).mkpath("card/DCIM"));
+        const auto skipped = dir.filePath("card/DCIM/first.bmp");
+        const auto selected = dir.filePath("card/DCIM/second.bmp");
+        QImage copyPhoto(30, 24, QImage::Format_RGB32);
+        copyPhoto.fill(Qt::yellow);
+        QVERIFY(copyPhoto.save(skipped));
+        copyPhoto.fill(Qt::green);
+        QVERIFY(copyPhoto.save(selected));
+        auto *importDialog = window->findChild<QObject *>("importSelectionDialog");
+        QVERIFY(importDialog);
+        auto *confirmImport = importDialog->findChild<QObject *>("confirmImport");
+        QVERIFY(confirmImport);
+        emit picker.importFolderSelected(QUrl::fromLocalFile(card));
+        QTRY_VERIFY(importDialog->property("opened").toBool());
+        QCOMPARE(importDialog->property("selectionCount").toInt(), 2);
+        QQmlExpression excludeFirst(qmlContext(importDialog), importDialog, QString("setIncluded(0, false)"));
+        excludeFirst.evaluate();
+        QVERIFY2(!excludeFirst.hasError(), qPrintable(excludeFirst.error().toString()));
+        QCOMPARE(importDialog->property("selectionCount").toInt(), 1);
+        QVERIFY(QMetaObject::invokeMethod(confirmImport, "clicked"));
+        QTRY_VERIFY(!backend.busy() && !backend.catalogSaving() && !importDialog->property("visible").toBool());
+        const int relinkRow = backend.photoModel()->rowForPath(selected);
+        QVERIFY(relinkRow >= 0);
+        QCOMPARE(backend.photoModel()->rowForPath(skipped), -1);
+
+        QQmlExpression crop(qmlContext(window), window, QString("startCrop()"));
+        crop.evaluate();
+        QVERIFY2(!crop.hasError(), qPrintable(crop.error().toString()));
+        QVERIFY(window->property("cropping").toBool());
+        const auto moved = dir.filePath("moved-folder-photo.bmp");
+        QVERIFY(QFile::rename(selected, moved));
+        QTRY_VERIFY(backend.offlinePreviewReady());
+        QVERIFY(!window->property("cropping").toBool());
+        QVERIFY(!backend.sourceReady());
+        auto *fitted = item(window->contentItem(), "fittedPhoto");
+        QVERIFY(fitted && fitted->isVisible());
+        QTRY_VERIFY(fitted->implicitWidth() > 0);
+        auto *locate = item(window->contentItem(), "locateOriginal");
+        QVERIFY(locate && locate->isVisible());
+        QTRY_VERIFY(locate->property("enabled").toBool());
+        QVERIFY(QMetaObject::invokeMethod(locate, "clicked"));
+        QCOMPARE(picker.replacementRequests, 1);
+        emit picker.replacementPhotoSelected(QUrl::fromLocalFile(moved));
+        QTRY_VERIFY(backend.sourceReady() && !backend.catalogTransfer());
+        QCOMPARE(backend.photoModel()->rowForPath(moved), relinkRow);
+
+    }
+
+    void libraryCreatesAndBrowsesAlbums() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        Translator translator(dir.filePath("language"));
+        Theme theme(dir.path());
+        Backend backend;
+        QQmlApplicationEngine engine;
+        engine.addImageProvider("photos", new PhotoProvider(backend));
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+
+        const auto photo = dir.filePath("photo.png");
+        QImage image(32, 20, QImage::Format_RGB32);
+        image.fill(Qt::green);
+        QVERIFY(image.save(photo));
+        backend.openCatalog(dir.filePath("catalog.sqlite3"), {QUrl::fromLocalFile(photo)});
+        QTRY_VERIFY(backend.sourceReady() && backend.canBackupCatalog());
+        auto *libraryToggle = item(window->contentItem(), "libraryToggle");
+        auto *grid = item(window->contentItem(), "libraryGrid");
+        QVERIFY(libraryToggle && grid);
+        QVERIFY(QMetaObject::invokeMethod(libraryToggle, "clicked"));
+        QTRY_VERIFY(grid->isVisible() && grid->hasActiveFocus());
+        QTRY_COMPARE(grid->property("count").toInt(), 1);
+
+        auto *newAlbum = item(window->contentItem(), "createLibraryAlbum");
+        auto *createDialog = window->findChild<QObject *>("newAlbumDialog");
+        QVERIFY(newAlbum && createDialog);
+        QVERIFY(QMetaObject::invokeMethod(newAlbum, "clicked"));
+        QTRY_VERIFY(createDialog->property("opened").toBool());
+        QTest::keyClick(window, Qt::Key_L, Qt::ControlModifier);
+        QVERIFY(grid->isVisible());
+        QVERIFY(createDialog->property("opened").toBool());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!createDialog->property("visible").toBool() && grid->hasActiveFocus());
+        QVERIFY(QMetaObject::invokeMethod(newAlbum, "clicked"));
+        QTRY_VERIFY(createDialog->property("opened").toBool());
+        auto *name = item(window->contentItem(), "newAlbumName");
+        if (!name)
+            name = window->findChild<QQuickItem *>("newAlbumName");
+        QVERIFY(name);
+        name->setProperty("text", "Portfolio");
+        QVERIFY(QMetaObject::invokeMethod(createDialog, "accept"));
+        QTRY_COMPARE(backend.albums().size(), 2);
+
+        auto *add = item(window->contentItem(), "addLibraryPhotoToAlbum");
+        auto *addDialog = window->findChild<QObject *>("addToAlbumDialog");
+        QVERIFY(add && addDialog);
+        QVERIFY(QMetaObject::invokeMethod(add, "clicked"));
+        QTRY_VERIFY(addDialog->property("opened").toBool());
+        auto *destination = window->findChild<QQuickItem *>("albumDestination");
+        QVERIFY(destination);
+        destination->setProperty("currentIndex", 1);
+        QVERIFY(QMetaObject::invokeMethod(addDialog, "accept"));
+        QTRY_VERIFY(grid->hasActiveFocus());
+        QTest::keyClick(window, Qt::Key_B);
+
+        auto *picker = item(window->contentItem(), "libraryAlbum");
+        QVERIFY(picker);
+        picker->setProperty("currentIndex", 2);
+        QVERIFY(QMetaObject::invokeMethod(picker, "activated", Q_ARG(int, 2)));
+        QTRY_COMPARE(grid->property("count").toInt(), 1);
+        QCOMPARE(backend.libraryModel()->pathAt(0), photo);
+
+        auto *remove = item(window->contentItem(), "removeLibraryPhotoFromAlbum");
+        QVERIFY(remove && remove->isVisible());
+        QTRY_VERIFY(remove->isEnabled());
+        QVERIFY(QMetaObject::invokeMethod(remove, "clicked"));
+        QTRY_COMPARE(grid->property("count").toInt(), 0);
+        picker->setProperty("currentIndex", 1);
+        QVERIFY(QMetaObject::invokeMethod(picker, "activated", Q_ARG(int, 1)));
+        QTRY_COMPARE(backend.activeAlbum(), QuickCollectionId);
+        QTRY_COMPARE(grid->property("count").toInt(), 1);
+        QCOMPARE(backend.libraryModel()->pathAt(0), photo);
+        QVERIFY(QFileInfo::exists(photo));
+
+        auto *search = item(window->contentItem(), "librarySearch");
+        QVERIFY(search);
+        search->forceActiveFocus();
+        QTRY_VERIFY(search->hasActiveFocus());
+        QTest::keyClick(window, Qt::Key_Q);
+        QTRY_COMPARE(search->property("text").toString(), QString("q"));
+        QVERIFY(window->isVisible());
+        QTRY_COMPARE(grid->property("count").toInt(), 0);
+        QTest::keyClick(window, Qt::Key_Backspace);
+        QTRY_VERIFY(search->property("text").toString().isEmpty());
+        QTRY_COMPARE(grid->property("count").toInt(), 1);
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(grid->hasActiveFocus());
+
+        auto *filterToggle = item(window->contentItem(), "libraryFilterToggle");
+        auto *ratingFilter = item(window->contentItem(), "libraryRatingFilter");
+        QVERIFY(filterToggle && ratingFilter);
+        QTest::keyClick(window, Qt::Key_4);
+        QVERIFY(QMetaObject::invokeMethod(filterToggle, "click"));
+        QTRY_VERIFY(ratingFilter->isVisible());
+        ratingFilter->setProperty("currentIndex", 5);
+        QVERIFY(QMetaObject::invokeMethod(ratingFilter, "activated", Q_ARG(int, 5)));
+        QTRY_COMPARE(grid->property("count").toInt(), 0);
+        ratingFilter->setProperty("currentIndex", 4);
+        QVERIFY(QMetaObject::invokeMethod(ratingFilter, "activated", Q_ARG(int, 4)));
+        QTRY_COMPARE(grid->property("count").toInt(), 1);
+        // Choosing a filter returns focus to the grid, so culling keys keep working.
+        QTRY_VERIFY(grid->hasActiveFocus());
+        // Escape closes an open dropdown and leaves the library showing.
+        auto *sort = item(window->contentItem(), "librarySort");
+        QVERIFY(sort);
+        auto *sortPopup = sort->property("popup").value<QObject *>();
+        QVERIFY(sortPopup && sort->isVisible());
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier,
+                          sort->mapToScene(QPointF(sort->width() / 2, sort->height() / 2)).toPoint());
+        QTRY_VERIFY(sortPopup->property("opened").toBool());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!sortPopup->property("visible").toBool());
+        QVERIFY(window->property("showLibrary").toBool());
+
+        picker->setProperty("currentIndex", 0);
+        QVERIFY(QMetaObject::invokeMethod(picker, "activated", Q_ARG(int, 0)));
+        auto *saveSmart = item(window->contentItem(), "saveSmartCollection");
+        QVERIFY(saveSmart && saveSmart->isEnabled());
+        QVERIFY(QMetaObject::invokeMethod(saveSmart, "clicked"));
+        QTRY_VERIFY(createDialog->property("opened").toBool());
+        name->setProperty("text", "Four stars");
+        QVERIFY(QMetaObject::invokeMethod(createDialog, "accept"));
+        QTRY_COMPARE(backend.albums().size(), 3);
+        picker->setProperty("currentIndex", 3);
+        QVERIFY(QMetaObject::invokeMethod(picker, "activated", Q_ARG(int, 3)));
+        QTRY_COMPARE(grid->property("count").toInt(), 1);
+        QTRY_VERIFY(!ratingFilter->isEnabled());
+        QTRY_VERIFY(grid->hasActiveFocus());
+        QTest::keyClick(window, Qt::Key_3);
+        QTRY_COMPARE(grid->property("count").toInt(), 0);
+        QCOMPARE(backend.photoModel()->rowCount(), 1);
+        QVERIFY(QFileInfo::exists(photo));
+        QTRY_VERIFY(backend.canBackupCatalog());
+    }
+
+    void windowLoadsAndAnswersTheKeyboard() {
+        // A temp language and theme, so the test never depends on the desktop's.
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        Backend backend;
+        CatalogTestPicker picker;
+        backend.setPicker(&picker);
+
+        QQmlApplicationEngine engine;
+        engine.addImageProvider("photos", new PhotoProvider(backend));
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+
+        QImage photo(32, 20, QImage::Format_RGB32);
+        photo.fill(Qt::gray);
+        const auto path = dir.filePath("photo.png");
+        QVERIFY(photo.save(path));
+        backend.openCatalog(dir.filePath("catalog.sqlite3"), {QUrl::fromLocalFile(path)});
+        QTRY_VERIFY(backend.sourceReady() && !backend.catalogSaving());
+
+        auto *compare = item(window->contentItem(), "compare");
+        QVERIFY(compare);
+        QCOMPARE(compare->property("text").toString(), QString("Show original"));
+        QTest::keyClick(window, Qt::Key_Space);
+        QCOMPARE(compare->property("text").toString(), QString("Show edit"));
+        QTest::keyClick(window, Qt::Key_R, Qt::ControlModifier);
+        QCOMPARE(backend.dimensions(), QSize(20, 32));
+        QTRY_VERIFY(!backend.catalogSaving());
+
+        QTest::keyClick(window, Qt::Key_C);
+        auto *crop = item(window->contentItem(), "cropOverlay");
+        QVERIFY(crop);
+        QTRY_VERIFY(crop->isVisible() && crop->width() > 100);
+        const auto start = crop->mapToScene(QPointF(crop->width() / 4, crop->height() / 4)).toPoint();
+        const auto end = crop->mapToScene(QPointF(crop->width() * 3 / 4, crop->height() * 3 / 4)).toPoint();
+        QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, start);
+        QTest::mouseMove(window, end);
+        QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, end);
+        QTest::keyClick(window, Qt::Key_Escape);
+        QVERIFY(!crop->isVisible());
+        QCOMPARE(backend.dimensions(), QSize(20, 32));
+
+        QTest::keyClick(window, Qt::Key_C);
+        QTRY_VERIFY(crop->isVisible());
+        QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, start);
+        QTest::mouseMove(window, end);
+        QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, end);
+        QTest::keyClick(window, Qt::Key_Return);
+        QVERIFY(!crop->isVisible());
+        QCOMPARE(backend.dimensions(), QSize(10, 16));
+
+        auto *tabs = item(window->contentItem(), "adjustmentTabs");
+        QVERIFY(tabs);
+        QCOMPARE(tabs->property("currentIndex").toInt(), 0);
+        QTest::keyClick(window, Qt::Key_E);
+        QTRY_COMPARE(tabs->property("currentIndex").toInt(), 1);
+        auto *grain = item(window->contentItem(), QString("adjustmentSlider%1").arg(Adjustments::Grain));
+        QVERIFY(grain && grain->isVisible());
+        grain->forceActiveFocus();
+        QTest::keyClick(window, Qt::Key_Right);
+        QCOMPARE(backend.values()[Adjustments::Grain].toInt(), 1);
+        QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier);
+        QCOMPARE(backend.values()[Adjustments::Grain].toInt(), 0);
+
+        auto *help = window->findChild<QObject *>("help");
+        QTest::keyClick(window, '?');
+        QTRY_VERIFY(help->property("opened").toBool());
+        // A Material popup animates out: `opened` drops at once, `visible` after.
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!help->property("visible").toBool());
+
+        QTRY_VERIFY(backend.canRestoreCatalog());
+        emit picker.catalogBackupSourceSelected(QUrl::fromLocalFile(dir.filePath("backup.sqlite3")));
+        auto *restore = window->findChild<QObject *>("restoreCatalogDialog");
+        QVERIFY(restore);
+        QTRY_VERIFY(restore->property("opened").toBool());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!restore->property("visible").toBool());
+        QVERIFY(!backend.catalogTransfer());
+        QCOMPARE(backend.dimensions(), QSize(10, 16));
+
+        // Editing shortcuts must not reach the photo behind an open dialog.
+        QVERIFY(QDir(dir.path()).mkpath("card"));
+        QVERIFY(photo.save(dir.filePath("card/next.png")));
+        auto *blockingDialog = window->findChild<QObject *>("importSelectionDialog");
+        QVERIFY(blockingDialog);
+        emit picker.importFolderSelected(QUrl::fromLocalFile(dir.filePath("card")));
+        QTRY_VERIFY(blockingDialog->property("opened").toBool());
+        const QString compareText = compare->property("text").toString();
+        const int tabIndex = tabs->property("currentIndex").toInt();
+        QTest::keyClick(window, Qt::Key_Space);
+        QTest::keyClick(window, Qt::Key_C);
+        QTest::keyClick(window, Qt::Key_R, Qt::ControlModifier);
+        QTest::keyClick(window, Qt::Key_E);
+        QCOMPARE(compare->property("text").toString(), compareText);
+        QVERIFY(!window->property("cropping").toBool());
+        QCOMPARE(backend.dimensions(), QSize(10, 16));
+        QCOMPARE(tabs->property("currentIndex").toInt(), tabIndex);
+        QVERIFY(QMetaObject::invokeMethod(blockingDialog, "reject"));
+        QTRY_VERIFY(!blockingDialog->property("visible").toBool());
+        QCOMPARE(backend.photoModel()->rowCount(), 1);
+
+        auto *strip = item(window->contentItem(), "filmstrip");
+        QVERIFY(strip);
+        QList<QUrl> roll;
+        QVERIFY(QDir(dir.path()).mkdir("roll"));
+        const QString folder = dir.filePath("roll");
+        const int currentTile = 60;
+        const QSize fullSize(1600, 1200);
+        QImage largePhoto(fullSize, QImage::Format_RGB32);
+        QImage rollPhoto = photo;
+        for (int i = 0; i < 1000; ++i) {
+            const QString extra = QDir(folder).filePath(QString("roll-%1.png").arg(i));
+            QImage &fixture = i == currentTile ? largePhoto : rollPhoto;
+            fixture.fill(QColor(i % 256, 60, 120));
+            fixture.setPixelColor(fixture.width() - 1, fixture.height() - 1, QColor(i / 256, 0, 0));
+            QVERIFY(fixture.save(extra));
+            roll.append(QUrl::fromLocalFile(extra));
+        }
+        auto *importDialog = window->findChild<QObject *>("importSelectionDialog");
+        QVERIFY(importDialog);
+        emit picker.openSelected(roll.mid(0, 2));
+        QTRY_VERIFY(importDialog->property("opened").toBool());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!importDialog->property("visible").toBool());
+        QCOMPARE(backend.photoModel()->rowCount(), 1);
+
+        const auto duplicate = dir.filePath("duplicate.png");
+        QVERIFY(QFile::copy(roll.first().toLocalFile(), duplicate));
+        emit picker.openSelected(roll + QList<QUrl>{QUrl::fromLocalFile(duplicate)});
+        QTRY_VERIFY(importDialog->property("opened").toBool());
+        auto *confirmImport = importDialog->findChild<QObject *>("confirmImport");
+        QVERIFY(confirmImport);
+        QVERIFY(QMetaObject::invokeMethod(confirmImport, "clicked"));
+        QTRY_VERIFY(!importDialog->property("visible").toBool());
+        QTRY_VERIFY(!backend.busy());
+        QCOMPARE(backend.photoModel()->rowCount(), 1 + roll.size());
+        auto *operationStatus = item(window->contentItem(), "operationStatus");
+        QVERIFY(operationStatus);
+        QTRY_COMPARE(operationStatus->property("text").toString(), QString("Skipped exact duplicates (1)."));
+        QTRY_VERIFY(!backend.thumbnail(1).isNull());
+        const int last = backend.photoModel()->rowCount() - 1;
+        QVERIFY(backend.thumbnail(last).isNull());
+        QTRY_VERIFY(strip->property("contentWidth").toDouble() > strip->width());
+        QQmlExpression showLastThumbnail(qmlContext(strip), strip,
+                                         QString("positionViewAtIndex(%1, ListView.End)").arg(last));
+        showLastThumbnail.evaluate();
+        QVERIFY2(!showLastThumbnail.hasError(), qPrintable(showLastThumbnail.error().toString()));
+        QTRY_VERIFY(!backend.thumbnail(last).isNull());
+        QCOMPARE(backend.selected(), 1);
+
+        auto *libraryToggle = item(window->contentItem(), "libraryToggle");
+        auto *grid = item(window->contentItem(), "libraryGrid");
+        QVERIFY(libraryToggle && grid);
+        QVERIFY(QMetaObject::invokeMethod(libraryToggle, "clicked"));
+        QTRY_VERIFY(grid->isVisible() && grid->hasActiveFocus());
+        auto *folderPicker = item(window->contentItem(), "libraryFolder");
+        QVERIFY(folderPicker);
+        const int folderOption = backend.libraryModel()->folders().indexOf(folder) + 1;
+        QVERIFY(folderOption > 0);
+        QVERIFY(QMetaObject::invokeMethod(folderPicker, "activated", Q_ARG(int, folderOption)));
+        QTRY_COMPARE(grid->property("count").toInt(), roll.size());
+        backend.libraryModel()->setFolder(dir.path());
+        QTRY_COMPARE(grid->property("count").toInt(), 1);
+        backend.libraryModel()->setFolder(folder);
+        QTRY_COMPARE(grid->property("count").toInt(), roll.size());
+        // Let the grid apply its deferred position restore after changing filters.
+        QCoreApplication::processEvents();
+        grid->setProperty("currentIndex", currentTile - 1);
+        QTest::keyClick(window, Qt::Key_Right);
+        QTRY_COMPARE(grid->property("currentIndex").toInt(), currentTile);
+        QTest::keyClick(window, Qt::Key_5);
+        QTest::keyClick(window, Qt::Key_X);
+        QCOMPARE(backend.photoCulling(currentTile + 1).value("rating").toInt(), 5);
+        QCOMPARE(backend.photoCulling(currentTile + 1).value("flag").toInt(), -1);
+        QCOMPARE(backend.photoCulling(1).value("rating").toInt(), 0);
+        QQmlExpression centerTile(qmlContext(grid), grid,
+                                 QString("positionViewAtIndex(%1, GridView.Center)").arg(currentTile));
+        centerTile.evaluate();
+        QVERIFY2(!centerTile.hasError(), qPrintable(centerTile.error().toString()));
+        QTRY_VERIFY(!backend.thumbnail(currentTile + 1).isNull());
+        backend.setPhotoCulling(currentTile + 1, 5, -1, 5);
+        auto *focusedTile = qobject_cast<QQuickItem *>(grid->property("currentItem").value<QObject *>());
+        QVERIFY(focusedTile);
+        auto *cullingLabel = item(focusedTile, "libraryTileCulling");
+        QVERIFY(cullingLabel);
+        QTRY_VERIFY(cullingLabel->property("text").toString().startsWith("Rejected"));
+        QVERIFY(cullingLabel->property("text").toString().contains("Purple"));
+        const QRectF labelBounds = cullingLabel->mapRectToItem(focusedTile, cullingLabel->boundingRect());
+        QVERIFY(focusedTile->boundingRect().contains(labelBounds));
+        auto *openSurvey = item(window->contentItem(), "openPhotoSurvey");
+        QVERIFY(openSurvey);
+        QTRY_VERIFY(grid->hasActiveFocus());
+        QTest::keyClick(window, Qt::Key_Space);
+        QTRY_COMPARE(openSurvey->property("text").toString(), QString("Survey (1)"));
+        grid->setProperty("currentIndex", currentTile + 1);
+        const auto currentGridPath = [grid] {
+            const auto *current = grid->property("currentItem").value<QObject *>();
+            return current ? current->property("photoPath").toString() : QString{};
+        };
+        QTRY_COMPARE(currentGridPath(), roll[currentTile + 1].toLocalFile());
+        QTest::keyClick(window, Qt::Key_Space);
+        auto *openCompare = item(window->contentItem(), "openPhotoCompare");
+        QVERIFY(openCompare);
+        QTRY_VERIFY(openCompare->isEnabled());
+        QVERIFY(QMetaObject::invokeMethod(openCompare, "clicked"));
+        QTRY_VERIFY(!backend.compareLoading() && backend.comparePreviewAvailable(0) &&
+                    backend.comparePreviewAvailable(1));
+        QCOMPARE(backend.comparePreview(0).pixelColor(0, 0), QColor(currentTile, 60, 120));
+        QCOMPARE(backend.comparePreview(1).pixelColor(0, 0), QColor(currentTile + 1, 60, 120));
+        auto *compareLeft = item(window->contentItem(), "compareImage0");
+        auto *compareRight = item(window->contentItem(), "compareImage1");
+        auto *compareViewport = item(window->contentItem(), "compareViewport0");
+        auto *compareZoom = item(window->contentItem(), "compareZoomIn");
+        QVERIFY(compareLeft && compareRight && compareViewport && compareZoom);
+        QTRY_VERIFY(compareLeft->width() > 0 && compareRight->width() > 0);
+        const qreal leftFit = compareLeft->width();
+        const qreal rightFit = compareRight->width();
+        for (int step = 0; step < 5; ++step)
+            QVERIFY(QMetaObject::invokeMethod(compareZoom, "clicked"));
+        QTRY_VERIFY(compareLeft->width() > leftFit && compareRight->width() > rightFit);
+        QVERIFY(qAbs(compareLeft->width() / leftFit - compareRight->width() / rightFit) < 0.01);
+        const qreal leftX = compareLeft->x();
+        const qreal rightX = compareRight->x();
+        const QPoint compareCenter = compareViewport->mapToScene(compareViewport->boundingRect().center()).toPoint();
+        QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, compareCenter);
+        QTest::mouseMove(window, compareCenter + QPoint(25, 0));
+        QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, compareCenter + QPoint(25, 0));
+        QTRY_VERIFY(compareLeft->x() > leftX && compareRight->x() > rightX);
+        QVERIFY(qAbs((compareLeft->x() - leftX) / compareLeft->width() -
+                     (compareRight->x() - rightX) / compareRight->width()) < 0.01);
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(grid->isVisible() && grid->hasActiveFocus());
+        QTRY_VERIFY(!backend.comparePreviewAvailable(0) && !backend.comparePreviewAvailable(1));
+        grid->setProperty("currentIndex", currentTile + 2);
+        QTRY_COMPARE(grid->property("currentIndex").toInt(), currentTile + 2);
+        QTest::keyClick(window, Qt::Key_Space);
+        QVERIFY(openSurvey->isEnabled());
+        QVERIFY(QMetaObject::invokeMethod(openSurvey, "clicked"));
+        auto *survey = item(window->contentItem(), "photoSurvey");
+        QVERIFY(survey);
+        QTRY_COMPARE(survey->property("count").toInt(), 3);
+        auto *removeSurveyPhoto = item(survey, "removeSurveyPhoto");
+        QVERIFY(removeSurveyPhoto);
+        QVERIFY(QMetaObject::invokeMethod(removeSurveyPhoto, "clicked"));
+        QTRY_COMPARE(survey->property("count").toInt(), 2);
+        QCOMPARE(backend.photoModel()->rowCount(), 1 + roll.size());
+        for (int row = currentTile; row <= currentTile + 2; ++row)
+            QVERIFY(QFileInfo::exists(roll[row].toLocalFile()));
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(grid->isVisible() && grid->hasActiveFocus());
+        auto *stackMarked = item(window->contentItem(), "createLibraryStack");
+        auto *expandStack = item(window->contentItem(), "toggleLibraryStack");
+        auto *unstack = item(window->contentItem(), "unstackLibraryPhotos");
+        QVERIFY(stackMarked && expandStack && unstack);
+        backend.libraryModel()->setFolder({});
+        QTRY_COMPARE(grid->property("count").toInt(), 1 + roll.size());
+        QTRY_VERIFY(stackMarked->isEnabled());
+        QVERIFY(QMetaObject::invokeMethod(stackMarked, "clicked"));
+        QTRY_COMPARE(grid->property("count").toInt(), roll.size());
+        QTRY_VERIFY(expandStack->isVisible());
+        QVERIFY(QMetaObject::invokeMethod(expandStack, "clicked"));
+        QTRY_COMPARE(grid->property("count").toInt(), 1 + roll.size());
+        QVERIFY(QMetaObject::invokeMethod(unstack, "clicked"));
+        QTRY_COMPARE(grid->property("count").toInt(), 1 + roll.size());
+        backend.libraryModel()->setFolder(folder);
+        QTRY_COMPARE(grid->property("count").toInt(), roll.size());
+        QCoreApplication::processEvents();
+        grid->setProperty("currentIndex", currentTile);
+        centerTile.evaluate();
+        QVERIFY2(!centerTile.hasError(), qPrintable(centerTile.error().toString()));
+
+        const auto gridOffset = [grid] {
+            return grid->property("contentY").toDouble() - grid->property("originY").toDouble();
+        };
+        const double savedOffset = gridOffset();
+        QVERIFY(backend.thumbnail(350).isNull());
+        QCOMPARE(backend.selected(), 1);
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY(!grid->isVisible());
+        QCOMPARE(backend.selected(), currentTile + 1);
+        QTRY_VERIFY(backend.sourceReady());
+        QCOMPARE(backend.originalPreview().pixelColor(0, 0), QColor(currentTile, 60, 120));
+        QVERIFY(backend.originalPreview().width() < fullSize.width());
+
+        auto *zoom = item(window->contentItem(), "detailZoom");
+        auto *viewport = item(window->contentItem(), "detailViewport");
+        auto *detail = item(window->contentItem(), "detailPhoto");
+        QVERIFY(zoom && viewport && detail);
+        QVERIFY(!viewport->isVisible());
+        QVERIFY(QMetaObject::invokeMethod(zoom, "clicked"));
+        QTRY_VERIFY(viewport->isVisible());
+        QTRY_COMPARE(qRound(detail->width() * window->effectiveDevicePixelRatio()), fullSize.width());
+        QCOMPARE(backend.detailImage().size(), fullSize);
+        backend.rotate(true);
+        QTRY_COMPARE(backend.detailImage().size(), fullSize.transposed());
+        QVERIFY(QMetaObject::invokeMethod(compare, "clicked"));
+        QTRY_COMPARE(backend.detailImage().size(), fullSize);
+        QTRY_COMPARE(qRound(detail->width() * window->effectiveDevicePixelRatio()), fullSize.width());
+        QVERIFY(viewport->property("contentHeight").toDouble() > viewport->height());
+        const QPoint center = viewport->mapToScene(QPointF(viewport->width() / 2, viewport->height() / 2)).toPoint();
+        const double centeredY = viewport->property("contentY").toDouble();
+        QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, center);
+        QTest::mouseMove(window, center - QPoint(0, 40));
+        QTest::mouseMove(window, center - QPoint(0, 90));
+        QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, center - QPoint(0, 90));
+        QTRY_VERIFY(viewport->property("contentY").toDouble() > centeredY);
+        const QSize initialWindowSize = window->size();
+        const QSize resizedWindowSize = initialWindowSize + QSize(50, 30);
+        window->resize(resizedWindowSize);
+        QTRY_COMPARE(window->size(), resizedWindowSize);
+        QCOMPARE(qRound(detail->width() * window->effectiveDevicePixelRatio()), fullSize.width());
+        window->resize(initialWindowSize);
+        QTRY_COMPARE(window->size(), initialWindowSize);
+        QVERIFY(QMetaObject::invokeMethod(zoom, "clicked"));
+        QTRY_VERIFY(!viewport->isVisible());
+        QVERIFY(backend.detailImage().isNull());
+
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(grid->isVisible() && grid->hasActiveFocus());
+        QTRY_COMPARE(grid->property("currentIndex").toInt(), currentTile);
+        QTRY_VERIFY(qAbs(gridOffset() - savedOffset) < 2);
+        QCOMPARE(backend.libraryModel()->folder(), folder);
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!grid->isVisible());
+
+        const auto copySource = dir.filePath("new-copy.bmp");
+        const auto copyDestination = dir.filePath("copies");
+        QVERIFY(QDir(dir.path()).mkdir("copies"));
+        QImage copyPhoto(30, 24, QImage::Format_RGB32);
+        copyPhoto.fill(Qt::magenta);
+        QVERIFY(copyPhoto.save(copySource));
+        emit picker.openSelected({QUrl::fromLocalFile(copySource)});
+        QTRY_VERIFY(importDialog->property("opened").toBool());
+        auto *mode = importDialog->findChild<QObject *>("importMode");
+        auto *chooseDestination = importDialog->findChild<QObject *>("chooseImportDestination");
+        QVERIFY(mode && chooseDestination);
+        mode->setProperty("currentIndex", 1);
+        QTRY_VERIFY(!confirmImport->property("enabled").toBool());
+        QVERIFY(QMetaObject::invokeMethod(chooseDestination, "clicked"));
+        QCOMPARE(picker.destinationRequests, 1);
+        emit picker.importDestinationSelected(QUrl::fromLocalFile(copyDestination));
+        QTRY_VERIFY(confirmImport->property("enabled").toBool());
+        QVERIFY(QMetaObject::invokeMethod(confirmImport, "clicked"));
+        QTRY_VERIFY(!backend.busy());
+        QCOMPARE(backend.photoModel()->rowForPath(QDir(copyDestination).filePath("new-copy.bmp")),
+                 1 + roll.size());
+        QTRY_COMPARE(operationStatus->property("text").toString(),
+                     QString("Copy import complete. Photos added (1)."));
+        QTRY_VERIFY(!importDialog->property("visible").toBool());
+
+        backend.adjust(Adjustments::Exposure, 50);
+        QTest::keyClick(window, Qt::Key_Q);
+        QTRY_VERIFY(!window->isVisible());
+        QVERIFY(!backend.catalogSaving());
+        QVERIFY(backend.catalogSaveError().isEmpty());
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+        QCoreApplication::removeTranslator(&translator);
+    }
+};
+
+QTEST_MAIN(UiTests)
+#include "ui_tests.moc"
