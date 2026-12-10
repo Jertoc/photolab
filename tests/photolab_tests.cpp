@@ -28,6 +28,7 @@
 #include "editor/importcopy.h"
 #include "editor/offlinepreview.h"
 #include "imaging/develop.h"
+#include "imaging/photo_io.h"
 #include "platform/theme.h"
 #include "platform/translator.h"
 #include "ui/photoprovider.h"
@@ -1464,6 +1465,22 @@ private slots:
         QVERIFY(process.readAllStandardOutput().isEmpty());
         const auto error = QJsonDocument::fromJson(process.readAllStandardError()).object();
         QVERIFY(error.value("error").toString().contains("destination"));
+    }
+
+    void readsPhotosAboveQtsDefaultDecodeLimit() {
+        // 9,000 × 8,000 RGB32 needs 288 MB, above Qt's default 256 MiB allocation limit.
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath("large.png");
+        {
+            QImage large(9000, 8000, QImage::Format_RGB32);
+            QVERIFY(!large.isNull());
+            large.fill(Qt::darkCyan);
+            QVERIFY(large.save(path));
+        }
+        const QImage decoded = readPhoto(path);
+        QCOMPARE(decoded.size(), QSize(9000, 8000));
+        QVERIFY(rawPhotoExtensions().contains("nrw") && rawPhotoExtensions().contains("srw"));
     }
 
     void importsAvifWithOrientationAndAlpha() {

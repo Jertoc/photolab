@@ -67,12 +67,22 @@ QImage readAvif(const QString &path) {
 }
 }
 
+const QStringList &rawPhotoExtensions() {
+    static const QStringList extensions{"3fr", "arw", "cr2", "cr3", "crw", "dcr", "dng", "erf", "iiq", "kdc",
+                                        "mef", "mos", "mrw", "nef", "nrw", "orf", "pef", "raf", "raw", "rw2",
+                                        "rwl", "sr2", "srf", "srw", "x3f"};
+    return extensions;
+}
+
 QImage readPhoto(const QString &path) {
+    // Qt's default 256 MiB decode limit rejects photos above about 64 MP as RGB32. Allow up to 4 GiB,
+    // about 1,000 MP, so large sensor and stitched photos open. Set once; the limit is process-wide.
+    static const bool limitSet = (QImageReader::setAllocationLimit(4096), true);
+    Q_UNUSED(limitSet);
     QImageReader reader(path);
     reader.setAutoTransform(true);
-    const QStringList rawExtensions{"dng", "cr2", "cr3", "nef", "arw", "raf", "orf", "rw2", "pef"};
     QImage image;
-    if (!rawExtensions.contains(QFileInfo(path).suffix().toLower()))
+    if (!rawPhotoExtensions().contains(QFileInfo(path).suffix().toLower()))
         image = reader.read();
     if (image.isNull() && isAvif(path)) {
         image = readAvif(path);
