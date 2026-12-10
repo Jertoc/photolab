@@ -71,9 +71,9 @@ bool isCommand(const QString &arg) {
 }
 
 bool isCommandLine(const QStringList &args) {
-    // --json may come before the command, so it does not decide between the CLI and the GUI.
+    // Global flags may come before the command, so they do not decide between the CLI and the GUI.
     for (const auto &arg : args) {
-        if (arg != "--json")
+        if (arg != "--json" && arg != "--overwrite")
             return isCommand(arg);
     }
     return false;
@@ -162,8 +162,12 @@ int runCommand(QStringList args) {
     if (!edits.crop.isEmpty() && !bounds.contains(edits.crop))
         return fail("Crop exceeds the photo bounds.", json);
     const QImage result = exporting ? developPhoto(source, edits) : source;
-    if (exporting && !writePhoto(result, output))
+    if (exporting && !writePhoto(result, output, overwrite)) {
+        const QFileInfo destination(output);
+        if (!overwrite && (destination.exists() || destination.isSymLink()))
+            return fail("The destination already exists. Choose a new filename or pass --overwrite.", json);
         return fail("Export failed. Choose a writable JPEG or PNG destination.", json);
+    }
     report({{"path", exporting ? output : input}, {"width", result.width()}, {"height", result.height()}},
            QString("%1 × %2").arg(result.width()).arg(result.height()), json);
     return 0;
