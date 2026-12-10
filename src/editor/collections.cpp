@@ -75,10 +75,12 @@ void CollectionsController::createAlbum(const QString &name) {
 
 void CollectionsController::createSmartCollection(const QString &name) {
     const QString title = name.trimmed();
-    if (!m_callbacks.writable() || title.isEmpty())
+    const LibraryFilter rule = m_library.libraryModel().libraryFilter();
+    // A rule without conditions would only be another name for all photos.
+    if (!m_callbacks.writable() || title.isEmpty() || !rule.hasConditions())
         return;
     m_albums.append(CatalogAlbum{QUuid::createUuid().toString(QUuid::WithoutBraces), title, {},
-                                CatalogAlbum::Smart, m_library.libraryModel().libraryFilter()});
+                                CatalogAlbum::Smart, rule});
     queueAlbumSave();
 }
 

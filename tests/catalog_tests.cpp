@@ -19,6 +19,7 @@
 #include <QQuickWindow>
 #include <QRegularExpression>
 #include <QSqlDatabase>
+#include <QSqlError>
 #include <QSqlQuery>
 #include <QUuid>
 #include <QTemporaryDir>
@@ -27,6 +28,7 @@
 #include <tuple>
 #include <algorithm>
 #include <sys/stat.h>
+#include <unistd.h>
 #include "editor/backend.h"
 #include "editor/filepicker.h"
 #include "editor/importcopy.h"
@@ -406,6 +408,104 @@ private slots:
         QCOMPARE(original.readAll(), originalBytes);
         QVERIFY(inputBackup.open(QIODevice::ReadOnly));
         QCOMPARE(inputBackup.readAll(), backupBytes);
+    }
+
+    void refusesToRestoreWhileAnotherClientUsesTheCatalog() {
+        QTemporaryDir dir;
+        const QString catalog = dir.filePath("catalog.sqlite3");
+        const QString backup = dir.filePath("backup.sqlite3");
+        const QString one = dir.filePath("one.png");
+        const QString two = dir.filePath("two.png");
+        QImage source(32, 20, QImage::Format_RGB32);
+        source.fill(Qt::gray);
+        QVERIFY(source.save(one));
+        source.fill(Qt::blue);
+        QVERIFY(source.save(two));
+
+        Backend backend;
+        backend.openCatalog(catalog, {QUrl::fromLocalFile(one)});
+        QTRY_VERIFY(backend.sourceReady() && backend.canBackupCatalog());
+        backend.createCatalogBackup(QUrl::fromLocalFile(backup));
+        QTRY_VERIFY(!backend.catalogTransfer());
+        QVERIFY2(backend.catalogTransferError().isEmpty(), qPrintable(backend.catalogTransferError()));
+        backend.importPhotos({QUrl::fromLocalFile(two)});
+        QTRY_VERIFY(backend.photos().size() == 2 && backend.canRestoreCatalog());
+
+        // Another SQLite client keeps the file the restore would replace open. A transaction of its
+        // own that straddled the swap would land in the replaced file, so the restore must wait.
+        for (const char *begin : {"BEGIN", "BEGIN IMMEDIATE"}) {
+            const QString connection = QUuid::createUuid().toString();
+            {
+                auto database = QSqlDatabase::addDatabase("QSQLITE", connection);
+                database.setDatabaseName(catalog);
+                QVERIFY(database.open());
+                QSqlQuery query(database);
+                QVERIFY2(query.exec(begin), qPrintable(query.lastError().text()));
+                QVERIFY(query.exec("SELECT count(*) FROM photos") && query.next());
+                QCOMPARE(query.value(0).toInt(), 2);
+                query.finish();
+
+                backend.restoreCatalogBackup(QUrl::fromLocalFile(backup));
+                QTRY_VERIFY(!backend.catalogTransfer());
+                QVERIFY2(backend.catalogTransferError().contains("Another program"),
+                         qPrintable(backend.catalogTransferError()));
+                QCOMPARE(backend.photos().size(), 2);
+                // Nothing was preserved, because nothing was replaced.
+                QVERIFY(QDir(dir.filePath("catalog-recovery"))
+                            .entryList(QDir::AllEntries | QDir::NoDotAndDotDot).isEmpty());
+
+                // The other client's transaction still works on the live catalog.
+                QVERIFY(query.exec("SELECT count(*) FROM photos") && query.next());
+                QCOMPARE(query.value(0).toInt(), 2);
+                query.finish();
+                QVERIFY(query.exec("COMMIT"));
+            }
+            QSqlDatabase::removeDatabase(connection);
+        }
+
+        backend.restoreCatalogBackup(QUrl::fromLocalFile(backup));
+        QTRY_VERIFY(!backend.catalogTransfer() && backend.sourceReady());
+        QVERIFY2(backend.catalogTransferError().isEmpty(), qPrintable(backend.catalogTransferError()));
+        QCOMPARE(backend.photos(), QVariantList({"one.png"}));
+        QCOMPARE(loadCatalog(backend.catalogRecoveryPath()).photos.size(), 2);
+    }
+
+    void announcesThePreservedCatalogWhenARestoreFails() {
+        if (geteuid() == 0)
+            QSKIP("Directory permissions do not stop root.");
+        QTemporaryDir dir;
+        const QString library = dir.filePath("library");
+        const QString catalog = library + "/catalog.sqlite3";
+        const QString backup = dir.filePath("backup.sqlite3");
+        const QString one = dir.filePath("one.png");
+        QImage source(32, 20, QImage::Format_RGB32);
+        source.fill(Qt::gray);
+        QVERIFY(source.save(one));
+        QVERIFY(QDir().mkpath(library + "/catalog-recovery"));
+        QVERIFY(loadCatalog(backup).error.isEmpty());
+
+        Backend backend;
+        backend.openCatalog(catalog, {QUrl::fromLocalFile(one)});
+        QTRY_VERIFY(backend.sourceReady() && backend.canRestoreCatalog());
+
+        // The recovery copy can be written, but the catalog's own folder cannot take the restored file.
+        const auto writable = QFile::permissions(library);
+        QVERIFY(QFile::setPermissions(library, QFileDevice::ReadOwner | QFileDevice::ExeOwner));
+        backend.restoreCatalogBackup(QUrl::fromLocalFile(backup));
+        QTRY_VERIFY(!backend.catalogTransfer());
+        QVERIFY(QFile::setPermissions(library, writable));
+
+        const QString error = backend.catalogTransferError();
+        QVERIFY(!error.isEmpty());
+        QCOMPARE(backend.photos().size(), 1);
+        const QString preserved = backend.catalogRecoveryPath();
+        QVERIFY2(!preserved.isEmpty(), qPrintable(error));
+        QVERIFY(preserved.startsWith(library + "/catalog-recovery/before-restore-"));
+        QVERIFY2(error.contains(QFileInfo(preserved).absolutePath()), qPrintable(error));
+        const auto previous = loadCatalog(preserved);
+        QVERIFY2(previous.error.isEmpty(), qPrintable(previous.error));
+        QCOMPARE(previous.photos.size(), 1);
+        QCOMPARE(previous.photos[0].path, one);
     }
 
     void refusesToBackUpOverExistingJournalFiles() {
