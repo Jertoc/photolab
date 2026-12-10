@@ -22,6 +22,7 @@
 
 #include "editor/backend.h"
 #include "editor/fingerprintcache.h"
+#include "test_helpers.h"
 
 class SignalRecorder : public QObject {
     Q_OBJECT
@@ -140,6 +141,8 @@ private slots:
 
         Backend backend;
         SignalRecorder recorder(backend);
+        photolab_test::CatalogTestPicker picker;
+        backend.setPicker(&picker);
         QStringList actual;
         const auto idle = [&] { return !backend.busy() && !backend.catalogSaving() && !backend.catalogTransfer(); };
         // Waits for the step's condition, lets late events arrive, and records the step.
@@ -259,6 +262,63 @@ private slots:
         backend.exportPhoto(QUrl::fromLocalFile(dir.filePath("export.png")));
         QVERIFY(step("export", always));
         QVERIFY(QFileInfo::exists(dir.filePath("export.png")));
+
+        // Import pickers, copy import, and folder scans. The source folder holds a new photo, a byte copy of
+        // cyan.png under another name, and a photo kept for the cancelled copy import.
+        QVERIFY(QDir(dir.path()).mkpath("source") && QDir(dir.path()).mkpath("copies") &&
+                QDir(dir.path()).mkpath("empty"));
+        const auto copies = dir.filePath("copies");
+        const auto yellow = dir.filePath("source/yellow.png");
+        const auto duplicate = dir.filePath("source/cyan-again.png");
+        const auto purple = dir.filePath("source/purple.png");
+        {
+            QImage image(40, 24, QImage::Format_RGB32);
+            image.fill(QColor::fromString("yellow"));
+            QVERIFY(image.save(yellow));
+            image.fill(QColor::fromString("purple"));
+            QVERIFY(image.save(purple));
+            QVERIFY(QFile::copy(paths[0], duplicate));
+        }
+
+        backend.chooseImportDestination();
+        QCOMPARE(picker.destinationRequests, 1);
+        emit picker.importDestinationSelected(QUrl("https://example.com/remote"));
+        emit picker.importDestinationSelected(QUrl::fromLocalFile(copies));
+        QVERIFY(step("import-destination", always));
+
+        backend.importCopies({QUrl::fromLocalFile(yellow)}, dir.filePath("absent"));
+        backend.importCopies({QUrl::fromLocalFile(yellow)}, copies, "a/b");
+        QVERIFY(step("copy-import-invalid", always));
+
+        backend.importCopies({QUrl::fromLocalFile(yellow), QUrl::fromLocalFile(duplicate)}, copies);
+        QVERIFY(step("copy-import", [&] {
+            return backend.photoModel()->rowCount() == 5 && backend.sourceReady() && !backend.copyImportActive();
+        }));
+        QCOMPARE(backend.selected(), 4);
+        QVERIFY(QFileInfo::exists(QDir(copies).filePath("yellow.png")));
+
+        // Cancels as the copy import starts, before its worker can run.
+        auto cancel = connect(&backend, &Backend::copyImportChanged, &backend, [&] {
+            if (backend.copyImportActive() && !backend.copyImportCancelling())
+                backend.cancelCopyImport();
+        });
+        backend.importCopies({QUrl::fromLocalFile(purple)}, copies);
+        disconnect(cancel);
+        QVERIFY(step("copy-import-cancelled", [&] { return !backend.copyImportActive(); }));
+        QCOMPARE(backend.photoModel()->rowCount(), 5);
+        QVERIFY(!QFileInfo::exists(QDir(copies).filePath("purple.png")));
+
+        emit picker.importFolderSelected(QUrl::fromLocalFile(dir.filePath("source")));
+        QVERIFY(step("folder-scan", always));
+        emit picker.importFolderSelected(QUrl::fromLocalFile(dir.filePath("empty")));
+        QVERIFY(step("folder-scan-empty", always));
+
+        emit picker.openSelected({QUrl::fromLocalFile(purple), QUrl::fromLocalFile(yellow)});
+        QVERIFY(step("import-selection", always));
+        emit picker.catalogBackupSourceSelected(QUrl::fromLocalFile(backup));
+        QVERIFY(step("restore-selection", always));
+        emit picker.failed("Portal unavailable");
+        QVERIFY(step("picker-failed", always));
 
         const QString fixture = QFINDTESTDATA("fixtures/backend_signals.txt");
         if (qEnvironmentVariableIsSet("PHOTOLAB_UPDATE_SIGNAL_FIXTURE")) {

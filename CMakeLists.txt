@@ -28,6 +28,7 @@ add_library(photolab_editor STATIC
   src/editor/catalogsession.cpp
   src/editor/collections.cpp
   src/editor/fingerprintcache.cpp
+  src/editor/importcontroller.cpp
   src/editor/importcopy.cpp
   src/editor/offlinepreview.cpp
   src/editor/originalcheck.cpp
