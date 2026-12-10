@@ -18,6 +18,8 @@
 class FilePicker;
 class Backend : public QObject {
     Q_OBJECT
+    Q_PROPERTY(QVariantList albums READ albums NOTIFY albumsChanged)
+    Q_PROPERTY(QString activeAlbum READ activeAlbum NOTIFY albumsChanged)
     Q_PROPERTY(bool compareLoading READ compareLoading NOTIFY compareChanged)
     Q_PROPERTY(QAbstractItemModel *photoModel READ photoModel CONSTANT)
     Q_PROPERTY(LibraryPhotoModel *libraryModel READ libraryModel CONSTANT)
@@ -118,6 +120,13 @@ public:
     Q_INVOKABLE void exportPhoto(const QUrl &url);
     Q_INVOKABLE void select(int index);
     Q_INVOKABLE QVariantMap photoCulling(int row) const;
+    QVariantList albums() const;
+    QString activeAlbum() const { return m_activeAlbum; }
+    Q_INVOKABLE void selectAlbum(const QString &id);
+    Q_INVOKABLE void createAlbum(const QString &name);
+    Q_INVOKABLE void addPhotoToAlbum(const QString &id, int row);
+    Q_INVOKABLE void removePhotoFromAlbum(const QString &id, int row);
+    Q_INVOKABLE void toggleQuickCollection(int row);
     Q_INVOKABLE void setComparePaths(const QStringList &paths);
     QImage comparePreview(int slot) const;
     Q_INVOKABLE bool comparePreviewAvailable(int slot) const { return !comparePreview(slot).isNull(); }
@@ -136,6 +145,7 @@ public:
 signals:
     void changed();
     void photoCullingChanged(int row);
+    void albumsChanged();
     void compareChanged();
     void detailChanged();
     void busyChanged();
@@ -182,6 +192,10 @@ private:
     void finishCatalogTransfer(const QString &error, int successStatus);
     void queueCurrentEdit();
     void queueCatalogSave();
+    CatalogAlbum *findAlbum(const QString &id);
+    void setAlbumMembership(const QString &id, int row, bool included);
+    void refreshAlbumFilter();
+    void queueAlbumSave();
     void startCatalogSave();
     QList<Photo> m_photos;
     QCache<QString, QImage> m_thumbnails;
@@ -223,6 +237,9 @@ private:
     QString m_catalogLoadError;
     QString m_catalogSaveError;
     QList<CatalogPhoto> m_pendingChanges;
+    QList<CatalogAlbum> m_albums;
+    QString m_activeAlbum;
+    bool m_albumsDirty = false;
     bool m_catalogSaving = false;
     bool m_saveRequested = false;
     bool m_catalogTransfer = false;

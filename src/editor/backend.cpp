@@ -14,6 +14,7 @@
 #include <QStandardPaths>
 #include <QUuid>
 #include <QtConcurrentRun>
+#include <algorithm>
 #include <utility>
 
 #include "imaging/develop.h"
@@ -111,6 +112,10 @@ void Backend::applyCatalog(const CatalogContents &catalog) {
     m_selected = -1;
     m_activeControl = -1;
     m_photos.clear();
+    m_albums = catalog.albums;
+    m_activeAlbum.clear();
+    m_albumsDirty = false;
+    refreshAlbumFilter();
 
     QStringList paths;
     for (const auto &record : catalog.photos) {
@@ -129,6 +134,7 @@ void Backend::applyCatalog(const CatalogContents &catalog) {
         m_selected = 0;
     
     m_photoModel->replace(paths);
+    emit albumsChanged();
     emit photoCullingChanged(-1);
     watchSelectedSource();
     refresh();
@@ -413,6 +419,7 @@ void Backend::relinkOriginal(const QUrl &url) {
             QStringList paths;
             for (const auto &entry : std::as_const(m_photos))
                 paths.append(entry.path);
+            refreshAlbumFilter();
             m_photoModel->replace(paths);
             watchSelectedSource();
             refresh();
@@ -460,16 +467,19 @@ void Backend::startCatalogSave() {
     m_saveRequested = false;
     emit catalogAvailabilityChanged();
     const QList<CatalogPhoto> changes = std::exchange(m_pendingChanges, {});
+    const auto albums = std::exchange(m_albumsDirty, false)
+        ? std::optional{m_albums} : std::nullopt;
     const QString selection = m_selected >= 0 ? m_photos[m_selected].id : QString();
     emit catalogChanged();
 
     auto *watcher = new QFutureWatcher<QString>(this);
     auto eventLock = std::make_shared<QEventLoopLocker>();
-    connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, eventLock, changes] {
+    connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, eventLock, changes, savedAlbums = albums.has_value()] {
         const QString error = watcher->result();
         watcher->deleteLater();
         if (!error.isEmpty()) {
             m_pendingChanges = changes + m_pendingChanges;
+            m_albumsDirty |= savedAlbums;
             m_saveRequested = true;
             m_catalogSaveError = error;
         }
@@ -481,10 +491,10 @@ void Backend::startCatalogSave() {
             emit catalogAvailabilityChanged();
         }
     });
-    watcher->setFuture(QtConcurrent::run([path = m_catalogPath, changes, selection, catalogLock = m_catalogLock] {
+    watcher->setFuture(QtConcurrent::run([path = m_catalogPath, changes, selection, albums, catalogLock = m_catalogLock] {
         // Keep the process lock until the worker has closed its database connection.
         Q_UNUSED(catalogLock);
-        return saveCatalog(path, changes, selection);
+        return saveCatalog(path, changes, selection, albums);
     }));
 }
 
@@ -962,6 +972,89 @@ void Backend::loadCompare() {
         }
         return previews;
     }));
+}
+
+QVariantList Backend::albums() const {
+    QVariantList result;
+    for (const auto &album : m_albums)
+        result.append(QVariantMap{{"id", album.id},
+                                  {"name", album.name}, {"quick", album.id == QuickCollectionId}});
+    return result;
+}
+
+CatalogAlbum *Backend::findAlbum(const QString &id) {
+    const auto album = std::find_if(m_albums.begin(), m_albums.end(), [&](const CatalogAlbum &entry) {
+        return entry.id == id;
+    });
+    return album == m_albums.end() ? nullptr : &*album;
+}
+
+void Backend::selectAlbum(const QString &id) {
+    if (id == m_activeAlbum || (!id.isEmpty() && !findAlbum(id)))
+        return;
+    m_activeAlbum = id;
+    if (!id.isEmpty())
+        m_libraryModel.setFolder({});
+    refreshAlbumFilter();
+    emit albumsChanged();
+}
+
+void Backend::createAlbum(const QString &name) {
+    const QString title = name.trimmed();
+    if (!m_catalogLock || m_catalogTransfer || title.isEmpty())
+        return;
+    m_albums.append(CatalogAlbum{QUuid::createUuid().toString(QUuid::WithoutBraces), title, {}});
+    queueAlbumSave();
+}
+
+void Backend::addPhotoToAlbum(const QString &id, int row) {
+    setAlbumMembership(id, row, true);
+}
+
+void Backend::removePhotoFromAlbum(const QString &id, int row) {
+    setAlbumMembership(id, row, false);
+}
+
+void Backend::toggleQuickCollection(int row) {
+    const auto *album = findAlbum(QuickCollectionId);
+    if (album && row >= 0 && row < m_photos.size())
+        setAlbumMembership(QuickCollectionId, row, !album->photoIds.contains(m_photos[row].id));
+}
+
+void Backend::setAlbumMembership(const QString &id, int row, bool included) {
+    if (!m_catalogLock || m_catalogTransfer || row < 0 || row >= m_photos.size())
+        return;
+    auto *album = findAlbum(id);
+    if (!album || album->photoIds.contains(m_photos[row].id) == included)
+        return;
+    if (included)
+        album->photoIds.append(m_photos[row].id);
+    else
+        album->photoIds.removeOne(m_photos[row].id);
+    if (id == m_activeAlbum)
+        refreshAlbumFilter();
+    queueAlbumSave();
+}
+
+void Backend::refreshAlbumFilter() {
+    const auto *album = findAlbum(m_activeAlbum);
+    if (!album) {
+        m_libraryModel.setAlbumPaths(false, {});
+        return;
+    }
+    QHash<QString, QString> pathsById;
+    for (const auto &photo : std::as_const(m_photos))
+        pathsById.insert(photo.id, photo.path);
+    QStringList paths;
+    for (const auto &id : album->photoIds)
+        paths.append(pathsById.value(id));
+    m_libraryModel.setAlbumPaths(true, paths);
+}
+
+void Backend::queueAlbumSave() {
+    m_albumsDirty = true;
+    queueCatalogSave();
+    emit albumsChanged();
 }
 
 QVariantMap Backend::photoCulling(int row) const {
