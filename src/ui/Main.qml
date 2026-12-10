@@ -36,6 +36,7 @@ ApplicationWindow {
     property bool original: false
     property bool cropping: false
     property int statusCode: 0
+    property int skippedDuplicates: 0
     property string pickerError: ""
     property bool discardConfirmed: false
     property bool quitWhenSaved: false
@@ -90,8 +91,10 @@ ApplicationWindow {
         }
         function onStatusChanged(code) {
             win.statusCode = code
+            win.skippedDuplicates = 0
             win.pickerError = ""
         }
+        function onImportDuplicatesSkipped(count) { win.skippedDuplicates = count }
         function onPickerFailed(message) { win.pickerError = message }
         function onImportSelectionReady(urls) {
             if (!win.canImport || urls.length === 0)
@@ -724,15 +727,14 @@ ApplicationWindow {
             }
 
             Label {
+                objectName: "operationStatus"
                 Layout.fillWidth: true
                 elide: Text.ElideRight
                 textFormat: Text.PlainText
                 opacity: 0.8
                 visible: text.length > 0 && !backend.catalogTransferError &&
                          (backend.catalogTransfer || (!backend.catalogLoadError && !backend.catalogSaveError))
-                text: backend.catalogTransfer ? qsTr("Working on the catalog…")
-                    : win.quitWhenSaved && backend.catalogSaving ? qsTr("Saving the catalog…")
-                    : backend.busy ? qsTr("Processing photos…") : win.pickerError || [
+                readonly property string status: [
                     "", qsTr("No new photos to import."), qsTr("Some files could not be opened."),
                     qsTr("Choose a different filename to protect the original."),
                     qsTr("Photo exported."), qsTr("Export failed. Choose a writable JPEG or PNG destination."),
@@ -742,6 +744,11 @@ ApplicationWindow {
                         ? qsTr("Catalog restored. The previous catalog is in the recovery folder.")
                         : qsTr("Catalog restored.")
                 ][win.statusCode]
+                text: backend.catalogTransfer ? qsTr("Working on the catalog…")
+                    : win.quitWhenSaved && backend.catalogSaving ? qsTr("Saving the catalog…")
+                    : backend.busy ? qsTr("Processing photos…") : win.pickerError ||
+                    [status, win.skippedDuplicates > 0 ? qsTr("Skipped exact duplicates (%1).")
+                        .arg(win.skippedDuplicates) : ""].filter(message => message.length > 0).join(" ")
             }
         }
     }

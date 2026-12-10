@@ -1,4 +1,5 @@
 #include "backend.h"
+#include <QCryptographicHash>
 #include <QDateTime>
 #include <QDir>
 #include <QEventLoopLocker>
@@ -6,6 +7,7 @@
 #include "photolistmodel.h"  // Full definition needed for PhotoListModel member
 #include <QLockFile>
 #include <QPromise>
+#include <QFile>
 #include <QFileInfo>
 #include <QSet>
 #include <QStandardPaths>
@@ -20,6 +22,23 @@
 namespace {
 const QSize previewBounds(1280, 1280);
 const QSize thumbnailBounds(136, 88);
+
+bool sameFileVersion(const QFileInfo &before, const QFileInfo &after) {
+    return after.isFile() && before.size() == after.size() &&
+           before.lastModified() == after.lastModified() &&
+           before.fileTime(QFileDevice::FileMetadataChangeTime) ==
+               after.fileTime(QFileDevice::FileMetadataChangeTime);
+}
+
+QByteArray importFingerprint(const QFileInfo &info) {
+    QFile file(info.filePath());
+    if (!file.open(QIODevice::ReadOnly) || file.size() != info.size())
+        return {};
+    QCryptographicHash hash(QCryptographicHash::Sha256);
+    if (!hash.addData(&file) || !sameFileVersion(info, QFileInfo(file.fileName())))
+        return {};
+    return hash.result();
+}
 
 QImage resizedPreview(const QImage &image, const QSize &bounds) {
     if (image.width() <= bounds.width() && image.height() <= bounds.height())
@@ -445,7 +464,13 @@ void Backend::importPhotos(const QList<QUrl> &urls) {
         QList<Photo> photos;
         QImage firstPreview;
         bool selectFirst = false;
+        int duplicates = 0;
     };
+
+    QStringList existingPaths;
+    existingPaths.reserve(m_photos.size());
+    for (const auto &photo : std::as_const(m_photos))
+        existingPaths.append(photo.path);
 
     setBusy(true);
     const int firstRow = m_photos.size();
@@ -453,6 +478,8 @@ void Backend::importPhotos(const QList<QUrl> &urls) {
     auto lock = std::make_shared<QEventLoopLocker>();
     connect(watcher, &QFutureWatcherBase::resultReadyAt, this, [this, watcher](int result) {
         auto batch = watcher->resultAt(result);
+        if (batch.photos.isEmpty())
+            return;
         QStringList addedPaths;
         for (auto &photo : batch.photos) {
             addedPaths.append(photo.path);
@@ -476,17 +503,61 @@ void Backend::importPhotos(const QList<QUrl> &urls) {
             queueCatalogSave();
     });
     connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, lock, firstRow, paths] {
+        const int duplicates = watcher->resultAt(watcher->future().resultCount() - 1).duplicates;
         watcher->deleteLater();
-        emit statusChanged(m_photos.size() - firstRow != paths.size() ? 2 : 0);
+        emit statusChanged(m_photos.size() - firstRow + duplicates != paths.size() ? 2 : 0);
+        emit importDuplicatesSkipped(duplicates);
         setBusy(false);
     });
-    watcher->setFuture(QtConcurrent::run([paths](QPromise<ImportBatch> &promise) {
+    watcher->setFuture(QtConcurrent::run([paths, existingPaths](QPromise<ImportBatch> &promise) {
+        struct OriginalGroup {
+            QList<QFileInfo> pending;
+            QMultiHash<QByteArray, QFileInfo> fingerprints;
+        };
+        QHash<qint64, OriginalGroup> originalsBySize;
+        for (const auto &path : existingPaths) {
+            QFileInfo info(path);
+            info.stat();
+            if (info.isFile())
+                originalsBySize[info.size()].pending.append(info);
+        }
+
         ImportBatch batch;
         bool first = true;
+        int duplicates = 0;
         for (const auto &path : paths) {
+            QFileInfo info(path);
+            info.stat();
+            const qint64 size = info.size();
             const QImage image = readPhoto(path);
             if (image.isNull())
                 continue;
+
+            auto &originals = originalsBySize[size];
+            const bool matchingSize = !originals.pending.isEmpty() || !originals.fingerprints.isEmpty();
+            if (!matchingSize) {
+                originals.pending.append(info);
+            } else if (const auto fingerprint = importFingerprint(info); !fingerprint.isEmpty()) {
+                const auto matches = originals.fingerprints.values(fingerprint);
+                bool duplicate = std::any_of(matches.cbegin(), matches.cend(), [](const QFileInfo &original) {
+                    return sameFileVersion(original, QFileInfo(original.filePath()));
+                });
+                while (!duplicate && !originals.pending.isEmpty()) {
+                    const QFileInfo original = originals.pending.takeLast();
+                    const auto originalFingerprint = importFingerprint(original);
+                    if (!originalFingerprint.isEmpty())
+                        originals.fingerprints.insert(originalFingerprint, original);
+                    duplicate = originalFingerprint == fingerprint;
+                }
+                // Reading same-size originals can take long enough for the candidate to change.
+                if (sameFileVersion(info, QFileInfo(path))) {
+                    if (duplicate) {
+                        ++duplicates;
+                        continue;
+                    }
+                    originals.fingerprints.insert(fingerprint, info);
+                }
+            }
             Photo photo;
             photo.path = path;
             photo.size = image.size();
@@ -502,8 +573,9 @@ void Backend::importPhotos(const QList<QUrl> &urls) {
                 batch = {};
             }
         }
-        if (!batch.photos.isEmpty())
-            promise.addResult(std::move(batch));
+        // Publish the final duplicate count even when the last photo batch was already sent.
+        batch.duplicates = duplicates;
+        promise.addResult(std::move(batch));
     }));
 }
 
