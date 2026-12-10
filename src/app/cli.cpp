@@ -82,14 +82,17 @@ int runCommand(QStringList args) {
     }
     if (command == "skill")
         return args == QStringList{"install"} ? installSkill(json) : fail("Use photolab skill install.", json);
-    if ((command == "check" && args.size() != 1) || (command == "export" && args.size() < 2))
+    const bool exporting = command == "export";
+    if ((command == "check" && args.size() != 1) || (exporting && args.size() < 2))
         return fail("Invalid arguments. See photolab --help.", json);
 
     const QString input = args.takeFirst();
     QString output;
     Adjustments edits;
-    if (command == "export") {
+    if (exporting) {
         output = args.takeFirst();
+        if (output.isEmpty())
+            return fail("Choose a destination filename for export.", json);
         if (sameFile(input, output))
             return fail("Choose a different filename to protect the original.", json);
         const QStringList controls{"--exposure", "--contrast", "--highlights", "--shadows", "--saturation", "--warmth",
@@ -140,10 +143,10 @@ int runCommand(QStringList args) {
     const QRect bounds(QPoint(), rotatedSize(source.size(), edits.rotation));
     if (!edits.crop.isEmpty() && !bounds.contains(edits.crop))
         return fail("Crop exceeds the photo bounds.", json);
-    const QImage result = output.isEmpty() ? source : developPhoto(source, edits);
-    if (!output.isEmpty() && !writePhoto(result, output))
+    const QImage result = exporting ? developPhoto(source, edits) : source;
+    if (exporting && !writePhoto(result, output))
         return fail("Export failed. Choose a writable JPEG or PNG destination.", json);
-    report({{"path", output.isEmpty() ? input : output}, {"width", result.width()}, {"height", result.height()}},
+    report({{"path", exporting ? output : input}, {"width", result.width()}, {"height", result.height()}},
            QString("%1 × %2").arg(result.width()).arg(result.height()), json);
     return 0;
 }

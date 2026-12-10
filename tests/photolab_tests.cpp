@@ -7,6 +7,7 @@
 #include <QJsonObject>
 #include <QLocalServer>
 #include <QLocalSocket>
+#include <QProcess>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQmlExpression>
@@ -799,6 +800,20 @@ private slots:
         QCOMPARE(reopened.photos.size(), 1);
         QCOMPARE(reopened.photos[0].folder, dir.path());
         QCOMPARE(reopened.photos[0].edits.values[Adjustments::Exposure], 60);
+    }
+
+    void cliExportRequiresADestination() {
+        const QString fixture = QFINDTESTDATA("fixtures/oriented-alpha.avif");
+        QVERIFY(!fixture.isEmpty());
+        const QString executable = QDir(QCoreApplication::applicationDirPath()).filePath("photolab");
+        QProcess process;
+        process.start(executable, {"export", fixture, QStringLiteral(""), "--json"});
+        QVERIFY2(process.waitForFinished(), qPrintable(process.errorString()));
+        QCOMPARE(process.exitStatus(), QProcess::NormalExit);
+        QCOMPARE(process.exitCode(), 1);
+        QVERIFY(process.readAllStandardOutput().isEmpty());
+        const auto error = QJsonDocument::fromJson(process.readAllStandardError()).object();
+        QVERIFY(error.value("error").toString().contains("destination"));
     }
 
     void importsAvifWithOrientationAndAlpha() {

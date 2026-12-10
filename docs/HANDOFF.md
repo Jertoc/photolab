@@ -37,8 +37,8 @@ The previous prototype failed QML startup, decoded whole imports on the UI threa
 
 ## Unfinished work and known issues
 
-- **Next task:** Review the issue #5 grid slice. The Library action and Ctrl+L open the grid, which filters by parent path and returns to the same folder, focused tile and scroll position after detail. Folder filtering derives parent directories from photo paths. Fit, 1:1 zoom and pan remain a separate detail-view slice. [Implementation plan](05-library-grid-plan.md)
-- **Confirmed CLI bug:** `photolab export INPUT "" --json` returns success and reports the input path without creating an export. File or confirm a separate bug issue and add a small regression test before changing the parser.
+- **Next task:** Run the issue #5 grid acceptance check in the installed build (selection → detail → return to same tile and scroll position), then close issue #5 with the evidence. Fit, 1:1 zoom and pan remain a separate detail-view slice. [Implementation plan](05-library-grid-plan.md)
+- **CLI empty export destination:** Tracked as [issue #52](https://github.com/Jertoc/photolab/issues/52). `fix/cli-empty-export` re-verifies the fix on current main: reject empty destination, exit 1 with a JSON error, regression test.
 - **Catalog limitations:** Undo history is session-local, and backups contain catalog data and edit recipes. General relinking and offline originals are tracked in [issue #6](https://github.com/Jertoc/photolab/issues/6). A second GUI process cannot take the same catalog lock. Photo Lab does not yet forward file-open requests to the first window.
 - **Performance and fidelity risks:** Thumbnail work can decode entire source files, and some preview rendering runs on the UI thread. The current renderer works in 8-bit sRGB. Profile performance before redesigning the preview scheduler, and get approval before changing recipe compatibility or color behavior. [Full feature backlog](roadmap.md)
 
