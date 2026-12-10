@@ -22,7 +22,7 @@ ApplicationWindow {
     readonly property bool hasSelection: backend.selected >= 0
     readonly property bool hasPhoto: backend.sourceReady
     readonly property bool canEdit: win.hasPhoto && !backend.catalogTransfer && !restoreDialog.opened
-    readonly property bool canImport: !backend.busy && !backend.catalogLoadError && !win.cropping && !restoreDialog.opened
+    readonly property bool canImport: !backend.busy && !backend.catalogLoadError && !win.cropping && !restoreDialog.opened && !importDialog.opened
     readonly property bool rightToLeft: Qt.application.layoutDirection === Qt.RightToLeft
     readonly property bool compact: height < 660
     property bool original: false
@@ -78,6 +78,12 @@ ApplicationWindow {
             win.pickerError = ""
         }
         function onPickerFailed(message) { win.pickerError = message }
+        function onImportSelectionReady(urls) {
+            if (!win.canImport || urls.length === 0)
+                return
+            importDialog.selectedUrls = urls
+            importDialog.open()
+        }
         function onCatalogRestoreSelected(url) {
             if (!backend.canRestoreCatalog)
                 return
@@ -676,6 +682,36 @@ ApplicationWindow {
                     Label { text: parent.modelData[1]; color: theme.accent }
                 }
             }
+        }
+    }
+
+    AppDialog {
+        id: importDialog
+        objectName: "importSelectionDialog"
+        implicitWidth: 400
+        title: qsTr("Import photos")
+        closePolicy: Popup.CloseOnEscape
+        property var selectedUrls: []
+        onClosed: selectedUrls = []
+        footer: DialogButtonBox {
+            alignment: Qt.AlignRight
+            LayoutMirroring.enabled: win.rightToLeft
+            LayoutMirroring.childrenInherit: true
+            ActionButton { text: qsTr("Cancel"); onClicked: importDialog.reject() }
+            ActionButton {
+                objectName: "confirmImport"
+                text: qsTr("Import")
+                highlighted: true
+                enabled: !backend.busy && importDialog.selectedUrls.length > 0
+                onClicked: importDialog.accept()
+            }
+        }
+        onAccepted: backend.importPhotos(selectedUrls)
+        contentItem: Label {
+            wrapMode: Text.Wrap
+            LayoutMirroring.enabled: win.rightToLeft
+            text: qsTr("Add %1 selected files to the catalog? The originals will stay in their current folders.")
+                .arg(importDialog.selectedUrls.length)
         }
     }
 

@@ -8,7 +8,7 @@ Photo Lab already has native import, a session filmstrip, JPEG/PNG/AVIF and supp
 
 Before starting the next major feature, run the local and GitHub Actions test suite, record a manual check where it matters, and have a fresh AI session review the exact commit. The maintainer approves and merges, then the issue status and any durable project decisions are updated.
 
-[GitHub tracking issue](https://github.com/Jertoc/photolab/issues/43)
+[GitHub tracking issue](https://github.com/Jertoc/photolab/issues/43) · [Per-issue implementation guides](issues/README.md)
 
 ## Feature backlog
 
