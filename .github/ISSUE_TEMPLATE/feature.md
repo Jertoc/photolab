@@ -18,4 +18,4 @@ Note relevant edge cases, constraints, or decisions still needed.
 
 ## Implementation plan
 
-Add the AI’s proposed plan here or link its issue comment. Record maintainer approval before build work begins.
+Add the AI’s proposed plan here or link its issue comment. Record maintainer approval for any decision reserved in AGENTS.md before building that part.
