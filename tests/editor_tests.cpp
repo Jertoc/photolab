@@ -1163,6 +1163,13 @@ private slots:
         image.fill(Qt::magenta);
         QVERIFY(image.save(source));
         {
+            // With the settle window off, a rewrite inside one coarse kernel timestamp tick keeps the
+            // old stamp. Give it a distinct modification time, as a real later edit would have.
+            QFile rewritten(source);
+            QVERIFY(rewritten.open(QIODevice::ReadWrite));
+            QVERIFY(rewritten.setFileTime(QDateTime::currentDateTimeUtc().addSecs(30), QFileDevice::FileModificationTime));
+        }
+        {
             Backend backend;
             backend.openCatalog(catalog);
             QTRY_VERIFY(backend.sourceMissing() && !backend.busy());
@@ -1373,6 +1380,13 @@ private slots:
         // Rewriting the selected file in place is still found on the next load.
         image.fill(Qt::magenta);
         QVERIFY(image.save(first));
+        {
+            // With the settle window off, a rewrite inside one coarse kernel timestamp tick keeps the
+            // old stamp. Give it a distinct modification time, as a real later edit would have.
+            QFile rewritten(first);
+            QVERIFY(rewritten.open(QIODevice::ReadWrite));
+            QVERIFY(rewritten.setFileTime(QDateTime::currentDateTimeUtc().addSecs(30), QFileDevice::FileModificationTime));
+        }
         Backend backend;
         backend.openCatalog(catalog);
         QTRY_VERIFY(backend.sourceMissing() && !backend.busy());
