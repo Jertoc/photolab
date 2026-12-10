@@ -59,3 +59,4 @@ compare-stale: compareChanged compareChanged compareChanged
 compare-clear: compareChanged
 metadata-select: detailChanged changed catalogAvailabilityChanged catalogChanged detailChanged changed | saved: catalogChanged catalogAvailabilityChanged
 metadata-edit: catalogAvailabilityChanged catalogChanged metadataChanged | saved: catalogChanged catalogAvailabilityChanged
+keyword-edit: catalogAvailabilityChanged catalogChanged metadataChanged metadataChanged catalogAvailabilityChanged catalogChanged | saved: catalogChanged catalogAvailabilityChanged

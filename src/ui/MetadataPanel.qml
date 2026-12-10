@@ -20,6 +20,7 @@ ColumnLayout {
     // A field has focus, so the window's single-key shortcuts stay off while typing.
     readonly property bool editingText: titleField.activeFocus || caption.activeFocus || creatorField.activeFocus
                                         || copyrightField.activeFocus || captureOverride.activeFocus
+                                        || keywordEditor.editingText
 
     readonly property string capturedText: {
         if (!info.source.capturedAt)
@@ -54,6 +55,19 @@ ColumnLayout {
     Component.onCompleted: {
         for (const field of fields)
             sync(field)
+    }
+    // A restore replaces the catalog, and a photo there can have the same key. Text left in a field,
+    // for example one refused while the restore ran, belonged to the catalog that was replaced, so
+    // it is discarded rather than ever committed to the restored one.
+    Connections {
+        target: backend
+        function onCatalogRestored() { info.discardTypedText() }
+    }
+    function discardTypedText() {
+        hideLocation()
+        for (const field of fields)
+            sync(field)
+        keywordEditor.clear()
     }
 
     // Shows the stored value of the photo now shown.
@@ -243,17 +257,14 @@ ColumnLayout {
     }
     FieldError { field: captureOverride }
 
-    SectionTitle {
-        text: qsTr("Keywords")
-        visible: (info.metadata.keywords ?? []).length > 0
-    }
-    Label {
-        objectName: "metadataKeywords"
+    SectionTitle { text: qsTr("Keywords") }
+    KeywordEditor {
+        id: keywordEditor
+        objectName: "keywordEditor"
         Layout.fillWidth: true
-        visible: (info.metadata.keywords ?? []).length > 0
-        wrapMode: Text.Wrap
-        horizontalAlignment: Text.AlignLeft
-        textFormat: Text.PlainText
-        text: (info.metadata.keywords ?? []).join(", ")
+        photo: info.photo
+        keywords: info.metadata.keywords ?? []
+        canEdit: info.canEdit
+        compact: info.compact
     }
 }

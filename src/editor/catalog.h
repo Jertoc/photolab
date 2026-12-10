@@ -5,6 +5,7 @@
 #include <QList>
 #include <QString>
 #include <QStringList>
+#include <algorithm>
 #include <optional>
 #include <memory>
 
@@ -82,6 +83,15 @@ struct CatalogPhoto {
 
 inline const QString QuickCollectionId = QStringLiteral("quick-collection");
 
+// A keyword as shown and stored: trimmed, in Unicode NFC.
+QString keywordName(const QString &keyword);
+// What makes two keywords the same (the catalog's name_key): the NFC name, case-folded and
+// normalized again. "Ärger" and "ärger" match; "ß" and "ss" don't.
+QString keywordKey(const QString &keyword);
+// Whether the catalog stores keyword: not blank after trimming, at most 256 characters, and
+// without control characters.
+bool isValidKeyword(const QString &keyword);
+
 struct LibraryFilter {
     enum Order { LibraryOrder, NewestFirst, NameAscending, RatingDescending };
 
@@ -90,14 +100,17 @@ struct LibraryFilter {
     int flag = 2;
     int label = -1;
     int order = LibraryOrder;
+    // Keyword names a photo must all carry, compared by keywordKey.
+    QStringList keywords;
 
     bool isValid() const {
         return minimumRating >= 0 && minimumRating <= 5 && flag >= -1 && flag <= 2 &&
-               label >= -1 && label <= 5 && order >= LibraryOrder && order <= RatingDescending;
+               label >= -1 && label <= 5 && order >= LibraryOrder && order <= RatingDescending &&
+               std::all_of(keywords.cbegin(), keywords.cend(), isValidKeyword);
     }
     // Whether the filter excludes any photo. The order alone is not a condition.
     bool hasConditions() const {
-        return !search.trimmed().isEmpty() || minimumRating > 0 || flag != 2 || label != -1;
+        return !search.trimmed().isEmpty() || minimumRating > 0 || flag != 2 || label != -1 || !keywords.isEmpty();
     }
 };
 

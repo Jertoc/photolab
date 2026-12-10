@@ -3,8 +3,11 @@
 #include <QEventLoopLocker>
 #include <QFileInfo>
 #include <QFutureWatcher>
+#include <QHash>
+#include <QMap>
 #include <QMutex>
 #include <QRegularExpression>
+#include <QSet>
 #include <QtConcurrentRun>
 #include <algorithm>
 #include <cmath>
@@ -164,15 +167,18 @@ std::optional<QString> MetadataController::cleanedValue(const QString &field, co
     return std::nullopt;
 }
 
+int MetadataController::rowFor(const QString &key) const {
+    if (key.isEmpty())
+        return m_library.selected();
+    const auto &photos = m_library.photos();
+    const auto found = std::find_if(photos.cbegin(), photos.cend(), [&](const PhotoLibrary::Photo &photo) {
+        return MetadataController::photoKey(photo) == key;
+    });
+    return found == photos.cend() ? -1 : int(found - photos.cbegin());
+}
+
 QString MetadataController::setField(const QString &field, const QString &value, const QString &photoKey) {
-    int row = m_library.selected();
-    if (!photoKey.isEmpty()) {
-        const auto &photos = m_library.photos();
-        const auto found = std::find_if(photos.cbegin(), photos.cend(), [&](const PhotoLibrary::Photo &photo) {
-            return MetadataController::photoKey(photo) == photoKey;
-        });
-        row = found == photos.cend() ? -1 : int(found - photos.cbegin());
-    }
+    const int row = rowFor(photoKey);
     if (row < 0)
         return QStringLiteral("missing");
     if (!m_catalog.writable())
@@ -198,6 +204,106 @@ QString MetadataController::setField(const QString &field, const QString &value,
     if (row == m_library.selected())
         emit metadataChanged();
     return {};
+}
+
+QStringList MetadataController::keywords() const {
+    return m_library.selected() < 0 ? QStringList() : m_library.selectedPhoto().metadata.keywords;
+}
+
+namespace {
+// The order loadCatalog returns keywords in: by key, in code point order as SQLite compares text.
+void sortKeywords(QStringList &keywords) {
+    std::sort(keywords.begin(), keywords.end(), [](const QString &left, const QString &right) {
+        return keywordKey(left).toUcs4() < keywordKey(right).toUcs4();
+    });
+}
+}
+
+void MetadataController::saveKeywords(int row, const QStringList &keywords) {
+    auto &photo = m_library.photo(row);
+    m_library.setKeywords(row, keywords);
+    MetadataParts parts;
+    parts.edited = true;
+    m_catalog.enqueuePhoto(photo, parts);
+    m_catalog.queueSave();
+    if (row == m_library.selected())
+        emit metadataChanged();
+}
+
+QString MetadataController::addKeyword(const QString &text, const QString &photoKey) {
+    const int row = rowFor(photoKey);
+    if (row < 0)
+        return QStringLiteral("missing");
+    if (!m_catalog.writable())
+        return QStringLiteral("readOnly");
+    QStringList names;
+    // A comma separates keywords, the Arabic comma (U+060C) too.
+    static const QRegularExpression separator(QStringLiteral("[,\\x{060C}]"));
+    for (const auto &part : text.split(separator)) {
+        const QString name = keywordName(part);
+        if (name.isEmpty())
+            continue;
+        if (!isValidKeyword(name))
+            return QStringLiteral("invalid");
+        names.append(name);
+    }
+    QStringList keywords = m_library.photo(row).metadata.keywords;
+    QSet<QString> keys;
+    for (const auto &keyword : std::as_const(keywords))
+        keys.insert(keywordKey(keyword));
+    // The spellings the library already uses, which the catalog would keep.
+    QHash<QString, QString> spellings;
+    for (const auto &photo : m_library.photos()) {
+        for (const auto &keyword : photo.metadata.keywords)
+            spellings.insert(keywordKey(keyword), keyword);
+    }
+    bool added = false;
+    for (const auto &name : std::as_const(names)) {
+        const QString key = keywordKey(name);
+        if (keys.contains(key))
+            continue;
+        keys.insert(key);
+        keywords.append(spellings.value(key, name));
+        added = true;
+    }
+    if (!added)
+        return {};
+    sortKeywords(keywords);
+    saveKeywords(row, keywords);
+    return {};
+}
+
+QString MetadataController::removeKeyword(const QString &text, const QString &photoKey) {
+    const int row = rowFor(photoKey);
+    if (row < 0)
+        return QStringLiteral("missing");
+    if (!m_catalog.writable())
+        return QStringLiteral("readOnly");
+    const QString key = keywordKey(text);
+    QStringList keywords = m_library.photo(row).metadata.keywords;
+    if (keywords.removeIf([&](const QString &keyword) { return keywordKey(keyword) == key; }) == 0)
+        return {};
+    saveKeywords(row, keywords);
+    return {};
+}
+
+QStringList MetadataController::keywordSuggestions(const QString &prefix) const {
+    const QString start = keywordKey(prefix);
+    QSet<QString> own;
+    for (const auto &keyword : keywords())
+        own.insert(keywordKey(keyword));
+    QMap<QList<uint>, QString> found;
+    for (const auto &photo : m_library.photos()) {
+        for (const auto &keyword : photo.metadata.keywords) {
+            const QString key = keywordKey(keyword);
+            if (key.startsWith(start) && !own.contains(key))
+                found.insert(key.toUcs4(), keyword);
+        }
+    }
+    QStringList result;
+    for (auto it = found.cbegin(); it != found.cend() && result.size() < MaxSuggestions; ++it)
+        result.append(it.value());
+    return result;
 }
 
 void MetadataController::transferFinished() {

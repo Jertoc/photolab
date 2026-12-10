@@ -351,6 +351,8 @@ private slots:
         }
         QString smart;
         QString stack;
+        QString keywordSmart;
+        QString keyed;
         {
             Backend backend;
             backend.openCatalog(catalog, urls);
@@ -383,7 +385,34 @@ private slots:
             backend.setPhotoCulling(2, 1, 1, 2);
             QCOMPARE(library->rowCount(), 1);
             QCOMPARE(library->pathAt(0), paths[0]);
-            QTRY_VERIFY(backend.canBackupCatalog());
+
+            // A keyword rule matches by case-folded NFC and follows keyword changes live.
+            backend.selectAlbum({});
+            backend.select(1);
+            QTRY_VERIFY(backend.sourceReady() && backend.selected() == 1);
+            keyed = backend.metadata().value("photo").toString();
+            QCOMPARE(backend.addKeyword("Beach, Ärger", keyed), QString());
+            library->setLibraryFilter({}, 0, 2, -1, 0, {" beach ", "ÄRGER", "BEACH"});
+            QCOMPARE(library->libraryFilter().keywords, QStringList({"beach", "ÄRGER"}));
+            QCOMPARE(library->rowCount(), 1);
+            backend.createSmartCollection("Beach");
+            keywordSmart = backend.albums()[2].toMap().value("id").toString();
+            QCOMPARE(backend.albums()[2].toMap().value("keywords").toStringList(), QStringList({"beach", "ÄRGER"}));
+            library->setLibraryFilter({}, 0, 2, -1, 0);
+            backend.selectAlbum(keywordSmart);
+            QCOMPARE(library->rowCount(), 1);
+            QCOMPARE(library->pathAt(0), paths[1]);
+            QCOMPARE(backend.removeKeyword("ärger", keyed), QString());
+            QCOMPARE(library->rowCount(), 0);
+            QCOMPARE(backend.addKeyword("ärger", keyed), QString());
+            QCOMPARE(library->rowCount(), 1);
+            QCOMPARE(library->pathAt(0), paths[1]);
+            // Leaving the collection drops its keyword rule.
+            backend.selectAlbum({});
+            QCOMPARE(library->rowCount(), 2);
+            QVERIFY(library->libraryFilter().keywords.isEmpty());
+
+            QTRY_VERIFY(backend.canBackupCatalog() && !backend.catalogSaving());
             backend.createCatalogBackup(QUrl::fromLocalFile(backup));
             QTRY_VERIFY(!backend.catalogTransfer());
             QVERIFY2(backend.catalogTransferError().isEmpty(), qPrintable(backend.catalogTransferError()));
@@ -404,6 +433,16 @@ private slots:
         QCOMPARE(reopened.libraryModel()->rowCount(), 1);
         QCOMPARE(reopened.libraryModel()->pathAt(0), paths[0]);
         QCOMPARE(reopened.photoModel()->rowCount(), 3);
+        // The keyword rule came back with the restore and still follows keyword changes.
+        reopened.selectAlbum(keywordSmart);
+        QCOMPARE(reopened.libraryModel()->libraryFilter().keywords, QStringList({"beach", "ÄRGER"}));
+        QCOMPARE(reopened.libraryModel()->rowCount(), 1);
+        QCOMPARE(reopened.libraryModel()->pathAt(0), paths[1]);
+        QTRY_VERIFY(!reopened.catalogSaving() && reopened.canBackupCatalog());
+        QCOMPARE(reopened.removeKeyword("BEACH", keyed), QString());
+        QCOMPARE(reopened.libraryModel()->rowCount(), 0);
+        QCOMPARE(reopened.addKeyword("beach", keyed), QString());
+        QCOMPARE(reopened.libraryModel()->rowCount(), 1);
         for (const auto &path : paths)
             QVERIFY(QFileInfo::exists(path));
     }
@@ -803,6 +842,9 @@ private slots:
             QCOMPARE(migrated.albums[2].kind, CatalogAlbum::Smart);
             QCOMPARE(migrated.albums[2].name, QString("Rated"));
             QCOMPARE(migrated.albums[2].filter.minimumRating, 3);
+            // A rule saved before keyword rules has no "keywords" key and decodes without one.
+            QVERIFY(migrated.albums[2].filter.keywords.isEmpty());
+            QVERIFY(migrated.albums[2].filter.hasConditions());
         }
         // The v7 tables exist and start empty: no metadata is invented for existing photos.
         QCOMPARE(sqlValue(path, "PRAGMA user_version").toInt(), 7);
@@ -947,6 +989,56 @@ private slots:
         QVERIFY2(restored.error.isEmpty(), qPrintable(restored.error));
         checkContents(restored.catalog);
         checkContents(loadCatalog(target));
+    }
+
+    void roundTripsKeywordRulesAndRejectsMalformedOnes() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath("catalog.sqlite3");
+        auto catalog = loadCatalog(path);
+        QVERIFY2(catalog.error.isEmpty(), qPrintable(catalog.error));
+        const CatalogPhoto photo{"p", dir.filePath("p.png"), QSize(32, 20), {}, dir.path()};
+        auto albums = catalog.albums;
+        CatalogAlbum keywords{"keywords", "Beach trips", {}, CatalogAlbum::Smart};
+        keywords.filter.keywords = {"Beach", "Ärger"};
+        keywords.filter.order = LibraryFilter::NameAscending;
+        CatalogAlbum rated{"rated", "Rated", {}, CatalogAlbum::Smart};
+        rated.filter.minimumRating = 2;
+        albums << keywords << rated;
+        QVERIFY(saveCatalog(path, {photo}, "p", albums).isEmpty());
+        catalog.lock.reset();
+
+        // Only a rule with keywords stores the key, so other rules keep their earlier form.
+        QVERIFY(sqlValue(path, "SELECT rule FROM albums WHERE id = 'keywords'").toString().contains("\"keywords\""));
+        QVERIFY(!sqlValue(path, "SELECT rule FROM albums WHERE id = 'rated'").toString().contains("keywords"));
+        auto loaded = loadCatalog(path);
+        QVERIFY2(loaded.error.isEmpty(), qPrintable(loaded.error));
+        QCOMPARE(loaded.albums.size(), 3);
+        QCOMPARE(loaded.albums[1].filter.keywords, QStringList({"Beach", "Ärger"}));
+        QCOMPARE(loaded.albums[1].filter.order, int(LibraryFilter::NameAscending));
+        QVERIFY(loaded.albums[1].filter.hasConditions());
+        QVERIFY(loaded.albums[2].filter.keywords.isEmpty());
+        loaded.lock.reset();
+
+        // A keyword rule alone is a condition.
+        LibraryFilter onlyKeywords;
+        QVERIFY(!onlyKeywords.hasConditions());
+        onlyKeywords.keywords = {"Beach"};
+        QVERIFY(onlyKeywords.hasConditions() && onlyKeywords.isValid());
+
+        // A keyword value that isn't an array of valid keyword strings fails the load.
+        const QString prefix = R"({"search":"","minimumRating":0,"flag":2,"label":-1,"order":0,"keywords":)";
+        for (const QString keywordsValue : {QString(R"("Beach")"), QString("[1]"), QString(R"(["Beach",null])"),
+                                            QString(R"({"0":"Beach"})"), QString(R"([""])"), QString(R"(["ab"])"),
+                                            QString("[\"" + QString(257, 'x') + "\"]")}) {
+            QVERIFY(runSql(path, {"UPDATE albums SET rule = '" + prefix + keywordsValue + "}' WHERE id = 'keywords'"}).isEmpty());
+            const auto refused = loadCatalog(path);
+            QVERIFY2(refused.error == "The catalog contains an invalid collection rule.", qPrintable(keywordsValue));
+        }
+        QVERIFY(runSql(path, {"UPDATE albums SET rule = '" + prefix + "[]}' WHERE id = 'keywords'"}).isEmpty());
+        const auto empty = loadCatalog(path);
+        QVERIFY2(empty.error.isEmpty(), qPrintable(empty.error));
+        QVERIFY(empty.albums[1].filter.keywords.isEmpty());
     }
 
     void roundTripsMetadataKeywordsAndSourceThroughBackupAndRestore() {

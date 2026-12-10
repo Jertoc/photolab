@@ -59,6 +59,8 @@ public:
     // Rebuilds the photo model from the photos, for example after a path changes.
     void rebuildModel();
     void setCulling(int row, const Culling &culling);
+    // Replaces the photo's keywords and updates the photo model, so a keyword rule follows them.
+    void setKeywords(int row, const QStringList &keywords);
     int rowForPath(const QString &path) const { return m_model->rowForPath(path); }
 
     PhotoListModel *model() const { return m_model; }

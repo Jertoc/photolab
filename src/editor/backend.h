@@ -60,6 +60,8 @@ class Backend : public QObject {
     Q_PROPERTY(QVariantMap metadata READ metadata NOTIFY metadataChanged)
     // Without coordinates: hasLocation only. sourceLocation() gives them when the user asks.
     Q_PROPERTY(QVariantMap sourceMetadata READ sourceMetadata NOTIFY metadataChanged)
+    // The selected photo's keywords, read like metadata.
+    Q_PROPERTY(QStringList keywords READ keywords NOTIFY metadataChanged)
 public:
     explicit Backend(QObject *parent = nullptr, qsizetype thumbnailCacheKiB = 64 * 1024);
     PhotoListModel *photoModel() const { return m_library.model(); }
@@ -167,6 +169,19 @@ public:
         return m_metadata.setField(field, value, photo);
     }
     bool metadataReading() const { return m_metadata.reading(); }
+    QStringList keywords() const { return m_metadata.keywords(); }
+    // Adds one or more comma-separated keywords to the photo with key photo, or the selected photo,
+    // and saves them at once. Returns as setMetadataField does. Not part of the undo history.
+    Q_INVOKABLE QString addKeyword(const QString &text, const QString &photo = {}) {
+        return m_metadata.addKeyword(text, photo);
+    }
+    Q_INVOKABLE QString removeKeyword(const QString &text, const QString &photo = {}) {
+        return m_metadata.removeKeyword(text, photo);
+    }
+    // Up to 20 keywords other photos carry that start with prefix, ignoring case and Unicode form.
+    Q_INVOKABLE QStringList keywordSuggestions(const QString &prefix) const {
+        return m_metadata.keywordSuggestions(prefix);
+    }
 
 signals:
     void changed();
