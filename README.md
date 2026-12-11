@@ -30,7 +30,7 @@ To recover, open **Catalog → Restore catalog**, select a backup, and confirm. 
 
 ## Build and install
 
-On Arch, install a C++17 compiler, CMake, pkgconf, qt6-base, qt6-declarative, qt6-svg, qt6-imageformats (TIFF export, and libtiff for its tests), libraw, libavif 1.3 or later, and exiv2 0.28 or later. Qt image format plugins add support for formats such as TIFF and WebP. The native chooser uses xdg-desktop-portal and the desktop's file-picker backend. `bin/test` also needs Python 3 and jq.
+On Arch, install a C++17 compiler, CMake, pkgconf, qt6-base, qt6-declarative, qt6-svg, qt6-imageformats (for TIFF export), libtiff (the build's tests decode TIFF with it), libraw, libavif 1.3 or later, and exiv2 0.28 or later. Qt image format plugins add support for formats such as TIFF and WebP. The native chooser uses xdg-desktop-portal and the desktop's file-picker backend. `bin/test` also needs Python 3 and jq.
 
 ```sh
 bin/test

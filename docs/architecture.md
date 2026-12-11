@@ -108,7 +108,7 @@ Export writes TIFF when the destination ends in `.tif` or `.tiff` (desktop choos
 
 - **Rendered, not raw.** An export always holds rendered pixels: a Photo Lab TIFF is a plain RGB image with no DNG version or CFA tags, never the original's data or a RAW-preserving DNG. Tests assert this.
 - **Metadata (maintainer decision).** "Include metadata" and "Include location" embed the same fields as for JPEG and PNG through Exiv2. A TIFF's own structure lives in its first directory beside the EXIF, so the read-back also allows exactly TIFF's layout fields (dimensions, bits per sample, compression, photometric, strips, resolution, planar configuration, the ICC profile, and the XMP packet's tag) and requires them to describe three 8-bit RGB samples; any other key still fails the export.
-- **Second decoder.** Tests decode every TIFF with libtiff, independently of Qt, and compare every pixel and the layout and profile tags, with and without metadata (so Exiv2's rewrite is shown to leave the pixels alone) and from the command line ([acceptance criterion 2](https://github.com/Jertoc/photolab/issues/10)).
+- **Second decoder.** Tests decode TIFFs with libtiff's own reader, independently of Qt's TIFF plugin (which uses libtiff to encode, so the two share its LZW codec), and compare every pixel and the layout tags (the profile too, in the editor test), with and without metadata (so Exiv2's rewrite is shown to leave the pixels alone) and from the command line ([acceptance criterion 2](https://github.com/Jertoc/photolab/issues/10)).
 
 ## Export file names
 

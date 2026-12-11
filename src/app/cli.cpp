@@ -353,7 +353,7 @@ int runCommand(QStringList args) {
         if (quality && suffix != "jpg" && suffix != "jpeg")
             return fail("--quality only applies to a JPEG OUTPUT.", json);
         if (presetName) {
-            // The preset's choices, then what the flags say. A preset's quality is for JPEGs; a PNG
+            // The preset's choices, then what the flags say. A preset's quality is for JPEGs; a PNG or TIFF
             // ignores it, as the desktop export does.
             const ExportPresets saved = loadExportPresets(exportPresetsPath());
             if (!saved.error.isEmpty())
