@@ -18,6 +18,7 @@ pkg_check_modules(Exiv2 REQUIRED IMPORTED_TARGET exiv2>=0.28)
 add_compile_options(-Wall -Wextra)
 
 add_library(photolab_imaging STATIC
+  src/imaging/watermark.cpp
   src/imaging/develop.cpp
   src/imaging/effects.cpp
   src/imaging/photo_io.cpp)

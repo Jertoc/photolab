@@ -6,8 +6,10 @@ photolab export INPUT OUTPUT [--exposure EV] [--contrast N] [--highlights N]
     [--crop X,Y,WIDTH,HEIGHT] [--texture N] [--clarity N] [--dehaze N]
     [--vignette N] [--grain N] [--glow N] [--preset NAME]
     [--name-template TEMPLATE] [--format jpg|png|tif] [--quality 1-100]
-    [--sharpen off|low|standard|high] [--long-edge PIXELS] [--include-metadata]
-    [--include-location] [--overwrite] [--json]
+    [--sharpen off|low|standard|high] [--watermark TEXT]
+    [--watermark-position bottom-right|bottom-left|top-right|top-left|center]
+    [--watermark-size 1-20] [--watermark-opacity 10-100] [--long-edge PIXELS]
+    [--include-metadata] [--include-location] [--overwrite] [--json]
 photolab skill install [--json]
 photolab catalog-version [--json]
 photolab --version [--json]
@@ -30,6 +32,10 @@ app's Export dialog, kept in $XDG_CONFIG_HOME/photolab (by default
 ~/.config/photolab). --quality, --long-edge, and --sharpen override its values,
 and the metadata flags add to its choices. --sharpen sharpens the result at its
 final size (default off).
+--watermark draws TEXT (up to 100 characters; "" for none) in white with a soft
+shadow, after sharpening: at --watermark-position (default bottom-right),
+--watermark-size percent of the shorter side tall (default 4), and
+--watermark-opacity percent (default 60).
 OUTPUT may be an existing folder: the file is then named by --name-template
 (or the preset's; default {name}-edited) from {name}, {date}, {time}, {title},
 and {counter}, as --format (default jpg). A taken name gets the next counter,

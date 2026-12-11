@@ -36,7 +36,9 @@ QString exportUsage() {
     options << "[--rotate DEGREES]" << "[--crop X,Y,WIDTH,HEIGHT]";
     add(AdjustmentGroup::Effects);
     options << "[--preset NAME]" << "[--name-template TEMPLATE]" << "[--format jpg|png|tif]"
-            << "[--quality 1-100]" << "[--sharpen off|low|standard|high]" << "[--long-edge PIXELS]" << "[--include-metadata]"
+            << "[--quality 1-100]" << "[--sharpen off|low|standard|high]" << "[--watermark TEXT]"
+            << "[--watermark-position bottom-right|bottom-left|top-right|top-left|center]"
+            << "[--watermark-size 1-20]" << "[--watermark-opacity 10-100]" << "[--long-edge PIXELS]" << "[--include-metadata]"
             << "[--include-location]"
             << "[--overwrite]" << "[--json]";
 
@@ -77,6 +79,10 @@ app's Export dialog, kept in $XDG_CONFIG_HOME/photolab (by default
 ~/.config/photolab). --quality, --long-edge, and --sharpen override its values,
 and the metadata flags add to its choices. --sharpen sharpens the result at its
 final size (default off).
+--watermark draws TEXT (up to 100 characters; "" for none) in white with a soft
+shadow, after sharpening: at --watermark-position (default bottom-right),
+--watermark-size percent of the shorter side tall (default 4), and
+--watermark-opacity percent (default 60).
 OUTPUT may be an existing folder: the file is then named by --name-template
 (or the preset's; default {name}-edited) from {name}, {date}, {time}, {title},
 and {counter}, as --format (default jpg). A taken name gets the next counter,
@@ -256,7 +262,8 @@ int runCommand(QStringList args) {
     QString output;
     Adjustments edits;
     ExportOptions exportOptions;
-    std::optional<int> quality, longEdge, sharpening;
+    std::optional<int> quality, longEdge, sharpening, watermarkPosition, watermarkSize, watermarkOpacity;
+    std::optional<QString> watermarkText;
     std::optional<QString> nameTemplate, format;
     bool folderOutput = false;
     std::optional<QString> presetName;
@@ -305,6 +312,35 @@ int runCommand(QStringList args) {
                                 "{date}, {time}, {title}, and {counter}.",
                                 json);
                 nameTemplate = argument;
+                continue;
+            }
+            if (option == "--watermark") {
+                if (!isValidWatermarkText(argument))
+                    return fail("The watermark must be at most 100 characters, on one line.", json);
+                watermarkText = argument.trimmed();
+                continue;
+            }
+            if (option == "--watermark-position") {
+                static const QStringList positions{"bottom-right", "bottom-left", "top-right", "top-left", "center"};
+                if (!positions.contains(argument))
+                    return fail("The watermark position must be bottom-right, bottom-left, top-right, top-left, or "
+                                "center.",
+                                json);
+                watermarkPosition = int(positions.indexOf(argument));
+                continue;
+            }
+            if (option == "--watermark-size" || option == "--watermark-opacity") {
+                bool ok;
+                const int value = argument.toInt(&ok);
+                if (option == "--watermark-size") {
+                    if (!ok || value < Watermark::minimumSize || value > Watermark::maximumSize)
+                        return fail("The watermark size must be a whole percent from 1 to 20.", json);
+                    watermarkSize = value;
+                } else {
+                    if (!ok || value < Watermark::minimumOpacity || value > Watermark::maximumOpacity)
+                        return fail("The watermark opacity must be a whole percent from 10 to 100.", json);
+                    watermarkOpacity = value;
+                }
                 continue;
             }
             if (option == "--sharpen") {
@@ -377,6 +413,10 @@ int runCommand(QStringList args) {
         exportOptions.longEdge = longEdge.value_or(exportOptions.longEdge);
         exportOptions.nameTemplate = nameTemplate.value_or(exportOptions.nameTemplate);
         exportOptions.sharpening = sharpening.value_or(exportOptions.sharpening);
+        exportOptions.watermark.text = watermarkText.value_or(exportOptions.watermark.text);
+        exportOptions.watermark.position = watermarkPosition.value_or(exportOptions.watermark.position);
+        exportOptions.watermark.size = watermarkSize.value_or(exportOptions.watermark.size);
+        exportOptions.watermark.opacity = watermarkOpacity.value_or(exportOptions.watermark.opacity);
     }
     const QImage source = readPhoto(input);
     if (source.isNull())

@@ -270,7 +270,7 @@
   "Preset saved.": "Forudindstillingen er gemt.",
   "Preset deleted.": "Forudindstillingen er slettet.",
   "Name the preset with 1 to 64 characters.": "Giv forudindstillingen et navn på 1 til 64 tegn.",
-  "Choose a quality from 1 to 100 and a longest side up to 65535 pixels.": "Vælg en kvalitet fra 1 til 100 og en længste side på op til 65535 pixels.",
+  "Choose a quality from 1 to 100, a longest side up to 65535 pixels, and a watermark on one line.": "Vælg en kvalitet fra 1 til 100, en længste side på op til 65535 pixels og et vandmærke på én linje.",
   "The presets file can't be read, so it was left unchanged.": "Filen med forudindstillinger kan ikke læses, så den blev ikke ændret.",
   "That preset no longer exists.": "Den forudindstilling findes ikke længere.",
   "The preset couldn't be saved.": "Forudindstillingen kunne ikke gemmes.",
@@ -298,5 +298,18 @@
   "Low": "Lav",
   "Standard": "Standard",
   "High": "Høj",
-  "Crisps detail at the size written, after any resizing": "Gør detaljer skarpere i den størrelse, der skrives, efter en eventuel skalering"
+  "Crisps detail at the size written, after any resizing": "Gør detaljer skarpere i den størrelse, der skrives, efter en eventuel skalering",
+  "Watermark": "Vandmærke",
+  "None": "Ingen",
+  "Text drawn on the export in white with a soft shadow": "Tekst tegnet på eksporten i hvidt med en blød skygge",
+  "Watermark position": "Vandmærkets placering",
+  "Bottom right": "Nederst til højre",
+  "Bottom left": "Nederst til venstre",
+  "Top right": "Øverst til højre",
+  "Top left": "Øverst til venstre",
+  "Center": "Midten",
+  "Size %": "Størrelse %",
+  "Watermark size, percent of the shorter side": "Vandmærkets størrelse i procent af den korteste side",
+  "Opacity %": "Dækkevne %",
+  "Watermark opacity, percent": "Vandmærkets dækkevne i procent"
 }

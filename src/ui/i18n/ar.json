@@ -270,7 +270,7 @@
   "Preset saved.": "تم حفظ الإعداد المسبق.",
   "Preset deleted.": "تم حذف الإعداد المسبق.",
   "Name the preset with 1 to 64 characters.": "سمِّ الإعداد المسبق باسم من 1 إلى 64 حرفًا.",
-  "Choose a quality from 1 to 100 and a longest side up to 65535 pixels.": "اختر جودة من 1 إلى 100 وجانبًا أطول حتى 65535 بكسل.",
+  "Choose a quality from 1 to 100, a longest side up to 65535 pixels, and a watermark on one line.": "اختر جودة من 1 إلى 100 وجانبًا أطول حتى 65535 بكسل وعلامة مائية في سطر واحد.",
   "The presets file can't be read, so it was left unchanged.": "تعذّرت قراءة ملف الإعدادات المسبقة، لذا تُرك دون تغيير.",
   "That preset no longer exists.": "لم يعد هذا الإعداد المسبق موجودًا.",
   "The preset couldn't be saved.": "تعذّر حفظ الإعداد المسبق.",
@@ -298,5 +298,18 @@
   "Low": "منخفضة",
   "Standard": "قياسية",
   "High": "عالية",
-  "Crisps detail at the size written, after any resizing": "تزيد وضوح التفاصيل بالحجم الذي يُكتب، بعد أي تغيير للحجم"
+  "Crisps detail at the size written, after any resizing": "تزيد وضوح التفاصيل بالحجم الذي يُكتب، بعد أي تغيير للحجم",
+  "Watermark": "العلامة المائية",
+  "None": "لا شيء",
+  "Text drawn on the export in white with a soft shadow": "نص يُرسم على الملف المُصدَّر بالأبيض مع ظل خفيف",
+  "Watermark position": "موضع العلامة المائية",
+  "Bottom right": "أسفل اليمين",
+  "Bottom left": "أسفل اليسار",
+  "Top right": "أعلى اليمين",
+  "Top left": "أعلى اليسار",
+  "Center": "الوسط",
+  "Size %": "الحجم %",
+  "Watermark size, percent of the shorter side": "حجم العلامة المائية، نسبة مئوية من الجانب الأقصر",
+  "Opacity %": "العتامة %",
+  "Watermark opacity, percent": "عتامة العلامة المائية، نسبة مئوية"
 }

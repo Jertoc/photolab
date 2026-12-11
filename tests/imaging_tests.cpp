@@ -33,6 +33,7 @@
 #include "editor/offlinepreview.h"
 #include "imaging/develop.h"
 #include "imaging/photo_io.h"
+#include "imaging/watermark.h"
 #include "platform/theme.h"
 #include "platform/translator.h"
 #include "ui/photoprovider.h"
@@ -172,6 +173,105 @@ private slots:
         QTRY_VERIFY(!backend.busy());
         QCOMPARE(QImage(exportPath).size(), QSize(20, 32));
         QVERIFY(!backend.dirty());
+    }
+
+    void drawsTextWatermarks() {
+        QImage photo(400, 300, QImage::Format_RGB32);
+        photo.fill(qRgb(90, 110, 130));
+        photo.setColorSpace(QColorSpace::SRgb);
+        photo.setDotsPerMeterX(5000);
+        // The changed pixels' bounding box, and the strongest change in any channel.
+        const auto changed = [&](const QImage &marked) {
+            QRect box;
+            int strongest = 0;
+            for (int y = 0; y < marked.height(); ++y)
+                for (int x = 0; x < marked.width(); ++x) {
+                    const QRgb a = photo.pixel(x, y), b = marked.pixel(x, y);
+                    const int change = std::max({std::abs(qRed(a) - qRed(b)), std::abs(qGreen(a) - qGreen(b)),
+                                                 std::abs(qBlue(a) - qBlue(b))});
+                    if (change > 0)
+                        box |= QRect(x, y, 1, 1);
+                    strongest = std::max(strongest, change);
+                }
+            return std::pair{box, strongest};
+        };
+        Watermark mark;
+        // No text, or only spaces, changes nothing.
+        QCOMPARE(applyWatermark(photo, mark), photo);
+        mark.text = "   ";
+        QCOMPARE(applyWatermark(photo, mark), photo);
+        // Invalid watermarks draw nothing and fail.
+        for (const Watermark &bad : {Watermark{"A", 5, 4, 60}, Watermark{"A", 0, 0, 60}, Watermark{"A", 0, 21, 60},
+                                     Watermark{"A", 0, 4, 9}, Watermark{"A", 0, 4, 101},
+                                     Watermark{"a\nb", 0, 4, 60}, Watermark{QString(101, 'x'), 0, 4, 60}})
+            QVERIFY(applyWatermark(photo, bad).isNull());
+        QVERIFY(isValidWatermarkText(QString(100, 'x')));
+        QVERIFY(!isValidWatermarkText(QString("a") + QChar(0x2028) + "b"));
+
+        // Each position marks only its own region, inside the 3% margin (9 px of 300).
+        mark.text = "© Ann Example";
+        const int margin = 9;
+        for (const int position : {int(Watermark::BottomRight), int(Watermark::BottomLeft), int(Watermark::TopRight),
+                                   int(Watermark::TopLeft), int(Watermark::Center)}) {
+            mark.position = position;
+            const QImage marked = applyWatermark(photo, mark);
+            QCOMPARE(marked.format(), QImage::Format_RGB32);
+            QCOMPARE(marked.size(), photo.size());
+            QCOMPARE(marked.colorSpace(), photo.colorSpace());
+            QCOMPARE(marked.dotsPerMeterX(), 5000);
+            const auto [box, strongest] = changed(marked);
+            QVERIFY2(!box.isEmpty(), qPrintable(QString::number(position)));
+            QVERIFY(strongest > 40);
+            // The text is about 4% of 300 tall, with its shadow a little more.
+            QVERIFY2(box.height() <= 30, qPrintable(QString::number(box.height())));
+            const QRect inside(margin, margin, 400 - 2 * margin, 300 - 2 * margin);
+            QVERIFY(inside.adjusted(-2, -2, 2, 2).contains(box));
+            const QPoint centre = box.center();
+            switch (position) {
+            case Watermark::BottomRight: QVERIFY(centre.x() > 250 && centre.y() > 250); break;
+            case Watermark::BottomLeft: QVERIFY(centre.x() < 150 && centre.y() > 250); break;
+            case Watermark::TopRight: QVERIFY(centre.x() > 250 && centre.y() < 50); break;
+            case Watermark::TopLeft: QVERIFY(centre.x() < 150 && centre.y() < 50); break;
+            default: QVERIFY(std::abs(centre.x() - 200) < 20 && std::abs(centre.y() - 150) < 20);
+            }
+        }
+        // A larger size covers more, and a lower opacity changes less.
+        mark.position = Watermark::BottomRight;
+        const auto [small, smallStrongest] = changed(applyWatermark(photo, mark));
+        mark.size = 10;
+        const auto [large, largeStrongest] = changed(applyWatermark(photo, mark));
+        QVERIFY(large.height() > 2 * small.height());
+        mark.size = 4;
+        mark.opacity = 20;
+        const auto [faint, faintStrongest] = changed(applyWatermark(photo, mark));
+        QVERIFY(faintStrongest > 0);
+        QVERIFY2(faintStrongest * 2 < smallStrongest, qPrintable(QString("%1 %2").arg(faintStrongest).arg(smallStrongest)));
+        mark.opacity = 60;
+
+        // Text too wide for the image shrinks to fit within the margins, at its largest size too.
+        mark.text = QString(100, 'W');
+        mark.size = 20;
+        const auto [wide, wideStrongest] = changed(applyWatermark(photo, mark));
+        QVERIFY(!wide.isEmpty());
+        QVERIFY2(QRect(margin - 2, margin - 2, 400 - 2 * margin + 4, 300 - 2 * margin + 4).contains(wide),
+                 qPrintable(QString("%1 %2 %3 %4").arg(wide.x()).arg(wide.y()).arg(wide.width()).arg(wide.height())));
+        // Arabic text draws.
+        mark.text = QString::fromUtf8("مختبر الصور");
+        mark.size = 6;
+        QVERIFY(!changed(applyWatermark(photo, mark)).first.isEmpty());
+
+        // Alpha is kept: a transparent pixel outside the text stays transparent.
+        QImage clear(200, 100, QImage::Format_ARGB32);
+        clear.fill(Qt::transparent);
+        mark.text = "Ann";
+        const QImage overClear = applyWatermark(clear, mark);
+        QCOMPARE(overClear.format(), QImage::Format_ARGB32);
+        QCOMPARE(qAlpha(overClear.pixel(0, 0)), 0);
+        bool drawn = false;
+        for (int y = 0; y < 100 && !drawn; ++y)
+            for (int x = 0; x < 200 && !drawn; ++x)
+                drawn = qAlpha(overClear.pixel(x, y)) > 0;
+        QVERIFY(drawn);
     }
 
     void sharpensForOutputByLevel() {
