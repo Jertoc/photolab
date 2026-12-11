@@ -9,6 +9,7 @@
 #include <QTemporaryDir>
 #include <QtConcurrent>
 #include <QtTest>
+#include <exiv2/exiv2.hpp>
 #include <cmath>
 #include <numeric>
 #include <vector>
@@ -542,6 +543,417 @@ private slots:
         QVERIFY(!sidecar.readOk);
         QVERIFY2(sidecar.error.contains("regular"), qPrintable(sidecar.error));
         QVERIFY(!readSidecar(dir.filePath("absent.xmp")).readOk);
+    }
+
+    void mergesFieldsIntoSidecarsKeepingWhatPhotoLabDoesNotManage() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString longKeyword(MetadataLimits::maxKeywordLength + 1, 'k');
+        const QByteArray existing = QString(
+            "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\">\n"
+            " <rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\n"
+            "  <rdf:Description rdf:about=\"\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\"\n"
+            "    xmlns:xmp=\"http://ns.adobe.com/xap/1.0/\" xmlns:lr=\"http://ns.adobe.com/lightroom/1.0/\"\n"
+            "    xmlns:acme=\"http://example.com/acme/1.0/\" acme:Secret=\"keep me\" xmp:Rating=\"3\">\n"
+            "   <dc:title><rdf:Alt><rdf:li xml:lang=\"x-default\">Old title</rdf:li><rdf:li xml:lang=\"fr\">Port</rdf:li></rdf:Alt></dc:title>\n"
+            "   <dc:rights><rdf:Alt><rdf:li xml:lang=\"x-default\">Old rights</rdf:li></rdf:Alt></dc:rights>\n"
+            "   <dc:creator><rdf:Seq><rdf:li>Ada</rdf:li><rdf:li>Bo</rdf:li></rdf:Seq></dc:creator>\n"
+            "   <dc:subject><rdf:Bag><rdf:li>Sea</rdf:li><rdf:li>%1</rdf:li><rdf:li>Old</rdf:li></rdf:Bag></dc:subject>\n"
+            "   <lr:hierarchicalSubject><rdf:Bag><rdf:li>Places|Denmark|Copenhagen</rdf:li></rdf:Bag></lr:hierarchicalSubject>\n"
+            "   <acme:Notes>Unknown to Photo Lab</acme:Notes>\n"
+            "  </rdf:Description>\n"
+            " </rdf:RDF>\n"
+            "</x:xmpmeta>\n")
+            .arg(longKeyword).toUtf8();
+        SidecarFields fields;
+        fields.title = "Harbour at dawn";
+        fields.caption = "First line\nSecond line";
+        fields.creator = "Ada; Bo";
+        fields.copyright = "";
+        fields.capturedAt = "2024-06-15T14:30:45+02:00";
+        fields.keywords = {"Quay", "Sea"};
+        const auto merged = mergeSidecar(existing, fields);
+        QVERIFY2(merged.ok, qPrintable(merged.error));
+        QVERIFY(merged.bytes.startsWith("<?xml"));
+        const QString path = dir.filePath("merged.xmp");
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        QCOMPARE(file.write(merged.bytes), qint64(merged.bytes.size()));
+        file.close();
+
+        // The fields read back as written; an empty one is gone.
+        const auto read = readSidecar(path);
+        QVERIFY2(read.readOk, qPrintable(read.error));
+        QCOMPARE(read.title, QString("Harbour at dawn"));
+        QCOMPARE(read.caption, QString("First line\nSecond line"));
+        QCOMPARE(read.creator, QString("Ada; Bo"));
+        QCOMPARE(read.copyright, QString());
+        QCOMPARE(read.keywords, (QStringList{"Quay", "Sea"}));
+        QCOMPARE(read.capturedAt, QString("2024-06-15T14:30:45"));
+        QCOMPARE(text(read.utcOffsetMinutes), QString("120"));
+        QCOMPARE(text(read.rating), QString("3"));
+        // Everything Photo Lab doesn't manage survives: unknown namespaces, the rating, another
+        // language of the title, the hierarchy, and a keyword the catalog can't hold.
+        const QString bytes = QString::fromUtf8(merged.bytes);
+        for (const QString &kept : QStringList{"Unknown to Photo Lab", "keep me", "Port", "Places|Denmark|Copenhagen",
+                                               longKeyword, "http://example.com/acme/1.0/"})
+            QVERIFY2(bytes.contains(kept), qPrintable(kept.left(40)));
+        QVERIFY(!bytes.contains("Old rights") && !bytes.contains("Old title") && !bytes.contains(">Old<"));
+        QVERIFY(bytes.contains("MetadataDate"));
+
+        // Fields that already read back as given are left exactly as they were.
+        SidecarFields same;
+        same.title = "Old title";
+        same.creator = "Ada; Bo";
+        same.copyright = "Old rights";
+        same.keywords = {"Sea", "Old"};
+        const auto unchanged = mergeSidecar(existing, same);
+        QVERIFY2(unchanged.ok, qPrintable(unchanged.error));
+        const QString unchangedText = QString::fromUtf8(unchanged.bytes);
+        QVERIFY(unchangedText.contains("Old title") && unchangedText.contains("Port"));
+        QVERIFY(unchangedText.contains(longKeyword));
+        // No date given leaves the sidecar's dates alone (here, none).
+        QVERIFY(!unchangedText.contains("DateTimeOriginal"));
+
+        // A new sidecar from nothing.
+        const auto fresh = mergeSidecar({}, fields);
+        QVERIFY2(fresh.ok, qPrintable(fresh.error));
+        QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        file.write(fresh.bytes);
+        file.close();
+        const auto freshRead = readSidecar(path);
+        QVERIFY2(freshRead.readOk, qPrintable(freshRead.error));
+        QCOMPARE(freshRead.title, QString("Harbour at dawn"));
+        QCOMPARE(freshRead.keywords, (QStringList{"Quay", "Sea"}));
+
+        // Malformed or empty existing bytes are refused, never replaced.
+        QVERIFY(!mergeSidecar("<x:xmpmeta><rdf:RDF><unclosed></x:xmpmeta>", fields).ok);
+        QVERIFY(!mergeSidecar("   ", fields).ok);
+        QVERIFY(!mergeSidecar("just some text", fields).ok);
+    }
+
+    void refusesWellFormedXmlThatIsNotXmp() {
+        // Exiv2 decodes these as empty XMP without an error; they are some other app's files, so they
+        // read as malformed and are never merged into.
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QList<QByteArray> others{
+            "<?xml version=\"1.0\"?><foo>bar</foo>",
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?><settings><preset name=\"x\">important</preset></settings>",
+            "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><settings>important</settings></x:xmpmeta>",
+            "<?xml version=\"1.0\"?><x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><notes>keep</notes>"
+            "<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"/></x:xmpmeta>",
+            // The right local names in the wrong namespaces.
+            "<x:xmpmeta xmlns:x=\"urn:other\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"/></x:xmpmeta>",
+            "<rdf:RDF xmlns:rdf=\"urn:other\"/>",
+            // A DTD, which could declare entities, is refused before anything is decoded.
+            "<?xml version=\"1.0\"?><!DOCTYPE x:xmpmeta [<!ENTITY e \"x\">]><x:xmpmeta xmlns:x=\"adobe:ns:meta/\">"
+            "<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"/></x:xmpmeta>",
+        };
+        SidecarFields fields;
+        fields.title = "Photo Lab";
+        for (int i = 0; i < others.size(); ++i) {
+            const QString path = dir.filePath(QString("other-%1.xmp").arg(i));
+            QFile file(path);
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            file.write(others[i]);
+            file.close();
+            const auto read = readSidecar(path);
+            QVERIFY2(!read.readOk, others[i].constData());
+            QCOMPARE(read.error, QString("The sidecar is not well-formed XMP."));
+            QCOMPARE(read.sha256.size(), 64);
+            QVERIFY2(!mergeSidecar(others[i], fields).ok, others[i].constData());
+        }
+
+        // The layouts real apps write still read: a bare rdf:RDF, x:xmpmeta with an xpacket wrapper
+        // and comments (Lightroom, Capture One), and darktable's declaration before x:xmpmeta.
+        const QList<QByteArray> xmp{
+            "<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"><rdf:Description rdf:about=\"\" "
+            "xmlns:dc=\"http://purl.org/dc/elements/1.1/\"><dc:subject><rdf:Bag><rdf:li>Sea</rdf:li></rdf:Bag>"
+            "</dc:subject></rdf:Description></rdf:RDF>",
+            "<?xpacket begin=\"\xEF\xBB\xBF\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n<!-- written by an app -->\n"
+            "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\" x:xmptk=\"Adobe XMP Core 7.0\">\n <!-- a comment -->\n"
+            " <rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"><rdf:Description rdf:about=\"\" "
+            "xmlns:dc=\"http://purl.org/dc/elements/1.1/\"><dc:subject><rdf:Bag><rdf:li>Sea</rdf:li></rdf:Bag>"
+            "</dc:subject></rdf:Description></rdf:RDF>\n</x:xmpmeta>\n<?xpacket end=\"w\"?>\n",
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<x:xmpmeta xmlns:x=\"adobe:ns:meta/\" x:xmptk=\"XMP Core 4.4.0-Exiv2\">\n"
+            " <rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"><rdf:Description rdf:about=\"\" "
+            "xmlns:dc=\"http://purl.org/dc/elements/1.1/\"><dc:subject><rdf:Bag><rdf:li>Sea</rdf:li></rdf:Bag>"
+            "</dc:subject></rdf:Description></rdf:RDF>\n</x:xmpmeta>\n",
+        };
+        for (int i = 0; i < xmp.size(); ++i) {
+            const QString path = dir.filePath(QString("xmp-%1.xmp").arg(i));
+            QFile file(path);
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            file.write(xmp[i]);
+            file.close();
+            const auto read = readSidecar(path);
+            QVERIFY2(read.readOk, qPrintable(QString::number(i) + ": " + read.error));
+            QCOMPARE(read.keywords, QStringList{"Sea"});
+            QVERIFY2(mergeSidecar(xmp[i], fields).ok, qPrintable(QString::number(i)));
+        }
+        // Exiv2's own encoding, which the test sidecars and Photo Lab's writes use, reads too.
+        QCOMPARE(writeSidecar(dir.filePath("exiv2.xmp"), {{"Xmp.dc.subject", "Sea"}}), QString());
+        QVERIFY(readSidecar(dir.filePath("exiv2.xmp")).readOk);
+        const auto merged = mergeSidecar({}, fields);
+        QVERIFY(merged.ok);
+        QVERIFY(mergeSidecar(merged.bytes, fields).ok);
+    }
+
+    void refusesXmpThatExiv2WouldDecodeIncompletely() {
+        // Exiv2 decodes each of these without an error but loses some of it, so a merge would drop
+        // content: they read as not readable, with their stamp, and are never merged into.
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        SidecarFields fields;
+        fields.title = "Photo Lab";
+        const auto sidecars = unmergeableSidecars();
+        for (int i = 0; i < sidecars.size(); ++i) {
+            const QString path = dir.filePath(QString("lossy-%1.xmp").arg(i));
+            QFile file(path);
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            file.write(sidecars[i].bytes);
+            file.close();
+            const auto read = readSidecar(path);
+            QVERIFY2(!read.readOk, sidecars[i].bytes.constData());
+            QVERIFY2(read.error == sidecars[i].error, sidecars[i].bytes.constData());
+            QVERIFY(read.title.isEmpty() && read.keywords.isEmpty());
+            QCOMPARE(read.sha256.size(), 64);
+            const bool unsafe = sidecars[i].error.contains("merged safely");
+            QCOMPARE(read.unsafe, unsafe);
+            const auto merged = mergeSidecar(sidecars[i].bytes, fields);
+            QVERIFY2(!merged.ok, sidecars[i].bytes.constData());
+            QCOMPARE(merged.error, sidecars[i].error);
+            QCOMPARE(merged.unsafe, unsafe);
+            QVERIFY(merged.bytes.isEmpty());
+        }
+    }
+
+    void mergedSidecarsReadBackAsTheFieldsWritten() {
+        // Every field a write reports is in the file it wrote: merged into each realistic sidecar and
+        // into an empty one, the result reads back as exactly the catalog's values.
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        SidecarFields fields;
+        fields.title = "Havn ved skumring";
+        fields.caption = "First line\nSecond line";
+        fields.creator = "Ann Example; Bo Eksempel";
+        fields.copyright = "© 2024 Ann Example";
+        fields.keywords = {"Sea", "Ærø", "Straße"};
+        fields.capturedAt = "2024-06-15T14:30:45+02:00";
+        auto sidecars = realisticSidecars();
+        sidecars.prepend(QByteArray());
+        for (int i = 0; i < sidecars.size(); ++i) {
+            const auto merged = mergeSidecar(sidecars[i], fields);
+            QVERIFY2(merged.ok, qPrintable(QString::number(i) + ": " + merged.error));
+            const QString path = dir.filePath(QString("back-%1.xmp").arg(i));
+            QFile file(path);
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            file.write(merged.bytes);
+            file.close();
+            const auto read = readSidecar(path);
+            QVERIFY2(read.readOk, qPrintable(read.error));
+            QCOMPARE(read.title, fields.title);
+            QCOMPARE(read.caption, fields.caption);
+            QCOMPARE(read.creator, fields.creator);
+            QCOMPARE(read.copyright, fields.copyright);
+            QCOMPARE(QSet<QString>(read.keywords.cbegin(), read.keywords.cend()),
+                     QSet<QString>(fields.keywords.cbegin(), fields.keywords.cend()));
+            QCOMPARE(read.capturedAt, QString("2024-06-15T14:30:45"));
+            QCOMPARE(read.utcOffsetMinutes, std::optional<int>(120));
+        }
+    }
+
+    void languageTagsCompareWithoutCase() {
+        // xml:lang is case-insensitive: X-Default and EN-US are kept, not refused, and a new title
+        // replaces the X-Default text while keeping EN-US.
+        const QByteArray sidecar =
+            "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">"
+            "<rdf:Description rdf:about=\"\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\">"
+            "<dc:title><rdf:Alt><rdf:li xml:lang=\"X-Default\">Harbour</rdf:li><rdf:li xml:lang=\"EN-US\">Harbor</rdf:li>"
+            "</rdf:Alt></dc:title></rdf:Description></rdf:RDF></x:xmpmeta>";
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath("lang.xmp");
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write(sidecar);
+        file.close();
+        const auto read = readSidecar(path);
+        QVERIFY2(read.readOk, qPrintable(read.error));
+        QCOMPARE(read.title, QString("Harbour"));
+        SidecarFields fields;
+        fields.title = "Quay";
+        const auto merged = mergeSidecar(sidecar, fields);
+        QVERIFY2(merged.ok, qPrintable(merged.error));
+        QVERIFY(merged.bytes.contains(">Quay<") && merged.bytes.contains(">Harbor<"));
+        QVERIFY(!merged.bytes.contains(">Harbour<"));
+    }
+
+    void readsAndMergesRealisticSidecars() {
+        // Lightroom (masks, a Look, history), darktable (history attributes), digiKam (regions),
+        // Capture One or Bridge (several descriptions), and Exiv2's encoding all read and merge, and so
+        // does Photo Lab's own output of each.
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        SidecarFields fields;
+        fields.title = "Photo Lab";
+        fields.keywords = {"Quay", "Sea"};
+        const auto sidecars = realisticSidecars();
+        QCOMPARE(sidecars.size(), 5);
+        for (int i = 0; i < sidecars.size(); ++i) {
+            const QString path = dir.filePath(QString("real-%1.xmp").arg(i));
+            QFile file(path);
+            QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            file.write(sidecars[i]);
+            file.close();
+            const auto read = readSidecar(path);
+            QVERIFY2(read.readOk, qPrintable(QString::number(i) + ": " + read.error));
+            QVERIFY2(read.keywords.contains("Sea"), qPrintable(QString::number(i)));
+            const auto merged = mergeSidecar(sidecars[i], fields);
+            QVERIFY2(merged.ok, qPrintable(QString::number(i) + ": " + merged.error));
+            QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            file.write(merged.bytes);
+            file.close();
+            const auto again = readSidecar(path);
+            QVERIFY2(again.readOk, qPrintable(QString::number(i) + ": " + again.error));
+            QCOMPARE(again.title, QString("Photo Lab"));
+            QCOMPARE(again.keywords, (QStringList{"Quay", "Sea"}));
+            const auto twice = mergeSidecar(merged.bytes, fields);
+            QVERIFY2(twice.ok, qPrintable(QString::number(i) + ": " + twice.error));
+        }
+    }
+
+    void removedKeywordsLeaveLightroomsHierarchy() {
+        const QByteArray sidecar =
+            "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">"
+            "<rdf:Description rdf:about=\"\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" "
+            "xmlns:lr=\"http://ns.adobe.com/lightroom/1.0/\">"
+            "<dc:subject><rdf:Bag><rdf:li>copenhagen</rdf:li><rdf:li>Denmark</rdf:li><rdf:li>Sea</rdf:li></rdf:Bag></dc:subject>"
+            "<lr:hierarchicalSubject><rdf:Bag><rdf:li>Places|Denmark|Copenhagen</rdf:li><rdf:li>Places|Denmark</rdf:li>"
+            "<rdf:li>COPENHAGEN</rdf:li><rdf:li>Nature|Sea</rdf:li><rdf:li>Places|Copenhagen|Nyhavn</rdf:li>"
+            "</rdf:Bag></lr:hierarchicalSubject></rdf:Description></rdf:RDF></x:xmpmeta>";
+        const auto hierarchy = [](const QByteArray &bytes) {
+            Exiv2::XmpData xmp;
+            if (Exiv2::XmpParser::decode(xmp, bytes.toStdString()) != 0)
+                return QStringList{"undecodable"};
+            QStringList items;
+            const auto it = xmp.findKey(Exiv2::XmpKey("Xmp.lr.hierarchicalSubject"));
+            if (it == xmp.end())
+                return items;
+            for (size_t i = 0; i < size_t(it->count()); ++i)
+                items.append(QString::fromStdString(it->toString(long(i))));
+            return items;
+        };
+        const auto hierarchyElement = [](const QByteArray &bytes) {
+            const qsizetype start = bytes.indexOf("<lr:hierarchicalSubject>");
+            const qsizetype end = bytes.indexOf("</lr:hierarchicalSubject>");
+            return start < 0 || end < 0 ? QByteArray() : bytes.mid(start, end - start);
+        };
+
+        // Removing "Copenhagen", matched without regard to case, prunes the entries ending in it and
+        // keeps those where it is only an ancestor, in order.
+        SidecarFields fields;
+        fields.keywords = {"Denmark", "Sea"};
+        const auto pruned = mergeSidecar(sidecar, fields);
+        QVERIFY2(pruned.ok, qPrintable(pruned.error));
+        QCOMPARE(hierarchy(pruned.bytes), (QStringList{"Places|Denmark", "Nature|Sea", "Places|Copenhagen|Nyhavn"}));
+
+        // A write that removes no keyword leaves the hierarchy as Exiv2 encodes it, even when
+        // keywords are added.
+        fields.keywords = {"copenhagen", "Denmark", "Sea", "Harbour"};
+        const auto added = mergeSidecar(sidecar, fields);
+        QVERIFY2(added.ok, qPrintable(added.error));
+        fields.title = "Only the title";
+        fields.keywords = {"copenhagen", "Denmark", "Sea"};
+        const auto titled = mergeSidecar(sidecar, fields);
+        QVERIFY2(titled.ok, qPrintable(titled.error));
+        Exiv2::XmpData decoded;
+        QCOMPARE(Exiv2::XmpParser::decode(decoded, sidecar.toStdString()), 0);
+        std::string reencoded;
+        QCOMPARE(Exiv2::XmpParser::encode(reencoded, decoded,
+                                          Exiv2::XmpParser::omitPacketWrapper | Exiv2::XmpParser::useCompactFormat),
+                 0);
+        const QByteArray expected = hierarchyElement(QByteArray::fromStdString(reencoded));
+        QVERIFY(!expected.isEmpty());
+        QCOMPARE(hierarchyElement(added.bytes), expected);
+        QCOMPARE(hierarchyElement(titled.bytes), expected);
+
+        // Removing every keyword whose entries make up the hierarchy removes the property.
+        const QByteArray single =
+            "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">"
+            "<rdf:Description rdf:about=\"\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" "
+            "xmlns:lr=\"http://ns.adobe.com/lightroom/1.0/\">"
+            "<dc:subject><rdf:Bag><rdf:li>Sea</rdf:li></rdf:Bag></dc:subject>"
+            "<lr:hierarchicalSubject><rdf:Bag><rdf:li>Nature|Sea</rdf:li></rdf:Bag></lr:hierarchicalSubject>"
+            "</rdf:Description></rdf:RDF></x:xmpmeta>";
+        const auto emptied = mergeSidecar(single, SidecarFields{});
+        QVERIFY2(emptied.ok, qPrintable(emptied.error));
+        QVERIFY(!emptied.bytes.contains("hierarchicalSubject"));
+
+        // Only the pruned entries may go. In a Seq, pruning one moves the entries after it, which
+        // the guard counts as a change it can't allow, so nothing is merged.
+        QByteArray ordered = single;
+        ordered.replace("<lr:hierarchicalSubject><rdf:Bag><rdf:li>Nature|Sea</rdf:li></rdf:Bag>",
+                        "<lr:hierarchicalSubject><rdf:Seq><rdf:li>Nature|Sea</rdf:li><rdf:li>Places|Quay</rdf:li></rdf:Seq>");
+        QVERIFY(ordered.contains("rdf:Seq"));
+        const auto moved = mergeSidecar(ordered, SidecarFields{});
+        QVERIFY(!moved.ok);
+        QCOMPARE(moved.error, QString("The sidecar holds content Photo Lab can't keep, so it can't be merged safely."));
+        // Without a removed keyword the same file merges, its hierarchy untouched.
+        fields = SidecarFields{};
+        fields.keywords = {"Sea"};
+        QVERIFY(mergeSidecar(ordered, fields).ok);
+    }
+
+    void keepsBuiltInNamespacesAfterAFileRebindsThem() {
+        // A file binding crs and photoshop to other URIs once changed Exiv2's process-wide registry, so
+        // the next Lightroom file was written with its Camera Raw settings in the wrong namespace.
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString poison = dir.filePath("poison.xmp");
+        QFile file(poison);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write(namespacePoisoningSidecar());
+        file.close();
+        QVERIFY(readSidecar(poison).readOk);
+        SidecarFields fields;
+        fields.title = "Photo Lab";
+        fields.keywords = {"Sea"};
+        QVERIFY(mergeSidecar(namespacePoisoningSidecar(), fields).ok);
+        // In that file the photoshop prefix names another namespace, so a capture time written there
+        // would land under the wrong URI: the merge refuses it instead.
+        fields.capturedAt = "2024-06-15T14:30:45";
+        const auto rebound = mergeSidecar(namespacePoisoningSidecar(), fields);
+        QVERIFY(!rebound.ok);
+        QVERIFY(rebound.unsafe);
+
+        const QByteArray lightroom = realisticSidecars().first();
+        const auto merged = mergeSidecar(lightroom, fields);
+        QVERIFY2(merged.ok, qPrintable(merged.error));
+        QVERIFY(merged.bytes.contains("xmlns:crs=\"http://ns.adobe.com/camera-raw-settings/1.0/\""));
+        QVERIFY(merged.bytes.contains("xmlns:photoshop=\"http://ns.adobe.com/photoshop/1.0/\""));
+        QVERIFY(!merged.bytes.contains("example.org"));
+        // A new sidecar after the poisoned read uses the built-in URIs too.
+        QVERIFY(readSidecar(poison).readOk);
+        const auto fresh = mergeSidecar({}, fields);
+        QVERIFY2(fresh.ok, qPrintable(fresh.error));
+        QVERIFY(fresh.bytes.contains("xmlns:photoshop=\"http://ns.adobe.com/photoshop/1.0/\""));
+        QVERIFY(!fresh.bytes.contains("example.org"));
+    }
+
+    void readSidecarReturnsTheBytesItHashed() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QCOMPARE(writeSidecar(dir.filePath("a.xmp"), {{"Xmp.dc.subject", "Sea"}}), QString());
+        QByteArray bytes;
+        const auto read = readSidecar(dir.filePath("a.xmp"), &bytes);
+        QVERIFY(read.readOk);
+        QCOMPARE(QString::fromLatin1(QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex()), read.sha256);
+        QVERIFY(QFile::link(dir.filePath("a.xmp"), dir.filePath("link.xmp")));
+        bytes = "stale";
+        QVERIFY(!readSidecar(dir.filePath("link.xmp"), &bytes).readOk);
+        QVERIFY(bytes.isEmpty());
     }
 };
 

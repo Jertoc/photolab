@@ -18,6 +18,8 @@
 #include "importcopy.h"
 #include "metadata/metadata.h"
 #include "photolibrary.h"
+#include "sidecarimport.h"
+#include "sidecarwrite.h"
 
 namespace {
 QMutex readerMutex;
@@ -99,7 +101,11 @@ QVariantMap MetadataController::metadata() const {
     // Import's finding this session. For a photo loaded from the catalog only a recorded stamp says
     // anything (its name isn't stored); without one nothing is known, so nothing is claimed.
     QString sidecar;
-    if (photo.sidecarState == PhotoLibrary::SidecarRead ||
+    if (photo.sidecarConflict)
+        sidecar = QStringLiteral("conflict");
+    else if (photo.sidecarState == PhotoLibrary::SidecarWritten)
+        sidecar = QStringLiteral("written");
+    else if (photo.sidecarState == PhotoLibrary::SidecarRead ||
         (photo.sidecarState == PhotoLibrary::SidecarUnknown && !metadata.sidecarSha256.isEmpty()))
         sidecar = QStringLiteral("read");
     else if (photo.sidecarState == PhotoLibrary::SidecarUnreadable)
@@ -329,6 +335,102 @@ QStringList MetadataController::keywordSuggestions(const QString &prefix) const 
     for (auto it = found.cbegin(); it != found.cend() && result.size() < MaxSuggestions; ++it)
         result.append(it.value());
     return result;
+}
+
+void MetadataController::saveMetadata(int row) {
+    MetadataParts parts;
+    parts.edited = true;
+    m_catalog.enqueuePhoto(m_library.photo(row), parts);
+    m_catalog.queueSave();
+    if (row == m_library.selected())
+        emit metadataChanged();
+}
+
+QString MetadataController::writeSidecar(const QString &photoKey) { return write(photoKey, false); }
+
+QString MetadataController::overwriteSidecar(const QString &photoKey) { return write(photoKey, true); }
+
+QString MetadataController::write(const QString &photoKey, bool overwrite) {
+    const int row = rowFor(photoKey);
+    if (row < 0)
+        return QStringLiteral("missing");
+    // The new stamp must be saved, or the next write would see Photo Lab's own file as a conflict.
+    if (!m_catalog.writable())
+        return QStringLiteral("readOnly");
+    auto &photo = m_library.photo(row);
+    // An offline original's folder may be an empty mount point; nothing is written there.
+    if (photo.missing || !QFileInfo(photo.path).isFile())
+        return QStringLiteral("offline");
+    const QString expected =
+        overwrite && photo.sidecarConflict ? photo.sidecarConflictSha256 : photo.metadata.sidecarSha256;
+    const SidecarWrite result = writeSidecarFile(photo.path, photo.metadata, expected);
+    switch (result.status) {
+    case SidecarWrite::Written:
+        photo.metadata.sidecarSha256 = result.sha256;
+        photo.metadata.sidecarSize = result.size;
+        photo.metadata.sidecarMtimeNs = result.mtimeNs;
+        photo.sidecarState = PhotoLibrary::SidecarWritten;
+        photo.sidecarName = result.name;
+        photo.sidecarConflict = false;
+        photo.sidecarConflictSha256.clear();
+        saveMetadata(row);
+        return {};
+    case SidecarWrite::Conflict:
+        photo.sidecarConflict = true;
+        photo.sidecarConflictSha256 = result.sha256;
+        photo.sidecarName = result.name;
+        if (row == m_library.selected())
+            emit metadataChanged();
+        return QStringLiteral("conflict");
+    case SidecarWrite::Refused:
+        // Overwriting can't help: the file is refused whatever its bytes.
+        if (photo.sidecarConflict) {
+            photo.sidecarConflict = false;
+            photo.sidecarConflictSha256.clear();
+            if (row == m_library.selected())
+                emit metadataChanged();
+        }
+        return result.reason;
+    case SidecarWrite::Failed:
+        break;
+    }
+    return QStringLiteral("failed");
+}
+
+QString MetadataController::loadSidecar(const QString &photoKey) {
+    const int row = rowFor(photoKey);
+    if (row < 0)
+        return QStringLiteral("missing");
+    if (!m_catalog.writable())
+        return QStringLiteral("readOnly");
+    auto &photo = m_library.photo(row);
+    SidecarFinder finder;
+    const SidecarImport found =
+        finder.read(photo.path, photo.source ? photo.source->capturedAt : QString(), true);
+    if (found.state == SidecarImport::None)
+        return QStringLiteral("none");
+    if (found.state == SidecarImport::Unreadable)
+        return QStringLiteral("unreadable");
+    PhotoMetadata metadata = found.metadata;
+    // Keywords in the spelling the library already uses, as the catalog would store them.
+    QHash<QString, QString> spellings;
+    for (const auto &other : m_library.photos()) {
+        for (const auto &keyword : other.metadata.keywords)
+            spellings.insert(keywordKey(keyword), keyword);
+    }
+    QStringList keywords;
+    for (const auto &keyword : std::as_const(metadata.keywords))
+        keywords.append(spellings.value(keywordKey(keyword), keyword));
+    metadata.keywords = orderedKeywords(keywords);
+    photo.metadata = metadata;
+    photo.sidecarState = PhotoLibrary::SidecarRead;
+    photo.sidecarName = found.name;
+    photo.sidecarConflict = false;
+    photo.sidecarConflictSha256.clear();
+    // Updates the photo model too, so a keyword rule follows the loaded keywords.
+    m_library.setKeywords(row, photo.metadata.keywords);
+    saveMetadata(row);
+    return {};
 }
 
 void MetadataController::transferFinished() {

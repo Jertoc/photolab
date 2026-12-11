@@ -1,0 +1,239 @@
+#include "sidecarwrite.h"
+
+#include <QCryptographicHash>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QMutex>
+#include <QTemporaryFile>
+
+#include <cerrno>
+#include <cstring>
+#include <utility>
+
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include "imaging/photo_io.h"
+#include "metadata/limits.h"
+#include "metadata/metadata.h"
+
+namespace {
+QMutex hookMutex;
+std::function<void()> beforeReplaceHook;
+
+void beforeReplace() {
+    std::function<void()> hook;
+    {
+        QMutexLocker lock(&hookMutex);
+        hook = beforeReplaceHook;
+    }
+    if (hook)
+        hook();
+}
+
+qint64 modifiedNs(const struct stat &status) {
+    return qint64(status.st_mtim.tv_sec) * 1000000000 + status.st_mtim.tv_nsec;
+}
+
+QString errorText(int code) { return QString::fromLocal8Bit(std::strerror(code)); }
+
+// Makes a rename or a new name in folder durable.
+void syncFolder(const QString &folder) {
+    const int descriptor = ::open(QFile::encodeName(folder).constData(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (descriptor >= 0) {
+        ::fsync(descriptor);
+        ::close(descriptor);
+    }
+}
+
+SidecarWrite finished(SidecarWrite result, SidecarWrite::Status status, const QString &reason = {}) {
+    result.status = status;
+    result.reason = reason;
+    return result;
+}
+
+// The hash of the sidecar now at target, without parsing it, or empty when it can't be read: gone,
+// swapped for a symlink or a special file, or past the read limit. read receives its size and
+// modification time. The same checks as readSidecar: lstat first, so nothing but a regular file is
+// opened, then O_NOFOLLOW | O_NONBLOCK and fstat for a file swapped in between.
+QString currentHash(const QString &target, SidecarRead *read = nullptr) {
+    if (read)
+        *read = SidecarRead{};
+    const QByteArray encoded = QFile::encodeName(target);
+    struct stat entry {};
+    if (::lstat(encoded.constData(), &entry) != 0 || !S_ISREG(entry.st_mode) ||
+        entry.st_size > MetadataLimits::maxSidecarBytes)
+        return {};
+    const int descriptor = ::open(encoded.constData(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    if (descriptor < 0)
+        return {};
+    struct stat opened {};
+    QCryptographicHash hash(QCryptographicHash::Sha256);
+    qint64 total = 0;
+    bool ok = ::fstat(descriptor, &opened) == 0 && S_ISREG(opened.st_mode);
+    char buffer[65536];
+    while (ok) {
+        const ssize_t count = ::read(descriptor, buffer, sizeof buffer);
+        if (count < 0 && errno == EINTR)
+            continue;
+        if (count <= 0) {
+            ok = count == 0;
+            break;
+        }
+        total += count;
+        if (total > MetadataLimits::maxSidecarBytes) {
+            ok = false;
+            break;
+        }
+        hash.addData(QByteArrayView(buffer, count));
+    }
+    ::close(descriptor);
+    if (!ok)
+        return {};
+    if (read) {
+        read->size = total;
+        read->mtimeNs = modifiedNs(opened);
+    }
+    return QString::fromLatin1(hash.result().toHex());
+}
+} // namespace
+
+namespace sidecar_write_testing {
+void setBeforeReplace(std::function<void()> hook) {
+    QMutexLocker lock(&hookMutex);
+    beforeReplaceHook = std::move(hook);
+}
+}
+
+QString sidecarPathFor(const QString &photoPath) {
+    const QFileInfo photo(photoPath);
+    return photo.absoluteDir().filePath(photo.completeBaseName() + QStringLiteral(".xmp"));
+}
+
+SidecarWrite writeSidecarFile(const QString &photoPath, const PhotoMetadata &metadata, const QString &expectedSha256) {
+    SidecarWrite result;
+    const QString target = sidecarPathFor(photoPath);
+    const QString folder = QFileInfo(target).absolutePath();
+    result.name = QFileInfo(target).fileName();
+    const QByteArray encodedTarget = QFile::encodeName(target);
+    if (QFileInfo(photoPath).absoluteFilePath() == target)
+        return finished(result, SidecarWrite::Refused, QStringLiteral("original"));
+
+    // What is at the sidecar's name now. lstat doesn't follow a symlink, and nothing that isn't a
+    // regular file is opened.
+    struct stat entry {};
+    const bool exists = ::lstat(encodedTarget.constData(), &entry) == 0;
+    if (!exists && errno != ENOENT)
+        return finished(result, SidecarWrite::Failed, errorText(errno));
+    QByteArray existing;
+    QString existingHash;
+    mode_t mode = newFileMode();
+    if (exists) {
+        if (S_ISLNK(entry.st_mode))
+            return finished(result, SidecarWrite::Refused, QStringLiteral("symlink"));
+        if (!S_ISREG(entry.st_mode))
+            return finished(result, SidecarWrite::Refused, QStringLiteral("notRegular"));
+        // A hard link to the original: writing would replace a name of the photo itself.
+        struct stat original {};
+        if (::stat(QFile::encodeName(photoPath).constData(), &original) == 0 && original.st_dev == entry.st_dev &&
+            original.st_ino == entry.st_ino)
+            return finished(result, SidecarWrite::Refused, QStringLiteral("original"));
+        if (entry.st_size > MetadataLimits::maxSidecarBytes)
+            return finished(result, SidecarWrite::Refused, QStringLiteral("tooLarge"));
+        // A rename replaces a file whatever its mode, so a sidecar the user can't write, for example
+        // one locked with mode 0444, is refused here. access() lets root write anything, so the mode
+        // bits are checked too: the owner's for the user's own file, and for root, any write bit.
+        const bool ownWithoutWriteBit = entry.st_uid == ::geteuid() && !(entry.st_mode & S_IWUSR);
+        const bool rootWithoutWriteBits = ::geteuid() == 0 && !(entry.st_mode & (S_IWUSR | S_IWGRP | S_IWOTH));
+        if (ownWithoutWriteBit || rootWithoutWriteBits || ::access(encodedTarget.constData(), W_OK) != 0)
+            return finished(result, SidecarWrite::Refused, QStringLiteral("readOnlyFile"));
+        const SidecarRead read = readSidecar(target, &existing);
+        if (read.sha256.isEmpty())
+            return finished(result, SidecarWrite::Failed, read.error);
+        // A malformed file, or one Photo Lab can't keep safely, is never overwritten, even after a
+        // conflict was confirmed.
+        if (!read.readOk)
+            return finished(result, SidecarWrite::Refused,
+                            read.unsafe ? QStringLiteral("cantMergeSafely") : QStringLiteral("malformed"));
+        // Compared with the file about to be replaced, not with whichever sidecar was read at import:
+        // when only darktable's name existed then, its hash never matches this file.
+        if (read.sha256 != expectedSha256) {
+            result.sha256 = read.sha256;
+            result.size = read.size;
+            result.mtimeNs = read.mtimeNs;
+            return finished(result, SidecarWrite::Conflict);
+        }
+        existingHash = read.sha256;
+        mode = entry.st_mode & 0777;
+    }
+
+    SidecarFields fields;
+    fields.title = metadata.title;
+    fields.caption = metadata.caption;
+    fields.creator = metadata.creator;
+    fields.copyright = metadata.copyright;
+    fields.capturedAt = metadata.captureOverride;
+    fields.keywords = metadata.keywords;
+    const SidecarMerge merged = mergeSidecar(existing, fields);
+    if (merged.unsafe)
+        return finished(result, SidecarWrite::Refused, QStringLiteral("cantMergeSafely"));
+    if (!merged.ok)
+        return finished(result, exists ? SidecarWrite::Refused : SidecarWrite::Failed,
+                        exists ? QStringLiteral("malformed") : merged.error);
+
+    QTemporaryFile staged(QDir(folder).filePath(QStringLiteral(".photolab-sidecar-XXXXXX")));
+    if (!staged.open())
+        return finished(result, SidecarWrite::Failed, staged.errorString());
+    struct stat written {};
+    // The replacement keeps the sidecar's permission bits, never setuid, setgid, or sticky; a new
+    // sidecar gets the mode a new file normally gets.
+    // Each step reports its own error, captured before anything else can change errno.
+    if (::fchmod(staged.handle(), mode) != 0)
+        return finished(result, SidecarWrite::Failed, errorText(errno));
+    if (staged.write(merged.bytes) != merged.bytes.size() || !staged.flush())
+        return finished(result, SidecarWrite::Failed, staged.errorString());
+    if (::fsync(staged.handle()) != 0 || ::fstat(staged.handle(), &written) != 0)
+        return finished(result, SidecarWrite::Failed, errorText(errno));
+    const QByteArray stagedPath = QFile::encodeName(staged.fileName());
+    beforeReplace();
+
+    if (!exists) {
+        // A sidecar that appeared meanwhile is never replaced.
+        int error = 0;
+        if (!publishWithoutReplacing(stagedPath, encodedTarget, &error)) {
+            if (error != EEXIST)
+                return finished(result, SidecarWrite::Failed, errorText(error));
+            SidecarRead found;
+            result.sha256 = currentHash(target, &found);
+            result.size = found.size;
+            result.mtimeNs = found.mtimeNs;
+            return finished(result, SidecarWrite::Conflict);
+        }
+        staged.setAutoRemove(false);
+        // A copy fallback makes a new file, so the stamp comes from the published name.
+        struct stat published {};
+        if (::lstat(encodedTarget.constData(), &published) == 0)
+            written = published;
+    } else {
+        // Compare and swap: replace the sidecar only if it still holds the bytes merged above. A
+        // write in the instant between this check and the rename is the one case left undetected.
+        SidecarRead found;
+        const QString hash = currentHash(target, &found);
+        if (hash != existingHash) {
+            result.sha256 = hash;
+            result.size = found.size;
+            result.mtimeNs = found.mtimeNs;
+            return finished(result, SidecarWrite::Conflict);
+        }
+        if (::rename(stagedPath.constData(), encodedTarget.constData()) != 0)
+            return finished(result, SidecarWrite::Failed, errorText(errno));
+        staged.setAutoRemove(false);
+    }
+    syncFolder(folder);
+    result.sha256 = QString::fromLatin1(QCryptographicHash::hash(merged.bytes, QCryptographicHash::Sha256).toHex());
+    result.size = merged.bytes.size();
+    result.mtimeNs = modifiedNs(written);
+    return finished(result, SidecarWrite::Written);
+}

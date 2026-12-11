@@ -46,7 +46,10 @@
 #include "editor/offlinepreview.h"
 #include "editor/originalcheck.h"
 #include "editor/photolibrary.h"
+#include "editor/sidecarwrite.h"
 #include "editor/thumbnailcache.h"
+#include "metadata/metadata.h"
+#include <unistd.h>
 #include "imaging/develop.h"
 #include "metadata/limits.h"
 #include "imaging/photo_io.h"
@@ -386,7 +389,26 @@ struct SidecarFixture : MetadataFixture {
         library.setSelected(row(name));
         return metadata.metadata();
     }
+    // The catalog key of the photo named name, which the metadata actions take.
+    QString key(const QString &name) const { return library.photo(row(name)).id; }
 };
+
+// A sidecar another app wrote, with a field in a namespace Photo Lab doesn't know.
+QByteArray foreignSidecar(const QString &title, const QString &keyword = "Sea") {
+    return QString("<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">"
+                   "<rdf:Description rdf:about=\"\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" "
+                   "xmlns:acme=\"http://example.com/acme/1.0/\" acme:Kept=\"yes\">"
+                   "<dc:title><rdf:Alt><rdf:li xml:lang=\"x-default\">%1</rdf:li></rdf:Alt></dc:title>"
+                   "<dc:subject><rdf:Bag><rdf:li>%2</rdf:li></rdf:Bag></dc:subject>"
+                   "<acme:Notes>Unknown field</acme:Notes></rdf:Description></rdf:RDF></x:xmpmeta>")
+        .arg(title, keyword)
+        .toUtf8();
+}
+
+// Names in folder that a sidecar write left behind as temporary files.
+QStringList stagedLeftovers(const QString &folder) {
+    return QDir(folder).entryList({".photolab-sidecar-*"}, QDir::AllEntries | QDir::Hidden | QDir::System);
+}
 
 // Every entry of folder with its bytes (a symlink's target text) and modification time in
 // nanoseconds, not following symlinks, so a test can prove an import changed nothing there.
@@ -2478,6 +2500,312 @@ private slots:
         f.library.replaceFromCatalog(f.contents());
         QCOMPARE(f.shown("IMG_0012.png").value("sidecar").toString(), QString());
         QCOMPARE(f.shown("IMG_0012.png").value("keywords").toStringList(), QStringList{"Copied"});
+    }
+
+    void writesSidecarsThatRoundTripKeepingUnknownFieldsAndOriginals() {
+        SidecarFixture f;
+        QVERIFY(f.start());
+        const QString path = f.photo("IMG_0001.png");
+        QVERIFY(SidecarFixture::writeBytes(f.shoot("IMG_0001.xmp"), foreignSidecar("Harbour")));
+        QVERIFY(f.importPaths({path}));
+        const QString key = f.key("IMG_0001.png");
+        const QString id = key;
+        QCOMPARE(f.library.photo(0).metadata.keywords, QStringList{"Sea"});
+        const auto original = folderSnapshot(f.shoot()).value("IMG_0001.png");
+
+        // A keyword and a caption edited in Photo Lab, then written on request.
+        QCOMPARE(f.metadata.addKeyword("Quay", key), QString());
+        QCOMPARE(f.metadata.setField("caption", "Boats at dawn", key), QString());
+        QVERIFY(f.settle());
+        QCOMPARE(f.metadata.writeSidecar(key), QString());
+        QVERIFY(f.settle());
+
+        const QString sidecar = f.shoot("IMG_0001.xmp");
+        QByteArray bytes;
+        const auto read = readSidecar(sidecar, &bytes);
+        QVERIFY2(read.readOk, qPrintable(read.error));
+        QCOMPARE(read.keywords, (QStringList{"Quay", "Sea"}));
+        QCOMPARE(read.caption, QString("Boats at dawn"));
+        QCOMPARE(read.title, QString("Harbour"));
+        // The other app's field survives, and the original keeps its bytes and modification time.
+        QVERIFY(bytes.contains("Unknown field") && bytes.contains("http://example.com/acme/1.0/"));
+        QCOMPARE(folderSnapshot(f.shoot()).value("IMG_0001.png"), original);
+        QCOMPARE(QDir(f.shoot()).entryList(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot),
+                 (QStringList{"IMG_0001.png", "IMG_0001.xmp"}));
+
+        // The new file's stamp is recorded in the session and the catalog.
+        const auto &photo = f.library.photo(0);
+        QCOMPARE(photo.metadata.sidecarSha256, sha256Of(sidecar));
+        QCOMPARE(photo.metadata.sidecarSize, std::optional<qint64>(QFileInfo(sidecar).size()));
+        QCOMPARE(photo.metadata.sidecarMtimeNs, std::optional<qint64>(mtimeNsOf(sidecar)));
+        QCOMPARE(*f.stored(id).metadata, photo.metadata);
+        QCOMPARE(f.shown("IMG_0001.png").value("sidecar").toString(), QString("written"));
+        QCOMPARE(f.shown("IMG_0001.png").value("sidecarName").toString(), QString("IMG_0001.xmp"));
+
+        // Writing again replaces Photo Lab's own file without a conflict, and keeps its permission
+        // bits, but never a setuid bit.
+        const auto mode = [&] {
+            struct stat status {};
+            return ::lstat(QFile::encodeName(sidecar).constData(), &status) == 0 ? int(status.st_mode & 07777) : -1;
+        };
+        QCOMPARE(::chmod(QFile::encodeName(sidecar).constData(), 04640), 0);
+        QCOMPARE(f.metadata.setField("title", "Harbour at dawn", key), QString());
+        QCOMPARE(f.metadata.writeSidecar(key), QString());
+        QVERIFY(f.settle());
+        QCOMPARE(readSidecar(sidecar).title, QString("Harbour at dawn"));
+        QCOMPARE(mode(), 0640);
+        QCOMPARE(f.stored(id).metadata->sidecarSha256, sha256Of(sidecar));
+        QVERIFY(stagedLeftovers(f.shoot()).isEmpty());
+        QCOMPARE(folderSnapshot(f.shoot()).value("IMG_0001.png"), original);
+
+        // The round trip: importing the photo and its sidecar into another catalog brings them back.
+        SidecarFixture g;
+        QVERIFY(g.start());
+        QVERIFY(QFile::copy(path, g.shoot("IMG_0001.png")));
+        QVERIFY(QFile::copy(sidecar, g.shoot("IMG_0001.xmp")));
+        QVERIFY(g.importPaths({QFileInfo(g.shoot("IMG_0001.png")).canonicalFilePath()}));
+        QCOMPARE(g.library.count(), 1);
+        QCOMPARE(g.library.photo(0).metadata.keywords, (QStringList{"Quay", "Sea"}));
+        QCOMPARE(g.library.photo(0).metadata.caption, QString("Boats at dawn"));
+        QCOMPARE(g.library.photo(0).metadata.title, QString("Harbour at dawn"));
+    }
+
+    void sidecarConflictsWriteNothingUntilLoadedOrOverwritten() {
+        SidecarFixture f;
+        QVERIFY(f.start());
+        const QString path = f.photo("IMG_0001.png");
+        const QString sidecar = f.shoot("IMG_0001.xmp");
+        QVERIFY(SidecarFixture::writeBytes(sidecar, foreignSidecar("Imported")));
+        QVERIFY(f.importPaths({path}));
+        const QString key = f.key("IMG_0001.png");
+        QCOMPARE(f.metadata.setField("title", "Mine", key), QString());
+        QVERIFY(f.settle());
+
+        // Another app changes the sidecar: the write is a conflict and writes nothing.
+        QVERIFY(SidecarFixture::writeBytes(sidecar, foreignSidecar("Theirs", "Boat")));
+        auto before = folderSnapshot(f.shoot());
+        f.library.setSelected(0);
+        const int changes = f.changes;
+        QCOMPARE(f.metadata.writeSidecar(key), QString("conflict"));
+        QCOMPARE(folderSnapshot(f.shoot()), before);
+        QVERIFY(stagedLeftovers(f.shoot()).isEmpty());
+        QCOMPARE(f.shown("IMG_0001.png").value("sidecar").toString(), QString("conflict"));
+        QVERIFY(f.changes > changes);
+        QCOMPARE(f.library.photo(0).metadata.title, QString("Mine"));
+
+        // "Load from sidecar" takes the other app's fields and records the file's stamp.
+        QCOMPARE(f.metadata.loadSidecar(key), QString());
+        QVERIFY(f.settle());
+        QCOMPARE(f.library.photo(0).metadata.title, QString("Theirs"));
+        QCOMPARE(f.library.photo(0).metadata.keywords, QStringList{"Boat"});
+        QCOMPARE(f.library.photo(0).metadata.sidecarSha256, sha256Of(sidecar));
+        QCOMPARE(*f.stored(key).metadata, f.library.photo(0).metadata);
+        QCOMPARE(f.shown("IMG_0001.png").value("sidecar").toString(), QString("read"));
+        QCOMPARE(folderSnapshot(f.shoot()), before);
+
+        // Another conflict, overwritten after confirmation: Photo Lab's fields win and the unknown
+        // field survives.
+        QCOMPARE(f.metadata.setField("title", "Mine again", key), QString());
+        QVERIFY(SidecarFixture::writeBytes(sidecar, foreignSidecar("Theirs again")));
+        QCOMPARE(f.metadata.writeSidecar(key), QString("conflict"));
+        QCOMPARE(f.metadata.overwriteSidecar(key), QString());
+        QVERIFY(f.settle());
+        QByteArray bytes;
+        QCOMPARE(readSidecar(sidecar, &bytes).title, QString("Mine again"));
+        QVERIFY(bytes.contains("Unknown field"));
+        QCOMPARE(f.shown("IMG_0001.png").value("sidecar").toString(), QString("written"));
+        QCOMPARE(f.stored(key).metadata->sidecarSha256, sha256Of(sidecar));
+
+        // The overwrite is for the file the user saw: if it changed again since, that is a new
+        // conflict, and nothing is written.
+        QCOMPARE(f.metadata.setField("title", "Third", key), QString());
+        QVERIFY(SidecarFixture::writeBytes(sidecar, foreignSidecar("Seen")));
+        QCOMPARE(f.metadata.writeSidecar(key), QString("conflict"));
+        QVERIFY(SidecarFixture::writeBytes(sidecar, foreignSidecar("Changed after the conflict")));
+        before = folderSnapshot(f.shoot());
+        QCOMPARE(f.metadata.overwriteSidecar(key), QString("conflict"));
+        QCOMPARE(folderSnapshot(f.shoot()), before);
+
+        // A change at the last moment, between the merge and the swap, is still caught.
+        QCOMPARE(f.metadata.loadSidecar(key), QString());
+        QVERIFY(f.settle());
+        QCOMPARE(f.metadata.setField("title", "Fourth", key), QString());
+        sidecar_write_testing::setBeforeReplace(
+            [&] { QVERIFY(SidecarFixture::writeBytes(sidecar, foreignSidecar("Last moment"))); });
+        const auto restoreHook = qScopeGuard([] { sidecar_write_testing::setBeforeReplace({}); });
+        QCOMPARE(f.metadata.writeSidecar(key), QString("conflict"));
+        QCOMPARE(readSidecar(sidecar).title, QString("Last moment"));
+        QVERIFY(stagedLeftovers(f.shoot()).isEmpty());
+        // So is a sidecar created while a new one was being written: it is never replaced.
+        sidecar_write_testing::setBeforeReplace({});
+        QVERIFY(QFile::remove(sidecar));
+        sidecar_write_testing::setBeforeReplace(
+            [&] { QVERIFY(SidecarFixture::writeBytes(sidecar, foreignSidecar("Appeared"))); });
+        QCOMPARE(f.metadata.writeSidecar(key), QString("conflict"));
+        QCOMPARE(readSidecar(sidecar).title, QString("Appeared"));
+        QVERIFY(stagedLeftovers(f.shoot()).isEmpty());
+        QCOMPARE(f.library.photo(0).metadata.title, QString("Fourth"));
+        QVERIFY(f.settle());
+    }
+
+    void sidecarWritesUseTheBasenameAndCompareTheFileTheyReplace() {
+        SidecarFixture f;
+        QVERIFY(f.start());
+        // Only darktable's name existed at import, so its stamp was recorded. The write creates
+        // "<basename>.xmp" and leaves darktable's file alone.
+        const QString darktable = f.photo("IMG_0002.png");
+        QVERIFY(SidecarFixture::writeBytes(f.shoot("IMG_0002.png.xmp"), foreignSidecar("darktable")));
+        // The same, but "<basename>.xmp" appears after import: it isn't the file whose stamp was
+        // recorded, so it is a conflict.
+        const QString appeared = f.photo("IMG_0003.png");
+        QVERIFY(SidecarFixture::writeBytes(f.shoot("IMG_0003.png.xmp"), foreignSidecar("darktable")));
+        // No sidecar at import, one written by another app since: Photo Lab knows nothing of it.
+        const QString later = f.photo("IMG_0004.png");
+        // A pair sharing one sidecar.
+        const QString jpeg = f.photo("IMG_0005.jpg");
+        const QString png = f.photo("IMG_0005.png");
+        QVERIFY(SidecarFixture::writeBytes(f.shoot("IMG_0005.xmp"), foreignSidecar("Pair")));
+        QVERIFY(f.importPaths({darktable, appeared, later, jpeg, png}));
+        QCOMPARE(f.library.count(), 5);
+        QCOMPARE(f.library.photo(f.row("IMG_0002.png")).metadata.sidecarSha256, sha256Of(f.shoot("IMG_0002.png.xmp")));
+
+        auto before = folderSnapshot(f.shoot());
+        QCOMPARE(f.metadata.writeSidecar(f.key("IMG_0002.png")), QString());
+        QVERIFY(f.settle());
+        QCOMPARE(readSidecar(f.shoot("IMG_0002.xmp")).title, QString("darktable"));
+        QCOMPARE(folderSnapshot(f.shoot()).value("IMG_0002.png.xmp"), before.value("IMG_0002.png.xmp"));
+        QCOMPARE(folderSnapshot(f.shoot()).value("IMG_0002.png"), before.value("IMG_0002.png"));
+        QCOMPARE(f.library.photo(f.row("IMG_0002.png")).metadata.sidecarSha256, sha256Of(f.shoot("IMG_0002.xmp")));
+
+        QVERIFY(SidecarFixture::writeBytes(f.shoot("IMG_0003.xmp"), foreignSidecar("Other")));
+        QVERIFY(SidecarFixture::writeBytes(f.shoot("IMG_0004.xmp"), foreignSidecar("Later")));
+        before = folderSnapshot(f.shoot());
+        QCOMPARE(f.metadata.writeSidecar(f.key("IMG_0003.png")), QString("conflict"));
+        QCOMPARE(f.metadata.writeSidecar(f.key("IMG_0004.png")), QString("conflict"));
+        QCOMPARE(folderSnapshot(f.shoot()), before);
+
+        // The pair: the JPEG writes the shared sidecar, and then the PNG's recorded stamp no longer
+        // matches it, so its write is a conflict until it loads the JPEG's fields or overwrites.
+        QCOMPARE(f.metadata.setField("title", "From the JPEG", f.key("IMG_0005.jpg")), QString());
+        QCOMPARE(f.metadata.writeSidecar(f.key("IMG_0005.jpg")), QString());
+        QVERIFY(f.settle());
+        QCOMPARE(f.metadata.writeSidecar(f.key("IMG_0005.png")), QString("conflict"));
+        QCOMPARE(f.metadata.loadSidecar(f.key("IMG_0005.png")), QString());
+        QVERIFY(f.settle());
+        QCOMPARE(f.library.photo(f.row("IMG_0005.png")).metadata.title, QString("From the JPEG"));
+        QCOMPARE(f.metadata.writeSidecar(f.key("IMG_0005.png")), QString());
+        QVERIFY(f.settle());
+        QVERIFY(stagedLeftovers(f.shoot()).isEmpty());
+    }
+
+    void sidecarWritesRefuseLinksSpecialFilesMalformedXmlAndOriginals() {
+        SidecarFixture f;
+        QVERIFY(f.start());
+        QStringList paths;
+        for (int i = 1; i <= 9; ++i)
+            paths << f.photo(QString("IMG_000%1.png").arg(i));
+        QVERIFY(f.importPaths(paths));
+        QCOMPARE(f.library.count(), 9);
+        // A symlink, even to a valid sidecar; a FIFO, which must not block; malformed XML; a folder;
+        // a hard link to the original itself; and a file over the read limit.
+        QVERIFY(SidecarFixture::writeBytes(f.dir.filePath("elsewhere.xmp"), foreignSidecar("Elsewhere")));
+        QVERIFY(QFile::link(f.dir.filePath("elsewhere.xmp"), f.shoot("IMG_0001.xmp")));
+        QCOMPARE(::mkfifo(QFile::encodeName(f.shoot("IMG_0002.xmp")).constData(), 0600), 0);
+        QVERIFY(SidecarFixture::writeBytes(f.shoot("IMG_0003.xmp"), "<x:xmpmeta><rdf:RDF><unclosed></x:xmpmeta>"));
+        QVERIFY(QDir().mkdir(f.shoot("IMG_0004.xmp")));
+        QCOMPARE(::link(QFile::encodeName(paths[4]).constData(), QFile::encodeName(f.shoot("IMG_0005.xmp")).constData()), 0);
+        QVERIFY(SidecarFixture::writeBytes(f.shoot("IMG_0006.xmp"), QByteArray(MetadataLimits::maxSidecarBytes + 1, ' ')));
+        // A valid sidecar the user can't write, for example one locked with mode 0444: a rename would
+        // replace it anyway, so it is refused, even with its stamp recorded.
+        QVERIFY(SidecarFixture::writeBytes(f.shoot("IMG_0009.xmp"), foreignSidecar("Locked")));
+        QCOMPARE(::chmod(QFile::encodeName(f.shoot("IMG_0009.xmp")).constData(), 0444), 0);
+        f.library.photo(f.row("IMG_0009.png")).metadata.sidecarSha256 = sha256Of(f.shoot("IMG_0009.xmp"));
+        // The malformed file is refused even when its stamp is the recorded one.
+        f.library.photo(f.row("IMG_0003.png")).metadata.sidecarSha256 = sha256Of(f.shoot("IMG_0003.xmp"));
+
+        const auto before = folderSnapshot(f.shoot());
+        const auto elsewhere = folderSnapshot(f.dir.path()).value("elsewhere.xmp");
+        const QList<QPair<QString, QString>> expected{
+            {"IMG_0001.png", "symlink"}, {"IMG_0002.png", "notRegular"}, {"IMG_0003.png", "malformed"},
+            {"IMG_0004.png", "notRegular"}, {"IMG_0005.png", "original"}, {"IMG_0006.png", "tooLarge"},
+            {"IMG_0009.png", "readOnlyFile"}};
+        for (const auto &[name, reason] : expected) {
+            for (const bool overwrite : {false, true}) {
+                const QString key = f.key(name);
+                QCOMPARE(overwrite ? f.metadata.overwriteSidecar(key) : f.metadata.writeSidecar(key), reason);
+                QCOMPARE(f.shown(name).value("sidecar").toString() == "written", false);
+            }
+        }
+        // An offline original: nothing is written beside its path.
+        QVERIFY(QFile::rename(paths[6], f.dir.filePath("moved.png")));
+        QCOMPARE(f.metadata.writeSidecar(f.key("IMG_0007.png")), QString("offline"));
+        QVERIFY(!QFileInfo::exists(f.shoot("IMG_0007.xmp")));
+        QVERIFY(QFile::rename(f.dir.filePath("moved.png"), paths[6]));
+        // An unknown photo.
+        QCOMPARE(f.metadata.writeSidecar("no-such-photo"), QString("missing"));
+
+        QCOMPARE(folderSnapshot(f.shoot()), before);
+        QCOMPARE(folderSnapshot(f.dir.path()).value("elsewhere.xmp"), elsewhere);
+        QVERIFY(stagedLeftovers(f.shoot()).isEmpty());
+        // Nothing was recorded for any refused write.
+        for (const auto &[name, reason] : expected)
+            QVERIFY2(f.library.photo(f.row(name)).sidecarState != PhotoLibrary::SidecarWritten, qPrintable(name));
+        // Loading refuses what it can't read.
+        QCOMPARE(f.metadata.loadSidecar(f.key("IMG_0001.png")), QString("unreadable"));
+        QCOMPARE(f.metadata.loadSidecar(f.key("IMG_0003.png")), QString("unreadable"));
+        QCOMPARE(f.metadata.loadSidecar(f.key("IMG_0008.png")), QString("none"));
+        QCOMPARE(folderSnapshot(f.shoot()), before);
+    }
+
+    void sidecarKeywordRuleMatchesTheCatalogs() {
+        // src/metadata repeats keywordKey as keywordFold to prune the keyword hierarchy; they must agree.
+        const QStringList inputs{"Sea", "SEA", "  sea  ", "\tSea\n", "Straße", "STRASSE", "ẞ", "Ärø", "A\u0308rø",
+                                 "ÅNGSTRÖM", "Å", "Å", "İstanbul", "ǅ", "ﬁ", "Σίσυφος", "ΣΊΣΥΦΟΣ", "", "  "};
+        for (const auto &input : inputs)
+            QVERIFY2(keywordFold(input) == keywordKey(input), qPrintable(input));
+    }
+
+    void otherAppsXmlBesideAPhotoIsUnreadableAndNeverReplaced() {
+        // Well-formed XML that isn't XMP, such as another app's settings saved under the sidecar's name,
+        // and XMP that Exiv2 would decode only in part: import reports each unreadable and records no
+        // stamp, and write and overwrite refuse it, leaving it byte for byte as it was.
+        SidecarFixture f;
+        QVERIFY(f.start());
+        QList<QByteArray> others{
+            "<?xml version=\"1.0\"?><foo>bar</foo>",
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?><settings><preset name=\"x\">important</preset></settings>",
+            "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><settings>important</settings></x:xmpmeta>",
+        };
+        QStringList reasons(others.size(), QString("malformed"));
+        for (const auto &sidecar : unmergeableSidecars()) {
+            others << sidecar.bytes;
+            reasons << (sidecar.error.contains("merged safely") ? QString("cantMergeSafely") : QString("malformed"));
+        }
+        const auto name = [](int i, const QString &suffix) { return QString("IMG_%1.").arg(i + 1, 4, 10, QChar('0')) + suffix; };
+        QStringList paths;
+        for (int i = 0; i < others.size(); ++i) {
+            paths << f.photo(name(i, "png"));
+            QVERIFY(SidecarFixture::writeBytes(f.shoot(name(i, "xmp")), others[i]));
+        }
+        const auto before = folderSnapshot(f.shoot());
+        QVERIFY(f.importPaths(paths));
+        QCOMPARE(f.notes, QStringList{QString("unreadable %1 differing 0").arg(others.size())});
+        for (int i = 0; i < others.size(); ++i) {
+            const QString photo = name(i, "png");
+            QVERIFY2(f.shown(photo).value("sidecar").toString() == "unreadable", others[i].constData());
+            QCOMPARE(f.library.photo(f.row(photo)).metadata, PhotoMetadata{});
+            QCOMPARE(f.metadata.setField("title", "Photo Lab", f.key(photo)), QString());
+            QCOMPARE(f.metadata.writeSidecar(f.key(photo)), reasons[i]);
+            QCOMPARE(f.metadata.overwriteSidecar(f.key(photo)), reasons[i]);
+            // Even with its hash recorded, as if it had once been read.
+            f.library.photo(f.row(photo)).metadata.sidecarSha256 = sha256Of(f.shoot(name(i, "xmp")));
+            QCOMPARE(f.metadata.writeSidecar(f.key(photo)), reasons[i]);
+            QCOMPARE(f.metadata.overwriteSidecar(f.key(photo)), reasons[i]);
+            QCOMPARE(f.metadata.loadSidecar(f.key(photo)), QString("unreadable"));
+        }
+        QVERIFY(f.settle());
+        QCOMPARE(folderSnapshot(f.shoot()), before);
+        QVERIFY(stagedLeftovers(f.shoot()).isEmpty());
     }
 
     void metadataControllerReadsAMissingSourceOnceAndAgainForANewFingerprint() {
