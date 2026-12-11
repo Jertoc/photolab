@@ -974,6 +974,46 @@ private slots:
         }
     }
 
+    void writesKeepAnotherAppsSpellingsOfAKeyword() {
+        // Another app wrote "Sea" and "sea"; Photo Lab counts them as one keyword, "Sea".
+        QByteArray file;
+        {
+            QTemporaryDir dir;
+            QVERIFY(dir.isValid());
+            const QString path = dir.filePath("variants.xmp");
+            QCOMPARE(writeSidecar(path, {{"Xmp.dc.subject", "Sea"}, {"Xmp.dc.subject", "sea"},
+                                         {"Xmp.dc.subject", "Boat"}}),
+                     QString());
+            QFile in(path);
+            QVERIFY(in.open(QIODevice::ReadOnly));
+            file = in.readAll();
+        }
+        const auto keywordsAfter = [&](const QStringList &catalog) -> QStringList {
+            SidecarFields fields;
+            fields.keywords = catalog;
+            const auto merged = mergeSidecar(file, fields);
+            if (!merged.ok)
+                return {"error: " + merged.error};
+            QTemporaryDir dir;
+            QFile out(dir.filePath("out.xmp"));
+            if (!out.open(QIODevice::WriteOnly) || out.write(merged.bytes) != merged.bytes.size())
+                return {"unwritable"};
+            out.close();
+            return readSidecar(out.fileName()).keywords;
+        };
+        // Unchanged keywords keep both spellings; another keyword added or removed keeps them too.
+        QCOMPARE(keywordsAfter({"Sea", "Boat"}), (QStringList{"Sea", "sea", "Boat"}));
+        QCOMPARE(keywordsAfter({"Sea", "Boat", "Quay"}), (QStringList{"Sea", "sea", "Boat", "Quay"}));
+        QCOMPARE(keywordsAfter({"Sea"}), (QStringList{"Sea", "sea"}));
+        // The same keywords in another catalog spelling or order leave the file as it was.
+        QCOMPARE(keywordsAfter({"Boat", "sea"}), (QStringList{"Sea", "sea", "Boat"}));
+        QCOMPARE(keywordsAfter({"sea", "Quay"}), (QStringList{"sea", "Sea", "Quay"}));
+        // A spelling the file doesn't hold, as after a rename in Photo Lab, replaces every spelling.
+        QCOMPARE(keywordsAfter({"SEA", "Boat"}), (QStringList{"SEA", "Boat"}));
+        // Removing the keyword removes every spelling.
+        QCOMPARE(keywordsAfter({"Boat"}), QStringList{"Boat"});
+    }
+
     void removedKeywordsLeaveLightroomsHierarchy() {
         const QByteArray sidecar =
             "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">"

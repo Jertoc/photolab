@@ -1,6 +1,7 @@
 #include "sidecarwrite.h"
 
 #include <QCryptographicHash>
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -9,6 +10,7 @@
 
 #include <cerrno>
 #include <cstring>
+#include <optional>
 #include <utility>
 
 #include <fcntl.h>
@@ -45,6 +47,25 @@ void syncFolder(const QString &folder) {
     if (descriptor >= 0) {
         ::fsync(descriptor);
         ::close(descriptor);
+    }
+}
+
+constexpr auto stagePrefix = ".photolab-sidecar-";
+
+// Removes stage files an earlier write left in folder when it crashed or lost power before its
+// rename: only a regular file named exactly like one, the user's own, and untouched for an hour, so
+// a write still running in another Photo Lab is never disturbed.
+void removeStaleStages(const QString &folder) {
+    const QDir dir(folder);
+    const QString prefix = QString::fromLatin1(stagePrefix);
+    const qint64 cutoff = QDateTime::currentSecsSinceEpoch() - 3600;
+    const auto names = dir.entryList({prefix + QStringLiteral("??????")}, QDir::Files | QDir::Hidden | QDir::System);
+    for (const auto &name : names) {
+        const QByteArray path = QFile::encodeName(dir.filePath(name));
+        struct stat entry {};
+        if (::lstat(path.constData(), &entry) == 0 && S_ISREG(entry.st_mode) && entry.st_uid == ::geteuid() &&
+            entry.st_mtim.tv_sec < cutoff)
+            ::unlink(path.constData());
     }
 }
 
@@ -130,6 +151,7 @@ SidecarWrite writeSidecarFile(const QString &photoPath, const PhotoMetadata &met
     QByteArray existing;
     QString existingHash;
     mode_t mode = newFileMode();
+    std::optional<std::pair<uid_t, gid_t>> ownership;
     if (exists) {
         if (S_ISLNK(entry.st_mode))
             return finished(result, SidecarWrite::Refused, QStringLiteral("symlink"));
@@ -167,6 +189,7 @@ SidecarWrite writeSidecarFile(const QString &photoPath, const PhotoMetadata &met
         }
         existingHash = read.sha256;
         mode = entry.st_mode & 0777;
+        ownership = std::pair(entry.st_uid, entry.st_gid);
     }
 
     SidecarFields fields;
@@ -183,13 +206,20 @@ SidecarWrite writeSidecarFile(const QString &photoPath, const PhotoMetadata &met
         return finished(result, exists ? SidecarWrite::Refused : SidecarWrite::Failed,
                         exists ? QStringLiteral("malformed") : merged.error);
 
-    QTemporaryFile staged(QDir(folder).filePath(QStringLiteral(".photolab-sidecar-XXXXXX")));
+    removeStaleStages(folder);
+    QTemporaryFile staged(QDir(folder).filePath(QString::fromLatin1(stagePrefix) + QStringLiteral("XXXXXX")));
     if (!staged.open())
         return finished(result, SidecarWrite::Failed, staged.errorString());
     struct stat written {};
     // The replacement keeps the sidecar's permission bits, never setuid, setgid, or sticky; a new
     // sidecar gets the mode a new file normally gets.
     // Each step reports its own error, captured before anything else can change errno.
+    // A rename gives the sidecar the writer's owner and group. Keep the old file's where allowed: the
+    // owner only as root, the group when the user belongs to it. Otherwise the writer's stay, as
+    // any app's save does.
+    if (ownership && ::fchown(staged.handle(), ownership->first, ownership->second) != 0)
+        static_cast<void>(::fchown(staged.handle(), uid_t(-1), ownership->second));
+    // After fchown, which can clear setuid and setgid bits; fchmod sets the bits wanted.
     if (::fchmod(staged.handle(), mode) != 0)
         return finished(result, SidecarWrite::Failed, errorText(errno));
     if (staged.write(merged.bytes) != merged.bytes.size() || !staged.flush())
