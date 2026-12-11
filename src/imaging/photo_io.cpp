@@ -154,8 +154,21 @@ QImage withoutText(const QImage &image) {
     return clean;
 }
 
+// The image in sRGB, labelled with Qt's own sRGB profile. readPhoto leaves a source whose profile
+// already matches sRGB with that profile, bytes and text tags included, so a profile from the
+// source never reaches an export; every export carries the same profile.
+QImage withQtSrgb(QImage image) {
+    if (image.colorSpace().isValid() && image.colorSpace() != QColorSpace(QColorSpace::SRgb))
+        image.convertToColorSpace(QColorSpace::SRgb);
+    // setColorSpace ignores a color space that compares equal, as one matching sRGB does, so clear
+    // the profile first.
+    image.setColorSpace(QColorSpace());
+    image.setColorSpace(QColorSpace::SRgb);
+    return image;
+}
+
 bool encodePhoto(const QImage &source, QIODevice &device, const QString &suffix) {
-    const QImage image = withoutText(source);
+    const QImage image = withQtSrgb(withoutText(source));
     if (image.isNull())
         return false;
     QImageWriter writer(&device, suffix.toLatin1());
