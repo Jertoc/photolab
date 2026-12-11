@@ -373,13 +373,19 @@ void EditSession::exportPhoto(const QUrl &url, const ExportOptions &options) {
         emit statusChanged(3);
         return;
     }
+    // A DNG keeps the RAW data, so it can't take the choices that change pixels or add metadata.
+    const bool dng = isDngExport(path);
+    if (dng && !dngKeepsOptions(options)) {
+        emit statusChanged(18);
+        return;
+    }
     m_catalog.setBusy(true);
     const int index = m_library.selected();
     const QString source = m_library.photo(index).path;
     const Adjustments edits = m_library.photo(index).edits();
     // The metadata as it is now, so an edit made during the export doesn't change what it embeds.
     std::optional<PhotoMetadata> metadata;
-    if (options.includeMetadata || options.includeLocation)
+    if (!dng && (options.includeMetadata || options.includeLocation))
         metadata = m_library.photo(index).metadata;
     auto *watcher = new QFutureWatcher<ExportResult>(this);
     auto lock = std::make_shared<QEventLoopLocker>();
@@ -391,11 +397,12 @@ void EditSession::exportPhoto(const QUrl &url, const ExportOptions &options) {
         emit statusChanged(result == ExportResult::Written          ? 4
                            : result == ExportResult::MetadataFailed ? 14
                            : result == ExportResult::TooLarge       ? 17
+                           : result == ExportResult::NotBayerRaw    ? 19
                                                                     : 5);
         m_catalog.setBusy(false);
         emit changed();
     });
-    watcher->setFuture(QtConcurrent::run([source, path, edits, metadata, options,
+    watcher->setFuture(QtConcurrent::run([source, path, edits, metadata, options, dng,
                                          cached = m_library.photo(index).source,
                                          expectedSize = m_library.photo(index).size, id = m_library.photo(index).id,
                                          oriented = m_library.photo(index).pngExifOrientation,
@@ -404,6 +411,8 @@ void EditSession::exportPhoto(const QUrl &url, const ExportOptions &options) {
         sourceInfo.stat();
         if (!sourceMatches(catalog, id, readOfflinePreview(catalog, id), sourceInfo))
             return ExportResult::WriteFailed;
+        if (dng)
+            return writeRawDngExport(source, path, edits, expectedSize, true);
         const QImage image = readPhoto(source, oriented);
         if (image.size() != expectedSize || !sameFileVersion(sourceInfo, QFileInfo(source)))
             return ExportResult::WriteFailed;

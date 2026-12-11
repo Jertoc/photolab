@@ -62,10 +62,14 @@ const QString &help() {
 photolab catalog-version [--json]
 photolab --version [--json]
 
-OUTPUT must end in .jpg, .jpeg, .png, .tif, .tiff, .avif, or .jxl, or be a
-folder (see below). TIFF is 8-bit RGB, compressed losslessly. JPEG and TIFF
-flatten transparency onto white; PNG, AVIF, and JPEG XL keep it. Export refuses
-an existing OUTPUT unless --overwrite is given, and never replaces INPUT.
+OUTPUT must end in .jpg, .jpeg, .png, .tif, .tiff, .avif, .jxl, or .dng, or be
+a folder (see below). TIFF is 8-bit RGB, compressed losslessly. JPEG and TIFF
+flatten transparency onto white; PNG, AVIF, and JPEG XL keep it. A .dng OUTPUT
+keeps a Bayer camera RAW INPUT's sensor data: the rotation and crop are stored
+as its orientation and default crop, the other adjustments are recorded in its
+XMP but not applied, and it takes no metadata, --long-edge, --sharpen,
+--watermark, or --profile. Export refuses an existing OUTPUT unless --overwrite
+is given, and never replaces INPUT.
 Exposure is -3 to 3 EV, other adjustments are -100 to 100 (grain and glow are 0
 to 100).
 Rotation is 0, 90, 180, or 270 degrees.
@@ -437,14 +441,40 @@ int runCommand(QStringList args) {
         exportOptions.watermark.position = watermarkPosition.value_or(exportOptions.watermark.position);
         exportOptions.watermark.size = watermarkSize.value_or(exportOptions.watermark.size);
         exportOptions.watermark.opacity = watermarkOpacity.value_or(exportOptions.watermark.opacity);
+        // A DNG keeps the RAW data: nothing that renders pixels or adds metadata applies to it.
+        if (!folderOutput && isDngExport(output)) {
+            exportOptions.includeMetadata = embedMetadata;
+            exportOptions.includeLocation = embedLocation;
+            if (!dngKeepsOptions(exportOptions)) {
+                QStringList set;
+                if (embedMetadata || embedLocation)
+                    set << "metadata";
+                if (exportOptions.longEdge)
+                    set << "--long-edge";
+                if (exportOptions.sharpening)
+                    set << "--sharpen";
+                if (!exportOptions.watermark.text.isEmpty())
+                    set << "--watermark";
+                if (exportOptions.colorProfile)
+                    set << "--profile";
+                const QString named = set.size() > 1 ? set.mid(0, set.size() - 1).join(", ") + " or " + set.last()
+                                                     : set.first();
+                return fail(QString("A DNG keeps the camera RAW data, so it can't take %1. Leave %2 out%3.")
+                                .arg(named, set.size() > 1 ? "them" : "it",
+                                     presetName ? ", or use a preset without them" : ""),
+                            json);
+            }
+        }
     }
+    const bool dngOutput = exporting && !folderOutput && isDngExport(output);
     const QImage source = readPhoto(input);
     if (source.isNull())
         return fail("Could not open the input photo.", json);
     const QRect bounds(QPoint(), rotatedSize(source.size(), edits.rotation));
     if (!edits.crop.isEmpty() && !bounds.contains(edits.crop))
         return fail("Crop exceeds the photo bounds.", json);
-    const QImage result = exporting ? developPhoto(source, edits) : source;
+    // A DNG is written from INPUT's RAW data, so nothing is developed for it.
+    const QImage result = exporting && !dngOutput ? developPhoto(source, edits) : source;
     if (exporting) {
         // Without the flags the output holds no metadata, as export always wrote it.
         std::optional<ExportMetadata> metadata;
@@ -512,7 +542,12 @@ int runCommand(QStringList args) {
                                          *record, embedLocation);
         }
         QSize size;
-        ExportResult written = writeExport(result, output, overwrite, metadata, exportOptions, &size);
+        ExportResult written = dngOutput ? writeRawDngExport(input, output, edits, source.size(), overwrite, &size)
+                                         : writeExport(result, output, overwrite, metadata, exportOptions, &size);
+        if (written == ExportResult::NotBayerRaw)
+            return fail("Only a camera RAW photo from a Bayer sensor can be exported as DNG. Choose JPEG, PNG, TIFF, "
+                        "AVIF, or JPEG XL.",
+                        json);
         // A file that took the chosen name during the export isn't replaced; take the next free one.
         for (int retry = 0; folderOutput && !overwrite && written == ExportResult::WriteFailed && retry < 10 &&
                             QFileInfo(output).exists();
@@ -546,7 +581,9 @@ int runCommand(QStringList args) {
             const QFileInfo destination(output);
             if (!overwrite && (destination.exists() || destination.isSymLink()))
                 return fail("The destination already exists. Choose a new filename or pass --overwrite.", json);
-            return fail("Export failed. Choose a writable JPEG, PNG, TIFF, AVIF, or JPEG XL destination.", json);
+            return fail(dngOutput ? "Export failed. Choose a writable DNG destination."
+                                  : "Export failed. Choose a writable JPEG, PNG, TIFF, AVIF, or JPEG XL destination.",
+                        json);
         }
         QJsonObject exported{{"path", output}, {"width", size.width()}, {"height", size.height()}};
         if (!warning.isEmpty()) {

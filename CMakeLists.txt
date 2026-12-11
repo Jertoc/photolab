@@ -15,6 +15,8 @@ pkg_check_modules(LibRaw REQUIRED IMPORTED_TARGET libraw)
 pkg_check_modules(LibAvif REQUIRED IMPORTED_TARGET libavif>=1.3)
 pkg_check_modules(LibJxl REQUIRED IMPORTED_TARGET libjxl>=0.10 libjxl_threads>=0.10)
 pkg_check_modules(Exiv2 REQUIRED IMPORTED_TARGET exiv2>=0.28)
+# DNG export writes the RAW data with libtiff (issue #131); tests also decode TIFF exports with it.
+pkg_check_modules(LibTiff REQUIRED IMPORTED_TARGET libtiff-4)
 
 add_compile_options(-Wall -Wextra)
 
@@ -22,9 +24,11 @@ add_library(photolab_imaging STATIC
   src/imaging/watermark.cpp
   src/imaging/develop.cpp
   src/imaging/effects.cpp
-  src/imaging/photo_io.cpp)
+  src/imaging/photo_io.cpp
+  src/imaging/rawdng.cpp)
 target_include_directories(photolab_imaging PUBLIC src)
-target_link_libraries(photolab_imaging PUBLIC Qt6::Gui PRIVATE PkgConfig::LibRaw PkgConfig::LibAvif PkgConfig::LibJxl)
+target_link_libraries(photolab_imaging PUBLIC Qt6::Gui
+  PRIVATE PkgConfig::LibRaw PkgConfig::LibAvif PkgConfig::LibJxl PkgConfig::LibTiff)
 
 # Exiv2 stays private: the metadata interface uses Qt types only.
 add_library(photolab_metadata STATIC src/metadata/metadata.cpp)
@@ -86,11 +90,9 @@ enable_testing()
 add_library(photolab_metadata_fixtures STATIC tests/metadata_fixtures.cpp)
 target_include_directories(photolab_metadata_fixtures PUBLIC tests)
 target_link_libraries(photolab_metadata_fixtures PUBLIC photolab_metadata Qt6::Core PRIVATE Qt6::Gui PkgConfig::Exiv2)
-# Tests decode TIFF exports with libtiff, a second decoder beside Qt's plugin (issue #10).
-pkg_check_modules(LibTiff REQUIRED IMPORTED_TARGET libtiff-4)
 add_library(photolab_test_support OBJECT tests/test_helpers.cpp src/resources.qrc)
 target_link_libraries(photolab_test_support PUBLIC photolab_editor photolab_platform Qt6::QuickControls2 Qt6::Sql Qt6::Test
-                      PkgConfig::LibTiff PkgConfig::LibAvif PkgConfig::LibJxl)
+                      PkgConfig::LibTiff PkgConfig::LibAvif PkgConfig::LibJxl PkgConfig::LibRaw)
 foreach(area imaging catalog editor backend_signal cli ui)
   set(name photolab_${area}_tests)
   add_executable(${name} tests/${area}_tests.cpp)

@@ -314,5 +314,7 @@
   "Watermark opacity, percent": "Watermark opacity, percent",
   "Color profile": "Color profile",
   "sRGB suits screens and the web. Choose another only when a printer or client asks for it; it adds no colors.": "sRGB suits screens and the web. Choose another only when a printer or client asks for it; it adds no colors.",
-  "Export failed: AVIF holds at most 32768 pixels a side and 268 megapixels. Limit the longest side or choose another format.": "Export failed: AVIF holds at most 32768 pixels a side and 268 megapixels. Limit the longest side or choose another format."
+  "Export failed: AVIF holds at most 32768 pixels a side and 268 megapixels. Limit the longest side or choose another format.": "Export failed: AVIF holds at most 32768 pixels a side and 268 megapixels. Limit the longest side or choose another format.",
+  "A DNG keeps the camera RAW data, so it can't include metadata, limit the longest side, sharpen, add a watermark, or convert the color profile. Turn those off to export a DNG.": "A DNG keeps the camera RAW data, so it can't include metadata, limit the longest side, sharpen, add a watermark, or convert the color profile. Turn those off to export a DNG.",
+  "Only a camera RAW photo from a Bayer sensor can be exported as DNG. Choose JPEG, PNG, TIFF, AVIF, or JPEG XL.": "Only a camera RAW photo from a Bayer sensor can be exported as DNG. Choose JPEG, PNG, TIFF, AVIF, or JPEG XL."
 }

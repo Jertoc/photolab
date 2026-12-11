@@ -49,7 +49,20 @@ ExportMetadata exportMetadataFor(const PhotoMetadata &edited, const std::optiona
                                  bool includeLocation);
 
 // TooLarge: the image is larger than the format holds (AVIF, see fitsExportFormat); nothing is written.
-enum class ExportResult { Written, WriteFailed, MetadataFailed, TooLarge };
+// NotBayerRaw: a DNG export of a photo that isn't a Bayer camera RAW (see rawdng.h).
+enum class ExportResult { Written, WriteFailed, MetadataFailed, TooLarge, NotBayerRaw };
+
+// Whether path names a DNG, which export writes from the original's RAW data (issue #131), not from the
+// rendered image.
+bool isDngExport(const QString &path);
+// Whether a DNG export can honor options: it renders no pixels and adds no metadata, so a long edge,
+// sharpening, a watermark, a color profile other than sRGB, and the metadata choices are refused.
+// The quality is ignored, as a PNG ignores it.
+bool dngKeepsOptions(const ExportOptions &options);
+// Writes source's RAW data to path as a DNG with edits' rotation and crop (see writeRawDng), where
+// photoSize is the photo's size as read. On success *written, when given, is the size a reader shows.
+ExportResult writeRawDngExport(const QString &source, const QString &path, const Adjustments &edits,
+                               QSize photoSize, bool replace, QSize *written = nullptr);
 
 // Writes image to path as writePhoto does, scaled to options.longEdge and at options.quality (whose
 // isValid the caller has checked; the metadata choices are in metadata). With metadata, the image is

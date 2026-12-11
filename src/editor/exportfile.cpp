@@ -1,6 +1,9 @@
 #include "exportfile.h"
 
 #include "imaging/photo_io.h"
+#include "imaging/rawdng.h"
+
+#include <QFileInfo>
 
 ExportMetadata exportMetadataFor(const PhotoMetadata &edited, const std::optional<SourceMetadataRecord> &source,
                                  bool includeLocation) {
@@ -64,4 +67,30 @@ ExportResult writeExport(const QImage &rendered, const QString &path, bool repla
     if (!embedded.ok)
         return ExportResult::MetadataFailed;
     return writePhotoBytes(embedded.bytes, path, replace) ? ExportResult::Written : ExportResult::WriteFailed;
+}
+
+bool isDngExport(const QString &path) {
+    return QFileInfo(path).suffix().compare("dng", Qt::CaseInsensitive) == 0;
+}
+
+bool dngKeepsOptions(const ExportOptions &options) {
+    return options.longEdge == 0 && options.sharpening == 0 && options.watermark.text.isEmpty() &&
+           options.colorProfile == 0 && !options.includeMetadata && !options.includeLocation;
+}
+
+ExportResult writeRawDngExport(const QString &source, const QString &path, const Adjustments &edits,
+                               QSize photoSize, bool replace, QSize *written) {
+    const RawDngResult result = writeRawDng(source, path, edits, photoSize, replace);
+    switch (result.status) {
+    case RawDngStatus::Written:
+        if (written)
+            *written = result.size;
+        return ExportResult::Written;
+    case RawDngStatus::NotRaw:
+    case RawDngStatus::NotBayer:
+        return ExportResult::NotBayerRaw;
+    case RawDngStatus::Failed:
+        break;
+    }
+    return ExportResult::WriteFailed;
 }

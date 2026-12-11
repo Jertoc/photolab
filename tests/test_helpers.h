@@ -3,6 +3,8 @@
 // Helpers shared by the test executables.
 
 #include <QByteArray>
+#include <QRectF>
+#include <array>
 #include <QImage>
 #include <QJsonObject>
 #include <QMap>
@@ -87,6 +89,38 @@ struct ModernRead {
 };
 ModernRead readAvifWithLibavif(const QString &path);
 ModernRead readJxlWithLibjxl(const QString &path);
+// A synthetic camera DNG to stand in for a RAW original: a 2 x 2 Bayer mosaic (pattern of CFA
+// colors 0 red, 1 green, 2 blue, row by row), or, when linear, three samples a pixel (no mosaic).
+// Each sample is black + (x * 37 + y * 91) % 4000; white is 4095.
+struct SyntheticDng {
+    int width = 64;
+    int height = 48;
+    quint16 orientation = 1;
+    std::array<quint8, 4> pattern{0, 1, 1, 2};
+    // One level, or a level per position of the pattern when they differ.
+    std::array<float, 4> black{64, 64, 64, 64};
+    bool linear = false;
+};
+bool writeSyntheticDng(const QString &path, const SyntheticDng &dng = {});
+// A DNG as LibRaw unpacks it and libtiff reads its tags.
+struct DngRead {
+    bool ok = false;
+    QSize visible;               // LibRaw's width and height, before its flip
+    int flip = 0;                // LibRaw's flip
+    int colors = 0;
+    unsigned filters = 0;
+    QString pattern;             // COLOR() of the first 2 x 2, e.g. "0112"
+    std::array<int, 4> black{};  // The effective black per position of that 2 x 2
+    unsigned maximum = 0;
+    std::array<float, 3> camMul{};
+    std::array<float, 9> matrix{};  // XYZ to camera, as cam_xyz
+    QList<quint16> visibleSamples;  // Row by row over the visible area
+    quint16 orientation = 0;
+    QRectF defaultCrop;             // From DefaultCropOrigin and DefaultCropSize
+    QByteArray xmp;
+    QString software;
+};
+DngRead readDng(const QString &path);
 int lines(const QString &path);
 QQuickItem *item(QQuickItem *from, const QString &name);
 QString fakeHyprctl(const QString &directory);
