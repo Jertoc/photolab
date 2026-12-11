@@ -33,8 +33,9 @@ QMap<QString, QString> embeddedMetadata(const QString &path);
 
 // Writes a small JPEG or PNG (by path's suffix) carrying private metadata an export must never copy:
 // text chunks (PNG) or a comment (JPEG) with "Ann Source" and "Secret place", completeMetadata()'s
-// EXIF with GPS, and XMP with a GPS position ("33,52.8S"), photoshop:City "Sydney",
-// Iptc4xmpCore:Location "Harbour Bridge", tiff:Orientation 6, and IPTC City "Sydney". Returns an empty string on success.
+// EXIF with GPS, XMP with a GPS position ("33,52.8S"), photoshop:City "Sydney",
+// Iptc4xmpCore:Location "Harbour Bridge", and tiff:Orientation 6, and IPTC City "Sydney".
+// Returns an empty string on success.
 QString writePrivatePhoto(const QString &path);
 
 // What an exported file holds beyond written, the EXIF and XMP keys Photo Lab wrote: any of

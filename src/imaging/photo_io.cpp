@@ -160,6 +160,10 @@ QImage withoutText(const QImage &image) {
 QImage withQtSrgb(QImage image) {
     if (image.colorSpace().isValid() && image.colorSpace() != QColorSpace(QColorSpace::SRgb))
         image.convertToColorSpace(QColorSpace::SRgb);
+    // Already Qt's profile, as after developPhoto: relabelling would copy the pixels for nothing.
+    static const QByteArray qtSrgb = QColorSpace(QColorSpace::SRgb).iccProfile();
+    if (image.colorSpace().iccProfile() == qtSrgb)
+        return image;
     // setColorSpace ignores a color space that compares equal, as one matching sRGB does, so clear
     // the profile first.
     image.setColorSpace(QColorSpace());
