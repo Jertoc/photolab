@@ -391,7 +391,8 @@ const QString &metaNamespace() {
 //   rdf:RDF and only whitespace and comments besides, or rdf:RDF itself.
 // - Every element and attribute in the RDF namespace is written with the prefix "rdf".
 // - No processing instruction appears inside the document element.
-// What rdf:RDF holds is checked by keepsEveryValue once Exiv2 has decoded it.
+// What rdf:RDF holds, and attributes and processing instructions Exiv2 would drop, are checked by
+// the loss guard (RdfWalker) once Exiv2 has decoded the file.
 bool isXmpDocument(const QByteArray &bytes) {
     QXmlStreamReader xml(bytes);
     bool metaRoot = false;
@@ -478,11 +479,27 @@ class RdfWalker {
 public:
     explicit RdfWalker(const QByteArray &bytes) : m_xml(bytes) {}
 
+    // Outside rdf:RDF, what Exiv2 would drop is unsupported: a processing instruction other than
+    // xpacket, and any attribute on x:xmpmeta but x:xmptk and x:xaptk, or on rdf:RDF.
+    // (Namespace declarations aren't attributes here.)
     RdfStatements walk() {
         while (!m_xml.atEnd() && m_result.supported) {
-            if (m_xml.readNext() == QXmlStreamReader::StartElement) {
-                if (isRdf(QLatin1String("RDF")))
+            const auto token = m_xml.readNext();
+            if (token == QXmlStreamReader::ProcessingInstruction) {
+                if (m_xml.processingInstructionTarget() != QLatin1String("xpacket"))
+                    unsupported();
+            } else if (token == QXmlStreamReader::StartElement) {
+                if (isRdf(QLatin1String("RDF"))) {
+                    if (!m_xml.attributes().isEmpty())
+                        unsupported();
                     rdf();
+                } else {
+                    for (const auto &attribute : m_xml.attributes()) {
+                        if (attribute.namespaceUri() != metaNamespace() ||
+                            (attribute.name() != QLatin1String("xmptk") && attribute.name() != QLatin1String("xaptk")))
+                            unsupported();
+                    }
+                }
             }
         }
         if (m_xml.hasError())
@@ -541,8 +558,8 @@ private:
         bool any = false;
         for (const auto &attribute : attributes) {
             if (attribute.namespaceUri() == rdfNamespace()) {
-                // rdf:about and rdf:ID name the subject; nothing else is supported here.
-                if (attribute.name() != QLatin1String("about") && attribute.name() != QLatin1String("ID"))
+                // rdf:about names the subject; nothing else is supported here. Exiv2 drops rdf:ID.
+                if (attribute.name() != QLatin1String("about"))
                     unsupported();
                 continue;
             }
@@ -587,7 +604,7 @@ private:
             if (attribute.namespaceUri() == rdfNamespace()) {
                 if (attribute.name() == QLatin1String("parseType") && attribute.value() == QLatin1String("Resource"))
                     resource = true;
-                else if (attribute.name() != QLatin1String("ID"))
+                else
                     unsupported();
             } else if (attribute.namespaceUri() == QLatin1String("http://www.w3.org/XML/1998/namespace")) {
                 if (attribute.name() == QLatin1String("lang"))
@@ -614,7 +631,12 @@ private:
                 else if (isRdf(QLatin1String("Description")))
                     node(inner);
                 else if (isRdf(QLatin1String("Bag")) || isRdf(QLatin1String("Seq")) || isRdf(QLatin1String("Alt")))
+                {
+                    // Exiv2 drops any attribute of the array element itself.
+                    if (!m_xml.attributes().isEmpty())
+                        unsupported();
                     array(inner, m_xml.name().toString());
+                }
                 else
                     unsupported();
                 break;
