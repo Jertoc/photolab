@@ -117,7 +117,9 @@ public:
     QUrl suggestedExport() const { return m_edit.suggestedExport(); }
     void setPicker(FilePicker *picker);
     Q_INVOKABLE void openPicker();
-    Q_INVOKABLE void exportCurrent();
+    // Export embeds the photo's metadata unless includeMetadata is false, and its GPS position only
+    // with includeLocation, which implies the metadata.
+    Q_INVOKABLE void exportCurrent(bool includeMetadata = true, bool includeLocation = false);
     Q_INVOKABLE void chooseCatalogBackupDestination();
     Q_INVOKABLE void chooseCatalogBackupSource();
     Q_INVOKABLE void createCatalogBackup(const QUrl &url);
@@ -129,7 +131,7 @@ public:
     Q_INVOKABLE void scanImportFolder(const QUrl &url);
     Q_INVOKABLE void chooseImportDestination();
     Q_INVOKABLE void cancelCopyImport();
-    Q_INVOKABLE void exportPhoto(const QUrl &url);
+    Q_INVOKABLE void exportPhoto(const QUrl &url, bool includeMetadata = true, bool includeLocation = false);
     Q_INVOKABLE void select(int index);
     Q_INVOKABLE QVariantMap photoCulling(int row) const;
     QVariantList albums() const;

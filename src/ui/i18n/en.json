@@ -247,5 +247,11 @@
   "Not written: the sidecar holds content Photo Lab can't keep safely.": "Not written: the sidecar holds content Photo Lab can't keep safely.",
   "Not written: the sidecar is larger than 8 MiB.": "Not written: the sidecar is larger than 8 MiB.",
   "The sidecar couldn't be written.": "The sidecar couldn't be written.",
-  "Not written: the sidecar is read-only.": "Not written: the sidecar is read-only."
+  "Not written: the sidecar is read-only.": "Not written: the sidecar is read-only.",
+  "Choose destination": "Choose destination",
+  "Include metadata": "Include metadata",
+  "Title, caption, creator, copyright, keywords, and capture time": "Title, caption, creator, copyright, keywords, and capture time",
+  "Include location": "Include location",
+  "The GPS position where the photo was taken": "The GPS position where the photo was taken",
+  "Export failed: the metadata couldn't be added. Export again without metadata.": "Export failed: the metadata couldn't be added. Export again without metadata."
 }

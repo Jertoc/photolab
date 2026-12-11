@@ -1,5 +1,6 @@
 #include "photo_io.h"
 
+#include <QBuffer>
 #include <QColorSpace>
 #include <QDir>
 #include <QFile>
@@ -11,6 +12,9 @@
 #include <QTemporaryFile>
 #include <avif/avif.h>
 #include <libraw/libraw.h>
+#include <algorithm>
+#include <cstring>
+#include <functional>
 #include <memory>
 #include <cerrno>
 #include <fcntl.h>
@@ -129,7 +133,31 @@ QImage flattenOntoWhite(const QImage &image) {
     return flat;
 }
 
-bool encodePhoto(const QImage &image, QIODevice &device, const QString &suffix) {
+// The image without its text: Qt's readers keep a source's text chunks (a PNG's tEXt, zTXt, and
+// iTXt, its XMP included) and comments as QImage text, and its writers emit them again, as PNG chunks
+// or a JPEG comment. An export never carries the source's metadata, so the pixels, color space, and
+// density are copied into an image that has none.
+QImage withoutText(const QImage &image) {
+    if (image.textKeys().isEmpty())
+        return image;
+    QImage clean(image.size(), image.format());
+    if (clean.isNull())
+        return clean;
+    clean.setColorTable(image.colorTable());
+    clean.setColorSpace(image.colorSpace());
+    clean.setDotsPerMeterX(image.dotsPerMeterX());
+    clean.setDotsPerMeterY(image.dotsPerMeterY());
+    clean.setDevicePixelRatio(image.devicePixelRatio());
+    const qsizetype length = std::min(clean.bytesPerLine(), image.bytesPerLine());
+    for (int y = 0; y < image.height(); ++y)
+        std::memcpy(clean.scanLine(y), image.constScanLine(y), size_t(length));
+    return clean;
+}
+
+bool encodePhoto(const QImage &source, QIODevice &device, const QString &suffix) {
+    const QImage image = withoutText(source);
+    if (image.isNull())
+        return false;
     QImageWriter writer(&device, suffix.toLatin1());
     if (suffix == "png")
         return writer.write(image);
@@ -137,12 +165,15 @@ bool encodePhoto(const QImage &image, QIODevice &device, const QString &suffix) 
     return writer.write(image.hasAlphaChannel() ? flattenOntoWhite(image) : image);
 }
 
-bool writeNewPhoto(const QImage &image, const QString &path, const QString &suffix) {
+// Writes the file's content to device: an image to encode, or bytes already encoded.
+using WriteContent = std::function<bool(QIODevice &)>;
+
+bool writeNewPhoto(const WriteContent &write, const QString &path) {
     QTemporaryFile staged(QFileInfo(path).absoluteDir().filePath(".photolab-export-XXXXXX"));
     if (!staged.open())
         return false;
     // Give the export the permissions a newly created file gets, not the temporary file's owner-only mode.
-    if (::fchmod(staged.handle(), newFileMode()) != 0 || !encodePhoto(image, staged, suffix) || !staged.flush() ||
+    if (::fchmod(staged.handle(), newFileMode()) != 0 || !write(staged) || !staged.flush() ||
         ::fsync(staged.handle()) != 0)
         return false;
     // Publish without replacing anything at the destination, even if it appeared during the write.
@@ -264,17 +295,45 @@ bool publishWithoutReplacing(const QByteArray &stagedPath, const QByteArray &tar
     return photo_io_detail::publishWithoutReplacing(stagedPath, target, error, photo_io_detail::PublishStep::Rename);
 }
 
-bool writePhoto(const QImage &image, const QString &path, bool replace) {
+namespace {
+QString exportSuffix(const QString &path) {
     const QString suffix = QFileInfo(path).suffix().toLower();
-    if (image.isNull() || (suffix != "jpg" && suffix != "jpeg" && suffix != "png"))
-        return false;
+    return suffix == "jpg" || suffix == "jpeg" || suffix == "png" ? suffix : QString();
+}
+
+bool writeExportFile(const WriteContent &write, const QString &path, bool replace) {
     if (!replace)
-        return writeNewPhoto(image, path, suffix);
+        return writeNewPhoto(write, path);
     QSaveFile file(path);
     file.setDirectWriteFallback(false);
     if (!file.open(QIODevice::WriteOnly))
         return false;
-    return encodePhoto(image, file, suffix) && file.commit();
+    return write(file) && file.commit();
+}
+}
+
+bool writePhoto(const QImage &image, const QString &path, bool replace) {
+    const QString suffix = exportSuffix(path);
+    if (image.isNull() || suffix.isEmpty())
+        return false;
+    return writeExportFile([&](QIODevice &device) { return encodePhoto(image, device, suffix); }, path, replace);
+}
+
+QByteArray encodePhotoBytes(const QImage &image, const QString &path) {
+    const QString suffix = exportSuffix(path);
+    if (image.isNull() || suffix.isEmpty())
+        return {};
+    QByteArray bytes;
+    QBuffer buffer(&bytes);
+    if (!buffer.open(QIODevice::WriteOnly) || !encodePhoto(image, buffer, suffix))
+        return {};
+    return bytes;
+}
+
+bool writePhotoBytes(const QByteArray &bytes, const QString &path, bool replace) {
+    if (bytes.isEmpty() || exportSuffix(path).isEmpty())
+        return false;
+    return writeExportFile([&](QIODevice &device) { return device.write(bytes) == bytes.size(); }, path, replace);
 }
 
 mode_t newFileMode() {

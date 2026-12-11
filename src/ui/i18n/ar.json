@@ -247,5 +247,11 @@
   "Not written: the sidecar holds content Photo Lab can't keep safely.": "لم تتم الكتابة: يحتوي الملف الجانبي على محتوى لا يستطيع Photo Lab الاحتفاظ به بأمان.",
   "Not written: the sidecar is larger than 8 MiB.": "لم يُكتب: الملف الجانبي أكبر من 8 ميبيبايت.",
   "The sidecar couldn't be written.": "تعذرت كتابة الملف الجانبي.",
-  "Not written: the sidecar is read-only.": "لم يُكتب: الملف الجانبي للقراءة فقط."
+  "Not written: the sidecar is read-only.": "لم يُكتب: الملف الجانبي للقراءة فقط.",
+  "Choose destination": "اختر الوجهة",
+  "Include metadata": "تضمين البيانات الوصفية",
+  "Title, caption, creator, copyright, keywords, and capture time": "العنوان والتعليق والمنشئ وحقوق النشر والكلمات المفتاحية ووقت الالتقاط",
+  "Include location": "تضمين الموقع",
+  "The GPS position where the photo was taken": "موقع GPS الذي التُقطت فيه الصورة",
+  "Export failed: the metadata couldn't be added. Export again without metadata.": "فشل التصدير: تعذّرت إضافة البيانات الوصفية. صدِّر مرة أخرى دون البيانات الوصفية."
 }

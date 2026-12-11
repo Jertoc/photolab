@@ -280,12 +280,12 @@ void Backend::setComparePaths(const QStringList &paths) {
     m_edit.setComparePaths(paths);
 }
 
-void Backend::exportPhoto(const QUrl &url) {
-    m_edit.exportPhoto(url);
+void Backend::exportPhoto(const QUrl &url, bool includeMetadata, bool includeLocation) {
+    m_edit.exportPhoto(url, {includeMetadata || includeLocation, includeLocation});
 }
 
-void Backend::exportCurrent() {
-    m_edit.exportCurrent();
+void Backend::exportCurrent(bool includeMetadata, bool includeLocation) {
+    m_edit.exportCurrent({includeMetadata || includeLocation, includeLocation});
 }
 
 void Backend::adjust(int control, int value) {
