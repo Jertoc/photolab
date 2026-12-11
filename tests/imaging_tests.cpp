@@ -305,7 +305,9 @@ private slots:
         const QImage flat(jpeg);
         QVERIFY(!flat.isNull());
         QVERIFY(!flat.hasAlphaChannel());
-        QCOMPARE(flat.colorSpace(), QColorSpace(QColorSpace::DisplayP3));
+        // Every export is converted to sRGB and carries Qt's own sRGB profile.
+        QCOMPARE(flat.colorSpace(), QColorSpace(QColorSpace::SRgb));
+        QCOMPARE(flat.colorSpace().iccProfile(), QColorSpace(QColorSpace::SRgb).iccProfile());
         const QColor transparent = flat.pixelColor(12, 8);
         QVERIFY2(transparent.red() > 240 && transparent.green() > 240 && transparent.blue() > 240,
                  qPrintable(transparent.name()));
@@ -318,6 +320,48 @@ private slots:
         QVERIFY(kept.hasAlphaChannel());
         QCOMPARE(qAlpha(kept.pixel(12, 8)), 0);
         QCOMPARE(qAlpha(kept.pixel(0, 8)), 255);
+    }
+
+    void exportsCarryQtsSrgbProfileNotTheSources() {
+        // A source profile that matches sRGB, with text of its own in the description tag.
+        QColorSpace crafted(QColorSpace::SRgb);
+        crafted.setDescription("Crafted profile text");
+        // The description is stored as ASCII or, in an ICC v4 mluc tag, as UTF-16BE.
+        const auto holdsMarker = [](const QByteArray &bytes) {
+            QByteArray utf16;
+            for (const char c : QByteArray("Crafted"))
+                utf16.append('\0').append(c);
+            return bytes.contains("Crafted") || bytes.contains(utf16);
+        };
+        QVERIFY(holdsMarker(crafted.iccProfile()));
+        QCOMPARE(crafted, QColorSpace(QColorSpace::SRgb));
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        for (const QString suffix : {"jpg", "png"}) {
+            QImage pixels(16, 12, QImage::Format_RGB32);
+            pixels.fill(QColor(90, 140, 200));
+            pixels.setColorSpace(QColorSpace::fromIccProfile(crafted.iccProfile()));
+            const QString source = dir.filePath("crafted." + suffix);
+            QVERIFY(pixels.save(source));
+            QCOMPARE(QImage(source).colorSpace().iccProfile(), crafted.iccProfile());
+            // readPhoto keeps a profile that already matches sRGB; the export must not.
+            QVERIFY(holdsMarker(readPhoto(source).colorSpace().iccProfile()));
+
+            const QString out = dir.filePath("out." + suffix);
+            QVERIFY(writePhoto(readPhoto(source), out, false));
+            const QImage exported(out);
+            QVERIFY(!exported.isNull());
+            QCOMPARE(exported.colorSpace().iccProfile(), QColorSpace(QColorSpace::SRgb).iccProfile());
+            QFile file(out);
+            QVERIFY(file.open(QIODevice::ReadOnly));
+            const QByteArray bytes = file.readAll();
+            QVERIFY(!holdsMarker(bytes));
+            // The pixels are unchanged by the relabelling.
+            const QColor color = exported.pixelColor(8, 6);
+            QVERIFY2(std::abs(color.red() - 90) <= 3 && std::abs(color.green() - 140) <= 3 &&
+                         std::abs(color.blue() - 200) <= 3,
+                     qPrintable(color.name()));
+        }
     }
 
     void importsAvifWithOrientationAndAlpha() {
