@@ -79,6 +79,9 @@ struct CatalogPhoto {
     // the catalog has rows for the photo.
     std::optional<PhotoMetadata> metadata = std::nullopt;
     std::optional<SourceMetadataRecord> source = std::nullopt;
+    // Whether its original decodes with a PNG's eXIf orientation applied (see readPhoto). Set for
+    // photos imported since Photo Lab applies it; stored in the recipe.
+    bool pngExifOrientation = false;
 };
 
 inline const QString QuickCollectionId = QStringLiteral("quick-collection");

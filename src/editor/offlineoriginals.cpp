@@ -129,10 +129,11 @@ void OfflineOriginals::loadSelectedPreview() {
         m_thumbnails.loadNext();
     });
     watcher->setFuture(QtConcurrent::run([path = photo.path, expectedSize = photo.size,
+                                         oriented = photo.pngExifOrientation,
                                          id = photo.id, catalog = m_catalog.path()] {
         QFileInfo source(path);
         source.stat();
-        const QImage image = readPhoto(path);
+        const QImage image = readPhoto(path, oriented);
         const auto cached = readOfflinePreview(catalog, id);
         const bool matches = sourceMatches(catalog, id, cached, source);
         previewChecked();
@@ -210,7 +211,7 @@ void OfflineOriginals::acceptChangedSource() {
         // Verify again: the file may have changed since the offline check.
         QFileInfo source(photo.path);
         source.stat();
-        const QImage image = readPhoto(photo.path);
+        const QImage image = readPhoto(photo.path, photo.pngExifOrientation);
         if (image.isNull() || image.size() != photo.size)
             return Accepted{tr("The changed file could not be read or no longer matches this photo's size."), {}, {}, false};
         const auto fingerprint = fingerprintFile(source, [] { return false; });
@@ -291,7 +292,7 @@ void OfflineOriginals::relinkOriginal(const QUrl &url) {
         // A match records the new file's stamp, so it opens without another hash once relinked.
         if (!sourceMatches(catalog, photo.id, expected, source))
             return Relink{tr("This file does not match the original."), {}};
-        const QImage image = readPhoto(target);
+        const QImage image = readPhoto(target, photo.pngExifOrientation);
         if (image.size() != photo.size || !sameFileVersion(source, QFileInfo(target)))
             return Relink{tr("The replacement could not be read or changed during verification."), {}};
         return Relink{relinkCatalogPhoto(catalog, photo.id, photo.path, target),

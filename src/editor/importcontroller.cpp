@@ -205,6 +205,7 @@ void ImportController::start(const QList<QUrl> &urls, const QString &destination
             const QString folder = QFileInfo(photo.path).dir().absolutePath();
             if (m_catalog.locked()) {
                 CatalogPhoto record{photo.id, photo.path, photo.size, photo.edits(), folder, photo.culling};
+                record.pngExifOrientation = photo.pngExifOrientation;
                 record.source = photo.source;
                 // Only a sidecar that was read seeds metadata; otherwise the new photo has none.
                 if (photo.sidecarState == PhotoLibrary::SidecarRead)
@@ -329,6 +330,8 @@ void ImportController::start(const QList<QUrl> &urls, const QString &destination
             PhotoLibrary::Photo photo;
             photo.path = accepted;
             photo.size = image.size();
+            // readPhoto applied any PNG eXIf orientation, as it will for this photo from now on.
+            photo.pngExifOrientation = true;
             // The file's own metadata is cached with the photo, so it shows while offline too.
             photo.source = readSourceRecord(accepted);
             // The sidecar beside the chosen file, only read. A copy's sidecar stays beside the

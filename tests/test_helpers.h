@@ -44,6 +44,11 @@ public:
 };
 
 bool write(const QString &path, const QByteArray &contents);
+// A TIFF structure as a PNG eXIf chunk holds it: IFD0 with one Orientation entry (SHORT, one value),
+// little-endian ("II") or big-endian ("MM"). type and count change the entry, for malformed cases.
+QByteArray exifOrientation(int orientation, bool littleEndian = false, int type = 3, int count = 1);
+// image saved as PNG at path, with an eXIf chunk holding tiff after IHDR, or before IEND when late.
+bool writePngWithExif(const QImage &image, const QString &path, const QByteArray &tiff, bool late = false);
 int lines(const QString &path);
 QQuickItem *item(QQuickItem *from, const QString &name);
 QString fakeHyprctl(const QString &directory);

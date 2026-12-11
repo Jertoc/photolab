@@ -235,6 +235,12 @@ QList<UnmergeableSidecar> unmergeableSidecars() {
         // The legacy adobe-xap-filters instruction is allowed only before the root, where old Adobe
         // apps and Photo Mechanic put it.
         {meta + block + "</x:xmpmeta><?adobe-xap-filters esc=\"CRLF\"?>", lossy},
+        // Before the root, only its line-end escapes: any other content is a filter Photo Lab
+        // doesn't know.
+        {"<?adobe-xap-filters esc=\"CRLF\" strip=\"yes\"?>" + meta + block + "</x:xmpmeta>", lossy},
+        {"<?adobe-xap-filters esc=\"TAB\"?>" + meta + block + "</x:xmpmeta>", lossy},
+        {"<?adobe-xap-filters esc=\"CRLF'?>" + meta + block + "</x:xmpmeta>", lossy},
+        {"<?adobe-xap-filters?>" + meta + block + "</x:xmpmeta>", lossy},
         // Only the loss guard notices: Exiv2 drops an rdf:datatype qualifier without an error.
         {meta + "<rdf:RDF " + rdf + "><rdf:Description rdf:about=\"\" xmlns:f=\"http://f/\">"
                 "<f:a rdf:datatype=\"http://www.w3.org/2001/XMLSchema#int\">5</f:a></rdf:Description></rdf:RDF>"

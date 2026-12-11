@@ -84,6 +84,61 @@ private slots:
             QCOMPARE(adjustmentTable[control].minimum, 0);
     }
 
+    void appliesAPngsExifOrientation() {
+        QTemporaryDir dir;
+        // Pixels A B C over D E F; the rows below are each orientation's upright result.
+        const QList<QColor> colors{Qt::red, Qt::green, Qt::blue, Qt::cyan, Qt::magenta, Qt::yellow};
+        QImage image(3, 2, QImage::Format_RGB32);
+        for (int i = 0; i < 6; ++i)
+            image.setPixelColor(i % 3, i / 3, colors[i]);
+        const QList<QStringList> upright{
+            {"ABC", "DEF"}, {"CBA", "FED"}, {"FED", "CBA"}, {"DEF", "ABC"},
+            {"AD", "BE", "CF"}, {"DA", "EB", "FC"}, {"FC", "EB", "DA"}, {"CF", "BE", "AD"}};
+        const auto letters = [&](const QImage &decoded) {
+            QStringList rows;
+            for (int y = 0; y < decoded.height(); ++y) {
+                QString row;
+                for (int x = 0; x < decoded.width(); ++x)
+                    row += QChar(char16_t(u'A' + colors.indexOf(decoded.pixelColor(x, y))));
+                rows << row;
+            }
+            return rows;
+        };
+        for (const bool little : {false, true}) {
+            for (int orientation = 1; orientation <= 8; ++orientation) {
+                const auto path = dir.filePath(QString("o%1%2.png").arg(orientation).arg(little));
+                QVERIFY(writePngWithExif(image, path, exifOrientation(orientation, little)));
+                QCOMPARE(pngExifOrientation(path), orientation);
+                QCOMPARE(letters(readPhoto(path)), upright[orientation - 1]);
+                // A photo cataloged before Photo Lab read eXIf keeps its pixels.
+                QCOMPARE(letters(readPhoto(path, false)), upright[0]);
+            }
+        }
+        // eXIf after the image data, which some writers put there, counts too.
+        const auto late = dir.filePath("late.png");
+        QVERIFY(writePngWithExif(image, late, exifOrientation(6), true));
+        QCOMPARE(pngExifOrientation(late), 6);
+        QCOMPARE(readPhoto(late).size(), QSize(2, 3));
+        // Anything else reads as orientation 1: no eXIf, out of range, the wrong type or count, a
+        // truncated or foreign TIFF, or not a PNG.
+        const auto plain = dir.filePath("plain.png");
+        QVERIFY(image.save(plain));
+        QCOMPARE(pngExifOrientation(plain), 1);
+        const QList<QByteArray> broken{exifOrientation(0), exifOrientation(9), exifOrientation(6, false, 4),
+                                       exifOrientation(6, false, 3, 2), exifOrientation(6).left(20),
+                                       QByteArray("XX") + exifOrientation(6).mid(2), QByteArray()};
+        for (int i = 0; i < broken.size(); ++i) {
+            const auto path = dir.filePath(QString("broken%1.png").arg(i));
+            QVERIFY(writePngWithExif(image, path, broken[i]));
+            QCOMPARE(pngExifOrientation(path), 1);
+            QCOMPARE(letters(readPhoto(path)), upright[0]);
+        }
+        const auto jpeg = dir.filePath("photo.jpg");
+        QVERIFY(image.save(jpeg));
+        QCOMPARE(pngExifOrientation(jpeg), 1);
+        QCOMPARE(pngExifOrientation(dir.filePath("absent.png")), 1);
+    }
+
     void developsExportsAndProtectsTheOriginal() {
         QTemporaryDir dir;
         QImage source(32, 20, QImage::Format_RGB32);
