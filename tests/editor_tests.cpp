@@ -547,6 +547,54 @@ private slots:
         QCOMPARE(QImage(input).pixelColor(0, 0), before);
     }
 
+    void exportsAtAChosenQualityAndSize() {
+        QTemporaryDir dir;
+        QImage source(150, 120, QImage::Format_RGB32);
+        source.fill(QColor(120, 140, 180));
+        const auto input = dir.filePath("source.png");
+        QVERIFY(source.save(input));
+        Backend backend;
+        backend.importPhotos({QUrl::fromLocalFile(input)});
+        QTRY_VERIFY(backend.sourceReady() && !backend.busy());
+        QSignalSpy status(&backend, &Backend::statusChanged);
+        const auto exported = [&](const QString &name, bool metadata, int quality, int longEdge) {
+            const auto path = dir.filePath(name);
+            backend.exportPhoto(QUrl::fromLocalFile(path), metadata, false, quality, longEdge);
+            if (!QTest::qWaitFor([&] { return !backend.busy(); }))
+                return QByteArray();
+            QFile file(path);
+            return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+        };
+        // The defaults write what export always wrote.
+        const auto standard = exported("standard.jpg", false, 95, 0);
+        QCOMPARE(QImage::fromData(standard).size(), QSize(150, 120));
+        QCOMPARE(jpegLuminanceDc(standard), 2);
+        QCOMPARE(status.last().first().toInt(), 4);
+        // With and without the metadata, the choices apply.
+        for (const bool metadata : {false, true}) {
+            const auto small = exported(QString("small-%1.jpg").arg(metadata), metadata, 60, 100);
+            QCOMPARE(QImage::fromData(small).size(), QSize(100, 80));
+            QCOMPARE(jpegLuminanceDc(small), 13);
+            QCOMPARE(status.last().first().toInt(), 4);
+        }
+        QCOMPARE(QImage::fromData(exported("larger.png", true, 95, 4000)).size(), QSize(150, 120));
+        // Out of range, nothing is written and the export reports failure.
+        for (const auto &[quality, longEdge] : {std::pair{0, 0}, {101, 0}, {95, -1}, {95, 65536}}) {
+            const auto name = QString("refused-%1-%2.jpg").arg(quality).arg(longEdge);
+            QVERIFY(exported(name, true, quality, longEdge).isEmpty());
+            QVERIFY(!QFileInfo::exists(dir.filePath(name)));
+            QCOMPARE(status.last().first().toInt(), 5);
+        }
+        // Through the chooser, too, before it opens.
+        CatalogTestPicker picker;
+        backend.setPicker(&picker);
+        backend.exportCurrent(true, false, 101, 0);
+        QCOMPARE(picker.exportRequests, 0);
+        QCOMPARE(status.last().first().toInt(), 5);
+        backend.exportCurrent(true, false, 100, 65535);
+        QCOMPARE(picker.exportRequests, 1);
+    }
+
     void photoLibraryKeepsEditsSelectionAndGeneration() {
         PhotoLibrary library;
         QCOMPARE(library.count(), 0);

@@ -14,6 +14,7 @@
 #include <avif/avif.h>
 #include <libraw/libraw.h>
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <functional>
 #include <memory>
@@ -269,14 +270,14 @@ QImage withQtSrgb(QImage image) {
     return image;
 }
 
-bool encodePhoto(const QImage &source, QIODevice &device, const QString &suffix) {
+bool encodePhoto(const QImage &source, QIODevice &device, const QString &suffix, int jpegQuality) {
     const QImage image = withQtSrgb(withoutText(source));
     if (image.isNull())
         return false;
     QImageWriter writer(&device, suffix.toLatin1());
     if (suffix == "png")
         return writer.write(image);
-    writer.setQuality(95);
+    writer.setQuality(jpegQuality);
     return writer.write(image.hasAlphaChannel() ? flattenOntoWhite(image) : image);
 }
 
@@ -427,20 +428,29 @@ bool writeExportFile(const WriteContent &write, const QString &path, bool replac
 }
 }
 
-bool writePhoto(const QImage &image, const QString &path, bool replace) {
+QImage fitLongEdge(const QImage &image, int longEdge) {
+    const int longest = std::max(image.width(), image.height());
+    if (longEdge <= 0 || longest <= longEdge)
+        return image;
+    const auto scaled = [&](int side) { return std::max(1, int(std::lround(double(side) * longEdge / longest))); };
+    return image.scaled(scaled(image.width()), scaled(image.height()), Qt::IgnoreAspectRatio,
+                        Qt::SmoothTransformation);
+}
+
+bool writePhoto(const QImage &image, const QString &path, bool replace, int jpegQuality) {
     const QString suffix = exportSuffix(path);
     if (image.isNull() || suffix.isEmpty())
         return false;
-    return writeExportFile([&](QIODevice &device) { return encodePhoto(image, device, suffix); }, path, replace);
+    return writeExportFile([&](QIODevice &device) { return encodePhoto(image, device, suffix, jpegQuality); }, path, replace);
 }
 
-QByteArray encodePhotoBytes(const QImage &image, const QString &path) {
+QByteArray encodePhotoBytes(const QImage &image, const QString &path, int jpegQuality) {
     const QString suffix = exportSuffix(path);
     if (image.isNull() || suffix.isEmpty())
         return {};
     QByteArray bytes;
     QBuffer buffer(&bytes);
-    if (!buffer.open(QIODevice::WriteOnly) || !encodePhoto(image, buffer, suffix))
+    if (!buffer.open(QIODevice::WriteOnly) || !encodePhoto(image, buffer, suffix, jpegQuality))
         return {};
     return bytes;
 }

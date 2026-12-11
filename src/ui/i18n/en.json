@@ -253,5 +253,10 @@
   "Title, caption, creator, copyright, keywords, and capture time": "Title, caption, creator, copyright, keywords, and capture time",
   "Include location": "Include location",
   "The GPS position where the photo was taken": "The GPS position where the photo was taken",
+  "JPEG quality": "JPEG quality",
+  "Higher is sharper and larger. PNG is lossless and ignores it.": "Higher is sharper and larger. PNG is lossless and ignores it.",
+  "Limit the longest side": "Limit the longest side",
+  "Longest side in pixels": "Longest side in pixels",
+  "Scaled down to fit, never enlarged": "Scaled down to fit, never enlarged",
   "Export failed: the metadata couldn't be added. Export again without metadata.": "Export failed: the metadata couldn't be added. Export again without metadata."
 }

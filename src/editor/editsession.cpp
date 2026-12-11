@@ -355,6 +355,10 @@ void EditSession::applyCrop(const QRectF &rect) {
 void EditSession::exportPhoto(const QUrl &url, const ExportOptions &options) {
     if (m_catalog.busy() || !m_originals.sourceReady() || !url.isLocalFile())
         return;
+    if (!options.isValid()) {
+        emit statusChanged(5);
+        return;
+    }
     const QString path = url.toLocalFile();
     if (std::any_of(m_library.photos().cbegin(), m_library.photos().cend(), [&](const PhotoLibrary::Photo &p) {
             return sameFile(p.path, path);
@@ -381,7 +385,7 @@ void EditSession::exportPhoto(const QUrl &url, const ExportOptions &options) {
         m_catalog.setBusy(false);
         emit changed();
     });
-    watcher->setFuture(QtConcurrent::run([source, path, edits, metadata, location = options.includeLocation,
+    watcher->setFuture(QtConcurrent::run([source, path, edits, metadata, options,
                                          cached = m_library.photo(index).source,
                                          expectedSize = m_library.photo(index).size, id = m_library.photo(index).id,
                                          oriented = m_library.photo(index).pngExifOrientation,
@@ -398,14 +402,19 @@ void EditSession::exportPhoto(const QUrl &url, const ExportOptions &options) {
             // A photo cataloged before its source metadata was cached reads it from the original,
             // which was just checked.
             const auto record = cached ? cached : std::optional<SourceMetadataRecord>(readSourceRecord(source));
-            embedded = exportMetadataFor(*metadata, record, location);
+            embedded = exportMetadataFor(*metadata, record, options.includeLocation);
         }
-        return writeExport(developPhoto(image, edits), path, true, embedded);
+        return writeExport(developPhoto(image, edits), path, true, embedded, options);
     }));
 }
 
 void EditSession::exportCurrent(const ExportOptions &options) {
     if (m_picker && !m_catalog.busy() && m_originals.sourceReady()) {
+        // Out-of-range choices fail now, before the user picks a destination.
+        if (!options.isValid()) {
+            emit statusChanged(5);
+            return;
+        }
         m_exportSelection = m_library.selected();
         m_exportOptions = options;
         m_picker->exportPhoto(suggestedExport());

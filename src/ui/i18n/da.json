@@ -253,5 +253,10 @@
   "Title, caption, creator, copyright, keywords, and capture time": "Titel, billedtekst, ophavsperson, ophavsret, nøgleord og optagelsestidspunkt",
   "Include location": "Medtag placering",
   "The GPS position where the photo was taken": "GPS-positionen, hvor billedet blev taget",
+  "JPEG quality": "JPEG-kvalitet",
+  "Higher is sharper and larger. PNG is lossless and ignores it.": "Højere giver skarpere og større filer. PNG er tabsfri og ignorerer den.",
+  "Limit the longest side": "Begræns den længste side",
+  "Longest side in pixels": "Længste side i pixels",
+  "Scaled down to fit, never enlarged": "Skaleres ned, så det passer, men forstørres aldrig",
   "Export failed: the metadata couldn't be added. Export again without metadata.": "Eksporten mislykkedes: metadata kunne ikke tilføjes. Eksportér igen uden metadata."
 }
