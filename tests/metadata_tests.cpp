@@ -468,6 +468,8 @@ private slots:
                                                       {"2023:05:01 12:34:56.250", "2023-05-01T12:34:56.250"},
                                                       {"2023:05:01 12:34:56.", ""},
                                                       {"2023:05:01 12:34:56+02:00", ""},
+                                                      {"2023:05:01T12:34:56", ""},
+                                                      {"2023:05:01 12:34:56.1234567890", ""},
                                                       {"2023:02:30 12:34:56", ""},
                                                       {"2023:05:01", ""}};
         for (const auto &[written, expected] : cases) {
@@ -478,6 +480,19 @@ private slots:
             QCOMPARE(sidecar.capturedAt, expected);
             QCOMPARE(text(sidecar.utcOffsetMinutes), QString("unset"));
         }
+        // An ISO date comes before one in EXIF's form, so its offset isn't hidden.
+        QCOMPARE(writeSidecar(path, {{"Xmp.exif.DateTimeOriginal", "2023:05:01 12:34:56"},
+                                     {"Xmp.xmp.CreateDate", "2023-05-01T12:34:56+02:00"}}),
+                 QString());
+        auto ranked = readSidecar(path);
+        QCOMPARE(ranked.capturedAt, QString("2023-05-01T12:34:56"));
+        QCOMPARE(text(ranked.utcOffsetMinutes), QString("120"));
+        // An embedded XMP date in EXIF's form is the source's capture time when EXIF has none.
+        const QString photo = dir.filePath("darktable.jpg");
+        QCOMPARE(writeStampedPhoto(photo, {{"Xmp.exif.DateTimeOriginal", "2023:05:01 12:34:56"}}), QString());
+        const auto source = readSourceMetadata(photo);
+        QVERIFY(source.readOk);
+        QCOMPARE(source.capturedAt, QString("2023-05-01T12:34:56"));
         // An invalid EXIF-style date gives way to the next date.
         QCOMPARE(writeSidecar(path, {{"Xmp.exif.DateTimeOriginal", "2023:13:01 12:34:56"},
                                      {"Xmp.photoshop.DateCreated", "2024-06-15T14:30:45+01:00"}}),
@@ -894,6 +909,9 @@ private slots:
             QCOMPARE(again.title, QString("Photo Lab"));
             QCOMPARE(again.keywords, (QStringList{"Quay", "Sea"}));
             QCOMPARE(again.capturedAt, read.capturedAt);
+            // An unchanged date keeps its form, darktable's included.
+            if (sidecars[i].contains("xmlns:darktable"))
+                QVERIFY(merged.bytes.contains("2024:06:15 14:30:45"));
             const auto twice = mergeSidecar(merged.bytes, fields);
             QVERIFY2(twice.ok, qPrintable(QString::number(i) + ": " + twice.error));
         }
