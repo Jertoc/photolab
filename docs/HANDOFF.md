@@ -90,11 +90,11 @@ Slice 7 is split in two PRs for review. Slice 7a, on `feature/9-sidecar-write` f
 - The instant between the compare-and-swap re-hash and the rename.
 - "Load from sidecar" has no confirmation.
 - `setLangAlt` keeps other languages when the title had no `x-default`.
-- Case-duplicate `dc:subject` items are rewritten.
-- A temp file is left behind after a crash.
+- Case-duplicate `dc:subject` items are rewritten. (Fixed in PR #119: the file's spellings are kept.)
+- A temp file is left behind after a crash. (Fixed in PR #119: an hour-old stage is swept on the first write into the folder in a session.)
 - `syncFolder` errors are ignored.
 - A creator name containing "; " is split into two names on write.
-- A rewrite drops the file's XML comments, its `xpacket` wrapper, and `x:xmptk`.
+- A rewrite drops the file's XML comments, its `xpacket` wrapper, and `x:xmptk`. (The wrapper is kept since PR #120; the rest is accepted by maintainer decision, recorded on #114.)
 - Several `rdf:about` subjects are merged into one.
 - The merged output can grow past the 8 MiB read limit.
 - The `foo.jpg.jpg` file and darktable's `foo.jpg.xmp` name can collide.
@@ -118,9 +118,9 @@ Tests cover a poisoning file followed by a Lightroom write, each new shape refus
 
 More follow-ups from the fourth review:
 - A crafted file can make Exiv2's decode cost grow quadratically; the 8 MiB limit bounds it but doesn't make it cheap.
-- The write runs on the UI thread; move it off if large sidecars or slow folders make it noticeable.
-- `rdf:about` values are dropped by a rewrite (the guard ignores them); `rdf:ID` is now refused.
-- A replaced sidecar takes the writer's owner and group, as any rename does.
+- The write runs on the UI thread; move it off if large sidecars or slow folders make it noticeable. (Fixed in PR #118.)
+- `rdf:about` values are dropped by a rewrite (the guard ignores them); `rdf:ID` is now refused. (Accepted by maintainer decision, recorded on #114.)
+- A replaced sidecar takes the writer's owner and group, as any rename does. (Fixed in PR #119 where the system allows it.)
 - `keywordFold` in `src/metadata` repeats the editor's `keywordKey` rule, since the metadata module doesn't depend on the editor; an editor test checks they agree on tricky inputs.
 
 The fifth review, of head `92d7a65`, found data loss in the managed properties. A `dc:subject` or `dc:creator` item with a qualifier or an `xml:lang` makes Exiv2 hold the array as separate keys with the text `type="Bag"` at its head. Import seeded that text as a keyword, removing it and writing dropped every keyword, and an added keyword was reported written but never reached the file. The fix:
@@ -141,7 +141,7 @@ The sixth review, of head `2728957`, found attributes on `x:xmpmeta` (a property
 Follow-ups from the sixth review:
 - The guard can't see struct fields moving between `Bag` or `Alt` items, or a reordering within a non-language `Alt` (theoretical).
 - Non-standard managed shapes are now refused on import as well as on write: a simple-text `dc:description` or `dc:rights`, a `dc:title` `Alt` without `xml:lang`, a `Seq` `dc:subject` (refused by the guard, since a merge rewrites it as a `Bag`), and a simple-text `lr:hierarchicalSubject`.
-- The write runs on the UI thread and shares the registry lock with source-metadata reads, so it can wait behind an import's reads.
+- The write runs on the UI thread and shares the registry lock with source-metadata reads, so it can wait behind an import's reads. (Fixed in PR #118: it runs on a worker.)
 - A creator written as "A ; B" is normalized to "A; B" on write.
 - darktable's `2023:05:01 12:00:00` date format in `exif:DateTimeOriginal` isn't read on import. (Fixed in PR #116.)
 
@@ -163,7 +163,10 @@ PR #113 merged as `efccccf`, closing issue #9. Its remaining follow-ups are trac
 
 - [PR #115](https://github.com/Jertoc/photolab/pull/115), merged as `bf01d20`: every export carries Qt's own sRGB profile, never the source's (maintainer decision, option (a) in #114), so the text of a source profile matching sRGB no longer reaches exports. A direct test embeds into a JPEG and PNG carrying EXIF, IPTC, XMP, and comments; it found that Exiv2 drops one JPEG comment segment per write, so `embedMetadata` now clears them in a bounded loop (a leftover still fails the read-back). The export dialog test checks Return does nothing while busy (`opened`, not `visible`, which lasts through the close transition). Reviews: changes requested on `713a077`, Ready on `a51a973`.
 - [PR #116](https://github.com/Jertoc/photolab/pull/116), merged as `e83b5cd`: darktable's EXIF-style `exif:DateTimeOriginal` is read; a first date in that form borrows an offset only from a date naming the same second, an ISO date without an offset never borrows, and the merge read-back checks the time and offset the reader takes. `x:xapmeta` roots are accepted. Four reviews; the two that requested changes caught a stale ISO date overriding darktable's corrected one and a borrowed offset surviving a write without one.
-- Left in #114: the sidecar write on the UI thread and the other sidecar-write items, PNG `eXIf` orientation, the `adobe-xap-filters` content check, and the Wayland manual checks. Review nits left: a doubled "and" in `tests/metadata_fixtures.h`, the comment loop's first write when there is no comment, and no test of a merge whose override equals a borrowed offset.
+- [PR #118](https://github.com/Jertoc/photolab/pull/118), merged as `37fefaf`: sidecar writes run on a worker. One runs at a time; loads return `busy` and the transfer gate holds back restores and backups until the result is recorded. Follow-ups: no test of the `missing` result or the QML disabling, a refusal for a photo the user left isn't shown, no writing indicator, and `isFile()` still stats on the UI thread.
+- [PR #119](https://github.com/Jertoc/photolab/pull/119), merged as `bfadbce`: a write keeps the file's own spellings of each catalog keyword (maintainer decision: a capitalisation-only change in Photo Lab doesn't reach the file), keeps owner and group where allowed, and sweeps hour-old stage files once per folder per session. ACLs and xattrs aren't kept.
+- [PR #120](https://github.com/Jertoc/photolab/pull/120) keeps an existing `xpacket` wrapper on rewrite; `x:xmptk`, `rdf:about`, and XML comments are accepted by maintainer decision.
+- Left in #114: PNG `eXIf` orientation, the `adobe-xap-filters` content check, and the Wayland manual checks. Review nits left: a doubled "and" in `tests/metadata_fixtures.h`, the comment loop's first write when there is no comment, and no test of a merge whose override equals a borrowed offset.
 
 ## December 10, 2026 review fixes
 

@@ -958,6 +958,10 @@ private slots:
             }
             const auto merged = mergeSidecar(sidecars[i], fields);
             QVERIFY2(merged.ok, qPrintable(QString::number(i) + ": " + merged.error));
+            // A packet wrapper stays, and none is added.
+            const bool wrapped = sidecars[i].contains("<?xpacket begin");
+            QCOMPARE(merged.bytes.contains("<?xpacket begin"), wrapped);
+            QCOMPARE(merged.bytes.contains("<?xpacket end"), wrapped);
             QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
             file.write(merged.bytes);
             file.close();
@@ -971,7 +975,10 @@ private slots:
                 QVERIFY(merged.bytes.contains("2024:06:15 14:30:45"));
             const auto twice = mergeSidecar(merged.bytes, fields);
             QVERIFY2(twice.ok, qPrintable(QString::number(i) + ": " + twice.error));
+            QCOMPARE(twice.bytes.contains("<?xpacket begin"), wrapped);
         }
+        // A new sidecar has no wrapper, as Exiv2 writes its own.
+        QVERIFY(!mergeSidecar({}, fields).bytes.contains("<?xpacket"));
     }
 
     void writesKeepAnotherAppsSpellingsOfAKeyword() {
