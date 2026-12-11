@@ -3,6 +3,7 @@
 #include "catalog.h"
 #include "exportname.h"
 #include "imaging/photo_io.h"
+#include "imaging/watermark.h"
 #include "metadata/metadata.h"
 
 #include <QImage>
@@ -29,11 +30,13 @@ struct ExportOptions {
     QString nameTemplate = defaultNameTemplate;
     // Output sharpening (OutputSharpening, 0 Off to 3 High), applied after the long edge.
     int sharpening = 0;
+    // A text watermark, drawn after the sharpening; none without text.
+    Watermark watermark;
 
     bool isValid() const {
         return quality >= minimumQuality && quality <= maximumQuality && longEdge >= 0 &&
                longEdge <= maximumLongEdge && isValidNameTemplate(nameTemplate) && sharpening >= 0 &&
-               sharpening <= maximumOutputSharpening;
+               sharpening <= maximumOutputSharpening && watermark.isValid();
     }
 };
 
