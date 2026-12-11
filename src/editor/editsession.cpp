@@ -359,10 +359,10 @@ void EditSession::applyCrop(const QRectF &rect) {
     push(edits);
 }
 
-void EditSession::exportPhoto(const QUrl &url, const ExportOptions &options) {
+void EditSession::exportPhoto(const QUrl &url, const ExportOptions &chosen) {
     if (m_catalog.busy() || !m_originals.sourceReady() || !url.isLocalFile())
         return;
-    if (!options.isValid()) {
+    if (!chosen.isValid()) {
         emit statusChanged(5);
         return;
     }
@@ -375,6 +375,12 @@ void EditSession::exportPhoto(const QUrl &url, const ExportOptions &options) {
     }
     // A DNG keeps the RAW data, so it can't take the choices that change pixels.
     const bool dng = isDngExport(path);
+    // The name is chosen after the options, so 16 bits is dropped rather than refused for a format
+    // that can't hold them: a DNG keeps the sensor's own data, and JPEG is 8-bit.
+    ExportOptions options = chosen;
+    const QString suffix = QFileInfo(path).suffix().toLower();
+    if (dng || suffix == "jpg" || suffix == "jpeg")
+        options.highBitDepth = false;
     if (dng && !dngKeepsOptions(options)) {
         emit statusChanged(18);
         return;
@@ -422,11 +428,11 @@ void EditSession::exportPhoto(const QUrl &url, const ExportOptions &options) {
         };
         if (dng)
             return writeRawDngExport(source, path, edits, expectedSize, true, embedding(), &sourceInfo);
-        const QImage image = readPhoto(source, oriented);
+        const QImage image = readPhoto(source, oriented, options.highBitDepth);
         if (image.size() != expectedSize || !sameFileVersion(sourceInfo, QFileInfo(source)))
             return ExportResult::WriteFailed;
         const std::optional<ExportMetadata> embedded = embedding();
-        return writeExport(developPhoto(image, edits), path, true, embedded, options);
+        return writeExport(developPhoto(image, edits, options.highBitDepth), path, true, embedded, options);
     }));
 }
 

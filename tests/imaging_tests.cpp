@@ -28,11 +28,13 @@
 #include <algorithm>
 #include <sys/stat.h>
 #include "editor/backend.h"
+#include "editor/exportfile.h"
 #include "editor/filepicker.h"
 #include "editor/importcopy.h"
 #include "editor/offlinepreview.h"
 #include "imaging/develop.h"
 #include "imaging/photo_io.h"
+#include "imaging/pixels.h"
 #include "imaging/rawdng.h"
 #include "imaging/watermark.h"
 #include "platform/theme.h"
@@ -727,6 +729,128 @@ private slots:
         QCOMPARE(QImage(output).size(), QSize(8, 12));
         QCOMPARE(QImage(output).pixelColor(3, 2).alpha(), 128);
     }
+    // Issue #12: a 16-bit export keeps the levels an 8-bit one bands away, from editing to the file.
+    void exportsAtSixteenBitsPerChannel() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        // A smooth 16-bit ramp, edited hard: darkened, then contrast pulls the shadows apart.
+        QImage gradient(4096, 8, QImage::Format_RGBX64);
+        for (int y = 0; y < gradient.height(); ++y)
+            for (int x = 0; x < gradient.width(); ++x)
+                gradient.setPixelColor(x, y, QColor::fromRgba64(quint16(x * 16), quint16(x * 8), quint16(x * 4)));
+        gradient.setColorSpace(QColorSpace::SRgb);
+        Adjustments edits;
+        edits.values[Adjustments::Exposure] = -150;
+        edits.values[Adjustments::Contrast] = 60;
+        edits.values[Adjustments::Clarity] = 30;
+        edits.values[Adjustments::Vignette] = -20;
+        const auto levels = [](const QImage &image) {
+            const QImage deep = image.convertToFormat(QImage::Format_RGBX64);
+            QSet<quint16> found;
+            const auto *row = reinterpret_cast<const QRgba64 *>(deep.constScanLine(deep.height() / 2));
+            for (int x = 0; x < deep.width(); ++x)
+                found.insert(row[x].red());
+            return found.size();
+        };
+        const QImage shallow = developPhoto(gradient, edits);
+        const QImage deep = developPhoto(gradient, edits, true);
+        QCOMPARE(shallow.depth(), 32);
+        QCOMPARE(deep.format(), QImage::Format_RGBA64);
+        QVERIFY(levels(shallow) <= 256);
+        QVERIFY2(levels(deep) > 2000, qPrintable(QString::number(levels(deep))));
+        // The two depths render the same photo: within two 8-bit levels everywhere.
+        const QImage deep8 = deep.convertToFormat(QImage::Format_ARGB32);
+        int worst = 0;
+        for (int y = 0; y < deep8.height(); ++y)
+            for (int x = 0; x < deep8.width(); ++x) {
+                const QRgb a = deep8.pixel(x, y), b = shallow.pixel(x, y);
+                worst = std::max({worst, qAbs(qRed(a) - qRed(b)), qAbs(qGreen(a) - qGreen(b)),
+                                  qAbs(qBlue(a) - qBlue(b))});
+            }
+        QVERIFY2(worst <= 2, qPrintable(QString::number(worst)));
+
+        ExportOptions options;
+        options.highBitDepth = true;
+        options.sharpening = 2;
+        options.watermark.text = "Photo Lab";
+        // PNG and TIFF: 16-bit samples, and the levels survive sharpening, the watermark, and the file.
+        QCOMPARE(writeExport(deep, dir.filePath("deep.png"), false, std::nullopt, options), ExportResult::Written);
+        const QImage png(dir.filePath("deep.png"));
+        QVERIFY(isHighBitDepth(png));
+        QVERIFY2(levels(png) > 2000, qPrintable(QString::number(levels(png))));
+        QCOMPARE(writeExport(deep, dir.filePath("deep.tif"), false, std::nullopt, options), ExportResult::Written);
+        const TiffRead tiff = readTiffWithLibtiff(dir.filePath("deep.tif"));
+        QVERIFY(tiff.ok);
+        QCOMPARE(tiff.bitsPerSample, 16);
+        QCOMPARE(tiff.samplesPerPixel, 3);
+        QVERIFY2(levels(QImage(dir.filePath("deep.tif"))) > 2000, "TIFF lost levels");
+        // AVIF at 10 bits and JPEG XL at 16, as their own libraries read them.
+        QCOMPARE(writeExport(deep, dir.filePath("deep.avif"), false, std::nullopt, options), ExportResult::Written);
+        QCOMPARE(readAvifWithLibavif(dir.filePath("deep.avif")).depth, 10);
+        const QImage avif = readPhoto(dir.filePath("deep.avif"), true, true);
+        QCOMPARE(avif.format(), QImage::Format_RGBA64);
+        QVERIFY2(levels(avif) > 256, qPrintable(QString::number(levels(avif))));
+        QCOMPARE(readPhoto(dir.filePath("deep.avif")).depth(), 32);
+        QCOMPARE(writeExport(deep, dir.filePath("deep.jxl"), false, std::nullopt, options), ExportResult::Written);
+        QCOMPARE(readJxlWithLibjxl(dir.filePath("deep.jxl")).depth, 16);
+        // JPEG holds 8 bits whatever is asked.
+        QCOMPARE(writeExport(deep, dir.filePath("deep.jpg"), false, std::nullopt, options), ExportResult::Written);
+        QCOMPARE(QImage(dir.filePath("deep.jpg")).depth(), 32);
+
+        // Without it, every format writes 8 bits, as before, even from a 16-bit image.
+        const ExportOptions plain;
+        for (const QString name : {"plain.png", "plain.avif", "plain.jxl"})
+            QCOMPARE(writeExport(shallow, dir.filePath(name), false, std::nullopt, plain), ExportResult::Written);
+        QCOMPARE(QImage(dir.filePath("plain.png")).depth(), 32);
+        QCOMPARE(readAvifWithLibavif(dir.filePath("plain.avif")).depth, 8);
+        QCOMPARE(readJxlWithLibjxl(dir.filePath("plain.jxl")).depth, 8);
+        QCOMPARE(writeExport(deep, dir.filePath("plain.tif"), false, std::nullopt, plain), ExportResult::Written);
+        QCOMPARE(readTiffWithLibtiff(dir.filePath("plain.tif")).bitsPerSample, 8);
+        QCOMPARE(writeExport(deep, dir.filePath("plain2.avif"), false, std::nullopt, plain), ExportResult::Written);
+        QCOMPARE(readAvifWithLibavif(dir.filePath("plain2.avif")).depth, 8);
+
+        // A 16-bit image with alpha keeps it, and a TIFF flattens it onto white at 16 bits.
+        QImage clear = deep.copy(0, 0, 64, 8);
+        clear.setPixelColor(5, 5, QColor::fromRgba64(0, 0, 0, 0));
+        QCOMPARE(writeExport(clear, dir.filePath("clear.png"), false, std::nullopt, options), ExportResult::Written);
+        QCOMPARE(QImage(dir.filePath("clear.png")).pixelColor(5, 5).alpha(), 0);
+        QCOMPARE(writeExport(clear, dir.filePath("clear.tif"), false, std::nullopt, options), ExportResult::Written);
+        const TiffRead flat = readTiffWithLibtiff(dir.filePath("clear.tif"));
+        QCOMPARE(flat.bitsPerSample, 16);
+        QCOMPARE(flat.samplesPerPixel, 3);
+        QCOMPARE(flat.pixels.pixel(5, 5), qRgb(255, 255, 255));
+    }
+
+    // Issue #12: a RAW decoded at 16 bits is the same photo as at 8, with more levels.
+    void readsRawAtSixteenBits() {
+        QTemporaryDir dir;
+        const QString source = dir.filePath("camera.dng");
+        SyntheticDng synthetic;
+        synthetic.width = 256;
+        synthetic.height = 64;
+        QVERIFY(writeSyntheticDng(source, synthetic));
+        const QImage shallow = readPhoto(source);
+        const QImage deep = readPhoto(source, true, true);
+        QCOMPARE(shallow.depth(), 24);
+        QCOMPARE(deep.format(), QImage::Format_RGBX64);
+        QCOMPARE(deep.size(), shallow.size());
+        QSet<quint16> deepLevels;
+        QSet<int> shallowLevels;
+        int worst = 0;
+        for (int y = 0; y < deep.height(); ++y)
+            for (int x = 0; x < deep.width(); ++x) {
+                const QRgba64 d = reinterpret_cast<const QRgba64 *>(deep.constScanLine(y))[x];
+                const QColor s = shallow.pixelColor(x, y);
+                worst = std::max({worst, qAbs(qRound(d.red() / 257.0) - s.red()),
+                                  qAbs(qRound(d.green() / 257.0) - s.green()), qAbs(qRound(d.blue() / 257.0) - s.blue())});
+                deepLevels.insert(d.green());
+                shallowLevels.insert(s.green());
+            }
+        QVERIFY2(worst <= 1, qPrintable(QString::number(worst)));
+        QVERIFY2(deepLevels.size() > shallowLevels.size() * 2,
+                 qPrintable(QString("%1 vs %2").arg(deepLevels.size()).arg(shallowLevels.size())));
+    }
+
     void rawDngKeepsTheSensorData() {
         // Two patterns, and black levels that differ by position as well as one shared level.
         SyntheticDng first, second;

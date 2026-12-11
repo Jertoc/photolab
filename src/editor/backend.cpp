@@ -304,7 +304,7 @@ namespace {
 // {text, position, size, opacity}, each missing value taking the default, its text trimmed.
 ExportOptions exportOptions(bool includeMetadata, bool includeLocation, int quality, int longEdge,
                             const QString &nameTemplate, int sharpening, const QVariantMap &watermark,
-                            int colorProfile) {
+                            int colorProfile, bool highBitDepth = false) {
     ExportOptions options;
     options.includeMetadata = includeMetadata || includeLocation;
     options.includeLocation = includeLocation;
@@ -325,6 +325,7 @@ ExportOptions exportOptions(bool includeMetadata, bool includeLocation, int qual
     options.watermark.size = whole("size", defaults.size);
     options.watermark.opacity = whole("opacity", defaults.opacity);
     options.colorProfile = colorProfile;
+    options.highBitDepth = highBitDepth;
     return options;
 }
 
@@ -337,10 +338,10 @@ QVariantMap watermarkMap(const Watermark &watermark) {
 } // namespace
 
 void Backend::exportPhoto(const QUrl &url, bool includeMetadata, bool includeLocation, int quality, int longEdge,
-                          int sharpening, const QVariantMap &watermark, int colorProfile) {
+                          int sharpening, const QVariantMap &watermark, int colorProfile, bool highBitDepth) {
     // The URL is the name; the template only suggests one.
     m_edit.exportPhoto(url, exportOptions(includeMetadata, includeLocation, quality, longEdge, defaultNameTemplate,
-                                          sharpening, watermark, colorProfile));
+                                          sharpening, watermark, colorProfile, highBitDepth));
 }
 
 namespace {
@@ -456,10 +457,10 @@ QString Backend::deleteExportPreset(const QString &name) {
 
 void Backend::exportCurrent(bool includeMetadata, bool includeLocation, int quality, int longEdge,
                             const QString &nameTemplate, int sharpening, const QVariantMap &watermark,
-                            int colorProfile) {
+                            int colorProfile, bool highBitDepth) {
     m_edit.exportCurrent(
         exportOptions(includeMetadata, includeLocation, quality, longEdge, nameTemplate, sharpening, watermark,
-                      colorProfile));
+                      colorProfile, highBitDepth));
 }
 
 QString Backend::exportNameExample(const QString &nameTemplate) const {
@@ -492,12 +493,13 @@ QString Backend::batchExportNameExample(const QString &nameTemplate, const QStri
 
 void Backend::chooseBatchExportFolder(bool includeMetadata, bool includeLocation, int quality, int longEdge,
                                       const QString &nameTemplate, int sharpening, const QVariantMap &watermark,
-                                      int colorProfile, const QString &format) {
+                                      int colorProfile, const QString &format, bool highBitDepth) {
     if (!m_picker || m_catalog.busy())
         return;
+    // JPEG holds 8 bits, so a JPEG batch reads and develops at 8.
     const ExportOptions options =
         exportOptions(includeMetadata, includeLocation, quality, longEdge, nameTemplate, sharpening, watermark,
-                      colorProfile);
+                      colorProfile, highBitDepth && format != "jpg");
     m_batchRows = shownPhotoRows();
     if (!options.isValid() || m_batchRows.isEmpty() || !isBatchExportFormat(format)) {
         m_batchRows.clear();

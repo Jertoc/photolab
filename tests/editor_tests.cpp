@@ -975,6 +975,26 @@ private slots:
             QCOMPARE(out.visibleSamples, readDng(source).visibleSamples);
             QCOMPARE(embeddedMetadata(dir.filePath(name)).value("Exif.Image.Orientation"), QString("6"));
         }
+        // 16 bits (issue #12): a TIFF of the RAW holds 16-bit samples, developed from a 16-bit decode;
+        // a DNG or a JPEG drops it rather than refuse, since the name is chosen after the options.
+        const auto deepTo = [&](const QString &name) {
+            status.clear();
+            backend.exportPhoto(QUrl::fromLocalFile(dir.filePath(name)), true, false, 95, 0, 0, {}, 1, true);
+            [&] { QTRY_VERIFY(!backend.busy() && !status.isEmpty()); }();
+            return status.last().first().toInt();
+        };
+        QCOMPARE(deepTo("deep.tif"), 4);
+        const TiffRead deep = readTiffWithLibtiff(dir.filePath("deep.tif"));
+        QCOMPARE(deep.bitsPerSample, 16);
+        QCOMPARE(deep.size, QSize(48, 64));
+        QCOMPARE(QImage(dir.filePath("deep.tif")).colorSpace(), QColorSpace(QColorSpace::DisplayP3));
+        QCOMPARE(deepTo("deep.jpg"), 4);
+        QCOMPARE(QImage(dir.filePath("deep.jpg")).depth(), 32);
+        status.clear();
+        backend.exportPhoto(QUrl::fromLocalFile(dir.filePath("deep.dng")), false, false, 95, 0, 0, {}, 0, true);
+        QTRY_VERIFY(!backend.busy() && !status.isEmpty());
+        QCOMPARE(status.last().first().toInt(), 4);
+        QCOMPARE(readDng(dir.filePath("deep.dng")).visibleSamples, readDng(source).visibleSamples);
         // A photo that isn't a Bayer RAW.
         backend.select(1 - raw);
         QTRY_VERIFY(backend.sourceReady() && !backend.busy());

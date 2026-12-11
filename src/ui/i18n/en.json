@@ -312,6 +312,8 @@
   "Watermark size, percent of the shorter side": "Watermark size, percent of the shorter side",
   "Opacity %": "Opacity %",
   "Watermark opacity, percent": "Watermark opacity, percent",
+  "16 bits per channel": "16 bits per channel",
+  "Keeps smooth gradients through strong edits, for printing or further editing. PNG, TIFF, and JPEG XL hold 16 bits and AVIF 10; JPEG stays 8-bit. Files are larger.": "Keeps smooth gradients through strong edits, for printing or further editing. PNG, TIFF, and JPEG XL hold 16 bits and AVIF 10; JPEG stays 8-bit. Files are larger.",
   "Color profile": "Color profile",
   "sRGB suits screens and the web. Choose another only when a printer or client asks for it; it adds no colors.": "sRGB suits screens and the web. Choose another only when a printer or client asks for it; it adds no colors.",
   "Export failed: AVIF holds at most 32768 pixels a side and 268 megapixels. Limit the longest side or choose another format.": "Export failed: AVIF holds at most 32768 pixels a side and 268 megapixels. Limit the longest side or choose another format.",

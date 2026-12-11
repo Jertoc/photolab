@@ -45,7 +45,8 @@ ExportResult writeExport(const QImage &rendered, const QString &path, bool repla
     if (written)
         *written = image.size();
     if (!metadata)
-        return writePhoto(image, path, replace, options.quality, ExportProfile(options.colorProfile))
+        return writePhoto(image, path, replace, options.quality, ExportProfile(options.colorProfile),
+                          options.highBitDepth)
                    ? ExportResult::Written
                    : ExportResult::WriteFailed;
     // AVIF and JPEG XL are encoded with the metadata, since Exiv2 can't write them, then read back.
@@ -54,14 +55,15 @@ ExportResult writeExport(const QImage &rendered, const QString &path, bool repla
         if (!blocks.ok)
             return ExportResult::MetadataFailed;
         const QByteArray encoded = encodePhotoBytes(image, path, options.quality, ExportProfile(options.colorProfile),
-                                                    {blocks.exif, blocks.xmp});
+                                                    {blocks.exif, blocks.xmp}, options.highBitDepth);
         if (encoded.isEmpty())
             return ExportResult::WriteFailed;
         if (!checkExportMetadata(encoded, *metadata).ok)
             return ExportResult::MetadataFailed;
         return writePhotoBytes(encoded, path, replace) ? ExportResult::Written : ExportResult::WriteFailed;
     }
-    const QByteArray encoded = encodePhotoBytes(image, path, options.quality, ExportProfile(options.colorProfile));
+    const QByteArray encoded =
+        encodePhotoBytes(image, path, options.quality, ExportProfile(options.colorProfile), {}, options.highBitDepth);
     if (encoded.isEmpty())
         return ExportResult::WriteFailed;
     const EmbedResult embedded = embedMetadata(encoded, *metadata);

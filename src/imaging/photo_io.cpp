@@ -1,5 +1,7 @@
 #include "photo_io.h"
 
+#include "pixels.h"
+
 #include <QBuffer>
 #include <QColorSpace>
 #include <QDir>
@@ -40,7 +42,8 @@ bool isAvif(const QString &path) {
     return avifPeekCompatibleFileType(&data);
 }
 
-QImage readAvif(const QString &path) {
+// With highBitDepth, a photo stored above 8 bits is read as 16-bit RGBA64.
+QImage readAvif(const QString &path, bool highBitDepth) {
     std::unique_ptr<avifDecoder, decltype(&avifDecoderDestroy)> decoder(
         avifDecoderCreate(), &avifDecoderDestroy);
     if (!decoder || avifDecoderSetIOFile(decoder.get(), QFile::encodeName(path).constData()) != AVIF_RESULT_OK ||
@@ -49,13 +52,14 @@ QImage readAvif(const QString &path) {
         return {};
 
     const avifImage *photo = decoder->image;
-    QImage image(int(photo->width), int(photo->height), QImage::Format_RGBA8888);
+    const bool deep = highBitDepth && photo->depth > 8;
+    QImage image(int(photo->width), int(photo->height), deep ? QImage::Format_RGBA64 : QImage::Format_RGBA8888);
     if (image.isNull())
         return {};
     avifRGBImage rgb{};
     avifRGBImageSetDefaults(&rgb, photo);
     rgb.format = AVIF_RGB_FORMAT_RGBA;
-    rgb.depth = 8;
+    rgb.depth = deep ? 16 : 8;
     rgb.pixels = image.bits();
     rgb.rowBytes = uint32_t(image.bytesPerLine());
     if (avifImageYUVToRGB(photo, &rgb) != AVIF_RESULT_OK)
@@ -177,7 +181,7 @@ int pngExifOrientation(const QString &path) {
     return 1;
 }
 
-QImage readPhoto(const QString &path, bool applyPngExifOrientation) {
+QImage readPhoto(const QString &path, bool applyPngExifOrientation, bool highBitDepth) {
     // Qt's default 256 MiB decode limit rejects photos above about 64 MP as RGB32. Allow up to 4 GiB,
     // about 1,000 MP, so large sensor and stitched photos open. Set once; the limit is process-wide.
     static const bool limitSet = (QImageReader::setAllocationLimit(4096), true);
@@ -198,11 +202,12 @@ QImage readPhoto(const QString &path, bool applyPngExifOrientation) {
             image = oriented(image, pngExifOrientation(path));
     }
     if (image.isNull() && isAvif(path)) {
-        image = readAvif(path);
+        image = readAvif(path, highBitDepth);
     } else if (image.isNull()) {
         LibRaw raw;
         raw.imgdata.params.output_color = 1;
-        raw.imgdata.params.output_bps = 8;
+        // At 16 bits the same gamma curve is applied, so the two depths agree to within a level.
+        raw.imgdata.params.output_bps = highBitDepth ? 16 : 8;
         raw.imgdata.params.no_auto_bright = 1;
         raw.imgdata.params.use_camera_wb = 1;
         if (raw.open_file(QFile::encodeName(path).constData()) != LIBRAW_SUCCESS ||
@@ -210,10 +215,25 @@ QImage readPhoto(const QString &path, bool applyPngExifOrientation) {
             return {};
         std::unique_ptr<libraw_processed_image_t, decltype(&LibRaw::dcraw_clear_mem)> pixels(
             raw.dcraw_make_mem_image(), &LibRaw::dcraw_clear_mem);
-        if (!pixels || pixels->type != LIBRAW_IMAGE_BITMAP || pixels->colors != 3 || pixels->bits != 8)
+        if (!pixels || pixels->type != LIBRAW_IMAGE_BITMAP || pixels->colors != 3 ||
+            pixels->bits != raw.imgdata.params.output_bps)
             return {};
-        image = QImage(pixels->data, pixels->width, pixels->height,
-                       pixels->width * 3, QImage::Format_RGB888).copy();
+        if (pixels->bits == 8) {
+            image = QImage(pixels->data, pixels->width, pixels->height,
+                           pixels->width * 3, QImage::Format_RGB888).copy();
+        } else {
+            // Qt has no 48-bit RGB format, so each triplet of native-endian samples gets an opaque alpha.
+            image = QImage(pixels->width, pixels->height, QImage::Format_RGBX64);
+            if (image.isNull())
+                return {};
+            const auto *samples = reinterpret_cast<const quint16 *>(pixels->data);
+            for (int y = 0; y < image.height(); ++y) {
+                auto *row = reinterpret_cast<QRgba64 *>(image.scanLine(y));
+                const quint16 *in = samples + qsizetype(y) * image.width() * 3;
+                for (int x = 0; x < image.width(); ++x, in += 3)
+                    row[x] = qRgba64(in[0], in[1], in[2], 65535);
+            }
+        }
     }
     if (image.colorSpace().isValid())
         image.convertToColorSpace(QColorSpace::SRgb);
@@ -224,8 +244,9 @@ QImage readPhoto(const QString &path, bool applyPngExifOrientation) {
 
 namespace {
 // JPEG has no alpha. Transparent pixels can hold arbitrary RGB, so composite over opaque white first.
-QImage flattenOntoWhite(const QImage &image) {
-    QImage flat(image.size(), QImage::Format_RGB32);
+// 16-bit with deep, else 8-bit.
+QImage flattenOntoWhite(const QImage &image, bool deep) {
+    QImage flat(image.size(), deep ? QImage::Format_RGBX64 : QImage::Format_RGB32);
     flat.setColorSpace(image.colorSpace());
     flat.setDevicePixelRatio(image.devicePixelRatio());
     flat.fill(Qt::white);
@@ -284,6 +305,16 @@ QImage withQtProfile(QImage image, ExportProfile profile) {
 bool usesAlpha(const QImage &image) {
     if (!image.hasAlphaChannel())
         return false;
+    if (isHighBitDepth(image)) {
+        const QImage rgba = image.convertToFormat(QImage::Format_RGBA64);
+        for (int y = 0; y < rgba.height(); ++y) {
+            const auto *row = reinterpret_cast<const QRgba64 *>(rgba.constScanLine(y));
+            for (int x = 0; x < rgba.width(); ++x)
+                if (row[x].alpha() != 65535)
+                    return true;
+        }
+        return false;
+    }
     const QImage argb = image.convertToFormat(QImage::Format_ARGB32);
     for (int y = 0; y < argb.height(); ++y) {
         const auto *row = reinterpret_cast<const QRgb *>(argb.constScanLine(y));
@@ -294,16 +325,20 @@ bool usesAlpha(const QImage &image) {
     return false;
 }
 
-// image (8-bit, already in its export profile) as AVIF: 8-bit RGB, with alpha when a pixel isn't fully opaque, at
-// quality (100 near-lossless), 4:4:4 chroma from quality 90 and 4:2:0 below, the profile as ICC.
+// image (already in its export profile) as AVIF: 8-bit RGB, or 10-bit from a 16-bit image (issue #12;
+// 10 bits, not 12, so the Main and High profiles every decoder supports hold it), with alpha when a
+// pixel isn't fully opaque, at quality (100 near-lossless), 4:4:4 chroma from quality 90 and 4:2:0
+// below, the profile as ICC.
 bool encodeAvif(const QImage &image, QIODevice &device, int quality, const EncodedMetadata &metadata) {
     if (image.width() > maximumAvifSide || image.height() > maximumAvifSide ||
         qint64(image.width()) * image.height() > maximumAvifPixels)
         return false;
     const bool alpha = usesAlpha(image);
-    const QImage pixels = image.convertToFormat(alpha ? QImage::Format_RGBA8888 : QImage::Format_RGBX8888);
+    const bool deep = isHighBitDepth(image);
+    const QImage pixels = deep ? image.convertToFormat(alpha ? QImage::Format_RGBA64 : QImage::Format_RGBX64)
+                               : image.convertToFormat(alpha ? QImage::Format_RGBA8888 : QImage::Format_RGBX8888);
     std::unique_ptr<avifImage, decltype(&avifImageDestroy)> avif(
-        avifImageCreate(uint32_t(pixels.width()), uint32_t(pixels.height()), 8,
+        avifImageCreate(uint32_t(pixels.width()), uint32_t(pixels.height()), deep ? 10 : 8,
                         quality >= 90 ? AVIF_PIXEL_FORMAT_YUV444 : AVIF_PIXEL_FORMAT_YUV420),
         &avifImageDestroy);
     if (!avif)
@@ -314,6 +349,7 @@ bool encodeAvif(const QImage &image, QIODevice &device, int quality, const Encod
     avifRGBImage rgb;
     avifRGBImageSetDefaults(&rgb, avif.get());
     rgb.format = AVIF_RGB_FORMAT_RGBA;
+    rgb.depth = deep ? 16 : 8;
     rgb.ignoreAlpha = alpha ? AVIF_FALSE : AVIF_TRUE;
     rgb.pixels = const_cast<uint8_t *>(pixels.constBits());
     rgb.rowBytes = uint32_t(pixels.bytesPerLine());
@@ -344,12 +380,34 @@ bool encodeAvif(const QImage &image, QIODevice &device, int quality, const Encod
     return written;
 }
 
-// image (8-bit, already in its export profile) as JPEG XL: 8-bit RGB, with alpha when a pixel isn't fully opaque, at
+// image (already in its export profile) as JPEG XL: 8-bit RGB, or 16-bit from a 16-bit image, with alpha when a pixel isn't fully opaque, at
 // quality (100 lossless, else a distance from JxlEncoderDistanceFromQuality), the profile as ICC, and
 // metadata in Exif and xml boxes.
 bool encodeJxl(const QImage &image, QIODevice &device, int quality, const EncodedMetadata &metadata) {
     const bool alpha = usesAlpha(image);
-    const QImage pixels = image.convertToFormat(alpha ? QImage::Format_RGBA8888 : QImage::Format_RGB888);
+    const bool deep = isHighBitDepth(image);
+    QImage pixels;
+    QByteArray rgb48;
+    if (!deep) {
+        pixels = image.convertToFormat(alpha ? QImage::Format_RGBA8888 : QImage::Format_RGB888);
+    } else {
+        pixels = image.convertToFormat(QImage::Format_RGBA64);
+        if (!alpha && !pixels.isNull()) {
+            // Qt has no 48-bit RGB format: the samples without alpha, packed.
+            rgb48.resize(qsizetype(pixels.width()) * pixels.height() * 3 * 2);
+            auto *out = reinterpret_cast<quint16 *>(rgb48.data());
+            for (int y = 0; y < pixels.height(); ++y) {
+                const auto *row = reinterpret_cast<const QRgba64 *>(pixels.constScanLine(y));
+                for (int x = 0; x < pixels.width(); ++x) {
+                    *out++ = row[x].red();
+                    *out++ = row[x].green();
+                    *out++ = row[x].blue();
+                }
+            }
+        }
+    }
+    if (pixels.isNull())
+        return false;
     std::unique_ptr<JxlEncoder, decltype(&JxlEncoderDestroy)> encoder(JxlEncoderCreate(nullptr), &JxlEncoderDestroy);
     std::unique_ptr<void, decltype(&JxlThreadParallelRunnerDestroy)> runner(
         JxlThreadParallelRunnerCreate(nullptr, JxlThreadParallelRunnerDefaultNumWorkerThreads()),
@@ -362,10 +420,10 @@ bool encodeJxl(const QImage &image, QIODevice &device, int quality, const Encode
     JxlEncoderInitBasicInfo(&info);
     info.xsize = uint32_t(pixels.width());
     info.ysize = uint32_t(pixels.height());
-    info.bits_per_sample = 8;
+    info.bits_per_sample = deep ? 16 : 8;
     info.num_color_channels = 3;
     info.num_extra_channels = alpha ? 1 : 0;
-    info.alpha_bits = alpha ? 8 : 0;
+    info.alpha_bits = alpha ? info.bits_per_sample : 0;
     // Lossless keeps the samples as they are; lossy encodes in the format's own color space.
     info.uses_original_profile = lossless ? JXL_TRUE : JXL_FALSE;
     const QByteArray icc = image.colorSpace().iccProfile();
@@ -392,10 +450,12 @@ bool encodeJxl(const QImage &image, QIODevice &device, int quality, const Encode
                   : JxlEncoderSetFrameDistance(settings, JxlEncoderDistanceFromQuality(float(quality)))) !=
             JXL_ENC_SUCCESS)
         return false;
-    const JxlPixelFormat format{uint32_t(alpha ? 4 : 3), JXL_TYPE_UINT8, JXL_NATIVE_ENDIAN,
-                                size_t(pixels.bytesPerLine())};
-    if (JxlEncoderAddImageFrame(settings, &format, pixels.constBits(), size_t(pixels.sizeInBytes())) !=
-        JXL_ENC_SUCCESS)
+    const bool packed = deep && !alpha;
+    const JxlPixelFormat format{uint32_t(alpha ? 4 : 3), deep ? JXL_TYPE_UINT16 : JXL_TYPE_UINT8, JXL_NATIVE_ENDIAN,
+                                packed ? size_t(pixels.width()) * 6 : size_t(pixels.bytesPerLine())};
+    const void *samples = packed ? static_cast<const void *>(rgb48.constData()) : pixels.constBits();
+    const size_t length = packed ? size_t(rgb48.size()) : size_t(pixels.sizeInBytes());
+    if (JxlEncoderAddImageFrame(settings, &format, samples, length) != JXL_ENC_SUCCESS)
         return false;
     JxlEncoderCloseInput(encoder.get());
     QByteArray output(64 * 1024, Qt::Uninitialized);
@@ -415,21 +475,28 @@ bool encodeJxl(const QImage &image, QIODevice &device, int quality, const Encode
 }
 
 bool encodePhoto(const QImage &source, QIODevice &device, const QString &suffix, int jpegQuality,
-                 ExportProfile profile, const EncodedMetadata &metadata = {}) {
+                 ExportProfile profile, const EncodedMetadata &metadata = {}, bool highBitDepth = false) {
     const bool encoderMetadata = suffix == "avif" || suffix == "jxl";
     if (!metadata.isEmpty() && !encoderMetadata)
         return false;
     if (int(profile) < 0 || int(profile) > maximumExportProfile)
         return false;
-    QImage image = withQtProfile(withoutText(source), ExportProfile::SRgb);
+    // Only a 16-bit export keeps 16 bits; JPEG holds 8 whatever is asked.
+    const bool deep = highBitDepth && suffix != "jpg" && suffix != "jpeg";
+    QImage image = withoutText(source);
+    if (!deep && isHighBitDepth(image) && (suffix == "avif" || suffix == "jxl"))
+        image = image.convertToFormat(image.hasAlphaChannel() ? QImage::Format_ARGB32 : QImage::Format_RGB32);
+    else if (deep && !isHighBitDepth(image))
+        image = image.convertToFormat(image.hasAlphaChannel() ? QImage::Format_RGBA64 : QImage::Format_RGBX64);
+    image = withQtProfile(image, ExportProfile::SRgb);
     if (image.isNull())
         return false;
     // JPEG and TIFF have no alpha: flattened onto white in sRGB, as the preview shows it, before any
     // conversion, so every profile holds the same flattened colors. PNG, AVIF, and JPEG XL keep alpha.
     const bool tiff = suffix == "tif" || suffix == "tiff";
     if (suffix != "png" && !encoderMetadata)
-        image = image.hasAlphaChannel() ? flattenOntoWhite(image)
-                : tiff                  ? image.convertToFormat(QImage::Format_RGB32)
+        image = image.hasAlphaChannel() ? flattenOntoWhite(image, deep)
+                : tiff                  ? image.convertToFormat(deep ? QImage::Format_RGBX64 : QImage::Format_RGB32)
                                         : image;
     image = withQtProfile(image, profile);
     if (suffix == "avif")
@@ -437,7 +504,7 @@ bool encodePhoto(const QImage &source, QIODevice &device, const QString &suffix,
     if (suffix == "jxl")
         return encodeJxl(image, device, jpegQuality, metadata);
     if (tiff) {
-        // 8-bit RGB, as rendered, compressed losslessly with LZW. Without the TIFF plugin
+        // RGB as rendered, 8-bit or for a 16-bit export 16-bit, compressed losslessly with LZW. Without the TIFF plugin
         // (qt6-imageformats) the write fails and nothing is published.
         QImageWriter writer(&device, "tiff");
         writer.setCompression(1);
@@ -599,22 +666,19 @@ bool writeExportFile(const WriteContent &write, const QString &path, bool replac
 }
 }
 
-QImage sharpenForOutput(const QImage &image, OutputSharpening level) {
-    // The mask's strength per level, and the smallest difference it acts on, out of 255.
-    static constexpr double amounts[] = {0.0, 0.35, 0.7, 1.2};
-    constexpr int threshold = 3;
-    const int index = int(level);
-    if (image.isNull() || index <= 0 || index > maximumOutputSharpening)
-        return image;
-    const double amount = amounts[index];
+namespace {
+template <typename P>
+QImage sharpenPixels(const QImage &image, double amount, double threshold8) {
+    // The threshold in this depth's units: the same 3 out of 255 at 16 bits.
+    const double threshold = threshold8 * P::unit;
     const bool alpha = image.hasAlphaChannel();
-    const QImage source = image.convertToFormat(alpha ? QImage::Format_ARGB32 : QImage::Format_RGB32);
+    const QImage source = image.convertToFormat(alpha ? P::format : P::opaqueFormat);
     const int width = source.width(), height = source.height();
     // A Gaussian of sigma 0.8 in five taps, in fixed point summing to 1024; edges repeat.
     static constexpr int weights[] = {23, 234, 510, 234, 23};
     // Each neighbour counts by its opacity, so a transparent pixel's hidden color never pulls a
     // visible one; without alpha every pixel counts fully, and the blur is the plain Gaussian.
-    const auto opacity = [alpha](QRgb p) { return alpha ? qAlpha(p) : 1; };
+    const auto opacity = [alpha](typename P::Pixel p) { return alpha ? P::alpha(p) : 1; };
     // Horizontal sums per channel (color times opacity, then opacity) in fixed point, kept for the
     // five rows the vertical pass reads, so memory stays a few rows whatever the image's size.
     constexpr int taps = 5, channels = 4;
@@ -624,15 +688,15 @@ QImage sharpenForOutput(const QImage &image, OutputSharpening level) {
         qint64 *out = ring.data() + qsizetype(y % taps) * width * channels;
         if (ringRows[y % taps] == y)
             return out;
-        const auto *row = reinterpret_cast<const QRgb *>(source.constScanLine(y));
+        const auto *row = reinterpret_cast<const typename P::Pixel *>(source.constScanLine(y));
         for (int x = 0; x < width; ++x) {
             qint64 r = 0, g = 0, b = 0, a = 0;
             for (int k = -2; k <= 2; ++k) {
-                const QRgb p = row[std::clamp(x + k, 0, width - 1)];
+                const auto p = row[std::clamp(x + k, 0, width - 1)];
                 const qint64 w = qint64(weights[k + 2]) * opacity(p);
-                r += w * qRed(p);
-                g += w * qGreen(p);
-                b += w * qBlue(p);
+                r += w * P::red(p);
+                g += w * P::green(p);
+                b += w * P::blue(p);
                 a += w;
             }
             out[x * channels] = r;
@@ -649,14 +713,14 @@ QImage sharpenForOutput(const QImage &image, OutputSharpening level) {
     result.setDotsPerMeterY(source.dotsPerMeterY());
     result.setDevicePixelRatio(source.devicePixelRatio());
     for (int y = 0; y < height; ++y) {
-        const auto *row = reinterpret_cast<const QRgb *>(source.constScanLine(y));
-        auto *out = reinterpret_cast<QRgb *>(result.scanLine(y));
+        const auto *row = reinterpret_cast<const typename P::Pixel *>(source.constScanLine(y));
+        auto *out = reinterpret_cast<typename P::Pixel *>(result.scanLine(y));
         // The five distinct rows y-2 to y+2 (edges repeat) all fit the ring at once.
         const qint64 *rows[taps];
         for (int k = -2; k <= 2; ++k)
             rows[k + 2] = horizontalRow(std::clamp(y + k, 0, height - 1));
         for (int x = 0; x < width; ++x) {
-            const QRgb p = row[x];
+            const auto p = row[x];
             qint64 blurred[channels] = {0, 0, 0, 0};
             for (int k = 0; k < taps; ++k)
                 for (int c = 0; c < channels; ++c)
@@ -667,19 +731,32 @@ QImage sharpenForOutput(const QImage &image, OutputSharpening level) {
                 out[x] = p;
                 continue;
             }
-            const int original[3] = {qRed(p), qGreen(p), qBlue(p)};
+            const int original[3] = {P::red(p), P::green(p), P::blue(p)};
             int sharpened[3];
             for (int c = 0; c < 3; ++c) {
                 const double blur = double(blurred[c]) / double(blurred[3]);
                 const double difference = original[c] - blur;
                 sharpened[c] = std::abs(difference) < threshold
                                    ? original[c]
-                                   : std::clamp(int(std::lround(original[c] + amount * difference)), 0, 255);
+                                   : std::clamp(int(std::lround(original[c] + amount * difference)), 0, P::max);
             }
-            out[x] = qRgba(sharpened[0], sharpened[1], sharpened[2], qAlpha(p));
+            out[x] = P::make(sharpened[0], sharpened[1], sharpened[2], P::alpha(p));
         }
     }
     return result;
+}
+
+}
+
+QImage sharpenForOutput(const QImage &image, OutputSharpening level) {
+    // The mask's strength per level, and the smallest difference it acts on, out of 255.
+    static constexpr double amounts[] = {0.0, 0.35, 0.7, 1.2};
+    constexpr int threshold = 3;
+    const int index = int(level);
+    if (image.isNull() || index <= 0 || index > maximumOutputSharpening)
+        return image;
+    return isHighBitDepth(image) ? sharpenPixels<Pixels16>(image, amounts[index], threshold)
+                                 : sharpenPixels<Pixels8>(image, amounts[index], threshold);
 }
 
 QImage fitLongEdge(const QImage &image, int longEdge) {
@@ -691,12 +768,14 @@ QImage fitLongEdge(const QImage &image, int longEdge) {
                         Qt::SmoothTransformation);
 }
 
-bool writePhoto(const QImage &image, const QString &path, bool replace, int jpegQuality, ExportProfile profile) {
+bool writePhoto(const QImage &image, const QString &path, bool replace, int jpegQuality, ExportProfile profile,
+                bool highBitDepth) {
     const QString suffix = exportSuffix(path);
     if (image.isNull() || suffix.isEmpty())
         return false;
     return writeExportFile(
-        [&](QIODevice &device) { return encodePhoto(image, device, suffix, jpegQuality, profile); }, path, replace);
+        [&](QIODevice &device) { return encodePhoto(image, device, suffix, jpegQuality, profile, {}, highBitDepth); },
+        path, replace);
 }
 
 bool fitsExportFormat(const QSize &size, const QString &path) {
@@ -712,13 +791,13 @@ bool encodesMetadata(const QString &path) {
 }
 
 QByteArray encodePhotoBytes(const QImage &image, const QString &path, int jpegQuality, ExportProfile profile,
-                            const EncodedMetadata &metadata) {
+                            const EncodedMetadata &metadata, bool highBitDepth) {
     const QString suffix = exportSuffix(path);
     if (image.isNull() || suffix.isEmpty())
         return {};
     QByteArray bytes;
     QBuffer buffer(&bytes);
-    if (!buffer.open(QIODevice::WriteOnly) || !encodePhoto(image, buffer, suffix, jpegQuality, profile, metadata))
+    if (!buffer.open(QIODevice::WriteOnly) || !encodePhoto(image, buffer, suffix, jpegQuality, profile, metadata, highBitDepth))
         return {};
     return bytes;
 }
