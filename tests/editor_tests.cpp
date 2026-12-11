@@ -1117,6 +1117,14 @@ private slots:
                                        QVariantMap{{"text", "A"}, {"opacity", 9}},
                                        QVariantMap{{"text", "A"}, {"opacity", 101}}})
             QCOMPARE(backend.saveExportPreset("Bad", true, false, 95, 0, "{name}", 0, bad), QString("invalid"));
+        // A value that isn't a whole number is refused, not taken as the default.
+        for (const QVariantMap &bad : {QVariantMap{{"text", "A"}, {"position", "abc"}},
+                                       QVariantMap{{"text", "A"}, {"position", 1.5}},
+                                       QVariantMap{{"text", "A"}, {"size", QVariantList{}}}})
+            QCOMPARE(backend.saveExportPreset("Bad", true, false, 95, 0, "{name}", 0, bad), QString("invalid"));
+        QCOMPARE(backend.saveExportPreset("Bad", true, false, 95, 0, "{name}", 0, {{"text", "A"}, {"position", "2"}}),
+                 QString("saved"));
+        QCOMPARE(backend.deleteExportPreset("Bad"), QString("deleted"));
         QCOMPARE(findExportPreset(loadExportPresets(path).presets, "Signed")->options.watermark,
                  (Watermark{"© Ann", Watermark::TopLeft, 9, 60}));
         QCOMPARE(backend.deleteExportPreset("Signed"), QString("deleted"));

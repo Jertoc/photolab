@@ -25,10 +25,12 @@ struct Watermark {
     }
 };
 
-// Up to 100 characters without control or line-separator characters; empty is valid and means none.
+// Up to 100 characters (code points) without control, line-separator, or bidirectional override and
+// isolate characters; empty is valid and means none.
 bool isValidWatermarkText(const QString &text);
 
-// image with watermark drawn, in a format with alpha only if it had one. Without text it returns image
+// image with watermark drawn, as 8-bit (A)RGB32 with alpha only if it had one; pixels the text doesn't
+// touch keep their exact values. Without text it returns image
 // unchanged. Drawing text needs a QGuiApplication (for the fonts); without one, or for an invalid
 // watermark, it returns a null image. Safe on a worker thread.
 QImage applyWatermark(const QImage &image, const Watermark &watermark);

@@ -4,9 +4,9 @@ import QtQuick.Layouts
 
 // What the export embeds and how it is encoded, asked before the native file chooser opens. Each
 // export starts from the defaults: the metadata included, the location left out, JPEG quality 95,
-// the rendered size, no sharpening, and no watermark. A saved preset fills in the choices when chosen; presets are
-// per user and shared with `photolab export --preset`. With batch, the same choices export every photo the
-// library shows into a folder chosen next, as JPEG.
+// the rendered size, no sharpening, and no watermark. A saved preset fills in the choices when
+// chosen; presets are per user and shared with `photolab export --preset`. With batch, the same
+// choices export every photo the library shows into a folder chosen next, as JPEG.
 AppDialog {
     id: exportDialog
     objectName: "exportOptionsDialog"
@@ -296,7 +296,7 @@ AppDialog {
                 objectName: "exportWatermarkText"
                 Layout.fillWidth: true
                 maximumLength: 100
-                placeholderText: qsTr("None")
+                placeholderText: qsTr("No watermark")
                 Accessible.name: qsTr("Watermark")
                 Accessible.description: qsTr("Text drawn on the export in white with a soft shadow")
                 Keys.onReturnPressed: exportDialog.confirm()

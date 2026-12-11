@@ -163,7 +163,7 @@ public:
     Q_INVOKABLE void chooseBatchExportFolder(bool includeMetadata = true, bool includeLocation = false,
                                              int quality = defaultJpegQuality, int longEdge = 0,
                                              const QString &nameTemplate = defaultNameTemplate, int sharpening = 0,
-                                   const QVariantMap &watermark = {});
+                                             const QVariantMap &watermark = {});
     // Exports the photos taken by chooseBatchExportFolder into the folder at url; status 15 when it
     // isn't an existing writable folder, 16 when the catalog was replaced or is busy since.
     Q_INVOKABLE void exportToFolder(const QUrl &url);
@@ -184,7 +184,7 @@ public:
     Q_INVOKABLE QString saveExportPreset(const QString &name, bool includeMetadata, bool includeLocation,
                                          int quality, int longEdge,
                                          const QString &nameTemplate = defaultNameTemplate, int sharpening = 0,
-                                   const QVariantMap &watermark = {});
+                                         const QVariantMap &watermark = {});
     // Returns "deleted", "missing", "unreadable", or "failed".
     Q_INVOKABLE QString deleteExportPreset(const QString &name);
     Q_INVOKABLE void chooseCatalogBackupDestination();
@@ -200,7 +200,7 @@ public:
     Q_INVOKABLE void cancelCopyImport();
     Q_INVOKABLE void exportPhoto(const QUrl &url, bool includeMetadata = true, bool includeLocation = false,
                                  int quality = defaultJpegQuality, int longEdge = 0, int sharpening = 0,
-                                   const QVariantMap &watermark = {});
+                                 const QVariantMap &watermark = {});
     Q_INVOKABLE void select(int index);
     Q_INVOKABLE QVariantMap photoCulling(int row) const;
     QVariantList albums() const;

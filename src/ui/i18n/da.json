@@ -300,7 +300,7 @@
   "High": "Høj",
   "Crisps detail at the size written, after any resizing": "Gør detaljer skarpere i den størrelse, der skrives, efter en eventuel skalering",
   "Watermark": "Vandmærke",
-  "None": "Ingen",
+  "No watermark": "Intet vandmærke",
   "Text drawn on the export in white with a soft shadow": "Tekst tegnet på eksporten i hvidt med en blød skygge",
   "Watermark position": "Vandmærkets placering",
   "Bottom right": "Nederst til højre",
@@ -310,6 +310,6 @@
   "Center": "Midten",
   "Size %": "Størrelse %",
   "Watermark size, percent of the shorter side": "Vandmærkets størrelse i procent af den korteste side",
-  "Opacity %": "Dækkevne %",
-  "Watermark opacity, percent": "Vandmærkets dækkevne i procent"
+  "Opacity %": "Opacitet %",
+  "Watermark opacity, percent": "Vandmærkets opacitet i procent"
 }

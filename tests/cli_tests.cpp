@@ -321,6 +321,19 @@ private slots:
         const QRect left = marked("left.png");
         QVERIFY(!left.isEmpty());
         QVERIFY(left.right() < 150 && left.top() > 150);
+        // Global flags may come before the command, and an argument Qt would take as its own is the
+        // command's.
+        {
+            QProcess process;
+            process.setProcessEnvironment(environment);
+            process.start(executable, {"--json", "export", input, dir.filePath("global.png"), "--watermark", "-reverse",
+                                       "--watermark-position", "bottom-left"});
+            QVERIFY(process.waitForFinished(10000));
+            QCOMPARE(process.exitCode(), 0);
+            QVERIFY(process.readAllStandardOutput().contains("\"path\""));
+        }
+        QVERIFY(!marked("global.png").isEmpty());
+        QVERIFY(marked("global.png").right() < 150);
         // The preset's watermark applies; flags change parts of it, and "" removes it.
         QCOMPARE(run("preset.png", {"--preset", "Signed"}).first, 0);
         const QRect preset = marked("preset.png");
