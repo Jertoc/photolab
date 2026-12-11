@@ -444,32 +444,38 @@ QImage sharpenForOutput(const QImage &image, OutputSharpening level) {
     if (image.isNull() || index <= 0 || index > maximumOutputSharpening)
         return image;
     const double amount = amounts[index];
-    const QImage source = image.convertToFormat(image.hasAlphaChannel() ? QImage::Format_ARGB32 : QImage::Format_RGB32);
+    const bool alpha = image.hasAlphaChannel();
+    const QImage source = image.convertToFormat(alpha ? QImage::Format_ARGB32 : QImage::Format_RGB32);
     const int width = source.width(), height = source.height();
     // A Gaussian of sigma 0.8 in five taps, in fixed point summing to 1024; edges repeat.
     static constexpr int weights[] = {23, 234, 510, 234, 23};
-    const auto clampTo = [](int value, int last) { return std::clamp(value, 0, last); };
-    // Horizontal sums per channel in fixed point, kept for the five rows the vertical pass reads, so
-    // memory stays a few rows whatever the image's size.
-    constexpr int taps = 5;
-    QList<int> ring(qsizetype(width) * 3 * taps);
+    // Each neighbour counts by its opacity, so a transparent pixel's hidden color never pulls a
+    // visible one; without alpha every pixel counts fully, and the blur is the plain Gaussian.
+    const auto opacity = [alpha](QRgb p) { return alpha ? qAlpha(p) : 1; };
+    // Horizontal sums per channel (color times opacity, then opacity) in fixed point, kept for the
+    // five rows the vertical pass reads, so memory stays a few rows whatever the image's size.
+    constexpr int taps = 5, channels = 4;
+    QList<qint64> ring(qsizetype(width) * channels * taps);
     int ringRows[taps] = {-1, -1, -1, -1, -1};
-    const auto horizontalRow = [&](int y) -> const int * {
-        int *out = ring.data() + qsizetype(y % taps) * width * 3;
+    const auto horizontalRow = [&](int y) -> const qint64 * {
+        qint64 *out = ring.data() + qsizetype(y % taps) * width * channels;
         if (ringRows[y % taps] == y)
             return out;
         const auto *row = reinterpret_cast<const QRgb *>(source.constScanLine(y));
         for (int x = 0; x < width; ++x) {
-            int r = 0, g = 0, b = 0;
+            qint64 r = 0, g = 0, b = 0, a = 0;
             for (int k = -2; k <= 2; ++k) {
-                const QRgb p = row[clampTo(x + k, width - 1)];
-                r += weights[k + 2] * qRed(p);
-                g += weights[k + 2] * qGreen(p);
-                b += weights[k + 2] * qBlue(p);
+                const QRgb p = row[std::clamp(x + k, 0, width - 1)];
+                const qint64 w = qint64(weights[k + 2]) * opacity(p);
+                r += w * qRed(p);
+                g += w * qGreen(p);
+                b += w * qBlue(p);
+                a += w;
             }
-            out[x * 3] = r;
-            out[x * 3 + 1] = g;
-            out[x * 3 + 2] = b;
+            out[x * channels] = r;
+            out[x * channels + 1] = g;
+            out[x * channels + 2] = b;
+            out[x * channels + 3] = a;
         }
         ringRows[y % taps] = y;
         return out;
@@ -483,19 +489,25 @@ QImage sharpenForOutput(const QImage &image, OutputSharpening level) {
         const auto *row = reinterpret_cast<const QRgb *>(source.constScanLine(y));
         auto *out = reinterpret_cast<QRgb *>(result.scanLine(y));
         // The five distinct rows y-2 to y+2 (edges repeat) all fit the ring at once.
-        const int *rows[taps];
+        const qint64 *rows[taps];
         for (int k = -2; k <= 2; ++k)
             rows[k + 2] = horizontalRow(std::clamp(y + k, 0, height - 1));
         for (int x = 0; x < width; ++x) {
-            int blurred[3] = {0, 0, 0};
-            for (int k = 0; k < taps; ++k)
-                for (int c = 0; c < 3; ++c)
-                    blurred[c] += weights[k] * rows[k][x * 3 + c];
             const QRgb p = row[x];
+            qint64 blurred[channels] = {0, 0, 0, 0};
+            for (int k = 0; k < taps; ++k)
+                for (int c = 0; c < channels; ++c)
+                    blurred[c] += weights[k] * rows[k][x * channels + c];
+            // A transparent pixel shows nothing to sharpen, and one among only transparent
+            // neighbours has nothing to sharpen against.
+            if (opacity(p) == 0 || blurred[3] == 0) {
+                out[x] = p;
+                continue;
+            }
             const int original[3] = {qRed(p), qGreen(p), qBlue(p)};
             int sharpened[3];
             for (int c = 0; c < 3; ++c) {
-                const double blur = blurred[c] / (1024.0 * 1024.0);
+                const double blur = double(blurred[c]) / double(blurred[3]);
                 const double difference = original[c] - blur;
                 sharpened[c] = std::abs(difference) < threshold
                                    ? original[c]

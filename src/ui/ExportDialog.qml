@@ -250,7 +250,10 @@ AppDialog {
                 objectName: "exportSharpening"
                 model: [qsTr("Off"), qsTr("Low"), qsTr("Standard"), qsTr("High")]
                 Accessible.name: qsTr("Output sharpening")
-                Accessible.description: qsTr("Restores crispness lost to resizing, applied at the final size")
+                Accessible.description: qsTr("Crisps detail at the size written, after any resizing")
+                // With the menu closed, Return continues as in every other field.
+                Keys.onReturnPressed: exportDialog.confirm()
+                Keys.onEnterPressed: exportDialog.confirm()
             }
         }
 
@@ -258,7 +261,7 @@ AppDialog {
             Layout.fillWidth: true
             wrapMode: Text.Wrap
             opacity: 0.8
-            text: qsTr("Restores crispness lost to resizing, applied at the final size")
+            text: qsTr("Crisps detail at the size written, after any resizing")
         }
 
         RowLayout {

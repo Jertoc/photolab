@@ -298,5 +298,5 @@
   "Low": "Lav",
   "Standard": "Standard",
   "High": "Høj",
-  "Restores crispness lost to resizing, applied at the final size": "Genskaber skarphed, der gik tabt ved skalering, i den endelige størrelse"
+  "Crisps detail at the size written, after any resizing": "Gør detaljer skarpere i den størrelse, der skrives, efter en eventuel skalering"
 }

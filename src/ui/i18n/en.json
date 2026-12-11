@@ -298,5 +298,5 @@
   "Low": "Low",
   "Standard": "Standard",
   "High": "High",
-  "Restores crispness lost to resizing, applied at the final size": "Restores crispness lost to resizing, applied at the final size"
+  "Crisps detail at the size written, after any resizing": "Crisps detail at the size written, after any resizing"
 }
