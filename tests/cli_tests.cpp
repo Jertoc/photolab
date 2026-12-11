@@ -340,7 +340,9 @@ private slots:
         // A templated name that is a symlink isn't written through, even with --overwrite.
         QVERIFY(write(dir.filePath("victim.jpg"), "keep"));
         QVERIFY(QFile::link(dir.filePath("victim.jpg"), QDir(out).filePath("linked.jpg")));
-        QCOMPARE(run({"--name-template", "linked", "--overwrite"}).first, 1);
+        QCOMPARE(run({"--name-template", "linked", "--overwrite"}),
+                 std::pair(1, QString("The name template names a symlink, which export won't write through. Choose "
+                                      "another template.")));
         QFile victim(dir.filePath("victim.jpg"));
         QVERIFY(victim.open(QIODevice::ReadOnly));
         QCOMPARE(victim.readAll(), QByteArray("keep"));
@@ -392,6 +394,20 @@ private slots:
         QCOMPARE(report.value("path").toString(), QDir(out).filePath("photo.jpg"));
         QVERIFY(report.value("warning").toString().contains("named without its title"));
         QVERIFY(warned.readAllStandardError().startsWith("Warning: The sidecar IMG_0001.xmp"));
+        // Not when the template doesn't use it; with the metadata, both consequences are named.
+        for (const QStringList &extra : {QStringList{}, QStringList{"--name-template", "{title}", "--include-metadata"}}) {
+            QProcess process;
+            process.setProcessEnvironment(environment);
+            process.start(executable, QStringList{"export", photo, out, "--json"} + extra);
+            process.waitForFinished(10000);
+            QCOMPARE(process.exitCode(), 0);
+            const QString text = QJsonDocument::fromJson(process.readAllStandardOutput()).object().value("warning").toString();
+            if (extra.isEmpty())
+                QVERIFY2(text.isEmpty(), qPrintable(text));
+            else
+                QVERIFY2(text.contains("named without its title") && text.contains("only the capture time was embedded"),
+                         qPrintable(text));
+        }
     }
 
     void cliExportRequiresADestination() {
