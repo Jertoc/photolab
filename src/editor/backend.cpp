@@ -295,10 +295,11 @@ void Backend::setComparePaths(const QStringList &paths) {
     m_edit.setComparePaths(paths);
 }
 
-void Backend::exportPhoto(const QUrl &url, bool includeMetadata, bool includeLocation, int quality, int longEdge) {
+void Backend::exportPhoto(const QUrl &url, bool includeMetadata, bool includeLocation, int quality, int longEdge,
+                          int sharpening) {
     // The URL is the name; the template only suggests one.
     m_edit.exportPhoto(url, {includeMetadata || includeLocation, includeLocation, quality, longEdge,
-                             defaultNameTemplate});
+                             defaultNameTemplate, sharpening});
 }
 
 namespace {
@@ -308,7 +309,8 @@ bool samePresets(const QList<ExportPreset> &first, const QList<ExportPreset> &se
                           return a.name == b.name && a.options.includeMetadata == b.options.includeMetadata &&
                                  a.options.includeLocation == b.options.includeLocation &&
                                  a.options.quality == b.options.quality && a.options.longEdge == b.options.longEdge &&
-                                 a.options.nameTemplate == b.options.nameTemplate;
+                                 a.options.nameTemplate == b.options.nameTemplate &&
+                                 a.options.sharpening == b.options.sharpening;
                       });
 }
 } // namespace
@@ -337,7 +339,8 @@ QVariantList Backend::exportPresets() {
                                 {"includeLocation", preset.options.includeLocation},
                                 {"quality", preset.options.quality},
                                 {"longEdge", preset.options.longEdge},
-                                {"nameTemplate", preset.options.nameTemplate}});
+                                {"nameTemplate", preset.options.nameTemplate},
+                                {"sharpening", preset.options.sharpening}});
     }
     return list;
 }
@@ -376,10 +379,11 @@ QString Backend::writeExportPresets(const std::function<QString(QList<ExportPres
 }
 
 QString Backend::saveExportPreset(const QString &name, bool includeMetadata, bool includeLocation, int quality,
-                                  int longEdge, const QString &nameTemplate) {
+                                  int longEdge, const QString &nameTemplate, int sharpening) {
     if (!isValidPresetName(name))
         return QStringLiteral("invalidName");
-    const ExportOptions options{includeMetadata || includeLocation, includeLocation, quality, longEdge, nameTemplate};
+    const ExportOptions options{includeMetadata || includeLocation, includeLocation, quality, longEdge, nameTemplate,
+                                sharpening};
     if (!options.isValid())
         return QStringLiteral("invalid");
     return writeExportPresets([&](QList<ExportPreset> &presets) {
@@ -404,8 +408,9 @@ QString Backend::deleteExportPreset(const QString &name) {
 }
 
 void Backend::exportCurrent(bool includeMetadata, bool includeLocation, int quality, int longEdge,
-                            const QString &nameTemplate) {
-    m_edit.exportCurrent({includeMetadata || includeLocation, includeLocation, quality, longEdge, nameTemplate});
+                            const QString &nameTemplate, int sharpening) {
+    m_edit.exportCurrent({includeMetadata || includeLocation, includeLocation, quality, longEdge, nameTemplate,
+                          sharpening});
 }
 
 QString Backend::exportNameExample(const QString &nameTemplate) const {
@@ -437,10 +442,11 @@ QString Backend::batchExportNameExample(const QString &nameTemplate) const {
 }
 
 void Backend::chooseBatchExportFolder(bool includeMetadata, bool includeLocation, int quality, int longEdge,
-                                      const QString &nameTemplate) {
+                                      const QString &nameTemplate, int sharpening) {
     if (!m_picker || m_catalog.busy())
         return;
-    const ExportOptions options{includeMetadata || includeLocation, includeLocation, quality, longEdge, nameTemplate};
+    const ExportOptions options{includeMetadata || includeLocation, includeLocation, quality, longEdge, nameTemplate,
+                                sharpening};
     m_batchRows = shownPhotoRows();
     if (!options.isValid() || m_batchRows.isEmpty()) {
         m_batchRows.clear();

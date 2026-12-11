@@ -13,8 +13,9 @@
 #include <optional>
 
 namespace {
-// Version 2 added nameTemplate; version 1 files read with the default template.
-constexpr int fileVersion = 2;
+// Version 2 added nameTemplate and version 3 sharpening; older files read with the default template
+// and sharpening off.
+constexpr int fileVersion = 3;
 // Far more than anyone keeps; a larger file isn't a presets file.
 constexpr qint64 maximumFileBytes = 1024 * 1024;
 
@@ -42,6 +43,13 @@ std::optional<ExportOptions> readOptions(const QJsonObject &object, int version)
         if (!nameTemplate.isString())
             return std::nullopt;
         options.nameTemplate = nameTemplate.toString();
+    }
+    if (version >= 3) {
+        const auto sharpening = object.value("sharpening");
+        if (!sharpening.isDouble() || sharpening.toDouble() != std::floor(sharpening.toDouble()))
+            return std::nullopt;
+        const double level = sharpening.toDouble();
+        options.sharpening = level >= 0 && level <= 100 ? int(level) : -1;
     }
     if (!options.isValid())
         return std::nullopt;
@@ -134,7 +142,8 @@ QString saveExportPresets(const QString &path, const QList<ExportPreset> &preset
                                  {"includeLocation", preset.options.includeLocation},
                                  {"quality", preset.options.quality},
                                  {"longEdge", preset.options.longEdge},
-                                 {"nameTemplate", preset.options.nameTemplate}});
+                                 {"nameTemplate", preset.options.nameTemplate},
+                                 {"sharpening", preset.options.sharpening}});
     }
     if (!QDir().mkpath(QFileInfo(path).absolutePath()))
         return QStringLiteral("The folder for export presets could not be created.");

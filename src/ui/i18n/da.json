@@ -292,5 +292,11 @@
   "Photos that couldn't be exported (%1).": "Fotos, der ikke kunne eksporteres (%1).",
   "Cancelling the export…": "Annullerer eksporten…",
   "Exporting photos (%1 of %2)…": "Eksporterer fotos (%1 af %2)…",
-  "Cancel export": "Annullér eksport"
+  "Cancel export": "Annullér eksport",
+  "Output sharpening": "Outputskarphed",
+  "Off": "Fra",
+  "Low": "Lav",
+  "Standard": "Standard",
+  "High": "Høj",
+  "Crisps detail at the size written, after any resizing": "Gør detaljer skarpere i den størrelse, der skrives, efter en eventuel skalering"
 }

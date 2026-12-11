@@ -27,10 +27,13 @@ struct ExportOptions {
     // How the export's file is named (see exportname.h). It decides the suggested or generated name,
     // never what is written.
     QString nameTemplate = defaultNameTemplate;
+    // Output sharpening (OutputSharpening, 0 Off to 3 High), applied after the long edge.
+    int sharpening = 0;
 
     bool isValid() const {
         return quality >= minimumQuality && quality <= maximumQuality && longEdge >= 0 &&
-               longEdge <= maximumLongEdge && isValidNameTemplate(nameTemplate);
+               longEdge <= maximumLongEdge && isValidNameTemplate(nameTemplate) && sharpening >= 0 &&
+               sharpening <= maximumOutputSharpening;
     }
 };
 

@@ -227,6 +227,56 @@ private slots:
         }
     }
 
+    void cliExportSharpensByLevelAndPreset() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString config = dir.filePath("config");
+        ExportOptions crisp;
+        crisp.includeMetadata = false;
+        crisp.sharpening = int(OutputSharpening::High);
+        QCOMPARE(saveExportPresets(config + "/photolab/export-presets.json", {{"Crisp", crisp}}), QString());
+        const QString input = dir.filePath("input.png");
+        QImage image(60, 40, QImage::Format_RGB32);
+        for (int y = 0; y < 40; ++y)
+            for (int x = 0; x < 60; ++x)
+                image.setPixel(x, y, x < 30 ? qRgb(60, 60, 60) : qRgb(190, 190, 190));
+        QVERIFY(image.save(input));
+        const QString executable = QDir(QCoreApplication::applicationDirPath()).filePath("photolab");
+        auto environment = QProcessEnvironment::systemEnvironment();
+        environment.insert("XDG_CONFIG_HOME", config);
+        const auto run = [&](const QString &name, const QStringList &extra) {
+            QProcess process;
+            process.setProcessEnvironment(environment);
+            process.start(executable, QStringList{"export", input, dir.filePath(name), "--json"} + extra);
+            process.waitForFinished(10000);
+            return std::pair{process.exitCode(), QString(process.readAllStandardError())};
+        };
+        // The spread across the edge: steeper with more sharpening, PNG so nothing else changes it.
+        const auto spread = [&](const QString &name) {
+            const QImage written(dir.filePath(name));
+            int lowest = 255, highest = 0;
+            for (int x = 0; x < written.width(); ++x) {
+                lowest = std::min(lowest, qRed(written.pixel(x, 20)));
+                highest = std::max(highest, qRed(written.pixel(x, 20)));
+            }
+            return highest - lowest;
+        };
+        QCOMPARE(run("off.png", {"--long-edge", "45"}).first, 0);
+        QCOMPARE(run("standard.png", {"--long-edge", "45", "--sharpen", "standard"}).first, 0);
+        QCOMPARE(run("high.png", {"--long-edge", "45", "--sharpen", "high"}).first, 0);
+        QVERIFY(spread("off.png") < spread("standard.png") && spread("standard.png") < spread("high.png"));
+        // The preset's sharpening applies, and a flag overrides it.
+        QCOMPARE(run("preset.png", {"--long-edge", "45", "--preset", "Crisp"}).first, 0);
+        QCOMPARE(spread("preset.png"), spread("high.png"));
+        QCOMPARE(run("override.png", {"--long-edge", "45", "--preset", "Crisp", "--sharpen", "off"}).first, 0);
+        QCOMPARE(spread("override.png"), spread("off.png"));
+        // Anything else is refused, and nothing is written.
+        const auto refused = run("refused.png", {"--sharpen", "max"});
+        QCOMPARE(refused.first, 1);
+        QVERIFY(refused.second.contains("Sharpening must be off, low, standard, or high."));
+        QVERIFY(!QFileInfo::exists(dir.filePath("refused.png")));
+    }
+
     void cliExportAppliesANamedPreset() {
         // Issue #10's acceptance check: a named preset decides the size, quality, profile, and privacy
         // choices, and export keeps its overwrite protection.
