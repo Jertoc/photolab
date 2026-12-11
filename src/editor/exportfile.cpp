@@ -24,11 +24,17 @@ ExportMetadata exportMetadataFor(const PhotoMetadata &edited, const std::optiona
     return metadata;
 }
 
-ExportResult writeExport(const QImage &image, const QString &path, bool replace,
-                         const std::optional<ExportMetadata> &metadata) {
+ExportResult writeExport(const QImage &rendered, const QString &path, bool replace,
+                         const std::optional<ExportMetadata> &metadata, const ExportOptions &options,
+                         QSize *written) {
+    if (!options.isValid())
+        return ExportResult::WriteFailed;
+    const QImage image = fitLongEdge(rendered, options.longEdge);
+    if (written)
+        *written = image.size();
     if (!metadata)
-        return writePhoto(image, path, replace) ? ExportResult::Written : ExportResult::WriteFailed;
-    const QByteArray encoded = encodePhotoBytes(image, path);
+        return writePhoto(image, path, replace, options.quality) ? ExportResult::Written : ExportResult::WriteFailed;
+    const QByteArray encoded = encodePhotoBytes(image, path, options.quality);
     if (encoded.isEmpty())
         return ExportResult::WriteFailed;
     const EmbedResult embedded = embedMetadata(encoded, *metadata);

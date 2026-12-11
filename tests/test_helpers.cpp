@@ -207,4 +207,19 @@ bool writePngWithExif(const QImage &image, const QString &path, const QByteArray
     png.insert(late ? png.size() - 12 : 33, chunk);
     return write(path, png);
 }
+
+int jpegLuminanceDc(const QByteArray &jpeg) {
+    // Segments after SOI: FF, marker, a big-endian length that includes itself, then the data.
+    qsizetype at = 2;
+    while (at + 4 <= jpeg.size() && uchar(jpeg[at]) == 0xff) {
+        const uchar marker = uchar(jpeg[at + 1]);
+        const int length = uchar(jpeg[at + 2]) << 8 | uchar(jpeg[at + 3]);
+        if (marker == 0xdb && length >= 3 + 64 && at + 2 + length <= jpeg.size() && (uchar(jpeg[at + 4]) >> 4) == 0)
+            return uchar(jpeg[at + 5]);
+        if (marker == 0xda || length < 2)
+            return -1;
+        at += 2 + length;
+    }
+    return -1;
+}
 } // namespace photolab_test

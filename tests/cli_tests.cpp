@@ -127,6 +127,58 @@ private slots:
         QCOMPARE(run({"--sharpness", "1"}), 1);
     }
 
+    void cliExportSetsQualityAndLongEdge() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString input = dir.filePath("input.png");
+        QImage image(300, 200, QImage::Format_RGB32);
+        image.fill(QColor(90, 160, 60));
+        QVERIFY(image.save(input));
+        const QString executable = QDir(QCoreApplication::applicationDirPath()).filePath("photolab");
+        const auto run = [&](const QString &output, const QStringList &extra) {
+            QProcess process;
+            process.start(executable, QStringList{"export", input, dir.filePath(output), "--json"} + extra);
+            process.waitForFinished(10000);
+            // A result goes to standard output, an error to standard error.
+            const int exitCode = process.exitCode();
+            return std::pair{exitCode, QJsonDocument::fromJson(exitCode == 0 ? process.readAllStandardOutput()
+                                                                             : process.readAllStandardError())
+                                           .object()};
+        };
+        const auto contents = [&](const QString &name) {
+            QFile file(dir.filePath(name));
+            return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+        };
+        // Without the flags, quality 95 at the full size, as before.
+        auto [code, json] = run("plain.jpg", {});
+        QCOMPARE(code, 0);
+        QCOMPARE(jpegLuminanceDc(contents("plain.jpg")), 2);
+        QCOMPARE(json.value("width").toInt(), 300);
+        // The report gives the written size, after the rotation and the fit.
+        std::tie(code, json) = run("fit.jpg", {"--quality", "60", "--long-edge", "150", "--rotate", "90"});
+        QCOMPARE(code, 0);
+        QCOMPARE(QImage::fromData(contents("fit.jpg")).size(), QSize(100, 150));
+        QCOMPARE(jpegLuminanceDc(contents("fit.jpg")), 13);
+        QCOMPARE(json.value("width").toInt(), 100);
+        QCOMPARE(json.value("height").toInt(), 150);
+        // A PNG takes the long edge, never enlarged, but not a quality.
+        std::tie(code, json) = run("big.png", {"--long-edge", "4000"});
+        QCOMPARE(code, 0);
+        QCOMPARE(QImage(dir.filePath("big.png")).size(), QSize(300, 200));
+        std::tie(code, json) = run("refused.png", {"--quality", "60"});
+        QCOMPARE(code, 1);
+        QCOMPARE(json.value("error").toString(), QString("--quality only applies to a JPEG OUTPUT."));
+        // Out of range or not a whole number, nothing is written.
+        for (const QStringList &bad : {QStringList{"--quality", "0"}, {"--quality", "101"}, {"--quality", "9.5"},
+                                       {"--long-edge", "0"}, {"--long-edge", "65536"}, {"--long-edge", "x"}}) {
+            std::tie(code, json) = run("bad.jpg", bad);
+            QCOMPARE(code, 1);
+            QVERIFY2(json.value("error").toString().contains(bad.first() == "--quality" ? "Quality" : "Long edge"),
+                     qPrintable(bad.join(' ')));
+            QVERIFY(!QFileInfo::exists(dir.filePath("bad.jpg")));
+        }
+    }
+
     void cliExportRequiresADestination() {
         const QString fixture = QFINDTESTDATA("fixtures/oriented-alpha.avif");
         QVERIFY(!fixture.isEmpty());

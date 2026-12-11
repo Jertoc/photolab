@@ -2,8 +2,9 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 
-// What the export embeds, asked before the native file chooser opens. Each export starts from the
-// defaults: the metadata included, the location left out.
+// What the export embeds and how it is encoded, asked before the native file chooser opens. Each
+// export starts from the defaults: the metadata included, the location left out, JPEG quality 95,
+// and the rendered size.
 AppDialog {
     id: exportDialog
     objectName: "exportOptionsDialog"
@@ -17,9 +18,18 @@ AppDialog {
             accept()
     }
 
+    // A spin box's typed text, which Return reaches before the box commits it, within its range.
+    function typedValue(box) {
+        const typed = box.valueFromText(box.contentItem.text, box.locale)
+        return isNaN(typed) ? box.value : Math.max(box.from, Math.min(box.to, typed))
+    }
+
     function start() {
         includeMetadata.checked = true
         includeLocation.checked = false
+        quality.value = 95
+        limitSize.checked = false
+        longEdge.value = 2048
         open()
         includeMetadata.forceActiveFocus()
     }
@@ -37,7 +47,8 @@ AppDialog {
             onClicked: exportDialog.accept()
         }
     }
-    onAccepted: backend.exportCurrent(includeMetadata.checked, includeMetadata.checked && includeLocation.checked)
+    onAccepted: backend.exportCurrent(includeMetadata.checked, includeMetadata.checked && includeLocation.checked,
+                                      typedValue(quality), limitSize.checked ? typedValue(longEdge) : 0)
     contentItem: ColumnLayout {
         LayoutMirroring.enabled: exportDialog.rightToLeft
         LayoutMirroring.childrenInherit: true
@@ -71,6 +82,7 @@ AppDialog {
             Accessible.description: qsTr("The GPS position where the photo was taken")
             enabled: includeMetadata.checked
             KeyNavigation.up: includeMetadata
+            KeyNavigation.down: quality
             Keys.onReturnPressed: exportDialog.confirm()
             Keys.onEnterPressed: exportDialog.confirm()
         }
@@ -80,6 +92,68 @@ AppDialog {
             wrapMode: Text.Wrap
             opacity: 0.8
             text: qsTr("The GPS position where the photo was taken")
+        }
+
+        RowLayout {
+            Layout.fillWidth: true
+            Label {
+                Layout.fillWidth: true
+                text: qsTr("JPEG quality")
+            }
+            // Up and Down change the value; Tab and Shift+Tab move on.
+            SpinBox {
+                id: quality
+                objectName: "exportQuality"
+                from: 1
+                to: 100
+                value: 95
+                editable: true
+                Accessible.name: qsTr("JPEG quality")
+                Accessible.description: qsTr("Higher is sharper and larger. PNG is lossless and ignores it.")
+                Keys.onReturnPressed: exportDialog.confirm()
+                Keys.onEnterPressed: exportDialog.confirm()
+            }
+        }
+
+        Label {
+            Layout.fillWidth: true
+            wrapMode: Text.Wrap
+            opacity: 0.8
+            text: qsTr("Higher is sharper and larger. PNG is lossless and ignores it.")
+        }
+
+        RowLayout {
+            Layout.fillWidth: true
+            CheckBox {
+                id: limitSize
+                objectName: "exportLimitSize"
+                Layout.fillWidth: true
+                text: qsTr("Limit the longest side")
+                Accessible.name: text
+                Accessible.description: qsTr("Scaled down to fit, never enlarged")
+                Keys.onReturnPressed: exportDialog.confirm()
+                Keys.onEnterPressed: exportDialog.confirm()
+            }
+            SpinBox {
+                id: longEdge
+                objectName: "exportLongEdge"
+                from: 1
+                to: 65535
+                value: 2048
+                editable: true
+                enabled: limitSize.checked
+                Accessible.name: qsTr("Longest side in pixels")
+                Accessible.description: qsTr("Scaled down to fit, never enlarged")
+                Keys.onReturnPressed: exportDialog.confirm()
+                Keys.onEnterPressed: exportDialog.confirm()
+            }
+        }
+
+        Label {
+            Layout.fillWidth: true
+            wrapMode: Text.Wrap
+            opacity: 0.8
+            text: qsTr("Scaled down to fit, never enlarged")
         }
     }
 }

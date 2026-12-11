@@ -363,10 +363,32 @@ private slots:
         QTRY_VERIFY(dialog->property("opened").toBool());
         QVERIFY(metadata->property("checked").toBool());
         QTRY_VERIFY(metadata->hasActiveFocus());
+        auto *quality = window->findChild<QQuickItem *>("exportQuality");
+        auto *limit = window->findChild<QQuickItem *>("exportLimitSize");
+        auto *longEdge = window->findChild<QQuickItem *>("exportLongEdge");
+        QVERIFY(quality && limit && longEdge);
+        QCOMPARE(quality->property("value").toInt(), 95);
+        QVERIFY(!limit->property("checked").toBool());
+        QVERIFY(!longEdge->property("enabled").toBool());
         QTest::keyClick(window, Qt::Key_Down);
         QTRY_VERIFY(location->hasActiveFocus());
         QTest::keyClick(window, Qt::Key_Space);
         QVERIFY(location->property("checked").toBool());
+        // Down reaches the quality, where Down lowers it; Tab moves on to the size limit.
+        QTest::keyClick(window, Qt::Key_Down);
+        QTRY_VERIFY(quality->hasActiveFocus());
+        for (int i = 0; i < 35; ++i)
+            QTest::keyClick(window, Qt::Key_Down);
+        QCOMPARE(quality->property("value").toInt(), 60);
+        QTest::keyClick(window, Qt::Key_Tab);
+        QTRY_VERIFY(limit->hasActiveFocus());
+        QTest::keyClick(window, Qt::Key_Space);
+        QVERIFY(limit->property("checked").toBool() && longEdge->property("enabled").toBool());
+        QTest::keyClick(window, Qt::Key_Tab);
+        QTRY_VERIFY(longEdge->hasActiveFocus());
+        QTest::keyClick(window, Qt::Key_A, Qt::ControlModifier);
+        QTest::keyClick(window, Qt::Key_1);
+        QTest::keyClick(window, Qt::Key_6);
         QTest::keyClick(window, Qt::Key_Return);
         QTRY_VERIFY(!dialog->property("visible").toBool());
         QCOMPARE(picker.exportRequests, 1);
@@ -375,8 +397,22 @@ private slots:
         QTRY_VERIFY(QFileInfo::exists(out) && !backend.busy());
         QFile exported(out);
         QVERIFY(exported.open(QIODevice::ReadOnly));
+        const QByteArray bytes = exported.readAll();
         // The photo has no fields or location to embed, but the orientation is written.
-        QVERIFY(exported.readAll().contains(QByteArray("Exif\0\0", 6)));
+        QVERIFY(bytes.contains(QByteArray("Exif\0\0", 6)));
+        // 32 by 20 fits a long edge of 16 as 16 by 10, at quality 60.
+        QCOMPARE(QImage::fromData(bytes).size(), QSize(16, 10));
+        QCOMPARE(jpegLuminanceDc(bytes), 13);
+
+        // The next export starts from the defaults again.
+        QTest::keyClick(window, Qt::Key_S, Qt::ControlModifier);
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        QCOMPARE(quality->property("value").toInt(), 95);
+        QVERIFY(!limit->property("checked").toBool());
+        QCOMPARE(longEdge->property("value").toInt(), 2048);
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!dialog->property("visible").toBool());
+        QCOMPARE(picker.exportRequests, 1);
 
         // While the editor is busy, Return does nothing, as the disabled button. The export starts
         // here and finishes through a queued signal, so it is still running when the key arrives.
