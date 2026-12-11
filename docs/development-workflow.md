@@ -38,7 +38,7 @@ git fetch origin main
 git switch --no-track -c feature/12-slider-reset origin/main
 ```
 
-Use the PR template to record what changed and how you verified it. In a draft PR, add `Closes #12` for work that fully resolves issue 12. Add a regular issue link for partial work so GitHub keeps the issue open after merge.
+Use the PR template to record what changed and how you verified it. In a draft PR, add `Closes #12` for work that fully resolves issue 12. Add a regular issue link for partial work so GitHub keeps the issue open after merge. GitHub also treats the words "close", "fix", and "resolve" (and their forms) before an issue number anywhere in the PR body as closing keywords, so describe partial work without them, for example "Refs #12"; PR #136 closed #131 by saying it "should resolve #131" once checked.
 
 For a UI change, build and run an offscreen preview with `omarchy agent look app -- ./build/photolab`. Use the focused tests for changes to culling, compare, or survey. They run the `libraryReview` rows of `build/photolab_ui_tests`, and each opens a temporary catalog with three sample photos. The full suite and CI run these cases as well.
 
