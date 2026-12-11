@@ -373,6 +373,12 @@ void EditSession::exportPhoto(const QUrl &url, const ExportOptions &options) {
         emit statusChanged(3);
         return;
     }
+    // A DNG keeps the RAW data, so it can't take the choices that change pixels.
+    const bool dng = isDngExport(path);
+    if (dng && !dngKeepsOptions(options)) {
+        emit statusChanged(18);
+        return;
+    }
     m_catalog.setBusy(true);
     const int index = m_library.selected();
     const QString source = m_library.photo(index).path;
@@ -383,7 +389,7 @@ void EditSession::exportPhoto(const QUrl &url, const ExportOptions &options) {
         metadata = m_library.photo(index).metadata;
     auto *watcher = new QFutureWatcher<ExportResult>(this);
     auto lock = std::make_shared<QEventLoopLocker>();
-    connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, lock, index, edits] {
+    connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, lock, index, edits, dng] {
         const ExportResult result = watcher->result();
         watcher->deleteLater();
         if (result == ExportResult::Written)
@@ -391,11 +397,13 @@ void EditSession::exportPhoto(const QUrl &url, const ExportOptions &options) {
         emit statusChanged(result == ExportResult::Written          ? 4
                            : result == ExportResult::MetadataFailed ? 14
                            : result == ExportResult::TooLarge       ? 17
+                           : result == ExportResult::NotBayerRaw    ? 19
+                           : dng                                    ? 20
                                                                     : 5);
         m_catalog.setBusy(false);
         emit changed();
     });
-    watcher->setFuture(QtConcurrent::run([source, path, edits, metadata, options,
+    watcher->setFuture(QtConcurrent::run([source, path, edits, metadata, options, dng,
                                          cached = m_library.photo(index).source,
                                          expectedSize = m_library.photo(index).size, id = m_library.photo(index).id,
                                          oriented = m_library.photo(index).pngExifOrientation,
@@ -404,16 +412,20 @@ void EditSession::exportPhoto(const QUrl &url, const ExportOptions &options) {
         sourceInfo.stat();
         if (!sourceMatches(catalog, id, readOfflinePreview(catalog, id), sourceInfo))
             return ExportResult::WriteFailed;
-        const QImage image = readPhoto(source, oriented);
-        if (image.size() != expectedSize || !sameFileVersion(sourceInfo, QFileInfo(source)))
-            return ExportResult::WriteFailed;
-        std::optional<ExportMetadata> embedded;
-        if (metadata) {
+        const auto embedding = [&]() -> std::optional<ExportMetadata> {
+            if (!metadata)
+                return std::nullopt;
             // A photo cataloged before its source metadata was cached reads it from the original,
             // which was just checked.
             const auto record = cached ? cached : std::optional<SourceMetadataRecord>(readSourceRecord(source));
-            embedded = exportMetadataFor(*metadata, record, options.includeLocation);
-        }
+            return exportMetadataFor(*metadata, record, options.includeLocation);
+        };
+        if (dng)
+            return writeRawDngExport(source, path, edits, expectedSize, true, embedding(), &sourceInfo);
+        const QImage image = readPhoto(source, oriented);
+        if (image.size() != expectedSize || !sameFileVersion(sourceInfo, QFileInfo(source)))
+            return ExportResult::WriteFailed;
+        const std::optional<ExportMetadata> embedded = embedding();
         return writeExport(developPhoto(image, edits), path, true, embedded, options);
     }));
 }

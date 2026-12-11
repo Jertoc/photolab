@@ -314,5 +314,9 @@
   "Watermark opacity, percent": "Vandmærkets opacitet i procent",
   "Color profile": "Farveprofil",
   "sRGB suits screens and the web. Choose another only when a printer or client asks for it; it adds no colors.": "sRGB passer til skærme og nettet. Vælg kun en anden, når et trykkeri eller en kunde beder om det; den tilføjer ingen farver.",
-  "Export failed: AVIF holds at most 32768 pixels a side and 268 megapixels. Limit the longest side or choose another format.": "Eksport mislykkedes: AVIF kan højst have 32768 pixels på hver led og 268 megapixels i alt. Begræns den længste side, eller vælg et andet format."
+  "Export failed: AVIF holds at most 32768 pixels a side and 268 megapixels. Limit the longest side or choose another format.": "Eksport mislykkedes: AVIF kan højst have 32768 pixels på hver led og 268 megapixels i alt. Begræns den længste side, eller vælg et andet format.",
+  "A DNG keeps the camera RAW data, so it can't limit the longest side, sharpen, add a watermark, or convert the color profile. Turn those off to export a DNG.": "En DNG bevarer kameraets RAW-data, så den kan ikke begrænse den længste side, skærpe, få et vandmærke eller konvertere farveprofilen. Slå dem fra for at eksportere en DNG.",
+  "Only a camera RAW photo from a supported Bayer sensor can be exported as DNG. Choose JPEG, PNG, TIFF, AVIF, or JPEG XL.": "Kun et kamera-RAW-foto fra en understøttet Bayer-sensor kan eksporteres som DNG. Vælg JPEG, PNG, TIFF, AVIF eller JPEG XL.",
+  "Export failed. Choose a writable DNG destination, or export as JPEG, PNG, TIFF, AVIF, or JPEG XL.": "Eksport mislykkedes. Vælg en skrivbar DNG-destination, eller eksportér som JPEG, PNG, TIFF, AVIF eller JPEG XL.",
+  "To keep a camera RAW photo's RAW data, end the file name in .dng. Only the crop and rotation carry over, with the metadata; the longest side, sharpening, watermark, and color profile must stay off.": "Afslut filnavnet med .dng for at bevare et kamera-RAW-fotos RAW-data. Kun beskæring og rotation følger med, sammen med metadata; længste side, skærpning, vandmærke og farveprofil skal være slået fra."
 }
