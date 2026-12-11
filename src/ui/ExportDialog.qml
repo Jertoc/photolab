@@ -4,7 +4,7 @@ import QtQuick.Layouts
 
 // What the export embeds and how it is encoded, asked before the native file chooser opens. Each
 // export starts from the defaults: the metadata included, the location left out, JPEG quality 95,
-// the rendered size, no sharpening, and no watermark. A saved preset fills in the choices when
+// the rendered size, no sharpening, no watermark, and sRGB. A saved preset fills in the choices when
 // chosen; presets are per user and shared with `photolab export --preset`. With batch, the same
 // choices export every photo the library shows into a folder chosen next, as JPEG.
 AppDialog {
@@ -59,6 +59,7 @@ AppDialog {
         watermarkPosition.currentIndex = preset.watermark.position
         watermarkSize.value = preset.watermark.size
         watermarkOpacity.value = preset.watermark.opacity
+        colorProfile.currentIndex = preset.colorProfile
     }
 
     // The watermark as Backend takes it; none without text.
@@ -85,7 +86,8 @@ AppDialog {
         const result = backend.saveExportPreset(name, includeMetadata.checked,
                                                 includeMetadata.checked && includeLocation.checked,
                                                 typedValue(quality), limitSize.checked ? typedValue(longEdge) : 0,
-                                                nameTemplate.text, sharpening.currentIndex, watermark())
+                                                nameTemplate.text, sharpening.currentIndex, watermark(),
+                                                colorProfile.currentIndex)
         presetStatus.text = presetMessage(result)
         if (result === "saved") {
             presetBox.currentIndex = backend.exportPresetIndex(name) + 1
@@ -117,6 +119,7 @@ AppDialog {
         watermarkPosition.currentIndex = 0
         watermarkSize.value = 4
         watermarkOpacity.value = 60
+        colorProfile.currentIndex = 0
         nameTemplate.text = backend.defaultExportNameTemplate
         open()
         includeMetadata.forceActiveFocus()
@@ -140,10 +143,10 @@ AppDialog {
         const size = limitSize.checked ? typedValue(longEdge) : 0
         if (batch)
             backend.chooseBatchExportFolder(includeMetadata.checked, location, typedValue(quality), size, nameTemplate.text,
-                                            sharpening.currentIndex, watermark())
+                                            sharpening.currentIndex, watermark(), colorProfile.currentIndex)
         else
             backend.exportCurrent(includeMetadata.checked, location, typedValue(quality), size, nameTemplate.text,
-                                  sharpening.currentIndex, watermark())
+                                  sharpening.currentIndex, watermark(), colorProfile.currentIndex)
     }
     contentItem: ColumnLayout {
         LayoutMirroring.enabled: exportDialog.rightToLeft
@@ -363,6 +366,39 @@ AppDialog {
                 Keys.onReturnPressed: exportDialog.confirm()
                 Keys.onEnterPressed: exportDialog.confirm()
             }
+        }
+
+        RowLayout {
+            Layout.fillWidth: true
+            Label {
+                Layout.fillWidth: true
+                text: qsTr("Color profile")
+            }
+            ComboBox {
+                id: colorProfile
+                objectName: "exportColorProfile"
+                model: ["sRGB", "Display P3", "Adobe RGB"]
+                Accessible.name: qsTr("Color profile")
+                Accessible.description: colorProfileHint.text
+                // As on the sharpening menu: Return chooses while the menu is open, else continues.
+                function returnPressed(event) {
+                    if (popup.visible) {
+                        event.accepted = false
+                        return
+                    }
+                    exportDialog.confirm()
+                }
+                Keys.onReturnPressed: (event) => returnPressed(event)
+                Keys.onEnterPressed: (event) => returnPressed(event)
+            }
+        }
+
+        Label {
+            id: colorProfileHint
+            Layout.fillWidth: true
+            wrapMode: Text.Wrap
+            opacity: 0.8
+            text: qsTr("sRGB suits screens and the web. Choose another only when a printer or client asks for it; it adds no colors.")
         }
 
         RowLayout {

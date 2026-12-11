@@ -13,9 +13,9 @@
 #include <optional>
 
 namespace {
-// Version 2 added nameTemplate, version 3 sharpening, and version 4 the watermark; older files read
-// with the default template, sharpening off, and no watermark.
-constexpr int fileVersion = 4;
+// Version 2 added nameTemplate, version 3 sharpening, version 4 the watermark, and version 5 the color
+// profile; older files read with the default template, sharpening off, no watermark, and sRGB.
+constexpr int fileVersion = 5;
 
 // A whole number in [low, high] from a JSON number, else nullopt.
 std::optional<int> wholeNumber(const QJsonValue &value, int low, int high) {
@@ -70,6 +70,12 @@ std::optional<ExportOptions> readOptions(const QJsonObject &object, int version)
         if (!text.isString() || !position || !size || !opacity)
             return std::nullopt;
         options.watermark = {text.toString().trimmed(), *position, *size, *opacity};
+    }
+    if (version >= 5) {
+        const auto profile = wholeNumber(object.value("colorProfile"), 0, maximumExportProfile);
+        if (!profile)
+            return std::nullopt;
+        options.colorProfile = *profile;
     }
     if (!options.isValid())
         return std::nullopt;
@@ -167,7 +173,8 @@ QString saveExportPresets(const QString &path, const QList<ExportPreset> &preset
                                  {"watermarkText", preset.options.watermark.text},
                                  {"watermarkPosition", preset.options.watermark.position},
                                  {"watermarkSize", preset.options.watermark.size},
-                                 {"watermarkOpacity", preset.options.watermark.opacity}});
+                                 {"watermarkOpacity", preset.options.watermark.opacity},
+                                 {"colorProfile", preset.options.colorProfile}});
     }
     if (!QDir().mkpath(QFileInfo(path).absolutePath()))
         return QStringLiteral("The folder for export presets could not be created.");

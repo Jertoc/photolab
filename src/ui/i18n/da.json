@@ -311,5 +311,7 @@
   "Size %": "Størrelse %",
   "Watermark size, percent of the shorter side": "Vandmærkets størrelse i procent af den korteste side",
   "Opacity %": "Opacitet %",
-  "Watermark opacity, percent": "Vandmærkets opacitet i procent"
+  "Watermark opacity, percent": "Vandmærkets opacitet i procent",
+  "Color profile": "Farveprofil",
+  "sRGB suits screens and the web. Choose another only when a printer or client asks for it; it adds no colors.": "sRGB passer til skærme og nettet. Vælg en anden kun, når et trykkeri eller en kunde beder om det; den tilføjer ingen farver."
 }
