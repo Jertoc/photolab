@@ -11,6 +11,7 @@
 #include "photolibrary.h"
 
 #include <QDir>
+#include <QHash>
 #include <QEventLoopLocker>
 #include <QFileInfo>
 #include <QtConcurrentRun>
@@ -44,10 +45,20 @@ bool BatchExport::start(const QList<int> &rows, const QString &folder, const Exp
     }
     if (m_items.isEmpty())
         return false;
-    // Every cataloged original's path, so an export never takes one, even while it is missing.
+    // Every cataloged original's path, so an export never takes one, even while it is missing: as
+    // recorded, and in its folder's real path now, in case a folder on the way became a symlink.
     m_reserved.clear();
-    for (const auto &photo : m_library.photos())
+    QHash<QString, QString> realFolders;
+    for (const auto &photo : m_library.photos()) {
+        const QFileInfo original(photo.path);
         m_reserved.insert(importPathKey(QDir::cleanPath(photo.path)));
+        const QString parent = original.absolutePath();
+        auto real = realFolders.find(parent);
+        if (real == realFolders.end())
+            real = realFolders.insert(parent, QFileInfo(parent).canonicalFilePath());
+        if (!real->isEmpty())
+            m_reserved.insert(importPathKey(QDir(*real).filePath(original.fileName())));
+    }
     m_folder = canonical;
     m_options = options;
     m_generation = m_library.generation();
