@@ -459,6 +459,144 @@ private slots:
         QVERIFY(sidecar.title.isEmpty() && sidecar.keywords.isEmpty());
     }
 
+    void readsExifStyleSidecarDatesAndXapmetaRoots() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath("dates.xmp");
+        // EXIF's form, as darktable writes it, with or without a fraction; never with an offset.
+        const QList<std::pair<QString, QString>> cases{{"2023:05:01 12:34:56", "2023-05-01T12:34:56"},
+                                                      {"2023:05:01 12:34:56.250", "2023-05-01T12:34:56.250"},
+                                                      {"2023:05:01 12:34:56.", ""},
+                                                      {"2023:05:01 12:34:56+02:00", ""},
+                                                      {"2023:05:01T12:34:56", ""},
+                                                      {"2023:05:01 12:34:56.1234567890", ""},
+                                                      {"2023:02:30 12:34:56", ""},
+                                                      {"2023:05:01", ""}};
+        for (const auto &[written, expected] : cases) {
+            const QString problem = writeSidecar(path, {{"Xmp.exif.DateTimeOriginal", written}});
+            QVERIFY2(problem.isEmpty(), qPrintable(problem));
+            const auto sidecar = readSidecar(path);
+            QVERIFY2(sidecar.readOk, qPrintable(written + ": " + sidecar.error));
+            QCOMPARE(sidecar.capturedAt, expected);
+            QCOMPARE(text(sidecar.utcOffsetMinutes), QString("unset"));
+        }
+        // darktable's date borrows the offset of an ISO date naming the same second.
+        QCOMPARE(writeSidecar(path, {{"Xmp.exif.DateTimeOriginal", "2023:05:01 12:34:56"},
+                                     {"Xmp.xmp.CreateDate", "2023-05-01T12:34:56+02:00"}}),
+                 QString());
+        auto ranked = readSidecar(path);
+        QCOMPARE(ranked.capturedAt, QString("2023-05-01T12:34:56"));
+        QCOMPARE(text(ranked.utcOffsetMinutes), QString("120"));
+        // An ISO date without an offset never borrows one.
+        QCOMPARE(writeSidecar(path, {{"Xmp.exif.DateTimeOriginal", "2023-05-01T12:34:56"},
+                                     {"Xmp.xmp.CreateDate", "2023-05-01T12:34:56+02:00"}}),
+                 QString());
+        ranked = readSidecar(path);
+        QCOMPARE(ranked.capturedAt, QString("2023-05-01T12:34:56"));
+        QCOMPARE(text(ranked.utcOffsetMinutes), QString("unset"));
+        // Writing a time without an offset over darktable's date and a same-second CreateDate with
+        // one: the file then reads back without an offset, as written.
+        for (const QString first : {"2023:05:01 12:34:56", "2023-05-01T12:00:00"}) {
+            QCOMPARE(writeSidecar(path, {{"Xmp.exif.DateTimeOriginal", first},
+                                         {"Xmp.xmp.CreateDate", "2023-05-01T12:34:56+02:00"}}),
+                     QString());
+            QFile lender(path);
+            QVERIFY(lender.open(QIODevice::ReadOnly));
+            SidecarFields unknownOffset;
+            unknownOffset.capturedAt = "2023-05-01T12:34:56";
+            const auto cleared = mergeSidecar(lender.readAll(), unknownOffset);
+            lender.close();
+            QVERIFY2(cleared.ok, qPrintable(first + ": " + cleared.error));
+            QVERIFY(lender.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            lender.write(cleared.bytes);
+            lender.close();
+            ranked = readSidecar(path);
+            QCOMPARE(ranked.capturedAt, QString("2023-05-01T12:34:56"));
+            QCOMPARE(text(ranked.utcOffsetMinutes), QString("unset"));
+        }
+        // A stale ISO date for another second neither wins nor lends its offset, and a merge of
+        // that date rewrites darktable's.
+        const QByteArray corrected =
+            "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\">\n"
+            " <rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\n"
+            "  <rdf:Description rdf:about=\"\" xmlns:exif=\"http://ns.adobe.com/exif/1.0/\"\n"
+            "    xmlns:xmp=\"http://ns.adobe.com/xap/1.0/\"\n"
+            "   exif:DateTimeOriginal=\"2023:05:01 13:00:00\"\n"
+            "   xmp:CreateDate=\"2023-05-01T12:00:00+02:00\"/>\n"
+            " </rdf:RDF>\n"
+            "</x:xmpmeta>\n";
+        QFile correctedFile(path);
+        QVERIFY(correctedFile.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        correctedFile.write(corrected);
+        correctedFile.close();
+        ranked = readSidecar(path);
+        QVERIFY2(ranked.readOk, qPrintable(ranked.error));
+        QCOMPARE(ranked.capturedAt, QString("2023-05-01T13:00:00"));
+        QCOMPARE(text(ranked.utcOffsetMinutes), QString("unset"));
+        SidecarFields stale;
+        stale.capturedAt = "2023-05-01T12:00:00+02:00";
+        const auto rewritten = mergeSidecar(corrected, stale);
+        QVERIFY2(rewritten.ok, qPrintable(rewritten.error));
+        QVERIFY(!rewritten.bytes.contains("2023:05:01 13:00:00"));
+        QVERIFY(correctedFile.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        correctedFile.write(rewritten.bytes);
+        correctedFile.close();
+        ranked = readSidecar(path);
+        QCOMPARE(ranked.capturedAt, QString("2023-05-01T12:00:00"));
+        QCOMPARE(text(ranked.utcOffsetMinutes), QString("120"));
+        // An embedded XMP date in EXIF's form is the source's capture time when EXIF has none.
+        const QString photo = dir.filePath("darktable.jpg");
+        QCOMPARE(writeStampedPhoto(photo, {{"Xmp.exif.DateTimeOriginal", "2023:05:01 12:34:56"}}), QString());
+        const auto source = readSourceMetadata(photo);
+        QVERIFY(source.readOk);
+        QCOMPARE(source.capturedAt, QString("2023-05-01T12:34:56"));
+        // An invalid EXIF-style date gives way to the next date.
+        QCOMPARE(writeSidecar(path, {{"Xmp.exif.DateTimeOriginal", "2023:13:01 12:34:56"},
+                                     {"Xmp.photoshop.DateCreated", "2024-06-15T14:30:45+01:00"}}),
+                 QString());
+        auto sidecar = readSidecar(path);
+        QCOMPARE(sidecar.capturedAt, QString("2024-06-15T14:30:45"));
+        QCOMPARE(text(sidecar.utcOffsetMinutes), QString("60"));
+
+        // The x:xapmeta root of Adobe apps before 2002 reads and merges like x:xmpmeta.
+        const QByteArray xap =
+            "<?xpacket begin=\"\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n"
+            "<x:xapmeta xmlns:x=\"adobe:ns:meta/\" x:xaptk=\"XMP toolkit 2.8.2-33, framework 1.5\">\n"
+            " <rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\n"
+            "  <rdf:Description rdf:about=\"\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\">\n"
+            "   <dc:subject><rdf:Bag><rdf:li>Sea</rdf:li></rdf:Bag></dc:subject>\n"
+            "  </rdf:Description>\n"
+            " </rdf:RDF>\n"
+            "</x:xapmeta>\n"
+            "<?xpacket end=\"w\"?>\n";
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        file.write(xap);
+        file.close();
+        sidecar = readSidecar(path);
+        QVERIFY2(sidecar.readOk, qPrintable(sidecar.error));
+        QCOMPARE(sidecar.keywords, QStringList{"Sea"});
+        SidecarFields fields;
+        fields.title = "Harbour";
+        fields.keywords = {"Sea", "Quay"};
+        const auto merged = mergeSidecar(xap, fields);
+        QVERIFY2(merged.ok, qPrintable(merged.error));
+        QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        file.write(merged.bytes);
+        file.close();
+        sidecar = readSidecar(path);
+        QVERIFY2(sidecar.readOk, qPrintable(sidecar.error));
+        QCOMPARE(sidecar.title, QString("Harbour"));
+        QCOMPARE(sidecar.keywords, (QStringList{"Sea", "Quay"}));
+        // Another element in Adobe's meta namespace is still refused.
+        QByteArray other = xap;
+        other.replace("xapmeta", "xmpmetadata");
+        QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        file.write(other);
+        file.close();
+        QVERIFY(!readSidecar(path).readOk);
+    }
+
     void readsHandWrittenSidecarsAndKeepsUnknownFieldsInTheFile() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
@@ -813,6 +951,11 @@ private slots:
             QVERIFY2(read.keywords.contains("Sea"), qPrintable(QString::number(i)));
             if (sidecars[i].contains("adobe-xap-filters"))
                 QCOMPARE(read.caption, QString("Boats at dusk"));
+            // darktable writes exif:DateTimeOriginal in EXIF's form, with no offset.
+            if (sidecars[i].contains("xmlns:darktable")) {
+                QCOMPARE(read.capturedAt, QString("2024-06-15T14:30:45"));
+                QCOMPARE(text(read.utcOffsetMinutes), QString("unset"));
+            }
             const auto merged = mergeSidecar(sidecars[i], fields);
             QVERIFY2(merged.ok, qPrintable(QString::number(i) + ": " + merged.error));
             QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
@@ -822,6 +965,10 @@ private slots:
             QVERIFY2(again.readOk, qPrintable(QString::number(i) + ": " + again.error));
             QCOMPARE(again.title, QString("Photo Lab"));
             QCOMPARE(again.keywords, (QStringList{"Quay", "Sea"}));
+            QCOMPARE(again.capturedAt, read.capturedAt);
+            // An unchanged date keeps its form, darktable's included.
+            if (sidecars[i].contains("xmlns:darktable"))
+                QVERIFY(merged.bytes.contains("2024:06:15 14:30:45"));
             const auto twice = mergeSidecar(merged.bytes, fields);
             QVERIFY2(twice.ok, qPrintable(QString::number(i) + ": " + twice.error));
         }
