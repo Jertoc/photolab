@@ -64,6 +64,7 @@ public:
     // with its edited metadata or cached source metadata when parts asks for them.
     void enqueuePhoto(const PhotoLibrary::Photo &photo, MetadataParts parts = {}) {
         CatalogPhoto record{photo.id, photo.path, photo.size, photo.edits(), "", photo.culling};
+        record.pngExifOrientation = photo.pngExifOrientation;
         if (parts.edited)
             record.metadata = photo.metadata;
         if (parts.source)

@@ -27,6 +27,8 @@ public:
         QList<Adjustments> history{Adjustments{}};
         int step = 0;
         Adjustments exported;
+        // Whether the original decodes with a PNG's eXIf orientation (CatalogPhoto::pngExifOrientation).
+        bool pngExifOrientation = false;
         // The user's title, caption, creator, copyright, capture-time override, and keywords;
         // empty when the catalog holds none. Edits aren't part of the adjustment history.
         PhotoMetadata metadata;

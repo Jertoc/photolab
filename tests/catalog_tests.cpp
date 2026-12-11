@@ -202,6 +202,98 @@ private slots:
         QCOMPARE(hash(second), secondHash);
     }
 
+    void storesWhetherAPngsExifOrientationApplies() {
+        QTemporaryDir dir;
+        const auto catalog = dir.filePath("catalog.sqlite3");
+        CatalogPhoto oriented{"oriented", dir.filePath("oriented.png"), QSize(24, 40), {}, dir.path()};
+        oriented.pngExifOrientation = true;
+        oriented.edits.crop = QRect(0, 0, 20, 30);
+        const CatalogPhoto legacy{"legacy", dir.filePath("legacy.png"), QSize(40, 24), {}, dir.path()};
+        // Loading a missing catalog creates it.
+        QVERIFY(loadCatalog(catalog).error.isEmpty());
+        const auto saved = saveCatalog(catalog, {oriented, legacy}, "oriented");
+        QVERIFY2(saved.isEmpty(), qPrintable(saved));
+        auto loaded = loadCatalog(catalog);
+        QVERIFY2(loaded.error.isEmpty(), qPrintable(loaded.error));
+        QCOMPARE(loaded.photos.size(), 2);
+        QVERIFY(loaded.photos[0].pngExifOrientation);
+        QCOMPARE(loaded.photos[0].edits.crop, QRect(0, 0, 20, 30));
+        QVERIFY(!loaded.photos[1].pngExifOrientation);
+        // The flag lives in the recipe; a photo without it has no such key, as catalogs before.
+        QVERIFY(sqlValue(catalog, "SELECT recipe FROM photos WHERE id = 'oriented'").toString()
+                    .contains("\"pngExifOrientation\":true"));
+        QVERIFY(!sqlValue(catalog, "SELECT recipe FROM photos WHERE id = 'legacy'").toString()
+                     .contains("pngExifOrientation"));
+        // Anything but a boolean is an invalid record.
+        QVERIFY(runSql(catalog, {"UPDATE photos SET recipe = '{\"rotation\":0,\"pngExifOrientation\":1}' "
+                                 "WHERE id = 'legacy'"}).isEmpty());
+        QVERIFY(!loadCatalog(catalog).error.isEmpty());
+    }
+
+    void importsPngsUprightAndKeepsCatalogedOnesAsEdited() {
+        QTemporaryDir dir;
+        const auto catalog = dir.filePath("catalog.sqlite3");
+        const auto source = dir.filePath("turned.png");
+        // Red on the left, blue on the right; upright, red is on top.
+        QImage image(40, 24, QImage::Format_RGB32);
+        image.fill(Qt::blue);
+        for (int y = 0; y < 24; ++y)
+            for (int x = 0; x < 20; ++x)
+                image.setPixelColor(x, y, Qt::red);
+        QVERIFY(writePngWithExif(image, source, exifOrientation(6)));
+        const auto exported = [&](Backend &backend, const QString &name) {
+            const auto path = dir.filePath(name);
+            backend.exportPhoto(QUrl::fromLocalFile(path));
+            // An empty image fails the size checks that follow.
+            if (!QTest::qWaitFor([&] { return QFileInfo::exists(path) && !backend.busy(); }))
+                return QImage();
+            return QImage(path);
+        };
+        const auto red = [](const QColor &color) { return color.red() > color.blue(); };
+        {
+            Backend backend;
+            backend.openCatalog(catalog, {QUrl::fromLocalFile(source)});
+            QTRY_VERIFY(backend.sourceReady() && !backend.busy() && !backend.catalogSaving());
+            backend.adjust(Adjustments::Exposure, 30);
+            backend.finishAdjustment();
+            QTRY_VERIFY(!backend.catalogSaving());
+        }
+        auto loaded = loadCatalog(catalog);
+        QVERIFY2(loaded.error.isEmpty(), qPrintable(loaded.error));
+        QCOMPARE(loaded.photos.first().size, QSize(24, 40));
+        QVERIFY(loaded.photos.first().pngExifOrientation);
+        loaded.lock.reset();
+        {
+            Backend backend;
+            backend.openCatalog(catalog);
+            QTRY_VERIFY(backend.sourceReady() && !backend.busy());
+            QVERIFY(!backend.sourceChanged());
+            QCOMPARE(backend.values().at(Adjustments::Exposure).toInt(), 30);
+            const auto upright = exported(backend, "upright.png");
+            QCOMPARE(upright.size(), QSize(24, 40));
+            QVERIFY(red(upright.pixelColor(0, 0)) && !red(upright.pixelColor(0, 39)));
+        }
+        // A photo cataloged before Photo Lab read eXIf has its old size and no flag; it opens as it
+        // was edited, and saving keeps it that way.
+        QVERIFY(runSql(catalog, {"UPDATE photos SET width = 40, height = 24, "
+                                 "recipe = '{\"rotation\":0,\"exposure\":30}'"}).isEmpty());
+        {
+            Backend backend;
+            backend.openCatalog(catalog);
+            QTRY_VERIFY(backend.sourceReady() && !backend.busy());
+            QVERIFY(!backend.sourceMissing() && !backend.sourceChanged());
+            const auto asEdited = exported(backend, "as-edited.png");
+            QCOMPARE(asEdited.size(), QSize(40, 24));
+            QVERIFY(red(asEdited.pixelColor(0, 0)) && !red(asEdited.pixelColor(39, 0)));
+            backend.adjust(Adjustments::Exposure, 40);
+            backend.finishAdjustment();
+            QTRY_VERIFY(!backend.catalogSaving());
+        }
+        loaded = loadCatalog(catalog);
+        QCOMPARE(loaded.photos.first().size, QSize(40, 24));
+        QVERIFY(!loaded.photos.first().pngExifOrientation);
+    }
+
     void retainsCatalogRecordsForMissingOriginals() {
         QTemporaryDir dir;
         const auto catalog = dir.filePath("catalog.sqlite3");

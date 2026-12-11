@@ -92,10 +92,11 @@ void ThumbnailCache::loadNext() {
         loadNext();
     });
     const auto &photo = m_library.photo(row);
-    watcher->setFuture(QtConcurrent::run([path, expectedSize = photo.size, id = photo.id, catalog = m_catalogPath()] {
+    watcher->setFuture(QtConcurrent::run([path, expectedSize = photo.size, oriented = photo.pngExifOrientation,
+                                          id = photo.id, catalog = m_catalogPath()] {
         QFileInfo source(path);
         source.stat();
-        const QImage image = readPhoto(path);
+        const QImage image = readPhoto(path, oriented);
         const auto cached = readOfflinePreview(catalog, id);
         const bool matches = sourceMatches(catalog, id, cached, source);
         if (image.size() == expectedSize && matches && sameFileVersion(source, QFileInfo(path)))
