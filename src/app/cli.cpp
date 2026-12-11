@@ -542,8 +542,8 @@ int runCommand(QStringList args) {
                                                              nullptr, &size)
                                          : writeExport(result, output, overwrite, metadata, exportOptions, &size);
         if (written == ExportResult::NotBayerRaw)
-            return fail("Only a camera RAW photo from a supported Bayer sensor can be exported as DNG. Choose JPEG, PNG, TIFF, "
-                        "AVIF, or JPEG XL.",
+            return fail("Only a camera RAW photo from a supported Bayer sensor can be exported as DNG. Choose "
+                        "JPEG, PNG, TIFF, AVIF, or JPEG XL.",
                         json);
         // A file that took the chosen name during the export isn't replaced; take the next free one.
         for (int retry = 0; folderOutput && !overwrite && written == ExportResult::WriteFailed && retry < 10 &&

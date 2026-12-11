@@ -15,7 +15,6 @@
 #include <array>
 #include <memory>
 #include <numeric>
-#include <optional>
 #include <string>
 
 namespace {
@@ -92,8 +91,12 @@ RawDngResult encodeRawDng(const QString &source, const Adjustments &edits, QSize
     if (raw->unpack() != LIBRAW_SUCCESS)
         return {RawDngStatus::Failed, {}, {}};
     const ushort *mosaic = raw->imgdata.rawdata.raw_image;
-    // Phase One's per-row and per-column black is applied after unpacking, so its mosaic isn't final.
-    if (!mosaic || raw->imgdata.rawdata.ph1_cblack || raw->imgdata.rawdata.ph1_rblack)
+    // LibRaw finishes a Phase One file's black and calibration after unpacking, so its mosaic isn't final.
+    libraw_decoder_info_t decoder{};
+    const bool phaseOne = (raw->get_decoder_info(&decoder) == LIBRAW_SUCCESS && decoder.decoder_name &&
+                           QByteArray(decoder.decoder_name).contains("phase_one")) ||
+                          QByteArray(ids.make).startsWith("Phase One");
+    if (!mosaic || phaseOne || raw->imgdata.rawdata.ph1_cblack || raw->imgdata.rawdata.ph1_rblack)
         return {RawDngStatus::NotBayer, {}, {}};
     std::array<quint8, 4> pattern{};
     for (int k = 0; k < 4; ++k) {
@@ -249,39 +252,38 @@ bool sameRawDngData(const QByteArray &first, const QByteArray &second) {
     QTemporaryDir scratch;
     if (!scratch.isValid())
         return false;
-    const auto scanlines = [&](const QByteArray &bytes, const QString &name) -> std::optional<QByteArray> {
+    using Tiff = std::unique_ptr<TIFF, decltype(&TIFFClose)>;
+    const auto open = [&](const QByteArray &bytes, const QString &name) -> Tiff {
         QFile file(scratch.filePath(name));
         if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size())
-            return std::nullopt;
+            return Tiff(nullptr, &TIFFClose);
         file.close();
         TIFFSetWarningHandler(nullptr);
-        std::unique_ptr<TIFF, decltype(&TIFFClose)> tiff(TIFFOpen(QFile::encodeName(file.fileName()).constData(), "r"),
-                                                         &TIFFClose);
-        if (!tiff)
-            return std::nullopt;
-        uint32_t width = 0, height = 0;
-        quint16 bits = 0, samples = 0;
-        if (!TIFFGetField(tiff.get(), TIFFTAG_IMAGEWIDTH, &width) ||
-            !TIFFGetField(tiff.get(), TIFFTAG_IMAGELENGTH, &height) ||
-            !TIFFGetFieldDefaulted(tiff.get(), TIFFTAG_BITSPERSAMPLE, &bits) ||
-            !TIFFGetFieldDefaulted(tiff.get(), TIFFTAG_SAMPLESPERPIXEL, &samples))
-            return std::nullopt;
-        QByteArray all;
-        const tmsize_t line = TIFFScanlineSize(tiff.get());
-        if (line <= 0)
-            return std::nullopt;
-        all.reserve(qsizetype(line) * height + 16);
-        all.append(reinterpret_cast<const char *>(&width), 4).append(reinterpret_cast<const char *>(&height), 4);
-        all.append(reinterpret_cast<const char *>(&bits), 2).append(reinterpret_cast<const char *>(&samples), 2);
-        QByteArray row(line, Qt::Uninitialized);
-        for (uint32_t y = 0; y < height; ++y) {
-            if (TIFFReadScanline(tiff.get(), row.data(), y, 0) != 1)
-                return std::nullopt;
-            all.append(row);
-        }
-        return all;
+        return Tiff(TIFFOpen(QFile::encodeName(file.fileName()).constData(), "r"), &TIFFClose);
     };
-    const auto a = scanlines(first, "first.dng");
-    const auto b = scanlines(second, "second.dng");
-    return a && b && *a == *b;
+    const Tiff a = open(first, "first.dng"), b = open(second, "second.dng");
+    if (!a || !b)
+        return false;
+    // The layout, then the samples a row at a time, so only two rows are held.
+    for (const ttag_t tag : {TIFFTAG_IMAGEWIDTH, TIFFTAG_IMAGELENGTH}) {
+        uint32_t x = 0, y = 0;
+        if (!TIFFGetField(a.get(), tag, &x) || !TIFFGetField(b.get(), tag, &y) || x != y)
+            return false;
+    }
+    for (const ttag_t tag : {TIFFTAG_BITSPERSAMPLE, TIFFTAG_SAMPLESPERPIXEL}) {
+        quint16 x = 0, y = 0;
+        if (!TIFFGetFieldDefaulted(a.get(), tag, &x) || !TIFFGetFieldDefaulted(b.get(), tag, &y) || x != y)
+            return false;
+    }
+    uint32_t height = 0;
+    TIFFGetField(a.get(), TIFFTAG_IMAGELENGTH, &height);
+    const tmsize_t line = TIFFScanlineSize(a.get());
+    if (line <= 0 || line != TIFFScanlineSize(b.get()))
+        return false;
+    QByteArray rowA(line, Qt::Uninitialized), rowB(line, Qt::Uninitialized);
+    for (uint32_t y = 0; y < height; ++y)
+        if (TIFFReadScanline(a.get(), rowA.data(), y, 0) != 1 || TIFFReadScanline(b.get(), rowB.data(), y, 0) != 1 ||
+            rowA != rowB)
+            return false;
+    return true;
 }
