@@ -294,7 +294,7 @@ bool usesAlpha(const QImage &image) {
     return false;
 }
 
-// image (8-bit, already in its export profile) as AVIF: 8-bit RGB, with alpha when it has one, at
+// image (8-bit, already in its export profile) as AVIF: 8-bit RGB, with alpha when a pixel isn't fully opaque, at
 // quality (100 near-lossless), 4:4:4 chroma from quality 90 and 4:2:0 below, the profile as ICC.
 bool encodeAvif(const QImage &image, QIODevice &device, int quality, const EncodedMetadata &metadata) {
     if (image.width() > maximumAvifSide || image.height() > maximumAvifSide ||
@@ -344,7 +344,7 @@ bool encodeAvif(const QImage &image, QIODevice &device, int quality, const Encod
     return written;
 }
 
-// image (8-bit, already in its export profile) as JPEG XL: 8-bit RGB, with alpha when it has one, at
+// image (8-bit, already in its export profile) as JPEG XL: 8-bit RGB, with alpha when a pixel isn't fully opaque, at
 // quality (100 lossless, else a distance from JxlEncoderDistanceFromQuality), the profile as ICC, and
 // metadata in Exif and xml boxes.
 bool encodeJxl(const QImage &image, QIODevice &device, int quality, const EncodedMetadata &metadata) {

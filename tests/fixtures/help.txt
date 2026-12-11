@@ -31,11 +31,11 @@ capture time; --include-location adds the GPS location and implies it.
 --quality sets a JPEG, AVIF, or JPEG XL OUTPUT's quality, 1 to 100 (default 95;
 100 is lossless in JPEG XL). --long-edge scales the result down so its longer
 side is at most PIXELS (1 to 65535); it never enlarges. An AVIF holds at most
-32768 pixels a side. --preset starts from an export preset saved in the desktop
-app's Export dialog, kept in $XDG_CONFIG_HOME/photolab (by default
-~/.config/photolab). --quality, --long-edge, and --sharpen override its values,
-and the metadata flags add to its choices. --sharpen sharpens the result at its
-final size (default off).
+32768 pixels a side and 268 megapixels. --preset starts from an export preset
+saved in the desktop app's Export dialog, kept in $XDG_CONFIG_HOME/photolab (by
+default ~/.config/photolab). --quality, --long-edge, and --sharpen override its
+values, and the metadata flags add to its choices. --sharpen sharpens the
+result at its final size (default off).
 --watermark draws TEXT (up to 100 characters; "" for none) in white with a soft
 shadow, after sharpening: at --watermark-position (default bottom-right),
 --watermark-size percent of the shorter side tall (default 4), and

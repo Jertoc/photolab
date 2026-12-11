@@ -100,7 +100,7 @@ Export can set the JPEG quality and scale the result to fit a long edge (issue #
 
 - **Where.** `writeExport` scales the developed image with `fitLongEdge` (in `photo_io`: smooth scaling, aspect kept by rounding the shorter side, at least 1 pixel, never enlarging) before encoding at the chosen quality, and reports the size it wrote. Scaling comes after cropping and every effect, so grain, vignette, and glow are rendered at full resolution and then scaled with the rest. PNG is lossless and ignores the quality.
 - **Desktop.** `ExportDialog.qml` adds "Quality" (a spin box, 95; called "JPEG quality" until AVIF and JPEG XL used it too) and "Limit the longest side" (off, with a spin box of 2048 pixels enabled by it) below the metadata choices, reset for every export. Down from "Include location" reaches the quality, where Up and Down change the value; Tab moves on. Return accepts with what was typed, even before the spin box commits it. `Backend.exportCurrent` and `exportPhoto` take both values; out of range, `exportCurrent` reports the export failure (status 5) before the chooser opens and `exportPhoto` writes nothing.
-- **Command line.** `photolab export` takes `--quality 1-100`, refused for an OUTPUT that isn't JPEG, and `--long-edge PIXELS`. The reported width and height, and the JSON's, are the written size.
+- **Command line.** `photolab export` takes `--quality 1-100`, refused for an OUTPUT that isn't JPEG, AVIF, or JPEG XL, and `--long-edge PIXELS`. The reported width and height, and the JSON's, are the written size.
 
 ## Output sharpening
 
