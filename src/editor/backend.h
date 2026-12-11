@@ -23,7 +23,7 @@ class Backend : public QObject {
     Q_OBJECT
     Q_PROPERTY(QVariantList albums READ albums NOTIFY albumsChanged)
     // Each preset as {name, includeMetadata, includeLocation, quality, longEdge, nameTemplate, sharpening,
-    // watermark: {text, position, size, opacity}}, read from the per-user
+    // watermark: {text, position, size, opacity}, colorProfile}, read from the per-user
     // file (see exportpresets.h) on first use and again by reloadExportPresets.
     Q_PROPERTY(QVariantList exportPresets READ exportPresets NOTIFY exportPresetsChanged)
     // False when the presets file exists but can't be read; saving and deleting then refuse.
@@ -137,13 +137,13 @@ public:
     // with includeLocation, which implies the metadata.
     // The JPEG quality (1 to 100), the long edge in pixels to fit (0 keeps the size), and the filename
     // template (see exportname.h; it names the chooser's suggestion), and the output sharpening (0 off to
-    // 3 high, after the resize), and the watermark ({text, position, size, opacity}; see watermark.h,
-    // none without text) are checked; out of range or invalid, the export reports failure and writes
-    // nothing.
+    // 3 high, after the resize), the watermark ({text, position, size, opacity}; see watermark.h, none
+    // without text), and the color profile (ExportProfile: 0 sRGB, 1 Display P3, 2 Adobe RGB) are
+    // checked; out of range or invalid, the export reports failure and writes nothing.
     Q_INVOKABLE void exportCurrent(bool includeMetadata = true, bool includeLocation = false,
                                    int quality = defaultJpegQuality, int longEdge = 0,
                                    const QString &nameTemplate = defaultNameTemplate, int sharpening = 0,
-                                   const QVariantMap &watermark = {});
+                                   const QVariantMap &watermark = {}, int colorProfile = 0);
     // The file name the chooser would suggest for the selected photo with nameTemplate, free of
     // collisions; empty when the template is invalid or no photo is selected.
     Q_INVOKABLE QString exportNameExample(const QString &nameTemplate) const;
@@ -163,7 +163,7 @@ public:
     Q_INVOKABLE void chooseBatchExportFolder(bool includeMetadata = true, bool includeLocation = false,
                                              int quality = defaultJpegQuality, int longEdge = 0,
                                              const QString &nameTemplate = defaultNameTemplate, int sharpening = 0,
-                                             const QVariantMap &watermark = {});
+                                             const QVariantMap &watermark = {}, int colorProfile = 0);
     // Exports the photos taken by chooseBatchExportFolder into the folder at url; status 15 when it
     // isn't an existing writable folder, 16 when the catalog was replaced or is busy since.
     Q_INVOKABLE void exportToFolder(const QUrl &url);
@@ -184,7 +184,7 @@ public:
     Q_INVOKABLE QString saveExportPreset(const QString &name, bool includeMetadata, bool includeLocation,
                                          int quality, int longEdge,
                                          const QString &nameTemplate = defaultNameTemplate, int sharpening = 0,
-                                         const QVariantMap &watermark = {});
+                                         const QVariantMap &watermark = {}, int colorProfile = 0);
     // Returns "deleted", "missing", "unreadable", or "failed".
     Q_INVOKABLE QString deleteExportPreset(const QString &name);
     Q_INVOKABLE void chooseCatalogBackupDestination();
@@ -200,7 +200,7 @@ public:
     Q_INVOKABLE void cancelCopyImport();
     Q_INVOKABLE void exportPhoto(const QUrl &url, bool includeMetadata = true, bool includeLocation = false,
                                  int quality = defaultJpegQuality, int longEdge = 0, int sharpening = 0,
-                                 const QVariantMap &watermark = {});
+                                 const QVariantMap &watermark = {}, int colorProfile = 0);
     Q_INVOKABLE void select(int index);
     Q_INVOKABLE QVariantMap photoCulling(int row) const;
     QVariantList albums() const;

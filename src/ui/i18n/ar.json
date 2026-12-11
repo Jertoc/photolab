@@ -311,5 +311,7 @@
   "Size %": "الحجم %",
   "Watermark size, percent of the shorter side": "حجم العلامة المائية، نسبة مئوية من الجانب الأقصر",
   "Opacity %": "العتامة %",
-  "Watermark opacity, percent": "عتامة العلامة المائية، نسبة مئوية"
+  "Watermark opacity, percent": "عتامة العلامة المائية، نسبة مئوية",
+  "Color profile": "ملف تعريف الألوان",
+  "sRGB suits screens and the web. Choose another only when a printer or client asks for it; it adds no colors.": "يناسب sRGB الشاشات والويب. اختر غيره فقط عندما تطلبه مطبعة أو عميل؛ فهو لا يضيف ألوانًا."
 }
