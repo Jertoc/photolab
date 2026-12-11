@@ -3,6 +3,7 @@
 #include "catalog.h"
 #include "metadata/limits.h"
 #include "photolibrary.h"
+#include "sidecarwrite.h"
 
 #include <QObject>
 #include <QString>
@@ -83,13 +84,12 @@ public:
     QStringList keywordSuggestions(const QString &prefix) const;
     static constexpr int MaxSuggestions = 20;
 
-    // Writes the photo's catalog metadata to "<basename>.xmp" beside its original (see
-    // writeSidecarFile), only on this explicit request, and records the new file's hash, size, and
-    // modification time. Returns an empty string when written; otherwise, having written nothing,
-    // "missing", "readOnly", "offline" (the original isn't at its path), "conflict" (the sidecar
-    // isn't the one Photo Lab last read or wrote; metadata.sidecar becomes "conflict"), "symlink",
-    // "notRegular", "original", "malformed", "cantMergeSafely", "tooLarge", "readOnlyFile", or "failed". Runs on the calling thread;
-    // a sidecar is a few kilobytes.
+    // Starts writing the photo's catalog metadata to "<basename>.xmp" beside its original (see
+    // writeSidecarFile) on a worker, only on this explicit request, so a slow disk or Exiv2 lock
+    // never stalls the window. One write runs at a time, and no restore or backup starts until it
+    // is recorded. Returns "started"; sidecarWriteFinished then gives the result. Otherwise, having
+    // started nothing: "missing", "readOnly", "busy" (another write is running), or "offline" (the
+    // original isn't at its path).
     QString writeSidecar(const QString &photoKey = {});
     // After a conflict, and the user's second confirmation: writes as writeSidecar does, merging into
     // the sidecar that caused the conflict, but only while it still holds the same bytes; if it
@@ -98,12 +98,15 @@ public:
     // Replaces the photo's title, caption, creator, copyright, capture-time override, and keywords
     // with its sidecar's, read as import reads it ("<basename>.xmp", else "<name.ext>.xmp"), records
     // that file's stamp, and clears a conflict. Returns an empty string when loaded; otherwise,
-    // changing nothing, "missing", "readOnly", "none" (no sidecar), or "unreadable".
+    // changing nothing, "missing", "readOnly", "busy" (a sidecar write is running), "none" (no
+    // sidecar), or "unreadable".
     QString loadSidecar(const QString &photoKey = {});
 
     // The original at row loaded and matched its fingerprint; reads its source metadata on a
     // worker when none is cached. One read runs at a time; the latest request waits for it.
     void originalLoaded(int row);
+    // Whether a sidecar write is running.
+    bool writing() const { return m_writing; }
     // Whether a source read is running.
     bool reading() const { return m_reading; }
     // Saves the source records read while a transfer ran, unless a restore replaced the library.
@@ -115,6 +118,13 @@ public:
 signals:
     // The selected photo's metadata changed in place: an edit, or a lazily read source arrived.
     void metadataChanged();
+    // A write started by writeSidecar or overwriteSidecar finished for the photo with photoKey
+    // (its ID). result is "" when written; otherwise, having written nothing, "conflict"
+    // (metadata.sidecar becomes "conflict"), "symlink", "notRegular", "original", "malformed",
+    // "cantMergeSafely", "tooLarge", "readOnlyFile", "failed", or "missing" (the photo left the
+    // library meanwhile; the file may have been written, and the next write then sees a conflict).
+    void sidecarWriteFinished(const QString &photoKey, const QString &result);
+    void writingChanged();
 
 private:
     struct Request {
@@ -129,12 +139,16 @@ private:
     // Stores the row's new keywords, queues the save, and updates the model and the panel.
     void saveKeywords(int row, const QStringList &keywords);
     QString write(const QString &photoKey, bool overwrite);
+    // Records a finished write's result for the photo with id, if it is still in the same library.
+    void setWriting(bool writing);
+    QString applyWrite(int generation, const QString &id, const QString &path, const SidecarWrite &result);
     // Queues the row's edited metadata for saving and tells the panel when it is the selection.
     void saveMetadata(int row);
 
     PhotoLibrary &m_library;
     CatalogSession &m_catalog;
     bool m_reading = false;
+    bool m_writing = false;
     std::optional<Request> m_pending;
     // Reads that finished during a transfer, saved by transferFinished.
     QList<Request> m_unsaved;
