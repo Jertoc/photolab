@@ -419,7 +419,9 @@ int runCommand(QStringList args) {
                                        : record->readOk                 ? record->capturedAt
                                                                         : QString();
             fields = {QFileInfo(input).completeBaseName(), capturedAt, found.title};
-            if (sidecar->state == SidecarImport::Unreadable)
+            // Only when the sidecar would have shaped the name; the metadata warning below says the rest.
+            const bool shaped = QRegularExpression("\\{(title|date|time)\\}").match(exportOptions.nameTemplate).hasMatch();
+            if (sidecar->state == SidecarImport::Unreadable && shaped)
                 warning = QString("The sidecar %1 could not be read (%2), so the file was named without its title "
                                   "and capture-time override.")
                               .arg(sidecar->name, sidecar->error);
@@ -429,9 +431,14 @@ int runCommand(QStringList args) {
             output = *path;
         }
         if (embedMetadata || embedLocation) {
-            if (sidecar->state == SidecarImport::Unreadable && !folderOutput)
-                warning = QString("The sidecar %1 could not be read (%2), so only the capture time%3 was embedded.")
-                              .arg(sidecar->name, sidecar->error, embedLocation ? " and location" : "");
+            if (sidecar->state == SidecarImport::Unreadable) {
+                const QString embedded = QString("only the capture time%1 was embedded")
+                                             .arg(embedLocation ? " and location" : "");
+                warning = warning.isEmpty()
+                              ? QString("The sidecar %1 could not be read (%2), so %3.")
+                                    .arg(sidecar->name, sidecar->error, embedded)
+                              : warning.chopped(1) + ", and " + embedded + ".";
+            }
             metadata = exportMetadataFor(sidecar->state == SidecarImport::Read ? sidecar->metadata : PhotoMetadata{},
                                          *record, embedLocation);
         }

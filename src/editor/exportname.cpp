@@ -73,8 +73,9 @@ bool unsafe(char32_t c) {
            category == QChar::Separator_Paragraph;
 }
 
+// What a name doesn't start or end with. The joiner only belongs between the parts of an emoji.
 bool edge(char32_t c) {
-    return c == '.' || c == '-' || c == '_' || QChar::isSpace(c);
+    return c == '.' || c == '-' || c == '_' || c == 0x200d || QChar::isSpace(c);
 }
 
 // Segments of text, each from a field or not, with counter marks, made one safe name: unsafe

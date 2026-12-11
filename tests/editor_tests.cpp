@@ -632,7 +632,10 @@ private slots:
         const ExportNameFields longTitle{"IMG", {}, QString(70, QChar(0x5199))};
         const QString counted = expandNameTemplate("{title}-{counter}", longTitle, 12);
         QVERIFY(counted.endsWith("-012"));
-        QVERIFY(counted.toUtf8().size() <= 201);
+        QVERIFY(counted.toUtf8().size() <= 200);
+        // A joiner alone isn't a name, and one isn't left at an edge.
+        QCOMPARE(expandNameTemplate("{title}", {"IMG", {}, QString(QChar(0x200d))}), QString("photo"));
+        QCOMPARE(expandNameTemplate("photo{title}", {"IMG", {}, QString(QChar(0x200d))}), QString("photo"));
         QVERIFY(expandNameTemplate("{counter} {title}", {"IMG", {}, QString(300, 'a')}, 9999).startsWith("9999 a"));
         // Characters removable drives refuse, invisible ones, and a typed private-use character that
         // isn't a counter; an emoji sequence's joiner stays.
