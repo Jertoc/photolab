@@ -2711,6 +2711,14 @@ private slots:
         QVERIFY(stage(".photolab-sidecar-Fresh1", 60));
         QVERIFY(stage(".photolab-sidecar-TooLong1", 7200));
         QVERIFY(QFile::link(f.shoot("IMG_0001.png"), f.shoot(".photolab-sidecar-Link12")));
+        QVERIFY(stage(".PHOTOLAB-SIDECAR-Upper1", 7200));
+        QVERIFY(stage(".photolab-sidecar-a.b-cd", 7200));
+        // The symlink is old too, so only its type keeps it.
+        const qint64 old = QDateTime::currentSecsSinceEpoch() - 7200;
+        const struct timespec oldTimes[2] = {{old, 0}, {old, 0}};
+        QCOMPARE(::utimensat(AT_FDCWD, QFile::encodeName(f.shoot(".photolab-sidecar-Link12")).constData(), oldTimes,
+                             AT_SYMLINK_NOFOLLOW),
+                 0);
 
         // The sidecar's group, or as root its owner too, differs from what a new file gets.
         struct stat before {};
@@ -2728,8 +2736,9 @@ private slots:
                 }
             }
         }
-        if (wanted)
-            QCOMPARE(::chown(QFile::encodeName(sidecar).constData(), wanted->first, wanted->second), 0);
+        // A sandbox may not map the user or group; ownership then goes unchecked.
+        if (wanted && ::chown(QFile::encodeName(sidecar).constData(), wanted->first, wanted->second) != 0)
+            wanted.reset();
 
         QCOMPARE(f.metadata.setField("title", "Mine", key), QString());
         QCOMPARE(finishSidecarWrite(f.metadata, key), QString());
@@ -2744,6 +2753,8 @@ private slots:
         QVERIFY(QFileInfo::exists(f.shoot(".photolab-sidecar-Fresh1")));
         QVERIFY(QFileInfo::exists(f.shoot(".photolab-sidecar-TooLong1")));
         QVERIFY(QFileInfo(f.shoot(".photolab-sidecar-Link12")).isSymLink());
+        QVERIFY(QFileInfo::exists(f.shoot(".PHOTOLAB-SIDECAR-Upper1")));
+        QVERIFY(QFileInfo::exists(f.shoot(".photolab-sidecar-a.b-cd")));
         QVERIFY(QFileInfo::exists(path));
         if (!wanted)
             QSKIP("Ownership unchecked: not root and in no secondary group.");

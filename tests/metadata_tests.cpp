@@ -1005,13 +1005,14 @@ private slots:
         QCOMPARE(keywordsAfter({"Sea", "Boat"}), (QStringList{"Sea", "sea", "Boat"}));
         QCOMPARE(keywordsAfter({"Sea", "Boat", "Quay"}), (QStringList{"Sea", "sea", "Boat", "Quay"}));
         QCOMPARE(keywordsAfter({"Sea"}), (QStringList{"Sea", "sea"}));
-        // The same keywords in another catalog spelling or order leave the file as it was.
+        // The catalog's spelling may be the library's, which the file doesn't hold: the file's
+        // spellings are kept, and the catalog's isn't added.
+        QCOMPARE(keywordsAfter({"SEA", "Boat"}), (QStringList{"Sea", "sea", "Boat"}));
+        QCOMPARE(keywordsAfter({"SEA", "BOAT", "Quay"}), (QStringList{"Sea", "sea", "Boat", "Quay"}));
         QCOMPARE(keywordsAfter({"Boat", "sea"}), (QStringList{"Sea", "sea", "Boat"}));
-        QCOMPARE(keywordsAfter({"sea", "Quay"}), (QStringList{"sea", "Sea", "Quay"}));
-        // A spelling the file doesn't hold, as after a rename in Photo Lab, replaces every spelling.
-        QCOMPARE(keywordsAfter({"SEA", "Boat"}), (QStringList{"SEA", "Boat"}));
         // Removing the keyword removes every spelling.
         QCOMPARE(keywordsAfter({"Boat"}), QStringList{"Boat"});
+        QCOMPARE(keywordsAfter({"Quay"}), QStringList{"Quay"});
     }
 
     void removedKeywordsLeaveLightroomsHierarchy() {
