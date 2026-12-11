@@ -418,6 +418,15 @@ private slots:
         QVERIFY(backend.exportPresets().isEmpty());
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!dialog->property("visible").toBool());
+
+        // A presets file that can't be read is named when the dialog opens, not shown as an empty menu.
+        QVERIFY(write(dir.filePath("config/photolab/export-presets.json"), "{not json"));
+        QTest::keyClick(window, Qt::Key_S, Qt::ControlModifier);
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        QCOMPARE(status->property("text").toString(),
+                 QString("The presets file can't be read. Fix or remove it to save presets."));
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!dialog->property("visible").toBool());
     }
 
     void exportAsksWhatToEmbedFromTheKeyboard() {

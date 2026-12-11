@@ -612,6 +612,12 @@ private slots:
         QVERIFY(loadExportPresets(path).presets.isEmpty() && loadExportPresets(path).error.isEmpty());
         QVERIFY(isValidPresetName(" Web ") && !isValidPresetName("  ") && !isValidPresetName(QString(65, 'x')));
         QVERIFY(isValidPresetName(QString(64, 'x')) && !isValidPresetName("Tab\there"));
+        // An emoji is a surrogate pair, which is fine; a lone surrogate, a line separator, or a
+        // bidirectional override isn't.
+        QVERIFY(isValidPresetName(QString::fromUtf8("Web \xF0\x9F\x93\xB7")));
+        QVERIFY(!isValidPresetName(QString("a") + QChar(0xd83d) + "b"));
+        QVERIFY(!isValidPresetName(QString("a") + QChar(0x2028) + "b"));
+        QVERIFY(!isValidPresetName(QChar(0x202e) + QString("bew")));
         ExportOptions bad;
         bad.quality = 0;
         QVERIFY(!saveExportPresets(path, {{"Web", bad}}).isEmpty());
@@ -639,6 +645,10 @@ private slots:
         QVERIFY(loaded.error.isEmpty());
         QCOMPARE(loaded.presets.size(), 2);
         QCOMPARE(findExportPreset(loaded.presets, "print")->options.quality, 100);
+        QCOMPARE(backend.exportPresetIndex("print"), 1);
+        QCOMPARE(backend.exportPresetIndex("web"), 0);
+        QCOMPARE(backend.exportPresetIndex("Prints"), -1);
+        QVERIFY(backend.exportPresetsReadable());
         QVERIFY(!findExportPreset(loaded.presets, "Prints"));
 
         QCOMPARE(backend.saveExportPreset("", true, false, 95, 0), QString("invalidName"));
@@ -668,6 +678,7 @@ private slots:
             QCOMPARE(backend.saveExportPreset("New", true, false, 95, 0), QString("unreadable"));
             QCOMPARE(backend.deleteExportPreset("A"), QString("unreadable"));
             QVERIFY(backend.exportPresets().isEmpty());
+            QVERIFY(!backend.exportPresetsReadable());
             QFile file(path);
             QVERIFY(file.open(QIODevice::ReadOnly));
             QCOMPARE(file.readAll(), damaged);

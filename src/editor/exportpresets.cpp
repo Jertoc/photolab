@@ -54,9 +54,17 @@ bool isValidPresetName(const QString &name) {
     const QString trimmed = name.trimmed();
     if (trimmed.isEmpty() || trimmed.size() > ExportPreset::maximumNameLength)
         return false;
-    for (const QChar c : trimmed) {
-        if (c.category() == QChar::Other_Control || c.category() == QChar::Other_Surrogate ||
-            c == QChar(0xfffe) || c == QChar(0xffff))
+    // By code point, so an emoji's surrogate pair is fine and a lone surrogate isn't. Controls, line
+    // and paragraph separators, and bidirectional overrides would break or disguise the name in a menu.
+    for (qsizetype i = 0; i < trimmed.size(); ++i) {
+        char32_t c = trimmed[i].unicode();
+        if (QChar::isHighSurrogate(c) && i + 1 < trimmed.size() && trimmed[i + 1].isLowSurrogate())
+            c = QChar::surrogateToUcs4(trimmed[i], trimmed[++i]);
+        const auto category = QChar::category(c);
+        if (category == QChar::Other_Control || category == QChar::Other_Surrogate ||
+            category == QChar::Separator_Line || category == QChar::Separator_Paragraph ||
+            (c >= 0x202a && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069) || c == 0x200e || c == 0x200f ||
+            c == 0xfffe || c == 0xffff)
             return false;
     }
     return true;

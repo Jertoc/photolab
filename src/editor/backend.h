@@ -24,6 +24,8 @@ class Backend : public QObject {
     // Each preset as {name, includeMetadata, includeLocation, quality, longEdge}, read from the per-user
     // file (see exportpresets.h) on first use and again by reloadExportPresets.
     Q_PROPERTY(QVariantList exportPresets READ exportPresets NOTIFY exportPresetsChanged)
+    // False when the presets file exists but can't be read; saving and deleting then refuse.
+    Q_PROPERTY(bool exportPresetsReadable READ exportPresetsReadable NOTIFY exportPresetsChanged)
     Q_PROPERTY(QString activeAlbum READ activeAlbum NOTIFY albumsChanged)
     Q_PROPERTY(bool compareLoading READ compareLoading NOTIFY compareChanged)
     Q_PROPERTY(QAbstractItemModel *photoModel READ photoModel CONSTANT)
@@ -130,6 +132,9 @@ public:
     Q_INVOKABLE void exportCurrent(bool includeMetadata = true, bool includeLocation = false,
                                    int quality = defaultJpegQuality, int longEdge = 0);
     QVariantList exportPresets();
+    bool exportPresetsReadable();
+    // The position in exportPresets of the preset named name, ignoring case as saving does, or -1.
+    Q_INVOKABLE int exportPresetIndex(const QString &name);
     // Reads the file again, since the command line or another window may have changed it.
     Q_INVOKABLE void reloadExportPresets();
     // Saves the choices as the preset name, replacing one of that name (ignoring case). Returns
@@ -250,6 +255,7 @@ private:
     // Writes presets over the file, read again first; returns a saveExportPreset result.
     QString writeExportPresets(const std::function<QString(QList<ExportPreset> &)> &change);
     std::optional<QList<ExportPreset>> m_exportPresets;
+    bool m_exportPresetsReadable = true;
     void activatePhoto(int index, QImage original = {});
     void applyCatalog(const CatalogContents &catalog);
     // Declared first: the other members read the photos and selection it holds.

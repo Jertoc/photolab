@@ -266,9 +266,11 @@
   "Preset saved.": "Forudindstillingen er gemt.",
   "Preset deleted.": "Forudindstillingen er slettet.",
   "Name the preset with 1 to 64 characters.": "Giv forudindstillingen et navn på 1 til 64 tegn.",
-  "Choose a quality from 1 to 100 and a long edge up to 65535 pixels.": "Vælg en kvalitet fra 1 til 100 og en længste side på op til 65535 pixels.",
+  "Choose a quality from 1 to 100 and a longest side up to 65535 pixels.": "Vælg en kvalitet fra 1 til 100 og en længste side på op til 65535 pixels.",
   "The presets file can't be read, so it was left unchanged.": "Filen med forudindstillinger kan ikke læses, så den blev ikke ændret.",
   "That preset no longer exists.": "Den forudindstilling findes ikke længere.",
   "The preset couldn't be saved.": "Forudindstillingen kunne ikke gemmes.",
+  "The preset couldn't be deleted.": "Forudindstillingen kunne ikke slettes.",
+  "The presets file can't be read. Fix or remove it to save presets.": "Filen med forudindstillinger kan ikke læses. Ret eller fjern den for at gemme forudindstillinger.",
   "Export failed: the metadata couldn't be added. Export again without metadata.": "Eksporten mislykkedes: metadata kunne ikke tilføjes. Eksportér igen uden metadata."
 }

@@ -22,7 +22,8 @@ struct ExportPresets {
 
 // $XDG_CONFIG_HOME/photolab/export-presets.json, by default under ~/.config.
 QString exportPresetsPath();
-// A name is 1 to 64 characters after trimming, with no control characters.
+// A name is 1 to 64 UTF-16 characters after trimming, with no control characters, lone surrogates,
+// line or paragraph separators, or bidirectional controls.
 bool isValidPresetName(const QString &name);
 // The presets in the file at path, in the file's order. A missing file has none and no error.
 ExportPresets loadExportPresets(const QString &path);
