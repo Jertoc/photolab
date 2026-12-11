@@ -1,6 +1,8 @@
 #include "metadata/metadata.h"
 #include "metadata/limits.h"
 
+#include <map>
+#include <set>
 #include <exiv2/exiv2.hpp>
 
 #include <QCryptographicHash>
@@ -1519,8 +1521,11 @@ bool fillExport(Exiv2::ExifData &exif, Exiv2::XmpData &xmp, const ExportMetadata
 
 // Whether the image holds exactly what embedMetadata wrote: each value as written, and no other EXIF,
 // IPTC, or XMP key and no comment, so nothing from the source, such as an XMP location, can pass.
+// For a DNG, kept holds the tags of the DNG as written, by key, with their values: each must still be
+// there with its value (the strip layout, which Exiv2 may rewrite, and the XMP packet's own tag
+// aside), and orientation is the DNG's rather than 1.
 bool holdsExport(const Exiv2::Image &image, const ExportMetadata &metadata, const std::optional<CaptureTime> &time,
-                 bool location) {
+                 bool location, const std::map<std::string, std::string> *kept = nullptr, int orientation = 1) {
     const Exiv2::ExifData &exif = image.exifData();
     const Exiv2::XmpData &xmp = image.xmpData();
     if (!image.iptcData().empty() || !image.comment().empty())
@@ -1534,7 +1539,26 @@ bool holdsExport(const Exiv2::Image &image, const ExportMetadata &metadata, cons
     // A TIFF's own structure is in its first directory, beside the EXIF: it describes the pixels and
     // carries nothing personal, so it is allowed, and must describe 8-bit RGB as encoded. The XMP
     // packet's tag is how a TIFF holds the XMP checked below.
-    if (image.imageType() == Exiv2::ImageType::tiff) {
+    if (kept) {
+        static const std::set<std::string> moved{"Exif.Image.StripOffsets", "Exif.Image.StripByteCounts",
+                                                 "Exif.Image.XMLPacket", "Exif.Image.Orientation"};
+        for (const auto &[key, value] : *kept) {
+            const QString name = QString::fromStdString(key);
+            if (name.startsWith(QLatin1String("Xmp."))) {
+                found.remove(name);
+                const auto datum = xmp.findKey(Exiv2::XmpKey(key));
+                if (datum == xmp.end() || datum->toString() != value)
+                    return false;
+                continue;
+            }
+            if (key == "Exif.Image.Orientation")
+                continue;
+            found.remove(name);
+            const auto *datum = findExif(exif, key.c_str());
+            if (!datum || (!moved.count(key) && datum->toString() != value))
+                return false;
+        }
+    } else if (image.imageType() == Exiv2::ImageType::tiff) {
         static const QSet<QString> layout{
             "Exif.Image.ImageWidth", "Exif.Image.ImageLength", "Exif.Image.BitsPerSample",
             "Exif.Image.Compression", "Exif.Image.PhotometricInterpretation", "Exif.Image.StripOffsets",
@@ -1556,8 +1580,8 @@ bool holdsExport(const Exiv2::Image &image, const ExportMetadata &metadata, cons
     readSidecarFields(xmp, fields);
     SourceMetadata source;
     readFields(exif, xmp, source);
-    const auto *orientation = findExif(exif, "Exif.Image.Orientation");
-    if (!orientation || orientation->toInt64() != 1)
+    const auto *stored = findExif(exif, "Exif.Image.Orientation");
+    if (!stored || stored->toInt64() != orientation)
         return false;
     if (fields.title != metadata.title || fields.caption != metadata.caption ||
         fields.copyright != metadata.copyright || fields.creator != creatorNames(metadata.creator).join("; ") ||
@@ -1637,6 +1661,62 @@ EmbedResult checkExportMetadata(const QByteArray &encoded, const ExportMetadata 
     } catch (...) {
         result = EmbedResult{};
         result.error = QStringLiteral("Could not read the metadata back.");
+    }
+    return result;
+}
+
+EmbedResult embedDngMetadata(const QByteArray &dng, const ExportMetadata &metadata) {
+    EmbedResult result;
+    try {
+        ensureExiv2Initialized();
+        auto image = Exiv2::ImageFactory::open(reinterpret_cast<const Exiv2::byte *>(dng.constData()),
+                                               size_t(dng.size()));
+        if (!image || image->imageType() != Exiv2::ImageType::tiff) {
+            result.error = QStringLiteral("Only a DNG can hold this metadata.");
+            return result;
+        }
+        std::lock_guard<std::mutex> lock(sidecarMutex);
+        Exiv2::XmpProperties::unregisterNs();
+        image->readMetadata();
+        // The DNG as written: its tags and recorded adjustments stay, with nothing else beside what
+        // is added below. A DNG export is written fresh, so it carries nothing from the source.
+        const auto *version = findExif(image->exifData(), "Exif.Image.DNGVersion");
+        const auto *orientation = findExif(image->exifData(), "Exif.Image.Orientation");
+        if (!version || !orientation || !image->iptcData().empty() || !image->comment().empty()) {
+            result.error = QStringLiteral("The DNG couldn't be read for its metadata.");
+            return result;
+        }
+        const int turned = int(orientation->toInt64());
+        std::map<std::string, std::string> kept;
+        for (const auto &datum : image->exifData())
+            kept[datum.key()] = datum.toString();
+        for (const auto &datum : image->xmpData())
+            kept[datum.key()] = datum.toString();
+        const auto time = captureTime(metadata);
+        const bool location = fillExport(image->exifData(), image->xmpData(), metadata, time);
+        // fillExport states orientation 1 for rendered pixels; the DNG's own turns its sensor data.
+        image->exifData()["Exif.Image.Orientation"] = uint16_t(turned);
+        image->writeMetadata();
+        auto &io = image->io();
+        io.seek(0, Exiv2::BasicIo::beg);
+        const Exiv2::DataBuf buffer = io.read(io.size());
+        const QByteArray bytes(reinterpret_cast<const char *>(buffer.c_data()), qsizetype(buffer.size()));
+        auto check = Exiv2::ImageFactory::open(reinterpret_cast<const Exiv2::byte *>(bytes.constData()),
+                                               size_t(bytes.size()));
+        Exiv2::XmpProperties::unregisterNs();
+        check->readMetadata();
+        if (!holdsExport(*check, metadata, time, location, &kept, turned)) {
+            result.error = QStringLiteral("The exported file didn't hold the metadata written.");
+            return result;
+        }
+        result.bytes = bytes;
+        result.ok = true;
+    } catch (const std::exception &error) {
+        result = EmbedResult{};
+        result.error = QStringLiteral("Could not add the metadata: %1").arg(QString::fromLocal8Bit(error.what()));
+    } catch (...) {
+        result = EmbedResult{};
+        result.error = QStringLiteral("Could not add the metadata.");
     }
     return result;
 }

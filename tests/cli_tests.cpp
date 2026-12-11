@@ -427,12 +427,23 @@ private slots:
         QCOMPARE(out.defaultCrop, QRectF(4, 16, 40, 30));
         QCOMPARE(out.visibleSamples, in.visibleSamples);
         QVERIFY(out.xmp.contains("photolab:contrast=\"20\""));
+        // The metadata flags apply as for every format; the DNG keeps its orientation and data.
+        const QString located = dir.filePath("located.dng");
+        QCOMPARE(run(input, located, {"--rotate", "90", "--include-location"}).first, 0);
+        QCOMPARE(embeddedMetadata(located).value("Exif.Image.Orientation"), QString("6"));
+        QCOMPARE(readDng(located).visibleSamples, in.visibleSamples);
 
         // What would render pixels or add metadata is refused, naming it, and nothing is written.
-        const auto refused = run(input, dir.filePath("refused.dng"), {"--long-edge", "20", "--include-metadata"});
+        const auto refused = run(input, dir.filePath("refused.dng"), {"--long-edge", "20", "--sharpen", "low"});
         QCOMPARE(refused.first, 1);
         QCOMPARE(refused.second.value("error").toString(),
-                 QString("A DNG keeps the camera RAW data, so it can't take metadata or --long-edge. Leave them out."));
+                 QString("A DNG keeps the camera RAW data, so it can't take --long-edge or --sharpen. Leave them out."));
+        for (const QStringList &one : {QStringList{"--watermark", "x"}, QStringList{"--profile", "adobe-rgb"}}) {
+            const auto alone = run(input, dir.filePath("refused.dng"), one);
+            QCOMPARE(alone.first, 1);
+            QCOMPARE(alone.second.value("error").toString(),
+                     QString("A DNG keeps the camera RAW data, so it can't take %1. Leave it out.").arg(one.first()));
+        }
         QCOMPARE(run(input, dir.filePath("refused.dng"), {"--quality", "80"}).first, 1);
         QVERIFY(!QFileInfo::exists(dir.filePath("refused.dng")));
 
@@ -442,7 +453,7 @@ private slots:
         QVERIFY(image.save(dir.filePath("photo.png")));
         const auto notRaw = run(dir.filePath("photo.png"), dir.filePath("photo.dng"), {});
         QCOMPARE(notRaw.first, 1);
-        QVERIFY(notRaw.second.value("error").toString().startsWith("Only a camera RAW photo from a Bayer sensor"));
+        QVERIFY(notRaw.second.value("error").toString().startsWith("Only a camera RAW photo from a supported Bayer sensor"));
         QVERIFY(!QFileInfo::exists(dir.filePath("photo.dng")));
         // An existing DNG is kept without --overwrite.
         QCOMPARE(run(input, path, {}).first, 1);

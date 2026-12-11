@@ -325,16 +325,32 @@ bool writeSyntheticDng(const QString &path, const SyntheticDng &dng) {
     if (!dng.linear)
         ok = ok && TIFFSetField(t, TIFFTAG_CFAREPEATPATTERNDIM, repeat) &&
              TIFFSetField(t, TIFFTAG_CFAPATTERN, 4, dng.pattern.data());
-    const bool oneBlack = dng.linear || (dng.black[0] == dng.black[1] && dng.black[0] == dng.black[2] &&
-                                         dng.black[0] == dng.black[3]);
-    ok = ok && (oneBlack ? TIFFSetField(t, TIFFTAG_BLACKLEVEL, 1, dng.black.data())
-                         : TIFFSetField(t, TIFFTAG_BLACKLEVELREPEATDIM, repeat) &&
-                               TIFFSetField(t, TIFFTAG_BLACKLEVEL, 4, dng.black.data()));
+    const bool table = dng.blackRows > 0 && dng.blackColumns > 0;
+    const auto blackAt = [&](int x, int y) {
+        return table ? dng.blackTable[(y % dng.blackRows) * dng.blackColumns + x % dng.blackColumns]
+                     : dng.black[(y % 2) * 2 + x % 2];
+    };
+    const bool oneBlack = !table && (dng.linear || (dng.black[0] == dng.black[1] && dng.black[0] == dng.black[2] &&
+                                                    dng.black[0] == dng.black[3]));
+    const quint16 tableRepeat[2] = {quint16(dng.blackRows), quint16(dng.blackColumns)};
+    if (table)
+        ok = ok && TIFFSetField(t, TIFFTAG_BLACKLEVELREPEATDIM, tableRepeat) &&
+             TIFFSetField(t, TIFFTAG_BLACKLEVEL, uint32_t(dng.blackTable.size()), dng.blackTable.constData());
+    else
+        ok = ok && (oneBlack ? TIFFSetField(t, TIFFTAG_BLACKLEVEL, 1, dng.black.data())
+                             : TIFFSetField(t, TIFFTAG_BLACKLEVELREPEATDIM, repeat) &&
+                                   TIFFSetField(t, TIFFTAG_BLACKLEVEL, 4, dng.black.data()));
+    if (dng.margin > 0) {
+        const uint32_t area[4] = {uint32_t(dng.margin), uint32_t(dng.margin), uint32_t(dng.height - dng.margin),
+                                  uint32_t(dng.width - dng.margin)};
+        ok = ok && TIFFSetField(t, TIFFTAG_ACTIVEAREA, area);
+    }
     QList<quint16> row(qsizetype(dng.width) * samples);
     for (int y = 0; ok && y < dng.height; ++y) {
         for (int x = 0; x < dng.width; ++x)
             for (int s = 0; s < samples; ++s)
-                row[x * samples + s] = quint16(dng.black[(y % 2) * 2 + x % 2] + (x * 37 + y * 91 + s * 500) % 4000);
+                row[x * samples + s] = quint16(blackAt(x - dng.margin + 720, y - dng.margin + 720) +
+                                               (x * 37 + y * 91 + s * 500) % 4000);
         ok = TIFFWriteScanline(t, row.data(), y, 0) == 1;
     }
     return ok;

@@ -100,6 +100,11 @@ struct SyntheticDng {
     // One level, or a level per position of the pattern when they differ.
     std::array<float, 4> black{64, 64, 64, 64};
     bool linear = false;
+    // When set, a black level table of blackRows x blackColumns (row by row) in place of black.
+    int blackRows = 0, blackColumns = 0;
+    QList<float> blackTable;
+    // Pixels on each side outside the ActiveArea.
+    int margin = 0;
 };
 bool writeSyntheticDng(const QString &path, const SyntheticDng &dng = {});
 // A DNG as LibRaw unpacks it and libtiff reads its tags.

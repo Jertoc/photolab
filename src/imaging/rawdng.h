@@ -2,6 +2,7 @@
 
 #include "adjustments.h"
 
+#include <QByteArray>
 #include <QSize>
 #include <QString>
 
@@ -13,20 +14,29 @@
 enum class RawDngStatus {
     Written,
     NotRaw,    // The source isn't a camera RAW file LibRaw unpacks.
-    NotBayer,  // Its sensor isn't a plain 2 x 2 Bayer RGB mosaic (X-Trans, four colors, linear, Foveon).
+    NotBayer,  // Not a plain 2 x 2 Bayer RGB mosaic LibRaw finishes unpacking (X-Trans, four colors,
+               // linear, Foveon, sRAW, Phase One's late black correction, an unusual black pattern).
     Failed,    // Unreadable, a crop outside the photo, or the destination couldn't be written.
 };
 
 struct RawDngResult {
     RawDngStatus status = RawDngStatus::Failed;
-    QSize size;  // What a DNG reader shows: the crop, after the orientation.
+    QSize size;        // What a DNG reader shows: the crop, after the orientation.
+    QByteArray bytes;  // The DNG, from encodeRawDng when Written.
 };
 
 // The namespace of the recorded adjustments in the DNG's XMP.
 inline constexpr char rawDngXmpNamespace[] = "https://photolab.invalid/ns/edits/1.0/";
 
+// The DNG for source in memory (bytes), written nowhere.
 // photoSize is the photo's size as Photo Lab reads it (readPhoto, before the rotation), which
 // edits.crop is measured against; a source that develops to another size (a non-square pixel
 // aspect or a rotated Fuji layout) is refused as NotBayer. path is never replaced unless replace.
+RawDngResult encodeRawDng(const QString &source, const Adjustments &edits, QSize photoSize);
+// encodeRawDng, then the bytes written to path (never replacing it unless replace); bytes is left empty.
 RawDngResult writeRawDng(const QString &source, const QString &path, const Adjustments &edits, QSize photoSize,
                          bool replace);
+
+// Whether two DNGs hold the same image data in their first directory (size, layout, and every
+// sample), as a check that adding metadata left the sensor data alone.
+bool sameRawDngData(const QByteArray &first, const QByteArray &second);

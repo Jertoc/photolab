@@ -2,6 +2,7 @@
 
 #include "imaging/photo_io.h"
 #include "imaging/rawdng.h"
+#include "importcopy.h"
 
 #include <QFileInfo>
 
@@ -75,22 +76,28 @@ bool isDngExport(const QString &path) {
 
 bool dngKeepsOptions(const ExportOptions &options) {
     return options.longEdge == 0 && options.sharpening == 0 && options.watermark.text.isEmpty() &&
-           options.colorProfile == 0 && !options.includeMetadata && !options.includeLocation;
+           options.colorProfile == 0;
 }
 
 ExportResult writeRawDngExport(const QString &source, const QString &path, const Adjustments &edits,
-                               QSize photoSize, bool replace, QSize *written) {
-    const RawDngResult result = writeRawDng(source, path, edits, photoSize, replace);
-    switch (result.status) {
-    case RawDngStatus::Written:
-        if (written)
-            *written = result.size;
-        return ExportResult::Written;
-    case RawDngStatus::NotRaw:
-    case RawDngStatus::NotBayer:
+                               QSize photoSize, bool replace, const std::optional<ExportMetadata> &metadata,
+                               const QFileInfo *sourceBefore, QSize *written) {
+    RawDngResult result = encodeRawDng(source, edits, photoSize);
+    if (result.status == RawDngStatus::NotRaw || result.status == RawDngStatus::NotBayer)
         return ExportResult::NotBayerRaw;
-    case RawDngStatus::Failed:
-        break;
+    if (result.status != RawDngStatus::Written)
+        return ExportResult::WriteFailed;
+    if (sourceBefore && !sameFileVersion(*sourceBefore, QFileInfo(source)))
+        return ExportResult::WriteFailed;
+    if (metadata) {
+        EmbedResult embedded = embedDngMetadata(result.bytes, *metadata);
+        if (!embedded.ok || !sameRawDngData(result.bytes, embedded.bytes))
+            return ExportResult::MetadataFailed;
+        result.bytes = std::move(embedded.bytes);
     }
-    return ExportResult::WriteFailed;
+    if (!writeFileBytes(result.bytes, path, replace))
+        return ExportResult::WriteFailed;
+    if (written)
+        *written = result.size;
+    return ExportResult::Written;
 }

@@ -962,20 +962,78 @@ private slots:
         backend.select(raw);
         QTRY_VERIFY(backend.sourceReady() && !backend.busy());
         backend.rotate(true);
-        // The metadata choice, on by default, and a long edge are refused, writing nothing.
-        QCOMPARE(exportTo("refused.dng", true), 18);
-        QCOMPARE(exportTo("refused.dng", false, 100), 18);
+        // A long edge renders pixels, so it's refused, writing nothing.
+        QCOMPARE(exportTo("refused.dng", true, 100), 18);
         QVERIFY(!QFileInfo::exists(dir.filePath("refused.dng")));
-        QCOMPARE(exportTo("export.dng", false), 4);
-        const DngRead out = readDng(dir.filePath("export.dng"));
-        QVERIFY(out.ok);
-        QCOMPARE(out.orientation, quint16(6));
-        QCOMPARE(out.visibleSamples, readDng(source).visibleSamples);
+        // With the metadata, as the dialog does by default, and without.
+        for (const bool metadata : {true, false}) {
+            const QString name = metadata ? "with.dng" : "without.dng";
+            QCOMPARE(exportTo(name, metadata), 4);
+            const DngRead out = readDng(dir.filePath(name));
+            QVERIFY(out.ok);
+            QCOMPARE(out.orientation, quint16(6));
+            QCOMPARE(out.visibleSamples, readDng(source).visibleSamples);
+            QCOMPARE(embeddedMetadata(dir.filePath(name)).value("Exif.Image.Orientation"), QString("6"));
+        }
         // A photo that isn't a Bayer RAW.
         backend.select(1 - raw);
         QTRY_VERIFY(backend.sourceReady() && !backend.busy());
         QCOMPARE(exportTo("photo.dng", false), 19);
         QVERIFY(!QFileInfo::exists(dir.filePath("photo.dng")));
+    }
+
+    void embedsMetadataInADngKeepingItsData() {
+        QTemporaryDir dir;
+        const QString source = dir.filePath("camera.dng");
+        QVERIFY(writeSyntheticDng(source));
+        const QImage developed = readPhoto(source);
+        Adjustments edits;
+        edits.rotation = 1;
+        edits.crop = QRect(2, 4, 30, 40);
+        edits.values[Adjustments::Contrast] = 30;
+        ExportMetadata metadata;
+        metadata.title = "Harbour";
+        metadata.creator = "A. Person";
+        metadata.keywords = {"boats", "sea"};
+        metadata.capturedAt = "2026-05-01T10:20:30+02:00";
+        metadata.gpsLatitude = 55.5;
+        metadata.gpsLongitude = 12.25;
+        for (const bool location : {true, false}) {
+            ExportMetadata given = metadata;
+            if (!location)
+                given.gpsLatitude = given.gpsLongitude = std::nullopt;
+            const QString path = dir.filePath(location ? "located.dng" : "plain.dng");
+            QSize size;
+            QCOMPARE(writeRawDngExport(source, path, edits, developed.size(), false, given, nullptr, &size),
+                     ExportResult::Written);
+            QCOMPARE(size, QSize(30, 40));
+            const auto values = embeddedMetadata(path);
+            QCOMPARE(values.value("Xmp.dc.title"), QString("lang=\"x-default\" Harbour"));
+            QCOMPARE(values.value("Exif.Photo.DateTimeOriginal"), QString("2026:05:01 10:20:30"));
+            QCOMPARE(values.value("Exif.Image.Orientation"), QString("6"));
+            QCOMPARE(values.contains("Exif.GPSInfo.GPSLatitude"), location);
+            // The DNG's own tags, recorded adjustments, and sensor data are as written without metadata.
+            const DngRead out = readDng(path), in = readDng(source);
+            QVERIFY(out.ok);
+            QCOMPARE(out.visibleSamples, in.visibleSamples);
+            QCOMPARE(out.black, in.black);
+            QCOMPARE(out.matrix, in.matrix);
+            QCOMPARE(out.orientation, quint16(6));
+            QCOMPARE(out.defaultCrop, QRectF(4, 16, 40, 30));
+            QVERIFY(out.xmp.contains("contrast=\"30\""));
+            QCOMPARE(readPhoto(path), developed.transformed(QTransform().rotate(90)));
+        }
+        // A changed original isn't exported.
+        QFileInfo before(source);
+        before.stat();
+        QTest::qWait(20);
+        SyntheticDng changed;
+        changed.black = {70, 70, 70, 70};
+        QVERIFY(writeSyntheticDng(source, changed));
+        QCOMPARE(writeRawDngExport(source, dir.filePath("changed.dng"), {}, developed.size(), false, std::nullopt,
+                                   &before),
+                 ExportResult::WriteFailed);
+        QVERIFY(!QFileInfo::exists(dir.filePath("changed.dng")));
     }
 
     void exportsAvifAndJpegXlThatTheirLibrariesRead() {
