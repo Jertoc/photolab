@@ -62,7 +62,11 @@ void developPixels(QImage &image, const Adjustments &edits) {
 QImage developBasePhoto(const QImage &source, const Adjustments &edits, bool highBitDepth) {
     if (source.isNull())
         return {};
-    QImage image = source.convertToFormat(highBitDepth ? Pixels16::format : Pixels8::format);
+    // At 16 bits an opaque photo stays in an opaque format: Qt's smooth 64-bit scaling would
+    // otherwise leave its alpha a level or two below opaque, and the export would gain an alpha channel.
+    QImage image = source.convertToFormat(!highBitDepth             ? Pixels8::format
+                                          : source.hasAlphaChannel() ? Pixels16::format
+                                                                     : Pixels16::opaqueFormat);
     if (image.isNull())
         return {};
     if (highBitDepth)

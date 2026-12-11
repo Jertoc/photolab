@@ -987,6 +987,15 @@ private slots:
         const TiffRead deep = readTiffWithLibtiff(dir.filePath("deep.tif"));
         QCOMPARE(deep.bitsPerSample, 16);
         QCOMPARE(deep.size, QSize(48, 64));
+        // Developed from the 16-bit decode, not an 8-bit one padded: more than 256 levels.
+        {
+            const QImage pixels = QImage(dir.filePath("deep.tif")).convertToFormat(QImage::Format_RGBX64);
+            QSet<quint16> levels;
+            for (int y = 0; y < pixels.height(); ++y)
+                for (int x = 0; x < pixels.width(); ++x)
+                    levels.insert(reinterpret_cast<const QRgba64 *>(pixels.constScanLine(y))[x].green());
+            QVERIFY2(levels.size() > 256, qPrintable(QString::number(levels.size())));
+        }
         QCOMPARE(QImage(dir.filePath("deep.tif")).colorSpace(), QColorSpace(QColorSpace::DisplayP3));
         QCOMPARE(deepTo("deep.jpg"), 4);
         QCOMPARE(QImage(dir.filePath("deep.jpg")).depth(), 32);
@@ -1214,6 +1223,40 @@ private slots:
         QTRY_VERIFY(!backend.busy() && !status.isEmpty());
         QCOMPARE(status.last().first().toInt(), 17);
         QVERIFY(!QFileInfo::exists(dir.filePath("desktop-wide.avif")));
+    }
+
+    // Issue #12: Export shown reads and develops each photo at 16 bits when asked, and a JPEG batch at 8.
+    void batchExportsAtSixteenBits() {
+        QTemporaryDir dir;
+        QVERIFY(QDir(dir.path()).mkpath("src") && QDir(dir.path()).mkpath("deep") && QDir(dir.path()).mkpath("jpeg"));
+        SyntheticDng synthetic;
+        synthetic.width = 128;
+        synthetic.height = 64;
+        QVERIFY(writeSyntheticDng(dir.filePath("src/c.dng"), synthetic));
+        Backend backend;
+        CatalogTestPicker picker;
+        backend.setPicker(&picker);
+        backend.openCatalog(dir.filePath("catalog.sqlite3"), {QUrl::fromLocalFile(dir.filePath("src/c.dng"))});
+        QTRY_VERIFY(backend.sourceReady() && !backend.busy() && backend.shownPhotoCount() == 1);
+        QSignalSpy finished(&backend, &Backend::batchExportFinished);
+        backend.chooseBatchExportFolder(false, false, 95, 0, "{name}", 0, {}, 0, "tif", true);
+        backend.exportToFolder(QUrl::fromLocalFile(dir.filePath("deep")));
+        QTRY_VERIFY(!backend.busy() && !finished.isEmpty());
+        QCOMPARE(finished.takeLast().first().toInt(), 1);
+        QCOMPARE(readTiffWithLibtiff(dir.filePath("deep/c.tif")).bitsPerSample, 16);
+        // From the RAW's 16-bit decode: more levels than an 8-bit one has.
+        const QImage pixels = QImage(dir.filePath("deep/c.tif")).convertToFormat(QImage::Format_RGBX64);
+        QSet<quint16> levels;
+        for (int y = 0; y < pixels.height(); ++y)
+            for (int x = 0; x < pixels.width(); ++x)
+                levels.insert(reinterpret_cast<const QRgba64 *>(pixels.constScanLine(y))[x].green());
+        QVERIFY2(levels.size() > 256, qPrintable(QString::number(levels.size())));
+        // JPEG can't hold it, so the batch still writes.
+        backend.chooseBatchExportFolder(false, false, 95, 0, "{name}", 0, {}, 0, "jpg", true);
+        backend.exportToFolder(QUrl::fromLocalFile(dir.filePath("jpeg")));
+        QTRY_VERIFY(!backend.busy() && !finished.isEmpty());
+        QCOMPARE(finished.takeLast().first().toInt(), 1);
+        QVERIFY(!QImage(dir.filePath("jpeg/c.jpg")).isNull());
     }
 
     void exportQueueRetriesOnlyUnfinishedPhotos() {

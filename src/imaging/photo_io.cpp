@@ -484,9 +484,7 @@ bool encodePhoto(const QImage &source, QIODevice &device, const QString &suffix,
     // Only a 16-bit export keeps 16 bits; JPEG holds 8 whatever is asked.
     const bool deep = highBitDepth && suffix != "jpg" && suffix != "jpeg";
     QImage image = withoutText(source);
-    if (!deep && isHighBitDepth(image) && (suffix == "avif" || suffix == "jxl"))
-        image = image.convertToFormat(image.hasAlphaChannel() ? QImage::Format_ARGB32 : QImage::Format_RGB32);
-    else if (deep && !isHighBitDepth(image))
+    if (deep && !isHighBitDepth(image))
         image = image.convertToFormat(image.hasAlphaChannel() ? QImage::Format_RGBA64 : QImage::Format_RGBX64);
     image = withQtProfile(image, ExportProfile::SRgb);
     if (image.isNull())
@@ -499,6 +497,9 @@ bool encodePhoto(const QImage &source, QIODevice &device, const QString &suffix,
                 : tiff                  ? image.convertToFormat(deep ? QImage::Format_RGBX64 : QImage::Format_RGB32)
                                         : image;
     image = withQtProfile(image, profile);
+    // Converted at 16 bits, then encoded at 8, as before 16-bit export.
+    if (!deep && isHighBitDepth(image) && encoderMetadata)
+        image = image.convertToFormat(image.hasAlphaChannel() ? QImage::Format_ARGB32 : QImage::Format_RGB32);
     if (suffix == "avif")
         return encodeAvif(image, device, jpegQuality, metadata);
     if (suffix == "jxl")

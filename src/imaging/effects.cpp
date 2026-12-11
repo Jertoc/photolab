@@ -59,7 +59,8 @@ double vignetteWeight(int x, int y, int width, int height) {
 template <typename P>
 QImage effectPixels(QImage image, const Adjustments &edits) {
     const auto &v = edits.values;
-    image.convertTo(P::format);
+    // 8-bit is always ARGB32, as before; 16-bit keeps an opaque photo opaque (see developBasePhoto).
+    image.convertTo(P::max == 255 || image.hasAlphaChannel() ? P::format : P::opaqueFormat);
     if (image.isNull())
         return {};
     const double scale = std::max(image.width(), image.height()) / 1000.0;
