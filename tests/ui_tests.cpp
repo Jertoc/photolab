@@ -387,11 +387,13 @@ private slots:
         backend.exportPhoto(QUrl::fromLocalFile(dir.filePath("direct.jpg")));
         QVERIFY(backend.busy());
         QVERIFY(!choose->property("enabled").toBool());
+        QTRY_VERIFY(metadata->hasActiveFocus());
+        // "opened" turns false as soon as the dialog accepts; "visible" lasts through the close transition.
         QTest::keyClick(window, Qt::Key_Return);
-        QVERIFY(dialog->property("visible").toBool());
+        QVERIFY(dialog->property("opened").toBool());
         QCOMPARE(picker.exportRequests, 1);
         QTRY_VERIFY(!backend.busy());
-        QVERIFY(dialog->property("visible").toBool());
+        QVERIFY(dialog->property("opened").toBool());
         QCOMPARE(picker.exportRequests, 1);
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!dialog->property("visible").toBool());
