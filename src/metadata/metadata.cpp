@@ -1338,6 +1338,23 @@ bool readsBackAs(const Exiv2::XmpData &back, const SidecarFields &fields, const 
 }
 } // namespace
 
+namespace {
+// Whether bytes wrap their packet in xpacket processing instructions, as Adobe apps and Photo
+// Mechanic write sidecars. readSidecar allows them only outside the document element.
+bool hasPacketWrapper(const QByteArray &bytes) {
+    QXmlStreamReader xml(bytes);
+    while (!xml.atEnd()) {
+        const auto token = xml.readNext();
+        if (token == QXmlStreamReader::ProcessingInstruction &&
+            xml.processingInstructionTarget() == QLatin1String("xpacket"))
+            return true;
+        if (token == QXmlStreamReader::StartElement)
+            return false;
+    }
+    return false;
+}
+} // namespace
+
 SidecarMerge mergeSidecar(const QByteArray &existing, const SidecarFields &fields) {
     SidecarMerge result;
     try {
@@ -1353,9 +1370,13 @@ SidecarMerge mergeSidecar(const QByteArray &existing, const SidecarFields &field
                 return result;
         }
         const MergePlan plan = mergeFields(xmp, fields);
+        // A file with a packet wrapper keeps one; others, and new sidecars, are written without, as
+        // Exiv2 writes its own sidecars.
+        const auto format = hasPacketWrapper(existing)
+                                ? Exiv2::XmpParser::useCompactFormat
+                                : Exiv2::XmpParser::omitPacketWrapper | Exiv2::XmpParser::useCompactFormat;
         std::string packet;
-        if (Exiv2::XmpParser::encode(packet, xmp,
-                                     Exiv2::XmpParser::omitPacketWrapper | Exiv2::XmpParser::useCompactFormat) != 0 ||
+        if (Exiv2::XmpParser::encode(packet, xmp, format) != 0 ||
             packet.empty()) {
             result.error = QStringLiteral("Exiv2 could not encode the sidecar.");
             return result;
