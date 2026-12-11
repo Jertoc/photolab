@@ -48,6 +48,10 @@ struct SidecarRead {
     // field below the stamp is empty.
     bool readOk = false;
     QString error;
+    // True when the file is well-formed XMP that Photo Lab can't keep safely: Exiv2 would decode it
+    // only in part, or a field Photo Lab manages has a form it can't read and write back exactly,
+    // such as a keyword with a qualifier or a language. readOk is then false.
+    bool unsafe = false;
     // Lowercase hex SHA-256 of the bytes read, their count, and the file's modification time in
     // nanoseconds. Set whenever the bytes were read, even if they didn't parse.
     QString sha256;
@@ -68,6 +72,45 @@ struct SidecarRead {
 };
 
 // Reads the XMP sidecar at path. Never throws and is safe on any thread. Refuses a symlink, a file
-// that isn't regular, and one larger than maxSidecarBytes, without parsing it. Only reads: the file
-// is opened read-only and never written.
-SidecarRead readSidecar(const QString &path);
+// that isn't regular, and one larger than maxSidecarBytes, without parsing it. A file that isn't
+// laid out as an XMP packet, or that Exiv2 would decode only in part (so a merge would lose some of
+// it), reads with readOk false, as malformed XML does. Only reads: the file
+// is opened read-only and never written. When bytes is given, it receives exactly the bytes the
+// stamp describes (whether or not they parsed), so a writer can merge them; it is empty when the
+// file couldn't be read.
+SidecarRead readSidecar(const QString &path, QByteArray *bytes = nullptr);
+
+// The fields Photo Lab writes into a sidecar: the catalog's editable metadata for one photo.
+struct SidecarFields {
+    QString title, caption, creator, copyright;
+    // The capture-time override, ISO 8601 with an optional offset; empty leaves the sidecar's
+    // dates alone.
+    QString capturedAt;
+    QStringList keywords;
+};
+
+struct SidecarMerge {
+    // False when the existing bytes aren't well-formed XMP or Exiv2 failed; error then says why.
+    bool ok = false;
+    QString error;
+    // True when the refusal is because the result would lose content, as SidecarRead::unsafe.
+    bool unsafe = false;
+    // The new sidecar: an XML declaration and an XMP packet without a packet wrapper, UTF-8.
+    QByteArray bytes;
+};
+
+// Merges fields into an existing sidecar's bytes in memory, or into an empty one when existing is
+// empty, and returns the new file's bytes. Never throws and is safe on any thread; touches no file.
+// Everything Photo Lab doesn't manage is kept: unknown namespaces, other languages of a title, and
+// keywords the catalog would refuse. A field whose value already reads back as fields has it is
+// left exactly as it was; an empty field removes the property; xmp:MetadataDate is set to now.
+// Refuses existing bytes that readSidecar would refuse (not well-formed XMP, or XMP that Exiv2 would
+// decode only in part), so such a sidecar is never overwritten. The result is checked before it is
+// returned: everything outside the managed fields is still there, each managed field holds exactly
+// what was intended, and the fields read back as fields.
+SidecarMerge mergeSidecar(const QByteArray &existing, const SidecarFields &fields);
+
+// The rule the catalog compares keywords by (keywordKey in the editor): trimmed, case folded, and in
+// Unicode form C. Repeated here because the metadata module doesn't depend on the editor; a test
+// keeps the two in step.
+QString keywordFold(const QString &keyword);

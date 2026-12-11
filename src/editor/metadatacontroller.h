@@ -44,10 +44,10 @@ public:
     MetadataController(PhotoLibrary &library, CatalogSession &catalog);
 
     // The selected photo's editable metadata: photo (the key setField takes), title, caption,
-    // creator, copyright, captureOverride, and keywords (read-only here), and the sidecar import
-    // found: sidecar ("read", "unreadable", "none", or empty when unknown, as for a photo loaded from
-    // the catalog without a recorded sidecar stamp) and sidecarName (empty when not known, as
-    // for a photo loaded from the catalog). Empty without a selection.
+    // creator, copyright, captureOverride, and keywords (read-only here), and the sidecar's status:
+    // sidecar ("read", "unreadable", "none", "written", "conflict", or empty when unknown, as for a
+    // photo loaded from the catalog without a recorded sidecar stamp) and sidecarName (empty when
+    // not known, as for a photo loaded from the catalog). Empty without a selection.
     QVariantMap metadata() const;
     // The selected photo's cached source metadata, formatted for display: cached, readOk,
     // capturedAt ("2024-06-15 14:30:45"), utcOffset ("+02:00", empty when unknown), camera, lens,
@@ -83,6 +83,24 @@ public:
     QStringList keywordSuggestions(const QString &prefix) const;
     static constexpr int MaxSuggestions = 20;
 
+    // Writes the photo's catalog metadata to "<basename>.xmp" beside its original (see
+    // writeSidecarFile), only on this explicit request, and records the new file's hash, size, and
+    // modification time. Returns an empty string when written; otherwise, having written nothing,
+    // "missing", "readOnly", "offline" (the original isn't at its path), "conflict" (the sidecar
+    // isn't the one Photo Lab last read or wrote; metadata.sidecar becomes "conflict"), "symlink",
+    // "notRegular", "original", "malformed", "cantMergeSafely", "tooLarge", "readOnlyFile", or "failed". Runs on the calling thread;
+    // a sidecar is a few kilobytes.
+    QString writeSidecar(const QString &photoKey = {});
+    // After a conflict, and the user's second confirmation: writes as writeSidecar does, merging into
+    // the sidecar that caused the conflict, but only while it still holds the same bytes; if it
+    // changed again that is a new conflict. Without a conflict it is writeSidecar.
+    QString overwriteSidecar(const QString &photoKey = {});
+    // Replaces the photo's title, caption, creator, copyright, capture-time override, and keywords
+    // with its sidecar's, read as import reads it ("<basename>.xmp", else "<name.ext>.xmp"), records
+    // that file's stamp, and clears a conflict. Returns an empty string when loaded; otherwise,
+    // changing nothing, "missing", "readOnly", "none" (no sidecar), or "unreadable".
+    QString loadSidecar(const QString &photoKey = {});
+
     // The original at row loaded and matched its fingerprint; reads its source metadata on a
     // worker when none is cached. One read runs at a time; the latest request waits for it.
     void originalLoaded(int row);
@@ -110,6 +128,9 @@ private:
     int rowFor(const QString &key) const;
     // Stores the row's new keywords, queues the save, and updates the model and the panel.
     void saveKeywords(int row, const QStringList &keywords);
+    QString write(const QString &photoKey, bool overwrite);
+    // Queues the row's edited metadata for saving and tells the panel when it is the selection.
+    void saveMetadata(int row);
 
     PhotoLibrary &m_library;
     CatalogSession &m_catalog;

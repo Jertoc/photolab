@@ -182,6 +182,16 @@ public:
     Q_INVOKABLE QStringList keywordSuggestions(const QString &prefix) const {
         return m_metadata.keywordSuggestions(prefix);
     }
+    // Writes the photo's metadata to "<basename>.xmp" beside its original, only when the user asks.
+    // Returns "" when written, else why nothing was written: "conflict" (metadata.sidecar becomes
+    // "conflict"), "missing", "readOnly", "offline", "symlink", "notRegular", "original",
+    // "malformed", "cantMergeSafely", "tooLarge", "readOnlyFile", or "failed".
+    Q_INVOKABLE QString writeSidecar(const QString &photo = {}) { return m_metadata.writeSidecar(photo); }
+    // After a conflict and a second confirmation: replaces the sidecar found then, if unchanged since.
+    Q_INVOKABLE QString overwriteSidecar(const QString &photo = {}) { return m_metadata.overwriteSidecar(photo); }
+    // Replaces the photo's metadata with its sidecar's. Returns "", "missing", "readOnly", "none", or
+    // "unreadable".
+    Q_INVOKABLE QString loadSidecar(const QString &photo = {}) { return m_metadata.loadSidecar(photo); }
 
 signals:
     void changed();

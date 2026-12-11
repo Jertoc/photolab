@@ -433,6 +433,17 @@ private slots:
         QCOMPARE(backend.keywords(), QStringList{"Sun"});
         QCOMPARE(backend.metadata().value("sidecarName").toString(), QString("navy.xmp"));
 
+        // Writing the sidecar emits metadataChanged and saves the new stamp; a conflict emits it without
+        // a save; loading the sidecar emits it and saves.
+        QCOMPARE(backend.writeSidecar(), QString());
+        QVERIFY(step("sidecar-write", always));
+        QVERIFY(photolab_test::write(dir.filePath("navy.xmp"), QString(minimal).arg("Star").toUtf8()));
+        QCOMPARE(backend.writeSidecar(), QString("conflict"));
+        QVERIFY(step("sidecar-conflict", always));
+        QCOMPARE(backend.loadSidecar(), QString());
+        QVERIFY(step("sidecar-load", always));
+        QCOMPARE(backend.keywords(), QStringList{"Star"});
+
         const QString fixture = QFINDTESTDATA("fixtures/backend_signals.txt");
         if (qEnvironmentVariableIsSet("PHOTOLAB_UPDATE_SIGNAL_FIXTURE")) {
             QFile file(fixture);

@@ -85,6 +85,67 @@ Slice 5, on `feature/9-keywords` from `b8ef70b`, adds keyword editing and the sm
 
 Slice 6, on `feature/9-sidecar-import` from `80f7ab2`, reads XMP sidecars on import (see [Sidecars on import](architecture.md#sidecars-on-import)). `readSidecar` in `src/metadata` reads at most 8 MiB without following symlinks and parses with `XmpParser::decode`; `SidecarFinder` in the editor finds `<basename>.xmp`, then `<name.ext>.xmp`, by exact name, and seeds the new photo's title, caption, creator, copyright, keywords, a differing capture time, and the sidecar's hash, size, and modification time. Unreadable sidecars and differing pairs are reported through a new `importSidecarNotes` signal and the status line; the Info tab shows "Read from sidecar <name>", "Sidecar unreadable", or "No sidecar", and nothing when a reloaded photo has no recorded stamp. Review fixes: no claim without a stamp, `lstat` before opening a sidecar (a FIFO is refused unopened), and keyword spellings gathered once per import. Nothing is written beside originals: the editor tests compare every file in the photo folder, bytes and nanosecond modification times, before and after import, including a symlink's target. The signal recorder gained `sidecar-import` and `sidecar-select`; the fixture diff only adds those two lines. Decisions recorded in project memory: case variants are ignored, symlinks are not followed, `lr:hierarchicalSubject` is ignored, and `xmp:Rating` is never imported. **For slice 7:** when only darktable's `<name.ext>.xmp` exists, its stamp is recorded, but Photo Lab writes `<basename>.xmp`; the write's conflict check must compare against the file it is about to replace, not assume the recorded stamp belongs to it. After a reload the Info tab can't name the sidecar, since the name isn't stored. **Manual desktop check needed:** import a real Lightroom or Capture One sidecar beside a RAW+JPEG pair and check the Info tab and the status line on Wayland.
 
+Slice 7 is split in two PRs for review. Slice 7a, on `feature/9-sidecar-write` from `556885e`, writes sidecars (see [Writing sidecars](architecture.md#writing-sidecars)). `mergeSidecar` in `src/metadata` merges the catalog's fields into the existing XMP in memory, `writeSidecarFile` in `src/editor/sidecarwrite` checks, stages, and publishes or compare-and-swaps the file, and `MetadataController` gained `writeSidecar`, `overwriteSidecar`, and `loadSidecar`, forwarded by `Backend`. The Info tab has a "Write metadata to sidecar" button, "Written to sidecar <name>" in the status line, a conflict banner with "Load from sidecar" and "Overwrite sidecar" behind a second confirmation, and refusal messages, in English, Danish, and Arabic with accessible names. The slice-6 note is handled: the conflict check hashes the file about to be replaced, so a stamp recorded from darktable's `<name.ext>.xmp` never authorizes replacing a `<basename>.xmp`. Tests cover the acceptance criterion (a keyword and caption round-trip through a sidecar and a fresh import, an unknown field survives, a conflict writes nothing, and the original's bytes and modification time are unchanged), the darktable case, a RAW+JPEG pair, a last-moment change caught by the compare-and-swap, a sidecar appearing during a new write, mode preservation, and refusal of a symlink, FIFO, folder, hard link to the original, oversize file, and malformed XML. The signal recorder gained `sidecar-write`, `sidecar-conflict`, and `sidecar-load`; the fixture diff only adds those three lines. `bin/test` passed locally (9/9). **Manual desktop check needed:** write, conflict, load, and overwrite a sidecar from the Info tab on Wayland with a real Lightroom sidecar beside a RAW+JPEG pair, open the result in Lightroom or darktable, and check the banner in Arabic. The first review of PR #111 (head `36243bb`) asked for three changes, made in a follow-up commit. A half-confirmed overwrite no longer carries over to another photo in conflict: it resets on photo change and restore, with a window test. Write errors capture `errno` right after the failing call. A sidecar the user can't write, such as mode 0444, is refused as `readOnlyFile`, a safety default the maintainer can revisit. **Known follow-ups, accepted for now:**
+- The instant between the compare-and-swap re-hash and the rename.
+- "Load from sidecar" has no confirmation.
+- `setLangAlt` keeps other languages when the title had no `x-default`.
+- Case-duplicate `dc:subject` items are rewritten.
+- A temp file is left behind after a crash.
+- `syncFolder` errors are ignored.
+- A creator name containing "; " is split into two names on write.
+- A rewrite drops the file's XML comments, its `xpacket` wrapper, and `x:xmptk`.
+- Several `rdf:about` subjects are merged into one.
+- The merged output can grow past the 8 MiB read limit.
+- The `foo.jpg.jpg` file and darktable's `foo.jpg.xmp` name can collide.
+
+The re-review of head `9fc880f` asked for three more changes, made in a further commit. Well-formed XML that isn't shaped like XMP, which Exiv2 decodes as empty XMP without an error, is now refused by `readSidecar` and `mergeSidecar`: import reports it unreadable, and write and overwrite refuse it as malformed and leave it unchanged. Running as root, a sidecar with no write bits is refused. A replacement keeps only the `0777` permission bits.
+
+The third review, of head `0675fc0`, found more XMP that Exiv2 decodes only in part. These shapes passed the check: the RDF namespace under another prefix or as the default namespace, and content beside `rdf:RDF` in `x:xmpmeta` (custom elements, a second `rdf:RDF`, a loose `rdf:Description`, an `x:extra` sibling, a processing instruction). The fix has two parts:
+- **Stricter shape check.** It now walks the whole document and requires the literal `rdf` prefix.
+- **Loss guard.** A general backstop compares every text and attribute value of the original with Exiv2's unchanged re-encoding, and refuses the file if any is missing.
+
+Shared fixtures in `tests/metadata_fixtures` list every shape, including one only the guard catches (an `rdf:datatype` qualifier). Metadata and editor tests show each is unreadable on import, refused for write and overwrite, and left byte for byte unchanged. The overwrite confirmation now says "any capture time override" instead of "capture time".
+
+The fourth review, of head `51b88c4`, found that the value-only guard missed namespace and structure changes. Exiv2's process-wide registry kept a file's prefix bindings, so reading a file that rebinds `crs` made the next Lightroom write use the wrong URI. One prefix bound to two URIs, a URI without a trailing `/` or `#`, `rdf:nodeID` structs, and `rdf:resource` also passed. The fix:
+- **Registry reset.** Every decode, and the encode that follows, runs under a lock from `Exiv2::XmpProperties::unregisterNs()`.
+- **Structural guard.** It compares multisets of normalized RDF statements (property path and namespace URIs exactly, `xml:lang`, value; attribute and element forms, `rdf:Description` and `parseType="Resource"` treated alike; `Seq` positions kept). It refuses `rdf:nodeID` and `rdf:resource` outright, and runs again on the merged output, where only managed properties and pruned hierarchy entries may change.
+- **Compare-and-swap.** The hash just before the rename reads the bytes without parsing them.
+
+Tests cover a poisoning file followed by a Lightroom write, each new shape refused and left byte for byte unchanged, and realistic Lightroom (masks, Look), darktable (history), digiKam (regions), Capture One or Bridge (several descriptions), Exiv2, and Photo Lab output reading and merging.
+
+**Maintainer decision (December 10, 2026):** a write that removes keywords also prunes the matching `lr:hierarchicalSubject` leaves, matched by `keywordKey`; ancestors stay, nothing is added, an emptied hierarchy is removed, and the overwrite confirmation says so in en, da, and ar. The merged-output guard permits exactly the pruned entries. A hierarchy stored as a `Seq` is refused when pruning would move entries. Tests cover pruning, case-insensitive matching, a write that removes nothing, and a non-pruned change being refused.
+
+More follow-ups from the fourth review:
+- A crafted file can make Exiv2's decode cost grow quadratically; the 8 MiB limit bounds it but doesn't make it cheap.
+- The write runs on the UI thread; move it off if large sidecars or slow folders make it noticeable.
+- `rdf:about` values are dropped by a rewrite (the guard ignores them); `rdf:ID` is now refused.
+- A replaced sidecar takes the writer's owner and group, as any rename does.
+- `keywordFold` in `src/metadata` repeats the editor's `keywordKey` rule, since the metadata module doesn't depend on the editor; an editor test checks they agree on tricky inputs.
+
+The fifth review, of head `92d7a65`, found data loss in the managed properties. A `dc:subject` or `dc:creator` item with a qualifier or an `xml:lang` makes Exiv2 hold the array as separate keys with the text `type="Bag"` at its head. Import seeded that text as a keyword, removing it and writing dropped every keyword, and an added keyword was reported written but never reached the file. The fix:
+- **Managed forms.** On read and merge, each managed property must have its expected Exiv2 type with nothing nested under it, or the file is refused; the reader never takes an array head's `type=...` text as a value.
+- **Checked output.** The second guard no longer skips the managed properties. Each rewritten property must hold exactly the planned statements, the rest must be kept, and the merged file must decode with every read check and read back as the catalog's values.
+- **Lock.** `readSourceMetadata` takes the same lock around `readMetadata`, so a registry reset can't free entries during a worker's decode. Source-metadata reads are now serialized; revisit if import slows.
+- **Reason.** Unsafe refusals are `cantMergeSafely` ("Not written: the sidecar holds content Photo Lab can't keep safely.", en, da, ar), not `malformed`.
+- **Language tags.** `xml:lang` compares without case, and a new title replaces an `X-Default` entry.
+
+Tests cover qualified and `xml:lang` items in `dc:subject` and `dc:creator` (import unreadable with nothing seeded; write, overwrite, and load refused with the file unchanged), merged output reading back as the catalog's values, language-tag case, the new UI message, and `keywordFold` against `keywordKey`. A file rebinding `photoshop` is now refused when a capture time would be written into it.
+
+Follow-ups from the fifth review:
+- The guard ignores whitespace-only differences in values and empty containers (an empty `rdf:Bag` that disappears is not counted as a loss).
+- Exiv2's output can carry a redundant `xmlns:xml` declaration; it is cosmetic.
+
+The sixth review, of head `2728957`, found attributes on `x:xmpmeta` (a property such as `foo:global`, or `xml:lang`) silently dropped by a write reported as Written, since the guard started at `rdf:RDF`. The guard now refuses, as `cantMergeSafely`, any `x:xmpmeta` attribute but `x:xmptk` and `x:xaptk`, any attribute on `rdf:RDF` or an array element, `rdf:ID` anywhere, and processing instructions other than `xpacket` before or after the root. Each is in the shared fixture, so metadata, editor, and UI tests show it refused and left byte for byte unchanged; an attribute on an array turned out to be refused by Exiv2's decode already, so it stays `malformed`. Lightroom and Bridge `xpacket` wrappers still pass.
+
+Follow-ups from the sixth review:
+- The guard can't see struct fields moving between `Bag` or `Alt` items, or a reordering within a non-language `Alt` (theoretical).
+- Non-standard managed shapes are now refused on import as well as on write: a simple-text `dc:description` or `dc:rights`, a `dc:title` `Alt` without `xml:lang`, a `Seq` `dc:subject` (refused by the guard, since a merge rewrites it as a `Bag`), and a simple-text `lr:hierarchicalSubject`.
+- The write runs on the UI thread and shares the registry lock with source-metadata reads, so it can wait behind an import's reads.
+- A creator written as "A ; B" is normalized to "A; B" on write.
+- darktable's `2023:05:01 12:00:00` date format in `exif:DateTimeOriginal` isn't read on import.
+
+**Next:** slice 7b, embedding metadata on export ("Include metadata" on by default, Orientation 1, GPS only with "Include location"), after 7a merges.
+
 ## December 10, 2026 review fixes
 
 A code review of `73edbcc` and PR #65 produced the findings below. Each fix has an issue, a regression test, and a fresh review recorded on its PR.
