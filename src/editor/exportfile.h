@@ -21,7 +21,7 @@ struct ExportOptions {
     bool includeMetadata = true;
     // The GPS position is personal, so it is added only when asked for, and implies the metadata.
     bool includeLocation = false;
-    // JPEG quality, 1 to 100; PNG ignores it.
+    // The quality of JPEG, AVIF, and JPEG XL (100 lossless in JPEG XL), 1 to 100; PNG and TIFF ignore it.
     int quality = defaultJpegQuality;
     // The longest side in pixels, scaled down to fit (never up); 0 keeps the rendered size.
     int longEdge = 0;
@@ -48,7 +48,8 @@ struct ExportOptions {
 ExportMetadata exportMetadataFor(const PhotoMetadata &edited, const std::optional<SourceMetadataRecord> &source,
                                  bool includeLocation);
 
-enum class ExportResult { Written, WriteFailed, MetadataFailed };
+// TooLarge: the image is larger than the format holds (AVIF, see fitsExportFormat); nothing is written.
+enum class ExportResult { Written, WriteFailed, MetadataFailed, TooLarge };
 
 // Writes image to path as writePhoto does, scaled to options.longEdge and at options.quality (whose
 // isValid the caller has checked; the metadata choices are in metadata). With metadata, the image is

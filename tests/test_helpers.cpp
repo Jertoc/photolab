@@ -11,6 +11,9 @@
 #include <QQuickItem>
 #include <QRegularExpression>
 
+#include <avif/avif.h>
+#include <jxl/decode.h>
+#include <memory>
 #include <tiffio.h>
 
 namespace photolab_test {
@@ -266,4 +269,82 @@ int jpegLuminanceDc(const QByteArray &jpeg) {
     }
     return -1;
 }
+
+ModernRead readAvifWithLibavif(const QString &path) {
+    ModernRead read;
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+        return read;
+    const QByteArray bytes = file.readAll();
+    std::unique_ptr<avifDecoder, decltype(&avifDecoderDestroy)> decoder(avifDecoderCreate(), &avifDecoderDestroy);
+    if (!decoder ||
+        avifDecoderSetIOMemory(decoder.get(), reinterpret_cast<const uint8_t *>(bytes.constData()),
+                               size_t(bytes.size())) != AVIF_RESULT_OK ||
+        avifDecoderParse(decoder.get()) != AVIF_RESULT_OK || avifDecoderNextImage(decoder.get()) != AVIF_RESULT_OK)
+        return read;
+    const avifImage *image = decoder->image;
+    read.alpha = image->alphaPlane != nullptr;
+    read.depth = int(image->depth);
+    read.iccProfile = QByteArray(reinterpret_cast<const char *>(image->icc.data), qsizetype(image->icc.size));
+    read.pixels = QImage(int(image->width), int(image->height), QImage::Format_RGBA8888);
+    avifRGBImage rgb;
+    avifRGBImageSetDefaults(&rgb, image);
+    rgb.format = AVIF_RGB_FORMAT_RGBA;
+    rgb.depth = 8;
+    rgb.pixels = read.pixels.bits();
+    rgb.rowBytes = uint32_t(read.pixels.bytesPerLine());
+    read.ok = image->depth == 8 && avifImageYUVToRGB(image, &rgb) == AVIF_RESULT_OK;
+    return read;
+}
+
+ModernRead readJxlWithLibjxl(const QString &path) {
+    ModernRead read;
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+        return read;
+    const QByteArray bytes = file.readAll();
+    std::unique_ptr<JxlDecoder, decltype(&JxlDecoderDestroy)> decoder(JxlDecoderCreate(nullptr), &JxlDecoderDestroy);
+    if (!decoder ||
+        JxlDecoderSubscribeEvents(decoder.get(), JXL_DEC_BASIC_INFO | JXL_DEC_COLOR_ENCODING | JXL_DEC_FULL_IMAGE) !=
+            JXL_DEC_SUCCESS ||
+        JxlDecoderSetInput(decoder.get(), reinterpret_cast<const uint8_t *>(bytes.constData()), size_t(bytes.size())) !=
+            JXL_DEC_SUCCESS)
+        return read;
+    JxlDecoderCloseInput(decoder.get());
+    const JxlPixelFormat format{4, JXL_TYPE_UINT8, JXL_NATIVE_ENDIAN, 0};
+    for (;;) {
+        const JxlDecoderStatus status = JxlDecoderProcessInput(decoder.get());
+        if (status == JXL_DEC_BASIC_INFO) {
+            JxlBasicInfo info;
+            if (JxlDecoderGetBasicInfo(decoder.get(), &info) != JXL_DEC_SUCCESS)
+                return read;
+            read.alpha = info.alpha_bits > 0;
+            read.depth = int(info.bits_per_sample);
+            read.pixels = QImage(int(info.xsize), int(info.ysize), QImage::Format_RGBA8888);
+        } else if (status == JXL_DEC_COLOR_ENCODING) {
+            size_t size = 0;
+            if (JxlDecoderGetICCProfileSize(decoder.get(), JXL_COLOR_PROFILE_TARGET_DATA, &size) != JXL_DEC_SUCCESS)
+                return read;
+            read.iccProfile.resize(qsizetype(size));
+            if (JxlDecoderGetColorAsICCProfile(decoder.get(), JXL_COLOR_PROFILE_TARGET_DATA,
+                                               reinterpret_cast<uint8_t *>(read.iccProfile.data()),
+                                               size) != JXL_DEC_SUCCESS)
+                return read;
+        } else if (status == JXL_DEC_NEED_IMAGE_OUT_BUFFER) {
+            size_t size = 0;
+            if (JxlDecoderImageOutBufferSize(decoder.get(), &format, &size) != JXL_DEC_SUCCESS ||
+                size != size_t(read.pixels.sizeInBytes()) ||
+                JxlDecoderSetImageOutBuffer(decoder.get(), &format, read.pixels.bits(), size) != JXL_DEC_SUCCESS)
+                return read;
+        } else if (status == JXL_DEC_FULL_IMAGE) {
+            continue;
+        } else if (status == JXL_DEC_SUCCESS) {
+            read.ok = !read.pixels.isNull();
+            return read;
+        } else {
+            return read;
+        }
+    }
+}
+
 } // namespace photolab_test

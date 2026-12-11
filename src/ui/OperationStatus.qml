@@ -32,7 +32,7 @@ RowLayout {
         readonly property string status: [
             "", qsTr("No new photos to import."), qsTr("Some files could not be opened."),
             qsTr("Choose a different filename to protect the original."),
-            qsTr("Photo exported."), qsTr("Export failed. Choose a writable JPEG, PNG, or TIFF destination."),
+            qsTr("Photo exported."), qsTr("Export failed. Choose a writable JPEG, PNG, TIFF, AVIF, or JPEG XL destination."),
             qsTr("The selected photo changed. Open Export again."),
             qsTr("Catalog backup saved."),
             backend.catalogRecoveryPath
@@ -45,7 +45,8 @@ RowLayout {
             qsTr("Using the changed file as the original."),
             qsTr("Export failed: the metadata couldn't be added. Export again without metadata."),
             qsTr("Choose an existing writable folder for the export."),
-            qsTr("Photo Lab was busy or the library changed. Export the photos again.")
+            qsTr("Photo Lab was busy or the library changed. Export the photos again."),
+            qsTr("Export failed: AVIF holds at most 32768 pixels a side and 268 megapixels. Limit the longest side or choose another format.")
         ][messages.statusCode]
         readonly property string batchStatus: messages.batchResult.written < 0 ? ""
             : [messages.batchResult.cancelled ? qsTr("Export cancelled. Photos exported (%1).").arg(messages.batchResult.written)

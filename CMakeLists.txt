@@ -13,6 +13,7 @@ find_package(Qt6 REQUIRED COMPONENTS Core Concurrent Gui Network Qml Quick Quick
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(LibRaw REQUIRED IMPORTED_TARGET libraw)
 pkg_check_modules(LibAvif REQUIRED IMPORTED_TARGET libavif>=1.3)
+pkg_check_modules(LibJxl REQUIRED IMPORTED_TARGET libjxl>=0.10 libjxl_threads>=0.10)
 pkg_check_modules(Exiv2 REQUIRED IMPORTED_TARGET exiv2>=0.28)
 
 add_compile_options(-Wall -Wextra)
@@ -23,7 +24,7 @@ add_library(photolab_imaging STATIC
   src/imaging/effects.cpp
   src/imaging/photo_io.cpp)
 target_include_directories(photolab_imaging PUBLIC src)
-target_link_libraries(photolab_imaging PUBLIC Qt6::Gui PRIVATE PkgConfig::LibRaw PkgConfig::LibAvif)
+target_link_libraries(photolab_imaging PUBLIC Qt6::Gui PRIVATE PkgConfig::LibRaw PkgConfig::LibAvif PkgConfig::LibJxl)
 
 # Exiv2 stays private: the metadata interface uses Qt types only.
 add_library(photolab_metadata STATIC src/metadata/metadata.cpp)
@@ -89,7 +90,7 @@ target_link_libraries(photolab_metadata_fixtures PUBLIC photolab_metadata Qt6::C
 pkg_check_modules(LibTiff REQUIRED IMPORTED_TARGET libtiff-4)
 add_library(photolab_test_support OBJECT tests/test_helpers.cpp src/resources.qrc)
 target_link_libraries(photolab_test_support PUBLIC photolab_editor photolab_platform Qt6::QuickControls2 Qt6::Sql Qt6::Test
-                      PkgConfig::LibTiff)
+                      PkgConfig::LibTiff PkgConfig::LibAvif PkgConfig::LibJxl)
 foreach(area imaging catalog editor backend_signal cli ui)
   set(name photolab_${area}_tests)
   add_executable(${name} tests/${area}_tests.cpp)

@@ -939,6 +939,166 @@ private slots:
                  ExportResult::WriteFailed);
     }
 
+    void exportsAvifAndJpegXlThatTheirLibrariesRead() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        // Flat bands, aligned to the codecs' blocks, so lossy coding stays close inside each, a
+        // transparent and a half-transparent band, and text a decoder kept from a source.
+        QImage rendered(96, 64, QImage::Format_ARGB32);
+        for (int y = 0; y < 64; ++y)
+            for (int x = 0; x < 96; ++x)
+                rendered.setPixel(x, y, y >= 32 ? qRgba(40, 90, 200, x < 48 ? 0 : 128)
+                                        : x < 32 ? qRgb(220, 30, 40)
+                                        : x < 64 ? qRgb(30, 200, 60)
+                                                 : qRgb(128, 128, 128));
+        rendered.setColorSpace(QColorSpace::SRgb);
+        rendered.setText("Description", "SECRET description");
+        const QColorSpace spaces[] = {QColorSpace(QColorSpace::SRgb), QColorSpace(QColorSpace::DisplayP3),
+                                      QColorSpace(QColorSpace::AdobeRgb)};
+        const auto close = [](QRgb a, QRgb b, int tolerance) {
+            return std::abs(qRed(a) - qRed(b)) <= tolerance && std::abs(qGreen(a) - qGreen(b)) <= tolerance &&
+                   std::abs(qBlue(a) - qBlue(b)) <= tolerance && std::abs(qAlpha(a) - qAlpha(b)) <= tolerance;
+        };
+        ExportMetadata metadata;
+        metadata.title = "Havn ved skumring";
+        metadata.keywords = {"Sea", "Ærø"};
+        metadata.capturedAt = "2024-06-15T14:30:45";
+        metadata.gpsLatitude = 55.68;
+        metadata.gpsLongitude = 12.57;
+        for (const QString suffix : {"avif", "jxl"})
+            for (const int profile : {0, 2})
+                for (const int quality : {95, 100})
+                    for (const bool embed : {false, true}) {
+                        const QString name = QString("p%1-q%2-m%3.%4").arg(profile).arg(quality).arg(embed).arg(suffix);
+                        const QString path = dir.filePath(name);
+                        ExportOptions options;
+                        options.colorProfile = profile;
+                        options.quality = quality;
+                        QCOMPARE(writeExport(rendered, path, false,
+                                             embed ? std::optional<ExportMetadata>(metadata) : std::nullopt, options),
+                                 ExportResult::Written);
+                        const ModernRead read = suffix == "avif" ? readAvifWithLibavif(path) : readJxlWithLibjxl(path);
+                        QVERIFY2(read.ok, qPrintable(name));
+                        QCOMPARE(read.pixels.size(), QSize(96, 64));
+                        QCOMPARE(read.depth, 8);
+                        // Transparency is kept, and the profile is Qt's for the choice: its exact bytes,
+                        // except in lossy JPEG XL, which stores the color space in its own form and
+                        // gives back an equivalent profile.
+                        QVERIFY(read.alpha);
+                        if (suffix == "jxl" && quality < 100)
+                            QCOMPARE(QColorSpace::fromIccProfile(read.iccProfile), spaces[profile]);
+                        else
+                            QCOMPARE(read.iccProfile, spaces[profile].iccProfile());
+                        // The samples are the rendered colors in that profile: exact in lossless JPEG XL,
+                        // close otherwise.
+                        QImage expected = rendered.convertToFormat(QImage::Format_ARGB32);
+                        expected.convertToColorSpace(spaces[profile]);
+                        const bool lossless = suffix == "jxl" && quality == 100;
+                        for (const QPoint point : {QPoint(16, 16), QPoint(48, 16), QPoint(80, 16), QPoint(16, 48),
+                                                   QPoint(80, 48)}) {
+                            const QRgb want = expected.pixel(point);
+                            const QRgb got = qRgba(read.pixels.pixelColor(point).red(), read.pixels.pixelColor(point).green(),
+                                                   read.pixels.pixelColor(point).blue(), read.pixels.pixelColor(point).alpha());
+                            if (qAlpha(want) == 0) {
+                                QCOMPARE(qAlpha(got), 0);
+                                continue;
+                            }
+                            QVERIFY2(close(want, got, lossless ? 0 : 6),
+                                     qPrintable(QString("%1 at %2,%3: %4 %5").arg(name).arg(point.x()).arg(point.y())
+                                                    .arg(want, 8, 16).arg(got, 8, 16)));
+                        }
+                        // Nothing from the source, and with metadata exactly what export embeds.
+                        QFile file(path);
+                        QVERIFY(file.open(QIODevice::ReadOnly));
+                        QVERIFY(!file.readAll().contains("SECRET"));
+                        const auto values = embeddedMetadata(path);
+                        if (!embed) {
+                            QVERIFY2(values.isEmpty(), qPrintable(QStringList(values.keys()).join(", ")));
+                            continue;
+                        }
+                        QCOMPARE(values.value("Xmp.dc.title"), QString("lang=\"x-default\" Havn ved skumring"));
+                        QCOMPARE(values.value("Xmp.dc.subject"), QString("Sea, Ærø"));
+                        QCOMPARE(values.value("Exif.Image.Orientation"), QString("1"));
+                        const auto source = readSourceMetadata(path);
+                        QVERIFY(source.readOk);
+                        QCOMPARE(source.capturedAt, QString("2024-06-15T14:30:45"));
+                        QVERIFY(source.gpsLatitude && std::abs(*source.gpsLatitude - 55.68) < 1e-6);
+                    }
+        // The check refuses a file that doesn't hold what was asked, and a lower quality is smaller.
+        for (const QString suffix : {"avif", "jxl"}) {
+            QFile bare(dir.filePath("p0-q95-m0." + suffix));
+            QVERIFY(bare.open(QIODevice::ReadOnly));
+            QVERIFY(!checkExportMetadata(bare.readAll(), metadata).ok);
+        }
+        QVERIFY(!checkExportMetadata(QByteArray("not an image"), metadata).ok);
+        for (const QString suffix : {"avif", "jxl"}) {
+            ExportOptions small;
+            small.quality = 30;
+            QCOMPARE(writeExport(rendered, dir.filePath("small." + suffix), false, std::nullopt, small),
+                     ExportResult::Written);
+            QVERIFY(QFileInfo(dir.filePath("small." + suffix)).size() <
+                    QFileInfo(dir.filePath("p0-q95-m0." + suffix)).size());
+        }
+        // Metadata is only for the formats whose encoder writes it.
+        for (const QString suffix : {"jpg", "png", "tif"})
+            QVERIFY(encodePhotoBytes(rendered, "x." + suffix, 90, ExportProfile::SRgb, {QByteArray("Exif"), {}}).isEmpty());
+        // Nothing existing is replaced.
+        QCOMPARE(writeExport(rendered, dir.filePath("p0-q95-m0.avif"), false, std::nullopt, ExportOptions{}),
+                 ExportResult::WriteFailed);
+
+        // An opaque photo, rendered as ARGB32 like every export, stores no alpha channel, and odd widths
+        // (padded rows) and a single pixel come back exactly in lossless JPEG XL.
+        for (const QSize size : {QSize(333, 7), QSize(1, 1)}) {
+            QImage opaque(size, QImage::Format_ARGB32);
+            for (int y = 0; y < size.height(); ++y)
+                for (int x = 0; x < size.width(); ++x)
+                    opaque.setPixel(x, y, qRgb((x * 7) % 256, (y * 40) % 256, (x + y) % 256));
+            opaque.setColorSpace(QColorSpace::SRgb);
+            ExportOptions exact;
+            exact.quality = 100;
+            const QString jxl = dir.filePath(QString("opaque-%1.jxl").arg(size.width()));
+            const QString avif = dir.filePath(QString("opaque-%1.avif").arg(size.width()));
+            QCOMPARE(writeExport(opaque, jxl, false, std::nullopt, exact), ExportResult::Written);
+            QCOMPARE(writeExport(opaque, avif, false, std::nullopt, exact), ExportResult::Written);
+            const ModernRead readJxl = readJxlWithLibjxl(jxl), readAvif = readAvifWithLibavif(avif);
+            QVERIFY(readJxl.ok && readAvif.ok);
+            QVERIFY(!readJxl.alpha && !readAvif.alpha);
+            QCOMPARE(readAvif.pixels.size(), size);
+            int differing = 0;
+            for (int y = 0; y < size.height(); ++y)
+                for (int x = 0; x < size.width(); ++x) {
+                    const QColor got = readJxl.pixels.pixelColor(x, y);
+                    differing += qRgb(got.red(), got.green(), got.blue()) != (opaque.pixel(x, y) | 0xff000000u);
+                }
+            QCOMPARE(differing, 0);
+        }
+        // AVIF holds at most 32768 pixels a side, so a wider export fails as too large, writes nothing,
+        // and the same image fits once the long edge limits it; JPEG XL has no such limit.
+        const QImage wide(32769, 2, QImage::Format_RGB32);
+        QVERIFY(!fitsExportFormat(wide.size(), "x.avif") && fitsExportFormat(wide.size(), "x.jxl"));
+        QVERIFY(fitsExportFormat(QSize(32768, 2), "x.avif"));
+        QVERIFY(!fitsExportFormat(QSize(16385, 16384), "x.avif"));
+        QCOMPARE(writeExport(wide, dir.filePath("wide.avif"), false, std::nullopt, ExportOptions{}),
+                 ExportResult::TooLarge);
+        QVERIFY(!QFileInfo::exists(dir.filePath("wide.avif")));
+        QVERIFY(encodePhotoBytes(wide, "x.avif").isEmpty());
+        ExportOptions limited;
+        limited.longEdge = 32768;
+        QCOMPARE(writeExport(wide, dir.filePath("wide.avif"), false, std::nullopt, limited), ExportResult::Written);
+        // The desktop export reports it as its own status.
+        QImage wideSource(32769, 2, QImage::Format_RGB32);
+        wideSource.fill(Qt::gray);
+        QVERIFY(wideSource.save(dir.filePath("wide.png")));
+        Backend backend;
+        backend.importPhotos({QUrl::fromLocalFile(dir.filePath("wide.png"))});
+        QTRY_VERIFY(backend.sourceReady() && !backend.busy());
+        QSignalSpy status(&backend, &Backend::statusChanged);
+        backend.exportPhoto(QUrl::fromLocalFile(dir.filePath("desktop-wide.avif")), false, false, 95, 0);
+        QTRY_VERIFY(!backend.busy() && !status.isEmpty());
+        QCOMPARE(status.last().first().toInt(), 17);
+        QVERIFY(!QFileInfo::exists(dir.filePath("desktop-wide.avif")));
+    }
+
     void exportsTheShownPhotosIntoAFolder() {
         QTemporaryDir dir;
         QVERIFY(QDir(dir.path()).mkpath("one") && QDir(dir.path()).mkpath("two") && QDir(dir.path()).mkpath("three"));

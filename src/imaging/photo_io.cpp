@@ -9,9 +9,12 @@
 #include <QImageWriter>
 #include <QPainter>
 #include <QSaveFile>
+#include <QThread>
 #include <QTransform>
 #include <QTemporaryFile>
 #include <avif/avif.h>
+#include <jxl/encode.h>
+#include <jxl/thread_parallel_runner.h>
 #include <libraw/libraw.h>
 #include <algorithm>
 #include <cmath>
@@ -276,21 +279,163 @@ QImage withQtProfile(QImage image, ExportProfile profile) {
     return image;
 }
 
+// Whether image has a pixel that isn't fully opaque: a rendered photo is ARGB32 even when opaque, and
+// AVIF and JPEG XL then store no alpha channel.
+bool usesAlpha(const QImage &image) {
+    if (!image.hasAlphaChannel())
+        return false;
+    const QImage argb = image.convertToFormat(QImage::Format_ARGB32);
+    for (int y = 0; y < argb.height(); ++y) {
+        const auto *row = reinterpret_cast<const QRgb *>(argb.constScanLine(y));
+        for (int x = 0; x < argb.width(); ++x)
+            if (qAlpha(row[x]) != 255)
+                return true;
+    }
+    return false;
+}
+
+// image (8-bit, already in its export profile) as AVIF: 8-bit RGB, with alpha when a pixel isn't fully opaque, at
+// quality (100 near-lossless), 4:4:4 chroma from quality 90 and 4:2:0 below, the profile as ICC.
+bool encodeAvif(const QImage &image, QIODevice &device, int quality, const EncodedMetadata &metadata) {
+    if (image.width() > maximumAvifSide || image.height() > maximumAvifSide ||
+        qint64(image.width()) * image.height() > maximumAvifPixels)
+        return false;
+    const bool alpha = usesAlpha(image);
+    const QImage pixels = image.convertToFormat(alpha ? QImage::Format_RGBA8888 : QImage::Format_RGBX8888);
+    std::unique_ptr<avifImage, decltype(&avifImageDestroy)> avif(
+        avifImageCreate(uint32_t(pixels.width()), uint32_t(pixels.height()), 8,
+                        quality >= 90 ? AVIF_PIXEL_FORMAT_YUV444 : AVIF_PIXEL_FORMAT_YUV420),
+        &avifImageDestroy);
+    if (!avif)
+        return false;
+    // Stated rather than left unspecified, so every decoder converts back the same way.
+    avif->matrixCoefficients = AVIF_MATRIX_COEFFICIENTS_BT601;
+    const QByteArray icc = image.colorSpace().iccProfile();
+    avifRGBImage rgb;
+    avifRGBImageSetDefaults(&rgb, avif.get());
+    rgb.format = AVIF_RGB_FORMAT_RGBA;
+    rgb.ignoreAlpha = alpha ? AVIF_FALSE : AVIF_TRUE;
+    rgb.pixels = const_cast<uint8_t *>(pixels.constBits());
+    rgb.rowBytes = uint32_t(pixels.bytesPerLine());
+    if (avifImageSetProfileICC(avif.get(), reinterpret_cast<const uint8_t *>(icc.constData()), size_t(icc.size())) !=
+            AVIF_RESULT_OK ||
+        avifImageRGBToYUV(avif.get(), &rgb) != AVIF_RESULT_OK)
+        return false;
+    if (!metadata.exif.isEmpty() &&
+        avifImageSetMetadataExif(avif.get(), reinterpret_cast<const uint8_t *>(metadata.exif.constData()),
+                                 size_t(metadata.exif.size())) != AVIF_RESULT_OK)
+        return false;
+    if (!metadata.xmp.isEmpty() &&
+        avifImageSetMetadataXMP(avif.get(), reinterpret_cast<const uint8_t *>(metadata.xmp.constData()),
+                                size_t(metadata.xmp.size())) != AVIF_RESULT_OK)
+        return false;
+    std::unique_ptr<avifEncoder, decltype(&avifEncoderDestroy)> encoder(avifEncoderCreate(), &avifEncoderDestroy);
+    if (!encoder)
+        return false;
+    encoder->quality = quality;
+    encoder->qualityAlpha = quality;
+    encoder->speed = 6;
+    encoder->maxThreads = std::max(1, QThread::idealThreadCount());
+    avifRWData output = AVIF_DATA_EMPTY;
+    const bool encoded = avifEncoderWrite(encoder.get(), avif.get(), &output) == AVIF_RESULT_OK;
+    const bool written =
+        encoded && device.write(reinterpret_cast<const char *>(output.data), qint64(output.size)) == qint64(output.size);
+    avifRWDataFree(&output);
+    return written;
+}
+
+// image (8-bit, already in its export profile) as JPEG XL: 8-bit RGB, with alpha when a pixel isn't fully opaque, at
+// quality (100 lossless, else a distance from JxlEncoderDistanceFromQuality), the profile as ICC, and
+// metadata in Exif and xml boxes.
+bool encodeJxl(const QImage &image, QIODevice &device, int quality, const EncodedMetadata &metadata) {
+    const bool alpha = usesAlpha(image);
+    const QImage pixels = image.convertToFormat(alpha ? QImage::Format_RGBA8888 : QImage::Format_RGB888);
+    std::unique_ptr<JxlEncoder, decltype(&JxlEncoderDestroy)> encoder(JxlEncoderCreate(nullptr), &JxlEncoderDestroy);
+    std::unique_ptr<void, decltype(&JxlThreadParallelRunnerDestroy)> runner(
+        JxlThreadParallelRunnerCreate(nullptr, JxlThreadParallelRunnerDefaultNumWorkerThreads()),
+        &JxlThreadParallelRunnerDestroy);
+    if (!encoder || !runner ||
+        JxlEncoderSetParallelRunner(encoder.get(), JxlThreadParallelRunner, runner.get()) != JXL_ENC_SUCCESS)
+        return false;
+    const bool lossless = quality >= 100;
+    JxlBasicInfo info;
+    JxlEncoderInitBasicInfo(&info);
+    info.xsize = uint32_t(pixels.width());
+    info.ysize = uint32_t(pixels.height());
+    info.bits_per_sample = 8;
+    info.num_color_channels = 3;
+    info.num_extra_channels = alpha ? 1 : 0;
+    info.alpha_bits = alpha ? 8 : 0;
+    // Lossless keeps the samples as they are; lossy encodes in the format's own color space.
+    info.uses_original_profile = lossless ? JXL_TRUE : JXL_FALSE;
+    const QByteArray icc = image.colorSpace().iccProfile();
+    if (JxlEncoderUseBoxes(encoder.get()) != JXL_ENC_SUCCESS ||
+        JxlEncoderSetBasicInfo(encoder.get(), &info) != JXL_ENC_SUCCESS ||
+        JxlEncoderSetICCProfile(encoder.get(), reinterpret_cast<const uint8_t *>(icc.constData()),
+                                size_t(icc.size())) != JXL_ENC_SUCCESS)
+        return false;
+    if (!metadata.exif.isEmpty()) {
+        // The box starts with the offset of the TIFF header within it.
+        const QByteArray box = QByteArray(4, '\0') + metadata.exif;
+        if (JxlEncoderAddBox(encoder.get(), "Exif", reinterpret_cast<const uint8_t *>(box.constData()),
+                             size_t(box.size()), JXL_FALSE) != JXL_ENC_SUCCESS)
+            return false;
+    }
+    if (!metadata.xmp.isEmpty() &&
+        JxlEncoderAddBox(encoder.get(), "xml ", reinterpret_cast<const uint8_t *>(metadata.xmp.constData()),
+                         size_t(metadata.xmp.size()), JXL_FALSE) != JXL_ENC_SUCCESS)
+        return false;
+    JxlEncoderCloseBoxes(encoder.get());
+    JxlEncoderFrameSettings *settings = JxlEncoderFrameSettingsCreate(encoder.get(), nullptr);
+    if (!settings ||
+        (lossless ? JxlEncoderSetFrameLossless(settings, JXL_TRUE)
+                  : JxlEncoderSetFrameDistance(settings, JxlEncoderDistanceFromQuality(float(quality)))) !=
+            JXL_ENC_SUCCESS)
+        return false;
+    const JxlPixelFormat format{uint32_t(alpha ? 4 : 3), JXL_TYPE_UINT8, JXL_NATIVE_ENDIAN,
+                                size_t(pixels.bytesPerLine())};
+    if (JxlEncoderAddImageFrame(settings, &format, pixels.constBits(), size_t(pixels.sizeInBytes())) !=
+        JXL_ENC_SUCCESS)
+        return false;
+    JxlEncoderCloseInput(encoder.get());
+    QByteArray output(64 * 1024, Qt::Uninitialized);
+    qsizetype used = 0;
+    for (;;) {
+        auto *next = reinterpret_cast<uint8_t *>(output.data()) + used;
+        size_t available = size_t(output.size() - used);
+        const JxlEncoderStatus status = JxlEncoderProcessOutput(encoder.get(), &next, &available);
+        used = next - reinterpret_cast<uint8_t *>(output.data());
+        if (status == JXL_ENC_SUCCESS)
+            break;
+        if (status != JXL_ENC_NEED_MORE_OUTPUT)
+            return false;
+        output.resize(output.size() * 2);
+    }
+    return device.write(output.constData(), used) == used;
+}
+
 bool encodePhoto(const QImage &source, QIODevice &device, const QString &suffix, int jpegQuality,
-                 ExportProfile profile) {
+                 ExportProfile profile, const EncodedMetadata &metadata = {}) {
+    const bool encoderMetadata = suffix == "avif" || suffix == "jxl";
+    if (!metadata.isEmpty() && !encoderMetadata)
+        return false;
     if (int(profile) < 0 || int(profile) > maximumExportProfile)
         return false;
     QImage image = withQtProfile(withoutText(source), ExportProfile::SRgb);
     if (image.isNull())
         return false;
     // JPEG and TIFF have no alpha: flattened onto white in sRGB, as the preview shows it, before any
-    // conversion, so every profile holds the same flattened colors.
+    // conversion, so every profile holds the same flattened colors. PNG, AVIF, and JPEG XL keep alpha.
     const bool tiff = suffix == "tif" || suffix == "tiff";
-    if (suffix != "png")
+    if (suffix != "png" && !encoderMetadata)
         image = image.hasAlphaChannel() ? flattenOntoWhite(image)
                 : tiff                  ? image.convertToFormat(QImage::Format_RGB32)
                                         : image;
     image = withQtProfile(image, profile);
+    if (suffix == "avif")
+        return encodeAvif(image, device, jpegQuality, metadata);
+    if (suffix == "jxl")
+        return encodeJxl(image, device, jpegQuality, metadata);
     if (tiff) {
         // 8-bit RGB, as rendered, compressed losslessly with LZW. Without the TIFF plugin
         // (qt6-imageformats) the write fails and nothing is published.
@@ -437,8 +582,10 @@ bool publishWithoutReplacing(const QByteArray &stagedPath, const QByteArray &tar
 namespace {
 QString exportSuffix(const QString &path) {
     const QString suffix = QFileInfo(path).suffix().toLower();
-    return suffix == "jpg" || suffix == "jpeg" || suffix == "png" || suffix == "tif" || suffix == "tiff" ? suffix
-                                                                                                          : QString();
+    return suffix == "jpg" || suffix == "jpeg" || suffix == "png" || suffix == "tif" || suffix == "tiff" ||
+                   suffix == "avif" || suffix == "jxl"
+               ? suffix
+               : QString();
 }
 
 bool writeExportFile(const WriteContent &write, const QString &path, bool replace) {
@@ -552,13 +699,26 @@ bool writePhoto(const QImage &image, const QString &path, bool replace, int jpeg
         [&](QIODevice &device) { return encodePhoto(image, device, suffix, jpegQuality, profile); }, path, replace);
 }
 
-QByteArray encodePhotoBytes(const QImage &image, const QString &path, int jpegQuality, ExportProfile profile) {
+bool fitsExportFormat(const QSize &size, const QString &path) {
+    if (exportSuffix(path) != "avif")
+        return true;
+    return size.width() <= maximumAvifSide && size.height() <= maximumAvifSide &&
+           qint64(size.width()) * size.height() <= maximumAvifPixels;
+}
+
+bool encodesMetadata(const QString &path) {
+    const QString suffix = exportSuffix(path);
+    return suffix == "avif" || suffix == "jxl";
+}
+
+QByteArray encodePhotoBytes(const QImage &image, const QString &path, int jpegQuality, ExportProfile profile,
+                            const EncodedMetadata &metadata) {
     const QString suffix = exportSuffix(path);
     if (image.isNull() || suffix.isEmpty())
         return {};
     QByteArray bytes;
     QBuffer buffer(&bytes);
-    if (!buffer.open(QIODevice::WriteOnly) || !encodePhoto(image, buffer, suffix, jpegQuality, profile))
+    if (!buffer.open(QIODevice::WriteOnly) || !encodePhoto(image, buffer, suffix, jpegQuality, profile, metadata))
         return {};
     return bytes;
 }
