@@ -75,6 +75,18 @@ struct TiffRead {
     QImage pixels;
 };
 TiffRead readTiffWithLibtiff(const QString &path);
+// An AVIF or JPEG XL as its own library (libavif, libjxl) decodes it, not Photo Lab's import: the
+// stored 8-bit samples as RGBA, unconverted, whether it has alpha, and its ICC profile.
+struct ModernRead {
+    bool ok = false;
+    bool alpha = false;
+    int depth = 0;
+    QByteArray iccProfile;
+    // Format_RGBA8888, the samples as stored; opaque when the file has no alpha.
+    QImage pixels;
+};
+ModernRead readAvifWithLibavif(const QString &path);
+ModernRead readJxlWithLibjxl(const QString &path);
 int lines(const QString &path);
 QQuickItem *item(QQuickItem *from, const QString &name);
 QString fakeHyprctl(const QString &directory);
