@@ -234,9 +234,22 @@ private slots:
         QTemporaryDir dir;
         const auto catalog = dir.filePath("catalog.sqlite3");
         const auto source = dir.filePath("turned.png");
+        // Red on the left, blue on the right; upright, red is on top.
         QImage image(40, 24, QImage::Format_RGB32);
-        image.fill(Qt::cyan);
+        image.fill(Qt::blue);
+        for (int y = 0; y < 24; ++y)
+            for (int x = 0; x < 20; ++x)
+                image.setPixelColor(x, y, Qt::red);
         QVERIFY(writePngWithExif(image, source, exifOrientation(6)));
+        const auto exported = [&](Backend &backend, const QString &name) {
+            const auto path = dir.filePath(name);
+            backend.exportPhoto(QUrl::fromLocalFile(path));
+            // An empty image fails the size checks that follow.
+            if (!QTest::qWaitFor([&] { return QFileInfo::exists(path) && !backend.busy(); }))
+                return QImage();
+            return QImage(path);
+        };
+        const auto red = [](const QColor &color) { return color.red() > color.blue(); };
         {
             Backend backend;
             backend.openCatalog(catalog, {QUrl::fromLocalFile(source)});
@@ -256,6 +269,9 @@ private slots:
             QTRY_VERIFY(backend.sourceReady() && !backend.busy());
             QVERIFY(!backend.sourceChanged());
             QCOMPARE(backend.values().at(Adjustments::Exposure).toInt(), 30);
+            const auto upright = exported(backend, "upright.png");
+            QCOMPARE(upright.size(), QSize(24, 40));
+            QVERIFY(red(upright.pixelColor(0, 0)) && !red(upright.pixelColor(0, 39)));
         }
         // A photo cataloged before Photo Lab read eXIf has its old size and no flag; it opens as it
         // was edited, and saving keeps it that way.
@@ -266,6 +282,9 @@ private slots:
             backend.openCatalog(catalog);
             QTRY_VERIFY(backend.sourceReady() && !backend.busy());
             QVERIFY(!backend.sourceMissing() && !backend.sourceChanged());
+            const auto asEdited = exported(backend, "as-edited.png");
+            QCOMPARE(asEdited.size(), QSize(40, 24));
+            QVERIFY(red(asEdited.pixelColor(0, 0)) && !red(asEdited.pixelColor(39, 0)));
             backend.adjust(Adjustments::Exposure, 40);
             backend.finishAdjustment();
             QTRY_VERIFY(!backend.catalogSaving());

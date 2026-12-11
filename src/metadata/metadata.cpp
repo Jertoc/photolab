@@ -535,7 +535,7 @@ public:
                 if (target == QLatin1String("adobe-xap-filters")) {
                     static const QRegularExpression escape(
                         QStringLiteral("^\\s*esc\\s*=\\s*(\"|')(CR|LF|CRLF)\\1\\s*$"));
-                    if (rootSeen || !escape.match(m_xml.processingInstructionData()).hasMatch())
+                    if (rootSeen || !escape.matchView(m_xml.processingInstructionData()).hasMatch())
                         unsupported();
                 } else if (target != QLatin1String("xpacket")) {
                     unsupported();
