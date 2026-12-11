@@ -608,6 +608,9 @@ private slots:
                 rendered.setPixel(x, y, qRgba(x * 7, y * 11, (x * y) % 256, 255));
         rendered.setPixel(3, 4, qRgba(0, 0, 0, 0));
         rendered.setColorSpace(QColorSpace::SRgb);
+        // Text a decoder kept from a source, which an export must never carry.
+        rendered.setText("Description", "SECRET description");
+        rendered.setText("Artist", "SECRET artist");
         QImage expected = rendered.convertToFormat(QImage::Format_RGB32);
         expected.setPixel(3, 4, qRgb(255, 255, 255));
         const QByteArray srgb = QColorSpace(QColorSpace::SRgb).iccProfile();
@@ -639,10 +642,18 @@ private slots:
             if (QTest::currentTestFailed())
                 return;
             QCOMPARE(QImage(dir.filePath(name)).convertToFormat(QImage::Format_RGB32), expected);
-            const auto keys = embeddedMetadata(dir.filePath(name)).keys();
-            for (const auto &key : keys)
-                QVERIFY2(!key.startsWith("Xmp.") && !key.startsWith("Exif.Photo") && !key.startsWith("Exif.GPS"),
-                         qPrintable(key));
+            // Only the layout and the orientation: nothing else in the first directory or anywhere.
+            static const QSet<QString> allowed{
+                "Exif.Image.ImageWidth", "Exif.Image.ImageLength", "Exif.Image.BitsPerSample",
+                "Exif.Image.Compression", "Exif.Image.PhotometricInterpretation", "Exif.Image.StripOffsets",
+                "Exif.Image.SamplesPerPixel", "Exif.Image.RowsPerStrip", "Exif.Image.StripByteCounts",
+                "Exif.Image.XResolution", "Exif.Image.YResolution", "Exif.Image.PlanarConfiguration",
+                "Exif.Image.ResolutionUnit", "Exif.Image.InterColorProfile", "Exif.Image.Orientation"};
+            for (const auto &key : embeddedMetadata(dir.filePath(name)).keys())
+                QVERIFY2(allowed.contains(key), qPrintable(key));
+            QFile file(dir.filePath(name));
+            QVERIFY(file.open(QIODevice::ReadOnly));
+            QVERIFY(!file.readAll().contains("SECRET"));
         }
         // The quality doesn't apply; the long edge does.
         ExportOptions smaller;
@@ -660,6 +671,11 @@ private slots:
         metadata.gpsLongitude = 12.57;
         QCOMPARE(writeExport(rendered, dir.filePath("meta.tif"), false, metadata, ExportOptions{}), ExportResult::Written);
         checkLayout(readTiffWithLibtiff(dir.filePath("meta.tif")));
+        {
+            QFile file(dir.filePath("meta.tif"));
+            QVERIFY(file.open(QIODevice::ReadOnly));
+            QVERIFY(!file.readAll().contains("SECRET"));
+        }
         if (QTest::currentTestFailed())
             return;
         const auto values = embeddedMetadata(dir.filePath("meta.tif"));
