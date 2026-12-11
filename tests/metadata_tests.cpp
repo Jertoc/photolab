@@ -459,6 +459,72 @@ private slots:
         QVERIFY(sidecar.title.isEmpty() && sidecar.keywords.isEmpty());
     }
 
+    void readsExifStyleSidecarDatesAndXapmetaRoots() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath("dates.xmp");
+        // EXIF's form, as darktable writes it, with or without a fraction; never with an offset.
+        const QList<std::pair<QString, QString>> cases{{"2023:05:01 12:34:56", "2023-05-01T12:34:56"},
+                                                      {"2023:05:01 12:34:56.250", "2023-05-01T12:34:56.250"},
+                                                      {"2023:05:01 12:34:56.", ""},
+                                                      {"2023:05:01 12:34:56+02:00", ""},
+                                                      {"2023:02:30 12:34:56", ""},
+                                                      {"2023:05:01", ""}};
+        for (const auto &[written, expected] : cases) {
+            const QString problem = writeSidecar(path, {{"Xmp.exif.DateTimeOriginal", written}});
+            QVERIFY2(problem.isEmpty(), qPrintable(problem));
+            const auto sidecar = readSidecar(path);
+            QVERIFY2(sidecar.readOk, qPrintable(written + ": " + sidecar.error));
+            QCOMPARE(sidecar.capturedAt, expected);
+            QCOMPARE(text(sidecar.utcOffsetMinutes), QString("unset"));
+        }
+        // An invalid EXIF-style date gives way to the next date.
+        QCOMPARE(writeSidecar(path, {{"Xmp.exif.DateTimeOriginal", "2023:13:01 12:34:56"},
+                                     {"Xmp.photoshop.DateCreated", "2024-06-15T14:30:45+01:00"}}),
+                 QString());
+        auto sidecar = readSidecar(path);
+        QCOMPARE(sidecar.capturedAt, QString("2024-06-15T14:30:45"));
+        QCOMPARE(text(sidecar.utcOffsetMinutes), QString("60"));
+
+        // The x:xapmeta root of Adobe apps before 2002 reads and merges like x:xmpmeta.
+        const QByteArray xap =
+            "<?xpacket begin=\"\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n"
+            "<x:xapmeta xmlns:x=\"adobe:ns:meta/\" x:xaptk=\"XMP toolkit 2.8.2-33, framework 1.5\">\n"
+            " <rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\n"
+            "  <rdf:Description rdf:about=\"\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\">\n"
+            "   <dc:subject><rdf:Bag><rdf:li>Sea</rdf:li></rdf:Bag></dc:subject>\n"
+            "  </rdf:Description>\n"
+            " </rdf:RDF>\n"
+            "</x:xapmeta>\n"
+            "<?xpacket end=\"w\"?>\n";
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        file.write(xap);
+        file.close();
+        sidecar = readSidecar(path);
+        QVERIFY2(sidecar.readOk, qPrintable(sidecar.error));
+        QCOMPARE(sidecar.keywords, QStringList{"Sea"});
+        SidecarFields fields;
+        fields.title = "Harbour";
+        fields.keywords = {"Sea", "Quay"};
+        const auto merged = mergeSidecar(xap, fields);
+        QVERIFY2(merged.ok, qPrintable(merged.error));
+        QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        file.write(merged.bytes);
+        file.close();
+        sidecar = readSidecar(path);
+        QVERIFY2(sidecar.readOk, qPrintable(sidecar.error));
+        QCOMPARE(sidecar.title, QString("Harbour"));
+        QCOMPARE(sidecar.keywords, (QStringList{"Sea", "Quay"}));
+        // Another element in Adobe's meta namespace is still refused.
+        QByteArray other = xap;
+        other.replace("xapmeta", "xmpmetadata");
+        QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        file.write(other);
+        file.close();
+        QVERIFY(!readSidecar(path).readOk);
+    }
+
     void readsHandWrittenSidecarsAndKeepsUnknownFieldsInTheFile() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
@@ -813,6 +879,11 @@ private slots:
             QVERIFY2(read.keywords.contains("Sea"), qPrintable(QString::number(i)));
             if (sidecars[i].contains("adobe-xap-filters"))
                 QCOMPARE(read.caption, QString("Boats at dusk"));
+            // darktable writes exif:DateTimeOriginal in EXIF's form, with no offset.
+            if (sidecars[i].contains("xmlns:darktable")) {
+                QCOMPARE(read.capturedAt, QString("2024-06-15T14:30:45"));
+                QCOMPARE(text(read.utcOffsetMinutes), QString("unset"));
+            }
             const auto merged = mergeSidecar(sidecars[i], fields);
             QVERIFY2(merged.ok, qPrintable(QString::number(i) + ": " + merged.error));
             QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
@@ -822,6 +893,7 @@ private slots:
             QVERIFY2(again.readOk, qPrintable(QString::number(i) + ": " + again.error));
             QCOMPARE(again.title, QString("Photo Lab"));
             QCOMPARE(again.keywords, (QStringList{"Quay", "Sea"}));
+            QCOMPARE(again.capturedAt, read.capturedAt);
             const auto twice = mergeSidecar(merged.bytes, fields);
             QVERIFY2(twice.ok, qPrintable(QString::number(i) + ": " + twice.error));
         }

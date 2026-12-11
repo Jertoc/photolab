@@ -222,14 +222,34 @@ std::optional<XmpDate> xmpDateTime(const QString &text) {
     return date.offset ? std::optional<XmpDate>(date) : std::nullopt;
 }
 
+// EXIF's "YYYY:MM:DD hh:mm:ss[.s+]" in an XMP property, as darktable writes exif:DateTimeOriginal.
+// It states no offset.
+std::optional<XmpDate> exifStyleXmpDate(const QString &text) {
+    XmpDate date;
+    date.wallClock = exifDateTime(text.left(19));
+    if (date.wallClock.isEmpty())
+        return std::nullopt;
+    if (text.size() == 19)
+        return date;
+    if (text[19] != '.' || text.size() < 21 || text.size() > 29 || !digits(text, 20, int(text.size()) - 20))
+        return std::nullopt;
+    date.wallClock += text.mid(19);
+    return date;
+}
+
 // The XMP dates that can describe the capture, most specific first.
 std::vector<XmpDate> xmpCaptureDates(const Exiv2::XmpData &xmp) {
     std::vector<XmpDate> dates;
     for (const char *key : {"Xmp.exif.DateTimeOriginal", "Xmp.photoshop.DateCreated", "Xmp.xmp.CreateDate"}) {
         attempt([&] {
-            if (const auto *datum = findXmp(xmp, key))
-                if (const auto date = xmpDateTime(cleanText(datum->toString())))
+            if (const auto *datum = findXmp(xmp, key)) {
+                const QString text = cleanText(datum->toString());
+                auto date = xmpDateTime(text);
+                if (!date)
+                    date = exifStyleXmpDate(text);
+                if (date)
                     dates.push_back(*date);
+            }
         });
     }
     return dates;
@@ -387,8 +407,8 @@ const QString &metaNamespace() {
 // - Before and after the document element there are only the XML declaration, processing
 //   instructions such as xpacket, comments, and whitespace. A DTD is refused, so no entity is ever
 //   declared.
-// - The document element is x:xmpmeta (namespace adobe:ns:meta/, any prefix) holding exactly one
-//   rdf:RDF and only whitespace and comments besides, or rdf:RDF itself.
+// - The document element is x:xmpmeta, or the older x:xapmeta (namespace adobe:ns:meta/, any
+//   prefix), holding exactly one rdf:RDF and only whitespace and comments besides, or rdf:RDF itself.
 // - Every element and attribute in the RDF namespace is written with the prefix "rdf".
 // - No processing instruction appears inside the document element.
 // What rdf:RDF holds, and attributes and processing instructions Exiv2 would drop, are checked by
@@ -426,7 +446,9 @@ bool isXmpDocument(const QByteArray &bytes) {
                 if (rootSeen)
                     return false;
                 rootSeen = true;
-                if (xml.namespaceUri() == metaNamespace() && xml.name() == QLatin1String("xmpmeta"))
+                // Adobe apps before XMP's 2002 rename wrote the root as x:xapmeta; Exiv2 reads both.
+                if (xml.namespaceUri() == metaNamespace() &&
+                    (xml.name() == QLatin1String("xmpmeta") || xml.name() == QLatin1String("xapmeta")))
                     metaRoot = true;
                 else if (isRdf)
                     rdfSeen = true;
