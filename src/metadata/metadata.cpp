@@ -181,6 +181,8 @@ std::optional<int> offsetAt(const QString &text, int from) {
 struct XmpDate {
     QString wallClock;
     std::optional<int> offset;
+    // Written in EXIF's "YYYY:MM:DD hh:mm:ss" form, which can't state an offset.
+    bool exifForm = false;
 };
 
 // XMP's "YYYY-MM-DDThh:mm[:ss[.s+]][Z|+hh:mm|-hh:mm]". Dates without a time
@@ -222,15 +224,50 @@ std::optional<XmpDate> xmpDateTime(const QString &text) {
     return date.offset ? std::optional<XmpDate>(date) : std::nullopt;
 }
 
-// The XMP dates that can describe the capture, most specific first.
+// EXIF's "YYYY:MM:DD hh:mm:ss[.s+]" in an XMP property, as darktable writes exif:DateTimeOriginal.
+// It states no offset.
+std::optional<XmpDate> exifStyleXmpDate(const QString &text) {
+    if (text.size() < 19 || text[10] != ' ')
+        return std::nullopt;
+    XmpDate date;
+    date.exifForm = true;
+    date.wallClock = exifDateTime(text.left(19));
+    if (date.wallClock.isEmpty())
+        return std::nullopt;
+    if (text.size() == 19)
+        return date;
+    if (text[19] != '.' || text.size() < 21 || text.size() > 29 || !digits(text, 20, int(text.size()) - 20))
+        return std::nullopt;
+    date.wallClock += text.mid(19);
+    return date;
+}
+
+// The XMP dates that can describe the capture, most specific first, each in ISO 8601 or EXIF's form.
+// A first date in EXIF's form can't state an offset, so it borrows one from another date naming the
+// same second (as readCaptureTime does for EXIF): darktable keeps a CreateDate other apps wrote
+// beside its own exif:DateTimeOriginal. A date for another second never lends its offset, and an
+// ISO date without one never borrows: it states that the offset is unknown, as Photo Lab writes it.
 std::vector<XmpDate> xmpCaptureDates(const Exiv2::XmpData &xmp) {
     std::vector<XmpDate> dates;
     for (const char *key : {"Xmp.exif.DateTimeOriginal", "Xmp.photoshop.DateCreated", "Xmp.xmp.CreateDate"}) {
         attempt([&] {
-            if (const auto *datum = findXmp(xmp, key))
-                if (const auto date = xmpDateTime(cleanText(datum->toString())))
+            if (const auto *datum = findXmp(xmp, key)) {
+                const QString text = cleanText(datum->toString());
+                auto date = xmpDateTime(text);
+                if (!date)
+                    date = exifStyleXmpDate(text);
+                if (date)
                     dates.push_back(*date);
+            }
         });
+    }
+    if (!dates.empty() && dates.front().exifForm) {
+        for (const auto &date : dates) {
+            if (date.offset && date.wallClock.left(19) == dates.front().wallClock.left(19)) {
+                dates.front().offset = date.offset;
+                break;
+            }
+        }
     }
     return dates;
 }
@@ -387,8 +424,8 @@ const QString &metaNamespace() {
 // - Before and after the document element there are only the XML declaration, processing
 //   instructions such as xpacket, comments, and whitespace. A DTD is refused, so no entity is ever
 //   declared.
-// - The document element is x:xmpmeta (namespace adobe:ns:meta/, any prefix) holding exactly one
-//   rdf:RDF and only whitespace and comments besides, or rdf:RDF itself.
+// - The document element is x:xmpmeta, or the older x:xapmeta (namespace adobe:ns:meta/, any
+//   prefix), holding exactly one rdf:RDF and only whitespace and comments besides, or rdf:RDF itself.
 // - Every element and attribute in the RDF namespace is written with the prefix "rdf".
 // - No processing instruction appears inside the document element.
 // What rdf:RDF holds, and attributes and processing instructions Exiv2 would drop, are checked by
@@ -426,7 +463,9 @@ bool isXmpDocument(const QByteArray &bytes) {
                 if (rootSeen)
                     return false;
                 rootSeen = true;
-                if (xml.namespaceUri() == metaNamespace() && xml.name() == QLatin1String("xmpmeta"))
+                // Adobe apps before XMP's 2002 rename wrote the root as x:xapmeta; Exiv2 reads both.
+                if (xml.namespaceUri() == metaNamespace() &&
+                    (xml.name() == QLatin1String("xmpmeta") || xml.name() == QLatin1String("xapmeta")))
                     metaRoot = true;
                 else if (isRdf)
                     rdfSeen = true;
@@ -1259,6 +1298,10 @@ bool readsBackAs(const Exiv2::XmpData &back, const SidecarFields &fields, const 
             if (!datum || QString::fromStdString(datum->toString()) != plan.capturedAt)
                 return false;
         }
+        // And the reader takes the written time and offset, not another date's.
+        const auto written = xmpDateTime(plan.capturedAt);
+        if (!written || read.capturedAt != written->wallClock || read.utcOffsetMinutes != written->offset)
+            return false;
     }
     return true;
 }
