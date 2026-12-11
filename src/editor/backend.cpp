@@ -299,7 +299,8 @@ namespace {
 // The export choices as QML gives them. The location implies the metadata; the watermark is
 // {text, position, size, opacity}, each missing value taking the default, its text trimmed.
 ExportOptions exportOptions(bool includeMetadata, bool includeLocation, int quality, int longEdge,
-                            const QString &nameTemplate, int sharpening, const QVariantMap &watermark) {
+                            const QString &nameTemplate, int sharpening, const QVariantMap &watermark,
+                            int colorProfile) {
     ExportOptions options;
     options.includeMetadata = includeMetadata || includeLocation;
     options.includeLocation = includeLocation;
@@ -319,6 +320,7 @@ ExportOptions exportOptions(bool includeMetadata, bool includeLocation, int qual
     options.watermark.position = whole("position", defaults.position);
     options.watermark.size = whole("size", defaults.size);
     options.watermark.opacity = whole("opacity", defaults.opacity);
+    options.colorProfile = colorProfile;
     return options;
 }
 
@@ -331,10 +333,10 @@ QVariantMap watermarkMap(const Watermark &watermark) {
 } // namespace
 
 void Backend::exportPhoto(const QUrl &url, bool includeMetadata, bool includeLocation, int quality, int longEdge,
-                          int sharpening, const QVariantMap &watermark) {
+                          int sharpening, const QVariantMap &watermark, int colorProfile) {
     // The URL is the name; the template only suggests one.
     m_edit.exportPhoto(url, exportOptions(includeMetadata, includeLocation, quality, longEdge, defaultNameTemplate,
-                                          sharpening, watermark));
+                                          sharpening, watermark, colorProfile));
 }
 
 namespace {
@@ -346,7 +348,8 @@ bool samePresets(const QList<ExportPreset> &first, const QList<ExportPreset> &se
                                  a.options.quality == b.options.quality && a.options.longEdge == b.options.longEdge &&
                                  a.options.nameTemplate == b.options.nameTemplate &&
                                  a.options.sharpening == b.options.sharpening &&
-                                 a.options.watermark == b.options.watermark;
+                                 a.options.watermark == b.options.watermark &&
+                                 a.options.colorProfile == b.options.colorProfile;
                       });
 }
 } // namespace
@@ -377,7 +380,8 @@ QVariantList Backend::exportPresets() {
                                 {"longEdge", preset.options.longEdge},
                                 {"nameTemplate", preset.options.nameTemplate},
                                 {"sharpening", preset.options.sharpening},
-                                {"watermark", watermarkMap(preset.options.watermark)}});
+                                {"watermark", watermarkMap(preset.options.watermark)},
+                                {"colorProfile", preset.options.colorProfile}});
     }
     return list;
 }
@@ -417,11 +421,12 @@ QString Backend::writeExportPresets(const std::function<QString(QList<ExportPres
 
 QString Backend::saveExportPreset(const QString &name, bool includeMetadata, bool includeLocation, int quality,
                                   int longEdge, const QString &nameTemplate, int sharpening,
-                                  const QVariantMap &watermark) {
+                                  const QVariantMap &watermark, int colorProfile) {
     if (!isValidPresetName(name))
         return QStringLiteral("invalidName");
     const ExportOptions options =
-        exportOptions(includeMetadata, includeLocation, quality, longEdge, nameTemplate, sharpening, watermark);
+        exportOptions(includeMetadata, includeLocation, quality, longEdge, nameTemplate, sharpening, watermark,
+                      colorProfile);
     if (!options.isValid())
         return QStringLiteral("invalid");
     return writeExportPresets([&](QList<ExportPreset> &presets) {
@@ -446,9 +451,11 @@ QString Backend::deleteExportPreset(const QString &name) {
 }
 
 void Backend::exportCurrent(bool includeMetadata, bool includeLocation, int quality, int longEdge,
-                            const QString &nameTemplate, int sharpening, const QVariantMap &watermark) {
+                            const QString &nameTemplate, int sharpening, const QVariantMap &watermark,
+                            int colorProfile) {
     m_edit.exportCurrent(
-        exportOptions(includeMetadata, includeLocation, quality, longEdge, nameTemplate, sharpening, watermark));
+        exportOptions(includeMetadata, includeLocation, quality, longEdge, nameTemplate, sharpening, watermark,
+                      colorProfile));
 }
 
 QString Backend::exportNameExample(const QString &nameTemplate) const {
@@ -480,11 +487,13 @@ QString Backend::batchExportNameExample(const QString &nameTemplate) const {
 }
 
 void Backend::chooseBatchExportFolder(bool includeMetadata, bool includeLocation, int quality, int longEdge,
-                                      const QString &nameTemplate, int sharpening, const QVariantMap &watermark) {
+                                      const QString &nameTemplate, int sharpening, const QVariantMap &watermark,
+                            int colorProfile) {
     if (!m_picker || m_catalog.busy())
         return;
     const ExportOptions options =
-        exportOptions(includeMetadata, includeLocation, quality, longEdge, nameTemplate, sharpening, watermark);
+        exportOptions(includeMetadata, includeLocation, quality, longEdge, nameTemplate, sharpening, watermark,
+                      colorProfile);
     m_batchRows = shownPhotoRows();
     if (!options.isValid() || m_batchRows.isEmpty()) {
         m_batchRows.clear();

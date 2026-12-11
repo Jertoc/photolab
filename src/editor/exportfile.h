@@ -32,11 +32,14 @@ struct ExportOptions {
     int sharpening = 0;
     // A text watermark, drawn after the sharpening; none without text.
     Watermark watermark;
+    // The color profile written (ExportProfile, 0 sRGB, 1 Display P3, 2 Adobe RGB), converted to last.
+    int colorProfile = 0;
 
     bool isValid() const {
         return quality >= minimumQuality && quality <= maximumQuality && longEdge >= 0 &&
                longEdge <= maximumLongEdge && isValidNameTemplate(nameTemplate) && sharpening >= 0 &&
-               sharpening <= maximumOutputSharpening && watermark.isValid();
+               sharpening <= maximumOutputSharpening && watermark.isValid() && colorProfile >= 0 &&
+               colorProfile <= maximumExportProfile;
     }
 };
 

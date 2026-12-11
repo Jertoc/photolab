@@ -39,8 +39,10 @@ ExportResult writeExport(const QImage &rendered, const QString &path, bool repla
     if (written)
         *written = image.size();
     if (!metadata)
-        return writePhoto(image, path, replace, options.quality) ? ExportResult::Written : ExportResult::WriteFailed;
-    const QByteArray encoded = encodePhotoBytes(image, path, options.quality);
+        return writePhoto(image, path, replace, options.quality, ExportProfile(options.colorProfile))
+                   ? ExportResult::Written
+                   : ExportResult::WriteFailed;
+    const QByteArray encoded = encodePhotoBytes(image, path, options.quality, ExportProfile(options.colorProfile));
     if (encoded.isEmpty())
         return ExportResult::WriteFailed;
     const EmbedResult embedded = embedMetadata(encoded, *metadata);
