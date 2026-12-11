@@ -110,6 +110,35 @@ struct SidecarMerge {
 // what was intended, and the fields read back as fields.
 SidecarMerge mergeSidecar(const QByteArray &existing, const SidecarFields &fields);
 
+// The metadata an export embeds in its JPEG or PNG.
+struct ExportMetadata {
+    QString title, caption, creator, copyright;
+    QStringList keywords;
+    // The capture time, "YYYY-MM-DDThh:mm:ss" with optional fractional seconds and an optional "Z"
+    // or "+hh:mm" offset. Empty writes no date.
+    QString capturedAt;
+    // The offset when capturedAt states none; unset writes none.
+    std::optional<int> utcOffsetMinutes;
+    // Decimal degrees. Written only as a pair, and only when the user asked to include the location.
+    std::optional<double> gpsLatitude, gpsLongitude;
+};
+
+struct EmbedResult {
+    // False when Exiv2 couldn't write the metadata or the result didn't read back; error then says why.
+    bool ok = false;
+    QString error;
+    QByteArray bytes;
+};
+
+// Embeds metadata into an encoded JPEG or PNG in memory and returns the new file's bytes. Never
+// throws and is safe on any thread; touches no file and leaves the image data alone.
+// - XMP: dc:title, dc:description, and dc:rights (x-default), dc:creator (split on "; "), dc:subject,
+//   and the capture time as exif:DateTimeOriginal and photoshop:DateCreated.
+// - EXIF: Orientation 1, since an export's pixels are already rotated; DateTimeOriginal with
+//   SubSecTimeOriginal and OffsetTimeOriginal; and the GPS position when it is given.
+// No IPTC is written. Empty fields are left out. The result is read again, and must hold the values.
+EmbedResult embedMetadata(const QByteArray &encoded, const ExportMetadata &metadata);
+
 // The rule the catalog compares keywords by (keywordKey in the editor): trimmed, case folded, and in
 // Unicode form C. Repeated here because the metadata module doesn't depend on the editor; a test
 // keeps the two in step.

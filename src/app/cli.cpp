@@ -1,6 +1,9 @@
 #include "cli.h"
 #include "buildinfo.h"
 #include "editor/catalog.h"
+#include "editor/exportfile.h"
+#include "editor/metadatacontroller.h"
+#include "editor/sidecarimport.h"
 #include "imaging/develop.h"
 #include "imaging/photo_io.h"
 #include "metadata/metadata.h"
@@ -31,7 +34,7 @@ QString exportUsage() {
     add(AdjustmentGroup::Develop);
     options << "[--rotate DEGREES]" << "[--crop X,Y,WIDTH,HEIGHT]";
     add(AdjustmentGroup::Effects);
-    options << "[--overwrite]" << "[--json]";
+    options << "[--include-metadata]" << "[--include-location]" << "[--overwrite]" << "[--json]";
 
     QString usage, line = "photolab export INPUT OUTPUT";
     for (const auto &option : options) {
@@ -59,6 +62,9 @@ Rotation is 0, 90, 180, or 270 degrees.
 Crop uses zero-based pixel coordinates after rotation.
 Check reports the photo's capture metadata; it includes the GPS location only
 with --include-location.
+Export writes no metadata unless asked. --include-metadata embeds the title,
+caption, creator, copyright, and keywords from INPUT's XMP sidecar and the
+capture time; --include-location adds the GPS location and implies it.
 )");
     return text;
 }
@@ -180,7 +186,7 @@ bool isCommand(const QString &arg) {
 bool isCommandLine(const QStringList &args) {
     // Global flags may come before the command, so they do not decide between the CLI and the GUI.
     for (const auto &arg : args) {
-        if (arg != "--json" && arg != "--overwrite" && arg != "--include-location")
+        if (arg != "--json" && arg != "--overwrite" && arg != "--include-location" && arg != "--include-metadata")
             return isCommand(arg);
     }
     return false;
@@ -190,13 +196,16 @@ int runCommand(QStringList args) {
     const bool json = args.removeAll("--json") > 0;
     const bool overwrite = args.removeAll("--overwrite") > 0;
     const bool includeLocation = args.removeAll("--include-location") > 0;
+    const bool includeMetadata = args.removeAll("--include-metadata") > 0;
     if (args.isEmpty())
         return fail("Invalid arguments. See photolab --help.", json);
     const QString command = args.takeFirst();
     if (overwrite && command != "export")
         return fail("--overwrite only applies to export.", json);
-    if (includeLocation && command != "check")
-        return fail("--include-location only applies to check.", json);
+    if (includeLocation && command != "check" && command != "export")
+        return fail("--include-location only applies to check and export.", json);
+    if (includeMetadata && command != "export")
+        return fail("--include-metadata only applies to export.", json);
     if (command == "--help" || command == "-h") {
         report({{"help", help()}}, help().trimmed(), json);
         return 0;
@@ -286,13 +295,27 @@ int runCommand(QStringList args) {
     if (!edits.crop.isEmpty() && !bounds.contains(edits.crop))
         return fail("Crop exceeds the photo bounds.", json);
     const QImage result = exporting ? developPhoto(source, edits) : source;
-    if (exporting && !writePhoto(result, output, overwrite)) {
-        const QFileInfo destination(output);
-        if (!overwrite && (destination.exists() || destination.isSymLink()))
-            return fail("The destination already exists. Choose a new filename or pass --overwrite.", json);
-        return fail("Export failed. Choose a writable JPEG or PNG destination.", json);
-    }
     if (exporting) {
+        // Without the flags the output is exactly what export always wrote.
+        std::optional<ExportMetadata> metadata;
+        if (includeMetadata || includeLocation) {
+            // What an import of INPUT would record: its sidecar's fields, found and read as import
+            // does, and its capture time (a differing sidecar date, else the file's own).
+            const SourceMetadataRecord record = readSourceRecord(input);
+            const SidecarImport sidecar = SidecarFinder().read(input, record.capturedAt, false);
+            metadata = exportMetadataFor(sidecar.state == SidecarImport::Read ? sidecar.metadata : PhotoMetadata{},
+                                         record, includeLocation);
+        }
+        const ExportResult written = writeExport(result, output, overwrite, metadata);
+        if (written == ExportResult::MetadataFailed)
+            return fail("Export failed: the metadata could not be added. Export again without --include-metadata.",
+                        json);
+        if (written != ExportResult::Written) {
+            const QFileInfo destination(output);
+            if (!overwrite && (destination.exists() || destination.isSymLink()))
+                return fail("The destination already exists. Choose a new filename or pass --overwrite.", json);
+            return fail("Export failed. Choose a writable JPEG or PNG destination.", json);
+        }
         report({{"path", output}, {"width", result.width()}, {"height", result.height()}},
                QString("%1 × %2").arg(result.width()).arg(result.height()), json);
         return 0;

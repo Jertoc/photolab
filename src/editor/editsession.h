@@ -8,6 +8,8 @@
 #include <QUrl>
 #include <QVariantList>
 
+#include "exportfile.h"
+
 class CatalogSession;
 class FilePicker;
 class OfflineOriginals;
@@ -69,8 +71,10 @@ public:
     void rotate(bool clockwise);
     void applyCrop(const QRectF &rect);
 
-    void exportPhoto(const QUrl &url);
-    void exportCurrent();
+    // Exports the selected photo to url, embedding its metadata as options ask.
+    void exportPhoto(const QUrl &url, const ExportOptions &options = {});
+    // Asks the picker for a destination, then exports with options.
+    void exportCurrent(const ExportOptions &options = {});
     // The picker's answer to exportCurrent; refused with status 6 if the selection changed since.
     void exportSelected(const QUrl &url);
 
@@ -109,5 +113,6 @@ private:
     QVariantList m_histogram;
     int m_revision = 0;
     int m_exportSelection = -1;
+    ExportOptions m_exportOptions;
     int m_activeControl = -1;
 };

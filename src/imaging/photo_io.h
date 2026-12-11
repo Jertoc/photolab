@@ -11,6 +11,12 @@ const QStringList &rawPhotoExtensions();
 QImage readPhoto(const QString &path);
 // With replace false, the write fails rather than replace an existing file or symlink, even one created during the write.
 bool writePhoto(const QImage &image, const QString &path, bool replace = true);
+// The bytes writePhoto would write for image at path (JPEG or PNG by path's suffix), in memory, so
+// they can change before writePhotoBytes writes them. Empty when the image or suffix can't be encoded.
+QByteArray encodePhotoBytes(const QImage &image, const QString &path);
+// Writes already encoded bytes to path with writePhoto's protections: an atomic replace, or with
+// replace false a publish that never replaces an existing file or symlink.
+bool writePhotoBytes(const QByteArray &bytes, const QString &path, bool replace = true);
 bool sameFile(const QString &first, const QString &second);
 // The mode open(O_CREAT, 0666) would give a new file under the process umask. Thread-safe: it reads
 // the umask from /proc instead of changing it.

@@ -5,6 +5,7 @@
 
 #include <QByteArray>
 #include <QList>
+#include <QMap>
 #include <QString>
 
 namespace photolab_test {
@@ -23,6 +24,10 @@ struct MetadataValue {
 // Writes a small JPEG or PNG (by path's suffix) and stamps it with values.
 // Returns an empty string on success, otherwise what went wrong.
 QString writeStampedPhoto(const QString &path, const QList<MetadataValue> &values);
+
+// Every EXIF, IPTC, and XMP value Exiv2 reads from the photo at path, by key ("Exif.Image.Orientation",
+// "Xmp.dc.title"), in Exiv2's text form, plus "comment" for a JPEG comment. On failure, only "error".
+QMap<QString, QString> embeddedMetadata(const QString &path);
 
 // Encodes values (all "Xmp." keys) as an XMP packet with Exiv2's XmpParser::encode and writes
 // it to path, as a sidecar. Repeating an array key such as "Xmp.dc.subject" adds an item, and a
@@ -44,7 +49,8 @@ QList<UnmergeableSidecar> unmergeableSidecars();
 
 // Sidecars as real apps write them, which must read and merge: Lightroom with masks and a Look,
 // darktable with its history, digiKam with face regions, Capture One or Bridge with several
-// descriptions, and Exiv2's own encoding. Each holds the keyword "Sea".
+// descriptions, Photo Mechanic with the legacy adobe-xap-filters instruction, and Exiv2's own
+// encoding. Each holds the keyword "Sea".
 QList<QByteArray> realisticSidecars();
 
 // A sidecar that binds the crs and photoshop prefixes to other URIs, which once leaked into the next

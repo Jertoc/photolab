@@ -50,6 +50,28 @@ QString writeStampedPhoto(const QString &path, const QList<MetadataValue> &value
     return {};
 }
 
+QMap<QString, QString> embeddedMetadata(const QString &path) {
+    QMap<QString, QString> values;
+    try {
+        ensureExiv2Initialized();
+        auto image = Exiv2::ImageFactory::open(std::string(QFile::encodeName(path).constData()));
+        if (!image)
+            return {{"error", "Exiv2 could not open " + path}};
+        image->readMetadata();
+        for (const auto &datum : image->exifData())
+            values.insert(QString::fromStdString(datum.key()), QString::fromStdString(datum.toString()));
+        for (const auto &datum : image->iptcData())
+            values.insert(QString::fromStdString(datum.key()), QString::fromStdString(datum.toString()));
+        for (const auto &datum : image->xmpData())
+            values.insert(QString::fromStdString(datum.key()), QString::fromStdString(datum.toString()));
+        if (!image->comment().empty())
+            values.insert("comment", QString::fromStdString(image->comment()));
+    } catch (const std::exception &error) {
+        return {{"error", QString::fromLocal8Bit(error.what())}};
+    }
+    return values;
+}
+
 QString writeSidecar(const QString &path, const QList<MetadataValue> &values) {
     try {
         ensureExiv2Initialized();

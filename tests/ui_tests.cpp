@@ -307,6 +307,78 @@ private slots:
 
     }
 
+    void exportAsksWhatToEmbedFromTheKeyboard() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        Translator translator(dir.filePath("language"));
+        Theme theme(dir.path());
+        Backend backend;
+        CatalogTestPicker picker;
+        backend.setPicker(&picker);
+        QQmlApplicationEngine engine;
+        engine.addImageProvider("photos", new PhotoProvider(backend));
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        const auto photo = dir.filePath("photo.png");
+        QImage image(32, 20, QImage::Format_RGB32);
+        image.fill(Qt::green);
+        QVERIFY(image.save(photo));
+        backend.openCatalog(dir.filePath("catalog.sqlite3"), {QUrl::fromLocalFile(photo)});
+        QTRY_VERIFY(backend.sourceReady() && !backend.busy());
+
+        auto *dialog = window->findChild<QObject *>("exportOptionsDialog");
+        QVERIFY(dialog);
+        auto *metadata = window->findChild<QQuickItem *>("exportIncludeMetadata");
+        auto *location = window->findChild<QQuickItem *>("exportIncludeLocation");
+        QVERIFY(metadata && location);
+        QCOMPARE(metadata->property("text").toString(), QString("Include metadata"));
+        QCOMPARE(location->property("text").toString(), QString("Include location"));
+
+        // Ctrl+S asks first, with the metadata on, the location off, and the focus on the first box.
+        QTest::keyClick(window, Qt::Key_S, Qt::ControlModifier);
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        QCOMPARE(picker.exportRequests, 0);
+        QVERIFY(metadata->property("checked").toBool());
+        QVERIFY(!location->property("checked").toBool());
+        QTRY_VERIFY(metadata->hasActiveFocus());
+        // Space turns the metadata off, which turns the location off too; Escape asks nothing.
+        QTest::keyClick(window, Qt::Key_Space);
+        QVERIFY(!metadata->property("checked").toBool());
+        QVERIFY(!location->property("enabled").toBool());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!dialog->property("visible").toBool());
+        QCOMPARE(picker.exportRequests, 0);
+
+        // Each export starts from the defaults. Down reaches the location, Space checks it, and
+        // Return opens the file chooser.
+        QTest::keyClick(window, Qt::Key_S, Qt::ControlModifier);
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        QVERIFY(metadata->property("checked").toBool());
+        QTRY_VERIFY(metadata->hasActiveFocus());
+        QTest::keyClick(window, Qt::Key_Down);
+        QTRY_VERIFY(location->hasActiveFocus());
+        QTest::keyClick(window, Qt::Key_Space);
+        QVERIFY(location->property("checked").toBool());
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY(!dialog->property("visible").toBool());
+        QCOMPARE(picker.exportRequests, 1);
+        const QString out = dir.filePath("export.jpg");
+        emit picker.exportSelected(QUrl::fromLocalFile(out));
+        QTRY_VERIFY(QFileInfo::exists(out) && !backend.busy());
+        QFile exported(out);
+        QVERIFY(exported.open(QIODevice::ReadOnly));
+        // The photo has no fields or location to embed, but the orientation is written.
+        QVERIFY(exported.readAll().contains(QByteArray("Exif\0\0", 6)));
+    }
+
     void libraryCreatesAndBrowsesAlbums() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
