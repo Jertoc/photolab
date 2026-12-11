@@ -134,7 +134,7 @@ ApplicationWindow {
     }
 
     function importPhotos() { backend.openPicker() }
-    function exportPhoto() { backend.exportCurrent() }
+    function exportPhoto() { exportDialog.start() }
     function rotatePhoto(clockwise) {
         win.original = false
         backend.rotate(clockwise)
@@ -331,6 +331,8 @@ ApplicationWindow {
             backend.chooseImportDestination()
         }
     }
+
+    ExportDialog { id: exportDialog }
 
     RestoreCatalogDialog {
         id: restoreDialog

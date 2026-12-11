@@ -3292,6 +3292,143 @@ private slots:
         QCOMPARE(f.take(), (QStringList{"status 4", "changed"}));
         QVERIFY(QFileInfo::exists(out));
     }
+
+    void exportNeverCarriesTheSourcesMetadata() {
+        // Text chunks, a comment, EXIF, and XMP (a location, a city, an orientation) in the source are
+        // never in an export, with the metadata on or off; with the location, only Photo Lab's GPS.
+        for (const QString sourceSuffix : {"png", "jpg"}) {
+            EditFixture f;
+            const QString path = f.dir.filePath("private." + sourceSuffix);
+            QCOMPARE(writePrivatePhoto(path), QString());
+            QVERIFY(f.open({QFileInfo(path).canonicalFilePath()}));
+            QVERIFY(f.show(0) && f.originals.sourceReady());
+            QTRY_VERIFY(!f.session.saving());
+            const auto before = folderSnapshot(f.dir.path()).value("private." + sourceSuffix);
+            PhotoMetadata edited;
+            edited.title = "Harbour";
+            f.library.photo(0).metadata = edited;
+            f.library.photo(0).source = cameraRecord("Canon");
+            f.take();
+            const QSet<QString> fields{"Exif.Image.Orientation", "Xmp.dc.title", "Exif.Photo.DateTimeOriginal",
+                                       "Xmp.exif.DateTimeOriginal", "Xmp.photoshop.DateCreated"};
+            const QSet<QString> gps{"Exif.Image.GPSTag", "Exif.GPSInfo.GPSVersionID", "Exif.GPSInfo.GPSLatitudeRef",
+                                    "Exif.GPSInfo.GPSLatitude", "Exif.GPSInfo.GPSLongitudeRef",
+                                    "Exif.GPSInfo.GPSLongitude"};
+            for (const QString suffix : {"png", "jpg"}) {
+                const struct {
+                    QString name;
+                    ExportOptions options;
+                    QSet<QString> written;
+                } cases[] = {{"on", {}, fields}, {"located", {true, true}, fields | gps}, {"off", {false, false}, {}}};
+                for (const auto &c : cases) {
+                    const QString out = f.dir.filePath(c.name + "." + suffix);
+                    f.edit.exportPhoto(QUrl::fromLocalFile(out), c.options);
+                    QTRY_VERIFY(!f.session.busy());
+                    QCOMPARE(f.take(), (QStringList{"status 4", "changed"}));
+                    const QStringList leaks = leakedMetadata(out, c.written);
+                    QVERIFY2(leaks.isEmpty(), qPrintable(sourceSuffix + " to " + out + ": " + leaks.join("; ")));
+                    const auto values = embeddedMetadata(out);
+                    for (const auto &key : c.written)
+                        QVERIFY2(values.contains(key), qPrintable(out + ": " + key));
+                }
+                // Only Photo Lab's GPS: the cached position, never the source's XMP one.
+                const auto located = readSourceMetadata(f.dir.filePath("located." + suffix));
+                QVERIFY(located.gpsLatitude && std::abs(*located.gpsLatitude - 55.676098) < 1e-6);
+            }
+            QCOMPARE(folderSnapshot(f.dir.path()).value("private." + sourceSuffix), before);
+        }
+    }
+
+    void exportEmbedsMetadataOnlyAsAsked() {
+        EditFixture f;
+        QVERIFY(f.start({Qt::cyan, Qt::red}));
+        const QString original = f.photo().path;
+        const auto before = folderSnapshot(QFileInfo(original).absolutePath()).value(QFileInfo(original).fileName());
+        PhotoMetadata edited;
+        edited.title = "Harbour";
+        edited.caption = "Boats at dawn";
+        edited.creator = "Ann Example";
+        edited.copyright = "© 2024 Ann Example";
+        edited.keywords = {"Quay", "Sea"};
+        f.library.photo(0).metadata = edited;
+        f.library.photo(0).source = cameraRecord("Canon");
+        // The pixels are rotated, so the export's orientation is 1 whatever the original's.
+        f.edit.rotate(true);
+        QTRY_VERIFY(!f.session.saving());
+        f.take();
+        const auto exportTo = [&](const QString &name, const ExportOptions &options) {
+            const QString out = f.dir.filePath(name);
+            f.edit.exportPhoto(QUrl::fromLocalFile(out), options);
+            if (!QTest::qWaitFor([&] { return !f.session.busy(); }))
+                return QString();
+            return f.take() == QStringList{"status 4", "changed"} ? out : QString();
+        };
+
+        // The default: the fields and the capture time, without the location.
+        const QString plain = exportTo("default.jpg", {});
+        QVERIFY(!plain.isEmpty());
+        QCOMPARE(QImage(plain).size(), QSize(24, 40));
+        auto values = embeddedMetadata(plain);
+        QCOMPARE(values.value("Exif.Image.Orientation"), QString("1"));
+        QCOMPARE(values.value("Xmp.dc.title"), QString("lang=\"x-default\" Harbour"));
+        QCOMPARE(values.value("Xmp.dc.description"), QString("lang=\"x-default\" Boats at dawn"));
+        QCOMPARE(values.value("Xmp.dc.creator"), QString("Ann Example"));
+        QCOMPARE(values.value("Xmp.dc.rights"), QString("lang=\"x-default\" © 2024 Ann Example"));
+        QCOMPARE(values.value("Xmp.dc.subject"), QString("Quay, Sea"));
+        QCOMPARE(values.value("Exif.Photo.DateTimeOriginal"), QString("2024:06:15 14:30:45"));
+        for (const auto &key : values.keys())
+            QVERIFY2(!key.startsWith("Exif.GPSInfo"), qPrintable(key));
+
+        // The location only when asked, as a PNG too.
+        const QString located = exportTo("located.png", {true, true});
+        QVERIFY(!located.isEmpty());
+        const auto source = readSourceMetadata(located);
+        QVERIFY(source.gpsLatitude && std::abs(*source.gpsLatitude - 55.676098) < 1e-6);
+        QVERIFY(source.gpsLongitude && std::abs(*source.gpsLongitude - 12.568337) < 1e-6);
+        QCOMPARE(embeddedMetadata(located).value("Xmp.dc.title"), QString("lang=\"x-default\" Harbour"));
+
+        // An override replaces the file's capture time.
+        f.library.photo(0).metadata.captureOverride = "2023-01-02T03:04:05+01:00";
+        const QString overridden = exportTo("override.jpg", {});
+        QVERIFY(!overridden.isEmpty());
+        values = embeddedMetadata(overridden);
+        QCOMPARE(values.value("Exif.Photo.DateTimeOriginal"), QString("2023:01:02 03:04:05"));
+        QCOMPARE(values.value("Exif.Photo.OffsetTimeOriginal"), QString("+01:00"));
+
+        // Without metadata, from a source with no metadata of its own, the file is byte for byte what
+        // export wrote before.
+        for (const QString suffix : {"jpg", "png"}) {
+            const QString bare = exportTo("bare." + suffix, {false, false});
+            QVERIFY(!bare.isEmpty());
+            const QString reference = f.dir.filePath("reference." + suffix);
+            QVERIFY(writePhoto(developPhoto(readPhoto(original), f.photo().edits()), reference));
+            QFile a(bare), b(reference);
+            QVERIFY(a.open(QIODevice::ReadOnly) && b.open(QIODevice::ReadOnly));
+            QCOMPARE(a.readAll(), b.readAll());
+            values = embeddedMetadata(bare);
+            for (const auto &key : values.keys())
+                QVERIFY2(!key.startsWith("Exif.") && !key.startsWith("Xmp.") && !key.startsWith("Iptc."),
+                         qPrintable(key));
+        }
+
+        // A photo whose source metadata isn't cached yet reads it from the original.
+        f.library.photo(0).metadata.captureOverride.clear();
+        f.library.photo(0).source.reset();
+        {
+            SourceReader reader([](const QString &) {
+                auto record = cameraRecord("Nikon");
+                record.capturedAt = "2022-02-02T02:02:02";
+                return record;
+            });
+            const QString uncached = exportTo("uncached.jpg", {});
+            QVERIFY(!uncached.isEmpty());
+            QCOMPARE(*reader.reads, 1);
+            QCOMPARE(embeddedMetadata(uncached).value("Exif.Photo.DateTimeOriginal"), QString("2022:02:02 02:02:02"));
+        }
+
+        // The original is never written.
+        QCOMPARE(folderSnapshot(QFileInfo(original).absolutePath()).value(QFileInfo(original).fileName()), before);
+    }
 };
 
 QTEST_MAIN(EditorTests)

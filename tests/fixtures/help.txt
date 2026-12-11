@@ -4,7 +4,8 @@ photolab check INPUT [--include-location] [--json]
 photolab export INPUT OUTPUT [--exposure EV] [--contrast N] [--highlights N]
     [--shadows N] [--saturation N] [--warmth N] [--rotate DEGREES]
     [--crop X,Y,WIDTH,HEIGHT] [--texture N] [--clarity N] [--dehaze N]
-    [--vignette N] [--grain N] [--glow N] [--overwrite] [--json]
+    [--vignette N] [--grain N] [--glow N] [--include-metadata]
+    [--include-location] [--overwrite] [--json]
 photolab skill install [--json]
 photolab catalog-version [--json]
 photolab --version [--json]
@@ -16,3 +17,6 @@ Rotation is 0, 90, 180, or 270 degrees.
 Crop uses zero-based pixel coordinates after rotation.
 Check reports the photo's capture metadata; it includes the GPS location only
 with --include-location.
+Export never copies INPUT's own metadata. --include-metadata embeds the title,
+caption, creator, copyright, and keywords from INPUT's XMP sidecar and the
+capture time; --include-location adds the GPS location and implies it.

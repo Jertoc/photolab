@@ -247,5 +247,11 @@
   "Not written: the sidecar holds content Photo Lab can't keep safely.": "Ikke skrevet: sidecar-filen indeholder indhold, som Photo Lab ikke kan bevare sikkert.",
   "Not written: the sidecar is larger than 8 MiB.": "Ikke skrevet: sidecar-filen er større end 8 MiB.",
   "The sidecar couldn't be written.": "Sidecar-filen kunne ikke skrives.",
-  "Not written: the sidecar is read-only.": "Ikke skrevet: sidecar-filen er skrivebeskyttet."
+  "Not written: the sidecar is read-only.": "Ikke skrevet: sidecar-filen er skrivebeskyttet.",
+  "Choose destination": "Vælg destination",
+  "Include metadata": "Medtag metadata",
+  "Title, caption, creator, copyright, keywords, and capture time": "Titel, billedtekst, ophavsperson, ophavsret, nøgleord og optagelsestidspunkt",
+  "Include location": "Medtag placering",
+  "The GPS position where the photo was taken": "GPS-positionen, hvor billedet blev taget",
+  "Export failed: the metadata couldn't be added. Export again without metadata.": "Eksporten mislykkedes: metadata kunne ikke tilføjes. Eksportér igen uden metadata."
 }

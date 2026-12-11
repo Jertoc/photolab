@@ -9,10 +9,12 @@
 #include <memory>
 
 #include "catalogsession.h"
+#include "exportfile.h"
 #include "filepicker.h"
 #include "imaging/develop.h"
 #include "imaging/photo_io.h"
 #include "importcopy.h"
+#include "metadatacontroller.h"
 #include "offlineoriginals.h"
 #include "offlinepreview.h"
 #include "originalcheck.h"
@@ -348,7 +350,7 @@ void EditSession::applyCrop(const QRectF &rect) {
     push(edits);
 }
 
-void EditSession::exportPhoto(const QUrl &url) {
+void EditSession::exportPhoto(const QUrl &url, const ExportOptions &options) {
     if (m_catalog.busy() || !m_originals.sourceReady() || !url.isLocalFile())
         return;
     const QString path = url.toLocalFile();
@@ -362,40 +364,54 @@ void EditSession::exportPhoto(const QUrl &url) {
     const int index = m_library.selected();
     const QString source = m_library.photo(index).path;
     const Adjustments edits = m_library.photo(index).edits();
-    auto *watcher = new QFutureWatcher<bool>(this);
+    // The metadata as it is now, so an edit made during the export doesn't change what it embeds.
+    std::optional<PhotoMetadata> metadata;
+    if (options.includeMetadata || options.includeLocation)
+        metadata = m_library.photo(index).metadata;
+    auto *watcher = new QFutureWatcher<ExportResult>(this);
     auto lock = std::make_shared<QEventLoopLocker>();
     connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, lock, index, edits] {
-        const bool success = watcher->result();
+        const ExportResult result = watcher->result();
         watcher->deleteLater();
-        if (success)
+        if (result == ExportResult::Written)
             m_library.photo(index).exported = edits;
-        emit statusChanged(success ? 4 : 5);
+        emit statusChanged(result == ExportResult::Written ? 4 : result == ExportResult::MetadataFailed ? 14 : 5);
         m_catalog.setBusy(false);
         emit changed();
     });
-    watcher->setFuture(QtConcurrent::run([source, path, edits, expectedSize = m_library.photo(index).size,
-                                         id = m_library.photo(index).id, catalog = m_catalog.path()] {
+    watcher->setFuture(QtConcurrent::run([source, path, edits, metadata, location = options.includeLocation,
+                                         cached = m_library.photo(index).source,
+                                         expectedSize = m_library.photo(index).size, id = m_library.photo(index).id,
+                                         catalog = m_catalog.path()] {
         QFileInfo sourceInfo(source);
         sourceInfo.stat();
         if (!sourceMatches(catalog, id, readOfflinePreview(catalog, id), sourceInfo))
-            return false;
+            return ExportResult::WriteFailed;
         const QImage image = readPhoto(source);
         if (image.size() != expectedSize || !sameFileVersion(sourceInfo, QFileInfo(source)))
-            return false;
-        return writePhoto(developPhoto(image, edits), path);
+            return ExportResult::WriteFailed;
+        std::optional<ExportMetadata> embedded;
+        if (metadata) {
+            // A photo cataloged before its source metadata was cached reads it from the original,
+            // which was just checked.
+            const auto record = cached ? cached : std::optional<SourceMetadataRecord>(readSourceRecord(source));
+            embedded = exportMetadataFor(*metadata, record, location);
+        }
+        return writeExport(developPhoto(image, edits), path, true, embedded);
     }));
 }
 
-void EditSession::exportCurrent() {
+void EditSession::exportCurrent(const ExportOptions &options) {
     if (m_picker && !m_catalog.busy() && m_originals.sourceReady()) {
         m_exportSelection = m_library.selected();
+        m_exportOptions = options;
         m_picker->exportPhoto(suggestedExport());
     }
 }
 
 void EditSession::exportSelected(const QUrl &url) {
     if (m_library.selected() == m_exportSelection)
-        exportPhoto(url);
+        exportPhoto(url, m_exportOptions);
     else
         emit statusChanged(6);
 }

@@ -41,7 +41,8 @@ RowLayout {
             qsTr("Original relinked."),
             qsTr("A filename prefix cannot contain path separators."),
             qsTr("Choose a readable source folder."),
-            qsTr("Using the changed file as the original.")
+            qsTr("Using the changed file as the original."),
+            qsTr("Export failed: the metadata couldn't be added. Export again without metadata.")
         ][messages.statusCode]
         readonly property string copyStatus: messages.copiedPhotos < 0 ? ""
             : messages.copyCancelled ? qsTr("Copy import cancelled. Photos added (%1).").arg(messages.copiedPhotos)
