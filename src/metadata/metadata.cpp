@@ -181,6 +181,8 @@ std::optional<int> offsetAt(const QString &text, int from) {
 struct XmpDate {
     QString wallClock;
     std::optional<int> offset;
+    // Written in EXIF's "YYYY:MM:DD hh:mm:ss" form, which can't state an offset.
+    bool exifForm = false;
 };
 
 // XMP's "YYYY-MM-DDThh:mm[:ss[.s+]][Z|+hh:mm|-hh:mm]". Dates without a time
@@ -228,6 +230,7 @@ std::optional<XmpDate> exifStyleXmpDate(const QString &text) {
     if (text.size() < 19 || text[10] != ' ')
         return std::nullopt;
     XmpDate date;
+    date.exifForm = true;
     date.wallClock = exifDateTime(text.left(19));
     if (date.wallClock.isEmpty())
         return std::nullopt;
@@ -240,10 +243,10 @@ std::optional<XmpDate> exifStyleXmpDate(const QString &text) {
 }
 
 // The XMP dates that can describe the capture, most specific first, each in ISO 8601 or EXIF's form.
-// A date in EXIF's form states no offset, so when the first date has none it borrows one from
-// another date naming the same second (as readCaptureTime does for EXIF): darktable keeps a
-// CreateDate other apps wrote beside its own exif:DateTimeOriginal. A date for another second
-// never lends its offset, and never wins over the first.
+// A first date in EXIF's form can't state an offset, so it borrows one from another date naming the
+// same second (as readCaptureTime does for EXIF): darktable keeps a CreateDate other apps wrote
+// beside its own exif:DateTimeOriginal. A date for another second never lends its offset, and an
+// ISO date without one never borrows: it states that the offset is unknown, as Photo Lab writes it.
 std::vector<XmpDate> xmpCaptureDates(const Exiv2::XmpData &xmp) {
     std::vector<XmpDate> dates;
     for (const char *key : {"Xmp.exif.DateTimeOriginal", "Xmp.photoshop.DateCreated", "Xmp.xmp.CreateDate"}) {
@@ -258,7 +261,7 @@ std::vector<XmpDate> xmpCaptureDates(const Exiv2::XmpData &xmp) {
             }
         });
     }
-    if (!dates.empty() && !dates.front().offset) {
+    if (!dates.empty() && dates.front().exifForm) {
         for (const auto &date : dates) {
             if (date.offset && date.wallClock.left(19) == dates.front().wallClock.left(19)) {
                 dates.front().offset = date.offset;
@@ -1295,6 +1298,10 @@ bool readsBackAs(const Exiv2::XmpData &back, const SidecarFields &fields, const 
             if (!datum || QString::fromStdString(datum->toString()) != plan.capturedAt)
                 return false;
         }
+        // And the reader takes the written time and offset, not another date's.
+        const auto written = xmpDateTime(plan.capturedAt);
+        if (!written || read.capturedAt != written->wallClock || read.utcOffsetMinutes != written->offset)
+            return false;
     }
     return true;
 }

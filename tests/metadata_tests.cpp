@@ -487,6 +487,33 @@ private slots:
         auto ranked = readSidecar(path);
         QCOMPARE(ranked.capturedAt, QString("2023-05-01T12:34:56"));
         QCOMPARE(text(ranked.utcOffsetMinutes), QString("120"));
+        // An ISO date without an offset never borrows one.
+        QCOMPARE(writeSidecar(path, {{"Xmp.exif.DateTimeOriginal", "2023-05-01T12:34:56"},
+                                     {"Xmp.xmp.CreateDate", "2023-05-01T12:34:56+02:00"}}),
+                 QString());
+        ranked = readSidecar(path);
+        QCOMPARE(ranked.capturedAt, QString("2023-05-01T12:34:56"));
+        QCOMPARE(text(ranked.utcOffsetMinutes), QString("unset"));
+        // Writing a time without an offset over darktable's date and a same-second CreateDate with
+        // one: the file then reads back without an offset, as written.
+        for (const QString first : {"2023:05:01 12:34:56", "2023-05-01T12:00:00"}) {
+            QCOMPARE(writeSidecar(path, {{"Xmp.exif.DateTimeOriginal", first},
+                                         {"Xmp.xmp.CreateDate", "2023-05-01T12:34:56+02:00"}}),
+                     QString());
+            QFile lender(path);
+            QVERIFY(lender.open(QIODevice::ReadOnly));
+            SidecarFields unknownOffset;
+            unknownOffset.capturedAt = "2023-05-01T12:34:56";
+            const auto cleared = mergeSidecar(lender.readAll(), unknownOffset);
+            lender.close();
+            QVERIFY2(cleared.ok, qPrintable(first + ": " + cleared.error));
+            QVERIFY(lender.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            lender.write(cleared.bytes);
+            lender.close();
+            ranked = readSidecar(path);
+            QCOMPARE(ranked.capturedAt, QString("2023-05-01T12:34:56"));
+            QCOMPARE(text(ranked.utcOffsetMinutes), QString("unset"));
+        }
         // A stale ISO date for another second neither wins nor lends its offset, and a merge of
         // that date rewrites darktable's.
         const QByteArray corrected =
