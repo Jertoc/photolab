@@ -126,7 +126,7 @@
   "Drop photos here or choose files to import.": "Slip fotos her, eller vælg filer til import.",
   "Effects": "Effekter",
   "Export": "Eksportér",
-  "Export failed. Choose a writable JPEG, PNG, or TIFF destination.": "Eksport mislykkedes. Vælg en JPEG-, PNG- eller TIFF-fil, du kan skrive til.",
+  "Export failed. Choose a writable JPEG, PNG, TIFF, AVIF, or JPEG XL destination.": "Eksport mislykkedes. Vælg en JPEG-, PNG-, TIFF-, AVIF- eller JPEG XL-fil, du kan skrive til.",
   "Export photo": "Eksportér foto",
   "Exposure": "Eksponering",
   "Glow": "Glød",
@@ -253,8 +253,8 @@
   "Title, caption, creator, copyright, keywords, and capture time": "Titel, billedtekst, ophavsperson, ophavsret, nøgleord og optagelsestidspunkt",
   "Include location": "Medtag placering",
   "The GPS position where the photo was taken": "GPS-positionen, hvor billedet blev taget",
-  "JPEG quality": "JPEG-kvalitet",
-  "Higher is sharper and larger. PNG and TIFF are lossless and ignore it.": "Højere giver skarpere og større filer. PNG og TIFF er tabsfri og ignorerer den.",
+  "Quality": "Kvalitet",
+  "For JPEG, AVIF, and JPEG XL: higher is sharper and larger, and 100 is lossless in JPEG XL. PNG and TIFF are lossless and ignore it.": "Til JPEG, AVIF og JPEG XL: højere giver skarpere og større filer, og 100 er tabsfri i JPEG XL. PNG og TIFF er tabsfri og ignorerer den.",
   "Limit the longest side": "Begræns den længste side",
   "Longest side in pixels": "Længste side i pixels",
   "Scaled down to fit, never enlarged": "Skaleres ned, så det passer, men forstørres aldrig",
@@ -313,5 +313,6 @@
   "Opacity %": "Opacitet %",
   "Watermark opacity, percent": "Vandmærkets opacitet i procent",
   "Color profile": "Farveprofil",
-  "sRGB suits screens and the web. Choose another only when a printer or client asks for it; it adds no colors.": "sRGB passer til skærme og nettet. Vælg kun en anden, når et trykkeri eller en kunde beder om det; den tilføjer ingen farver."
+  "sRGB suits screens and the web. Choose another only when a printer or client asks for it; it adds no colors.": "sRGB passer til skærme og nettet. Vælg kun en anden, når et trykkeri eller en kunde beder om det; den tilføjer ingen farver.",
+  "Export failed: AVIF holds at most 32768 pixels a side and 268 megapixels. Limit the longest side or choose another format.": "Eksport mislykkedes: AVIF kan højst have 32768 pixels på hver led og 268 megapixels i alt. Begræns den længste side, eller vælg et andet format."
 }

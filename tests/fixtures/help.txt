@@ -5,8 +5,8 @@ photolab export INPUT OUTPUT [--exposure EV] [--contrast N] [--highlights N]
     [--shadows N] [--saturation N] [--warmth N] [--rotate DEGREES]
     [--crop X,Y,WIDTH,HEIGHT] [--texture N] [--clarity N] [--dehaze N]
     [--vignette N] [--grain N] [--glow N] [--preset NAME]
-    [--name-template TEMPLATE] [--format jpg|png|tif] [--quality 1-100]
-    [--sharpen off|low|standard|high] [--watermark TEXT]
+    [--name-template TEMPLATE] [--format jpg|png|tif|avif|jxl]
+    [--quality 1-100] [--sharpen off|low|standard|high] [--watermark TEXT]
     [--watermark-position bottom-right|bottom-left|top-right|top-left|center]
     [--watermark-size 1-20] [--watermark-opacity 10-100]
     [--profile srgb|display-p3|adobe-rgb] [--long-edge PIXELS]
@@ -15,10 +15,12 @@ photolab skill install [--json]
 photolab catalog-version [--json]
 photolab --version [--json]
 
-OUTPUT must end in .jpg, .jpeg, .png, .tif, or .tiff, or be a folder (see
-below). TIFF is 8-bit RGB, compressed losslessly. Export refuses an existing
-OUTPUT unless --overwrite is given, and never replaces INPUT. Exposure is -3 to
-3 EV, other adjustments are -100 to 100 (grain and glow are 0 to 100).
+OUTPUT must end in .jpg, .jpeg, .png, .tif, .tiff, .avif, or .jxl, or be a
+folder (see below). TIFF is 8-bit RGB, compressed losslessly. JPEG and TIFF
+flatten transparency onto white; PNG, AVIF, and JPEG XL keep it. Export refuses
+an existing OUTPUT unless --overwrite is given, and never replaces INPUT.
+Exposure is -3 to 3 EV, other adjustments are -100 to 100 (grain and glow are 0
+to 100).
 Rotation is 0, 90, 180, or 270 degrees.
 Crop uses zero-based pixel coordinates after rotation.
 Check reports the photo's capture metadata; it includes the GPS location only
@@ -26,13 +28,14 @@ with --include-location.
 Export never copies INPUT's own metadata. --include-metadata embeds the title,
 caption, creator, copyright, and keywords from INPUT's XMP sidecar and the
 capture time; --include-location adds the GPS location and implies it.
---quality sets a JPEG OUTPUT's quality, 1 to 100 (default 95). --long-edge
-scales the result down so its longer side is at most PIXELS (1 to 65535); it
-never enlarges. --preset starts from an export preset saved in the desktop
-app's Export dialog, kept in $XDG_CONFIG_HOME/photolab (by default
-~/.config/photolab). --quality, --long-edge, and --sharpen override its values,
-and the metadata flags add to its choices. --sharpen sharpens the result at its
-final size (default off).
+--quality sets a JPEG, AVIF, or JPEG XL OUTPUT's quality, 1 to 100 (default 95;
+100 is lossless in JPEG XL). --long-edge scales the result down so its longer
+side is at most PIXELS (1 to 65535); it never enlarges. An AVIF holds at most
+32768 pixels a side and 268 megapixels. --preset starts from an export preset
+saved in the desktop app's Export dialog, kept in $XDG_CONFIG_HOME/photolab (by
+default ~/.config/photolab). --quality, --long-edge, and --sharpen override its
+values, and the metadata flags add to its choices. --sharpen sharpens the
+result at its final size (default off).
 --watermark draws TEXT (up to 100 characters; "" for none) in white with a soft
 shadow, after sharpening: at --watermark-position (default bottom-right),
 --watermark-size percent of the shorter side tall (default 4), and

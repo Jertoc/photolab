@@ -165,13 +165,13 @@ private slots:
         QCOMPARE(code, 0);
         QCOMPARE(json.value("path").toString(), QDir(dir.filePath("out")).filePath("IMG_0001-edited.tif"));
         QVERIFY(lossless(json.value("path").toString()));
-        // The quality is for JPEG only.
+        // The quality is for the lossy formats only.
         std::tie(code, json) = run(dir.filePath("refused.tif"), {"--quality", "60"});
         QCOMPARE(code, 1);
-        QCOMPARE(json.value("error").toString(), QString("--quality only applies to a JPEG OUTPUT."));
+        QCOMPARE(json.value("error").toString(), QString("--quality only applies to a JPEG, AVIF, or JPEG XL OUTPUT."));
         std::tie(code, json) = run(dir.filePath("out"), {"--format", "tiff"});
         QCOMPARE(code, 1);
-        QCOMPARE(json.value("error").toString(), QString("The format must be jpg, png, or tif."));
+        QCOMPARE(json.value("error").toString(), QString("The format must be jpg, png, tif, avif, or jxl."));
         QVERIFY(!QFileInfo::exists(dir.filePath("refused.tif")));
     }
 
@@ -215,7 +215,7 @@ private slots:
         QCOMPARE(QImage(dir.filePath("big.png")).size(), QSize(300, 200));
         std::tie(code, json) = run("refused.png", {"--quality", "60"});
         QCOMPARE(code, 1);
-        QCOMPARE(json.value("error").toString(), QString("--quality only applies to a JPEG OUTPUT."));
+        QCOMPARE(json.value("error").toString(), QString("--quality only applies to a JPEG, AVIF, or JPEG XL OUTPUT."));
         // Out of range or not a whole number, nothing is written.
         for (const QStringList &bad : {QStringList{"--quality", "0"}, {"--quality", "101"}, {"--quality", "9.5"},
                                        {"--long-edge", "0"}, {"--long-edge", "65536"}, {"--long-edge", "x"}}) {
@@ -396,6 +396,71 @@ private slots:
         QCOMPARE(refused.first, 1);
         QVERIFY(refused.second.contains("The profile must be srgb, display-p3, or adobe-rgb."));
         QVERIFY(!QFileInfo::exists(dir.filePath("refused.png")));
+    }
+
+    void cliExportWritesAvifAndJpegXl() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString input = dir.filePath("input.png");
+        QImage image(64, 48, QImage::Format_ARGB32);
+        image.fill(qRgba(30, 120, 200, 160));
+        QVERIFY(image.save(input));
+        const QString executable = QDir(QCoreApplication::applicationDirPath()).filePath("photolab");
+        auto environment = QProcessEnvironment::systemEnvironment();
+        environment.insert("XDG_CONFIG_HOME", dir.filePath("config"));
+        const auto run = [&](const QString &output, const QStringList &extra) {
+            QProcess process;
+            process.setProcessEnvironment(environment);
+            process.start(executable, QStringList{"export", input, output, "--json"} + extra);
+            process.waitForFinished(30000);
+            return std::pair{process.exitCode(),
+                             QJsonDocument::fromJson(process.readAllStandardOutput() + process.readAllStandardError())
+                                 .object()};
+        };
+        for (const QString suffix : {"avif", "jxl"}) {
+            const auto read = [&](const QString &path) {
+                return suffix == "avif" ? readAvifWithLibavif(path) : readJxlWithLibjxl(path);
+            };
+            // A path ending in the suffix, with quality, profile, and metadata.
+            const QString path = dir.filePath("out." + suffix);
+            const auto written = run(path, {"--quality", "80", "--profile", "display-p3", "--include-metadata"});
+            QCOMPARE(written.first, 0);
+            const ModernRead decoded = read(path);
+            QVERIFY(decoded.ok && decoded.alpha);
+            QCOMPARE(decoded.pixels.size(), QSize(64, 48));
+            QCOMPARE(QColorSpace::fromIccProfile(decoded.iccProfile), QColorSpace(QColorSpace::DisplayP3));
+            QCOMPARE(embeddedMetadata(path).value("Exif.Image.Orientation"), QString("1"));
+            // Into a folder with --format.
+            QVERIFY(QDir(dir.path()).mkpath("folder-" + suffix));
+            const auto folder = run(dir.filePath("folder-" + suffix), {"--format", suffix});
+            QCOMPARE(folder.first, 0);
+            QCOMPARE(folder.second.value("path").toString(),
+                     QDir(dir.filePath("folder-" + suffix)).filePath("input-edited." + suffix));
+            QVERIFY(read(folder.second.value("path").toString()).ok);
+        }
+        // Quality is for the lossy formats only.
+        const auto refused = run(dir.filePath("refused.png"), {"--quality", "80"});
+        QCOMPARE(refused.first, 1);
+        QCOMPARE(refused.second.value("error").toString(),
+                 QString("--quality only applies to a JPEG, AVIF, or JPEG XL OUTPUT."));
+        QVERIFY(!QFileInfo::exists(dir.filePath("refused.png")));
+        // Too large for AVIF: its own message, and nothing written.
+        QImage wide(32769, 1, QImage::Format_RGB32);
+        wide.fill(Qt::gray);
+        const QString wideInput = dir.filePath("wide.png");
+        QVERIFY(wide.save(wideInput));
+        {
+            QProcess process;
+            process.setProcessEnvironment(environment);
+            process.start(executable, {"export", wideInput, dir.filePath("wide.avif"), "--json"});
+            QVERIFY(process.waitForFinished(30000));
+            QCOMPARE(process.exitCode(), 1);
+            QVERIFY(process.readAllStandardError().contains("AVIF holds at most 32768 pixels a side"));
+            QVERIFY(!QFileInfo::exists(dir.filePath("wide.avif")));
+        }
+        const auto unknown = run(dir.filePath("refused.webp"), {});
+        QCOMPARE(unknown.first, 1);
+        QVERIFY(!QFileInfo::exists(dir.filePath("refused.webp")));
     }
 
     void cliExportAppliesANamedPreset() {
@@ -584,7 +649,7 @@ private slots:
         // Refusals.
         QCOMPARE(run({"--name-template", "{nam}"}).first, 1);
         QCOMPARE(run({"--name-template", "a/b"}).first, 1);
-        QCOMPARE(run({"--format", "tiff"}), std::pair(1, QString("The format must be jpg, png, or tif.")));
+        QCOMPARE(run({"--format", "tiff"}), std::pair(1, QString("The format must be jpg, png, tif, avif, or jxl.")));
         QProcess file;
         file.setProcessEnvironment(environment);
         file.start(executable, {"export", photo, dir.filePath("single.jpg"), "--name-template", "{name}", "--json"});

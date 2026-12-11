@@ -35,7 +35,7 @@ QString exportUsage() {
     add(AdjustmentGroup::Develop);
     options << "[--rotate DEGREES]" << "[--crop X,Y,WIDTH,HEIGHT]";
     add(AdjustmentGroup::Effects);
-    options << "[--preset NAME]" << "[--name-template TEMPLATE]" << "[--format jpg|png|tif]"
+    options << "[--preset NAME]" << "[--name-template TEMPLATE]" << "[--format jpg|png|tif|avif|jxl]"
             << "[--quality 1-100]" << "[--sharpen off|low|standard|high]" << "[--watermark TEXT]"
             << "[--watermark-position bottom-right|bottom-left|top-right|top-left|center]"
             << "[--watermark-size 1-20]" << "[--watermark-opacity 10-100]"
@@ -62,10 +62,12 @@ const QString &help() {
 photolab catalog-version [--json]
 photolab --version [--json]
 
-OUTPUT must end in .jpg, .jpeg, .png, .tif, or .tiff, or be a folder (see
-below). TIFF is 8-bit RGB, compressed losslessly. Export refuses an existing
-OUTPUT unless --overwrite is given, and never replaces INPUT. Exposure is -3 to
-3 EV, other adjustments are -100 to 100 (grain and glow are 0 to 100).
+OUTPUT must end in .jpg, .jpeg, .png, .tif, .tiff, .avif, or .jxl, or be a
+folder (see below). TIFF is 8-bit RGB, compressed losslessly. JPEG and TIFF
+flatten transparency onto white; PNG, AVIF, and JPEG XL keep it. Export refuses
+an existing OUTPUT unless --overwrite is given, and never replaces INPUT.
+Exposure is -3 to 3 EV, other adjustments are -100 to 100 (grain and glow are 0
+to 100).
 Rotation is 0, 90, 180, or 270 degrees.
 Crop uses zero-based pixel coordinates after rotation.
 Check reports the photo's capture metadata; it includes the GPS location only
@@ -73,13 +75,14 @@ with --include-location.
 Export never copies INPUT's own metadata. --include-metadata embeds the title,
 caption, creator, copyright, and keywords from INPUT's XMP sidecar and the
 capture time; --include-location adds the GPS location and implies it.
---quality sets a JPEG OUTPUT's quality, 1 to 100 (default 95). --long-edge
-scales the result down so its longer side is at most PIXELS (1 to 65535); it
-never enlarges. --preset starts from an export preset saved in the desktop
-app's Export dialog, kept in $XDG_CONFIG_HOME/photolab (by default
-~/.config/photolab). --quality, --long-edge, and --sharpen override its values,
-and the metadata flags add to its choices. --sharpen sharpens the result at its
-final size (default off).
+--quality sets a JPEG, AVIF, or JPEG XL OUTPUT's quality, 1 to 100 (default 95;
+100 is lossless in JPEG XL). --long-edge scales the result down so its longer
+side is at most PIXELS (1 to 65535); it never enlarges. An AVIF holds at most
+32768 pixels a side and 268 megapixels. --preset starts from an export preset
+saved in the desktop app's Export dialog, kept in $XDG_CONFIG_HOME/photolab (by
+default ~/.config/photolab). --quality, --long-edge, and --sharpen override its
+values, and the metadata flags add to its choices. --sharpen sharpens the
+result at its final size (default off).
 --watermark draws TEXT (up to 100 characters; "" for none) in white with a soft
 shadow, after sharpening: at --watermark-position (default bottom-right),
 --watermark-size percent of the shorter side tall (default 4), and
@@ -366,8 +369,9 @@ int runCommand(QStringList args) {
                 continue;
             }
             if (option == "--format") {
-                if (argument != "jpg" && argument != "png" && argument != "tif")
-                    return fail("The format must be jpg, png, or tif.", json);
+                if (argument != "jpg" && argument != "png" && argument != "tif" && argument != "avif" &&
+                    argument != "jxl")
+                    return fail("The format must be jpg, png, tif, avif, or jxl.", json);
                 format = argument;
                 continue;
             }
@@ -407,13 +411,13 @@ int runCommand(QStringList args) {
         if (!folderOutput && (nameTemplate || format))
             return fail(QString("%1 needs a folder as OUTPUT.").arg(nameTemplate ? "--name-template" : "--format"),
                         json);
-        // PNG is lossless, so a quality for it would silently do nothing.
+        // PNG and TIFF are lossless, so a quality for them would silently do nothing.
         const QString suffix = folderOutput ? format.value_or("jpg") : QFileInfo(output).suffix().toLower();
-        if (quality && suffix != "jpg" && suffix != "jpeg")
-            return fail("--quality only applies to a JPEG OUTPUT.", json);
+        if (quality && suffix != "jpg" && suffix != "jpeg" && suffix != "avif" && suffix != "jxl")
+            return fail("--quality only applies to a JPEG, AVIF, or JPEG XL OUTPUT.", json);
         if (presetName) {
-            // The preset's choices, then what the flags say. A preset's quality is for JPEGs; a PNG or TIFF
-            // ignores it, as the desktop export does.
+            // The preset's choices, then what the flags say. A preset's quality is for JPEG, AVIF, and
+            // JPEG XL; a PNG or TIFF ignores it, as the desktop export does.
             const ExportPresets saved = loadExportPresets(exportPresetsPath());
             if (!saved.error.isEmpty())
                 return fail(saved.error, json);
@@ -534,11 +538,15 @@ int runCommand(QStringList args) {
                             ".",
                         json);
         }
+        if (written == ExportResult::TooLarge)
+            return fail("Export failed: AVIF holds at most 32768 pixels a side and 268 megapixels. Pass --long-edge "
+                        "or choose another format.",
+                        json);
         if (written != ExportResult::Written) {
             const QFileInfo destination(output);
             if (!overwrite && (destination.exists() || destination.isSymLink()))
                 return fail("The destination already exists. Choose a new filename or pass --overwrite.", json);
-            return fail("Export failed. Choose a writable JPEG, PNG, or TIFF destination.", json);
+            return fail("Export failed. Choose a writable JPEG, PNG, TIFF, AVIF, or JPEG XL destination.", json);
         }
         QJsonObject exported{{"path", output}, {"width", size.width()}, {"height", size.height()}};
         if (!warning.isEmpty()) {

@@ -126,7 +126,7 @@
   "Drop photos here or choose files to import.": "أفلت الصور هنا أو اختر ملفات لاستيرادها.",
   "Effects": "التأثيرات",
   "Export": "تصدير",
-  "Export failed. Choose a writable JPEG, PNG, or TIFF destination.": "فشل التصدير. اختر وجهة قابلة للكتابة بصيغة JPEG أو PNG أو TIFF.",
+  "Export failed. Choose a writable JPEG, PNG, TIFF, AVIF, or JPEG XL destination.": "فشل التصدير. اختر وجهة قابلة للكتابة بصيغة JPEG أو PNG أو TIFF أو AVIF أو JPEG XL.",
   "Export photo": "صدّر الصورة",
   "Exposure": "التعريض",
   "Glow": "التوهّج",
@@ -253,8 +253,8 @@
   "Title, caption, creator, copyright, keywords, and capture time": "العنوان والتعليق والمنشئ وحقوق النشر والكلمات المفتاحية ووقت الالتقاط",
   "Include location": "تضمين الموقع",
   "The GPS position where the photo was taken": "موقع GPS الذي التُقطت فيه الصورة",
-  "JPEG quality": "جودة JPEG",
-  "Higher is sharper and larger. PNG and TIFF are lossless and ignore it.": "القيمة الأعلى أوضح وأكبر حجمًا. صيغتا PNG وTIFF بلا فقد وتتجاهلانها.",
+  "Quality": "الجودة",
+  "For JPEG, AVIF, and JPEG XL: higher is sharper and larger, and 100 is lossless in JPEG XL. PNG and TIFF are lossless and ignore it.": "لصيغ JPEG وAVIF وJPEG XL: القيمة الأعلى أوضح وأكبر حجمًا، و100 بلا فقد في JPEG XL. صيغتا PNG وTIFF بلا فقد وتتجاهلانها.",
   "Limit the longest side": "تقييد الجانب الأطول",
   "Longest side in pixels": "الجانب الأطول بالبكسل",
   "Scaled down to fit, never enlarged": "يُصغَّر ليتلاءم، ولا يُكبَّر أبدًا",
@@ -313,5 +313,6 @@
   "Opacity %": "العتامة %",
   "Watermark opacity, percent": "عتامة العلامة المائية، نسبة مئوية",
   "Color profile": "ملف تعريف الألوان",
-  "sRGB suits screens and the web. Choose another only when a printer or client asks for it; it adds no colors.": "يناسب sRGB الشاشات والويب. اختر غيره فقط عندما تطلبه مطبعة أو عميل؛ فهو لا يضيف ألوانًا."
+  "sRGB suits screens and the web. Choose another only when a printer or client asks for it; it adds no colors.": "يناسب sRGB الشاشات والويب. اختر غيره فقط عندما تطلبه مطبعة أو عميل؛ فهو لا يضيف ألوانًا.",
+  "Export failed: AVIF holds at most 32768 pixels a side and 268 megapixels. Limit the longest side or choose another format.": "فشل التصدير: لا تتسع صيغة AVIF لأكثر من 32768 بكسل في كل جانب و268 ميغابكسل إجمالًا. حدّد الجانب الأطول أو اختر صيغة أخرى."
 }

@@ -140,6 +140,19 @@ struct EmbedResult {
 // No IPTC is written. Empty fields are left out. The result is read again, and must hold the values.
 EmbedResult embedMetadata(const QByteArray &encoded, const ExportMetadata &metadata);
 
+// The Exif (from its TIFF header) and XMP packet an AVIF or JPEG XL export is encoded with, holding
+// exactly what embedMetadata writes; Exiv2 reads those formats but can't write them. ok false, with
+// error, when they can't be built.
+struct ExportMetadataBlocks {
+    bool ok = false;
+    QString error;
+    QByteArray exif, xmp;
+};
+ExportMetadataBlocks exportMetadataBlocks(const ExportMetadata &metadata);
+// Reads an encoded AVIF or JPEG XL export back and checks it holds exactly metadata, as embedMetadata
+// checks what it writes. On success bytes are encoded, unchanged.
+EmbedResult checkExportMetadata(const QByteArray &encoded, const ExportMetadata &metadata);
+
 // The rule the catalog compares keywords by (keywordKey in the editor): trimmed, case folded, and in
 // Unicode form C. Repeated here because the metadata module doesn't depend on the editor; a test
 // keeps the two in step.

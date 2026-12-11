@@ -126,7 +126,7 @@
   "Drop photos here or choose files to import.": "Drop photos here or choose files to import.",
   "Effects": "Effects",
   "Export": "Export",
-  "Export failed. Choose a writable JPEG, PNG, or TIFF destination.": "Export failed. Choose a writable JPEG, PNG, or TIFF destination.",
+  "Export failed. Choose a writable JPEG, PNG, TIFF, AVIF, or JPEG XL destination.": "Export failed. Choose a writable JPEG, PNG, TIFF, AVIF, or JPEG XL destination.",
   "Export photo": "Export photo",
   "Exposure": "Exposure",
   "Glow": "Glow",
@@ -253,8 +253,8 @@
   "Title, caption, creator, copyright, keywords, and capture time": "Title, caption, creator, copyright, keywords, and capture time",
   "Include location": "Include location",
   "The GPS position where the photo was taken": "The GPS position where the photo was taken",
-  "JPEG quality": "JPEG quality",
-  "Higher is sharper and larger. PNG and TIFF are lossless and ignore it.": "Higher is sharper and larger. PNG and TIFF are lossless and ignore it.",
+  "Quality": "Quality",
+  "For JPEG, AVIF, and JPEG XL: higher is sharper and larger, and 100 is lossless in JPEG XL. PNG and TIFF are lossless and ignore it.": "For JPEG, AVIF, and JPEG XL: higher is sharper and larger, and 100 is lossless in JPEG XL. PNG and TIFF are lossless and ignore it.",
   "Limit the longest side": "Limit the longest side",
   "Longest side in pixels": "Longest side in pixels",
   "Scaled down to fit, never enlarged": "Scaled down to fit, never enlarged",
@@ -313,5 +313,6 @@
   "Opacity %": "Opacity %",
   "Watermark opacity, percent": "Watermark opacity, percent",
   "Color profile": "Color profile",
-  "sRGB suits screens and the web. Choose another only when a printer or client asks for it; it adds no colors.": "sRGB suits screens and the web. Choose another only when a printer or client asks for it; it adds no colors."
+  "sRGB suits screens and the web. Choose another only when a printer or client asks for it; it adds no colors.": "sRGB suits screens and the web. Choose another only when a printer or client asks for it; it adds no colors.",
+  "Export failed: AVIF holds at most 32768 pixels a side and 268 megapixels. Limit the longest side or choose another format.": "Export failed: AVIF holds at most 32768 pixels a side and 268 megapixels. Limit the longest side or choose another format."
 }

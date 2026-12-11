@@ -3,7 +3,7 @@ import QtQuick.Controls
 import QtQuick.Layouts
 
 // What the export embeds and how it is encoded, asked before the native file chooser opens. Each
-// export starts from the defaults: the metadata included, the location left out, JPEG quality 95,
+// export starts from the defaults: the metadata included, the location left out, quality 95,
 // the rendered size, no sharpening, no watermark, and sRGB. A saved preset fills in the choices when
 // chosen; presets are per user and shared with `photolab export --preset`. With batch, the same
 // choices export every photo the library shows into a folder chosen next, as JPEG.
@@ -197,7 +197,7 @@ AppDialog {
             Layout.fillWidth: true
             Label {
                 Layout.fillWidth: true
-                text: qsTr("JPEG quality")
+                text: qsTr("Quality")
             }
             // Up and Down change the value; Tab and Shift+Tab move on.
             SpinBox {
@@ -207,8 +207,8 @@ AppDialog {
                 to: 100
                 value: 95
                 editable: true
-                Accessible.name: qsTr("JPEG quality")
-                Accessible.description: qsTr("Higher is sharper and larger. PNG and TIFF are lossless and ignore it.")
+                Accessible.name: qsTr("Quality")
+                Accessible.description: qsTr("For JPEG, AVIF, and JPEG XL: higher is sharper and larger, and 100 is lossless in JPEG XL. PNG and TIFF are lossless and ignore it.")
                 Keys.onReturnPressed: exportDialog.confirm()
                 Keys.onEnterPressed: exportDialog.confirm()
             }
@@ -218,7 +218,7 @@ AppDialog {
             Layout.fillWidth: true
             wrapMode: Text.Wrap
             opacity: 0.8
-            text: qsTr("Higher is sharper and larger. PNG and TIFF are lossless and ignore it.")
+            text: qsTr("For JPEG, AVIF, and JPEG XL: higher is sharper and larger, and 100 is lossless in JPEG XL. PNG and TIFF are lossless and ignore it.")
         }
 
         RowLayout {

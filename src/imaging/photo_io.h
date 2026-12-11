@@ -25,8 +25,8 @@ QImage readPhoto(const QString &path, bool applyPngExifOrientation = true);
 // The EXIF orientation (1 to 8) in the eXIf chunk of the PNG at path, or 1 when it has none, isn't a
 // PNG, or can't be read. Reads only chunk headers and at most a 1 MiB eXIf chunk.
 int pngExifOrientation(const QString &path);
-// The JPEG quality every export used before it could be chosen, and still the default. PNG is lossless
-// and ignores it.
+// The quality every export used before it could be chosen, and still the default: JPEG's, and AVIF's
+// and JPEG XL's (where 100 is lossless). PNG and TIFF are lossless and ignore it.
 constexpr int defaultJpegQuality = 95;
 // The color profile an export is converted to and labelled with (issue #129). Photo Lab works in sRGB,
 // so another profile holds the same colors, requantized to 8 bits (a few levels off for saturated
@@ -37,10 +37,26 @@ constexpr int maximumExportProfile = 2;
 // With replace false, the write fails rather than replace an existing file or symlink, even one created during the write.
 bool writePhoto(const QImage &image, const QString &path, bool replace = true, int jpegQuality = defaultJpegQuality,
                 ExportProfile profile = ExportProfile::SRgb);
-// The bytes writePhoto would write for image at path (JPEG, PNG, or TIFF by path's suffix), in memory, so
-// they can change before writePhotoBytes writes them. Empty when the image or suffix can't be encoded.
+// Metadata an AVIF or JPEG XL export is encoded with, since Exiv2 can read those formats but not write
+// them: an Exif block from its TIFF header, and an XMP packet. Empty writes none.
+struct EncodedMetadata {
+    QByteArray exif, xmp;
+    bool isEmpty() const { return exif.isEmpty() && xmp.isEmpty(); }
+};
+// The largest AVIF that decoders with libavif's default limits, Photo Lab's import among them, open:
+// 32768 pixels a side and 16384 x 16384 pixels in all. Larger ones would encode but not open.
+constexpr int maximumAvifSide = 32768;
+constexpr qint64 maximumAvifPixels = qint64(16384) * 16384;
+// Whether an image of size fits the format of path's suffix as an export (only AVIF limits it here).
+bool fitsExportFormat(const QSize &size, const QString &path);
+// Whether path's suffix is a format the encoder embeds metadata into itself (AVIF, JPEG XL).
+bool encodesMetadata(const QString &path);
+// The bytes writePhoto would write for image at path (JPEG, PNG, TIFF, AVIF, or JPEG XL by path's
+// suffix), in memory, so they can change before writePhotoBytes writes them. metadata is written only
+// into AVIF and JPEG XL; given for another format, nothing is encoded. Empty when the image or suffix
+// can't be encoded.
 QByteArray encodePhotoBytes(const QImage &image, const QString &path, int jpegQuality = defaultJpegQuality,
-                            ExportProfile profile = ExportProfile::SRgb);
+                            ExportProfile profile = ExportProfile::SRgb, const EncodedMetadata &metadata = {});
 // image scaled down, smoothly and keeping its aspect ratio, so its longer side is at most longEdge
 // pixels (the shorter side at least 1). An image already within it, or a longEdge of 0, is returned
 // as it is: export never enlarges.
