@@ -205,13 +205,17 @@ bool isCommand(const QString &arg) {
     return QStringList{"check", "export", "skill", "catalog-version", "--help", "-h", "--version"}.contains(arg);
 }
 
-bool isCommandLine(const QStringList &args) {
+QString commandName(const QStringList &args) {
     // Global flags may come before the command, so they do not decide between the CLI and the GUI.
     for (const auto &arg : args) {
         if (arg != "--json" && arg != "--overwrite" && arg != "--include-location" && arg != "--include-metadata")
-            return isCommand(arg);
+            return isCommand(arg) ? arg : QString();
     }
-    return false;
+    return {};
+}
+
+bool isCommandLine(const QStringList &args) {
+    return !commandName(args).isEmpty();
 }
 
 int runCommand(QStringList args) {
@@ -315,9 +319,9 @@ int runCommand(QStringList args) {
                 continue;
             }
             if (option == "--watermark") {
-                if (!isValidWatermarkText(argument))
-                    return fail("The watermark must be at most 100 characters, on one line.", json);
                 watermarkText = argument.trimmed();
+                if (!isValidWatermarkText(*watermarkText))
+                    return fail("The watermark must be at most 100 characters, on one line.", json);
                 continue;
             }
             if (option == "--watermark-position") {

@@ -207,6 +207,16 @@ private slots:
             QVERIFY(applyWatermark(photo, bad).isNull());
         QVERIFY(isValidWatermarkText(QString(100, 'x')));
         QVERIFY(!isValidWatermarkText(QString("a") + QChar(0x2028) + "b"));
+        // Counted by code point: 100 emoji fit, 101 don't.
+        const QString emoji = QString::fromUcs4(U"\U0001F4F7");
+        QVERIFY(isValidWatermarkText(emoji.repeated(100)));
+        QVERIFY(!isValidWatermarkText(emoji.repeated(101)));
+        // Bidirectional overrides and isolates and lone surrogates are refused; the joiners Arabic
+        // needs are fine.
+        for (const char16_t refused : {char16_t(0x202e), char16_t(0x202a), char16_t(0x2066), char16_t(0x2069),
+                                       char16_t(0xd83d)})
+            QVERIFY(!isValidWatermarkText(QString("ab") + QChar(refused)));
+        QVERIFY(isValidWatermarkText(QString::fromUtf8("لا") + QChar(0x200d) + QChar(0x200c) + "x"));
 
         // Each position marks only its own region, inside the 3% margin (9 px of 300).
         mark.text = "© Ann Example";
@@ -259,6 +269,28 @@ private slots:
         mark.text = QString::fromUtf8("مختبر الصور");
         mark.size = 6;
         QVERIFY(!changed(applyWatermark(photo, mark)).first.isEmpty());
+
+        // Every pixel the text doesn't touch keeps its exact value, even semi-transparent ones.
+        QImage translucent(200, 100, QImage::Format_ARGB32);
+        for (int y = 0; y < 100; ++y)
+            for (int x = 0; x < 200; ++x)
+                translucent.setPixel(x, y, qRgba(200, 100 + y, x, (x * 7 + y) % 256));
+        mark.text = "Ann";
+        mark.position = Watermark::Center;
+        const QImage overTranslucent = applyWatermark(translucent, mark);
+        QCOMPARE(overTranslucent.pixel(3, 3), translucent.pixel(3, 3));
+        QCOMPARE(overTranslucent.pixel(1, 3), translucent.pixel(1, 3));
+        int untouchedDiffering = 0, touched = 0;
+        for (int y = 0; y < 100; ++y)
+            for (int x = 0; x < 200; ++x) {
+                const bool inside = std::abs(x - 100) < 60 && std::abs(y - 50) < 20;
+                const bool same = overTranslucent.pixel(x, y) == translucent.pixel(x, y);
+                untouchedDiffering += !inside && !same;
+                touched += inside && !same;
+            }
+        QCOMPARE(untouchedDiffering, 0);
+        QVERIFY(touched > 0);
+        mark.position = Watermark::BottomRight;
 
         // Alpha is kept: a transparent pixel outside the text stays transparent.
         QImage clear(200, 100, QImage::Format_ARGB32);

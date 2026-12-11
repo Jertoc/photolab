@@ -69,7 +69,7 @@ std::optional<ExportOptions> readOptions(const QJsonObject &object, int version)
             wholeNumber(object.value("watermarkOpacity"), Watermark::minimumOpacity, Watermark::maximumOpacity);
         if (!text.isString() || !position || !size || !opacity)
             return std::nullopt;
-        options.watermark = {text.toString(), *position, *size, *opacity};
+        options.watermark = {text.toString().trimmed(), *position, *size, *opacity};
     }
     if (!options.isValid())
         return std::nullopt;

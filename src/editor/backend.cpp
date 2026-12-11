@@ -307,11 +307,18 @@ ExportOptions exportOptions(bool includeMetadata, bool includeLocation, int qual
     options.longEdge = longEdge;
     options.nameTemplate = nameTemplate;
     options.sharpening = sharpening;
+    // A value that isn't a whole number becomes -1, which isValid refuses.
+    const auto whole = [&](const char *key, int fallback) {
+        const QVariant value = watermark.value(key, fallback);
+        bool ok = false;
+        const double number = value.toDouble(&ok);
+        return ok && number == std::floor(number) && std::abs(number) < 1e6 ? int(number) : -1;
+    };
     const Watermark defaults;
     options.watermark.text = watermark.value("text").toString().trimmed();
-    options.watermark.position = watermark.value("position", defaults.position).toInt();
-    options.watermark.size = watermark.value("size", defaults.size).toInt();
-    options.watermark.opacity = watermark.value("opacity", defaults.opacity).toInt();
+    options.watermark.position = whole("position", defaults.position);
+    options.watermark.size = whole("size", defaults.size);
+    options.watermark.opacity = whole("opacity", defaults.opacity);
     return options;
 }
 
