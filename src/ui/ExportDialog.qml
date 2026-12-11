@@ -11,6 +11,12 @@ AppDialog {
     title: qsTr("Export photo")
     closePolicy: Popup.CloseOnEscape
 
+    // Return continues only when the button would, never while the editor is busy.
+    function confirm() {
+        if (!backend.busy)
+            accept()
+    }
+
     function start() {
         includeMetadata.checked = true
         includeLocation.checked = false
@@ -45,8 +51,8 @@ AppDialog {
             Accessible.description: qsTr("Title, caption, creator, copyright, keywords, and capture time")
             checked: true
             KeyNavigation.down: includeLocation
-            Keys.onReturnPressed: exportDialog.accept()
-            Keys.onEnterPressed: exportDialog.accept()
+            Keys.onReturnPressed: exportDialog.confirm()
+            Keys.onEnterPressed: exportDialog.confirm()
         }
 
         Label {
@@ -65,8 +71,8 @@ AppDialog {
             Accessible.description: qsTr("The GPS position where the photo was taken")
             enabled: includeMetadata.checked
             KeyNavigation.up: includeMetadata
-            Keys.onReturnPressed: exportDialog.accept()
-            Keys.onEnterPressed: exportDialog.accept()
+            Keys.onReturnPressed: exportDialog.confirm()
+            Keys.onEnterPressed: exportDialog.confirm()
         }
 
         Label {

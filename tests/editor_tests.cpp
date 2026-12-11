@@ -3293,6 +3293,52 @@ private slots:
         QVERIFY(QFileInfo::exists(out));
     }
 
+    void exportNeverCarriesTheSourcesMetadata() {
+        // Text chunks, a comment, EXIF, and XMP (a location, a city, an orientation) in the source are
+        // never in an export, with the metadata on or off; with the location, only Photo Lab's GPS.
+        for (const QString sourceSuffix : {"png", "jpg"}) {
+            EditFixture f;
+            const QString path = f.dir.filePath("private." + sourceSuffix);
+            QCOMPARE(writePrivatePhoto(path), QString());
+            QVERIFY(f.open({QFileInfo(path).canonicalFilePath()}));
+            QVERIFY(f.show(0) && f.originals.sourceReady());
+            QTRY_VERIFY(!f.session.saving());
+            const auto before = folderSnapshot(f.dir.path()).value("private." + sourceSuffix);
+            PhotoMetadata edited;
+            edited.title = "Harbour";
+            f.library.photo(0).metadata = edited;
+            f.library.photo(0).source = cameraRecord("Canon");
+            f.take();
+            const QSet<QString> fields{"Exif.Image.Orientation", "Xmp.dc.title", "Exif.Photo.DateTimeOriginal",
+                                       "Xmp.exif.DateTimeOriginal", "Xmp.photoshop.DateCreated"};
+            const QSet<QString> gps{"Exif.Image.GPSTag", "Exif.GPSInfo.GPSVersionID", "Exif.GPSInfo.GPSLatitudeRef",
+                                    "Exif.GPSInfo.GPSLatitude", "Exif.GPSInfo.GPSLongitudeRef",
+                                    "Exif.GPSInfo.GPSLongitude"};
+            for (const QString suffix : {"png", "jpg"}) {
+                const struct {
+                    QString name;
+                    ExportOptions options;
+                    QSet<QString> written;
+                } cases[] = {{"on", {}, fields}, {"located", {true, true}, fields | gps}, {"off", {false, false}, {}}};
+                for (const auto &c : cases) {
+                    const QString out = f.dir.filePath(c.name + "." + suffix);
+                    f.edit.exportPhoto(QUrl::fromLocalFile(out), c.options);
+                    QTRY_VERIFY(!f.session.busy());
+                    QCOMPARE(f.take(), (QStringList{"status 4", "changed"}));
+                    const QStringList leaks = leakedMetadata(out, c.written);
+                    QVERIFY2(leaks.isEmpty(), qPrintable(sourceSuffix + " to " + out + ": " + leaks.join("; ")));
+                    const auto values = embeddedMetadata(out);
+                    for (const auto &key : c.written)
+                        QVERIFY2(values.contains(key), qPrintable(out + ": " + key));
+                }
+                // Only Photo Lab's GPS: the cached position, never the source's XMP one.
+                const auto located = readSourceMetadata(f.dir.filePath("located." + suffix));
+                QVERIFY(located.gpsLatitude && std::abs(*located.gpsLatitude - 55.676098) < 1e-6);
+            }
+            QCOMPARE(folderSnapshot(f.dir.path()).value("private." + sourceSuffix), before);
+        }
+    }
+
     void exportEmbedsMetadataOnlyAsAsked() {
         EditFixture f;
         QVERIFY(f.start({Qt::cyan, Qt::red}));
@@ -3349,7 +3395,8 @@ private slots:
         QCOMPARE(values.value("Exif.Photo.DateTimeOriginal"), QString("2023:01:02 03:04:05"));
         QCOMPARE(values.value("Exif.Photo.OffsetTimeOriginal"), QString("+01:00"));
 
-        // Without metadata the file is byte for byte what export wrote before.
+        // Without metadata, from a source with no metadata of its own, the file is byte for byte what
+        // export wrote before.
         for (const QString suffix : {"jpg", "png"}) {
             const QString bare = exportTo("bare." + suffix, {false, false});
             QVERIFY(!bare.isEmpty());

@@ -59,6 +59,6 @@ photolab --help
 
 `check` reports the dimensions and the photo's capture time, UTC offset (when the file records it), camera, lens, and exposure. Its location stays out unless you pass `--include-location`.
 
-Export never replaces the input photo and refuses an existing destination unless you pass `--overwrite`. It writes no metadata unless you pass `--include-metadata`, which embeds the title, caption, creator, copyright, and keywords from the photo's XMP sidecar and its capture time; `--include-location` also adds the GPS position. The desktop app's Export asks first, with the metadata included and the location left out by default.
+Export never replaces the input photo and refuses an existing destination unless you pass `--overwrite`. It never copies the input photo's own metadata, and writes none unless you pass `--include-metadata`, which embeds the title, caption, creator, copyright, and keywords from the photo's XMP sidecar and its capture time; `--include-location` also adds the GPS position. The desktop app's Export asks first, with the metadata included and the location left out by default.
 
 The sample images in the screenshot are NASA's [Blue Marble 2002](https://commons.wikimedia.org/wiki/File:NASA_Earth_America_2002.jpg) and [Apollo 17 Blue Marble](https://commons.wikimedia.org/wiki/File:The_Blue_Marble.jpg). The file picker is adapted from [Omacut](https://github.com/omacom/omacut) under the MIT license.

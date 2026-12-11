@@ -1345,9 +1345,49 @@ std::string gpsRational(double degrees) {
     return QString("%1/1 %2/1 %3/10000").arg(whole).arg(minutes).arg(seconds).toStdString();
 }
 
-// Whether the image's metadata holds exactly what embedMetadata wrote.
-bool holdsExport(const Exiv2::ExifData &exif, const Exiv2::XmpData &xmp, const ExportMetadata &metadata,
-                 const std::optional<CaptureTime> &time, bool location) {
+// The keys embedMetadata writes for metadata, and nothing else, less the EXIF directory pointer
+// (Exif.Image.ExifTag), which Exiv2 adds as it needs.
+QSet<QString> exportKeys(const ExportMetadata &metadata, const std::optional<CaptureTime> &time, bool location) {
+    QSet<QString> keys{QStringLiteral("Exif.Image.Orientation")};
+    const auto add = [&](bool present, const char *key) {
+        if (present)
+            keys.insert(QLatin1String(key));
+    };
+    add(!metadata.title.isEmpty(), "Xmp.dc.title");
+    add(!metadata.caption.isEmpty(), "Xmp.dc.description");
+    add(!metadata.copyright.isEmpty(), "Xmp.dc.rights");
+    add(!creatorNames(metadata.creator).isEmpty(), "Xmp.dc.creator");
+    add(!metadata.keywords.isEmpty(), "Xmp.dc.subject");
+    if (time) {
+        for (const char *key : {"Exif.Photo.DateTimeOriginal", "Xmp.exif.DateTimeOriginal", "Xmp.photoshop.DateCreated"})
+            add(true, key);
+        add(!time->fraction.isEmpty(), "Exif.Photo.SubSecTimeOriginal");
+        add(time->offset.has_value(), "Exif.Photo.OffsetTimeOriginal");
+    }
+    if (location) {
+        for (const char *key : {"Exif.Image.GPSTag", "Exif.GPSInfo.GPSVersionID", "Exif.GPSInfo.GPSLatitudeRef",
+                                "Exif.GPSInfo.GPSLatitude", "Exif.GPSInfo.GPSLongitudeRef", "Exif.GPSInfo.GPSLongitude"})
+            add(true, key);
+    }
+    return keys;
+}
+
+// Whether the image holds exactly what embedMetadata wrote: each value as written, and no other EXIF,
+// IPTC, or XMP key and no comment, so nothing from the source, such as an XMP location, can pass.
+bool holdsExport(const Exiv2::Image &image, const ExportMetadata &metadata, const std::optional<CaptureTime> &time,
+                 bool location) {
+    const Exiv2::ExifData &exif = image.exifData();
+    const Exiv2::XmpData &xmp = image.xmpData();
+    if (!image.iptcData().empty() || !image.comment().empty())
+        return false;
+    QSet<QString> found;
+    for (const auto &datum : exif)
+        found.insert(QString::fromStdString(datum.key()));
+    for (const auto &datum : xmp)
+        found.insert(QString::fromStdString(datum.key()));
+    found.remove(QStringLiteral("Exif.Image.ExifTag"));
+    if (found != exportKeys(metadata, time, location))
+        return false;
     SidecarRead fields;
     readSidecarFields(xmp, fields);
     SourceMetadata source;
@@ -1384,8 +1424,14 @@ EmbedResult embedMetadata(const QByteArray &encoded, const ExportMetadata &metad
         // The XMP is encoded with Exiv2's namespace registry, so it starts from the built-ins.
         std::lock_guard<std::mutex> lock(sidecarMutex);
         Exiv2::XmpProperties::unregisterNs();
-        // Whatever the encoder wrote, such as a PNG's text chunks, stays.
+        // Read so the encoder's color profile is kept, then drop every other piece of metadata: the
+        // export holds only what is written below, never anything the source carried.
         image->readMetadata();
+        image->clearExifData();
+        image->clearIptcData();
+        image->clearXmpPacket();
+        image->clearXmpData();
+        image->clearComment();
         Exiv2::ExifData &exif = image->exifData();
         Exiv2::XmpData &xmp = image->xmpData();
         // The pixels are already rotated.
@@ -1434,7 +1480,7 @@ EmbedResult embedMetadata(const QByteArray &encoded, const ExportMetadata &metad
                                                size_t(bytes.size()));
         Exiv2::XmpProperties::unregisterNs();
         check->readMetadata();
-        if (!holdsExport(check->exifData(), check->xmpData(), metadata, time, location)) {
+        if (!holdsExport(*check, metadata, time, location)) {
             result.error = QStringLiteral("The exported file didn't hold the metadata written.");
             return result;
         }

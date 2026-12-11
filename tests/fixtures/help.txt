@@ -17,6 +17,6 @@ Rotation is 0, 90, 180, or 270 degrees.
 Crop uses zero-based pixel coordinates after rotation.
 Check reports the photo's capture metadata; it includes the GPS location only
 with --include-location.
-Export writes no metadata unless asked. --include-metadata embeds the title,
+Export never copies INPUT's own metadata. --include-metadata embeds the title,
 caption, creator, copyright, and keywords from INPUT's XMP sidecar and the
 capture time; --include-location adds the GPS location and implies it.

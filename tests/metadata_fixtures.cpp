@@ -50,6 +50,65 @@ QString writeStampedPhoto(const QString &path, const QList<MetadataValue> &value
     return {};
 }
 
+QString writePrivatePhoto(const QString &path) {
+    QImage pixels(32, 24, QImage::Format_RGB32);
+    pixels.fill(QColor(90, 140, 200));
+    // Text chunks in a PNG, or a comment in a JPEG, which Qt's reader keeps as QImage text.
+    pixels.setText("Author", "Ann Source");
+    pixels.setText("Secret", "Secret place");
+    if (!pixels.save(path))
+        return "Qt could not write " + path;
+    try {
+        ensureExiv2Initialized();
+        auto image = Exiv2::ImageFactory::open(std::string(QFile::encodeName(path).constData()));
+        if (!image)
+            return "Exiv2 could not open " + path;
+        image->readMetadata();
+        Exiv2::ExifData exif = image->exifData();
+        Exiv2::XmpData xmp = image->xmpData();
+        for (const auto &entry : completeMetadata())
+            exif[entry.key.toStdString()].setValue(entry.value.toStdString());
+        xmp["Xmp.exif.GPSLatitude"] = std::string("33,52.8S");
+        xmp["Xmp.exif.GPSLongitude"] = std::string("151,12.6W");
+        xmp["Xmp.photoshop.City"] = std::string("Sydney");
+        xmp["Xmp.Iptc4xmpCore.Location"] = std::string("Harbour Bridge");
+        xmp["Xmp.tiff.Orientation"] = std::string("6");
+        image->setExifData(exif);
+        image->setXmpData(xmp);
+        if (path.endsWith(".jpg"))
+            image->setComment("Ann Source's secret place");
+        image->writeMetadata();
+    } catch (const std::exception &error) {
+        return QString("Exiv2 could not stamp %1: %2").arg(path, QString::fromLocal8Bit(error.what()));
+    }
+    return {};
+}
+
+QStringList leakedMetadata(const QString &path, const QSet<QString> &written) {
+    QStringList leaks;
+    QFile file(path);
+    const QByteArray bytes = file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+    if (bytes.isEmpty())
+        return {"unreadable " + path};
+    for (const char *marker : {"Ann Source", "Secret place", "Sydney", "Harbour Bridge", "33,52.8S"}) {
+        if (bytes.contains(marker))
+            leaks << QString("bytes hold \"%1\"").arg(marker);
+    }
+    // Qt reads a PNG's metadata chunks as text too; Photo Lab's own XMP and EXIF are checked by key.
+    QStringList text = QImage(path).textKeys();
+    if (!written.isEmpty()) {
+        text.removeAll("XML:com.adobe.xmp");
+        text.removeAll("Raw profile type exif");
+    }
+    if (!text.isEmpty())
+        leaks << "text chunks: " + text.join(", ");
+    for (const auto &key : embeddedMetadata(path).keys()) {
+        if (!written.contains(key) && key != "Exif.Image.ExifTag")
+            leaks << "key " + key;
+    }
+    return leaks;
+}
+
 QMap<QString, QString> embeddedMetadata(const QString &path) {
     QMap<QString, QString> values;
     try {

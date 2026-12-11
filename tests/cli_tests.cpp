@@ -371,9 +371,71 @@ private slots:
         QVERIFY(!values.contains("Xmp.dc.title"));
         QCOMPARE(values.value("Exif.Photo.DateTimeOriginal"), QString("2024:06:15 14:30:45"));
 
+        // An unreadable sidecar is a warning, on stderr and in the JSON, not a silent omission.
+        const QString broken = dir.filePath("broken.jpg");
+        QVERIFY(QFile::copy(photo, broken));
+        QFile brokenSidecar(dir.filePath("broken.xmp"));
+        QVERIFY(brokenSidecar.open(QIODevice::WriteOnly) && brokenSidecar.write("<not xmp") > 0);
+        brokenSidecar.close();
+        const auto [warnCode, warnOut, warnErr] =
+            run({"export", broken, dir.filePath("warned.jpg"), "--include-metadata", "--json"});
+        QVERIFY2(warnCode == 0, warnErr.constData());
+        QVERIFY2(warnErr.startsWith("Warning: The sidecar broken.xmp could not be read"), warnErr.constData());
+        QVERIFY(QJsonDocument::fromJson(warnOut).object().value("warning").toString().contains("broken.xmp"));
+
+        // A refused embed writes nothing and names the flag that was given.
+        const QString crowded = dir.filePath("crowded.jpg");
+        QVERIFY(QFile::copy(photo, crowded));
+        QList<MetadataValue> many;
+        for (int i = 0; i < 400; ++i)
+            many.append({"Xmp.dc.subject", QString("%1 ").arg(i) + QString(240, 'k')});
+        QCOMPARE(writeSidecar(dir.filePath("crowded.xmp"), many), QString());
+        const QString refused = dir.filePath("refused.jpg");
+        const auto [refusedCode, refusedOut, refusedErr] = run({"export", crowded, refused, "--include-location"});
+        QCOMPARE(refusedCode, 1);
+        QVERIFY2(refusedErr.contains("Export again without --include-location."), refusedErr.constData());
+        QVERIFY(!QFileInfo::exists(refused));
+
         // Neither the original nor its sidecar is written.
         QCOMPARE(snapshot(photo), original);
         QCOMPARE(snapshot(dir.filePath("IMG_0001.xmp")), sidecar);
+    }
+
+    void cliExportNeverCarriesTheSourcesMetadata() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString executable = QDir(QCoreApplication::applicationDirPath()).filePath("photolab");
+        const auto run = [&](const QStringList &args) {
+            QProcess process;
+            process.start(executable, args);
+            process.waitForFinished(10000);
+            return std::tuple{process.exitCode(), process.readAllStandardOutput(), process.readAllStandardError()};
+        };
+        const QSet<QString> time{"Exif.Image.Orientation", "Exif.Photo.DateTimeOriginal", "Exif.Photo.OffsetTimeOriginal",
+                                 "Xmp.exif.DateTimeOriginal", "Xmp.photoshop.DateCreated"};
+        const QSet<QString> gps{"Exif.Image.GPSTag", "Exif.GPSInfo.GPSVersionID", "Exif.GPSInfo.GPSLatitudeRef",
+                                "Exif.GPSInfo.GPSLatitude", "Exif.GPSInfo.GPSLongitudeRef", "Exif.GPSInfo.GPSLongitude"};
+        for (const QString sourceSuffix : {"png", "jpg"}) {
+            const QString photo = dir.filePath("private." + sourceSuffix);
+            QCOMPARE(writePrivatePhoto(photo), QString());
+            for (const QString suffix : {"png", "jpg"}) {
+                const struct {
+                    QStringList flags;
+                    QSet<QString> written;
+                } cases[] = {{{}, {}}, {{"--include-metadata"}, time}, {{"--include-location"}, time | gps}};
+                for (const auto &c : cases) {
+                    const QString out =
+                        dir.filePath(QString("%1-%2.%3").arg(sourceSuffix, c.flags.join("").mid(2), suffix));
+                    const auto [code, stdOut, stdErr] = run(QStringList{"export", photo, out} + c.flags);
+                    QVERIFY2(code == 0, stdErr.constData());
+                    const QStringList leaks = leakedMetadata(out, c.written);
+                    QVERIFY2(leaks.isEmpty(), qPrintable(out + ": " + leaks.join("; ")));
+                    const auto values = embeddedMetadata(out);
+                    for (const auto &key : c.written)
+                        QVERIFY2(values.contains(key), qPrintable(out + ": " + key));
+                }
+            }
+        }
     }
 
     void cliCheckPrintsExposureAsAFractionOnlyWhenItIsOne() {
