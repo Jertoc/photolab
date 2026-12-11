@@ -428,7 +428,7 @@ AppDialog {
             Layout.fillWidth: true
             wrapMode: Text.Wrap
             opacity: 0.8
-            text: qsTr("sRGB suits screens and the web. Choose another only when a printer or client asks for it; it adds no colors.")
+            text: qsTr("sRGB suits screens and the web. Display P3 and Adobe RGB keep colors outside sRGB from the original or a camera RAW, which the preview can't show; choose one when a printer or client asks for it.")
         }
 
         CheckBox {

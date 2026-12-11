@@ -95,8 +95,9 @@ shadow, after sharpening: at --watermark-position (default bottom-right),
 --watermark-size percent of the shorter side tall (default 4), and
 --watermark-opacity percent (default 60).
 --profile converts the result to that color profile and embeds it (default
-srgb). Photo Lab works in sRGB, so another profile adds no colors; use it when
-a printer or client asks for one.
+srgb). Display P3 and Adobe RGB read and edit INPUT in that profile, so colors
+outside sRGB in INPUT or a camera RAW are kept; use one when a printer or
+client asks for it.
 OUTPUT may be an existing folder: the file is then named by --name-template
 (or the preset's; default {name}-edited) from {name}, {date}, {time}, {title},
 and {counter}, as --format (default jpg). A taken name gets the next counter,
@@ -479,7 +480,10 @@ int runCommand(QStringList args) {
         }
     }
     const bool dngOutput = exporting && !folderOutput && isDngExport(output);
-    const QImage source = readPhoto(input, true, highBitDepth);
+    // Read in the export's profile (issue #12), so a wider one keeps the original's colors.
+    const QImage source = readPhoto(input, true, highBitDepth,
+                                    exporting && !dngOutput ? ExportProfile(exportOptions.colorProfile)
+                                                            : ExportProfile::SRgb);
     if (source.isNull())
         return fail("Could not open the input photo.", json);
     const QRect bounds(QPoint(), rotatedSize(source.size(), edits.rotation));

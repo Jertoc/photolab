@@ -1227,6 +1227,40 @@ private slots:
         QVERIFY(!QFileInfo::exists(dir.filePath("desktop-wide.avif")));
     }
 
+    // Issue #12: the desktop export, single and batch, reads and develops in a wider chosen profile.
+    void desktopExportKeepsWideColors() {
+        QTemporaryDir dir;
+        QVERIFY(QDir(dir.path()).mkpath("src") && QDir(dir.path()).mkpath("batch"));
+        QImage image(16, 8, QImage::Format_RGB32);
+        image.fill(qRgb(0, 255, 0));
+        image.setColorSpace(QColorSpace(QColorSpace::AdobeRgb));
+        QVERIFY(image.save(dir.filePath("src/adobe.png")));
+        Backend backend;
+        CatalogTestPicker picker;
+        backend.setPicker(&picker);
+        backend.openCatalog(dir.filePath("catalog.sqlite3"), {QUrl::fromLocalFile(dir.filePath("src/adobe.png"))});
+        QTRY_VERIFY(backend.sourceReady() && !backend.busy() && backend.shownPhotoCount() == 1);
+        backend.select(0);
+        QTRY_VERIFY(backend.sourceReady() && !backend.busy());
+        const auto kept = [](const QString &path) {
+            const QImage read(path);
+            const QRgb p = read.pixel(4, 4);
+            return read.colorSpace() == QColorSpace(QColorSpace::AdobeRgb) && qRed(p) <= 1 && qGreen(p) >= 254 &&
+                   qBlue(p) <= 1;
+        };
+        QSignalSpy status(&backend, &Backend::statusChanged);
+        backend.exportPhoto(QUrl::fromLocalFile(dir.filePath("single.png")), false, false, 95, 0, 0, {}, 2);
+        QTRY_VERIFY(!backend.busy() && !status.isEmpty());
+        QCOMPARE(status.last().first().toInt(), 4);
+        QVERIFY(kept(dir.filePath("single.png")));
+        QSignalSpy finished(&backend, &Backend::batchExportFinished);
+        backend.chooseBatchExportFolder(false, false, 95, 0, "{name}", 0, {}, 2, "png");
+        backend.exportToFolder(QUrl::fromLocalFile(dir.filePath("batch")));
+        QTRY_VERIFY(!backend.busy() && !finished.isEmpty());
+        QCOMPARE(finished.takeLast().first().toInt(), 1);
+        QVERIFY(kept(dir.filePath("batch/adobe.png")));
+    }
+
     // Issue #12: Export shown reads and develops each photo at 16 bits when asked, and a JPEG batch at 8.
     void batchExportsAtSixteenBits() {
         QTemporaryDir dir;
