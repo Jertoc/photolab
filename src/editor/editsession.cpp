@@ -428,7 +428,7 @@ void EditSession::exportPhoto(const QUrl &url, const ExportOptions &chosen) {
         };
         if (dng)
             return writeRawDngExport(source, path, edits, expectedSize, true, embedding(), &sourceInfo);
-        const QImage image = readPhoto(source, oriented, options.highBitDepth);
+        const QImage image = readPhoto(source, oriented, options.highBitDepth, ExportProfile(options.colorProfile));
         if (image.size() != expectedSize || !sameFileVersion(sourceInfo, QFileInfo(source)))
             return ExportResult::WriteFailed;
         const std::optional<ExportMetadata> embedded = embedding();
