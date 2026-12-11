@@ -33,6 +33,7 @@
 #include "editor/offlinepreview.h"
 #include "imaging/develop.h"
 #include "imaging/photo_io.h"
+#include "imaging/rawdng.h"
 #include "imaging/watermark.h"
 #include "platform/theme.h"
 #include "platform/translator.h"
@@ -41,6 +42,13 @@
 #include "test_helpers.h"
 
 using namespace photolab_test;
+
+namespace {
+QByteArray readAll(const QString &path) {
+    QFile file(path);
+    return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+}
+}  // namespace
 
 class ImagingTests : public QObject {
     Q_OBJECT
@@ -718,6 +726,129 @@ private slots:
         QTRY_VERIFY(!backend.busy());
         QCOMPARE(QImage(output).size(), QSize(8, 12));
         QCOMPARE(QImage(output).pixelColor(3, 2).alpha(), 128);
+    }
+    void rawDngKeepsTheSensorData() {
+        // Two patterns, and black levels that differ by position as well as one shared level.
+        const SyntheticDng sources[] = {{64, 48, 1, {0, 1, 1, 2}, {60, 64, 64, 68}, false},
+                                        {66, 50, 1, {1, 2, 0, 1}, {128, 128, 128, 128}, false}};
+        for (const SyntheticDng &synthetic : sources) {
+            QTemporaryDir dir;
+            const QString source = dir.filePath("camera.dng"), output = dir.filePath("export.dng");
+            QVERIFY(writeSyntheticDng(source, synthetic));
+            const QByteArray before = QCryptographicHash::hash(readAll(source), QCryptographicHash::Sha256);
+            const QImage developed = readPhoto(source);
+            QCOMPARE(developed.size(), QSize(synthetic.width, synthetic.height));
+            Adjustments edits;
+            edits.values[Adjustments::Contrast] = 25;
+            edits.values[Adjustments::Exposure] = -50;
+            const RawDngResult result = writeRawDng(source, output, edits, developed.size(), false);
+            QCOMPARE(int(result.status), int(RawDngStatus::Written));
+            QCOMPARE(result.size, developed.size());
+
+            const DngRead in = readDng(source), out = readDng(output);
+            QVERIFY(in.ok && out.ok);
+            QCOMPARE(out.visible, in.visible);
+            QCOMPARE(out.colors, 3);
+            QCOMPARE(out.pattern, in.pattern);
+            QCOMPARE(out.black, in.black);
+            QCOMPARE(out.maximum, in.maximum);
+            QCOMPARE(out.matrix, in.matrix);
+            for (int i = 0; i < 3; ++i)
+                QVERIFY(qAbs(out.camMul[i] / out.camMul[1] - in.camMul[i] / in.camMul[1]) < 1e-4);
+            QCOMPARE(out.visibleSamples, in.visibleSamples);
+            QCOMPARE(out.orientation, quint16(1));
+            QCOMPARE(out.defaultCrop, QRectF(0, 0, synthetic.width, synthetic.height));
+            QCOMPARE(out.software, QString("Photo Lab"));
+            // The adjustments are recorded, not applied: it develops as the original does.
+            QVERIFY(out.xmp.contains(rawDngXmpNamespace));
+            QVERIFY(out.xmp.contains("photolab:contrast=\"25\""));
+            QVERIFY(out.xmp.contains("photolab:exposure=\"-50\""));
+            QCOMPARE(readPhoto(output), developed);
+            QCOMPARE(QCryptographicHash::hash(readAll(source), QCryptographicHash::Sha256), before);
+        }
+    }
+
+    void rawDngTurnsAndCropsThroughItsTags() {
+        struct Case {
+            quint16 sourceOrientation;  // LibRaw's flip of the original
+            int rotation;               // Photo Lab's, in quarter turns clockwise
+            QRect crop;                 // After the rotation
+            quint16 orientation;        // Expected in the DNG
+            QRectF defaultCrop;         // Expected, on the stored 64 x 48 mosaic
+        };
+        const Case cases[] = {
+            {1, 0, QRect(), 1, QRectF(0, 0, 64, 48)},
+            {1, 0, QRect(4, 2, 40, 30), 1, QRectF(4, 2, 40, 30)},
+            {1, 1, QRect(2, 4, 30, 40), 6, QRectF(4, 16, 40, 30)},
+            {1, 2, QRect(4, 2, 40, 30), 3, QRectF(20, 16, 40, 30)},
+            {1, 3, QRect(2, 4, 30, 40), 8, QRectF(20, 2, 40, 30)},
+            {6, 0, QRect(2, 4, 30, 40), 6, QRectF(4, 16, 40, 30)},
+            {6, 1, QRect(4, 2, 40, 30), 3, QRectF(20, 16, 40, 30)},
+            {8, 1, QRect(4, 2, 40, 30), 1, QRectF(4, 2, 40, 30)},
+        };
+        for (const Case &c : cases) {
+            QTemporaryDir dir;
+            const QString source = dir.filePath("camera.dng"), output = dir.filePath("export.dng");
+            SyntheticDng synthetic;
+            synthetic.orientation = c.sourceOrientation;
+            QVERIFY(writeSyntheticDng(source, synthetic));
+            const QImage developed = readPhoto(source);
+            Adjustments edits;
+            edits.rotation = c.rotation;
+            edits.crop = c.crop;
+            const RawDngResult result = writeRawDng(source, output, edits, developed.size(), false);
+            QCOMPARE(int(result.status), int(RawDngStatus::Written));
+            const DngRead out = readDng(output);
+            QVERIFY(out.ok);
+            QCOMPARE(out.orientation, c.orientation);
+            QCOMPARE(out.defaultCrop, c.defaultCrop);
+            const QSize shown = rotatedSize(developed.size(), c.rotation);
+            QCOMPARE(result.size, c.crop.isEmpty() ? shown : c.crop.size());
+            // A reader that applies the orientation shows what Photo Lab shows before the crop, and
+            // the crop is the same area of it.
+            const QImage turned = developed.transformed(QTransform().rotate(90 * c.rotation));
+            const QImage read = readPhoto(output);
+            QCOMPARE(read, turned);
+        }
+    }
+
+    void rawDngRefusesWhatItCantKeep() {
+        QTemporaryDir dir;
+        const QString output = dir.filePath("export.dng");
+        // Not a RAW: a JPEG, and a file that only has a RAW name.
+        QImage image(8, 8, QImage::Format_RGB32);
+        image.fill(Qt::red);
+        QVERIFY(image.save(dir.filePath("photo.jpg")));
+        QCOMPARE(int(writeRawDng(dir.filePath("photo.jpg"), output, {}, QSize(8, 8), false).status),
+                 int(RawDngStatus::NotRaw));
+        QVERIFY(write(dir.filePath("fake.nef"), "not a raw file"));
+        QCOMPARE(int(writeRawDng(dir.filePath("fake.nef"), output, {}, QSize(8, 8), false).status),
+                 int(RawDngStatus::NotRaw));
+        // No Bayer mosaic: a linear DNG.
+        SyntheticDng linear;
+        linear.linear = true;
+        QVERIFY(writeSyntheticDng(dir.filePath("linear.dng"), linear));
+        QVERIFY(!readPhoto(dir.filePath("linear.dng")).isNull());
+        QCOMPARE(int(writeRawDng(dir.filePath("linear.dng"), output, {}, QSize(64, 48), false).status),
+                 int(RawDngStatus::NotBayer));
+        // A Bayer RAW whose developed size isn't the one the edits were made on.
+        QVERIFY(writeSyntheticDng(dir.filePath("camera.dng")));
+        QCOMPARE(int(writeRawDng(dir.filePath("camera.dng"), output, {}, QSize(60, 48), false).status),
+                 int(RawDngStatus::NotBayer));
+        // A crop outside the photo.
+        Adjustments outside;
+        outside.crop = QRect(40, 0, 30, 10);
+        QCOMPARE(int(writeRawDng(dir.filePath("camera.dng"), output, outside, QSize(64, 48), false).status),
+                 int(RawDngStatus::Failed));
+        QVERIFY(!QFileInfo::exists(output));
+        // An existing destination is kept unless replace.
+        QVERIFY(write(output, "keep"));
+        QCOMPARE(int(writeRawDng(dir.filePath("camera.dng"), output, {}, QSize(64, 48), false).status),
+                 int(RawDngStatus::Failed));
+        QCOMPARE(readAll(output), QByteArray("keep"));
+        QCOMPARE(int(writeRawDng(dir.filePath("camera.dng"), output, {}, QSize(64, 48), true).status),
+                 int(RawDngStatus::Written));
+        QVERIFY(readDng(output).ok);
     }
 };
 

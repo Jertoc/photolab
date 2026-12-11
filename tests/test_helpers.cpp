@@ -14,6 +14,7 @@
 #include <avif/avif.h>
 #include <jxl/decode.h>
 #include <memory>
+#include <libraw/libraw.h>
 #include <tiffio.h>
 
 namespace photolab_test {
@@ -294,6 +295,99 @@ ModernRead readAvifWithLibavif(const QString &path) {
     rgb.pixels = read.pixels.bits();
     rgb.rowBytes = uint32_t(read.pixels.bytesPerLine());
     read.ok = image->depth == 8 && avifImageYUVToRGB(image, &rgb) == AVIF_RESULT_OK;
+    return read;
+}
+
+bool writeSyntheticDng(const QString &path, const SyntheticDng &dng) {
+    std::unique_ptr<TIFF, decltype(&TIFFClose)> tiff(TIFFOpen(QFile::encodeName(path).constData(), "w"), &TIFFClose);
+    if (!tiff)
+        return false;
+    TIFF *t = tiff.get();
+    const int samples = dng.linear ? 3 : 1;
+    const quint8 version[4] = {1, 4, 0, 0};
+    const quint16 repeat[2] = {2, 2};
+    const float matrix[9] = {1.0f, -0.3f, -0.1f, -0.4f, 1.3f, 0.1f, -0.1f, 0.2f, 0.6f};
+    const float neutral[3] = {0.5f, 1.0f, 0.7f};
+    const uint32_t white = 4095;
+    bool ok = TIFFSetField(t, TIFFTAG_SUBFILETYPE, 0) && TIFFSetField(t, TIFFTAG_IMAGEWIDTH, dng.width) &&
+              TIFFSetField(t, TIFFTAG_IMAGELENGTH, dng.height) && TIFFSetField(t, TIFFTAG_BITSPERSAMPLE, 16) &&
+              TIFFSetField(t, TIFFTAG_SAMPLESPERPIXEL, samples) &&
+              TIFFSetField(t, TIFFTAG_COMPRESSION, COMPRESSION_NONE) &&
+              TIFFSetField(t, TIFFTAG_PHOTOMETRIC, dng.linear ? 34892 : 32803) &&
+              TIFFSetField(t, TIFFTAG_PLANARCONFIG, PLANARCONFIG_CONTIG) &&
+              TIFFSetField(t, TIFFTAG_ROWSPERSTRIP, dng.height) &&
+              TIFFSetField(t, TIFFTAG_ORIENTATION, dng.orientation) && TIFFSetField(t, TIFFTAG_MAKE, "Testmaker") &&
+              TIFFSetField(t, TIFFTAG_MODEL, "Bayer 1") && TIFFSetField(t, TIFFTAG_DNGVERSION, version) &&
+              TIFFSetField(t, TIFFTAG_DNGBACKWARDVERSION, version) &&
+              TIFFSetField(t, TIFFTAG_UNIQUECAMERAMODEL, "Testmaker Bayer 1") &&
+              TIFFSetField(t, TIFFTAG_COLORMATRIX1, 9, matrix) && TIFFSetField(t, TIFFTAG_CALIBRATIONILLUMINANT1, 21) &&
+              TIFFSetField(t, TIFFTAG_ASSHOTNEUTRAL, 3, neutral) && TIFFSetField(t, TIFFTAG_WHITELEVEL, 1, &white);
+    if (!dng.linear)
+        ok = ok && TIFFSetField(t, TIFFTAG_CFAREPEATPATTERNDIM, repeat) &&
+             TIFFSetField(t, TIFFTAG_CFAPATTERN, 4, dng.pattern.data());
+    const bool oneBlack = dng.linear || (dng.black[0] == dng.black[1] && dng.black[0] == dng.black[2] &&
+                                         dng.black[0] == dng.black[3]);
+    ok = ok && (oneBlack ? TIFFSetField(t, TIFFTAG_BLACKLEVEL, 1, dng.black.data())
+                         : TIFFSetField(t, TIFFTAG_BLACKLEVELREPEATDIM, repeat) &&
+                               TIFFSetField(t, TIFFTAG_BLACKLEVEL, 4, dng.black.data()));
+    QList<quint16> row(qsizetype(dng.width) * samples);
+    for (int y = 0; ok && y < dng.height; ++y) {
+        for (int x = 0; x < dng.width; ++x)
+            for (int s = 0; s < samples; ++s)
+                row[x * samples + s] = quint16(dng.black[(y % 2) * 2 + x % 2] + (x * 37 + y * 91 + s * 500) % 4000);
+        ok = TIFFWriteScanline(t, row.data(), y, 0) == 1;
+    }
+    return ok;
+}
+
+DngRead readDng(const QString &path) {
+    DngRead read;
+    auto raw = std::make_unique<LibRaw>();
+    if (raw->open_file(QFile::encodeName(path).constData()) != LIBRAW_SUCCESS || raw->unpack() != LIBRAW_SUCCESS)
+        return read;
+    const auto &sizes = raw->imgdata.sizes;
+    const auto &color = raw->imgdata.color;
+    read.visible = QSize(sizes.width, sizes.height);
+    read.flip = sizes.flip;
+    read.colors = raw->imgdata.idata.colors;
+    read.filters = raw->imgdata.idata.filters;
+    for (int k = 0; k < 4; ++k) {
+        const int row = k / 2, col = k % 2;
+        read.pattern += QString::number(raw->COLOR(row, col));
+        int level = int(color.black + color.cblack[raw->COLOR(row, col)]);
+        if (color.cblack[4] && color.cblack[5])
+            level += int(color.cblack[6 + (row % color.cblack[4]) * color.cblack[5] + col % color.cblack[5]]);
+        read.black[k] = level;
+    }
+    read.maximum = color.maximum;
+    for (int i = 0; i < 3; ++i) {
+        read.camMul[i] = color.cam_mul[i];
+        for (int j = 0; j < 3; ++j)
+            read.matrix[i * 3 + j] = color.cam_xyz[i][j];
+    }
+    if (const ushort *mosaic = raw->imgdata.rawdata.raw_image) {
+        const int pitch = sizes.raw_pitch / 2;
+        for (int y = 0; y < sizes.height; ++y)
+            for (int x = 0; x < sizes.width; ++x)
+                read.visibleSamples << mosaic[qsizetype(y + sizes.top_margin) * pitch + x + sizes.left_margin];
+    }
+    TIFFSetWarningHandler(nullptr);
+    std::unique_ptr<TIFF, decltype(&TIFFClose)> tiff(TIFFOpen(QFile::encodeName(path).constData(), "r"), &TIFFClose);
+    if (!tiff)
+        return read;
+    TIFFGetFieldDefaulted(tiff.get(), TIFFTAG_ORIENTATION, &read.orientation);
+    float *origin = nullptr, *extent = nullptr;
+    if (TIFFGetField(tiff.get(), TIFFTAG_DEFAULTCROPORIGIN, &origin) &&
+        TIFFGetField(tiff.get(), TIFFTAG_DEFAULTCROPSIZE, &extent))
+        read.defaultCrop = QRectF(origin[0], origin[1], extent[0], extent[1]);
+    uint32_t xmpSize = 0;
+    const char *xmp = nullptr;
+    if (TIFFGetField(tiff.get(), TIFFTAG_XMLPACKET, &xmpSize, &xmp))
+        read.xmp = QByteArray(xmp, xmpSize);
+    const char *software = nullptr;
+    if (TIFFGetField(tiff.get(), TIFFTAG_SOFTWARE, &software))
+        read.software = QString::fromUtf8(software);
+    read.ok = true;
     return read;
 }
 

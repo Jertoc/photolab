@@ -46,7 +46,9 @@ RowLayout {
             qsTr("Export failed: the metadata couldn't be added. Export again without metadata."),
             qsTr("Choose an existing writable folder for the export."),
             qsTr("Photo Lab was busy or the library changed. Export the photos again."),
-            qsTr("Export failed: AVIF holds at most 32768 pixels a side and 268 megapixels. Limit the longest side or choose another format.")
+            qsTr("Export failed: AVIF holds at most 32768 pixels a side and 268 megapixels. Limit the longest side or choose another format."),
+            qsTr("A DNG keeps the camera RAW data, so it can't include metadata, limit the longest side, sharpen, add a watermark, or convert the color profile. Turn those off to export a DNG."),
+            qsTr("Only a camera RAW photo from a Bayer sensor can be exported as DNG. Choose JPEG, PNG, TIFF, AVIF, or JPEG XL.")
         ][messages.statusCode]
         readonly property string batchStatus: messages.batchResult.written < 0 ? ""
             : [messages.batchResult.cancelled ? qsTr("Export cancelled. Photos exported (%1).").arg(messages.batchResult.written)

@@ -939,6 +939,45 @@ private slots:
                  ExportResult::WriteFailed);
     }
 
+    void exportsARawPhotoAsDng() {
+        QTemporaryDir dir;
+        const QString source = dir.filePath("camera.dng");
+        QVERIFY(writeSyntheticDng(source));
+        QImage image(8, 8, QImage::Format_RGB32);
+        image.fill(Qt::gray);
+        QVERIFY(image.save(dir.filePath("photo.png")));
+        Backend backend;
+        backend.importPhotos({QUrl::fromLocalFile(source), QUrl::fromLocalFile(dir.filePath("photo.png"))});
+        QTRY_VERIFY(!backend.busy() && backend.photoModel()->rowCount() == 2);
+        QSignalSpy status(&backend, &Backend::statusChanged);
+        const auto exportTo = [&](const QString &name, bool metadata, int longEdge = 0) {
+            status.clear();
+            backend.exportPhoto(QUrl::fromLocalFile(dir.filePath(name)), metadata, false, 95, longEdge);
+            [&] { QTRY_VERIFY(!backend.busy() && !status.isEmpty()); }();
+            return status.last().first().toInt();
+        };
+        backend.select(0);
+        QTRY_VERIFY(backend.sourceReady() && !backend.busy());
+        const int raw = backend.name().startsWith("camera") ? 0 : 1;
+        backend.select(raw);
+        QTRY_VERIFY(backend.sourceReady() && !backend.busy());
+        backend.rotate(true);
+        // The metadata choice, on by default, and a long edge are refused, writing nothing.
+        QCOMPARE(exportTo("refused.dng", true), 18);
+        QCOMPARE(exportTo("refused.dng", false, 100), 18);
+        QVERIFY(!QFileInfo::exists(dir.filePath("refused.dng")));
+        QCOMPARE(exportTo("export.dng", false), 4);
+        const DngRead out = readDng(dir.filePath("export.dng"));
+        QVERIFY(out.ok);
+        QCOMPARE(out.orientation, quint16(6));
+        QCOMPARE(out.visibleSamples, readDng(source).visibleSamples);
+        // A photo that isn't a Bayer RAW.
+        backend.select(1 - raw);
+        QTRY_VERIFY(backend.sourceReady() && !backend.busy());
+        QCOMPARE(exportTo("photo.dng", false), 19);
+        QVERIFY(!QFileInfo::exists(dir.filePath("photo.dng")));
+    }
+
     void exportsAvifAndJpegXlThatTheirLibrariesRead() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());

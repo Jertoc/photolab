@@ -724,7 +724,11 @@ QByteArray encodePhotoBytes(const QImage &image, const QString &path, int jpegQu
 }
 
 bool writePhotoBytes(const QByteArray &bytes, const QString &path, bool replace) {
-    if (bytes.isEmpty() || exportSuffix(path).isEmpty())
+    return !exportSuffix(path).isEmpty() && writeFileBytes(bytes, path, replace);
+}
+
+bool writeFileBytes(const QByteArray &bytes, const QString &path, bool replace) {
+    if (bytes.isEmpty())
         return false;
     return writeExportFile([&](QIODevice &device) { return device.write(bytes) == bytes.size(); }, path, replace);
 }

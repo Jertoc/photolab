@@ -398,6 +398,58 @@ private slots:
         QVERIFY(!QFileInfo::exists(dir.filePath("refused.png")));
     }
 
+    void cliExportWritesRawDng() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString input = dir.filePath("camera.dng");
+        QVERIFY(writeSyntheticDng(input));
+        const QString executable = QDir(QCoreApplication::applicationDirPath()).filePath("photolab");
+        auto environment = QProcessEnvironment::systemEnvironment();
+        environment.insert("XDG_CONFIG_HOME", dir.filePath("config"));
+        const auto run = [&](const QString &from, const QString &output, const QStringList &extra) {
+            QProcess process;
+            process.setProcessEnvironment(environment);
+            process.start(executable, QStringList{"export", from, output, "--json"} + extra);
+            process.waitForFinished(30000);
+            return std::pair{process.exitCode(),
+                             QJsonDocument::fromJson(process.readAllStandardOutput() + process.readAllStandardError())
+                                 .object()};
+        };
+        // The rotation and crop become the orientation and default crop; the adjustments only XMP.
+        const QString path = dir.filePath("out.DNG");
+        const auto written = run(input, path, {"--rotate", "90", "--crop", "2,4,30,40", "--contrast", "20"});
+        QCOMPARE(written.first, 0);
+        QCOMPARE(written.second.value("width").toInt(), 30);
+        QCOMPARE(written.second.value("height").toInt(), 40);
+        const DngRead out = readDng(path), in = readDng(input);
+        QVERIFY(out.ok);
+        QCOMPARE(out.orientation, quint16(6));
+        QCOMPARE(out.defaultCrop, QRectF(4, 16, 40, 30));
+        QCOMPARE(out.visibleSamples, in.visibleSamples);
+        QVERIFY(out.xmp.contains("photolab:contrast=\"20\""));
+
+        // What would render pixels or add metadata is refused, naming it, and nothing is written.
+        const auto refused = run(input, dir.filePath("refused.dng"), {"--long-edge", "20", "--include-metadata"});
+        QCOMPARE(refused.first, 1);
+        QCOMPARE(refused.second.value("error").toString(),
+                 QString("A DNG keeps the camera RAW data, so it can't take metadata or --long-edge. Leave them out."));
+        QCOMPARE(run(input, dir.filePath("refused.dng"), {"--quality", "80"}).first, 1);
+        QVERIFY(!QFileInfo::exists(dir.filePath("refused.dng")));
+
+        // A photo that isn't a Bayer camera RAW.
+        QImage image(8, 8, QImage::Format_RGB32);
+        image.fill(Qt::gray);
+        QVERIFY(image.save(dir.filePath("photo.png")));
+        const auto notRaw = run(dir.filePath("photo.png"), dir.filePath("photo.dng"), {});
+        QCOMPARE(notRaw.first, 1);
+        QVERIFY(notRaw.second.value("error").toString().startsWith("Only a camera RAW photo from a Bayer sensor"));
+        QVERIFY(!QFileInfo::exists(dir.filePath("photo.dng")));
+        // An existing DNG is kept without --overwrite.
+        QCOMPARE(run(input, path, {}).first, 1);
+        QCOMPARE(run(input, path, {"--overwrite"}).first, 0);
+        QCOMPARE(readDng(path).orientation, quint16(1));
+    }
+
     void cliExportWritesAvifAndJpegXl() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());

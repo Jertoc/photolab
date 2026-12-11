@@ -64,6 +64,9 @@ QImage fitLongEdge(const QImage &image, int longEdge);
 // Writes already encoded bytes to path with writePhoto's protections: an atomic replace, or with
 // replace false a publish that never replaces an existing file or symlink.
 bool writePhotoBytes(const QByteArray &bytes, const QString &path, bool replace = true);
+// Writes bytes to path as writePhotoBytes does (never replacing an existing file unless replace),
+// whatever the suffix: for formats written outside the encoder, such as a DNG.
+bool writeFileBytes(const QByteArray &bytes, const QString &path, bool replace);
 bool sameFile(const QString &first, const QString &second);
 // The mode open(O_CREAT, 0666) would give a new file under the process umask. Thread-safe: it reads
 // the umask from /proc instead of changing it.
