@@ -46,7 +46,7 @@ RowLayout {
             qsTr("Export failed: the metadata couldn't be added. Export again without metadata."),
             qsTr("Choose an existing writable folder for the export."),
             qsTr("Photo Lab was busy or the library changed. Export the photos again."),
-            qsTr("Export failed: AVIF holds at most 32768 pixels a side. Limit the longest side or choose another format.")
+            qsTr("Export failed: AVIF holds at most 32768 pixels a side and 268 megapixels. Limit the longest side or choose another format.")
         ][messages.statusCode]
         readonly property string batchStatus: messages.batchResult.written < 0 ? ""
             : [messages.batchResult.cancelled ? qsTr("Export cancelled. Photos exported (%1).").arg(messages.batchResult.written)

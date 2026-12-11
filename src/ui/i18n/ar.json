@@ -314,5 +314,5 @@
   "Watermark opacity, percent": "عتامة العلامة المائية، نسبة مئوية",
   "Color profile": "ملف تعريف الألوان",
   "sRGB suits screens and the web. Choose another only when a printer or client asks for it; it adds no colors.": "يناسب sRGB الشاشات والويب. اختر غيره فقط عندما تطلبه مطبعة أو عميل؛ فهو لا يضيف ألوانًا.",
-  "Export failed: AVIF holds at most 32768 pixels a side. Limit the longest side or choose another format.": "فشل التصدير: لا تتسع صيغة AVIF لأكثر من 32768 بكسل في كل جانب. حدّد الجانب الأطول أو اختر صيغة أخرى."
+  "Export failed: AVIF holds at most 32768 pixels a side and 268 megapixels. Limit the longest side or choose another format.": "فشل التصدير: لا تتسع صيغة AVIF لأكثر من 32768 بكسل في كل جانب و268 ميغابكسل إجمالًا. حدّد الجانب الأطول أو اختر صيغة أخرى."
 }

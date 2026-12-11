@@ -314,5 +314,5 @@
   "Watermark opacity, percent": "Watermark opacity, percent",
   "Color profile": "Color profile",
   "sRGB suits screens and the web. Choose another only when a printer or client asks for it; it adds no colors.": "sRGB suits screens and the web. Choose another only when a printer or client asks for it; it adds no colors.",
-  "Export failed: AVIF holds at most 32768 pixels a side. Limit the longest side or choose another format.": "Export failed: AVIF holds at most 32768 pixels a side. Limit the longest side or choose another format."
+  "Export failed: AVIF holds at most 32768 pixels a side and 268 megapixels. Limit the longest side or choose another format.": "Export failed: AVIF holds at most 32768 pixels a side and 268 megapixels. Limit the longest side or choose another format."
 }

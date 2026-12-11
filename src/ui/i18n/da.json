@@ -314,5 +314,5 @@
   "Watermark opacity, percent": "Vandmærkets opacitet i procent",
   "Color profile": "Farveprofil",
   "sRGB suits screens and the web. Choose another only when a printer or client asks for it; it adds no colors.": "sRGB passer til skærme og nettet. Vælg kun en anden, når et trykkeri eller en kunde beder om det; den tilføjer ingen farver.",
-  "Export failed: AVIF holds at most 32768 pixels a side. Limit the longest side or choose another format.": "Eksport mislykkedes: AVIF kan højst have 32768 pixels på hver led. Begræns den længste side, eller vælg et andet format."
+  "Export failed: AVIF holds at most 32768 pixels a side and 268 megapixels. Limit the longest side or choose another format.": "Eksport mislykkedes: AVIF kan højst have 32768 pixels på hver led og 268 megapixels i alt. Begræns den længste side, eller vælg et andet format."
 }
