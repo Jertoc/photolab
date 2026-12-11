@@ -2,6 +2,7 @@
 #include "buildinfo.h"
 #include "editor/catalog.h"
 #include "editor/exportfile.h"
+#include "editor/exportpresets.h"
 #include "editor/metadatacontroller.h"
 #include "editor/sidecarimport.h"
 #include "imaging/develop.h"
@@ -34,7 +35,8 @@ QString exportUsage() {
     add(AdjustmentGroup::Develop);
     options << "[--rotate DEGREES]" << "[--crop X,Y,WIDTH,HEIGHT]";
     add(AdjustmentGroup::Effects);
-    options << "[--quality 1-100]" << "[--long-edge PIXELS]" << "[--include-metadata]" << "[--include-location]"
+    options << "[--preset NAME]" << "[--quality 1-100]" << "[--long-edge PIXELS]" << "[--include-metadata]"
+            << "[--include-location]"
             << "[--overwrite]" << "[--json]";
 
     QString usage, line = "photolab export INPUT OUTPUT";
@@ -68,7 +70,9 @@ caption, creator, copyright, and keywords from INPUT's XMP sidecar and the
 capture time; --include-location adds the GPS location and implies it.
 --quality sets a JPEG OUTPUT's quality, 1 to 100 (default 95). --long-edge
 scales the result down so its longer side is at most PIXELS (1 to 65535); it
-never enlarges.
+never enlarges. --preset starts from a saved export preset (from the desktop
+app's Export, kept in ~/.config/photolab/export-presets.json); --quality and
+--long-edge override its values, and the metadata flags add to its choices.
 )");
     return text;
 }
@@ -244,7 +248,10 @@ int runCommand(QStringList args) {
     QString output;
     Adjustments edits;
     ExportOptions exportOptions;
-    bool qualityGiven = false;
+    std::optional<int> quality, longEdge;
+    std::optional<QString> presetName;
+    // What export embeds: the flags, plus a preset's choices.
+    bool embedMetadata = includeMetadata, embedLocation = includeLocation;
     if (exporting) {
         output = args.takeFirst();
         if (output.isEmpty())
@@ -274,18 +281,21 @@ int runCommand(QStringList args) {
                 edits.crop = QRect(coordinates[0], coordinates[1], coordinates[2], coordinates[3]);
                 continue;
             }
+            if (option == "--preset") {
+                presetName = argument;
+                continue;
+            }
             if (option == "--quality" || option == "--long-edge") {
                 bool ok;
                 const int value = argument.toInt(&ok);
                 if (option == "--quality") {
                     if (!ok || value < ExportOptions::minimumQuality || value > ExportOptions::maximumQuality)
                         return fail("Quality must be a whole number from 1 to 100.", json);
-                    exportOptions.quality = value;
-                    qualityGiven = true;
+                    quality = value;
                 } else {
                     if (!ok || value < 1 || value > ExportOptions::maximumLongEdge)
                         return fail("Long edge must be a whole number of pixels from 1 to 65535.", json);
-                    exportOptions.longEdge = value;
+                    longEdge = value;
                 }
                 continue;
             }
@@ -310,8 +320,23 @@ int runCommand(QStringList args) {
             return fail("Missing value for " + args.first(), json);
         // PNG is lossless, so a quality for it would silently do nothing.
         const QString suffix = QFileInfo(output).suffix().toLower();
-        if (qualityGiven && suffix != "jpg" && suffix != "jpeg")
+        if (quality && suffix != "jpg" && suffix != "jpeg")
             return fail("--quality only applies to a JPEG OUTPUT.", json);
+        if (presetName) {
+            // The preset's choices, then what the flags say. A preset's quality is for JPEGs; a PNG
+            // ignores it, as the desktop export does.
+            const ExportPresets saved = loadExportPresets(exportPresetsPath());
+            if (!saved.error.isEmpty())
+                return fail(saved.error, json);
+            const ExportPreset *preset = findExportPreset(saved.presets, *presetName);
+            if (!preset)
+                return fail(QString("No export preset is named \"%1\".").arg(*presetName), json);
+            exportOptions = preset->options;
+            embedMetadata = embedMetadata || preset->options.includeMetadata;
+            embedLocation = embedLocation || preset->options.includeLocation;
+        }
+        exportOptions.quality = quality.value_or(exportOptions.quality);
+        exportOptions.longEdge = longEdge.value_or(exportOptions.longEdge);
     }
     const QImage source = readPhoto(input);
     if (source.isNull())
@@ -324,16 +349,16 @@ int runCommand(QStringList args) {
         // Without the flags the output holds no metadata, as export always wrote it.
         std::optional<ExportMetadata> metadata;
         QString warning;
-        if (includeMetadata || includeLocation) {
+        if (embedMetadata || embedLocation) {
             // What an import of INPUT would record: its sidecar's fields, found and read as import
             // does, and its capture time (a differing sidecar date, else the file's own).
             const SourceMetadataRecord record = readSourceRecord(input);
             const SidecarImport sidecar = SidecarFinder().read(input, record.capturedAt, false);
             if (sidecar.state == SidecarImport::Unreadable)
                 warning = QString("The sidecar %1 could not be read (%2), so only the capture time%3 was embedded.")
-                              .arg(sidecar.name, sidecar.error, includeLocation ? " and location" : "");
+                              .arg(sidecar.name, sidecar.error, embedLocation ? " and location" : "");
             metadata = exportMetadataFor(sidecar.state == SidecarImport::Read ? sidecar.metadata : PhotoMetadata{},
-                                         record, includeLocation);
+                                         record, embedLocation);
         }
         QSize size;
         const ExportResult written = writeExport(result, output, overwrite, metadata, exportOptions, &size);
@@ -343,6 +368,9 @@ int runCommand(QStringList args) {
                 given << "--include-metadata";
             if (includeLocation)
                 given << "--include-location";
+            if (given.isEmpty())
+                return fail("Export failed: the metadata could not be added. Choose a preset without metadata.",
+                            json);
             return fail("Export failed: the metadata could not be added. Export again without " + given.join(" and ") +
                             ".",
                         json);

@@ -258,5 +258,17 @@
   "Limit the longest side": "تقييد الجانب الأطول",
   "Longest side in pixels": "الجانب الأطول بالبكسل",
   "Scaled down to fit, never enlarged": "يُصغَّر ليتلاءم، ولا يُكبَّر أبدًا",
+  "Preset": "إعداد مسبق",
+  "Custom": "مخصص",
+  "Preset name": "اسم الإعداد المسبق",
+  "Save preset": "حفظ الإعداد المسبق",
+  "Delete preset": "حذف الإعداد المسبق",
+  "Preset saved.": "تم حفظ الإعداد المسبق.",
+  "Preset deleted.": "تم حذف الإعداد المسبق.",
+  "Name the preset with 1 to 64 characters.": "سمِّ الإعداد المسبق باسم من 1 إلى 64 حرفًا.",
+  "Choose a quality from 1 to 100 and a long edge up to 65535 pixels.": "اختر جودة من 1 إلى 100 وجانبًا أطول حتى 65535 بكسل.",
+  "The presets file can't be read, so it was left unchanged.": "تعذّرت قراءة ملف الإعدادات المسبقة، لذا تُرك دون تغيير.",
+  "That preset no longer exists.": "لم يعد هذا الإعداد المسبق موجودًا.",
+  "The preset couldn't be saved.": "تعذّر حفظ الإعداد المسبق.",
   "Export failed: the metadata couldn't be added. Export again without metadata.": "فشل التصدير: تعذّرت إضافة البيانات الوصفية. صدِّر مرة أخرى دون البيانات الوصفية."
 }
