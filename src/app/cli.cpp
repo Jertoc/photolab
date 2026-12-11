@@ -38,7 +38,8 @@ QString exportUsage() {
     options << "[--preset NAME]" << "[--name-template TEMPLATE]" << "[--format jpg|png|tif]"
             << "[--quality 1-100]" << "[--sharpen off|low|standard|high]" << "[--watermark TEXT]"
             << "[--watermark-position bottom-right|bottom-left|top-right|top-left|center]"
-            << "[--watermark-size 1-20]" << "[--watermark-opacity 10-100]" << "[--long-edge PIXELS]" << "[--include-metadata]"
+            << "[--watermark-size 1-20]" << "[--watermark-opacity 10-100]"
+            << "[--profile srgb|display-p3|adobe-rgb]" << "[--long-edge PIXELS]" << "[--include-metadata]"
             << "[--include-location]"
             << "[--overwrite]" << "[--json]";
 
@@ -83,6 +84,9 @@ final size (default off).
 shadow, after sharpening: at --watermark-position (default bottom-right),
 --watermark-size percent of the shorter side tall (default 4), and
 --watermark-opacity percent (default 60).
+--profile converts the result to that color profile and embeds it (default
+srgb). Photo Lab works in sRGB, so another profile adds no colors; use it when
+a printer or client asks for one.
 OUTPUT may be an existing folder: the file is then named by --name-template
 (or the preset's; default {name}-edited) from {name}, {date}, {time}, {title},
 and {counter}, as --format (default jpg). A taken name gets the next counter,
@@ -266,7 +270,7 @@ int runCommand(QStringList args) {
     QString output;
     Adjustments edits;
     ExportOptions exportOptions;
-    std::optional<int> quality, longEdge, sharpening, watermarkPosition, watermarkSize, watermarkOpacity;
+    std::optional<int> quality, longEdge, sharpening, watermarkPosition, watermarkSize, watermarkOpacity, profile;
     std::optional<QString> watermarkText;
     std::optional<QString> nameTemplate, format;
     bool folderOutput = false;
@@ -347,6 +351,13 @@ int runCommand(QStringList args) {
                 }
                 continue;
             }
+            if (option == "--profile") {
+                static const QStringList profiles{"srgb", "display-p3", "adobe-rgb"};
+                if (!profiles.contains(argument))
+                    return fail("The profile must be srgb, display-p3, or adobe-rgb.", json);
+                profile = int(profiles.indexOf(argument));
+                continue;
+            }
             if (option == "--sharpen") {
                 static const QStringList levels{"off", "low", "standard", "high"};
                 if (!levels.contains(argument))
@@ -417,6 +428,7 @@ int runCommand(QStringList args) {
         exportOptions.longEdge = longEdge.value_or(exportOptions.longEdge);
         exportOptions.nameTemplate = nameTemplate.value_or(exportOptions.nameTemplate);
         exportOptions.sharpening = sharpening.value_or(exportOptions.sharpening);
+        exportOptions.colorProfile = profile.value_or(exportOptions.colorProfile);
         exportOptions.watermark.text = watermarkText.value_or(exportOptions.watermark.text);
         exportOptions.watermark.position = watermarkPosition.value_or(exportOptions.watermark.position);
         exportOptions.watermark.size = watermarkSize.value_or(exportOptions.watermark.size);

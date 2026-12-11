@@ -454,6 +454,8 @@ private slots:
         auto *watermarkPosition = window->findChild<QQuickItem *>("exportWatermarkPosition");
         auto *watermarkSize = window->findChild<QQuickItem *>("exportWatermarkSize");
         auto *watermarkOpacity = window->findChild<QQuickItem *>("exportWatermarkOpacity");
+        auto *colorProfile = window->findChild<QQuickItem *>("exportColorProfile");
+        QVERIFY(colorProfile);
         QVERIFY(dialog && metadata && quality && limit && longEdge && presetBox && name && save && remove && status &&
                 choose && nameTemplate && example && sharpening && watermarkText && watermarkPosition &&
                 watermarkSize && watermarkOpacity);
@@ -508,6 +510,10 @@ private slots:
         QCOMPARE(watermarkPosition->property("currentText").toString(), QString("Top right"));
         watermarkSize->setProperty("value", 20);
         watermarkOpacity->setProperty("value", 100);
+        QCOMPARE(colorProfile->property("currentIndex").toInt(), 0);
+        QCOMPARE(colorProfile->property("count").toInt(), 3);
+        colorProfile->setProperty("currentIndex", 1);
+        QCOMPARE(colorProfile->property("currentText").toString(), QString("Display P3"));
         name->forceActiveFocus();
         for (const auto key : {Qt::Key_W, Qt::Key_E, Qt::Key_B})
             QTest::keyClick(window, key);
@@ -522,6 +528,7 @@ private slots:
         QCOMPARE(backend.exportPresets().first().toMap().value("sharpening").toInt(), 3);
         const QVariantMap mark{{"text", "W"}, {"position", 2}, {"size", 20}, {"opacity", 100}};
         QCOMPARE(backend.exportPresets().first().toMap().value("watermark").toMap(), mark);
+        QCOMPARE(backend.exportPresets().first().toMap().value("colorProfile").toInt(), 1);
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!dialog->property("visible").toBool());
 
@@ -538,6 +545,7 @@ private slots:
         QCOMPARE(watermarkPosition->property("currentIndex").toInt(), 0);
         QCOMPARE(watermarkSize->property("value").toInt(), 4);
         QCOMPARE(watermarkOpacity->property("value").toInt(), 60);
+        QCOMPARE(colorProfile->property("currentIndex").toInt(), 0);
         QCOMPARE(status->property("text").toString(), QString());
         presetBox->setProperty("currentIndex", 1);
         QVERIFY(QMetaObject::invokeMethod(presetBox, "activated", Q_ARG(int, 1)));
@@ -551,6 +559,7 @@ private slots:
         QCOMPARE(watermarkPosition->property("currentIndex").toInt(), 2);
         QCOMPARE(watermarkSize->property("value").toInt(), 20);
         QCOMPARE(watermarkOpacity->property("value").toInt(), 100);
+        QCOMPARE(colorProfile->property("currentIndex").toInt(), 1);
         // Return in the open menu chooses the highlighted level and keeps the dialog; Return on the
         // closed menu continues with it.
         sharpening->forceActiveFocus();
@@ -576,13 +585,15 @@ private slots:
         const QByteArray bytes = exported.readAll();
         QCOMPARE(QImage::fromData(bytes).size(), QSize(16, 10));
         QCOMPARE(jpegLuminanceDc(bytes), 13);
+        // The dialog's profile reached the export.
+        QCOMPARE(QImage::fromData(bytes).colorSpace(), QColorSpace(QColorSpace::DisplayP3));
         // Without metadata, nothing is embedded: no EXIF orientation either.
         QVERIFY(!bytes.contains(QByteArray("Exif\0\0", 6)));
         // The dialog's sharpening and watermark reached the export: the same choices give the same
         // bytes, and without either the bytes differ.
         const auto exportedBytes = [&](const QString &name, int sharpen, const QVariantMap &watermark) {
             const QString path = dir.filePath(name);
-            backend.exportPhoto(QUrl::fromLocalFile(path), false, false, 60, 16, sharpen, watermark);
+            backend.exportPhoto(QUrl::fromLocalFile(path), false, false, 60, 16, sharpen, watermark, 1);
             if (!QTest::qWaitFor([&] { return QFileInfo::exists(path) && !backend.busy(); }))
                 return QByteArray();
             QFile file(path);

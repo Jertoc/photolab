@@ -311,5 +311,7 @@
   "Size %": "Size %",
   "Watermark size, percent of the shorter side": "Watermark size, percent of the shorter side",
   "Opacity %": "Opacity %",
-  "Watermark opacity, percent": "Watermark opacity, percent"
+  "Watermark opacity, percent": "Watermark opacity, percent",
+  "Color profile": "Color profile",
+  "sRGB suits screens and the web. Choose another only when a printer or client asks for it; it adds no colors.": "sRGB suits screens and the web. Choose another only when a printer or client asks for it; it adds no colors."
 }

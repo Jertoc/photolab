@@ -754,6 +754,98 @@ private slots:
         QCOMPARE(status.last().first().toInt(), 5);
     }
 
+    void exportsInTheChosenColorProfile() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        // Saturated colors, where the profiles differ most, and a grey that stays grey, in bands aligned
+        // to JPEG's 16-pixel blocks so its loss stays within each.
+        QImage rendered(96, 32, QImage::Format_ARGB32);
+        for (int y = 0; y < 32; ++y)
+            for (int x = 0; x < 96; ++x)
+                rendered.setPixel(x, y, x < 32 ? qRgb(220, 30, 40) : x < 64 ? qRgb(30, 200, 60) : qRgb(128, 128, 128));
+        rendered.setColorSpace(QColorSpace::SRgb);
+        const QColorSpace spaces[] = {QColorSpace(QColorSpace::SRgb), QColorSpace(QColorSpace::DisplayP3),
+                                      QColorSpace(QColorSpace::AdobeRgb)};
+        ExportMetadata metadata;
+        metadata.title = "Profiled";
+        for (const QString suffix : {"jpg", "png", "tif"})
+            for (int profile = 0; profile <= maximumExportProfile; ++profile)
+                for (const bool embed : {false, true}) {
+                    const QString name = QString("p%1-%2.%3").arg(profile).arg(embed).arg(suffix);
+                    const QString path = dir.filePath(name);
+                    ExportOptions options;
+                    options.colorProfile = profile;
+                    QCOMPARE(writeExport(rendered, path, false,
+                                         embed ? std::optional<ExportMetadata>(metadata) : std::nullopt, options),
+                             ExportResult::Written);
+                    // The file carries exactly Qt's profile for the choice, metadata or not.
+                    const QImage read(path);
+                    QVERIFY2(!read.isNull(), qPrintable(name));
+                    QCOMPARE(read.colorSpace(), spaces[profile]);
+                    QCOMPARE(read.colorSpace().iccProfile(), spaces[profile].iccProfile());
+                    if (suffix == "tif")
+                        QCOMPARE(readTiffWithLibtiff(path).iccProfile, spaces[profile].iccProfile());
+                    // The colors are the same ones, converted: back in sRGB they match within rounding
+                    // (and JPEG's loss).
+                    const QImage back = read.convertedToColorSpace(QColorSpace::SRgb).convertToFormat(QImage::Format_RGB32);
+                    const int tolerance = suffix == "jpg" ? 4 : 2;
+                    for (const QPoint point : {QPoint(16, 16), QPoint(48, 16), QPoint(80, 16)}) {
+                        const QRgb a = rendered.pixel(point), b = back.pixel(point);
+                        QVERIFY2(std::abs(qRed(a) - qRed(b)) <= tolerance && std::abs(qGreen(a) - qGreen(b)) <= tolerance &&
+                                     std::abs(qBlue(a) - qBlue(b)) <= tolerance,
+                                 qPrintable(QString("%1 %2 %3").arg(name).arg(a, 8, 16).arg(b, 8, 16)));
+                    }
+                    // Another profile stores different numbers for the saturated red.
+                    if (profile != 0 && suffix != "jpg")
+                        QVERIFY(read.convertToFormat(QImage::Format_RGB32).pixel(16, 16) != rendered.pixel(16, 16));
+                }
+        // Alpha is flattened onto white in sRGB before any conversion, so a half-transparent pixel holds
+        // the same color in every profile.
+        QImage soft(32, 32, QImage::Format_ARGB32);
+        soft.fill(qRgba(20, 210, 40, 140));
+        soft.setColorSpace(QColorSpace::SRgb);
+        QVERIFY(writePhoto(soft, dir.filePath("soft-srgb.png"), false));
+        for (int profile = 0; profile <= maximumExportProfile; ++profile) {
+            const QString path = dir.filePath(QString("soft-%1.tif").arg(profile));
+            QVERIFY(writePhoto(soft, path, false, 95, ExportProfile(profile)));
+            const QRgb flat = QImage(dir.filePath("soft-0.tif")).pixel(16, 16);
+            const QRgb back = QImage(path).convertedToColorSpace(QColorSpace::SRgb).pixel(16, 16);
+            QVERIFY2(std::abs(qRed(flat) - qRed(back)) <= 2 && std::abs(qGreen(flat) - qGreen(back)) <= 2 &&
+                         std::abs(qBlue(flat) - qBlue(back)) <= 2,
+                     qPrintable(QString("%1 %2 %3").arg(profile).arg(flat, 8, 16).arg(back, 8, 16)));
+        }
+        // sRGB is what every export wrote before the choice existed (checked against the base build
+        // by review; here the default and the explicit choice agree).
+        for (const QString suffix : {"jpg", "png", "tif"})
+            QCOMPARE(encodePhotoBytes(rendered, "x." + suffix, 90, ExportProfile::SRgb),
+                     encodePhotoBytes(rendered, "x." + suffix, 90));
+        // Out of range, nothing is written.
+        ExportOptions bad;
+        bad.colorProfile = 3;
+        QCOMPARE(writeExport(rendered, dir.filePath("refused.png"), false, std::nullopt, bad), ExportResult::WriteFailed);
+        QVERIFY(!QFileInfo::exists(dir.filePath("refused.png")));
+        QVERIFY(encodePhotoBytes(rendered, "x.png", 90, ExportProfile(3)).isEmpty());
+
+        // The desktop and batch exports pass the choice on.
+        const QString input = dir.filePath("source.png");
+        QVERIFY(rendered.save(input));
+        Backend backend;
+        backend.importPhotos({QUrl::fromLocalFile(input)});
+        QTRY_VERIFY(backend.sourceReady() && !backend.busy());
+        backend.exportPhoto(QUrl::fromLocalFile(dir.filePath("desktop.png")), false, false, 95, 0, 0, {}, 1);
+        QTRY_VERIFY(!backend.busy());
+        QCOMPARE(QImage(dir.filePath("desktop.png")).colorSpace(), spaces[1]);
+        CatalogTestPicker picker;
+        backend.setPicker(&picker);
+        QSignalSpy finished(&backend, &Backend::batchExportFinished);
+        QVERIFY(QDir(dir.path()).mkpath("batch"));
+        backend.chooseBatchExportFolder(false, false, 95, 0, "{counter}", 0, {}, 2);
+        backend.exportToFolder(QUrl::fromLocalFile(dir.filePath("batch")));
+        QTRY_VERIFY(!backend.busy() && !finished.isEmpty());
+        QCOMPARE(finished.takeLast().first().toInt(), 1);
+        QCOMPARE(QImage(dir.filePath("batch/001.jpg")).colorSpace(), spaces[2]);
+    }
+
     void exportsTiffThatAnotherDecoderReads() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
@@ -1102,7 +1194,15 @@ private slots:
                                                   {"includeLocation", true}, {"quality", 70}, {"longEdge", 1200},
                                                   {"nameTemplate", "{name}-edited"}, {"sharpening", 0},
                                                   {"watermark", QVariantMap{{"text", ""}, {"position", 0},
-                                                                            {"size", 4}, {"opacity", 60}}}}));
+                                                                            {"size", 4}, {"opacity", 60}}},
+                                                  {"colorProfile", 0}}));
+        // The color profile round-trips, and one out of range is refused.
+        QCOMPARE(backend.saveExportPreset("Print lab", true, false, 95, 0, "{name}", 0, {}, 2), QString("saved"));
+        QCOMPARE(backend.exportPresets().last().toMap().value("colorProfile").toInt(), 2);
+        QCOMPARE(findExportPreset(loadExportPresets(path).presets, "Print lab")->options.colorProfile, 2);
+        QCOMPARE(backend.saveExportPreset("Bad", true, false, 95, 0, "{name}", 0, {}, 3), QString("invalid"));
+        QCOMPARE(backend.saveExportPreset("Bad", true, false, 95, 0, "{name}", 0, {}, -1), QString("invalid"));
+        QCOMPARE(backend.deleteExportPreset("Print lab"), QString("deleted"));
         // The watermark round-trips with its text trimmed, missing values take the defaults, and an
         // invalid one is refused.
         QCOMPARE(backend.saveExportPreset("Signed", true, false, 95, 0, "{name}", 0,
@@ -1172,7 +1272,7 @@ private slots:
             QFile file(path);
             QVERIFY(file.open(QIODevice::ReadOnly));
             const auto saved = QJsonDocument::fromJson(file.readAll()).object();
-            QCOMPARE(saved.value("version").toInt(), 4);
+            QCOMPARE(saved.value("version").toInt(), 5);
             QCOMPARE(saved.value("presets").toArray().first().toObject().value("nameTemplate").toString(),
                      QString("{name}-edited"));
             const auto first = saved.value("presets").toArray().first().toObject();
@@ -1181,7 +1281,13 @@ private slots:
             QCOMPARE(first.value("watermarkPosition").toInt(), 0);
             QCOMPARE(first.value("watermarkSize").toInt(), 4);
             QCOMPARE(first.value("watermarkOpacity").toInt(), 60);
+            QCOMPARE(first.value("colorProfile").toInt(), 0);
         }
+        // A version 4 file, from before the color profile, reads as sRGB.
+        QVERIFY(write(path, R"({"version":4,"presets":[{"name":"Four","includeMetadata":true,"includeLocation":false,"quality":80,"longEdge":0,"nameTemplate":"{name}","sharpening":1,"watermarkText":"A","watermarkPosition":2,"watermarkSize":5,"watermarkOpacity":70}]})"));
+        QVERIFY(loadExportPresets(path).error.isEmpty());
+        QCOMPARE(loadExportPresets(path).presets.first().options.watermark, (Watermark{"A", 2, 5, 70}));
+        QCOMPARE(loadExportPresets(path).presets.first().options.colorProfile, 0);
         // A version 3 file, from before the watermark, reads without one.
         QVERIFY(write(path, R"({"version":3,"presets":[{"name":"Three","includeMetadata":true,"includeLocation":false,"quality":80,"longEdge":0,"nameTemplate":"{name}","sharpening":2}]})"));
         QVERIFY(loadExportPresets(path).error.isEmpty());
@@ -1200,7 +1306,11 @@ private slots:
 
         // A file Photo Lab can't read shows no presets and is never written over.
         for (const QByteArray &damaged :
-             {QByteArray("{not json"), QByteArray(R"({"version":5,"presets":[]})"),
+             {QByteArray("{not json"), QByteArray(R"({"version":6,"presets":[]})"),
+              QByteArray(R"({"version":5,"presets":[{"name":"A","includeMetadata":true,"includeLocation":false,"quality":95,"longEdge":0,"nameTemplate":"{name}","sharpening":0,"watermarkText":"","watermarkPosition":0,"watermarkSize":4,"watermarkOpacity":60}]})"),
+              QByteArray(R"({"version":5,"presets":[{"name":"A","includeMetadata":true,"includeLocation":false,"quality":95,"longEdge":0,"nameTemplate":"{name}","sharpening":0,"watermarkText":"","watermarkPosition":0,"watermarkSize":4,"watermarkOpacity":60,"colorProfile":3}]})"),
+              QByteArray(R"({"version":5,"presets":[{"name":"A","includeMetadata":true,"includeLocation":false,"quality":95,"longEdge":0,"nameTemplate":"{name}","sharpening":0,"watermarkText":"","watermarkPosition":0,"watermarkSize":4,"watermarkOpacity":60,"colorProfile":1.5}]})"),
+              QByteArray(R"({"version":5,"presets":[{"name":"A","includeMetadata":true,"includeLocation":false,"quality":95,"longEdge":0,"nameTemplate":"{name}","sharpening":0,"watermarkText":"","watermarkPosition":0,"watermarkSize":4,"watermarkOpacity":60,"colorProfile":"1"}]})"),
               QByteArray(R"({"version":4,"presets":[{"name":"A","includeMetadata":true,"includeLocation":false,"quality":95,"longEdge":0,"nameTemplate":"{name}","sharpening":0,"watermarkPosition":0,"watermarkSize":4,"watermarkOpacity":60}]})"),
               QByteArray(R"({"version":4,"presets":[{"name":"A","includeMetadata":true,"includeLocation":false,"quality":95,"longEdge":0,"nameTemplate":"{name}","sharpening":0,"watermarkText":"A","watermarkPosition":5,"watermarkSize":4,"watermarkOpacity":60}]})"),
               QByteArray(R"({"version":4,"presets":[{"name":"A","includeMetadata":true,"includeLocation":false,"quality":95,"longEdge":0,"nameTemplate":"{name}","sharpening":0,"watermarkText":"A","watermarkPosition":0,"watermarkSize":21,"watermarkOpacity":60}]})"),

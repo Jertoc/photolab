@@ -253,39 +253,55 @@ QImage withoutText(const QImage &image) {
     return clean;
 }
 
-// The image in sRGB, labelled with Qt's own sRGB profile. readPhoto leaves a source whose profile
-// already matches sRGB with that profile, bytes and text tags included, so a profile from the
-// source never reaches an export; every export carries the same profile.
-QImage withQtSrgb(QImage image) {
-    if (image.colorSpace().isValid() && image.colorSpace() != QColorSpace(QColorSpace::SRgb))
-        image.convertToColorSpace(QColorSpace::SRgb);
-    // Already Qt's profile, as after developPhoto: relabelling would copy the pixels for nothing.
-    static const QByteArray qtSrgb = QColorSpace(QColorSpace::SRgb).iccProfile();
-    if (image.colorSpace().iccProfile() == qtSrgb)
+// The image converted to profile and labelled with Qt's own profile for it. readPhoto leaves a source
+// whose profile already matches sRGB with that profile, bytes and text tags included, so a profile
+// from the source never reaches an export; every export in a profile carries the same profile. An
+// unlabelled image is taken as sRGB.
+QImage withQtProfile(QImage image, ExportProfile profile) {
+    static const QColorSpace spaces[] = {QColorSpace(QColorSpace::SRgb), QColorSpace(QColorSpace::DisplayP3),
+                                         QColorSpace(QColorSpace::AdobeRgb)};
+    static const QByteArray profiles[] = {spaces[0].iccProfile(), spaces[1].iccProfile(), spaces[2].iccProfile()};
+    const QColorSpace &target = spaces[int(profile)];
+    if (!image.colorSpace().isValid())
+        image.setColorSpace(spaces[0]);
+    if (image.colorSpace() != target)
+        image.convertToColorSpace(target);
+    // Already Qt's profile, as after developPhoto for sRGB: relabelling would copy the pixels for nothing.
+    if (image.colorSpace().iccProfile() == profiles[int(profile)])
         return image;
     // setColorSpace ignores a color space that compares equal, as one matching sRGB does, so clear
     // the profile first.
     image.setColorSpace(QColorSpace());
-    image.setColorSpace(QColorSpace::SRgb);
+    image.setColorSpace(target);
     return image;
 }
 
-bool encodePhoto(const QImage &source, QIODevice &device, const QString &suffix, int jpegQuality) {
-    const QImage image = withQtSrgb(withoutText(source));
+bool encodePhoto(const QImage &source, QIODevice &device, const QString &suffix, int jpegQuality,
+                 ExportProfile profile) {
+    if (int(profile) < 0 || int(profile) > maximumExportProfile)
+        return false;
+    QImage image = withQtProfile(withoutText(source), ExportProfile::SRgb);
     if (image.isNull())
         return false;
-    if (suffix == "tif" || suffix == "tiff") {
+    // JPEG and TIFF have no alpha: flattened onto white in sRGB, as the preview shows it, before any
+    // conversion, so every profile holds the same flattened colors.
+    const bool tiff = suffix == "tif" || suffix == "tiff";
+    if (suffix != "png")
+        image = image.hasAlphaChannel() ? flattenOntoWhite(image)
+                : tiff                  ? image.convertToFormat(QImage::Format_RGB32)
+                                        : image;
+    image = withQtProfile(image, profile);
+    if (tiff) {
         // 8-bit RGB, as rendered, compressed losslessly with LZW. Without the TIFF plugin
         // (qt6-imageformats) the write fails and nothing is published.
         QImageWriter writer(&device, "tiff");
         writer.setCompression(1);
-        return writer.write(image.hasAlphaChannel() ? flattenOntoWhite(image) : image.convertToFormat(QImage::Format_RGB32));
+        return writer.write(image);
     }
     QImageWriter writer(&device, suffix.toLatin1());
-    if (suffix == "png")
-        return writer.write(image);
-    writer.setQuality(jpegQuality);
-    return writer.write(image.hasAlphaChannel() ? flattenOntoWhite(image) : image);
+    if (suffix != "png")
+        writer.setQuality(jpegQuality);
+    return writer.write(image);
 }
 
 // Writes the file's content to device: an image to encode, or bytes already encoded.
@@ -528,20 +544,21 @@ QImage fitLongEdge(const QImage &image, int longEdge) {
                         Qt::SmoothTransformation);
 }
 
-bool writePhoto(const QImage &image, const QString &path, bool replace, int jpegQuality) {
+bool writePhoto(const QImage &image, const QString &path, bool replace, int jpegQuality, ExportProfile profile) {
     const QString suffix = exportSuffix(path);
     if (image.isNull() || suffix.isEmpty())
         return false;
-    return writeExportFile([&](QIODevice &device) { return encodePhoto(image, device, suffix, jpegQuality); }, path, replace);
+    return writeExportFile(
+        [&](QIODevice &device) { return encodePhoto(image, device, suffix, jpegQuality, profile); }, path, replace);
 }
 
-QByteArray encodePhotoBytes(const QImage &image, const QString &path, int jpegQuality) {
+QByteArray encodePhotoBytes(const QImage &image, const QString &path, int jpegQuality, ExportProfile profile) {
     const QString suffix = exportSuffix(path);
     if (image.isNull() || suffix.isEmpty())
         return {};
     QByteArray bytes;
     QBuffer buffer(&bytes);
-    if (!buffer.open(QIODevice::WriteOnly) || !encodePhoto(image, buffer, suffix, jpegQuality))
+    if (!buffer.open(QIODevice::WriteOnly) || !encodePhoto(image, buffer, suffix, jpegQuality, profile))
         return {};
     return bytes;
 }

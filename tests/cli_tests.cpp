@@ -357,6 +357,47 @@ private slots:
         }
     }
 
+    void cliExportConvertsToTheChosenProfile() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString config = dir.filePath("config");
+        ExportOptions print;
+        print.includeMetadata = false;
+        print.colorProfile = int(ExportProfile::AdobeRgb);
+        QCOMPARE(saveExportPresets(config + "/photolab/export-presets.json", {{"Print", print}}), QString());
+        const QString input = dir.filePath("input.png");
+        QImage image(32, 32, QImage::Format_RGB32);
+        image.fill(qRgb(220, 30, 40));
+        QVERIFY(image.save(input));
+        const QString executable = QDir(QCoreApplication::applicationDirPath()).filePath("photolab");
+        auto environment = QProcessEnvironment::systemEnvironment();
+        environment.insert("XDG_CONFIG_HOME", config);
+        const auto run = [&](const QString &name, const QStringList &extra) {
+            QProcess process;
+            process.setProcessEnvironment(environment);
+            process.start(executable, QStringList{"export", input, dir.filePath(name), "--json"} + extra);
+            process.waitForFinished(10000);
+            return std::pair{process.exitCode(), QString(process.readAllStandardError())};
+        };
+        const auto space = [&](const QString &name) { return QImage(dir.filePath(name)).colorSpace(); };
+        QCOMPARE(run("default.png", {}).first, 0);
+        QCOMPARE(space("default.png"), QColorSpace(QColorSpace::SRgb));
+        QCOMPARE(run("p3.tif", {"--profile", "display-p3"}).first, 0);
+        QCOMPARE(space("p3.tif"), QColorSpace(QColorSpace::DisplayP3));
+        QCOMPARE(run("adobe.jpg", {"--profile", "adobe-rgb"}).first, 0);
+        QCOMPARE(space("adobe.jpg"), QColorSpace(QColorSpace::AdobeRgb));
+        // The preset's profile applies, and the flag overrides it.
+        QCOMPARE(run("preset.png", {"--preset", "Print"}).first, 0);
+        QCOMPARE(space("preset.png"), QColorSpace(QColorSpace::AdobeRgb));
+        QCOMPARE(run("override.png", {"--preset", "Print", "--profile", "srgb"}).first, 0);
+        QCOMPARE(space("override.png"), QColorSpace(QColorSpace::SRgb));
+        // Anything else is refused, and nothing is written.
+        const auto refused = run("refused.png", {"--profile", "prophoto"});
+        QCOMPARE(refused.first, 1);
+        QVERIFY(refused.second.contains("The profile must be srgb, display-p3, or adobe-rgb."));
+        QVERIFY(!QFileInfo::exists(dir.filePath("refused.png")));
+    }
+
     void cliExportAppliesANamedPreset() {
         // Issue #10's acceptance check: a named preset decides the size, quality, profile, and privacy
         // choices, and export keeps its overwrite protection.
