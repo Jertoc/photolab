@@ -729,8 +729,13 @@ private slots:
     }
     void rawDngKeepsTheSensorData() {
         // Two patterns, and black levels that differ by position as well as one shared level.
-        const SyntheticDng sources[] = {{64, 48, 1, {0, 1, 1, 2}, {60, 64, 64, 68}, false},
-                                        {66, 50, 1, {1, 2, 0, 1}, {128, 128, 128, 128}, false}};
+        SyntheticDng first, second;
+        first.black = {60, 64, 64, 68};
+        second.width = 66;
+        second.height = 50;
+        second.pattern = {1, 2, 0, 1};
+        second.black = {128, 128, 128, 128};
+        const SyntheticDng sources[] = {first, second};
         for (const SyntheticDng &synthetic : sources) {
             QTemporaryDir dir;
             const QString source = dir.filePath("camera.dng"), output = dir.filePath("export.dng");
@@ -768,6 +773,36 @@ private slots:
         }
     }
 
+    void rawDngKeepsBlackPatternsAndMargins() {
+        SyntheticDng threeColumns;
+        threeColumns.blackRows = 1;
+        threeColumns.blackColumns = 3;
+        threeColumns.blackTable = {60, 90, 120};
+        SyntheticDng fourByFour;
+        fourByFour.blackRows = 4;
+        fourByFour.blackColumns = 4;
+        for (int i = 0; i < 16; ++i)
+            fourByFour.blackTable << float(50 + 7 * i);
+        SyntheticDng margins;
+        margins.width = 71;
+        margins.height = 53;
+        margins.margin = 4;
+        margins.black = {60, 64, 64, 68};
+        for (const SyntheticDng &synthetic : {threeColumns, fourByFour, margins}) {
+            QTemporaryDir dir;
+            const QString source = dir.filePath("camera.dng"), output = dir.filePath("export.dng");
+            QVERIFY(writeSyntheticDng(source, synthetic));
+            const QImage developed = readPhoto(source);
+            QVERIFY(!developed.isNull());
+            QCOMPARE(int(writeRawDng(source, output, {}, developed.size(), false).status), int(RawDngStatus::Written));
+            const DngRead in = readDng(source), out = readDng(output);
+            QCOMPARE(out.visible, in.visible);
+            QCOMPARE(out.visibleSamples, in.visibleSamples);
+            // Developed by LibRaw, every black level was applied where the original's were.
+            QCOMPARE(readPhoto(output), developed);
+        }
+    }
+
     void rawDngTurnsAndCropsThroughItsTags() {
         struct Case {
             quint16 sourceOrientation;  // LibRaw's flip of the original
@@ -785,6 +820,10 @@ private slots:
             {6, 0, QRect(2, 4, 30, 40), 6, QRectF(4, 16, 40, 30)},
             {6, 1, QRect(4, 2, 40, 30), 3, QRectF(20, 16, 40, 30)},
             {8, 1, QRect(4, 2, 40, 30), 1, QRectF(4, 2, 40, 30)},
+            // Mirrored originals: a mirror and a turn make a transverse or transposed orientation.
+            {2, 1, QRect(2, 4, 30, 40), 7, QRectF(20, 16, 40, 30)},
+            {2, 0, QRect(), 2, QRectF(0, 0, 64, 48)},
+            {5, 3, QRect(), 4, QRectF(0, 0, 64, 48)},
         };
         for (const Case &c : cases) {
             QTemporaryDir dir;

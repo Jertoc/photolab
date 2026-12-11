@@ -6,6 +6,7 @@
 #include "imaging/watermark.h"
 #include "metadata/metadata.h"
 
+#include <QFileInfo>
 #include <QImage>
 #include <QString>
 #include <optional>
@@ -55,14 +56,18 @@ enum class ExportResult { Written, WriteFailed, MetadataFailed, TooLarge, NotBay
 // Whether path names a DNG, which export writes from the original's RAW data (issue #131), not from the
 // rendered image.
 bool isDngExport(const QString &path);
-// Whether a DNG export can honor options: it renders no pixels and adds no metadata, so a long edge,
-// sharpening, a watermark, a color profile other than sRGB, and the metadata choices are refused.
-// The quality is ignored, as a PNG ignores it.
+// Whether a DNG export can honor options: it renders no pixels, so a long edge, sharpening, a
+// watermark, and a color profile other than sRGB are refused. The quality is ignored, as a PNG
+// ignores it; the metadata choices apply as for every format.
 bool dngKeepsOptions(const ExportOptions &options);
-// Writes source's RAW data to path as a DNG with edits' rotation and crop (see writeRawDng), where
-// photoSize is the photo's size as read. On success *written, when given, is the size a reader shows.
+// Writes source's RAW data to path as a DNG with edits' rotation and crop (see encodeRawDng), where
+// photoSize is the photo's size as read, with metadata embedded when given (MetadataFailed, writing
+// nothing, when it can't be or the sensor data didn't survive it). When sourceBefore is given and the
+// source no longer matches it once read, nothing is written. On success *written, when given, is the
+// size a reader shows.
 ExportResult writeRawDngExport(const QString &source, const QString &path, const Adjustments &edits,
-                               QSize photoSize, bool replace, QSize *written = nullptr);
+                               QSize photoSize, bool replace, const std::optional<ExportMetadata> &metadata,
+                               const QFileInfo *sourceBefore = nullptr, QSize *written = nullptr);
 
 // Writes image to path as writePhoto does, scaled to options.longEdge and at options.quality (whose
 // isValid the caller has checked; the metadata choices are in metadata). With metadata, the image is

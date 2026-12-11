@@ -67,9 +67,9 @@ a folder (see below). TIFF is 8-bit RGB, compressed losslessly. JPEG and TIFF
 flatten transparency onto white; PNG, AVIF, and JPEG XL keep it. A .dng OUTPUT
 keeps a Bayer camera RAW INPUT's sensor data: the rotation and crop are stored
 as its orientation and default crop, the other adjustments are recorded in its
-XMP but not applied, and it takes no metadata, --long-edge, --sharpen,
---watermark, or --profile. Export refuses an existing OUTPUT unless --overwrite
-is given, and never replaces INPUT.
+XMP but not applied, the metadata flags apply as for other formats, and it
+takes no --long-edge, --sharpen, --watermark, or --profile. Export refuses an
+existing OUTPUT unless --overwrite is given, and never replaces INPUT.
 Exposure is -3 to 3 EV, other adjustments are -100 to 100 (grain and glow are 0
 to 100).
 Rotation is 0, 90, 180, or 270 degrees.
@@ -441,14 +441,10 @@ int runCommand(QStringList args) {
         exportOptions.watermark.position = watermarkPosition.value_or(exportOptions.watermark.position);
         exportOptions.watermark.size = watermarkSize.value_or(exportOptions.watermark.size);
         exportOptions.watermark.opacity = watermarkOpacity.value_or(exportOptions.watermark.opacity);
-        // A DNG keeps the RAW data: nothing that renders pixels or adds metadata applies to it.
+        // A DNG keeps the RAW data: nothing that renders pixels applies to it.
         if (!folderOutput && isDngExport(output)) {
-            exportOptions.includeMetadata = embedMetadata;
-            exportOptions.includeLocation = embedLocation;
             if (!dngKeepsOptions(exportOptions)) {
                 QStringList set;
-                if (embedMetadata || embedLocation)
-                    set << "metadata";
                 if (exportOptions.longEdge)
                     set << "--long-edge";
                 if (exportOptions.sharpening)
@@ -542,10 +538,11 @@ int runCommand(QStringList args) {
                                          *record, embedLocation);
         }
         QSize size;
-        ExportResult written = dngOutput ? writeRawDngExport(input, output, edits, source.size(), overwrite, &size)
+        ExportResult written = dngOutput ? writeRawDngExport(input, output, edits, source.size(), overwrite, metadata,
+                                                             nullptr, &size)
                                          : writeExport(result, output, overwrite, metadata, exportOptions, &size);
         if (written == ExportResult::NotBayerRaw)
-            return fail("Only a camera RAW photo from a Bayer sensor can be exported as DNG. Choose JPEG, PNG, TIFF, "
+            return fail("Only a camera RAW photo from a supported Bayer sensor can be exported as DNG. Choose JPEG, PNG, TIFF, "
                         "AVIF, or JPEG XL.",
                         json);
         // A file that took the chosen name during the export isn't replaced; take the next free one.

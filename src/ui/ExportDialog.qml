@@ -401,6 +401,14 @@ AppDialog {
             text: qsTr("sRGB suits screens and the web. Choose another only when a printer or client asks for it; it adds no colors.")
         }
 
+        Label {
+            objectName: "exportDngHint"
+            Layout.fillWidth: true
+            wrapMode: Text.Wrap
+            opacity: 0.8
+            text: qsTr("To keep a camera RAW photo's RAW data, end the file name in .dng. Only the crop and rotation carry over, with the metadata; the longest side, sharpening, watermark, and color profile must stay off.")
+        }
+
         RowLayout {
             Layout.fillWidth: true
             Label {
