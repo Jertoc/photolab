@@ -336,5 +336,6 @@
   "The original changed or isn't the cataloged file.": "The original changed or isn't the cataloged file.",
   "The original is offline.": "The original is offline.",
   "Too large for AVIF.": "Too large for AVIF.",
-  "Waiting": "Waiting"
+  "Waiting": "Waiting",
+  "The export folder is gone or can't be written. Export the photos again.": "The export folder is gone or can't be written. Export the photos again."
 }

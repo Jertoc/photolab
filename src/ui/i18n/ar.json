@@ -327,14 +327,15 @@
   "Format": "الصيغة",
   "No free file name for the template.": "لا يوجد اسم ملف متاح للقالب.",
   "Not started": "لم يبدأ",
-  "Retry unfinished": "أعد محاولة غير المكتمل",
+  "Retry unfinished": "إعادة محاولة غير المكتملة",
   "Show queue": "عرض قائمة الانتظار",
   "Skipped": "تم التخطي",
   "The folder couldn't be written.": "تعذّرت الكتابة في المجلد.",
   "The metadata couldn't be added.": "تعذّرت إضافة البيانات الوصفية.",
   "The original can't be read.": "تتعذّر قراءة الأصل.",
   "The original changed or isn't the cataloged file.": "تغيّر الأصل أو ليس الملف المسجّل في الكتالوج.",
-  "The original is offline.": "الأصل غير متصل.",
+  "The original is offline.": "الأصل غير متاح.",
   "Too large for AVIF.": "أكبر من أن تتسع له صيغة AVIF.",
-  "Waiting": "في الانتظار"
+  "Waiting": "في الانتظار",
+  "The export folder is gone or can't be written. Export the photos again.": "مجلد التصدير لم يعد موجودًا أو تتعذّر الكتابة فيه. صدّر الصور مرة أخرى."
 }

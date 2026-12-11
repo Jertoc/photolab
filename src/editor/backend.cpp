@@ -101,6 +101,8 @@ void Backend::applyCatalog(const CatalogContents &catalog) {
     m_catalog.clearAlbumsDirty();
     // A new generation: in-flight workers retain their slots until completion but their old results are discarded.
     m_library.replaceFromCatalog(catalog);
+    // The queue named the photos of the library just replaced.
+    m_batchExport.clear();
     m_collections.refreshStacks();
     emit albumsChanged();
     emit photoCullingChanged(-1);
@@ -477,7 +479,7 @@ QList<int> Backend::shownPhotoRows() const {
 
 QString Backend::batchExportNameExample(const QString &nameTemplate, const QString &format) const {
     const QList<int> rows = shownPhotoRows();
-    if (rows.isEmpty() || !isValidNameTemplate(nameTemplate))
+    if (rows.isEmpty() || !isValidNameTemplate(nameTemplate) || !isBatchExportFormat(format))
         return {};
     const Photo &photo = m_library.photo(rows.first());
     QString capturedAt = photo.metadata.captureOverride;
@@ -493,12 +495,11 @@ void Backend::chooseBatchExportFolder(bool includeMetadata, bool includeLocation
                                       int colorProfile, const QString &format) {
     if (!m_picker || m_catalog.busy())
         return;
-    static const QStringList formats{"jpg", "png", "tif", "avif", "jxl"};
     const ExportOptions options =
         exportOptions(includeMetadata, includeLocation, quality, longEdge, nameTemplate, sharpening, watermark,
                       colorProfile);
     m_batchRows = shownPhotoRows();
-    if (!options.isValid() || m_batchRows.isEmpty() || !formats.contains(format)) {
+    if (!options.isValid() || m_batchRows.isEmpty() || !isBatchExportFormat(format)) {
         m_batchRows.clear();
         emit statusChanged(5);
         return;
@@ -532,7 +533,7 @@ void Backend::retryBatchExport() {
         emit statusChanged(16);
         break;
     case BatchExport::RetryResult::FolderUnavailable:
-        emit statusChanged(15);
+        emit statusChanged(21);
         break;
     }
 }

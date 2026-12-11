@@ -174,7 +174,7 @@ public:
     Q_INVOKABLE void exportToFolder(const QUrl &url);
     Q_INVOKABLE void cancelBatchExport() { m_batchExport.cancel(); }
     // Exports again every job of the last batch export that wasn't written; status 16 while the
-    // catalog is busy or after it was replaced, 15 when the folder is no longer writable.
+    // catalog is busy or after it was replaced, 21 when the folder is gone or no longer writable.
     Q_INVOKABLE void retryBatchExport();
     // Forgets the jobs of a finished batch export.
     Q_INVOKABLE void clearBatchQueue() { m_batchExport.clear(); }

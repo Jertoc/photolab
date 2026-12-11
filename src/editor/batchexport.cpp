@@ -21,10 +21,14 @@ namespace {
 // How often one photo looks for another name when a file takes the chosen one during the write.
 constexpr int nameRetries = 10;
 
-bool isBatchSuffix(const QString &suffix) {
+}  // namespace
+
+bool isBatchExportFormat(const QString &suffix) {
     static const QStringList suffixes{"jpg", "png", "tif", "avif", "jxl"};
     return suffixes.contains(suffix);
 }
+
+namespace {
 
 // The folder's real path when it's an existing writable folder given absolutely, else empty.
 QString usableFolder(const QString &folder) {
@@ -41,14 +45,14 @@ BatchExport::BatchExport(PhotoLibrary &library, CatalogSession &catalog, QObject
     : QObject(parent), m_library(library), m_catalog(catalog) {}
 
 bool BatchExport::canRetry() const {
-    return !m_active && std::any_of(m_jobs.cbegin(), m_jobs.cend(),
+    return !m_active && m_library.generation() == m_generation && std::any_of(m_jobs.cbegin(), m_jobs.cend(),
                                     [](const Job &job) { return job.state != JobState::Written; });
 }
 
 bool BatchExport::start(const QList<int> &rows, const QString &folder, const ExportOptions &options,
                         const QString &suffix) {
     const QString canonical = usableFolder(folder);
-    if (m_active || m_catalog.busy() || rows.isEmpty() || !options.isValid() || !isBatchSuffix(suffix) ||
+    if (m_active || m_catalog.busy() || rows.isEmpty() || !options.isValid() || !isBatchExportFormat(suffix) ||
         canonical.isEmpty())
         return false;
     QList<Item> items;
@@ -64,6 +68,7 @@ bool BatchExport::start(const QList<int> &rows, const QString &folder, const Exp
     }
     if (items.isEmpty())
         return false;
+    emit jobsAboutToReset();
     m_items = items;
     m_jobs.clear();
     for (const Item &item : std::as_const(m_items))
@@ -105,6 +110,7 @@ BatchExport::RetryResult BatchExport::retryUnfinished() {
 void BatchExport::clear() {
     if (m_active || m_jobs.isEmpty())
         return;
+    emit jobsAboutToReset();
     m_jobs.clear();
     m_items.clear();
     emit jobsReset();
@@ -243,10 +249,8 @@ void BatchExport::finish() {
 
 BatchQueueModel::BatchQueueModel(const BatchExport &batch, QObject *parent)
     : QAbstractListModel(parent), m_batch(batch) {
-    connect(&batch, &BatchExport::jobsReset, this, [this] {
-        beginResetModel();
-        endResetModel();
-    });
+    connect(&batch, &BatchExport::jobsAboutToReset, this, [this] { beginResetModel(); });
+    connect(&batch, &BatchExport::jobsReset, this, [this] { endResetModel(); });
     connect(&batch, &BatchExport::jobChanged, this, [this](int row) {
         emit dataChanged(index(row), index(row));
     });
@@ -270,5 +274,6 @@ QVariant BatchQueueModel::data(const QModelIndex &index, int role) const {
 }
 
 QHash<int, QByteArray> BatchQueueModel::roleNames() const {
-    return {{NameRole, "name"}, {StateRole, "state"}, {ReasonRole, "reason"}, {OutputRole, "output"}};
+    // Not "state", which every QML item already has.
+    return {{NameRole, "name"}, {StateRole, "jobState"}, {ReasonRole, "reason"}, {OutputRole, "output"}};
 }

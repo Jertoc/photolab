@@ -16,6 +16,9 @@
 class CatalogSession;
 class PhotoLibrary;
 
+// Whether suffix is a format a batch export writes: jpg, png, tif, avif, or jxl.
+bool isBatchExportFormat(const QString &suffix);
+
 // Exports several photos into one folder as a queue (issue #10, slice 4; issue #11). What each photo
 // exports, its edits and metadata, is fixed as a job when the export starts; the jobs are then written
 // one at a time off the UI thread, in order, while the catalog stays busy. Each is named by the
@@ -54,7 +57,8 @@ public:
     int done() const { return m_done; }
     int total() const { return m_total; }
     const QList<Job> &jobs() const { return m_jobs; }
-    // Whether retryUnfinished() has something to run: idle, with a job that wasn't written.
+    // Whether retryUnfinished() has something to run: idle, in the library the jobs were made in,
+    // with a job that wasn't written.
     bool canRetry() const;
 
     // Exports the library photos at rows, in that order, into folder in the format of suffix (jpg,
@@ -78,7 +82,8 @@ signals:
     void photoExported();
     // The job at index changed state.
     void jobChanged(int index);
-    // The list of jobs was replaced or cleared.
+    // The list of jobs is about to be replaced or cleared, and was.
+    void jobsAboutToReset();
     void jobsReset();
     // A run ended: its counts, and whether it was cancelled with jobs not started.
     void finished(int written, int skipped, int failed, bool cancelled);
@@ -129,7 +134,7 @@ private:
     bool m_cancelling = false;
 };
 
-// The jobs of a BatchExport for QML: name, state (JobState), reason (JobReason), and output.
+// The jobs of a BatchExport for QML: name, jobState (JobState), reason (JobReason), and output.
 class BatchQueueModel : public QAbstractListModel {
     Q_OBJECT
 

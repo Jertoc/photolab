@@ -367,6 +367,12 @@ private slots:
         QVERIFY(!choose->property("enabled").toBool());
         nameTemplate->setProperty("text", "web-{counter}");
         QCOMPARE(example->property("text").toString(), QString("First file: web-001.jpg. Taken names are numbered."));
+        // The batch's format menu names the files; JPEG XL, then back to JPEG.
+        auto *format = window->findChild<QQuickItem *>("exportBatchFormat");
+        QVERIFY(format && format->isVisible());
+        format->setProperty("currentIndex", 4);
+        QCOMPARE(example->property("text").toString(), QString("First file: web-001.jxl. Taken names are numbered."));
+        format->setProperty("currentIndex", 0);
         QVERIFY(QMetaObject::invokeMethod(choose, "clicked"));
         QTRY_VERIFY(!dialog->property("visible").toBool());
         QCOMPARE(picker.exportFolderRequests, 1);
@@ -389,6 +395,22 @@ private slots:
         QCOMPARE(backend.batchQueue()->data(backend.batchQueue()->index(1, 0), Qt::UserRole + 4).toString(),
                  QString("web-002.jpg"));
         QVERIFY(!retry->isEnabled());
+        // What the rows show, not only what the model holds.
+        QStringList states, details;
+        // Delegates are visual children of the list, so walk the item tree.
+        const std::function<void(QQuickItem *)> collect = [&](QQuickItem *from) {
+            for (QQuickItem *child : from->childItems()) {
+                if (child->objectName() == "exportQueueState")
+                    states << child->property("text").toString();
+                else if (child->objectName() == "exportQueueDetail")
+                    details << child->property("text").toString();
+                collect(child);
+            }
+        };
+        collect(jobs);
+        QCOMPARE(states, (QStringList{"Exported", "Exported"}));
+        details.sort();
+        QCOMPARE(details, (QStringList{"web-001.jpg", "web-002.jpg"}));
         QMetaObject::invokeMethod(queue, "close");
         QTRY_VERIFY(!queue->property("visible").toBool());
         QVERIFY(showQueue->isVisible());

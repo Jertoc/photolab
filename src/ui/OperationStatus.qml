@@ -19,7 +19,10 @@ RowLayout {
     // Asks for the export queue (ExportQueueDialog).
     signal showQueue()
 
-    visible: backend.copyImportActive || backend.batchExportActive || backend.batchQueueCount > 0 ||
+    // A queue keeps the row for Show queue, but not over a catalog error, which has its own place.
+    visible: backend.copyImportActive || backend.batchExportActive ||
+             (!backend.catalogTransferError && !backend.catalogLoadError && !backend.catalogSaveError &&
+              backend.batchQueueCount > 0) ||
              (operationStatus.text.length > 0 && !backend.catalogTransferError &&
               (backend.catalogTransfer || (!backend.catalogLoadError && !backend.catalogSaveError)))
 
@@ -51,7 +54,8 @@ RowLayout {
             qsTr("Export failed: AVIF holds at most 32768 pixels a side and 268 megapixels. Limit the longest side or choose another format."),
             qsTr("A DNG keeps the camera RAW data, so it can't limit the longest side, sharpen, add a watermark, or convert the color profile. Turn those off to export a DNG."),
             qsTr("Only a camera RAW photo from a supported Bayer sensor can be exported as DNG. Choose JPEG, PNG, TIFF, AVIF, or JPEG XL."),
-            qsTr("Export failed. Choose a writable DNG destination, or export as JPEG, PNG, TIFF, AVIF, or JPEG XL.")
+            qsTr("Export failed. Choose a writable DNG destination, or export as JPEG, PNG, TIFF, AVIF, or JPEG XL."),
+            qsTr("The export folder is gone or can't be written. Export the photos again.")
         ][messages.statusCode]
         readonly property string batchStatus: messages.batchResult.written < 0 ? ""
             : [messages.batchResult.cancelled ? qsTr("Export cancelled. Photos exported (%1).").arg(messages.batchResult.written)
