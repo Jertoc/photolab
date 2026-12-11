@@ -1,5 +1,7 @@
 #include "exportname.h"
 
+#include "importcopy.h"
+
 #include <QDir>
 #include <QFileInfo>
 #include <QRegularExpression>
@@ -172,13 +174,13 @@ QString expandNameTemplate(const QString &nameTemplate, const ExportNameFields &
 }
 
 QString availableExportPath(const QString &folder, const QString &nameTemplate, const ExportNameFields &fields,
-                            const QString &suffix) {
+                            const QString &suffix, const QSet<QString> &reservedPathKeys) {
     if (!isValidNameTemplate(nameTemplate))
         return {};
     const QDir dir(folder);
-    const auto taken = [](const QString &path) {
+    const auto taken = [&](const QString &path) {
         const QFileInfo info(path);
-        return info.exists() || info.isSymLink();
+        return info.exists() || info.isSymLink() || reservedPathKeys.contains(importPathKey(QDir::cleanPath(path)));
     };
     const bool counted = nameTemplate.contains("{counter}");
     const QString base = expandNameTemplate(nameTemplate, fields, 1);

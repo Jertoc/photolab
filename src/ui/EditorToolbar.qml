@@ -14,6 +14,7 @@ RowLayout {
     signal toggleLibrary()
     signal importPhotos()
     signal exportPhoto()
+    signal exportShown()
     signal showShortcuts()
 
     spacing: 12
@@ -53,6 +54,13 @@ RowLayout {
         }
     }
     ActionButton { text: qsTr("Shortcuts"); onClicked: toolbar.showShortcuts() }
+    ActionButton {
+        objectName: "exportShownPhotos"
+        text: qsTr("Export shown")
+        visible: toolbar.showLibrary
+        enabled: !backend.busy
+        onClicked: toolbar.exportShown()
+    }
     ActionButton {
         text: qsTr("Export")
         highlighted: true

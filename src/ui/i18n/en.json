@@ -276,5 +276,21 @@
   "The preset couldn't be saved.": "The preset couldn't be saved.",
   "The preset couldn't be deleted.": "The preset couldn't be deleted.",
   "The presets file can't be read. Fix or remove it to save presets.": "The presets file can't be read. Fix or remove it to save presets.",
-  "Export failed: the metadata couldn't be added. Export again without metadata.": "Export failed: the metadata couldn't be added. Export again without metadata."
+  "Export failed: the metadata couldn't be added. Export again without metadata.": "Export failed: the metadata couldn't be added. Export again without metadata.",
+  "Export photos (%1)": "Export photos (%1)",
+  "Choose folder": "Choose folder",
+  "First file: %1. Taken names are numbered.": "First file: %1. Taken names are numbered.",
+  "The library shows no photos to export.": "The library shows no photos to export.",
+  "Export shown": "Export shown",
+  "Export the photos the library shows": "Export the photos the library shows",
+  "Export photos to folder": "Export photos to folder",
+  "Choose an existing writable folder for the export.": "Choose an existing writable folder for the export.",
+  "Photo Lab was busy or the library changed. Export the photos again.": "Photo Lab was busy or the library changed. Export the photos again.",
+  "Export cancelled. Photos exported (%1).": "Export cancelled. Photos exported (%1).",
+  "Photos exported (%1).": "Photos exported (%1).",
+  "Skipped photos whose original is offline, changed, or unreadable (%1).": "Skipped photos whose original is offline, changed, or unreadable (%1).",
+  "Photos that couldn't be exported (%1).": "Photos that couldn't be exported (%1).",
+  "Cancelling the export…": "Cancelling the export…",
+  "Exporting photos (%1 of %2)…": "Exporting photos (%1 of %2)…",
+  "Cancel export": "Cancel export"
 }

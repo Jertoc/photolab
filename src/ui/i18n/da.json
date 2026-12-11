@@ -276,5 +276,21 @@
   "The preset couldn't be saved.": "Forudindstillingen kunne ikke gemmes.",
   "The preset couldn't be deleted.": "Forudindstillingen kunne ikke slettes.",
   "The presets file can't be read. Fix or remove it to save presets.": "Filen med forudindstillinger kan ikke læses. Ret eller fjern den for at gemme forudindstillinger.",
-  "Export failed: the metadata couldn't be added. Export again without metadata.": "Eksporten mislykkedes: metadata kunne ikke tilføjes. Eksportér igen uden metadata."
+  "Export failed: the metadata couldn't be added. Export again without metadata.": "Eksporten mislykkedes: metadata kunne ikke tilføjes. Eksportér igen uden metadata.",
+  "Export photos (%1)": "Eksportér fotos (%1)",
+  "Choose folder": "Vælg mappe",
+  "First file: %1. Taken names are numbered.": "Første fil: %1. Optagne navne nummereres.",
+  "The library shows no photos to export.": "Biblioteket viser ingen fotos at eksportere.",
+  "Export shown": "Eksportér viste",
+  "Export the photos the library shows": "Eksportér de fotos, biblioteket viser",
+  "Export photos to folder": "Eksportér fotos til mappe",
+  "Choose an existing writable folder for the export.": "Vælg en eksisterende skrivbar mappe til eksporten.",
+  "Photo Lab was busy or the library changed. Export the photos again.": "Photo Lab var optaget, eller biblioteket ændrede sig. Eksportér fotoene igen.",
+  "Export cancelled. Photos exported (%1).": "Eksporten blev annulleret. Eksporterede fotos (%1).",
+  "Photos exported (%1).": "Eksporterede fotos (%1).",
+  "Skipped photos whose original is offline, changed, or unreadable (%1).": "Sprang fotos over, hvis original er offline, ændret eller ulæselig (%1).",
+  "Photos that couldn't be exported (%1).": "Fotos, der ikke kunne eksporteres (%1).",
+  "Cancelling the export…": "Annullerer eksporten…",
+  "Exporting photos (%1 of %2)…": "Eksporterer fotos (%1 af %2)…",
+  "Cancel export": "Annullér eksport"
 }
