@@ -187,7 +187,7 @@ AppDialog {
                 value: 95
                 editable: true
                 Accessible.name: qsTr("JPEG quality")
-                Accessible.description: qsTr("Higher is sharper and larger. PNG is lossless and ignores it.")
+                Accessible.description: qsTr("Higher is sharper and larger. PNG and TIFF are lossless and ignore it.")
                 Keys.onReturnPressed: exportDialog.confirm()
                 Keys.onEnterPressed: exportDialog.confirm()
             }
@@ -197,7 +197,7 @@ AppDialog {
             Layout.fillWidth: true
             wrapMode: Text.Wrap
             opacity: 0.8
-            text: qsTr("Higher is sharper and larger. PNG is lossless and ignores it.")
+            text: qsTr("Higher is sharper and larger. PNG and TIFF are lossless and ignore it.")
         }
 
         RowLayout {
