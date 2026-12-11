@@ -377,6 +377,25 @@ private slots:
         emit picker.exportFolderSelected(QUrl::fromLocalFile(dir.filePath("out")));
         QTRY_COMPARE(status->property("text").toString(), QString("Photos exported (2)."));
         QCOMPARE(QDir(dir.filePath("out")).entryList(QDir::Files), (QStringList{"web-001.jpg", "web-002.jpg"}));
+        // The queue opened with the export and lists each photo with the file it was written to; the
+        // status line can open it again (issue #11).
+        auto *queue = window->findChild<QObject *>("exportQueue");
+        auto *jobs = window->findChild<QQuickItem *>("exportQueueJobs");
+        auto *retry = window->findChild<QQuickItem *>("exportQueueRetry");
+        auto *showQueue = window->findChild<QQuickItem *>("showExportQueue");
+        QVERIFY(queue && jobs && retry && showQueue);
+        QTRY_VERIFY(queue->property("opened").toBool());
+        QTRY_COMPARE(jobs->property("count").toInt(), 2);
+        QCOMPARE(backend.batchQueue()->data(backend.batchQueue()->index(1, 0), Qt::UserRole + 4).toString(),
+                 QString("web-002.jpg"));
+        QVERIFY(!retry->isEnabled());
+        QMetaObject::invokeMethod(queue, "close");
+        QTRY_VERIFY(!queue->property("visible").toBool());
+        QVERIFY(showQueue->isVisible());
+        QVERIFY(QMetaObject::invokeMethod(showQueue, "clicked"));
+        QTRY_VERIFY(queue->property("opened").toBool());
+        QMetaObject::invokeMethod(queue, "close");
+        QTRY_VERIFY(!queue->property("visible").toBool());
 
         // Batch mode opens with the defaults again, and the single-photo dialog is unchanged.
         QVERIFY(QMetaObject::invokeMethod(exportShown, "clicked"));

@@ -1196,6 +1196,113 @@ private slots:
         QVERIFY(!QFileInfo::exists(dir.filePath("desktop-wide.avif")));
     }
 
+    void exportQueueRetriesOnlyUnfinishedPhotos() {
+        QTemporaryDir dir;
+        QVERIFY(QDir(dir.path()).mkpath("src") && QDir(dir.path()).mkpath("out"));
+        const auto photo = [&](const QString &name, QSize size, QColor color) {
+            QImage image(size, QImage::Format_RGB32);
+            image.fill(color);
+            return image.save(dir.filePath("src/" + name));
+        };
+        // A mixed-format selection: JPEG, PNG, a camera RAW, one whose original goes offline, and one
+        // too wide for AVIF.
+        QVERIFY(photo("a.jpg", QSize(40, 30), Qt::red) && photo("b.png", QSize(40, 30), Qt::blue));
+        QVERIFY(writeSyntheticDng(dir.filePath("src/c.dng")));
+        QVERIFY(photo("d.png", QSize(40, 30), Qt::green) && photo("wide.png", QSize(32769, 2), Qt::gray));
+        const QStringList names{"a.jpg", "b.png", "c.dng", "d.png", "wide.png"};
+        QList<QUrl> urls;
+        for (const QString &name : names)
+            urls << QUrl::fromLocalFile(dir.filePath("src/" + name));
+        Backend backend;
+        CatalogTestPicker picker;
+        backend.setPicker(&picker);
+        backend.openCatalog(dir.filePath("catalog.sqlite3"), urls);
+        QTRY_VERIFY(backend.sourceReady() && !backend.busy() && backend.shownPhotoCount() == 5);
+        const auto hash = [&](const QString &path) {
+            QFile file(dir.filePath(path));
+            return file.open(QIODevice::ReadOnly) ? QCryptographicHash::hash(file.readAll(), QCryptographicHash::Sha256)
+                                                  : QByteArray();
+        };
+        QHash<QString, QByteArray> originals;
+        for (const QString &name : names)
+            originals[name] = hash("src/" + name);
+        // An existing output with a name the export would take.
+        QVERIFY(write(dir.filePath("out/a.avif"), "keep"));
+
+        QAbstractItemModel *queue = backend.batchQueue();
+        const auto job = [&](const QString &name) {
+            for (int row = 0; row < queue->rowCount(); ++row) {
+                const QModelIndex index = queue->index(row, 0);
+                if (index.data(BatchQueueModel::NameRole).toString() == name)
+                    return QVariantList{index.data(BatchQueueModel::StateRole), index.data(BatchQueueModel::ReasonRole),
+                                        index.data(BatchQueueModel::OutputRole)};
+            }
+            return QVariantList();
+        };
+        using State = BatchExport::JobState;
+        using Reason = BatchExport::JobReason;
+        const auto is = [](State state, Reason reason = Reason::None, const QString &output = {}) {
+            return QVariantList{int(state), int(reason), output};
+        };
+        QSignalSpy finished(&backend, &Backend::batchExportFinished);
+
+        // Cancelled after the first photo: the rest aren't started.
+        backend.chooseBatchExportFolder(false, false, 95, 0, "{name}", 0, {}, 0, "avif");
+        backend.exportToFolder(QUrl::fromLocalFile(dir.filePath("out")));
+        QVERIFY(backend.batchExportActive());
+        QCOMPARE(queue->rowCount(), 5);
+        backend.cancelBatchExport();
+        QTRY_VERIFY(!finished.isEmpty() && !backend.busy());
+        QCOMPARE(finished.takeLast(), (QVariantList{1, 0, 0, true}));
+        const QStringList shown = [&] {
+            QStringList order;
+            for (int row = 0; row < queue->rowCount(); ++row)
+                order << queue->index(row, 0).data(BatchQueueModel::NameRole).toString();
+            return order;
+        }();
+        const QString first = shown.first();
+        QCOMPARE(job(first).first().toInt(), int(State::Written));
+        for (const QString &name : shown.mid(1))
+            QCOMPARE(job(name), is(State::NotStarted));
+        QVERIFY(backend.batchExportCanRetry());
+
+        // Retrying runs only the unfinished photos, each with a specific reason when it isn't written.
+        QVERIFY(QFile::rename(dir.filePath("src/d.png"), dir.filePath("d-away.png")));
+        backend.retryBatchExport();
+        QTRY_VERIFY(!finished.isEmpty() && !backend.busy());
+        QCOMPARE(backend.batchExportTotal(), 4);
+        QCOMPARE(finished.takeLast(), (QVariantList{2, 1, 1, false}));
+        QCOMPARE(job("a.jpg"), is(State::Written, Reason::None, "a-2.avif"));
+        QCOMPARE(job("b.png"), is(State::Written, Reason::None, "b.avif"));
+        QCOMPARE(job("c.dng"), is(State::Written, Reason::None, "c.avif"));
+        QCOMPARE(job("d.png"), is(State::Skipped, Reason::Offline));
+        QCOMPARE(job("wide.png"), is(State::Failed, Reason::TooLarge));
+
+        // Back online, the next retry writes it, and nothing written before is written again.
+        QVERIFY(QFile::rename(dir.filePath("d-away.png"), dir.filePath("src/d.png")));
+        backend.retryBatchExport();
+        QTRY_VERIFY(!finished.isEmpty() && !backend.busy());
+        QCOMPARE(backend.batchExportTotal(), 2);
+        QCOMPARE(finished.takeLast(), (QVariantList{1, 0, 1, false}));
+        QCOMPARE(job("d.png"), is(State::Written, Reason::None, "d.avif"));
+        QCOMPARE(QDir(dir.filePath("out")).entryList(QDir::Files),
+                 (QStringList{"a-2.avif", "a.avif", "b.avif", "c.avif", "d.avif"}));
+        // The existing output and every original are unchanged.
+        QCOMPARE(hash("out/a.avif"), QCryptographicHash::hash("keep", QCryptographicHash::Sha256));
+        for (const QString &name : names)
+            QCOMPARE(hash("src/" + name), originals[name]);
+
+        // A folder that's gone is reported; clearing forgets the jobs.
+        QSignalSpy status(&backend, &Backend::statusChanged);
+        QVERIFY(QDir(dir.filePath("out")).removeRecursively());
+        backend.retryBatchExport();
+        QCOMPARE(status.last().first().toInt(), 15);
+        QVERIFY(!backend.busy());
+        backend.clearBatchQueue();
+        QCOMPARE(queue->rowCount(), 0);
+        QVERIFY(!backend.batchExportCanRetry());
+    }
+
     void exportsTheShownPhotosIntoAFolder() {
         QTemporaryDir dir;
         QVERIFY(QDir(dir.path()).mkpath("one") && QDir(dir.path()).mkpath("two") && QDir(dir.path()).mkpath("three"));

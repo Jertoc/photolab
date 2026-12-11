@@ -46,6 +46,7 @@ ApplicationWindow {
     property bool quitWhenExportFinishes: false
     // The last export of shown photos: written, skipped, and failed, or written -1 for none.
     property var batchResult: ({ written: -1, skipped: 0, failed: 0, cancelled: false })
+    property bool batchExportWasActive: false
     property string pickerError: ""
     property bool discardConfirmed: false
     property bool quitWhenSaved: false
@@ -77,6 +78,10 @@ ApplicationWindow {
             win.batchResult = { written: written, skipped: skipped, failed: failed, cancelled: cancelled }
         }
         function onBatchExportChanged() {
+            // A starting export shows its queue.
+            if (backend.batchExportActive && !win.batchExportWasActive)
+                exportQueue.open()
+            win.batchExportWasActive = backend.batchExportActive
             if (win.quitWhenExportFinishes && !backend.batchExportActive) {
                 win.quitWhenExportFinishes = false
                 Qt.callLater(win.close)
@@ -341,6 +346,7 @@ ApplicationWindow {
                 batchResult: win.batchResult
                 savingBeforeQuit: win.quitWhenSaved
                 pickerError: win.pickerError
+                onShowQueue: exportQueue.open()
             }
         }
     }
@@ -357,6 +363,8 @@ ApplicationWindow {
     }
 
     ExportDialog { id: exportDialog }
+
+    ExportQueueDialog { id: exportQueue }
 
     RestoreCatalogDialog {
         id: restoreDialog

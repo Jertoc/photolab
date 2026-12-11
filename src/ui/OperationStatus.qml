@@ -16,8 +16,10 @@ RowLayout {
     property var batchResult: ({ written: -1, skipped: 0, failed: 0, cancelled: false })
     property bool savingBeforeQuit: false
     property string pickerError: ""
+    // Asks for the export queue (ExportQueueDialog).
+    signal showQueue()
 
-    visible: backend.copyImportActive || backend.batchExportActive ||
+    visible: backend.copyImportActive || backend.batchExportActive || backend.batchQueueCount > 0 ||
              (operationStatus.text.length > 0 && !backend.catalogTransferError &&
               (backend.catalogTransfer || (!backend.catalogLoadError && !backend.catalogSaveError)))
 
@@ -87,6 +89,13 @@ RowLayout {
         visible: backend.copyImportActive
         enabled: !backend.copyImportCancelling
         onClicked: backend.cancelCopyImport()
+    }
+
+    ActionButton {
+        objectName: "showExportQueue"
+        text: qsTr("Show queue")
+        visible: backend.batchQueueCount > 0
+        onClicked: messages.showQueue()
     }
 
     ActionButton {

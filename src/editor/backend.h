@@ -78,6 +78,10 @@ class Backend : public QObject {
     Q_PROPERTY(bool batchExportCancelling READ batchExportCancelling NOTIFY batchExportChanged)
     Q_PROPERTY(int batchExportDone READ batchExportDone NOTIFY batchExportChanged)
     Q_PROPERTY(int batchExportTotal READ batchExportTotal NOTIFY batchExportChanged)
+    // The jobs of the last batch export, for the queue (issue #11); and whether any can be retried.
+    Q_PROPERTY(QAbstractItemModel *batchQueue READ batchQueue CONSTANT)
+    Q_PROPERTY(bool batchExportCanRetry READ batchExportCanRetry NOTIFY batchExportChanged)
+    Q_PROPERTY(int batchQueueCount READ batchQueueCount NOTIFY batchExportChanged)
 public:
     explicit Backend(QObject *parent = nullptr, qsizetype thumbnailCacheKiB = 64 * 1024);
     PhotoListModel *photoModel() const { return m_library.model(); }
@@ -157,17 +161,26 @@ public:
     Q_INVOKABLE int shownPhotoCount() const { return int(shownPhotoRows().size()); }
     // The first shown photo's file name with nameTemplate, as an export into an empty folder would
     // name it; empty when the template is invalid or nothing is shown.
-    Q_INVOKABLE QString batchExportNameExample(const QString &nameTemplate) const;
+    Q_INVOKABLE QString batchExportNameExample(const QString &nameTemplate, const QString &format = "jpg") const;
     // Takes the shown photos and the choices (checked as exportCurrent checks them, failing with
     // status 5), then asks the picker for a folder; the export starts when one is chosen.
     Q_INVOKABLE void chooseBatchExportFolder(bool includeMetadata = true, bool includeLocation = false,
                                              int quality = defaultJpegQuality, int longEdge = 0,
                                              const QString &nameTemplate = defaultNameTemplate, int sharpening = 0,
-                                             const QVariantMap &watermark = {}, int colorProfile = 0);
+                                             const QVariantMap &watermark = {}, int colorProfile = 0,
+                                             const QString &format = "jpg");
     // Exports the photos taken by chooseBatchExportFolder into the folder at url; status 15 when it
     // isn't an existing writable folder, 16 when the catalog was replaced or is busy since.
     Q_INVOKABLE void exportToFolder(const QUrl &url);
     Q_INVOKABLE void cancelBatchExport() { m_batchExport.cancel(); }
+    // Exports again every job of the last batch export that wasn't written; status 16 while the
+    // catalog is busy or after it was replaced, 15 when the folder is no longer writable.
+    Q_INVOKABLE void retryBatchExport();
+    // Forgets the jobs of a finished batch export.
+    Q_INVOKABLE void clearBatchQueue() { m_batchExport.clear(); }
+    QAbstractItemModel *batchQueue() const { return m_batchQueue; }
+    bool batchExportCanRetry() const { return m_batchExport.canRetry(); }
+    int batchQueueCount() const { return int(m_batchExport.jobs().size()); }
     bool batchExportActive() const { return m_batchExport.active(); }
     bool batchExportCancelling() const { return m_batchExport.cancelling(); }
     int batchExportDone() const { return m_batchExport.done(); }
@@ -326,6 +339,8 @@ private:
     // Exports several photos into a folder; the photos and choices wait in m_batch* for the folder.
     BatchExport m_batchExport;
     QList<int> m_batchRows;
+    QString m_batchFormat = QStringLiteral("jpg");
+    BatchQueueModel *m_batchQueue = nullptr;
     ExportOptions m_batchOptions;
     int m_batchGeneration = -1;
     FilePicker *m_picker = nullptr;
