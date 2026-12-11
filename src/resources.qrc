@@ -19,6 +19,7 @@
         <file alias="HelpDialog.qml">ui/HelpDialog.qml</file>
         <file alias="ImportDialog.qml">ui/ImportDialog.qml</file>
         <file alias="ExportDialog.qml">ui/ExportDialog.qml</file>
+        <file alias="ExportQueueDialog.qml">ui/ExportQueueDialog.qml</file>
         <file alias="RestoreCatalogDialog.qml">ui/RestoreCatalogDialog.qml</file>
         <file alias="CatalogQuitDialog.qml">ui/CatalogQuitDialog.qml</file>
         <file alias="DiscardDialog.qml">ui/DiscardDialog.qml</file>

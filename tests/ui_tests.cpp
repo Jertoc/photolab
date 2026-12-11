@@ -367,6 +367,12 @@ private slots:
         QVERIFY(!choose->property("enabled").toBool());
         nameTemplate->setProperty("text", "web-{counter}");
         QCOMPARE(example->property("text").toString(), QString("First file: web-001.jpg. Taken names are numbered."));
+        // The batch's format menu names the files; JPEG XL, then back to JPEG.
+        auto *format = window->findChild<QQuickItem *>("exportBatchFormat");
+        QVERIFY(format && format->isVisible());
+        format->setProperty("currentIndex", 4);
+        QCOMPARE(example->property("text").toString(), QString("First file: web-001.jxl. Taken names are numbered."));
+        format->setProperty("currentIndex", 0);
         QVERIFY(QMetaObject::invokeMethod(choose, "clicked"));
         QTRY_VERIFY(!dialog->property("visible").toBool());
         QCOMPARE(picker.exportFolderRequests, 1);
@@ -377,6 +383,41 @@ private slots:
         emit picker.exportFolderSelected(QUrl::fromLocalFile(dir.filePath("out")));
         QTRY_COMPARE(status->property("text").toString(), QString("Photos exported (2)."));
         QCOMPARE(QDir(dir.filePath("out")).entryList(QDir::Files), (QStringList{"web-001.jpg", "web-002.jpg"}));
+        // The queue opened with the export and lists each photo with the file it was written to; the
+        // status line can open it again (issue #11).
+        auto *queue = window->findChild<QObject *>("exportQueue");
+        auto *jobs = window->findChild<QQuickItem *>("exportQueueJobs");
+        auto *retry = window->findChild<QQuickItem *>("exportQueueRetry");
+        auto *showQueue = window->findChild<QQuickItem *>("showExportQueue");
+        QVERIFY(queue && jobs && retry && showQueue);
+        QTRY_VERIFY(queue->property("opened").toBool());
+        QTRY_COMPARE(jobs->property("count").toInt(), 2);
+        QCOMPARE(backend.batchQueue()->data(backend.batchQueue()->index(1, 0), Qt::UserRole + 4).toString(),
+                 QString("web-002.jpg"));
+        QVERIFY(!retry->isEnabled());
+        // What the rows show, not only what the model holds.
+        QStringList states, details;
+        // Delegates are visual children of the list, so walk the item tree.
+        const std::function<void(QQuickItem *)> collect = [&](QQuickItem *from) {
+            for (QQuickItem *child : from->childItems()) {
+                if (child->objectName() == "exportQueueState")
+                    states << child->property("text").toString();
+                else if (child->objectName() == "exportQueueDetail")
+                    details << child->property("text").toString();
+                collect(child);
+            }
+        };
+        collect(jobs);
+        QCOMPARE(states, (QStringList{"Exported", "Exported"}));
+        details.sort();
+        QCOMPARE(details, (QStringList{"web-001.jpg", "web-002.jpg"}));
+        QMetaObject::invokeMethod(queue, "close");
+        QTRY_VERIFY(!queue->property("visible").toBool());
+        QVERIFY(showQueue->isVisible());
+        QVERIFY(QMetaObject::invokeMethod(showQueue, "clicked"));
+        QTRY_VERIFY(queue->property("opened").toBool());
+        QMetaObject::invokeMethod(queue, "close");
+        QTRY_VERIFY(!queue->property("visible").toBool());
 
         // Batch mode opens with the defaults again, and the single-photo dialog is unchanged.
         QVERIFY(QMetaObject::invokeMethod(exportShown, "clicked"));

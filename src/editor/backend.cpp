@@ -69,7 +69,9 @@ Backend::Backend(QObject *parent, qsizetype thumbnailCacheKiB)
         m_collections.refreshStacks();
     });
     connect(&m_edit, &EditSession::changed, this, &Backend::changed);
+    m_batchQueue = new BatchQueueModel(m_batchExport, this);
     connect(&m_batchExport, &BatchExport::progressChanged, this, &Backend::batchExportChanged);
+    connect(&m_batchExport, &BatchExport::jobsReset, this, &Backend::batchExportChanged);
     connect(&m_batchExport, &BatchExport::photoExported, this, &Backend::changed);
     // The result replaces the last status and import notes.
     connect(&m_batchExport, &BatchExport::finished, this,
@@ -99,6 +101,8 @@ void Backend::applyCatalog(const CatalogContents &catalog) {
     m_catalog.clearAlbumsDirty();
     // A new generation: in-flight workers retain their slots until completion but their old results are discarded.
     m_library.replaceFromCatalog(catalog);
+    // The queue named the photos of the library just replaced.
+    m_batchExport.clear();
     m_collections.refreshStacks();
     emit albumsChanged();
     emit photoCullingChanged(-1);
@@ -473,9 +477,9 @@ QList<int> Backend::shownPhotoRows() const {
     return rows;
 }
 
-QString Backend::batchExportNameExample(const QString &nameTemplate) const {
+QString Backend::batchExportNameExample(const QString &nameTemplate, const QString &format) const {
     const QList<int> rows = shownPhotoRows();
-    if (rows.isEmpty() || !isValidNameTemplate(nameTemplate))
+    if (rows.isEmpty() || !isValidNameTemplate(nameTemplate) || !isBatchExportFormat(format))
         return {};
     const Photo &photo = m_library.photo(rows.first());
     QString capturedAt = photo.metadata.captureOverride;
@@ -483,24 +487,25 @@ QString Backend::batchExportNameExample(const QString &nameTemplate) const {
         capturedAt = photo.source->capturedAt;
     return expandNameTemplate(nameTemplate,
                               {QFileInfo(photo.path).completeBaseName(), capturedAt, photo.metadata.title}) +
-           ".jpg";
+           '.' + format;
 }
 
 void Backend::chooseBatchExportFolder(bool includeMetadata, bool includeLocation, int quality, int longEdge,
                                       const QString &nameTemplate, int sharpening, const QVariantMap &watermark,
-                                      int colorProfile) {
+                                      int colorProfile, const QString &format) {
     if (!m_picker || m_catalog.busy())
         return;
     const ExportOptions options =
         exportOptions(includeMetadata, includeLocation, quality, longEdge, nameTemplate, sharpening, watermark,
                       colorProfile);
     m_batchRows = shownPhotoRows();
-    if (!options.isValid() || m_batchRows.isEmpty()) {
+    if (!options.isValid() || m_batchRows.isEmpty() || !isBatchExportFormat(format)) {
         m_batchRows.clear();
         emit statusChanged(5);
         return;
     }
     m_batchOptions = options;
+    m_batchFormat = format;
     m_batchGeneration = m_library.generation();
     m_picker->openExportFolder();
 }
@@ -514,8 +519,23 @@ void Backend::exportToFolder(const QUrl &url) {
         emit statusChanged(16);
         return;
     }
-    if (!url.isLocalFile() || !m_batchExport.start(rows, url.toLocalFile(), m_batchOptions))
+    if (!url.isLocalFile() || !m_batchExport.start(rows, url.toLocalFile(), m_batchOptions, m_batchFormat))
         emit statusChanged(15);
+}
+
+void Backend::retryBatchExport() {
+    switch (m_batchExport.retryUnfinished()) {
+    case BatchExport::RetryResult::Started:
+    case BatchExport::RetryResult::NothingToRetry:
+        break;
+    case BatchExport::RetryResult::Busy:
+    case BatchExport::RetryResult::LibraryReplaced:
+        emit statusChanged(16);
+        break;
+    case BatchExport::RetryResult::FolderUnavailable:
+        emit statusChanged(21);
+        break;
+    }
 }
 
 void Backend::adjust(int control, int value) {
