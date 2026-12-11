@@ -799,7 +799,23 @@ private slots:
                     if (profile != 0 && suffix != "jpg")
                         QVERIFY(read.convertToFormat(QImage::Format_RGB32).pixel(16, 16) != rendered.pixel(16, 16));
                 }
-        // sRGB is what every export wrote before the choice existed.
+        // Alpha is flattened onto white in sRGB before any conversion, so a half-transparent pixel holds
+        // the same color in every profile.
+        QImage soft(32, 32, QImage::Format_ARGB32);
+        soft.fill(qRgba(20, 210, 40, 140));
+        soft.setColorSpace(QColorSpace::SRgb);
+        QVERIFY(writePhoto(soft, dir.filePath("soft-srgb.png"), false));
+        for (int profile = 0; profile <= maximumExportProfile; ++profile) {
+            const QString path = dir.filePath(QString("soft-%1.tif").arg(profile));
+            QVERIFY(writePhoto(soft, path, false, 95, ExportProfile(profile)));
+            const QRgb flat = QImage(dir.filePath("soft-0.tif")).pixel(16, 16);
+            const QRgb back = QImage(path).convertedToColorSpace(QColorSpace::SRgb).pixel(16, 16);
+            QVERIFY2(std::abs(qRed(flat) - qRed(back)) <= 2 && std::abs(qGreen(flat) - qGreen(back)) <= 2 &&
+                         std::abs(qBlue(flat) - qBlue(back)) <= 2,
+                     qPrintable(QString("%1 %2 %3").arg(profile).arg(flat, 8, 16).arg(back, 8, 16)));
+        }
+        // sRGB is what every export wrote before the choice existed (checked against the base build
+        // by review; here the default and the explicit choice agree).
         for (const QString suffix : {"jpg", "png", "tif"})
             QCOMPARE(encodePhotoBytes(rendered, "x." + suffix, 90, ExportProfile::SRgb),
                      encodePhotoBytes(rendered, "x." + suffix, 90));

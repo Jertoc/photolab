@@ -488,7 +488,7 @@ QString Backend::batchExportNameExample(const QString &nameTemplate) const {
 
 void Backend::chooseBatchExportFolder(bool includeMetadata, bool includeLocation, int quality, int longEdge,
                                       const QString &nameTemplate, int sharpening, const QVariantMap &watermark,
-                            int colorProfile) {
+                                      int colorProfile) {
     if (!m_picker || m_catalog.busy())
         return;
     const ExportOptions options =

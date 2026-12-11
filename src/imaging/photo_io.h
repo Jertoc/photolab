@@ -29,8 +29,9 @@ int pngExifOrientation(const QString &path);
 // and ignores it.
 constexpr int defaultJpegQuality = 95;
 // The color profile an export is converted to and labelled with (issue #129). Photo Lab works in sRGB,
-// so another profile holds the same colors, for a printer or client that asks for it; sRGB, the
-// default, is what every export wrote before.
+// so another profile holds the same colors, requantized to 8 bits (a few levels off for saturated
+// darks), for a printer or client that asks for it; sRGB, the default, is what every export wrote
+// before.
 enum class ExportProfile { SRgb = 0, DisplayP3 = 1, AdobeRgb = 2 };
 constexpr int maximumExportProfile = 2;
 // With replace false, the write fails rather than replace an existing file or symlink, even one created during the write.
