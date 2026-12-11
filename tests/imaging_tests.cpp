@@ -174,6 +174,46 @@ private slots:
         QVERIFY(!backend.dirty());
     }
 
+    void fitsALongEdgeAndEncodesAtAChosenQuality() {
+        QImage wide(3000, 2000, QImage::Format_RGB32);
+        wide.fill(Qt::darkCyan);
+        QCOMPARE(fitLongEdge(wide, 1500).size(), QSize(1500, 1000));
+        QCOMPARE(fitLongEdge(wide.transformed(QTransform().rotate(90)), 1500).size(), QSize(1000, 1500));
+        // The shorter side rounds, and never reaches 0.
+        QCOMPARE(fitLongEdge(wide, 1000).size(), QSize(1000, 667));
+        QCOMPARE(fitLongEdge(QImage(4000, 10, QImage::Format_RGB32), 100).size(), QSize(100, 1));
+        // Off, or already within it: the same image, never enlarged.
+        QCOMPARE(fitLongEdge(wide, 0).size(), wide.size());
+        QCOMPARE(fitLongEdge(wide, 3000).size(), wide.size());
+        QCOMPARE(fitLongEdge(wide, 9000).size(), wide.size());
+        QCOMPARE(fitLongEdge(wide, 3000).cacheKey(), wide.cacheKey());
+        // The sRGB label stays.
+        wide.setColorSpace(QColorSpace::SRgb);
+        QCOMPARE(fitLongEdge(wide, 100).colorSpace(), QColorSpace(QColorSpace::SRgb));
+
+        // Detail, so the quality matters to the size.
+        QImage noisy(400, 300, QImage::Format_RGB32);
+        quint32 seed = 1;
+        for (int y = 0; y < noisy.height(); ++y)
+            for (int x = 0; x < noisy.width(); ++x) {
+                seed = seed * 1664525u + 1013904223u;
+                noisy.setPixel(x, y, 0xff000000u | (seed >> 8));
+            }
+        const auto standard = encodePhotoBytes(noisy, "out.jpg");
+        QCOMPARE(jpegLuminanceDc(standard), 2);
+        const auto low = encodePhotoBytes(noisy, "out.jpg", 30);
+        QCOMPARE(jpegLuminanceDc(low), 27);
+        QVERIFY2(low.size() * 2 < standard.size(), qPrintable(QString("%1 %2").arg(low.size()).arg(standard.size())));
+        // PNG is lossless: the quality changes nothing.
+        QCOMPARE(encodePhotoBytes(noisy, "out.png", 30), encodePhotoBytes(noisy, "out.png"));
+        QTemporaryDir dir;
+        const auto path = dir.filePath("written.jpg");
+        QVERIFY(writePhoto(noisy, path, false, 30));
+        QFile written(path);
+        QVERIFY(written.open(QIODevice::ReadOnly));
+        QCOMPARE(written.readAll(), low);
+    }
+
     void cropsAndRotatesAtFullResolution() {
         QTemporaryDir dir;
         QImage source(1600, 1200, QImage::Format_RGB32);

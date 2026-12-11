@@ -34,7 +34,8 @@ QString exportUsage() {
     add(AdjustmentGroup::Develop);
     options << "[--rotate DEGREES]" << "[--crop X,Y,WIDTH,HEIGHT]";
     add(AdjustmentGroup::Effects);
-    options << "[--include-metadata]" << "[--include-location]" << "[--overwrite]" << "[--json]";
+    options << "[--quality 1-100]" << "[--long-edge PIXELS]" << "[--include-metadata]" << "[--include-location]"
+            << "[--overwrite]" << "[--json]";
 
     QString usage, line = "photolab export INPUT OUTPUT";
     for (const auto &option : options) {
@@ -65,6 +66,9 @@ with --include-location.
 Export never copies INPUT's own metadata. --include-metadata embeds the title,
 caption, creator, copyright, and keywords from INPUT's XMP sidecar and the
 capture time; --include-location adds the GPS location and implies it.
+--quality sets a JPEG OUTPUT's quality, 1 to 100 (default 95). --long-edge
+scales the result down so its longer side is at most PIXELS (1 to 65535); it
+never enlarges.
 )");
     return text;
 }
@@ -239,6 +243,8 @@ int runCommand(QStringList args) {
     const QString input = args.takeFirst();
     QString output;
     Adjustments edits;
+    ExportOptions exportOptions;
+    bool qualityGiven = false;
     if (exporting) {
         output = args.takeFirst();
         if (output.isEmpty())
@@ -268,6 +274,21 @@ int runCommand(QStringList args) {
                 edits.crop = QRect(coordinates[0], coordinates[1], coordinates[2], coordinates[3]);
                 continue;
             }
+            if (option == "--quality" || option == "--long-edge") {
+                bool ok;
+                const int value = argument.toInt(&ok);
+                if (option == "--quality") {
+                    if (!ok || value < ExportOptions::minimumQuality || value > ExportOptions::maximumQuality)
+                        return fail("Quality must be a whole number from 1 to 100.", json);
+                    exportOptions.quality = value;
+                    qualityGiven = true;
+                } else {
+                    if (!ok || value < 1 || value > ExportOptions::maximumLongEdge)
+                        return fail("Long edge must be a whole number of pixels from 1 to 65535.", json);
+                    exportOptions.longEdge = value;
+                }
+                continue;
+            }
             bool ok;
             const auto value = argument.toDouble(&ok);
             const auto row = std::find_if(adjustmentTable.cbegin(), adjustmentTable.cend(),
@@ -287,6 +308,10 @@ int runCommand(QStringList args) {
         }
         if (!args.isEmpty())
             return fail("Missing value for " + args.first(), json);
+        // PNG is lossless, so a quality for it would silently do nothing.
+        const QString suffix = QFileInfo(output).suffix().toLower();
+        if (qualityGiven && suffix != "jpg" && suffix != "jpeg")
+            return fail("--quality only applies to a JPEG OUTPUT.", json);
     }
     const QImage source = readPhoto(input);
     if (source.isNull())
@@ -310,7 +335,8 @@ int runCommand(QStringList args) {
             metadata = exportMetadataFor(sidecar.state == SidecarImport::Read ? sidecar.metadata : PhotoMetadata{},
                                          record, includeLocation);
         }
-        const ExportResult written = writeExport(result, output, overwrite, metadata);
+        QSize size;
+        const ExportResult written = writeExport(result, output, overwrite, metadata, exportOptions, &size);
         if (written == ExportResult::MetadataFailed) {
             QStringList given;
             if (includeMetadata)
@@ -327,12 +353,12 @@ int runCommand(QStringList args) {
                 return fail("The destination already exists. Choose a new filename or pass --overwrite.", json);
             return fail("Export failed. Choose a writable JPEG or PNG destination.", json);
         }
-        QJsonObject exported{{"path", output}, {"width", result.width()}, {"height", result.height()}};
+        QJsonObject exported{{"path", output}, {"width", size.width()}, {"height", size.height()}};
         if (!warning.isEmpty()) {
             exported.insert("warning", warning);
             QTextStream(stderr) << "Warning: " << warning << '\n';
         }
-        report(exported, QString("%1 × %2").arg(result.width()).arg(result.height()), json);
+        report(exported, QString("%1 × %2").arg(size.width()).arg(size.height()), json);
         return 0;
     }
     const SourceMetadata metadata = readSourceMetadata(input);
