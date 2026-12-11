@@ -611,9 +611,10 @@ private slots:
         Backend backend;
         CatalogTestPicker picker;
         backend.setPicker(&picker);
-        backend.importPhotos({QUrl::fromLocalFile(dir.filePath("one/IMG.jpg")),
-                              QUrl::fromLocalFile(dir.filePath("two/IMG.jpg")),
-                              QUrl::fromLocalFile(dir.filePath("three/other.png"))});
+        // In a catalog, which also reserves the originals' paths.
+        backend.openCatalog(dir.filePath("catalog.sqlite3"), {QUrl::fromLocalFile(dir.filePath("one/IMG.jpg")),
+                                                             QUrl::fromLocalFile(dir.filePath("two/IMG.jpg")),
+                                                             QUrl::fromLocalFile(dir.filePath("three/other.png"))});
         QTRY_VERIFY(backend.sourceReady() && !backend.busy() && backend.shownPhotoCount() == 3);
         QCOMPARE(backend.batchExportNameExample("{name}-web"), QString("IMG-web.jpg"));
         QCOMPARE(backend.batchExportNameExample("{counter}"), QString("001.jpg"));
@@ -625,9 +626,10 @@ private slots:
 
         QSignalSpy status(&backend, &Backend::statusChanged);
         QSignalSpy finished(&backend, &Backend::batchExportFinished);
-        const auto run = [&](const QString &folder, const QString &nameTemplate, int longEdge = 0) {
+        const auto run = [&](const QString &folder, const QString &nameTemplate, int longEdge = 0,
+                             bool metadata = false) {
             const int requests = picker.exportFolderRequests;
-            backend.chooseBatchExportFolder(false, false, 95, longEdge, nameTemplate);
+            backend.chooseBatchExportFolder(metadata, false, 95, longEdge, nameTemplate);
             if (picker.exportFolderRequests != requests + 1)
                 return QVariantList();
             backend.exportToFolder(QUrl::fromLocalFile(folder));
@@ -665,13 +667,29 @@ private slots:
         QCOMPARE(run(dir.filePath("one"), "{name}"), (QVariantList{1, 2, 0, false}));
         QVERIFY(!QFileInfo::exists(dir.filePath("one/IMG.jpg")));
         QVERIFY(near(colorOf("one/IMG-2.jpg"), Qt::blue));
+        // Nor through a symlink to its folder, or a relative folder.
+        QVERIFY(QFile::link(dir.filePath("one"), dir.filePath("link")));
+        QCOMPARE(run(dir.filePath("link"), "{name}"), (QVariantList{1, 2, 0, false}));
+        QVERIFY(!QFileInfo::exists(dir.filePath("one/IMG.jpg")));
+        QVERIFY(near(colorOf("one/IMG-3.jpg"), Qt::blue));
+        backend.chooseBatchExportFolder(false, false, 95, 0, "{name}");
+        backend.exportToFolder(QUrl("file:one"));
+        QCOMPARE(status.last().first().toInt(), 15);
         QVERIFY(QFile::rename(dir.filePath("one-away.jpg"), dir.filePath("one/IMG.jpg")));
 
-        // {counter} counts on in the folder.
+        // {counter} counts on in the folder, with the metadata embedded when asked.
         QVERIFY(QDir(dir.path()).mkpath("counted"));
-        QCOMPARE(run(dir.filePath("counted"), "{counter}"), (QVariantList{2, 1, 0, false}));
+        QCOMPARE(backend.setMetadataField("title", "Batch harbour"), QString());
+        QCOMPARE(run(dir.filePath("counted"), "{counter}", 0, true), (QVariantList{2, 1, 0, false}));
         QCOMPARE(QDir(dir.filePath("counted")).entryList(QDir::Files), (QStringList{"001.jpg", "002.jpg"}));
         QVERIFY(near(colorOf("counted/002.jpg"), Qt::blue));
+        const auto bytes = [&](const QString &path) {
+            QFile file(dir.filePath(path));
+            return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+        };
+        QVERIFY(bytes("counted/001.jpg").contains("Batch harbour"));
+        QVERIFY(!bytes("counted/002.jpg").contains("Batch harbour"));
+        QVERIFY(!bytes("out/IMG-edited-2.jpg").contains("Batch harbour"));
 
         // Cancelling stops after the photo being written.
         QVERIFY(QDir(dir.path()).mkpath("cancelled"));

@@ -26,7 +26,10 @@ BatchExport::BatchExport(PhotoLibrary &library, CatalogSession &catalog, QObject
 
 bool BatchExport::start(const QList<int> &rows, const QString &folder, const ExportOptions &options) {
     const QFileInfo info(folder);
-    if (m_active || m_catalog.busy() || rows.isEmpty() || !options.isValid() || !info.isDir() || !info.isWritable())
+    // The real folder, as the catalog records originals, so a symlinked folder can't hide one's path.
+    const QString canonical = info.canonicalFilePath();
+    if (m_active || m_catalog.busy() || rows.isEmpty() || !options.isValid() || !QDir::isAbsolutePath(folder) ||
+        canonical.isEmpty() || !info.isDir() || !info.isWritable())
         return false;
     m_items.clear();
     for (const int row : rows) {
@@ -45,7 +48,7 @@ bool BatchExport::start(const QList<int> &rows, const QString &folder, const Exp
     m_reserved.clear();
     for (const auto &photo : m_library.photos())
         m_reserved.insert(importPathKey(QDir::cleanPath(photo.path)));
-    m_folder = info.absoluteFilePath();
+    m_folder = canonical;
     m_options = options;
     m_generation = m_library.generation();
     m_done = m_written = m_skipped = m_failed = 0;
@@ -123,7 +126,8 @@ void BatchExport::next() {
             if (result == ExportResult::Written)
                 return Outcome::Written;
             // Only a file that took the name during the write is worth another name.
-            if (result == ExportResult::MetadataFailed || !QFileInfo(path).exists())
+            const QFileInfo now(path);
+            if (result == ExportResult::MetadataFailed || !(now.exists() || now.isSymLink()))
                 return Outcome::Failed;
         }
         return Outcome::Failed;

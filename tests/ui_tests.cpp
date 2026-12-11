@@ -378,7 +378,7 @@ private slots:
         QTRY_COMPARE(status->property("text").toString(), QString("Photos exported (2)."));
         QCOMPARE(QDir(dir.filePath("out")).entryList(QDir::Files), (QStringList{"web-001.jpg", "web-002.jpg"}));
 
-        // The single-photo dialog is unchanged when opened next.
+        // Batch mode opens with the defaults again, and the single-photo dialog is unchanged.
         QVERIFY(QMetaObject::invokeMethod(exportShown, "clicked"));
         QTRY_VERIFY(dialog->property("opened").toBool());
         QCOMPARE(nameTemplate->property("text").toString(), QString("{name}-edited"));
