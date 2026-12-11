@@ -303,16 +303,21 @@ bool samePresets(const QList<ExportPreset> &first, const QList<ExportPreset> &se
 
 void Backend::readExportPresets() {
     // An unreadable file shows no presets; saving refuses to write over it.
-    const QList<ExportPreset> presets = loadExportPresets(exportPresetsPath()).presets;
-    const bool changed = !m_exportPresets || !samePresets(*m_exportPresets, presets);
-    m_exportPresets = presets;
+    const ExportPresets loaded = loadExportPresets(exportPresetsPath());
+    const bool changed = !m_exportPresets || !samePresets(*m_exportPresets, loaded.presets) ||
+                         m_exportPresetsReadable != loaded.error.isEmpty();
+    m_exportPresets = loaded.presets;
+    m_exportPresetsReadable = loaded.error.isEmpty();
     if (changed)
         emit exportPresetsChanged();
 }
 
 QVariantList Backend::exportPresets() {
-    if (!m_exportPresets)
-        m_exportPresets = loadExportPresets(exportPresetsPath()).presets;
+    if (!m_exportPresets) {
+        const ExportPresets loaded = loadExportPresets(exportPresetsPath());
+        m_exportPresets = loaded.presets;
+        m_exportPresetsReadable = loaded.error.isEmpty();
+    }
     QVariantList list;
     for (const auto &preset : std::as_const(*m_exportPresets)) {
         list.append(QVariantMap{{"name", preset.name},
@@ -322,6 +327,17 @@ QVariantList Backend::exportPresets() {
                                 {"longEdge", preset.options.longEdge}});
     }
     return list;
+}
+
+bool Backend::exportPresetsReadable() {
+    exportPresets();
+    return m_exportPresetsReadable;
+}
+
+int Backend::exportPresetIndex(const QString &name) {
+    exportPresets();
+    const auto *preset = findExportPreset(*m_exportPresets, name);
+    return preset ? int(preset - m_exportPresets->constData()) : -1;
 }
 
 void Backend::reloadExportPresets() {

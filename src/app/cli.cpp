@@ -70,9 +70,10 @@ caption, creator, copyright, and keywords from INPUT's XMP sidecar and the
 capture time; --include-location adds the GPS location and implies it.
 --quality sets a JPEG OUTPUT's quality, 1 to 100 (default 95). --long-edge
 scales the result down so its longer side is at most PIXELS (1 to 65535); it
-never enlarges. --preset starts from a saved export preset (from the desktop
-app's Export, kept in ~/.config/photolab/export-presets.json); --quality and
---long-edge override its values, and the metadata flags add to its choices.
+never enlarges. --preset starts from an export preset saved in the desktop
+app's Export dialog, kept in $XDG_CONFIG_HOME/photolab (by default
+~/.config/photolab). --quality and --long-edge override its values, and the
+metadata flags add to its choices.
 )");
     return text;
 }
@@ -368,8 +369,10 @@ int runCommand(QStringList args) {
                 given << "--include-metadata";
             if (includeLocation)
                 given << "--include-location";
-            if (given.isEmpty())
-                return fail("Export failed: the metadata could not be added. Choose a preset without metadata.",
+            // A preset that adds the metadata would add it again on a retry without the flags.
+            if (given.isEmpty() || embedMetadata != includeMetadata || embedLocation != includeLocation)
+                return fail("Export failed: the metadata could not be added. Export again without the "
+                            "metadata flags, with a preset that leaves out the metadata.",
                             json);
             return fail("Export failed: the metadata could not be added. Export again without " + given.join(" and ") +
                             ".",

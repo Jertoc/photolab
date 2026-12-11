@@ -42,23 +42,15 @@ AppDialog {
         longEdge.value = preset.longEdge > 0 ? preset.longEdge : 2048
     }
 
-    function presetIndex(name) {
-        const key = name.trim().toLowerCase()
-        for (let i = 0; i < backend.exportPresets.length; ++i) {
-            if (backend.exportPresets[i].name.toLowerCase() === key)
-                return i
-        }
-        return -1
-    }
-
     function presetMessage(result) {
         switch (result) {
         case "saved": return qsTr("Preset saved.")
         case "deleted": return qsTr("Preset deleted.")
         case "invalidName": return qsTr("Name the preset with 1 to 64 characters.")
-        case "invalid": return qsTr("Choose a quality from 1 to 100 and a long edge up to 65535 pixels.")
+        case "invalid": return qsTr("Choose a quality from 1 to 100 and a longest side up to 65535 pixels.")
         case "unreadable": return qsTr("The presets file can't be read, so it was left unchanged.")
         case "missing": return qsTr("That preset no longer exists.")
+        case "deleteFailed": return qsTr("The preset couldn't be deleted.")
         default: return qsTr("The preset couldn't be saved.")
         }
     }
@@ -70,14 +62,14 @@ AppDialog {
                                                 typedValue(quality), limitSize.checked ? typedValue(longEdge) : 0)
         presetStatus.text = presetMessage(result)
         if (result === "saved") {
-            presetBox.currentIndex = presetIndex(name) + 1
+            presetBox.currentIndex = backend.exportPresetIndex(name) + 1
             presetName.text = ""
         }
     }
 
     function deletePreset() {
         const result = backend.deleteExportPreset(presetBox.currentText)
-        presetStatus.text = presetMessage(result)
+        presetStatus.text = presetMessage(result === "failed" ? "deleteFailed" : result)
         presetBox.currentIndex = 0
     }
 
@@ -85,7 +77,8 @@ AppDialog {
         backend.reloadExportPresets()
         presetBox.currentIndex = 0
         presetName.text = ""
-        presetStatus.text = ""
+        // A file Photo Lab can't read shows no presets; say why rather than show an empty menu.
+        presetStatus.text = backend.exportPresetsReadable ? "" : qsTr("The presets file can't be read. Fix or remove it to save presets.")
         includeMetadata.checked = true
         includeLocation.checked = false
         quality.value = 95
