@@ -155,9 +155,19 @@ private slots:
         QVERIFY(tiff.ok);
         QCOMPARE(tiff.bitsPerSample, 16);
         QCOMPARE(tiff.samplesPerPixel, 3);
+        // Developed at 16 bits: more levels in a row than 8 bits can hold.
+        const auto levels = [](const QString &path) {
+            const QImage pixels = QImage(path).convertToFormat(QImage::Format_RGBX64);
+            QSet<quint16> found;
+            for (int x = 0; x < pixels.width(); ++x)
+                found.insert(reinterpret_cast<const QRgba64 *>(pixels.constScanLine(0))[x].red());
+            return found.size();
+        };
+        QVERIFY(levels(dir.filePath("deep.tif")) > 256);
         std::tie(code, json) = run(dir.filePath("out"), {"--bit-depth", "16", "--format", "png"});
         QCOMPARE(code, 0);
         QCOMPARE(QImage(dir.filePath("out/ramp-edited.png")).depth(), 64);
+        QVERIFY(levels(dir.filePath("out/ramp-edited.png")) > 256);
         // Without the flag, 8 bits as before.
         std::tie(code, json) = run(dir.filePath("plain.tif"), {});
         QCOMPARE(code, 0);

@@ -755,7 +755,8 @@ private slots:
         const QImage shallow = developPhoto(gradient, edits);
         const QImage deep = developPhoto(gradient, edits, true);
         QCOMPARE(shallow.depth(), 32);
-        QCOMPARE(deep.format(), QImage::Format_RGBA64);
+        // Opaque in, opaque format out, so resizing can't leave the alpha below opaque.
+        QCOMPARE(deep.format(), QImage::Format_RGBX64);
         QVERIFY(levels(shallow) <= 256);
         QVERIFY2(levels(deep) > 2000, qPrintable(QString::number(levels(deep))));
         // The two depths render the same photo: within two 8-bit levels everywhere.
@@ -795,7 +796,19 @@ private slots:
         QCOMPARE(readJxlWithLibjxl(dir.filePath("deep.jxl")).depth, 16);
         // JPEG holds 8 bits whatever is asked.
         QCOMPARE(writeExport(deep, dir.filePath("deep.jpg"), false, std::nullopt, options), ExportResult::Written);
-        QCOMPARE(QImage(dir.filePath("deep.jpg")).depth(), 32);
+        // Scaled down, an opaque photo stays opaque: no alpha channel in JPEG XL, every alpha full in PNG.
+        ExportOptions smaller = options;
+        smaller.longEdge = 1000;
+        QCOMPARE(writeExport(deep, dir.filePath("small.jxl"), false, std::nullopt, smaller), ExportResult::Written);
+        const ModernRead smallJxl = readJxlWithLibjxl(dir.filePath("small.jxl"));
+        QCOMPARE(smallJxl.depth, 16);
+        QVERIFY(!smallJxl.alpha);
+        QCOMPARE(writeExport(deep, dir.filePath("small.png"), false, std::nullopt, smaller), ExportResult::Written);
+        const QImage smallPng = QImage(dir.filePath("small.png")).convertToFormat(QImage::Format_RGBA64);
+        QCOMPARE(smallPng.width(), 1000);
+        for (int y = 0; y < smallPng.height(); ++y)
+            for (int x = 0; x < smallPng.width(); ++x)
+                QCOMPARE(reinterpret_cast<const QRgba64 *>(smallPng.constScanLine(y))[x].alpha(), quint16(65535));
 
         // Without it, every format writes 8 bits, as before, even from a 16-bit image.
         const ExportOptions plain;
@@ -808,9 +821,14 @@ private slots:
         QCOMPARE(readTiffWithLibtiff(dir.filePath("plain.tif")).bitsPerSample, 8);
         QCOMPARE(writeExport(deep, dir.filePath("plain2.avif"), false, std::nullopt, plain), ExportResult::Written);
         QCOMPARE(readAvifWithLibavif(dir.filePath("plain2.avif")).depth, 8);
+        QCOMPARE(writeExport(deep, dir.filePath("plain2.jxl"), false, std::nullopt, plain), ExportResult::Written);
+        QCOMPARE(readJxlWithLibjxl(dir.filePath("plain2.jxl")).depth, 8);
+        // A 16-bit image to PNG stays 16-bit, as it always did.
+        QCOMPARE(writeExport(deep, dir.filePath("plain2.png"), false, std::nullopt, plain), ExportResult::Written);
+        QCOMPARE(QImage(dir.filePath("plain2.png")).depth(), 64);
 
         // A 16-bit image with alpha keeps it, and a TIFF flattens it onto white at 16 bits.
-        QImage clear = deep.copy(0, 0, 64, 8);
+        QImage clear = deep.copy(0, 0, 64, 8).convertToFormat(QImage::Format_RGBA64);
         clear.setPixelColor(5, 5, QColor::fromRgba64(0, 0, 0, 0));
         QCOMPARE(writeExport(clear, dir.filePath("clear.png"), false, std::nullopt, options), ExportResult::Written);
         QCOMPARE(QImage(dir.filePath("clear.png")).pixelColor(5, 5).alpha(), 0);
