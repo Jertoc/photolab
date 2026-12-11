@@ -44,6 +44,9 @@ public:
 };
 
 bool write(const QString &path, const QByteArray &contents);
+// The first value of a baseline JPEG's first 8-bit quantization table (its luminance DC step), or -1.
+// libjpeg scales it from 16 by the quality: 2 at quality 95, 13 at 60, 16 at 50.
+int jpegLuminanceDc(const QByteArray &jpeg);
 // A TIFF structure as a PNG eXIf chunk holds it: IFD0 with one Orientation entry (SHORT, one value),
 // little-endian ("II") or big-endian ("MM"). type and count change the entry, for malformed cases.
 QByteArray exifOrientation(int orientation, bool littleEndian = false, int type = 3, int count = 1);

@@ -15,11 +15,18 @@ QImage readPhoto(const QString &path, bool applyPngExifOrientation = true);
 // The EXIF orientation (1 to 8) in the eXIf chunk of the PNG at path, or 1 when it has none, isn't a
 // PNG, or can't be read. Reads only chunk headers and at most a 1 MiB eXIf chunk.
 int pngExifOrientation(const QString &path);
+// The JPEG quality every export used before it could be chosen, and still the default. PNG is lossless
+// and ignores it.
+constexpr int defaultJpegQuality = 95;
 // With replace false, the write fails rather than replace an existing file or symlink, even one created during the write.
-bool writePhoto(const QImage &image, const QString &path, bool replace = true);
+bool writePhoto(const QImage &image, const QString &path, bool replace = true, int jpegQuality = defaultJpegQuality);
 // The bytes writePhoto would write for image at path (JPEG or PNG by path's suffix), in memory, so
 // they can change before writePhotoBytes writes them. Empty when the image or suffix can't be encoded.
-QByteArray encodePhotoBytes(const QImage &image, const QString &path);
+QByteArray encodePhotoBytes(const QImage &image, const QString &path, int jpegQuality = defaultJpegQuality);
+// image scaled down, smoothly and keeping its aspect ratio, so its longer side is at most longEdge
+// pixels (the shorter side at least 1). An image already within it, or a longEdge of 0, is returned
+// as it is: export never enlarges.
+QImage fitLongEdge(const QImage &image, int longEdge);
 // Writes already encoded bytes to path with writePhoto's protections: an atomic replace, or with
 // replace false a publish that never replaces an existing file or symlink.
 bool writePhotoBytes(const QByteArray &bytes, const QString &path, bool replace = true);

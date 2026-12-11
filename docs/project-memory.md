@@ -57,3 +57,4 @@ Read this before planning a change. Keep durable decisions here and use GitHub I
 ## After a merge
 
 Add or update a decision when the change affects future work. Record the decision, any consequence a future contributor needs to know, and a link to the merged PR. Keep feature progress and completion in the linked issue.
+- Export quality and size (issue #10, slice 1): JPEG quality defaults to 95 and the long edge to the rendered size, so an export choosing neither is unchanged; resizing only scales down. Named export presets will live in a per-user JSON file in `~/.config/photolab`, shared by every catalog and the CLI (`--preset NAME`), not in the catalog, so presets aren't in catalog backups (maintainer decision, December 11, 2026, [issue #10](https://github.com/Jertoc/photolab/issues/10#issuecomment-7626304599)).
