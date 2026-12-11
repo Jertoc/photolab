@@ -498,9 +498,9 @@ QImage sharpenForOutput(const QImage &image, OutputSharpening level) {
             for (int k = 0; k < taps; ++k)
                 for (int c = 0; c < channels; ++c)
                     blurred[c] += weights[k] * rows[k][x * channels + c];
-            // A transparent pixel shows nothing to sharpen, and one among only transparent
-            // neighbours has nothing to sharpen against.
-            if (opacity(p) == 0 || blurred[3] == 0) {
+            // A transparent pixel shows nothing to sharpen. A visible one always counts itself, so
+            // its weights never sum to zero.
+            if (opacity(p) == 0) {
                 out[x] = p;
                 continue;
             }

@@ -520,7 +520,20 @@ private slots:
         QCOMPARE(longEdge->property("value").toInt(), 16);
         QCOMPARE(nameTemplate->property("text").toString(), QString("{name}-web"));
         QCOMPARE(sharpening->property("currentIndex").toInt(), 3);
-        QVERIFY(QMetaObject::invokeMethod(choose, "clicked"));
+        // Return in the open menu chooses the highlighted level and keeps the dialog; Return on the
+        // closed menu continues with it.
+        sharpening->forceActiveFocus();
+        QTest::keyClick(window, Qt::Key_Space);
+        QTRY_VERIFY(qvariant_cast<QObject *>(sharpening->property("popup"))->property("opened").toBool());
+        QTest::keyClick(window, Qt::Key_Up);
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY(!qvariant_cast<QObject *>(sharpening->property("popup"))->property("visible").toBool());
+        QCOMPARE(sharpening->property("currentIndex").toInt(), 2);
+        QVERIFY(dialog->property("opened").toBool());
+        QCOMPARE(picker.exportRequests, 0);
+        QTest::keyClick(window, Qt::Key_Down);
+        QCOMPARE(sharpening->property("currentIndex").toInt(), 3);
+        QTest::keyClick(window, Qt::Key_Return);
         QTRY_VERIFY(!dialog->property("visible").toBool());
         QCOMPARE(picker.exportRequests, 1);
         QCOMPARE(picker.lastExportSuggestion, QUrl::fromLocalFile(dir.filePath("photo-web.jpg")));
