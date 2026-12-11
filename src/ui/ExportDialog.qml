@@ -19,9 +19,14 @@ AppDialog {
     }
 
     // A spin box's typed text, which Return reaches before the box commits it, within its range.
+    // Text the locale can't parse (fromLocaleString throws) leaves the box's own value.
     function typedValue(box) {
-        const typed = box.valueFromText(box.contentItem.text, box.locale)
-        return isNaN(typed) ? box.value : Math.max(box.from, Math.min(box.to, typed))
+        try {
+            const typed = box.valueFromText(box.contentItem.text, box.locale)
+            return isNaN(typed) ? box.value : Math.max(box.from, Math.min(box.to, typed))
+        } catch (error) {
+            return box.value
+        }
     }
 
     function start() {
@@ -140,6 +145,7 @@ AppDialog {
                 from: 1
                 to: 65535
                 value: 2048
+                stepSize: 100
                 editable: true
                 enabled: limitSize.checked
                 Accessible.name: qsTr("Longest side in pixels")
