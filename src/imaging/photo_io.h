@@ -8,7 +8,13 @@
 
 // Camera RAW extensions decoded with LibRaw, lowercase. TIFF-based RAWs must not go to Qt's TIFF reader, which returns the embedded thumbnail.
 const QStringList &rawPhotoExtensions();
-QImage readPhoto(const QString &path);
+// Decodes the photo at path, upright as its format's orientation says, in sRGB. Qt ignores a PNG's
+// eXIf orientation; with applyPngExifOrientation it is applied too. Photos cataloged before Photo Lab
+// read it pass false, so they keep the pixels, size, and crop they were edited with.
+QImage readPhoto(const QString &path, bool applyPngExifOrientation = true);
+// The EXIF orientation (1 to 8) in the eXIf chunk of the PNG at path, or 1 when it has none, isn't a
+// PNG, or can't be read. Reads only chunk headers and at most a 1 MiB eXIf chunk.
+int pngExifOrientation(const QString &path);
 // With replace false, the write fails rather than replace an existing file or symlink, even one created during the write.
 bool writePhoto(const QImage &image, const QString &path, bool replace = true);
 // The bytes writePhoto would write for image at path (JPEG or PNG by path's suffix), in memory, so
