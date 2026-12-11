@@ -35,6 +35,7 @@ add_library(photolab_editor STATIC
   src/editor/collections.cpp
   src/editor/editsession.cpp
   src/editor/exportfile.cpp
+  src/editor/exportname.cpp
   src/editor/exportpresets.cpp
   src/editor/fingerprintcache.cpp
   src/editor/importcontroller.cpp

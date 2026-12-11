@@ -122,15 +122,20 @@ public:
     QImage thumbnail(int index) const;
     Q_INVOKABLE void requestThumbnail(const QString &path);
     Q_INVOKABLE void releaseThumbnail(const QString &path);
-    QUrl suggestedExport() const { return m_edit.suggestedExport(); }
+    QUrl suggestedExport() const { return m_edit.suggestedExport(defaultNameTemplate); }
     void setPicker(FilePicker *picker);
     Q_INVOKABLE void openPicker();
     // Export embeds the photo's metadata unless includeMetadata is false, and its GPS position only
     // with includeLocation, which implies the metadata.
-    // The JPEG quality (1 to 100) and the long edge in pixels to fit (0 keeps the size) are checked;
-    // out of range, the export reports failure and writes nothing.
+    // The JPEG quality (1 to 100), the long edge in pixels to fit (0 keeps the size), and the filename
+    // template (see exportname.h; it names the chooser's suggestion) are checked; out of range or
+    // invalid, the export reports failure and writes nothing.
     Q_INVOKABLE void exportCurrent(bool includeMetadata = true, bool includeLocation = false,
-                                   int quality = defaultJpegQuality, int longEdge = 0);
+                                   int quality = defaultJpegQuality, int longEdge = 0,
+                                   const QString &nameTemplate = defaultNameTemplate);
+    // The file name the chooser would suggest for the selected photo with nameTemplate, free of
+    // collisions; empty when the template is invalid or no photo is selected.
+    Q_INVOKABLE QString exportNameExample(const QString &nameTemplate) const;
     QVariantList exportPresets();
     bool exportPresetsReadable();
     // The position in exportPresets of the preset named name, ignoring case as saving does, or -1.
@@ -141,7 +146,8 @@ public:
     // "saved", "invalidName", "invalid" (choices out of range), "unreadable" (the file exists but can't
     // be read, so it is left alone), or "failed".
     Q_INVOKABLE QString saveExportPreset(const QString &name, bool includeMetadata, bool includeLocation,
-                                         int quality, int longEdge);
+                                         int quality, int longEdge,
+                                         const QString &nameTemplate = defaultNameTemplate);
     // Returns "deleted", "missing", "unreadable", or "failed".
     Q_INVOKABLE QString deleteExportPreset(const QString &name);
     Q_INVOKABLE void chooseCatalogBackupDestination();
