@@ -977,9 +977,9 @@ private slots:
         }
         // 16 bits (issue #12): a TIFF of the RAW holds 16-bit samples, developed from a 16-bit decode;
         // a DNG or a JPEG drops it rather than refuse, since the name is chosen after the options.
-        const auto deepTo = [&](const QString &name) {
+        const auto deepTo = [&](const QString &name, int profile = 1) {
             status.clear();
-            backend.exportPhoto(QUrl::fromLocalFile(dir.filePath(name)), true, false, 95, 0, 0, {}, 1, true);
+            backend.exportPhoto(QUrl::fromLocalFile(dir.filePath(name)), true, false, 95, 0, 0, {}, profile, true);
             [&] { QTRY_VERIFY(!backend.busy() && !status.isEmpty()); }();
             return status.last().first().toInt();
         };
@@ -987,9 +987,11 @@ private slots:
         const TiffRead deep = readTiffWithLibtiff(dir.filePath("deep.tif"));
         QCOMPARE(deep.bitsPerSample, 16);
         QCOMPARE(deep.size, QSize(48, 64));
-        // Developed from the 16-bit decode, not an 8-bit one padded: more than 256 levels.
+        // Developed from the 16-bit decode, not an 8-bit one padded: more than 256 levels. In sRGB,
+        // since converting to Display P3 at 16 bits spreads 8-bit levels by itself.
+        QCOMPARE(deepTo("deep-srgb.tif", 0), 4);
         {
-            const QImage pixels = QImage(dir.filePath("deep.tif")).convertToFormat(QImage::Format_RGBX64);
+            const QImage pixels = QImage(dir.filePath("deep-srgb.tif")).convertToFormat(QImage::Format_RGBX64);
             QSet<quint16> levels;
             for (int y = 0; y < pixels.height(); ++y)
                 for (int x = 0; x < pixels.width(); ++x)

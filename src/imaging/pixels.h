@@ -39,6 +39,29 @@ struct Pixels16 {
     static Pixel make(int r, int g, int b, int a) { return qRgba64(quint16(r), quint16(g), quint16(b), quint16(a)); }
 };
 
+// Whether image has a pixel that isn't fully opaque, whatever its format says: a format with alpha
+// can hold only opaque pixels, as a rendered 8-bit photo (ARGB32) or a deep AVIF without alpha does.
+inline bool hasTransparentPixel(const QImage &image) {
+    if (!image.hasAlphaChannel())
+        return false;
+    const bool deep = image.depth() >= 64;
+    const QImage pixels = image.convertToFormat(deep ? QImage::Format_RGBA64 : QImage::Format_ARGB32);
+    for (int y = 0; y < pixels.height(); ++y) {
+        if (deep) {
+            const auto *row = reinterpret_cast<const QRgba64 *>(pixels.constScanLine(y));
+            for (int x = 0; x < pixels.width(); ++x)
+                if (row[x].alpha() != 65535)
+                    return true;
+        } else {
+            const auto *row = reinterpret_cast<const QRgb *>(pixels.constScanLine(y));
+            for (int x = 0; x < pixels.width(); ++x)
+                if (qAlpha(row[x]) != 255)
+                    return true;
+        }
+    }
+    return false;
+}
+
 // Whether image holds 16 bits or more per channel.
 inline bool isHighBitDepth(const QImage &image) {
     return !image.isNull() && image.depth() >= 64;
