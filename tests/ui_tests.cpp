@@ -427,8 +427,11 @@ private slots:
         window->requestActivate();
         QVERIFY(QTest::qWaitForWindowActive(window));
         const auto photo = dir.filePath("photo.png");
+        // Stripes, so sharpening shows.
         QImage image(32, 20, QImage::Format_RGB32);
-        image.fill(Qt::green);
+        for (int y = 0; y < 20; ++y)
+            for (int x = 0; x < 32; ++x)
+                image.setPixel(x, y, (x / 4) % 2 ? qRgb(30, 200, 40) : qRgb(220, 60, 90));
         QVERIFY(image.save(photo));
         backend.openCatalog(dir.filePath("catalog.sqlite3"), {QUrl::fromLocalFile(photo)});
         QTRY_VERIFY(backend.sourceReady() && !backend.busy());
@@ -446,8 +449,9 @@ private slots:
         auto *choose = window->findChild<QQuickItem *>("chooseExportDestination");
         auto *nameTemplate = window->findChild<QQuickItem *>("exportNameTemplate");
         auto *example = window->findChild<QQuickItem *>("exportNameExample");
+        auto *sharpening = window->findChild<QQuickItem *>("exportSharpening");
         QVERIFY(dialog && metadata && quality && limit && longEdge && presetBox && name && save && remove && status &&
-                choose && nameTemplate && example);
+                choose && nameTemplate && example && sharpening);
 
         // Choices made, then saved under a typed name; Return in the name saves, and doesn't export.
         QTest::keyClick(window, Qt::Key_S, Qt::ControlModifier);
@@ -479,6 +483,10 @@ private slots:
         quality->setProperty("value", 60);
         limit->setProperty("checked", true);
         longEdge->setProperty("value", 16);
+        QCOMPARE(sharpening->property("currentIndex").toInt(), 0);
+        QCOMPARE(sharpening->property("count").toInt(), 4);
+        sharpening->setProperty("currentIndex", 3);
+        QCOMPARE(sharpening->property("currentText").toString(), QString("High"));
         name->forceActiveFocus();
         for (const auto key : {Qt::Key_W, Qt::Key_E, Qt::Key_B})
             QTest::keyClick(window, key);
@@ -490,6 +498,7 @@ private slots:
         QCOMPARE(presetBox->property("currentText").toString(), QString("web"));
         QCOMPARE(name->property("text").toString(), QString());
         QCOMPARE(backend.exportPresets().size(), 1);
+        QCOMPARE(backend.exportPresets().first().toMap().value("sharpening").toInt(), 3);
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!dialog->property("visible").toBool());
 
@@ -501,6 +510,7 @@ private slots:
         QCOMPARE(quality->property("value").toInt(), 95);
         QVERIFY(!limit->property("checked").toBool());
         QCOMPARE(nameTemplate->property("text").toString(), QString("{name}-edited"));
+        QCOMPARE(sharpening->property("currentIndex").toInt(), 0);
         QCOMPARE(status->property("text").toString(), QString());
         presetBox->setProperty("currentIndex", 1);
         QVERIFY(QMetaObject::invokeMethod(presetBox, "activated", Q_ARG(int, 1)));
@@ -509,6 +519,7 @@ private slots:
         QVERIFY(limit->property("checked").toBool());
         QCOMPARE(longEdge->property("value").toInt(), 16);
         QCOMPARE(nameTemplate->property("text").toString(), QString("{name}-web"));
+        QCOMPARE(sharpening->property("currentIndex").toInt(), 3);
         QVERIFY(QMetaObject::invokeMethod(choose, "clicked"));
         QTRY_VERIFY(!dialog->property("visible").toBool());
         QCOMPARE(picker.exportRequests, 1);
@@ -523,6 +534,13 @@ private slots:
         QCOMPARE(jpegLuminanceDc(bytes), 13);
         // Without metadata, nothing is embedded: no EXIF orientation either.
         QVERIFY(!bytes.contains(QByteArray("Exif\0\0", 6)));
+        // The dialog's sharpening reached the export: the same choices without it differ.
+        const QString soft = dir.filePath("soft.jpg");
+        backend.exportPhoto(QUrl::fromLocalFile(soft), false, false, 60, 16, 0);
+        QTRY_VERIFY(QFileInfo::exists(soft) && !backend.busy());
+        QFile softFile(soft);
+        QVERIFY(softFile.open(QIODevice::ReadOnly));
+        QVERIFY(softFile.readAll() != bytes);
 
         // Delete removes the chosen preset and returns to Custom.
         QTest::keyClick(window, Qt::Key_S, Qt::ControlModifier);

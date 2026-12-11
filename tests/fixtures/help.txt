@@ -6,8 +6,8 @@ photolab export INPUT OUTPUT [--exposure EV] [--contrast N] [--highlights N]
     [--crop X,Y,WIDTH,HEIGHT] [--texture N] [--clarity N] [--dehaze N]
     [--vignette N] [--grain N] [--glow N] [--preset NAME]
     [--name-template TEMPLATE] [--format jpg|png|tif] [--quality 1-100]
-    [--long-edge PIXELS] [--include-metadata] [--include-location]
-    [--overwrite] [--json]
+    [--sharpen off|low|standard|high] [--long-edge PIXELS] [--include-metadata]
+    [--include-location] [--overwrite] [--json]
 photolab skill install [--json]
 photolab catalog-version [--json]
 photolab --version [--json]
@@ -27,8 +27,9 @@ capture time; --include-location adds the GPS location and implies it.
 scales the result down so its longer side is at most PIXELS (1 to 65535); it
 never enlarges. --preset starts from an export preset saved in the desktop
 app's Export dialog, kept in $XDG_CONFIG_HOME/photolab (by default
-~/.config/photolab). --quality and --long-edge override its values, and the
-metadata flags add to its choices.
+~/.config/photolab). --quality, --long-edge, and --sharpen override its values,
+and the metadata flags add to its choices. --sharpen sharpens the result at its
+final size (default off).
 OUTPUT may be an existing folder: the file is then named by --name-template
 (or the preset's; default {name}-edited) from {name}, {date}, {time}, {title},
 and {counter}, as --format (default jpg). A taken name gets the next counter,
