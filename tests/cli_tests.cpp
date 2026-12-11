@@ -29,6 +29,7 @@
 #include <sys/stat.h>
 #include "editor/backend.h"
 #include "editor/catalog.h"
+#include "editor/exportpresets.h"
 #include "editor/filepicker.h"
 #include "editor/importcopy.h"
 #include "editor/offlinepreview.h"
@@ -177,6 +178,111 @@ private slots:
                      qPrintable(bad.join(' ')));
             QVERIFY(!QFileInfo::exists(dir.filePath("bad.jpg")));
         }
+    }
+
+    void cliExportAppliesANamedPreset() {
+        // Issue #10's acceptance check: a named preset decides the size, quality, profile, and privacy
+        // choices, and export keeps its overwrite protection.
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString config = dir.filePath("config");
+        const QString presets = config + "/photolab/export-presets.json";
+        ExportOptions web;
+        web.includeMetadata = true;
+        web.quality = 60;
+        web.longEdge = 16;
+        ExportOptions located = web;
+        located.includeLocation = true;
+        located.longEdge = 0;
+        QCOMPARE(saveExportPresets(presets, {{"Web", web}, {"With location", located}}), QString());
+
+        const QString photo = dir.filePath("IMG_0001.jpg");
+        const QString problem = writeStampedPhoto(photo, completeMetadata());
+        QVERIFY2(problem.isEmpty(), qPrintable(problem));
+        QCOMPARE(writeSidecar(dir.filePath("IMG_0001.xmp"), {{"Xmp.dc.title", "lang=x-default Harbour"}}), QString());
+        const QString executable = QDir(QCoreApplication::applicationDirPath()).filePath("photolab");
+        auto environment = QProcessEnvironment::systemEnvironment();
+        environment.insert("XDG_CONFIG_HOME", config);
+        const auto run = [&](const QStringList &args) {
+            QProcess process;
+            process.setProcessEnvironment(environment);
+            process.start(executable, args);
+            process.waitForFinished(10000);
+            return std::tuple{process.exitCode(), QJsonDocument::fromJson(process.readAllStandardOutput()).object(),
+                              process.readAllStandardError()};
+        };
+        const auto contents = [](const QString &path) {
+            QFile file(path);
+            return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+        };
+
+        // The preset's name ignores case. Size, quality, the sRGB profile, the metadata without GPS.
+        const QString out = dir.filePath("web.jpg");
+        auto [code, json, err] = run({"export", photo, out, "--preset", "web", "--json"});
+        QVERIFY2(code == 0, err.constData());
+        QCOMPARE(json.value("width").toInt(), 16);
+        QCOMPARE(json.value("height").toInt(), 12);
+        const QImage written(out);
+        QCOMPARE(written.size(), QSize(16, 12));
+        QCOMPARE(written.colorSpace(), QColorSpace(QColorSpace::SRgb));
+        QCOMPARE(jpegLuminanceDc(contents(out)), 13);
+        auto values = embeddedMetadata(out);
+        QCOMPARE(values.value("Xmp.dc.title"), QString("lang=\"x-default\" Harbour"));
+        for (const auto &key : values.keys())
+            QVERIFY2(!key.startsWith("Exif.GPSInfo"), qPrintable(key));
+        // The same export without the preset is the full size and quality 95, and larger; with the
+        // same metadata, the difference is the pixels.
+        const QString plain = dir.filePath("plain.jpg");
+        std::tie(code, json, err) = run({"export", photo, plain});
+        QCOMPARE(code, 0);
+        QCOMPARE(QImage(plain).size(), QSize(32, 24));
+        QCOMPARE(jpegLuminanceDc(contents(plain)), 2);
+        QVERIFY(!embeddedMetadata(plain).contains("Xmp.dc.title"));
+        const QString full = dir.filePath("full.jpg");
+        std::tie(code, json, err) = run({"export", photo, full, "--include-metadata"});
+        QCOMPARE(code, 0);
+        QVERIFY2(contents(out).size() < contents(full).size(),
+                 qPrintable(QString("%1 %2").arg(contents(out).size()).arg(contents(full).size())));
+
+        // The location only from a preset that asks for it, here into a PNG, which ignores its quality.
+        const QString withGps = dir.filePath("located.png");
+        std::tie(code, json, err) = run({"export", photo, withGps, "--preset", "With location"});
+        QVERIFY2(code == 0, err.constData());
+        QCOMPARE(QImage(withGps).size(), QSize(32, 24));
+        const auto source = readSourceMetadata(withGps);
+        QVERIFY(source.gpsLatitude && source.gpsLongitude);
+
+        // Flags override the preset's size and quality, and add the location.
+        const QString overridden = dir.filePath("overridden.jpg");
+        std::tie(code, json, err) =
+            run({"export", photo, overridden, "--preset", "Web", "--long-edge", "20", "--quality", "95",
+                 "--include-location"});
+        QVERIFY2(code == 0, err.constData());
+        QCOMPARE(QImage(overridden).size(), QSize(20, 15));
+        QCOMPARE(jpegLuminanceDc(contents(overridden)), 2);
+        QVERIFY(readSourceMetadata(overridden).gpsLatitude);
+
+        // An existing destination is refused and kept, unless --overwrite.
+        const QByteArray before = contents(out);
+        std::tie(code, json, err) = run({"export", photo, out, "--preset", "With location"});
+        QCOMPARE(code, 1);
+        QVERIFY(err.contains("already exists"));
+        QCOMPARE(contents(out), before);
+        std::tie(code, json, err) = run({"export", photo, out, "--preset", "With location", "--overwrite"});
+        QCOMPARE(code, 0);
+        QCOMPARE(QImage(out).size(), QSize(32, 24));
+        QVERIFY(readSourceMetadata(out).gpsLatitude);
+
+        // An unknown preset or an unreadable file writes nothing.
+        std::tie(code, json, err) = run({"export", photo, dir.filePath("unknown.jpg"), "--preset", "Print"});
+        QCOMPARE(code, 1);
+        QVERIFY2(err.contains("No export preset is named \"Print\"."), err.constData());
+        QVERIFY(!QFileInfo::exists(dir.filePath("unknown.jpg")));
+        QVERIFY(write(presets, "{not json"));
+        std::tie(code, json, err) = run({"export", photo, dir.filePath("damaged.jpg"), "--preset", "Web"});
+        QCOMPARE(code, 1);
+        QVERIFY2(err.contains("export presets file"), err.constData());
+        QVERIFY(!QFileInfo::exists(dir.filePath("damaged.jpg")));
     }
 
     void cliExportRequiresADestination() {

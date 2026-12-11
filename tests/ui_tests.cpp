@@ -307,6 +307,128 @@ private slots:
 
     }
 
+    void exportDialogSavesAppliesAndDeletesPresets() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QByteArray previous = qgetenv("XDG_CONFIG_HOME");
+        const bool hadPrevious = qEnvironmentVariableIsSet("XDG_CONFIG_HOME");
+        const auto restore = qScopeGuard([&] {
+            hadPrevious ? qputenv("XDG_CONFIG_HOME", previous) : qunsetenv("XDG_CONFIG_HOME");
+        });
+        qputenv("XDG_CONFIG_HOME", dir.filePath("config").toUtf8());
+        Translator translator(dir.filePath("language"));
+        Theme theme(dir.path());
+        Backend backend;
+        CatalogTestPicker picker;
+        backend.setPicker(&picker);
+        QQmlApplicationEngine engine;
+        engine.addImageProvider("photos", new PhotoProvider(backend));
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        const auto photo = dir.filePath("photo.png");
+        QImage image(32, 20, QImage::Format_RGB32);
+        image.fill(Qt::green);
+        QVERIFY(image.save(photo));
+        backend.openCatalog(dir.filePath("catalog.sqlite3"), {QUrl::fromLocalFile(photo)});
+        QTRY_VERIFY(backend.sourceReady() && !backend.busy());
+
+        auto *dialog = window->findChild<QObject *>("exportOptionsDialog");
+        auto *metadata = window->findChild<QQuickItem *>("exportIncludeMetadata");
+        auto *quality = window->findChild<QQuickItem *>("exportQuality");
+        auto *limit = window->findChild<QQuickItem *>("exportLimitSize");
+        auto *longEdge = window->findChild<QQuickItem *>("exportLongEdge");
+        auto *presetBox = window->findChild<QQuickItem *>("exportPreset");
+        auto *name = window->findChild<QQuickItem *>("exportPresetName");
+        auto *save = window->findChild<QQuickItem *>("saveExportPreset");
+        auto *remove = window->findChild<QQuickItem *>("deleteExportPreset");
+        auto *status = window->findChild<QQuickItem *>("exportPresetStatus");
+        auto *choose = window->findChild<QQuickItem *>("chooseExportDestination");
+        QVERIFY(dialog && metadata && quality && limit && longEdge && presetBox && name && save && remove && status &&
+                choose);
+
+        // Choices made, then saved under a typed name; Return in the name saves, and doesn't export.
+        QTest::keyClick(window, Qt::Key_S, Qt::ControlModifier);
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        QCOMPARE(presetBox->property("currentIndex").toInt(), 0);
+        QCOMPARE(presetBox->property("currentText").toString(), QString("Custom"));
+        QVERIFY(!save->property("enabled").toBool() && !remove->property("enabled").toBool());
+        QTest::keyClick(window, Qt::Key_Space);
+        QVERIFY(!metadata->property("checked").toBool());
+        quality->setProperty("value", 60);
+        limit->setProperty("checked", true);
+        longEdge->setProperty("value", 16);
+        name->forceActiveFocus();
+        for (const auto key : {Qt::Key_W, Qt::Key_E, Qt::Key_B})
+            QTest::keyClick(window, key);
+        QVERIFY(save->property("enabled").toBool());
+        QTest::keyClick(window, Qt::Key_Return);
+        QCOMPARE(status->property("text").toString(), QString("Preset saved."));
+        QVERIFY(dialog->property("opened").toBool());
+        QCOMPARE(picker.exportRequests, 0);
+        QCOMPARE(presetBox->property("currentText").toString(), QString("web"));
+        QCOMPARE(name->property("text").toString(), QString());
+        QCOMPARE(backend.exportPresets().size(), 1);
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!dialog->property("visible").toBool());
+
+        // The next export starts from the defaults; choosing the preset fills its choices in.
+        QTest::keyClick(window, Qt::Key_S, Qt::ControlModifier);
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        QCOMPARE(presetBox->property("currentIndex").toInt(), 0);
+        QVERIFY(metadata->property("checked").toBool());
+        QCOMPARE(quality->property("value").toInt(), 95);
+        QVERIFY(!limit->property("checked").toBool());
+        QCOMPARE(status->property("text").toString(), QString());
+        presetBox->setProperty("currentIndex", 1);
+        QVERIFY(QMetaObject::invokeMethod(presetBox, "activated", Q_ARG(int, 1)));
+        QVERIFY(!metadata->property("checked").toBool());
+        QCOMPARE(quality->property("value").toInt(), 60);
+        QVERIFY(limit->property("checked").toBool());
+        QCOMPARE(longEdge->property("value").toInt(), 16);
+        QVERIFY(QMetaObject::invokeMethod(choose, "clicked"));
+        QTRY_VERIFY(!dialog->property("visible").toBool());
+        QCOMPARE(picker.exportRequests, 1);
+        const QString out = dir.filePath("export.jpg");
+        emit picker.exportSelected(QUrl::fromLocalFile(out));
+        QTRY_VERIFY(QFileInfo::exists(out) && !backend.busy());
+        QFile exported(out);
+        QVERIFY(exported.open(QIODevice::ReadOnly));
+        const QByteArray bytes = exported.readAll();
+        QCOMPARE(QImage::fromData(bytes).size(), QSize(16, 10));
+        QCOMPARE(jpegLuminanceDc(bytes), 13);
+        // Without metadata, nothing is embedded: no EXIF orientation either.
+        QVERIFY(!bytes.contains(QByteArray("Exif\0\0", 6)));
+
+        // Delete removes the chosen preset and returns to Custom.
+        QTest::keyClick(window, Qt::Key_S, Qt::ControlModifier);
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        presetBox->setProperty("currentIndex", 1);
+        QVERIFY(remove->property("enabled").toBool());
+        QVERIFY(QMetaObject::invokeMethod(remove, "clicked"));
+        QCOMPARE(status->property("text").toString(), QString("Preset deleted."));
+        QCOMPARE(presetBox->property("currentIndex").toInt(), 0);
+        QVERIFY(backend.exportPresets().isEmpty());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!dialog->property("visible").toBool());
+
+        // A presets file that can't be read is named when the dialog opens, not shown as an empty menu.
+        QVERIFY(write(dir.filePath("config/photolab/export-presets.json"), "{not json"));
+        QTest::keyClick(window, Qt::Key_S, Qt::ControlModifier);
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        QCOMPARE(status->property("text").toString(),
+                 QString("The presets file can't be read. Fix or remove it to save presets."));
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!dialog->property("visible").toBool());
+    }
+
     void exportAsksWhatToEmbedFromTheKeyboard() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());

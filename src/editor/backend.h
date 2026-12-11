@@ -4,6 +4,7 @@
 #include "catalogsession.h"
 #include "collections.h"
 #include "editsession.h"
+#include "exportpresets.h"
 #include "importcontroller.h"
 #include "metadatacontroller.h"
 #include "offlineoriginals.h"
@@ -20,6 +21,11 @@ class FilePicker;
 class Backend : public QObject {
     Q_OBJECT
     Q_PROPERTY(QVariantList albums READ albums NOTIFY albumsChanged)
+    // Each preset as {name, includeMetadata, includeLocation, quality, longEdge}, read from the per-user
+    // file (see exportpresets.h) on first use and again by reloadExportPresets.
+    Q_PROPERTY(QVariantList exportPresets READ exportPresets NOTIFY exportPresetsChanged)
+    // False when the presets file exists but can't be read; saving and deleting then refuse.
+    Q_PROPERTY(bool exportPresetsReadable READ exportPresetsReadable NOTIFY exportPresetsChanged)
     Q_PROPERTY(QString activeAlbum READ activeAlbum NOTIFY albumsChanged)
     Q_PROPERTY(bool compareLoading READ compareLoading NOTIFY compareChanged)
     Q_PROPERTY(QAbstractItemModel *photoModel READ photoModel CONSTANT)
@@ -125,6 +131,19 @@ public:
     // out of range, the export reports failure and writes nothing.
     Q_INVOKABLE void exportCurrent(bool includeMetadata = true, bool includeLocation = false,
                                    int quality = defaultJpegQuality, int longEdge = 0);
+    QVariantList exportPresets();
+    bool exportPresetsReadable();
+    // The position in exportPresets of the preset named name, ignoring case as saving does, or -1.
+    Q_INVOKABLE int exportPresetIndex(const QString &name);
+    // Reads the file again, since the command line or another window may have changed it.
+    Q_INVOKABLE void reloadExportPresets();
+    // Saves the choices as the preset name, replacing one of that name (ignoring case). Returns
+    // "saved", "invalidName", "invalid" (choices out of range), "unreadable" (the file exists but can't
+    // be read, so it is left alone), or "failed".
+    Q_INVOKABLE QString saveExportPreset(const QString &name, bool includeMetadata, bool includeLocation,
+                                         int quality, int longEdge);
+    // Returns "deleted", "missing", "unreadable", or "failed".
+    Q_INVOKABLE QString deleteExportPreset(const QString &name);
     Q_INVOKABLE void chooseCatalogBackupDestination();
     Q_INVOKABLE void chooseCatalogBackupSource();
     Q_INVOKABLE void createCatalogBackup(const QUrl &url);
@@ -203,6 +222,7 @@ public:
 
 signals:
     void changed();
+    void exportPresetsChanged();
     void photoCullingChanged(int row);
     void albumsChanged();
     void compareChanged();
@@ -230,6 +250,12 @@ signals:
 
 private:
     using Photo = PhotoLibrary::Photo;
+    // Reads the presets file, emitting exportPresetsChanged when what it holds differs.
+    void readExportPresets();
+    // Writes presets over the file, read again first; returns a saveExportPreset result.
+    QString writeExportPresets(const std::function<QString(QList<ExportPreset> &)> &change);
+    std::optional<QList<ExportPreset>> m_exportPresets;
+    bool m_exportPresetsReadable = true;
     void activatePhoto(int index, QImage original = {});
     void applyCatalog(const CatalogContents &catalog);
     // Declared first: the other members read the photos and selection it holds.
