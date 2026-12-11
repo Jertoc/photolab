@@ -225,6 +225,8 @@ std::optional<XmpDate> xmpDateTime(const QString &text) {
 // EXIF's "YYYY:MM:DD hh:mm:ss[.s+]" in an XMP property, as darktable writes exif:DateTimeOriginal.
 // It states no offset.
 std::optional<XmpDate> exifStyleXmpDate(const QString &text) {
+    if (text.size() < 19 || text[10] != ' ')
+        return std::nullopt;
     XmpDate date;
     date.wallClock = exifDateTime(text.left(19));
     if (date.wallClock.isEmpty())
@@ -237,21 +239,23 @@ std::optional<XmpDate> exifStyleXmpDate(const QString &text) {
     return date;
 }
 
-// The XMP dates that can describe the capture, most specific first.
+// The XMP dates that can describe the capture, most specific first. Dates in EXIF's form come after
+// every ISO 8601 date: they state no offset, so one of them first would hide the offset another
+// date of the same file states.
 std::vector<XmpDate> xmpCaptureDates(const Exiv2::XmpData &xmp) {
-    std::vector<XmpDate> dates;
+    std::vector<XmpDate> dates, exifStyle;
     for (const char *key : {"Xmp.exif.DateTimeOriginal", "Xmp.photoshop.DateCreated", "Xmp.xmp.CreateDate"}) {
         attempt([&] {
             if (const auto *datum = findXmp(xmp, key)) {
                 const QString text = cleanText(datum->toString());
-                auto date = xmpDateTime(text);
-                if (!date)
-                    date = exifStyleXmpDate(text);
-                if (date)
+                if (const auto date = xmpDateTime(text))
                     dates.push_back(*date);
+                else if (const auto exifDate = exifStyleXmpDate(text))
+                    exifStyle.push_back(*exifDate);
             }
         });
     }
+    dates.insert(dates.end(), exifStyle.cbegin(), exifStyle.cend());
     return dates;
 }
 
