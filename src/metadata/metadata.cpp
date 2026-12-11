@@ -1475,8 +1475,6 @@ QSet<QString> exportKeys(const ExportMetadata &metadata, const std::optional<Cap
     return keys;
 }
 
-// Whether the image holds exactly what embedMetadata wrote: each value as written, and no other EXIF,
-// IPTC, or XMP key and no comment, so nothing from the source, such as an XMP location, can pass.
 // Fills exif and xmp with what an export of metadata holds: the orientation, the fields, the capture
 // time, and the location when it is valid. Returns whether the location was written.
 bool fillExport(Exiv2::ExifData &exif, Exiv2::XmpData &xmp, const ExportMetadata &metadata,
@@ -1519,6 +1517,8 @@ bool fillExport(Exiv2::ExifData &exif, Exiv2::XmpData &xmp, const ExportMetadata
     return location;
 }
 
+// Whether the image holds exactly what embedMetadata wrote: each value as written, and no other EXIF,
+// IPTC, or XMP key and no comment, so nothing from the source, such as an XMP location, can pass.
 bool holdsExport(const Exiv2::Image &image, const ExportMetadata &metadata, const std::optional<CaptureTime> &time,
                  bool location) {
     const Exiv2::ExifData &exif = image.exifData();

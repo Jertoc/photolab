@@ -388,7 +388,10 @@ void EditSession::exportPhoto(const QUrl &url, const ExportOptions &options) {
         watcher->deleteLater();
         if (result == ExportResult::Written)
             m_library.photo(index).exported = edits;
-        emit statusChanged(result == ExportResult::Written ? 4 : result == ExportResult::MetadataFailed ? 14 : 5);
+        emit statusChanged(result == ExportResult::Written          ? 4
+                           : result == ExportResult::MetadataFailed ? 14
+                           : result == ExportResult::TooLarge       ? 17
+                                                                    : 5);
         m_catalog.setBusy(false);
         emit changed();
     });
