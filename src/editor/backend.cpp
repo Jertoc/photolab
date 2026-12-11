@@ -71,7 +71,12 @@ Backend::Backend(QObject *parent, qsizetype thumbnailCacheKiB)
     connect(&m_edit, &EditSession::changed, this, &Backend::changed);
     connect(&m_batchExport, &BatchExport::progressChanged, this, &Backend::batchExportChanged);
     connect(&m_batchExport, &BatchExport::photoExported, this, &Backend::changed);
-    connect(&m_batchExport, &BatchExport::finished, this, &Backend::batchExportFinished);
+    // The result replaces the last status and import notes.
+    connect(&m_batchExport, &BatchExport::finished, this,
+            [this](int written, int skipped, int failed, bool cancelled) {
+        emit statusChanged(0);
+        emit batchExportFinished(written, skipped, failed, cancelled);
+    });
     connect(&m_edit, &EditSession::detailChanged, this, &Backend::detailChanged);
     connect(&m_edit, &EditSession::compareChanged, this, &Backend::compareChanged);
     connect(&m_edit, &EditSession::activeControlChanged, this, &Backend::catalogAvailabilityChanged);

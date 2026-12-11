@@ -74,8 +74,6 @@ ApplicationWindow {
             win.pickerError = ""
         }
         function onBatchExportFinished(written, skipped, failed, cancelled) {
-            win.statusCode = 0
-            win.pickerError = ""
             win.batchResult = { written: written, skipped: skipped, failed: failed, cancelled: cancelled }
         }
         function onBatchExportChanged() {
