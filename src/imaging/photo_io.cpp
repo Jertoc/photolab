@@ -280,21 +280,28 @@ bool encodePhoto(const QImage &source, QIODevice &device, const QString &suffix,
                  ExportProfile profile) {
     if (int(profile) < 0 || int(profile) > maximumExportProfile)
         return false;
-    const QImage image = withQtProfile(withoutText(source), profile);
+    QImage image = withQtProfile(withoutText(source), ExportProfile::SRgb);
     if (image.isNull())
         return false;
-    if (suffix == "tif" || suffix == "tiff") {
+    // JPEG and TIFF have no alpha: flattened onto white in sRGB, as the preview shows it, before any
+    // conversion, so every profile holds the same flattened colors.
+    const bool tiff = suffix == "tif" || suffix == "tiff";
+    if (suffix != "png")
+        image = image.hasAlphaChannel() ? flattenOntoWhite(image)
+                : tiff                  ? image.convertToFormat(QImage::Format_RGB32)
+                                        : image;
+    image = withQtProfile(image, profile);
+    if (tiff) {
         // 8-bit RGB, as rendered, compressed losslessly with LZW. Without the TIFF plugin
         // (qt6-imageformats) the write fails and nothing is published.
         QImageWriter writer(&device, "tiff");
         writer.setCompression(1);
-        return writer.write(image.hasAlphaChannel() ? flattenOntoWhite(image) : image.convertToFormat(QImage::Format_RGB32));
+        return writer.write(image);
     }
     QImageWriter writer(&device, suffix.toLatin1());
-    if (suffix == "png")
-        return writer.write(image);
-    writer.setQuality(jpegQuality);
-    return writer.write(image.hasAlphaChannel() ? flattenOntoWhite(image) : image);
+    if (suffix != "png")
+        writer.setQuality(jpegQuality);
+    return writer.write(image);
 }
 
 // Writes the file's content to device: an image to encode, or bytes already encoded.

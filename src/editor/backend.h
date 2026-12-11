@@ -138,8 +138,8 @@ public:
     // The JPEG quality (1 to 100), the long edge in pixels to fit (0 keeps the size), and the filename
     // template (see exportname.h; it names the chooser's suggestion), and the output sharpening (0 off to
     // 3 high, after the resize), the watermark ({text, position, size, opacity}; see watermark.h, none
-    // without text), and the color profile (ExportProfile: 0 sRGB, 1 Display P3, 2 Adobe RGB) are checked; out of range or invalid, the export reports failure and writes
-    // nothing.
+    // without text), and the color profile (ExportProfile: 0 sRGB, 1 Display P3, 2 Adobe RGB) are
+    // checked; out of range or invalid, the export reports failure and writes nothing.
     Q_INVOKABLE void exportCurrent(bool includeMetadata = true, bool includeLocation = false,
                                    int quality = defaultJpegQuality, int longEdge = 0,
                                    const QString &nameTemplate = defaultNameTemplate, int sharpening = 0,
