@@ -91,10 +91,10 @@ Slice 7 is split in two PRs for review. Slice 7a, on `feature/9-sidecar-write` f
 - "Load from sidecar" has no confirmation.
 - `setLangAlt` keeps other languages when the title had no `x-default`.
 - Case-duplicate `dc:subject` items are rewritten. (Fixed in PR #119: the file's spellings are kept.)
-- A temp file is left behind after a crash. (Fixed in PR #119: an hour-old stage is swept on the next write into the folder.)
+- A temp file is left behind after a crash. (Fixed in PR #119: an hour-old stage is swept on the first write into the folder in a session.)
 - `syncFolder` errors are ignored.
 - A creator name containing "; " is split into two names on write.
-- A rewrite drops the file's XML comments, its `xpacket` wrapper, and `x:xmptk`. (The wrapper is kept since the #114 xpacket PR; the rest is accepted by maintainer decision.)
+- A rewrite drops the file's XML comments, its `xpacket` wrapper, and `x:xmptk`. (The wrapper is kept since PR #120; the rest is accepted by maintainer decision, recorded on #114.)
 - Several `rdf:about` subjects are merged into one.
 - The merged output can grow past the 8 MiB read limit.
 - The `foo.jpg.jpg` file and darktable's `foo.jpg.xmp` name can collide.
@@ -119,7 +119,7 @@ Tests cover a poisoning file followed by a Lightroom write, each new shape refus
 More follow-ups from the fourth review:
 - A crafted file can make Exiv2's decode cost grow quadratically; the 8 MiB limit bounds it but doesn't make it cheap.
 - The write runs on the UI thread; move it off if large sidecars or slow folders make it noticeable. (Fixed in PR #118.)
-- `rdf:about` values are dropped by a rewrite (the guard ignores them); `rdf:ID` is now refused. (Accepted by maintainer decision in #114.)
+- `rdf:about` values are dropped by a rewrite (the guard ignores them); `rdf:ID` is now refused. (Accepted by maintainer decision, recorded on #114.)
 - A replaced sidecar takes the writer's owner and group, as any rename does. (Fixed in PR #119 where the system allows it.)
 - `keywordFold` in `src/metadata` repeats the editor's `keywordKey` rule, since the metadata module doesn't depend on the editor; an editor test checks they agree on tricky inputs.
 
@@ -165,7 +165,7 @@ PR #113 merged as `efccccf`, closing issue #9. Its remaining follow-ups are trac
 - [PR #116](https://github.com/Jertoc/photolab/pull/116), merged as `e83b5cd`: darktable's EXIF-style `exif:DateTimeOriginal` is read; a first date in that form borrows an offset only from a date naming the same second, an ISO date without an offset never borrows, and the merge read-back checks the time and offset the reader takes. `x:xapmeta` roots are accepted. Four reviews; the two that requested changes caught a stale ISO date overriding darktable's corrected one and a borrowed offset surviving a write without one.
 - [PR #118](https://github.com/Jertoc/photolab/pull/118), merged as `37fefaf`: sidecar writes run on a worker. One runs at a time; loads return `busy` and the transfer gate holds back restores and backups until the result is recorded. Follow-ups: no test of the `missing` result or the QML disabling, a refusal for a photo the user left isn't shown, no writing indicator, and `isFile()` still stats on the UI thread.
 - [PR #119](https://github.com/Jertoc/photolab/pull/119), merged as `bfadbce`: a write keeps the file's own spellings of each catalog keyword (maintainer decision: a capitalisation-only change in Photo Lab doesn't reach the file), keeps owner and group where allowed, and sweeps hour-old stage files once per folder per session. ACLs and xattrs aren't kept.
-- The xpacket PR keeps an existing `xpacket` wrapper on rewrite; `x:xmptk`, `rdf:about`, and XML comments are accepted by maintainer decision.
+- [PR #120](https://github.com/Jertoc/photolab/pull/120) keeps an existing `xpacket` wrapper on rewrite; `x:xmptk`, `rdf:about`, and XML comments are accepted by maintainer decision.
 - Left in #114: PNG `eXIf` orientation, the `adobe-xap-filters` content check, and the Wayland manual checks. Review nits left: a doubled "and" in `tests/metadata_fixtures.h`, the comment loop's first write when there is no comment, and no test of a merge whose override equals a borrowed offset.
 
 ## December 10, 2026 review fixes

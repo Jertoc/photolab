@@ -95,7 +95,8 @@ struct SidecarMerge {
     QString error;
     // True when the refusal is because the result would lose content, as SidecarRead::unsafe.
     bool unsafe = false;
-    // The new sidecar: an XML declaration and an XMP packet without a packet wrapper, UTF-8.
+    // The new sidecar: an XML declaration and an XMP packet, in a packet wrapper only when the
+    // existing file had one, UTF-8.
     QByteArray bytes;
 };
 
