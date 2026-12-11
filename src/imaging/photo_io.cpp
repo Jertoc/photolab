@@ -190,8 +190,14 @@ QColorSpace exportColorSpace(ExportProfile profile) {
     return index >= 0 && index <= maximumExportProfile ? spaces[index] : QColorSpace();
 }
 
+QColorSpace workingColorSpace(ExportProfile profile) {
+    if (profile == ExportProfile::AdobeRgb)
+        return QColorSpace(QColorSpace::Primaries::AdobeRgb, QColorSpace::TransferFunction::SRgb);
+    return exportColorSpace(profile);
+}
+
 QImage readPhoto(const QString &path, bool applyPngExifOrientation, bool highBitDepth, ExportProfile working) {
-    const QColorSpace target = exportColorSpace(working);
+    const QColorSpace target = workingColorSpace(working);
     if (!target.isValid())
         return {};
     const bool wide = working != ExportProfile::SRgb;
@@ -255,8 +261,12 @@ QImage readPhoto(const QString &path, bool applyPngExifOrientation, bool highBit
     }
     if (!image.colorSpace().isValid())
         image.setColorSpace(QColorSpace::SRgb);
-    if (image.colorSpace() != target)
+    if (image.colorSpace() != target) {
+        // For a 16-bit export, an 8-bit source is widened first, so the conversion keeps every level.
+        if (wide && highBitDepth && !isHighBitDepth(image))
+            image.convertTo(image.hasAlphaChannel() ? QImage::Format_RGBA64 : QImage::Format_RGBX64);
         image.convertToColorSpace(target);
+    }
     return image;
 }
 
@@ -488,7 +498,7 @@ bool encodePhoto(const QImage &source, QIODevice &device, const QString &suffix,
     // An image developed in the export's profile (issue #12) stays in it, keeping colors outside sRGB;
     // any other goes through sRGB, as before.
     const bool working = profile != ExportProfile::SRgb && image.colorSpace().isValid() &&
-                         image.colorSpace() == exportColorSpace(profile);
+                         image.colorSpace() == workingColorSpace(profile);
     if (!working)
         image = withQtProfile(image, ExportProfile::SRgb);
     if (image.isNull())

@@ -24,16 +24,22 @@ enum class ExportProfile { SRgb = 0, DisplayP3 = 1, AdobeRgb = 2 };
 constexpr int maximumExportProfile = 2;
 // Qt's color space for profile.
 QColorSpace exportColorSpace(ExportProfile profile);
+// The space an export in profile is read and developed in: its primaries with sRGB's tone curve, so
+// develop's curve math, written for sRGB, treats every tone as in an sRGB export (a gray develops to the
+// same value). Display P3 already has that curve; Adobe RGB (gamma 2.2) is converted at encode.
+QColorSpace workingColorSpace(ExportProfile profile);
 // Camera RAW extensions decoded with LibRaw, lowercase. TIFF-based RAWs must not go to Qt's TIFF reader, which returns the embedded thumbnail.
 const QStringList &rawPhotoExtensions();
-// Decodes the photo at path, upright as its format's orientation says, in sRGB. Qt ignores a PNG's
+// Decodes the photo at path, upright as its format's orientation says, in sRGB (or the working profile below). Qt ignores a PNG's
 // eXIf orientation; with applyPngExifOrientation it is applied too. Photos cataloged before Photo Lab
 // read it pass false, so they keep the pixels, size, and crop they were edited with. With highBitDepth,
 // for a 16-bit export (issue #12), a RAW or an AVIF above 8 bits is decoded at 16 bits (RGBX64 or
 // RGBA64); without it they are 8-bit, as the editor shows them. Qt reads a 16-bit PNG or TIFF at 16
 // bits either way. With a working profile other than sRGB, for an export in it (issue #12), the photo
-// is converted to that profile instead: a RAW is decoded at 16 bits through LibRaw's Adobe RGB output,
-// treated as having the sRGB decode's tone curve, so neutral tones match; colors outside sRGB stay.
+// is converted to its workingColorSpace instead: a RAW is decoded at 16 bits through LibRaw's Adobe RGB
+// output, treated as having the sRGB decode's tone curve, so neutral tones match; colors outside sRGB
+// stay. A RAW without a color matrix, which LibRaw leaves in camera RGB, is treated the same way, so it
+// exports more saturated in a wider profile.
 QImage readPhoto(const QString &path, bool applyPngExifOrientation = true, bool highBitDepth = false,
                  ExportProfile working = ExportProfile::SRgb);
 // The EXIF orientation (1 to 8) in the eXIf chunk of the PNG at path, or 1 when it has none, isn't a
