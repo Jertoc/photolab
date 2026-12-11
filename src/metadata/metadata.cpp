@@ -1313,3 +1313,139 @@ SidecarMerge mergeSidecar(const QByteArray &existing, const SidecarFields &field
 QString keywordFold(const QString &keyword) {
     return keyword.trimmed().normalized(QString::NormalizationForm_C).toCaseFolded().normalized(QString::NormalizationForm_C);
 }
+
+namespace {
+// The parts of an ISO 8601 capture time: "YYYY-MM-DDThh:mm:ss", fractional digits, and the offset.
+struct CaptureTime {
+    QString wallClock, fraction;
+    std::optional<int> offset;
+};
+
+std::optional<CaptureTime> captureTime(const ExportMetadata &metadata) {
+    if (metadata.capturedAt.isEmpty())
+        return std::nullopt;
+    const auto date = xmpDateTime(metadata.capturedAt);
+    if (!date)
+        return std::nullopt;
+    CaptureTime time;
+    time.wallClock = date->wallClock.left(19);
+    time.fraction = date->wallClock.mid(20);
+    time.offset = date->offset ? date->offset : metadata.utcOffsetMinutes;
+    if (time.offset && std::abs(*time.offset) > MetadataLimits::maxUtcOffsetMinutes)
+        time.offset.reset();
+    return time;
+}
+
+// Degrees, minutes, and seconds to a ten-thousandth of a second, as EXIF stores a coordinate.
+std::string gpsRational(double degrees) {
+    const qint64 tenThousandths = std::llround(std::abs(degrees) * 3600 * 10000);
+    const qint64 whole = tenThousandths / (3600 * 10000);
+    const qint64 minutes = tenThousandths / (60 * 10000) % 60;
+    const qint64 seconds = tenThousandths % (60 * 10000);
+    return QString("%1/1 %2/1 %3/10000").arg(whole).arg(minutes).arg(seconds).toStdString();
+}
+
+// Whether the image's metadata holds exactly what embedMetadata wrote.
+bool holdsExport(const Exiv2::ExifData &exif, const Exiv2::XmpData &xmp, const ExportMetadata &metadata,
+                 const std::optional<CaptureTime> &time, bool location) {
+    SidecarRead fields;
+    readSidecarFields(xmp, fields);
+    SourceMetadata source;
+    readFields(exif, xmp, source);
+    const auto *orientation = findExif(exif, "Exif.Image.Orientation");
+    if (!orientation || orientation->toInt64() != 1)
+        return false;
+    if (fields.title != metadata.title || fields.caption != metadata.caption ||
+        fields.copyright != metadata.copyright || fields.creator != creatorNames(metadata.creator).join("; ") ||
+        fields.keywords != metadata.keywords)
+        return false;
+    const QString wanted = time ? time->wallClock + (time->fraction.isEmpty() ? QString() : '.' + time->fraction)
+                                : QString();
+    if (source.capturedAt != wanted || (time && source.utcOffsetMinutes != time->offset))
+        return false;
+    if (!location)
+        return !source.gpsLatitude && !source.gpsLongitude;
+    // A ten-thousandth of a second of arc is about 3 mm.
+    return source.gpsLatitude && source.gpsLongitude && std::abs(*source.gpsLatitude - *metadata.gpsLatitude) < 1e-6 &&
+           std::abs(*source.gpsLongitude - *metadata.gpsLongitude) < 1e-6;
+}
+}
+
+EmbedResult embedMetadata(const QByteArray &encoded, const ExportMetadata &metadata) {
+    EmbedResult result;
+    try {
+        ensureExiv2Initialized();
+        auto image = Exiv2::ImageFactory::open(reinterpret_cast<const Exiv2::byte *>(encoded.constData()),
+                                               size_t(encoded.size()));
+        if (!image || (image->imageType() != Exiv2::ImageType::jpeg && image->imageType() != Exiv2::ImageType::png)) {
+            result.error = QStringLiteral("Only a JPEG or PNG export can hold metadata.");
+            return result;
+        }
+        // The XMP is encoded with Exiv2's namespace registry, so it starts from the built-ins.
+        std::lock_guard<std::mutex> lock(sidecarMutex);
+        Exiv2::XmpProperties::unregisterNs();
+        // Whatever the encoder wrote, such as a PNG's text chunks, stays.
+        image->readMetadata();
+        Exiv2::ExifData &exif = image->exifData();
+        Exiv2::XmpData &xmp = image->xmpData();
+        // The pixels are already rotated.
+        exif["Exif.Image.Orientation"] = uint16_t(1);
+        setLangAlt(xmp, "Xmp.dc.title", metadata.title);
+        setLangAlt(xmp, "Xmp.dc.description", metadata.caption);
+        setLangAlt(xmp, "Xmp.dc.rights", metadata.copyright);
+        setArray(xmp, "Xmp.dc.creator", Exiv2::xmpSeq, creatorNames(metadata.creator));
+        setArray(xmp, "Xmp.dc.subject", Exiv2::xmpBag, metadata.keywords);
+        const auto time = captureTime(metadata);
+        if (time) {
+            const QString fraction = time->fraction.isEmpty() ? QString() : '.' + time->fraction;
+            const QString offset = time->offset ? offsetText(*time->offset) : QString();
+            QString exifDate = time->wallClock;
+            exifDate.replace(QLatin1Char('-'), QLatin1Char(':')).replace(QLatin1Char('T'), QLatin1Char(' '));
+            exif["Exif.Photo.DateTimeOriginal"] = exifDate.toStdString();
+            if (!time->fraction.isEmpty())
+                exif["Exif.Photo.SubSecTimeOriginal"] = time->fraction.toStdString();
+            if (time->offset)
+                exif["Exif.Photo.OffsetTimeOriginal"] = offset.toStdString();
+            xmp["Xmp.exif.DateTimeOriginal"] = (time->wallClock + fraction + offset).toStdString();
+            xmp["Xmp.photoshop.DateCreated"] = (time->wallClock + fraction + offset).toStdString();
+        }
+        const bool location = metadata.gpsLatitude && metadata.gpsLongitude &&
+                              std::abs(*metadata.gpsLatitude) <= MetadataLimits::maxLatitude &&
+                              std::abs(*metadata.gpsLongitude) <= MetadataLimits::maxLongitude;
+        if (location) {
+            Exiv2::DataValue version(Exiv2::unsignedByte);
+            version.read("2 3 0 0");
+            exif.add(Exiv2::ExifKey("Exif.GPSInfo.GPSVersionID"), &version);
+            exif["Exif.GPSInfo.GPSLatitudeRef"] = std::string(*metadata.gpsLatitude < 0 ? "S" : "N");
+            exif["Exif.GPSInfo.GPSLongitudeRef"] = std::string(*metadata.gpsLongitude < 0 ? "W" : "E");
+            Exiv2::URationalValue latitude, longitude;
+            latitude.read(gpsRational(*metadata.gpsLatitude));
+            longitude.read(gpsRational(*metadata.gpsLongitude));
+            exif.add(Exiv2::ExifKey("Exif.GPSInfo.GPSLatitude"), &latitude);
+            exif.add(Exiv2::ExifKey("Exif.GPSInfo.GPSLongitude"), &longitude);
+        }
+        image->writeMetadata();
+        auto &io = image->io();
+        io.seek(0, Exiv2::BasicIo::beg);
+        const Exiv2::DataBuf buffer = io.read(io.size());
+        const QByteArray bytes(reinterpret_cast<const char *>(buffer.c_data()), qsizetype(buffer.size()));
+        // Read the new file back, so an export never claims metadata it doesn't hold.
+        auto check = Exiv2::ImageFactory::open(reinterpret_cast<const Exiv2::byte *>(bytes.constData()),
+                                               size_t(bytes.size()));
+        Exiv2::XmpProperties::unregisterNs();
+        check->readMetadata();
+        if (!holdsExport(check->exifData(), check->xmpData(), metadata, time, location)) {
+            result.error = QStringLiteral("The exported file didn't hold the metadata written.");
+            return result;
+        }
+        result.bytes = bytes;
+        result.ok = true;
+    } catch (const std::exception &error) {
+        result = EmbedResult{};
+        result.error = QStringLiteral("Could not add the metadata: %1").arg(QString::fromLocal8Bit(error.what()));
+    } catch (...) {
+        result = EmbedResult{};
+        result.error = QStringLiteral("Could not add the metadata.");
+    }
+    return result;
+}

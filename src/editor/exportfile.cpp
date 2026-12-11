@@ -1,0 +1,38 @@
+#include "exportfile.h"
+
+#include "imaging/photo_io.h"
+
+ExportMetadata exportMetadataFor(const PhotoMetadata &edited, const std::optional<SourceMetadataRecord> &source,
+                                 bool includeLocation) {
+    ExportMetadata metadata;
+    metadata.title = edited.title;
+    metadata.caption = edited.caption;
+    metadata.creator = edited.creator;
+    metadata.copyright = edited.copyright;
+    metadata.keywords = edited.keywords;
+    if (!edited.captureOverride.isEmpty()) {
+        // An override states its own offset, or none.
+        metadata.capturedAt = edited.captureOverride;
+    } else if (source && source->readOk) {
+        metadata.capturedAt = source->capturedAt;
+        metadata.utcOffsetMinutes = source->utcOffsetMinutes;
+    }
+    if (includeLocation && source && source->readOk && source->gpsLatitude && source->gpsLongitude) {
+        metadata.gpsLatitude = source->gpsLatitude;
+        metadata.gpsLongitude = source->gpsLongitude;
+    }
+    return metadata;
+}
+
+ExportResult writeExport(const QImage &image, const QString &path, bool replace,
+                         const std::optional<ExportMetadata> &metadata) {
+    if (!metadata)
+        return writePhoto(image, path, replace) ? ExportResult::Written : ExportResult::WriteFailed;
+    const QByteArray encoded = encodePhotoBytes(image, path);
+    if (encoded.isEmpty())
+        return ExportResult::WriteFailed;
+    const EmbedResult embedded = embedMetadata(encoded, *metadata);
+    if (!embedded.ok)
+        return ExportResult::MetadataFailed;
+    return writePhotoBytes(embedded.bytes, path, replace) ? ExportResult::Written : ExportResult::WriteFailed;
+}

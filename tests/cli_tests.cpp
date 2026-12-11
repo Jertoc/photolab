@@ -284,10 +284,96 @@ private slots:
         for (const auto &key : {"capturedAt", "utcOffsetMinutes", "make", "model", "lens", "focalLengthMm", "fNumber",
                                 "exposureSeconds", "iso", "gpsLatitude", "gpsLongitude"})
             QVERIFY2(empty.contains(key) && empty.value(key).isNull(), key);
-        const auto [exportCode, exportOut, exportErr] =
-            run({"export", photo, dir.filePath("out.png"), "--include-location", "--json"});
-        QCOMPARE(exportCode, 1);
-        QVERIFY(exportErr.contains("only applies to check"));
+        const auto [skillCode, skillOut, skillErr] = run({"skill", "install", "--include-location", "--json"});
+        QCOMPARE(skillCode, 1);
+        QVERIFY(skillErr.contains("only applies to check and export"));
+        const auto [metadataCode, metadataOut, metadataErr] = run({"check", photo, "--include-metadata", "--json"});
+        QCOMPARE(metadataCode, 1);
+        QVERIFY(metadataErr.contains("only applies to export"));
+    }
+
+    void cliExportEmbedsMetadataOnlyWithItsFlags() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString photo = dir.filePath("IMG_0001.jpg");
+        const QString problem = writeStampedPhoto(photo, completeMetadata());
+        QVERIFY2(problem.isEmpty(), qPrintable(problem));
+        QVERIFY(QFile::copy(photo, dir.filePath("bare.jpg")));
+        QCOMPARE(writeSidecar(dir.filePath("IMG_0001.xmp"),
+                              {{"Xmp.dc.title", "lang=x-default Harbour"}, {"Xmp.dc.subject", "Sea"},
+                               {"Xmp.dc.subject", "Quay"}, {"Xmp.dc.creator", "Ann Example"}}),
+                 QString());
+        const auto snapshot = [](const QString &path) {
+            QFile file(path);
+            struct stat status {};
+            ::stat(QFile::encodeName(path).constData(), &status);
+            return std::pair{file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray(),
+                             qint64(status.st_mtim.tv_sec) * 1000000000 + status.st_mtim.tv_nsec};
+        };
+        const auto original = snapshot(photo);
+        const auto sidecar = snapshot(dir.filePath("IMG_0001.xmp"));
+        const QString executable = QDir(QCoreApplication::applicationDirPath()).filePath("photolab");
+        const auto run = [&](const QStringList &args) {
+            QProcess process;
+            process.start(executable, args);
+            process.waitForFinished(10000);
+            return std::tuple{process.exitCode(), process.readAllStandardOutput(), process.readAllStandardError()};
+        };
+        const auto contents = [](const QString &path) {
+            QFile file(path);
+            return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+        };
+
+        // By default the output is what export always wrote: no metadata at all, and the same report.
+        for (const QString suffix : {"jpg", "png"}) {
+            const QString plain = dir.filePath("plain." + suffix);
+            const auto [code, out, err] = run({"export", photo, plain, "--rotate", "90", "--json"});
+            QVERIFY2(code == 0, err.constData());
+            QCOMPARE(QJsonDocument::fromJson(out).object(),
+                     (QJsonObject{{"path", plain}, {"width", 24}, {"height", 32}}));
+            // The same bytes as the editor test proves for the shared writer; here, nothing embedded.
+            QVERIFY(!contents(plain).contains("http://ns.adobe.com/xap/1.0/"));
+            for (const auto &key : embeddedMetadata(plain).keys())
+                QVERIFY2(!key.startsWith("Exif.") && !key.startsWith("Xmp.") && !key.startsWith("Iptc."),
+                         qPrintable(key));
+        }
+
+        // --include-metadata embeds the sidecar's fields and the capture time, without the location.
+        const QString withMetadata = dir.filePath("metadata.jpg");
+        const auto [code, out, err] = run({"export", photo, withMetadata, "--rotate", "90", "--include-metadata", "--json"});
+        QVERIFY2(code == 0, err.constData());
+        QCOMPARE(QJsonDocument::fromJson(out).object(),
+                 (QJsonObject{{"path", withMetadata}, {"width", 24}, {"height", 32}}));
+        auto values = embeddedMetadata(withMetadata);
+        QCOMPARE(values.value("Exif.Image.Orientation"), QString("1"));
+        QCOMPARE(values.value("Xmp.dc.title"), QString("lang=\"x-default\" Harbour"));
+        QCOMPARE(values.value("Xmp.dc.creator"), QString("Ann Example"));
+        QCOMPARE(values.value("Xmp.dc.subject"), QString("Quay, Sea"));
+        QCOMPARE(values.value("Exif.Photo.DateTimeOriginal"), QString("2024:06:15 14:30:45"));
+        QCOMPARE(values.value("Exif.Photo.OffsetTimeOriginal"), QString("-03:00"));
+        for (const auto &key : values.keys())
+            QVERIFY2(!key.startsWith("Exif.GPSInfo") && !key.startsWith("Exif.Photo.Lens"), qPrintable(key));
+
+        // --include-location adds the position and implies the metadata, PNG too.
+        const QString located = dir.filePath("located.png");
+        const auto [locatedCode, locatedOut, locatedErr] = run({"--include-location", "export", photo, located});
+        QVERIFY2(locatedCode == 0, locatedErr.constData());
+        const auto source = readSourceMetadata(located);
+        QVERIFY(source.gpsLatitude && std::abs(*source.gpsLatitude + 33.88) < 1e-6);
+        QVERIFY(source.gpsLongitude && std::abs(*source.gpsLongitude + 151.21) < 1e-6);
+        QCOMPARE(embeddedMetadata(located).value("Xmp.dc.title"), QString("lang=\"x-default\" Harbour"));
+
+        // Without a sidecar only the capture time is embedded.
+        const QString bare = dir.filePath("bare-out.jpg");
+        const auto [bareCode, bareOut, bareErr] = run({"export", dir.filePath("bare.jpg"), bare, "--include-metadata"});
+        QVERIFY2(bareCode == 0, bareErr.constData());
+        values = embeddedMetadata(bare);
+        QVERIFY(!values.contains("Xmp.dc.title"));
+        QCOMPARE(values.value("Exif.Photo.DateTimeOriginal"), QString("2024:06:15 14:30:45"));
+
+        // Neither the original nor its sidecar is written.
+        QCOMPARE(snapshot(photo), original);
+        QCOMPARE(snapshot(dir.filePath("IMG_0001.xmp")), sidecar);
     }
 
     void cliCheckPrintsExposureAsAFractionOnlyWhenItIsOne() {

@@ -958,6 +958,93 @@ private slots:
         QVERIFY(!readSidecar(dir.filePath("link.xmp"), &bytes).readOk);
         QVERIFY(bytes.isEmpty());
     }
+
+    void embedsExportMetadataInJpegAndPng() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        ExportMetadata metadata;
+        metadata.title = "Havn ved skumring";
+        metadata.caption = "First line\nSecond line";
+        metadata.creator = "Ann Example; Bo Eksempel";
+        metadata.copyright = "© 2024 Ann Example";
+        metadata.keywords = {"Sea", "Ærø", "Straße"};
+        metadata.capturedAt = "2024-06-15T14:30:45.25";
+        metadata.utcOffsetMinutes = -150;
+        for (const QString suffix : {"jpg", "png"}) {
+            const QString source = dir.filePath("plain." + suffix);
+            QCOMPARE(writeStampedPhoto(source, {}), QString());
+            QFile file(source);
+            QVERIFY(file.open(QIODevice::ReadOnly));
+            const QByteArray encoded = file.readAll();
+            file.close();
+
+            // Without a location: the fields, Orientation 1, and no GPS.
+            auto embedded = embedMetadata(encoded, metadata);
+            QVERIFY2(embedded.ok, qPrintable(embedded.error));
+            const QString out = dir.filePath("out." + suffix);
+            QFile output(out);
+            QVERIFY(output.open(QIODevice::WriteOnly));
+            output.write(embedded.bytes);
+            output.close();
+            auto values = embeddedMetadata(out);
+            QCOMPARE(values.value("Exif.Image.Orientation"), QString("1"));
+            QCOMPARE(values.value("Xmp.dc.title"), QString("lang=\"x-default\" Havn ved skumring"));
+            QCOMPARE(values.value("Xmp.dc.description"), QString("lang=\"x-default\" First line\nSecond line"));
+            QCOMPARE(values.value("Xmp.dc.rights"), QString("lang=\"x-default\" © 2024 Ann Example"));
+            QCOMPARE(values.value("Xmp.dc.creator"), QString("Ann Example, Bo Eksempel"));
+            QCOMPARE(values.value("Xmp.dc.subject"), QString("Sea, Ærø, Straße"));
+            QCOMPARE(values.value("Exif.Photo.DateTimeOriginal"), QString("2024:06:15 14:30:45"));
+            QCOMPARE(values.value("Exif.Photo.SubSecTimeOriginal"), QString("25"));
+            QCOMPARE(values.value("Exif.Photo.OffsetTimeOriginal"), QString("-02:30"));
+            QCOMPARE(values.value("Xmp.photoshop.DateCreated"), QString("2024-06-15T14:30:45.25-02:30"));
+            for (const auto &key : values.keys())
+                QVERIFY2(!key.startsWith("Exif.GPSInfo") && !key.startsWith("Iptc."), qPrintable(suffix + ": " + key));
+            auto source2 = readSourceMetadata(out);
+            QVERIFY(source2.readOk);
+            QCOMPARE(source2.capturedAt, QString("2024-06-15T14:30:45.25"));
+            QCOMPARE(source2.utcOffsetMinutes, std::optional<int>(-150));
+            QVERIFY(!source2.gpsLatitude && !source2.gpsLongitude);
+
+            // With a location, in the southern and western hemispheres.
+            ExportMetadata located = metadata;
+            located.gpsLatitude = -33.8800;
+            located.gpsLongitude = -151.21;
+            embedded = embedMetadata(encoded, located);
+            QVERIFY2(embedded.ok, qPrintable(embedded.error));
+            QVERIFY(output.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            output.write(embedded.bytes);
+            output.close();
+            values = embeddedMetadata(out);
+            QCOMPARE(values.value("Exif.GPSInfo.GPSLatitudeRef"), QString("S"));
+            QCOMPARE(values.value("Exif.GPSInfo.GPSLongitudeRef"), QString("W"));
+            source2 = readSourceMetadata(out);
+            QVERIFY(source2.gpsLatitude && std::abs(*source2.gpsLatitude + 33.88) < 1e-6);
+            QVERIFY(source2.gpsLongitude && std::abs(*source2.gpsLongitude + 151.21) < 1e-6);
+
+            // Empty fields are left out: only the orientation.
+            embedded = embedMetadata(encoded, ExportMetadata{});
+            QVERIFY2(embedded.ok, qPrintable(embedded.error));
+            QVERIFY(output.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            output.write(embedded.bytes);
+            output.close();
+            values = embeddedMetadata(out);
+            values.remove("Exif.Image.Orientation");
+            for (const auto &key : values.keys())
+                QVERIFY2(!key.startsWith("Exif.") && !key.startsWith("Xmp.dc") && !key.startsWith("Xmp.photoshop"),
+                         qPrintable(suffix + ": " + key));
+        }
+        // An override's own offset wins over the source's.
+        ExportMetadata override;
+        override.capturedAt = "2024-06-15T09:00:00Z";
+        override.utcOffsetMinutes = 120;
+        const QString source = dir.filePath("plain.jpg");
+        QFile file(source);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const auto embedded = embedMetadata(file.readAll(), override);
+        QVERIFY2(embedded.ok, qPrintable(embedded.error));
+        // Only JPEG and PNG can hold it.
+        QVERIFY(!embedMetadata("not an image", override).ok);
+    }
 };
 
 QTEST_GUILESS_MAIN(MetadataTests)
