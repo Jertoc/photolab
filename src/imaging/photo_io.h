@@ -20,8 +20,11 @@ QImage sharpenForOutput(const QImage &image, OutputSharpening level);
 const QStringList &rawPhotoExtensions();
 // Decodes the photo at path, upright as its format's orientation says, in sRGB. Qt ignores a PNG's
 // eXIf orientation; with applyPngExifOrientation it is applied too. Photos cataloged before Photo Lab
-// read it pass false, so they keep the pixels, size, and crop they were edited with.
-QImage readPhoto(const QString &path, bool applyPngExifOrientation = true);
+// read it pass false, so they keep the pixels, size, and crop they were edited with. With highBitDepth,
+// for a 16-bit export (issue #12), a RAW or an AVIF above 8 bits is decoded at 16 bits (RGBX64 or
+// RGBA64); without it they are 8-bit, as the editor shows them. Qt reads a 16-bit PNG or TIFF at 16
+// bits either way.
+QImage readPhoto(const QString &path, bool applyPngExifOrientation = true, bool highBitDepth = false);
 // The EXIF orientation (1 to 8) in the eXIf chunk of the PNG at path, or 1 when it has none, isn't a
 // PNG, or can't be read. Reads only chunk headers and at most a 1 MiB eXIf chunk.
 int pngExifOrientation(const QString &path);
@@ -35,8 +38,10 @@ constexpr int defaultJpegQuality = 95;
 enum class ExportProfile { SRgb = 0, DisplayP3 = 1, AdobeRgb = 2 };
 constexpr int maximumExportProfile = 2;
 // With replace false, the write fails rather than replace an existing file or symlink, even one created during the write.
+// With highBitDepth (issue #12), PNG, TIFF, and JPEG XL hold 16 bits a sample and AVIF 10; JPEG stays
+// 8-bit. Without it, AVIF, JPEG XL, and TIFF are 8-bit; a 16-bit image to PNG stays 16-bit, as before.
 bool writePhoto(const QImage &image, const QString &path, bool replace = true, int jpegQuality = defaultJpegQuality,
-                ExportProfile profile = ExportProfile::SRgb);
+                ExportProfile profile = ExportProfile::SRgb, bool highBitDepth = false);
 // Metadata an AVIF or JPEG XL export is encoded with, since Exiv2 can read those formats but not write
 // them: an Exif block from its TIFF header, and an XMP packet. Empty writes none.
 struct EncodedMetadata {
@@ -56,7 +61,8 @@ bool encodesMetadata(const QString &path);
 // into AVIF and JPEG XL; given for another format, nothing is encoded. Empty when the image or suffix
 // can't be encoded.
 QByteArray encodePhotoBytes(const QImage &image, const QString &path, int jpegQuality = defaultJpegQuality,
-                            ExportProfile profile = ExportProfile::SRgb, const EncodedMetadata &metadata = {});
+                            ExportProfile profile = ExportProfile::SRgb, const EncodedMetadata &metadata = {},
+                            bool highBitDepth = false);
 // image scaled down, smoothly and keeping its aspect ratio, so its longer side is at most longEdge
 // pixels (the shorter side at least 1). An image already within it, or a longEdge of 0, is returned
 // as it is: export never enlarges.

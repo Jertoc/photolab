@@ -143,11 +143,13 @@ public:
     // template (see exportname.h; it names the chooser's suggestion), and the output sharpening (0 off to
     // 3 high, after the resize), the watermark ({text, position, size, opacity}; see watermark.h, none
     // without text), and the color profile (ExportProfile: 0 sRGB, 1 Display P3, 2 Adobe RGB) are
-    // checked; out of range or invalid, the export reports failure and writes nothing.
+    // checked; out of range or invalid, the export reports failure and writes nothing. highBitDepth
+    // reads, develops, and writes at 16 bits (ExportOptions::highBitDepth).
     Q_INVOKABLE void exportCurrent(bool includeMetadata = true, bool includeLocation = false,
                                    int quality = defaultJpegQuality, int longEdge = 0,
                                    const QString &nameTemplate = defaultNameTemplate, int sharpening = 0,
-                                   const QVariantMap &watermark = {}, int colorProfile = 0);
+                                   const QVariantMap &watermark = {}, int colorProfile = 0,
+                                   bool highBitDepth = false);
     // The file name the chooser would suggest for the selected photo with nameTemplate, free of
     // collisions; empty when the template is invalid or no photo is selected.
     Q_INVOKABLE QString exportNameExample(const QString &nameTemplate) const;
@@ -168,7 +170,7 @@ public:
                                              int quality = defaultJpegQuality, int longEdge = 0,
                                              const QString &nameTemplate = defaultNameTemplate, int sharpening = 0,
                                              const QVariantMap &watermark = {}, int colorProfile = 0,
-                                             const QString &format = "jpg");
+                                             const QString &format = "jpg", bool highBitDepth = false);
     // Exports the photos taken by chooseBatchExportFolder into the folder at url; status 15 when it
     // isn't an existing writable folder, 16 when the catalog was replaced or is busy since.
     Q_INVOKABLE void exportToFolder(const QUrl &url);
@@ -213,7 +215,8 @@ public:
     Q_INVOKABLE void cancelCopyImport();
     Q_INVOKABLE void exportPhoto(const QUrl &url, bool includeMetadata = true, bool includeLocation = false,
                                  int quality = defaultJpegQuality, int longEdge = 0, int sharpening = 0,
-                                 const QVariantMap &watermark = {}, int colorProfile = 0);
+                                 const QVariantMap &watermark = {}, int colorProfile = 0,
+                                 bool highBitDepth = false);
     Q_INVOKABLE void select(int index);
     Q_INVOKABLE QVariantMap photoCulling(int row) const;
     QVariantList albums() const;

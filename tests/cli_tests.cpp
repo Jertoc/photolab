@@ -128,6 +128,66 @@ private slots:
         QCOMPARE(run({"--sharpness", "1"}), 1);
     }
 
+    // Issue #12: --bit-depth 16 writes 16-bit samples, metadata included, and only where they fit.
+    void cliExportsAtSixteenBits() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString input = dir.filePath("ramp.png");
+        QImage image(1024, 4, QImage::Format_RGBX64);
+        for (int y = 0; y < image.height(); ++y)
+            for (int x = 0; x < image.width(); ++x)
+                image.setPixelColor(x, y, QColor::fromRgba64(quint16(x * 64), quint16(x * 32), 20000));
+        QVERIFY(image.save(input));
+        QVERIFY(QDir(dir.path()).mkpath("out"));
+        const QString executable = QDir(QCoreApplication::applicationDirPath()).filePath("photolab");
+        const auto run = [&](const QString &output, const QStringList &extra) {
+            QProcess process;
+            process.start(executable, QStringList{"export", input, output, "--json", "--contrast", "40"} + extra);
+            process.waitForFinished(20000);
+            const int exitCode = process.exitCode();
+            return std::pair{exitCode, QJsonDocument::fromJson(exitCode == 0 ? process.readAllStandardOutput()
+                                                                             : process.readAllStandardError())
+                                           .object()};
+        };
+        auto [code, json] = run(dir.filePath("deep.tif"), {"--bit-depth", "16", "--include-metadata"});
+        QCOMPARE(code, 0);
+        const TiffRead tiff = readTiffWithLibtiff(dir.filePath("deep.tif"));
+        QVERIFY(tiff.ok);
+        QCOMPARE(tiff.bitsPerSample, 16);
+        QCOMPARE(tiff.samplesPerPixel, 3);
+        // Developed at 16 bits: more levels in a row than 8 bits can hold.
+        const auto levels = [](const QString &path) {
+            const QImage pixels = QImage(path).convertToFormat(QImage::Format_RGBX64);
+            QSet<quint16> found;
+            for (int x = 0; x < pixels.width(); ++x)
+                found.insert(reinterpret_cast<const QRgba64 *>(pixels.constScanLine(0))[x].red());
+            return found.size();
+        };
+        QVERIFY(levels(dir.filePath("deep.tif")) > 256);
+        std::tie(code, json) = run(dir.filePath("out"), {"--bit-depth", "16", "--format", "png"});
+        QCOMPARE(code, 0);
+        QCOMPARE(QImage(dir.filePath("out/ramp-edited.png")).depth(), 64);
+        QVERIFY(levels(dir.filePath("out/ramp-edited.png")) > 256);
+        // Without the flag, 8 bits as before.
+        std::tie(code, json) = run(dir.filePath("plain.tif"), {});
+        QCOMPARE(code, 0);
+        QCOMPARE(readTiffWithLibtiff(dir.filePath("plain.tif")).bitsPerSample, 8);
+        std::tie(code, json) = run(dir.filePath("plain.png"), {"--bit-depth", "8"});
+        QCOMPARE(code, 0);
+        QCOMPARE(QImage(dir.filePath("plain.png")).depth(), 32);
+        // Refused where 16 bits can't go, and for other depths; nothing is written.
+        for (const QString name : {"deep.jpg", "deep.dng"}) {
+            std::tie(code, json) = run(dir.filePath(name), {"--bit-depth", "16"});
+            QCOMPARE(code, 1);
+            QCOMPARE(json.value("error").toString(),
+                     QString("--bit-depth 16 only applies to a PNG, TIFF, AVIF, or JPEG XL OUTPUT."));
+            QVERIFY(!QFile::exists(dir.filePath(name)));
+        }
+        std::tie(code, json) = run(dir.filePath("odd.png"), {"--bit-depth", "12"});
+        QCOMPARE(code, 1);
+        QCOMPARE(json.value("error").toString(), QString("The bit depth must be 8 or 16."));
+    }
+
     void cliExportWritesTiffThatLibtiffReads() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());

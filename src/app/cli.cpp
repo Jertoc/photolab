@@ -39,7 +39,7 @@ QString exportUsage() {
             << "[--quality 1-100]" << "[--sharpen off|low|standard|high]" << "[--watermark TEXT]"
             << "[--watermark-position bottom-right|bottom-left|top-right|top-left|center]"
             << "[--watermark-size 1-20]" << "[--watermark-opacity 10-100]"
-            << "[--profile srgb|display-p3|adobe-rgb]" << "[--long-edge PIXELS]" << "[--include-metadata]"
+            << "[--profile srgb|display-p3|adobe-rgb]" << "[--bit-depth 8|16]" << "[--long-edge PIXELS]" << "[--include-metadata]"
             << "[--include-location]"
             << "[--overwrite]" << "[--json]";
 
@@ -63,13 +63,16 @@ photolab catalog-version [--json]
 photolab --version [--json]
 
 OUTPUT must end in .jpg, .jpeg, .png, .tif, .tiff, .avif, .jxl, or .dng, or be
-a folder (see below). TIFF is 8-bit RGB, compressed losslessly. JPEG and TIFF
-flatten transparency onto white; PNG, AVIF, and JPEG XL keep it. A .dng OUTPUT
-keeps a Bayer camera RAW INPUT's sensor data: the rotation and crop are stored
-as its orientation and default crop, the other adjustments are recorded in its
-XMP but not applied, the metadata flags apply as for other formats, and it
-takes no --long-edge, --sharpen, --watermark, or --profile. Export refuses an
-existing OUTPUT unless --overwrite is given, and never replaces INPUT.
+a folder (see below). TIFF is RGB, compressed losslessly. JPEG and TIFF flatten
+transparency onto white; PNG, AVIF, and JPEG XL keep it. Export writes 8 bits a
+channel; --bit-depth 16 reads, edits, and writes at 16 bits (AVIF holds 10),
+for a PNG, TIFF, AVIF, or JPEG XL OUTPUT. A .dng OUTPUT keeps a Bayer camera
+RAW INPUT's sensor data: the rotation and crop are stored as its orientation
+and default crop, the other adjustments are recorded in its XMP but not
+applied, the metadata flags apply as for other formats, and it takes no
+--long-edge, --sharpen, --watermark, --profile, or --bit-depth 16. Export
+refuses an existing OUTPUT unless --overwrite is given, and never replaces
+INPUT.
 Exposure is -3 to 3 EV, other adjustments are -100 to 100 (grain and glow are 0
 to 100).
 Rotation is 0, 90, 180, or 270 degrees.
@@ -278,6 +281,8 @@ int runCommand(QStringList args) {
     Adjustments edits;
     ExportOptions exportOptions;
     std::optional<int> quality, longEdge, sharpening, watermarkPosition, watermarkSize, watermarkOpacity, profile;
+    // 16 reads, develops, and writes at 16 bits (issue #12).
+    bool highBitDepth = false;
     std::optional<QString> watermarkText;
     std::optional<QString> nameTemplate, format;
     bool folderOutput = false;
@@ -358,6 +363,12 @@ int runCommand(QStringList args) {
                 }
                 continue;
             }
+            if (option == "--bit-depth") {
+                if (argument != "8" && argument != "16")
+                    return fail("The bit depth must be 8 or 16.", json);
+                highBitDepth = argument == "16";
+                continue;
+            }
             if (option == "--profile") {
                 static const QStringList profiles{"srgb", "display-p3", "adobe-rgb"};
                 if (!profiles.contains(argument))
@@ -419,6 +430,9 @@ int runCommand(QStringList args) {
         const QString suffix = folderOutput ? format.value_or("jpg") : QFileInfo(output).suffix().toLower();
         if (quality && suffix != "jpg" && suffix != "jpeg" && suffix != "avif" && suffix != "jxl")
             return fail("--quality only applies to a JPEG, AVIF, or JPEG XL OUTPUT.", json);
+        // JPEG holds 8 bits, and a DNG keeps the sensor's own data.
+        if (highBitDepth && (suffix == "jpg" || suffix == "jpeg" || suffix == "dng"))
+            return fail("--bit-depth 16 only applies to a PNG, TIFF, AVIF, or JPEG XL OUTPUT.", json);
         if (presetName) {
             // The preset's choices, then what the flags say. A preset's quality is for JPEG, AVIF, and
             // JPEG XL; a PNG or TIFF ignores it, as the desktop export does.
@@ -437,6 +451,8 @@ int runCommand(QStringList args) {
         exportOptions.nameTemplate = nameTemplate.value_or(exportOptions.nameTemplate);
         exportOptions.sharpening = sharpening.value_or(exportOptions.sharpening);
         exportOptions.colorProfile = profile.value_or(exportOptions.colorProfile);
+        // Presets don't hold it: only the flag asks for 16 bits.
+        exportOptions.highBitDepth = highBitDepth;
         exportOptions.watermark.text = watermarkText.value_or(exportOptions.watermark.text);
         exportOptions.watermark.position = watermarkPosition.value_or(exportOptions.watermark.position);
         exportOptions.watermark.size = watermarkSize.value_or(exportOptions.watermark.size);
@@ -463,14 +479,14 @@ int runCommand(QStringList args) {
         }
     }
     const bool dngOutput = exporting && !folderOutput && isDngExport(output);
-    const QImage source = readPhoto(input);
+    const QImage source = readPhoto(input, true, highBitDepth);
     if (source.isNull())
         return fail("Could not open the input photo.", json);
     const QRect bounds(QPoint(), rotatedSize(source.size(), edits.rotation));
     if (!edits.crop.isEmpty() && !bounds.contains(edits.crop))
         return fail("Crop exceeds the photo bounds.", json);
     // A DNG is written from INPUT's RAW data, so nothing is developed for it.
-    const QImage result = exporting && !dngOutput ? developPhoto(source, edits) : source;
+    const QImage result = exporting && !dngOutput ? developPhoto(source, edits, highBitDepth) : source;
     if (exporting) {
         // Without the flags the output holds no metadata, as export always wrote it.
         std::optional<ExportMetadata> metadata;
