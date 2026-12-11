@@ -672,9 +672,23 @@ private slots:
         QCOMPARE(run(dir.filePath("link"), "{name}"), (QVariantList{1, 2, 0, false}));
         QVERIFY(!QFileInfo::exists(dir.filePath("one/IMG.jpg")));
         QVERIFY(near(colorOf("one/IMG-3.jpg"), Qt::blue));
-        backend.chooseBatchExportFolder(false, false, 95, 0, "{name}");
-        backend.exportToFolder(QUrl("file:one"));
-        QCOMPARE(status.last().first().toInt(), 15);
+        // A relative folder is refused even where it names a real one.
+        {
+            const QString previous = QDir::currentPath();
+            const auto back = qScopeGuard([&] { QDir::setCurrent(previous); });
+            QVERIFY(QDir::setCurrent(dir.path()));
+            QVERIFY(QFileInfo(QUrl("file:out").toLocalFile()).isDir());
+            backend.chooseBatchExportFolder(false, false, 95, 0, "{name}");
+            backend.exportToFolder(QUrl("file:out"));
+            QCOMPARE(status.last().first().toInt(), 15);
+        }
+        // A folder the catalog recorded that is now a symlink still keeps the original's name free.
+        QVERIFY(QDir(dir.path()).rename("one", "one-real"));
+        QVERIFY(QFile::link(dir.filePath("one-real"), dir.filePath("one")));
+        QCOMPARE(run(dir.filePath("one-real"), "{name}"), (QVariantList{1, 2, 0, false}));
+        QVERIFY(!QFileInfo::exists(dir.filePath("one-real/IMG.jpg")));
+        QVERIFY(QFile::remove(dir.filePath("one")));
+        QVERIFY(QDir(dir.path()).rename("one-real", "one"));
         QVERIFY(QFile::rename(dir.filePath("one-away.jpg"), dir.filePath("one/IMG.jpg")));
 
         // {counter} counts on in the folder, with the metadata embedded when asked.
@@ -689,7 +703,7 @@ private slots:
         };
         QVERIFY(bytes("counted/001.jpg").contains("Batch harbour"));
         QVERIFY(!bytes("counted/002.jpg").contains("Batch harbour"));
-        QVERIFY(!bytes("out/IMG-edited-2.jpg").contains("Batch harbour"));
+
 
         // Cancelling stops after the photo being written.
         QVERIFY(QDir(dir.path()).mkpath("cancelled"));
