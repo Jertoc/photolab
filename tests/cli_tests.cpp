@@ -128,6 +128,53 @@ private slots:
         QCOMPARE(run({"--sharpness", "1"}), 1);
     }
 
+    void cliExportWritesTiffThatLibtiffReads() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString input = dir.filePath("IMG_0001.png");
+        QImage image(30, 20, QImage::Format_RGB32);
+        for (int y = 0; y < 20; ++y)
+            for (int x = 0; x < 30; ++x)
+                image.setPixel(x, y, qRgb(x * 8, y * 12, 90));
+        QVERIFY(image.save(input));
+        QVERIFY(QDir(dir.path()).mkpath("out"));
+        const QString executable = QDir(QCoreApplication::applicationDirPath()).filePath("photolab");
+        const auto run = [&](const QString &output, const QStringList &extra) {
+            QProcess process;
+            process.start(executable, QStringList{"export", input, output, "--json"} + extra);
+            process.waitForFinished(10000);
+            const int exitCode = process.exitCode();
+            return std::pair{exitCode, QJsonDocument::fromJson(exitCode == 0 ? process.readAllStandardOutput()
+                                                                             : process.readAllStandardError())
+                                           .object()};
+        };
+        const auto lossless = [&](const QString &path) {
+            const TiffRead read = readTiffWithLibtiff(path);
+            return read.ok && read.bitsPerSample == 8 && read.samplesPerPixel == 3 && read.photometric == 2 &&
+                   !read.dng && read.pixels == image;
+        };
+        // A file OUTPUT ending in .tif or .tiff.
+        auto [code, json] = run(dir.filePath("edited.tif"), {});
+        QCOMPARE(code, 0);
+        QVERIFY(lossless(dir.filePath("edited.tif")));
+        std::tie(code, json) = run(dir.filePath("edited.tiff"), {"--include-metadata"});
+        QCOMPARE(code, 0);
+        QVERIFY(lossless(dir.filePath("edited.tiff")));
+        // Into a folder with --format tif.
+        std::tie(code, json) = run(dir.filePath("out"), {"--format", "tif"});
+        QCOMPARE(code, 0);
+        QCOMPARE(json.value("path").toString(), QDir(dir.filePath("out")).filePath("IMG_0001-edited.tif"));
+        QVERIFY(lossless(json.value("path").toString()));
+        // The quality is for JPEG only.
+        std::tie(code, json) = run(dir.filePath("refused.tif"), {"--quality", "60"});
+        QCOMPARE(code, 1);
+        QCOMPARE(json.value("error").toString(), QString("--quality only applies to a JPEG OUTPUT."));
+        std::tie(code, json) = run(dir.filePath("out"), {"--format", "tiff"});
+        QCOMPARE(code, 1);
+        QCOMPARE(json.value("error").toString(), QString("The format must be jpg, png, or tif."));
+        QVERIFY(!QFileInfo::exists(dir.filePath("refused.tif")));
+    }
+
     void cliExportSetsQualityAndLongEdge() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
@@ -366,7 +413,7 @@ private slots:
         // Refusals.
         QCOMPARE(run({"--name-template", "{nam}"}).first, 1);
         QCOMPARE(run({"--name-template", "a/b"}).first, 1);
-        QCOMPARE(run({"--format", "tiff"}), std::pair(1, QString("The format must be jpg or png.")));
+        QCOMPARE(run({"--format", "tiff"}), std::pair(1, QString("The format must be jpg, png, or tif.")));
         QProcess file;
         file.setProcessEnvironment(environment);
         file.start(executable, {"export", photo, dir.filePath("single.jpg"), "--name-template", "{name}", "--json"});

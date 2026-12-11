@@ -131,7 +131,7 @@ struct EmbedResult {
     QByteArray bytes;
 };
 
-// Embeds metadata into an encoded JPEG or PNG in memory and returns the new file's bytes. Never
+// Embeds metadata into an encoded JPEG, PNG, or TIFF in memory and returns the new file's bytes. Never
 // throws and is safe on any thread; touches no file and leaves the image data alone.
 // - XMP: dc:title, dc:description, and dc:rights (x-default), dc:creator (split on "; "), dc:subject,
 //   and the capture time as exif:DateTimeOriginal and photoshop:DateCreated.
