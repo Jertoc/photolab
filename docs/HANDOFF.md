@@ -118,7 +118,7 @@ Tests cover a poisoning file followed by a Lightroom write, each new shape refus
 More follow-ups from the fourth review:
 - A crafted file can make Exiv2's decode cost grow quadratically; the 8 MiB limit bounds it but doesn't make it cheap.
 - The write runs on the UI thread; move it off if large sidecars or slow folders make it noticeable.
-- `rdf:ID` and `rdf:about` values are dropped by a rewrite (the guard ignores them).
+- `rdf:about` values are dropped by a rewrite (the guard ignores them); `rdf:ID` is now refused.
 - A replaced sidecar takes the writer's owner and group, as any rename does.
 - `keywordFold` in `src/metadata` repeats the editor's `keywordKey` rule, since the metadata module doesn't depend on the editor; an editor test checks they agree on tricky inputs.
 
@@ -134,6 +134,15 @@ Tests cover qualified and `xml:lang` items in `dc:subject` and `dc:creator` (imp
 Follow-ups from the fifth review:
 - The guard ignores whitespace-only differences in values and empty containers (an empty `rdf:Bag` that disappears is not counted as a loss).
 - Exiv2's output can carry a redundant `xmlns:xml` declaration; it is cosmetic.
+
+The sixth review, of head `2728957`, found attributes on `x:xmpmeta` (a property such as `foo:global`, or `xml:lang`) silently dropped by a write reported as Written, since the guard started at `rdf:RDF`. The guard now refuses, as `cantMergeSafely`, any `x:xmpmeta` attribute but `x:xmptk` and `x:xaptk`, any attribute on `rdf:RDF` or an array element, `rdf:ID` anywhere, and processing instructions other than `xpacket` before or after the root. Each is in the shared fixture, so metadata, editor, and UI tests show it refused and left byte for byte unchanged; an attribute on an array turned out to be refused by Exiv2's decode already, so it stays `malformed`. Lightroom and Bridge `xpacket` wrappers still pass.
+
+Follow-ups from the sixth review:
+- The guard can't see struct fields moving between `Bag` or `Alt` items, or a reordering within a non-language `Alt` (theoretical).
+- Non-standard managed shapes are now refused on import as well as on write: a simple-text `dc:description` or `dc:rights`, a `dc:title` `Alt` without `xml:lang`, a `Seq` `dc:subject` (refused by the guard, since a merge rewrites it as a `Bag`), and a simple-text `lr:hierarchicalSubject`.
+- The write runs on the UI thread and shares the registry lock with source-metadata reads, so it can wait behind an import's reads.
+- A creator written as "A ; B" is normalized to "A; B" on write.
+- darktable's `2023:05:01 12:00:00` date format in `exif:DateTimeOriginal` isn't read on import.
 
 **Next:** slice 7b, embedding metadata on export ("Include metadata" on by default, Orientation 1, GPS only with "Include location"), after 7a merges.
 

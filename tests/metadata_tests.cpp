@@ -716,7 +716,7 @@ private slots:
             file.close();
             const auto read = readSidecar(path);
             QVERIFY2(!read.readOk, sidecars[i].bytes.constData());
-            QCOMPARE(read.error, sidecars[i].error);
+            QVERIFY2(read.error == sidecars[i].error, sidecars[i].bytes.constData());
             QVERIFY(read.title.isEmpty() && read.keywords.isEmpty());
             QCOMPARE(read.sha256.size(), 64);
             const bool unsafe = sidecars[i].error.contains("merged safely");

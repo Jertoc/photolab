@@ -133,6 +133,21 @@ QList<UnmergeableSidecar> unmergeableSidecars() {
         {meta + "<rdf:RDF " + rdf + "><rdf:Description rdf:about=\"\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\">"
                 "<dc:creator><rdf:Seq><rdf:li xml:lang=\"en\">Ann</rdf:li></rdf:Seq></dc:creator>"
                 "</rdf:Description></rdf:RDF></x:xmpmeta>", lossy},
+        // What Exiv2 drops outside the statements: attributes on x:xmpmeta (a property, or xml:lang),
+        // rdf:ID on a property or a description, and a processing instruction other than xpacket
+        // before or after the root. An attribute on an array Exiv2 refuses to decode at all.
+        {"<x:xmpmeta xmlns:x=\"adobe:ns:meta/\" xmlns:foo=\"http://example.org/foo/\" foo:global=\"keepme\">" + block +
+             "</x:xmpmeta>", lossy},
+        {"<x:xmpmeta xmlns:x=\"adobe:ns:meta/\" xml:lang=\"de\">" + block + "</x:xmpmeta>", lossy},
+        {meta + "<rdf:RDF " + rdf + "><rdf:Description rdf:about=\"\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\">"
+                "<dc:subject><rdf:Bag xmlns:f=\"http://f/\" f:note=\"KEEP\"><rdf:li>Hund</rdf:li></rdf:Bag></dc:subject>"
+                "</rdf:Description></rdf:RDF></x:xmpmeta>", malformed},
+        {meta + "<rdf:RDF " + rdf + "><rdf:Description rdf:about=\"\" xmlns:f=\"http://f/\">"
+                "<f:a rdf:ID=\"statement1\">IDENTIFIED</f:a></rdf:Description></rdf:RDF></x:xmpmeta>", lossy},
+        {meta + "<rdf:RDF " + rdf + "><rdf:Description rdf:ID=\"subject1\" xmlns:f=\"http://f/\">"
+                "<f:a>IDENTIFIED</f:a></rdf:Description></rdf:RDF></x:xmpmeta>", lossy},
+        {"<?app keep this?>" + meta + block + "</x:xmpmeta>", lossy},
+        {meta + block + "</x:xmpmeta><?app keep this too?>", lossy},
         // Only the loss guard notices: Exiv2 drops an rdf:datatype qualifier without an error.
         {meta + "<rdf:RDF " + rdf + "><rdf:Description rdf:about=\"\" xmlns:f=\"http://f/\">"
                 "<f:a rdf:datatype=\"http://www.w3.org/2001/XMLSchema#int\">5</f:a></rdf:Description></rdf:RDF>"
