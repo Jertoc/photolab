@@ -198,7 +198,7 @@ void BatchExport::next() {
             return {JobState::Skipped, JobReason::Offline, {}};
         if (!sourceMatches(catalog, item.id, readOfflinePreview(catalog, item.id), sourceInfo))
             return {JobState::Skipped, JobReason::Changed, {}};
-        const QImage image = readPhoto(item.path, item.pngExifOrientation);
+        const QImage image = readPhoto(item.path, item.pngExifOrientation, options.highBitDepth);
         if (image.isNull())
             return {JobState::Skipped, JobReason::Unreadable, {}};
         if (image.size() != item.size || !sameFileVersion(sourceInfo, QFileInfo(item.path)))
@@ -214,7 +214,7 @@ void BatchExport::next() {
                                    : record && record->readOk      ? record->capturedAt
                                                                    : QString();
         const ExportNameFields fields{QFileInfo(item.path).completeBaseName(), capturedAt, item.title};
-        const QImage rendered = developPhoto(image, item.edits);
+        const QImage rendered = developPhoto(image, item.edits, options.highBitDepth);
         for (int attempt = 0; attempt < nameRetries; ++attempt) {
             const QString path = availableExportPath(folder, options.nameTemplate, fields, suffix, reserved);
             if (path.isEmpty())

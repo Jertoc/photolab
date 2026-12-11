@@ -1537,7 +1537,7 @@ bool holdsExport(const Exiv2::Image &image, const ExportMetadata &metadata, cons
         found.insert(QString::fromStdString(datum.key()));
     found.remove(QStringLiteral("Exif.Image.ExifTag"));
     // A TIFF's own structure is in its first directory, beside the EXIF: it describes the pixels and
-    // carries nothing personal, so it is allowed, and must describe 8-bit RGB as encoded. The XMP
+    // carries nothing personal, so it is allowed, and must describe 8-bit or 16-bit RGB as encoded. The XMP
     // packet's tag is how a TIFF holds the XMP checked below.
     if (kept) {
         static const std::set<std::string> moved{"Exif.Image.StripOffsets", "Exif.Image.StripByteCounts",
@@ -1564,12 +1564,18 @@ bool holdsExport(const Exiv2::Image &image, const ExportMetadata &metadata, cons
             "Exif.Image.Compression", "Exif.Image.PhotometricInterpretation", "Exif.Image.StripOffsets",
             "Exif.Image.SamplesPerPixel", "Exif.Image.RowsPerStrip", "Exif.Image.StripByteCounts",
             "Exif.Image.XResolution", "Exif.Image.YResolution", "Exif.Image.PlanarConfiguration",
-            "Exif.Image.ResolutionUnit", "Exif.Image.InterColorProfile", "Exif.Image.XMLPacket"};
+            "Exif.Image.ResolutionUnit", "Exif.Image.InterColorProfile", "Exif.Image.XMLPacket",
+            "Exif.Image.SampleFormat"};
         const auto value = [&](const char *key) {
             const auto *datum = findExif(exif, key);
             return datum ? QString::fromStdString(datum->toString()) : QString();
         };
-        if (value("Exif.Image.BitsPerSample") != "8 8 8" || value("Exif.Image.SamplesPerPixel") != "3" ||
+        const QString bits = value("Exif.Image.BitsPerSample");
+        // Qt states a 16-bit TIFF's samples are unsigned integers; nothing else is allowed.
+        const QString sampleFormat = value("Exif.Image.SampleFormat");
+        if (!sampleFormat.isEmpty() && sampleFormat != "1" && sampleFormat != "1 1 1")
+            return false;
+        if ((bits != "8 8 8" && bits != "16 16 16") || value("Exif.Image.SamplesPerPixel") != "3" ||
             value("Exif.Image.PhotometricInterpretation") != "2")
             return false;
         found -= layout;
