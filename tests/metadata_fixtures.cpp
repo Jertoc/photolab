@@ -148,6 +148,9 @@ QList<UnmergeableSidecar> unmergeableSidecars() {
                 "<f:a>IDENTIFIED</f:a></rdf:Description></rdf:RDF></x:xmpmeta>", lossy},
         {"<?app keep this?>" + meta + block + "</x:xmpmeta>", lossy},
         {meta + block + "</x:xmpmeta><?app keep this too?>", lossy},
+        // The legacy adobe-xap-filters instruction is allowed only before the root, where old Adobe
+        // apps and Photo Mechanic put it.
+        {meta + block + "</x:xmpmeta><?adobe-xap-filters esc=\"CRLF\"?>", lossy},
         // Only the loss guard notices: Exiv2 drops an rdf:datatype qualifier without an error.
         {meta + "<rdf:RDF " + rdf + "><rdf:Description rdf:about=\"\" xmlns:f=\"http://f/\">"
                 "<f:a rdf:datatype=\"http://www.w3.org/2001/XMLSchema#int\">5</f:a></rdf:Description></rdf:RDF>"
@@ -291,7 +294,33 @@ QList<QByteArray> realisticSidecars() {
         "</rdf:RDF>\n"
         "</x:xmpmeta>\n"
         "<?xpacket end=\"w\"?>\n";
-    QList<QByteArray> sidecars{lightroom, darktable, digikam, captureOne};
+    // An older Adobe toolkit layout, as Photo Mechanic still writes: the adobe-xap-filters
+    // instruction before the root, single quotes, an iX namespace on rdf:RDF, and uuid subjects.
+    const QByteArray photoMechanic =
+        "<?xpacket begin='\xEF\xBB\xBF' id='W5M0MpCehiHzreSzNTczkc9d'?>\n"
+        "<?adobe-xap-filters esc=\"CRLF\"?>\n"
+        "<x:xmpmeta xmlns:x='adobe:ns:meta/' x:xmptk='XMP toolkit 2.9.1-13, framework 1.6'>\n"
+        "<rdf:RDF xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#' xmlns:iX='http://ns.adobe.com/iX/1.0/'>\n"
+        "<rdf:Description rdf:about='uuid:faf5bdd5-ba3d-11da-ad31-d33d75182f1b' "
+        "xmlns:photoshop='http://ns.adobe.com/photoshop/1.0/'>\n"
+        " <photoshop:City>Copenhagen</photoshop:City>\n"
+        " <photoshop:Credit>Ada</photoshop:Credit>\n"
+        "</rdf:Description>\n"
+        "<rdf:Description rdf:about='uuid:faf5bdd5-ba3d-11da-ad31-d33d75182f1b' "
+        "xmlns:photomechanic='http://ns.camerabits.com/photomechanic/1.0/'>\n"
+        " <photomechanic:ColorClass>2</photomechanic:ColorClass>\n"
+        " <photomechanic:Tagged>True</photomechanic:Tagged>\n"
+        " <photomechanic:Prefs>1:2:0:000123</photomechanic:Prefs>\n"
+        "</rdf:Description>\n"
+        "<rdf:Description rdf:about='uuid:faf5bdd5-ba3d-11da-ad31-d33d75182f1b' "
+        "xmlns:dc='http://purl.org/dc/elements/1.1/'>\n"
+        " <dc:subject><rdf:Bag><rdf:li>Sea</rdf:li><rdf:li>Harbour</rdf:li></rdf:Bag></dc:subject>\n"
+        " <dc:description><rdf:Alt><rdf:li xml:lang='x-default'>Boats at dusk</rdf:li></rdf:Alt></dc:description>\n"
+        "</rdf:Description>\n"
+        "</rdf:RDF>\n"
+        "</x:xmpmeta>\n"
+        "<?xpacket end='w'?>\n";
+    QList<QByteArray> sidecars{lightroom, darktable, digikam, captureOne, photoMechanic};
     // Exiv2's own encoding, as the test helper and earlier Photo Lab writes produce it.
     const QString path = QDir::temp().filePath(QString("photolab-realistic-%1.xmp").arg(QCoreApplication::applicationPid()));
     if (writeSidecar(path, {{"Xmp.dc.subject", "Sea"}, {"Xmp.dc.title", "lang=x-default Harbour"},
