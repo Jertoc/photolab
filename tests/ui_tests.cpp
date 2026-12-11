@@ -456,6 +456,9 @@ private slots:
         auto *watermarkOpacity = window->findChild<QQuickItem *>("exportWatermarkOpacity");
         auto *colorProfile = window->findChild<QQuickItem *>("exportColorProfile");
         QVERIFY(colorProfile);
+        // The dialog says what a DNG keeps (issue #131).
+        auto *dngHint = window->findChild<QQuickItem *>("exportDngHint");
+        QVERIFY(dngHint && dngHint->property("text").toString().contains(".dng"));
         QVERIFY(dialog && metadata && quality && limit && longEdge && presetBox && name && save && remove && status &&
                 choose && nameTemplate && example && sharpening && watermarkText && watermarkPosition &&
                 watermarkSize && watermarkOpacity);

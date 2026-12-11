@@ -314,5 +314,9 @@
   "Watermark opacity, percent": "عتامة العلامة المائية، نسبة مئوية",
   "Color profile": "ملف تعريف الألوان",
   "sRGB suits screens and the web. Choose another only when a printer or client asks for it; it adds no colors.": "يناسب sRGB الشاشات والويب. اختر غيره فقط عندما تطلبه مطبعة أو عميل؛ فهو لا يضيف ألوانًا.",
-  "Export failed: AVIF holds at most 32768 pixels a side and 268 megapixels. Limit the longest side or choose another format.": "فشل التصدير: لا تتسع صيغة AVIF لأكثر من 32768 بكسل في كل جانب و268 ميغابكسل إجمالًا. حدّد الجانب الأطول أو اختر صيغة أخرى."
+  "Export failed: AVIF holds at most 32768 pixels a side and 268 megapixels. Limit the longest side or choose another format.": "فشل التصدير: لا تتسع صيغة AVIF لأكثر من 32768 بكسل في كل جانب و268 ميغابكسل إجمالًا. حدّد الجانب الأطول أو اختر صيغة أخرى.",
+  "A DNG keeps the camera RAW data, so it can't limit the longest side, sharpen, add a watermark, or convert the color profile. Turn those off to export a DNG.": "يحتفظ ملف DNG ببيانات RAW من الكاميرا، لذا لا يمكنه تحديد الجانب الأطول أو زيادة الحدة أو إضافة علامة مائية أو تحويل ملف تعريف الألوان. أوقف هذه الخيارات لتصدير ملف DNG.",
+  "Only a camera RAW photo from a supported Bayer sensor can be exported as DNG. Choose JPEG, PNG, TIFF, AVIF, or JPEG XL.": "لا يمكن تصدير صورة بصيغة DNG إلا إذا كانت صورة RAW من كاميرا بمستشعر Bayer مدعوم. اختر JPEG أو PNG أو TIFF أو AVIF أو JPEG XL.",
+  "Export failed. Choose a writable DNG destination, or export as JPEG, PNG, TIFF, AVIF, or JPEG XL.": "فشل التصدير. اختر وجهة DNG قابلة للكتابة، أو صدّر بصيغة JPEG أو PNG أو TIFF أو AVIF أو JPEG XL.",
+  "To keep a camera RAW photo's RAW data, end the file name in .dng. Only the crop and rotation carry over, with the metadata; the longest side, sharpening, watermark, and color profile must stay off.": "للاحتفاظ ببيانات RAW لصورة من الكاميرا، اجعل اسم الملف ينتهي بـ ‎.dng. ينتقل الاقتصاص والتدوير فقط، مع البيانات الوصفية؛ ويجب إبقاء الجانب الأطول وزيادة الحدة والعلامة المائية وملف تعريف الألوان متوقفة."
 }
