@@ -54,37 +54,85 @@ QString timePart(const QString &capturedAt) {
     return match.hasMatch() ? match.captured(1) + '-' + match.captured(2) + '-' + match.captured(3) : QString();
 }
 
-QString safeName(const QString &text) {
-    QString name;
-    for (qsizetype i = 0; i < text.size(); ++i) {
-        const QChar c = text[i];
-        if (c.isHighSurrogate() && i + 1 < text.size() && text[i + 1].isLowSurrogate()) {
-            name += c;
-            name += text[++i];
-            continue;
+// Stands in for {counter} while the name is made safe and capped, so the cap never cuts the counter.
+// A private-use character no field keeps (unsafe() turns it into '-').
+constexpr char16_t counterMark = 0xe000;
+// The most a counter takes: availableExportPath counts to 9999.
+constexpr qsizetype counterBytes = 4;
+
+// Characters that would break a name, disguise it, or not be allowed on common removable drives
+// (FAT, exFAT, NTFS reserve : ? * < > | " and \).
+bool unsafe(char32_t c) {
+    const auto category = QChar::category(c);
+    return c == '/' || c == '\\' || c == ':' || c == '?' || c == '*' || c == '<' || c == '>' || c == '|' ||
+           c == '"' || c == counterMark || category == QChar::Other_Control ||
+           // Format characters are invisible or reorder text; the joiner inside emoji sequences isn't.
+           (category == QChar::Other_Format && c != 0x200d) ||
+           category == QChar::Other_Surrogate || category == QChar::Other_PrivateUse ||
+           category == QChar::Other_NotAssigned || category == QChar::Separator_Line ||
+           category == QChar::Separator_Paragraph;
+}
+
+bool edge(char32_t c) {
+    return c == '.' || c == '-' || c == '_' || QChar::isSpace(c);
+}
+
+// Segments of text, each from a field or not, with counter marks, made one safe name: unsafe
+// characters become '-', edges are trimmed, and it is cut to 200 UTF-8 bytes, counting each mark as a
+// full counter. The cut takes field text from the end first, then the template's own text, and never a
+// mark.
+QString safeName(const QList<std::pair<QString, bool>> &segments) {
+    struct Point {
+        char32_t c;
+        bool field;
+    };
+    QList<Point> points;
+    for (const auto &[text, field] : segments) {
+        // By code point, so a surrogate pair stays whole and a lone surrogate is unsafe.
+        for (qsizetype i = 0; i < text.size(); ++i) {
+            char32_t c = text[i].unicode();
+            if (QChar::isHighSurrogate(c) && i + 1 < text.size() && text[i + 1].isLowSurrogate()) {
+                c = QChar::surrogateToUcs4(text[i], text[i + 1]);
+                ++i;
+            } else if (c == counterMark) {
+                points.append({c, false});
+                continue;
+            }
+            points.append({unsafe(c) ? char32_t('-') : c, field});
         }
-        const auto category = c.category();
-        const bool unsafe = c == '/' || c == '\\' || c == QChar(0) || category == QChar::Other_Control ||
-                            category == QChar::Other_Surrogate || category == QChar::Separator_Line ||
-                            category == QChar::Separator_Paragraph || (c >= QChar(0x202a) && c <= QChar(0x202e)) ||
-                            (c >= QChar(0x2066) && c <= QChar(0x2069));
-        name += unsafe ? QChar('-') : c;
     }
-    static const QString edges = QStringLiteral(" .-_");
-    qsizetype start = 0, end = name.size();
-    while (start < end && edges.contains(name[start]))
-        ++start;
-    while (end > start && edges.contains(name[end - 1]))
-        --end;
-    name = name.mid(start, end - start);
-    // At most 200 bytes, leaving room for a collision number and suffix within the usual 255-byte limit.
-    if (name.toUtf8().size() > maximumNameBytes) {
-        while (name.toUtf8().size() > maximumNameBytes)
-            name.chop(name.size() > 1 && name.back().isLowSurrogate() ? 2 : 1);
-        while (!name.isEmpty() && edges.contains(name.back()))
-            name.chop(1);
+    const auto bytes = [](char32_t c) -> qsizetype {
+        return c == counterMark ? counterBytes : c < 0x80 ? 1 : c < 0x800 ? 2 : c < 0x10000 ? 3 : 4;
+    };
+    const auto trim = [&] {
+        qsizetype start = 0, end = points.size();
+        while (start < end && edge(points[start].c))
+            ++start;
+        while (end > start && edge(points[end - 1].c))
+            --end;
+        points = points.mid(start, end - start);
+    };
+    trim();
+    qsizetype total = 0;
+    for (const auto &point : points)
+        total += bytes(point.c);
+    for (const bool fieldsOnly : {true, false}) {
+        QList<Point> kept;
+        kept.reserve(points.size());
+        for (qsizetype i = points.size() - 1; i >= 0; --i) {
+            const auto &point = points[i];
+            if (total > maximumNameBytes && point.c != counterMark && (point.field || !fieldsOnly))
+                total -= bytes(point.c);
+            else
+                kept.prepend(point);
+        }
+        points = kept;
     }
-    return name.isEmpty() ? QStringLiteral("photo") : name;
+    trim();
+    QString name;
+    for (const auto &point : points)
+        name += point.c == counterMark ? QString(QChar(counterMark)) : QString::fromUcs4(&point.c, 1);
+    return name;
 }
 } // namespace
 
@@ -97,22 +145,29 @@ QString expandNameTemplate(const QString &nameTemplate, const ExportNameFields &
     QList<std::pair<bool, QString>> parts;
     if (!isValidNameTemplate(nameTemplate) || !parse(nameTemplate, &parts))
         return {};
-    QString text;
+    // Fields count toward the cap only as far as it reaches; a much longer one is cut first.
+    // Only {counter} may become the mark; the character typed anywhere else is unsafe.
+    const auto plain = [](QString value) { return value.replace(QChar(counterMark), QChar('-')); };
+    const auto field = [&](const QString &value) { return plain(value.left(4 * maximumNameBytes)); };
+    QList<std::pair<QString, bool>> segments;
     for (const auto &[isToken, value] : parts) {
         if (!isToken)
-            text += value;
+            segments.append({plain(value), false});
         else if (value == "name")
-            text += fields.name;
+            segments.append({field(fields.name), true});
         else if (value == "date")
-            text += datePart(fields.capturedAt);
+            segments.append({datePart(fields.capturedAt), false});
         else if (value == "time")
-            text += timePart(fields.capturedAt);
+            segments.append({timePart(fields.capturedAt), false});
         else if (value == "title")
-            text += fields.title.simplified();
+            segments.append({field(fields.title.simplified()), true});
         else
-            text += QString("%1").arg(counter, 3, 10, QChar('0'));
+            segments.append({QString(QChar(counterMark)), false});
     }
-    return safeName(text);
+    QString name = safeName(segments);
+    if (name.isEmpty())
+        return QStringLiteral("photo");
+    return name.replace(QChar(counterMark), QString("%1").arg(counter, 3, 10, QChar('0')));
 }
 
 QString availableExportPath(const QString &folder, const QString &nameTemplate, const ExportNameFields &fields,

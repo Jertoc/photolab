@@ -322,7 +322,36 @@ private slots:
         QVERIFY(kept.open(QIODevice::ReadOnly));
         QCOMPARE(kept.readAll(), first);
         // --overwrite replaces the templated name instead.
-        QCOMPARE(run({"--overwrite"}), std::pair(0, QDir(out).filePath("IMG_0001-edited.jpg")));
+        kept.close();
+        QCOMPARE(run({"--overwrite", "--exposure", "1"}), std::pair(0, QDir(out).filePath("IMG_0001-edited.jpg")));
+        QFile replaced(QDir(out).filePath("IMG_0001-edited.jpg"));
+        QVERIFY(replaced.open(QIODevice::ReadOnly));
+        QVERIFY(replaced.readAll() != first);
+        // Without --json, the chosen name is printed.
+        {
+            QProcess process;
+            process.setProcessEnvironment(environment);
+            process.start(executable, {"export", photo, out});
+            process.waitForFinished(10000);
+            QCOMPARE(process.exitCode(), 0);
+            QCOMPARE(process.readAllStandardOutput(),
+                     (QDir(out).filePath("IMG_0001-edited-3.jpg") + "\n32 × 24\n").toUtf8());
+        }
+        // A templated name that is a symlink isn't written through, even with --overwrite.
+        QVERIFY(write(dir.filePath("victim.jpg"), "keep"));
+        QVERIFY(QFile::link(dir.filePath("victim.jpg"), QDir(out).filePath("linked.jpg")));
+        QCOMPARE(run({"--name-template", "linked", "--overwrite"}).first, 1);
+        QFile victim(dir.filePath("victim.jpg"));
+        QVERIFY(victim.open(QIODevice::ReadOnly));
+        QCOMPARE(victim.readAll(), QByteArray("keep"));
+        // A folder that doesn't exist is named as such.
+        {
+            QProcess process;
+            process.start(executable, {"export", photo, dir.filePath("absent") + "/", "--json"});
+            process.waitForFinished(10000);
+            QCOMPARE(process.exitCode(), 1);
+            QVERIFY(QString(process.readAllStandardError()).contains("doesn't exist"));
+        }
         // Tokens from what an import records: the capture date and the sidecar's title, made safe.
         QCOMPARE(run({"--name-template", "{date}_{time}-{title}", "--format", "png"}),
                  std::pair(0, QDir(out).filePath("2024-06-15_14-30-45-Harbour-Quay.png")));
@@ -337,6 +366,7 @@ private slots:
         QCOMPARE(run({"--name-template", "a/b"}).first, 1);
         QCOMPARE(run({"--format", "tiff"}), std::pair(1, QString("The format must be jpg or png.")));
         QProcess file;
+        file.setProcessEnvironment(environment);
         file.start(executable, {"export", photo, dir.filePath("single.jpg"), "--name-template", "{name}", "--json"});
         file.waitForFinished(10000);
         QCOMPARE(file.exitCode(), 1);
@@ -344,10 +374,24 @@ private slots:
         QVERIFY(!QFileInfo::exists(dir.filePath("single.jpg")));
         // A template that names the original into its own folder is refused, never written over it.
         QProcess same;
+        same.setProcessEnvironment(environment);
         same.start(executable, {"export", photo, dir.path(), "--name-template", "{name}", "--overwrite", "--json"});
         same.waitForFinished(10000);
         QCOMPARE(same.exitCode(), 1);
         QVERIFY(QString(same.readAllStandardError()).contains("protect the original"));
+        // An unreadable sidecar is a warning when it would have named the file.
+        QFile broken(dir.filePath("IMG_0001.xmp"));
+        QVERIFY(broken.open(QIODevice::WriteOnly | QIODevice::Truncate) && broken.write("<not xmp") > 0);
+        broken.close();
+        QProcess warned;
+        warned.setProcessEnvironment(environment);
+        warned.start(executable, {"export", photo, out, "--name-template", "{title}", "--json"});
+        warned.waitForFinished(10000);
+        QCOMPARE(warned.exitCode(), 0);
+        const auto report = QJsonDocument::fromJson(warned.readAllStandardOutput()).object();
+        QCOMPARE(report.value("path").toString(), QDir(out).filePath("photo.jpg"));
+        QVERIFY(report.value("warning").toString().contains("named without its title"));
+        QVERIFY(warned.readAllStandardError().startsWith("Warning: The sidecar IMG_0001.xmp"));
     }
 
     void cliExportRequiresADestination() {

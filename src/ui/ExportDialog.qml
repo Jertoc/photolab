@@ -91,7 +91,7 @@ AppDialog {
         quality.value = 95
         limitSize.checked = false
         longEdge.value = 2048
-        nameTemplate.text = "{name}-edited"
+        nameTemplate.text = backend.defaultExportNameTemplate
         open()
         includeMetadata.forceActiveFocus()
     }
@@ -229,7 +229,7 @@ AppDialog {
                 id: nameTemplate
                 objectName: "exportNameTemplate"
                 Layout.fillWidth: true
-                text: "{name}-edited"
+                text: backend.defaultExportNameTemplate
                 maximumLength: 200
                 Accessible.name: qsTr("File name")
                 Accessible.description: exportNameHint.text
@@ -246,7 +246,9 @@ AppDialog {
             opacity: 0.8
             text: exportDialog.nameExample.length > 0
                   ? qsTr("Suggested: %1").arg(exportDialog.nameExample)
-                  : qsTr("Use text and {name}, {date}, {time}, {title}, or {counter}.")
+                  : !backend.isValidExportNameTemplate(nameTemplate.text)
+                    ? qsTr("Use text and {name}, {date}, {time}, {title}, or {counter}.")
+                    : exportDialog.opened ? qsTr("No free file name was found. Add {counter} or change the name.") : ""
         }
 
         MenuSeparator { Layout.fillWidth: true }
