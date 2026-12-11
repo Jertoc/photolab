@@ -424,6 +424,8 @@ QString MetadataController::applyWrite(int generation, const QString &id, const 
     }
     if (row < 0)
         return QStringLiteral("missing");
+    // The catalog is still writable: the transfer gate keeps restores out while writing() is true,
+    // and a load error is set only by opening or restoring.
     auto &photo = m_library.photo(row);
     switch (result.status) {
     case SidecarWrite::Written:

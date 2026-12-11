@@ -119,7 +119,7 @@ signals:
     // The selected photo's metadata changed in place: an edit, or a lazily read source arrived.
     void metadataChanged();
     // A write started by writeSidecar or overwriteSidecar finished for the photo with photoKey
-    // (its ID). result is "" when written; otherwise, having written nothing, "conflict"
+    // (photoKey(photo): its ID, or its path when it has none). result is "" when written; otherwise, having written nothing, "conflict"
     // (metadata.sidecar becomes "conflict"), "symlink", "notRegular", "original", "malformed",
     // "cantMergeSafely", "tooLarge", "readOnlyFile", "failed", or "missing" (the photo left the
     // library meanwhile; the file may have been written, and the next write then sees a conflict).
@@ -139,8 +139,8 @@ private:
     // Stores the row's new keywords, queues the save, and updates the model and the panel.
     void saveKeywords(int row, const QStringList &keywords);
     QString write(const QString &photoKey, bool overwrite);
-    // Records a finished write's result for the photo with id, if it is still in the same library.
     void setWriting(bool writing);
+    // Records a finished write's result for the photo with id, if it is still in the same library.
     QString applyWrite(int generation, const QString &id, const QString &path, const SidecarWrite &result);
     // Queues the row's edited metadata for saving and tells the panel when it is the selection.
     void saveMetadata(int row);
