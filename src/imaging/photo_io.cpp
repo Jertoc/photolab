@@ -9,6 +9,7 @@
 #include <QImageWriter>
 #include <QPainter>
 #include <QSaveFile>
+#include <QTransform>
 #include <QTemporaryFile>
 #include <avif/avif.h>
 #include <libraw/libraw.h>
@@ -85,7 +86,94 @@ const QStringList &rawPhotoExtensions() {
     return extensions;
 }
 
-QImage readPhoto(const QString &path) {
+namespace {
+quint32 bigEndian32(const uchar *bytes) {
+    return quint32(bytes[0]) << 24 | quint32(bytes[1]) << 16 | quint32(bytes[2]) << 8 | bytes[3];
+}
+
+// The orientation tag of IFD0 in the TIFF structure an eXIf chunk holds, or 1.
+int tiffOrientation(const QByteArray &tiff) {
+    const auto *data = reinterpret_cast<const uchar *>(tiff.constData());
+    const qsizetype size = tiff.size();
+    if (size < 8)
+        return 1;
+    const bool little = data[0] == 'I' && data[1] == 'I';
+    if (!little && !(data[0] == 'M' && data[1] == 'M'))
+        return 1;
+    const auto read16 = [&](qsizetype at) {
+        return little ? quint16(data[at] | data[at + 1] << 8) : quint16(data[at] << 8 | data[at + 1]);
+    };
+    const auto read32 = [&](qsizetype at) {
+        return little ? quint32(data[at]) | quint32(data[at + 1]) << 8 | quint32(data[at + 2]) << 16 |
+                            quint32(data[at + 3]) << 24
+                      : bigEndian32(data + at);
+    };
+    if (read16(2) != 42)
+        return 1;
+    const quint32 ifd = read32(4);
+    if (ifd < 8 || qsizetype(ifd) + 2 > size)
+        return 1;
+    const int count = read16(ifd);
+    for (int i = 0; i < count; ++i) {
+        const qsizetype entry = qsizetype(ifd) + 2 + qsizetype(i) * 12;
+        if (entry + 12 > size)
+            return 1;
+        // Orientation: SHORT, one value, held in the entry itself.
+        if (read16(entry) == 0x0112) {
+            if (read16(entry + 2) != 3 || read32(entry + 4) != 1)
+                return 1;
+            const int orientation = read16(entry + 8);
+            return orientation >= 1 && orientation <= 8 ? orientation : 1;
+        }
+    }
+    return 1;
+}
+
+// image turned upright as EXIF orientation says.
+QImage oriented(const QImage &image, int orientation) {
+    switch (orientation) {
+    case 2: return image.flipped(Qt::Horizontal);
+    case 3: return image.transformed(QTransform().rotate(180));
+    case 4: return image.flipped(Qt::Vertical);
+    case 5: return image.transformed(QTransform().rotate(90)).flipped(Qt::Horizontal);
+    case 6: return image.transformed(QTransform().rotate(90));
+    case 7: return image.transformed(QTransform().rotate(270)).flipped(Qt::Horizontal);
+    case 8: return image.transformed(QTransform().rotate(270));
+    default: return image;
+    }
+}
+} // namespace
+
+int pngExifOrientation(const QString &path) {
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+        return 1;
+    static const QByteArray signature("\x89PNG\r\n\x1a\n", 8);
+    if (file.read(8) != signature)
+        return 1;
+    // Chunk headers only, skipping data, until eXIf or the end. A broken file just has no eXIf.
+    for (int chunks = 0; chunks < 100000; ++chunks) {
+        const QByteArray header = file.read(8);
+        if (header.size() != 8)
+            return 1;
+        const quint32 length = bigEndian32(reinterpret_cast<const uchar *>(header.constData()));
+        const QByteArray type = header.mid(4);
+        if (length > 0x7fffffffu || type == "IEND")
+            return 1;
+        if (type == "eXIf") {
+            if (length > 1024 * 1024)
+                return 1;
+            const QByteArray tiff = file.read(length);
+            return tiff.size() == qsizetype(length) ? tiffOrientation(tiff) : 1;
+        }
+        // The data and its CRC.
+        if (!file.seek(file.pos() + qint64(length) + 4))
+            return 1;
+    }
+    return 1;
+}
+
+QImage readPhoto(const QString &path, bool applyPngExifOrientation) {
     // Qt's default 256 MiB decode limit rejects photos above about 64 MP as RGB32. Allow up to 4 GiB,
     // about 1,000 MP, so large sensor and stitched photos open. Set once; the limit is process-wide.
     static const bool limitSet = (QImageReader::setAllocationLimit(4096), true);
@@ -93,8 +181,15 @@ QImage readPhoto(const QString &path) {
     QImageReader reader(path);
     reader.setAutoTransform(true);
     QImage image;
-    if (!rawPhotoExtensions().contains(QFileInfo(path).suffix().toLower()))
+    if (!rawPhotoExtensions().contains(QFileInfo(path).suffix().toLower())) {
+        // The format is known only before the read, which closes the file.
+        const bool png = reader.format() == "png";
         image = reader.read();
+        // Qt applies the orientation of other formats; a PNG's eXIf it ignores.
+        if (applyPngExifOrientation && !image.isNull() && png &&
+            reader.transformation() == QImageIOHandler::TransformationNone)
+            image = oriented(image, pngExifOrientation(path));
+    }
     if (image.isNull() && isAvif(path)) {
         image = readAvif(path);
     } else if (image.isNull()) {

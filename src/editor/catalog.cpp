@@ -181,8 +181,13 @@ void dropUndersizedStacks(QList<CatalogAlbum> &albums, const QList<CatalogPhoto>
     }
 }
 
-QString encodeRecipe(const Adjustments &edits) {
+// The photo's recipe: its edits and, for a photo cataloged once Photo Lab applied a PNG's eXIf
+// orientation, "pngExifOrientation": true. Photos cataloged before have no such key and keep
+// decoding without it, so their size and crop stay as they were edited (maintainer decision, #114).
+QString encodeRecipe(const Adjustments &edits, bool pngExifOrientation) {
     QJsonObject recipe{{"rotation", edits.rotation}};
+    if (pngExifOrientation)
+        recipe.insert("pngExifOrientation", true);
     for (const auto &row : adjustmentTable)
         recipe.insert(QLatin1String(row.key), edits.values[row.control]);
     if (edits.crop.isValid()) {
@@ -192,11 +197,15 @@ QString encodeRecipe(const Adjustments &edits) {
     return QString::fromUtf8(QJsonDocument(recipe).toJson(QJsonDocument::Compact));
 }
 
-bool decodeRecipe(const QString &stored, const QSize &size, Adjustments &edits) {
+bool decodeRecipe(const QString &stored, const QSize &size, Adjustments &edits, bool &pngExifOrientation) {
     const auto document = QJsonDocument::fromJson(stored.toUtf8());
     if (!document.isObject())
         return false;
     const auto recipe = document.object();
+    const auto orientation = recipe.value("pngExifOrientation");
+    if (!orientation.isUndefined() && !orientation.isBool())
+        return false;
+    pngExifOrientation = orientation.toBool(false);
     const auto rotation = recipe.value("rotation");
     edits.rotation = rotation.isUndefined() ? 0 : rotation.toInt(-1);
     if (edits.rotation < 0 || edits.rotation > 3)
@@ -662,7 +671,7 @@ CatalogContents loadCatalog(const QString &path) {
                            query.value(5).toString(),
                            {query.value(6).toInt(), query.value(7).toInt(), query.value(8).toInt()}};
         if (photo.id.isEmpty() || !QFileInfo(photo.path).isAbsolute() || photo.size.isEmpty() ||
-            !decodeRecipe(query.value(4).toString(), photo.size, photo.edits)) {
+            !decodeRecipe(query.value(4).toString(), photo.size, photo.edits, photo.pngExifOrientation)) {
             result.error = QStringLiteral("The catalog contains an invalid photo record.");
             return result;
         }
@@ -771,7 +780,7 @@ QString saveCatalog(const QString &path, const QList<CatalogPhoto> &photos, cons
         query.bindValue(1, photo.path);
         query.bindValue(2, photo.size.width());
         query.bindValue(3, photo.size.height());
-        query.bindValue(4, encodeRecipe(photo.edits));
+        query.bindValue(4, encodeRecipe(photo.edits, photo.pngExifOrientation));
         query.bindValue(5, photo.folder);
         query.bindValue(6, photo.culling.rating);
         query.bindValue(7, photo.culling.flag);

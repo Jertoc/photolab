@@ -127,13 +127,14 @@ void EditSession::loadDetail() {
         watcher->deleteLater();
     });
     watcher->setFuture(QtConcurrent::run([path = photo.path, size = photo.size,
+                                         oriented = photo.pngExifOrientation,
                                          edits = photo.edits(), mode = m_detailMode,
                                          id = photo.id, catalog = m_catalog.path()] {
         QFileInfo info(path);
         info.stat();
         if (!sourceMatches(catalog, id, readOfflinePreview(catalog, id), info))
             return QImage{};
-        const QImage source = readPhoto(path);
+        const QImage source = readPhoto(path, oriented);
         if (source.size() != size || !sameFileVersion(info, QFileInfo(path)))
             return QImage{};
         return mode == OriginalPixels ? source : developPhoto(source, edits);
@@ -163,6 +164,7 @@ void EditSession::loadCompare() {
         QString id;
         QSize size;
         Adjustments edits;
+        bool oriented = false;
     };
     QList<Source> photos;
     for (const auto &path : std::as_const(m_comparePaths)) {
@@ -172,7 +174,7 @@ void EditSession::loadCompare() {
             return;
         }
         const auto &photo = m_library.photo(row);
-        photos.append({photo.path, photo.id, photo.size, photo.edits()});
+        photos.append({photo.path, photo.id, photo.size, photo.edits(), photo.pngExifOrientation});
     }
 
     m_compareWorkerActive = true;
@@ -195,7 +197,7 @@ void EditSession::loadCompare() {
             QFileInfo source(photo.path);
             source.stat();
             const auto cached = readOfflinePreview(catalog, photo.id);
-            const QImage image = readPhoto(photo.path);
+            const QImage image = readPhoto(photo.path, photo.oriented);
             const bool matches = sourceMatches(catalog, photo.id, cached, source);
             const QImage preview = image.size() == photo.size && matches &&
                 sameFileVersion(source, QFileInfo(photo.path))
@@ -382,12 +384,13 @@ void EditSession::exportPhoto(const QUrl &url, const ExportOptions &options) {
     watcher->setFuture(QtConcurrent::run([source, path, edits, metadata, location = options.includeLocation,
                                          cached = m_library.photo(index).source,
                                          expectedSize = m_library.photo(index).size, id = m_library.photo(index).id,
+                                         oriented = m_library.photo(index).pngExifOrientation,
                                          catalog = m_catalog.path()] {
         QFileInfo sourceInfo(source);
         sourceInfo.stat();
         if (!sourceMatches(catalog, id, readOfflinePreview(catalog, id), sourceInfo))
             return ExportResult::WriteFailed;
-        const QImage image = readPhoto(source);
+        const QImage image = readPhoto(source, oriented);
         if (image.size() != expectedSize || !sameFileVersion(sourceInfo, QFileInfo(source)))
             return ExportResult::WriteFailed;
         std::optional<ExportMetadata> embedded;

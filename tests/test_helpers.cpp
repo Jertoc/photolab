@@ -3,7 +3,10 @@
 #include <QDir>
 #include <QDirIterator>
 #include <QFile>
+#include <QBuffer>
 #include <QFileInfo>
+#include <QImage>
+#include <QtEndian>
 #include <QJsonDocument>
 #include <QQuickItem>
 #include <QRegularExpression>
@@ -155,4 +158,53 @@ QMap<QString, bool> translatables(const QString &folder, QStringList *problems) 
     return found;
 }
 
+
+QByteArray exifOrientation(int orientation, bool littleEndian, int type, int count) {
+    QByteArray tiff(8 + 2 + 12 + 4, '\0');
+    auto *data = reinterpret_cast<uchar *>(tiff.data());
+    const auto put16 = [&](int at, quint16 value) {
+        littleEndian ? qToLittleEndian(value, data + at) : qToBigEndian(value, data + at);
+    };
+    const auto put32 = [&](int at, quint32 value) {
+        littleEndian ? qToLittleEndian(value, data + at) : qToBigEndian(value, data + at);
+    };
+    data[0] = data[1] = littleEndian ? 'I' : 'M';
+    put16(2, 42);
+    put32(4, 8);
+    put16(8, 1);
+    put16(10, 0x0112);
+    put16(12, quint16(type));
+    put32(14, quint32(count));
+    put16(18, quint16(orientation));
+    return tiff;
+}
+
+namespace {
+quint32 pngCrc(const QByteArray &bytes) {
+    quint32 crc = 0xffffffffu;
+    for (const char byte : bytes) {
+        crc ^= uchar(byte);
+        for (int bit = 0; bit < 8; ++bit)
+            crc = crc & 1 ? 0xedb88320u ^ (crc >> 1) : crc >> 1;
+    }
+    return crc ^ 0xffffffffu;
+}
+} // namespace
+
+bool writePngWithExif(const QImage &image, const QString &path, const QByteArray &tiff, bool late) {
+    QByteArray png;
+    QBuffer buffer(&png);
+    if (!buffer.open(QIODevice::WriteOnly) || !image.save(&buffer, "png"))
+        return false;
+    QByteArray chunk(4, '\0');
+    qToBigEndian(quint32(tiff.size()), chunk.data());
+    const QByteArray body = "eXIf" + tiff;
+    chunk += body;
+    QByteArray crc(4, '\0');
+    qToBigEndian(pngCrc(body), crc.data());
+    chunk += crc;
+    // The signature and IHDR take 33 bytes; IEND is the last 12.
+    png.insert(late ? png.size() - 12 : 33, chunk);
+    return write(path, png);
+}
 } // namespace photolab_test
