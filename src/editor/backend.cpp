@@ -24,7 +24,8 @@ Backend::Backend(QObject *parent, qsizetype thumbnailCacheKiB)
       m_import(m_library, m_catalog), m_originals(m_library, m_catalog, m_thumbnails),
       m_edit(m_library, m_catalog, m_originals), m_metadata(m_library, m_catalog) {
     m_catalog.setAlbumsProvider([this] { return m_collections.albumList(); });
-    m_catalog.setTransferGate([this] { return m_edit.activeControl() < 0; });
+    // No restore or backup while a slider is held or a sidecar write is still to be recorded.
+    m_catalog.setTransferGate([this] { return m_edit.activeControl() < 0 && !m_metadata.writing(); });
     connect(&m_catalog, &CatalogSession::busyChanged, this, &Backend::busyChanged);
     connect(&m_catalog, &CatalogSession::catalogAvailabilityChanged, this, &Backend::catalogAvailabilityChanged);
     connect(&m_catalog, &CatalogSession::catalogChanged, this, &Backend::catalogChanged);
@@ -57,6 +58,11 @@ Backend::Backend(QObject *parent, qsizetype thumbnailCacheKiB)
     connect(&m_originals, &OfflineOriginals::sourceUpdated, this, [this] { m_edit.refresh(); });
     connect(&m_originals, &OfflineOriginals::originalLoaded, &m_metadata, &MetadataController::originalLoaded);
     connect(&m_metadata, &MetadataController::metadataChanged, this, &Backend::metadataChanged);
+    connect(&m_metadata, &MetadataController::sidecarWriteFinished, this, &Backend::sidecarWriteFinished);
+    connect(&m_metadata, &MetadataController::writingChanged, this, [this] {
+        emit sidecarWritingChanged();
+        emit catalogAvailabilityChanged();
+    });
     connect(&m_originals, &OfflineOriginals::relinked, this, [this] {
         m_collections.refreshAlbumFilter();
         m_library.rebuildModel();

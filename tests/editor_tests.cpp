@@ -30,6 +30,7 @@
 #include <fcntl.h>
 #include <tuple>
 #include <atomic>
+#include <QThread>
 #include <memory>
 #include <algorithm>
 #include <sys/stat.h>
@@ -2517,7 +2518,7 @@ private slots:
         QCOMPARE(f.metadata.addKeyword("Quay", key), QString());
         QCOMPARE(f.metadata.setField("caption", "Boats at dawn", key), QString());
         QVERIFY(f.settle());
-        QCOMPARE(f.metadata.writeSidecar(key), QString());
+        QCOMPARE(finishSidecarWrite(f.metadata, key), QString());
         QVERIFY(f.settle());
 
         const QString sidecar = f.shoot("IMG_0001.xmp");
@@ -2550,7 +2551,7 @@ private slots:
         };
         QCOMPARE(::chmod(QFile::encodeName(sidecar).constData(), 04640), 0);
         QCOMPARE(f.metadata.setField("title", "Harbour at dawn", key), QString());
-        QCOMPARE(f.metadata.writeSidecar(key), QString());
+        QCOMPARE(finishSidecarWrite(f.metadata, key), QString());
         QVERIFY(f.settle());
         QCOMPARE(readSidecar(sidecar).title, QString("Harbour at dawn"));
         QCOMPARE(mode(), 0640);
@@ -2596,7 +2597,7 @@ private slots:
         QCOMPARE(f.stored(key).metadata->caption, "Boats at\tdawn\nnext line " + emoji);
         QCOMPARE(f.stored(key).metadata->creator, QString("Ann"));
 
-        QCOMPARE(f.metadata.writeSidecar(key), QString());
+        QCOMPARE(finishSidecarWrite(f.metadata, key), QString());
         QVERIFY(f.settle());
         const auto read = readSidecar(f.shoot("IMG_0001.xmp"));
         QVERIFY2(read.readOk, qPrintable(read.error));
@@ -2622,7 +2623,7 @@ private slots:
         auto before = folderSnapshot(f.shoot());
         f.library.setSelected(0);
         const int changes = f.changes;
-        QCOMPARE(f.metadata.writeSidecar(key), QString("conflict"));
+        QCOMPARE(finishSidecarWrite(f.metadata, key), QString("conflict"));
         QCOMPARE(folderSnapshot(f.shoot()), before);
         QVERIFY(stagedLeftovers(f.shoot()).isEmpty());
         QCOMPARE(f.shown("IMG_0001.png").value("sidecar").toString(), QString("conflict"));
@@ -2643,8 +2644,8 @@ private slots:
         // field survives.
         QCOMPARE(f.metadata.setField("title", "Mine again", key), QString());
         QVERIFY(SidecarFixture::writeBytes(sidecar, foreignSidecar("Theirs again")));
-        QCOMPARE(f.metadata.writeSidecar(key), QString("conflict"));
-        QCOMPARE(f.metadata.overwriteSidecar(key), QString());
+        QCOMPARE(finishSidecarWrite(f.metadata, key), QString("conflict"));
+        QCOMPARE(finishSidecarWrite(f.metadata, key, true), QString());
         QVERIFY(f.settle());
         QByteArray bytes;
         QCOMPARE(readSidecar(sidecar, &bytes).title, QString("Mine again"));
@@ -2656,10 +2657,10 @@ private slots:
         // conflict, and nothing is written.
         QCOMPARE(f.metadata.setField("title", "Third", key), QString());
         QVERIFY(SidecarFixture::writeBytes(sidecar, foreignSidecar("Seen")));
-        QCOMPARE(f.metadata.writeSidecar(key), QString("conflict"));
+        QCOMPARE(finishSidecarWrite(f.metadata, key), QString("conflict"));
         QVERIFY(SidecarFixture::writeBytes(sidecar, foreignSidecar("Changed after the conflict")));
         before = folderSnapshot(f.shoot());
-        QCOMPARE(f.metadata.overwriteSidecar(key), QString("conflict"));
+        QCOMPARE(finishSidecarWrite(f.metadata, key, true), QString("conflict"));
         QCOMPARE(folderSnapshot(f.shoot()), before);
 
         // A change at the last moment, between the merge and the swap, is still caught.
@@ -2669,7 +2670,7 @@ private slots:
         sidecar_write_testing::setBeforeReplace(
             [&] { QVERIFY(SidecarFixture::writeBytes(sidecar, foreignSidecar("Last moment"))); });
         const auto restoreHook = qScopeGuard([] { sidecar_write_testing::setBeforeReplace({}); });
-        QCOMPARE(f.metadata.writeSidecar(key), QString("conflict"));
+        QCOMPARE(finishSidecarWrite(f.metadata, key), QString("conflict"));
         QCOMPARE(readSidecar(sidecar).title, QString("Last moment"));
         QVERIFY(stagedLeftovers(f.shoot()).isEmpty());
         // So is a sidecar created while a new one was being written: it is never replaced.
@@ -2677,11 +2678,72 @@ private slots:
         QVERIFY(QFile::remove(sidecar));
         sidecar_write_testing::setBeforeReplace(
             [&] { QVERIFY(SidecarFixture::writeBytes(sidecar, foreignSidecar("Appeared"))); });
-        QCOMPARE(f.metadata.writeSidecar(key), QString("conflict"));
+        QCOMPARE(finishSidecarWrite(f.metadata, key), QString("conflict"));
         QCOMPARE(readSidecar(sidecar).title, QString("Appeared"));
         QVERIFY(stagedLeftovers(f.shoot()).isEmpty());
         QCOMPARE(f.library.photo(0).metadata.title, QString("Fourth"));
         QVERIFY(f.settle());
+    }
+
+    void sidecarWritesRunOnAWorker() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString photo = dir.filePath("IMG_0001.png");
+        QCOMPARE(writeStampedPhoto(photo, {}), QString());
+        Backend backend;
+        backend.openCatalog(dir.filePath("catalog.sqlite3"), {QUrl::fromLocalFile(photo)});
+        QTRY_VERIFY(backend.sourceReady() && !backend.busy() && !backend.catalogSaving());
+        QCOMPARE(backend.setMetadataField("title", "Before"), QString());
+        QTRY_VERIFY(!backend.catalogSaving() && backend.canRestoreCatalog());
+
+        // Hold the write on its worker just before it publishes the file.
+        // Shared, so a hook still running after a failure never touches a finished test's stack.
+        auto entered = std::make_shared<QSemaphore>(), release = std::make_shared<QSemaphore>();
+        auto writer = std::make_shared<std::atomic<QThread *>>(nullptr);
+        sidecar_write_testing::setBeforeReplace([entered, release, writer] {
+            writer->store(QThread::currentThread());
+            entered->release();
+            // Bounded, so a write back on the UI thread fails the test instead of hanging it.
+            release->tryAcquire(1, 10000);
+        });
+        const auto cleanup = qScopeGuard([&] {
+            release->release(100);
+            sidecar_write_testing::setBeforeReplace({});
+        });
+        QSignalSpy finished(&backend, &Backend::sidecarWriteFinished);
+        QSignalSpy writing(&backend, &Backend::sidecarWritingChanged);
+        QCOMPARE(backend.writeSidecar(), QString("started"));
+        QVERIFY(backend.sidecarWriting());
+        // The event loop keeps running while the worker holds the write.
+        QVERIFY(QTest::qWaitFor([&] { return entered->available() > 0; }));
+        QVERIFY(finished.isEmpty());
+        QVERIFY(writer->load() && writer->load() != QThread::currentThread());
+        // One write at a time, no load whose stamp the write would overwrite, and no restore or
+        // backup until the result is recorded; fields can still be edited.
+        QCOMPARE(backend.writeSidecar(), QString("busy"));
+        QCOMPARE(backend.overwriteSidecar(), QString("busy"));
+        QCOMPARE(backend.loadSidecar(), QString("busy"));
+        QVERIFY(!backend.canRestoreCatalog());
+        QVERIFY(!backend.canBackupCatalog());
+        QCOMPARE(backend.setMetadataField("title", "During"), QString());
+
+        release->release();
+        QVERIFY(finished.wait(10000));
+        QCOMPARE(finished.size(), 1);
+        QCOMPARE(finished.first().at(0).toString(), backend.metadata().value("photo").toString());
+        QCOMPARE(finished.first().at(1).toString(), QString());
+        QVERIFY(!backend.sidecarWriting());
+        QCOMPARE(writing.size(), 2);
+        // The write holds the metadata as it was when it started, and its stamp is recorded, so the
+        // next write merges into it without a conflict and adds the edit made meanwhile.
+        const QString sidecar = dir.filePath("IMG_0001.xmp");
+        QCOMPARE(readSidecar(sidecar).title, QString("Before"));
+        QCOMPARE(backend.metadata().value("sidecar").toString(), QString("written"));
+        QTRY_VERIFY(!backend.catalogSaving() && backend.canRestoreCatalog());
+        sidecar_write_testing::setBeforeReplace({});
+        QCOMPARE(photolab_test::finishSidecarWrite(backend), QString());
+        QCOMPARE(readSidecar(sidecar).title, QString("During"));
+        QTRY_VERIFY(!backend.catalogSaving());
     }
 
     void sidecarWritesUseTheBasenameAndCompareTheFileTheyReplace() {
@@ -2706,7 +2768,7 @@ private slots:
         QCOMPARE(f.library.photo(f.row("IMG_0002.png")).metadata.sidecarSha256, sha256Of(f.shoot("IMG_0002.png.xmp")));
 
         auto before = folderSnapshot(f.shoot());
-        QCOMPARE(f.metadata.writeSidecar(f.key("IMG_0002.png")), QString());
+        QCOMPARE(finishSidecarWrite(f.metadata, f.key("IMG_0002.png")), QString());
         QVERIFY(f.settle());
         QCOMPARE(readSidecar(f.shoot("IMG_0002.xmp")).title, QString("darktable"));
         QCOMPARE(folderSnapshot(f.shoot()).value("IMG_0002.png.xmp"), before.value("IMG_0002.png.xmp"));
@@ -2716,20 +2778,20 @@ private slots:
         QVERIFY(SidecarFixture::writeBytes(f.shoot("IMG_0003.xmp"), foreignSidecar("Other")));
         QVERIFY(SidecarFixture::writeBytes(f.shoot("IMG_0004.xmp"), foreignSidecar("Later")));
         before = folderSnapshot(f.shoot());
-        QCOMPARE(f.metadata.writeSidecar(f.key("IMG_0003.png")), QString("conflict"));
-        QCOMPARE(f.metadata.writeSidecar(f.key("IMG_0004.png")), QString("conflict"));
+        QCOMPARE(finishSidecarWrite(f.metadata, f.key("IMG_0003.png")), QString("conflict"));
+        QCOMPARE(finishSidecarWrite(f.metadata, f.key("IMG_0004.png")), QString("conflict"));
         QCOMPARE(folderSnapshot(f.shoot()), before);
 
         // The pair: the JPEG writes the shared sidecar, and then the PNG's recorded stamp no longer
         // matches it, so its write is a conflict until it loads the JPEG's fields or overwrites.
         QCOMPARE(f.metadata.setField("title", "From the JPEG", f.key("IMG_0005.jpg")), QString());
-        QCOMPARE(f.metadata.writeSidecar(f.key("IMG_0005.jpg")), QString());
+        QCOMPARE(finishSidecarWrite(f.metadata, f.key("IMG_0005.jpg")), QString());
         QVERIFY(f.settle());
-        QCOMPARE(f.metadata.writeSidecar(f.key("IMG_0005.png")), QString("conflict"));
+        QCOMPARE(finishSidecarWrite(f.metadata, f.key("IMG_0005.png")), QString("conflict"));
         QCOMPARE(f.metadata.loadSidecar(f.key("IMG_0005.png")), QString());
         QVERIFY(f.settle());
         QCOMPARE(f.library.photo(f.row("IMG_0005.png")).metadata.title, QString("From the JPEG"));
-        QCOMPARE(f.metadata.writeSidecar(f.key("IMG_0005.png")), QString());
+        QCOMPARE(finishSidecarWrite(f.metadata, f.key("IMG_0005.png")), QString());
         QVERIFY(f.settle());
         QVERIFY(stagedLeftovers(f.shoot()).isEmpty());
     }
@@ -2768,17 +2830,17 @@ private slots:
         for (const auto &[name, reason] : expected) {
             for (const bool overwrite : {false, true}) {
                 const QString key = f.key(name);
-                QCOMPARE(overwrite ? f.metadata.overwriteSidecar(key) : f.metadata.writeSidecar(key), reason);
+                QCOMPARE(finishSidecarWrite(f.metadata, key, overwrite), reason);
                 QCOMPARE(f.shown(name).value("sidecar").toString() == "written", false);
             }
         }
         // An offline original: nothing is written beside its path.
         QVERIFY(QFile::rename(paths[6], f.dir.filePath("moved.png")));
-        QCOMPARE(f.metadata.writeSidecar(f.key("IMG_0007.png")), QString("offline"));
+        QCOMPARE(finishSidecarWrite(f.metadata, f.key("IMG_0007.png")), QString("offline"));
         QVERIFY(!QFileInfo::exists(f.shoot("IMG_0007.xmp")));
         QVERIFY(QFile::rename(f.dir.filePath("moved.png"), paths[6]));
         // An unknown photo.
-        QCOMPARE(f.metadata.writeSidecar("no-such-photo"), QString("missing"));
+        QCOMPARE(finishSidecarWrite(f.metadata, "no-such-photo"), QString("missing"));
 
         QCOMPARE(folderSnapshot(f.shoot()), before);
         QCOMPARE(folderSnapshot(f.dir.path()).value("elsewhere.xmp"), elsewhere);
@@ -2831,12 +2893,12 @@ private slots:
             QVERIFY2(f.shown(photo).value("sidecar").toString() == "unreadable", others[i].constData());
             QCOMPARE(f.library.photo(f.row(photo)).metadata, PhotoMetadata{});
             QCOMPARE(f.metadata.setField("title", "Photo Lab", f.key(photo)), QString());
-            QCOMPARE(f.metadata.writeSidecar(f.key(photo)), reasons[i]);
-            QCOMPARE(f.metadata.overwriteSidecar(f.key(photo)), reasons[i]);
+            QCOMPARE(finishSidecarWrite(f.metadata, f.key(photo)), reasons[i]);
+            QCOMPARE(finishSidecarWrite(f.metadata, f.key(photo), true), reasons[i]);
             // Even with its hash recorded, as if it had once been read.
             f.library.photo(f.row(photo)).metadata.sidecarSha256 = sha256Of(f.shoot(name(i, "xmp")));
-            QCOMPARE(f.metadata.writeSidecar(f.key(photo)), reasons[i]);
-            QCOMPARE(f.metadata.overwriteSidecar(f.key(photo)), reasons[i]);
+            QCOMPARE(finishSidecarWrite(f.metadata, f.key(photo)), reasons[i]);
+            QCOMPARE(finishSidecarWrite(f.metadata, f.key(photo), true), reasons[i]);
             QCOMPARE(f.metadata.loadSidecar(f.key(photo)), QString("unreadable"));
         }
         QVERIFY(f.settle());
