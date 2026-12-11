@@ -495,8 +495,9 @@ bool encodePhoto(const QImage &source, QIODevice &device, const QString &suffix,
     QImage image = withoutText(source);
     if (deep && !isHighBitDepth(image))
         image = image.convertToFormat(image.hasAlphaChannel() ? QImage::Format_RGBA64 : QImage::Format_RGBX64);
-    // An image developed in the export's profile (issue #12) stays in it, keeping colors outside sRGB;
-    // any other goes through sRGB, as before.
+    // An image developed in the export's working space (issue #12; workingColorSpace) stays in it,
+    // keeping colors outside sRGB, until the conversion to the profile below; any other goes through
+    // sRGB, as before.
     const bool working = profile != ExportProfile::SRgb && image.colorSpace().isValid() &&
                          image.colorSpace() == workingColorSpace(profile);
     if (!working)
@@ -505,7 +506,7 @@ bool encodePhoto(const QImage &source, QIODevice &device, const QString &suffix,
         return false;
     // JPEG and TIFF have no alpha: flattened onto white in sRGB, as the preview shows it, before any
     // conversion, so every profile holds the same flattened colors; an image developed in the export's
-    // profile is flattened in it. PNG, AVIF, and JPEG XL keep alpha.
+    // working space is flattened in that space. PNG, AVIF, and JPEG XL keep alpha.
     const bool tiff = suffix == "tif" || suffix == "tiff";
     if (suffix != "png" && !encoderMetadata)
         image = image.hasAlphaChannel() ? flattenOntoWhite(image, deep)
