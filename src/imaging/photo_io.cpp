@@ -184,6 +184,9 @@ QImage readPhoto(const QString &path, bool applyPngExifOrientation) {
     if (!rawPhotoExtensions().contains(QFileInfo(path).suffix().toLower())) {
         // The format is known only before the read, which closes the file.
         const bool png = reader.format() == "png";
+        // A photo cataloged without eXIf keeps its pixels even if a later Qt reads eXIf itself.
+        if (png && !applyPngExifOrientation)
+            reader.setAutoTransform(false);
         image = reader.read();
         // Qt applies the orientation of other formats; a PNG's eXIf it ignores.
         if (applyPngExifOrientation && !image.isNull() && png &&
