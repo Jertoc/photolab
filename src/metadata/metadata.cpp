@@ -239,23 +239,33 @@ std::optional<XmpDate> exifStyleXmpDate(const QString &text) {
     return date;
 }
 
-// The XMP dates that can describe the capture, most specific first. Dates in EXIF's form come after
-// every ISO 8601 date: they state no offset, so one of them first would hide the offset another
-// date of the same file states.
+// The XMP dates that can describe the capture, most specific first, each in ISO 8601 or EXIF's form.
+// A date in EXIF's form states no offset, so when the first date has none it borrows one from
+// another date naming the same second (as readCaptureTime does for EXIF): darktable keeps a
+// CreateDate other apps wrote beside its own exif:DateTimeOriginal. A date for another second
+// never lends its offset, and never wins over the first.
 std::vector<XmpDate> xmpCaptureDates(const Exiv2::XmpData &xmp) {
-    std::vector<XmpDate> dates, exifStyle;
+    std::vector<XmpDate> dates;
     for (const char *key : {"Xmp.exif.DateTimeOriginal", "Xmp.photoshop.DateCreated", "Xmp.xmp.CreateDate"}) {
         attempt([&] {
             if (const auto *datum = findXmp(xmp, key)) {
                 const QString text = cleanText(datum->toString());
-                if (const auto date = xmpDateTime(text))
+                auto date = xmpDateTime(text);
+                if (!date)
+                    date = exifStyleXmpDate(text);
+                if (date)
                     dates.push_back(*date);
-                else if (const auto exifDate = exifStyleXmpDate(text))
-                    exifStyle.push_back(*exifDate);
             }
         });
     }
-    dates.insert(dates.end(), exifStyle.cbegin(), exifStyle.cend());
+    if (!dates.empty() && !dates.front().offset) {
+        for (const auto &date : dates) {
+            if (date.offset && date.wallClock.left(19) == dates.front().wallClock.left(19)) {
+                dates.front().offset = date.offset;
+                break;
+            }
+        }
+    }
     return dates;
 }
 
