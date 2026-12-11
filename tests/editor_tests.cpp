@@ -37,6 +37,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include "editor/backend.h"
+#include "editor/exportpresets.h"
 #include "editor/catalogsession.h"
 #include "editor/collections.h"
 #include "editor/editsession.h"
@@ -593,6 +594,95 @@ private slots:
         QCOMPARE(status.last().first().toInt(), 5);
         backend.exportCurrent(true, false, 100, 65535);
         QCOMPARE(picker.exportRequests, 1);
+    }
+
+    void exportPresetsAreStoredPerUserAndProtectTheFile() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QByteArray previous = qgetenv("XDG_CONFIG_HOME");
+        const bool hadPrevious = qEnvironmentVariableIsSet("XDG_CONFIG_HOME");
+        const auto restore = qScopeGuard([&] {
+            hadPrevious ? qputenv("XDG_CONFIG_HOME", previous) : qunsetenv("XDG_CONFIG_HOME");
+        });
+        qputenv("XDG_CONFIG_HOME", dir.path().toUtf8());
+        const QString path = dir.filePath("photolab/export-presets.json");
+        QCOMPARE(exportPresetsPath(), path);
+
+        // No file: no presets and no error.
+        QVERIFY(loadExportPresets(path).presets.isEmpty() && loadExportPresets(path).error.isEmpty());
+        QVERIFY(isValidPresetName(" Web ") && !isValidPresetName("  ") && !isValidPresetName(QString(65, 'x')));
+        QVERIFY(isValidPresetName(QString(64, 'x')) && !isValidPresetName("Tab\there"));
+        // An emoji is a surrogate pair, which is fine; a lone surrogate, a line separator, or a
+        // bidirectional override isn't.
+        QVERIFY(isValidPresetName(QString::fromUtf8("Web \xF0\x9F\x93\xB7")));
+        QVERIFY(!isValidPresetName(QString("a") + QChar(0xd83d) + "b"));
+        QVERIFY(!isValidPresetName(QString("a") + QChar(0x2028) + "b"));
+        QVERIFY(!isValidPresetName(QChar(0x202e) + QString("bew")));
+        ExportOptions bad;
+        bad.quality = 0;
+        QVERIFY(!saveExportPresets(path, {{"Web", bad}}).isEmpty());
+        QVERIFY(!saveExportPresets(path, {{"Web", {}}, {"WEB", {}}}).isEmpty());
+        QVERIFY(!QFileInfo::exists(path));
+
+        Backend backend;
+        QSignalSpy changed(&backend, &Backend::exportPresetsChanged);
+        QVERIFY(backend.exportPresets().isEmpty());
+        QCOMPARE(backend.saveExportPreset(" Web ", false, true, 70, 1200), QString("saved"));
+        QCOMPARE(backend.saveExportPreset("Print", true, false, 100, 0), QString("saved"));
+        QCOMPARE(changed.size(), 2);
+        // The location implies the metadata; names are trimmed.
+        auto presets = backend.exportPresets();
+        QCOMPARE(presets.size(), 2);
+        QCOMPARE(presets[0].toMap(), (QVariantMap{{"name", "Web"}, {"includeMetadata", true},
+                                                  {"includeLocation", true}, {"quality", 70}, {"longEdge", 1200}}));
+        // Saving under a name in another case replaces it in place, with the new spelling.
+        QCOMPARE(backend.saveExportPreset("WEB", true, false, 50, 0), QString("saved"));
+        presets = backend.exportPresets();
+        QCOMPARE(presets.size(), 2);
+        QCOMPARE(presets[0].toMap().value("name").toString(), QString("WEB"));
+        QCOMPARE(presets[0].toMap().value("quality").toInt(), 50);
+        const auto loaded = loadExportPresets(path);
+        QVERIFY(loaded.error.isEmpty());
+        QCOMPARE(loaded.presets.size(), 2);
+        QCOMPARE(findExportPreset(loaded.presets, "print")->options.quality, 100);
+        QCOMPARE(backend.exportPresetIndex("print"), 1);
+        QCOMPARE(backend.exportPresetIndex("web"), 0);
+        QCOMPARE(backend.exportPresetIndex("Prints"), -1);
+        QVERIFY(backend.exportPresetsReadable());
+        QVERIFY(!findExportPreset(loaded.presets, "Prints"));
+
+        QCOMPARE(backend.saveExportPreset("", true, false, 95, 0), QString("invalidName"));
+        QCOMPARE(backend.saveExportPreset("Odd", true, false, 101, 0), QString("invalid"));
+        QCOMPARE(backend.saveExportPreset("Odd", true, false, 95, 65536), QString("invalid"));
+        QCOMPARE(backend.deleteExportPreset("print"), QString("deleted"));
+        QCOMPARE(backend.deleteExportPreset("Print"), QString("missing"));
+        QCOMPARE(backend.exportPresets().size(), 1);
+
+        // Another program's change shows after a reload, and an unchanged file emits nothing.
+        const int before = changed.size();
+        backend.reloadExportPresets();
+        QCOMPARE(changed.size(), before);
+        QCOMPARE(saveExportPresets(path, {{"Archive", {}}}), QString());
+        backend.reloadExportPresets();
+        QCOMPARE(changed.size(), before + 1);
+        QCOMPARE(backend.exportPresets().first().toMap().value("name").toString(), QString("Archive"));
+
+        // A file Photo Lab can't read shows no presets and is never written over.
+        for (const QByteArray &damaged :
+             {QByteArray("{not json"), QByteArray(R"({"version":2,"presets":[]})"),
+              QByteArray(R"({"version":1,"presets":[{"name":"A","includeMetadata":true,"includeLocation":false,"quality":101,"longEdge":0}]})"),
+              QByteArray(R"({"version":1,"presets":[{"name":"A","includeMetadata":true,"includeLocation":false,"quality":95.5,"longEdge":0}]})"),
+              QByteArray(R"({"version":1,"presets":[{"name":"A","includeMetadata":true,"includeLocation":false,"quality":95,"longEdge":0},{"name":"a","includeMetadata":true,"includeLocation":false,"quality":95,"longEdge":0}]})")}) {
+            QVERIFY(write(path, damaged));
+            QVERIFY2(!loadExportPresets(path).error.isEmpty(), damaged.constData());
+            QCOMPARE(backend.saveExportPreset("New", true, false, 95, 0), QString("unreadable"));
+            QCOMPARE(backend.deleteExportPreset("A"), QString("unreadable"));
+            QVERIFY(backend.exportPresets().isEmpty());
+            QVERIFY(!backend.exportPresetsReadable());
+            QFile file(path);
+            QVERIFY(file.open(QIODevice::ReadOnly));
+            QCOMPARE(file.readAll(), damaged);
+        }
     }
 
     void photoLibraryKeepsEditsSelectionAndGeneration() {

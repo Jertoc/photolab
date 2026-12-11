@@ -6,9 +6,9 @@ Read this when joining the project, resuming work, or switching agents. [AGENTS.
 
 | Item | Verified state |
 | --- | --- |
-| Snapshot | GitHub `main` was verified at `86d4fcb` on December 11, 2026, after [PR #121](https://github.com/Jertoc/photolab/pull/121) merged. Issues #4 through #9 are closed. |
+| Snapshot | GitHub `main` was verified at `81201b3` on December 11, 2026, after [PR #122](https://github.com/Jertoc/photolab/pull/122) merged. Issues #4 through #9 are closed. |
 | Merge gate | `bin/finish-pr` requires a head that contains the reviewed `main` and counts only the Test workflow's Build and test job ([PR #66](https://github.com/Jertoc/photolab/pull/66)). Because the gate needs the reviewed `main`, the practice is that after each merge every other open PR merges the new `main`, passes CI again, and gets a quick re-review before its own merge. |
-| Next issue | [Issue #10](https://github.com/Jertoc/photolab/issues/10), export settings and presets. Slice 1 (JPEG quality and long-edge resize, `feature/10-quality-resize`) is in review; the approved plan is on the issue. [Issue #114](https://github.com/Jertoc/photolab/issues/114) has only the maintainer's two Wayland manual checks left. |
+| Next issue | [Issue #10](https://github.com/Jertoc/photolab/issues/10), export settings and presets. Slice 1 (JPEG quality and long-edge resize) merged in [PR #122](https://github.com/Jertoc/photolab/pull/122); slice 2 (named presets, `feature/10-export-presets`) is in review; the plans are on the issue. [Issue #114](https://github.com/Jertoc/photolab/issues/114) has only the maintainer's two Wayland manual checks left. |
 | Local environment | Exiv2 0.28 (`exiv2` on Arch) is a build dependency since #9; a machine without it fails at CMake. |
 | Local work not on GitHub | `chore/delivery-tools` at `403d402` in the `photolab-delivery` worktree adds `bin/deploy-local`, `bin/pr-status`, `bin/test-ui`, and catalog and test changes. It is unpushed and its owner is unrecorded; the maintainer asked to leave it untouched. `docs/architecture-audit` at `3766400` holds an earlier audit; review it as a separate docs change if bringing it forward. |
 | Stale install incident | The installed app was a 403d402 build (schema v4) while the live catalog was already v6, so it failed with "Unsupported catalog version 6". [Issue #99](https://github.com/Jertoc/photolab/issues/99) ports the delivery tools to main, embeds the commit in `photolab --version`, and makes `bin/deploy-local` refuse an older, diverged, or off-main build unless `--allow-older` is passed. |
@@ -207,7 +207,7 @@ Follow-ups from review (the shared preview bound, the shared catalog enqueue, `P
 
 ## Unfinished work and known issues
 
-- **Next task:** Issue #10 slice 2, named presets in a per-user JSON file (maintainer decision), then filename templates. Issue #114 waits on the maintainer's manual checks. Watch folders and editable offline previews remain later roadmap work.
+- **Next task:** Issue #10's next slice, filename templates, after slice 2 (named presets) merges. Issue #114 waits on the maintainer's manual checks. Watch folders and editable offline previews remain later roadmap work.
 - **Remaining review findings.** None has an issue yet; each needs one, or a fix PR, before it is fixed.
   - Merge gate: GitHub cannot pin a merge's base, so a `main` that moves between the final check and the merge is only detected afterwards. Branch protection's "require branches to be up to date" setting would close that window. Changing it is a maintainer decision.
   - Catalog: the `folder` column is empty for migrated photos.
