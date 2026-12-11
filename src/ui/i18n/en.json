@@ -292,5 +292,11 @@
   "Photos that couldn't be exported (%1).": "Photos that couldn't be exported (%1).",
   "Cancelling the export…": "Cancelling the export…",
   "Exporting photos (%1 of %2)…": "Exporting photos (%1 of %2)…",
-  "Cancel export": "Cancel export"
+  "Cancel export": "Cancel export",
+  "Output sharpening": "Output sharpening",
+  "Off": "Off",
+  "Low": "Low",
+  "Standard": "Standard",
+  "High": "High",
+  "Restores crispness lost to resizing, applied at the final size": "Restores crispness lost to resizing, applied at the final size"
 }

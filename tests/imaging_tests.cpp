@@ -174,6 +174,81 @@ private slots:
         QVERIFY(!backend.dirty());
     }
 
+    void sharpensForOutputByLevel() {
+        // A soft vertical edge between two greys, as resizing leaves one.
+        QImage edge(40, 20, QImage::Format_RGB32);
+        for (int y = 0; y < 20; ++y)
+            for (int x = 0; x < 40; ++x) {
+                const int value = x < 18 ? 80 : x > 21 ? 170 : 80 + (x - 17) * 18;
+                edge.setPixel(x, y, qRgb(value, value, value));
+            }
+        edge.setColorSpace(QColorSpace::SRgb);
+        QCOMPARE(sharpenForOutput(edge, OutputSharpening::Off), edge);
+        // Each level steepens the edge more, overshooting on both sides, and leaves flat areas alone.
+        int previousSpread = 90;
+        for (const auto level : {OutputSharpening::Low, OutputSharpening::Standard, OutputSharpening::High}) {
+            const QImage sharp = sharpenForOutput(edge, level);
+            QCOMPARE(sharp.size(), edge.size());
+            QCOMPARE(sharp.colorSpace(), edge.colorSpace());
+            QVERIFY(!sharp.hasAlphaChannel());
+            int lowest = 255, highest = 0;
+            for (int x = 0; x < 40; ++x) {
+                lowest = std::min(lowest, qRed(sharp.pixel(x, 10)));
+                highest = std::max(highest, qRed(sharp.pixel(x, 10)));
+            }
+            QVERIFY2(highest - lowest > previousSpread, qPrintable(QString::number(highest - lowest)));
+            previousSpread = highest - lowest;
+            QCOMPARE(sharp.pixel(3, 10), edge.pixel(3, 10));
+            QCOMPARE(sharp.pixel(36, 10), edge.pixel(36, 10));
+            // Grey stays grey.
+            QCOMPARE(qRed(sharp.pixel(17, 10)), qBlue(sharp.pixel(17, 10)));
+        }
+        // Exactly an unsharp mask: a plain reference on random pixels, including edges and corners.
+        QImage random(23, 17, QImage::Format_RGB32);
+        quint32 seed = 12345;
+        const auto next = [&] { return int((seed = seed * 1664525u + 1013904223u) >> 24); };
+        for (int y = 0; y < random.height(); ++y)
+            for (int x = 0; x < random.width(); ++x)
+                random.setPixel(x, y, qRgb(next(), next(), next()));
+        const int weights[] = {23, 234, 510, 234, 23};
+        const QImage sharpened = sharpenForOutput(random, OutputSharpening::Standard);
+        for (int y = 0; y < random.height(); ++y)
+            for (int x = 0; x < random.width(); ++x) {
+                const QRgb p = random.pixel(x, y);
+                const auto channel = [&](int c, int value) {
+                    long long sum = 0;
+                    for (int j = -2; j <= 2; ++j)
+                        for (int i = -2; i <= 2; ++i) {
+                            const QRgb q = random.pixel(std::clamp(x + i, 0, random.width() - 1),
+                                                        std::clamp(y + j, 0, random.height() - 1));
+                            const int v = c == 0 ? qRed(q) : c == 1 ? qGreen(q) : qBlue(q);
+                            sum += (long long)weights[i + 2] * weights[j + 2] * v;
+                        }
+                    const double difference = value - sum / (1024.0 * 1024.0);
+                    return std::abs(difference) < 3 ? value
+                                                    : std::clamp(int(std::lround(value + 0.7 * difference)), 0, 255);
+                };
+                QCOMPARE(sharpened.pixel(x, y),
+                         qRgb(channel(0, qRed(p)), channel(1, qGreen(p)), channel(2, qBlue(p))));
+            }
+        // Differences below the threshold, like fine noise, are left as they are.
+        QImage noise(30, 30, QImage::Format_RGB32);
+        for (int y = 0; y < 30; ++y)
+            for (int x = 0; x < 30; ++x)
+                noise.setPixel(x, y, qRgb(120 + (x + y) % 2, 120, 121 - (x * y) % 2));
+        QCOMPARE(sharpenForOutput(noise, OutputSharpening::High), noise);
+        // Alpha is kept as it was.
+        QImage translucent(20, 10, QImage::Format_ARGB32);
+        for (int x = 0; x < 20; ++x)
+            for (int y = 0; y < 10; ++y)
+                translucent.setPixel(x, y, qRgba(x < 10 ? 40 : 200, 90, 90, x * 12));
+        const QImage kept = sharpenForOutput(translucent, OutputSharpening::High);
+        QVERIFY(kept.hasAlphaChannel());
+        for (int x = 0; x < 20; ++x)
+            QCOMPARE(qAlpha(kept.pixel(x, 5)), x * 12);
+        QVERIFY(qRed(kept.pixel(9, 5)) < 40 && qRed(kept.pixel(10, 5)) > 200);
+    }
+
     void fitsALongEdgeAndEncodesAtAChosenQuality() {
         QImage wide(3000, 2000, QImage::Format_RGB32);
         wide.fill(Qt::darkCyan);

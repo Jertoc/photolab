@@ -292,5 +292,11 @@
   "Photos that couldn't be exported (%1).": "صور تعذّر تصديرها (%1).",
   "Cancelling the export…": "جارٍ إلغاء التصدير…",
   "Exporting photos (%1 of %2)…": "جارٍ تصدير الصور (%1 من %2)…",
-  "Cancel export": "إلغاء التصدير"
+  "Cancel export": "إلغاء التصدير",
+  "Output sharpening": "الحدّة عند الإخراج",
+  "Off": "إيقاف",
+  "Low": "منخفضة",
+  "Standard": "قياسية",
+  "High": "عالية",
+  "Restores crispness lost to resizing, applied at the final size": "تستعيد الوضوح المفقود بتغيير الحجم، وتُطبَّق على الحجم النهائي"
 }

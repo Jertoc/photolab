@@ -29,7 +29,9 @@ ExportResult writeExport(const QImage &rendered, const QString &path, bool repla
                          QSize *written) {
     if (!options.isValid())
         return ExportResult::WriteFailed;
-    const QImage image = fitLongEdge(rendered, options.longEdge);
+    // Sharpened at the size written, since resizing softens.
+    const QImage image =
+        sharpenForOutput(fitLongEdge(rendered, options.longEdge), OutputSharpening(options.sharpening));
     if (written)
         *written = image.size();
     if (!metadata)

@@ -4,8 +4,8 @@ import QtQuick.Layouts
 
 // What the export embeds and how it is encoded, asked before the native file chooser opens. Each
 // export starts from the defaults: the metadata included, the location left out, JPEG quality 95,
-// and the rendered size. A saved preset fills in the choices when chosen; presets are per user and
-// shared with `photolab export --preset`. With batch, the same choices export every photo the
+// the rendered size, and no sharpening. A saved preset fills in the choices when chosen; presets are
+// per user and shared with `photolab export --preset`. With batch, the same choices export every photo the
 // library shows into a folder chosen next, as JPEG.
 AppDialog {
     id: exportDialog
@@ -54,6 +54,7 @@ AppDialog {
         limitSize.checked = preset.longEdge > 0
         longEdge.value = preset.longEdge > 0 ? preset.longEdge : 2048
         nameTemplate.text = preset.nameTemplate
+        sharpening.currentIndex = preset.sharpening
     }
 
     function presetMessage(result) {
@@ -74,7 +75,7 @@ AppDialog {
         const result = backend.saveExportPreset(name, includeMetadata.checked,
                                                 includeMetadata.checked && includeLocation.checked,
                                                 typedValue(quality), limitSize.checked ? typedValue(longEdge) : 0,
-                                                nameTemplate.text)
+                                                nameTemplate.text, sharpening.currentIndex)
         presetStatus.text = presetMessage(result)
         if (result === "saved") {
             presetBox.currentIndex = backend.exportPresetIndex(name) + 1
@@ -101,6 +102,7 @@ AppDialog {
         quality.value = 95
         limitSize.checked = false
         longEdge.value = 2048
+        sharpening.currentIndex = 0
         nameTemplate.text = backend.defaultExportNameTemplate
         open()
         includeMetadata.forceActiveFocus()
@@ -123,9 +125,11 @@ AppDialog {
         const location = includeMetadata.checked && includeLocation.checked
         const size = limitSize.checked ? typedValue(longEdge) : 0
         if (batch)
-            backend.chooseBatchExportFolder(includeMetadata.checked, location, typedValue(quality), size, nameTemplate.text)
+            backend.chooseBatchExportFolder(includeMetadata.checked, location, typedValue(quality), size, nameTemplate.text,
+                                            sharpening.currentIndex)
         else
-            backend.exportCurrent(includeMetadata.checked, location, typedValue(quality), size, nameTemplate.text)
+            backend.exportCurrent(includeMetadata.checked, location, typedValue(quality), size, nameTemplate.text,
+                                  sharpening.currentIndex)
     }
     contentItem: ColumnLayout {
         LayoutMirroring.enabled: exportDialog.rightToLeft
@@ -233,6 +237,28 @@ AppDialog {
             wrapMode: Text.Wrap
             opacity: 0.8
             text: qsTr("Scaled down to fit, never enlarged")
+        }
+
+        RowLayout {
+            Layout.fillWidth: true
+            Label {
+                Layout.fillWidth: true
+                text: qsTr("Output sharpening")
+            }
+            ComboBox {
+                id: sharpening
+                objectName: "exportSharpening"
+                model: [qsTr("Off"), qsTr("Low"), qsTr("Standard"), qsTr("High")]
+                Accessible.name: qsTr("Output sharpening")
+                Accessible.description: qsTr("Restores crispness lost to resizing, applied at the final size")
+            }
+        }
+
+        Label {
+            Layout.fillWidth: true
+            wrapMode: Text.Wrap
+            opacity: 0.8
+            text: qsTr("Restores crispness lost to resizing, applied at the final size")
         }
 
         RowLayout {

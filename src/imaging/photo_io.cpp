@@ -436,6 +436,77 @@ bool writeExportFile(const WriteContent &write, const QString &path, bool replac
 }
 }
 
+QImage sharpenForOutput(const QImage &image, OutputSharpening level) {
+    // The mask's strength per level, and the smallest difference it acts on, out of 255.
+    static constexpr double amounts[] = {0.0, 0.35, 0.7, 1.2};
+    constexpr int threshold = 3;
+    const int index = int(level);
+    if (image.isNull() || index <= 0 || index > maximumOutputSharpening)
+        return image;
+    const double amount = amounts[index];
+    const QImage source = image.convertToFormat(image.hasAlphaChannel() ? QImage::Format_ARGB32 : QImage::Format_RGB32);
+    const int width = source.width(), height = source.height();
+    // A Gaussian of sigma 0.8 in five taps, in fixed point summing to 1024; edges repeat.
+    static constexpr int weights[] = {23, 234, 510, 234, 23};
+    const auto clampTo = [](int value, int last) { return std::clamp(value, 0, last); };
+    // Horizontal sums per channel in fixed point, kept for the five rows the vertical pass reads, so
+    // memory stays a few rows whatever the image's size.
+    constexpr int taps = 5;
+    QList<int> ring(qsizetype(width) * 3 * taps);
+    int ringRows[taps] = {-1, -1, -1, -1, -1};
+    const auto horizontalRow = [&](int y) -> const int * {
+        int *out = ring.data() + qsizetype(y % taps) * width * 3;
+        if (ringRows[y % taps] == y)
+            return out;
+        const auto *row = reinterpret_cast<const QRgb *>(source.constScanLine(y));
+        for (int x = 0; x < width; ++x) {
+            int r = 0, g = 0, b = 0;
+            for (int k = -2; k <= 2; ++k) {
+                const QRgb p = row[clampTo(x + k, width - 1)];
+                r += weights[k + 2] * qRed(p);
+                g += weights[k + 2] * qGreen(p);
+                b += weights[k + 2] * qBlue(p);
+            }
+            out[x * 3] = r;
+            out[x * 3 + 1] = g;
+            out[x * 3 + 2] = b;
+        }
+        ringRows[y % taps] = y;
+        return out;
+    };
+    QImage result(source.size(), source.format());
+    result.setColorSpace(source.colorSpace());
+    result.setDotsPerMeterX(source.dotsPerMeterX());
+    result.setDotsPerMeterY(source.dotsPerMeterY());
+    result.setDevicePixelRatio(source.devicePixelRatio());
+    for (int y = 0; y < height; ++y) {
+        const auto *row = reinterpret_cast<const QRgb *>(source.constScanLine(y));
+        auto *out = reinterpret_cast<QRgb *>(result.scanLine(y));
+        // The five distinct rows y-2 to y+2 (edges repeat) all fit the ring at once.
+        const int *rows[taps];
+        for (int k = -2; k <= 2; ++k)
+            rows[k + 2] = horizontalRow(std::clamp(y + k, 0, height - 1));
+        for (int x = 0; x < width; ++x) {
+            int blurred[3] = {0, 0, 0};
+            for (int k = 0; k < taps; ++k)
+                for (int c = 0; c < 3; ++c)
+                    blurred[c] += weights[k] * rows[k][x * 3 + c];
+            const QRgb p = row[x];
+            const int original[3] = {qRed(p), qGreen(p), qBlue(p)};
+            int sharpened[3];
+            for (int c = 0; c < 3; ++c) {
+                const double blur = blurred[c] / (1024.0 * 1024.0);
+                const double difference = original[c] - blur;
+                sharpened[c] = std::abs(difference) < threshold
+                                   ? original[c]
+                                   : std::clamp(int(std::lround(original[c] + amount * difference)), 0, 255);
+            }
+            out[x] = qRgba(sharpened[0], sharpened[1], sharpened[2], qAlpha(p));
+        }
+    }
+    return result;
+}
+
 QImage fitLongEdge(const QImage &image, int longEdge) {
     const int longest = std::max(image.width(), image.height());
     if (longEdge <= 0 || longest <= longEdge)
