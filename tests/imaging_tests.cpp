@@ -259,8 +259,8 @@ private slots:
                 for (int x = 5; x < 15; ++x)
                     square.setPixel(x, y, qRgba(128, 128, 128, 255));
             const QImage sharp = sharpenForOutput(square, OutputSharpening::High);
-            for (const QPoint corner : {QPoint(5, 5), QPoint(14, 9), QPoint(9, 14), QPoint(14, 14)})
-                QCOMPARE(sharp.pixel(corner), qRgba(128, 128, 128, 255));
+            for (const QPoint border : {QPoint(5, 5), QPoint(14, 9), QPoint(9, 14), QPoint(14, 14)})
+                QCOMPARE(sharp.pixel(border), qRgba(128, 128, 128, 255));
             QCOMPARE(sharp.pixel(0, 0), hidden);
         }
         // Differences below the threshold, like fine noise, are left as they are.

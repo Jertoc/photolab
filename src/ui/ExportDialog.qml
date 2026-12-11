@@ -251,9 +251,17 @@ AppDialog {
                 model: [qsTr("Off"), qsTr("Low"), qsTr("Standard"), qsTr("High")]
                 Accessible.name: qsTr("Output sharpening")
                 Accessible.description: qsTr("Crisps detail at the size written, after any resizing")
-                // With the menu closed, Return continues as in every other field.
-                Keys.onReturnPressed: exportDialog.confirm()
-                Keys.onEnterPressed: exportDialog.confirm()
+                // With the menu closed, Return continues as in every other field; with it open, Return
+                // is the menu's, choosing the highlighted level.
+                function returnPressed(event) {
+                    if (popup.visible) {
+                        event.accepted = false
+                        return
+                    }
+                    exportDialog.confirm()
+                }
+                Keys.onReturnPressed: (event) => returnPressed(event)
+                Keys.onEnterPressed: (event) => returnPressed(event)
             }
         }
 
