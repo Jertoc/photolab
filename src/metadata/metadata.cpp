@@ -10,6 +10,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QTime>
+#include <QRegularExpression>
 #include <QXmlStreamReader>
 
 #include <algorithm>
@@ -521,7 +522,9 @@ public:
     // Outside rdf:RDF, what Exiv2 would drop is unsupported: a processing instruction other than
     // xpacket, and any attribute on x:xmpmeta but x:xmptk and x:xaptk, or on rdf:RDF. Older Adobe
     // apps and Photo Mechanic put <?adobe-xap-filters esc="CRLF"?> before the root; it only tells
-    // readers how line ends were escaped, so it is allowed there, and only there.
+    // readers how line ends were escaped, which the XML parser undoes, so it is allowed there, and
+    // only there, and only as esc="CR", "LF", or "CRLF". Any other content is a filter Photo Lab
+    // doesn't know, and is refused.
     // (Namespace declarations aren't attributes here.)
     RdfStatements walk() {
         bool rootSeen = false;
@@ -529,9 +532,14 @@ public:
             const auto token = m_xml.readNext();
             if (token == QXmlStreamReader::ProcessingInstruction) {
                 const auto target = m_xml.processingInstructionTarget();
-                if (target != QLatin1String("xpacket") &&
-                    (rootSeen || target != QLatin1String("adobe-xap-filters")))
+                if (target == QLatin1String("adobe-xap-filters")) {
+                    static const QRegularExpression escape(
+                        QStringLiteral("^\\s*esc\\s*=\\s*(\"|')(CR|LF|CRLF)\\1\\s*$"));
+                    if (rootSeen || !escape.match(m_xml.processingInstructionData()).hasMatch())
+                        unsupported();
+                } else if (target != QLatin1String("xpacket")) {
                     unsupported();
+                }
             } else if (token == QXmlStreamReader::StartElement) {
                 rootSeen = true;
                 if (isRdf(QLatin1String("RDF"))) {
