@@ -872,6 +872,9 @@ private slots:
                 for (int x = 16; x < 32; ++x)
                     source.setPixel(x, y, qRgb(180, 120, 90));
             source.setPixel(31, 15, qRgba(0, 0, 0, 0));
+            // Half the profile's own color over nothing: flattened onto white in the profile, its other
+            // channels land halfway, where flattening in sRGB first would not.
+            source.setPixel(30, 15, qRgba(qRed(c.color), qGreen(c.color), qBlue(c.color), 128));
             source.setColorSpace(c.space);
             const QString path = dir.filePath(c.name);
             QVERIFY(source.save(path));
@@ -886,7 +889,7 @@ private slots:
 
             // The export in the source's profile: the same numbers come back, nothing clipped.
             const QImage working = readPhoto(path, true, false, c.profile);
-            QCOMPARE(working.colorSpace(), c.space);
+            QCOMPARE(working.colorSpace(), workingColorSpace(c.profile));
             Adjustments none;
             ExportOptions options;
             options.colorProfile = int(c.profile);
@@ -910,6 +913,16 @@ private slots:
             const QString tif = dir.filePath("out-" + c.name + ".tif");
             QCOMPARE(writeExport(developPhoto(working, none), tif, false, std::nullopt, options), ExportResult::Written);
             QCOMPARE(readTiffWithLibtiff(tif).pixels.pixel(31, 15), qRgb(255, 255, 255));
+            {
+                const QRgb half = readTiffWithLibtiff(tif).pixels.pixel(30, 15);
+                const auto near = [](int value, int wanted) { return qAbs(value - wanted) <= 3; };
+                const QRgb wanted = qRgb(qRed(c.color) ? 255 : 0, qGreen(c.color) ? 255 : 0, qBlue(c.color) ? 255 : 0);
+                // The full channel stays full; the empty ones come up toward white, in the profile's values.
+                QVERIFY2((qRed(wanted) ? qRed(half) == 255 : near(qRed(half), 128)) &&
+                             (qGreen(wanted) ? qGreen(half) == 255 : near(qGreen(half), 128)) &&
+                             (qBlue(wanted) ? qBlue(half) == 255 : near(qBlue(half), 128)),
+                         qPrintable(QString("%1 half %2").arg(c.name).arg(half, 8, 16)));
+            }
             QCOMPARE(readTiffWithLibtiff(tif).iccProfile, c.space.iccProfile());
             // An sRGB export of it is what it always was.
             const QString srgb = dir.filePath("srgb-" + c.name);
@@ -945,6 +958,96 @@ private slots:
         QVERIFY2(compared > 1000, qPrintable(QString::number(compared)));
         // Within 8-bit rounding: one decode is 8-bit, the other 16-bit and converted twice.
         QVERIFY2(worst <= 3, qPrintable(QString("%1 over %2 pixels (%3 clipped)").arg(worst).arg(compared).arg(clipped)));
+    }
+
+    // Issue #12: develop treats tones alike in every profile, so a gray edited hard is the same gray in
+    // an sRGB, Display P3, or Adobe RGB export; and the review's other cases.
+    void wideExportsDevelopTonesAsSrgbDoes() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QImage ramp(256, 4, QImage::Format_RGB32);
+        for (int y = 0; y < ramp.height(); ++y)
+            for (int x = 0; x < ramp.width(); ++x)
+                ramp.setPixel(x, y, qRgb(x, x, x));
+        ramp.setColorSpace(QColorSpace::SRgb);
+        const QString source = dir.filePath("ramp.png");
+        QVERIFY(ramp.save(source));
+        Adjustments edits;
+        edits.values[Adjustments::Exposure] = 100;
+        edits.values[Adjustments::Shadows] = 60;
+        edits.values[Adjustments::Contrast] = 30;
+        edits.values[Adjustments::Clarity] = 20;
+        const auto exported = [&](ExportProfile profile, bool deep) {
+            ExportOptions options;
+            options.colorProfile = int(profile);
+            options.highBitDepth = deep;
+            const QString out = dir.filePath(QString("ramp-%1-%2.png").arg(int(profile)).arg(deep));
+            const QImage developed = developPhoto(readPhoto(source, true, deep, profile), edits, deep);
+            if (writeExport(developed, out, false, std::nullopt, options) != ExportResult::Written)
+                return QImage();
+            return QImage(out).convertedToColorSpace(QColorSpace::SRgb).convertToFormat(QImage::Format_RGB32);
+        };
+        const QImage srgb = exported(ExportProfile::SRgb, false);
+        QVERIFY(!srgb.isNull());
+        for (const ExportProfile profile : {ExportProfile::DisplayP3, ExportProfile::AdobeRgb}) {
+            const QImage wide = exported(profile, false);
+            QVERIFY(!wide.isNull());
+            int worst = 0;
+            for (int x = 0; x < wide.width(); ++x) {
+                const QRgb a = wide.pixel(x, 1), b = srgb.pixel(x, 1);
+                worst = std::max({worst, qAbs(qRed(a) - qRed(b)), qAbs(qGreen(a) - qGreen(b)), qAbs(qBlue(a) - qBlue(b))});
+            }
+            // The 8-bit requantizing of a conversion and back.
+            QVERIFY2(worst <= 2, qPrintable(QString("profile %1: %2").arg(int(profile)).arg(worst)));
+        }
+        // A 16-bit wide export of an 8-bit source widens it before converting, so no level is lost.
+        Adjustments none;
+        ExportOptions deep;
+        deep.colorProfile = int(ExportProfile::AdobeRgb);
+        deep.highBitDepth = true;
+        const QImage read = readPhoto(source, true, true, ExportProfile::AdobeRgb);
+        QVERIFY(isHighBitDepth(read));
+        QCOMPARE(writeExport(developPhoto(read, none, true), dir.filePath("deep.png"), false, std::nullopt, deep),
+                 ExportResult::Written);
+        {
+            const QImage pixels = QImage(dir.filePath("deep.png")).convertToFormat(QImage::Format_RGBX64);
+            QSet<quint16> levels;
+            for (int x = 0; x < pixels.width(); ++x)
+                levels.insert(reinterpret_cast<const QRgba64 *>(pixels.constScanLine(0))[x].green());
+            QCOMPARE(levels.size(), 256);
+        }
+
+        // A file's own Display P3 profile, with other bytes than Qt's, is labelled with Qt's on export.
+        QImage p3(8, 8, QImage::Format_RGB32);
+        p3.fill(qRgb(255, 0, 0));
+        QColorSpace ownP3(QColorSpace::DisplayP3);
+        ownP3.setDescription("A camera maker's Display P3");
+        p3.setColorSpace(ownP3);
+        QVERIFY(p3.save(dir.filePath("own.png")));
+        QVERIFY(QImage(dir.filePath("own.png")).colorSpace().iccProfile() !=
+                QColorSpace(QColorSpace::DisplayP3).iccProfile());
+        ExportOptions inP3;
+        inP3.colorProfile = int(ExportProfile::DisplayP3);
+        QCOMPARE(writeExport(developPhoto(readPhoto(dir.filePath("own.png"), true, false, ExportProfile::DisplayP3), none),
+                             dir.filePath("own-out.png"), false, std::nullopt, inP3),
+                 ExportResult::Written);
+        const QImage ownOut(dir.filePath("own-out.png"));
+        QCOMPARE(ownOut.colorSpace().iccProfile(), QColorSpace(QColorSpace::DisplayP3).iccProfile());
+        QCOMPARE(ownOut.pixel(4, 4), qRgb(255, 0, 0));
+
+        // A RAW for an 8-bit Adobe RGB export: decoded at 16 bits, written at 8, labelled Adobe RGB.
+        SyntheticDng synthetic;
+        const QString raw = dir.filePath("camera.dng");
+        QVERIFY(writeSyntheticDng(raw, synthetic));
+        const QImage adobeRaw = readPhoto(raw, true, false, ExportProfile::AdobeRgb);
+        QCOMPARE(adobeRaw.colorSpace(), workingColorSpace(ExportProfile::AdobeRgb));
+        ExportOptions inAdobe;
+        inAdobe.colorProfile = int(ExportProfile::AdobeRgb);
+        QCOMPARE(writeExport(developPhoto(adobeRaw, none), dir.filePath("raw.png"), false, std::nullopt, inAdobe),
+                 ExportResult::Written);
+        const QImage rawOut(dir.filePath("raw.png"));
+        QCOMPARE(rawOut.depth(), 32);
+        QCOMPARE(rawOut.colorSpace(), QColorSpace(QColorSpace::AdobeRgb));
     }
 
     // Issue #12: a RAW decoded at 16 bits is the same photo as at 8, with more levels.

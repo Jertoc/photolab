@@ -147,7 +147,8 @@ private slots:
         QCOMPARE(run(dir.filePath("wide.png"), {"--profile", "display-p3"}), 0);
         const QImage wide(dir.filePath("wide.png"));
         QCOMPARE(wide.colorSpace(), QColorSpace(QColorSpace::DisplayP3));
-        QVERIFY2(qGreen(wide.pixel(4, 4)) <= 1 && qBlue(wide.pixel(4, 4)) <= 1, qPrintable(QString::number(wide.pixel(4, 4), 16)));
+        QVERIFY2(qRed(wide.pixel(4, 4)) >= 254 && qGreen(wide.pixel(4, 4)) <= 1 && qBlue(wide.pixel(4, 4)) <= 1,
+                 qPrintable(QString::number(wide.pixel(4, 4), 16)));
         // sRGB, as before: the red clipped to sRGB's own.
         QCOMPARE(run(dir.filePath("srgb.png"), {}), 0);
         QCOMPARE(QImage(dir.filePath("srgb.png")).pixel(4, 4), qRgb(255, 0, 0));
