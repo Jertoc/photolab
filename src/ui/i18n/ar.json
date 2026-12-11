@@ -35,7 +35,7 @@
   "Back to library": "العودة إلى المكتبة",
   "Zoom out": "تصغير",
   "Zoom in": "تكبير",
-  "Loading preview…": "جارٍ تحميل المعاينة…",
+  "Loading preview\u2026": "جارٍ تحميل المعاينة…",
   "Preview unavailable": "المعاينة غير متاحة",
   "Remove from survey": "إزالة من الاستعراض",
   "Mark a photo for review": "تحديد صورة للمراجعة",
@@ -255,8 +255,8 @@
   "The GPS position where the photo was taken": "موقع GPS الذي التُقطت فيه الصورة",
   "JPEG quality": "جودة JPEG",
   "Higher is sharper and larger. PNG is lossless and ignores it.": "القيمة الأعلى أوضح وأكبر حجمًا. صيغة PNG بلا فقد وتتجاهلها.",
-  "Limit the longest side": "تحديد الضلع الأطول",
-  "Longest side in pixels": "الضلع الأطول بالبكسل",
+  "Limit the longest side": "تقييد الجانب الأطول",
+  "Longest side in pixels": "الجانب الأطول بالبكسل",
   "Scaled down to fit, never enlarged": "يُصغَّر ليتلاءم، ولا يُكبَّر أبدًا",
   "Export failed: the metadata couldn't be added. Export again without metadata.": "فشل التصدير: تعذّرت إضافة البيانات الوصفية. صدِّر مرة أخرى دون البيانات الوصفية."
 }

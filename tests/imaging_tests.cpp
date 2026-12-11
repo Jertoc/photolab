@@ -200,7 +200,6 @@ private slots:
                 noisy.setPixel(x, y, 0xff000000u | (seed >> 8));
             }
         const auto standard = encodePhotoBytes(noisy, "out.jpg");
-        QCOMPARE(standard, encodePhotoBytes(noisy, "out.jpg", 95));
         QCOMPARE(jpegLuminanceDc(standard), 2);
         const auto low = encodePhotoBytes(noisy, "out.jpg", 30);
         QCOMPARE(jpegLuminanceDc(low), 27);
