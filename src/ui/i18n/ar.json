@@ -298,5 +298,5 @@
   "Low": "منخفضة",
   "Standard": "قياسية",
   "High": "عالية",
-  "Restores crispness lost to resizing, applied at the final size": "تستعيد الوضوح المفقود بتغيير الحجم، وتُطبَّق على الحجم النهائي"
+  "Crisps detail at the size written, after any resizing": "تزيد وضوح التفاصيل بالحجم الذي يُكتب، بعد أي تغيير للحجم"
 }
