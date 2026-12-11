@@ -64,33 +64,39 @@ AppDialog {
         LayoutMirroring.childrenInherit: true
         ScrollBar.vertical: ScrollBar {}
         delegate: ColumnLayout {
+            id: row
             required property string name
-            required property int state
+            required property int jobState
             required property int reason
             required property string output
+            readonly property string stateLabel: queue.stateText(jobState)
+            // The written file's name, else why it wasn't written.
+            readonly property string detail: jobState === 2 ? output : queue.reasonText(reason)
             width: ListView.view.width
             spacing: 0
+            Accessible.role: Accessible.ListItem
+            Accessible.name: [row.name, row.stateLabel, row.detail].filter(part => part.length > 0).join(", ")
             RowLayout {
                 Layout.fillWidth: true
                 Label {
                     Layout.fillWidth: true
-                    text: name
+                    text: row.name
                     elide: Text.ElideMiddle
                 }
                 Label {
-                    text: queue.stateText(state)
-                    font.bold: state === 4
+                    objectName: "exportQueueState"
+                    text: row.stateLabel
+                    font.bold: row.jobState === 4
                 }
             }
             Label {
+                objectName: "exportQueueDetail"
                 Layout.fillWidth: true
                 visible: text.length > 0
                 opacity: 0.8
                 wrapMode: Text.Wrap
-                text: state === 2 ? output : queue.reasonText(reason)
+                text: row.detail
             }
-            Accessible.name: [name, queue.stateText(state), state === 2 ? output : queue.reasonText(reason)]
-                .filter(part => part.length > 0).join(", ")
         }
     }
 }

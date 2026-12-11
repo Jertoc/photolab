@@ -336,5 +336,6 @@
   "The original changed or isn't the cataloged file.": "Originalen er ændret eller er ikke filen i kataloget.",
   "The original is offline.": "Originalen er offline.",
   "Too large for AVIF.": "For stor til AVIF.",
-  "Waiting": "Venter"
+  "Waiting": "Venter",
+  "The export folder is gone or can't be written. Export the photos again.": "Eksportmappen findes ikke længere eller kan ikke skrives i. Eksportér fotoene igen."
 }

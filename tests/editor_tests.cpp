@@ -1292,13 +1292,45 @@ private slots:
         for (const QString &name : names)
             QCOMPARE(hash("src/" + name), originals[name]);
 
-        // A folder that's gone is reported; clearing forgets the jobs.
+        // Retrying while the export runs is refused.
         QSignalSpy status(&backend, &Backend::statusChanged);
-        QVERIFY(QDir(dir.filePath("out")).removeRecursively());
+        QVERIFY(QDir(dir.path()).mkpath("again"));
+        backend.chooseBatchExportFolder(false, false, 95, 0, "{name}", 0, {}, 0, "png");
+        backend.exportToFolder(QUrl::fromLocalFile(dir.filePath("again")));
+        QVERIFY(backend.batchExportActive());
         backend.retryBatchExport();
-        QCOMPARE(status.last().first().toInt(), 15);
-        QVERIFY(!backend.busy());
+        QCOMPARE(status.last().first().toInt(), 16);
+        QTRY_VERIFY(!finished.isEmpty() && !backend.busy());
+        QCOMPARE(finished.takeLast(), (QVariantList{5, 0, 0, false}));
+        QVERIFY(!backend.batchExportCanRetry());
+        // A folder that's gone is reported; clearing forgets the jobs.
+        QVERIFY(QDir(dir.filePath("again")).removeRecursively());
+        QVERIFY(QFile::rename(dir.filePath("src/d.png"), dir.filePath("d-away.png")));
+        backend.chooseBatchExportFolder(false, false, 95, 0, "{name}", 0, {}, 0, "avif");
+        backend.exportToFolder(QUrl::fromLocalFile(dir.path()));
+        QTRY_VERIFY(!finished.isEmpty() && !backend.busy());
+        finished.clear();
+        QVERIFY(backend.batchExportCanRetry());
+        QVERIFY(QDir(dir.path()).mkpath("gone"));
+        QVERIFY(QFile::rename(dir.filePath("d-away.png"), dir.filePath("src/d.png")));
         backend.clearBatchQueue();
+        QCOMPARE(queue->rowCount(), 0);
+        QVERIFY(!backend.batchExportCanRetry());
+        backend.chooseBatchExportFolder(false, false, 95, 0, "{name}", 0, {}, 0, "avif");
+        backend.exportToFolder(QUrl::fromLocalFile(dir.filePath("gone")));
+        QTRY_VERIFY(!finished.isEmpty() && !backend.busy());
+        QVERIFY(backend.batchExportCanRetry());
+        QVERIFY(QDir(dir.filePath("gone")).removeRecursively());
+        backend.retryBatchExport();
+        QCOMPARE(status.last().first().toInt(), 21);
+        QVERIFY(!backend.busy());
+        // Restoring a backup replaces the library, so the queue of the old one is cleared.
+        QVERIFY(backend.batchExportCanRetry() && queue->rowCount() == 5);
+        backend.createCatalogBackup(QUrl::fromLocalFile(dir.filePath("backup.sqlite3")));
+        QTRY_VERIFY(!backend.catalogTransfer() && !backend.busy());
+        backend.restoreCatalogBackup(QUrl::fromLocalFile(dir.filePath("backup.sqlite3")));
+        QTRY_VERIFY(!backend.catalogTransfer() && !backend.busy() && backend.sourceReady());
+        QVERIFY2(backend.catalogTransferError().isEmpty(), qPrintable(backend.catalogTransferError()));
         QCOMPARE(queue->rowCount(), 0);
         QVERIFY(!backend.batchExportCanRetry());
     }
@@ -1323,6 +1355,8 @@ private slots:
         QTRY_VERIFY(backend.sourceReady() && !backend.busy() && backend.shownPhotoCount() == 3);
         QCOMPARE(backend.batchExportNameExample("{name}-web"), QString("IMG-web.jpg"));
         QCOMPARE(backend.batchExportNameExample("{counter}"), QString("001.jpg"));
+        QCOMPARE(backend.batchExportNameExample("{name}", "avif"), QString("IMG.avif"));
+        QVERIFY(backend.batchExportNameExample("{name}", "dng").isEmpty());
         QVERIFY(backend.batchExportNameExample("{nam}").isEmpty());
         // An edit not yet exported.
         backend.adjust(Adjustments::Exposure, 30);
