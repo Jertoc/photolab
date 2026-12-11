@@ -307,6 +307,99 @@ private slots:
 
     }
 
+    void exportsTheShownPhotosFromTheLibrary() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QByteArray previous = qgetenv("XDG_CONFIG_HOME");
+        const bool hadPrevious = qEnvironmentVariableIsSet("XDG_CONFIG_HOME");
+        const auto restore = qScopeGuard([&] {
+            hadPrevious ? qputenv("XDG_CONFIG_HOME", previous) : qunsetenv("XDG_CONFIG_HOME");
+        });
+        qputenv("XDG_CONFIG_HOME", dir.filePath("config").toUtf8());
+        Translator translator(dir.filePath("language"));
+        Theme theme(dir.path());
+        Backend backend;
+        CatalogTestPicker picker;
+        backend.setPicker(&picker);
+        QQmlApplicationEngine engine;
+        engine.addImageProvider("photos", new PhotoProvider(backend));
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        QList<QUrl> photos;
+        for (const auto &[name, color] : {std::pair{"a.png", Qt::green}, {"b.png", Qt::blue}}) {
+            QImage image(32, 20, QImage::Format_RGB32);
+            image.fill(color);
+            QVERIFY(image.save(dir.filePath(name)));
+            photos << QUrl::fromLocalFile(dir.filePath(name));
+        }
+        backend.openCatalog(dir.filePath("catalog.sqlite3"), photos);
+        QTRY_VERIFY(backend.sourceReady() && !backend.busy() && backend.shownPhotoCount() == 2);
+
+        auto *dialog = window->findChild<QObject *>("exportOptionsDialog");
+        auto *choose = window->findChild<QQuickItem *>("chooseExportDestination");
+        auto *nameTemplate = window->findChild<QQuickItem *>("exportNameTemplate");
+        auto *example = window->findChild<QQuickItem *>("exportNameExample");
+        auto *exportShown = item(window->contentItem(), "exportShownPhotos");
+        auto *libraryToggle = item(window->contentItem(), "libraryToggle");
+        auto *status = item(window->contentItem(), "operationStatus");
+        QVERIFY(dialog && choose && nameTemplate && example && exportShown && libraryToggle && status);
+
+        // Only the library offers it, by button or Ctrl+Shift+S.
+        QVERIFY(!exportShown->isVisible());
+        QTest::keyClick(window, Qt::Key_S, Qt::ControlModifier | Qt::ShiftModifier);
+        QVERIFY(!dialog->property("opened").toBool());
+        QVERIFY(QMetaObject::invokeMethod(libraryToggle, "clicked"));
+        QTRY_VERIFY(exportShown->isVisible());
+        QTest::keyClick(window, Qt::Key_S, Qt::ControlModifier | Qt::ShiftModifier);
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        QCOMPARE(dialog->property("title").toString(), QString("Export photos (2)"));
+        QCOMPARE(choose->property("text").toString(), QString("Choose folder"));
+        QCOMPARE(example->property("text").toString(), QString("First file: a-edited.jpg. Taken names are numbered."));
+        nameTemplate->setProperty("text", "{nam}");
+        QVERIFY(!choose->property("enabled").toBool());
+        nameTemplate->setProperty("text", "web-{counter}");
+        QCOMPARE(example->property("text").toString(), QString("First file: web-001.jpg. Taken names are numbered."));
+        QVERIFY(QMetaObject::invokeMethod(choose, "clicked"));
+        QTRY_VERIFY(!dialog->property("visible").toBool());
+        QCOMPARE(picker.exportFolderRequests, 1);
+        QCOMPARE(picker.exportRequests, 0);
+
+        // The chosen folder receives both, and the status line says so.
+        QVERIFY(QDir(dir.path()).mkpath("out"));
+        emit picker.exportFolderSelected(QUrl::fromLocalFile(dir.filePath("out")));
+        QTRY_COMPARE(status->property("text").toString(), QString("Photos exported (2)."));
+        QCOMPARE(QDir(dir.filePath("out")).entryList(QDir::Files), (QStringList{"web-001.jpg", "web-002.jpg"}));
+
+        // Batch mode opens with the defaults again, and the single-photo dialog is unchanged.
+        QVERIFY(QMetaObject::invokeMethod(exportShown, "clicked"));
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        QCOMPARE(nameTemplate->property("text").toString(), QString("{name}-edited"));
+        QMetaObject::invokeMethod(dialog, "reject");
+        QTRY_VERIFY(!dialog->property("visible").toBool());
+        QVERIFY(QMetaObject::invokeMethod(libraryToggle, "clicked"));
+        QTRY_VERIFY(!exportShown->isVisible());
+        QTest::keyClick(window, Qt::Key_S, Qt::ControlModifier);
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        QCOMPARE(dialog->property("title").toString(), QString("Export photo"));
+        QCOMPARE(choose->property("text").toString(), QString("Choose destination"));
+
+        // A folder that isn't one is reported, and nothing runs.
+        QMetaObject::invokeMethod(dialog, "reject");
+        QTRY_VERIFY(!dialog->property("visible").toBool());
+        backend.chooseBatchExportFolder();
+        emit picker.exportFolderSelected(QUrl::fromLocalFile(dir.filePath("absent")));
+        QTRY_COMPARE(status->property("text").toString(), QString("Choose an existing writable folder for the export."));
+        QVERIFY(!backend.busy());
+    }
+
     void exportDialogSavesAppliesAndDeletesPresets() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());

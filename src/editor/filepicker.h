@@ -17,6 +17,8 @@ public:
     virtual void openReplacementPhoto() = 0;
     virtual void openImportDestination() = 0;
     virtual void exportPhoto(const QUrl &suggestedUrl) = 0;
+    // A folder to export several photos into.
+    virtual void openExportFolder() = 0;
     virtual void saveCatalogBackup(const QUrl &suggestedUrl) = 0;
     virtual void openCatalogBackup() = 0;
 
@@ -26,6 +28,7 @@ signals:
     void replacementPhotoSelected(const QUrl &url);
     void importDestinationSelected(const QUrl &url);
     void exportSelected(const QUrl &url);
+    void exportFolderSelected(const QUrl &url);
     void catalogBackupDestinationSelected(const QUrl &url);
     void catalogBackupSourceSelected(const QUrl &url);
     void failed(const QString &message);

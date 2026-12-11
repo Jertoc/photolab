@@ -140,6 +140,10 @@ void PortalFilePicker::openImportFolder() {
     requestFolder(tr("Import folder"), Action::ImportFolder);
 }
 
+void PortalFilePicker::openExportFolder() {
+    requestFolder(tr("Export photos to folder"), Action::ExportFolder);
+}
+
 void PortalFilePicker::requestFolder(const QString &title, Action action) {
     QVariantMap options;
     options.insert(QStringLiteral("modal"), true);
@@ -294,6 +298,8 @@ void PortalFilePicker::handleResponse(uint response, const QVariantMap &results)
         emit importDestinationSelected(QUrl(uris.first()));
     } else if (action == Action::Export) {
         emit exportSelected(QUrl(uris.first()));
+    } else if (action == Action::ExportFolder) {
+        emit exportFolderSelected(QUrl(uris.first()));
     } else if (action == Action::CatalogBackup) {
         emit catalogBackupDestinationSelected(QUrl(uris.first()));
     } else if (action == Action::CatalogRestore) {

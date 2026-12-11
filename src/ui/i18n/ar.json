@@ -276,5 +276,21 @@
   "The preset couldn't be saved.": "تعذّر حفظ الإعداد المسبق.",
   "The preset couldn't be deleted.": "تعذّر حذف الإعداد المسبق.",
   "The presets file can't be read. Fix or remove it to save presets.": "تعذّرت قراءة ملف الإعدادات المسبقة. أصلحه أو احذفه لحفظ الإعدادات المسبقة.",
-  "Export failed: the metadata couldn't be added. Export again without metadata.": "فشل التصدير: تعذّرت إضافة البيانات الوصفية. صدِّر مرة أخرى دون البيانات الوصفية."
+  "Export failed: the metadata couldn't be added. Export again without metadata.": "فشل التصدير: تعذّرت إضافة البيانات الوصفية. صدِّر مرة أخرى دون البيانات الوصفية.",
+  "Export photos (%1)": "تصدير الصور (%1)",
+  "Choose folder": "اختر مجلدًا",
+  "First file: %1. Taken names are numbered.": "الملف الأول: %1. تُرقَّم الأسماء المستخدمة.",
+  "The library shows no photos to export.": "لا تعرض المكتبة صورًا لتصديرها.",
+  "Export shown": "تصدير المعروضة",
+  "Export the photos the library shows": "تصدير الصور التي تعرضها المكتبة",
+  "Export photos to folder": "تصدير الصور إلى مجلد",
+  "Choose an existing writable folder for the export.": "اختر مجلدًا موجودًا قابلًا للكتابة للتصدير.",
+  "Photo Lab was busy or the library changed. Export the photos again.": "كان Photo Lab مشغولًا أو تغيّرت المكتبة. صدِّر الصور مرة أخرى.",
+  "Export cancelled. Photos exported (%1).": "أُلغي التصدير. الصور المُصدَّرة (%1).",
+  "Photos exported (%1).": "الصور المُصدَّرة (%1).",
+  "Skipped photos whose original is offline, changed, or unreadable (%1).": "تُخطّيت صور أصلها غير متصل أو متغيّر أو غير مقروء (%1).",
+  "Photos that couldn't be exported (%1).": "صور تعذّر تصديرها (%1).",
+  "Cancelling the export…": "جارٍ إلغاء التصدير…",
+  "Exporting photos (%1 of %2)…": "جارٍ تصدير الصور (%1 من %2)…",
+  "Cancel export": "إلغاء التصدير"
 }

@@ -22,7 +22,7 @@ Backend::Backend(QObject *parent, qsizetype thumbnailCacheKiB)
                                     m_catalog.queueSave();
                                 }}),
       m_import(m_library, m_catalog), m_originals(m_library, m_catalog, m_thumbnails),
-      m_edit(m_library, m_catalog, m_originals), m_metadata(m_library, m_catalog) {
+      m_edit(m_library, m_catalog, m_originals), m_metadata(m_library, m_catalog), m_batchExport(m_library, m_catalog) {
     m_catalog.setAlbumsProvider([this] { return m_collections.albumList(); });
     // No restore or backup while a slider is held or a sidecar write is still to be recorded.
     m_catalog.setTransferGate([this] { return m_edit.activeControl() < 0 && !m_metadata.writing(); });
@@ -69,6 +69,14 @@ Backend::Backend(QObject *parent, qsizetype thumbnailCacheKiB)
         m_collections.refreshStacks();
     });
     connect(&m_edit, &EditSession::changed, this, &Backend::changed);
+    connect(&m_batchExport, &BatchExport::progressChanged, this, &Backend::batchExportChanged);
+    connect(&m_batchExport, &BatchExport::photoExported, this, &Backend::changed);
+    // The result replaces the last status and import notes.
+    connect(&m_batchExport, &BatchExport::finished, this,
+            [this](int written, int skipped, int failed, bool cancelled) {
+        emit statusChanged(0);
+        emit batchExportFinished(written, skipped, failed, cancelled);
+    });
     connect(&m_edit, &EditSession::detailChanged, this, &Backend::detailChanged);
     connect(&m_edit, &EditSession::compareChanged, this, &Backend::compareChanged);
     connect(&m_edit, &EditSession::activeControlChanged, this, &Backend::catalogAvailabilityChanged);
@@ -268,6 +276,7 @@ void Backend::setPicker(FilePicker *picker) {
     connect(picker, &FilePicker::replacementPhotoSelected, &m_originals, &OfflineOriginals::replacementSelected);
     m_edit.setPicker(picker);
     connect(picker, &FilePicker::exportSelected, &m_edit, &EditSession::exportSelected);
+    connect(picker, &FilePicker::exportFolderSelected, this, &Backend::exportToFolder);
     connect(picker, &FilePicker::catalogBackupDestinationSelected, this, &Backend::createCatalogBackup);
     connect(picker, &FilePicker::catalogBackupSourceSelected, this, &Backend::catalogRestoreSelected);
     connect(picker, &FilePicker::failed, this, &Backend::pickerFailed);
@@ -401,6 +410,59 @@ void Backend::exportCurrent(bool includeMetadata, bool includeLocation, int qual
 
 QString Backend::exportNameExample(const QString &nameTemplate) const {
     return QFileInfo(m_edit.suggestedExport(nameTemplate).toLocalFile()).fileName();
+}
+
+QList<int> Backend::shownPhotoRows() const {
+    const auto &model = m_library.libraryModel();
+    QList<int> rows;
+    for (int row = 0; row < model.rowCount(); ++row) {
+        const int index = m_library.rowForPath(model.pathAt(row));
+        if (m_library.contains(index))
+            rows.append(index);
+    }
+    return rows;
+}
+
+QString Backend::batchExportNameExample(const QString &nameTemplate) const {
+    const QList<int> rows = shownPhotoRows();
+    if (rows.isEmpty() || !isValidNameTemplate(nameTemplate))
+        return {};
+    const Photo &photo = m_library.photo(rows.first());
+    QString capturedAt = photo.metadata.captureOverride;
+    if (capturedAt.isEmpty() && photo.source && photo.source->readOk)
+        capturedAt = photo.source->capturedAt;
+    return expandNameTemplate(nameTemplate,
+                              {QFileInfo(photo.path).completeBaseName(), capturedAt, photo.metadata.title}) +
+           ".jpg";
+}
+
+void Backend::chooseBatchExportFolder(bool includeMetadata, bool includeLocation, int quality, int longEdge,
+                                      const QString &nameTemplate) {
+    if (!m_picker || m_catalog.busy())
+        return;
+    const ExportOptions options{includeMetadata || includeLocation, includeLocation, quality, longEdge, nameTemplate};
+    m_batchRows = shownPhotoRows();
+    if (!options.isValid() || m_batchRows.isEmpty()) {
+        m_batchRows.clear();
+        emit statusChanged(5);
+        return;
+    }
+    m_batchOptions = options;
+    m_batchGeneration = m_library.generation();
+    m_picker->openExportFolder();
+}
+
+void Backend::exportToFolder(const QUrl &url) {
+    if (m_batchRows.isEmpty())
+        return;
+    const QList<int> rows = std::exchange(m_batchRows, {});
+    // The rows name photos of the library the choice was made in, and only while nothing else runs.
+    if (m_batchGeneration != m_library.generation() || m_catalog.busy()) {
+        emit statusChanged(16);
+        return;
+    }
+    if (!url.isLocalFile() || !m_batchExport.start(rows, url.toLocalFile(), m_batchOptions))
+        emit statusChanged(15);
 }
 
 void Backend::adjust(int control, int value) {
