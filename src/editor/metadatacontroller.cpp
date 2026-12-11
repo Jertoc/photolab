@@ -50,6 +50,23 @@ QString limited(QString text, int length) {
     }
     return text.trimmed();
 }
+
+// Removes what XML can't hold, so a sidecar could never carry the text: the noncharacters U+FFFE
+// and U+FFFF, and a surrogate that isn't half of a pair. Control characters are each field's own rule.
+QString withoutUnencodable(const QString &value) {
+    QString text;
+    text.reserve(value.size());
+    for (qsizetype i = 0; i < value.size(); ++i) {
+        const QChar c = value.at(i);
+        if (c.isHighSurrogate() && i + 1 < value.size() && value.at(i + 1).isLowSurrogate()) {
+            text.append(c);
+            text.append(value.at(++i));
+        } else if (!c.isSurrogate() && c.unicode() != 0xFFFE && c.unicode() != 0xFFFF) {
+            text.append(c);
+        }
+    }
+    return text;
+}
 } // namespace
 
 namespace metadata_controller_testing {
@@ -153,12 +170,14 @@ QVariantMap MetadataController::sourceLocation() const {
 
 std::optional<QString> MetadataController::cleanedValue(const QString &field, const QString &value) {
     if (field == "caption") {
-        QString text = value;
+        QString text = withoutUnencodable(value);
         text.replace("\r\n", "\n").replace('\r', '\n');
+        // Line breaks and tabs stay; other control characters are removed.
+        text.removeIf([](QChar c) { return c.category() == QChar::Other_Control && c != '\n' && c != '\t'; });
         return limited(text.trimmed(), MaxCaptionLength);
     }
     if (field == "title" || field == "creator" || field == "copyright") {
-        QString text = value;
+        QString text = withoutUnencodable(value);
         // One line: line breaks and other control characters become spaces.
         for (auto &c : text) {
             if (c.category() == QChar::Other_Control)
@@ -270,7 +289,7 @@ QString MetadataController::addKeyword(const QString &text, const QString &photo
     QStringList names;
     // A comma separates keywords, the Arabic comma (U+060C) too.
     static const QRegularExpression separator(QStringLiteral("[,\\x{060C}]"));
-    for (const auto &part : text.split(separator)) {
+    for (const auto &part : withoutUnencodable(text).split(separator)) {
         const QString name = keywordName(part);
         if (name.isEmpty())
             continue;

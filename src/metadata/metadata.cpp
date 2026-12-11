@@ -480,15 +480,21 @@ public:
     explicit RdfWalker(const QByteArray &bytes) : m_xml(bytes) {}
 
     // Outside rdf:RDF, what Exiv2 would drop is unsupported: a processing instruction other than
-    // xpacket, and any attribute on x:xmpmeta but x:xmptk and x:xaptk, or on rdf:RDF.
+    // xpacket, and any attribute on x:xmpmeta but x:xmptk and x:xaptk, or on rdf:RDF. Older Adobe
+    // apps and Photo Mechanic put <?adobe-xap-filters esc="CRLF"?> before the root; it only tells
+    // readers how line ends were escaped, so it is allowed there, and only there.
     // (Namespace declarations aren't attributes here.)
     RdfStatements walk() {
+        bool rootSeen = false;
         while (!m_xml.atEnd() && m_result.supported) {
             const auto token = m_xml.readNext();
             if (token == QXmlStreamReader::ProcessingInstruction) {
-                if (m_xml.processingInstructionTarget() != QLatin1String("xpacket"))
+                const auto target = m_xml.processingInstructionTarget();
+                if (target != QLatin1String("xpacket") &&
+                    (rootSeen || target != QLatin1String("adobe-xap-filters")))
                     unsupported();
             } else if (token == QXmlStreamReader::StartElement) {
+                rootSeen = true;
                 if (isRdf(QLatin1String("RDF"))) {
                     if (!m_xml.attributes().isEmpty())
                         unsupported();

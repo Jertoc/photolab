@@ -2570,6 +2570,42 @@ private slots:
         QCOMPARE(g.library.photo(0).metadata.title, QString("Harbour at dawn"));
     }
 
+    void textFieldsDropWhatASidecarCantHold() {
+        // C0 controls (but a tab and line breaks in the caption), U+FFFE and U+FFFF, and lone
+        // surrogates never reach the catalog, so a later sidecar write isn't refused for them.
+        const QString emoji = QString::fromUtf8("\xF0\x9F\x98\x80");
+        const QString loneHigh(QChar(0xD83D)), loneLow(QChar(0xDE00));
+        const QString dirty = QString("Boats") + QChar(0x01) + " at" + QChar(0xFFFE) + "\tdawn" + QChar(0xFFFF) +
+                              loneLow + "\r\nnext" + QChar(0x1B) + loneHigh + " line " + emoji + QChar(0x7F);
+        QCOMPARE(*MetadataController::cleanedValue("caption", dirty), "Boats at\tdawn\nnext line " + emoji);
+        for (const QString field : {"title", "creator", "copyright"})
+            QCOMPARE(*MetadataController::cleanedValue(field, dirty), "Boats  at dawn  next  line " + emoji);
+        QCOMPARE(*MetadataController::cleanedValue("caption", loneHigh + QChar(0xFFFF)), QString());
+
+        SidecarFixture f;
+        QVERIFY(f.start());
+        QVERIFY(f.importPaths({f.photo("IMG_0001.png")}));
+        const QString key = f.key("IMG_0001.png");
+        QCOMPARE(f.metadata.setField("caption", dirty, key), QString());
+        QCOMPARE(f.metadata.setField("title", dirty, key), QString());
+        QCOMPARE(f.metadata.setField("creator", QString("Ann") + QChar(0xFFFE) + loneLow, key), QString());
+        QCOMPARE(f.metadata.addKeyword(QString("Sea") + QChar(0xFFFF) + loneHigh + ", Qu" + loneLow + "ay", key),
+                 QString());
+        QCOMPARE(f.library.photo(0).metadata.keywords, (QStringList{"Quay", "Sea"}));
+        QVERIFY(f.settle());
+        QCOMPARE(f.stored(key).metadata->caption, "Boats at\tdawn\nnext line " + emoji);
+        QCOMPARE(f.stored(key).metadata->creator, QString("Ann"));
+
+        QCOMPARE(f.metadata.writeSidecar(key), QString());
+        QVERIFY(f.settle());
+        const auto read = readSidecar(f.shoot("IMG_0001.xmp"));
+        QVERIFY2(read.readOk, qPrintable(read.error));
+        QCOMPARE(read.caption, "Boats at\tdawn\nnext line " + emoji);
+        QCOMPARE(read.title, "Boats  at dawn  next  line " + emoji);
+        QCOMPARE(read.creator, QString("Ann"));
+        QCOMPARE(read.keywords, (QStringList{"Quay", "Sea"}));
+    }
+
     void sidecarConflictsWriteNothingUntilLoadedOrOverwritten() {
         SidecarFixture f;
         QVERIFY(f.start());
