@@ -43,6 +43,9 @@ ApplicationWindow {
     property int failedCopies: 0
     property bool copyCancelled: false
     property bool quitWhenCopyFinishes: false
+    property bool quitWhenExportFinishes: false
+    // The last export of shown photos: written, skipped, and failed, or written -1 for none.
+    property var batchResult: ({ written: -1, skipped: 0, failed: 0, cancelled: false })
     property string pickerError: ""
     property bool discardConfirmed: false
     property bool quitWhenSaved: false
@@ -67,7 +70,17 @@ ApplicationWindow {
             win.copiedPhotos = -1
             win.failedCopies = 0
             win.copyCancelled = false
+            win.batchResult = { written: -1, skipped: 0, failed: 0, cancelled: false }
             win.pickerError = ""
+        }
+        function onBatchExportFinished(written, skipped, failed, cancelled) {
+            win.batchResult = { written: written, skipped: skipped, failed: failed, cancelled: cancelled }
+        }
+        function onBatchExportChanged() {
+            if (win.quitWhenExportFinishes && !backend.batchExportActive) {
+                win.quitWhenExportFinishes = false
+                Qt.callLater(win.close)
+            }
         }
         function onImportDuplicatesSkipped(count) { win.skippedDuplicates = count }
         function onImportSidecarNotes(unreadable, differing) {
@@ -134,7 +147,8 @@ ApplicationWindow {
     }
 
     function importPhotos() { backend.openPicker() }
-    function exportPhoto() { exportDialog.start() }
+    function exportPhoto() { exportDialog.start(false) }
+    function exportShown() { exportDialog.start(true) }
     function rotatePhoto(clockwise) {
         win.original = false
         backend.rotate(clockwise)
@@ -155,6 +169,13 @@ ApplicationWindow {
     }
 
     onClosing: function(event) {
+        // Stops after the photo being written, then closes.
+        if (backend.batchExportActive) {
+            event.accepted = false
+            win.quitWhenExportFinishes = true
+            backend.cancelBatchExport()
+            return
+        }
         if (backend.copyImportActive) {
             event.accepted = false
             win.quitWhenCopyFinishes = true
@@ -193,6 +214,7 @@ ApplicationWindow {
         onToggleLibrary: win.toggleLibrary()
         onImportPhotos: win.importPhotos()
         onExportPhoto: win.exportPhoto()
+        onExportShown: win.exportShown()
         onToggleOriginal: win.original = !win.original
         onRotatePhoto: function(clockwise) { win.rotatePhoto(clockwise) }
         onStartCrop: win.startCrop()
@@ -224,6 +246,7 @@ ApplicationWindow {
                 onToggleLibrary: win.toggleLibrary()
                 onImportPhotos: win.importPhotos()
                 onExportPhoto: win.exportPhoto()
+                onExportShown: win.exportShown()
                 onShowShortcuts: help.open()
             }
 
@@ -315,6 +338,7 @@ ApplicationWindow {
                 copiedPhotos: win.copiedPhotos
                 failedCopies: win.failedCopies
                 copyCancelled: win.copyCancelled
+                batchResult: win.batchResult
                 savingBeforeQuit: win.quitWhenSaved
                 pickerError: win.pickerError
             }

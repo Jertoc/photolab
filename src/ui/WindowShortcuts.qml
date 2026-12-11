@@ -20,6 +20,7 @@ Item {
     signal toggleLibrary()
     signal importPhotos()
     signal exportPhoto()
+    signal exportShown()
     signal toggleOriginal()
     signal rotatePhoto(bool clockwise)
     signal startCrop()
@@ -32,6 +33,7 @@ Item {
     Shortcut { sequence: "Ctrl+L"; enabled: shortcuts.canSwitchView && !shortcuts.dialogOpen; onActivated: shortcuts.toggleLibrary() }
     Shortcut { sequence: "Ctrl+O"; enabled: shortcuts.canImport; onActivated: shortcuts.importPhotos() }
     Shortcut { sequence: "Ctrl+S"; enabled: shortcuts.canEdit && !backend.busy && !shortcuts.cropping; onActivated: shortcuts.exportPhoto() }
+    Shortcut { sequence: "Ctrl+Shift+S"; enabled: shortcuts.showLibrary && !backend.busy && !shortcuts.dialogOpen; onActivated: shortcuts.exportShown() }
     Shortcut { sequence: "Space"; autoRepeat: false; enabled: shortcuts.canEdit && !shortcuts.cropping && !shortcuts.dialogOpen && !shortcuts.editingSearch; onActivated: shortcuts.toggleOriginal() }
     Shortcut { sequence: "Ctrl+Z"; enabled: shortcuts.canEdit && backend.canUndo && !shortcuts.cropping; onActivated: backend.undo() }
     Shortcut { sequence: "Ctrl+Shift+Z"; enabled: shortcuts.canEdit && backend.canRedo && !shortcuts.cropping; onActivated: backend.redo() }

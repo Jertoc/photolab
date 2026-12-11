@@ -27,6 +27,7 @@ AppDialog {
                 [qsTr("Rate in the library"), "0–5"],
                 [qsTr("Pick, reject, or clear flag in the library"), "P / X / U"],
                 [qsTr("Import photos"), "Ctrl+O"], [qsTr("Export photo"), "Ctrl+S"],
+                [qsTr("Export the photos the library shows"), "Ctrl+Shift+S"],
                 [qsTr("Compare with original"), "Space"], [qsTr("Undo"), "Ctrl+Z"],
                 [qsTr("Redo"), "Ctrl+Shift+Z"], [qsTr("Crop"), "C"],
                 [qsTr("Apply crop"), "Enter"], [qsTr("Cancel crop"), "Esc"],

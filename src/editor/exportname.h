@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QSet>
 #include <QString>
 
 // Export filename templates: text with the tokens {name}, {date}, {time}, {title}, and {counter}.
@@ -30,6 +31,7 @@ QString expandNameTemplate(const QString &nameTemplate, const ExportNameFields &
 // A path in folder named by nameTemplate with suffix (such as "jpg") that no file or symlink holds
 // yet. With {counter}, the first free counter from 1; without it, the name itself, else "-2", "-3",
 // and so on. Empty when the template isn't valid or nothing is free within 9999 tries. The file may
-// still appear before it is written, so writers keep refusing to replace one.
+// still appear before it is written, so writers keep refusing to replace one. A path whose
+// importPathKey is in reservedPathKeys (such as a missing original's) is taken too.
 QString availableExportPath(const QString &folder, const QString &nameTemplate, const ExportNameFields &fields,
-                            const QString &suffix);
+                            const QString &suffix, const QSet<QString> &reservedPathKeys = {});
