@@ -37,8 +37,12 @@ public:
     int replacementRequests = 0;
     void openImportDestination() override { ++destinationRequests; }
     int destinationRequests = 0;
-    void exportPhoto(const QUrl &) override { ++exportRequests; }
+    void exportPhoto(const QUrl &suggestion) override {
+        ++exportRequests;
+        lastExportSuggestion = suggestion;
+    }
     int exportRequests = 0;
+    QUrl lastExportSuggestion;
     void saveCatalogBackup(const QUrl &) override {}
     void openCatalogBackup() override {}
 };

@@ -46,7 +46,9 @@ public:
     static QStringList controlLabels();
     static int controlMinimum(int control);
     static int controlMaximum(int control);
-    QUrl suggestedExport() const;
+    // A free path beside the selected photo, named by nameTemplate with a .jpg suffix; empty when the
+    // template is invalid or no photo is selected.
+    QUrl suggestedExport(const QString &nameTemplate) const;
 
     QImage detailImage() const { return m_detailImage; }
     bool detailReady() const { return !m_detailImage.isNull(); }

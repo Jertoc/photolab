@@ -13,7 +13,8 @@
 #include <optional>
 
 namespace {
-constexpr int fileVersion = 1;
+// Version 2 added nameTemplate; version 1 files read with the default template.
+constexpr int fileVersion = 2;
 // Far more than anyone keeps; a larger file isn't a presets file.
 constexpr qint64 maximumFileBytes = 1024 * 1024;
 
@@ -22,7 +23,7 @@ QString nameKey(const QString &name) {
 }
 
 // The options a preset stores, or nullopt when a field is missing, of the wrong type, or out of range.
-std::optional<ExportOptions> readOptions(const QJsonObject &object) {
+std::optional<ExportOptions> readOptions(const QJsonObject &object, int version) {
     const auto flag = object.value("includeMetadata"), location = object.value("includeLocation");
     const auto quality = object.value("quality"), longEdge = object.value("longEdge");
     if (!flag.isBool() || !location.isBool() || !quality.isDouble() || !longEdge.isDouble())
@@ -36,6 +37,12 @@ std::optional<ExportOptions> readOptions(const QJsonObject &object) {
     options.includeMetadata = flag.toBool() || options.includeLocation;
     options.quality = q >= 0 && q <= 1000 ? int(q) : -1;
     options.longEdge = e >= 0 && e <= 1e6 ? int(e) : -1;
+    if (version >= 2) {
+        const auto nameTemplate = object.value("nameTemplate");
+        if (!nameTemplate.isString())
+            return std::nullopt;
+        options.nameTemplate = nameTemplate.toString();
+    }
     if (!options.isValid())
         return std::nullopt;
     return options;
@@ -58,8 +65,10 @@ bool isValidPresetName(const QString &name) {
     // and paragraph separators, and bidirectional overrides would break or disguise the name in a menu.
     for (qsizetype i = 0; i < trimmed.size(); ++i) {
         char32_t c = trimmed[i].unicode();
-        if (QChar::isHighSurrogate(c) && i + 1 < trimmed.size() && trimmed[i + 1].isLowSurrogate())
-            c = QChar::surrogateToUcs4(trimmed[i], trimmed[++i]);
+        if (QChar::isHighSurrogate(c) && i + 1 < trimmed.size() && trimmed[i + 1].isLowSurrogate()) {
+            c = QChar::surrogateToUcs4(trimmed[i], trimmed[i + 1]);
+            ++i;
+        }
         const auto category = QChar::category(c);
         if (category == QChar::Other_Control || category == QChar::Other_Surrogate ||
             category == QChar::Separator_Line || category == QChar::Separator_Paragraph ||
@@ -91,8 +100,9 @@ ExportPresets loadExportPresets(const QString &path) {
     QJsonParseError parse;
     const auto document = QJsonDocument::fromJson(file.read(maximumFileBytes + 1), &parse);
     const auto root = document.object();
-    if (parse.error != QJsonParseError::NoError || !document.isObject() ||
-        root.value("version").toInt(-1) != fileVersion || !root.value("presets").isArray()) {
+    const int version = root.value("version").toInt(-1);
+    if (parse.error != QJsonParseError::NoError || !document.isObject() || version < 1 || version > fileVersion ||
+        !root.value("presets").isArray()) {
         result.error = invalid(path);
         return result;
     }
@@ -100,7 +110,7 @@ ExportPresets loadExportPresets(const QString &path) {
     for (const auto &value : root.value("presets").toArray()) {
         const auto object = value.toObject();
         const QString name = object.value("name").toString();
-        const auto options = readOptions(object);
+        const auto options = readOptions(object, version);
         if (!value.isObject() || !isValidPresetName(name) || !options || names.contains(nameKey(name))) {
             result.presets.clear();
             result.error = invalid(path);
@@ -123,7 +133,8 @@ QString saveExportPresets(const QString &path, const QList<ExportPreset> &preset
                                  {"includeMetadata", preset.options.includeMetadata || preset.options.includeLocation},
                                  {"includeLocation", preset.options.includeLocation},
                                  {"quality", preset.options.quality},
-                                 {"longEdge", preset.options.longEdge}});
+                                 {"longEdge", preset.options.longEdge},
+                                 {"nameTemplate", preset.options.nameTemplate}});
     }
     if (!QDir().mkpath(QFileInfo(path).absolutePath()))
         return QStringLiteral("The folder for export presets could not be created.");
