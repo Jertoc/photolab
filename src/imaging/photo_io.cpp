@@ -183,7 +183,18 @@ int pngExifOrientation(const QString &path) {
     return 1;
 }
 
-QImage readPhoto(const QString &path, bool applyPngExifOrientation, bool highBitDepth) {
+QColorSpace exportColorSpace(ExportProfile profile) {
+    static const QColorSpace spaces[] = {QColorSpace(QColorSpace::SRgb), QColorSpace(QColorSpace::DisplayP3),
+                                         QColorSpace(QColorSpace::AdobeRgb)};
+    const int index = int(profile);
+    return index >= 0 && index <= maximumExportProfile ? spaces[index] : QColorSpace();
+}
+
+QImage readPhoto(const QString &path, bool applyPngExifOrientation, bool highBitDepth, ExportProfile working) {
+    const QColorSpace target = exportColorSpace(working);
+    if (!target.isValid())
+        return {};
+    const bool wide = working != ExportProfile::SRgb;
     // Qt's default 256 MiB decode limit rejects photos above about 64 MP as RGB32. Allow up to 4 GiB,
     // about 1,000 MP, so large sensor and stitched photos open. Set once; the limit is process-wide.
     static const bool limitSet = (QImageReader::setAllocationLimit(4096), true);
@@ -207,9 +218,10 @@ QImage readPhoto(const QString &path, bool applyPngExifOrientation, bool highBit
         image = readAvif(path, highBitDepth);
     } else if (image.isNull()) {
         LibRaw raw;
-        raw.imgdata.params.output_color = 1;
+        // sRGB, or Adobe RGB for a wider export, where a 16-bit decode keeps the conversion's precision.
+        raw.imgdata.params.output_color = wide ? 2 : 1;
         // At 16 bits the same gamma curve is applied, so the two depths agree to within a level.
-        raw.imgdata.params.output_bps = highBitDepth ? 16 : 8;
+        raw.imgdata.params.output_bps = highBitDepth || wide ? 16 : 8;
         raw.imgdata.params.no_auto_bright = 1;
         raw.imgdata.params.use_camera_wb = 1;
         if (raw.open_file(QFile::encodeName(path).constData()) != LIBRAW_SUCCESS ||
@@ -236,11 +248,15 @@ QImage readPhoto(const QString &path, bool applyPngExifOrientation, bool highBit
                     row[x] = qRgba64(in[0], in[1], in[2], 65535);
             }
         }
+        // The sRGB decode is treated as sRGB though LibRaw's curve is its own, so the Adobe RGB decode
+        // is treated as having the same curve: a neutral tone then converts to the same value.
+        if (wide)
+            image.setColorSpace(QColorSpace(QColorSpace::Primaries::AdobeRgb, QColorSpace::TransferFunction::SRgb));
     }
-    if (image.colorSpace().isValid())
-        image.convertToColorSpace(QColorSpace::SRgb);
-    else
+    if (!image.colorSpace().isValid())
         image.setColorSpace(QColorSpace::SRgb);
+    if (image.colorSpace() != target)
+        image.convertToColorSpace(target);
     return image;
 }
 
@@ -284,12 +300,12 @@ QImage withoutText(const QImage &image) {
 // from the source never reaches an export; every export in a profile carries the same profile. An
 // unlabelled image is taken as sRGB.
 QImage withQtProfile(QImage image, ExportProfile profile) {
-    static const QColorSpace spaces[] = {QColorSpace(QColorSpace::SRgb), QColorSpace(QColorSpace::DisplayP3),
-                                         QColorSpace(QColorSpace::AdobeRgb)};
-    static const QByteArray profiles[] = {spaces[0].iccProfile(), spaces[1].iccProfile(), spaces[2].iccProfile()};
-    const QColorSpace &target = spaces[int(profile)];
+    static const QByteArray profiles[] = {exportColorSpace(ExportProfile::SRgb).iccProfile(),
+                                          exportColorSpace(ExportProfile::DisplayP3).iccProfile(),
+                                          exportColorSpace(ExportProfile::AdobeRgb).iccProfile()};
+    const QColorSpace target = exportColorSpace(profile);
     if (!image.colorSpace().isValid())
-        image.setColorSpace(spaces[0]);
+        image.setColorSpace(exportColorSpace(ExportProfile::SRgb));
     if (image.colorSpace() != target)
         image.convertToColorSpace(target);
     // Already Qt's profile, as after developPhoto for sRGB: relabelling would copy the pixels for nothing.
@@ -469,11 +485,17 @@ bool encodePhoto(const QImage &source, QIODevice &device, const QString &suffix,
     QImage image = withoutText(source);
     if (deep && !isHighBitDepth(image))
         image = image.convertToFormat(image.hasAlphaChannel() ? QImage::Format_RGBA64 : QImage::Format_RGBX64);
-    image = withQtProfile(image, ExportProfile::SRgb);
+    // An image developed in the export's profile (issue #12) stays in it, keeping colors outside sRGB;
+    // any other goes through sRGB, as before.
+    const bool working = profile != ExportProfile::SRgb && image.colorSpace().isValid() &&
+                         image.colorSpace() == exportColorSpace(profile);
+    if (!working)
+        image = withQtProfile(image, ExportProfile::SRgb);
     if (image.isNull())
         return false;
     // JPEG and TIFF have no alpha: flattened onto white in sRGB, as the preview shows it, before any
-    // conversion, so every profile holds the same flattened colors. PNG, AVIF, and JPEG XL keep alpha.
+    // conversion, so every profile holds the same flattened colors; an image developed in the export's
+    // profile is flattened in it. PNG, AVIF, and JPEG XL keep alpha.
     const bool tiff = suffix == "tif" || suffix == "tiff";
     if (suffix != "png" && !encoderMetadata)
         image = image.hasAlphaChannel() ? flattenOntoWhite(image, deep)
