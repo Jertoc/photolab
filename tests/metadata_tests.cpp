@@ -792,15 +792,16 @@ private slots:
 
     void readsAndMergesRealisticSidecars() {
         // Lightroom (masks, a Look, history), darktable (history attributes), digiKam (regions),
-        // Capture One or Bridge (several descriptions), and Exiv2's encoding all read and merge, and so
-        // does Photo Lab's own output of each.
+        // Capture One or Bridge (several descriptions), Photo Mechanic (an older Adobe toolkit with
+        // adobe-xap-filters), and Exiv2's encoding all read and merge, and so does Photo Lab's own
+        // output of each.
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
         SidecarFields fields;
         fields.title = "Photo Lab";
         fields.keywords = {"Quay", "Sea"};
         const auto sidecars = realisticSidecars();
-        QCOMPARE(sidecars.size(), 5);
+        QCOMPARE(sidecars.size(), 6);
         for (int i = 0; i < sidecars.size(); ++i) {
             const QString path = dir.filePath(QString("real-%1.xmp").arg(i));
             QFile file(path);
@@ -810,6 +811,8 @@ private slots:
             const auto read = readSidecar(path);
             QVERIFY2(read.readOk, qPrintable(QString::number(i) + ": " + read.error));
             QVERIFY2(read.keywords.contains("Sea"), qPrintable(QString::number(i)));
+            if (sidecars[i].contains("adobe-xap-filters"))
+                QCOMPARE(read.caption, QString("Boats at dusk"));
             const auto merged = mergeSidecar(sidecars[i], fields);
             QVERIFY2(merged.ok, qPrintable(QString::number(i) + ": " + merged.error));
             QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Truncate));

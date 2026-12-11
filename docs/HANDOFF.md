@@ -144,6 +144,12 @@ Follow-ups from the sixth review:
 - A creator written as "A ; B" is normalized to "A; B" on write.
 - darktable's `2023:05:01 12:00:00` date format in `exif:DateTimeOriginal` isn't read on import.
 
+The seventh review, of head `5bb2d6f`, was Ready, and PR #111 merged as `fcfdf07`. Two of its nits are fixed on `fix/9-sidecar-followups`, so they are no longer follow-ups:
+- The legacy `<?adobe-xap-filters esc="CRLF"?>` instruction of older Adobe toolkits and Photo Mechanic is allowed before the root, as `xpacket` is, and still refused after it. A Photo Mechanic sample (with `xpacket`, an "XMP toolkit 2.9.1" `x:xmptk`, an `iX` namespace, and uuid subjects) joins the realistic fixtures and reads and merges.
+- The text-field cleaners remove U+FFFE, U+FFFF, and lone surrogates from every field and keyword, and the caption drops control characters other than tab and line breaks, so a sidecar write is never refused with "can't keep safely" for them.
+
+Remaining from that review: `x:xapmeta` roots are refused as malformed (safe; predates 7a).
+
 **Next:** slice 7b, embedding metadata on export ("Include metadata" on by default, Orientation 1, GPS only with "Include location"), after 7a merges.
 
 ## December 10, 2026 review fixes
