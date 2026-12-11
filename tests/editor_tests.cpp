@@ -34,6 +34,8 @@
 #include <memory>
 #include <algorithm>
 #include <sys/stat.h>
+#include <fcntl.h>
+#include <unistd.h>
 #include "editor/backend.h"
 #include "editor/catalogsession.h"
 #include "editor/collections.h"
@@ -2683,6 +2685,68 @@ private slots:
         QVERIFY(stagedLeftovers(f.shoot()).isEmpty());
         QCOMPARE(f.library.photo(0).metadata.title, QString("Fourth"));
         QVERIFY(f.settle());
+    }
+
+    void sidecarReplacesKeepOwnershipAndClearStaleStages() {
+        SidecarFixture f;
+        QVERIFY(f.start());
+        const QString path = f.photo("IMG_0001.png");
+        const QString sidecar = f.shoot("IMG_0001.xmp");
+        QVERIFY(SidecarFixture::writeBytes(sidecar, foreignSidecar("Harbour")));
+        QVERIFY(f.importPaths({path}));
+        const QString key = f.key("IMG_0001.png");
+
+        // Stage files: one an earlier write left two hours ago, which goes; a fresh one (another
+        // Photo Lab may still be writing it), a near-miss name, and a symlink named like a stage,
+        // which stay.
+        const auto stage = [&](const QString &name, qint64 secondsAgo) {
+            const QString file = f.shoot(name);
+            if (!SidecarFixture::writeBytes(file, "partial"))
+                return false;
+            const struct timespec times[2] = {{QDateTime::currentSecsSinceEpoch() - secondsAgo, 0},
+                                              {QDateTime::currentSecsSinceEpoch() - secondsAgo, 0}};
+            return ::utimensat(AT_FDCWD, QFile::encodeName(file).constData(), times, AT_SYMLINK_NOFOLLOW) == 0;
+        };
+        QVERIFY(stage(".photolab-sidecar-Ab12Cd", 7200));
+        QVERIFY(stage(".photolab-sidecar-Fresh1", 60));
+        QVERIFY(stage(".photolab-sidecar-TooLong1", 7200));
+        QVERIFY(QFile::link(f.shoot("IMG_0001.png"), f.shoot(".photolab-sidecar-Link12")));
+
+        // The sidecar's group, or as root its owner too, differs from what a new file gets.
+        struct stat before {};
+        QCOMPARE(::lstat(QFile::encodeName(sidecar).constData(), &before), 0);
+        std::optional<std::pair<uid_t, gid_t>> wanted;
+        if (::geteuid() == 0) {
+            wanted = std::pair(uid_t(65534), gid_t(65534));
+        } else {
+            gid_t groups[64];
+            const int count = ::getgroups(64, groups);
+            for (int i = 0; i < count; ++i) {
+                if (groups[i] != ::getegid()) {
+                    wanted = std::pair(before.st_uid, groups[i]);
+                    break;
+                }
+            }
+        }
+        if (wanted)
+            QCOMPARE(::chown(QFile::encodeName(sidecar).constData(), wanted->first, wanted->second), 0);
+
+        QCOMPARE(f.metadata.setField("title", "Mine", key), QString());
+        QCOMPARE(finishSidecarWrite(f.metadata, key), QString());
+        QCOMPARE(readSidecar(sidecar).title, QString("Mine"));
+        struct stat after {};
+        QCOMPARE(::lstat(QFile::encodeName(sidecar).constData(), &after), 0);
+        if (wanted) {
+            QCOMPARE(after.st_uid, wanted->first);
+            QCOMPARE(after.st_gid, wanted->second);
+        }
+        QVERIFY(!QFileInfo::exists(f.shoot(".photolab-sidecar-Ab12Cd")));
+        QVERIFY(QFileInfo::exists(f.shoot(".photolab-sidecar-Fresh1")));
+        QVERIFY(QFileInfo::exists(f.shoot(".photolab-sidecar-TooLong1")));
+        QVERIFY(QFileInfo(f.shoot(".photolab-sidecar-Link12")).isSymLink());
+        QVERIFY(QFileInfo::exists(path));
+        if (!wanted)
+            QSKIP("Ownership unchecked: not root and in no secondary group.");
     }
 
     void sidecarWritesRunOnAWorker() {

@@ -1148,7 +1148,31 @@ struct MergePlan {
     QStringList creatorNames;
     // The capture time written to both date properties, or empty when they were left alone.
     QString capturedAt;
+    // The keywords dc:subject reads as afterwards (see keywordsToWrite).
+    QStringList keywords;
 };
+
+// The keywords the file should hold for the catalog's: each in the catalog's spelling and, when the
+// file already holds that spelling, followed by the file's other spellings of it (another app's case
+// or Unicode variants, which Photo Lab counts as the same keyword). So writing a photo whose keywords
+// didn't change keeps "Sea" and "sea" both, while a keyword renamed in Photo Lab replaces every
+// spelling.
+QStringList keywordsToWrite(const QStringList &file, const QStringList &catalog) {
+    QStringList result;
+    for (const auto &keyword : catalog) {
+        if (result.contains(keyword))
+            continue;
+        result.append(keyword);
+        if (!file.contains(keyword))
+            continue;
+        const QString fold = keywordFold(keyword);
+        for (const auto &variant : file) {
+            if (!result.contains(variant) && keywordFold(variant) == fold)
+                result.append(variant);
+        }
+    }
+    return result;
+}
 
 // The reader joins dc:creator with "; ", so a joined value splits back into its names.
 QStringList creatorNames(const QString &creator) {
@@ -1206,12 +1230,13 @@ MergePlan mergeFields(Exiv2::XmpData &xmp, const SidecarFields &fields) {
         setArray(xmp, "Xmp.dc.creator", Exiv2::xmpSeq, plan.creatorNames);
         planArray(plan, expandedName(dcNamespace, "creator"), Exiv2::xmpSeq, plan.creatorNames);
     }
+    plan.keywords = keywordsToWrite(current.keywords, fields.keywords);
     const QSet<QString> currentKeywords(current.keywords.cbegin(), current.keywords.cend());
-    const QSet<QString> newKeywords(fields.keywords.cbegin(), fields.keywords.cend());
-    if (currentKeywords != newKeywords || current.keywords.size() != fields.keywords.size()) {
+    const QSet<QString> newKeywords(plan.keywords.cbegin(), plan.keywords.cend());
+    if (currentKeywords != newKeywords || current.keywords.size() != plan.keywords.size()) {
         // Items the reader drops (too long, or holding a control character) were never the
         // catalog's to remove, so they are kept after the catalog's keywords.
-        QStringList items = fields.keywords;
+        QStringList items = plan.keywords;
         attempt([&] {
             for (const auto &item : xmpItems(xmp, "Xmp.dc.subject")) {
                 if (!isKeyword(item.trimmed().normalized(QString::NormalizationForm_C)))
@@ -1289,8 +1314,8 @@ bool readsBackAs(const Exiv2::XmpData &back, const SidecarFields &fields, const 
     if (read.creator != fields.creator && read.creator != plan.creatorNames.join(QStringLiteral("; ")))
         return false;
     const QSet<QString> readKeywords(read.keywords.cbegin(), read.keywords.cend());
-    const QSet<QString> keywords(fields.keywords.cbegin(), fields.keywords.cend());
-    if (readKeywords != keywords || read.keywords.size() != fields.keywords.size())
+    const QSet<QString> keywords(plan.keywords.cbegin(), plan.keywords.cend());
+    if (readKeywords != keywords || read.keywords.size() != plan.keywords.size())
         return false;
     if (!plan.capturedAt.isEmpty()) {
         for (const char *key : {"Xmp.exif.DateTimeOriginal", "Xmp.photoshop.DateCreated"}) {
