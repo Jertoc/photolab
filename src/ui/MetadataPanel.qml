@@ -65,6 +65,11 @@ ColumnLayout {
     Connections {
         target: backend
         function onCatalogRestored() { info.discardTypedText() }
+        // A write runs on a worker; its result is shown only for the photo it was for.
+        function onSidecarWriteFinished(photo, result) {
+            if (photo === info.photo)
+                info.sidecarMessage = info.sidecarText(result)
+        }
     }
     function discardTypedText() {
         hideLocation()
@@ -110,19 +115,19 @@ ColumnLayout {
         for (const field of fields)
             commit(field)
         const result = overwrite ? backend.overwriteSidecar(info.photo) : backend.writeSidecar(info.photo)
-        sidecarMessage = sidecarText(result)
+        sidecarMessage = result === "started" ? "" : sidecarText(result)
     }
     function loadSidecar() {
         const result = backend.loadSidecar(info.photo)
         sidecarMessage = result === "none" ? qsTr("Not loaded: there is no sidecar.")
             : result === "unreadable" ? qsTr("Not loaded: the sidecar can't be read.")
-            : result === "readOnly" ? qsTr("Not loaded: the catalog can't be changed right now.")
+            : result === "readOnly" || result === "busy" ? qsTr("Not loaded: the catalog can't be changed right now.")
             : sidecarText(result)
     }
     function sidecarText(result) {
         switch (result) {
         case "": case "conflict": return ""
-        case "readOnly": return qsTr("Not written: the catalog can't be changed right now.")
+        case "readOnly": case "busy": return qsTr("Not written: the catalog can't be changed right now.")
         case "missing": return qsTr("Not written: the photo is no longer in the library.")
         case "offline": return qsTr("Not written: the original isn't at its saved location.")
         case "symlink": return qsTr("Not written: the sidecar is a symbolic link.")
@@ -320,7 +325,7 @@ ColumnLayout {
                 ActionButton {
                     objectName: "loadSidecar"
                     visible: !conflictBanner.confirming
-                    enabled: info.canEdit
+                    enabled: info.canEdit && !backend.sidecarWriting
                     text: qsTr("Load from sidecar")
                     Accessible.name: text
                     onClicked: info.loadSidecar()
@@ -328,7 +333,7 @@ ColumnLayout {
                 ActionButton {
                     objectName: "overwriteSidecar"
                     visible: !conflictBanner.confirming
-                    enabled: info.canEdit
+                    enabled: info.canEdit && !backend.sidecarWriting
                     text: qsTr("Overwrite sidecar")
                     Accessible.name: text
                     onClicked: {
@@ -340,7 +345,7 @@ ColumnLayout {
                     id: confirmOverwrite
                     objectName: "confirmOverwriteSidecar"
                     visible: conflictBanner.confirming
-                    enabled: info.canEdit
+                    enabled: info.canEdit && !backend.sidecarWriting
                     highlighted: true
                     text: qsTr("Overwrite")
                     Accessible.name: qsTr("Confirm overwriting the sidecar")
@@ -408,7 +413,7 @@ ColumnLayout {
     ActionButton {
         objectName: "writeSidecar"
         Layout.topMargin: info.compact ? 4 : 8
-        enabled: info.canEdit && info.metadata.sidecar !== "conflict"
+        enabled: info.canEdit && info.metadata.sidecar !== "conflict" && !backend.sidecarWriting
         text: qsTr("Write metadata to sidecar")
         Accessible.name: text
         Accessible.description: qsTr("Writes the title, caption, creator, copyright, capture time, and keywords to an XMP file beside the original")

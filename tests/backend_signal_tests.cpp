@@ -15,6 +15,7 @@
 #include <QQuickStyle>
 #include <QScopeGuard>
 #include <QSignalSpy>
+#include <QUuid>
 #include <QTemporaryDir>
 #include <QtTest>
 #include <memory>
@@ -75,6 +76,9 @@ public slots:
 
 private:
     static QString describe(const QVariant &value) {
+        // A photo ID is new in every run.
+        if (value.metaType() == QMetaType::fromType<QString>() && !QUuid::fromString(value.toString()).isNull())
+            return QStringLiteral("<id>");
         if (value.metaType() == QMetaType::fromType<QString>())
             return QFileInfo(value.toString()).fileName();
         if (value.metaType() == QMetaType::fromType<QUrl>())
@@ -109,7 +113,8 @@ private slots:
                                    "catalogAvailabilityChanged", "importDuplicatesSkipped", "importSidecarNotes",
                                    "importDestinationSelected", "importFolderScanned", "copyImportChanged",
                                    "copyImportFinished", "importSelectionReady", "catalogRestoreSelected",
-                                   "catalogRestored", "statusChanged", "pickerFailed", "metadataChanged"};
+                                   "catalogRestored", "statusChanged", "pickerFailed", "metadataChanged",
+                                   "sidecarWriteFinished", "sidecarWritingChanged"};
         QCOMPARE(recorder.signalNames(), expected);
     }
 
@@ -435,10 +440,10 @@ private slots:
 
         // Writing the sidecar emits metadataChanged and saves the new stamp; a conflict emits it without
         // a save; loading the sidecar emits it and saves.
-        QCOMPARE(backend.writeSidecar(), QString());
+        QCOMPARE(photolab_test::finishSidecarWrite(backend), QString());
         QVERIFY(step("sidecar-write", always));
         QVERIFY(photolab_test::write(dir.filePath("navy.xmp"), QString(minimal).arg("Star").toUtf8()));
-        QCOMPARE(backend.writeSidecar(), QString("conflict"));
+        QCOMPARE(photolab_test::finishSidecarWrite(backend), QString("conflict"));
         QVERIFY(step("sidecar-conflict", always));
         QCOMPARE(backend.loadSidecar(), QString());
         QVERIFY(step("sidecar-load", always));
