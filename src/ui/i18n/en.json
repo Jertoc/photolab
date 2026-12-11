@@ -270,7 +270,7 @@
   "Preset saved.": "Preset saved.",
   "Preset deleted.": "Preset deleted.",
   "Name the preset with 1 to 64 characters.": "Name the preset with 1 to 64 characters.",
-  "Choose a quality from 1 to 100 and a longest side up to 65535 pixels.": "Choose a quality from 1 to 100 and a longest side up to 65535 pixels.",
+  "Choose a quality from 1 to 100, a longest side up to 65535 pixels, and a watermark on one line.": "Choose a quality from 1 to 100, a longest side up to 65535 pixels, and a watermark on one line.",
   "The presets file can't be read, so it was left unchanged.": "The presets file can't be read, so it was left unchanged.",
   "That preset no longer exists.": "That preset no longer exists.",
   "The preset couldn't be saved.": "The preset couldn't be saved.",
@@ -298,5 +298,18 @@
   "Low": "Low",
   "Standard": "Standard",
   "High": "High",
-  "Crisps detail at the size written, after any resizing": "Crisps detail at the size written, after any resizing"
+  "Crisps detail at the size written, after any resizing": "Crisps detail at the size written, after any resizing",
+  "Watermark": "Watermark",
+  "No watermark": "No watermark",
+  "Text drawn on the export in white with a soft shadow": "Text drawn on the export in white with a soft shadow",
+  "Watermark position": "Watermark position",
+  "Bottom right": "Bottom right",
+  "Bottom left": "Bottom left",
+  "Top right": "Top right",
+  "Top left": "Top left",
+  "Center": "Center",
+  "Size %": "Size %",
+  "Watermark size, percent of the shorter side": "Watermark size, percent of the shorter side",
+  "Opacity %": "Opacity %",
+  "Watermark opacity, percent": "Watermark opacity, percent"
 }

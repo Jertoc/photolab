@@ -519,6 +519,14 @@ struct EditFixture : OriginalsFixture {
 };
 } // namespace
 
+// Export options that only choose what is embedded.
+ExportOptions embedding(bool metadata, bool location) {
+    ExportOptions options;
+    options.includeMetadata = metadata;
+    options.includeLocation = location;
+    return options;
+}
+
 class EditorTests : public QObject {
     Q_OBJECT
 
@@ -656,6 +664,94 @@ private slots:
         }
         const QImage batchSoft(dir.filePath("soft/001.jpg")), batchSharp(dir.filePath("sharp/001.jpg"));
         QVERIFY(qBlue(batchSharp.pixel(9, 5)) > qBlue(batchSoft.pixel(9, 5)) + 10);
+    }
+
+    void watermarksExportsAfterSharpening() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QImage rendered(240, 160, QImage::Format_RGB32);
+        for (int y = 0; y < 160; ++y)
+            for (int x = 0; x < 240; ++x)
+                rendered.setPixel(x, y, (x / 10 + y / 10) % 2 ? qRgb(200, 180, 60) : qRgb(40, 70, 150));
+        rendered.setColorSpace(QColorSpace::SRgb);
+        // Resized, sharpened, then watermarked: exactly what a lossless file holds, so the text itself
+        // is never sharpened.
+        ExportOptions options;
+        options.longEdge = 200;
+        options.sharpening = int(OutputSharpening::High);
+        options.watermark = {"© Ann Example", Watermark::BottomLeft, 8, 80};
+        QCOMPARE(writeExport(rendered, dir.filePath("marked.png"), false, std::nullopt, options),
+                 ExportResult::Written);
+        const QImage expected = applyWatermark(
+            sharpenForOutput(fitLongEdge(rendered, 200), OutputSharpening::High), options.watermark);
+        const QImage written = QImage(dir.filePath("marked.png")).convertToFormat(QImage::Format_RGB32);
+        QCOMPARE(written.size(), expected.size());
+        int differing = 0;
+        for (int y = 0; y < expected.height(); ++y)
+            for (int x = 0; x < expected.width(); ++x)
+                differing += written.pixel(x, y) != expected.pixel(x, y);
+        QCOMPARE(differing, 0);
+        const QImage plain = sharpenForOutput(fitLongEdge(rendered, 200), OutputSharpening::High);
+        QVERIFY(expected != plain);
+        // Sharpening after drawing would differ.
+        QVERIFY(expected != sharpenForOutput(applyWatermark(fitLongEdge(rendered, 200), options.watermark),
+                                             OutputSharpening::High));
+        // An invalid watermark writes nothing.
+        options.watermark.size = 21;
+        QCOMPARE(writeExport(rendered, dir.filePath("refused.png"), false, std::nullopt, options),
+                 ExportResult::WriteFailed);
+        QVERIFY(!QFileInfo::exists(dir.filePath("refused.png")));
+
+        // The desktop and batch exports pass the watermark on: only the bottom-left corner changes.
+        const QString input = dir.filePath("source.png");
+        QVERIFY(rendered.save(input));
+        Backend backend;
+        backend.importPhotos({QUrl::fromLocalFile(input)});
+        QTRY_VERIFY(backend.sourceReady() && !backend.busy());
+        const QVariantMap mark{{"text", "© Ann"}, {"position", int(Watermark::BottomLeft)}, {"size", 10}};
+        const auto differences = [](const QImage &a, const QImage &b) {
+            QRect box;
+            for (int y = 0; y < a.height(); ++y)
+                for (int x = 0; x < a.width(); ++x)
+                    if (a.pixel(x, y) != b.pixel(x, y))
+                        box |= QRect(x, y, 1, 1);
+            return box;
+        };
+        backend.exportPhoto(QUrl::fromLocalFile(dir.filePath("plain.png")), false, false, 95, 0, 0);
+        QTRY_VERIFY(!backend.busy());
+        backend.exportPhoto(QUrl::fromLocalFile(dir.filePath("signed.png")), false, false, 95, 0, 0, mark);
+        QTRY_VERIFY(!backend.busy());
+        const QRect desktop = differences(QImage(dir.filePath("plain.png")).convertToFormat(QImage::Format_RGB32),
+                                          QImage(dir.filePath("signed.png")).convertToFormat(QImage::Format_RGB32));
+        QVERIFY(!desktop.isEmpty());
+        QVERIFY2(desktop.right() < 120 && desktop.top() > 100,
+                 qPrintable(QString("%1,%2 %3x%4").arg(desktop.x()).arg(desktop.y()).arg(desktop.width()).arg(desktop.height())));
+        CatalogTestPicker picker;
+        backend.setPicker(&picker);
+        QSignalSpy finished(&backend, &Backend::batchExportFinished);
+        QVERIFY(QDir(dir.path()).mkpath("plain") && QDir(dir.path()).mkpath("signed"));
+        for (const auto &[folder, watermark] : {std::pair{"plain", QVariantMap{}}, {"signed", mark}}) {
+            backend.chooseBatchExportFolder(false, false, 95, 0, "{counter}", 0, watermark);
+            backend.exportToFolder(QUrl::fromLocalFile(dir.filePath(folder)));
+            QTRY_VERIFY(!backend.busy() && !finished.isEmpty());
+            QCOMPARE(finished.takeLast().first().toInt(), 1);
+        }
+        const QImage batchPlain(dir.filePath("plain/001.jpg")), batchSigned(dir.filePath("signed/001.jpg"));
+        QVERIFY(!batchPlain.isNull() && !batchSigned.isNull());
+        // JPEG blocks can spread a change by up to 16 pixels; the top right stays as it was.
+        int strongest = 0;
+        for (int y = 110; y < 160; ++y)
+            for (int x = 0; x < 100; ++x)
+                strongest = std::max(strongest, std::abs(qRed(batchPlain.pixel(x, y)) - qRed(batchSigned.pixel(x, y))));
+        QVERIFY(strongest > 40);
+        for (int y = 0; y < 60; ++y)
+            for (int x = 140; x < 240; ++x)
+                QCOMPARE(batchSigned.pixel(x, y), batchPlain.pixel(x, y));
+        // An invalid watermark is refused before the folder chooser opens.
+        QSignalSpy status(&backend, &Backend::statusChanged);
+        backend.chooseBatchExportFolder(false, false, 95, 0, "{counter}", 0, {{"text", "A"}, {"opacity", 5}});
+        QVERIFY(!status.isEmpty());
+        QCOMPARE(status.last().first().toInt(), 5);
     }
 
     void exportsTiffThatAnotherDecoderReads() {
@@ -1004,7 +1100,34 @@ private slots:
         QCOMPARE(presets.size(), 2);
         QCOMPARE(presets[0].toMap(), (QVariantMap{{"name", "Web"}, {"includeMetadata", true},
                                                   {"includeLocation", true}, {"quality", 70}, {"longEdge", 1200},
-                                                  {"nameTemplate", "{name}-edited"}, {"sharpening", 0}}));
+                                                  {"nameTemplate", "{name}-edited"}, {"sharpening", 0},
+                                                  {"watermark", QVariantMap{{"text", ""}, {"position", 0},
+                                                                            {"size", 4}, {"opacity", 60}}}}));
+        // The watermark round-trips with its text trimmed, missing values take the defaults, and an
+        // invalid one is refused.
+        QCOMPARE(backend.saveExportPreset("Signed", true, false, 95, 0, "{name}", 0,
+                                          {{"text", "  © Ann  "}, {"position", 3}, {"size", 9}}),
+                 QString("saved"));
+        QCOMPARE(backend.exportPresets().last().toMap().value("watermark").toMap(),
+                 (QVariantMap{{"text", "© Ann"}, {"position", 3}, {"size", 9}, {"opacity", 60}}));
+        for (const QVariantMap &bad : {QVariantMap{{"text", "a\nb"}}, QVariantMap{{"text", QString(101, 'x')}},
+                                       QVariantMap{{"text", "A"}, {"position", 5}},
+                                       QVariantMap{{"text", "A"}, {"size", 21}},
+                                       QVariantMap{{"text", "A"}, {"size", 0}},
+                                       QVariantMap{{"text", "A"}, {"opacity", 9}},
+                                       QVariantMap{{"text", "A"}, {"opacity", 101}}})
+            QCOMPARE(backend.saveExportPreset("Bad", true, false, 95, 0, "{name}", 0, bad), QString("invalid"));
+        // A value that isn't a whole number is refused, not taken as the default.
+        for (const QVariantMap &bad : {QVariantMap{{"text", "A"}, {"position", "abc"}},
+                                       QVariantMap{{"text", "A"}, {"position", 1.5}},
+                                       QVariantMap{{"text", "A"}, {"size", QVariantList{}}}})
+            QCOMPARE(backend.saveExportPreset("Bad", true, false, 95, 0, "{name}", 0, bad), QString("invalid"));
+        QCOMPARE(backend.saveExportPreset("Bad", true, false, 95, 0, "{name}", 0, {{"text", "A"}, {"position", "2"}}),
+                 QString("saved"));
+        QCOMPARE(backend.deleteExportPreset("Bad"), QString("deleted"));
+        QCOMPARE(findExportPreset(loadExportPresets(path).presets, "Signed")->options.watermark,
+                 (Watermark{"© Ann", Watermark::TopLeft, 9, 60}));
+        QCOMPARE(backend.deleteExportPreset("Signed"), QString("deleted"));
         QCOMPARE(backend.saveExportPreset("Crisp", true, false, 95, 2048, "{name}", 2), QString("saved"));
         QCOMPARE(backend.exportPresets().last().toMap().value("sharpening").toInt(), 2);
         QCOMPARE(backend.saveExportPreset("Bad", true, false, 95, 0, "{name}", 4), QString("invalid"));
@@ -1049,11 +1172,21 @@ private slots:
             QFile file(path);
             QVERIFY(file.open(QIODevice::ReadOnly));
             const auto saved = QJsonDocument::fromJson(file.readAll()).object();
-            QCOMPARE(saved.value("version").toInt(), 3);
+            QCOMPARE(saved.value("version").toInt(), 4);
             QCOMPARE(saved.value("presets").toArray().first().toObject().value("nameTemplate").toString(),
                      QString("{name}-edited"));
-            QCOMPARE(saved.value("presets").toArray().first().toObject().value("sharpening").toInt(), 0);
+            const auto first = saved.value("presets").toArray().first().toObject();
+            QCOMPARE(first.value("sharpening").toInt(), 0);
+            QCOMPARE(first.value("watermarkText").toString(), QString());
+            QCOMPARE(first.value("watermarkPosition").toInt(), 0);
+            QCOMPARE(first.value("watermarkSize").toInt(), 4);
+            QCOMPARE(first.value("watermarkOpacity").toInt(), 60);
         }
+        // A version 3 file, from before the watermark, reads without one.
+        QVERIFY(write(path, R"({"version":3,"presets":[{"name":"Three","includeMetadata":true,"includeLocation":false,"quality":80,"longEdge":0,"nameTemplate":"{name}","sharpening":2}]})"));
+        QVERIFY(loadExportPresets(path).error.isEmpty());
+        QCOMPARE(loadExportPresets(path).presets.first().options.sharpening, 2);
+        QCOMPARE(loadExportPresets(path).presets.first().options.watermark, Watermark{});
         // A version 2 file, from before sharpening, reads with it off.
         QVERIFY(write(path, R"({"version":2,"presets":[{"name":"Two","includeMetadata":true,"includeLocation":false,"quality":80,"longEdge":0,"nameTemplate":"{name}"}]})"));
         QVERIFY(loadExportPresets(path).error.isEmpty());
@@ -1067,7 +1200,14 @@ private slots:
 
         // A file Photo Lab can't read shows no presets and is never written over.
         for (const QByteArray &damaged :
-             {QByteArray("{not json"), QByteArray(R"({"version":4,"presets":[]})"),
+             {QByteArray("{not json"), QByteArray(R"({"version":5,"presets":[]})"),
+              QByteArray(R"({"version":4,"presets":[{"name":"A","includeMetadata":true,"includeLocation":false,"quality":95,"longEdge":0,"nameTemplate":"{name}","sharpening":0,"watermarkPosition":0,"watermarkSize":4,"watermarkOpacity":60}]})"),
+              QByteArray(R"({"version":4,"presets":[{"name":"A","includeMetadata":true,"includeLocation":false,"quality":95,"longEdge":0,"nameTemplate":"{name}","sharpening":0,"watermarkText":"A","watermarkPosition":5,"watermarkSize":4,"watermarkOpacity":60}]})"),
+              QByteArray(R"({"version":4,"presets":[{"name":"A","includeMetadata":true,"includeLocation":false,"quality":95,"longEdge":0,"nameTemplate":"{name}","sharpening":0,"watermarkText":"A","watermarkPosition":0,"watermarkSize":21,"watermarkOpacity":60}]})"),
+              QByteArray(R"({"version":4,"presets":[{"name":"A","includeMetadata":true,"includeLocation":false,"quality":95,"longEdge":0,"nameTemplate":"{name}","sharpening":0,"watermarkText":"A","watermarkPosition":0,"watermarkSize":4,"watermarkOpacity":9}]})"),
+              QByteArray(R"({"version":4,"presets":[{"name":"A","includeMetadata":true,"includeLocation":false,"quality":95,"longEdge":0,"nameTemplate":"{name}","sharpening":0,"watermarkText":"A","watermarkPosition":0,"watermarkSize":4.5,"watermarkOpacity":60}]})"),
+              QByteArray(R"({"version":4,"presets":[{"name":"A","includeMetadata":true,"includeLocation":false,"quality":95,"longEdge":0,"nameTemplate":"{name}","sharpening":0,"watermarkText":7,"watermarkPosition":0,"watermarkSize":4,"watermarkOpacity":60}]})"),
+              QByteArray(R"({"version":4,"presets":[{"name":"A","includeMetadata":true,"includeLocation":false,"quality":95,"longEdge":0,"nameTemplate":"{name}","sharpening":0,"watermarkText":"a\nb","watermarkPosition":0,"watermarkSize":4,"watermarkOpacity":60}]})"),
               QByteArray(R"({"version":3,"presets":[{"name":"A","includeMetadata":true,"includeLocation":false,"quality":95,"longEdge":0,"nameTemplate":"{name}"}]})"),
               QByteArray(R"({"version":3,"presets":[{"name":"A","includeMetadata":true,"includeLocation":false,"quality":95,"longEdge":0,"nameTemplate":"{name}","sharpening":4}]})"),
               QByteArray(R"({"version":3,"presets":[{"name":"A","includeMetadata":true,"includeLocation":false,"quality":95,"longEdge":0,"nameTemplate":"{name}","sharpening":1.5}]})"),
@@ -3997,7 +4137,7 @@ private slots:
                     QString name;
                     ExportOptions options;
                     QSet<QString> written;
-                } cases[] = {{"on", {}, fields}, {"located", {true, true}, fields | gps}, {"off", {false, false}, {}}};
+                } cases[] = {{"on", {}, fields}, {"located", embedding(true, true), fields | gps}, {"off", embedding(false, false), {}}};
                 for (const auto &c : cases) {
                     const QString out = f.dir.filePath(c.name + "." + suffix);
                     f.edit.exportPhoto(QUrl::fromLocalFile(out), c.options);
@@ -4058,7 +4198,7 @@ private slots:
             QVERIFY2(!key.startsWith("Exif.GPSInfo"), qPrintable(key));
 
         // The location only when asked, as a PNG too.
-        const QString located = exportTo("located.png", {true, true});
+        const QString located = exportTo("located.png", embedding(true, true));
         QVERIFY(!located.isEmpty());
         const auto source = readSourceMetadata(located);
         QVERIFY(source.gpsLatitude && std::abs(*source.gpsLatitude - 55.676098) < 1e-6);
@@ -4076,7 +4216,7 @@ private slots:
         // Without metadata, from a source with no metadata of its own, the file is byte for byte what
         // export wrote before.
         for (const QString suffix : {"jpg", "png"}) {
-            const QString bare = exportTo("bare." + suffix, {false, false});
+            const QString bare = exportTo("bare." + suffix, embedding(false, false));
             QVERIFY(!bare.isEmpty());
             const QString reference = f.dir.filePath("reference." + suffix);
             QVERIFY(writePhoto(developPhoto(readPhoto(original), f.photo().edits()), reference));

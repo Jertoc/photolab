@@ -4,9 +4,9 @@ import QtQuick.Layouts
 
 // What the export embeds and how it is encoded, asked before the native file chooser opens. Each
 // export starts from the defaults: the metadata included, the location left out, JPEG quality 95,
-// the rendered size, and no sharpening. A saved preset fills in the choices when chosen; presets are
-// per user and shared with `photolab export --preset`. With batch, the same choices export every photo the
-// library shows into a folder chosen next, as JPEG.
+// the rendered size, no sharpening, and no watermark. A saved preset fills in the choices when
+// chosen; presets are per user and shared with `photolab export --preset`. With batch, the same
+// choices export every photo the library shows into a folder chosen next, as JPEG.
 AppDialog {
     id: exportDialog
     objectName: "exportOptionsDialog"
@@ -55,6 +55,16 @@ AppDialog {
         longEdge.value = preset.longEdge > 0 ? preset.longEdge : 2048
         nameTemplate.text = preset.nameTemplate
         sharpening.currentIndex = preset.sharpening
+        watermarkText.text = preset.watermark.text
+        watermarkPosition.currentIndex = preset.watermark.position
+        watermarkSize.value = preset.watermark.size
+        watermarkOpacity.value = preset.watermark.opacity
+    }
+
+    // The watermark as Backend takes it; none without text.
+    function watermark() {
+        return {text: watermarkText.text, position: watermarkPosition.currentIndex,
+                size: typedValue(watermarkSize), opacity: typedValue(watermarkOpacity)}
     }
 
     function presetMessage(result) {
@@ -62,7 +72,7 @@ AppDialog {
         case "saved": return qsTr("Preset saved.")
         case "deleted": return qsTr("Preset deleted.")
         case "invalidName": return qsTr("Name the preset with 1 to 64 characters.")
-        case "invalid": return qsTr("Choose a quality from 1 to 100 and a longest side up to 65535 pixels.")
+        case "invalid": return qsTr("Choose a quality from 1 to 100, a longest side up to 65535 pixels, and a watermark on one line.")
         case "unreadable": return qsTr("The presets file can't be read, so it was left unchanged.")
         case "missing": return qsTr("That preset no longer exists.")
         case "deleteFailed": return qsTr("The preset couldn't be deleted.")
@@ -75,7 +85,7 @@ AppDialog {
         const result = backend.saveExportPreset(name, includeMetadata.checked,
                                                 includeMetadata.checked && includeLocation.checked,
                                                 typedValue(quality), limitSize.checked ? typedValue(longEdge) : 0,
-                                                nameTemplate.text, sharpening.currentIndex)
+                                                nameTemplate.text, sharpening.currentIndex, watermark())
         presetStatus.text = presetMessage(result)
         if (result === "saved") {
             presetBox.currentIndex = backend.exportPresetIndex(name) + 1
@@ -103,6 +113,10 @@ AppDialog {
         limitSize.checked = false
         longEdge.value = 2048
         sharpening.currentIndex = 0
+        watermarkText.text = ""
+        watermarkPosition.currentIndex = 0
+        watermarkSize.value = 4
+        watermarkOpacity.value = 60
         nameTemplate.text = backend.defaultExportNameTemplate
         open()
         includeMetadata.forceActiveFocus()
@@ -126,10 +140,10 @@ AppDialog {
         const size = limitSize.checked ? typedValue(longEdge) : 0
         if (batch)
             backend.chooseBatchExportFolder(includeMetadata.checked, location, typedValue(quality), size, nameTemplate.text,
-                                            sharpening.currentIndex)
+                                            sharpening.currentIndex, watermark())
         else
             backend.exportCurrent(includeMetadata.checked, location, typedValue(quality), size, nameTemplate.text,
-                                  sharpening.currentIndex)
+                                  sharpening.currentIndex, watermark())
     }
     contentItem: ColumnLayout {
         LayoutMirroring.enabled: exportDialog.rightToLeft
@@ -270,6 +284,85 @@ AppDialog {
             wrapMode: Text.Wrap
             opacity: 0.8
             text: qsTr("Crisps detail at the size written, after any resizing")
+        }
+
+        RowLayout {
+            Layout.fillWidth: true
+            Label {
+                text: qsTr("Watermark")
+            }
+            TextField {
+                id: watermarkText
+                objectName: "exportWatermarkText"
+                Layout.fillWidth: true
+                maximumLength: 100
+                placeholderText: qsTr("No watermark")
+                Accessible.name: qsTr("Watermark")
+                Accessible.description: qsTr("Text drawn on the export in white with a soft shadow")
+                Keys.onReturnPressed: exportDialog.confirm()
+                Keys.onEnterPressed: exportDialog.confirm()
+            }
+        }
+
+        // Where, how large, and how strong; only with text.
+        RowLayout {
+            Layout.fillWidth: true
+            enabled: watermarkText.text.trim().length > 0
+            Label {
+                Layout.fillWidth: true
+                text: qsTr("Watermark position")
+            }
+            ComboBox {
+                id: watermarkPosition
+                objectName: "exportWatermarkPosition"
+                model: [qsTr("Bottom right"), qsTr("Bottom left"), qsTr("Top right"), qsTr("Top left"),
+                        qsTr("Center")]
+                Accessible.name: qsTr("Watermark position")
+                function returnPressed(event) {
+                    if (popup.visible) {
+                        event.accepted = false
+                        return
+                    }
+                    exportDialog.confirm()
+                }
+                Keys.onReturnPressed: (event) => returnPressed(event)
+                Keys.onEnterPressed: (event) => returnPressed(event)
+            }
+        }
+
+        RowLayout {
+            Layout.fillWidth: true
+            enabled: watermarkText.text.trim().length > 0
+            Label {
+                Layout.fillWidth: true
+                text: qsTr("Size %")
+            }
+            SpinBox {
+                id: watermarkSize
+                objectName: "exportWatermarkSize"
+                from: 1
+                to: 20
+                value: 4
+                editable: true
+                Accessible.name: qsTr("Watermark size, percent of the shorter side")
+                Keys.onReturnPressed: exportDialog.confirm()
+                Keys.onEnterPressed: exportDialog.confirm()
+            }
+            Label {
+                text: qsTr("Opacity %")
+            }
+            SpinBox {
+                id: watermarkOpacity
+                objectName: "exportWatermarkOpacity"
+                from: 10
+                to: 100
+                value: 60
+                stepSize: 10
+                editable: true
+                Accessible.name: qsTr("Watermark opacity, percent")
+                Keys.onReturnPressed: exportDialog.confirm()
+                Keys.onEnterPressed: exportDialog.confirm()
+            }
         }
 
         RowLayout {

@@ -277,6 +277,86 @@ private slots:
         QVERIFY(!QFileInfo::exists(dir.filePath("refused.png")));
     }
 
+    void cliExportDrawsAWatermarkWithoutADisplay() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString config = dir.filePath("config");
+        ExportOptions signedPreset;
+        signedPreset.includeMetadata = false;
+        signedPreset.watermark = {"© Ann", Watermark::TopRight, 10, 100};
+        QCOMPARE(saveExportPresets(config + "/photolab/export-presets.json", {{"Signed", signedPreset}}), QString());
+        const QString input = dir.filePath("input.png");
+        QImage image(300, 200, QImage::Format_RGB32);
+        image.fill(qRgb(90, 110, 130));
+        QVERIFY(image.save(input));
+        const QString executable = QDir(QCoreApplication::applicationDirPath()).filePath("photolab");
+        // No display, as in a script on a server: export starts its own offscreen platform.
+        auto environment = QProcessEnvironment::systemEnvironment();
+        environment.insert("XDG_CONFIG_HOME", config);
+        for (const QString name : {"QT_QPA_PLATFORM", "WAYLAND_DISPLAY", "DISPLAY"})
+            environment.remove(name);
+        const auto run = [&](const QString &name, const QStringList &extra) {
+            QProcess process;
+            process.setProcessEnvironment(environment);
+            process.start(executable, QStringList{"export", input, dir.filePath(name), "--json"} + extra);
+            process.waitForFinished(10000);
+            return std::pair{process.exitCode(), QString(process.readAllStandardError())};
+        };
+        // The changed pixels' bounding box against the input.
+        const auto marked = [&](const QString &name) {
+            const QImage written = QImage(dir.filePath(name)).convertToFormat(QImage::Format_RGB32);
+            QRect box;
+            for (int y = 0; y < written.height(); ++y)
+                for (int x = 0; x < written.width(); ++x)
+                    if (written.pixel(x, y) != image.pixel(x, y))
+                        box |= QRect(x, y, 1, 1);
+            return box;
+        };
+        const auto result = run("plain.png", {});
+        QCOMPARE(result.first, 0);
+        QVERIFY(marked("plain.png").isEmpty());
+        QCOMPARE(run("left.png", {"--watermark", "© Ann", "--watermark-position", "bottom-left", "--watermark-size",
+                                  "8", "--watermark-opacity", "50"}).first,
+                 0);
+        const QRect left = marked("left.png");
+        QVERIFY(!left.isEmpty());
+        QVERIFY(left.right() < 150 && left.top() > 150);
+        // Global flags may come before the command, and an argument Qt would take as its own is the
+        // command's.
+        {
+            QProcess process;
+            process.setProcessEnvironment(environment);
+            process.start(executable, {"--json", "export", input, dir.filePath("global.png"), "--watermark", "-reverse",
+                                       "--watermark-position", "bottom-left"});
+            QVERIFY(process.waitForFinished(10000));
+            QCOMPARE(process.exitCode(), 0);
+            QVERIFY(process.readAllStandardOutput().contains("\"path\""));
+        }
+        QVERIFY(!marked("global.png").isEmpty());
+        QVERIFY(marked("global.png").right() < 150);
+        // The preset's watermark applies; flags change parts of it, and "" removes it.
+        QCOMPARE(run("preset.png", {"--preset", "Signed"}).first, 0);
+        const QRect preset = marked("preset.png");
+        QVERIFY(preset.left() > 150 && preset.bottom() < 50);
+        QCOMPARE(run("moved.png", {"--preset", "Signed", "--watermark-position", "center"}).first, 0);
+        QVERIFY(std::abs(marked("moved.png").center().y() - 100) < 15);
+        QCOMPARE(run("removed.png", {"--preset", "Signed", "--watermark", ""}).first, 0);
+        QVERIFY(marked("removed.png").isEmpty());
+        // Anything else is refused, and nothing is written.
+        for (const auto &[extra, message] :
+             {std::pair{QStringList{"--watermark", QString(101, 'x')}, "at most 100 characters"},
+              {QStringList{"--watermark", "a\nb"}, "at most 100 characters"},
+              {QStringList{"--watermark", "A", "--watermark-position", "middle"}, "position must be"},
+              {QStringList{"--watermark", "A", "--watermark-size", "21"}, "size must be"},
+              {QStringList{"--watermark", "A", "--watermark-opacity", "5"}, "opacity must be"},
+              {QStringList{"--watermark", "A", "--watermark-opacity", "50%"}, "opacity must be"}}) {
+            const auto refused = run("refused.png", extra);
+            QCOMPARE(refused.first, 1);
+            QVERIFY2(refused.second.contains(message), qPrintable(refused.second));
+            QVERIFY(!QFileInfo::exists(dir.filePath("refused.png")));
+        }
+    }
+
     void cliExportAppliesANamedPreset() {
         // Issue #10's acceptance check: a named preset decides the size, quality, profile, and privacy
         // choices, and export keeps its overwrite protection.
