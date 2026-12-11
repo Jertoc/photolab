@@ -1033,6 +1033,42 @@ private slots:
                 QVERIFY2(!key.startsWith("Exif.") && !key.startsWith("Xmp.dc") && !key.startsWith("Xmp.photoshop"),
                          qPrintable(suffix + ": " + key));
         }
+        // Into a file that already carries metadata: embedMetadata itself drops the EXIF (GPS
+        // included), IPTC, XMP, and comment, without relying on encodePhoto to strip them first.
+        for (const QString suffix : {"jpg", "png"}) {
+            const QString laden = dir.filePath("private." + suffix);
+            QCOMPARE(writePrivatePhoto(laden), QString());
+            const auto before = embeddedMetadata(laden);
+            QVERIFY(before.contains("Exif.GPSInfo.GPSLatitude"));
+            QVERIFY(before.contains("Iptc.Application2.City"));
+            QVERIFY(before.contains("Xmp.photoshop.City"));
+            QFile file(laden);
+            QVERIFY(file.open(QIODevice::ReadOnly));
+            const auto embedded = embedMetadata(file.readAll(), metadata);
+            QVERIFY2(embedded.ok, qPrintable(embedded.error));
+            const QString out = dir.filePath("laden-out." + suffix);
+            QFile output(out);
+            QVERIFY(output.open(QIODevice::WriteOnly));
+            output.write(embedded.bytes);
+            output.close();
+            const auto values = embeddedMetadata(out);
+            QCOMPARE(values.value("Xmp.dc.title"), QString("lang=\"x-default\" Havn ved skumring"));
+            QCOMPARE(values.value("Exif.Image.Orientation"), QString("1"));
+            const QSet<QString> written{"Exif.Image.Orientation", "Xmp.dc.title", "Xmp.dc.description",
+                                        "Xmp.dc.rights", "Xmp.dc.creator", "Xmp.dc.subject",
+                                        "Exif.Photo.DateTimeOriginal", "Exif.Photo.SubSecTimeOriginal",
+                                        "Exif.Photo.OffsetTimeOriginal", "Xmp.exif.DateTimeOriginal",
+                                        "Xmp.photoshop.DateCreated"};
+            QStringList leaks = leakedMetadata(out, written);
+            // A PNG's plain text chunks are outside Exiv2's reach, so embedMetadata keeps them;
+            // encodePhoto removes them before embedding (see exportNeverCarriesTheSourcesMetadata).
+            if (suffix == "png") {
+                leaks.removeAll(QString("bytes hold \"Ann Source\""));
+                leaks.removeAll(QString("bytes hold \"Secret place\""));
+                leaks.removeAll(QString("text chunks: Author, Secret"));
+            }
+            QVERIFY2(leaks.isEmpty(), qPrintable(suffix + ": " + leaks.join("; ")));
+        }
         // An override's own offset wins over the source's.
         ExportMetadata override;
         override.capturedAt = "2024-06-15T09:00:00Z";
