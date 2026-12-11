@@ -6,6 +6,8 @@
 #include <QByteArray>
 #include <QList>
 #include <QMap>
+#include <QSet>
+#include <QStringList>
 #include <QString>
 
 namespace photolab_test {
@@ -28,6 +30,17 @@ QString writeStampedPhoto(const QString &path, const QList<MetadataValue> &value
 // Every EXIF, IPTC, and XMP value Exiv2 reads from the photo at path, by key ("Exif.Image.Orientation",
 // "Xmp.dc.title"), in Exiv2's text form, plus "comment" for a JPEG comment. On failure, only "error".
 QMap<QString, QString> embeddedMetadata(const QString &path);
+
+// Writes a small JPEG or PNG (by path's suffix) carrying private metadata an export must never copy:
+// text chunks (PNG) or a comment (JPEG) with "Ann Source" and "Secret place", completeMetadata()'s
+// EXIF with GPS, and XMP with a GPS position ("33,52.8S"), photoshop:City "Sydney",
+// Iptc4xmpCore:Location "Harbour Bridge", and tiff:Orientation 6. Returns an empty string on success.
+QString writePrivatePhoto(const QString &path);
+
+// What an exported file holds beyond written, the EXIF and XMP keys Photo Lab wrote: any of
+// writePrivatePhoto's markers in its bytes, any text chunk Qt reads, and any other metadata key.
+// Empty when nothing leaked.
+QStringList leakedMetadata(const QString &path, const QSet<QString> &written = {});
 
 // Encodes values (all "Xmp." keys) as an XMP packet with Exiv2's XmpParser::encode and writes
 // it to path, as a sidecar. Repeating an array key such as "Xmp.dc.subject" adds an item, and a

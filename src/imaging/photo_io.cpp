@@ -12,6 +12,8 @@
 #include <QTemporaryFile>
 #include <avif/avif.h>
 #include <libraw/libraw.h>
+#include <algorithm>
+#include <cstring>
 #include <functional>
 #include <memory>
 #include <cerrno>
@@ -131,7 +133,31 @@ QImage flattenOntoWhite(const QImage &image) {
     return flat;
 }
 
-bool encodePhoto(const QImage &image, QIODevice &device, const QString &suffix) {
+// The image without its text: Qt's readers keep a source's text chunks (a PNG's tEXt, zTXt, and
+// iTXt, its XMP included) and comments as QImage text, and its writers emit them again, as PNG chunks
+// or a JPEG comment. An export never carries the source's metadata, so the pixels, color space, and
+// density are copied into an image that has none.
+QImage withoutText(const QImage &image) {
+    if (image.textKeys().isEmpty())
+        return image;
+    QImage clean(image.size(), image.format());
+    if (clean.isNull())
+        return clean;
+    clean.setColorTable(image.colorTable());
+    clean.setColorSpace(image.colorSpace());
+    clean.setDotsPerMeterX(image.dotsPerMeterX());
+    clean.setDotsPerMeterY(image.dotsPerMeterY());
+    clean.setDevicePixelRatio(image.devicePixelRatio());
+    const qsizetype length = std::min(clean.bytesPerLine(), image.bytesPerLine());
+    for (int y = 0; y < image.height(); ++y)
+        std::memcpy(clean.scanLine(y), image.constScanLine(y), size_t(length));
+    return clean;
+}
+
+bool encodePhoto(const QImage &source, QIODevice &device, const QString &suffix) {
+    const QImage image = withoutText(source);
+    if (image.isNull())
+        return false;
     QImageWriter writer(&device, suffix.toLatin1());
     if (suffix == "png")
         return writer.write(image);

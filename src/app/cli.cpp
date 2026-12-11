@@ -62,7 +62,7 @@ Rotation is 0, 90, 180, or 270 degrees.
 Crop uses zero-based pixel coordinates after rotation.
 Check reports the photo's capture metadata; it includes the GPS location only
 with --include-location.
-Export writes no metadata unless asked. --include-metadata embeds the title,
+Export never copies INPUT's own metadata. --include-metadata embeds the title,
 caption, creator, copyright, and keywords from INPUT's XMP sidecar and the
 capture time; --include-location adds the GPS location and implies it.
 )");
@@ -296,28 +296,43 @@ int runCommand(QStringList args) {
         return fail("Crop exceeds the photo bounds.", json);
     const QImage result = exporting ? developPhoto(source, edits) : source;
     if (exporting) {
-        // Without the flags the output is exactly what export always wrote.
+        // Without the flags the output holds no metadata, as export always wrote it.
         std::optional<ExportMetadata> metadata;
+        QString warning;
         if (includeMetadata || includeLocation) {
             // What an import of INPUT would record: its sidecar's fields, found and read as import
             // does, and its capture time (a differing sidecar date, else the file's own).
             const SourceMetadataRecord record = readSourceRecord(input);
             const SidecarImport sidecar = SidecarFinder().read(input, record.capturedAt, false);
+            if (sidecar.state == SidecarImport::Unreadable)
+                warning = QString("The sidecar %1 could not be read (%2), so only the capture time%3 was embedded.")
+                              .arg(sidecar.name, sidecar.error, includeLocation ? " and location" : "");
             metadata = exportMetadataFor(sidecar.state == SidecarImport::Read ? sidecar.metadata : PhotoMetadata{},
                                          record, includeLocation);
         }
         const ExportResult written = writeExport(result, output, overwrite, metadata);
-        if (written == ExportResult::MetadataFailed)
-            return fail("Export failed: the metadata could not be added. Export again without --include-metadata.",
+        if (written == ExportResult::MetadataFailed) {
+            QStringList given;
+            if (includeMetadata)
+                given << "--include-metadata";
+            if (includeLocation)
+                given << "--include-location";
+            return fail("Export failed: the metadata could not be added. Export again without " + given.join(" and ") +
+                            ".",
                         json);
+        }
         if (written != ExportResult::Written) {
             const QFileInfo destination(output);
             if (!overwrite && (destination.exists() || destination.isSymLink()))
                 return fail("The destination already exists. Choose a new filename or pass --overwrite.", json);
             return fail("Export failed. Choose a writable JPEG or PNG destination.", json);
         }
-        report({{"path", output}, {"width", result.width()}, {"height", result.height()}},
-               QString("%1 × %2").arg(result.width()).arg(result.height()), json);
+        QJsonObject exported{{"path", output}, {"width", result.width()}, {"height", result.height()}};
+        if (!warning.isEmpty()) {
+            exported.insert("warning", warning);
+            QTextStream(stderr) << "Warning: " << warning << '\n';
+        }
+        report(exported, QString("%1 × %2").arg(result.width()).arg(result.height()), json);
         return 0;
     }
     const SourceMetadata metadata = readSourceMetadata(input);
