@@ -73,8 +73,11 @@ QString writePrivatePhoto(const QString &path) {
         xmp["Xmp.photoshop.City"] = std::string("Sydney");
         xmp["Xmp.Iptc4xmpCore.Location"] = std::string("Harbour Bridge");
         xmp["Xmp.tiff.Orientation"] = std::string("6");
+        Exiv2::IptcData iptc = image->iptcData();
+        iptc["Iptc.Application2.City"] = std::string("Sydney");
         image->setExifData(exif);
         image->setXmpData(xmp);
+        image->setIptcData(iptc);
         if (path.endsWith(".jpg"))
             image->setComment("Ann Source's secret place");
         image->writeMetadata();

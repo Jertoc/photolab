@@ -1427,6 +1427,14 @@ EmbedResult embedMetadata(const QByteArray &encoded, const ExportMetadata &metad
         // Read so the encoder's color profile is kept, then drop every other piece of metadata: the
         // export holds only what is written below, never anything the source carried.
         image->readMetadata();
+        // Exiv2 reads and drops one JPEG comment segment per write, and a JPEG can hold several
+        // (Qt writes one per text key), so drop them until none is left. One left over fails the
+        // read-back below.
+        for (int pass = 0; pass < 64 && !image->comment().empty(); ++pass) {
+            image->clearComment();
+            image->writeMetadata();
+            image->readMetadata();
+        }
         image->clearExifData();
         image->clearIptcData();
         image->clearXmpPacket();
