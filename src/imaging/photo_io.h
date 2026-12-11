@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QByteArray>
+#include <QColorSpace>
 #include <QImage>
 #include <QString>
 #include <QStringList>
@@ -16,6 +17,13 @@ constexpr int maximumOutputSharpening = 3;
 // unchanged.
 QImage sharpenForOutput(const QImage &image, OutputSharpening level);
 
+// The color profile an export is converted to and labelled with (issue #129). sRGB, the default, is
+// what every export wrote before. Display P3 and Adobe RGB read and develop the photo in that profile
+// (issue #12), so colors outside sRGB in the original or a RAW are kept.
+enum class ExportProfile { SRgb = 0, DisplayP3 = 1, AdobeRgb = 2 };
+constexpr int maximumExportProfile = 2;
+// Qt's color space for profile.
+QColorSpace exportColorSpace(ExportProfile profile);
 // Camera RAW extensions decoded with LibRaw, lowercase. TIFF-based RAWs must not go to Qt's TIFF reader, which returns the embedded thumbnail.
 const QStringList &rawPhotoExtensions();
 // Decodes the photo at path, upright as its format's orientation says, in sRGB. Qt ignores a PNG's
@@ -23,20 +31,17 @@ const QStringList &rawPhotoExtensions();
 // read it pass false, so they keep the pixels, size, and crop they were edited with. With highBitDepth,
 // for a 16-bit export (issue #12), a RAW or an AVIF above 8 bits is decoded at 16 bits (RGBX64 or
 // RGBA64); without it they are 8-bit, as the editor shows them. Qt reads a 16-bit PNG or TIFF at 16
-// bits either way.
-QImage readPhoto(const QString &path, bool applyPngExifOrientation = true, bool highBitDepth = false);
+// bits either way. With a working profile other than sRGB, for an export in it (issue #12), the photo
+// is converted to that profile instead: a RAW is decoded at 16 bits through LibRaw's Adobe RGB output,
+// treated as having the sRGB decode's tone curve, so neutral tones match; colors outside sRGB stay.
+QImage readPhoto(const QString &path, bool applyPngExifOrientation = true, bool highBitDepth = false,
+                 ExportProfile working = ExportProfile::SRgb);
 // The EXIF orientation (1 to 8) in the eXIf chunk of the PNG at path, or 1 when it has none, isn't a
 // PNG, or can't be read. Reads only chunk headers and at most a 1 MiB eXIf chunk.
 int pngExifOrientation(const QString &path);
 // The quality every export used before it could be chosen, and still the default: JPEG's, and AVIF's
 // and JPEG XL's (where 100 is lossless). PNG and TIFF are lossless and ignore it.
 constexpr int defaultJpegQuality = 95;
-// The color profile an export is converted to and labelled with (issue #129). Photo Lab works in sRGB,
-// so another profile holds the same colors, requantized to 8 bits (a few levels off for saturated
-// darks), for a printer or client that asks for it; sRGB, the default, is what every export wrote
-// before.
-enum class ExportProfile { SRgb = 0, DisplayP3 = 1, AdobeRgb = 2 };
-constexpr int maximumExportProfile = 2;
 // With replace false, the write fails rather than replace an existing file or symlink, even one created during the write.
 // With highBitDepth (issue #12), PNG, TIFF, and JPEG XL hold 16 bits a sample and AVIF 10; JPEG stays
 // 8-bit. Without it, AVIF, JPEG XL, and TIFF are 8-bit; a 16-bit image to PNG stays 16-bit, as before.

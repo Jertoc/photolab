@@ -128,6 +128,32 @@ private slots:
         QCOMPARE(run({"--sharpness", "1"}), 1);
     }
 
+    // Issue #12: --profile display-p3 reads and develops a Display P3 original in Display P3, keeping its red.
+    void cliKeepsWideColorsInTheChosenProfile() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QImage image(16, 8, QImage::Format_RGB32);
+        image.fill(qRgb(255, 0, 0));
+        image.setColorSpace(QColorSpace(QColorSpace::DisplayP3));
+        const QString input = dir.filePath("p3.png");
+        QVERIFY(image.save(input));
+        const QString executable = QDir(QCoreApplication::applicationDirPath()).filePath("photolab");
+        const auto run = [&](const QString &output, const QStringList &extra) {
+            QProcess process;
+            process.start(executable, QStringList{"export", input, output} + extra);
+            process.waitForFinished(20000);
+            return process.exitCode();
+        };
+        QCOMPARE(run(dir.filePath("wide.png"), {"--profile", "display-p3"}), 0);
+        const QImage wide(dir.filePath("wide.png"));
+        QCOMPARE(wide.colorSpace(), QColorSpace(QColorSpace::DisplayP3));
+        QVERIFY2(qGreen(wide.pixel(4, 4)) <= 1 && qBlue(wide.pixel(4, 4)) <= 1, qPrintable(QString::number(wide.pixel(4, 4), 16)));
+        // sRGB, as before: the red clipped to sRGB's own.
+        QCOMPARE(run(dir.filePath("srgb.png"), {}), 0);
+        QCOMPARE(QImage(dir.filePath("srgb.png")).pixel(4, 4), qRgb(255, 0, 0));
+        QCOMPARE(QImage(dir.filePath("srgb.png")).colorSpace(), QColorSpace(QColorSpace::SRgb));
+    }
+
     // Issue #12: --bit-depth 16 writes 16-bit samples, metadata included, and only where they fit.
     void cliExportsAtSixteenBits() {
         QTemporaryDir dir;

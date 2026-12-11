@@ -49,8 +49,9 @@ shadow, after sharpening: at --watermark-position (default bottom-right),
 --watermark-size percent of the shorter side tall (default 4), and
 --watermark-opacity percent (default 60).
 --profile converts the result to that color profile and embeds it (default
-srgb). Photo Lab works in sRGB, so another profile adds no colors; use it when
-a printer or client asks for one.
+srgb). Display P3 and Adobe RGB read and edit INPUT in that profile, so colors
+outside sRGB in INPUT or a camera RAW are kept; use one when a printer or
+client asks for it.
 OUTPUT may be an existing folder: the file is then named by --name-template
 (or the preset's; default {name}-edited) from {name}, {date}, {time}, {title},
 and {counter}, as --format (default jpg). A taken name gets the next counter,

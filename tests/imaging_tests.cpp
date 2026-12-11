@@ -856,6 +856,97 @@ private slots:
         QCOMPARE(flat.pixels.pixel(5, 5), qRgb(255, 255, 255));
     }
 
+    // Issue #12: an export in Display P3 or Adobe RGB reads and develops the photo in that profile, so
+    // a profile-tagged original keeps colors outside sRGB; the preview still sees them in sRGB.
+    void keepsColorsOutsideSrgbInAWiderExport() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        struct Case { QString name; QColorSpace space; QRgb color; ExportProfile profile; };
+        // Each profile's own red or green, outside sRGB, beside a color sRGB holds, and one transparent pixel.
+        const Case cases[] = {{"p3.png", QColorSpace(QColorSpace::DisplayP3), qRgb(255, 0, 0), ExportProfile::DisplayP3},
+                              {"adobe.png", QColorSpace(QColorSpace::AdobeRgb), qRgb(0, 255, 0), ExportProfile::AdobeRgb}};
+        for (const Case &c : cases) {
+            QImage source(32, 16, QImage::Format_ARGB32);
+            source.fill(c.color);
+            for (int y = 0; y < 16; ++y)
+                for (int x = 16; x < 32; ++x)
+                    source.setPixel(x, y, qRgb(180, 120, 90));
+            source.setPixel(31, 15, qRgba(0, 0, 0, 0));
+            source.setColorSpace(c.space);
+            const QString path = dir.filePath(c.name);
+            QVERIFY(source.save(path));
+            QCOMPARE(QImage(path).colorSpace(), c.space);
+
+            // The preview: sRGB, as converting the source shows it, the saturated color clipped.
+            const QImage shown = readPhoto(path);
+            QCOMPARE(shown.colorSpace(), QColorSpace(QColorSpace::SRgb));
+            const QImage expected = source.convertedToColorSpace(QColorSpace::SRgb);
+            for (const QPoint point : {QPoint(4, 4), QPoint(20, 4)})
+                QCOMPARE(shown.pixel(point), expected.pixel(point));
+
+            // The export in the source's profile: the same numbers come back, nothing clipped.
+            const QImage working = readPhoto(path, true, false, c.profile);
+            QCOMPARE(working.colorSpace(), c.space);
+            Adjustments none;
+            ExportOptions options;
+            options.colorProfile = int(c.profile);
+            const QString out = dir.filePath("out-" + c.name);
+            QCOMPARE(writeExport(developPhoto(working, none), out, false, std::nullopt, options), ExportResult::Written);
+            const QImage written(out);
+            QCOMPARE(written.colorSpace(), c.space);
+            for (const QPoint point : {QPoint(4, 4), QPoint(20, 4)}) {
+                const QRgb a = written.pixel(point), b = source.pixel(point);
+                QVERIFY2(qAbs(qRed(a) - qRed(b)) <= 1 && qAbs(qGreen(a) - qGreen(b)) <= 1 && qAbs(qBlue(a) - qBlue(b)) <= 1,
+                         qPrintable(QString("%1 %2 vs %3").arg(c.name).arg(a, 8, 16).arg(b, 8, 16)));
+            }
+            QCOMPARE(qAlpha(written.pixel(31, 15)), 0);
+            // Through sRGB, as before, the saturated color would have been clipped: it is far off.
+            const QImage clipped = shown.convertedToColorSpace(c.space);
+            const QRgb old = clipped.pixel(4, 4);
+            QVERIFY2(qAbs(qRed(old) - qRed(c.color)) + qAbs(qGreen(old) - qGreen(c.color)) +
+                         qAbs(qBlue(old) - qBlue(c.color)) > 40,
+                     qPrintable(QString::number(old, 16)));
+            // A TIFF, which has no alpha, flattens onto white in that profile.
+            const QString tif = dir.filePath("out-" + c.name + ".tif");
+            QCOMPARE(writeExport(developPhoto(working, none), tif, false, std::nullopt, options), ExportResult::Written);
+            QCOMPARE(readTiffWithLibtiff(tif).pixels.pixel(31, 15), qRgb(255, 255, 255));
+            QCOMPARE(readTiffWithLibtiff(tif).iccProfile, c.space.iccProfile());
+            // An sRGB export of it is what it always was.
+            const QString srgb = dir.filePath("srgb-" + c.name);
+            QCOMPARE(writeExport(developPhoto(shown, none), srgb, false, std::nullopt, ExportOptions{}),
+                     ExportResult::Written);
+            QCOMPARE(QImage(srgb).pixel(4, 4), shown.pixel(4, 4));
+        }
+
+        // A RAW read for a wider export: the same photo as its sRGB read, converted, where sRGB holds it.
+        SyntheticDng synthetic;
+        synthetic.width = 128;
+        synthetic.height = 64;
+        const QString raw = dir.filePath("camera.dng");
+        QVERIFY(writeSyntheticDng(raw, synthetic));
+        const QImage srgbRaw = readPhoto(raw).convertToFormat(QImage::Format_RGB32);
+        const QImage p3Raw = readPhoto(raw, true, false, ExportProfile::DisplayP3);
+        QCOMPARE(p3Raw.size(), srgbRaw.size());
+        QCOMPARE(p3Raw.colorSpace(), QColorSpace(QColorSpace::DisplayP3));
+        const QImage back = p3Raw.convertedToColorSpace(QColorSpace::SRgb).convertToFormat(QImage::Format_RGB32);
+        // Where the sRGB decode clipped a channel, the wider one holds more; everywhere else they agree.
+        int worst = 0, compared = 0, clipped = 0;
+        for (int y = 0; y < back.height(); ++y)
+            for (int x = 0; x < back.width(); ++x) {
+                const QRgb a = back.pixel(x, y), b = srgbRaw.pixel(x, y);
+                const auto edge = [](int v) { return v == 0 || v == 255; };
+                if (edge(qRed(b)) || edge(qGreen(b)) || edge(qBlue(b))) {
+                    ++clipped;
+                    continue;
+                }
+                ++compared;
+                worst = std::max({worst, qAbs(qRed(a) - qRed(b)), qAbs(qGreen(a) - qGreen(b)), qAbs(qBlue(a) - qBlue(b))});
+            }
+        QVERIFY2(compared > 1000, qPrintable(QString::number(compared)));
+        // Within 8-bit rounding: one decode is 8-bit, the other 16-bit and converted twice.
+        QVERIFY2(worst <= 3, qPrintable(QString("%1 over %2 pixels (%3 clipped)").arg(worst).arg(compared).arg(clipped)));
+    }
+
     // Issue #12: a RAW decoded at 16 bits is the same photo as at 8, with more levels.
     void readsRawAtSixteenBits() {
         QTemporaryDir dir;

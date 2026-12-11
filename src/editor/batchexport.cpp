@@ -198,7 +198,8 @@ void BatchExport::next() {
             return {JobState::Skipped, JobReason::Offline, {}};
         if (!sourceMatches(catalog, item.id, readOfflinePreview(catalog, item.id), sourceInfo))
             return {JobState::Skipped, JobReason::Changed, {}};
-        const QImage image = readPhoto(item.path, item.pngExifOrientation, options.highBitDepth);
+        const QImage image = readPhoto(item.path, item.pngExifOrientation, options.highBitDepth,
+                                       ExportProfile(options.colorProfile));
         if (image.isNull())
             return {JobState::Skipped, JobReason::Unreadable, {}};
         if (image.size() != item.size || !sameFileVersion(sourceInfo, QFileInfo(item.path)))
