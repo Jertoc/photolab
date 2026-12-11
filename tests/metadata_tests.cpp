@@ -928,6 +928,31 @@ private slots:
         QVERIFY(!merged.bytes.contains(">Harbour<"));
     }
 
+    void acceptsOnlyLineEndEscapesInAdobeXapFilters() {
+        // The legacy instruction may name any of the line-end escapes, in either quote, with spaces.
+        QByteArray photoMechanic;
+        for (const auto &sidecar : realisticSidecars()) {
+            if (sidecar.contains("adobe-xap-filters"))
+                photoMechanic = sidecar;
+        }
+        QVERIFY(photoMechanic.contains("<?adobe-xap-filters esc=\"CRLF\"?>"));
+        SidecarFields fields;
+        fields.title = "Photo Lab";
+        for (const QByteArray escape : {"esc='CR'", " esc = \"LF\" ", "esc=\"CRLF\""}) {
+            auto sidecar = photoMechanic;
+            sidecar.replace("esc=\"CRLF\"", escape);
+            const auto merged = mergeSidecar(sidecar, fields);
+            QVERIFY2(merged.ok, qPrintable(escape + ": " + merged.error));
+        }
+        // Anything else is a filter Photo Lab doesn't know.
+        for (const QByteArray escape : {"esc=\"CRLF\" strip=\"yes\"", "esc=\"crlf\"", "esc=CRLF", ""}) {
+            auto sidecar = photoMechanic;
+            sidecar.replace("esc=\"CRLF\"", escape);
+            const auto merged = mergeSidecar(sidecar, fields);
+            QVERIFY2(!merged.ok && merged.unsafe, escape.constData());
+        }
+    }
+
     void readsAndMergesRealisticSidecars() {
         // Lightroom (masks, a Look, history), darktable (history attributes), digiKam (regions),
         // Capture One or Bridge (several descriptions), Photo Mechanic (an older Adobe toolkit with
