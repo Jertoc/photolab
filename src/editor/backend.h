@@ -62,6 +62,8 @@ class Backend : public QObject {
     Q_PROPERTY(QVariantMap sourceMetadata READ sourceMetadata NOTIFY metadataChanged)
     // The selected photo's keywords, read like metadata.
     Q_PROPERTY(QStringList keywords READ keywords NOTIFY metadataChanged)
+    // Whether a sidecar write is running; Write, Overwrite, and Load wait for it.
+    Q_PROPERTY(bool sidecarWriting READ sidecarWriting NOTIFY sidecarWritingChanged)
 public:
     explicit Backend(QObject *parent = nullptr, qsizetype thumbnailCacheKiB = 64 * 1024);
     PhotoListModel *photoModel() const { return m_library.model(); }
@@ -171,6 +173,7 @@ public:
         return m_metadata.setField(field, value, photo);
     }
     bool metadataReading() const { return m_metadata.reading(); }
+    bool sidecarWriting() const { return m_metadata.writing(); }
     QStringList keywords() const { return m_metadata.keywords(); }
     // Adds one or more comma-separated keywords to the photo with key photo, or the selected photo,
     // and saves them at once. Returns as setMetadataField does. Not part of the undo history.
@@ -184,15 +187,14 @@ public:
     Q_INVOKABLE QStringList keywordSuggestions(const QString &prefix) const {
         return m_metadata.keywordSuggestions(prefix);
     }
-    // Writes the photo's metadata to "<basename>.xmp" beside its original, only when the user asks.
-    // Returns "" when written, else why nothing was written: "conflict" (metadata.sidecar becomes
-    // "conflict"), "missing", "readOnly", "offline", "symlink", "notRegular", "original",
-    // "malformed", "cantMergeSafely", "tooLarge", "readOnlyFile", or "failed".
+    // Starts writing the photo's metadata to "<basename>.xmp" beside its original on a worker, only
+    // when the user asks. Returns "started", and sidecarWriteFinished gives the result; otherwise,
+    // having started nothing, "missing", "readOnly", "busy", or "offline".
     Q_INVOKABLE QString writeSidecar(const QString &photo = {}) { return m_metadata.writeSidecar(photo); }
     // After a conflict and a second confirmation: replaces the sidecar found then, if unchanged since.
     Q_INVOKABLE QString overwriteSidecar(const QString &photo = {}) { return m_metadata.overwriteSidecar(photo); }
-    // Replaces the photo's metadata with its sidecar's. Returns "", "missing", "readOnly", "none", or
-    // "unreadable".
+    // Replaces the photo's metadata with its sidecar's. Returns "", "missing", "readOnly", "busy",
+    // "none", or "unreadable".
     Q_INVOKABLE QString loadSidecar(const QString &photo = {}) { return m_metadata.loadSidecar(photo); }
 
 signals:
@@ -217,6 +219,10 @@ signals:
     void statusChanged(int status);
     void pickerFailed(const QString &message);
     void metadataChanged();
+    // A sidecar write finished for the photo with key: "" when written, else why not (see
+    // MetadataController::sidecarWriteFinished).
+    void sidecarWriteFinished(const QString &photo, const QString &result);
+    void sidecarWritingChanged();
 
 private:
     using Photo = PhotoLibrary::Photo;

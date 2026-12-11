@@ -376,13 +376,55 @@ QString MetadataController::write(const QString &photoKey, bool overwrite) {
     // The new stamp must be saved, or the next write would see Photo Lab's own file as a conflict.
     if (!m_catalog.writable())
         return QStringLiteral("readOnly");
-    auto &photo = m_library.photo(row);
+    if (m_writing)
+        return QStringLiteral("busy");
+    const auto &photo = m_library.photo(row);
     // An offline original's folder may be an empty mount point; nothing is written there.
     if (photo.missing || !QFileInfo(photo.path).isFile())
         return QStringLiteral("offline");
     const QString expected =
         overwrite && photo.sidecarConflict ? photo.sidecarConflictSha256 : photo.metadata.sidecarSha256;
-    const SidecarWrite result = writeSidecarFile(photo.path, photo.metadata, expected);
+    // One write at a time; the catalog's transfer gate keeps a restore or backup out until the
+    // result is recorded.
+    setWriting(true);
+    auto *watcher = new QFutureWatcher<SidecarWrite>(this);
+    auto eventLock = std::make_shared<QEventLoopLocker>();
+    connect(watcher, &QFutureWatcherBase::finished, this,
+            [this, watcher, eventLock, generation = m_library.generation(), key = MetadataController::photoKey(photo), id = photo.id,
+             path = photo.path] {
+                const SidecarWrite result = watcher->result();
+                watcher->deleteLater();
+                const QString outcome = applyWrite(generation, id, path, result);
+                setWriting(false);
+                emit sidecarWriteFinished(key, outcome);
+            });
+    // The metadata as it is now: an edit made during the write is written next time.
+    watcher->setFuture(QtConcurrent::run([path = photo.path, metadata = photo.metadata, expected] {
+        return writeSidecarFile(path, metadata, expected);
+    }));
+    return QStringLiteral("started");
+}
+
+void MetadataController::setWriting(bool writing) {
+    m_writing = writing;
+    emit writingChanged();
+}
+
+QString MetadataController::applyWrite(int generation, const QString &id, const QString &path,
+                                       const SidecarWrite &result) {
+    // The photo, by identity, in the library the write started in.
+    int row = -1;
+    if (generation == m_library.generation()) {
+        const auto &photos = m_library.photos();
+        const auto found = std::find_if(photos.cbegin(), photos.cend(), [&](const PhotoLibrary::Photo &photo) {
+            return photo.id == id && photo.path == path;
+        });
+        if (found != photos.cend())
+            row = int(found - photos.cbegin());
+    }
+    if (row < 0)
+        return QStringLiteral("missing");
+    auto &photo = m_library.photo(row);
     switch (result.status) {
     case SidecarWrite::Written:
         photo.metadata.sidecarSha256 = result.sha256;
@@ -422,6 +464,9 @@ QString MetadataController::loadSidecar(const QString &photoKey) {
         return QStringLiteral("missing");
     if (!m_catalog.writable())
         return QStringLiteral("readOnly");
+    // A running write would record a stamp for a file this load didn't read.
+    if (m_writing)
+        return QStringLiteral("busy");
     auto &photo = m_library.photo(row);
     SidecarFinder finder;
     const SidecarImport found =
