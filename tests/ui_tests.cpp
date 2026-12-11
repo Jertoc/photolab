@@ -377,6 +377,24 @@ private slots:
         QVERIFY(exported.open(QIODevice::ReadOnly));
         // The photo has no fields or location to embed, but the orientation is written.
         QVERIFY(exported.readAll().contains(QByteArray("Exif\0\0", 6)));
+
+        // While the editor is busy, Return does nothing, as the disabled button. The export starts
+        // here and finishes through a queued signal, so it is still running when the key arrives.
+        QTest::keyClick(window, Qt::Key_S, Qt::ControlModifier);
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        auto *choose = window->findChild<QQuickItem *>("chooseExportDestination");
+        QVERIFY(choose && choose->property("enabled").toBool());
+        backend.exportPhoto(QUrl::fromLocalFile(dir.filePath("direct.jpg")));
+        QVERIFY(backend.busy());
+        QVERIFY(!choose->property("enabled").toBool());
+        QTest::keyClick(window, Qt::Key_Return);
+        QVERIFY(dialog->property("visible").toBool());
+        QCOMPARE(picker.exportRequests, 1);
+        QTRY_VERIFY(!backend.busy());
+        QVERIFY(dialog->property("visible").toBool());
+        QCOMPARE(picker.exportRequests, 1);
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!dialog->property("visible").toBool());
     }
 
     void libraryCreatesAndBrowsesAlbums() {
