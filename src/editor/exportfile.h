@@ -1,6 +1,7 @@
 #pragma once
 
 #include "catalog.h"
+#include "exportname.h"
 #include "imaging/photo_io.h"
 #include "metadata/metadata.h"
 
@@ -23,9 +24,13 @@ struct ExportOptions {
     int quality = defaultJpegQuality;
     // The longest side in pixels, scaled down to fit (never up); 0 keeps the rendered size.
     int longEdge = 0;
+    // How the export's file is named (see exportname.h). It decides the suggested or generated name,
+    // never what is written.
+    QString nameTemplate = defaultNameTemplate;
 
     bool isValid() const {
-        return quality >= minimumQuality && quality <= maximumQuality && longEdge >= 0 && longEdge <= maximumLongEdge;
+        return quality >= minimumQuality && quality <= maximumQuality && longEdge >= 0 &&
+               longEdge <= maximumLongEdge && isValidNameTemplate(nameTemplate);
     }
 };
 

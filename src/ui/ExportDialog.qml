@@ -13,9 +13,14 @@ AppDialog {
     title: qsTr("Export photo")
     closePolicy: Popup.CloseOnEscape
 
-    // Return continues only when the button would, never while the editor is busy.
+    // The chooser's suggested file name for the template, or empty while the template is invalid.
+    // Checked only while open: it looks for files with the suggested name.
+    readonly property string nameExample: opened && backend.selected >= 0 ? backend.exportNameExample(nameTemplate.text) : ""
+
+    // Return continues only when the button would: never while the editor is busy or the file name
+    // template is invalid.
     function confirm() {
-        if (!backend.busy)
+        if (!backend.busy && nameExample.length > 0)
             accept()
     }
 
@@ -40,6 +45,7 @@ AppDialog {
         quality.value = preset.quality
         limitSize.checked = preset.longEdge > 0
         longEdge.value = preset.longEdge > 0 ? preset.longEdge : 2048
+        nameTemplate.text = preset.nameTemplate
     }
 
     function presetMessage(result) {
@@ -59,7 +65,8 @@ AppDialog {
         const name = presetName.text
         const result = backend.saveExportPreset(name, includeMetadata.checked,
                                                 includeMetadata.checked && includeLocation.checked,
-                                                typedValue(quality), limitSize.checked ? typedValue(longEdge) : 0)
+                                                typedValue(quality), limitSize.checked ? typedValue(longEdge) : 0,
+                                                nameTemplate.text)
         presetStatus.text = presetMessage(result)
         if (result === "saved") {
             presetBox.currentIndex = backend.exportPresetIndex(name) + 1
@@ -84,6 +91,7 @@ AppDialog {
         quality.value = 95
         limitSize.checked = false
         longEdge.value = 2048
+        nameTemplate.text = "{name}-edited"
         open()
         includeMetadata.forceActiveFocus()
     }
@@ -97,12 +105,13 @@ AppDialog {
             objectName: "chooseExportDestination"
             text: qsTr("Choose destination")
             highlighted: true
-            enabled: !backend.busy
+            enabled: !backend.busy && exportDialog.nameExample.length > 0
             onClicked: exportDialog.accept()
         }
     }
     onAccepted: backend.exportCurrent(includeMetadata.checked, includeMetadata.checked && includeLocation.checked,
-                                      typedValue(quality), limitSize.checked ? typedValue(longEdge) : 0)
+                                      typedValue(quality), limitSize.checked ? typedValue(longEdge) : 0,
+                                      nameTemplate.text)
     contentItem: ColumnLayout {
         LayoutMirroring.enabled: exportDialog.rightToLeft
         LayoutMirroring.childrenInherit: true
@@ -209,6 +218,35 @@ AppDialog {
             wrapMode: Text.Wrap
             opacity: 0.8
             text: qsTr("Scaled down to fit, never enlarged")
+        }
+
+        RowLayout {
+            Layout.fillWidth: true
+            Label {
+                text: qsTr("File name")
+            }
+            TextField {
+                id: nameTemplate
+                objectName: "exportNameTemplate"
+                Layout.fillWidth: true
+                text: "{name}-edited"
+                maximumLength: 200
+                Accessible.name: qsTr("File name")
+                Accessible.description: exportNameHint.text
+                Keys.onReturnPressed: exportDialog.confirm()
+                Keys.onEnterPressed: exportDialog.confirm()
+            }
+        }
+
+        Label {
+            id: exportNameHint
+            objectName: "exportNameExample"
+            Layout.fillWidth: true
+            wrapMode: Text.Wrap
+            opacity: 0.8
+            text: exportDialog.nameExample.length > 0
+                  ? qsTr("Suggested: %1").arg(exportDialog.nameExample)
+                  : qsTr("Use text and {name}, {date}, {time}, {title}, or {counter}.")
         }
 
         MenuSeparator { Layout.fillWidth: true }

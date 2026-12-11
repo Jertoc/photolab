@@ -285,6 +285,71 @@ private slots:
         QVERIFY(!QFileInfo::exists(dir.filePath("damaged.jpg")));
     }
 
+    void cliExportNamesFilesInAFolderFromATemplate() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString photo = dir.filePath("IMG_0001.jpg");
+        const QString problem = writeStampedPhoto(photo, completeMetadata());
+        QVERIFY2(problem.isEmpty(), qPrintable(problem));
+        QCOMPARE(writeSidecar(dir.filePath("IMG_0001.xmp"), {{"Xmp.dc.title", "lang=x-default Harbour/Quay"}}), QString());
+        const QString out = dir.filePath("out");
+        QVERIFY(QDir().mkpath(out));
+        const QString config = dir.filePath("config");
+        ExportOptions dated;
+        dated.nameTemplate = "{date} {title}";
+        QCOMPARE(saveExportPresets(config + "/photolab/export-presets.json", {{"Dated", dated}}), QString());
+        const QString executable = QDir(QCoreApplication::applicationDirPath()).filePath("photolab");
+        auto environment = QProcessEnvironment::systemEnvironment();
+        environment.insert("XDG_CONFIG_HOME", config);
+        const auto run = [&](const QStringList &extra) {
+            QProcess process;
+            process.setProcessEnvironment(environment);
+            process.start(executable, QStringList{"export", photo, out, "--json"} + extra);
+            process.waitForFinished(10000);
+            const int code = process.exitCode();
+            const auto bytes = code == 0 ? process.readAllStandardOutput() : process.readAllStandardError();
+            const auto object = QJsonDocument::fromJson(bytes).object();
+            return std::pair{code, code == 0 ? object.value("path").toString() : object.value("error").toString()};
+        };
+        // The default name, then numbered rather than replaced.
+        QCOMPARE(run({}), std::pair(0, QDir(out).filePath("IMG_0001-edited.jpg")));
+        const QByteArray first = [&] {
+            QFile file(QDir(out).filePath("IMG_0001-edited.jpg"));
+            return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+        }();
+        QCOMPARE(run({"--exposure", "1"}), std::pair(0, QDir(out).filePath("IMG_0001-edited-2.jpg")));
+        QFile kept(QDir(out).filePath("IMG_0001-edited.jpg"));
+        QVERIFY(kept.open(QIODevice::ReadOnly));
+        QCOMPARE(kept.readAll(), first);
+        // --overwrite replaces the templated name instead.
+        QCOMPARE(run({"--overwrite"}), std::pair(0, QDir(out).filePath("IMG_0001-edited.jpg")));
+        // Tokens from what an import records: the capture date and the sidecar's title, made safe.
+        QCOMPARE(run({"--name-template", "{date}_{time}-{title}", "--format", "png"}),
+                 std::pair(0, QDir(out).filePath("2024-06-15_14-30-45-Harbour-Quay.png")));
+        QVERIFY(!QImage(QDir(out).filePath("2024-06-15_14-30-45-Harbour-Quay.png")).isNull());
+        QCOMPARE(run({"--name-template", "shot-{counter}"}), std::pair(0, QDir(out).filePath("shot-001.jpg")));
+        QCOMPARE(run({"--name-template", "shot-{counter}"}), std::pair(0, QDir(out).filePath("shot-002.jpg")));
+        // A preset's template, which a flag overrides.
+        QCOMPARE(run({"--preset", "Dated"}), std::pair(0, QDir(out).filePath("2024-06-15 Harbour-Quay.jpg")));
+        QCOMPARE(run({"--preset", "Dated", "--name-template", "{name}"}), std::pair(0, QDir(out).filePath("IMG_0001.jpg")));
+        // Refusals.
+        QCOMPARE(run({"--name-template", "{nam}"}).first, 1);
+        QCOMPARE(run({"--name-template", "a/b"}).first, 1);
+        QCOMPARE(run({"--format", "tiff"}), std::pair(1, QString("The format must be jpg or png.")));
+        QProcess file;
+        file.start(executable, {"export", photo, dir.filePath("single.jpg"), "--name-template", "{name}", "--json"});
+        file.waitForFinished(10000);
+        QCOMPARE(file.exitCode(), 1);
+        QVERIFY(QString(file.readAllStandardError()).contains("--name-template needs a folder as OUTPUT."));
+        QVERIFY(!QFileInfo::exists(dir.filePath("single.jpg")));
+        // A template that names the original into its own folder is refused, never written over it.
+        QProcess same;
+        same.start(executable, {"export", photo, dir.path(), "--name-template", "{name}", "--overwrite", "--json"});
+        same.waitForFinished(10000);
+        QCOMPARE(same.exitCode(), 1);
+        QVERIFY(QString(same.readAllStandardError()).contains("protect the original"));
+    }
+
     void cliExportRequiresADestination() {
         const QString fixture = QFINDTESTDATA("fixtures/oriented-alpha.avif");
         QVERIFY(!fixture.isEmpty());
