@@ -84,8 +84,11 @@ enable_testing()
 add_library(photolab_metadata_fixtures STATIC tests/metadata_fixtures.cpp)
 target_include_directories(photolab_metadata_fixtures PUBLIC tests)
 target_link_libraries(photolab_metadata_fixtures PUBLIC photolab_metadata Qt6::Core PRIVATE Qt6::Gui PkgConfig::Exiv2)
+# Tests decode TIFF exports with libtiff, a second decoder beside Qt's plugin (issue #10).
+pkg_check_modules(LibTiff REQUIRED IMPORTED_TARGET libtiff-4)
 add_library(photolab_test_support OBJECT tests/test_helpers.cpp src/resources.qrc)
-target_link_libraries(photolab_test_support PUBLIC photolab_editor photolab_platform Qt6::QuickControls2 Qt6::Sql Qt6::Test)
+target_link_libraries(photolab_test_support PUBLIC photolab_editor photolab_platform Qt6::QuickControls2 Qt6::Sql Qt6::Test
+                      PkgConfig::LibTiff)
 foreach(area imaging catalog editor backend_signal cli ui)
   set(name photolab_${area}_tests)
   add_executable(${name} tests/${area}_tests.cpp)

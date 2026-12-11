@@ -3,6 +3,7 @@
 // Helpers shared by the test executables.
 
 #include <QByteArray>
+#include <QImage>
 #include <QJsonObject>
 #include <QMap>
 #include <QSignalSpy>
@@ -58,6 +59,22 @@ int jpegLuminanceDc(const QByteArray &jpeg);
 QByteArray exifOrientation(int orientation, bool littleEndian = false, int type = 3, int count = 1);
 // image saved as PNG at path, with an eXIf chunk holding tiff after IHDR, or before IEND when late.
 bool writePngWithExif(const QImage &image, const QString &path, const QByteArray &tiff, bool late = false);
+// A TIFF as libtiff, not Qt, decodes it: its first directory's layout and pixels.
+struct TiffRead {
+    bool ok = false;
+    QSize size;
+    int bitsPerSample = 0;
+    int samplesPerPixel = 0;
+    int photometric = -1;
+    int compression = -1;
+    // Whether it carries a DNG version tag, as a raw or RAW-preserving DNG would.
+    bool dng = false;
+    int directories = 0;
+    QByteArray iccProfile;
+    // Opaque RGB, top row first.
+    QImage pixels;
+};
+TiffRead readTiffWithLibtiff(const QString &path);
 int lines(const QString &path);
 QQuickItem *item(QQuickItem *from, const QString &name);
 QString fakeHyprctl(const QString &directory);

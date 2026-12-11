@@ -5,17 +5,17 @@ photolab export INPUT OUTPUT [--exposure EV] [--contrast N] [--highlights N]
     [--shadows N] [--saturation N] [--warmth N] [--rotate DEGREES]
     [--crop X,Y,WIDTH,HEIGHT] [--texture N] [--clarity N] [--dehaze N]
     [--vignette N] [--grain N] [--glow N] [--preset NAME]
-    [--name-template TEMPLATE] [--format jpg|png] [--quality 1-100]
+    [--name-template TEMPLATE] [--format jpg|png|tif] [--quality 1-100]
     [--long-edge PIXELS] [--include-metadata] [--include-location]
     [--overwrite] [--json]
 photolab skill install [--json]
 photolab catalog-version [--json]
 photolab --version [--json]
 
-OUTPUT must end in .jpg, .jpeg, or .png, or be a folder (see below). Export
-refuses an existing OUTPUT unless --overwrite is given, and never replaces
-INPUT. Exposure is -3 to 3 EV, other adjustments are -100 to 100 (grain and
-glow are 0 to 100).
+OUTPUT must end in .jpg, .jpeg, .png, .tif, or .tiff, or be a folder (see
+below). TIFF is 8-bit RGB, compressed losslessly. Export refuses an existing
+OUTPUT unless --overwrite is given, and never replaces INPUT. Exposure is -3 to
+3 EV, other adjustments are -100 to 100 (grain and glow are 0 to 100).
 Rotation is 0, 90, 180, or 270 degrees.
 Crop uses zero-based pixel coordinates after rotation.
 Check reports the photo's capture metadata; it includes the GPS location only

@@ -35,7 +35,7 @@ QString exportUsage() {
     add(AdjustmentGroup::Develop);
     options << "[--rotate DEGREES]" << "[--crop X,Y,WIDTH,HEIGHT]";
     add(AdjustmentGroup::Effects);
-    options << "[--preset NAME]" << "[--name-template TEMPLATE]" << "[--format jpg|png]"
+    options << "[--preset NAME]" << "[--name-template TEMPLATE]" << "[--format jpg|png|tif]"
             << "[--quality 1-100]" << "[--long-edge PIXELS]" << "[--include-metadata]"
             << "[--include-location]"
             << "[--overwrite]" << "[--json]";
@@ -59,10 +59,10 @@ const QString &help() {
 photolab catalog-version [--json]
 photolab --version [--json]
 
-OUTPUT must end in .jpg, .jpeg, or .png, or be a folder (see below). Export
-refuses an existing OUTPUT unless --overwrite is given, and never replaces
-INPUT. Exposure is -3 to 3 EV, other adjustments are -100 to 100 (grain and
-glow are 0 to 100).
+OUTPUT must end in .jpg, .jpeg, .png, .tif, or .tiff, or be a folder (see
+below). TIFF is 8-bit RGB, compressed losslessly. Export refuses an existing
+OUTPUT unless --overwrite is given, and never replaces INPUT. Exposure is -3 to
+3 EV, other adjustments are -100 to 100 (grain and glow are 0 to 100).
 Rotation is 0, 90, 180, or 270 degrees.
 Crop uses zero-based pixel coordinates after rotation.
 Check reports the photo's capture metadata; it includes the GPS location only
@@ -307,8 +307,8 @@ int runCommand(QStringList args) {
                 continue;
             }
             if (option == "--format") {
-                if (argument != "jpg" && argument != "png")
-                    return fail("The format must be jpg or png.", json);
+                if (argument != "jpg" && argument != "png" && argument != "tif")
+                    return fail("The format must be jpg, png, or tif.", json);
                 format = argument;
                 continue;
             }
@@ -353,7 +353,7 @@ int runCommand(QStringList args) {
         if (quality && suffix != "jpg" && suffix != "jpeg")
             return fail("--quality only applies to a JPEG OUTPUT.", json);
         if (presetName) {
-            // The preset's choices, then what the flags say. A preset's quality is for JPEGs; a PNG
+            // The preset's choices, then what the flags say. A preset's quality is for JPEGs; a PNG or TIFF
             // ignores it, as the desktop export does.
             const ExportPresets saved = loadExportPresets(exportPresetsPath());
             if (!saved.error.isEmpty())
@@ -473,7 +473,7 @@ int runCommand(QStringList args) {
             const QFileInfo destination(output);
             if (!overwrite && (destination.exists() || destination.isSymLink()))
                 return fail("The destination already exists. Choose a new filename or pass --overwrite.", json);
-            return fail("Export failed. Choose a writable JPEG or PNG destination.", json);
+            return fail("Export failed. Choose a writable JPEG, PNG, or TIFF destination.", json);
         }
         QJsonObject exported{{"path", output}, {"width", size.width()}, {"height", size.height()}};
         if (!warning.isEmpty()) {

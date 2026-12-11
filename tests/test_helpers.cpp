@@ -11,11 +11,55 @@
 #include <QQuickItem>
 #include <QRegularExpression>
 
+#include <tiffio.h>
+
 namespace photolab_test {
 
 bool write(const QString &path, const QByteArray &contents) {
     QFile file(path);
     return file.open(QIODevice::WriteOnly) && file.write(contents) == contents.size();
+}
+
+TiffRead readTiffWithLibtiff(const QString &path) {
+    TiffRead read;
+    TIFFSetWarningHandler(nullptr);
+    TIFF *tiff = TIFFOpen(QFile::encodeName(path).constData(), "r");
+    if (!tiff)
+        return read;
+    uint32_t width = 0, height = 0;
+    uint16_t bits = 0, samples = 0, photometric = 0, compression = 0;
+    TIFFGetField(tiff, TIFFTAG_IMAGEWIDTH, &width);
+    TIFFGetField(tiff, TIFFTAG_IMAGELENGTH, &height);
+    TIFFGetFieldDefaulted(tiff, TIFFTAG_BITSPERSAMPLE, &bits);
+    TIFFGetFieldDefaulted(tiff, TIFFTAG_SAMPLESPERPIXEL, &samples);
+    TIFFGetField(tiff, TIFFTAG_PHOTOMETRIC, &photometric);
+    TIFFGetFieldDefaulted(tiff, TIFFTAG_COMPRESSION, &compression);
+    read.size = QSize(int(width), int(height));
+    read.bitsPerSample = bits;
+    read.samplesPerPixel = samples;
+    read.photometric = photometric;
+    read.compression = compression;
+    void *dngVersion = nullptr;
+    read.dng = TIFFGetField(tiff, TIFFTAG_DNGVERSION, &dngVersion) != 0;
+    uint32_t iccLength = 0;
+    void *icc = nullptr;
+    if (TIFFGetField(tiff, TIFFTAG_ICCPROFILE, &iccLength, &icc) && icc)
+        read.iccProfile = QByteArray(static_cast<const char *>(icc), qsizetype(iccLength));
+    QList<uint32_t> raster(qsizetype(width) * height);
+    if (width > 0 && height > 0 && TIFFReadRGBAImageOriented(tiff, width, height, raster.data(), ORIENTATION_TOPLEFT, 0)) {
+        read.pixels = QImage(int(width), int(height), QImage::Format_RGB32);
+        for (uint32_t y = 0; y < height; ++y)
+            for (uint32_t x = 0; x < width; ++x) {
+                const uint32_t p = raster[qsizetype(y) * width + x];
+                read.pixels.setPixel(int(x), int(y), qRgb(TIFFGetR(p), TIFFGetG(p), TIFFGetB(p)));
+            }
+        read.ok = true;
+    }
+    do
+        ++read.directories;
+    while (TIFFReadDirectory(tiff));
+    TIFFClose(tiff);
+    return read;
 }
 
 int lines(const QString &path) {

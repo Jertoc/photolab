@@ -1489,6 +1489,25 @@ bool holdsExport(const Exiv2::Image &image, const ExportMetadata &metadata, cons
     for (const auto &datum : xmp)
         found.insert(QString::fromStdString(datum.key()));
     found.remove(QStringLiteral("Exif.Image.ExifTag"));
+    // A TIFF's own structure is in its first directory, beside the EXIF: it describes the pixels and
+    // carries nothing personal, so it is allowed, and must describe 8-bit RGB as encoded. The XMP
+    // packet's tag is how a TIFF holds the XMP checked below.
+    if (image.imageType() == Exiv2::ImageType::tiff) {
+        static const QSet<QString> layout{
+            "Exif.Image.ImageWidth", "Exif.Image.ImageLength", "Exif.Image.BitsPerSample",
+            "Exif.Image.Compression", "Exif.Image.PhotometricInterpretation", "Exif.Image.StripOffsets",
+            "Exif.Image.SamplesPerPixel", "Exif.Image.RowsPerStrip", "Exif.Image.StripByteCounts",
+            "Exif.Image.XResolution", "Exif.Image.YResolution", "Exif.Image.PlanarConfiguration",
+            "Exif.Image.ResolutionUnit", "Exif.Image.InterColorProfile", "Exif.Image.XMLPacket"};
+        const auto value = [&](const char *key) {
+            const auto *datum = findExif(exif, key);
+            return datum ? QString::fromStdString(datum->toString()) : QString();
+        };
+        if (value("Exif.Image.BitsPerSample") != "8 8 8" || value("Exif.Image.SamplesPerPixel") != "3" ||
+            value("Exif.Image.PhotometricInterpretation") != "2")
+            return false;
+        found -= layout;
+    }
     if (found != exportKeys(metadata, time, location))
         return false;
     SidecarRead fields;
@@ -1520,8 +1539,9 @@ EmbedResult embedMetadata(const QByteArray &encoded, const ExportMetadata &metad
         ensureExiv2Initialized();
         auto image = Exiv2::ImageFactory::open(reinterpret_cast<const Exiv2::byte *>(encoded.constData()),
                                                size_t(encoded.size()));
-        if (!image || (image->imageType() != Exiv2::ImageType::jpeg && image->imageType() != Exiv2::ImageType::png)) {
-            result.error = QStringLiteral("Only a JPEG or PNG export can hold metadata.");
+        if (!image || (image->imageType() != Exiv2::ImageType::jpeg && image->imageType() != Exiv2::ImageType::png &&
+                       image->imageType() != Exiv2::ImageType::tiff)) {
+            result.error = QStringLiteral("Only a JPEG, PNG, or TIFF export can hold metadata.");
             return result;
         }
         // The XMP is encoded with Exiv2's namespace registry, so it starts from the built-ins.

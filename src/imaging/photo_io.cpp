@@ -274,6 +274,13 @@ bool encodePhoto(const QImage &source, QIODevice &device, const QString &suffix,
     const QImage image = withQtSrgb(withoutText(source));
     if (image.isNull())
         return false;
+    if (suffix == "tif" || suffix == "tiff") {
+        // 8-bit RGB, as rendered, compressed losslessly with LZW. Without the TIFF plugin
+        // (qt6-imageformats) the write fails and nothing is published.
+        QImageWriter writer(&device, "tiff");
+        writer.setCompression(1);
+        return writer.write(image.hasAlphaChannel() ? flattenOntoWhite(image) : image.convertToFormat(QImage::Format_RGB32));
+    }
     QImageWriter writer(&device, suffix.toLatin1());
     if (suffix == "png")
         return writer.write(image);
@@ -414,7 +421,8 @@ bool publishWithoutReplacing(const QByteArray &stagedPath, const QByteArray &tar
 namespace {
 QString exportSuffix(const QString &path) {
     const QString suffix = QFileInfo(path).suffix().toLower();
-    return suffix == "jpg" || suffix == "jpeg" || suffix == "png" ? suffix : QString();
+    return suffix == "jpg" || suffix == "jpeg" || suffix == "png" || suffix == "tif" || suffix == "tiff" ? suffix
+                                                                                                          : QString();
 }
 
 bool writeExportFile(const WriteContent &write, const QString &path, bool replace) {
