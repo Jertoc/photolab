@@ -6,6 +6,16 @@
 #include <QStringList>
 #include <sys/types.h>
 
+// Output sharpening, applied to the final pixels after any resize: an unsharp mask on the color
+// channels with a Gaussian blur of about 0.8 px, at increasing amounts per level, leaving differences
+// below a small threshold (flat areas and fine noise) and alpha alone. Neighbours count by their
+// opacity, so a transparent pixel's hidden color never makes a rim at an alpha edge.
+enum class OutputSharpening { Off = 0, Low = 1, Standard = 2, High = 3 };
+constexpr int maximumOutputSharpening = 3;
+// The image sharpened at level as 8-bit (A)RGB32, with alpha only if it had one; Off returns it
+// unchanged.
+QImage sharpenForOutput(const QImage &image, OutputSharpening level);
+
 // Camera RAW extensions decoded with LibRaw, lowercase. TIFF-based RAWs must not go to Qt's TIFF reader, which returns the embedded thumbnail.
 const QStringList &rawPhotoExtensions();
 // Decodes the photo at path, upright as its format's orientation says, in sRGB. Qt ignores a PNG's

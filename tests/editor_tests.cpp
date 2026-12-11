@@ -598,6 +598,66 @@ private slots:
         QCOMPARE(picker.exportRequests, 1);
     }
 
+    void sharpensExportsAtTheirFinalSize() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QImage rendered(120, 80, QImage::Format_RGB32);
+        for (int y = 0; y < 80; ++y)
+            for (int x = 0; x < 120; ++x)
+                rendered.setPixel(x, y, (x / 10 + y / 10) % 2 ? qRgb(200, 180, 60) : qRgb(40, 70, 150));
+        rendered.setColorSpace(QColorSpace::SRgb);
+        // Resized first, then sharpened: exactly what a lossless file holds.
+        ExportOptions options;
+        options.longEdge = 45;
+        options.sharpening = int(OutputSharpening::Standard);
+        QCOMPARE(writeExport(rendered, dir.filePath("sharp.png"), false, std::nullopt, options), ExportResult::Written);
+        const QImage expected = sharpenForOutput(fitLongEdge(rendered, 45), OutputSharpening::Standard);
+        QCOMPARE(QImage(dir.filePath("sharp.png")).convertToFormat(QImage::Format_RGB32).pixel(10, 10),
+                 expected.pixel(10, 10));
+        const QImage written = QImage(dir.filePath("sharp.png")).convertToFormat(QImage::Format_RGB32);
+        QCOMPARE(written.size(), expected.size());
+        for (int y = 0; y < expected.height(); ++y)
+            for (int x = 0; x < expected.width(); ++x)
+                QCOMPARE(written.pixel(x, y), expected.pixel(x, y));
+        QVERIFY(expected != fitLongEdge(rendered, 45).convertToFormat(QImage::Format_RGB32));
+        // Out of range, nothing is written.
+        options.sharpening = 4;
+        QCOMPARE(writeExport(rendered, dir.filePath("refused.png"), false, std::nullopt, options),
+                 ExportResult::WriteFailed);
+        QVERIFY(!QFileInfo::exists(dir.filePath("refused.png")));
+
+        // Through the desktop export, which passes the choice on.
+        const QString input = dir.filePath("source.png");
+        QVERIFY(rendered.save(input));
+        Backend backend;
+        backend.importPhotos({QUrl::fromLocalFile(input)});
+        QTRY_VERIFY(backend.sourceReady() && !backend.busy());
+        const auto exported = [&](const QString &name, int sharpening) {
+            backend.exportPhoto(QUrl::fromLocalFile(dir.filePath(name)), false, false, 95, 0, sharpening);
+            if (!QTest::qWaitFor([&] { return !backend.busy(); }))
+                return QImage();
+            return QImage(dir.filePath(name)).convertToFormat(QImage::Format_RGB32);
+        };
+        const QImage off = exported("off.png", 0), high = exported("high.png", 3);
+        QVERIFY(!off.isNull() && !high.isNull());
+        QCOMPARE(off.pixel(9, 5), rendered.pixel(9, 5));
+        QVERIFY(qBlue(high.pixel(9, 5)) > qBlue(off.pixel(9, 5)));
+        QCOMPARE(high.pixel(5, 5), off.pixel(5, 5));
+        // And through the batch, into a folder.
+        CatalogTestPicker picker;
+        backend.setPicker(&picker);
+        QSignalSpy finished(&backend, &Backend::batchExportFinished);
+        QVERIFY(QDir(dir.path()).mkpath("soft") && QDir(dir.path()).mkpath("sharp"));
+        for (const auto &[folder, level] : {std::pair{"soft", 0}, {"sharp", 3}}) {
+            backend.chooseBatchExportFolder(false, false, 100, 0, "{counter}", level);
+            backend.exportToFolder(QUrl::fromLocalFile(dir.filePath(folder)));
+            QTRY_VERIFY(!backend.busy() && !finished.isEmpty());
+            QCOMPARE(finished.takeLast().first().toInt(), 1);
+        }
+        const QImage batchSoft(dir.filePath("soft/001.jpg")), batchSharp(dir.filePath("sharp/001.jpg"));
+        QVERIFY(qBlue(batchSharp.pixel(9, 5)) > qBlue(batchSoft.pixel(9, 5)) + 10);
+    }
+
     void exportsTiffThatAnotherDecoderReads() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
@@ -784,6 +844,14 @@ private slots:
         QVERIFY(QDir(dir.path()).rename("one-real", "one"));
         QVERIFY(QFile::rename(dir.filePath("one-away.jpg"), dir.filePath("one/IMG.jpg")));
 
+        // The batch takes the output sharpening with the other choices, checked before the chooser.
+        {
+            const int requests = picker.exportFolderRequests;
+            backend.chooseBatchExportFolder(false, false, 95, 0, "{counter}", 4);
+            QCOMPARE(picker.exportFolderRequests, requests);
+            QCOMPARE(status.last().first().toInt(), 5);
+        }
+
         // {counter} counts on in the folder, with the metadata embedded when asked.
         QVERIFY(QDir(dir.path()).mkpath("counted"));
         QCOMPARE(backend.setMetadataField("title", "Batch harbour"), QString());
@@ -936,7 +1004,12 @@ private slots:
         QCOMPARE(presets.size(), 2);
         QCOMPARE(presets[0].toMap(), (QVariantMap{{"name", "Web"}, {"includeMetadata", true},
                                                   {"includeLocation", true}, {"quality", 70}, {"longEdge", 1200},
-                                                  {"nameTemplate", "{name}-edited"}}));
+                                                  {"nameTemplate", "{name}-edited"}, {"sharpening", 0}}));
+        QCOMPARE(backend.saveExportPreset("Crisp", true, false, 95, 2048, "{name}", 2), QString("saved"));
+        QCOMPARE(backend.exportPresets().last().toMap().value("sharpening").toInt(), 2);
+        QCOMPARE(backend.saveExportPreset("Bad", true, false, 95, 0, "{name}", 4), QString("invalid"));
+        QCOMPARE(backend.saveExportPreset("Bad", true, false, 95, 0, "{name}", -1), QString("invalid"));
+        QCOMPARE(backend.deleteExportPreset("Crisp"), QString("deleted"));
         QCOMPARE(backend.saveExportPreset("Dated", true, false, 95, 0, "{date}-{name}"), QString("saved"));
         QCOMPARE(backend.exportPresets().last().toMap().value("nameTemplate").toString(), QString("{date}-{name}"));
         QCOMPARE(backend.saveExportPreset("Bad", true, false, 95, 0, "{nam}"), QString("invalid"));
@@ -976,10 +1049,15 @@ private slots:
             QFile file(path);
             QVERIFY(file.open(QIODevice::ReadOnly));
             const auto saved = QJsonDocument::fromJson(file.readAll()).object();
-            QCOMPARE(saved.value("version").toInt(), 2);
+            QCOMPARE(saved.value("version").toInt(), 3);
             QCOMPARE(saved.value("presets").toArray().first().toObject().value("nameTemplate").toString(),
                      QString("{name}-edited"));
+            QCOMPARE(saved.value("presets").toArray().first().toObject().value("sharpening").toInt(), 0);
         }
+        // A version 2 file, from before sharpening, reads with it off.
+        QVERIFY(write(path, R"({"version":2,"presets":[{"name":"Two","includeMetadata":true,"includeLocation":false,"quality":80,"longEdge":0,"nameTemplate":"{name}"}]})"));
+        QVERIFY(loadExportPresets(path).error.isEmpty());
+        QCOMPARE(loadExportPresets(path).presets.first().options.sharpening, 0);
         // A version 1 file, from before templates, reads with the default template.
         QVERIFY(write(path, R"({"version":1,"presets":[{"name":"Old","includeMetadata":true,"includeLocation":false,"quality":80,"longEdge":0}]})"));
         const auto old = loadExportPresets(path);
@@ -989,7 +1067,10 @@ private slots:
 
         // A file Photo Lab can't read shows no presets and is never written over.
         for (const QByteArray &damaged :
-             {QByteArray("{not json"), QByteArray(R"({"version":3,"presets":[]})"),
+             {QByteArray("{not json"), QByteArray(R"({"version":4,"presets":[]})"),
+              QByteArray(R"({"version":3,"presets":[{"name":"A","includeMetadata":true,"includeLocation":false,"quality":95,"longEdge":0,"nameTemplate":"{name}"}]})"),
+              QByteArray(R"({"version":3,"presets":[{"name":"A","includeMetadata":true,"includeLocation":false,"quality":95,"longEdge":0,"nameTemplate":"{name}","sharpening":4}]})"),
+              QByteArray(R"({"version":3,"presets":[{"name":"A","includeMetadata":true,"includeLocation":false,"quality":95,"longEdge":0,"nameTemplate":"{name}","sharpening":1.5}]})"),
               QByteArray(R"({"version":2,"presets":[{"name":"A","includeMetadata":true,"includeLocation":false,"quality":95,"longEdge":0}]})"),
               QByteArray(R"({"version":2,"presets":[{"name":"A","includeMetadata":true,"includeLocation":false,"quality":95,"longEdge":0,"nameTemplate":"a/b"}]})"),
               QByteArray(R"({"version":1,"presets":[{"name":"A","includeMetadata":true,"includeLocation":false,"quality":101,"longEdge":0}]})"),

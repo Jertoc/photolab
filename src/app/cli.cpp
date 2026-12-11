@@ -36,7 +36,7 @@ QString exportUsage() {
     options << "[--rotate DEGREES]" << "[--crop X,Y,WIDTH,HEIGHT]";
     add(AdjustmentGroup::Effects);
     options << "[--preset NAME]" << "[--name-template TEMPLATE]" << "[--format jpg|png|tif]"
-            << "[--quality 1-100]" << "[--long-edge PIXELS]" << "[--include-metadata]"
+            << "[--quality 1-100]" << "[--sharpen off|low|standard|high]" << "[--long-edge PIXELS]" << "[--include-metadata]"
             << "[--include-location]"
             << "[--overwrite]" << "[--json]";
 
@@ -74,8 +74,9 @@ capture time; --include-location adds the GPS location and implies it.
 scales the result down so its longer side is at most PIXELS (1 to 65535); it
 never enlarges. --preset starts from an export preset saved in the desktop
 app's Export dialog, kept in $XDG_CONFIG_HOME/photolab (by default
-~/.config/photolab). --quality and --long-edge override its values, and the
-metadata flags add to its choices.
+~/.config/photolab). --quality, --long-edge, and --sharpen override its values,
+and the metadata flags add to its choices. --sharpen sharpens the result at its
+final size (default off).
 OUTPUT may be an existing folder: the file is then named by --name-template
 (or the preset's; default {name}-edited) from {name}, {date}, {time}, {title},
 and {counter}, as --format (default jpg). A taken name gets the next counter,
@@ -255,7 +256,7 @@ int runCommand(QStringList args) {
     QString output;
     Adjustments edits;
     ExportOptions exportOptions;
-    std::optional<int> quality, longEdge;
+    std::optional<int> quality, longEdge, sharpening;
     std::optional<QString> nameTemplate, format;
     bool folderOutput = false;
     std::optional<QString> presetName;
@@ -304,6 +305,13 @@ int runCommand(QStringList args) {
                                 "{date}, {time}, {title}, and {counter}.",
                                 json);
                 nameTemplate = argument;
+                continue;
+            }
+            if (option == "--sharpen") {
+                static const QStringList levels{"off", "low", "standard", "high"};
+                if (!levels.contains(argument))
+                    return fail("Sharpening must be off, low, standard, or high.", json);
+                sharpening = int(levels.indexOf(argument));
                 continue;
             }
             if (option == "--format") {
@@ -368,6 +376,7 @@ int runCommand(QStringList args) {
         exportOptions.quality = quality.value_or(exportOptions.quality);
         exportOptions.longEdge = longEdge.value_or(exportOptions.longEdge);
         exportOptions.nameTemplate = nameTemplate.value_or(exportOptions.nameTemplate);
+        exportOptions.sharpening = sharpening.value_or(exportOptions.sharpening);
     }
     const QImage source = readPhoto(input);
     if (source.isNull())
