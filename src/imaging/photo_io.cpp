@@ -53,7 +53,9 @@ QImage readAvif(const QString &path, bool highBitDepth) {
 
     const avifImage *photo = decoder->image;
     const bool deep = highBitDepth && photo->depth > 8;
-    QImage image(int(photo->width), int(photo->height), deep ? QImage::Format_RGBA64 : QImage::Format_RGBA8888);
+    // Deep without an alpha plane is opaque RGBX64, as Qt reads an opaque 16-bit PNG.
+    QImage image(int(photo->width), int(photo->height),
+                 !deep ? QImage::Format_RGBA8888 : photo->alphaPlane ? QImage::Format_RGBA64 : QImage::Format_RGBX64);
     if (image.isNull())
         return {};
     avifRGBImage rgb{};
@@ -303,26 +305,7 @@ QImage withQtProfile(QImage image, ExportProfile profile) {
 // Whether image has a pixel that isn't fully opaque: a rendered photo is ARGB32 even when opaque, and
 // AVIF and JPEG XL then store no alpha channel.
 bool usesAlpha(const QImage &image) {
-    if (!image.hasAlphaChannel())
-        return false;
-    if (isHighBitDepth(image)) {
-        const QImage rgba = image.convertToFormat(QImage::Format_RGBA64);
-        for (int y = 0; y < rgba.height(); ++y) {
-            const auto *row = reinterpret_cast<const QRgba64 *>(rgba.constScanLine(y));
-            for (int x = 0; x < rgba.width(); ++x)
-                if (row[x].alpha() != 65535)
-                    return true;
-        }
-        return false;
-    }
-    const QImage argb = image.convertToFormat(QImage::Format_ARGB32);
-    for (int y = 0; y < argb.height(); ++y) {
-        const auto *row = reinterpret_cast<const QRgb *>(argb.constScanLine(y));
-        for (int x = 0; x < argb.width(); ++x)
-            if (qAlpha(row[x]) != 255)
-                return true;
-    }
-    return false;
+    return hasTransparentPixel(image);
 }
 
 // image (already in its export profile) as AVIF: 8-bit RGB, or 10-bit from a 16-bit image (issue #12;

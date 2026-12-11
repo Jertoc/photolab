@@ -789,26 +789,43 @@ private slots:
         QCOMPARE(writeExport(deep, dir.filePath("deep.avif"), false, std::nullopt, options), ExportResult::Written);
         QCOMPARE(readAvifWithLibavif(dir.filePath("deep.avif")).depth, 10);
         const QImage avif = readPhoto(dir.filePath("deep.avif"), true, true);
-        QCOMPARE(avif.format(), QImage::Format_RGBA64);
+        QCOMPARE(avif.format(), QImage::Format_RGBX64);
         QVERIFY2(levels(avif) > 256, qPrintable(QString::number(levels(avif))));
         QCOMPARE(readPhoto(dir.filePath("deep.avif")).depth(), 32);
         QCOMPARE(writeExport(deep, dir.filePath("deep.jxl"), false, std::nullopt, options), ExportResult::Written);
         QCOMPARE(readJxlWithLibjxl(dir.filePath("deep.jxl")).depth, 16);
         // JPEG holds 8 bits whatever is asked.
         QCOMPARE(writeExport(deep, dir.filePath("deep.jpg"), false, std::nullopt, options), ExportResult::Written);
-        // Scaled down, an opaque photo stays opaque: no alpha channel in JPEG XL, every alpha full in PNG.
+        // Scaled down, an opaque photo stays opaque, even in a format with alpha (as a 16-bit RGBA PNG
+        // or a deep AVIF reads): no alpha channel in JPEG XL, every alpha full in PNG. 640 x 420 to 333
+        // is a ratio where Qt's smooth 64-bit scaling drops alpha below opaque.
+        QImage opaque(640, 420, QImage::Format_RGBA64);
+        for (int y = 0; y < opaque.height(); ++y)
+            for (int x = 0; x < opaque.width(); ++x)
+                opaque.setPixelColor(x, y, QColor::fromRgba64(quint16(x * 100), quint16(y * 150), 30000, 65535));
+        opaque.setColorSpace(QColorSpace::SRgb);
+        const QImage opaqueDeep = developPhoto(opaque, edits, true);
+        QCOMPARE(opaqueDeep.format(), QImage::Format_RGBX64);
         ExportOptions smaller = options;
-        smaller.longEdge = 1000;
-        QCOMPARE(writeExport(deep, dir.filePath("small.jxl"), false, std::nullopt, smaller), ExportResult::Written);
+        smaller.longEdge = 333;
+        QCOMPARE(writeExport(opaqueDeep, dir.filePath("small.jxl"), false, std::nullopt, smaller),
+                 ExportResult::Written);
         const ModernRead smallJxl = readJxlWithLibjxl(dir.filePath("small.jxl"));
         QCOMPARE(smallJxl.depth, 16);
         QVERIFY(!smallJxl.alpha);
-        QCOMPARE(writeExport(deep, dir.filePath("small.png"), false, std::nullopt, smaller), ExportResult::Written);
+        QCOMPARE(writeExport(opaqueDeep, dir.filePath("small.png"), false, std::nullopt, smaller),
+                 ExportResult::Written);
         const QImage smallPng = QImage(dir.filePath("small.png")).convertToFormat(QImage::Format_RGBA64);
-        QCOMPARE(smallPng.width(), 1000);
+        QCOMPARE(smallPng.width(), 333);
+        int below = 0;
         for (int y = 0; y < smallPng.height(); ++y)
             for (int x = 0; x < smallPng.width(); ++x)
-                QCOMPARE(reinterpret_cast<const QRgba64 *>(smallPng.constScanLine(y))[x].alpha(), quint16(65535));
+                below += reinterpret_cast<const QRgba64 *>(smallPng.constScanLine(y))[x].alpha() != 65535;
+        QCOMPARE(below, 0);
+        // A deep AVIF without alpha reads as opaque RGBX64.
+        QCOMPARE(writeExport(opaqueDeep, dir.filePath("opaque.avif"), false, std::nullopt, options),
+                 ExportResult::Written);
+        QCOMPARE(readPhoto(dir.filePath("opaque.avif"), true, true).format(), QImage::Format_RGBX64);
 
         // Without it, every format writes 8 bits, as before, even from a 16-bit image.
         const ExportOptions plain;
