@@ -370,9 +370,15 @@ private slots:
         // The batch's format menu names the files; JPEG XL, then back to JPEG.
         auto *format = window->findChild<QQuickItem *>("exportBatchFormat");
         QVERIFY(format && format->isVisible());
+        // 16 bits is offered for every format but JPEG (issue #12).
+        auto *deep = window->findChild<QQuickItem *>("exportHighBitDepth");
+        QVERIFY(deep && deep->isVisible());
+        QVERIFY(!deep->isEnabled());
         format->setProperty("currentIndex", 4);
         QCOMPARE(example->property("text").toString(), QString("First file: web-001.jxl. Taken names are numbered."));
+        QVERIFY(deep->isEnabled());
         format->setProperty("currentIndex", 0);
+        QVERIFY(!deep->isEnabled());
         QVERIFY(QMetaObject::invokeMethod(choose, "clicked"));
         QTRY_VERIFY(!dialog->property("visible").toBool());
         QCOMPARE(picker.exportFolderRequests, 1);

@@ -35,6 +35,9 @@ struct ExportOptions {
     Watermark watermark;
     // The color profile written (ExportProfile, 0 sRGB, 1 Display P3, 2 Adobe RGB), converted to last.
     int colorProfile = 0;
+    // Read, developed, and written at 16 bits (issue #12): PNG, TIFF, and JPEG XL with 16-bit samples,
+    // AVIF with 10; JPEG ignores it. Not saved in export presets, which would change their file.
+    bool highBitDepth = false;
 
     bool isValid() const {
         return quality >= minimumQuality && quality <= maximumQuality && longEdge >= 0 &&

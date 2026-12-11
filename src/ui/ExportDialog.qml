@@ -122,6 +122,7 @@ AppDialog {
         watermarkSize.value = 4
         watermarkOpacity.value = 60
         colorProfile.currentIndex = 0
+        highBitDepth.checked = false
         batchFormat.currentIndex = 0
         nameTemplate.text = backend.defaultExportNameTemplate
         open()
@@ -147,10 +148,10 @@ AppDialog {
         if (batch)
             backend.chooseBatchExportFolder(includeMetadata.checked, location, typedValue(quality), size, nameTemplate.text,
                                             sharpening.currentIndex, watermark(), colorProfile.currentIndex,
-                                            batchFormats[batchFormat.currentIndex])
+                                            batchFormats[batchFormat.currentIndex], highBitDepth.checked && highBitDepth.enabled)
         else
             backend.exportCurrent(includeMetadata.checked, location, typedValue(quality), size, nameTemplate.text,
-                                  sharpening.currentIndex, watermark(), colorProfile.currentIndex)
+                                  sharpening.currentIndex, watermark(), colorProfile.currentIndex, highBitDepth.checked)
     }
     contentItem: ColumnLayout {
         LayoutMirroring.enabled: exportDialog.rightToLeft
@@ -428,6 +429,27 @@ AppDialog {
             wrapMode: Text.Wrap
             opacity: 0.8
             text: qsTr("sRGB suits screens and the web. Choose another only when a printer or client asks for it; it adds no colors.")
+        }
+
+        CheckBox {
+            id: highBitDepth
+            objectName: "exportHighBitDepth"
+            Layout.fillWidth: true
+            text: qsTr("16 bits per channel")
+            Accessible.name: text
+            Accessible.description: highBitDepthHint.text
+            // A JPEG batch can't hold it; a single export drops it for a .jpg or .dng name.
+            enabled: !exportDialog.batch || exportDialog.batchFormats[batchFormat.currentIndex] !== "jpg"
+            Keys.onReturnPressed: exportDialog.confirm()
+            Keys.onEnterPressed: exportDialog.confirm()
+        }
+
+        Label {
+            id: highBitDepthHint
+            Layout.fillWidth: true
+            wrapMode: Text.Wrap
+            opacity: 0.8
+            text: qsTr("Keeps smooth gradients through strong edits, for printing or further editing. PNG, TIFF, and JPEG XL hold 16 bits and AVIF 10; JPEG stays 8-bit. Files are larger.")
         }
 
         Label {

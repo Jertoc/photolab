@@ -9,20 +9,24 @@ photolab export INPUT OUTPUT [--exposure EV] [--contrast N] [--highlights N]
     [--quality 1-100] [--sharpen off|low|standard|high] [--watermark TEXT]
     [--watermark-position bottom-right|bottom-left|top-right|top-left|center]
     [--watermark-size 1-20] [--watermark-opacity 10-100]
-    [--profile srgb|display-p3|adobe-rgb] [--long-edge PIXELS]
-    [--include-metadata] [--include-location] [--overwrite] [--json]
+    [--profile srgb|display-p3|adobe-rgb] [--bit-depth 8|16]
+    [--long-edge PIXELS] [--include-metadata] [--include-location]
+    [--overwrite] [--json]
 photolab skill install [--json]
 photolab catalog-version [--json]
 photolab --version [--json]
 
 OUTPUT must end in .jpg, .jpeg, .png, .tif, .tiff, .avif, .jxl, or .dng, or be
-a folder (see below). TIFF is 8-bit RGB, compressed losslessly. JPEG and TIFF
-flatten transparency onto white; PNG, AVIF, and JPEG XL keep it. A .dng OUTPUT
-keeps a Bayer camera RAW INPUT's sensor data: the rotation and crop are stored
-as its orientation and default crop, the other adjustments are recorded in its
-XMP but not applied, the metadata flags apply as for other formats, and it
-takes no --long-edge, --sharpen, --watermark, or --profile. Export refuses an
-existing OUTPUT unless --overwrite is given, and never replaces INPUT.
+a folder (see below). TIFF is RGB, compressed losslessly. JPEG and TIFF flatten
+transparency onto white; PNG, AVIF, and JPEG XL keep it. Export writes 8 bits a
+channel; --bit-depth 16 reads, edits, and writes at 16 bits (AVIF holds 10),
+for a PNG, TIFF, AVIF, or JPEG XL OUTPUT. A .dng OUTPUT keeps a Bayer camera
+RAW INPUT's sensor data: the rotation and crop are stored as its orientation
+and default crop, the other adjustments are recorded in its XMP but not
+applied, the metadata flags apply as for other formats, and it takes no
+--long-edge, --sharpen, --watermark, --profile, or --bit-depth 16. Export
+refuses an existing OUTPUT unless --overwrite is given, and never replaces
+INPUT.
 Exposure is -3 to 3 EV, other adjustments are -100 to 100 (grain and glow are 0
 to 100).
 Rotation is 0, 90, 180, or 270 degrees.

@@ -1,5 +1,7 @@
 #include "watermark.h"
 
+#include "pixels.h"
+
 #include <QColorSpace>
 #include <QFont>
 #include <QFontMetricsF>
@@ -33,6 +35,32 @@ bool Watermark::isValid() const {
            size <= maximumSize && opacity >= minimumOpacity && opacity <= maximumOpacity;
 }
 
+namespace {
+// Source over, with the layer premultiplied and the photo not, only where the layer has ink, so a pixel
+// the text doesn't touch keeps its exact value, alpha or not.
+template <typename P>
+void compositeInk(QImage &canvas, const QImage &layer, bool alpha) {
+    for (int y = 0; y < canvas.height(); ++y) {
+        const auto *ink = reinterpret_cast<const QRgb *>(layer.constScanLine(y));
+        auto *out = reinterpret_cast<typename P::Pixel *>(canvas.scanLine(y));
+        for (int x = 0; x < canvas.width(); ++x) {
+            const int inkAlpha = qAlpha(ink[x]);
+            if (inkAlpha == 0)
+                continue;
+            const double sa = inkAlpha / 255.0, da = alpha ? P::alpha(out[x]) / double(P::max) : 1.0;
+            const double resultAlpha = sa + da * (1 - sa);
+            const auto channel = [&](int inkValue, int photoValue) {
+                const double premultiplied = inkValue / 255.0 + photoValue / double(P::max) * da * (1 - sa);
+                return std::clamp(int(std::lround(premultiplied / resultAlpha * P::max)), 0, P::max);
+            };
+            out[x] = P::make(channel(qRed(ink[x]), P::red(out[x])), channel(qGreen(ink[x]), P::green(out[x])),
+                             channel(qBlue(ink[x]), P::blue(out[x])),
+                             alpha ? std::clamp(int(std::lround(resultAlpha * P::max)), 0, P::max) : P::max);
+        }
+    }
+}
+} // namespace
+
 QImage applyWatermark(const QImage &image, const Watermark &watermark) {
     if (!watermark.isValid())
         return {};
@@ -42,7 +70,10 @@ QImage applyWatermark(const QImage &image, const Watermark &watermark) {
     if (!qobject_cast<QGuiApplication *>(QCoreApplication::instance()))
         return {};
     const bool alpha = image.hasAlphaChannel();
-    QImage canvas = image.convertToFormat(alpha ? QImage::Format_ARGB32 : QImage::Format_RGB32);
+    // A 16-bit photo stays 16-bit (issue #12); the ink is drawn at 8 bits either way.
+    const bool high = isHighBitDepth(image);
+    QImage canvas = high ? image.convertToFormat(alpha ? Pixels16::format : Pixels16::opaqueFormat)
+                         : image.convertToFormat(alpha ? Pixels8::format : Pixels8::opaqueFormat);
     const int shorter = std::min(canvas.width(), canvas.height());
     const double margin = std::max(1.0, shorter * 0.03);
     QFont font;
@@ -85,25 +116,10 @@ QImage applyWatermark(const QImage &image, const Watermark &watermark) {
         painter.setPen(Qt::white);
         painter.drawText(area, Qt::AlignCenter | Qt::TextSingleLine, text);
     }
-    for (int y = 0; y < canvas.height(); ++y) {
-        const auto *ink = reinterpret_cast<const QRgb *>(layer.constScanLine(y));
-        auto *out = reinterpret_cast<QRgb *>(canvas.scanLine(y));
-        for (int x = 0; x < canvas.width(); ++x) {
-            const int inkAlpha = qAlpha(ink[x]);
-            if (inkAlpha == 0)
-                continue;
-            // Source over, with the layer premultiplied and the photo not.
-            const double sa = inkAlpha / 255.0, da = alpha ? qAlpha(out[x]) / 255.0 : 1.0;
-            const double resultAlpha = sa + da * (1 - sa);
-            const auto channel = [&](int inkValue, int photoValue) {
-                const double premultiplied = inkValue / 255.0 + photoValue / 255.0 * da * (1 - sa);
-                return std::clamp(int(std::lround(premultiplied / resultAlpha * 255)), 0, 255);
-            };
-            out[x] = qRgba(channel(qRed(ink[x]), qRed(out[x])), channel(qGreen(ink[x]), qGreen(out[x])),
-                           channel(qBlue(ink[x]), qBlue(out[x])),
-                           alpha ? std::clamp(int(std::lround(resultAlpha * 255)), 0, 255) : 255);
-        }
-    }
+    if (high)
+        compositeInk<Pixels16>(canvas, layer, alpha);
+    else
+        compositeInk<Pixels8>(canvas, layer, alpha);
     canvas.setColorSpace(image.colorSpace());
     canvas.setDotsPerMeterX(image.dotsPerMeterX());
     canvas.setDotsPerMeterY(image.dotsPerMeterY());
