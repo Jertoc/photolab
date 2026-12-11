@@ -30,6 +30,7 @@
 #include <fcntl.h>
 #include <tuple>
 #include <atomic>
+#include <QThread>
 #include <memory>
 #include <algorithm>
 #include <sys/stat.h>
@@ -2696,13 +2697,17 @@ private slots:
         QTRY_VERIFY(!backend.catalogSaving() && backend.canRestoreCatalog());
 
         // Hold the write on its worker just before it publishes the file.
-        QSemaphore entered, release;
-        sidecar_write_testing::setBeforeReplace([&] {
-            entered.release();
-            release.acquire();
+        // Shared, so a hook still running after a failure never touches a finished test's stack.
+        auto entered = std::make_shared<QSemaphore>(), release = std::make_shared<QSemaphore>();
+        auto writer = std::make_shared<std::atomic<QThread *>>(nullptr);
+        sidecar_write_testing::setBeforeReplace([entered, release, writer] {
+            writer->store(QThread::currentThread());
+            entered->release();
+            // Bounded, so a write back on the UI thread fails the test instead of hanging it.
+            release->tryAcquire(1, 10000);
         });
         const auto cleanup = qScopeGuard([&] {
-            release.release(100);
+            release->release(100);
             sidecar_write_testing::setBeforeReplace({});
         });
         QSignalSpy finished(&backend, &Backend::sidecarWriteFinished);
@@ -2710,8 +2715,9 @@ private slots:
         QCOMPARE(backend.writeSidecar(), QString("started"));
         QVERIFY(backend.sidecarWriting());
         // The event loop keeps running while the worker holds the write.
-        QVERIFY(QTest::qWaitFor([&] { return entered.available() > 0; }));
+        QVERIFY(QTest::qWaitFor([&] { return entered->available() > 0; }));
         QVERIFY(finished.isEmpty());
+        QVERIFY(writer->load() && writer->load() != QThread::currentThread());
         // One write at a time, no load whose stamp the write would overwrite, and no restore or
         // backup until the result is recorded; fields can still be edited.
         QCOMPARE(backend.writeSidecar(), QString("busy"));
@@ -2721,7 +2727,7 @@ private slots:
         QVERIFY(!backend.canBackupCatalog());
         QCOMPARE(backend.setMetadataField("title", "During"), QString());
 
-        release.release();
+        release->release();
         QVERIFY(finished.wait(10000));
         QCOMPARE(finished.size(), 1);
         QCOMPARE(finished.first().at(0).toString(), backend.metadata().value("photo").toString());
