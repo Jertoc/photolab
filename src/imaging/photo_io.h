@@ -43,6 +43,12 @@ struct EncodedMetadata {
     QByteArray exif, xmp;
     bool isEmpty() const { return exif.isEmpty() && xmp.isEmpty(); }
 };
+// The largest AVIF that decoders with libavif's default limits, Photo Lab's import among them, open:
+// 32768 pixels a side and 16384 x 16384 pixels in all. Larger ones would encode but not open.
+constexpr int maximumAvifSide = 32768;
+constexpr qint64 maximumAvifPixels = qint64(16384) * 16384;
+// Whether an image of size fits the format of path's suffix as an export (only AVIF limits it here).
+bool fitsExportFormat(const QSize &size, const QString &path);
 // Whether path's suffix is a format the encoder embeds metadata into itself (AVIF, JPEG XL).
 bool encodesMetadata(const QString &path);
 // The bytes writePhoto would write for image at path (JPEG, PNG, TIFF, AVIF, or JPEG XL by path's

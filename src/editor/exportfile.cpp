@@ -36,6 +36,8 @@ ExportResult writeExport(const QImage &rendered, const QString &path, bool repla
         options.watermark);
     if (image.isNull())
         return ExportResult::WriteFailed;
+    if (!fitsExportFormat(image.size(), path))
+        return ExportResult::TooLarge;
     if (written)
         *written = image.size();
     if (!metadata)

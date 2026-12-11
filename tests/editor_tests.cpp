@@ -1045,6 +1045,58 @@ private slots:
         // Nothing existing is replaced.
         QCOMPARE(writeExport(rendered, dir.filePath("p0-q95-m0.avif"), false, std::nullopt, ExportOptions{}),
                  ExportResult::WriteFailed);
+
+        // An opaque photo, rendered as ARGB32 like every export, stores no alpha channel, and odd widths
+        // (padded rows) and a single pixel come back exactly in lossless JPEG XL.
+        for (const QSize size : {QSize(333, 7), QSize(1, 1)}) {
+            QImage opaque(size, QImage::Format_ARGB32);
+            for (int y = 0; y < size.height(); ++y)
+                for (int x = 0; x < size.width(); ++x)
+                    opaque.setPixel(x, y, qRgb((x * 7) % 256, (y * 40) % 256, (x + y) % 256));
+            opaque.setColorSpace(QColorSpace::SRgb);
+            ExportOptions exact;
+            exact.quality = 100;
+            const QString jxl = dir.filePath(QString("opaque-%1.jxl").arg(size.width()));
+            const QString avif = dir.filePath(QString("opaque-%1.avif").arg(size.width()));
+            QCOMPARE(writeExport(opaque, jxl, false, std::nullopt, exact), ExportResult::Written);
+            QCOMPARE(writeExport(opaque, avif, false, std::nullopt, exact), ExportResult::Written);
+            const ModernRead readJxl = readJxlWithLibjxl(jxl), readAvif = readAvifWithLibavif(avif);
+            QVERIFY(readJxl.ok && readAvif.ok);
+            QVERIFY(!readJxl.alpha && !readAvif.alpha);
+            QCOMPARE(readAvif.pixels.size(), size);
+            int differing = 0;
+            for (int y = 0; y < size.height(); ++y)
+                for (int x = 0; x < size.width(); ++x) {
+                    const QColor got = readJxl.pixels.pixelColor(x, y);
+                    differing += qRgb(got.red(), got.green(), got.blue()) != (opaque.pixel(x, y) | 0xff000000u);
+                }
+            QCOMPARE(differing, 0);
+        }
+        // AVIF holds at most 32768 pixels a side, so a wider export fails as too large, writes nothing,
+        // and the same image fits once the long edge limits it; JPEG XL has no such limit.
+        const QImage wide(32769, 2, QImage::Format_RGB32);
+        QVERIFY(!fitsExportFormat(wide.size(), "x.avif") && fitsExportFormat(wide.size(), "x.jxl"));
+        QVERIFY(fitsExportFormat(QSize(32768, 2), "x.avif"));
+        QVERIFY(!fitsExportFormat(QSize(16385, 16384), "x.avif"));
+        QCOMPARE(writeExport(wide, dir.filePath("wide.avif"), false, std::nullopt, ExportOptions{}),
+                 ExportResult::TooLarge);
+        QVERIFY(!QFileInfo::exists(dir.filePath("wide.avif")));
+        QVERIFY(encodePhotoBytes(wide, "x.avif").isEmpty());
+        ExportOptions limited;
+        limited.longEdge = 32768;
+        QCOMPARE(writeExport(wide, dir.filePath("wide.avif"), false, std::nullopt, limited), ExportResult::Written);
+        // The desktop export reports it as its own status.
+        QImage wideSource(32769, 2, QImage::Format_RGB32);
+        wideSource.fill(Qt::gray);
+        QVERIFY(wideSource.save(dir.filePath("wide.png")));
+        Backend backend;
+        backend.importPhotos({QUrl::fromLocalFile(dir.filePath("wide.png"))});
+        QTRY_VERIFY(backend.sourceReady() && !backend.busy());
+        QSignalSpy status(&backend, &Backend::statusChanged);
+        backend.exportPhoto(QUrl::fromLocalFile(dir.filePath("desktop-wide.avif")), false, false, 95, 0);
+        QTRY_VERIFY(!backend.busy() && !status.isEmpty());
+        QCOMPARE(status.last().first().toInt(), 17);
+        QVERIFY(!QFileInfo::exists(dir.filePath("desktop-wide.avif")));
     }
 
     void exportsTheShownPhotosIntoAFolder() {

@@ -279,10 +279,28 @@ QImage withQtProfile(QImage image, ExportProfile profile) {
     return image;
 }
 
+// Whether image has a pixel that isn't fully opaque: a rendered photo is ARGB32 even when opaque, and
+// AVIF and JPEG XL then store no alpha channel.
+bool usesAlpha(const QImage &image) {
+    if (!image.hasAlphaChannel())
+        return false;
+    const QImage argb = image.convertToFormat(QImage::Format_ARGB32);
+    for (int y = 0; y < argb.height(); ++y) {
+        const auto *row = reinterpret_cast<const QRgb *>(argb.constScanLine(y));
+        for (int x = 0; x < argb.width(); ++x)
+            if (qAlpha(row[x]) != 255)
+                return true;
+    }
+    return false;
+}
+
 // image (8-bit, already in its export profile) as AVIF: 8-bit RGB, with alpha when it has one, at
 // quality (100 near-lossless), 4:4:4 chroma from quality 90 and 4:2:0 below, the profile as ICC.
 bool encodeAvif(const QImage &image, QIODevice &device, int quality, const EncodedMetadata &metadata) {
-    const bool alpha = image.hasAlphaChannel();
+    if (image.width() > maximumAvifSide || image.height() > maximumAvifSide ||
+        qint64(image.width()) * image.height() > maximumAvifPixels)
+        return false;
+    const bool alpha = usesAlpha(image);
     const QImage pixels = image.convertToFormat(alpha ? QImage::Format_RGBA8888 : QImage::Format_RGBX8888);
     std::unique_ptr<avifImage, decltype(&avifImageDestroy)> avif(
         avifImageCreate(uint32_t(pixels.width()), uint32_t(pixels.height()), 8,
@@ -290,6 +308,8 @@ bool encodeAvif(const QImage &image, QIODevice &device, int quality, const Encod
         &avifImageDestroy);
     if (!avif)
         return false;
+    // Stated rather than left unspecified, so every decoder converts back the same way.
+    avif->matrixCoefficients = AVIF_MATRIX_COEFFICIENTS_BT601;
     const QByteArray icc = image.colorSpace().iccProfile();
     avifRGBImage rgb;
     avifRGBImageSetDefaults(&rgb, avif.get());
@@ -328,7 +348,7 @@ bool encodeAvif(const QImage &image, QIODevice &device, int quality, const Encod
 // quality (100 lossless, else a distance from JxlEncoderDistanceFromQuality), the profile as ICC, and
 // metadata in Exif and xml boxes.
 bool encodeJxl(const QImage &image, QIODevice &device, int quality, const EncodedMetadata &metadata) {
-    const bool alpha = image.hasAlphaChannel();
+    const bool alpha = usesAlpha(image);
     const QImage pixels = image.convertToFormat(alpha ? QImage::Format_RGBA8888 : QImage::Format_RGB888);
     std::unique_ptr<JxlEncoder, decltype(&JxlEncoderDestroy)> encoder(JxlEncoderCreate(nullptr), &JxlEncoderDestroy);
     std::unique_ptr<void, decltype(&JxlThreadParallelRunnerDestroy)> runner(
@@ -677,6 +697,13 @@ bool writePhoto(const QImage &image, const QString &path, bool replace, int jpeg
         return false;
     return writeExportFile(
         [&](QIODevice &device) { return encodePhoto(image, device, suffix, jpegQuality, profile); }, path, replace);
+}
+
+bool fitsExportFormat(const QSize &size, const QString &path) {
+    if (exportSuffix(path) != "avif")
+        return true;
+    return size.width() <= maximumAvifSide && size.height() <= maximumAvifSide &&
+           qint64(size.width()) * size.height() <= maximumAvifPixels;
 }
 
 bool encodesMetadata(const QString &path) {

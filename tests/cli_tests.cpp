@@ -165,7 +165,7 @@ private slots:
         QCOMPARE(code, 0);
         QCOMPARE(json.value("path").toString(), QDir(dir.filePath("out")).filePath("IMG_0001-edited.tif"));
         QVERIFY(lossless(json.value("path").toString()));
-        // The quality is for JPEG only.
+        // The quality is for the lossy formats only.
         std::tie(code, json) = run(dir.filePath("refused.tif"), {"--quality", "60"});
         QCOMPARE(code, 1);
         QCOMPARE(json.value("error").toString(), QString("--quality only applies to a JPEG, AVIF, or JPEG XL OUTPUT."));
@@ -444,6 +444,20 @@ private slots:
         QCOMPARE(refused.second.value("error").toString(),
                  QString("--quality only applies to a JPEG, AVIF, or JPEG XL OUTPUT."));
         QVERIFY(!QFileInfo::exists(dir.filePath("refused.png")));
+        // Too large for AVIF: its own message, and nothing written.
+        QImage wide(32769, 1, QImage::Format_RGB32);
+        wide.fill(Qt::gray);
+        const QString wideInput = dir.filePath("wide.png");
+        QVERIFY(wide.save(wideInput));
+        {
+            QProcess process;
+            process.setProcessEnvironment(environment);
+            process.start(executable, {"export", wideInput, dir.filePath("wide.avif"), "--json"});
+            QVERIFY(process.waitForFinished(30000));
+            QCOMPARE(process.exitCode(), 1);
+            QVERIFY(process.readAllStandardError().contains("AVIF holds at most 32768 pixels a side"));
+            QVERIFY(!QFileInfo::exists(dir.filePath("wide.avif")));
+        }
         const auto unknown = run(dir.filePath("refused.webp"), {});
         QCOMPARE(unknown.first, 1);
         QVERIFY(!QFileInfo::exists(dir.filePath("refused.webp")));
