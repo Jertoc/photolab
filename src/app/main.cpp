@@ -26,6 +26,14 @@ int main(int argc, char *argv[]) {
     for (int i = 1; i < argc; ++i)
         args.append(QString::fromLocal8Bit(argv[i]));
     if (isCommandLine(args)) {
+        // Export may draw a watermark, from a flag or a preset, and drawing text needs the fonts of a
+        // QGuiApplication; the offscreen platform gives them without a display. Other commands need
+        // no more than the core.
+        if (args.first() == QLatin1String("export")) {
+            qputenv("QT_QPA_PLATFORM", "offscreen");
+            QGuiApplication app(argc, argv);
+            return runCommand(app.arguments().mid(1));
+        }
         QCoreApplication app(argc, argv);
         return runCommand(app.arguments().mid(1));
     }

@@ -13,9 +13,19 @@
 #include <optional>
 
 namespace {
-// Version 2 added nameTemplate and version 3 sharpening; older files read with the default template
-// and sharpening off.
-constexpr int fileVersion = 3;
+// Version 2 added nameTemplate, version 3 sharpening, and version 4 the watermark; older files read
+// with the default template, sharpening off, and no watermark.
+constexpr int fileVersion = 4;
+
+// A whole number in [low, high] from a JSON number, else nullopt.
+std::optional<int> wholeNumber(const QJsonValue &value, int low, int high) {
+    if (!value.isDouble())
+        return std::nullopt;
+    const double number = value.toDouble();
+    if (number != std::floor(number) || number < low || number > high)
+        return std::nullopt;
+    return int(number);
+}
 // Far more than anyone keeps; a larger file isn't a presets file.
 constexpr qint64 maximumFileBytes = 1024 * 1024;
 
@@ -50,6 +60,16 @@ std::optional<ExportOptions> readOptions(const QJsonObject &object, int version)
             return std::nullopt;
         const double level = sharpening.toDouble();
         options.sharpening = level >= 0 && level <= 100 ? int(level) : -1;
+    }
+    if (version >= 4) {
+        const auto text = object.value("watermarkText");
+        const auto position = wholeNumber(object.value("watermarkPosition"), Watermark::BottomRight, Watermark::Center);
+        const auto size = wholeNumber(object.value("watermarkSize"), Watermark::minimumSize, Watermark::maximumSize);
+        const auto opacity =
+            wholeNumber(object.value("watermarkOpacity"), Watermark::minimumOpacity, Watermark::maximumOpacity);
+        if (!text.isString() || !position || !size || !opacity)
+            return std::nullopt;
+        options.watermark = {text.toString(), *position, *size, *opacity};
     }
     if (!options.isValid())
         return std::nullopt;
@@ -143,7 +163,11 @@ QString saveExportPresets(const QString &path, const QList<ExportPreset> &preset
                                  {"quality", preset.options.quality},
                                  {"longEdge", preset.options.longEdge},
                                  {"nameTemplate", preset.options.nameTemplate},
-                                 {"sharpening", preset.options.sharpening}});
+                                 {"sharpening", preset.options.sharpening},
+                                 {"watermarkText", preset.options.watermark.text},
+                                 {"watermarkPosition", preset.options.watermark.position},
+                                 {"watermarkSize", preset.options.watermark.size},
+                                 {"watermarkOpacity", preset.options.watermark.opacity}});
     }
     if (!QDir().mkpath(QFileInfo(path).absolutePath()))
         return QStringLiteral("The folder for export presets could not be created.");

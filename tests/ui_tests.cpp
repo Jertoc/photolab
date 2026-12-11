@@ -450,8 +450,13 @@ private slots:
         auto *nameTemplate = window->findChild<QQuickItem *>("exportNameTemplate");
         auto *example = window->findChild<QQuickItem *>("exportNameExample");
         auto *sharpening = window->findChild<QQuickItem *>("exportSharpening");
+        auto *watermarkText = window->findChild<QQuickItem *>("exportWatermarkText");
+        auto *watermarkPosition = window->findChild<QQuickItem *>("exportWatermarkPosition");
+        auto *watermarkSize = window->findChild<QQuickItem *>("exportWatermarkSize");
+        auto *watermarkOpacity = window->findChild<QQuickItem *>("exportWatermarkOpacity");
         QVERIFY(dialog && metadata && quality && limit && longEdge && presetBox && name && save && remove && status &&
-                choose && nameTemplate && example && sharpening);
+                choose && nameTemplate && example && sharpening && watermarkText && watermarkPosition &&
+                watermarkSize && watermarkOpacity);
 
         // Choices made, then saved under a typed name; Return in the name saves, and doesn't export.
         QTest::keyClick(window, Qt::Key_S, Qt::ControlModifier);
@@ -487,6 +492,22 @@ private slots:
         QCOMPARE(sharpening->property("count").toInt(), 4);
         sharpening->setProperty("currentIndex", 3);
         QCOMPARE(sharpening->property("currentText").toString(), QString("High"));
+        // The watermark's position, size, and opacity take effect only with text.
+        QCOMPARE(watermarkText->property("text").toString(), QString());
+        QVERIFY(!watermarkPosition->property("enabled").toBool());
+        QVERIFY(!watermarkSize->property("enabled").toBool() && !watermarkOpacity->property("enabled").toBool());
+        QCOMPARE(watermarkPosition->property("count").toInt(), 5);
+        QCOMPARE(watermarkSize->property("value").toInt(), 4);
+        QCOMPARE(watermarkOpacity->property("value").toInt(), 60);
+        watermarkText->setProperty("text", "  ");
+        QVERIFY(!watermarkPosition->property("enabled").toBool());
+        watermarkText->setProperty("text", "W");
+        QVERIFY(watermarkPosition->property("enabled").toBool() && watermarkSize->property("enabled").toBool() &&
+                watermarkOpacity->property("enabled").toBool());
+        watermarkPosition->setProperty("currentIndex", 2);
+        QCOMPARE(watermarkPosition->property("currentText").toString(), QString("Top right"));
+        watermarkSize->setProperty("value", 20);
+        watermarkOpacity->setProperty("value", 100);
         name->forceActiveFocus();
         for (const auto key : {Qt::Key_W, Qt::Key_E, Qt::Key_B})
             QTest::keyClick(window, key);
@@ -499,6 +520,8 @@ private slots:
         QCOMPARE(name->property("text").toString(), QString());
         QCOMPARE(backend.exportPresets().size(), 1);
         QCOMPARE(backend.exportPresets().first().toMap().value("sharpening").toInt(), 3);
+        const QVariantMap mark{{"text", "W"}, {"position", 2}, {"size", 20}, {"opacity", 100}};
+        QCOMPARE(backend.exportPresets().first().toMap().value("watermark").toMap(), mark);
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!dialog->property("visible").toBool());
 
@@ -511,6 +534,10 @@ private slots:
         QVERIFY(!limit->property("checked").toBool());
         QCOMPARE(nameTemplate->property("text").toString(), QString("{name}-edited"));
         QCOMPARE(sharpening->property("currentIndex").toInt(), 0);
+        QCOMPARE(watermarkText->property("text").toString(), QString());
+        QCOMPARE(watermarkPosition->property("currentIndex").toInt(), 0);
+        QCOMPARE(watermarkSize->property("value").toInt(), 4);
+        QCOMPARE(watermarkOpacity->property("value").toInt(), 60);
         QCOMPARE(status->property("text").toString(), QString());
         presetBox->setProperty("currentIndex", 1);
         QVERIFY(QMetaObject::invokeMethod(presetBox, "activated", Q_ARG(int, 1)));
@@ -520,6 +547,10 @@ private slots:
         QCOMPARE(longEdge->property("value").toInt(), 16);
         QCOMPARE(nameTemplate->property("text").toString(), QString("{name}-web"));
         QCOMPARE(sharpening->property("currentIndex").toInt(), 3);
+        QCOMPARE(watermarkText->property("text").toString(), QString("W"));
+        QCOMPARE(watermarkPosition->property("currentIndex").toInt(), 2);
+        QCOMPARE(watermarkSize->property("value").toInt(), 20);
+        QCOMPARE(watermarkOpacity->property("value").toInt(), 100);
         // Return in the open menu chooses the highlighted level and keeps the dialog; Return on the
         // closed menu continues with it.
         sharpening->forceActiveFocus();
@@ -547,13 +578,20 @@ private slots:
         QCOMPARE(jpegLuminanceDc(bytes), 13);
         // Without metadata, nothing is embedded: no EXIF orientation either.
         QVERIFY(!bytes.contains(QByteArray("Exif\0\0", 6)));
-        // The dialog's sharpening reached the export: the same choices without it differ.
-        const QString soft = dir.filePath("soft.jpg");
-        backend.exportPhoto(QUrl::fromLocalFile(soft), false, false, 60, 16, 0);
-        QTRY_VERIFY(QFileInfo::exists(soft) && !backend.busy());
-        QFile softFile(soft);
-        QVERIFY(softFile.open(QIODevice::ReadOnly));
-        QVERIFY(softFile.readAll() != bytes);
+        // The dialog's sharpening and watermark reached the export: the same choices give the same
+        // bytes, and without either the bytes differ.
+        const auto exportedBytes = [&](const QString &name, int sharpen, const QVariantMap &watermark) {
+            const QString path = dir.filePath(name);
+            backend.exportPhoto(QUrl::fromLocalFile(path), false, false, 60, 16, sharpen, watermark);
+            if (!QTest::qWaitFor([&] { return QFileInfo::exists(path) && !backend.busy(); }))
+                return QByteArray();
+            QFile file(path);
+            return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+        };
+        QCOMPARE(exportedBytes("same.jpg", 3, mark), bytes);
+        QVERIFY(exportedBytes("soft.jpg", 0, mark) != bytes);
+        const QByteArray unmarked = exportedBytes("unmarked.jpg", 3, {});
+        QVERIFY(!unmarked.isEmpty() && unmarked != bytes);
 
         // Delete removes the chosen preset and returns to Custom.
         QTest::keyClick(window, Qt::Key_S, Qt::ControlModifier);

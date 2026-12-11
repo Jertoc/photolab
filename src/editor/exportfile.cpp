@@ -29,9 +29,13 @@ ExportResult writeExport(const QImage &rendered, const QString &path, bool repla
                          QSize *written) {
     if (!options.isValid())
         return ExportResult::WriteFailed;
-    // Sharpened at the size written, since resizing softens.
-    const QImage image =
-        sharpenForOutput(fitLongEdge(rendered, options.longEdge), OutputSharpening(options.sharpening));
+    // Sharpened at the size written, since resizing softens, then watermarked, so the text itself
+    // isn't sharpened. A watermark that can't be drawn writes nothing.
+    const QImage image = applyWatermark(
+        sharpenForOutput(fitLongEdge(rendered, options.longEdge), OutputSharpening(options.sharpening)),
+        options.watermark);
+    if (image.isNull())
+        return ExportResult::WriteFailed;
     if (written)
         *written = image.size();
     if (!metadata)
