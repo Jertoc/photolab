@@ -4,16 +4,18 @@ photolab check INPUT [--include-location] [--json]
 photolab export INPUT OUTPUT [--exposure EV] [--contrast N] [--highlights N]
     [--shadows N] [--saturation N] [--warmth N] [--rotate DEGREES]
     [--crop X,Y,WIDTH,HEIGHT] [--texture N] [--clarity N] [--dehaze N]
-    [--vignette N] [--grain N] [--glow N] [--preset NAME] [--quality 1-100]
+    [--vignette N] [--grain N] [--glow N] [--preset NAME]
+    [--name-template TEMPLATE] [--format jpg|png] [--quality 1-100]
     [--long-edge PIXELS] [--include-metadata] [--include-location]
     [--overwrite] [--json]
 photolab skill install [--json]
 photolab catalog-version [--json]
 photolab --version [--json]
 
-OUTPUT must end in .jpg, .jpeg, or .png. Export refuses an existing OUTPUT
-unless --overwrite is given, and never replaces INPUT. Exposure is -3 to 3 EV, other
-adjustments are -100 to 100 (grain and glow are 0 to 100).
+OUTPUT must end in .jpg, .jpeg, or .png, or be a folder (see below). Export
+refuses an existing OUTPUT unless --overwrite is given, and never replaces
+INPUT. Exposure is -3 to 3 EV, other adjustments are -100 to 100 (grain and
+glow are 0 to 100).
 Rotation is 0, 90, 180, or 270 degrees.
 Crop uses zero-based pixel coordinates after rotation.
 Check reports the photo's capture metadata; it includes the GPS location only
@@ -27,3 +29,7 @@ never enlarges. --preset starts from an export preset saved in the desktop
 app's Export dialog, kept in $XDG_CONFIG_HOME/photolab (by default
 ~/.config/photolab). --quality and --long-edge override its values, and the
 metadata flags add to its choices.
+OUTPUT may be an existing folder: the file is then named by --name-template
+(or the preset's; default {name}-edited) from {name}, {date}, {time}, {title},
+and {counter}, as --format (default jpg). A taken name gets the next counter,
+or -2, -3, and so on, unless --overwrite.

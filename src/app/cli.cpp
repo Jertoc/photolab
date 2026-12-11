@@ -35,7 +35,8 @@ QString exportUsage() {
     add(AdjustmentGroup::Develop);
     options << "[--rotate DEGREES]" << "[--crop X,Y,WIDTH,HEIGHT]";
     add(AdjustmentGroup::Effects);
-    options << "[--preset NAME]" << "[--quality 1-100]" << "[--long-edge PIXELS]" << "[--include-metadata]"
+    options << "[--preset NAME]" << "[--name-template TEMPLATE]" << "[--format jpg|png]"
+            << "[--quality 1-100]" << "[--long-edge PIXELS]" << "[--include-metadata]"
             << "[--include-location]"
             << "[--overwrite]" << "[--json]";
 
@@ -58,9 +59,10 @@ const QString &help() {
 photolab catalog-version [--json]
 photolab --version [--json]
 
-OUTPUT must end in .jpg, .jpeg, or .png. Export refuses an existing OUTPUT
-unless --overwrite is given, and never replaces INPUT. Exposure is -3 to 3 EV, other
-adjustments are -100 to 100 (grain and glow are 0 to 100).
+OUTPUT must end in .jpg, .jpeg, or .png, or be a folder (see below). Export
+refuses an existing OUTPUT unless --overwrite is given, and never replaces
+INPUT. Exposure is -3 to 3 EV, other adjustments are -100 to 100 (grain and
+glow are 0 to 100).
 Rotation is 0, 90, 180, or 270 degrees.
 Crop uses zero-based pixel coordinates after rotation.
 Check reports the photo's capture metadata; it includes the GPS location only
@@ -74,6 +76,10 @@ never enlarges. --preset starts from an export preset saved in the desktop
 app's Export dialog, kept in $XDG_CONFIG_HOME/photolab (by default
 ~/.config/photolab). --quality and --long-edge override its values, and the
 metadata flags add to its choices.
+OUTPUT may be an existing folder: the file is then named by --name-template
+(or the preset's; default {name}-edited) from {name}, {date}, {time}, {title},
+and {counter}, as --format (default jpg). A taken name gets the next counter,
+or -2, -3, and so on, unless --overwrite.
 )");
     return text;
 }
@@ -250,6 +256,8 @@ int runCommand(QStringList args) {
     Adjustments edits;
     ExportOptions exportOptions;
     std::optional<int> quality, longEdge;
+    std::optional<QString> nameTemplate, format;
+    bool folderOutput = false;
     std::optional<QString> presetName;
     // What export embeds: the flags, plus a preset's choices.
     bool embedMetadata = includeMetadata, embedLocation = includeLocation;
@@ -260,7 +268,11 @@ int runCommand(QStringList args) {
         if (sameFile(input, output))
             return fail("Choose a different filename to protect the original.", json);
         const QFileInfo destination(output);
-        if (!overwrite && (destination.exists() || destination.isSymLink()))
+        // A folder is named into after the options are known; a file is checked now.
+        folderOutput = destination.isDir();
+        if (!folderOutput && output.endsWith('/'))
+            return fail("The folder " + output + " doesn't exist.", json);
+        if (!folderOutput && !overwrite && (destination.exists() || destination.isSymLink()))
             return fail("The destination already exists. Choose a new filename or pass --overwrite.", json);
         while (args.size() >= 2) {
             const auto option = args.takeFirst();
@@ -284,6 +296,20 @@ int runCommand(QStringList args) {
             }
             if (option == "--preset") {
                 presetName = argument;
+                continue;
+            }
+            if (option == "--name-template") {
+                if (!isValidNameTemplate(argument))
+                    return fail("The name template must be 1 to 200 characters without /, using only {name}, "
+                                "{date}, {time}, {title}, and {counter}.",
+                                json);
+                nameTemplate = argument;
+                continue;
+            }
+            if (option == "--format") {
+                if (argument != "jpg" && argument != "png")
+                    return fail("The format must be jpg or png.", json);
+                format = argument;
                 continue;
             }
             if (option == "--quality" || option == "--long-edge") {
@@ -319,8 +345,11 @@ int runCommand(QStringList args) {
         }
         if (!args.isEmpty())
             return fail("Missing value for " + args.first(), json);
+        if (!folderOutput && (nameTemplate || format))
+            return fail(QString("%1 needs a folder as OUTPUT.").arg(nameTemplate ? "--name-template" : "--format"),
+                        json);
         // PNG is lossless, so a quality for it would silently do nothing.
-        const QString suffix = QFileInfo(output).suffix().toLower();
+        const QString suffix = folderOutput ? format.value_or("jpg") : QFileInfo(output).suffix().toLower();
         if (quality && suffix != "jpg" && suffix != "jpeg")
             return fail("--quality only applies to a JPEG OUTPUT.", json);
         if (presetName) {
@@ -338,6 +367,7 @@ int runCommand(QStringList args) {
         }
         exportOptions.quality = quality.value_or(exportOptions.quality);
         exportOptions.longEdge = longEdge.value_or(exportOptions.longEdge);
+        exportOptions.nameTemplate = nameTemplate.value_or(exportOptions.nameTemplate);
     }
     const QImage source = readPhoto(input);
     if (source.isNull())
@@ -350,19 +380,80 @@ int runCommand(QStringList args) {
         // Without the flags the output holds no metadata, as export always wrote it.
         std::optional<ExportMetadata> metadata;
         QString warning;
+        // What an import of INPUT would record: its sidecar's fields, found and read as import
+        // does, and its capture time (a differing sidecar date, else the file's own). Read for
+        // the metadata and for naming a file in a folder.
+        std::optional<SourceMetadataRecord> record;
+        std::optional<SidecarImport> sidecar;
+        if (embedMetadata || embedLocation || folderOutput) {
+            record = readSourceRecord(input);
+            sidecar = SidecarFinder().read(input, record->capturedAt, false);
+        }
+        // A folder OUTPUT: the file's name from the template, never one that is taken unless
+        // --overwrite, and never INPUT or a symlink.
+        const QString folder = output;
+        ExportNameFields fields;
+        const QString suffix = format.value_or("jpg");
+        const auto nameInFolder = [&]() -> std::optional<QString> {
+            const QString path = overwrite ? QDir(folder).filePath(expandNameTemplate(exportOptions.nameTemplate, fields) +
+                                                                   '.' + suffix)
+                                           : availableExportPath(folder, exportOptions.nameTemplate, fields, suffix);
+            if (path.isEmpty()) {
+                fail("No free file name was found for the name template.", json);
+                return std::nullopt;
+            }
+            if (sameFile(input, path)) {
+                fail("Choose a different name template to protect the original.", json);
+                return std::nullopt;
+            }
+            if (QFileInfo(path).isSymLink()) {
+                fail("The name template names a symlink, which export won't write through. Choose another template.",
+                     json);
+                return std::nullopt;
+            }
+            return path;
+        };
+        if (folderOutput) {
+            const PhotoMetadata found = sidecar->state == SidecarImport::Read ? sidecar->metadata : PhotoMetadata{};
+            const QString capturedAt = !found.captureOverride.isEmpty() ? found.captureOverride
+                                       : record->readOk                 ? record->capturedAt
+                                                                        : QString();
+            fields = {QFileInfo(input).completeBaseName(), capturedAt, found.title};
+            // Only when the sidecar would have shaped the name; the metadata warning below says the rest.
+            const bool shaped = QRegularExpression("\\{(title|date|time)\\}").match(exportOptions.nameTemplate).hasMatch();
+            if (sidecar->state == SidecarImport::Unreadable && shaped)
+                warning = QString("The sidecar %1 could not be read (%2), so the file was named without its title "
+                                  "and capture-time override.")
+                              .arg(sidecar->name, sidecar->error);
+            const auto path = nameInFolder();
+            if (!path)
+                return 1;
+            output = *path;
+        }
         if (embedMetadata || embedLocation) {
-            // What an import of INPUT would record: its sidecar's fields, found and read as import
-            // does, and its capture time (a differing sidecar date, else the file's own).
-            const SourceMetadataRecord record = readSourceRecord(input);
-            const SidecarImport sidecar = SidecarFinder().read(input, record.capturedAt, false);
-            if (sidecar.state == SidecarImport::Unreadable)
-                warning = QString("The sidecar %1 could not be read (%2), so only the capture time%3 was embedded.")
-                              .arg(sidecar.name, sidecar.error, embedLocation ? " and location" : "");
-            metadata = exportMetadataFor(sidecar.state == SidecarImport::Read ? sidecar.metadata : PhotoMetadata{},
-                                         record, embedLocation);
+            if (sidecar->state == SidecarImport::Unreadable) {
+                const QString embedded = QString("only the capture time%1 was embedded")
+                                             .arg(embedLocation ? " and location" : "");
+                warning = warning.isEmpty()
+                              ? QString("The sidecar %1 could not be read (%2), so %3.")
+                                    .arg(sidecar->name, sidecar->error, embedded)
+                              : warning.chopped(1) + ", and " + embedded + ".";
+            }
+            metadata = exportMetadataFor(sidecar->state == SidecarImport::Read ? sidecar->metadata : PhotoMetadata{},
+                                         *record, embedLocation);
         }
         QSize size;
-        const ExportResult written = writeExport(result, output, overwrite, metadata, exportOptions, &size);
+        ExportResult written = writeExport(result, output, overwrite, metadata, exportOptions, &size);
+        // A file that took the chosen name during the export isn't replaced; take the next free one.
+        for (int retry = 0; folderOutput && !overwrite && written == ExportResult::WriteFailed && retry < 10 &&
+                            QFileInfo(output).exists();
+             ++retry) {
+            const auto path = nameInFolder();
+            if (!path)
+                return 1;
+            output = *path;
+            written = writeExport(result, output, overwrite, metadata, exportOptions, &size);
+        }
         if (written == ExportResult::MetadataFailed) {
             QStringList given;
             if (includeMetadata)
@@ -389,7 +480,9 @@ int runCommand(QStringList args) {
             exported.insert("warning", warning);
             QTextStream(stderr) << "Warning: " << warning << '\n';
         }
-        report(exported, QString("%1 × %2").arg(size.width()).arg(size.height()), json);
+        // A name Photo Lab chose is printed, so the user can find the file.
+        const QString dimensions = QString("%1 × %2").arg(size.width()).arg(size.height());
+        report(exported, folderOutput ? output + '\n' + dimensions : dimensions, json);
         return 0;
     }
     const SourceMetadata metadata = readSourceMetadata(input);

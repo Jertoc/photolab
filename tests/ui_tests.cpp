@@ -351,8 +351,10 @@ private slots:
         auto *remove = window->findChild<QQuickItem *>("deleteExportPreset");
         auto *status = window->findChild<QQuickItem *>("exportPresetStatus");
         auto *choose = window->findChild<QQuickItem *>("chooseExportDestination");
+        auto *nameTemplate = window->findChild<QQuickItem *>("exportNameTemplate");
+        auto *example = window->findChild<QQuickItem *>("exportNameExample");
         QVERIFY(dialog && metadata && quality && limit && longEdge && presetBox && name && save && remove && status &&
-                choose);
+                choose && nameTemplate && example);
 
         // Choices made, then saved under a typed name; Return in the name saves, and doesn't export.
         QTest::keyClick(window, Qt::Key_S, Qt::ControlModifier);
@@ -360,6 +362,25 @@ private slots:
         QCOMPARE(presetBox->property("currentIndex").toInt(), 0);
         QCOMPARE(presetBox->property("currentText").toString(), QString("Custom"));
         QVERIFY(!save->property("enabled").toBool() && !remove->property("enabled").toBool());
+        // The file name template shows the chooser's suggestion, free of collisions; an invalid one
+        // can't continue, by button or Return.
+        QCOMPARE(nameTemplate->property("text").toString(), QString("{name}-edited"));
+        QCOMPARE(example->property("text").toString(), QString("Suggested: photo-edited.jpg"));
+        QVERIFY(write(dir.filePath("photo-edited.jpg"), "taken"));
+        nameTemplate->setProperty("text", "{name}-edited ");
+        nameTemplate->setProperty("text", "{name}-edited");
+        QCOMPARE(example->property("text").toString(), QString("Suggested: photo-edited-2.jpg"));
+        nameTemplate->setProperty("text", "{nam}");
+        QCOMPARE(example->property("text").toString(),
+                 QString("Use text and {name}, {date}, {time}, {title}, or {counter}."));
+        QVERIFY(!choose->property("enabled").toBool());
+        nameTemplate->forceActiveFocus();
+        QTest::keyClick(window, Qt::Key_Return);
+        QVERIFY(dialog->property("opened").toBool());
+        QCOMPARE(picker.exportRequests, 0);
+        nameTemplate->setProperty("text", "{name}-web");
+        QVERIFY(choose->property("enabled").toBool());
+        metadata->forceActiveFocus();
         QTest::keyClick(window, Qt::Key_Space);
         QVERIFY(!metadata->property("checked").toBool());
         quality->setProperty("value", 60);
@@ -386,6 +407,7 @@ private slots:
         QVERIFY(metadata->property("checked").toBool());
         QCOMPARE(quality->property("value").toInt(), 95);
         QVERIFY(!limit->property("checked").toBool());
+        QCOMPARE(nameTemplate->property("text").toString(), QString("{name}-edited"));
         QCOMPARE(status->property("text").toString(), QString());
         presetBox->setProperty("currentIndex", 1);
         QVERIFY(QMetaObject::invokeMethod(presetBox, "activated", Q_ARG(int, 1)));
@@ -393,9 +415,11 @@ private slots:
         QCOMPARE(quality->property("value").toInt(), 60);
         QVERIFY(limit->property("checked").toBool());
         QCOMPARE(longEdge->property("value").toInt(), 16);
+        QCOMPARE(nameTemplate->property("text").toString(), QString("{name}-web"));
         QVERIFY(QMetaObject::invokeMethod(choose, "clicked"));
         QTRY_VERIFY(!dialog->property("visible").toBool());
         QCOMPARE(picker.exportRequests, 1);
+        QCOMPARE(picker.lastExportSuggestion, QUrl::fromLocalFile(dir.filePath("photo-web.jpg")));
         const QString out = dir.filePath("export.jpg");
         emit picker.exportSelected(QUrl::fromLocalFile(out));
         QTRY_VERIFY(QFileInfo::exists(out) && !backend.busy());

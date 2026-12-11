@@ -287,7 +287,9 @@ void Backend::setComparePaths(const QStringList &paths) {
 }
 
 void Backend::exportPhoto(const QUrl &url, bool includeMetadata, bool includeLocation, int quality, int longEdge) {
-    m_edit.exportPhoto(url, {includeMetadata || includeLocation, includeLocation, quality, longEdge});
+    // The URL is the name; the template only suggests one.
+    m_edit.exportPhoto(url, {includeMetadata || includeLocation, includeLocation, quality, longEdge,
+                             defaultNameTemplate});
 }
 
 namespace {
@@ -296,7 +298,8 @@ bool samePresets(const QList<ExportPreset> &first, const QList<ExportPreset> &se
                       [](const ExportPreset &a, const ExportPreset &b) {
                           return a.name == b.name && a.options.includeMetadata == b.options.includeMetadata &&
                                  a.options.includeLocation == b.options.includeLocation &&
-                                 a.options.quality == b.options.quality && a.options.longEdge == b.options.longEdge;
+                                 a.options.quality == b.options.quality && a.options.longEdge == b.options.longEdge &&
+                                 a.options.nameTemplate == b.options.nameTemplate;
                       });
 }
 } // namespace
@@ -324,7 +327,8 @@ QVariantList Backend::exportPresets() {
                                 {"includeMetadata", preset.options.includeMetadata},
                                 {"includeLocation", preset.options.includeLocation},
                                 {"quality", preset.options.quality},
-                                {"longEdge", preset.options.longEdge}});
+                                {"longEdge", preset.options.longEdge},
+                                {"nameTemplate", preset.options.nameTemplate}});
     }
     return list;
 }
@@ -363,10 +367,10 @@ QString Backend::writeExportPresets(const std::function<QString(QList<ExportPres
 }
 
 QString Backend::saveExportPreset(const QString &name, bool includeMetadata, bool includeLocation, int quality,
-                                  int longEdge) {
+                                  int longEdge, const QString &nameTemplate) {
     if (!isValidPresetName(name))
         return QStringLiteral("invalidName");
-    const ExportOptions options{includeMetadata || includeLocation, includeLocation, quality, longEdge};
+    const ExportOptions options{includeMetadata || includeLocation, includeLocation, quality, longEdge, nameTemplate};
     if (!options.isValid())
         return QStringLiteral("invalid");
     return writeExportPresets([&](QList<ExportPreset> &presets) {
@@ -390,8 +394,13 @@ QString Backend::deleteExportPreset(const QString &name) {
     });
 }
 
-void Backend::exportCurrent(bool includeMetadata, bool includeLocation, int quality, int longEdge) {
-    m_edit.exportCurrent({includeMetadata || includeLocation, includeLocation, quality, longEdge});
+void Backend::exportCurrent(bool includeMetadata, bool includeLocation, int quality, int longEdge,
+                            const QString &nameTemplate) {
+    m_edit.exportCurrent({includeMetadata || includeLocation, includeLocation, quality, longEdge, nameTemplate});
+}
+
+QString Backend::exportNameExample(const QString &nameTemplate) const {
+    return QFileInfo(m_edit.suggestedExport(nameTemplate).toLocalFile()).fileName();
 }
 
 void Backend::adjust(int control, int value) {

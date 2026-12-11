@@ -7,6 +7,7 @@
 #include <QDateTime>
 #include <QLockFile>
 #include <QFile>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLocalServer>
@@ -37,6 +38,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include "editor/backend.h"
+#include "editor/exportname.h"
 #include "editor/exportpresets.h"
 #include "editor/catalogsession.h"
 #include "editor/collections.h"
@@ -596,6 +598,78 @@ private slots:
         QCOMPARE(picker.exportRequests, 1);
     }
 
+    void namesExportsFromATemplateWithoutCollisions() {
+        QVERIFY(isValidNameTemplate("{name}-edited") && isValidNameTemplate("plain"));
+        QVERIFY(isValidNameTemplate("{date}_{time} {title} {counter}"));
+        for (const QString bad : {"", "{nam}", "{name", "name}", "{{name}}", "a/b", "{}"})
+            QVERIFY2(!isValidNameTemplate(bad), qPrintable(bad));
+        QVERIFY(isValidNameTemplate(QString(200, 'x')) && !isValidNameTemplate(QString(201, 'x')));
+
+        const ExportNameFields fields{"IMG_0001", "2024-06-15T14:30:45.5+10:00", "Harbour at dawn"};
+        QCOMPARE(expandNameTemplate(defaultNameTemplate, fields), QString("IMG_0001-edited"));
+        QCOMPARE(expandNameTemplate("{date}_{time} {title}", fields), QString("2024-06-15_14-30-45 Harbour at dawn"));
+        QCOMPARE(expandNameTemplate("{name}-{counter}", fields, 7), QString("IMG_0001-007"));
+        QCOMPARE(expandNameTemplate("{name}-{counter}", fields, 1234), QString("IMG_0001-1234"));
+        QCOMPARE(expandNameTemplate("{nam}", fields), QString());
+        // Unknown values are empty, and what is left is trimmed; nothing left is "photo".
+        QCOMPARE(expandNameTemplate("{date}-{name}", {"IMG", {}, {}}), QString("IMG"));
+        QCOMPARE(expandNameTemplate("{title}", {"IMG", {}, {}}), QString("photo"));
+        QCOMPARE(expandNameTemplate("{title}", {"IMG", {}, "..."}), QString("photo"));
+        // A title can't make a path, a hidden file, or a broken name.
+        QCOMPARE(expandNameTemplate("{title}", {"IMG", {}, "../etc/passwd"}), QString("etc-passwd"));
+        QCOMPARE(expandNameTemplate("{title}", {"IMG", {}, QString("a\nb\\c") + QChar(0x202e) + "d"}),
+                 QString("a b-c-d"));
+        const QString emoji = QString::fromUtf8("Sea \xF0\x9F\x8C\x8A");
+        QCOMPARE(expandNameTemplate("{title}", {"IMG", {}, emoji}), emoji);
+        // At most 200 UTF-8 bytes, never half a character.
+        const QString wide = expandNameTemplate("{title}", {"IMG", {}, QString(150, QChar(0x6d77))});
+        QCOMPARE(wide.toUtf8().size(), 198);
+        const QString emojis = expandNameTemplate("{title}", {"IMG", {}, QString::fromUtf8(QByteArray(
+                                                                              "\xF0\x9F\x8C\x8A").repeated(60))});
+        QCOMPARE(emojis.toUtf8().size(), 200);
+        QVERIFY(!emojis.back().isHighSurrogate());
+        // The cap never cuts the counter, which stays where the template puts it.
+        const ExportNameFields longTitle{"IMG", {}, QString(70, QChar(0x5199))};
+        const QString counted = expandNameTemplate("{title}-{counter}", longTitle, 12);
+        QVERIFY(counted.endsWith("-012"));
+        QVERIFY(counted.toUtf8().size() <= 200);
+        // A joiner alone isn't a name, and one isn't left at an edge.
+        QCOMPARE(expandNameTemplate("{title}", {"IMG", {}, QString(QChar(0x200d))}), QString("photo"));
+        QCOMPARE(expandNameTemplate("photo{title}", {"IMG", {}, QString(QChar(0x200d))}), QString("photo"));
+        QVERIFY(expandNameTemplate("{counter} {title}", {"IMG", {}, QString(300, 'a')}, 9999).startsWith("9999 a"));
+        // Characters removable drives refuse, invisible ones, and a typed private-use character that
+        // isn't a counter; an emoji sequence's joiner stays.
+        QCOMPARE(expandNameTemplate("{title}", {"IMG", {}, "What? <a|b> \"c\": *"}), QString("What- -a-b- -c"));
+        QCOMPARE(expandNameTemplate("{title}", {"IMG", {}, QString("a") + QChar(0x200b) + QChar(0x200e) + "b"}),
+                 QString("a--b"));
+        QCOMPARE(expandNameTemplate(QString("x") + QChar(0xe000) + "{counter}", {"IMG", {}, QString(QChar(0xe000))}, 5),
+                 QString("x-005"));
+        const QString family = QString::fromUtf8("\xF0\x9F\x91\xA8\xE2\x80\x8D\xF0\x9F\x91\xA9");
+        QCOMPARE(expandNameTemplate("{title}", {"IMG", {}, family}), family);
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QCOMPARE(availableExportPath(dir.path(), defaultNameTemplate, fields, "jpg"),
+                 dir.filePath("IMG_0001-edited.jpg"));
+        QVERIFY(write(dir.filePath("IMG_0001-edited.jpg"), "x"));
+        QVERIFY(write(dir.filePath("IMG_0001-edited-2.jpg"), "x"));
+        QCOMPARE(availableExportPath(dir.path(), defaultNameTemplate, fields, "jpg"),
+                 dir.filePath("IMG_0001-edited-3.jpg"));
+        // Another suffix is another name.
+        QCOMPARE(availableExportPath(dir.path(), defaultNameTemplate, fields, "png"),
+                 dir.filePath("IMG_0001-edited.png"));
+        // With {counter}, the first free number; a dangling symlink counts as taken.
+        QVERIFY(write(dir.filePath("IMG_0001-001.jpg"), "x"));
+        QVERIFY(QFile::link(dir.filePath("missing"), dir.filePath("IMG_0001-002.jpg")));
+        QCOMPARE(availableExportPath(dir.path(), "{name}-{counter}", fields, "jpg"), dir.filePath("IMG_0001-003.jpg"));
+        QVERIFY(availableExportPath(dir.path(), "{nam}", fields, "jpg").isEmpty());
+        // A long name still counts on.
+        const QString first = availableExportPath(dir.path(), "{title}-{counter}", longTitle, "jpg");
+        QVERIFY(first.endsWith("-001.jpg"));
+        QVERIFY(write(first, "x"));
+        QVERIFY(availableExportPath(dir.path(), "{title}-{counter}", longTitle, "jpg").endsWith("-002.jpg"));
+    }
+
     void exportPresetsAreStoredPerUserAndProtectTheFile() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
@@ -634,7 +708,12 @@ private slots:
         auto presets = backend.exportPresets();
         QCOMPARE(presets.size(), 2);
         QCOMPARE(presets[0].toMap(), (QVariantMap{{"name", "Web"}, {"includeMetadata", true},
-                                                  {"includeLocation", true}, {"quality", 70}, {"longEdge", 1200}}));
+                                                  {"includeLocation", true}, {"quality", 70}, {"longEdge", 1200},
+                                                  {"nameTemplate", "{name}-edited"}}));
+        QCOMPARE(backend.saveExportPreset("Dated", true, false, 95, 0, "{date}-{name}"), QString("saved"));
+        QCOMPARE(backend.exportPresets().last().toMap().value("nameTemplate").toString(), QString("{date}-{name}"));
+        QCOMPARE(backend.saveExportPreset("Bad", true, false, 95, 0, "{nam}"), QString("invalid"));
+        QCOMPARE(backend.deleteExportPreset("Dated"), QString("deleted"));
         // Saving under a name in another case replaces it in place, with the new spelling.
         QCOMPARE(backend.saveExportPreset("WEB", true, false, 50, 0), QString("saved"));
         presets = backend.exportPresets();
@@ -666,10 +745,26 @@ private slots:
         backend.reloadExportPresets();
         QCOMPARE(changed.size(), before + 1);
         QCOMPARE(backend.exportPresets().first().toMap().value("name").toString(), QString("Archive"));
+        {
+            QFile file(path);
+            QVERIFY(file.open(QIODevice::ReadOnly));
+            const auto saved = QJsonDocument::fromJson(file.readAll()).object();
+            QCOMPARE(saved.value("version").toInt(), 2);
+            QCOMPARE(saved.value("presets").toArray().first().toObject().value("nameTemplate").toString(),
+                     QString("{name}-edited"));
+        }
+        // A version 1 file, from before templates, reads with the default template.
+        QVERIFY(write(path, R"({"version":1,"presets":[{"name":"Old","includeMetadata":true,"includeLocation":false,"quality":80,"longEdge":0}]})"));
+        const auto old = loadExportPresets(path);
+        QVERIFY(old.error.isEmpty());
+        QCOMPARE(old.presets.first().options.nameTemplate, defaultNameTemplate);
+        QCOMPARE(old.presets.first().options.quality, 80);
 
         // A file Photo Lab can't read shows no presets and is never written over.
         for (const QByteArray &damaged :
-             {QByteArray("{not json"), QByteArray(R"({"version":2,"presets":[]})"),
+             {QByteArray("{not json"), QByteArray(R"({"version":3,"presets":[]})"),
+              QByteArray(R"({"version":2,"presets":[{"name":"A","includeMetadata":true,"includeLocation":false,"quality":95,"longEdge":0}]})"),
+              QByteArray(R"({"version":2,"presets":[{"name":"A","includeMetadata":true,"includeLocation":false,"quality":95,"longEdge":0,"nameTemplate":"a/b"}]})"),
               QByteArray(R"({"version":1,"presets":[{"name":"A","includeMetadata":true,"includeLocation":false,"quality":101,"longEdge":0}]})"),
               QByteArray(R"({"version":1,"presets":[{"name":"A","includeMetadata":true,"includeLocation":false,"quality":95.5,"longEdge":0}]})"),
               QByteArray(R"({"version":1,"presets":[{"name":"A","includeMetadata":true,"includeLocation":false,"quality":95,"longEdge":0},{"name":"a","includeMetadata":true,"includeLocation":false,"quality":95,"longEdge":0}]})")}) {

@@ -78,11 +78,18 @@ int EditSession::controlMaximum(int control) {
     return control >= 0 && control < Adjustments::Count ? adjustmentTable[control].maximum : 0;
 }
 
-QUrl EditSession::suggestedExport() const {
+QUrl EditSession::suggestedExport(const QString &nameTemplate) const {
     if (m_library.selected() < 0)
         return {};
-    const QFileInfo info(m_library.selectedPhoto().path);
-    return QUrl::fromLocalFile(info.absolutePath() + '/' + info.completeBaseName() + "-edited.jpg");
+    const auto &photo = m_library.selectedPhoto();
+    const QFileInfo info(photo.path);
+    // The capture time export embeds: the override, else the file's own.
+    QString capturedAt = photo.metadata.captureOverride;
+    if (capturedAt.isEmpty() && photo.source && photo.source->readOk)
+        capturedAt = photo.source->capturedAt;
+    const QString path = availableExportPath(info.absolutePath(), nameTemplate,
+                                             {info.completeBaseName(), capturedAt, photo.metadata.title}, "jpg");
+    return path.isEmpty() ? QUrl() : QUrl::fromLocalFile(path);
 }
 
 void EditSession::forgetSelection() {
@@ -417,7 +424,7 @@ void EditSession::exportCurrent(const ExportOptions &options) {
         }
         m_exportSelection = m_library.selected();
         m_exportOptions = options;
-        m_picker->exportPhoto(suggestedExport());
+        m_picker->exportPhoto(suggestedExport(options.nameTemplate));
     }
 }
 
