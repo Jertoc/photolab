@@ -1,0 +1,128 @@
+#include "exportpresets.h"
+
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QSaveFile>
+#include <QSet>
+#include <QStandardPaths>
+#include <cmath>
+#include <optional>
+
+namespace {
+constexpr int fileVersion = 1;
+// Far more than anyone keeps; a larger file isn't a presets file.
+constexpr qint64 maximumFileBytes = 1024 * 1024;
+
+QString nameKey(const QString &name) {
+    return name.trimmed().toCaseFolded();
+}
+
+// The options a preset stores, or nullopt when a field is missing, of the wrong type, or out of range.
+std::optional<ExportOptions> readOptions(const QJsonObject &object) {
+    const auto flag = object.value("includeMetadata"), location = object.value("includeLocation");
+    const auto quality = object.value("quality"), longEdge = object.value("longEdge");
+    if (!flag.isBool() || !location.isBool() || !quality.isDouble() || !longEdge.isDouble())
+        return std::nullopt;
+    const double q = quality.toDouble(), e = longEdge.toDouble();
+    if (q != std::floor(q) || e != std::floor(e))
+        return std::nullopt;
+    ExportOptions options;
+    // The location implies the metadata, as everywhere else.
+    options.includeLocation = location.toBool();
+    options.includeMetadata = flag.toBool() || options.includeLocation;
+    options.quality = q >= 0 && q <= 1000 ? int(q) : -1;
+    options.longEdge = e >= 0 && e <= 1e6 ? int(e) : -1;
+    if (!options.isValid())
+        return std::nullopt;
+    return options;
+}
+
+QString invalid(const QString &path) {
+    return QStringLiteral("The export presets file %1 is not one Photo Lab can read.").arg(path);
+}
+} // namespace
+
+QString exportPresetsPath() {
+    return QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation) + "/photolab/export-presets.json";
+}
+
+bool isValidPresetName(const QString &name) {
+    const QString trimmed = name.trimmed();
+    if (trimmed.isEmpty() || trimmed.size() > ExportPreset::maximumNameLength)
+        return false;
+    for (const QChar c : trimmed) {
+        if (c.category() == QChar::Other_Control || c.category() == QChar::Other_Surrogate ||
+            c == QChar(0xfffe) || c == QChar(0xffff))
+            return false;
+    }
+    return true;
+}
+
+const ExportPreset *findExportPreset(const QList<ExportPreset> &presets, const QString &name) {
+    const QString key = nameKey(name);
+    for (const auto &preset : presets) {
+        if (nameKey(preset.name) == key)
+            return &preset;
+    }
+    return nullptr;
+}
+
+ExportPresets loadExportPresets(const QString &path) {
+    ExportPresets result;
+    QFile file(path);
+    if (!file.exists())
+        return result;
+    if (!file.open(QIODevice::ReadOnly) || file.size() > maximumFileBytes) {
+        result.error = invalid(path);
+        return result;
+    }
+    QJsonParseError parse;
+    const auto document = QJsonDocument::fromJson(file.read(maximumFileBytes + 1), &parse);
+    const auto root = document.object();
+    if (parse.error != QJsonParseError::NoError || !document.isObject() ||
+        root.value("version").toInt(-1) != fileVersion || !root.value("presets").isArray()) {
+        result.error = invalid(path);
+        return result;
+    }
+    QSet<QString> names;
+    for (const auto &value : root.value("presets").toArray()) {
+        const auto object = value.toObject();
+        const QString name = object.value("name").toString();
+        const auto options = readOptions(object);
+        if (!value.isObject() || !isValidPresetName(name) || !options || names.contains(nameKey(name))) {
+            result.presets.clear();
+            result.error = invalid(path);
+            return result;
+        }
+        names.insert(nameKey(name));
+        result.presets.append({name.trimmed(), *options});
+    }
+    return result;
+}
+
+QString saveExportPresets(const QString &path, const QList<ExportPreset> &presets) {
+    QJsonArray array;
+    QSet<QString> names;
+    for (const auto &preset : presets) {
+        if (!isValidPresetName(preset.name) || !preset.options.isValid() || names.contains(nameKey(preset.name)))
+            return QStringLiteral("A preset needs a unique name of 1 to 64 characters and valid choices.");
+        names.insert(nameKey(preset.name));
+        array.append(QJsonObject{{"name", preset.name.trimmed()},
+                                 {"includeMetadata", preset.options.includeMetadata || preset.options.includeLocation},
+                                 {"includeLocation", preset.options.includeLocation},
+                                 {"quality", preset.options.quality},
+                                 {"longEdge", preset.options.longEdge}});
+    }
+    if (!QDir().mkpath(QFileInfo(path).absolutePath()))
+        return QStringLiteral("The folder for export presets could not be created.");
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly) ||
+        file.write(QJsonDocument(QJsonObject{{"version", fileVersion}, {"presets", array}}).toJson()) < 0 ||
+        !file.commit())
+        return QStringLiteral("The export presets could not be saved.");
+    return {};
+}

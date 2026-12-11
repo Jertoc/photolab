@@ -4,7 +4,8 @@ import QtQuick.Layouts
 
 // What the export embeds and how it is encoded, asked before the native file chooser opens. Each
 // export starts from the defaults: the metadata included, the location left out, JPEG quality 95,
-// and the rendered size.
+// and the rendered size. A saved preset fills in the choices when chosen; presets are per user and
+// shared with `photolab export --preset`.
 AppDialog {
     id: exportDialog
     objectName: "exportOptionsDialog"
@@ -29,7 +30,62 @@ AppDialog {
         }
     }
 
+    // Sets the choices from the preset at index in backend.exportPresets.
+    function applyPreset(index) {
+        const preset = backend.exportPresets[index]
+        if (!preset)
+            return
+        includeMetadata.checked = preset.includeMetadata
+        includeLocation.checked = preset.includeLocation
+        quality.value = preset.quality
+        limitSize.checked = preset.longEdge > 0
+        longEdge.value = preset.longEdge > 0 ? preset.longEdge : 2048
+    }
+
+    function presetIndex(name) {
+        const key = name.trim().toLowerCase()
+        for (let i = 0; i < backend.exportPresets.length; ++i) {
+            if (backend.exportPresets[i].name.toLowerCase() === key)
+                return i
+        }
+        return -1
+    }
+
+    function presetMessage(result) {
+        switch (result) {
+        case "saved": return qsTr("Preset saved.")
+        case "deleted": return qsTr("Preset deleted.")
+        case "invalidName": return qsTr("Name the preset with 1 to 64 characters.")
+        case "invalid": return qsTr("Choose a quality from 1 to 100 and a long edge up to 65535 pixels.")
+        case "unreadable": return qsTr("The presets file can't be read, so it was left unchanged.")
+        case "missing": return qsTr("That preset no longer exists.")
+        default: return qsTr("The preset couldn't be saved.")
+        }
+    }
+
+    function savePreset() {
+        const name = presetName.text
+        const result = backend.saveExportPreset(name, includeMetadata.checked,
+                                                includeMetadata.checked && includeLocation.checked,
+                                                typedValue(quality), limitSize.checked ? typedValue(longEdge) : 0)
+        presetStatus.text = presetMessage(result)
+        if (result === "saved") {
+            presetBox.currentIndex = presetIndex(name) + 1
+            presetName.text = ""
+        }
+    }
+
+    function deletePreset() {
+        const result = backend.deleteExportPreset(presetBox.currentText)
+        presetStatus.text = presetMessage(result)
+        presetBox.currentIndex = 0
+    }
+
     function start() {
+        backend.reloadExportPresets()
+        presetBox.currentIndex = 0
+        presetName.text = ""
+        presetStatus.text = ""
         includeMetadata.checked = true
         includeLocation.checked = false
         quality.value = 95
@@ -160,6 +216,65 @@ AppDialog {
             wrapMode: Text.Wrap
             opacity: 0.8
             text: qsTr("Scaled down to fit, never enlarged")
+        }
+
+        MenuSeparator { Layout.fillWidth: true }
+
+        RowLayout {
+            Layout.fillWidth: true
+            Label {
+                Layout.fillWidth: true
+                text: qsTr("Preset")
+            }
+            // "Custom" first; choosing a preset fills in the choices above, which can still change.
+            ComboBox {
+                id: presetBox
+                objectName: "exportPreset"
+                Layout.preferredWidth: 200
+                model: [qsTr("Custom")].concat(backend.exportPresets.map(preset => preset.name))
+                Accessible.name: qsTr("Preset")
+                onActivated: index => {
+                    presetStatus.text = ""
+                    if (index > 0)
+                        exportDialog.applyPreset(index - 1)
+                }
+            }
+        }
+
+        RowLayout {
+            Layout.fillWidth: true
+            TextField {
+                id: presetName
+                objectName: "exportPresetName"
+                Layout.fillWidth: true
+                maximumLength: 64
+                placeholderText: qsTr("Preset name")
+                Accessible.name: qsTr("Preset name")
+                // Return saves here; it doesn't export.
+                Keys.onReturnPressed: exportDialog.savePreset()
+                Keys.onEnterPressed: exportDialog.savePreset()
+            }
+            ActionButton {
+                objectName: "saveExportPreset"
+                text: qsTr("Save preset")
+                enabled: presetName.text.trim().length > 0
+                onClicked: exportDialog.savePreset()
+            }
+            ActionButton {
+                objectName: "deleteExportPreset"
+                text: qsTr("Delete preset")
+                enabled: presetBox.currentIndex > 0
+                onClicked: exportDialog.deletePreset()
+            }
+        }
+
+        Label {
+            id: presetStatus
+            objectName: "exportPresetStatus"
+            Layout.fillWidth: true
+            wrapMode: Text.Wrap
+            Accessible.role: Accessible.StaticText
+            Accessible.name: text
         }
     }
 }

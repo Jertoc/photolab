@@ -290,6 +290,90 @@ void Backend::exportPhoto(const QUrl &url, bool includeMetadata, bool includeLoc
     m_edit.exportPhoto(url, {includeMetadata || includeLocation, includeLocation, quality, longEdge});
 }
 
+namespace {
+bool samePresets(const QList<ExportPreset> &first, const QList<ExportPreset> &second) {
+    return std::equal(first.cbegin(), first.cend(), second.cbegin(), second.cend(),
+                      [](const ExportPreset &a, const ExportPreset &b) {
+                          return a.name == b.name && a.options.includeMetadata == b.options.includeMetadata &&
+                                 a.options.includeLocation == b.options.includeLocation &&
+                                 a.options.quality == b.options.quality && a.options.longEdge == b.options.longEdge;
+                      });
+}
+} // namespace
+
+void Backend::readExportPresets() {
+    // An unreadable file shows no presets; saving refuses to write over it.
+    const QList<ExportPreset> presets = loadExportPresets(exportPresetsPath()).presets;
+    const bool changed = !m_exportPresets || !samePresets(*m_exportPresets, presets);
+    m_exportPresets = presets;
+    if (changed)
+        emit exportPresetsChanged();
+}
+
+QVariantList Backend::exportPresets() {
+    if (!m_exportPresets)
+        m_exportPresets = loadExportPresets(exportPresetsPath()).presets;
+    QVariantList list;
+    for (const auto &preset : std::as_const(*m_exportPresets)) {
+        list.append(QVariantMap{{"name", preset.name},
+                                {"includeMetadata", preset.options.includeMetadata},
+                                {"includeLocation", preset.options.includeLocation},
+                                {"quality", preset.options.quality},
+                                {"longEdge", preset.options.longEdge}});
+    }
+    return list;
+}
+
+void Backend::reloadExportPresets() {
+    readExportPresets();
+}
+
+QString Backend::writeExportPresets(const std::function<QString(QList<ExportPreset> &)> &change) {
+    const QString path = exportPresetsPath();
+    auto current = loadExportPresets(path);
+    if (!current.error.isEmpty()) {
+        readExportPresets();
+        return QStringLiteral("unreadable");
+    }
+    const QString result = change(current.presets);
+    if (result == QLatin1String("saved") || result == QLatin1String("deleted")) {
+        if (!saveExportPresets(path, current.presets).isEmpty()) {
+            readExportPresets();
+            return QStringLiteral("failed");
+        }
+    }
+    readExportPresets();
+    return result;
+}
+
+QString Backend::saveExportPreset(const QString &name, bool includeMetadata, bool includeLocation, int quality,
+                                  int longEdge) {
+    if (!isValidPresetName(name))
+        return QStringLiteral("invalidName");
+    const ExportOptions options{includeMetadata || includeLocation, includeLocation, quality, longEdge};
+    if (!options.isValid())
+        return QStringLiteral("invalid");
+    return writeExportPresets([&](QList<ExportPreset> &presets) {
+        const ExportPreset saved{name.trimmed(), options};
+        // Replacing keeps the preset's place and takes the new spelling of its name.
+        if (const auto *existing = findExportPreset(presets, name))
+            presets[existing - presets.constData()] = saved;
+        else
+            presets.append(saved);
+        return QStringLiteral("saved");
+    });
+}
+
+QString Backend::deleteExportPreset(const QString &name) {
+    return writeExportPresets([&](QList<ExportPreset> &presets) {
+        const auto *existing = findExportPreset(presets, name);
+        if (!existing)
+            return QStringLiteral("missing");
+        presets.removeAt(existing - presets.constData());
+        return QStringLiteral("deleted");
+    });
+}
+
 void Backend::exportCurrent(bool includeMetadata, bool includeLocation, int quality, int longEdge) {
     m_edit.exportCurrent({includeMetadata || includeLocation, includeLocation, quality, longEdge});
 }
