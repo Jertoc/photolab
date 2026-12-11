@@ -17,12 +17,14 @@ AppDialog {
     property bool batch: false
     // The photos shown when the dialog opened; the export takes those shown when a folder is asked for.
     property int batchCount: 0
+    // The suffixes of the batch's formats, in the order of its menu.
+    readonly property var batchFormats: ["jpg", "png", "tif", "avif", "jxl"]
 
     // The chooser's suggested file name for the template, or for a batch the first photo's name in an
     // empty folder; empty while the template is invalid. Checked only while open: the suggestion looks
     // for files with that name.
     readonly property string nameExample: !opened ? ""
-        : batch ? (batchCount > 0 ? backend.batchExportNameExample(nameTemplate.text) : "")
+        : batch ? (batchCount > 0 ? backend.batchExportNameExample(nameTemplate.text, batchFormats[batchFormat.currentIndex]) : "")
         : backend.selected >= 0 ? backend.exportNameExample(nameTemplate.text) : ""
 
     // Return continues only when the button would: never while the editor is busy or the file name
@@ -120,6 +122,7 @@ AppDialog {
         watermarkSize.value = 4
         watermarkOpacity.value = 60
         colorProfile.currentIndex = 0
+        batchFormat.currentIndex = 0
         nameTemplate.text = backend.defaultExportNameTemplate
         open()
         includeMetadata.forceActiveFocus()
@@ -143,7 +146,8 @@ AppDialog {
         const size = limitSize.checked ? typedValue(longEdge) : 0
         if (batch)
             backend.chooseBatchExportFolder(includeMetadata.checked, location, typedValue(quality), size, nameTemplate.text,
-                                            sharpening.currentIndex, watermark(), colorProfile.currentIndex)
+                                            sharpening.currentIndex, watermark(), colorProfile.currentIndex,
+                                            batchFormats[batchFormat.currentIndex])
         else
             backend.exportCurrent(includeMetadata.checked, location, typedValue(quality), size, nameTemplate.text,
                                   sharpening.currentIndex, watermark(), colorProfile.currentIndex)
@@ -368,6 +372,31 @@ AppDialog {
             }
         }
 
+        // A single export takes its format from the file name; a batch chooses it here.
+        RowLayout {
+            Layout.fillWidth: true
+            visible: exportDialog.batch
+            Label {
+                Layout.fillWidth: true
+                text: qsTr("Format")
+            }
+            ComboBox {
+                id: batchFormat
+                objectName: "exportBatchFormat"
+                model: ["JPEG", "PNG", "TIFF", "AVIF", "JPEG XL"]
+                Accessible.name: qsTr("Format")
+                function returnPressed(event) {
+                    if (popup.visible) {
+                        event.accepted = false
+                        return
+                    }
+                    exportDialog.confirm()
+                }
+                Keys.onReturnPressed: (event) => returnPressed(event)
+                Keys.onEnterPressed: (event) => returnPressed(event)
+            }
+        }
+
         RowLayout {
             Layout.fillWidth: true
             Label {
@@ -403,6 +432,7 @@ AppDialog {
 
         Label {
             objectName: "exportDngHint"
+            visible: !exportDialog.batch
             Layout.fillWidth: true
             wrapMode: Text.Wrap
             opacity: 0.8
