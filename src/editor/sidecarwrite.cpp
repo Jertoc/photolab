@@ -6,6 +6,8 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QMutex>
+#include <QRegularExpression>
+#include <QSet>
 #include <QTemporaryFile>
 
 #include <cerrno>
@@ -53,14 +55,29 @@ void syncFolder(const QString &folder) {
 constexpr auto stagePrefix = ".photolab-sidecar-";
 
 // Removes stage files an earlier write left in folder when it crashed or lost power before its
-// rename: only a regular file named exactly like one, the user's own, and untouched for an hour, so
-// a write still running in another Photo Lab is never disturbed.
+// rename: only regular files named exactly like one, the user's own, and untouched for an hour, so a
+// stage another write is still using is left alone unless that write has stalled that long (its
+// publish then fails, leaving the sidecar as it was). Each folder is swept once per session, so a
+// large folder isn't listed on every write.
 void removeStaleStages(const QString &folder) {
+    static QMutex sweptMutex;
+    static QSet<QString> swept;
+    {
+        QMutexLocker lock(&sweptMutex);
+        if (swept.contains(folder))
+            return;
+        swept.insert(folder);
+    }
     const QDir dir(folder);
     const QString prefix = QString::fromLatin1(stagePrefix);
     const qint64 cutoff = QDateTime::currentSecsSinceEpoch() - 3600;
-    const auto names = dir.entryList({prefix + QStringLiteral("??????")}, QDir::Files | QDir::Hidden | QDir::System);
+    static const QRegularExpression stageName(
+        QRegularExpression::anchoredPattern(QRegularExpression::escape(prefix) + QStringLiteral("[A-Za-z0-9]{6}")));
+    const auto names = dir.entryList({prefix + QStringLiteral("??????")},
+                                     QDir::Files | QDir::Hidden | QDir::System | QDir::CaseSensitive);
     for (const auto &name : names) {
+        if (!stageName.match(name).hasMatch())
+            continue;
         const QByteArray path = QFile::encodeName(dir.filePath(name));
         struct stat entry {};
         if (::lstat(path.constData(), &entry) == 0 && S_ISREG(entry.st_mode) && entry.st_uid == ::geteuid() &&
@@ -211,15 +228,14 @@ SidecarWrite writeSidecarFile(const QString &photoPath, const PhotoMetadata &met
     if (!staged.open())
         return finished(result, SidecarWrite::Failed, staged.errorString());
     struct stat written {};
-    // The replacement keeps the sidecar's permission bits, never setuid, setgid, or sticky; a new
-    // sidecar gets the mode a new file normally gets.
-    // Each step reports its own error, captured before anything else can change errno.
     // A rename gives the sidecar the writer's owner and group. Keep the old file's where allowed: the
     // owner only as root, the group when the user belongs to it. Otherwise the writer's stay, as
     // any app's save does.
     if (ownership && ::fchown(staged.handle(), ownership->first, ownership->second) != 0)
         static_cast<void>(::fchown(staged.handle(), uid_t(-1), ownership->second));
-    // After fchown, which can clear setuid and setgid bits; fchmod sets the bits wanted.
+    // The replacement keeps the sidecar's permission bits, never setuid, setgid, or sticky; a new
+    // sidecar gets the mode a new file normally gets. Set after fchown, which can clear bits.
+    // Each step reports its own error, captured before anything else can change errno.
     if (::fchmod(staged.handle(), mode) != 0)
         return finished(result, SidecarWrite::Failed, errorText(errno));
     if (staged.write(merged.bytes) != merged.bytes.size() || !staged.flush())

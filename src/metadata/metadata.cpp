@@ -1152,24 +1152,30 @@ struct MergePlan {
     QStringList keywords;
 };
 
-// The keywords the file should hold for the catalog's: each in the catalog's spelling and, when the
-// file already holds that spelling, followed by the file's other spellings of it (another app's case
-// or Unicode variants, which Photo Lab counts as the same keyword). So writing a photo whose keywords
-// didn't change keeps "Sea" and "sea" both, while a keyword renamed in Photo Lab replaces every
-// spelling.
+// The keywords the file should hold for the catalog's. The catalog keeps one spelling of a keyword,
+// the library's first, while the file may hold others ("sea" and "SEA" from Lightroom, where the
+// catalog has "Sea"), so each catalog keyword is written as the file's spellings of it, in the
+// file's order, and in the catalog's spelling only when the file has none. A keyword removed in
+// Photo Lab removes every spelling.
 QStringList keywordsToWrite(const QStringList &file, const QStringList &catalog) {
+    QHash<QString, QStringList> spellings;
+    for (const auto &keyword : file) {
+        auto &list = spellings[keywordFold(keyword)];
+        if (!list.contains(keyword))
+            list.append(keyword);
+    }
     QStringList result;
+    QSet<QString> written;
     for (const auto &keyword : catalog) {
-        if (result.contains(keyword))
-            continue;
-        result.append(keyword);
-        if (!file.contains(keyword))
-            continue;
         const QString fold = keywordFold(keyword);
-        for (const auto &variant : file) {
-            if (!result.contains(variant) && keywordFold(variant) == fold)
-                result.append(variant);
-        }
+        if (written.contains(fold))
+            continue;
+        written.insert(fold);
+        const auto found = spellings.constFind(fold);
+        if (found != spellings.cend())
+            result.append(*found);
+        else
+            result.append(keyword);
     }
     return result;
 }
