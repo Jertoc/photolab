@@ -43,6 +43,8 @@ public:
     }
     int exportRequests = 0;
     QUrl lastExportSuggestion;
+    void openExportFolder() override { ++exportFolderRequests; }
+    int exportFolderRequests = 0;
     void saveCatalogBackup(const QUrl &) override {}
     void openCatalogBackup() override {}
 };

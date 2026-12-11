@@ -13,10 +13,11 @@ RowLayout {
     property int copiedPhotos: -1
     property int failedCopies: 0
     property bool copyCancelled: false
+    property var batchResult: ({ written: -1, skipped: 0, failed: 0, cancelled: false })
     property bool savingBeforeQuit: false
     property string pickerError: ""
 
-    visible: backend.copyImportActive ||
+    visible: backend.copyImportActive || backend.batchExportActive ||
              (operationStatus.text.length > 0 && !backend.catalogTransferError &&
               (backend.catalogTransfer || (!backend.catalogLoadError && !backend.catalogSaveError)))
 
@@ -42,8 +43,18 @@ RowLayout {
             qsTr("A filename prefix cannot contain path separators."),
             qsTr("Choose a readable source folder."),
             qsTr("Using the changed file as the original."),
-            qsTr("Export failed: the metadata couldn't be added. Export again without metadata.")
+            qsTr("Export failed: the metadata couldn't be added. Export again without metadata."),
+            qsTr("Choose an existing writable folder for the export."),
+            qsTr("Photo Lab was busy or the library changed. Export the photos again.")
         ][messages.statusCode]
+        readonly property string batchStatus: messages.batchResult.written < 0 ? ""
+            : [messages.batchResult.cancelled ? qsTr("Export cancelled. Photos exported (%1).").arg(messages.batchResult.written)
+                                              : qsTr("Photos exported (%1).").arg(messages.batchResult.written),
+               messages.batchResult.skipped > 0
+                ? qsTr("Skipped photos whose original is offline, changed, or unreadable (%1).").arg(messages.batchResult.skipped) : "",
+               messages.batchResult.failed > 0
+                ? qsTr("Photos that couldn't be exported (%1).").arg(messages.batchResult.failed) : ""]
+                .filter(message => message.length > 0).join(" ")
         readonly property string copyStatus: messages.copiedPhotos < 0 ? ""
             : messages.copyCancelled ? qsTr("Copy import cancelled. Photos added (%1).").arg(messages.copiedPhotos)
             : qsTr("Copy import complete. Photos added (%1).").arg(messages.copiedPhotos)
@@ -51,8 +62,11 @@ RowLayout {
             : messages.savingBeforeQuit && backend.catalogSaving ? qsTr("Saving the catalog…")
             : backend.copyImportActive ? (backend.copyImportCancelling
                 ? qsTr("Cancelling copy import…") : qsTr("Copying photos…"))
+            : backend.batchExportActive ? (backend.batchExportCancelling
+                ? qsTr("Cancelling the export…")
+                : qsTr("Exporting photos (%1 of %2)…").arg(backend.batchExportDone + 1).arg(backend.batchExportTotal))
             : backend.busy ? qsTr("Processing photos…") : messages.pickerError ||
-            [status, copyStatus,
+            [status, copyStatus, batchStatus,
              messages.skippedDuplicates > 0 ? qsTr("Skipped exact duplicates (%1).").arg(messages.skippedDuplicates) : "",
              messages.unreadableSidecars > 0
                 ? qsTr("Imported without unreadable sidecars (%1).").arg(messages.unreadableSidecars) : "",
@@ -69,5 +83,13 @@ RowLayout {
         visible: backend.copyImportActive
         enabled: !backend.copyImportCancelling
         onClicked: backend.cancelCopyImport()
+    }
+
+    ActionButton {
+        objectName: "cancelBatchExport"
+        text: qsTr("Cancel export")
+        visible: backend.batchExportActive
+        enabled: !backend.batchExportCancelling
+        onClicked: backend.cancelBatchExport()
     }
 }

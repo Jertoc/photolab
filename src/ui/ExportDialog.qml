@@ -5,17 +5,25 @@ import QtQuick.Layouts
 // What the export embeds and how it is encoded, asked before the native file chooser opens. Each
 // export starts from the defaults: the metadata included, the location left out, JPEG quality 95,
 // and the rendered size. A saved preset fills in the choices when chosen; presets are per user and
-// shared with `photolab export --preset`.
+// shared with `photolab export --preset`. With batch, the same choices export every photo the
+// library shows into a folder chosen next, as JPEG.
 AppDialog {
     id: exportDialog
     objectName: "exportOptionsDialog"
     implicitWidth: 400
-    title: qsTr("Export photo")
+    title: batch ? qsTr("Export photos (%1)").arg(batchCount) : qsTr("Export photo")
     closePolicy: Popup.CloseOnEscape
 
-    // The chooser's suggested file name for the template, or empty while the template is invalid.
-    // Checked only while open: it looks for files with the suggested name.
-    readonly property string nameExample: opened && backend.selected >= 0 ? backend.exportNameExample(nameTemplate.text) : ""
+    property bool batch: false
+    // The photos shown when the dialog opened; the export takes those shown when a folder is asked for.
+    property int batchCount: 0
+
+    // The chooser's suggested file name for the template, or for a batch the first photo's name in an
+    // empty folder; empty while the template is invalid. Checked only while open: the suggestion looks
+    // for files with that name.
+    readonly property string nameExample: !opened ? ""
+        : batch ? (batchCount > 0 ? backend.batchExportNameExample(nameTemplate.text) : "")
+        : backend.selected >= 0 ? backend.exportNameExample(nameTemplate.text) : ""
 
     // Return continues only when the button would: never while the editor is busy or the file name
     // template is invalid.
@@ -80,7 +88,9 @@ AppDialog {
         presetBox.currentIndex = 0
     }
 
-    function start() {
+    function start(batchMode) {
+        batch = batchMode === true
+        batchCount = batch ? backend.shownPhotoCount() : 0
         backend.reloadExportPresets()
         presetBox.currentIndex = 0
         presetName.text = ""
@@ -103,15 +113,20 @@ AppDialog {
         ActionButton { text: qsTr("Cancel"); onClicked: exportDialog.reject() }
         ActionButton {
             objectName: "chooseExportDestination"
-            text: qsTr("Choose destination")
+            text: exportDialog.batch ? qsTr("Choose folder") : qsTr("Choose destination")
             highlighted: true
             enabled: !backend.busy && exportDialog.nameExample.length > 0
             onClicked: exportDialog.accept()
         }
     }
-    onAccepted: backend.exportCurrent(includeMetadata.checked, includeMetadata.checked && includeLocation.checked,
-                                      typedValue(quality), limitSize.checked ? typedValue(longEdge) : 0,
-                                      nameTemplate.text)
+    onAccepted: {
+        const location = includeMetadata.checked && includeLocation.checked
+        const size = limitSize.checked ? typedValue(longEdge) : 0
+        if (batch)
+            backend.chooseBatchExportFolder(includeMetadata.checked, location, typedValue(quality), size, nameTemplate.text)
+        else
+            backend.exportCurrent(includeMetadata.checked, location, typedValue(quality), size, nameTemplate.text)
+    }
     contentItem: ColumnLayout {
         LayoutMirroring.enabled: exportDialog.rightToLeft
         LayoutMirroring.childrenInherit: true
@@ -245,10 +260,13 @@ AppDialog {
             wrapMode: Text.Wrap
             opacity: 0.8
             text: exportDialog.nameExample.length > 0
-                  ? qsTr("Suggested: %1").arg(exportDialog.nameExample)
+                  ? (exportDialog.batch ? qsTr("First file: %1. Taken names are numbered.")
+                                        : qsTr("Suggested: %1")).arg(exportDialog.nameExample)
                   : !backend.isValidExportNameTemplate(nameTemplate.text)
                     ? qsTr("Use text and {name}, {date}, {time}, {title}, or {counter}.")
-                    : exportDialog.opened ? qsTr("No free file name was found. Add {counter} or change the name.") : ""
+                    : !exportDialog.opened ? ""
+                    : exportDialog.batch ? qsTr("The library shows no photos to export.")
+                    : qsTr("No free file name was found. Add {counter} or change the name.")
         }
 
         MenuSeparator { Layout.fillWidth: true }

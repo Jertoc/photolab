@@ -598,6 +598,108 @@ private slots:
         QCOMPARE(picker.exportRequests, 1);
     }
 
+    void exportsTheShownPhotosIntoAFolder() {
+        QTemporaryDir dir;
+        QVERIFY(QDir(dir.path()).mkpath("one") && QDir(dir.path()).mkpath("two") && QDir(dir.path()).mkpath("three"));
+        QVERIFY(QDir(dir.path()).mkpath("out"));
+        const auto photo = [&](const QString &path, QColor color) {
+            QImage image(40, 30, QImage::Format_RGB32);
+            image.fill(color);
+            return image.save(dir.filePath(path));
+        };
+        QVERIFY(photo("one/IMG.jpg", Qt::red) && photo("two/IMG.jpg", Qt::blue) && photo("three/other.png", Qt::green));
+        Backend backend;
+        CatalogTestPicker picker;
+        backend.setPicker(&picker);
+        backend.importPhotos({QUrl::fromLocalFile(dir.filePath("one/IMG.jpg")),
+                              QUrl::fromLocalFile(dir.filePath("two/IMG.jpg")),
+                              QUrl::fromLocalFile(dir.filePath("three/other.png"))});
+        QTRY_VERIFY(backend.sourceReady() && !backend.busy() && backend.shownPhotoCount() == 3);
+        QCOMPARE(backend.batchExportNameExample("{name}-web"), QString("IMG-web.jpg"));
+        QCOMPARE(backend.batchExportNameExample("{counter}"), QString("001.jpg"));
+        QVERIFY(backend.batchExportNameExample("{nam}").isEmpty());
+        // An edit not yet exported.
+        backend.adjust(Adjustments::Exposure, 30);
+        backend.finishAdjustment();
+        QVERIFY(backend.dirty());
+
+        QSignalSpy status(&backend, &Backend::statusChanged);
+        QSignalSpy finished(&backend, &Backend::batchExportFinished);
+        const auto run = [&](const QString &folder, const QString &nameTemplate, int longEdge = 0) {
+            const int requests = picker.exportFolderRequests;
+            backend.chooseBatchExportFolder(false, false, 95, longEdge, nameTemplate);
+            if (picker.exportFolderRequests != requests + 1)
+                return QVariantList();
+            backend.exportToFolder(QUrl::fromLocalFile(folder));
+            if (!QTest::qWaitFor([&] { return !backend.busy() && !finished.isEmpty(); }))
+                return QVariantList();
+            return finished.takeLast();
+        };
+        const auto colorOf = [&](const QString &path) {
+            const QImage image(dir.filePath(path));
+            return image.pixelColor(image.width() / 2, image.height() / 2);
+        };
+        const auto near = [](QColor a, QColor b) {
+            return std::abs(a.red() - b.red()) < 40 && std::abs(a.green() - b.green()) < 40 &&
+                   std::abs(a.blue() - b.blue()) < 40;
+        };
+
+        // In the order shown, named in the folder without replacing what is there, at the chosen size.
+        QVERIFY(write(dir.filePath("out/IMG-edited.jpg"), "taken"));
+        QCOMPARE(run(dir.filePath("out"), defaultNameTemplate, 20), (QVariantList{3, 0, 0, false}));
+        QFile taken(dir.filePath("out/IMG-edited.jpg"));
+        QVERIFY(taken.open(QIODevice::ReadOnly));
+        QCOMPARE(taken.readAll(), QByteArray("taken"));
+        QCOMPARE(QImage(dir.filePath("out/IMG-edited-2.jpg")).size(), QSize(20, 15));
+        QVERIFY(near(colorOf("out/IMG-edited-3.jpg"), Qt::blue));
+        QVERIFY(QFileInfo::exists(dir.filePath("out/other-edited.jpg")));
+        // The red photo carries its edit, so it's brighter than the source's red alone allows.
+        QVERIFY(colorOf("out/IMG-edited-2.jpg").red() > 200);
+        QVERIFY(!backend.dirty());
+        QVERIFY(!backend.batchExportActive() && backend.batchExportDone() == 3 && backend.batchExportTotal() == 3);
+
+        // A photo whose original is gone is skipped and the rest continue; a missing original's path
+        // isn't taken, even in its own folder.
+        QVERIFY(QFile::remove(dir.filePath("three/other.png")));
+        QVERIFY(QFile::rename(dir.filePath("one/IMG.jpg"), dir.filePath("one-away.jpg")));
+        QCOMPARE(run(dir.filePath("one"), "{name}"), (QVariantList{1, 2, 0, false}));
+        QVERIFY(!QFileInfo::exists(dir.filePath("one/IMG.jpg")));
+        QVERIFY(near(colorOf("one/IMG-2.jpg"), Qt::blue));
+        QVERIFY(QFile::rename(dir.filePath("one-away.jpg"), dir.filePath("one/IMG.jpg")));
+
+        // {counter} counts on in the folder.
+        QVERIFY(QDir(dir.path()).mkpath("counted"));
+        QCOMPARE(run(dir.filePath("counted"), "{counter}"), (QVariantList{2, 1, 0, false}));
+        QCOMPARE(QDir(dir.filePath("counted")).entryList(QDir::Files), (QStringList{"001.jpg", "002.jpg"}));
+        QVERIFY(near(colorOf("counted/002.jpg"), Qt::blue));
+
+        // Cancelling stops after the photo being written.
+        QVERIFY(QDir(dir.path()).mkpath("cancelled"));
+        backend.chooseBatchExportFolder(false, false, 95, 0, "{counter}");
+        backend.exportToFolder(QUrl::fromLocalFile(dir.filePath("cancelled")));
+        QVERIFY(backend.batchExportActive() && backend.busy());
+        backend.cancelBatchExport();
+        QVERIFY(backend.batchExportCancelling());
+        QTRY_VERIFY(!finished.isEmpty());
+        QCOMPARE(finished.takeLast(), (QVariantList{1, 0, 0, true}));
+        QCOMPARE(QDir(dir.filePath("cancelled")).entryList(QDir::Files), QStringList{"001.jpg"});
+        QVERIFY(!backend.busy());
+
+        // Refusals: invalid choices before the folder chooser, and a folder that isn't one.
+        const int requests = picker.exportFolderRequests;
+        backend.chooseBatchExportFolder(false, false, 0, 0, defaultNameTemplate);
+        backend.chooseBatchExportFolder(false, false, 95, 0, "{nam}");
+        QCOMPARE(picker.exportFolderRequests, requests);
+        QCOMPARE(status.last().first().toInt(), 5);
+        backend.chooseBatchExportFolder(false, false, 95, 0, defaultNameTemplate);
+        backend.exportToFolder(QUrl::fromLocalFile(dir.filePath("absent")));
+        QCOMPARE(status.last().first().toInt(), 15);
+        QVERIFY(!backend.busy() && finished.isEmpty());
+        // The folder answer counts once.
+        backend.exportToFolder(QUrl::fromLocalFile(dir.filePath("out")));
+        QVERIFY(!backend.busy() && finished.isEmpty());
+    }
+
     void namesExportsFromATemplateWithoutCollisions() {
         QVERIFY(isValidNameTemplate("{name}-edited") && isValidNameTemplate("plain"));
         QVERIFY(isValidNameTemplate("{date}_{time} {title} {counter}"));

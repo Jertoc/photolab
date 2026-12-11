@@ -19,6 +19,7 @@ public:
     void openReplacementPhoto() override;
     void openImportDestination() override;
     void exportPhoto(const QUrl &suggestedUrl) override;
+    void openExportFolder() override;
     void saveCatalogBackup(const QUrl &suggestedUrl) override;
     void openCatalogBackup() override;
 
@@ -33,6 +34,7 @@ private:
         ImportDestination,
         ImportFolder,
         Export,
+        ExportFolder,
         CatalogBackup,
         CatalogRestore
     };

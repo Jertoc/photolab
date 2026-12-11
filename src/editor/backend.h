@@ -1,5 +1,6 @@
 #pragma once
 
+#include "batchexport.h"
 #include "catalog.h"
 #include "catalogsession.h"
 #include "collections.h"
@@ -71,6 +72,11 @@ class Backend : public QObject {
     Q_PROPERTY(QStringList keywords READ keywords NOTIFY metadataChanged)
     // Whether a sidecar write is running; Write, Overwrite, and Load wait for it.
     Q_PROPERTY(bool sidecarWriting READ sidecarWriting NOTIFY sidecarWritingChanged)
+    // An export of the shown photos into a folder: running, cancelling, and photos handled of all.
+    Q_PROPERTY(bool batchExportActive READ batchExportActive NOTIFY batchExportChanged)
+    Q_PROPERTY(bool batchExportCancelling READ batchExportCancelling NOTIFY batchExportChanged)
+    Q_PROPERTY(int batchExportDone READ batchExportDone NOTIFY batchExportChanged)
+    Q_PROPERTY(int batchExportTotal READ batchExportTotal NOTIFY batchExportChanged)
 public:
     explicit Backend(QObject *parent = nullptr, qsizetype thumbnailCacheKiB = 64 * 1024);
     PhotoListModel *photoModel() const { return m_library.model(); }
@@ -141,6 +147,26 @@ public:
         return isValidNameTemplate(nameTemplate);
     }
     QString defaultExportNameTemplate() const { return defaultNameTemplate; }
+    // The photos the library shows (its folder, album, or collection, searched and filtered, collapsed
+    // stacks by their cover), as library rows in the order shown.
+    QList<int> shownPhotoRows() const;
+    Q_INVOKABLE int shownPhotoCount() const { return int(shownPhotoRows().size()); }
+    // The first shown photo's file name with nameTemplate, as an export into an empty folder would
+    // name it; empty when the template is invalid or nothing is shown.
+    Q_INVOKABLE QString batchExportNameExample(const QString &nameTemplate) const;
+    // Takes the shown photos and the choices (checked as exportCurrent checks them, failing with
+    // status 5), then asks the picker for a folder; the export starts when one is chosen.
+    Q_INVOKABLE void chooseBatchExportFolder(bool includeMetadata = true, bool includeLocation = false,
+                                             int quality = defaultJpegQuality, int longEdge = 0,
+                                             const QString &nameTemplate = defaultNameTemplate);
+    // Exports the photos taken by chooseBatchExportFolder into the folder at url; status 15 when it
+    // isn't an existing writable folder, 16 when the catalog was replaced or is busy since.
+    Q_INVOKABLE void exportToFolder(const QUrl &url);
+    Q_INVOKABLE void cancelBatchExport() { m_batchExport.cancel(); }
+    bool batchExportActive() const { return m_batchExport.active(); }
+    bool batchExportCancelling() const { return m_batchExport.cancelling(); }
+    int batchExportDone() const { return m_batchExport.done(); }
+    int batchExportTotal() const { return m_batchExport.total(); }
     QVariantList exportPresets();
     bool exportPresetsReadable();
     // The position in exportPresets of the preset named name, ignoring case as saving does, or -1.
@@ -258,6 +284,8 @@ signals:
     // MetadataController::sidecarWriteFinished).
     void sidecarWriteFinished(const QString &photo, const QString &result);
     void sidecarWritingChanged();
+    void batchExportChanged();
+    void batchExportFinished(int written, int skipped, int failed, bool cancelled);
 
 private:
     using Photo = PhotoLibrary::Photo;
@@ -288,6 +316,11 @@ private:
     EditSession m_edit;
     // The selected photo's editable metadata and the lazily filled source metadata cache.
     MetadataController m_metadata;
+    // Exports several photos into a folder; the photos and choices wait in m_batch* for the folder.
+    BatchExport m_batchExport;
+    QList<int> m_batchRows;
+    ExportOptions m_batchOptions;
+    int m_batchGeneration = -1;
     FilePicker *m_picker = nullptr;
     // Imported once the catalog opened by openCatalog has loaded.
     QList<QUrl> m_initialPhotos;
