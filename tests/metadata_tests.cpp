@@ -480,12 +480,42 @@ private slots:
             QCOMPARE(sidecar.capturedAt, expected);
             QCOMPARE(text(sidecar.utcOffsetMinutes), QString("unset"));
         }
-        // An ISO date comes before one in EXIF's form, so its offset isn't hidden.
+        // darktable's date borrows the offset of an ISO date naming the same second.
         QCOMPARE(writeSidecar(path, {{"Xmp.exif.DateTimeOriginal", "2023:05:01 12:34:56"},
                                      {"Xmp.xmp.CreateDate", "2023-05-01T12:34:56+02:00"}}),
                  QString());
         auto ranked = readSidecar(path);
         QCOMPARE(ranked.capturedAt, QString("2023-05-01T12:34:56"));
+        QCOMPARE(text(ranked.utcOffsetMinutes), QString("120"));
+        // A stale ISO date for another second neither wins nor lends its offset, and a merge of
+        // that date rewrites darktable's.
+        const QByteArray corrected =
+            "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\">\n"
+            " <rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\n"
+            "  <rdf:Description rdf:about=\"\" xmlns:exif=\"http://ns.adobe.com/exif/1.0/\"\n"
+            "    xmlns:xmp=\"http://ns.adobe.com/xap/1.0/\"\n"
+            "   exif:DateTimeOriginal=\"2023:05:01 13:00:00\"\n"
+            "   xmp:CreateDate=\"2023-05-01T12:00:00+02:00\"/>\n"
+            " </rdf:RDF>\n"
+            "</x:xmpmeta>\n";
+        QFile correctedFile(path);
+        QVERIFY(correctedFile.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        correctedFile.write(corrected);
+        correctedFile.close();
+        ranked = readSidecar(path);
+        QVERIFY2(ranked.readOk, qPrintable(ranked.error));
+        QCOMPARE(ranked.capturedAt, QString("2023-05-01T13:00:00"));
+        QCOMPARE(text(ranked.utcOffsetMinutes), QString("unset"));
+        SidecarFields stale;
+        stale.capturedAt = "2023-05-01T12:00:00+02:00";
+        const auto rewritten = mergeSidecar(corrected, stale);
+        QVERIFY2(rewritten.ok, qPrintable(rewritten.error));
+        QVERIFY(!rewritten.bytes.contains("2023:05:01 13:00:00"));
+        QVERIFY(correctedFile.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        correctedFile.write(rewritten.bytes);
+        correctedFile.close();
+        ranked = readSidecar(path);
+        QCOMPARE(ranked.capturedAt, QString("2023-05-01T12:00:00"));
         QCOMPARE(text(ranked.utcOffsetMinutes), QString("120"));
         // An embedded XMP date in EXIF's form is the source's capture time when EXIF has none.
         const QString photo = dir.filePath("darktable.jpg");
