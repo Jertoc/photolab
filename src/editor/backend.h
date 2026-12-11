@@ -26,6 +26,7 @@ class Backend : public QObject {
     Q_PROPERTY(QVariantList exportPresets READ exportPresets NOTIFY exportPresetsChanged)
     // False when the presets file exists but can't be read; saving and deleting then refuse.
     Q_PROPERTY(bool exportPresetsReadable READ exportPresetsReadable NOTIFY exportPresetsChanged)
+    Q_PROPERTY(QString defaultExportNameTemplate READ defaultExportNameTemplate CONSTANT)
     Q_PROPERTY(QString activeAlbum READ activeAlbum NOTIFY albumsChanged)
     Q_PROPERTY(bool compareLoading READ compareLoading NOTIFY compareChanged)
     Q_PROPERTY(QAbstractItemModel *photoModel READ photoModel CONSTANT)
@@ -136,6 +137,10 @@ public:
     // The file name the chooser would suggest for the selected photo with nameTemplate, free of
     // collisions; empty when the template is invalid or no photo is selected.
     Q_INVOKABLE QString exportNameExample(const QString &nameTemplate) const;
+    Q_INVOKABLE bool isValidExportNameTemplate(const QString &nameTemplate) const {
+        return isValidNameTemplate(nameTemplate);
+    }
+    QString defaultExportNameTemplate() const { return defaultNameTemplate; }
     QVariantList exportPresets();
     bool exportPresetsReadable();
     // The position in exportPresets of the preset named name, ignoring case as saving does, or -1.

@@ -628,6 +628,21 @@ private slots:
                                                                               "\xF0\x9F\x8C\x8A").repeated(60))});
         QCOMPARE(emojis.toUtf8().size(), 200);
         QVERIFY(!emojis.back().isHighSurrogate());
+        // The cap never cuts the counter, which stays where the template puts it.
+        const ExportNameFields longTitle{"IMG", {}, QString(70, QChar(0x5199))};
+        const QString counted = expandNameTemplate("{title}-{counter}", longTitle, 12);
+        QVERIFY(counted.endsWith("-012"));
+        QVERIFY(counted.toUtf8().size() <= 201);
+        QVERIFY(expandNameTemplate("{counter} {title}", {"IMG", {}, QString(300, 'a')}, 9999).startsWith("9999 a"));
+        // Characters removable drives refuse, invisible ones, and a typed private-use character that
+        // isn't a counter; an emoji sequence's joiner stays.
+        QCOMPARE(expandNameTemplate("{title}", {"IMG", {}, "What? <a|b> \"c\": *"}), QString("What- -a-b- -c"));
+        QCOMPARE(expandNameTemplate("{title}", {"IMG", {}, QString("a") + QChar(0x200b) + QChar(0x200e) + "b"}),
+                 QString("a--b"));
+        QCOMPARE(expandNameTemplate(QString("x") + QChar(0xe000) + "{counter}", {"IMG", {}, QString(QChar(0xe000))}, 5),
+                 QString("x-005"));
+        const QString family = QString::fromUtf8("\xF0\x9F\x91\xA8\xE2\x80\x8D\xF0\x9F\x91\xA9");
+        QCOMPARE(expandNameTemplate("{title}", {"IMG", {}, family}), family);
 
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
@@ -645,6 +660,11 @@ private slots:
         QVERIFY(QFile::link(dir.filePath("missing"), dir.filePath("IMG_0001-002.jpg")));
         QCOMPARE(availableExportPath(dir.path(), "{name}-{counter}", fields, "jpg"), dir.filePath("IMG_0001-003.jpg"));
         QVERIFY(availableExportPath(dir.path(), "{nam}", fields, "jpg").isEmpty());
+        // A long name still counts on.
+        const QString first = availableExportPath(dir.path(), "{title}-{counter}", longTitle, "jpg");
+        QVERIFY(first.endsWith("-001.jpg"));
+        QVERIFY(write(first, "x"));
+        QVERIFY(availableExportPath(dir.path(), "{title}-{counter}", longTitle, "jpg").endsWith("-002.jpg"));
     }
 
     void exportPresetsAreStoredPerUserAndProtectTheFile() {

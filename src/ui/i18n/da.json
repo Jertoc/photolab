@@ -261,6 +261,7 @@
   "File name": "Filnavn",
   "Suggested: %1": "Forslag: %1",
   "Use text and {name}, {date}, {time}, {title}, or {counter}.": "Brug tekst og {name}, {date}, {time}, {title} eller {counter}.",
+  "No free file name was found. Add {counter} or change the name.": "Der blev ikke fundet et ledigt filnavn. Tilføj {counter}, eller ret navnet.",
   "Preset": "Forudindstilling",
   "Custom": "Tilpasset",
   "Preset name": "Navn på forudindstilling",

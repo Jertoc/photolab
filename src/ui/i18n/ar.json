@@ -261,6 +261,7 @@
   "File name": "اسم الملف",
   "Suggested: %1": "المقترح: %1",
   "Use text and {name}, {date}, {time}, {title}, or {counter}.": "استخدم نصًا مع {name} أو {date} أو {time} أو {title} أو {counter}.",
+  "No free file name was found. Add {counter} or change the name.": "لم يُعثر على اسم ملف متاح. أضف {counter} أو غيّر الاسم.",
   "Preset": "إعداد مسبق",
   "Custom": "مخصص",
   "Preset name": "اسم الإعداد المسبق",
