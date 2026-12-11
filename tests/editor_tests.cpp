@@ -598,6 +598,99 @@ private slots:
         QCOMPARE(picker.exportRequests, 1);
     }
 
+    void exportsTiffThatAnotherDecoderReads() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        // A rendered image with detail, so lossless means every pixel, and one transparent pixel.
+        QImage rendered(37, 23, QImage::Format_ARGB32);
+        for (int y = 0; y < rendered.height(); ++y)
+            for (int x = 0; x < rendered.width(); ++x)
+                rendered.setPixel(x, y, qRgba(x * 7, y * 11, (x * y) % 256, 255));
+        rendered.setPixel(3, 4, qRgba(0, 0, 0, 0));
+        rendered.setColorSpace(QColorSpace::SRgb);
+        // Text a decoder kept from a source, which an export must never carry.
+        rendered.setText("Description", "SECRET description");
+        rendered.setText("Artist", "SECRET artist");
+        QImage expected = rendered.convertToFormat(QImage::Format_RGB32);
+        expected.setPixel(3, 4, qRgb(255, 255, 255));
+        const QByteArray srgb = QColorSpace(QColorSpace::SRgb).iccProfile();
+        const auto checkLayout = [&](const TiffRead &read) {
+            QVERIFY(read.ok);
+            QCOMPARE(read.size, QSize(37, 23));
+            // A rendered 8-bit RGB image, never raw or RAW-preserving DNG data.
+            QCOMPARE(read.bitsPerSample, 8);
+            QCOMPARE(read.samplesPerPixel, 3);
+            QCOMPARE(read.photometric, 2);
+            QCOMPARE(read.compression, 5);
+            QVERIFY(!read.dng);
+            QCOMPARE(read.directories, 1);
+            QCOMPARE(read.iccProfile, srgb);
+            int differing = 0;
+            QString first;
+            for (int y = 0; y < expected.height(); ++y)
+                for (int x = 0; x < expected.width(); ++x)
+                    if (read.pixels.pixel(x, y) != expected.pixel(x, y) && differing++ == 0)
+                        first = QString("(%1,%2) %3 vs %4").arg(x).arg(y).arg(read.pixels.pixel(x, y), 0, 16)
+                                    .arg(expected.pixel(x, y), 0, 16);
+            QVERIFY2(differing == 0, qPrintable(QString("%1 pixels differ, first %2").arg(differing).arg(first)));
+        };
+
+        // Without metadata: lossless, by libtiff and by Qt alike, for either suffix.
+        for (const QString name : {"plain.tif", "plain.TIFF"}) {
+            QCOMPARE(writeExport(rendered, dir.filePath(name), false, std::nullopt, ExportOptions{}), ExportResult::Written);
+            checkLayout(readTiffWithLibtiff(dir.filePath(name)));
+            if (QTest::currentTestFailed())
+                return;
+            QCOMPARE(QImage(dir.filePath(name)).convertToFormat(QImage::Format_RGB32), expected);
+            // Only the layout and the orientation: nothing else in the first directory or anywhere.
+            static const QSet<QString> allowed{
+                "Exif.Image.ImageWidth", "Exif.Image.ImageLength", "Exif.Image.BitsPerSample",
+                "Exif.Image.Compression", "Exif.Image.PhotometricInterpretation", "Exif.Image.StripOffsets",
+                "Exif.Image.SamplesPerPixel", "Exif.Image.RowsPerStrip", "Exif.Image.StripByteCounts",
+                "Exif.Image.XResolution", "Exif.Image.YResolution", "Exif.Image.PlanarConfiguration",
+                "Exif.Image.ResolutionUnit", "Exif.Image.InterColorProfile", "Exif.Image.Orientation"};
+            for (const auto &key : embeddedMetadata(dir.filePath(name)).keys())
+                QVERIFY2(allowed.contains(key), qPrintable(key));
+            QFile file(dir.filePath(name));
+            QVERIFY(file.open(QIODevice::ReadOnly));
+            QVERIFY(!file.readAll().contains("SECRET"));
+        }
+        // The quality doesn't apply; the long edge does.
+        ExportOptions smaller;
+        smaller.quality = 10;
+        smaller.longEdge = 20;
+        QCOMPARE(writeExport(rendered, dir.filePath("small.tif"), false, std::nullopt, smaller), ExportResult::Written);
+        QCOMPARE(readTiffWithLibtiff(dir.filePath("small.tif")).size, QSize(20, 12));
+
+        // With metadata and the location, embedded by Exiv2 without touching a pixel.
+        ExportMetadata metadata;
+        metadata.title = "Havn ved skumring";
+        metadata.keywords = {"Sea", "Ærø"};
+        metadata.capturedAt = "2024-06-15T14:30:45";
+        metadata.gpsLatitude = 55.68;
+        metadata.gpsLongitude = 12.57;
+        QCOMPARE(writeExport(rendered, dir.filePath("meta.tif"), false, metadata, ExportOptions{}), ExportResult::Written);
+        checkLayout(readTiffWithLibtiff(dir.filePath("meta.tif")));
+        {
+            QFile file(dir.filePath("meta.tif"));
+            QVERIFY(file.open(QIODevice::ReadOnly));
+            QVERIFY(!file.readAll().contains("SECRET"));
+        }
+        if (QTest::currentTestFailed())
+            return;
+        const auto values = embeddedMetadata(dir.filePath("meta.tif"));
+        QCOMPARE(values.value("Xmp.dc.title"), QString("lang=\"x-default\" Havn ved skumring"));
+        QCOMPARE(values.value("Xmp.dc.subject"), QString("Sea, Ærø"));
+        QCOMPARE(values.value("Exif.Image.Orientation"), QString("1"));
+        const auto source = readSourceMetadata(dir.filePath("meta.tif"));
+        QVERIFY(source.readOk);
+        QCOMPARE(source.capturedAt, QString("2024-06-15T14:30:45"));
+        QVERIFY(source.gpsLatitude && std::abs(*source.gpsLatitude - 55.68) < 1e-6);
+        // Nothing existing is replaced, in TIFF as in the others.
+        QCOMPARE(writeExport(rendered, dir.filePath("meta.tif"), false, std::nullopt, ExportOptions{}),
+                 ExportResult::WriteFailed);
+    }
+
     void exportsTheShownPhotosIntoAFolder() {
         QTemporaryDir dir;
         QVERIFY(QDir(dir.path()).mkpath("one") && QDir(dir.path()).mkpath("two") && QDir(dir.path()).mkpath("three"));

@@ -20,7 +20,7 @@ int pngExifOrientation(const QString &path);
 constexpr int defaultJpegQuality = 95;
 // With replace false, the write fails rather than replace an existing file or symlink, even one created during the write.
 bool writePhoto(const QImage &image, const QString &path, bool replace = true, int jpegQuality = defaultJpegQuality);
-// The bytes writePhoto would write for image at path (JPEG or PNG by path's suffix), in memory, so
+// The bytes writePhoto would write for image at path (JPEG, PNG, or TIFF by path's suffix), in memory, so
 // they can change before writePhotoBytes writes them. Empty when the image or suffix can't be encoded.
 QByteArray encodePhotoBytes(const QImage &image, const QString &path, int jpegQuality = defaultJpegQuality);
 // image scaled down, smoothly and keeping its aspect ratio, so its longer side is at most longEdge

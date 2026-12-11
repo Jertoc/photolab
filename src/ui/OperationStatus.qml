@@ -32,7 +32,7 @@ RowLayout {
         readonly property string status: [
             "", qsTr("No new photos to import."), qsTr("Some files could not be opened."),
             qsTr("Choose a different filename to protect the original."),
-            qsTr("Photo exported."), qsTr("Export failed. Choose a writable JPEG or PNG destination."),
+            qsTr("Photo exported."), qsTr("Export failed. Choose a writable JPEG, PNG, or TIFF destination."),
             qsTr("The selected photo changed. Open Export again."),
             qsTr("Catalog backup saved."),
             backend.catalogRecoveryPath
