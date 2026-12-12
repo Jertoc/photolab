@@ -9,6 +9,11 @@ import QtQuick.Layouts
 ColumnLayout {
     id: history
     property bool canEdit: false
+    // Whether virtual copies can be made or removed now. canEditVersions notifies only with changed,
+    // so the properties with their own signals come first: && stops reading, and listening, at the
+    // first false one.
+    readonly property bool versionsEditable: !backend.busy && !backend.catalogTransfer && !backend.batchExportActive
+                                             && !backend.copyImportActive && backend.canEditVersions
     // The snapshot whose name is being edited, or -1.
     property int renaming: -1
     // The snapshot waiting for a second Delete press, or -1.
@@ -92,7 +97,83 @@ ColumnLayout {
         confirmingDelete = -1
     }
 
+    // Versions (issue #16): a virtual copy is its own library photo sharing the original's file.
     Label {
+        text: qsTr("Versions")
+        font.weight: Font.DemiBold
+    }
+    Label {
+        objectName: "versionStatus"
+        Layout.fillWidth: true
+        wrapMode: Text.Wrap
+        textFormat: Text.PlainText
+        opacity: 0.8
+        text: backend.isVirtualCopy ? qsTr("This is the virtual copy “%1”, sharing the original's file.").arg(backend.versionName)
+                                    : qsTr("This is the original.")
+    }
+    RowLayout {
+        Layout.fillWidth: true
+        ActionButton {
+            objectName: "createVirtualCopy"
+            Layout.fillWidth: true
+            horizontalPadding: 3
+            text: qsTr("Create virtual copy")
+            enabled: history.canEdit && history.versionsEditable
+            onClicked: {
+                if (backend.createVirtualCopy())
+                    history.status = qsTr("Made the virtual copy “%1”.").arg(backend.versionName)
+            }
+        }
+        ActionButton {
+            objectName: "removeVirtualCopy"
+            Layout.fillWidth: true
+            horizontalPadding: 3
+            visible: backend.isVirtualCopy
+            text: qsTr("Remove copy…")
+            Accessible.name: qsTr("Remove the virtual copy %1").arg(backend.versionName)
+            enabled: history.canEdit && history.versionsEditable
+            onClicked: removeDialog.open()
+        }
+    }
+    AppDialog {
+        id: removeDialog
+        objectName: "removeVirtualCopyDialog"
+        title: qsTr("Remove virtual copy")
+        // The copy the dialog names, which Remove removes only if it's still the open photo.
+        property string name: ""
+        property string key: ""
+        onAboutToShow: {
+            name = backend.versionName
+            key = backend.photoKey
+        }
+        standardButtons: Dialog.Cancel
+        ColumnLayout {
+            width: parent.width
+            Label {
+                Layout.fillWidth: true
+                Layout.maximumWidth: 420
+                wrapMode: Text.Wrap
+                textFormat: Text.PlainText
+                text: qsTr("Remove the virtual copy “%1”? Its edits, history, and snapshots are removed and can't be restored. The original photo and its file aren't changed.").arg(removeDialog.name)
+            }
+            ActionButton {
+                objectName: "confirmRemoveVirtualCopy"
+                Layout.alignment: Qt.AlignRight
+                text: qsTr("Remove")
+                highlighted: true
+                onClicked: {
+                    removeDialog.close()
+                    if (backend.removeVirtualCopy(removeDialog.key))
+                        history.status = qsTr("Removed the virtual copy “%1”.").arg(removeDialog.name)
+                    else
+                        history.status = qsTr("The virtual copy can't be removed right now.")
+                }
+            }
+        }
+    }
+
+    Label {
+        Layout.topMargin: 8
         text: qsTr("Snapshots")
         font.weight: Font.DemiBold
     }

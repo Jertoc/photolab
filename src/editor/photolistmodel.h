@@ -29,6 +29,8 @@ public:
     struct Entry {
         QString key;
         QString path;
+        // A virtual copy's version name, shown after the file name (issue #16).
+        QString versionName = {};
     };
     // keywords, when given, holds one list per entry.
     void append(const QList<Entry> &entries, const QList<QStringList> &keywords = {});
@@ -48,6 +50,7 @@ private:
 
     QStringList m_keys;
     QStringList m_paths;
+    QStringList m_versionNames;
     QList<Culling> m_culling;
     QList<QStringList> m_keywords;
     QList<QSet<QString>> m_keywordKeys;

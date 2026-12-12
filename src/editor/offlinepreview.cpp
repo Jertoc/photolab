@@ -116,6 +116,29 @@ void saveOfflinePreview(const QString &catalog, const QString &id, const Offline
         file.commit();
 }
 
+bool copyOfflinePreview(const QString &catalog, const QString &from, const QString &to) {
+    if (catalog.isEmpty() || from.isEmpty() || to.isEmpty() || !ownedCache(cacheDirectory(catalog)))
+        return false;
+    const auto copy = [&](const char *extension) {
+        const QString source = recordPath(catalog, from, extension);
+        const QString target = recordPath(catalog, to, extension);
+        QFile input(source);
+        if (QFileInfo(source).isSymLink() || QFileInfo(target).isSymLink() || !input.open(QIODevice::ReadOnly) ||
+            input.size() > maxRecordBytes)
+            return false;
+        const QByteArray bytes = input.readAll();
+        QSaveFile output(target);
+        return output.open(QIODevice::WriteOnly) &&
+               output.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner) &&
+               output.write(bytes) == bytes.size() && output.commit();
+    };
+    const QByteArray fingerprint = readOfflinePreview(catalog, from).fingerprint;
+    if (fingerprint.isEmpty() || !copy(".preview"))
+        return false;
+    copy(".verified"); // Optional: without it, the copy hashes the file once.
+    return readOfflinePreview(catalog, to).fingerprint == fingerprint;
+}
+
 void saveVerifiedStamp(const QString &catalog, const QString &id, const Fingerprint &fingerprint) {
     if (catalog.isEmpty() || id.isEmpty() || fingerprint.digest.size() != digestBytes ||
         !fingerprint.stamp.isValid())

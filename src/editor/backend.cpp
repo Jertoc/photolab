@@ -4,10 +4,13 @@
 #include <QDate>
 #include <QDir>
 #include <QFileInfo>
+#include <QSet>
 #include <QStandardPaths>
+#include <QUuid>
 #include <utility>
 
 #include "filepicker.h"
+#include "offlinepreview.h"
 
 Backend::Backend(QObject *parent, qsizetype thumbnailCacheKiB)
     : QObject(parent), m_catalog(m_library), m_thumbnails(
@@ -796,6 +799,127 @@ QVariantList Backend::snapshots() const {
     for (const auto &snapshot : m_edit.snapshots())
         list.append(QVariantMap{{"name", snapshot.name}, {"createdAt", snapshot.createdAt}});
     return list;
+}
+
+bool Backend::isVirtualCopy() const {
+    return m_library.selected() >= 0 && !m_library.selectedPhoto().copyOf.isEmpty();
+}
+
+QString Backend::photoKey() const {
+    return m_library.selected() >= 0 ? m_library.selectedPhoto().key() : QString();
+}
+
+QString Backend::versionName() const {
+    return m_library.selected() >= 0 ? m_library.selectedPhoto().versionName : QString();
+}
+
+bool Backend::canEditVersions() const {
+    // A sidecar write holds a generation, which removing a copy would advance under it.
+    return m_catalog.writable() && !m_catalog.busy() && !m_catalog.transfer() && !m_batchExport.active() &&
+           !m_import.copyActive() && !m_metadata.writing();
+}
+
+int Backend::addVirtualCopy(int row) {
+    if (!canEditVersions() || !m_library.contains(row))
+        return -1;
+    const auto &source = m_library.photo(row);
+    if (source.id.isEmpty())
+        return -1;
+    const QString original = source.copyOf.isEmpty() ? source.id : source.copyOf;
+    QSet<QString> taken;
+    for (const auto &photo : m_library.photos())
+        if (photo.copyOf == original)
+            taken.insert(photo.versionName.toCaseFolded());
+    int number = 1;
+    while (taken.contains(tr("Copy %1").arg(number).toCaseFolded()))
+        ++number;
+
+    PhotoLibrary::Photo copy = source;
+    copy.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    copy.copyOf = original;
+    copy.versionName = tr("Copy %1").arg(number);
+    copy.history = {source.edits()};
+    copy.step = 0;
+    copy.snapshots.clear();
+    copy.exported = {};
+    copy.sidecarState = PhotoLibrary::SidecarUnknown;
+    copy.sidecarName.clear();
+    copy.sidecarConflict = false;
+    copy.sidecarConflictSha256.clear();
+    // The copy checks its file against the same fingerprint (even one whose preview was evicted), so
+    // a changed file stays changed for it too. A source never fingerprinted gives none, like itself.
+    if (!readOfflinePreview(m_catalog.path(), source.id).fingerprint.isEmpty() &&
+        !copyOfflinePreview(m_catalog.path(), source.id, copy.id))
+        return -1;
+    CatalogPhoto record{copy.id, copy.path, copy.size, copy.edits(), QFileInfo(copy.path).dir().absolutePath(),
+                        copy.culling};
+    record.pngExifOrientation = copy.pngExifOrientation;
+    record.history = copy.catalogHistory();
+    record.snapshots = QList<CatalogSnapshot>{};
+    record.metadata = copy.metadata;
+    record.source = copy.source;
+    record.copyOf = copy.copyOf;
+    record.versionName = copy.versionName;
+    m_catalog.enqueue(record);
+    const int added = m_library.count();
+    m_library.append({copy});
+    const QString album = m_collections.activeAlbum();
+    if (!album.isEmpty())
+        m_collections.addPhotoToAlbum(album, added);
+    m_catalog.queueSave();
+    return added;
+}
+
+bool Backend::createVirtualCopy() {
+    if (m_library.selected() < 0)
+        return false;
+    m_edit.finishAdjustment();
+    const int row = addVirtualCopy(m_library.selected());
+    if (row < 0)
+        return false;
+    activatePhoto(row);
+    emit changed();
+    return true;
+}
+
+int Backend::createVirtualCopies(const QStringList &keys) {
+    if (!canEditVersions())
+        return -1;
+    m_edit.finishAdjustment();
+    QList<int> rows;
+    for (const auto &key : keys) {
+        const int row = m_library.rowForKey(key);
+        if (m_library.contains(row) && !rows.contains(row))
+            rows.append(row);
+    }
+    int made = 0;
+    for (const int row : std::as_const(rows))
+        made += addVirtualCopy(row) >= 0;
+    if (made > 0)
+        emit changed();
+    return made;
+}
+
+bool Backend::removeVirtualCopy(const QString &key) {
+    if (!canEditVersions() || !isVirtualCopy() || m_library.selectedPhoto().key() != key)
+        return false;
+    m_edit.finishAdjustment();
+    const int row = m_library.selected();
+    const auto photo = m_library.selectedPhoto();
+    CatalogPhoto record{photo.id, photo.path, photo.size, photo.edits(), {}, photo.culling};
+    record.copyOf = photo.copyOf;
+    record.versionName = photo.versionName;
+    record.remove = true;
+    m_collections.forgetPhoto(photo.id);
+    m_thumbnails.remove(photo.key());
+    m_catalog.enqueue(record);
+    // An export picker still open holds a row number, which no longer names this photo.
+    m_edit.forgetExportSelection();
+    m_library.removeAt(row);
+    const int original = m_library.rowForKey(photo.copyOf);
+    activatePhoto(m_library.contains(original) ? original : 0);
+    emit changed();
+    return true;
 }
 
 bool Backend::goToHistoryStep(int step) {

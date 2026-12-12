@@ -70,6 +70,8 @@ public:
     void enqueuePhoto(const PhotoLibrary::Photo &photo, MetadataParts parts = {}) {
         CatalogPhoto record{photo.id, photo.path, photo.size, photo.edits(), "", photo.culling};
         record.pngExifOrientation = photo.pngExifOrientation;
+        record.copyOf = photo.copyOf;
+        record.versionName = photo.versionName;
         // The undo history goes with every save that may have changed the edits (issue #16).
         if (parts.history)
             record.history = photo.catalogHistory();
