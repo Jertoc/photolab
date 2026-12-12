@@ -523,6 +523,7 @@ Item {
                 // As HistoryPanel's versionsEditable: canEditVersions last.
                 enabled: library.reviewKeys.length > 0 && !library.editor.busy && !library.editor.catalogTransfer
                          && !library.editor.batchExportActive && !library.editor.copyImportActive
+                         && !library.editor.sidecarWriting
                          && library.editor.canEditVersions
                 onClicked: library.copyMarked()
             }

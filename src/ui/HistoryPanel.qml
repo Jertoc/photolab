@@ -13,7 +13,8 @@ ColumnLayout {
     // so the properties with their own signals come first: && stops reading, and listening, at the
     // first false one.
     readonly property bool versionsEditable: !backend.busy && !backend.catalogTransfer && !backend.batchExportActive
-                                             && !backend.copyImportActive && backend.canEditVersions
+                                             && !backend.copyImportActive && !backend.sidecarWriting
+                                             && backend.canEditVersions
     // The snapshot whose name is being edited, or -1.
     property int renaming: -1
     // The snapshot waiting for a second Delete press, or -1.

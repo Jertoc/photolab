@@ -71,7 +71,8 @@ class Backend : public QObject {
     Q_PROPERTY(QString versionName READ versionName NOTIFY changed)
     Q_PROPERTY(QString photoKey READ photoKey NOTIFY changed)
     // canEditVersions notifies only with changed: a binding reads busy, catalogTransfer,
-    // batchExportActive, and copyImportActive first, whose own signals cover the rest.
+    // batchExportActive, copyImportActive, and sidecarWriting first, whose own signals cover those;
+    // the catalog opening or failing to load also emits changed.
     Q_PROPERTY(bool canEditVersions READ canEditVersions NOTIFY changed)
     Q_PROPERTY(bool canRedo READ canRedo NOTIFY changed)
     Q_PROPERTY(bool dirty READ dirty NOTIFY changed)
