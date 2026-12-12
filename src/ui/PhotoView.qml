@@ -17,7 +17,8 @@ Rectangle {
     property bool wantsDetail: false
     property real pixelRatio: 1
     // Picking a neutral point (issue #13): a click on the fitted photo reports where, as fractions.
-    property bool pickingNeutral: false
+    // Picking a point of the photo: a neutral for white balance, or a color to sample.
+    property bool picking: false
     property alias cropSelection: cropOverlay.selection
 
     signal importPhotos()
@@ -25,7 +26,7 @@ Rectangle {
     signal cancelCrop()
     signal toggleActualPixels()
     signal toggleOriginal()
-    signal neutralPicked(real x, real y)
+    signal picked(real x, real y)
 
     radius: theme.radius
     border.color: view.lineColor
@@ -62,11 +63,11 @@ Rectangle {
                 height: preview.paintedHeight
                 z: 1
                 // Only over the edited photo: the original view is uncropped and unrotated.
-                visible: view.pickingNeutral && !view.original && preview.visible && preview.status === Image.Ready
+                visible: view.picking && !view.original && preview.visible && preview.status === Image.Ready
                 cursorShape: Qt.CrossCursor
                 onClicked: function(mouse) {
                     if (width > 0 && height > 0)
-                        view.neutralPicked(mouse.x / width, mouse.y / height)
+                        view.picked(mouse.x / width, mouse.y / height)
                 }
             }
 

@@ -39,6 +39,9 @@ public:
     QVariantList values() const;
     // The point curves (issue #13): RGB, Red, Green, Blue, each a list of [x, y] in 0..255.
     QVariantList curves() const;
+    // Sampled colors (issue #14): one map per range with its fields by recipe key, and "color", the
+    // sampled color as a QColor for a swatch.
+    QVariantList sampledColors() const;
     QSize dimensions() const;
     QRectF cropRect() const;
     bool canUndo() const;
@@ -80,6 +83,17 @@ public:
     // (issue #13). Anything but Balanced changes nothing.
     enum class NeutralPick { Balanced = 0, TooDark = 1, Unavailable = 2 };
     NeutralPick sampleWhiteBalance(double x, double y);
+    // Adds a sampled color (issue #14) around the color at (x, y), as fractions of the shown photo, as
+    // the color mixer sees it, at the default width with no shifts, as one undo step. Anything but
+    // Added changes nothing.
+    enum class ColorPick { Added = 0, TooGray = 1, Full = 2, Unavailable = 3 };
+    ColorPick sampleColor(double x, double y);
+    // Sets a sampled color's width (field 3) or a shift (4 Hue, 5 Saturation, 6 Luminance), in the
+    // order of SampledColor::keys. Consecutive calls for one field are one gesture, like a slider drag,
+    // until finishAdjustment. False, changing nothing, for a bad index, field, or value.
+    bool setSampledColor(int index, int field, int value);
+    // Removes a sampled color as one undo step; false for a bad index.
+    bool removeSampledColor(int index);
     // Sets Exposure, Highlights, Shadows, Whites, and Blacks by autoTone (issue #13) as one undo
     // step, judged from the original as shown. False, changing nothing, when no photo can be edited
     // or no pixel counts.

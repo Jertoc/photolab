@@ -14,11 +14,13 @@ struct Adjustments {
         RedHue, OrangeHue, YellowHue, GreenHue, AquaHue, BlueHue, PurpleHue, MagentaHue,
         RedSaturation, OrangeSaturation, YellowSaturation, GreenSaturation, AquaSaturation, BlueSaturation, PurpleSaturation, MagentaSaturation,
         RedLuminance, OrangeLuminance, YellowLuminance, GreenLuminance, AquaLuminance, BlueLuminance, PurpleLuminance, MagentaLuminance,
+        // Black and white (issue #14): each range's gray level, then whether the photo is monochrome.
+        RedGray, OrangeGray, YellowGray, GreenGray, AquaGray, BlueGray, PurpleGray, MagentaGray, Monochrome,
         Texture, Clarity, Dehaze, Vignette, Grain, Glow, Count
     };
     // The color mixer's ranges and properties, in enum order: control = first + property * ranges + range.
     static constexpr int MixerRanges = 8;
-    enum MixerProperty { MixerHue, MixerSaturation, MixerLuminance, MixerProperties };
+    enum MixerProperty { MixerHue, MixerSaturation, MixerLuminance, MixerGray, MixerProperties };
     static constexpr Control mixerControl(MixerProperty property, int range) {
         return Control(RedHue + property * MixerRanges + range);
     }
@@ -29,6 +31,36 @@ struct Adjustments {
     // list is the identity. See curves.h.
     enum Curve { RgbCurve, RedCurve, GreenCurve, BlueCurve, CurveCount };
     std::array<std::vector<QPoint>, CurveCount> curves;
+    // Sampled colors (issue #14): up to MaxSampledColors narrow ranges, each around a color picked
+    // in the photo. See the limits below and develop.cpp.
+    struct SampledColor {
+        int hue = 0;         // The sample's HSV hue in degrees, 0..359.
+        int saturation = 0; // Its HSV saturation and value, 0..100.
+        int value = 0;
+        int width = 10;      // Hue distance in degrees where the range fades to nothing, 5..60.
+        int hueShift = 0;    // The adjustments, -100..100, as the mixer's.
+        int saturationShift = 0;
+        int luminanceShift = 0;
+        // The fields in this order, as recipes, the command line, and the DNG's XMP list them.
+        static constexpr int FieldCount = 7;
+        static constexpr std::array<const char *, FieldCount> keys{
+            "hue", "saturation", "value", "width", "hueShift", "saturationShift", "luminanceShift"};
+        std::array<int, FieldCount> fields() const {
+            return {hue, saturation, value, width, hueShift, saturationShift, luminanceShift};
+        }
+        static SampledColor fromFields(const std::array<int, FieldCount> &f) {
+            return {f[0], f[1], f[2], f[3], f[4], f[5], f[6]};
+        }
+        bool operator==(const SampledColor &other) const { return fields() == other.fields(); }
+        bool operator!=(const SampledColor &other) const { return !(*this == other); }
+        bool valid() const {
+            const auto shift = [](int v) { return v >= -100 && v <= 100; };
+            return hue >= 0 && hue < 360 && saturation >= 0 && saturation <= 100 && value >= 0 && value <= 100 &&
+                   width >= 5 && width <= 60 && shift(hueShift) && shift(saturationShift) && shift(luminanceShift);
+        }
+    };
+    static constexpr int MaxSampledColors = 4;
+    std::vector<SampledColor> sampledColors;
     int rotation = 0;
     QRect crop;  // Full-resolution pixels after rotation. An empty rectangle means the full photo.
 
@@ -47,7 +79,8 @@ struct Adjustments {
         for (int c = 0; c < CurveCount; ++c)
             if (!sameCurve(curves[c], other.curves[c]))
                 return false;
-        return values == other.values && rotation == other.rotation && crop == other.crop;
+        return values == other.values && sampledColors == other.sampledColors && rotation == other.rotation &&
+               crop == other.crop;
     }
 };
 
@@ -130,6 +163,24 @@ inline constexpr std::array<AdjustmentDescriptor, Adjustments::Count> adjustment
      AdjustmentGroup::Color},
     {Adjustments::MagentaLuminance, "magentaLuminance", "--magenta-luminance", QT_TR_NOOP("Magenta luminance"), -100, 100, 1, "N",
      AdjustmentGroup::Color},
+    {Adjustments::RedGray, "redGray", "--red-gray", QT_TR_NOOP("Red gray"), -100, 100, 1, "N",
+     AdjustmentGroup::Color},
+    {Adjustments::OrangeGray, "orangeGray", "--orange-gray", QT_TR_NOOP("Orange gray"), -100, 100, 1, "N",
+     AdjustmentGroup::Color},
+    {Adjustments::YellowGray, "yellowGray", "--yellow-gray", QT_TR_NOOP("Yellow gray"), -100, 100, 1, "N",
+     AdjustmentGroup::Color},
+    {Adjustments::GreenGray, "greenGray", "--green-gray", QT_TR_NOOP("Green gray"), -100, 100, 1, "N",
+     AdjustmentGroup::Color},
+    {Adjustments::AquaGray, "aquaGray", "--aqua-gray", QT_TR_NOOP("Aqua gray"), -100, 100, 1, "N",
+     AdjustmentGroup::Color},
+    {Adjustments::BlueGray, "blueGray", "--blue-gray", QT_TR_NOOP("Blue gray"), -100, 100, 1, "N",
+     AdjustmentGroup::Color},
+    {Adjustments::PurpleGray, "purpleGray", "--purple-gray", QT_TR_NOOP("Purple gray"), -100, 100, 1, "N",
+     AdjustmentGroup::Color},
+    {Adjustments::MagentaGray, "magentaGray", "--magenta-gray", QT_TR_NOOP("Magenta gray"), -100, 100, 1, "N",
+     AdjustmentGroup::Color},
+    {Adjustments::Monochrome, "monochrome", "--monochrome", QT_TR_NOOP("Black and white"), 0, 1, 1, "0|1",
+     AdjustmentGroup::Color},
     {Adjustments::Texture, "texture", "--texture", QT_TR_NOOP("Texture"), -100, 100, 1, "N", AdjustmentGroup::Effects},
     {Adjustments::Clarity, "clarity", "--clarity", QT_TR_NOOP("Clarity"), -100, 100, 1, "N", AdjustmentGroup::Effects},
     {Adjustments::Dehaze, "dehaze", "--dehaze", QT_TR_NOOP("Dehaze"), -100, 100, 1, "N", AdjustmentGroup::Effects},
@@ -163,9 +214,10 @@ constexpr bool tableMatchesEnum() {
 }
 }  // namespace adjustment_detail
 
-static_assert(Adjustments::mixerControl(Adjustments::MixerLuminance, Adjustments::MixerRanges - 1) ==
-                  Adjustments::MagentaLuminance,
+static_assert(Adjustments::mixerControl(Adjustments::MixerGray, Adjustments::MixerRanges - 1) ==
+                  Adjustments::MagentaGray,
               "The mixer controls run property by property, range by range");
+static_assert(Adjustments::Monochrome == Adjustments::MagentaGray + 1, "The editor finds the gray levels before Black and white");
 static_assert(adjustment_detail::tableMatchesEnum(),
               "adjustmentTable rows must follow Adjustments::Control, with valid ranges, develop, color, then effects");
 

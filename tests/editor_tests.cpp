@@ -1361,6 +1361,93 @@ private slots:
         QCOMPARE(QImage(output).pixelColor(5, 5), gray);
     }
 
+    // Issue #14: sampling a color adds a range around it as the mixer sees it; its sliders are
+    // gestures; removing, undo, and reset work; the export matches the preview.
+    void samplesColorsWithUndo() {
+        QTemporaryDir dir;
+        QImage source(200, 100, QImage::Format_RGB32);
+        for (int y = 0; y < 100; ++y)
+            for (int x = 0; x < 200; ++x)
+                source.setPixel(x, y, x < 100 ? (y < 50 ? qRgb(214, 126, 44) : qRgb(128, 128, 128)) : qRgb(56, 61, 150));
+        const auto input = dir.filePath("swatches.png");
+        QVERIFY(source.save(input));
+        Backend backend;
+        backend.importPhotos({QUrl::fromLocalFile(input)});
+        QTRY_VERIFY(!backend.busy());
+        const auto preview = [&](double x, double y) {
+            return backend.preview().pixelColor(int(x * backend.preview().width()), int(y * backend.preview().height()));
+        };
+        const QColor orange = preview(0.25, 0.25), blue = preview(0.75, 0.5);
+        // Gray is refused, an orange point is added at its hue.
+        QCOMPARE(backend.sampleColor(0.25, 0.75), 1);
+        QVERIFY(backend.sampledColors().isEmpty());
+        QVERIFY(!backend.canUndo());
+        QCOMPARE(backend.sampleColor(0.25, 0.25), 0);
+        QCOMPARE(backend.sampledColors().size(), 1);
+        const auto first = backend.sampledColors()[0].toMap();
+        QCOMPARE(first.value("hue").toInt(), 29);
+        QCOMPARE(first.value("width").toInt(), 10);
+        QCOMPARE(first.value("saturationShift").toInt(), 0);
+        QCOMPARE(first.value("color").value<QColor>().hue(), 29);
+        // The sample is taken after the photo's tone: brighter with exposure.
+        backend.adjust(Adjustments::Exposure, 50);
+        backend.finishAdjustment();
+        QCOMPARE(backend.sampleColor(0.25, 0.25), 0);
+        QVERIFY(backend.sampledColors()[1].toMap().value("value").toInt() > first.value("value").toInt());
+        backend.undo();
+        backend.undo();
+        QCOMPARE(backend.sampledColors().size(), 1);
+        // A drag is one step; bad fields and values change nothing.
+        QVERIFY(!backend.setSampledColor(0, 0, 100));
+        QVERIFY(!backend.setSampledColor(0, 5, -101));
+        QVERIFY(!backend.setSampledColor(1, 5, -50));
+        QVERIFY(backend.setSampledColor(0, 5, -50));
+        QVERIFY(backend.setSampledColor(0, 5, -100));
+        backend.finishAdjustment();
+        const QColor grayed = preview(0.25, 0.25);
+        QVERIFY(qAbs(grayed.red() - grayed.blue()) <= 2);
+        QCOMPARE(preview(0.75, 0.5), blue);
+        backend.undo();
+        QCOMPARE(backend.sampledColors()[0].toMap().value("saturationShift").toInt(), 0);
+        QCOMPARE(preview(0.25, 0.25), orange);
+        backend.redo();
+        QCOMPARE(preview(0.25, 0.25), grayed);
+        const auto output = dir.filePath("sampled.png");
+        backend.exportPhoto(QUrl::fromLocalFile(output));
+        QTRY_VERIFY(!backend.busy());
+        QCOMPARE(QImage(output).pixelColor(50, 25), grayed);
+        // Four at most.
+        for (int i = 0; i < 3; ++i)
+            QCOMPARE(backend.sampleColor(0.75, 0.5), 0);
+        QCOMPARE(backend.sampleColor(0.75, 0.5), 2);
+        QCOMPARE(backend.sampledColors().size(), 4);
+        // Removing is a step.
+        QVERIFY(!backend.removeSampledColor(4));
+        QVERIFY(backend.removeSampledColor(0));
+        QCOMPARE(backend.sampledColors().size(), 3);
+        QCOMPARE(preview(0.25, 0.25), orange);
+        backend.undo();
+        QCOMPARE(preview(0.25, 0.25), grayed);
+        backend.reset();
+        QVERIFY(backend.sampledColors().isEmpty());
+        // Black and white, with a gray level.
+        backend.adjust(Adjustments::Monochrome, 1);
+        backend.finishAdjustment();
+        const QColor monoBlue = preview(0.75, 0.5);
+        QVERIFY(monoBlue.red() == monoBlue.green() && monoBlue.green() == monoBlue.blue());
+        backend.adjust(Adjustments::BlueGray, -100);
+        backend.finishAdjustment();
+        QVERIFY(preview(0.75, 0.5).red() < monoBlue.red() - 5);
+        // The sample sees colors before black and white and Saturation, so it still finds orange.
+        QCOMPARE(backend.sampleColor(0.25, 0.25), 0);
+        backend.adjust(Adjustments::Monochrome, 0);
+        backend.adjust(Adjustments::Saturation, -100);
+        backend.finishAdjustment();
+        QCOMPARE(backend.sampleColor(0.25, 0.25), 0);
+        for (const auto &color : backend.sampledColors())
+            QCOMPARE(color.toMap().value("hue").toInt(), 29);
+    }
+
     void autoTonesAsOneStep() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());

@@ -72,18 +72,38 @@ constexpr double mixerLuminance = 0.5;   // Luminance at ±100 scales the color 
 constexpr double mixerFullChroma = 0.2;  // Hue and Luminance fade in with chroma up to here.
 constexpr double pi = 3.14159265358979323846;
 
+// Sampled colors (issue #14): a range around a picked color fades to nothing at its width in hue,
+// and at these distances in HSV saturation and value, so a neighbouring color stays put.
+constexpr double sampledSaturationReach = 0.3;
+constexpr double sampledValueReach = 0.4;
+
 struct ColorMixer {
-    // Amounts from -1 to 1, by property, then range.
+    // Amounts from -1 to 1, by property (Hue, Saturation, Luminance, Gray), then range.
     std::array<std::array<double, Adjustments::MixerRanges>, Adjustments::MixerProperties> amounts{};
-    bool active = false;
+    struct Sampled {
+        double hue, saturation, value, width;
+        std::array<double, 3> shifts;  // Hue, Saturation, Luminance, from -1 to 1.
+    };
+    std::vector<Sampled> sampled;
+    bool active = false;      // Any Hue, Saturation, or Luminance to apply.
+    bool monochrome = false;
+    bool grayMix = false;     // Any range's gray level set.
 
     explicit ColorMixer(const Adjustments &edits) {
         for (int p = 0; p < Adjustments::MixerProperties; ++p)
             for (int r = 0; r < Adjustments::MixerRanges; ++r) {
                 const int value = edits.values[Adjustments::mixerControl(Adjustments::MixerProperty(p), r)];
                 amounts[p][r] = value / 100.0;
-                active = active || value;
+                (p == Adjustments::MixerGray ? grayMix : active) |= value != 0;
             }
+        for (const auto &color : edits.sampledColors) {
+            if (!color.hueShift && !color.saturationShift && !color.luminanceShift)
+                continue;
+            sampled.push_back({double(color.hue), color.saturation / 100.0, color.value / 100.0, double(color.width),
+                               {color.hueShift / 100.0, color.saturationShift / 100.0, color.luminanceShift / 100.0}});
+            active = true;
+        }
+        monochrome = edits.values[Adjustments::Monochrome] != 0;
     }
 };
 
@@ -111,23 +131,53 @@ HueChroma hueChroma(double r, double g, double b) {
 
 double lumaOf(double r, double g, double b) { return 0.2126 * r + 0.7152 * g + 0.0722 * b; }
 
-void mixColor(double &r, double &g, double &b, const ColorMixer &mixer) {
-    const auto [hue, chroma, value] = hueChroma(r, g, b);
-    if (chroma <= 0)
-        return;
+// The amount of one property for a hue: the cosine blend of the two ranges around it.
+double bandAmount(const ColorMixer &mixer, int property, double hue) {
     std::size_t low = 0;
     while (hue >= mixerCentres[low + 1])
         ++low;
     const double t = (hue - mixerCentres[low]) / (mixerCentres[low + 1] - mixerCentres[low]);
     const double upperWeight = (1 - std::cos(t * pi)) / 2;
     const std::size_t high = (low + 1) % Adjustments::MixerRanges;
-    const auto amount = [&](int property) {
-        return mixer.amounts[property][low] * (1 - upperWeight) + mixer.amounts[property][high] * upperWeight;
-    };
-    // Near gray the hue is mostly noise, so Hue and Luminance fade in with chroma.
+    return mixer.amounts[property][low] * (1 - upperWeight) + mixer.amounts[property][high] * upperWeight;
+}
+
+// A raised cosine: 1 at no distance, falling smoothly to 0 at reach and beyond.
+double falloff(double distance, double reach) {
+    if (distance >= reach)
+        return 0;
+    const double c = std::cos(distance / reach * pi / 2);
+    return c * c;
+}
+
+// Near gray the hue is mostly noise, so Hue, Luminance, and the gray mix fade in with chroma.
+double chromaFade(double chroma) {
     const double reach = std::min(1.0, chroma / mixerFullChroma);
-    const double fade = reach * reach * (3 - 2 * reach);
-    if (const double turn = amount(Adjustments::MixerHue) * fade) {
+    return reach * reach * (3 - 2 * reach);
+}
+
+void mixColor(double &r, double &g, double &b, const ColorMixer &mixer) {
+    const auto [hue, chroma, value] = hueChroma(r, g, b);
+    if (chroma <= 0)
+        return;
+    std::array<double, 3> amounts{bandAmount(mixer, Adjustments::MixerHue, hue),
+                                  bandAmount(mixer, Adjustments::MixerSaturation, hue),
+                                  bandAmount(mixer, Adjustments::MixerLuminance, hue)};
+    // Each sampled range adds its shifts, weighted by how close the color is to its sample.
+    const double saturationHere = chroma / value;
+    for (const auto &range : mixer.sampled) {
+        const double away = std::abs(hue - range.hue);
+        const double weight = falloff(std::min(away, 360 - away), range.width) *
+                              falloff(std::abs(saturationHere - range.saturation), sampledSaturationReach) *
+                              falloff(std::abs(value - range.value), sampledValueReach);
+        for (int p = 0; p < 3; ++p)
+            amounts[p] += weight * range.shifts[p];
+    }
+    // Ranges together act at most as one at its limit: Saturation below -1 would invert the color.
+    for (double &amount : amounts)
+        amount = std::clamp(amount, -1.0, 1.0);
+    const double fade = chromaFade(chroma);
+    if (const double turn = amounts[Adjustments::MixerHue] * fade) {
         // Turn the color about the gray axis, positive toward the next hue (red toward orange), and
         // keep its luminance.
         const double before = lumaOf(r, g, b);
@@ -155,16 +205,28 @@ void mixColor(double &r, double &g, double &b, const ColorMixer &mixer) {
             b = before + (b - before) * fit;
         }
     }
-    if (const double saturation = amount(Adjustments::MixerSaturation)) {
+    if (const double saturation = amounts[Adjustments::MixerSaturation]) {
         const double y = lumaOf(r, g, b);
         r = y + (r - y) * (1 + saturation);
         g = y + (g - y) * (1 + saturation);
         b = y + (b - y) * (1 + saturation);
     }
-    if (const double lightness = amount(Adjustments::MixerLuminance) * fade) {
+    if (const double lightness = amounts[Adjustments::MixerLuminance] * fade) {
         const double scale = 1 + lightness * mixerLuminance;
         r *= scale, g *= scale, b *= scale;
     }
+}
+
+// Black and white (issue #14): the color's luma, made lighter or darker by its range's gray level
+// as Luminance does, fading in with chroma.
+void toGray(double &r, double &g, double &b, const ColorMixer &mixer) {
+    double gray = lumaOf(r, g, b);
+    if (mixer.grayMix) {
+        const auto [hue, chroma, value] = hueChroma(r, g, b);
+        if (chroma > 0)
+            gray *= 1 + bandAmount(mixer, Adjustments::MixerGray, hue) * chromaFade(chroma) * mixerLuminance;
+    }
+    r = g = b = gray;
 }
 
 // Vibrance (issue #14) scales a color's saturation: raised, muted colors gain most and skin hues,
@@ -188,8 +250,9 @@ void developPixels(QImage &image, const Adjustments &edits) {
     const double saturation = 1 + v[Adjustments::Saturation] / 100.0;
     const double warmth = v[Adjustments::Warmth] / 450.0;
     const double vibrance = v[Adjustments::Vibrance] / 100.0;
-    // The color mixer and Vibrance (issue #14) work in display values after the tone tables, before
-    // Saturation; with every one at 0 a pixel takes exactly the old path.
+    // The color mixer, sampled colors, black and white, and Vibrance (issue #14) work in display
+    // values after the tone tables, before Saturation; with every one at 0 a pixel takes exactly the
+    // old path.
     const ColorMixer mixer(edits);
     const auto gains = workingGains(image, v[Adjustments::Temperature], v[Adjustments::Tint]);
     // The black and white points (issue #13), in display values after contrast: black and white move
@@ -238,6 +301,8 @@ void developPixels(QImage &image, const Adjustments &edits) {
             double r = tone[0][P::red(pixel)], g = tone[1][P::green(pixel)], b = tone[2][P::blue(pixel)];
             if (mixer.active)
                 mixColor(r, g, b, mixer);
+            if (mixer.monochrome)
+                toGray(r, g, b, mixer);
             const double luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
             const double t = std::clamp(luma, 0.0, 1.0);
             const double lift = t * (1 - t) * 0.012 *
@@ -250,6 +315,32 @@ void developPixels(QImage &image, const Adjustments &edits) {
     }
 }
 } // namespace
+
+std::optional<Adjustments::SampledColor> sampledColor(double red, double green, double blue) {
+    const auto [hue, chroma, value] = hueChroma(red, green, blue);
+    const double saturation = value > 0 ? chroma / value : 0;
+    // Below 8% saturation the hue is too uncertain to choose colors by.
+    if (saturation < 0.08)
+        return std::nullopt;
+    Adjustments::SampledColor color;
+    color.hue = int(std::lround(hue)) % 360;
+    color.saturation = int(std::lround(saturation * 100));
+    color.value = int(std::lround(value * 100));
+    return color;
+}
+
+QImage mixerInput(const QImage &image, Adjustments edits) {
+    // Everything from the mixer on is at the end of the pixel loop, so zeroing it leaves the colors
+    // the mixer would see.
+    for (const auto control : {Adjustments::Saturation, Adjustments::Vibrance, Adjustments::Warmth,
+                               Adjustments::Shadows, Adjustments::Highlights, Adjustments::Monochrome})
+        edits.values[control] = 0;
+    for (int c = Adjustments::RedHue; c <= Adjustments::MagentaGray; ++c)
+        edits.values[c] = 0;
+    edits.sampledColors.clear();
+    edits.rotation = 0;
+    return developBasePhoto(image, edits);
+}
 
 std::array<double, 3> whiteBalanceGains(int temperature, int tint) {
     if (!temperature && !tint)
