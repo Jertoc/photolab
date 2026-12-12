@@ -126,6 +126,11 @@ private slots:
         QCOMPARE(run({"--contrast", "101"}), 1);
         QCOMPARE(run({"--grain", "-1"}), 1);
         QCOMPARE(run({"--sharpness", "1"}), 1);
+        // Point curves (issue #13).
+        QCOMPARE(run({"--curve-rgb", "0:0,64:50,192:210,255:255", "--curve-blue", "0:20,255:235"}), 0);
+        for (const char *bad : {"0:0", "0:0,300:5", "64:0,32:9", "a:b,255:255", "0:0;255:255"})
+            QCOMPARE(run({"--curve-red", bad}), 1);
+        QCOMPARE(run({"--curve-luma", "0:0,255:255"}), 1);
     }
 
     // Issue #12: --profile display-p3 reads and develops a Display P3 original in Display P3, keeping its red.
@@ -504,7 +509,8 @@ private slots:
         };
         // The rotation and crop become the orientation and default crop; the adjustments only XMP.
         const QString path = dir.filePath("out.DNG");
-        const auto written = run(input, path, {"--rotate", "90", "--crop", "2,4,30,40", "--contrast", "20"});
+        const auto written = run(input, path, {"--rotate", "90", "--crop", "2,4,30,40", "--contrast", "20",
+                                               "--curve-blue", "0:0,128:150,255:255"});
         QCOMPARE(written.first, 0);
         QCOMPARE(written.second.value("width").toInt(), 30);
         QCOMPARE(written.second.value("height").toInt(), 40);
@@ -514,6 +520,9 @@ private slots:
         QCOMPARE(out.defaultCrop, QRectF(4, 16, 40, 30));
         QCOMPARE(out.visibleSamples, in.visibleSamples);
         QVERIFY(out.xmp.contains("photolab:contrast=\"20\""));
+        // Curves too, and only those that bend.
+        QVERIFY(out.xmp.contains("photolab:curveBlue=\"0:0,128:150,255:255\""));
+        QVERIFY(!out.xmp.contains("photolab:curveRgb"));
         // The metadata flags apply as for every format; the DNG keeps its orientation and data.
         const QString located = dir.filePath("located.dng");
         QCOMPARE(run(input, located, {"--rotate", "90", "--include-location"}).first, 0);

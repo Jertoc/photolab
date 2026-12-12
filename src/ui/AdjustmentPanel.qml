@@ -183,6 +183,16 @@ Rectangle {
                     ? qsTr("That point is too dark to set the white balance. Pick a lighter neutral area.")
                     : qsTr("Click a point in the photo that should be neutral gray or white.")
             }
+            CurveEditor {
+                id: curveEditor
+                objectName: "curveEditor"
+                visible: effectTabs.currentIndex === 0
+                Layout.fillWidth: true
+                Layout.topMargin: 6
+                canEdit: panel.canEdit && !panel.cropping
+                lineColor: panel.lineColor
+                onAdjusting: panel.adjusting()
+            }
             GridLayout {
                 visible: !panel.showingInfo
                 columns: 2

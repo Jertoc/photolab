@@ -13,6 +13,7 @@
 #include "catalogsession.h"
 #include "exportfile.h"
 #include "filepicker.h"
+#include "imaging/curves.h"
 #include "imaging/develop.h"
 #include "imaging/photo_io.h"
 #include "importcopy.h"
@@ -48,6 +49,18 @@ QVariantList EditSession::values() const {
     const Adjustments edits = m_library.selected() < 0 ? Adjustments{} : m_library.selectedPhoto().edits();
     for (int value : edits.values)
         list.append(value);
+    return list;
+}
+
+QVariantList EditSession::curves() const {
+    QVariantList list;
+    const Adjustments edits = m_library.selected() < 0 ? Adjustments{} : m_library.selectedPhoto().edits();
+    for (const auto &curve : edits.curves) {
+        QVariantList points;
+        for (const QPoint p : curve)
+            points.append(QVariant(QVariantList{p.x(), p.y()}));
+        list.append(QVariant(points));
+    }
     return list;
 }
 
@@ -291,6 +304,74 @@ void EditSession::adjust(int control, int value) {
     }
 }
 
+bool EditSession::setCurve(int curve, const QVariantList &points) {
+    if (m_catalog.transfer() || !m_originals.sourceReady() || curve < 0 || curve >= Adjustments::CurveCount)
+        return false;
+    // Numbers only, each within 0..255 before rounding, so nothing wraps or truncates into range.
+    const auto number = [](const QVariant &value) {
+        const int type = value.typeId();
+        const bool numeric = type == QMetaType::Double || type == QMetaType::Float || type == QMetaType::Int ||
+                             type == QMetaType::UInt || type == QMetaType::LongLong || type == QMetaType::ULongLong;
+        const double v = numeric ? value.toDouble() : std::nan("");
+        return std::isfinite(v) && v >= 0 && v <= 255 ? v : std::nan("");
+    };
+    std::vector<QPoint> parsed;
+    for (const QVariant &point : points) {
+        double x = std::nan(""), y = std::nan("");
+        if (point.typeId() == QMetaType::QVariantList && point.toList().size() == 2) {
+            x = number(point.toList()[0]);
+            y = number(point.toList()[1]);
+        } else if (point.typeId() == QMetaType::QVariantMap) {
+            x = number(point.toMap().value("x"));
+            y = number(point.toMap().value("y"));
+        } else if (point.typeId() == QMetaType::QPointF || point.typeId() == QMetaType::QPoint) {
+            x = number(point.toPointF().x());
+            y = number(point.toPointF().y());
+        }
+        if (std::isnan(x) || std::isnan(y))
+            return false;
+        parsed.push_back(QPoint(int(std::lround(x)), int(std::lround(y))));
+    }
+    if (!curveIsValid(parsed))
+        return false;
+    auto &photo = m_library.selectedPhoto();
+    auto edits = photo.edits();
+    if (edits.curves[curve] == parsed)
+        return true;
+    // Curves are gestures after the sliders' controls. Points that keep the curve straight change
+    // nothing, so they go into the current step in place: they stay on the graph to be pulled, without
+    // an undo step that does nothing. The first change that bends it pushes the gesture's step.
+    const int control = Adjustments::Count + curve;
+    if (m_activeControl != control) {
+        finishAdjustment();
+        m_activeControl = control;
+        m_curveStepPushed = false;
+        emit activeControlChanged();
+    }
+    edits.curves[curve] = parsed;
+    if (m_curveStepPushed) {
+        photo.history[photo.step] = edits;
+        refresh(true);
+    } else if (edits == photo.edits()) {
+        photo.history[photo.step] = edits;
+        refresh(false);
+    } else {
+        m_curveStepPushed = true;
+        push(edits, true);
+    }
+    return true;
+}
+
+QVariantList EditSession::curveSamples(int curve, int count) const {
+    QVariantList samples;
+    if (curve < 0 || curve >= Adjustments::CurveCount || count < 2 || count > 4096)
+        return samples;
+    const Adjustments edits = m_library.selected() < 0 ? Adjustments{} : m_library.selectedPhoto().edits();
+    for (const double value : curveTable(edits.curves[curve], count))
+        samples.append(value);
+    return samples;
+}
+
 EditSession::NeutralPick EditSession::sampleWhiteBalance(double x, double y) {
     if (m_catalog.transfer() || !m_originals.sourceReady() || !std::isfinite(x) || !std::isfinite(y))
         return NeutralPick::Unavailable;
@@ -342,6 +423,18 @@ EditSession::NeutralPick EditSession::sampleWhiteBalance(double x, double y) {
 void EditSession::finishAdjustment() {
     if (m_activeControl < 0)
         return;
+    // A curve gesture that bent the curve and then straightened it again changed nothing: its step
+    // folds into the one before, keeping the points where they were left.
+    if (m_activeControl >= Adjustments::Count && m_curveStepPushed && m_library.selected() >= 0) {
+        auto &photo = m_library.selectedPhoto();
+        if (photo.step > 0 && photo.history[photo.step] == photo.history[photo.step - 1]) {
+            photo.history[photo.step - 1] = photo.history[photo.step];
+            photo.history.resize(photo.step);
+            --photo.step;
+            refresh(false);
+        }
+    }
+    m_curveStepPushed = false;
     m_activeControl = -1;
     queueCurrentEdit();
     emit activeControlChanged();

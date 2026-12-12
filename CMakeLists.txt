@@ -23,6 +23,7 @@ add_compile_options(-Wall -Wextra)
 add_library(photolab_imaging STATIC
   src/imaging/watermark.cpp
   src/imaging/develop.cpp
+  src/imaging/curves.cpp
   src/imaging/effects.cpp
   src/imaging/photo_io.cpp
   src/imaging/rawdng.cpp)
