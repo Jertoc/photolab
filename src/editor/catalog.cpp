@@ -606,12 +606,6 @@ QString readMetadata(QSqlDatabase &database, QList<CatalogPhoto> &photos) {
     return {};
 }
 
-bool validSnapshotName(const QString &name) {
-    const QString trimmed = name.trimmed();
-    return !trimmed.isEmpty() && trimmed.size() <= CatalogSnapshot::maximumNameLength &&
-           std::none_of(trimmed.cbegin(), trimmed.cend(), [](QChar c) { return c.category() == QChar::Other_Control; });
-}
-
 bool validHistory(const CatalogPhoto &photo) {
     if (!photo.history)
         return true;
@@ -625,7 +619,7 @@ bool validSnapshots(const CatalogPhoto &photo) {
         return true;
     QSet<QString> ids;
     for (const auto &snapshot : *photo.snapshots) {
-        if (snapshot.id.isEmpty() || ids.contains(snapshot.id) || !validSnapshotName(snapshot.name) ||
+        if (snapshot.id.isEmpty() || ids.contains(snapshot.id) || !isValidSnapshotName(snapshot.name) ||
             snapshot.createdAt.isEmpty())
             return false;
         ids.insert(snapshot.id);
@@ -1055,6 +1049,12 @@ QString saveCatalog(const QString &path, const QList<CatalogPhoto> &photos, cons
     const QString error = query.lastError().isValid() ? query.lastError().text() : database.lastError().text();
     database.rollback();
     return error;
+}
+
+bool isValidSnapshotName(const QString &name) {
+    const QString trimmed = name.trimmed();
+    return !trimmed.isEmpty() && trimmed.size() <= CatalogSnapshot::maximumNameLength &&
+           std::none_of(trimmed.cbegin(), trimmed.cend(), [](QChar c) { return c.category() == QChar::Other_Control; });
 }
 
 bool isValidCaptureOverride(const QString &text) {

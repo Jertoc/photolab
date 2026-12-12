@@ -237,6 +237,112 @@ private slots:
         QVERIFY2(problems.isEmpty(), qPrintable(problems.join('\n')));
     }
 
+    // Issue #16: the History tab saves, restores, renames, and deletes snapshots, and goes back to a
+    // history step, in English and Arabic.
+    void historyTabKeepsSnapshotsAndSteps() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        Translator translator(dir.filePath("language"));
+        QCoreApplication::installTranslator(&translator);
+        const auto uninstall = qScopeGuard([&] { QCoreApplication::removeTranslator(&translator); });
+        Theme theme(dir.path());
+        Backend backend;
+        CatalogTestPicker picker;
+        backend.setPicker(&picker);
+        QQmlApplicationEngine engine;
+        engine.addImageProvider("photos", new PhotoProvider(backend));
+        connect(&translator, &Translator::changed, &engine, &QQmlEngine::retranslate);
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window && QTest::qWaitForWindowExposed(window));
+        QImage photo(32, 20, QImage::Format_RGB32);
+        photo.fill(Qt::gray);
+        const auto path = dir.filePath("photo.png");
+        QVERIFY(photo.save(path));
+        backend.openCatalog(dir.filePath("catalog.sqlite3"), {QUrl::fromLocalFile(path)});
+        QTRY_VERIFY(backend.sourceReady() && !backend.catalogSaving());
+
+        auto *tabs = item(window->contentItem(), "adjustmentTabs");
+        auto *panel = item(window->contentItem(), "historyPanel");
+        QVERIFY(tabs && panel && item(window->contentItem(), "historyTab"));
+        QVERIFY(!panel->isVisible());
+        tabs->setProperty("currentIndex", 4);
+        QTRY_VERIFY(panel->isVisible());
+        QVERIFY(!item(window->contentItem(), QString("adjustmentSlider%1").arg(Adjustments::Exposure)));
+        auto *name = item(window->contentItem(), "snapshotName");
+        auto *save = item(window->contentItem(), "saveSnapshot");
+        auto *status = item(window->contentItem(), "snapshotStatus");
+        QVERIFY(name && save && status);
+        QVERIFY(!save->isEnabled());
+
+        // Save a snapshot of the unedited photo, then edit and save another.
+        name->setProperty("text", "Plain");
+        QTRY_VERIFY(save->isEnabled());
+        QVERIFY(QMetaObject::invokeMethod(save, "clicked"));
+        QCOMPARE(status->property("text").toString(), QString("Saved the snapshot “Plain”."));
+        QCOMPARE(name->property("text").toString(), QString());
+        backend.adjust(Adjustments::Exposure, 70);
+        backend.finishAdjustment();
+        name->setProperty("text", "plain");
+        QVERIFY(QMetaObject::invokeMethod(save, "clicked"));
+        QCOMPARE(status->property("text").toString(), QString("This photo already has a snapshot with that name."));
+        name->setProperty("text", "Bright");
+        QVERIFY(QMetaObject::invokeMethod(save, "clicked"));
+        QCOMPARE(backend.snapshots().size(), 2);
+
+        // The history lists each step by what it changed; choosing the first goes back to it.
+        QTRY_VERIFY(item(window->contentItem(), "historyStep_1"));
+        QCOMPARE(item(window->contentItem(), "historyStep_0")->property("text").toString(), QString("Start"));
+        auto *tone = item(window->contentItem(), "historyStep_1");
+        QCOMPARE(tone->property("text").toString(), QString("Tone"));
+        QVERIFY(tone->property("highlighted").toBool());
+        QVERIFY(QMetaObject::invokeMethod(item(window->contentItem(), "historyStep_0"), "clicked"));
+        QCOMPARE(backend.historyStep(), 0);
+        QCOMPARE(backend.values()[Adjustments::Exposure].toInt(), 0);
+        QTRY_VERIFY(!tone->property("highlighted").toBool());
+
+        // Restore a snapshot: a new step, which Undo takes back.
+        QVERIFY(QMetaObject::invokeMethod(item(window->contentItem(), "restoreSnapshot_1"), "clicked"));
+        QCOMPARE(backend.values()[Adjustments::Exposure].toInt(), 70);
+        QCOMPARE(status->property("text").toString(), QString("Restored “Bright”. Undo takes it back."));
+        QCOMPARE(backend.historyStep(), 1);
+
+        // Rename: the field replaces the name until Return; Escape would cancel.
+        QVERIFY(QMetaObject::invokeMethod(item(window->contentItem(), "renameSnapshot_0"), "clicked"));
+        QQuickItem *field = nullptr;
+        QTRY_VERIFY((field = item(window->contentItem(), "renameSnapshotField_0")));
+        QTRY_VERIFY(field->hasActiveFocus());
+        QVERIFY(panel->property("editingText").toBool());
+        field->setProperty("text", "Untouched");
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_COMPARE(backend.snapshots()[0].toMap()["name"].toString(), QString("Untouched"));
+        QTRY_VERIFY(!item(window->contentItem(), "renameSnapshotField_0"));
+
+        // Delete asks for a second press.
+        auto *remove = item(window->contentItem(), "deleteSnapshot_1");
+        QVERIFY(QMetaObject::invokeMethod(remove, "clicked"));
+        QCOMPARE(backend.snapshots().size(), 2);
+        QCOMPARE(remove->property("text").toString(), QString("Delete?"));
+        QVERIFY(QMetaObject::invokeMethod(remove, "clicked"));
+        QCOMPARE(backend.snapshots().size(), 1);
+        QCOMPARE(status->property("text").toString(), QString("Deleted the snapshot “Bright”."));
+
+        // In Arabic, the tab, the steps, and the status are translated.
+        QVERIFY(write(dir.filePath("language"), "ar\n"));
+        QTRY_COMPARE(translator.language(), QString("ar"));
+        QTRY_COMPARE(item(window->contentItem(), "historyTab")->property("text").toString(), QString("السجل"));
+        QTRY_COMPARE(item(window->contentItem(), "historyStep_0")->property("text").toString(), QString("البداية"));
+        QVERIFY(QMetaObject::invokeMethod(save, "clicked")); // with no name: the button is off, but say why
+        name->setProperty("text", "Untouched");
+        QVERIFY(QMetaObject::invokeMethod(save, "clicked"));
+        QCOMPARE(status->property("text").toString(), QString("لهذه الصورة لقطة بهذا الاسم بالفعل."));
+        QTRY_VERIFY(!backend.catalogSaving());
+    }
+
     // Issue #15: the import dialog applies a chosen edit preset to the new photos, and stays open to
     // say so when the preset was deleted meanwhile.
     void importDialogAppliesAnEditPreset() {
