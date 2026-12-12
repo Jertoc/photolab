@@ -467,5 +467,8 @@
   "The edit presets file can't be read. Fix or remove it to save presets.": "The edit presets file can't be read. Fix or remove it to save presets.",
   "The preset couldn't be exported. Choose a writable file.": "The preset couldn't be exported. Choose a writable file.",
   "That file is too large to be an edit preset.": "That file is too large to be an edit preset.",
-  "Photo Lab is working on the catalog. Apply the preset when it finishes.": "Photo Lab is working on the catalog. Apply the preset when it finishes."
+  "Photo Lab is working on the catalog. Apply the preset when it finishes.": "Photo Lab is working on the catalog. Apply the preset when it finishes.",
+  "Apply preset": "Apply preset",
+  "That preset no longer exists. Choose another, or None.": "That preset no longer exists. Choose another, or None.",
+  "The edit presets file can't be read. Fix it, or import with None.": "The edit presets file can't be read. Fix it, or import with None."
 }

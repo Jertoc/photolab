@@ -15,6 +15,8 @@ AppDialog {
     property string destination: ""
     property string pickerError: ""
     readonly property bool copyMode: importMode.currentIndex === 1
+    // The edit preset each new photo gets (issue #15), or "" for none; kept for the session.
+    property string presetName: ""
     readonly property int selectionCount: folderFiles.length > 0
         ? folderFiles.length - Object.keys(excludedRows).length : selectedUrls.length
 
@@ -48,17 +50,35 @@ AppDialog {
             highlighted: true
             enabled: !backend.busy && importDialog.selectionCount > 0 &&
                      (!importDialog.copyMode || (importDialog.destination.length > 0 && importPrefix.acceptableInput))
-            onClicked: importDialog.accept()
+            onClicked: importDialog.startImport()
         }
     }
-    onAccepted: {
+    // Starts the import and closes, unless the chosen preset is gone: then it stays open to say so.
+    function startImport() {
         const urls = folderFiles.length > 0
             ? folderFiles.filter((file, index) => !excludedRows[index]).map(file => file.url)
             : selectedUrls
-        if (copyMode)
-            backend.importCopies(urls, destination, importPrefix.text)
-        else
-            backend.importPhotos(urls)
+        const started = copyMode ? backend.importCopies(urls, destination, importPrefix.text, presetName)
+                                 : backend.importPhotos(urls, presetName)
+        if (!started) {
+            presetMissing.text = backend.editPresetsReadable
+                ? qsTr("That preset no longer exists. Choose another, or None.")
+                : qsTr("The edit presets file can't be read. Fix it, or import with None.")
+            presetMissing.visible = true
+            presetName = ""
+            return
+        }
+        accept()
+    }
+    onAboutToShow: {
+        backend.reloadEditPresets()
+        presetMissing.visible = false
+        // A preset deleted since the last import is no longer chosen; one that's there is named as stored,
+        // so the menu shows exactly the preset the import will apply.
+        if (presetName !== "") {
+            const found = backend.editPresets.find(preset => preset.name.toLowerCase() === presetName.toLowerCase())
+            presetName = found ? found.name : ""
+        }
     }
     contentItem: ColumnLayout {
         LayoutMirroring.enabled: importDialog.rightToLeft
@@ -70,6 +90,32 @@ AppDialog {
             Layout.fillWidth: true
             Accessible.name: qsTr("Import mode")
             model: [qsTr("Reference in place"), qsTr("Copy to folder")]
+        }
+
+        RowLayout {
+            Layout.fillWidth: true
+            visible: backend.editPresets.length > 0 || importDialog.presetName !== ""
+            Label { text: qsTr("Apply preset") }
+            ComboBox {
+                id: importPreset
+                objectName: "importPreset"
+                Layout.fillWidth: true
+                Accessible.name: qsTr("Apply preset")
+                model: [qsTr("None")].concat(backend.editPresets.map(preset => preset.name))
+                currentIndex: importDialog.presetName === "" ? 0
+                    : Math.max(0, backend.editPresets.findIndex(preset => preset.name === importDialog.presetName) + 1)
+                onActivated: function(index) {
+                    importDialog.presetName = index === 0 ? "" : backend.editPresets[index - 1].name
+                    presetMissing.visible = false
+                }
+            }
+        }
+        Label {
+            id: presetMissing
+            objectName: "importPresetMissing"
+            Layout.fillWidth: true
+            visible: false
+            wrapMode: Text.Wrap
         }
 
         Label {
