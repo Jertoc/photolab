@@ -43,17 +43,20 @@ QRect fitAspect(const QRect &crop, QSize aspect, QSize bounds) {
     // Whole pixels can only come near a ratio: a crop whose one side is the other's at the ratio,
     // rounded, already has it and is kept. A fitted crop always is, so fitting twice changes nothing.
     const qint64 aw = aspect.width(), ah = aspect.height();
+    // In 64 bits throughout: a side times a term of up to 100000 passes 2^31.
     const auto nearest = [](qint64 numerator, qint64 denominator) {
-        return int((2 * numerator + denominator) / (2 * denominator));
+        return (2 * numerator + denominator) / (2 * denominator);
     };
-    int width = inside.width(), height = inside.height();
-    if (nearest(qint64(width) * ah, aw) == height || nearest(qint64(height) * aw, ah) == width)
+    const qint64 w = inside.width(), h = inside.height();
+    if (nearest(w * ah, aw) == h || nearest(h * aw, ah) == w)
         return inside;
-    // Otherwise the largest rectangle of the aspect inside it, centered.
-    if (qint64(width) * ah > qint64(height) * aw)
-        width = std::max(1, nearest(qint64(height) * aw, ah));
+    // Otherwise the largest rectangle of the aspect inside it, centered; each side is at most the
+    // crop's, so it fits an int again.
+    int width = inside.width(), height = inside.height();
+    if (w * ah > h * aw)
+        width = int(std::max<qint64>(1, nearest(h * aw, ah)));
     else
-        height = std::max(1, nearest(qint64(width) * ah, aw));
+        height = int(std::max<qint64>(1, nearest(w * ah, aw)));
     return QRect(inside.x() + (inside.width() - width) / 2, inside.y() + (inside.height() - height) / 2, width, height);
 }
 
@@ -116,8 +119,17 @@ Adjustments apply(const Adjustments &target, QSize targetSize, const Adjustments
         }
         result.rotation = source.rotation;
     }
-    if (fields.contains("cropAspect"))
+    if (fields.contains("cropAspect")) {
         result.cropAspect = source.cropAspect;
+        // Without a crop, a lock of the source's own aspect is Original: each photo's own, so a
+        // portrait isn't cut to a landscape band.
+        const QSize from = rotatedSize(sourceSize, source.rotation), to = rotatedSize(targetSize, result.rotation);
+        if (source.crop.isEmpty() && !source.cropAspect.isEmpty() &&
+            source.cropAspect == Adjustments::reducedAspect(from.width(), from.height())) {
+            const QSize own = Adjustments::reducedAspect(to.width(), to.height());
+            result.cropAspect = Adjustments::validAspect(own) ? own : QSize();
+        }
+    }
     if (fields.contains("crop")) {
         const QSize to = rotatedSize(targetSize, result.rotation);
         if (source.crop.isEmpty()) {

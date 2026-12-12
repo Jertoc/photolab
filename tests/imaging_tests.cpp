@@ -936,6 +936,9 @@ private slots:
         // The reviewer's case: 205×116 at 16:9 is 206×116 rounded, so it is fitted to 205×115 once.
         QCOMPARE(editfields::fitAspect(QRect(0, 0, 205, 116), QSize(16, 9), QSize(300, 300)).size(), QSize(205, 115));
         QCOMPARE(editfields::fitAspect(QRect(0, 0, 205, 115), QSize(16, 9), QSize(300, 300)).size(), QSize(205, 115));
+        // Review 2: no int overflow at extreme ratios; a tall crop at 100000:1 is a 1-pixel strip.
+        QCOMPARE(editfields::fitAspect(QRect(0, 0, 32704, 42950), QSize(100000, 1), QSize(40000, 50000)).size(), QSize(32704, 1));
+        QCOMPARE(editfields::fitAspect(QRect(0, 0, 42950, 32704), QSize(1, 100000), QSize(50000, 40000)).size(), QSize(1, 32704));
         // Cut to bounds first; no aspect leaves the crop alone.
         QCOMPARE(editfields::fitAspect(QRect(-10, 0, 120, 100), QSize(1, 1), QSize(100, 100)), QRect(0, 0, 100, 100));
         QCOMPARE(editfields::fitAspect(QRect(3, 4, 50, 20), QSize(), QSize(100, 100)), QRect(3, 4, 50, 20));
@@ -1043,12 +1046,21 @@ private slots:
         QCOMPARE(turnedLock.cropAspect, QSize(2, 3));
         QVERIFY(turnedLock.crop.isNull());
         // A lock without a crop pasted onto a photo of another aspect crops it to the lock, centered;
-        // onto one of the same aspect it stays no crop.
+        // onto one of the same aspect it stays no crop. (The source isn't square, so 1:1 isn't its
+        // Original.)
         Adjustments lockOnly;
         lockOnly.cropAspect = QSize(1, 1);
-        QCOMPARE(editfields::apply(Adjustments{}, QSize(300, 200), lockOnly, QSize(50, 50), editfields::fieldsOf({"crop"})).crop,
+        QCOMPARE(editfields::apply(Adjustments{}, QSize(300, 200), lockOnly, QSize(80, 50), editfields::fieldsOf({"crop"})).crop,
                  QRect(50, 0, 200, 200));
-        QVERIFY(editfields::apply(Adjustments{}, QSize(80, 80), lockOnly, QSize(50, 50), editfields::fieldsOf({"crop"})).crop.isNull());
+        QVERIFY(editfields::apply(Adjustments{}, QSize(80, 80), lockOnly, QSize(80, 50), editfields::fieldsOf({"crop"})).crop.isNull());
+        // Review 2: Original (the source's own aspect, no crop) is each photo's own, so a portrait
+        // keeps its whole frame with its own lock.
+        Adjustments originalLock;
+        originalLock.cropAspect = QSize(3, 2);
+        const auto ontoPortrait = editfields::apply(Adjustments{}, QSize(200, 300), originalLock, QSize(300, 200),
+                                                    editfields::fieldsOf({"crop"}));
+        QVERIFY(ontoPortrait.crop.isNull());
+        QCOMPARE(ontoPortrait.cropAspect, QSize(2, 3));
         // A changed aspect alone is a Crop change, so history names it.
         Adjustments relocked = lockedTarget;
         relocked.cropAspect = QSize(1, 1);
