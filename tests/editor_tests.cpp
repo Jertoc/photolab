@@ -1255,11 +1255,11 @@ private slots:
             QTRY_VERIFY(backend.sourceReady() && !backend.busy());
             const auto value = [&](Adjustments::Control control) { return backend.values()[control].toInt(); };
             // Too dark: nothing changes.
-            QVERIFY(!backend.sampleWhiteBalance(0.5, 0.02));
+            QCOMPARE(backend.sampleWhiteBalance(0.5, 0.02), 1);
             QCOMPARE(value(Adjustments::Temperature), 0);
             QVERIFY(!backend.canUndo());
             // A neutral point: both sliders move, and the preview there is neutral.
-            QVERIFY(backend.sampleWhiteBalance(0.5, 0.6));
+            QCOMPARE(backend.sampleWhiteBalance(0.5, 0.6), 0);
             QVERIFY(value(Adjustments::Temperature) < 0);
             QVERIFY(value(Adjustments::Tint) != 0);
             const QRgb centre = backend.preview().pixel(backend.preview().width() / 2, backend.preview().height() * 3 / 5);
@@ -1337,20 +1337,54 @@ private slots:
             return *neutralWhiteBalance(qRed(c) / 255.0, qGreen(c) / 255.0, qBlue(c) / 255.0);
         };
         const auto picked = [&](double x, double y) {
-            if (!backend.sampleWhiteBalance(x, y))
+            if (backend.sampleWhiteBalance(x, y) != 0)
                 return QPoint(999, 999);
             return QPoint(backend.values()[Adjustments::Temperature].toInt(), backend.values()[Adjustments::Tint].toInt());
         };
         const auto as = [](WhiteBalance b) { return QPoint(b.temperature, b.tint); };
         QCOMPARE(picked(0.25, 0.5), as(expected(warm)));
         QCOMPARE(picked(0.75, 0.5), as(expected(cool)));
+        // Turned a quarter right, the warm left half is on top; a quarter left, at the bottom.
+        backend.rotate(true);
+        QCOMPARE(picked(0.5, 0.25), as(expected(warm)));
+        QCOMPARE(picked(0.5, 0.75), as(expected(cool)));
+        backend.rotate(false);
+        backend.rotate(false);
+        QCOMPARE(picked(0.5, 0.25), as(expected(cool)));
+        QCOMPARE(picked(0.5, 0.75), as(expected(warm)));
         // Turned upside down, the left of the shown photo is the cool half.
-        backend.rotate(true);
-        backend.rotate(true);
+        backend.rotate(false);
         QCOMPARE(picked(0.25, 0.5), as(expected(cool)));
         // Cropped to the shown photo's right half, which is now the warm one: its left quarter is warm.
         backend.applyCrop(QRectF(0.5, 0, 0.5, 1));
         QCOMPARE(picked(0.1, 0.5), as(expected(warm)));
+
+        // A pick during a slider drag ends the drag first: the balance is its own undo step, and the
+        // drag's next move starts a new one rather than folding into it.
+        backend.reset();
+        backend.adjust(Adjustments::Exposure, 40);
+        const QPoint balance = picked(0.1, 0.5);
+        QVERIFY(balance != QPoint(999, 999) && balance != QPoint(0, 0));
+        backend.adjust(Adjustments::Exposure, 60);
+        backend.finishAdjustment();
+        backend.undo();
+        QCOMPARE(backend.values()[Adjustments::Exposure].toInt(), 40);
+        QCOMPARE(backend.values()[Adjustments::Temperature].toInt(), balance.x());
+        backend.undo();
+        QCOMPARE(backend.values()[Adjustments::Exposure].toInt(), 40);
+        QCOMPARE(backend.values()[Adjustments::Temperature].toInt(), 0);
+
+        // Transparent pixels, whatever color they hold, don't count.
+        QImage holes(100, 100, QImage::Format_ARGB32);
+        for (int y = 0; y < 100; ++y)
+            for (int x = 0; x < 100; ++x)
+                holes.setPixel(x, y, x % 2 ? qRgba(255, 0, 0, 0) : cool);
+        QVERIFY(holes.save(dir.filePath("holes.png")));
+        backend.importPhotos({QUrl::fromLocalFile(dir.filePath("holes.png"))});
+        QTRY_VERIFY(!backend.busy() && backend.photos().size() == 2);
+        backend.select(backend.photos().indexOf(QVariant("holes.png")));
+        QTRY_VERIFY(backend.sourceReady() && !backend.busy());
+        QCOMPARE(picked(0.5, 0.5), as(expected(cool)));
     }
 
     // Issue #12: the desktop export, single and batch, reads and develops in a wider chosen profile.

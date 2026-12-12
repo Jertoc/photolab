@@ -61,7 +61,8 @@ Rectangle {
                 width: preview.paintedWidth
                 height: preview.paintedHeight
                 z: 1
-                visible: view.pickingNeutral && preview.visible && preview.status === Image.Ready
+                // Only over the edited photo: the original view is uncropped and unrotated.
+                visible: view.pickingNeutral && !view.original && preview.visible && preview.status === Image.Ready
                 cursorShape: Qt.CrossCursor
                 onClicked: function(mouse) {
                     if (width > 0 && height > 0)

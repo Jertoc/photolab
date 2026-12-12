@@ -175,6 +175,32 @@ private slots:
             QVERIFY2(spread <= 2, qPrintable(QString("%1 -> %2 (%3, %4)").arg(cast, 8, 16).arg(out, 8, 16)
                                                  .arg(balance->temperature).arg(balance->tint)));
         }
+        // A pick stays neutral in a Display P3 or Adobe RGB export, where the photo is developed in
+        // other primaries: the gains carry the cast over, not themselves.
+        for (const QRgb cast : {qRgb(150, 140, 110), qRgb(110, 128, 160)}) {
+            const auto balance = *neutralWhiteBalance(qRed(cast) / 255.0, qGreen(cast) / 255.0, qBlue(cast) / 255.0);
+            QImage patch(4, 4, QImage::Format_RGB32);
+            patch.fill(cast);
+            patch.setColorSpace(QColorSpace::SRgb);
+            Adjustments edits;
+            edits.values[Adjustments::Temperature] = balance.temperature;
+            edits.values[Adjustments::Tint] = balance.tint;
+            for (const ExportProfile profile : {ExportProfile::DisplayP3, ExportProfile::AdobeRgb}) {
+                const QRgb out = developPhoto(patch.convertedToColorSpace(workingColorSpace(profile)), edits)
+                                     .convertedToColorSpace(QColorSpace::SRgb).pixel(1, 1);
+                const int spread = std::max({qRed(out), qGreen(out), qBlue(out)}) - std::min({qRed(out), qGreen(out), qBlue(out)});
+                QVERIFY2(spread <= 2, qPrintable(QString("profile %1: %2 -> %3").arg(int(profile)).arg(cast, 8, 16).arg(out, 8, 16)));
+            }
+        }
+        // A temperature clamped at its end gets the tint that matches it.
+        {
+            const auto clamped = *neutralWhiteBalance(1.0, 0.6, 0.06);
+            QCOMPARE(clamped.temperature, -100);
+            const auto gains = whiteBalanceGains(clamped.temperature, clamped.tint);
+            const double r = 1.0 * gains[0], g = std::pow((0.6 + 0.055) / 1.055, 2.4) * gains[1];
+            QVERIFY2(qAbs(std::log2(g / r)) < 0.01, qPrintable(QString::number(std::log2(g / r))));
+        }
+
         // Too dark to judge, or a channel at zero.
         QVERIFY(!neutralWhiteBalance(0.01, 0.01, 0.01));
         QVERIFY(!neutralWhiteBalance(0.5, 0.5, 0));
@@ -201,6 +227,32 @@ private slots:
             }
             return values;
         };
+        // Monotonic with every exposure, contrast, and endpoint, and every white balance: a brighter
+        // input never renders darker, even where exposure and contrast push far past white.
+        QImage ramp(256, 1, QImage::Format_RGB32);
+        for (int x = 0; x < 256; ++x)
+            ramp.setPixel(x, 0, qRgb(x, x, x));
+        for (const int exposure : {-300, 0, 300})
+            for (const int contrast : {-100, 0, 100})
+                for (const int whites : {-100, 0, 100})
+                    for (const int blacks : {-100, 0, 100})
+                        for (const int temperature : {-100, 0, 100}) {
+                            Adjustments edits;
+                            edits.values[Adjustments::Exposure] = exposure;
+                            edits.values[Adjustments::Contrast] = contrast;
+                            edits.values[Adjustments::Whites] = whites;
+                            edits.values[Adjustments::Blacks] = blacks;
+                            edits.values[Adjustments::Temperature] = temperature;
+                            const QImage out = developPhoto(ramp, edits);
+                            for (int x = 1; x < 256; ++x) {
+                                const QRgb a = out.pixel(x - 1, 0), b = out.pixel(x, 0);
+                                if (qRed(b) < qRed(a) || qGreen(b) < qGreen(a) || qBlue(b) < qBlue(a))
+                                    QFAIL(qPrintable(QString("exposure %1 contrast %2 whites %3 blacks %4 temperature %5: "
+                                                             "%6 -> %7 at %8")
+                                                         .arg(exposure).arg(contrast).arg(whites).arg(blacks)
+                                                         .arg(temperature).arg(a, 8, 16).arg(b, 8, 16).arg(x)));
+                            }
+                        }
         const QList<int> plain = developed(0, 0);
         QCOMPARE(plain.first(), 0);
         QCOMPARE(plain.last(), 255);

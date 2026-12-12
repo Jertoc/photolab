@@ -548,8 +548,8 @@ void Backend::finishAdjustment() {
     m_edit.finishAdjustment();
 }
 
-bool Backend::sampleWhiteBalance(double x, double y) {
-    return m_edit.sampleWhiteBalance(x, y);
+int Backend::sampleWhiteBalance(double x, double y) {
+    return int(m_edit.sampleWhiteBalance(x, y));
 }
 
 void Backend::undo() {

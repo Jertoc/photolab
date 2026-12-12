@@ -1024,7 +1024,7 @@ private slots:
         QVERIFY(write(dir.filePath("language"), "da\n"));
         QTRY_COMPARE(translator.language(), QString("da"));
         QCOMPARE(shown(), (QStringList{"Eksponering", "Kontrast", "Højlys", "Skygger", "Hvide", "Sorte", "Mætning",
-                                       "Varme", "Temperatur", "Farvetone", "Tekstur", "Klarhed", "Fjern dis", "Vignettering", "Korn", "Glød"}));
+                                       "Varme", "Temperatur", "Nuance", "Tekstur", "Klarhed", "Fjern dis", "Vignettering", "Korn", "Glød"}));
         QVERIFY(write(dir.filePath("language"), "ar\n"));
         QTRY_COMPARE(translator.language(), QString("ar"));
         QCOMPARE(shown(), (QStringList{"التعريض", "التباين", "المناطق الساطعة", "الظلال", "البياض", "السواد",
@@ -1052,6 +1052,19 @@ private slots:
         QVERIFY(backend.values()[Adjustments::Temperature].toInt() > 0);
         QVERIFY(backend.canUndo());
         QVERIFY(!item(window->contentItem(), "neutralHint")->isVisible());
+        // Escape stops picking; so does showing the original, which is uncropped and unrotated.
+        QVERIFY(QMetaObject::invokeMethod(pick, "clicked"));
+        QTRY_VERIFY(neutralPicker->isVisible());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!neutralPicker->isVisible());
+        QVERIFY(!window->property("pickingNeutral").toBool());
+        QVERIFY(!window->property("showLibrary").toBool());
+        QVERIFY(QMetaObject::invokeMethod(pick, "clicked"));
+        QTRY_VERIFY(neutralPicker->isVisible());
+        window->setProperty("original", true);
+        QTRY_VERIFY(!neutralPicker->isVisible());
+        QVERIFY(!window->property("pickingNeutral").toBool());
+        window->setProperty("original", false);
         QCoreApplication::removeTranslator(&translator);
     }
 
