@@ -5,35 +5,8 @@
 #include <QtConcurrentRun>
 
 #include "catalogsession.h"
-#include "imaging/develop.h"
-#include "imaging/photo_io.h"
-#include "importcopy.h"
 #include "offlineoriginals.h"
-#include "offlinepreview.h"
-#include "originalcheck.h"
 #include "photolibrary.h"
-
-namespace {
-// The main preview's steps, so a pane and the edited photo match pixel for pixel for one recipe.
-QImage developPreview(const QImage &decoded, const QSize &size, const Adjustments &edits) {
-    if (decoded.isNull())
-        return {};
-    return applyEffects(cropPhoto(developBasePhoto(decoded, edits), edits.crop, rotatedSize(size, edits.rotation)),
-                        edits);
-}
-} // namespace
-
-QImage renderStoredPreview(const QString &catalog, const StoredPreviewSource &photo) {
-    QFileInfo source(photo.path);
-    source.stat();
-    const auto cached = readOfflinePreview(catalog, photo.id);
-    const QImage image = readPhoto(photo.path, photo.oriented);
-    const bool matches = sourceMatches(catalog, photo.id, cached, source);
-    const QImage preview = image.size() == photo.size && matches && sameFileVersion(source, QFileInfo(photo.path))
-                               ? resizedPreview(image, previewBounds)
-                               : cached.image;
-    return developPreview(preview, photo.size, photo.edits);
-}
 
 SideView::SideView(PhotoLibrary &library, CatalogSession &catalog, const OfflineOriginals &originals)
     : m_library(library), m_catalog(catalog), m_originals(originals) {}
@@ -49,7 +22,6 @@ QString SideView::label() const {
         const QString name = QFileInfo(photo.path).fileName();
         return tr("Reference: %1").arg(photo.versionName.isEmpty() ? name : tr("%1 · %2").arg(name, photo.versionName));
     }
-    const auto &open = m_library.selectedPhoto();
     switch (m_beforeKind) {
     case Snapshot:
         return tr("Before: snapshot “%1”").arg(m_beforeValue);

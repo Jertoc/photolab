@@ -7,21 +7,11 @@
 #include <optional>
 
 #include "imaging/adjustments.h"
+#include "storedpreview.h"
 
 class CatalogSession;
 class OfflineOriginals;
 class PhotoLibrary;
-
-// A library photo to render at preview size with some edits, off the UI thread: the original when it
-// matches its fingerprint, otherwise the offline preview.
-struct StoredPreviewSource {
-    QString path;
-    QString id;
-    QSize size;
-    Adjustments edits;
-    bool oriented = false;
-};
-QImage renderStoredPreview(const QString &catalog, const StoredPreviewSource &photo);
 
 // The second pane beside the edited photo (issue #16): before/after, where Before is a fixed state of
 // the open photo, or a reference photo pinned for the session. Each change of what the pane shows is

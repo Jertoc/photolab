@@ -356,7 +356,7 @@ private slots:
         bad = edited;
         bad.history = CatalogHistory{QList<Adjustments>(CatalogHistory::maximumSteps + 1, bright), 0};
         QVERIFY(refused(bad));
-        for (const QString name : {QString(), QString("  "), QString(65, 'x'), QString("a\tb")}) {
+        for (const QString &name : {QString(), QString("  "), QString(65, 'x'), QString("a\tb")}) {
             bad = edited;
             (*bad.snapshots)[0].name = name;
             QVERIFY2(refused(bad), qPrintable(name));

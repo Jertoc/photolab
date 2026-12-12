@@ -67,7 +67,10 @@ Rectangle {
                     objectName: "sidePhoto"
                     anchors.fill: parent
                     Accessible.role: Accessible.Graphic
-                    Accessible.name: backend.sideLabel
+                    Accessible.name: {
+                        const language = translator.language
+                        return backend.sideLabel
+                    }
                     fillMode: Image.PreserveAspectFit
                     cache: false
                     source: view.split ? "image://photos/side/" + backend.sideRevision : ""
@@ -301,6 +304,15 @@ Rectangle {
                 text: view.original ? qsTr("Show edit") : qsTr("Show original")
                 onClicked: view.toggleOriginal()
             }
+        }
+
+        // The side pane's buttons (issue #16), on their own row that wraps, so the photo's row keeps
+        // its width beside the adjustment panel in a narrow window.
+        Flow {
+            objectName: "sidePaneButtons"
+            visible: view.hasSelection && !view.cropping
+            Layout.fillWidth: true
+            spacing: 6
             ActionButton {
                 objectName: "beforeAfter"
                 enabled: view.hasPhoto
