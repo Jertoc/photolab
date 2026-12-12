@@ -562,10 +562,10 @@ bool EditSession::copySettings() {
 
 int EditSession::pasteSettings(const QStringList &paths, const QStringList &groups) {
     if (!m_copied || m_catalog.transfer())
-        return 0;
+        return -1;
     const auto fields = editfields::fieldsOf(groups);
     if (fields.isEmpty())
-        return 0;
+        return -1;
     finishAdjustment();
     QList<Pasted> pasted;
     bool selectedChanged = false;

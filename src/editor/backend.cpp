@@ -595,7 +595,7 @@ int Backend::pasteSettings(const QStringList &paths, const QStringList &groups) 
 
 int Backend::pasteToCurrent(const QStringList &groups) {
     if (m_library.selected() < 0)
-        return 0;
+        return -1;
     return m_edit.pasteSettings({m_library.selectedPhoto().path}, groups);
 }
 
