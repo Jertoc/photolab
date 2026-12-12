@@ -334,7 +334,9 @@ Follow-ups from review (the shared preview bound, the shared catalog enqueue, `P
     - Arabic combo padding;
     - no keyboard move or resize of the box;
     - handles not exposed to screen readers;
-    - Original can't be stored on a coprime panorama over 100000 px.
+    - Original falls back to free, without notice, on a coprime panorama over 100000 px;
+    - Original with a crop pastes as fixed numbers, and with no crop can't be told from an equal fixed ratio;
+    - review 2's overlay gesture items.
 - [PR #170](https://github.com/Jertoc/photolab/pull/170), slice 2 (straighten, Level, and flips), merged at `b2b4161` (base `6109a3b`).
   - **Review 1** found `3dae974` Not ready: `constrainCrop` could return a crop past a 1 px photo's edge, which made the whole catalog fail to load. Fixed in `82dac8c`, with:
     - a stable constraint (inside, or no crop);
@@ -358,13 +360,13 @@ Follow-ups from review (the shared preview bound, the shared catalog enqueue, `P
     - the old history labels.
 - **Non-blocking follow-ups from slice 2:**
   - a removed automatic crop in a step that also changes the angle is labelled only Geometry;
-  - strips under about 5 px, or past 100:1 at large angles, store no crop (corners show);
+  - strips of about 5 px or less, or past 100:1 at large angles, store no crop (corners show);
   - a crop whose center is just past the edge jumps to the photo's center;
   - opening Crop on a stored crop that doesn't match its lock can show the box past the edge until Apply;
   - reopening Crop keeps the stored, shrunk box as the base;
   - a fast drag can stop short of the edge;
-  - in Arabic the slider is mirrored;
-  - Level has no keyboard equivalent.
+  - Level has no keyboard equivalent (the slider covers it).
+- **Intended:** in Arabic the Straighten slider is mirrored, as Qt's right-to-left convention.
 - **Still to check by hand:** the crop tool, Straighten, Level, and the flips on the desktop with a real cursor, in English and Arabic; a flipped DNG from a real RAW.
 - **Deploy:** none since `41392e9`. Slices 1 and 2 need the maintainer's yes before `bin/deploy-local`.
 - **Next:** slice 3, vertical and horizontal perspective sliders and guided lines, with the marked architectural fixture checking landmarks in the preview against the export.
