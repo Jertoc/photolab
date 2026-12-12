@@ -14,8 +14,11 @@ QVariant PhotoListModel::data(const QModelIndex &index, int role) const {
     if (!index.isValid() || index.row() < 0 || index.row() >= m_paths.size())
         return {};
     const auto &path = m_paths[index.row()];
-    if (role == NameRole || role == Qt::DisplayRole)
-        return QFileInfo(path).fileName();
+    if (role == NameRole || role == Qt::DisplayRole) {
+        const QString &version = m_versionNames[index.row()];
+        return version.isEmpty() ? QFileInfo(path).fileName()
+                                 : QStringLiteral("%1 · %2").arg(QFileInfo(path).fileName(), version);
+    }
     if (role == PathRole)
         return path;
     if (role == KeyRole)
@@ -65,6 +68,7 @@ void PhotoListModel::replace(const QList<Entry> &entries, const QList<Culling> &
                              const QList<QStringList> &keywords) {
     beginResetModel();
     m_keys.clear();
+    m_versionNames.clear();
     m_pathRows.clear();
     m_paths.clear();
     m_culling.clear();
@@ -87,6 +91,7 @@ void PhotoListModel::addEntries(const QList<Entry> &entries, const QList<QString
         if (!m_pathRows.contains(path))
             m_pathRows.insert(path, m_paths.size());
         m_keys.append(entries[i].key);
+        m_versionNames.append(entries[i].versionName);
         m_paths.append(path);
         m_culling.append(Culling{});
         m_keywords.append(withKeywords ? keywords[i] : QStringList());

@@ -69,6 +69,8 @@ public:
 
     // Forgets the drag and export request for a new catalog, without signals.
     void forgetSelection();
+    // Drops the row an open export picker was for, when rows move under it (removing a copy).
+    void forgetExportSelection() { m_exportSelection = -1; }
     // Renders the selected photo's preview again, emitting detailChanged, then changed. Without
     // rebuildBase the cached base preview is reused, for effects-only changes.
     void refresh(bool rebuildBase = true);

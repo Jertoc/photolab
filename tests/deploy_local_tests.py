@@ -192,15 +192,15 @@ class PreUpgradeSnapshotTests(unittest.TestCase):
     def test_does_nothing_without_a_catalog(self):
         self.assertIsNone(deploy.backup_catalog(self.catalog, 7))
 
-    def test_the_built_photolab_reports_v8_and_gets_a_snapshot(self):
+    def test_the_built_photolab_reports_the_current_schema_and_gets_a_snapshot(self):
         # CTest passes the real executable; run directly, only the fakes above are used.
         executable = os.environ.get("PHOTOLAB_EXECUTABLE")
         if not executable:
             self.skipTest("PHOTOLAB_EXECUTABLE is not set")
-        self.assertEqual(deploy.catalog_version(executable), 8)
-        make_catalog(self.catalog, 7)
+        self.assertEqual(deploy.catalog_version(executable), 9)
+        make_catalog(self.catalog, 8)
         snapshot = deploy.backup_catalog(self.catalog, deploy.catalog_version(executable))
-        self.assertTrue(snapshot.name.startswith("pre-v8-"))
+        self.assertTrue(snapshot.name.startswith("pre-v9-"))
 
 
 if __name__ == "__main__":

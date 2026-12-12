@@ -114,7 +114,19 @@ struct CatalogPhoto {
     // always, in order.
     std::optional<CatalogHistory> history = std::nullopt;
     std::optional<QList<CatalogSnapshot>> snapshots = std::nullopt;
+    // A virtual copy (issue #16): the id of the original whose file it shares, and its version name
+    // ("Copy 1"); both empty for an original. Set when the copy is first saved; a copy of a copy names
+    // the original.
+    QString copyOf;
+    QString versionName;
+    // On save, removes this virtual copy, with everything keyed to it, instead of writing it; any
+    // other change to it in the same save is dropped. An original is never removed.
+    bool remove = false;
 };
+
+// Whether a virtual copy can have this version name once trimmed: 1 to 64 characters, no control
+// characters.
+bool isValidVersionName(const QString &name);
 
 inline const QString QuickCollectionId = QStringLiteral("quick-collection");
 
@@ -189,6 +201,8 @@ bool isValidCaptureOverride(const QString &text);
 // Replaces one photo's cached source metadata in its own transaction, for a catalog transfer
 // that already holds the catalog (accepting a changed original). The photo must be saved.
 QString saveSourceMetadata(const QString &catalog, const QString &id, const SourceMetadataRecord &record);
+// Moves every photo of the file at previousPath (an original and its virtual copies) to newPath,
+// if the photo id is still there; otherwise says the entry changed.
 QString relinkCatalogPhoto(const QString &catalog, const QString &id,
                            const QString &previousPath, const QString &newPath);
 QString backupCatalog(const QString &path, const QString &destination);

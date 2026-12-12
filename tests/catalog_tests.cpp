@@ -210,6 +210,84 @@ private slots:
         QCOMPARE(hash(second), secondHash);
     }
 
+    // Virtual copies (issue #16, schema v9): records sharing an original's file.
+    void storesVirtualCopies() {
+        QTemporaryDir dir;
+        const auto catalog = dir.filePath("catalog.sqlite3");
+        const auto load = [&catalog] {
+            auto contents = loadCatalog(catalog);
+            contents.lock.reset();
+            return contents;
+        };
+        auto albums = load().albums;
+        QVERIFY(!albums.isEmpty());
+        const QString path = dir.filePath("p.png");
+        Adjustments bright;
+        bright.values[Adjustments::Exposure] = 80;
+        CatalogPhoto original{"p", path, QSize(32, 20), bright, dir.path()};
+        CatalogPhoto copy{"c", path, QSize(32, 20), {}, dir.path(), {3, 1, 2}};
+        copy.copyOf = "p";
+        copy.versionName = "Copy 1";
+        copy.snapshots = QList<CatalogSnapshot>{{"s1", "Plain", Adjustments{}, "2026-12-12T10:00:00Z"}};
+        copy.metadata = sampleMetadata();
+        albums.append({"album", "Picks", {"c"}, CatalogAlbum::Manual});
+        QString saved = saveCatalog(catalog, {original, copy}, "c", albums);
+        QVERIFY2(saved.isEmpty(), qPrintable(saved));
+        auto loaded = load();
+        QVERIFY2(loaded.error.isEmpty(), qPrintable(loaded.error));
+        QCOMPARE(loaded.photos.size(), 2);
+        QCOMPARE(loaded.photos[1].copyOf, QString("p"));
+        QCOMPARE(loaded.photos[1].versionName, QString("Copy 1"));
+        QCOMPARE(loaded.photos[1].path, path);
+        QCOMPARE(loaded.photos[1].culling.rating, 3);
+        QCOMPARE(loaded.albums.last().photoIds, QStringList{"c"});
+        QVERIFY(loaded.photos[0].copyOf.isEmpty() && loaded.photos[0].versionName.isEmpty());
+        QCOMPARE(loaded.photos[0].edits.values[Adjustments::Exposure], 80);
+        QCOMPARE(loaded.photos[1].edits.values[Adjustments::Exposure], 0);
+
+        // Only one original per file; a copy must name an original with its file and a valid name.
+        CatalogPhoto twin{"t", path, QSize(32, 20), {}, dir.path()};
+        QVERIFY(!saveCatalog(catalog, {twin}, "t").isEmpty());
+        for (const auto &[copyOf, name, file] : {std::tuple<QString, QString, QString>{"p", "", path},
+                                                  {"", "Copy 2", path}, {"missing", "Copy 2", path},
+                                                  {"c", "Copy 2", path}, {"p", "Copy 2", dir.filePath("q.png")},
+                                                  {"p", " ", path}}) {
+            CatalogPhoto invalid{"x", file, QSize(32, 20), {}, dir.path()};
+            invalid.copyOf = copyOf;
+            invalid.versionName = name;
+            QVERIFY2(!saveCatalog(catalog, {invalid}, "x").isEmpty(), qPrintable(copyOf + "|" + name + "|" + file));
+        }
+        QCOMPARE(load().photos.size(), 2);
+
+        // A record the catalog's file can't hold refuses to load.
+        QVERIFY(runSql(catalog, {"PRAGMA ignore_check_constraints = ON",
+                                 "UPDATE photos SET path = 'elsewhere.png' WHERE id = 'c'"}).isEmpty());
+        QVERIFY(!load().error.isEmpty());
+        QVERIFY(runSql(catalog, {"PRAGMA ignore_check_constraints = ON",
+                                 "UPDATE photos SET path = '" + path + "' WHERE id = 'c'"}).isEmpty());
+        QVERIFY2(load().error.isEmpty(), qPrintable(load().error));
+
+        // Removing: an original never; a copy with its history, snapshots, metadata, and album
+        // places, while its other changes in the same save are dropped.
+        auto removeOriginal = original;
+        removeOriginal.remove = true;
+        QVERIFY(!saveCatalog(catalog, {removeOriginal}, "p").isEmpty());
+        QCOMPARE(load().photos.size(), 2);
+        auto removeCopy = copy;
+        removeCopy.remove = true;
+        removeCopy.edits.values[Adjustments::Exposure] = 40;
+        saved = saveCatalog(catalog, {removeCopy}, "p", std::nullopt);
+        QVERIFY2(saved.isEmpty(), qPrintable(saved));
+        loaded = load();
+        QVERIFY2(loaded.error.isEmpty(), qPrintable(loaded.error));
+        QCOMPARE(loaded.photos.size(), 1);
+        QCOMPARE(loaded.photos[0].id, QString("p"));
+        for (const QString table : {"photo_history", "snapshots", "photo_metadata", "photo_keywords", "album_members"})
+            QCOMPARE(sqlValue(catalog, "SELECT count(*) FROM " + table + " WHERE photo_id = 'c'").toInt(), 0);
+        // With the copy gone, the file can be a second original's no more than before.
+        QVERIFY(!saveCatalog(catalog, {twin}, "t").isEmpty());
+    }
+
     void storesHistoryAndSnapshots() {
         QTemporaryDir dir;
         const auto catalog = dir.filePath("catalog.sqlite3");
@@ -1151,6 +1229,7 @@ private slots:
         QTest::newRow("version-5") << 5;
         QTest::newRow("version-6") << 6;
         QTest::newRow("version-7") << 7;
+        QTest::newRow("version-8") << 8;
     }
 
     void migratesAnOlderCatalogAndRollsBackFailedWrites() {
@@ -1222,6 +1301,23 @@ private slots:
                                    "utc_offset_min INTEGER, make TEXT, model TEXT, lens TEXT, focal_mm REAL, f_number REAL, "
                                    "exposure_s REAL, iso INTEGER, gps_lat REAL, gps_lon REAL)"));
             }
+            if (version >= 8) {
+                // The v8 history and snapshot tables, with rows: v9 rebuilds the photos table they
+                // reference with cascading deletes, and must keep them (and the album membership).
+                QVERIFY(query.exec("ALTER TABLE photos ADD COLUMN history_step INTEGER NOT NULL DEFAULT 0 CHECK(history_step >= 0)"));
+                QVERIFY(query.exec("CREATE TABLE photo_history (photo_id TEXT NOT NULL REFERENCES photos(id) ON DELETE CASCADE, "
+                                   "position INTEGER NOT NULL CHECK(position >= 0), recipe TEXT NOT NULL, "
+                                   "PRIMARY KEY (photo_id, position))"));
+                QVERIFY(query.exec("CREATE TABLE snapshots (id TEXT PRIMARY KEY NOT NULL, "
+                                   "photo_id TEXT NOT NULL REFERENCES photos(id) ON DELETE CASCADE, "
+                                   "name TEXT NOT NULL CHECK(length(trim(name)) > 0), recipe TEXT NOT NULL, "
+                                   "created_at TEXT NOT NULL, position INTEGER NOT NULL, UNIQUE (photo_id, position))"));
+                QVERIFY(query.exec("UPDATE photos SET history_step = 1"));
+                QVERIFY(query.exec(R"(INSERT INTO photo_history VALUES ('id', 0, '{"rotation":1}'), )"
+                                   R"(('id', 1, '{"exposure":120,"rotation":1}'))"));
+                QVERIFY(query.exec(R"(INSERT INTO snapshots VALUES ('s', 'id', 'Before', '{"rotation":1}', )"
+                                   R"('2026-12-12T10:00:00Z', 0))"));
+            }
         }
         QSqlDatabase::removeDatabase(connection);
 
@@ -1254,13 +1350,28 @@ private slots:
             QVERIFY(migrated.albums[2].filter.hasConditions());
         }
         // The v7 and v8 tables exist and start empty: no metadata, history, or snapshots are invented
-        // for existing photos, whose edits alone are their history.
-        QCOMPARE(sqlValue(path, "PRAGMA user_version").toInt(), 8);
+        // for existing photos, whose edits alone are their history. A v8 catalog keeps its history
+        // and snapshots through v9's rebuild of the photos table.
+        QCOMPARE(sqlValue(path, "PRAGMA user_version").toInt(), 9);
         for (const QString table : {"photo_history", "snapshots"}) {
             const auto count = sqlValue(path, "SELECT count(*) FROM " + table);
-            QVERIFY2(count.isValid() && count.toInt() == 0, qPrintable(table));
+            QVERIFY2(count.isValid() && count.toInt() == (version >= 8 ? (table == "snapshots" ? 1 : 2) : 0), qPrintable(table));
         }
-        QVERIFY(!migrated.photos[0].history && migrated.photos[0].snapshots && migrated.photos[0].snapshots->isEmpty());
+        if (version >= 8) {
+            QVERIFY(migrated.photos[0].history);
+            QCOMPARE(migrated.photos[0].history->steps.size(), 2);
+            QCOMPARE(migrated.photos[0].history->step, 1);
+            QCOMPARE(migrated.photos[0].snapshots->size(), 1);
+            QCOMPARE(migrated.photos[0].snapshots->first().name, QString("Before"));
+        } else {
+            QVERIFY(!migrated.photos[0].history && migrated.photos[0].snapshots && migrated.photos[0].snapshots->isEmpty());
+        }
+        // v9: no photo is a virtual copy, the indexes are back, and foreign keys are on again.
+        QVERIFY(migrated.photos[0].copyOf.isEmpty() && migrated.photos[0].versionName.isEmpty());
+        for (const QString index : {"photos_import_order", "photos_folder", "photos_original_path", "photos_copy_of"})
+            QVERIFY2(sqlValue(path, "SELECT count(*) FROM sqlite_schema WHERE type = 'index' AND name = '" + index + "'").toInt() == 1,
+                     qPrintable(index));
+        QVERIFY(sqlValue(path, "SELECT count(*) FROM sqlite_schema WHERE name = 'photos_v9'").toInt() == 0);
         for (const QString table : {"photo_metadata", "keywords", "photo_keywords", "source_metadata"}) {
             const auto count = sqlValue(path, "SELECT count(*) FROM " + table);
             QVERIFY2(count.isValid() && count.toInt() == 0, qPrintable(table));
@@ -1269,6 +1380,8 @@ private slots:
         auto update = migrated.photos[0];
         update.culling = {5, -1, 3};
         update.edits.values[Adjustments::Exposure] = 60;
+        update.history.reset(); // A save without history keeps the stored rows, which no longer agree.
+        update.snapshots.reset();
         auto conflict = update;
         conflict.id = "other";
         QVERIFY(!saveCatalog(path, {update, conflict}, update.id).isEmpty());
@@ -1979,17 +2092,17 @@ private slots:
             photo.metadata = sampleMetadata();
             QVERIFY(saveCatalog(path, {photo}, "p1").isEmpty());
         }
-        QCOMPARE(catalogSchemaVersion(), 8);
-        QVERIFY(runSql(path, {"PRAGMA user_version = 9"}).isEmpty());
+        QCOMPARE(catalogSchemaVersion(), 9);
+        QVERIFY(runSql(path, {"PRAGMA user_version = 10"}).isEmpty());
 
         const auto loaded = loadCatalog(path);
-        QCOMPARE(loaded.error, QString("Unsupported catalog version 9."));
+        QCOMPARE(loaded.error, QString("Unsupported catalog version 10."));
         QVERIFY(!backupCatalog(path, dir.filePath("backup.sqlite3")).isEmpty());
         const QString target = dir.filePath("target.sqlite3");
         QVERIFY(loadCatalog(target).error.isEmpty());
-        QCOMPARE(restoreCatalog(target, path, true).error, QString("Unsupported catalog version 9."));
+        QCOMPARE(restoreCatalog(target, path, true).error, QString("Unsupported catalog version 10."));
         // The newer catalog is left exactly as it was.
-        QCOMPARE(sqlValue(path, "PRAGMA user_version").toInt(), 9);
+        QCOMPARE(sqlValue(path, "PRAGMA user_version").toInt(), 10);
         QCOMPARE(sqlValue(path, "SELECT count(*) FROM photo_keywords").toInt(), 4);
     }
 };

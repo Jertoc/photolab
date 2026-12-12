@@ -166,8 +166,10 @@ void ImportController::start(const QList<QUrl> &urls, const QString &destination
 
     QStringList existingPaths;
     existingPaths.reserve(m_library.count());
+    // Each file once: a virtual copy shares its original's (issue #16).
     for (const auto &photo : m_library.photos())
-        existingPaths.append(photo.path);
+        if (photo.copyOf.isEmpty())
+            existingPaths.append(photo.path);
 
     m_catalog.setBusy(true);
     if (copying) {

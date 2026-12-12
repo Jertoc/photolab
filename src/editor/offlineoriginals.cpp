@@ -180,10 +180,27 @@ void OfflineOriginals::acceptChangedSource() {
     auto *watcher = new QFutureWatcher<Accepted>(this);
     auto eventLock = std::make_shared<QEventLoopLocker>();
     const auto photo = m_library.selectedPhoto();
-    connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, eventLock, id = photo.id] {
+    // Photos sharing the file (virtual copies and their original, issue #16) accept it together.
+    QStringList siblings;
+    for (const auto &other : m_library.photos())
+        if (other.path == photo.path && other.id != photo.id && !other.id.isEmpty())
+            siblings.append(other.id);
+    connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, eventLock, id = photo.id, siblings] {
         const auto result = watcher->result();
         watcher->deleteLater();
         bool saveSource = false;
+        if (result.error.isEmpty()) {
+            for (const auto &sibling : siblings) {
+                const int row = m_library.rowForKey(sibling);
+                if (!m_library.contains(row))
+                    continue;
+                auto &other = m_library.photo(row);
+                m_thumbnails.remove(other.key());
+                other.missing = false;
+                other.changed = false;
+                other.source = result.source;
+            }
+        }
         if (result.error.isEmpty() && m_library.selected() >= 0 && m_library.selectedPhoto().id == id) {
             auto &selected = m_library.selectedPhoto();
             m_thumbnails.remove(selected.key());
@@ -207,7 +224,7 @@ void OfflineOriginals::acceptChangedSource() {
             m_catalog.queueSave();
         }
     });
-    watcher->setFuture(QtConcurrent::run([catalog = m_catalog.path(), catalogLock = m_catalog.lock(), photo] {
+    watcher->setFuture(QtConcurrent::run([catalog = m_catalog.path(), catalogLock = m_catalog.lock(), photo, siblings] {
         Q_UNUSED(catalogLock);
         // Verify again: the file may have changed since the offline check.
         QFileInfo source(photo.path);
@@ -218,12 +235,16 @@ void OfflineOriginals::acceptChangedSource() {
         const auto fingerprint = fingerprintFile(source, [] { return false; });
         if (fingerprint.digest.isEmpty() || !sameFileVersion(source, QFileInfo(photo.path)))
             return Accepted{tr("The replacement could not be read or changed during verification."), {}, {}, false};
-        saveVerifiedOriginal(catalog, photo.id, fingerprint, image);
-        if (readOfflinePreview(catalog, photo.id).fingerprint != fingerprint.digest)
-            return Accepted{tr("The changed file could not be recorded. Try again."), {}, {}, false};
+        for (const auto &id : QStringList{photo.id} + siblings) {
+            saveVerifiedOriginal(catalog, id, fingerprint, image);
+            if (readOfflinePreview(catalog, id).fingerprint != fingerprint.digest)
+                return Accepted{tr("The changed file could not be recorded. Try again."), {}, {}, false};
+        }
         // A new fingerprint means new bytes: read the source metadata again, even after a failed read.
         const auto metadata = readSourceRecord(photo.path);
-        const bool saved = saveSourceMetadata(catalog, photo.id, metadata).isEmpty();
+        bool saved = true;
+        for (const auto &id : QStringList{photo.id} + siblings)
+            saved &= saveSourceMetadata(catalog, id, metadata).isEmpty();
         return Accepted{{}, resizedPreview(image, previewBounds), metadata, saved};
     }));
 }
@@ -270,11 +291,17 @@ void OfflineOriginals::relinkOriginal(const QUrl &url) {
         const auto result = watcher->result();
         watcher->deleteLater();
         if (result.error.isEmpty()) {
-            auto &photo = m_library.selectedPhoto();
-            m_thumbnails.remove(photo.key());
-            photo.path = target;
-            photo.missing = false;
-            photo.changed = false;
+            // The catalog moved every photo of the file; so does the library.
+            const QString previous = m_library.selectedPhoto().path;
+            for (int row = 0; row < m_library.count(); ++row) {
+                auto &photo = m_library.photo(row);
+                if (photo.path != previous)
+                    continue;
+                m_thumbnails.remove(photo.key());
+                photo.path = target;
+                photo.missing = false;
+                photo.changed = false;
+            }
             m_originalPreview = result.preview;
             emit relinked();
             watchSelectedSource();

@@ -104,7 +104,7 @@ SourceMetadataRecord readSourceRecord(const QString &path) {
 }
 
 QString MetadataController::photoKey(const PhotoLibrary::Photo &photo) {
-    return photo.id.isEmpty() ? photo.path : photo.id;
+    return photo.key();
 }
 
 MetadataController::MetadataController(PhotoLibrary &library, CatalogSession &catalog)
@@ -382,6 +382,9 @@ QString MetadataController::write(const QString &photoKey, bool overwrite) {
     if (m_writing)
         return QStringLiteral("busy");
     const auto &photo = m_library.photo(row);
+    // A sidecar belongs to the file, which a virtual copy shares with its original (issue #16).
+    if (!photo.copyOf.isEmpty())
+        return QStringLiteral("virtualCopy");
     // An offline original's folder may be an empty mount point; nothing is written there.
     if (photo.missing || !QFileInfo(photo.path).isFile())
         return QStringLiteral("offline");
@@ -473,6 +476,8 @@ QString MetadataController::loadSidecar(const QString &photoKey) {
     if (m_writing)
         return QStringLiteral("busy");
     auto &photo = m_library.photo(row);
+    if (!photo.copyOf.isEmpty())
+        return QStringLiteral("virtualCopy");
     SidecarFinder finder;
     const SidecarImport found =
         finder.read(photo.path, photo.source ? photo.source->capturedAt : QString(), true);
