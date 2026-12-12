@@ -218,15 +218,16 @@ Follow-ups from review (the shared preview bound, the shared catalog enqueue, `P
 
 - Maintainer decisions, December 12, 2026 ([plan](https://github.com/Jertoc/photolab/issues/14#issuecomment-7651500397)): three slices, mixer and Vibrance, then sampled colors and a black-and-white mix, then grading; a sampled color adds its own narrow range (up to 4), with its own width and Hue, Saturation, and Luminance; grading uses sliders per zone with Blending and Balance, not wheels.
 - [PR #151](https://github.com/Jertoc/photolab/pull/151), slice 1, merged at `c493719`.
-  - **Review 1** (`03a8662`) found a seam in Vibrance's skin protection at 0°/360° and a possible out-of-bounds read when a hue rounds to 360. Both were fixed with a test.
+  - **Review 1** (`03a8662`) found a seam in Vibrance's skin protection at 0°/360° and a possible out-of-bounds read when a hue rounds to 360. Both were fixed; a new test covers the seam.
   - **Review 2** found `ba62d22` Ready on base `15f7744`.
-  - `bin/test` passes 9/9, CI passed, and the 80-output harness is byte-identical. The reviewer also compared base and head exports byte for byte.
+  - `bin/test` passes 9/9 and CI passed. The author's 80-file export harness is byte-identical to the base, and review 2 also compared base and head exports byte for byte.
   - The mixer adds about 0.7 s to a 24 MP export.
 - **Slice 1 follow-ups** (Low, non-blocking from review 2):
   - add a unit test for byte identity (only the harness covers it);
   - the −100 half of the Vibrance seam test checks nothing;
   - the QML hard-codes the 8 ranges;
-  - the Hue gamut fit is skipped when luma is at or past 0 or 1.
+  - the Hue gamut fit is skipped when luma is at or past 0 or 1;
+  - the architecture wording on how skin protection fades could be clearer.
 - **Still to check by hand:** the Color tab on real photos on the desktop, in English and Arabic (right to left), and the slider feel on a large photo.
 
 ## Unfinished work and known issues
