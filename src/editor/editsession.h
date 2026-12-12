@@ -37,6 +37,8 @@ public:
     // The control a drag is moving, or -1.
     int activeControl() const { return m_activeControl; }
     QVariantList values() const;
+    // The point curves (issue #13): RGB, Red, Green, Blue, each a list of [x, y] in 0..255.
+    QVariantList curves() const;
     QSize dimensions() const;
     QRectF cropRect() const;
     bool canUndo() const;
@@ -66,6 +68,12 @@ public:
     void refresh(bool rebuildBase = true);
 
     void adjust(int control, int value);
+    // Sets one curve's points, a list of [x, y] (or {x, y}) in 0..255 with x increasing; an empty
+    // list is the identity. Consecutive calls for one curve are one gesture, like a slider drag,
+    // until finishAdjustment. False, changing nothing, for an invalid curve or no editable photo.
+    bool setCurve(int curve, const QVariantList &points);
+    // The curve at count evenly spaced inputs from 0 to 1, as develop applies it, for drawing.
+    QVariantList curveSamples(int curve, int count) const;
     void finishAdjustment();
     // Sets Temperature and Tint, as one undo step, so the point at (x, y), as fractions of the shown
     // photo (rotated and cropped), becomes neutral, judged from the original before any adjustment

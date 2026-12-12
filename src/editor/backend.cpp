@@ -548,6 +548,14 @@ void Backend::finishAdjustment() {
     m_edit.finishAdjustment();
 }
 
+bool Backend::setCurve(int curve, const QVariantList &points) {
+    return m_edit.setCurve(curve, points);
+}
+
+QVariantList Backend::curveSamples(int curve, int count) const {
+    return m_edit.curveSamples(curve, count);
+}
+
 int Backend::sampleWhiteBalance(double x, double y) {
     return int(m_edit.sampleWhiteBalance(x, y));
 }

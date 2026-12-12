@@ -1,5 +1,6 @@
 #include "develop.h"
 
+#include "curves.h"
 #include "pixels.h"
 
 #include <QColor>
@@ -62,6 +63,18 @@ std::array<double, 3> workingGains(const QImage &image, int temperature, int tin
     return result;
 }
 
+// A curve sampled finely enough that linear interpolation between samples is within a
+// hundred-thousandth of the curve, so 8- and 16-bit tables agree.
+struct SampledCurve {
+    std::vector<double> table;
+    explicit SampledCurve(const std::vector<QPoint> &points) : table(curveTable(points, 4097)) {}
+    double operator()(double x) const {
+        const double at = std::clamp(x, 0.0, 1.0) * double(table.size() - 1);
+        const std::size_t i = std::min(std::size_t(at), table.size() - 2);
+        return table[i] + (table[i + 1] - table[i]) * (at - double(i));
+    }
+};
+
 template <typename P>
 void developPixels(QImage &image, const Adjustments &edits) {
     const auto &v = edits.values;
@@ -80,7 +93,14 @@ void developPixels(QImage &image, const Adjustments &edits) {
     // One table per channel, since white balance scales each differently; with every new control at
     // 0 each holds exactly what the single table did.
     std::array<std::vector<float>, 3> tone;
+    // Point curves (issue #13) after the endpoints, in display values clamped to 0..1: each channel's
+    // own curve of the RGB curve. With every curve the identity the tables are as before.
+    const bool rgbCurve = !curveIsIdentity(edits.curves[Adjustments::RgbCurve]);
+    const SampledCurve master(rgbCurve ? edits.curves[Adjustments::RgbCurve] : std::vector<QPoint>{});
     for (int c = 0; c < 3; ++c) {
+        const auto &own = edits.curves[Adjustments::RedCurve + c];
+        const bool channelCurve = !curveIsIdentity(own);
+        const SampledCurve curve(channelCurve ? own : std::vector<QPoint>{});
         tone[c].resize(P::max + 1);
         for (int i = 0; i <= P::max; ++i) {
             const double x = i / double(P::max);
@@ -88,7 +108,17 @@ void developPixels(QImage &image, const Adjustments &edits) {
             const double srgb = lit <= 0.0031308 ? lit * 12.92 : 1.055 * std::pow(lit, 1 / 2.4) - 0.055;
             const double toned = (srgb - 0.5) * contrast + 0.5;
             const double v = std::clamp(toned, 0.0, 1.0);
-            tone[c][i] = endpoints ? toned + blacks * (1 - v) * (1 - v) + whites * v * v : toned;
+            const double ended = endpoints ? toned + blacks * (1 - v) * (1 - v) + whites * v * v : toned;
+            if (!rgbCurve && !channelCurve) {
+                tone[c][i] = ended;
+                continue;
+            }
+            double curved = std::clamp(ended, 0.0, 1.0);
+            if (rgbCurve)
+                curved = master(curved);
+            if (channelCurve)
+                curved = curve(curved);
+            tone[c][i] = curved;
         }
     }
     auto channel = [](double value) { return qRound(std::clamp(value, 0.0, 1.0) * P::max); };

@@ -126,6 +126,11 @@ private slots:
         QCOMPARE(run({"--contrast", "101"}), 1);
         QCOMPARE(run({"--grain", "-1"}), 1);
         QCOMPARE(run({"--sharpness", "1"}), 1);
+        // Point curves (issue #13).
+        QCOMPARE(run({"--curve-rgb", "0:0,64:50,192:210,255:255", "--curve-blue", "0:20,255:235"}), 0);
+        for (const char *bad : {"0:0", "0:0,300:5", "64:0,32:9", "a:b,255:255", "0:0;255:255"})
+            QCOMPARE(run({"--curve-red", bad}), 1);
+        QCOMPARE(run({"--curve-luma", "0:0,255:255"}), 1);
     }
 
     // Issue #12: --profile display-p3 reads and develops a Display P3 original in Display P3, keeping its red.

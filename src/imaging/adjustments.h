@@ -4,6 +4,7 @@
 #include <QtGlobal>
 #include <array>
 #include <cstddef>
+#include <vector>
 
 struct Adjustments {
     // The pixel code indexes values by this enum. Its order must match `adjustmentTable` below.
@@ -14,11 +15,15 @@ struct Adjustments {
     static int minimum(Control control);
     static int maximum(Control control);
     std::array<int, Count> values{};
+    // Point curves (issue #13), in display values 0..255: RGB, then Red, Green, and Blue. An empty
+    // list is the identity. See curves.h.
+    enum Curve { RgbCurve, RedCurve, GreenCurve, BlueCurve, CurveCount };
+    std::array<std::vector<QPoint>, CurveCount> curves;
     int rotation = 0;
     QRect crop;  // Full-resolution pixels after rotation. An empty rectangle means the full photo.
 
     bool operator==(const Adjustments &other) const {
-        return values == other.values && rotation == other.rotation && crop == other.crop;
+        return values == other.values && curves == other.curves && rotation == other.rotation && crop == other.crop;
     }
 };
 
