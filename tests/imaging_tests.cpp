@@ -761,6 +761,16 @@ private slots:
         QVERIFY2(gain(sky, 100) > gain(skin, 100) + 0.2, qPrintable(QString("%1 %2").arg(gain(sky, 100)).arg(gain(skin, 100))));
         QVERIFY(gain(muted, -100) < 0.6 && gain(red, -100) > gain(muted, -100));
         QCOMPARE(developed(gray, with({{Adjustments::Vibrance, 100}})), gray);
+        // Skin protection fades around the hue circle: no seam between reds either side of 0 degrees.
+        for (const int vibrance : {100, -100}) {
+            const auto scaled = [&](double degrees) {
+                QImage patch(1, 1, QImage::Format_RGBA64);
+                patch.setPixelColor(0, 0, QColor::fromHsvF(degrees / 360, 0.3f, 0.8f));
+                const QColor out = developPhoto(patch, with({{Adjustments::Vibrance, vibrance}}), true).pixelColor(0, 0);
+                return out.hsvSaturationF();
+            };
+            QVERIFY2(qAbs(scaled(359.5) - scaled(0.5)) < 0.005, qPrintable(QString("%1 %2").arg(scaled(359.5)).arg(scaled(0.5))));
+        }
 
         // At 16 bits the mixer gives what it does at 8, within rounding.
         QImage strip(int(sweep.size()), 1, QImage::Format_RGB32);
