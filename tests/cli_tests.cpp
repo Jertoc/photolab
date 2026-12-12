@@ -226,6 +226,13 @@ private slots:
         QVERIFY(qRed(darker.pixel(35, 5)) < qRed(mono.pixel(35, 5)) - 5);
         QCOMPARE(darker.pixel(5, 5), mono.pixel(5, 5));
         QVERIFY(run({"--monochrome", "2"}).isNull());
+        // Color grading: blue shadows on the dark red swatch; out-of-range values refused.
+        const QImage graded = run({"--shadow-hue", "220", "--shadow-saturation", "100", "--grading-balance", "-20"});
+        QVERIFY(!graded.isNull());
+        QVERIFY(qBlue(graded.pixel(5, 5)) > 40 + 10);
+        for (const QStringList &bad : {QStringList{"--shadow-hue", "360"}, QStringList{"--midtone-saturation", "-1"},
+                                       QStringList{"--highlight-luminance", "101"}, QStringList{"--grading-blending", "-101"}})
+            QVERIFY2(run(bad).isNull(), qPrintable(bad.join(' ')));
     }
 
     // Issue #12: --profile display-p3 reads and develops a Display P3 original in Display P3, keeping its red.
@@ -617,6 +624,12 @@ private slots:
         QVERIFY(out.xmp.contains("photolab:contrast=\"20\""));
         // Curves too, and only those that bend.
         QVERIFY(out.xmp.contains("photolab:curveBlue=\"0:0,128:150,255:255\""));
+        // Sampled colors (issue #14) too, as the command line gives them.
+        const QString sampledDng = dir.filePath("sampled.dng");
+        QCOMPARE(run(input, sampledDng, {"--sampled-color", "29,79,84,10,0,-100,0", "--sampled-color", "355,70,80,20,5,0,-5"}).first, 0);
+        const DngRead sampledOut = readDng(sampledDng);
+        QVERIFY(sampledOut.ok && sampledOut.xmp.contains("photolab:sampledColors=\"29,79,84,10,0,-100,0;355,70,80,20,5,0,-5\""));
+        QVERIFY(!out.xmp.contains("sampledColors"));
         // Auto tone's values are recorded too, the given ones as given.
         const QString toned = dir.filePath("toned.dng");
         QCOMPARE(run(input, toned, {"--auto-tone", "--shadows", "7"}).first, 0);

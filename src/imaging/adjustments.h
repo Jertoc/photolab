@@ -16,6 +16,9 @@ struct Adjustments {
         RedLuminance, OrangeLuminance, YellowLuminance, GreenLuminance, AquaLuminance, BlueLuminance, PurpleLuminance, MagentaLuminance,
         // Black and white (issue #14): each range's gray level, then whether the photo is monochrome.
         RedGray, OrangeGray, YellowGray, GreenGray, AquaGray, BlueGray, PurpleGray, MagentaGray, Monochrome,
+        // Color grading (issue #14): each zone's hue, saturation, and luminance, then how the zones blend.
+        ShadowHue, ShadowSaturation, ShadowLuminance, MidtoneHue, MidtoneSaturation, MidtoneLuminance,
+        HighlightHue, HighlightSaturation, HighlightLuminance, GradingBlending, GradingBalance,
         Texture, Clarity, Dehaze, Vignette, Grain, Glow, Count
     };
     // The color mixer's ranges and properties, in enum order: control = first + property * ranges + range.
@@ -23,6 +26,12 @@ struct Adjustments {
     enum MixerProperty { MixerHue, MixerSaturation, MixerLuminance, MixerGray, MixerProperties };
     static constexpr Control mixerControl(MixerProperty property, int range) {
         return Control(RedHue + property * MixerRanges + range);
+    }
+    // Color grading's zones, in enum order: control = ShadowHue + zone * 3 + property (0 hue,
+    // 1 saturation, 2 luminance).
+    enum GradingZone { ShadowZone, MidtoneZone, HighlightZone, GradingZones };
+    static constexpr Control gradingControl(GradingZone zone, int property) {
+        return Control(ShadowHue + zone * 3 + property);
     }
     static int minimum(Control control);
     static int maximum(Control control);
@@ -181,6 +190,28 @@ inline constexpr std::array<AdjustmentDescriptor, Adjustments::Count> adjustment
      AdjustmentGroup::Color},
     {Adjustments::Monochrome, "monochrome", "--monochrome", QT_TR_NOOP("Black and white"), 0, 1, 1, "0|1",
      AdjustmentGroup::Color},
+    {Adjustments::ShadowHue, "shadowHue", "--shadow-hue", QT_TR_NOOP("Shadows hue"), 0, 359, 1, "DEGREES",
+     AdjustmentGroup::Color},
+    {Adjustments::ShadowSaturation, "shadowSaturation", "--shadow-saturation", QT_TR_NOOP("Shadows saturation"), 0, 100, 1,
+     "N", AdjustmentGroup::Color},
+    {Adjustments::ShadowLuminance, "shadowLuminance", "--shadow-luminance", QT_TR_NOOP("Shadows luminance"), -100, 100, 1,
+     "N", AdjustmentGroup::Color},
+    {Adjustments::MidtoneHue, "midtoneHue", "--midtone-hue", QT_TR_NOOP("Midtones hue"), 0, 359, 1, "DEGREES",
+     AdjustmentGroup::Color},
+    {Adjustments::MidtoneSaturation, "midtoneSaturation", "--midtone-saturation", QT_TR_NOOP("Midtones saturation"), 0, 100, 1,
+     "N", AdjustmentGroup::Color},
+    {Adjustments::MidtoneLuminance, "midtoneLuminance", "--midtone-luminance", QT_TR_NOOP("Midtones luminance"), -100, 100, 1,
+     "N", AdjustmentGroup::Color},
+    {Adjustments::HighlightHue, "highlightHue", "--highlight-hue", QT_TR_NOOP("Highlights hue"), 0, 359, 1, "DEGREES",
+     AdjustmentGroup::Color},
+    {Adjustments::HighlightSaturation, "highlightSaturation", "--highlight-saturation", QT_TR_NOOP("Highlights saturation"), 0, 100, 1,
+     "N", AdjustmentGroup::Color},
+    {Adjustments::HighlightLuminance, "highlightLuminance", "--highlight-luminance", QT_TR_NOOP("Highlights luminance"), -100, 100, 1,
+     "N", AdjustmentGroup::Color},
+    {Adjustments::GradingBlending, "gradingBlending", "--grading-blending", QT_TR_NOOP("Blending"), -100, 100, 1, "N",
+     AdjustmentGroup::Color},
+    {Adjustments::GradingBalance, "gradingBalance", "--grading-balance", QT_TR_NOOP("Balance"), -100, 100, 1, "N",
+     AdjustmentGroup::Color},
     {Adjustments::Texture, "texture", "--texture", QT_TR_NOOP("Texture"), -100, 100, 1, "N", AdjustmentGroup::Effects},
     {Adjustments::Clarity, "clarity", "--clarity", QT_TR_NOOP("Clarity"), -100, 100, 1, "N", AdjustmentGroup::Effects},
     {Adjustments::Dehaze, "dehaze", "--dehaze", QT_TR_NOOP("Dehaze"), -100, 100, 1, "N", AdjustmentGroup::Effects},
@@ -217,6 +248,8 @@ constexpr bool tableMatchesEnum() {
 static_assert(Adjustments::mixerControl(Adjustments::MixerGray, Adjustments::MixerRanges - 1) ==
                   Adjustments::MagentaGray,
               "The mixer controls run property by property, range by range");
+static_assert(Adjustments::gradingControl(Adjustments::HighlightZone, 2) == Adjustments::HighlightLuminance,
+              "The grading controls run zone by zone");
 static_assert(Adjustments::Monochrome == Adjustments::MagentaGray + 1, "The editor finds the gray levels before Black and white");
 static_assert(adjustment_detail::tableMatchesEnum(),
               "adjustmentTable rows must follow Adjustments::Control, with valid ranges, develop, color, then effects");

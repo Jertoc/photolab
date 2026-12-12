@@ -328,6 +328,11 @@ private slots:
         sampled.edits.sampledColors = {{29, 79, 84, 10, 0, -100, 0}, {355, 70, 80, 60, 100, 0, -40}};
         sampled.edits.values[Adjustments::Monochrome] = 1;
         sampled.edits.values[Adjustments::BlueGray] = -70;
+        // And a grade (issue #14, third slice): controls like the others.
+        sampled.edits.values[Adjustments::ShadowHue] = 359;
+        sampled.edits.values[Adjustments::ShadowSaturation] = 45;
+        sampled.edits.values[Adjustments::HighlightLuminance] = -20;
+        sampled.edits.values[Adjustments::GradingBalance] = 30;
         const CatalogPhoto plain{"plain", dir.filePath("plain.png"), QSize(40, 24), {}, dir.path()};
         QVERIFY(loadCatalog(catalog).error.isEmpty());
         QVERIFY(saveCatalog(catalog, {sampled, plain}, "sampled").isEmpty());
@@ -342,6 +347,7 @@ private slots:
                                  "\"saturationShift\":-100,\"value\":84,\"width\":10}"),
                  qPrintable(recipe));
         QVERIFY(recipe.contains("\"monochrome\":1") && recipe.contains("\"blueGray\":-70"));
+        QVERIFY(recipe.contains("\"shadowHue\":359") && recipe.contains("\"gradingBalance\":30"));
         QVERIFY(!sqlValue(catalog, "SELECT recipe FROM photos WHERE id = 'plain'").toString().contains("sampledColors"));
         const QString good = "{\"hue\":29,\"saturation\":79,\"value\":84,\"width\":10,\"hueShift\":0,"
                              "\"saturationShift\":0,\"luminanceShift\":0}";
@@ -364,6 +370,8 @@ private slots:
             QCOMPARE(int(loaded.photos[1].edits.sampledColors.size()), 1);
         }
         QVERIFY(runSql(catalog, {"UPDATE photos SET recipe = '{\"rotation\":0,\"monochrome\":2}' WHERE id = 'plain'"}).isEmpty());
+        QCOMPARE(loadCatalog(catalog).error, QString("The catalog contains an invalid photo record."));
+        QVERIFY(runSql(catalog, {"UPDATE photos SET recipe = '{\"rotation\":0,\"shadowHue\":360}' WHERE id = 'plain'"}).isEmpty());
         QCOMPARE(loadCatalog(catalog).error, QString("The catalog contains an invalid photo record."));
     }
 

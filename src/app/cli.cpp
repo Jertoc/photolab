@@ -82,8 +82,9 @@ applied, the metadata flags apply as for other formats, and it takes no
 --long-edge, --sharpen, --watermark, --profile, or --bit-depth 16. Export
 refuses an existing OUTPUT unless --overwrite is given, and never replaces
 INPUT.
-Exposure is -3 to 3 EV, other adjustments are -100 to 100 (grain and glow are 0
-to 100, and --monochrome is 0 or 1).
+Exposure is -3 to 3 EV, other adjustments are -100 to 100 (grain, glow, and the
+grading saturations are 0 to 100, the grading hues 0 to 359, and --monochrome is
+0 or 1).
 --auto-tone sets exposure, highlights, shadows, whites, and blacks for a fuller
 range, as the desktop's Auto tone does; those flags given keep their values and
 the rest is found around them.
@@ -101,6 +102,11 @@ range fades out (5 to 60), and the hue, saturation, and luminance shifts as
 above. Colors far from its saturation or value are left alone.
 --monochrome 1 makes the photo black and white; --red-gray through
 --magenta-gray make each range's colors lighter or darker in it.
+Color grading tints and lifts the shadows, midtones, and highlights, by
+brightness, last of all: --shadow-hue, --shadow-saturation, and
+--shadow-luminance, and the same for midtone and highlight. --grading-balance
+gives the highlights (positive) or shadows more of the range, and
+--grading-blending widens (positive) or narrows the overlap between zones.
 Rotation is 0, 90, 180, or 270 degrees.
 Crop uses zero-based pixel coordinates after rotation.
 Check reports the photo's capture metadata; it includes the GPS location only
