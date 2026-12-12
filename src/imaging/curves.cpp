@@ -20,8 +20,7 @@ bool curveIsValid(const std::vector<QPoint> &points) {
 }
 
 bool curveIsIdentity(const std::vector<QPoint> &points) {
-    return std::all_of(points.begin(), points.end(), [](QPoint p) { return p.x() == p.y(); }) &&
-           (points.empty() || (points.front() == QPoint(0, 0) && points.back() == QPoint(255, 255)));
+    return Adjustments::straight(points);
 }
 
 std::vector<QPoint> normalizedCurve(const std::vector<QPoint> &points) {

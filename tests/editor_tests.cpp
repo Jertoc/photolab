@@ -1362,18 +1362,32 @@ private slots:
             QVERIFY(!backend.setCurve(0, {point(0, 0), QVariant(QVariantList{QString("100"), 200}), point(255, 255)}));
             QVERIFY(!backend.setCurve(0, {point(0, 0), QVariant(QVariantList{-0.6, 200}), point(255, 255)}));
             QVERIFY(!backend.canUndo());
-            // A straight curve isn't an edit: no undo step, nothing to save, and it reads back empty,
-            // even after a drag that passed through a bend.
+            // A straight curve isn't an edit: no undo step and nothing to save, but the points placed
+            // on the line stay, to be pulled later. A drag that bends and straightens it again folds
+            // back, its points kept.
             QVERIFY(backend.setCurve(0, {point(0, 0), point(255, 255)}));
             backend.finishAdjustment();
             QVERIFY(!backend.canUndo() && !backend.dirty());
-            QVERIFY(curve(backend, 0).isEmpty());
-            QVERIFY(backend.setCurve(0, {point(0, 0), point(128, 128), point(255, 255)}));
-            QVERIFY(backend.setCurve(0, {point(0, 0), point(128, 180), point(255, 255)}));
             QVERIFY(backend.setCurve(0, {point(0, 0), point(128, 128), point(255, 255)}));
             backend.finishAdjustment();
             QVERIFY(!backend.canUndo() && !backend.dirty());
-            QVERIFY(curve(backend, 0).isEmpty());
+            QCOMPARE(curve(backend, 0), (QList<QPoint>{{0, 0}, {128, 128}, {255, 255}}));
+            QVERIFY(backend.setCurve(0, {point(0, 0), point(128, 180), point(255, 255)}));
+            QVERIFY(backend.canUndo() && backend.dirty());
+            QVERIFY(backend.setCurve(0, {point(0, 0), point(64, 64), point(255, 255)}));
+            backend.finishAdjustment();
+            QVERIFY(!backend.canUndo() && !backend.dirty());
+            QCOMPARE(curve(backend, 0), (QList<QPoint>{{0, 0}, {64, 64}, {255, 255}}));
+            // A point on the line after a real edit: undo takes back that edit, not a curve step that
+            // changed nothing.
+            backend.adjust(Adjustments::Exposure, 20);
+            backend.finishAdjustment();
+            QVERIFY(backend.setCurve(0, {point(0, 0), point(64, 64), point(128, 128), point(255, 255)}));
+            backend.undo();
+            QCOMPARE(backend.values()[Adjustments::Exposure].toInt(), 0);
+            QVERIFY(!backend.canUndo());
+            QVERIFY(backend.setCurve(0, {}));
+            backend.finishAdjustment();
             // The map form QML may send works too.
             QVERIFY(backend.setCurve(0, {QVariantMap{{"x", 0}, {"y", 0}}, QVariantMap{{"x", 255}, {"y", 250}}}));
             backend.finishAdjustment();

@@ -338,17 +338,25 @@ bool EditSession::setCurve(int curve, const QVariantList &points) {
     auto edits = photo.edits();
     if (edits.curves[curve] == parsed)
         return true;
-    // Curves are gestures after the sliders' controls.
+    // Curves are gestures after the sliders' controls. Points that keep the curve straight change
+    // nothing, so they go into the current step in place: they stay on the graph to be pulled, without
+    // an undo step that does nothing. The first change that bends it pushes the gesture's step.
     const int control = Adjustments::Count + curve;
-    if (m_activeControl != control)
+    if (m_activeControl != control) {
         finishAdjustment();
+        m_activeControl = control;
+        m_curveStepPushed = false;
+        emit activeControlChanged();
+    }
     edits.curves[curve] = parsed;
-    if (m_activeControl == control) {
+    if (m_curveStepPushed) {
         photo.history[photo.step] = edits;
         refresh(true);
+    } else if (edits == photo.edits()) {
+        photo.history[photo.step] = edits;
+        refresh(false);
     } else {
-        m_activeControl = control;
-        emit activeControlChanged();
+        m_curveStepPushed = true;
         push(edits, true);
     }
     return true;
@@ -415,23 +423,18 @@ EditSession::NeutralPick EditSession::sampleWhiteBalance(double x, double y) {
 void EditSession::finishAdjustment() {
     if (m_activeControl < 0)
         return;
-    // A curve gesture may pass through straight curves; at its end a straight curve is stored as the
-    // empty identity, so it isn't an edit, and a gesture that changed nothing leaves no undo step.
-    if (m_activeControl >= Adjustments::Count && m_library.selected() >= 0) {
+    // A curve gesture that bent the curve and then straightened it again changed nothing: its step
+    // folds into the one before, keeping the points where they were left.
+    if (m_activeControl >= Adjustments::Count && m_curveStepPushed && m_library.selected() >= 0) {
         auto &photo = m_library.selectedPhoto();
-        auto &curve = photo.history[photo.step].curves[m_activeControl - Adjustments::Count];
-        const bool straightened = !curve.empty() && curveIsIdentity(curve);
-        if (straightened)
-            curve.clear();
-        const bool unchanged = photo.step > 0 && photo.history[photo.step] == photo.history[photo.step - 1];
-        if (unchanged) {
+        if (photo.step > 0 && photo.history[photo.step] == photo.history[photo.step - 1]) {
+            photo.history[photo.step - 1] = photo.history[photo.step];
             photo.history.resize(photo.step);
             --photo.step;
-        }
-        // The render is the same either way; the curves and undo state aren't.
-        if (straightened || unchanged)
             refresh(false);
+        }
     }
+    m_curveStepPushed = false;
     m_activeControl = -1;
     queueCurrentEdit();
     emit activeControlChanged();
