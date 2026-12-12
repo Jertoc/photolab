@@ -8,6 +8,7 @@
         <file alias="AppDialog.qml">ui/AppDialog.qml</file>
         <file alias="EditorToolbar.qml">ui/EditorToolbar.qml</file>
         <file alias="PhotoView.qml">ui/PhotoView.qml</file>
+        <file alias="PaneLabel.qml">ui/PaneLabel.qml</file>
         <file alias="SourceBanner.qml">ui/SourceBanner.qml</file>
         <file alias="AdjustmentPanel.qml">ui/AdjustmentPanel.qml</file>
         <file alias="CurveEditor.qml">ui/CurveEditor.qml</file>

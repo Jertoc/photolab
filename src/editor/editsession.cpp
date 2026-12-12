@@ -27,6 +27,7 @@
 #include "offlinepreview.h"
 #include "originalcheck.h"
 #include "photolibrary.h"
+#include "storedpreview.h"
 
 EditSession::EditSession(PhotoLibrary &library, CatalogSession &catalog, const OfflineOriginals &originals)
     : m_library(library), m_catalog(catalog), m_originals(originals) {}
@@ -202,14 +203,7 @@ void EditSession::loadCompare() {
     if (m_compareWorkerActive || m_compareKeys.isEmpty())
         return;
 
-    struct Source {
-        QString path;
-        QString id;
-        QSize size;
-        Adjustments edits;
-        bool oriented = false;
-    };
-    QList<Source> photos;
+    QList<StoredPreviewSource> photos;
     for (const auto &key : std::as_const(m_compareKeys)) {
         const int row = m_library.rowForKey(key);
         if (row < 0) {
@@ -236,19 +230,8 @@ void EditSession::loadCompare() {
     });
     watcher->setFuture(QtConcurrent::run([photos, catalog = m_catalog.path()] {
         QList<QImage> previews;
-        for (const auto &photo : photos) {
-            QFileInfo source(photo.path);
-            source.stat();
-            const auto cached = readOfflinePreview(catalog, photo.id);
-            const QImage image = readPhoto(photo.path, photo.oriented);
-            const bool matches = sourceMatches(catalog, photo.id, cached, source);
-            const QImage preview = image.size() == photo.size && matches &&
-                sameFileVersion(source, QFileInfo(photo.path))
-                ? resizedPreview(image, previewBounds) : cached.image;
-            const auto developed = developBasePhoto(preview, photo.edits);
-            previews.append(applyEffects(cropPhoto(developed, photo.edits.crop,
-                                                   rotatedSize(photo.size, photo.edits.rotation)), photo.edits));
-        }
+        for (const auto &photo : photos)
+            previews.append(renderStoredPreview(catalog, photo));
         return previews;
     }));
 }
