@@ -2766,6 +2766,11 @@ private slots:
             QCOMPARE(backend.libraryModel()->data(backend.libraryModel()->index(3, 0), PhotoListModel::NameRole).toString(),
                      QString("photo.png · Copy 3"));
             QCOMPARE(backend.createVirtualCopies({"unknown"}), 0);
+            // The library model shows a copy's culling at once, for the stars and the filter.
+            const auto *model = backend.photoModel();
+            QCOMPARE(model->data(model->index(2, 0), PhotoListModel::RatingRole).toInt(), 0);
+            QCOMPARE(model->data(model->index(3, 0), PhotoListModel::RatingRole).toInt(), 4);
+            QCOMPARE(model->data(model->index(3, 0), PhotoListModel::FlagRole).toInt(), 1);
             QTRY_VERIFY(!backend.catalogSaving());
             QVERIFY2(backend.catalogSaveError().isEmpty(), qPrintable(backend.catalogSaveError()));
         }
@@ -2799,6 +2804,23 @@ private slots:
             // Removing a copy: it leaves its album and a stack it made with the original, which,
             // left with one photo, goes; the original can't be removed this way.
             QVERIFY(!backend.removeVirtualCopy(originalKey));
+            // A backup holds the copies; restoring it brings back one removed since.
+            QTRY_VERIFY(!backend.catalogSaving());
+            backend.createCatalogBackup(QUrl::fromLocalFile(dir.filePath("backup.sqlite3")));
+            QTRY_VERIFY(QFileInfo::exists(dir.filePath("backup.sqlite3")) && backend.canBackupCatalog());
+            QVERIFY(backend.catalogTransferError().isEmpty());
+            QVERIFY(backend.removeVirtualCopy(QString()) == false);
+            backend.select(1);
+            QTRY_VERIFY(backend.sourceReady());
+            QVERIFY(backend.removeVirtualCopy(copyKey));
+            QTRY_VERIFY(backend.sourceReady() && !backend.catalogSaving());
+            QCOMPARE(backend.photos().size(), 3);
+            backend.restoreCatalogBackup(QUrl::fromLocalFile(dir.filePath("backup.sqlite3")));
+            QTRY_VERIFY(backend.photos().size() == 4 && backend.canBackupCatalog());
+            QVERIFY2(backend.catalogTransferError().isEmpty(), qPrintable(backend.catalogTransferError()));
+            QCOMPARE(backend.libraryModel()->sourceRowForKey(copyKey), 1);
+            backend.select(0);
+            QTRY_VERIFY(backend.sourceReady());
             thirdKey = backend.libraryModel()->keyAt(3);
             backend.createAlbum("Picks");
             const QString album = backend.albums().last().toMap().value("id").toString();

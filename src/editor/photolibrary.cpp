@@ -56,12 +56,19 @@ void PhotoLibrary::removeAt(int row) {
 void PhotoLibrary::append(QList<Photo> photos) {
     QList<PhotoListModel::Entry> entries;
     QList<QStringList> keywords;
+    QList<std::pair<int, Culling>> culled;
+    const int start = m_photos.size();
     for (const auto &photo : std::as_const(photos)) {
+        // A new row starts unculled in the model; a virtual copy brings its original's culling.
+        if (photo.culling.rating || photo.culling.flag || photo.culling.label)
+            culled.append({start + int(entries.size()), photo.culling});
         entries.append({photo.key(), photo.path, photo.versionName});
         keywords.append(photo.metadata.keywords);
     }
     m_photos.append(std::move(photos));
     m_model->append(entries, keywords);
+    for (const auto &[row, culling] : std::as_const(culled))
+        m_model->setCulling(row, culling);
 }
 
 void PhotoLibrary::rebuildModel() {

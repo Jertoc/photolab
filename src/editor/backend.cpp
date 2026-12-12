@@ -814,8 +814,9 @@ QString Backend::versionName() const {
 }
 
 bool Backend::canEditVersions() const {
+    // A sidecar write holds a generation, which removing a copy would advance under it.
     return m_catalog.writable() && !m_catalog.busy() && !m_catalog.transfer() && !m_batchExport.active() &&
-           !m_import.copyActive();
+           !m_import.copyActive() && !m_metadata.writing();
 }
 
 int Backend::addVirtualCopy(int row) {
@@ -912,6 +913,8 @@ bool Backend::removeVirtualCopy(const QString &key) {
     m_collections.forgetPhoto(photo.id);
     m_thumbnails.remove(photo.key());
     m_catalog.enqueue(record);
+    // An export picker still open holds a row number, which no longer names this photo.
+    m_edit.forgetExportSelection();
     m_library.removeAt(row);
     const int original = m_library.rowForKey(photo.copyOf);
     activatePhoto(m_library.contains(original) ? original : 0);
