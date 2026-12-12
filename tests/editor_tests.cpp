@@ -2968,6 +2968,141 @@ private slots:
         QTRY_VERIFY(!backend.catalogSaving());
     }
 
+    // Issue #16 slice 3: the pane beside the edit shows a fixed Before of the open photo, rendered as
+    // the main preview would render that state, or a reference photo pinned for the session.
+    void sidePaneShowsBeforeAndAReference() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QImage gray(40, 20, QImage::Format_RGB32);
+        gray.fill(QColor(120, 120, 120));
+        QImage teal(30, 30, QImage::Format_RGB32);
+        teal.fill(QColor(20, 140, 150));
+        const QString first = dir.filePath("first.png");
+        const QString second = dir.filePath("second.png");
+        QVERIFY(gray.save(first) && teal.save(second));
+        Backend backend;
+        backend.openCatalog(dir.filePath("catalog.sqlite3"), {QUrl::fromLocalFile(first), QUrl::fromLocalFile(second)});
+        QTRY_VERIFY(backend.sourceReady() && backend.photos().size() == 2);
+        backend.select(0);
+        QTRY_VERIFY(backend.sourceReady());
+        const QString firstKey = backend.libraryModel()->keyAt(0);
+        const QString secondKey = backend.libraryModel()->keyAt(1);
+        const QImage unedited = backend.preview();
+        // A side pane renders off the UI thread; wait for the one now asked for.
+        const auto sideImage = [&] {
+            [&] { QTRY_VERIFY(backend.sideShown() && backend.sideReady() && !backend.sideLoading()); }();
+            return backend.sidePreview();
+        };
+
+        // Nothing shows until asked, and the pane stays out of the backend's own signals.
+        QCOMPARE(backend.sideView(), 0);
+        QVERIFY(!backend.sideShown());
+        QVERIFY(!backend.setSideView(2)); // no reference pinned
+        QVERIFY(!backend.setBefore(1, 0)); // no snapshot
+
+        backend.adjust(Adjustments::Exposure, 100);
+        backend.finishAdjustment();
+        QCOMPARE(backend.saveSnapshot("Bright"), QString("saved"));
+        const QImage bright = backend.preview();
+        backend.adjust(Adjustments::Exposure, -60);
+        backend.finishAdjustment();
+        QVERIFY(backend.preview() != bright);
+
+        // Before defaults to unedited: the photo as the main preview shows it without edits.
+        QVERIFY(backend.toggleSideView(1));
+        QCOMPARE(backend.sideView(), 1);
+        QCOMPARE(sideImage(), unedited);
+        QCOMPARE(backend.sideLabel(), QString("Before: unedited"));
+        // A snapshot: pixel for pixel what restoring it shows.
+        QVERIFY(backend.setBefore(1, 0));
+        QCOMPARE(backend.sideLabel(), QString("Before: snapshot “Bright”"));
+        QCOMPARE(sideImage(), bright);
+        // Editing changes only the edit; Before stays as it was, without another render.
+        const int revision = backend.sideRevision();
+        backend.adjust(Adjustments::Contrast, 40);
+        backend.finishAdjustment();
+        QCOMPARE(backend.sideRevision(), revision);
+        QCOMPARE(backend.sidePreview(), bright);
+        // A history step, numbered from 1 for people.
+        QVERIFY(backend.setBefore(2, 1));
+        QCOMPARE(backend.sideLabel(), QString("Before: history step 2"));
+        QCOMPARE(sideImage(), bright);
+        QVERIFY(!backend.setBefore(2, 99));
+        // Choices made in quick succession: only the last one's result is kept.
+        QVERIFY(backend.setBefore(0));
+        QVERIFY(backend.setBefore(1, 0));
+        QCOMPARE(sideImage(), bright);
+        // A choice is for the open photo: another photo starts from unedited, even where the same
+        // step exists.
+        QVERIFY(backend.setBefore(2, 0));
+        QCOMPARE(backend.sideLabel(), QString("Before: history step 1"));
+        backend.select(1);
+        QTRY_VERIFY(backend.sourceReady());
+        QCOMPARE(backend.sideLabel(), QString("Before: unedited"));
+        backend.select(0);
+        QTRY_VERIFY(backend.sourceReady());
+        QCOMPARE(backend.sideLabel(), QString("Before: unedited"));
+
+        // Another version of the file: its own edits.
+        QVERIFY(backend.createVirtualCopy());
+        QTRY_VERIFY(backend.sourceReady());
+        const QString copyKey = backend.photoKey();
+        backend.adjust(Adjustments::Exposure, 0);
+        backend.adjust(Adjustments::Contrast, 0);
+        backend.finishAdjustment();
+        const QImage copyPreview = backend.preview();
+        QCOMPARE(copyPreview, unedited);
+        // A different open photo starts Before from unedited again.
+        QCOMPARE(backend.sideLabel(), QString("Before: unedited"));
+        QVERIFY(backend.setBefore(3, firstKey));
+        QCOMPARE(backend.sideLabel(), QString("Before: the original version"));
+        QCOMPARE(backend.versions().size(), 1);
+        backend.select(0);
+        QTRY_VERIFY(backend.sourceReady());
+        const QImage firstEdit = backend.preview();
+        QVERIFY(!backend.setBefore(3, secondKey)); // another file
+        QVERIFY(backend.setBefore(3, copyKey));
+        QCOMPARE(backend.sideLabel(), QString("Before: version “Copy 1”"));
+        QCOMPARE(sideImage(), copyPreview);
+
+        // Pinning a reference: the open photo itself shows nothing beside it.
+        QVERIFY(backend.pinReference());
+        QCOMPARE(backend.referenceKey(), firstKey);
+        QVERIFY(backend.toggleSideView(2));
+        QCOMPARE(backend.sideView(), 2);
+        QVERIFY(!backend.sideShown());
+        backend.select(1);
+        QTRY_VERIFY(backend.sourceReady());
+        QCOMPARE(backend.sideLabel(), QString("Reference: first.png"));
+        QCOMPARE(sideImage(), firstEdit);
+        // The reference follows its own edits, such as a paste onto it.
+        QVERIFY(backend.copySettings());
+        QVERIFY(backend.pasteSettings({firstKey}, {"tone"}) > 0);
+        QTRY_VERIFY(backend.sideReady() && backend.sidePreview() != firstEdit);
+        // Removing the pinned photo unpins it and closes the pane.
+        backend.select(2);
+        QTRY_VERIFY(backend.sourceReady());
+        QVERIFY(backend.pinReference());
+        QCOMPARE(backend.referenceKey(), copyKey);
+        QVERIFY(backend.removeVirtualCopy(copyKey));
+        QTRY_VERIFY(backend.sourceReady());
+        QVERIFY(backend.referenceKey().isEmpty());
+        QCOMPARE(backend.sideView(), 0);
+        QVERIFY(!backend.sideShown());
+
+        // A restored catalog starts with no pane and nothing pinned.
+        QVERIFY(backend.pinReference());
+        QVERIFY(backend.setSideView(1));
+        QTRY_VERIFY(!backend.catalogSaving());
+        backend.createCatalogBackup(QUrl::fromLocalFile(dir.filePath("backup.sqlite3")));
+        QTRY_VERIFY(QFileInfo::exists(dir.filePath("backup.sqlite3")) && backend.canBackupCatalog());
+        backend.restoreCatalogBackup(QUrl::fromLocalFile(dir.filePath("backup.sqlite3")));
+        QTRY_VERIFY(backend.canBackupCatalog() && backend.sourceReady());
+        QVERIFY(backend.catalogTransferError().isEmpty());
+        QCOMPARE(backend.sideView(), 0);
+        QVERIFY(backend.referenceKey().isEmpty());
+    }
+
     void appliesAnEditPresetOnImport() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());

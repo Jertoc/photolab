@@ -20,6 +20,10 @@ Rectangle {
     // Picking a point of the photo: a neutral for white balance, or a color to sample.
     property bool picking: false
     property alias cropSelection: cropOverlay.selection
+    // The pane beside the edited photo (issue #16): before/after or the pinned reference. Off while
+    // cropping and at 1:1, so crop, picking, and the detail view keep to the edited photo.
+    readonly property bool split: backend.sideView !== 0 && backend.sideShown && view.hasPhoto && !view.cropping
+                                  && !view.wantsDetail
 
     signal importPhotos()
     signal applyCrop()
@@ -38,13 +42,65 @@ Rectangle {
         spacing: 12
 
         Item {
+            id: photoArea
             Layout.fillWidth: true
             Layout.fillHeight: true
+            // Side by side, stacked when the area is taller than wide; the side pane comes first in
+            // reading order, so it's on the right in Arabic.
+            readonly property bool stacked: height > width
+            readonly property real gap: 8
+            readonly property real paneWidth: view.split && !stacked ? (width - gap) / 2 : width
+            readonly property real paneHeight: view.split && stacked ? (height - gap) / 2 : height
+            readonly property bool sideFirst: view.split
+                && (stacked || Qt.application.layoutDirection !== Qt.RightToLeft)
+
+            Item {
+                id: sidePane
+                objectName: "sidePane"
+                visible: view.split
+                x: photoArea.stacked || photoArea.sideFirst ? 0 : photoArea.paneWidth + photoArea.gap
+                y: 0
+                width: photoArea.paneWidth
+                height: photoArea.paneHeight
+                Image {
+                    id: sidePhoto
+                    objectName: "sidePhoto"
+                    anchors.fill: parent
+                    fillMode: Image.PreserveAspectFit
+                    cache: false
+                    source: view.split ? "image://photos/side/" + backend.sideRevision : ""
+                }
+                BusyIndicator {
+                    anchors.centerIn: parent
+                    running: view.split && backend.sideLoading
+                    visible: running
+                }
+                PaneLabel {
+                    objectName: "sideLabel"
+                    // Translated in C++: read again when the language changes.
+                    text: {
+                        const language = translator.language
+                        return backend.sideLabel
+                    }
+                }
+            }
+
+            PaneLabel {
+                objectName: "editLabel"
+                visible: view.split
+                x: preview.x + 6
+                y: preview.y + 6
+                z: 2
+                text: view.original ? qsTr("Original") : qsTr("Edit")
+            }
 
             Image {
                 id: preview
                 objectName: "fittedPhoto"
-                anchors.fill: parent
+                x: !view.split ? 0 : photoArea.stacked ? 0 : photoArea.sideFirst ? photoArea.paneWidth + photoArea.gap : 0
+                y: view.split && photoArea.stacked ? photoArea.paneHeight + photoArea.gap : 0
+                width: photoArea.paneWidth
+                height: photoArea.paneHeight
                 visible: (view.hasPhoto || backend.offlinePreviewReady) && !detailViewport.visible
                 fillMode: Image.PreserveAspectFit
                 cache: false
@@ -240,6 +296,30 @@ Rectangle {
                 enabled: view.hasPhoto
                 text: view.original ? qsTr("Show edit") : qsTr("Show original")
                 onClicked: view.toggleOriginal()
+            }
+            ActionButton {
+                objectName: "beforeAfter"
+                enabled: view.hasPhoto
+                highlighted: backend.sideView === 1
+                text: qsTr("Before/after")
+                Accessible.name: backend.sideView === 1 ? qsTr("Hide before and after") : qsTr("Show before and after side by side")
+                onClicked: backend.toggleSideView(1)
+            }
+            ActionButton {
+                objectName: "referenceView"
+                enabled: view.hasPhoto && backend.referenceKey !== "" && backend.referenceKey !== backend.photoKey
+                highlighted: backend.sideView === 2
+                text: qsTr("Reference")
+                Accessible.name: backend.sideView === 2 ? qsTr("Hide the reference photo") : qsTr("Show the reference photo beside")
+                onClicked: backend.toggleSideView(2)
+            }
+            ActionButton {
+                objectName: "pinReference"
+                enabled: view.hasPhoto
+                text: backend.referenceKey !== "" && backend.referenceKey === backend.photoKey
+                      ? qsTr("Unpin reference") : qsTr("Pin as reference")
+                Accessible.description: qsTr("Keeps this photo beside the others you edit, for matching")
+                onClicked: backend.pinReference()
             }
         }
     }

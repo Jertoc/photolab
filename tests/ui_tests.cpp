@@ -239,6 +239,113 @@ private slots:
 
     // Issue #16: the History tab's Versions section makes and removes a virtual copy (asking first),
     // the Info tab keeps the sidecar to the original, and the library copies marked photos.
+    void sidePaneShowsBeforeAfterAndReference() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        Translator translator(dir.filePath("language"));
+        QCoreApplication::installTranslator(&translator);
+        const auto uninstall = qScopeGuard([&] { QCoreApplication::removeTranslator(&translator); });
+        Theme theme(dir.path());
+        Backend backend;
+        CatalogTestPicker picker;
+        backend.setPicker(&picker);
+        QQmlApplicationEngine engine;
+        engine.addImageProvider("photos", new PhotoProvider(backend));
+        connect(&translator, &Translator::changed, &engine, &QQmlEngine::retranslate);
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window && QTest::qWaitForWindowExposed(window));
+        QImage photo(32, 20, QImage::Format_RGB32);
+        photo.fill(Qt::gray);
+        const auto path = dir.filePath("photo.png");
+        QVERIFY(photo.save(path));
+        const auto other = dir.filePath("other.png");
+        QImage second(20, 32, QImage::Format_RGB32);
+        second.fill(Qt::darkCyan);
+        QVERIFY(second.save(other));
+        backend.openCatalog(dir.filePath("catalog.sqlite3"), {QUrl::fromLocalFile(path), QUrl::fromLocalFile(other)});
+        QTRY_VERIFY(backend.sourceReady() && !backend.catalogSaving());
+
+        QTRY_VERIFY(backend.photos().size() == 2);
+        backend.select(0);
+        QTRY_VERIFY(backend.sourceReady());
+        window->resize(1200, 700);
+        auto *pane = item(window->contentItem(), "sidePane");
+        auto *edit = item(window->contentItem(), "fittedPhoto");
+        auto *beforeAfter = item(window->contentItem(), "beforeAfter");
+        auto *reference = item(window->contentItem(), "referenceView");
+        auto *pin = item(window->contentItem(), "pinReference");
+        QVERIFY(pane && edit && beforeAfter && reference && pin);
+        QVERIFY(!pane->isVisible());
+        QVERIFY(!reference->isEnabled());
+
+        // Before/after: the pane comes first in reading order, beside the edit, without overlap.
+        QVERIFY(QMetaObject::invokeMethod(beforeAfter, "clicked"));
+        QTRY_VERIFY(pane->isVisible() && backend.sideReady());
+        QTRY_COMPARE(item(window->contentItem(), "sidePhoto")->property("status").toInt(), 1); // Image.Ready
+        QCOMPARE(item(window->contentItem(), "sideLabel")->property("text").toString(), QString("Before: unedited"));
+        QVERIFY(item(window->contentItem(), "editLabel")->isVisible());
+        QTRY_VERIFY(pane->x() + pane->width() <= edit->x());
+        QCOMPARE(pane->width(), edit->width());
+        // Y turns it off and on again; while cropping, the edit is alone.
+        QTest::keyClick(window, Qt::Key_Y);
+        QTRY_VERIFY(!pane->isVisible());
+        QCOMPARE(backend.sideView(), 0);
+        QTest::keyClick(window, Qt::Key_Y);
+        QTRY_VERIFY(pane->isVisible());
+        QQmlExpression crop(qmlContext(window), window, QString("startCrop()"));
+        crop.evaluate();
+        QTRY_VERIFY(!pane->isVisible());
+        QQmlExpression uncrop(qmlContext(window), window, QString("cropping = false"));
+        uncrop.evaluate();
+        QTRY_VERIFY(pane->isVisible());
+
+        // The History tab compares a snapshot or a step.
+        backend.adjust(Adjustments::Exposure, 60);
+        backend.finishAdjustment();
+        QCOMPARE(backend.saveSnapshot("Bright"), QString("saved"));
+        auto *tabs = item(window->contentItem(), "adjustmentTabs");
+        tabs->setProperty("currentIndex", 4);
+        QQuickItem *compareSnapshot = nullptr;
+        QTRY_VERIFY((compareSnapshot = item(window->contentItem(), "compareSnapshot_0")));
+        QVERIFY(QMetaObject::invokeMethod(compareSnapshot, "clicked"));
+        QTRY_COMPARE(item(window->contentItem(), "sideLabel")->property("text").toString(),
+                     QString("Before: snapshot “Bright”"));
+        QQuickItem *compareStep = nullptr;
+        QTRY_VERIFY((compareStep = item(window->contentItem(), "compareStep_0")));
+        QVERIFY(QMetaObject::invokeMethod(compareStep, "clicked"));
+        QTRY_COMPARE(item(window->contentItem(), "sideLabel")->property("text").toString(),
+                     QString("Before: history step 1"));
+
+        // Pin this photo as the reference, then edit the other beside it; Shift+Y toggles it.
+        QVERIFY(QMetaObject::invokeMethod(pin, "clicked"));
+        QTRY_COMPARE(pin->property("text").toString(), QString("Unpin reference"));
+        QVERIFY(!reference->isEnabled());
+        backend.select(1);
+        QTRY_VERIFY(backend.sourceReady());
+        QTRY_VERIFY(reference->isEnabled());
+        QTest::keyClick(window, Qt::Key_Y, Qt::ShiftModifier);
+        QTRY_COMPARE(backend.sideView(), 2);
+        QTRY_VERIFY(pane->isVisible() && backend.sideReady());
+        QTRY_COMPARE(item(window->contentItem(), "sideLabel")->property("text").toString(),
+                     QString("Reference: photo.png"));
+        QCOMPARE(pin->property("text").toString(), QString("Pin as reference"));
+
+        // In Arabic, the pane is on the right and its label is translated.
+        QVERIFY(write(dir.filePath("language"), "ar\n"));
+        QTRY_COMPARE(translator.language(), QString("ar"));
+        QTRY_VERIFY(pane->x() >= edit->x() + edit->width());
+        QTRY_COMPARE(item(window->contentItem(), "sideLabel")->property("text").toString(),
+                     QString("المرجع: photo.png"));
+        QTest::keyClick(window, Qt::Key_Y, Qt::ShiftModifier);
+        QTRY_VERIFY(!pane->isVisible());
+        QTRY_VERIFY(!backend.catalogSaving());
+    }
+
     void historyTabMakesAndRemovesVirtualCopies() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
