@@ -16,6 +16,8 @@ Rectangle {
     property bool pickingNeutral: false
     property bool neutralTooDark: false
     readonly property bool showingInfo: effectTabs.currentIndex === 2
+    // Whether the Develop tab, where Pick neutral lives, is showing.
+    readonly property bool showingDevelop: effectTabs.currentIndex === 0
     readonly property bool editingText: metadataPanel.editingText
 
     // Emitted before an adjustment changes, so the window shows the edit.

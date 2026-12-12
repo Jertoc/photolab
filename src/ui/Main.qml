@@ -45,6 +45,9 @@ ApplicationWindow {
     // photo ends it.
     onCanEditChanged: if (!canEdit) pickingNeutral = false
     onActualPixelsChanged: if (actualPixels) pickingNeutral = false
+    // The values when a pick was refused as too dark: the message stays until they change.
+    property var neutralTooDarkValues: null
+    onNeutralTooDarkChanged: neutralTooDarkValues = neutralTooDark ? JSON.stringify(backend.values) : null
     property bool cropping: false
     property int statusCode: 0
     property int skippedDuplicates: 0
@@ -67,8 +70,9 @@ ApplicationWindow {
         target: backend
         property int selectedRow: -1
         function onChanged() {
-            // A later edit replaces the too-dark message.
-            win.neutralTooDark = false
+            // A later edit replaces the too-dark message; other changes, like export progress, don't.
+            if (win.neutralTooDark && JSON.stringify(backend.values) !== win.neutralTooDarkValues)
+                win.neutralTooDark = false
             if (!backend.sourceReady) {
                 win.cropping = false
                 win.pickingNeutral = false
@@ -332,6 +336,7 @@ ApplicationWindow {
 
                 AdjustmentPanel {
                     id: adjustmentPanel
+                    objectName: "adjustmentPanel"
                     Layout.preferredWidth: win.width < 820 ? 225 : 272
                     Layout.fillHeight: true
                     panelColor: win.panel
@@ -344,6 +349,8 @@ ApplicationWindow {
                     onRotate: function(clockwise) { win.rotatePhoto(clockwise) }
                     pickingNeutral: win.pickingNeutral
                     neutralTooDark: win.neutralTooDark
+                    // Picking belongs to the Develop tab: another tab hides the button, so it ends picking.
+                    onShowingDevelopChanged: if (!showingDevelop) win.pickingNeutral = false
                     onTogglePickNeutral: {
                         win.neutralTooDark = false
                         win.actualPixels = false
