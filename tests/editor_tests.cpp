@@ -1279,7 +1279,7 @@ private slots:
             backend.finishAdjustment();
             backend.adjust(Adjustments::Blacks, -40);
             backend.finishAdjustment();
-            // And curves, so the comparison covers them (issue #13, second slice).
+            // And moderate curves, so the comparison covers them (issue #13, second slice).
             QVERIFY(backend.setCurve(Adjustments::RgbCurve, {QVariantList{0, 8}, QVariantList{120, 150}, QVariantList{255, 245}}));
             QVERIFY(backend.setCurve(Adjustments::GreenCurve, {QVariantList{0, 0}, QVariantList{128, 110}, QVariantList{255, 255}}));
             backend.finishAdjustment();
@@ -1301,8 +1301,8 @@ private slots:
                     const QRgb a = preview.pixel(x, y), b = exported.pixel(x, y);
                     const int d[3] = {qAbs(qRed(a) - qRed(b)), qAbs(qGreen(a) - qGreen(b)), qAbs(qBlue(a) - qBlue(b))};
                     // Not on the row where the black band meets the ramp: there the preview curves an
-                    // already scaled edge and the export scales a curved one, which a steep curve
-                    // pulls apart by a few more levels.
+                    // already scaled edge and the export scales a curved one, which even a moderate
+                    // curve pulls apart by a few more levels.
                     if (qAbs((y + 0.5) * source.height() / preview.height() - 100) > 2)
                         worst = std::max({worst, d[0], d[1], d[2]});
                     total += d[0] + d[1] + d[2];
@@ -1356,6 +1356,29 @@ private slots:
             QVERIFY(!backend.setCurve(0, {point(10, 0), point(5, 9)}));
             QVERIFY(!backend.setCurve(0, {point(0, 0), point(300, 9)}));
             QVERIFY(!backend.setCurve(4, {point(0, 0), point(255, 255)}));
+            // Only numbers within 0..255: nothing wraps or truncates into range.
+            QVERIFY(!backend.setCurve(0, {point(0, 0), QVariant(QVariantList{4294967396.0, 200}), point(255, 255)}));
+            QVERIFY(!backend.setCurve(0, {point(0, 0), QVariant(QVariantList{1e300, 200}), point(255, 255)}));
+            QVERIFY(!backend.setCurve(0, {point(0, 0), QVariant(QVariantList{QString("100"), 200}), point(255, 255)}));
+            QVERIFY(!backend.setCurve(0, {point(0, 0), QVariant(QVariantList{-0.6, 200}), point(255, 255)}));
+            QVERIFY(!backend.canUndo());
+            // A straight curve isn't an edit: no undo step, nothing to save, and it reads back empty,
+            // even after a drag that passed through a bend.
+            QVERIFY(backend.setCurve(0, {point(0, 0), point(255, 255)}));
+            backend.finishAdjustment();
+            QVERIFY(!backend.canUndo() && !backend.dirty());
+            QVERIFY(curve(backend, 0).isEmpty());
+            QVERIFY(backend.setCurve(0, {point(0, 0), point(128, 128), point(255, 255)}));
+            QVERIFY(backend.setCurve(0, {point(0, 0), point(128, 180), point(255, 255)}));
+            QVERIFY(backend.setCurve(0, {point(0, 0), point(128, 128), point(255, 255)}));
+            backend.finishAdjustment();
+            QVERIFY(!backend.canUndo() && !backend.dirty());
+            QVERIFY(curve(backend, 0).isEmpty());
+            // The map form QML may send works too.
+            QVERIFY(backend.setCurve(0, {QVariantMap{{"x", 0}, {"y", 0}}, QVariantMap{{"x", 255}, {"y", 250}}}));
+            backend.finishAdjustment();
+            QCOMPARE(curve(backend, 0), (QList<QPoint>{{0, 0}, {255, 250}}));
+            backend.undo();
             QVERIFY(!backend.canUndo());
             // A drag: adding a point and moving it is one step; the gray brightens.
             const int before = qRed(backend.preview().pixel(5, 5));

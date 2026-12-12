@@ -6,7 +6,7 @@ Read this when joining the project, resuming work, or switching agents. [AGENTS.
 
 | Item | Verified state |
 | --- | --- |
-| Snapshot | GitHub `main` was verified at `4b01276` on December 11, 2026, after [PR #145](https://github.com/Jertoc/photolab/pull/145) merged (issue #13, first slice). Issues #4 through #12, #129, and #130 are closed. |
+| Snapshot | GitHub `main` was verified at `39283fd` on December 11, 2026, after [PR #146](https://github.com/Jertoc/photolab/pull/146) merged (issue #13 slice 1 follow-ups). Issues #4 through #12, #129, and #130 are closed. |
 | Merge gate | `bin/finish-pr` requires a head that contains the reviewed `main` and counts only the Test workflow's Build and test job ([PR #66](https://github.com/Jertoc/photolab/pull/66)). Because the gate needs the reviewed `main`, the practice is that after each merge every other open PR merges the new `main`, passes CI again, and gets a quick re-review before its own merge. |
 | Next issue | [Issue #13](https://github.com/Jertoc/photolab/issues/13), tone curve, white balance, and tonal endpoints. Slice 1 merged in PR #145 and its follow-ups in PR #146; slice 2, point curves, is on `feature/13-curves`. Next: slice 3, Auto tone. The older-build limitation is accepted (project memory). Camera and creative profiles moved to [issue #144](https://github.com/Jertoc/photolab/issues/144). |
 | Local environment | Exiv2 0.28 (`exiv2` on Arch) is a build dependency since #9; a machine without it fails at CMake. Since #10 slice 5, TIFF export needs qt6-imageformats at run time, and configuring the build needs libtiff, which the imaging library links since #131 to write DNG exports (the tests also decode TIFF with it). |

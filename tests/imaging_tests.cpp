@@ -200,6 +200,24 @@ private slots:
                         QVERIFY(y * 255 >= curve[k].y() - 1e-9 && y * 255 <= curve[k + 1].y() + 1e-9);
             }
         }
+        // Develop evaluates curves exactly, even a near-vertical step: the 8-bit result is the curve
+        // rounded, and the editor's samples are the curve.
+        {
+            const Points step{{0, 0}, {100, 0}, {101, 255}, {255, 255}};
+            QImage ramp(256, 1, QImage::Format_RGB32);
+            for (int x = 0; x < 256; ++x)
+                ramp.setPixel(x, 0, qRgb(x, x, x));
+            Adjustments edits;
+            edits.curves[Adjustments::RgbCurve] = step;
+            const QImage out = developPhoto(ramp, edits);
+            const auto table = curveTable(step, 256);
+            for (int x = 0; x < 256; ++x) {
+                QCOMPARE(table[std::size_t(x)], evaluateCurve(step, x / 255.0));
+                QVERIFY(qAbs(qRed(out.pixel(x, 0)) - evaluateCurve(step, x / 255.0) * 255) <= 0.5 + 1e-9);
+            }
+        }
+        QVERIFY(normalizedCurve({{0, 0}, {80, 80}, {255, 255}}).empty());
+        QCOMPARE(normalizedCurve({{0, 0}, {80, 90}, {255, 255}}).size(), std::size_t(3));
         // A falling curve inverts.
         QVERIFY(qAbs(evaluateCurve({{0, 255}, {255, 0}}, 0.25) - 0.75) < 1e-12);
 

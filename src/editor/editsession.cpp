@@ -307,20 +307,28 @@ void EditSession::adjust(int control, int value) {
 bool EditSession::setCurve(int curve, const QVariantList &points) {
     if (m_catalog.transfer() || !m_originals.sourceReady() || curve < 0 || curve >= Adjustments::CurveCount)
         return false;
+    // Numbers only, each within 0..255 before rounding, so nothing wraps or truncates into range.
+    const auto number = [](const QVariant &value) {
+        const int type = value.typeId();
+        const bool numeric = type == QMetaType::Double || type == QMetaType::Float || type == QMetaType::Int ||
+                             type == QMetaType::UInt || type == QMetaType::LongLong || type == QMetaType::ULongLong;
+        const double v = numeric ? value.toDouble() : std::nan("");
+        return std::isfinite(v) && v >= 0 && v <= 255 ? v : std::nan("");
+    };
     std::vector<QPoint> parsed;
     for (const QVariant &point : points) {
         double x = std::nan(""), y = std::nan("");
-        if (point.canConvert<QVariantList>() && point.toList().size() == 2) {
-            x = point.toList()[0].toDouble();
-            y = point.toList()[1].toDouble();
-        } else if (point.canConvert<QVariantMap>()) {
-            x = point.toMap().value("x").toDouble();
-            y = point.toMap().value("y").toDouble();
-        } else if (point.canConvert<QPointF>()) {
-            x = point.toPointF().x();
-            y = point.toPointF().y();
+        if (point.typeId() == QMetaType::QVariantList && point.toList().size() == 2) {
+            x = number(point.toList()[0]);
+            y = number(point.toList()[1]);
+        } else if (point.typeId() == QMetaType::QVariantMap) {
+            x = number(point.toMap().value("x"));
+            y = number(point.toMap().value("y"));
+        } else if (point.typeId() == QMetaType::QPointF || point.typeId() == QMetaType::QPoint) {
+            x = number(point.toPointF().x());
+            y = number(point.toPointF().y());
         }
-        if (!std::isfinite(x) || !std::isfinite(y))
+        if (std::isnan(x) || std::isnan(y))
             return false;
         parsed.push_back(QPoint(int(std::lround(x)), int(std::lround(y))));
     }
@@ -407,6 +415,23 @@ EditSession::NeutralPick EditSession::sampleWhiteBalance(double x, double y) {
 void EditSession::finishAdjustment() {
     if (m_activeControl < 0)
         return;
+    // A curve gesture may pass through straight curves; at its end a straight curve is stored as the
+    // empty identity, so it isn't an edit, and a gesture that changed nothing leaves no undo step.
+    if (m_activeControl >= Adjustments::Count && m_library.selected() >= 0) {
+        auto &photo = m_library.selectedPhoto();
+        auto &curve = photo.history[photo.step].curves[m_activeControl - Adjustments::Count];
+        const bool straightened = !curve.empty() && curveIsIdentity(curve);
+        if (straightened)
+            curve.clear();
+        const bool unchanged = photo.step > 0 && photo.history[photo.step] == photo.history[photo.step - 1];
+        if (unchanged) {
+            photo.history.resize(photo.step);
+            --photo.step;
+        }
+        // The render is the same either way; the curves and undo state aren't.
+        if (straightened || unchanged)
+            refresh(false);
+    }
     m_activeControl = -1;
     queueCurrentEdit();
     emit activeControlChanged();

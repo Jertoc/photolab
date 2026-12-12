@@ -191,7 +191,6 @@ Rectangle {
                 Layout.topMargin: 6
                 canEdit: panel.canEdit && !panel.cropping
                 lineColor: panel.lineColor
-                compact: panel.compact
                 onAdjusting: panel.adjusting()
             }
             GridLayout {

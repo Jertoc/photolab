@@ -63,18 +63,6 @@ std::array<double, 3> workingGains(const QImage &image, int temperature, int tin
     return result;
 }
 
-// A curve sampled finely enough that linear interpolation between samples is within a
-// hundred-thousandth of the curve, so 8- and 16-bit tables agree.
-struct SampledCurve {
-    std::vector<double> table;
-    explicit SampledCurve(const std::vector<QPoint> &points) : table(curveTable(points, 4097)) {}
-    double operator()(double x) const {
-        const double at = std::clamp(x, 0.0, 1.0) * double(table.size() - 1);
-        const std::size_t i = std::min(std::size_t(at), table.size() - 2);
-        return table[i] + (table[i + 1] - table[i]) * (at - double(i));
-    }
-};
-
 template <typename P>
 void developPixels(QImage &image, const Adjustments &edits) {
     const auto &v = edits.values;
@@ -95,12 +83,12 @@ void developPixels(QImage &image, const Adjustments &edits) {
     std::array<std::vector<float>, 3> tone;
     // Point curves (issue #13) after the endpoints, in display values clamped to 0..1: each channel's
     // own curve of the RGB curve. With every curve the identity the tables are as before.
-    const bool rgbCurve = !curveIsIdentity(edits.curves[Adjustments::RgbCurve]);
-    const SampledCurve master(rgbCurve ? edits.curves[Adjustments::RgbCurve] : std::vector<QPoint>{});
+    // Each table entry evaluates the curves exactly, so the editor's graph draws what renders.
+    const ToneCurve master(edits.curves[Adjustments::RgbCurve]);
+    const bool rgbCurve = !master.identity();
     for (int c = 0; c < 3; ++c) {
-        const auto &own = edits.curves[Adjustments::RedCurve + c];
-        const bool channelCurve = !curveIsIdentity(own);
-        const SampledCurve curve(channelCurve ? own : std::vector<QPoint>{});
+        const ToneCurve curve(edits.curves[Adjustments::RedCurve + c]);
+        const bool channelCurve = !curve.identity();
         tone[c].resize(P::max + 1);
         for (int i = 0; i <= P::max; ++i) {
             const double x = i / double(P::max);

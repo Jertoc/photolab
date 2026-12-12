@@ -24,6 +24,10 @@ bool curveIsIdentity(const std::vector<QPoint> &points) {
            (points.empty() || (points.front() == QPoint(0, 0) && points.back() == QPoint(255, 255)));
 }
 
+std::vector<QPoint> normalizedCurve(const std::vector<QPoint> &points) {
+    return curveIsIdentity(points) ? std::vector<QPoint>{} : points;
+}
+
 namespace {
 // Fritsch-Carlson tangents: monotone between any two points whose y are in order.
 std::vector<double> tangents(const std::vector<QPoint> &points) {
@@ -67,23 +71,29 @@ double evaluate(const std::vector<QPoint> &points, const std::vector<double> &m,
 }
 } // namespace
 
-double evaluateCurve(const std::vector<QPoint> &points, double x) {
+ToneCurve::ToneCurve(const std::vector<QPoint> &points) {
     if (curveIsIdentity(points) || !curveIsValid(points))
+        return;
+    m_points = points;
+    m_tangents = tangents(points);
+}
+
+double ToneCurve::operator()(double x) const {
+    if (m_points.empty())
         return x;
-    return std::clamp(evaluate(points, tangents(points), std::clamp(x, 0.0, 1.0) * 255) / 255, 0.0, 1.0);
+    return std::clamp(evaluate(m_points, m_tangents, std::clamp(x, 0.0, 1.0) * 255) / 255, 0.0, 1.0);
+}
+
+double evaluateCurve(const std::vector<QPoint> &points, double x) {
+    return ToneCurve(points)(x);
 }
 
 std::vector<double> curveTable(const std::vector<QPoint> &points, int size) {
     std::vector<double> table(std::size_t(std::max(size, 2)));
     const double last = double(table.size() - 1);
-    if (curveIsIdentity(points) || !curveIsValid(points)) {
-        for (std::size_t i = 0; i < table.size(); ++i)
-            table[i] = i / last;
-        return table;
-    }
-    const auto m = tangents(points);
+    const ToneCurve curve(points);
     for (std::size_t i = 0; i < table.size(); ++i)
-        table[i] = std::clamp(evaluate(points, m, i / last * 255) / 255, 0.0, 1.0);
+        table[i] = curve(i / last);
     return table;
 }
 

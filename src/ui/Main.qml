@@ -47,7 +47,7 @@ ApplicationWindow {
     onActualPixelsChanged: if (actualPixels) pickingNeutral = false
     // The values when a pick was refused as too dark: the message stays until they change.
     property var neutralTooDarkValues: null
-    onNeutralTooDarkChanged: neutralTooDarkValues = neutralTooDark ? JSON.stringify(backend.values) : null
+    onNeutralTooDarkChanged: neutralTooDarkValues = neutralTooDark ? JSON.stringify([backend.values, backend.curves]) : null
     property bool cropping: false
     property int statusCode: 0
     property int skippedDuplicates: 0
@@ -71,7 +71,7 @@ ApplicationWindow {
         property int selectedRow: -1
         function onChanged() {
             // A later edit replaces the too-dark message; other changes, like export progress, don't.
-            if (win.neutralTooDark && JSON.stringify(backend.values) !== win.neutralTooDarkValues)
+            if (win.neutralTooDark && JSON.stringify([backend.values, backend.curves]) !== win.neutralTooDarkValues)
                 win.neutralTooDark = false
             if (!backend.sourceReady) {
                 win.cropping = false
