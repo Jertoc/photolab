@@ -292,9 +292,7 @@ void EditSession::push(const Adjustments &edits, bool rebuildBase) {
     auto &photo = m_library.selectedPhoto();
     if (photo.edits() == edits)
         return;
-    photo.history.resize(photo.step + 1);
-    photo.history.append(edits);
-    ++photo.step;
+    photo.pushEdits(edits);
     refresh(rebuildBase);
     if (m_activeControl < 0)
         queueCurrentEdit();
@@ -593,9 +591,7 @@ int EditSession::applySettings(const QStringList &paths, const Adjustments &sour
         const auto edits = editfields::apply(photo.edits(), photo.size, source, sourceSize, fields);
         if (edits == photo.edits())
             continue;
-        photo.history.resize(photo.step + 1);
-        photo.history.append(edits);
-        ++photo.step;
+        photo.pushEdits(edits);
         pasted.append({photo.id, photo.step, edits});
         selectedChanged = selectedChanged || row == m_library.selected();
         if (m_catalog.locked())

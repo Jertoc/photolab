@@ -220,6 +220,7 @@ void ImportController::start(const QList<QUrl> &urls, const QString &destination
                 CatalogPhoto record{photo.id, photo.path, photo.size, photo.edits(), folder, photo.culling};
                 record.pngExifOrientation = photo.pngExifOrientation;
                 record.source = photo.source;
+                record.history = photo.catalogHistory();
                 // Only a sidecar that was read seeds metadata; otherwise the new photo has none.
                 if (photo.sidecarState == PhotoLibrary::SidecarRead)
                     record.metadata = photo.metadata;

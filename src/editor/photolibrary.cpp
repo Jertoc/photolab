@@ -21,7 +21,13 @@ void PhotoLibrary::replaceFromCatalog(const CatalogContents &catalog) {
         photo.size = record.size;
         photo.pngExifOrientation = record.pngExifOrientation;
         photo.culling = record.culling;
-        photo.history = {record.edits};
+        if (record.history) {
+            photo.history = record.history->steps;
+            photo.step = record.history->step;
+        } else {
+            photo.history = {record.edits};
+        }
+        photo.snapshots = record.snapshots.value_or(QList<CatalogSnapshot>{});
         photo.metadata = record.metadata.value_or(PhotoMetadata{});
         photo.source = record.source;
         if (record.id == catalog.selection)

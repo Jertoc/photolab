@@ -15,6 +15,8 @@
 struct MetadataParts {
     bool edited = false;
     bool source = false;
+    // The photo's named snapshots (issue #16).
+    bool snapshots = false;
 };
 
 // The open catalog file: its path, process lock, load and save errors, the busy flag, the queue of
@@ -65,6 +67,10 @@ public:
     void enqueuePhoto(const PhotoLibrary::Photo &photo, MetadataParts parts = {}) {
         CatalogPhoto record{photo.id, photo.path, photo.size, photo.edits(), "", photo.culling};
         record.pngExifOrientation = photo.pngExifOrientation;
+        // The undo history goes with every save of the edits (issue #16).
+        record.history = photo.catalogHistory();
+        if (parts.snapshots)
+            record.snapshots = photo.snapshots;
         if (parts.edited)
             record.metadata = photo.metadata;
         if (parts.source)
