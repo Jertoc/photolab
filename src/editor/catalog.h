@@ -142,6 +142,11 @@ struct CatalogRestore {
 
 // The schema this build reads and writes; older catalogs migrate up to it.
 int catalogSchemaVersion();
+// An edit recipe as the catalog stores it (compact JSON), and read back with the catalog's checks
+// for a photo of size (full resolution, before rotation): every value in range, valid curves and
+// sampled colors, and a crop inside the photo. Edit presets use the same encoding (issue #15).
+QString catalogRecipe(const Adjustments &edits);
+bool readCatalogRecipe(const QString &stored, const QSize &size, Adjustments &edits);
 CatalogContents loadCatalog(const QString &path);
 QString saveCatalog(const QString &path, const QList<CatalogPhoto> &photos, const QString &selection,
                     const std::optional<QList<CatalogAlbum>> &albums = std::nullopt);

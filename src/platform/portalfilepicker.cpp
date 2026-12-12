@@ -88,6 +88,11 @@ PortalFileFilters catalogFilters() {
             {PortalFilePicker::tr("All files"), {{0, QStringLiteral("*")}}}};
 }
 
+PortalFileFilters presetFilters() {
+    return {{PortalFilePicker::tr("Photo Lab edit presets"), {{0, QStringLiteral("*.[jJ][sS][oO][nN]")}}},
+            {PortalFilePicker::tr("All files"), {{0, QStringLiteral("*")}}}};
+}
+
 QString portalToken() {
     return QStringLiteral("photolab_%1").arg(QRandomGenerator::global()->generate());
 }
@@ -179,6 +184,23 @@ void PortalFilePicker::openCatalogBackup() {
     options.insert(QStringLiteral("modal"), true);
     options.insert(QStringLiteral("filters"), QVariant::fromValue(catalogFilters()));
     requestFile(QStringLiteral("OpenFile"), tr("Choose a catalog backup"), options, Action::CatalogRestore);
+}
+
+void PortalFilePicker::saveEditPreset(const QUrl &suggestedUrl) {
+    const QFileInfo target(suggestedUrl.toLocalFile());
+    QVariantMap options;
+    options.insert(QStringLiteral("modal"), true);
+    options.insert(QStringLiteral("current_folder"), portalPathBytes(target.absolutePath()));
+    options.insert(QStringLiteral("current_name"), target.fileName());
+    options.insert(QStringLiteral("filters"), QVariant::fromValue(presetFilters()));
+    requestFile(QStringLiteral("SaveFile"), tr("Export edit preset"), options, Action::EditPresetExport);
+}
+
+void PortalFilePicker::openEditPreset() {
+    QVariantMap options;
+    options.insert(QStringLiteral("modal"), true);
+    options.insert(QStringLiteral("filters"), QVariant::fromValue(presetFilters()));
+    requestFile(QStringLiteral("OpenFile"), tr("Import edit preset"), options, Action::EditPresetImport);
 }
 
 bool PortalFilePicker::connectToRequestPath(const QString &path) {
@@ -304,6 +326,10 @@ void PortalFilePicker::handleResponse(uint response, const QVariantMap &results)
         emit catalogBackupDestinationSelected(QUrl(uris.first()));
     } else if (action == Action::CatalogRestore) {
         emit catalogBackupSourceSelected(QUrl(uris.first()));
+    } else if (action == Action::EditPresetExport) {
+        emit editPresetDestinationSelected(QUrl(uris.first()));
+    } else if (action == Action::EditPresetImport) {
+        emit editPresetSourceSelected(QUrl(uris.first()));
     }
 }
 

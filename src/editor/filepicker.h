@@ -21,6 +21,9 @@ public:
     virtual void openExportFolder() = 0;
     virtual void saveCatalogBackup(const QUrl &suggestedUrl) = 0;
     virtual void openCatalogBackup() = 0;
+    // A file to export one edit preset to, and one to import (issue #15).
+    virtual void saveEditPreset(const QUrl &suggestedUrl) = 0;
+    virtual void openEditPreset() = 0;
 
 signals:
     void openSelected(const QList<QUrl> &urls);
@@ -31,5 +34,7 @@ signals:
     void exportFolderSelected(const QUrl &url);
     void catalogBackupDestinationSelected(const QUrl &url);
     void catalogBackupSourceSelected(const QUrl &url);
+    void editPresetDestinationSelected(const QUrl &url);
+    void editPresetSourceSelected(const QUrl &url);
     void failed(const QString &message);
 };

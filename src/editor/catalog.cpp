@@ -706,6 +706,19 @@ int catalogSchemaVersion() {
     return schemaVersion;
 }
 
+QString catalogRecipe(const Adjustments &edits) {
+    return encodeRecipe(edits, false);
+}
+
+bool readCatalogRecipe(const QString &stored, const QSize &size, Adjustments &edits) {
+    bool pngExifOrientation = false;
+    Adjustments read;
+    if (!decodeRecipe(stored, size, read, pngExifOrientation))
+        return false;
+    edits = read;
+    return true;
+}
+
 CatalogContents loadCatalog(const QString &path) {
     CatalogContents result;
     if (!QDir().mkpath(QFileInfo(path).absolutePath())) {
