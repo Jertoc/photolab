@@ -85,8 +85,9 @@ private slots:
         QStringList stored;
         for (const auto &row : adjustmentTable)
             stored << row.key;
-        QCOMPARE(stored, (QStringList{"exposure", "contrast", "highlights", "shadows", "saturation", "warmth",
-                                      "texture", "clarity", "dehaze", "vignette", "grain", "glow"}));
+        QCOMPARE(stored, (QStringList{"exposure", "contrast", "highlights", "shadows", "whites", "blacks",
+                                      "saturation", "warmth", "temperature", "tint", "texture", "clarity", "dehaze",
+                                      "vignette", "grain", "glow"}));
         // The ranges the controls always had: exposure in hundredths of an EV.
         QCOMPARE(adjustmentTable[Adjustments::Exposure].minimum, -300);
         QCOMPARE(adjustmentTable[Adjustments::Exposure].maximum, 300);
@@ -148,6 +149,82 @@ private slots:
         QVERIFY(image.save(jpeg));
         QCOMPARE(pngExifOrientation(jpeg), 1);
         QCOMPARE(pngExifOrientation(dir.filePath("absent.png")), 1);
+    }
+
+    // Issue #13: white balance from a neutral target, and the black and white points on a stepped one.
+    void balancesWhiteAndMovesTheEndpoints() {
+        // Both 0 is no change at all; a warmer temperature raises red and lowers blue, keeping gray's luminance.
+        QCOMPARE(whiteBalanceGains(0, 0), (std::array<double, 3>{1, 1, 1}));
+        const auto warm = whiteBalanceGains(50, 0);
+        QVERIFY(warm[0] > 1 && warm[2] < 1);
+        QVERIFY(qAbs(0.2126 * warm[0] + 0.7152 * warm[1] + 0.0722 * warm[2] - 1) < 1e-12);
+        const auto magenta = whiteBalanceGains(0, 50);
+        QVERIFY(magenta[1] < magenta[0] && magenta[0] == magenta[2]);
+
+        // Gray patches under different casts come out neutral after picking them.
+        for (const QRgb cast : {qRgb(150, 140, 110), qRgb(110, 128, 160), qRgb(140, 160, 135), qRgb(200, 170, 190)}) {
+            const auto balance = neutralWhiteBalance(qRed(cast) / 255.0, qGreen(cast) / 255.0, qBlue(cast) / 255.0);
+            QVERIFY(balance);
+            QImage patch(4, 4, QImage::Format_RGB32);
+            patch.fill(cast);
+            Adjustments edits;
+            edits.values[Adjustments::Temperature] = balance->temperature;
+            edits.values[Adjustments::Tint] = balance->tint;
+            const QRgb out = developPhoto(patch, edits).pixel(1, 1);
+            const int spread = std::max({qRed(out), qGreen(out), qBlue(out)}) - std::min({qRed(out), qGreen(out), qBlue(out)});
+            QVERIFY2(spread <= 2, qPrintable(QString("%1 -> %2 (%3, %4)").arg(cast, 8, 16).arg(out, 8, 16)
+                                                 .arg(balance->temperature).arg(balance->tint)));
+        }
+        // Too dark to judge, or a channel at zero.
+        QVERIFY(!neutralWhiteBalance(0.01, 0.01, 0.01));
+        QVERIFY(!neutralWhiteBalance(0.5, 0.5, 0));
+        // A cast beyond the sliders clamps to their ends.
+        const auto extreme = neutralWhiteBalance(1.0, 0.5, 0.05);
+        QVERIFY(extreme && extreme->temperature == -100);
+
+        // A stepped gray target: nine steps from black to white.
+        QImage steps(9, 1, QImage::Format_RGB32);
+        for (int i = 0; i < 9; ++i)
+            steps.setPixel(i, 0, qRgb(std::min(255, i * 32), std::min(255, i * 32), std::min(255, i * 32)));
+        const auto developed = [&](int whites, int blacks) {
+            Adjustments edits;
+            edits.values[Adjustments::Whites] = whites;
+            edits.values[Adjustments::Blacks] = blacks;
+            const QImage image = developPhoto(steps, edits);
+            QList<int> values;
+            for (int i = 0; i < 9; ++i) {
+                const QRgb p = image.pixel(i, 0);
+                // Gray stays gray.
+                if (qRed(p) != qGreen(p) || qGreen(p) != qBlue(p))
+                    return QList<int>();
+                values << qRed(p);
+            }
+            return values;
+        };
+        const QList<int> plain = developed(0, 0);
+        QCOMPARE(plain.first(), 0);
+        QCOMPARE(plain.last(), 255);
+        for (const auto &[whites, blacks] : {std::pair{0, -60}, std::pair{0, 60}, std::pair{60, 0}, std::pair{-60, 0},
+                                             std::pair{100, -100}, std::pair{-100, 100}}) {
+            const QList<int> moved = developed(whites, blacks);
+            QVERIFY(!moved.isEmpty());
+            // The order of the steps is kept.
+            for (int i = 1; i < 9; ++i)
+                QVERIFY(moved[i] >= moved[i - 1]);
+            if (blacks < 0)
+                QVERIFY(moved[1] < plain[1] && moved[0] == 0);  // Crushed: the first step falls to black.
+            if (blacks > 0)
+                QVERIFY(moved[0] > 0);                         // Lifted: black is no longer black.
+            if (whites > 0)
+                QVERIFY(moved[7] > plain[7] && moved[8] == 255);  // Clipped: the last steps reach white.
+            if (whites < 0)
+                QVERIFY(moved[8] < 255);                         // Dimmed: white is no longer white.
+            // The other end doesn't move.
+            if (!blacks)
+                QVERIFY(qAbs(moved[1] - plain[1]) <= 2 && moved[0] == 0);
+            if (!whites)
+                QVERIFY(qAbs(moved[7] - plain[7]) <= 2 && moved[8] == 255);
+        }
     }
 
     void developsExportsAndProtectsTheOriginal() {

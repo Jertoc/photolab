@@ -8,7 +8,7 @@
 struct Adjustments {
     // The pixel code indexes values by this enum. Its order must match `adjustmentTable` below.
     enum Control {
-        Exposure, Contrast, Highlights, Shadows, Saturation, Warmth,
+        Exposure, Contrast, Highlights, Shadows, Whites, Blacks, Saturation, Warmth, Temperature, Tint,
         Texture, Clarity, Dehaze, Vignette, Grain, Glow, Count
     };
     static int minimum(Control control);
@@ -44,8 +44,13 @@ inline constexpr std::array<AdjustmentDescriptor, Adjustments::Count> adjustment
     {Adjustments::Contrast, "contrast", "--contrast", QT_TR_NOOP("Contrast"), -100, 100, 1, "N", AdjustmentGroup::Develop},
     {Adjustments::Highlights, "highlights", "--highlights", QT_TR_NOOP("Highlights"), -100, 100, 1, "N", AdjustmentGroup::Develop},
     {Adjustments::Shadows, "shadows", "--shadows", QT_TR_NOOP("Shadows"), -100, 100, 1, "N", AdjustmentGroup::Develop},
+    {Adjustments::Whites, "whites", "--whites", QT_TR_NOOP("Whites"), -100, 100, 1, "N", AdjustmentGroup::Develop},
+    {Adjustments::Blacks, "blacks", "--blacks", QT_TR_NOOP("Blacks"), -100, 100, 1, "N", AdjustmentGroup::Develop},
     {Adjustments::Saturation, "saturation", "--saturation", QT_TR_NOOP("Saturation"), -100, 100, 1, "N", AdjustmentGroup::Develop},
     {Adjustments::Warmth, "warmth", "--warmth", QT_TR_NOOP("Warmth"), -100, 100, 1, "N", AdjustmentGroup::Develop},
+    {Adjustments::Temperature, "temperature", "--temperature", QT_TR_NOOP("Temperature"), -100, 100, 1, "N",
+     AdjustmentGroup::Develop},
+    {Adjustments::Tint, "tint", "--tint", QT_TR_NOOP("Tint"), -100, 100, 1, "N", AdjustmentGroup::Develop},
     {Adjustments::Texture, "texture", "--texture", QT_TR_NOOP("Texture"), -100, 100, 1, "N", AdjustmentGroup::Effects},
     {Adjustments::Clarity, "clarity", "--clarity", QT_TR_NOOP("Clarity"), -100, 100, 1, "N", AdjustmentGroup::Effects},
     {Adjustments::Dehaze, "dehaze", "--dehaze", QT_TR_NOOP("Dehaze"), -100, 100, 1, "N", AdjustmentGroup::Effects},
