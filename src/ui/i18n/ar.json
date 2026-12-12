@@ -467,5 +467,8 @@
   "The edit presets file can't be read. Fix or remove it to save presets.": "تعذّرت قراءة ملف إعدادات التحرير المسبقة. أصلحه أو أزله لحفظ الإعدادات المسبقة.",
   "The preset couldn't be exported. Choose a writable file.": "تعذّر تصدير الإعداد المسبق. اختر ملفًا قابلًا للكتابة.",
   "That file is too large to be an edit preset.": "هذا الملف أكبر من أن يكون إعداد تحرير مسبقًا.",
-  "Photo Lab is working on the catalog. Apply the preset when it finishes.": "يعمل Photo Lab على الفهرس. طبّق الإعداد المسبق عند انتهائه."
+  "Photo Lab is working on the catalog. Apply the preset when it finishes.": "يعمل Photo Lab على الفهرس. طبّق الإعداد المسبق عند انتهائه.",
+  "Apply preset": "تطبيق إعداد مسبق",
+  "That preset no longer exists. Choose another, or None.": "لم يعد هذا الإعداد المسبق موجودًا. اختر غيره أو لا شيء.",
+  "The edit presets file can't be read. Fix it, or import with None.": "تعذّرت قراءة ملف إعدادات التحرير المسبقة. أصلحه أو استورد مع لا شيء."
 }
