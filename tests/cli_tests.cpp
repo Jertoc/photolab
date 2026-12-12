@@ -131,6 +131,24 @@ private slots:
         for (const char *bad : {"0:0", "0:0,300:5", "64:0,32:9", "a:b,255:255", "0:0;255:255"})
             QCOMPARE(run({"--curve-red", bad}), 1);
         QCOMPARE(run({"--curve-luma", "0:0,255:255"}), 1);
+        // Auto tone (issue #13): an export option; the tone flags given win over it.
+        const auto contents = [&] {
+            QFile file(dir.filePath("out.png"));
+            return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+        };
+        QCOMPARE(run({"--auto-tone"}), 0);
+        const QByteArray toned = contents();
+        QCOMPARE(run({}), 0);
+        const QByteArray plain = contents();
+        QVERIFY(!toned.isEmpty() && !plain.isEmpty() && toned != plain);
+        QCOMPARE(run({"--auto-tone", "--exposure", "0", "--highlights", "0", "--shadows", "0", "--whites", "0",
+                      "--blacks", "0"}), 0);
+        const QByteArray overridden = contents();
+        QCOMPARE(overridden, plain);
+        QProcess check;
+        check.start(executable, {"check", fixture, "--auto-tone"});
+        check.waitForFinished(10000);
+        QCOMPARE(check.exitCode(), 1);
     }
 
     // Issue #12: --profile display-p3 reads and develops a Display P3 original in Display P3, keeping its red.

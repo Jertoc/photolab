@@ -80,6 +80,10 @@ public:
     // (issue #13). Anything but Balanced changes nothing.
     enum class NeutralPick { Balanced = 0, TooDark = 1, Unavailable = 2 };
     NeutralPick sampleWhiteBalance(double x, double y);
+    // Sets Exposure, Highlights, Shadows, Whites, and Blacks by autoTone (issue #13) as one undo
+    // step, judged from the original as shown. False, changing nothing, when no photo can be edited
+    // or no pixel counts.
+    bool autoTone();
     void undo();
     void redo();
     void reset();
@@ -129,6 +133,8 @@ private:
     int m_revision = 0;
     int m_exportSelection = -1;
     ExportOptions m_exportOptions;
+    // The selected original as the editor shows it, rotated and cropped, before any adjustment.
+    QImage shownOriginal() const;
     int m_activeControl = -1;
     // Whether the active curve gesture has its own undo step; until it bends the curve, it edits the
     // current step in place.

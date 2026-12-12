@@ -247,6 +247,9 @@ public:
     // neutral, as one undo step: 0 when set, 1 when the point is too dark to judge, 2 when no photo
     // can be edited now. Anything but 0 changes nothing.
     Q_INVOKABLE int sampleWhiteBalance(double x, double y);
+    // Auto tone (issue #13): Exposure, Highlights, Shadows, Whites, and Blacks for a balanced range,
+    // as one undo step. False when no photo can be edited.
+    Q_INVOKABLE bool autoTone();
     // Point curves (issue #13): 0 RGB, 1 Red, 2 Green, 3 Blue; points as [x, y] in 0..255, x
     // increasing, 2 to 16 of them, or none for the identity. A drag is one undo step until
     // finishAdjustment. False, changing nothing, for an invalid curve.

@@ -1101,6 +1101,17 @@ private slots:
         backend.finishAdjustment();
         QTRY_VERIFY(!window->property("neutralTooDark").toBool());
 
+        // Auto tone (issue #13): the button sets the tone as one step. Qt::gray is brighter than the
+        // 46% target, so exposure goes down.
+        auto *autoToneButton = item(window->contentItem(), "autoTone");
+        QVERIFY(autoToneButton && autoToneButton->isEnabled());
+        while (backend.canUndo())
+            backend.undo();
+        QVERIFY(QMetaObject::invokeMethod(autoToneButton, "clicked"));
+        QTRY_VERIFY(backend.values()[Adjustments::Exposure].toInt() < 0);
+        backend.undo();
+        QVERIFY(!backend.canUndo());
+
         // Point curves (issue #13): click adds a point, dragging moves it as one step, double-click
         // removes it; the keyboard chooses and moves points; the channel buttons switch curves.
         window->resize(1160, 1800);

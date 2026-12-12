@@ -159,18 +159,37 @@ Rectangle {
                     }
                 }
             }
-            // White balance from a point that should be neutral (issue #13), on the Develop tab.
-            ActionButton {
-                objectName: "pickNeutral"
+            // Auto tone, and white balance from a point that should be neutral (issue #13), on the
+            // Develop tab.
+            RowLayout {
                 visible: effectTabs.currentIndex === 0
                 Layout.fillWidth: true
-                Layout.preferredHeight: 38
-                text: qsTr("Pick neutral")
-                checkable: true
-                checked: panel.pickingNeutral
-                enabled: panel.canEdit && !panel.cropping
-                Accessible.description: neutralHint.text
-                onClicked: panel.togglePickNeutral()
+                spacing: 4
+                ActionButton {
+                    objectName: "autoTone"
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 38
+                    horizontalPadding: 3
+                    text: qsTr("Auto tone")
+                    enabled: panel.canEdit && !panel.cropping
+                    Accessible.description: qsTr("Sets exposure, highlights, shadows, whites, and blacks for a balanced range.")
+                    onClicked: {
+                        panel.adjusting()
+                        backend.autoTone()
+                    }
+                }
+                ActionButton {
+                    objectName: "pickNeutral"
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 38
+                    horizontalPadding: 3
+                    text: qsTr("Pick neutral")
+                    checkable: true
+                    checked: panel.pickingNeutral
+                    enabled: panel.canEdit && !panel.cropping
+                    Accessible.description: neutralHint.text
+                    onClicked: panel.togglePickNeutral()
+                }
             }
             Label {
                 id: neutralHint

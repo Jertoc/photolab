@@ -5,6 +5,7 @@
 #include "editor/exportpresets.h"
 #include "editor/metadatacontroller.h"
 #include "editor/sidecarimport.h"
+#include "imaging/autotone.h"
 #include "imaging/curves.h"
 #include "imaging/develop.h"
 #include "imaging/photo_io.h"
@@ -18,6 +19,8 @@
 #include <QJsonValue>
 #include <QRegularExpression>
 #include <QSaveFile>
+#include <QSet>
+#include <QTransform>
 #include <QTextStream>
 #include <algorithm>
 #include <cmath>
@@ -36,6 +39,7 @@ QString exportUsage() {
     add(AdjustmentGroup::Develop);
     for (const char *flag : curveFlags)
         options << QString("[%1 X:Y,X:Y,...]").arg(QLatin1String(flag));
+    options << "[--auto-tone]";
     options << "[--rotate DEGREES]" << "[--crop X,Y,WIDTH,HEIGHT]";
     add(AdjustmentGroup::Effects);
     options << "[--preset NAME]" << "[--name-template TEMPLATE]" << "[--format jpg|png|tif|avif|jxl]"
@@ -78,6 +82,8 @@ refuses an existing OUTPUT unless --overwrite is given, and never replaces
 INPUT.
 Exposure is -3 to 3 EV, other adjustments are -100 to 100 (grain and glow are 0
 to 100).
+--auto-tone sets exposure, highlights, shadows, whites, and blacks for a
+balanced range, as the desktop's Auto tone does; those flags given too win.
 --curve-rgb, then --curve-red, --curve-green, and --curve-blue, bend the tones
 through 2 to 16 X:Y points from 0 to 255, X increasing; outside the first and
 last X the curve is flat.
@@ -229,7 +235,8 @@ bool isCommand(const QString &arg) {
 QString commandName(const QStringList &args) {
     // Global flags may come before the command, so they do not decide between the CLI and the GUI.
     for (const auto &arg : args) {
-        if (arg != "--json" && arg != "--overwrite" && arg != "--include-location" && arg != "--include-metadata")
+        if (arg != "--json" && arg != "--overwrite" && arg != "--include-location" && arg != "--include-metadata" &&
+            arg != "--auto-tone")
             return isCommand(arg) ? arg : QString();
     }
     return {};
@@ -244,6 +251,7 @@ int runCommand(QStringList args) {
     const bool overwrite = args.removeAll("--overwrite") > 0;
     const bool includeLocation = args.removeAll("--include-location") > 0;
     const bool includeMetadata = args.removeAll("--include-metadata") > 0;
+    const bool autoToneRequested = args.removeAll("--auto-tone") > 0;
     if (args.isEmpty())
         return fail("Invalid arguments. See photolab --help.", json);
     const QString command = args.takeFirst();
@@ -253,6 +261,8 @@ int runCommand(QStringList args) {
         return fail("--include-location only applies to check and export.", json);
     if (includeMetadata && command != "export")
         return fail("--include-metadata only applies to export.", json);
+    if (autoToneRequested && command != "export")
+        return fail("--auto-tone only applies to export.", json);
     if (command == "--help" || command == "-h") {
         report({{"help", help()}}, help().trimmed(), json);
         return 0;
@@ -286,6 +296,8 @@ int runCommand(QStringList args) {
     const QString input = args.takeFirst();
     QString output;
     Adjustments edits;
+    // The adjustments given as flags, which --auto-tone leaves as given.
+    QSet<int> givenControls;
     ExportOptions exportOptions;
     std::optional<int> quality, longEdge, sharpening, watermarkPosition, watermarkSize, watermarkOpacity, profile;
     // 16 reads, develops, and writes at 16 bits (issue #12).
@@ -432,6 +444,7 @@ int runCommand(QStringList args) {
                 if (sliderValue < row->minimum || sliderValue > row->maximum)
                     return fail("Invalid option or value: " + option, json);
                 edits.values[row->control] = qRound(sliderValue);
+                givenControls.insert(row->control);
             } else {
                 return fail("Invalid option or value: " + option, json);
             }
@@ -503,6 +516,16 @@ int runCommand(QStringList args) {
     const QRect bounds(QPoint(), rotatedSize(source.size(), edits.rotation));
     if (!edits.crop.isEmpty() && !bounds.contains(edits.crop))
         return fail("Crop exceeds the photo bounds.", json);
+    // Auto tone (issue #13) judges INPUT as it will be shown, rotated and cropped, with the other
+    // settings; the tone flags given win over it.
+    if (autoToneRequested) {
+        const QImage rotated = edits.rotation ? source.transformed(QTransform().rotate(edits.rotation * 90)) : source;
+        if (const auto toned = autoTone(cropPhoto(rotated, edits.crop, bounds.size()), edits)) {
+            for (const auto control : autoToneControls)
+                if (!givenControls.contains(control))
+                    edits.values[control] = toned->values[control];
+        }
+    }
     // A DNG is written from INPUT's RAW data, so nothing is developed for it.
     const QImage result = exporting && !dngOutput ? developPhoto(source, edits, highBitDepth) : source;
     if (exporting) {
