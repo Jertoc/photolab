@@ -95,7 +95,7 @@ void Backend::openCatalog(const QString &path, const QList<QUrl> &initialPhotos)
 }
 
 void Backend::applyCatalog(const CatalogContents &catalog) {
-    m_edit.setComparePaths({});
+    m_edit.setCompareKeys({});
     m_thumbnails.clear();
     m_originals.reset();
     m_edit.forgetSelection();
@@ -135,13 +135,13 @@ void Backend::restoreCatalogBackup(const QUrl &url) {
     m_catalog.restoreBackup(url);
 }
 
-void Backend::requestThumbnail(const QString &path) {
-    const bool selected = (sourceReady() || offlinePreviewReady()) && m_library.selectedPhoto().path == path;
-    m_thumbnails.request(path, selected ? m_originals.originalPreview() : QImage());
+void Backend::requestThumbnail(const QString &key) {
+    const bool selected = (sourceReady() || offlinePreviewReady()) && m_library.selectedPhoto().key() == key;
+    m_thumbnails.request(key, selected ? m_originals.originalPreview() : QImage());
 }
 
-void Backend::releaseThumbnail(const QString &path) {
-    m_thumbnails.release(path);
+void Backend::releaseThumbnail(const QString &key) {
+    m_thumbnails.release(key);
 }
 
 void Backend::retrySource() {
@@ -178,7 +178,7 @@ QString Backend::name() const {
 QImage Backend::thumbnail(int index) const {
     if (index < 0 || index >= m_library.count())
         return {};
-    return m_thumbnails.image(m_library.photo(index).path);
+    return m_thumbnails.image(m_library.photo(index).key());
 }
 
 std::optional<std::optional<EditPreset>> Backend::importPreset(const QString &name) {
@@ -240,12 +240,12 @@ void Backend::createSmartCollection(const QString &name) {
     m_collections.createSmartCollection(name);
 }
 
-bool Backend::canCreateStack(const QStringList &paths) const {
-    return m_collections.canCreateStack(paths);
+bool Backend::canCreateStack(const QStringList &keys) const {
+    return m_collections.canCreateStack(keys);
 }
 
-QString Backend::createStack(const QStringList &paths) {
-    return m_collections.createStack(paths);
+QString Backend::createStack(const QStringList &keys) {
+    return m_collections.createStack(keys);
 }
 
 QVariantMap Backend::photoStack(int row) const {
@@ -318,8 +318,8 @@ void Backend::setDetailZoom(bool enabled, bool original) {
     m_edit.setDetailZoom(enabled, original);
 }
 
-void Backend::setComparePaths(const QStringList &paths) {
-    m_edit.setComparePaths(paths);
+void Backend::setCompareKeys(const QStringList &keys) {
+    m_edit.setCompareKeys(keys);
 }
 
 namespace {
@@ -494,7 +494,7 @@ QList<int> Backend::shownPhotoRows() const {
     const auto &model = m_library.libraryModel();
     QList<int> rows;
     for (int row = 0; row < model.rowCount(); ++row) {
-        const int index = m_library.rowForPath(model.pathAt(row));
+        const int index = m_library.rowForKey(model.keyAt(row));
         if (m_library.contains(index))
             rows.append(index);
     }
@@ -610,14 +610,14 @@ bool Backend::copySettings() {
     return m_edit.copySettings();
 }
 
-int Backend::pasteSettings(const QStringList &paths, const QStringList &groups) {
-    return m_edit.pasteSettings(paths, groups);
+int Backend::pasteSettings(const QStringList &keys, const QStringList &groups) {
+    return m_edit.pasteSettings(keys, groups);
 }
 
 int Backend::pasteToCurrent(const QStringList &groups) {
     if (m_library.selected() < 0)
         return -1;
-    return m_edit.pasteSettings({m_library.selectedPhoto().path}, groups);
+    return m_edit.pasteSettings({m_library.selectedPhoto().key()}, groups);
 }
 
 void Backend::readEditPresets() {
@@ -705,19 +705,19 @@ QString Backend::deleteEditPreset(const QString &name) {
     });
 }
 
-int Backend::applyEditPreset(const QString &name, const QStringList &paths) {
+int Backend::applyEditPreset(const QString &name, const QStringList &keys) {
     // The file as it is now, so a preset changed by another window applies as saved.
     readEditPresets();
     const auto *preset = findEditPreset(*m_editPresets, name);
     if (!preset)
         return -1;
-    return m_edit.applySettings(paths, preset->edits, preset->size, preset->groups);
+    return m_edit.applySettings(keys, preset->edits, preset->size, preset->groups);
 }
 
 int Backend::applyEditPresetToCurrent(const QString &name) {
     if (m_library.selected() < 0)
         return -1;
-    return applyEditPreset(name, {m_library.selectedPhoto().path});
+    return applyEditPreset(name, {m_library.selectedPhoto().key()});
 }
 
 void Backend::chooseEditPresetExport(const QString &name) {

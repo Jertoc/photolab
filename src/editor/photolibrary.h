@@ -46,6 +46,9 @@ public:
         // Named snapshots of the edits (issue #16), in order.
         QList<CatalogSnapshot> snapshots;
         const Adjustments &edits() const { return history[step]; }
+        // What identifies the photo in the library and the UI: its catalog id, or its path when there
+        // is no catalog. Several photos can share a file (issue #16), so never the path alone.
+        QString key() const { return id.isEmpty() ? path : id; }
         // Adds edits as the next step, dropping any redo steps and the oldest beyond
         // CatalogHistory::maximumSteps.
         void pushEdits(const Adjustments &edits) {
@@ -91,6 +94,8 @@ public:
     void setCulling(int row, const Culling &culling);
     // Replaces the photo's keywords and updates the photo model, so a keyword rule follows them.
     void setKeywords(int row, const QStringList &keywords);
+    int rowForKey(const QString &key) const { return m_model->rowForKey(key); }
+    // The first photo of this file, for checks on the file itself (import, relink).
     int rowForPath(const QString &path) const { return m_model->rowForPath(path); }
 
     PhotoListModel *model() const { return m_model; }

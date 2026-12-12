@@ -746,12 +746,13 @@ private slots:
             smart = backend.albums()[1].toMap().value("id").toString();
             library->setLibraryFilter({}, 0, 2, -1, 0);
             // Marking out of library order still stacks in library order with the earliest photo as cover.
-            QVERIFY(backend.canCreateStack({paths[2], paths[0]}));
-            QCOMPARE(backend.createStack({paths[2], paths[0]}), paths[0]);
-            QCOMPARE(backend.photoStack(0).value("cover").toString(), paths[0]);
+            const auto key = [&](const QString &path) { return photoKey(backend.photoModel(), path); };
+            QVERIFY(backend.canCreateStack({key(paths[2]), key(paths[0])}));
+            QCOMPARE(backend.createStack({key(paths[2]), key(paths[0])}), key(paths[0]));
+            QCOMPARE(backend.photoStack(0).value("cover").toString(), key(paths[0]));
             stack = backend.photoStack(0).value("id").toString();
             QVERIFY(!stack.isEmpty());
-            QVERIFY(!backend.canCreateStack({paths[0], paths[1]}));
+            QVERIFY(!backend.canCreateStack({key(paths[0]), key(paths[1])}));
             QCOMPARE(library->rowCount(), 2);
             backend.toggleStack(stack);
             QCOMPARE(library->rowCount(), 3);

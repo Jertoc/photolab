@@ -18,23 +18,23 @@ Item {
     signal presetsToMarked()
     signal undoPaste()
 
-    property var reviewPaths: []
+    property var reviewKeys: []
     property string reviewMode: ""
-    readonly property string currentPath: grid.currentItem?.photoPath ?? ""
-    readonly property bool currentMarked: reviewPaths.includes(currentPath)
+    readonly property string currentKey: grid.currentItem?.photoKey ?? ""
+    readonly property bool currentMarked: reviewKeys.includes(currentKey)
     readonly property bool reviewing: reviewMode !== ""
     readonly property bool albumDialogOpen: newAlbum.visible || addToAlbum.visible
 
-    function toggleReviewPath() {
-        if (currentPath === "")
+    function toggleReviewKey() {
+        if (currentKey === "")
             return
-        reviewPaths = currentMarked ? reviewPaths.filter(path => path !== currentPath)
-                                    : [...reviewPaths, currentPath]
+        reviewKeys = currentMarked ? reviewKeys.filter(key => key !== currentKey)
+                                    : [...reviewKeys, currentKey]
         focusGrid()
     }
 
     function openReview(mode) {
-        if (mode === "compare" ? reviewPaths.length !== 2 : reviewPaths.length < 2)
+        if (mode === "compare" ? reviewKeys.length !== 2 : reviewKeys.length < 2)
             return
         rememberPosition()
         reviewMode = mode
@@ -42,7 +42,7 @@ Item {
 
     function closeReview() {
         if (reviewMode === "compare")
-            editor.setComparePaths([])
+            editor.setCompareKeys([])
         reviewMode = ""
         Qt.callLater(restorePosition)
     }
@@ -58,7 +58,7 @@ Item {
         }
     }
 
-    property string focusedPath: ""
+    property string focusedKey: ""
     property real savedOffset: 0
     readonly property int currentSourceRow: grid.currentItem?.sourceRow ?? -1
     readonly property var albumChoices: editor.albums.filter(album => !album.smart).map(album => ({
@@ -80,7 +80,7 @@ Item {
     }
     readonly property bool canStackMarked: {
         const revision = stackRevision
-        return stackMode && !editor.catalogTransfer && reviewPaths.length >= 2 && editor.canCreateStack(reviewPaths)
+        return stackMode && !editor.catalogTransfer && reviewKeys.length >= 2 && editor.canCreateStack(reviewKeys)
     }
 
     onActiveSmartChanged: {
@@ -111,12 +111,12 @@ Item {
         searchDelay.stop()
         if (activeSmart)
             return
-        const path = currentPath
+        const key = currentKey
         libraryModel.setLibraryFilter(searchField.text, ratingFilter.currentIndex,
                                       [2, 1, -1, 0][flagFilter.currentIndex],
                                       labelFilter.currentIndex - 1, sortPicker.currentIndex, filterKeywords)
         grid.forceLayout()
-        const row = libraryModel.rowForPath(path)
+        const row = libraryModel.rowForKey(key)
         grid.currentIndex = row >= 0 ? row : grid.count > 0 ? 0 : -1
         if (grid.currentIndex >= 0)
             grid.positionViewAtIndex(grid.currentIndex, GridView.Contain)
@@ -124,7 +124,7 @@ Item {
 
     function switchAlbum(id) {
         editor.selectAlbum(id)
-        focusedPath = ""
+        focusedKey = ""
         savedOffset = 0
         restorePosition()
     }
@@ -165,9 +165,9 @@ Item {
         modal: true
         standardButtons: Dialog.Ok | Dialog.Cancel
         anchors.centerIn: parent
-        property string sourcePath: ""
+        property string sourceKey: ""
         onAccepted: {
-            library.editor.addPhotoToAlbum(albumDestination.currentValue, library.libraryModel.sourceRowForPath(sourcePath))
+            library.editor.addPhotoToAlbum(albumDestination.currentValue, library.libraryModel.sourceRowForKey(sourceKey))
             library.focusGrid()
         }
         onRejected: library.focusGrid()
@@ -201,9 +201,9 @@ Item {
         }
     }
 
-    function focusStackPhoto(path) {
+    function focusStackPhoto(key) {
         grid.forceLayout()
-        const row = libraryModel.rowForPath(path)
+        const row = libraryModel.rowForKey(key)
         if (row >= 0) {
             grid.currentIndex = row
             grid.positionViewAtIndex(row, GridView.Contain)
@@ -215,16 +215,16 @@ Item {
         grid.forceActiveFocus()
     }
 
-    function openPhoto(path) {
-        const sourceRow = libraryModel.sourceRowForPath(path)
+    function openPhoto(key) {
+        const sourceRow = libraryModel.sourceRowForKey(key)
         if (sourceRow < 0)
             return
-        rememberPosition(path)
+        rememberPosition(key)
         photoActivated(sourceRow)
     }
 
-    function rememberPosition(path = libraryModel.pathAt(grid.currentIndex)) {
-        focusedPath = path
+    function rememberPosition(key = libraryModel.keyAt(grid.currentIndex)) {
+        focusedKey = key
         savedOffset = grid.contentY - grid.originY
     }
 
@@ -232,7 +232,7 @@ Item {
         if (!visible || reviewing)
             return
         grid.forceLayout()
-        const row = libraryModel.rowForPath(focusedPath)
+        const row = libraryModel.rowForKey(focusedKey)
         grid.currentIndex = row < 0 && grid.count > 0 ? 0 : row
         grid.contentY = grid.originY + Math.max(0, Math.min(savedOffset, grid.contentHeight - grid.height))
         focusGrid()
@@ -244,9 +244,9 @@ Item {
             newAlbum.close()
             addToAlbum.close()
             library.closeReview()
-            library.reviewPaths = library.reviewPaths.filter(path => library.libraryModel.sourceRowForPath(path) >= 0)
-            if (library.libraryModel.rowForPath(library.focusedPath) < 0) {
-                library.focusedPath = ""
+            library.reviewKeys = library.reviewKeys.filter(key => library.libraryModel.sourceRowForKey(key) >= 0)
+            if (library.libraryModel.rowForKey(library.focusedKey) < 0) {
+                library.focusedKey = ""
                 library.savedOffset = 0
             }
             Qt.callLater(library.restorePosition)
@@ -259,11 +259,11 @@ Item {
         sourceComponent: PhotoReview {
             editor: library.editor
             compare: library.reviewMode === "compare"
-            paths: library.reviewPaths
+            keys: library.reviewKeys
             onBack: library.closeReview()
-            onRemovePhoto: function(path) {
-                library.reviewPaths = library.reviewPaths.filter(entry => entry !== path)
-                if (library.reviewPaths.length === 0)
+            onRemovePhoto: function(key) {
+                library.reviewKeys = library.reviewKeys.filter(entry => entry !== key)
+                if (library.reviewKeys.length === 0)
                     library.closeReview()
             }
         }
@@ -299,7 +299,7 @@ Item {
                 text: qsTr("Add to album")
                 enabled: library.canCull && library.albumChoices.length > 0
                 onClicked: {
-                    addToAlbum.sourcePath = library.currentPath
+                    addToAlbum.sourceKey = library.currentKey
                     addToAlbum.open()
                 }
             }
@@ -325,7 +325,7 @@ Item {
             currentIndex: Math.max(0, library.libraryModel.folders.indexOf(library.libraryModel.folder) + 1)
             onActivated: function(index) {
                 library.libraryModel.folder = index === 0 ? "" : library.libraryModel.folders[index - 1]
-                library.focusedPath = ""
+                library.focusedKey = ""
                 library.savedOffset = 0
                 library.restorePosition()
             }
@@ -484,18 +484,18 @@ Item {
             Button {
                 text: library.currentMarked ? qsTr("Unmark photo") : qsTr("Mark photo")
                 enabled: library.canCull
-                onClicked: library.toggleReviewPath()
+                onClicked: library.toggleReviewKey()
             }
             Button {
                 objectName: "openPhotoCompare"
                 text: qsTr("Compare")
-                enabled: library.reviewPaths.length === 2 && !library.editor.catalogTransfer
+                enabled: library.reviewKeys.length === 2 && !library.editor.catalogTransfer
                 onClicked: library.openReview("compare")
             }
             Button {
                 objectName: "openPhotoSurvey"
-                text: qsTr("Survey (%1)").arg(library.reviewPaths.length)
-                enabled: library.reviewPaths.length >= 2 && !library.editor.catalogTransfer
+                text: qsTr("Survey (%1)").arg(library.reviewKeys.length)
+                enabled: library.reviewKeys.length >= 2 && !library.editor.catalogTransfer
                 onClicked: library.openReview("survey")
             }
         }
@@ -504,15 +504,15 @@ Item {
             Layout.fillWidth: true
             Button {
                 objectName: "pasteToMarked"
-                text: qsTr("Paste settings (%1)").arg(library.reviewPaths.length)
+                text: qsTr("Paste settings (%1)").arg(library.reviewKeys.length)
                 visible: library.editor.hasCopiedSettings
-                enabled: library.reviewPaths.length > 0 && !library.editor.catalogTransfer
+                enabled: library.reviewKeys.length > 0 && !library.editor.catalogTransfer
                 onClicked: library.pasteToMarked()
             }
             Button {
                 objectName: "presetsToMarked"
-                text: qsTr("Apply preset (%1)…").arg(library.reviewPaths.length)
-                enabled: library.reviewPaths.length > 0 && !library.editor.catalogTransfer
+                text: qsTr("Apply preset (%1)…").arg(library.reviewKeys.length)
+                enabled: library.reviewKeys.length > 0 && !library.editor.catalogTransfer
                 onClicked: library.presetsToMarked()
             }
             Button {
@@ -526,15 +526,15 @@ Item {
 
         RowLayout {
             Layout.fillWidth: true
-            visible: library.stackMode && (library.reviewPaths.length >= 2 || library.currentStack.id !== undefined)
+            visible: library.stackMode && (library.reviewKeys.length >= 2 || library.currentStack.id !== undefined)
             Button {
                 objectName: "createLibraryStack"
                 text: qsTr("Stack marked photos")
-                visible: library.reviewPaths.length >= 2
+                visible: library.reviewKeys.length >= 2
                 enabled: library.canStackMarked
                 onClicked: {
-                    const cover = library.editor.createStack(library.reviewPaths)
-                    library.reviewPaths = []
+                    const cover = library.editor.createStack(library.reviewKeys)
+                    library.reviewKeys = []
                     if (cover)
                         library.focusStackPhoto(cover)
                 }
@@ -547,9 +547,9 @@ Item {
                     : qsTr("Expand stack (%1)").arg(library.currentStack.size)
                 enabled: !library.editor.catalogTransfer
                 onClicked: {
-                    const path = library.currentStack.expanded ? library.currentStack.cover : library.currentPath
+                    const key = library.currentStack.expanded ? library.currentStack.cover : library.currentKey
                     library.editor.toggleStack(library.currentStack.id)
-                    library.focusStackPhoto(path)
+                    library.focusStackPhoto(key)
                 }
             }
             Button {
@@ -596,23 +596,23 @@ Item {
                 sequence: "Space"
                 autoRepeat: false
                 enabled: grid.activeFocus && library.visible && !library.reviewing && library.canCull
-                onActivated: library.toggleReviewPath()
+                onActivated: library.toggleReviewKey()
             }
-            Keys.onReturnPressed: library.openPhoto(library.libraryModel.pathAt(currentIndex))
-            Keys.onEnterPressed: library.openPhoto(library.libraryModel.pathAt(currentIndex))
+            Keys.onReturnPressed: library.openPhoto(library.libraryModel.keyAt(currentIndex))
+            Keys.onEnterPressed: library.openPhoto(library.libraryModel.keyAt(currentIndex))
 
             delegate: Button {
                 id: tile
                 required property int index
                 required property string photoName
-                required property string photoPath
+                required property string photoKey
                 required property int sourceRow
                 width: grid.cellWidth - 8
                 height: grid.cellHeight - 8
                 Accessible.name: photoName
                 hoverEnabled: true
                 property bool initialized: false
-                property string requestedPath: ""
+                property string requestedKey: ""
                 property int thumbnailRevision: 0
                 property int cullingRevision: 0
                 readonly property var culling: {
@@ -625,23 +625,23 @@ Item {
                 function syncThumbnail() {
                     if (!initialized)
                         return
-                    const path = inViewport ? photoPath : ""
-                    if (path === requestedPath)
+                    const key = inViewport ? photoKey : ""
+                    if (key === requestedKey)
                         return
-                    if (requestedPath)
-                        library.editor.releaseThumbnail(requestedPath)
-                    requestedPath = path
-                    if (requestedPath)
-                        library.editor.requestThumbnail(requestedPath)
+                    if (requestedKey)
+                        library.editor.releaseThumbnail(requestedKey)
+                    requestedKey = key
+                    if (requestedKey)
+                        library.editor.requestThumbnail(requestedKey)
                 }
 
                 Component.onCompleted: {
                     initialized = true
                     syncThumbnail()
                 }
-                Component.onDestruction: if (requestedPath && library.editor) library.editor.releaseThumbnail(requestedPath)
+                Component.onDestruction: if (requestedKey && library.editor) library.editor.releaseThumbnail(requestedKey)
                 onInViewportChanged: syncThumbnail()
-                onPhotoPathChanged: syncThumbnail()
+                onPhotoKeyChanged: syncThumbnail()
 
                 Connections {
                     target: library.editor
@@ -649,21 +649,21 @@ Item {
                         if (row < 0 || row === tile.sourceRow)
                             ++tile.cullingRevision
                     }
-                    function onThumbnailChanged(path) {
-                        if (path === tile.requestedPath)
+                    function onThumbnailChanged(key) {
+                        if (key === tile.requestedKey)
                             ++tile.thumbnailRevision
                     }
                 }
 
                 onClicked: {
                     grid.currentIndex = index
-                    library.openPhoto(photoPath)
+                    library.openPhoto(photoKey)
                 }
 
                 background: Rectangle {
                     radius: library.cornerRadius
                     color: library.panelColor
-                    border.color: grid.currentIndex === tile.index || library.reviewPaths.includes(tile.photoPath)
+                    border.color: grid.currentIndex === tile.index || library.reviewKeys.includes(tile.photoKey)
                         ? library.accentColor : library.borderColor
                     border.width: grid.currentIndex === tile.index ? 2 : 1
                 }
@@ -674,7 +674,7 @@ Item {
                         Layout.fillWidth: true
                         Layout.fillHeight: true
                         cache: false
-                        source: tile.requestedPath
+                        source: tile.requestedKey
                             ? "image://photos/thumb/" + tile.sourceRow + "/" + tile.thumbnailRevision : ""
                         fillMode: Image.PreserveAspectFit
                     }

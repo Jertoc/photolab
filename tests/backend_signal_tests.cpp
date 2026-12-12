@@ -164,6 +164,8 @@ private slots:
         const auto always = [] { return true; };
 
         backend.openCatalog(catalog);
+        // Photos are identified by key (their catalog id), not by file.
+        const auto key = [&](const QString &path) { return photolab_test::photoKey(backend.photoModel(), path); };
         QVERIFY(step("open", [&] { return backend.sourceReady() && backend.selected() == 0; }));
 
         backend.select(1);
@@ -194,15 +196,15 @@ private slots:
         backend.setDetailZoom(false, false);
         QVERIFY(step("detail-off", always));
 
-        backend.setComparePaths({paths[0], paths[1]});
+        backend.setCompareKeys({key(paths[0]), key(paths[1])});
         QVERIFY(step("compare", [&] { return !backend.compareLoading(); }));
 
-        backend.requestThumbnail(paths[2]);
+        backend.requestThumbnail(key(paths[2]));
         QVERIFY(step("thumbnail", [&] { return !backend.thumbnail(2).isNull(); }));
-        backend.requestThumbnail(paths[1]);
+        backend.requestThumbnail(key(paths[1]));
         QVERIFY(step("thumbnail-selected", [&] { return !backend.thumbnail(1).isNull(); }));
-        backend.releaseThumbnail(paths[2]);
-        backend.releaseThumbnail(paths[1]);
+        backend.releaseThumbnail(key(paths[2]));
+        backend.releaseThumbnail(key(paths[1]));
         QVERIFY(step("thumbnail-release", always));
 
         backend.createAlbum("Trip");
@@ -223,8 +225,8 @@ private slots:
         backend.selectAlbum({});
         QVERIFY(step("album-leave", always));
 
-        QVERIFY(backend.canCreateStack({paths[0], paths[2]}));
-        QCOMPARE(backend.createStack({paths[2], paths[0]}), paths[0]);
+        QVERIFY(backend.canCreateStack({key(paths[0]), key(paths[2])}));
+        QCOMPARE(backend.createStack({key(paths[2]), key(paths[0])}), key(paths[0]));
         QVERIFY(step("stack-create", always));
         const QString stack = backend.photoStack(0).value("id").toString();
         QVERIFY(!stack.isEmpty());
@@ -380,15 +382,15 @@ private slots:
         backend.setDetailZoom(false, false);
         QVERIFY(step("detail-failure-off", [&] { return !backend.detailFailed(); }));
 
-        backend.setComparePaths({paths[0], paths[1]});
+        backend.setCompareKeys({key(paths[0]), key(paths[1])});
         QVERIFY(step("compare-again", [&] { return !backend.compareLoading(); }));
-        backend.setComparePaths({paths[0], paths[1]});
+        backend.setCompareKeys({key(paths[0]), key(paths[1])});
         QVERIFY(step("compare-same", always));
-        backend.setComparePaths({paths[0], moved});
-        backend.setComparePaths({moved, paths[3]});
+        backend.setCompareKeys({key(paths[0]), key(moved)});
+        backend.setCompareKeys({key(moved), key(paths[3])});
         QVERIFY(step("compare-stale", [&] { return !backend.compareLoading(); }));
         QVERIFY(backend.comparePreviewAvailable(0) && backend.comparePreviewAvailable(1));
-        backend.setComparePaths({paths[0]});
+        backend.setCompareKeys({key(paths[0])});
         QVERIFY(step("compare-clear", always));
 
         // Metadata. Import cached cyan.png's source metadata, so selecting it reads nothing and reports

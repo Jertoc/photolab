@@ -1,5 +1,7 @@
 #include "test_helpers.h"
 
+#include "editor/photolistmodel.h"
+
 #include <QDir>
 #include <QDirIterator>
 #include <QFile>
@@ -74,6 +76,17 @@ int lines(const QString &path) {
 // The window's item with this objectName. What a Repeater, ListView or Loader
 // makes isn't a QObject child of the window, so findChild never finds it; walk
 // the items instead. Popups aren't items: find those with findChild.
+QString photoKey(const PhotoListModel *model, const QString &path) {
+    return model->index(model->rowForPath(path), 0).data(PhotoListModel::KeyRole).toString();
+}
+
+QList<PhotoListModel::Entry> entries(const QStringList &paths) {
+    QList<PhotoListModel::Entry> result;
+    for (const auto &path : paths)
+        result.append({path, path});
+    return result;
+}
+
 QQuickItem *item(QQuickItem *from, const QString &name) {
     for (auto *child : from->childItems()) {
         if (child->objectName() == name)

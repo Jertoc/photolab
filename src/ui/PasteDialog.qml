@@ -8,19 +8,19 @@ AppDialog {
     id: paste
 
     // The photos to paste onto; empty pastes onto the open photo.
-    property var paths: []
+    property var keys: []
     property alias chosen: groupChoice.chosen
 
     // The paste ran: changed is how many photos it changed, or -1 when it was refused.
     signal pasted(int changed)
 
     function openFor(targets) {
-        paths = targets
+        keys = targets
         open()
     }
 
     implicitWidth: 380
-    title: paths.length > 0 ? qsTr("Paste settings (%1)").arg(paths.length) : qsTr("Paste settings")
+    title: keys.length > 0 ? qsTr("Paste settings (%1)").arg(keys.length) : qsTr("Paste settings")
     footer: DialogButtonBox {
         alignment: Qt.AlignRight
         LayoutMirroring.enabled: paste.rightToLeft
@@ -31,7 +31,7 @@ AppDialog {
             highlighted: true
             enabled: paste.chosen.length > 0
             onClicked: {
-                const changed = paste.paths.length > 0 ? backend.pasteSettings(paste.paths, paste.chosen)
+                const changed = paste.keys.length > 0 ? backend.pasteSettings(paste.keys, paste.chosen)
                                                        : backend.pasteToCurrent(paste.chosen)
                 paste.close()
                 paste.pasted(changed)
