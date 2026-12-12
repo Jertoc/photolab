@@ -83,7 +83,7 @@ const QList<Group> &groups() {
              return row.group == AdjustmentGroup::Effects;
          })},
         {"rotation", QT_TR_NOOP("Rotation"), {"rotation"}},
-        {"geometry", QT_TR_NOOP("Straighten and flip"), {"straighten", "flipHorizontal", "flipVertical"}},
+        {"geometry", QT_TR_NOOP("Geometry"), {"straighten", "flipHorizontal", "flipVertical"}},
         {"crop", QT_TR_NOOP("Crop"), {"crop", "cropAspect"}},
     };
     return list;

@@ -71,6 +71,11 @@ QByteArray editsXmp(const Adjustments &edits) {
         attributes += QString("\n   photolab:sampledColors=\"%1\"").arg(colors.join(';'));
     }
     attributes += QString("\n   photolab:rotation=\"%1\"").arg(edits.rotation * 90);
+    // The flips (issue #17) come before the crop, which is measured after them.
+    if (edits.flipHorizontal)
+        attributes += QString("\n   photolab:flipHorizontal=\"true\"");
+    if (edits.flipVertical)
+        attributes += QString("\n   photolab:flipVertical=\"true\"");
     if (!edits.crop.isEmpty())
         attributes += QString("\n   photolab:crop=\"%1,%2,%3,%4\"")
                           .arg(edits.crop.x())

@@ -1,4 +1,5 @@
 // Decoding, developing, effects, and writing image files.
+#include <QRandomGenerator>
 #include <QColorSpace>
 #include <QDir>
 #include <QDirIterator>
@@ -974,6 +975,32 @@ private slots:
 
     // The crop a straightened photo keeps: inside it, as large as its center allows, stable, and the
     // same crop when already inside.
+    // Review of PR #170: whatever it's given, the constraint returns a crop inside the photo, or no
+    // crop when none fits, and returns that again: a recipe read twice reads the same.
+    void constrainsEveryCropStably() {
+        for (const QSize canvas : {QSize(1, 1), QSize(1, 500), QSize(500, 1), QSize(2, 2), QSize(3, 7), QSize(4000, 3)}) {
+            for (const int angle : {1, 100, -450}) {
+                const QRect crop = constrainCrop({}, canvas, angle);
+                QVERIFY2(crop.isNull() || cropInsidePhoto(crop, canvas, angle),
+                         qPrintable(QString("%1x%2 %3").arg(canvas.width()).arg(canvas.height()).arg(angle)));
+                QVERIFY(QRect(QPoint(), canvas).contains(crop) || crop.isNull());
+                QCOMPARE(constrainCrop(crop, canvas, angle), crop);
+            }
+        }
+        QRandomGenerator random(170);
+        for (int i = 0; i < 20000; ++i) {
+            const QSize canvas(1 + random.bounded(3000), 1 + random.bounded(3000));
+            const int x = random.bounded(canvas.width()), y = random.bounded(canvas.height());
+            const QRect crop(x, y, 1 + random.bounded(canvas.width() - x), 1 + random.bounded(canvas.height() - y));
+            const int angle = random.bounded(-450, 451);
+            const QSize aspect = random.bounded(3) == 0 ? QSize(1 + random.bounded(16), 1 + random.bounded(16)) : QSize();
+            const QRect once = constrainCrop(crop, canvas, angle, aspect);
+            QVERIFY2(once.isNull() || cropInsidePhoto(once, canvas, angle),
+                     qPrintable(QString("%1x%2 %3").arg(canvas.width()).arg(canvas.height()).arg(angle)));
+            QCOMPARE(constrainCrop(once, canvas, angle, aspect), once);
+        }
+    }
+
     void constrainsTheCropInsideTheStraightenedPhoto() {
         const QSize canvas(600, 400);
         QCOMPARE(constrainCrop(QRect(10, 10, 50, 50), canvas, 0), QRect(10, 10, 50, 50));
@@ -1196,7 +1223,7 @@ private slots:
         QCOMPARE(editfields::apply(Adjustments{}, QSize(300, 200), lockOnly, QSize(80, 50), editfields::fieldsOf({"crop"})).crop,
                  QRect(50, 0, 200, 200));
         QVERIFY(editfields::apply(Adjustments{}, QSize(80, 80), lockOnly, QSize(80, 50), editfields::fieldsOf({"crop"})).crop.isNull());
-        // Slice 2: Straighten and flip is a group of its own. Pasted alone it keeps the target's crop,
+        // Slice 2: Geometry is a group of its own. Pasted alone it keeps the target's crop,
         // shrunk inside the straightened photo; a rotation pasted without it turns the target's flips.
         Adjustments level;
         level.straighten = -120;

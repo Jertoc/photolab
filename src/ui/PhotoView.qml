@@ -104,6 +104,7 @@ Rectangle {
         }
         cropOverlay.aspectWidth = w
         cropOverlay.aspectHeight = h
+        cropOverlay.selection = view.geometryBase
         cropOverlay.lockBox()
         view.keepInside()
     }
@@ -122,6 +123,7 @@ Rectangle {
             customHeight.value = cropOverlay.aspectHeight
             view.aspectChoice = view.customAspect
         }
+        cropOverlay.selection = view.geometryBase
         cropOverlay.swapBox()
         view.keepInside()
     }
@@ -182,12 +184,13 @@ Rectangle {
         view.straighten = -view.straighten
         view.showGeometry()
     }
-    // After an aspect change reshaped the box, keep it inside the straightened photo.
+    // An aspect change reshapes the box drawn, before the straighten shrank it, so trying ratios in
+    // turn doesn't shrink it step by step; what's shown is that box kept inside the photo.
     function keepInside() {
-        if (view.straighten !== 0)
-            cropOverlay.selection = backend.constrainCropRect(cropOverlay.selection, view.straighten,
-                                                              cropOverlay.aspectWidth, cropOverlay.aspectHeight)
         view.geometryBase = cropOverlay.selection
+        if (view.straighten !== 0)
+            cropOverlay.selection = backend.constrainCropRect(view.geometryBase, view.straighten,
+                                                              cropOverlay.aspectWidth, cropOverlay.aspectHeight)
     }
     function cycleCropGuide() { cropOverlay.guide = (cropOverlay.guide + 1) % cropOverlay.guideCount }
     function clearCrop() {
@@ -195,7 +198,6 @@ Rectangle {
         cropOverlay.aspectWidth = 0
         cropOverlay.aspectHeight = 0
         cropOverlay.selection = Qt.rect(0, 0, 1, 1)
-        view.geometryBase = cropOverlay.selection
         view.keepInside()
     }
     // The pane beside the edited photo (issue #16): before/after or the pinned reference. Off while

@@ -783,9 +783,14 @@ QList<QStringList> EditSession::historyChanges() const {
         if (i > 0) {
             const auto &before = photo.history[i - 1];
             const auto &after = photo.history[i];
+            // The other groups are measured after the step's quarter turns, which turn the crop and
+            // swap the flips: a turn alone is only Rotation.
+            const auto turned =
+                editfields::apply(before, photo.size, after, photo.size, editfields::fieldsOf({"rotation"}));
             for (const auto &group : editfields::groups()) {
                 const auto fields = editfields::fieldsOf({group.key});
-                if (!(editfields::apply(before, photo.size, after, photo.size, fields) == before))
+                const auto &from = group.key == QLatin1String("rotation") ? before : turned;
+                if (!(editfields::apply(from, photo.size, after, photo.size, fields) == from))
                     groups.append(group.key);
             }
         }
