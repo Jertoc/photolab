@@ -291,6 +291,26 @@ private slots:
         QVERIFY(item(window->contentItem(), "editLabel")->isVisible());
         QTRY_VERIFY(pane->x() + pane->width() <= edit->x());
         QCOMPARE(pane->width(), edit->width());
+        // In a half-screen window the photo's buttons and panes stay clear of the adjustment panel.
+        auto *panel = item(window->contentItem(), "adjustmentPanel");
+        QVERIFY(panel);
+        for (const int width : {900, 960, 1200}) {
+            window->resize(width, 700);
+            QTRY_COMPARE(window->width(), width);
+            // Let the layout settle at this width: a check retried while it moves could pass on a
+            // passing frame.
+            QTest::qWait(250);
+            const qreal panelLeft = panel->mapToItem(window->contentItem(), QPointF(0, 0)).x();
+            QVERIFY(panelLeft + panel->width() <= width + 0.5);
+            for (const char *name : {"compare", "beforeAfter", "referenceView", "pinReference", "fittedPhoto"}) {
+                auto *control = item(window->contentItem(), name);
+                const qreal right = control->mapToItem(window->contentItem(), QPointF(control->width(), 0)).x();
+                QVERIFY2(right <= panelLeft + 0.5,
+                         qPrintable(QString("%1 ends at %2, the panel starts at %3, window %4")
+                                        .arg(name).arg(right).arg(panelLeft).arg(width)));
+            }
+        }
+        window->resize(1200, 700);
         // Y turns it off and on again; while cropping, the edit is alone.
         QTest::keyClick(window, Qt::Key_Y);
         QTRY_VERIFY(!pane->isVisible());

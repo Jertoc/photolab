@@ -27,7 +27,7 @@
 #include "offlinepreview.h"
 #include "originalcheck.h"
 #include "photolibrary.h"
-#include "sideview.h"
+#include "storedpreview.h"
 
 EditSession::EditSession(PhotoLibrary &library, CatalogSession &catalog, const OfflineOriginals &originals)
     : m_library(library), m_catalog(catalog), m_originals(originals) {}

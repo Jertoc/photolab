@@ -44,6 +44,7 @@ add_library(photolab_editor STATIC
   src/editor/collections.cpp
   src/editor/editsession.cpp
   src/editor/sideview.cpp
+  src/editor/storedpreview.cpp
   src/editor/exportfile.cpp
   src/editor/batchexport.cpp
   src/editor/exportname.cpp
