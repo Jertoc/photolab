@@ -524,6 +524,9 @@ private slots:
         full.edits.crop = QRect(2, 2, 20, 10);
         full.edits.cropAspect = QSize(2, 1);
         full.edits.rotation = 1;
+        full.edits.straighten = 15;
+        full.edits.flipHorizontal = true;
+        full.edits.flipVertical = true;
         full.pngExifOrientation = true;
         QVERIFY(loadCatalog(catalog).error.isEmpty());
         QVERIFY(saveCatalog(catalog, {full}, "full").isEmpty());
@@ -579,6 +582,62 @@ private slots:
         // An aspect without a crop is a lock on the whole photo: kept for the tool, no crop.
         QCOMPARE(loaded.photos[1].edits.cropAspect, QSize(16, 9));
         QVERIFY(loaded.photos[1].edits.crop.isNull());
+    }
+
+    // Issue #17 slice 2: straighten and flips are stored only when set, read back exactly, refused
+    // when malformed, and a straightened photo's crop is always inside it, however it was stored.
+    void storesStraightenAndFlips() {
+        QTemporaryDir dir;
+        const auto catalog = dir.filePath("catalog.sqlite3");
+        CatalogPhoto turned{"turned", dir.filePath("turned.png"), QSize(600, 400), {}, dir.path()};
+        turned.edits.straighten = -37;
+        turned.edits.flipVertical = true;
+        turned.edits.crop = constrainCrop({}, QSize(600, 400), -37);
+        const CatalogPhoto plain{"plain", dir.filePath("plain.png"), QSize(600, 400), {}, dir.path()};
+        QVERIFY(loadCatalog(catalog).error.isEmpty());
+        QVERIFY(saveCatalog(catalog, {turned, plain}, "turned").isEmpty());
+        {
+            const auto loaded = loadCatalog(catalog);
+            QVERIFY2(loaded.error.isEmpty(), qPrintable(loaded.error));
+            QVERIFY(loaded.photos[0].edits == turned.edits);
+            QVERIFY(!loaded.photos[1].edits.hasGeometry());
+        }
+        const QString recipe = sqlValue(catalog, "SELECT recipe FROM photos WHERE id = 'turned'").toString();
+        QVERIFY2(recipe.contains("\"straighten\":-37") && recipe.contains("\"flipVertical\":true") &&
+                     !recipe.contains("flipHorizontal"),
+                 qPrintable(recipe));
+        const QString plainRecipe = sqlValue(catalog, "SELECT recipe FROM photos WHERE id = 'plain'").toString();
+        QVERIFY(!plainRecipe.contains("straighten") && !plainRecipe.contains("flip"));
+        for (const QString &bad : {QString("\"straighten\":451"), QString("\"straighten\":-451"), QString("\"straighten\":\"5\""),
+                                   QString("\"straighten\":1.5"), QString("\"flipHorizontal\":1"),
+                                   QString("\"flipVertical\":\"true\"")}) {
+            QVERIFY(runSql(catalog, {QString("UPDATE photos SET recipe = '{\"rotation\":0,%1}' WHERE id = 'plain'").arg(bad)}).isEmpty());
+            QVERIFY2(loadCatalog(catalog).error == QString("The catalog contains an invalid photo record."), qPrintable(bad));
+        }
+        // Review of PR #170: a photo too thin for any crop inside, straightened, saves and loads.
+        {
+            const auto strip = dir.filePath("strip.sqlite3");
+            CatalogPhoto thin{"thin", dir.filePath("thin.png"), QSize(1, 500), {}, dir.path()};
+            thin.edits.straighten = 10;
+            thin.edits.crop = constrainCrop({}, thin.size, 10);
+            QVERIFY(loadCatalog(strip).error.isEmpty());
+            QVERIFY(saveCatalog(strip, {thin}, "thin").isEmpty());
+            const auto loaded = loadCatalog(strip);
+            QVERIFY2(loaded.error.isEmpty(), qPrintable(loaded.error));
+            QVERIFY(loaded.photos[0].edits == thin.edits);
+        }
+        // Straightened with no crop, or a crop past the photo: read with the crop inside it.
+        QVERIFY(runSql(catalog, {"UPDATE photos SET recipe = '{\"rotation\":0,\"straighten\":100}' WHERE id = 'plain'"}).isEmpty());
+        {
+            const auto loaded = loadCatalog(catalog);
+            QVERIFY2(loaded.error.isEmpty(), qPrintable(loaded.error));
+            QCOMPARE(loaded.photos[1].edits.crop, constrainCrop({}, QSize(600, 400), 100));
+        }
+        QVERIFY(runSql(catalog, {"UPDATE photos SET recipe = '{\"rotation\":1,\"straighten\":100,"
+                                 "\"crop\":{\"x\":0,\"y\":0,\"width\":400,\"height\":600}}' WHERE id = 'plain'"}).isEmpty());
+        const auto loaded = loadCatalog(catalog);
+        QVERIFY2(loaded.error.isEmpty(), qPrintable(loaded.error));
+        QVERIFY(cropInsidePhoto(loaded.photos[1].edits.crop, QSize(400, 600), 100));
     }
 
     // Issue #14: sampled colors are stored only when there are some, read back exactly, and refused

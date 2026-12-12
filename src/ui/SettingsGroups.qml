@@ -6,7 +6,7 @@ import QtQuick.Layouts
 ColumnLayout {
     id: groups
     // The chosen group keys: at first all but Rotation and Crop, so each photo keeps its framing.
-    property var chosen: backend.pasteGroups.map(group => group.key).filter(key => key !== "rotation" && key !== "crop")
+    property var chosen: backend.pasteGroups.map(group => group.key).filter(key => key !== "rotation" && key !== "geometry" && key !== "crop")
     // Prefixes the checkboxes' object names, for tests.
     property string namePrefix: "pasteGroup_"
 

@@ -71,6 +71,11 @@ QByteArray editsXmp(const Adjustments &edits) {
         attributes += QString("\n   photolab:sampledColors=\"%1\"").arg(colors.join(';'));
     }
     attributes += QString("\n   photolab:rotation=\"%1\"").arg(edits.rotation * 90);
+    // The flips (issue #17) come before the crop, which is measured after them.
+    if (edits.flipHorizontal)
+        attributes += QString("\n   photolab:flipHorizontal=\"true\"");
+    if (edits.flipVertical)
+        attributes += QString("\n   photolab:flipVertical=\"true\"");
     if (!edits.crop.isEmpty())
         attributes += QString("\n   photolab:crop=\"%1,%2,%3,%4\"")
                           .arg(edits.crop.x())
@@ -136,7 +141,11 @@ RawDngResult encodeRawDng(const QString &source, const Adjustments &edits, QSize
     const QSize developed = sourceTurn.mapRect(QRect(QPoint(), stored)).size();
     if (developed != photoSize)
         return {RawDngStatus::NotBayer, {}, {}};
-    const QTransform turn = sourceTurn * QTransform().rotate(90 * edits.rotation);
+    // Then the flips (issue #17), across the shown photo's axes; straighten has no DNG orientation.
+    const QTransform turn = sourceTurn * QTransform().rotate(90 * edits.rotation) *
+                            QTransform::fromScale(edits.flipHorizontal ? -1 : 1, edits.flipVertical ? -1 : 1);
+    if (edits.straighten)
+        return {RawDngStatus::Failed, {}, {}};
     const int orientation = orientationOf(turn);
     if (!orientation)
         return {RawDngStatus::Failed, {}, {}};

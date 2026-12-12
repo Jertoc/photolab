@@ -1,5 +1,6 @@
 #include "catalog.h"
 #include "imaging/curves.h"
+#include "imaging/develop.h"
 #include "imaging/photo_io.h"
 #include "metadata/limits.h"
 
@@ -190,6 +191,13 @@ QString encodeRecipe(const Adjustments &edits, bool pngExifOrientation) {
     QJsonObject recipe{{"rotation", edits.rotation}};
     if (pngExifOrientation)
         recipe.insert("pngExifOrientation", true);
+    // Straighten and flip (issue #17), only when set, so an edit without them stores what it did.
+    if (edits.straighten)
+        recipe.insert("straighten", edits.straighten);
+    if (edits.flipHorizontal)
+        recipe.insert("flipHorizontal", true);
+    if (edits.flipVertical)
+        recipe.insert("flipVertical", true);
     for (const auto &row : adjustmentTable)
         recipe.insert(QLatin1String(row.key), edits.values[row.control]);
     // Point curves (issue #13): only the channels that aren't the identity, and no key without any,
@@ -238,6 +246,16 @@ bool decodeRecipe(const QString &stored, const QSize &size, Adjustments &edits, 
     edits.rotation = rotation.isUndefined() ? 0 : rotation.toInt(-1);
     if (edits.rotation < 0 || edits.rotation > 3)
         return false;
+    const auto straighten = recipe.value("straighten");
+    edits.straighten = straighten.isUndefined() ? 0 : straighten.toInt(Adjustments::MaxStraighten + 1);
+    if (std::abs(edits.straighten) > Adjustments::MaxStraighten)
+        return false;
+    for (const auto &[key, flip] : {std::pair{"flipHorizontal", &edits.flipHorizontal}, {"flipVertical", &edits.flipVertical}}) {
+        const auto stored = recipe.value(QLatin1String(key));
+        if (!stored.isUndefined() && !stored.isBool())
+            return false;
+        *flip = stored.toBool(false);
+    }
 
     for (const auto &row : adjustmentTable) {
         const auto storedControl = recipe.value(QLatin1String(row.key));
@@ -300,8 +318,12 @@ bool decodeRecipe(const QString &stored, const QSize &size, Adjustments &edits, 
             return false;
         edits.cropAspect = reduced;
     }
-    if (!recipe.contains("crop"))
+    const QSize canvas = edits.rotation % 2 ? size.transposed() : size;
+    if (!recipe.contains("crop")) {
+        // A straightened photo always has a crop inside it; a recipe without one gets the largest.
+        edits.crop = constrainCrop({}, canvas, edits.straighten, edits.cropAspect);
         return true;
+    }
     const auto crop = recipe.value("crop").toObject();
     const int x = crop.value("x").toInt(-1);
     const int y = crop.value("y").toInt(-1);
@@ -311,7 +333,7 @@ bool decodeRecipe(const QString &stored, const QSize &size, Adjustments &edits, 
     if (x < 0 || y < 0 || width <= 0 || height <= 0 ||
         qint64(x) + width > rotated.width() || qint64(y) + height > rotated.height())
         return false;
-    edits.crop = QRect(x, y, width, height);
+    edits.crop = constrainCrop(QRect(x, y, width, height), canvas, edits.straighten, edits.cropAspect);
     return true;
 }
 

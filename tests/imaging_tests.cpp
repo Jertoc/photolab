@@ -1,4 +1,5 @@
 // Decoding, developing, effects, and writing image files.
+#include <QRandomGenerator>
 #include <QColorSpace>
 #include <QDir>
 #include <QDirIterator>
@@ -915,6 +916,175 @@ private slots:
 
     // Issue #15: a paste takes only the chosen fields, and a photo keeps its own framing unless
     // rotation or crop is chosen; a chosen crop keeps its place as fractions of each photo.
+    // Issue #17 slice 2: straighten and flip turn about the photo's center and keep its size; the
+    // transform the editor maps points with is the one pixels move by.
+    void straightensAndFlipsAboutTheCenter() {
+        const QSizeF canvas(200, 100);
+        Adjustments flipped;
+        flipped.flipHorizontal = true;
+        QCOMPARE(geometryTransform(canvas, flipped).map(QPointF(10, 20)), QPointF(190, 20));
+        flipped.flipVertical = true;
+        QCOMPARE(geometryTransform(canvas, flipped).map(QPointF(10, 20)), QPointF(190, 80));
+        Adjustments turned;
+        turned.straighten = 450;  // 45 degrees, clockwise on screen.
+        const QPointF moved = geometryTransform(canvas, turned).map(QPointF(150, 50));
+        QVERIFY(qAbs(moved.x() - (100 + 50 * M_SQRT1_2)) < 1e-9 && qAbs(moved.y() - (50 + 50 * M_SQRT1_2)) < 1e-9);
+        QCOMPARE(geometryTransform(canvas, turned).map(QPointF(100, 50)), QPointF(100, 50));
+        // Flipped, then turned.
+        Adjustments both = turned;
+        both.flipHorizontal = true;
+        QCOMPARE(geometryTransform(canvas, both).map(QPointF(150, 50)), geometryTransform(canvas, turned).map(QPointF(50, 50)));
+
+        // A flip moves pixels exactly; none is the photo itself.
+        QImage photo(5, 3, QImage::Format_ARGB32);
+        photo.fill(Qt::black);
+        photo.setPixelColor(1, 0, Qt::red);
+        QCOMPARE(applyGeometry(photo, Adjustments{}), photo);
+        const QImage mirrored = applyGeometry(photo, flipped);
+        QCOMPARE(mirrored.size(), photo.size());
+        QCOMPARE(mirrored.pixelColor(3, 2), QColor(Qt::red));
+
+        // Straightened, the size stays and the crop lies inside it: nothing from outside the photo
+        // shows, at 8 and at 16 bits, at full size and at a preview's.
+        QImage white(601, 401, QImage::Format_RGB32);
+        white.fill(Qt::white);
+        for (const int angle : {7, -133, 450, -450}) {
+            Adjustments edits;
+            edits.straighten = angle;
+            edits.crop = constrainCrop({}, white.size(), angle);
+            QVERIFY(cropInsidePhoto(edits.crop, white.size(), angle));
+            for (const bool deep : {false, true}) {
+                for (const qreal scale : {1.0, 0.37}) {
+                    const QImage source = scale == 1 ? white : white.scaled(white.size() * scale, Qt::IgnoreAspectRatio,
+                                                                            Qt::SmoothTransformation);
+                    // The editor's preview: developed from a smaller original, cropped against the
+                    // full-size canvas.
+                    const QImage developed = scale == 1 ? developPhoto(source, edits, deep)
+                                                        : cropPhoto(developBasePhoto(source, edits, deep), edits.crop, white.size());
+                    for (int y = 0; y < developed.height(); ++y)
+                        for (int x = 0; x < developed.width(); ++x) {
+                            const QColor c = developed.pixelColor(x, y);
+                            QVERIFY2(c.alpha() == 255 && c.red() >= 250 && c.green() >= 250,
+                                     qPrintable(QString("%1 at %2,%3, angle %4, scale %5").arg(c.name(QColor::HexArgb))
+                                                    .arg(x).arg(y).arg(angle).arg(scale)));
+                        }
+                }
+            }
+        }
+    }
+
+    // The crop a straightened photo keeps: inside it, as large as its center allows, stable, and the
+    // same crop when already inside.
+    // Review of PR #170: whatever it's given, the constraint returns a crop inside the photo, or no
+    // crop when none fits, and returns that again: a recipe read twice reads the same.
+    void constrainsEveryCropStably() {
+        for (const QSize canvas : {QSize(1, 1), QSize(1, 500), QSize(500, 1), QSize(2, 2), QSize(3, 7), QSize(4000, 3)}) {
+            for (const int angle : {1, 100, -450}) {
+                const QRect crop = constrainCrop({}, canvas, angle);
+                QVERIFY2(crop.isNull() || cropInsidePhoto(crop, canvas, angle),
+                         qPrintable(QString("%1x%2 %3").arg(canvas.width()).arg(canvas.height()).arg(angle)));
+                QVERIFY(QRect(QPoint(), canvas).contains(crop) || crop.isNull());
+                QCOMPARE(constrainCrop(crop, canvas, angle), crop);
+            }
+        }
+        QRandomGenerator random(170);
+        for (int i = 0; i < 20000; ++i) {
+            const QSize canvas(1 + random.bounded(3000), 1 + random.bounded(3000));
+            const int x = random.bounded(canvas.width()), y = random.bounded(canvas.height());
+            const QRect crop(x, y, 1 + random.bounded(canvas.width() - x), 1 + random.bounded(canvas.height() - y));
+            const int angle = random.bounded(-450, 451);
+            const QSize aspect = random.bounded(3) == 0 ? QSize(1 + random.bounded(16), 1 + random.bounded(16)) : QSize();
+            const QRect once = constrainCrop(crop, canvas, angle, aspect);
+            QVERIFY2(once.isNull() || cropInsidePhoto(once, canvas, angle),
+                     qPrintable(QString("%1x%2 %3").arg(canvas.width()).arg(canvas.height()).arg(angle)));
+            QCOMPARE(constrainCrop(once, canvas, angle, aspect), once);
+        }
+    }
+
+    void constrainsTheCropInsideTheStraightenedPhoto() {
+        const QSize canvas(600, 400);
+        QCOMPARE(constrainCrop(QRect(10, 10, 50, 50), canvas, 0), QRect(10, 10, 50, 50));
+        QVERIFY(constrainCrop({}, canvas, 0).isNull());
+        for (const int angle : {1, 25, -100, 333, 450, -450}) {
+            const QRect whole = constrainCrop({}, canvas, angle);
+            QVERIFY(cropInsidePhoto(whole, canvas, angle));
+            // Centered, of the canvas's aspect within rounding, and maximal: a pixel more all round
+            // leaves the photo.
+            QVERIFY(qAbs(whole.center().x() - 299.5) <= 1 && qAbs(whole.center().y() - 199.5) <= 1);
+            QVERIFY(qAbs(double(whole.width()) / whole.height() - 1.5) < 0.02);
+            QVERIFY(!cropInsidePhoto(whole.adjusted(-2, -2, 2, 2), canvas, angle));
+            QCOMPARE(constrainCrop(whole, canvas, angle), whole);
+            for (const QRect crop : {QRect(0, 0, 600, 400), QRect(0, 0, 100, 100), QRect(500, 300, 100, 100),
+                                     QRect(250, 150, 100, 100), QRect(1, 1, 3, 3), QRect(0, 180, 600, 40)}) {
+                const QRect kept = constrainCrop(crop, canvas, angle);
+                QVERIFY2(cropInsidePhoto(kept, canvas, angle),
+                         qPrintable(QString("%1: %2,%3 %4x%5").arg(angle).arg(kept.x()).arg(kept.y()).arg(kept.width()).arg(kept.height())));
+                QCOMPARE(constrainCrop(kept, canvas, angle), kept);
+            }
+            // A locked aspect holds.
+            const QRect square = constrainCrop(QRect(0, 0, 600, 400), canvas, angle, QSize(1, 1));
+            QVERIFY(cropInsidePhoto(square, canvas, angle));
+            QVERIFY(qAbs(square.width() - square.height()) <= 1);
+        }
+        // A crop already inside is kept as it is.
+        QCOMPARE(constrainCrop(QRect(250, 150, 100, 100), canvas, 50), QRect(250, 150, 100, 100));
+    }
+
+    // Preview and export line up (issue #17 acceptance): a landmark lands where the transform puts
+    // it, at full size and at a preview's scale, through a turn, a flip, a straighten, and a crop.
+    void landmarksLineUpAtEveryScale() {
+        QImage photo(600, 400, QImage::Format_RGB32);
+        photo.fill(Qt::black);
+        const QPointF landmark(421, 131);
+        for (int y = -3; y <= 3; ++y)
+            for (int x = -3; x <= 3; ++x)
+                photo.setPixelColor(int(landmark.x()) + x, int(landmark.y()) + y, Qt::white);
+        const auto centroid = [](const QImage &image) {
+            double sx = 0, sy = 0, total = 0;
+            for (int y = 0; y < image.height(); ++y)
+                for (int x = 0; x < image.width(); ++x) {
+                    const double v = qGray(image.pixel(x, y));
+                    if (v > 64) {
+                        sx += (x + 0.5) * v;
+                        sy += (y + 0.5) * v;
+                        total += v;
+                    }
+                }
+            return total ? QPointF(sx / total, sy / total) : QPointF(-1, -1);
+        };
+        for (const int rotation : {0, 1, 3}) {
+            for (const int angle : {0, 77, -210}) {
+                for (const bool flip : {false, true}) {
+                    Adjustments edits;
+                    edits.rotation = rotation;
+                    edits.straighten = angle;
+                    edits.flipHorizontal = flip;
+                    const QSize canvas = rotatedSize(photo.size(), rotation);
+                    edits.crop = constrainCrop(QRect(QPoint(), canvas).adjusted(20, 30, -10, -5), canvas, angle);
+                    // Where it should be: the landmark's center turned, flipped and straightened, then cropped.
+                    const QTransform turn = QImage::trueMatrix(QTransform().rotate(90 * rotation), photo.width(), photo.height());
+                    const QPointF expected = geometryTransform(QSizeF(canvas), edits).map(turn.map(landmark + QPointF(0.5, 0.5)))
+                                             - QPointF(edits.crop.topLeft());
+                    const QPointF full = centroid(developPhoto(photo, edits));
+                    QVERIFY2(QLineF(full, expected).length() < 1.0,
+                             qPrintable(QString("full %1,%2 expected %3,%4 (rotation %5, angle %6, flip %7)")
+                                            .arg(full.x()).arg(full.y()).arg(expected.x()).arg(expected.y())
+                                            .arg(rotation).arg(angle).arg(flip)));
+                    // At a quarter's scale, as the editor's preview is made from a smaller original.
+                    const QImage small = photo.scaled(photo.size() / 4, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+                    const QImage preview = applyEffects(cropPhoto(developBasePhoto(small, edits), edits.crop, canvas), edits);
+                    const QPointF scaled = centroid(preview);
+                    const QSizeF shown = edits.crop.size();
+                    const QPointF back(scaled.x() * shown.width() / preview.width(), scaled.y() * shown.height() / preview.height());
+                    QVERIFY2(QLineF(back, expected).length() < 4.0,
+                             qPrintable(QString("preview %1,%2 expected %3,%4 (rotation %5, angle %6, flip %7)")
+                                            .arg(back.x()).arg(back.y()).arg(expected.x()).arg(expected.y())
+                                            .arg(rotation).arg(angle).arg(flip)));
+                }
+            }
+        }
+    }
+
     // Issue #17 review: whole pixels only come near a ratio, so a fitted crop must be fitted already,
     // or each pass (history, reopening Crop, a same-size paste) would shave a pixel.
     void fittingACropTwiceChangesNothing() {
@@ -1053,6 +1223,28 @@ private slots:
         QCOMPARE(editfields::apply(Adjustments{}, QSize(300, 200), lockOnly, QSize(80, 50), editfields::fieldsOf({"crop"})).crop,
                  QRect(50, 0, 200, 200));
         QVERIFY(editfields::apply(Adjustments{}, QSize(80, 80), lockOnly, QSize(80, 50), editfields::fieldsOf({"crop"})).crop.isNull());
+        // Slice 2: Geometry is a group of its own. Pasted alone it keeps the target's crop,
+        // shrunk inside the straightened photo; a rotation pasted without it turns the target's flips.
+        Adjustments level;
+        level.straighten = -120;
+        level.flipHorizontal = true;
+        Adjustments framed;
+        framed.crop = QRect(0, 0, 300, 200);
+        const auto leveled = editfields::apply(framed, QSize(300, 200), level, QSize(40, 40), editfields::fieldsOf({"geometry"}));
+        QCOMPARE(leveled.straighten, -120);
+        QVERIFY(leveled.flipHorizontal && !leveled.flipVertical);
+        QVERIFY(cropInsidePhoto(leveled.crop, QSize(300, 200), -120));
+        QVERIFY(editfields::apply(framed, QSize(300, 200), level, QSize(40, 40), editfields::fieldsOf({"tone"})) == framed);
+        Adjustments mirrored;
+        mirrored.flipHorizontal = true;
+        const auto quarter = editfields::apply(mirrored, QSize(300, 200), turnedSquare, sourceSize, editfields::fieldsOf({"rotation"}));
+        QVERIFY(!quarter.flipHorizontal && quarter.flipVertical);
+        Adjustments turnedLevel = level;
+        turnedLevel.rotation = 1;
+        const auto together = editfields::apply(mirrored, QSize(300, 200), turnedLevel, QSize(40, 40),
+                                                editfields::fieldsOf({"rotation", "geometry"}));
+        QVERIFY(together.flipHorizontal && !together.flipVertical);
+        QCOMPARE(together.straighten, -120);
         // Review 2: Original (the source's own aspect, no crop) is each photo's own, so a portrait
         // keeps its whole frame with its own lock.
         Adjustments originalLock;
@@ -2319,6 +2511,8 @@ private slots:
             QRect crop;                 // After the rotation
             quint16 orientation;        // Expected in the DNG
             QRectF defaultCrop;         // Expected, on the stored 64 x 48 mosaic
+            bool flipHorizontal = false;  // Issue #17: after the rotation
+            bool flipVertical = false;
         };
         const Case cases[] = {
             {1, 0, QRect(), 1, QRectF(0, 0, 64, 48)},
@@ -2333,6 +2527,13 @@ private slots:
             {2, 1, QRect(2, 4, 30, 40), 7, QRectF(20, 16, 40, 30)},
             {2, 0, QRect(), 2, QRectF(0, 0, 64, 48)},
             {5, 3, QRect(), 4, QRectF(0, 0, 64, 48)},
+            // Flips (issue #17) are mirrored orientations; the crop is measured after them.
+            {1, 0, QRect(), 2, QRectF(0, 0, 64, 48), true, false},
+            {1, 0, QRect(4, 2, 40, 30), 2, QRectF(20, 2, 40, 30), true, false},
+            {1, 0, QRect(), 4, QRectF(0, 0, 64, 48), false, true},
+            {1, 0, QRect(), 3, QRectF(0, 0, 64, 48), true, true},
+            {1, 1, QRect(), 5, QRectF(0, 0, 64, 48), true, false},
+            {6, 0, QRect(), 5, QRectF(0, 0, 64, 48), true, false},
         };
         for (const Case &c : cases) {
             QTemporaryDir dir;
@@ -2344,6 +2545,8 @@ private slots:
             Adjustments edits;
             edits.rotation = c.rotation;
             edits.crop = c.crop;
+            edits.flipHorizontal = c.flipHorizontal;
+            edits.flipVertical = c.flipVertical;
             const RawDngResult result = writeRawDng(source, output, edits, developed.size(), false);
             QCOMPARE(int(result.status), int(RawDngStatus::Written));
             const DngRead out = readDng(output);
@@ -2354,10 +2557,20 @@ private slots:
             QCOMPARE(result.size, c.crop.isEmpty() ? shown : c.crop.size());
             // A reader that applies the orientation shows what Photo Lab shows before the crop, and
             // the crop is the same area of it.
-            const QImage turned = developed.transformed(QTransform().rotate(90 * c.rotation));
+            const QImage turned = orientPhoto(developed, edits);
             const QImage read = readPhoto(output);
             QCOMPARE(read, turned);
         }
+        // Straighten has no DNG orientation: refused.
+        QTemporaryDir dir;
+        SyntheticDng synthetic;
+        QVERIFY(writeSyntheticDng(dir.filePath("camera.dng"), synthetic));
+        Adjustments straightened;
+        straightened.straighten = 15;
+        QCOMPARE(int(writeRawDng(dir.filePath("camera.dng"), dir.filePath("export.dng"), straightened,
+                                 readPhoto(dir.filePath("camera.dng")).size(), false).status),
+                 int(RawDngStatus::Failed));
+        QVERIFY(!QFile::exists(dir.filePath("export.dng")));
     }
 
     void rawDngRefusesWhatItCantKeep() {

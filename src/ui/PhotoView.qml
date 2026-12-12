@@ -90,8 +90,12 @@ Rectangle {
         } else if (index > 1) {
             w = view.aspectRatios[index][0]
             h = view.aspectRatios[index][1]
+            // The orientation of the lock it replaces, or of the box; a square box, within rounding,
+            // is landscape.
             const box = cropOverlay.selection
-            const landscape = box.width * cropOverlay.width >= box.height * cropOverlay.height
+            const landscape = cropOverlay.locked && cropOverlay.aspectWidth !== cropOverlay.aspectHeight
+                ? cropOverlay.aspectWidth > cropOverlay.aspectHeight
+                : box.width * cropOverlay.width >= 0.99 * box.height * cropOverlay.height
             if ((landscape && w < h) || (!landscape && w > h)) {
                 const t = w
                 w = h
@@ -100,7 +104,9 @@ Rectangle {
         }
         cropOverlay.aspectWidth = w
         cropOverlay.aspectHeight = h
+        cropOverlay.selection = view.geometryBase
         cropOverlay.lockBox()
+        view.keepInside()
     }
     function swapCropAspect() {
         if (!cropOverlay.locked)
@@ -117,12 +123,74 @@ Rectangle {
             customHeight.value = cropOverlay.aspectHeight
             view.aspectChoice = view.customAspect
         }
+        cropOverlay.selection = view.geometryBase
         cropOverlay.swapBox()
+        view.keepInside()
     }
     // Leaving crop hides its tools: a hidden field keeping the focus would swallow the shortcuts.
     onCroppingChanged: {
-        if (!view.cropping && (aspectBox.activeFocus || customWidth.activeFocus || customHeight.activeFocus))
+        if (!view.cropping && (aspectBox.activeFocus || customWidth.activeFocus || customHeight.activeFocus
+                               || straightenSlider.activeFocus))
             view.forceActiveFocus()
+        if (!view.cropping) {
+            levelTool.checked = false
+            backend.clearPreviewGeometry()
+        }
+    }
+    // Straighten and flip being tried (issue #17): stored only when the crop is applied. The box
+    // a straighten change starts from is the last one drawn, so trying angles doesn't shrink it.
+    property int straighten: 0
+    property bool flipHorizontal: false
+    property bool flipVertical: false
+    property rect geometryBase: Qt.rect(0, 0, 1, 1)
+    function loadGeometry() {
+        view.straighten = backend.straighten
+        view.flipHorizontal = backend.flipHorizontal
+        view.flipVertical = backend.flipVertical
+        view.geometryBase = cropOverlay.selection
+        levelTool.checked = false
+    }
+    function showGeometry() {
+        backend.previewGeometry(view.straighten, view.flipHorizontal, view.flipVertical)
+        cropOverlay.selection = backend.constrainCropRect(view.geometryBase, view.straighten,
+                                                          cropOverlay.aspectWidth, cropOverlay.aspectHeight)
+    }
+    function setStraighten(tenths) {
+        view.straighten = Math.max(-450, Math.min(450, Math.round(tenths)))
+        view.showGeometry()
+    }
+    // Leveling a line drawn at this angle on screen: the nearer of level and upright.
+    function level(degrees) {
+        let a = degrees
+        while (a > 90) a -= 180
+        while (a <= -90) a += 180
+        if (Math.abs(a) > 45)
+            a -= a > 0 ? 90 : -90
+        levelTool.checked = false
+        view.setStraighten(view.straighten - a * 10)
+    }
+    // Mirrors what's shown: the box mirrors with it, and the angle turns the other way.
+    function flip(horizontal) {
+        const box = cropOverlay.selection, base = view.geometryBase
+        if (horizontal) {
+            view.flipHorizontal = !view.flipHorizontal
+            cropOverlay.selection = Qt.rect(1 - box.x - box.width, box.y, box.width, box.height)
+            view.geometryBase = Qt.rect(1 - base.x - base.width, base.y, base.width, base.height)
+        } else {
+            view.flipVertical = !view.flipVertical
+            cropOverlay.selection = Qt.rect(box.x, 1 - box.y - box.height, box.width, box.height)
+            view.geometryBase = Qt.rect(base.x, 1 - base.y - base.height, base.width, base.height)
+        }
+        view.straighten = -view.straighten
+        view.showGeometry()
+    }
+    // An aspect change reshapes the box drawn, before the straighten shrank it, so trying ratios in
+    // turn doesn't shrink it step by step; what's shown is that box kept inside the photo.
+    function keepInside() {
+        view.geometryBase = cropOverlay.selection
+        if (view.straighten !== 0)
+            cropOverlay.selection = backend.constrainCropRect(view.geometryBase, view.straighten,
+                                                              cropOverlay.aspectWidth, cropOverlay.aspectHeight)
     }
     function cycleCropGuide() { cropOverlay.guide = (cropOverlay.guide + 1) % cropOverlay.guideCount }
     function clearCrop() {
@@ -130,6 +198,7 @@ Rectangle {
         cropOverlay.aspectWidth = 0
         cropOverlay.aspectHeight = 0
         cropOverlay.selection = Qt.rect(0, 0, 1, 1)
+        view.keepInside()
     }
     // The pane beside the edited photo (issue #16): before/after or the pinned reference. Off while
     // cropping and at 1:1, so crop, picking, and the detail view keep to the edited photo.
@@ -224,7 +293,8 @@ Rectangle {
                 cache: false
                 source: (view.hasPhoto || backend.offlinePreviewReady)
                     ? "image://photos/" + (view.hasPhoto && view.original ? "original/" + backend.selected + "/" + backend.revision
-                    : (view.hasPhoto && view.cropping ? "crop/" : "edit/") + backend.revision) : ""
+                    : view.hasPhoto && view.cropping ? "crop/" + backend.revision + "-" + backend.cropRevision
+                    : "edit/" + backend.revision) : ""
             }
 
             MouseArea {
@@ -346,6 +416,10 @@ Rectangle {
                 width: preview.paintedWidth
                 height: preview.paintedHeight
                 visible: view.cropping
+                fits: function(box) { return view.straighten === 0 || backend.cropFits(box, view.straighten) }
+                leveling: levelTool.checked
+                onLeveled: function(degrees) { view.level(degrees) }
+                onEdited: view.geometryBase = cropOverlay.selection
             }
         }
 
@@ -353,7 +427,8 @@ Rectangle {
             Layout.fillWidth: true
             visible: view.cropping
             wrapMode: Text.Wrap
-            text: qsTr("Drag on the photo to draw the area to keep. Drag its corners or edges to resize it, or inside it to move it.")
+            text: levelTool.checked ? qsTr("Draw along a line that should be level or upright.")
+                                    : qsTr("Drag on the photo to draw the area to keep. Drag its corners or edges to resize it, or inside it to move it.")
         }
 
         Flow {
@@ -379,6 +454,25 @@ Rectangle {
             Layout.fillWidth: true
             visible: view.cropping
             spacing: 6
+            RowLayout {
+                spacing: 4
+                Label { text: qsTr("Straighten") }
+                Slider {
+                    id: straightenSlider
+                    objectName: "straightenSlider"
+                    from: -45
+                    to: 45
+                    stepSize: 0.1
+                    value: view.straighten / 10
+                    Layout.preferredWidth: 160
+                    Accessible.name: qsTr("Straighten angle")
+                    onMoved: view.setStraighten(value * 10)
+                }
+                Label {
+                    objectName: "straightenValue"
+                    text: qsTr("%1°").arg((view.straighten / 10).toLocaleString(Qt.locale(translator.language), "f", 1))
+                }
+            }
             ComboBox {
                 id: aspectBox
                 objectName: "cropAspect"
@@ -415,6 +509,23 @@ Rectangle {
                 text: qsTr("Swap orientation")
                 enabled: cropOverlay.locked && cropOverlay.aspectWidth !== cropOverlay.aspectHeight
                 onClicked: view.swapCropAspect()
+            }
+            ActionButton {
+                id: levelTool
+                objectName: "levelTool"
+                text: qsTr("Level")
+                checkable: true
+                Accessible.description: qsTr("Draw along a line that should be level or upright.")
+            }
+            ActionButton {
+                objectName: "flipHorizontal"
+                text: qsTr("Flip horizontal")
+                onClicked: view.flip(true)
+            }
+            ActionButton {
+                objectName: "flipVertical"
+                text: qsTr("Flip vertical")
+                onClicked: view.flip(false)
             }
             ActionButton {
                 objectName: "cropGuide"

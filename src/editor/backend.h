@@ -60,6 +60,12 @@ class Backend : public QObject {
     Q_PROPERTY(QRectF cropRect READ cropRect NOTIFY changed)
     Q_PROPERTY(QSize uncroppedSize READ uncroppedSize NOTIFY changed)
     Q_PROPERTY(QSize cropAspect READ cropAspect NOTIFY changed)
+    // Straighten (tenths of a degree) and flips stored for the open photo (issue #17).
+    Q_PROPERTY(int straighten READ straighten NOTIFY changed)
+    Q_PROPERTY(bool flipHorizontal READ flipHorizontal NOTIFY changed)
+    Q_PROPERTY(bool flipVertical READ flipVertical NOTIFY changed)
+    // Bumps when the crop tool's preview changes with the geometry being tried.
+    Q_PROPERTY(int cropRevision READ cropRevision NOTIFY cropPreviewChanged)
     Q_PROPERTY(QSize dimensions READ dimensions NOTIFY changed)
     Q_PROPERTY(bool canUndo READ canUndo NOTIFY changed)
     // The open photo's history (issue #16): for each step, oldest first, {groups: the labels of the
@@ -155,6 +161,10 @@ public:
     QRectF cropRect() const { return m_edit.cropRect(); }
     QSize uncroppedSize() const { return m_edit.uncroppedSize(); }
     QSize cropAspect() const { return m_edit.cropAspect(); }
+    int straighten() const { return m_edit.straighten(); }
+    bool flipHorizontal() const { return m_edit.flipHorizontal(); }
+    bool flipVertical() const { return m_edit.flipVertical(); }
+    int cropRevision() const { return m_edit.cropRevision(); }
     int selected() const { return m_library.selected(); }
     int revision() const { return m_edit.revision(); }
     bool busy() const { return m_catalog.busy(); }
@@ -400,6 +410,19 @@ public:
     Q_INVOKABLE void rotate(bool clockwise);
     // aspectWidth and aspectHeight lock the crop's aspect; zero for a free crop.
     Q_INVOKABLE void applyCrop(const QRectF &rect, int aspectWidth = 0, int aspectHeight = 0);
+    // The crop with the crop tool's straighten and flips, as one undo step.
+    Q_INVOKABLE void applyCropGeometry(const QRectF &rect, int aspectWidth, int aspectHeight, int straighten,
+                                       bool flipHorizontal, bool flipVertical);
+    // The crop tool's geometry, shown in cropPreview until applied or cleared.
+    Q_INVOKABLE void previewGeometry(int straighten, bool flipHorizontal, bool flipVertical) {
+        m_edit.previewGeometry(straighten, flipHorizontal, flipVertical);
+    }
+    Q_INVOKABLE void clearPreviewGeometry() { m_edit.clearPreviewGeometry(); }
+    // A box as fractions shrunk inside the photo straightened by straighten, at the aspect.
+    Q_INVOKABLE QRectF constrainCropRect(const QRectF &rect, int straighten, int aspectWidth, int aspectHeight) const {
+        return m_edit.constrainCropRect(rect, straighten, QSize(aspectWidth, aspectHeight));
+    }
+    Q_INVOKABLE bool cropFits(const QRectF &rect, int straighten) const { return m_edit.cropFits(rect, straighten); }
     QVariantMap metadata() const { return m_metadata.metadata(); }
     QVariantMap sourceMetadata() const { return m_metadata.sourceMetadata(); }
     Q_INVOKABLE QVariantMap sourceLocation() const { return m_metadata.sourceLocation(); }
@@ -446,6 +469,7 @@ signals:
     void albumsChanged();
     void compareChanged();
     void sideChanged();
+    void cropPreviewChanged();
     void detailChanged();
     void busyChanged();
     void thumbnailChanged(const QString &key);

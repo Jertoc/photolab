@@ -46,6 +46,83 @@ QSize EditSession::uncroppedSize() const {
     return rotatedSize(photo.size, photo.edits().rotation);
 }
 
+int EditSession::straighten() const {
+    return m_library.selected() < 0 ? 0 : m_library.selectedPhoto().edits().straighten;
+}
+
+bool EditSession::flipHorizontal() const {
+    return m_library.selected() >= 0 && m_library.selectedPhoto().edits().flipHorizontal;
+}
+
+bool EditSession::flipVertical() const {
+    return m_library.selected() >= 0 && m_library.selectedPhoto().edits().flipVertical;
+}
+
+void EditSession::previewGeometry(int straighten, bool flipHorizontal, bool flipVertical) {
+    if (m_library.selected() < 0)
+        return;
+    straighten = std::clamp(straighten, -Adjustments::MaxStraighten, Adjustments::MaxStraighten);
+    m_pendingGeometry = Geometry{straighten, flipHorizontal, flipVertical};
+    m_pendingFor = m_library.selectedPhoto().key();
+    updatePendingPreview();
+}
+
+void EditSession::clearPreviewGeometry() {
+    if (!m_pendingGeometry)
+        return;
+    m_pendingGeometry.reset();
+    m_pendingPreview = {};
+    ++m_cropRevision;
+    emit cropPreviewChanged();
+}
+
+void EditSession::updatePendingPreview() {
+    // Tried on one photo only: another photo opening ends it.
+    if (m_library.selected() < 0 || m_library.selectedPhoto().key() != m_pendingFor) {
+        m_pendingGeometry.reset();
+        m_pendingPreview = {};
+    } else {
+        Adjustments tried = m_library.selectedPhoto().edits();
+        tried.straighten = m_pendingGeometry->straighten;
+        tried.flipHorizontal = m_pendingGeometry->flipHorizontal;
+        tried.flipVertical = m_pendingGeometry->flipVertical;
+        m_pendingPreview = applyGeometry(m_basePreview, tried);
+    }
+    ++m_cropRevision;
+    emit cropPreviewChanged();
+}
+
+QRectF EditSession::constrainCropRect(const QRectF &rect, int straighten, QSize aspect) const {
+    const QSize size = uncroppedSize();
+    if (size.isEmpty() || !qIsFinite(rect.x()) || !qIsFinite(rect.y()) || !qIsFinite(rect.width()) || !qIsFinite(rect.height()))
+        return {0, 0, 1, 1};
+    const QRectF bounded = rect.intersected(QRectF(0, 0, 1, 1));
+    QRect pixels;
+    if (!bounded.isEmpty()) {
+        const int x = qRound(bounded.left() * size.width()), y = qRound(bounded.top() * size.height());
+        pixels = QRect(x, y, std::max(1, qRound(bounded.right() * size.width()) - x),
+                       std::max(1, qRound(bounded.bottom() * size.height()) - y));
+    }
+    const QSize locked = Adjustments::reducedAspect(aspect.width(), aspect.height());
+    straighten = std::clamp(straighten, -Adjustments::MaxStraighten, Adjustments::MaxStraighten);
+    QRect kept = constrainCrop(pixels, size, straighten, Adjustments::validAspect(locked) ? locked : QSize());
+    if (kept.isEmpty())
+        kept = QRect(QPoint(), size);
+    return {double(kept.x()) / size.width(), double(kept.y()) / size.height(), double(kept.width()) / size.width(),
+            double(kept.height()) / size.height()};
+}
+
+bool EditSession::cropFits(const QRectF &rect, int straighten) const {
+    const QSize size = uncroppedSize();
+    if (size.isEmpty() || !rect.isValid())
+        return false;
+    // In pixels rounded outward, so a box that fits here still fits once applied.
+    const QRect pixels = QRectF(rect.x() * size.width(), rect.y() * size.height(), rect.width() * size.width(),
+                                rect.height() * size.height()).toAlignedRect();
+    return cropInsidePhoto(pixels & QRect(QPoint(), size), size, std::clamp(straighten, -Adjustments::MaxStraighten,
+                                                                            Adjustments::MaxStraighten));
+}
+
 QSize EditSession::cropAspect() const {
     return m_library.selected() < 0 ? QSize() : m_library.selectedPhoto().edits().cropAspect;
 }
@@ -251,6 +328,9 @@ void EditSession::refresh(bool rebuildBase) {
     updateDetail();
     if (m_library.selected() < 0) {
         m_fullPreview = {};
+        m_basePreview = {};
+        m_pendingGeometry.reset();
+        m_pendingPreview = {};
         m_preview = {};
         m_histogram.clear();
         ++m_revision;
@@ -259,8 +339,15 @@ void EditSession::refresh(bool rebuildBase) {
     }
     const auto &photo = m_library.selectedPhoto();
     const auto &edits = photo.edits();
-    if (rebuildBase)
-        m_fullPreview = developBasePhoto(m_originals.originalPreview(), edits);
+    if (rebuildBase) {
+        Adjustments unturned = edits;
+        unturned.straighten = 0;
+        unturned.flipHorizontal = unturned.flipVertical = false;
+        m_basePreview = developBasePhoto(m_originals.originalPreview(), unturned);
+        m_fullPreview = applyGeometry(m_basePreview, edits);
+    }
+    if (m_pendingGeometry)
+        updatePendingPreview();
     m_preview = applyEffects(cropPhoto(m_fullPreview, edits.crop, rotatedSize(photo.size, edits.rotation)), edits);
     std::array<int, 64> bins{};
     for (int y = 0; y < m_preview.height(); y += 3) {
@@ -391,9 +478,9 @@ QImage EditSession::shownOriginal() const {
         return {};
     const auto &photo = m_library.selectedPhoto();
     const auto edits = photo.edits();
-    // The original as the editor shows it: rotated, then cropped, before any adjustment.
-    const QImage rotated = edits.rotation ? original.transformed(QTransform().rotate(edits.rotation * 90)) : original;
-    return cropPhoto(rotated, edits.crop, rotatedSize(photo.size, edits.rotation)).convertToFormat(QImage::Format_ARGB32);
+    // The original as the editor shows it: turned, flipped, straightened, then cropped, before any
+    // adjustment.
+    return cropPhoto(orientPhoto(original, edits), edits.crop, rotatedSize(photo.size, edits.rotation)).convertToFormat(QImage::Format_ARGB32);
 }
 
 bool EditSession::autoTone() {
@@ -696,9 +783,14 @@ QList<QStringList> EditSession::historyChanges() const {
         if (i > 0) {
             const auto &before = photo.history[i - 1];
             const auto &after = photo.history[i];
+            // The other groups are measured after the step's quarter turns, which turn the crop and
+            // swap the flips: a turn alone is only Rotation.
+            const auto turned =
+                editfields::apply(before, photo.size, after, photo.size, editfields::fieldsOf({"rotation"}));
             for (const auto &group : editfields::groups()) {
                 const auto fields = editfields::fieldsOf({group.key});
-                if (!(editfields::apply(before, photo.size, after, photo.size, fields) == before))
+                const auto &from = group.key == QLatin1String("rotation") ? before : turned;
+                if (!(editfields::apply(from, photo.size, after, photo.size, fields) == from))
                     groups.append(group.key);
             }
         }
@@ -821,11 +913,13 @@ void EditSession::rotate(bool clockwise) {
             : QRect(crop.y(), size.width() - crop.x() - crop.width(), crop.height(), crop.width());
     }
     edits.cropAspect.transpose();
+    // A quarter turn makes a horizontal flip a vertical one; straighten turns about the same center.
+    std::swap(edits.flipHorizontal, edits.flipVertical);
     edits.rotation = (edits.rotation + (clockwise ? 1 : 3)) % 4;
     push(edits);
 }
 
-void EditSession::applyCrop(const QRectF &rect, QSize aspect) {
+void EditSession::applyCrop(const QRectF &rect, QSize aspect, std::optional<Geometry> geometry) {
     if (m_catalog.transfer() || !m_originals.sourceReady() || !qIsFinite(rect.left()) || !qIsFinite(rect.top()) ||
         !qIsFinite(rect.right()) || !qIsFinite(rect.bottom()))
         return;
@@ -846,9 +940,17 @@ void EditSession::applyCrop(const QRectF &rect, QSize aspect) {
         return;
     // A locked aspect to the nearest pixel: the overlay keeps it as fractions, which round.
     const QRect crop = editfields::fitAspect(QRect(x, y, std::max(1, right - x), std::max(1, bottom - y)), locked, size);
-    edits.crop = crop.size() == size ? QRect() : crop;
+    if (geometry) {
+        edits.straighten = std::clamp(geometry->straighten, -Adjustments::MaxStraighten, Adjustments::MaxStraighten);
+        edits.flipHorizontal = geometry->flipHorizontal;
+        edits.flipVertical = geometry->flipVertical;
+    }
+    // A straightened photo keeps its crop inside it.
+    const QRect inside = constrainCrop(crop, size, edits.straighten, locked);
+    edits.crop = inside.size() == size ? QRect() : inside;
     edits.cropAspect = locked;
     push(edits);
+    clearPreviewGeometry();
 }
 
 void EditSession::exportPhoto(const QUrl &url, const ExportOptions &chosen) {
@@ -896,6 +998,7 @@ void EditSession::exportPhoto(const QUrl &url, const ExportOptions &chosen) {
                            : result == ExportResult::MetadataFailed ? 14
                            : result == ExportResult::TooLarge       ? 17
                            : result == ExportResult::NotBayerRaw    ? 19
+                           : result == ExportResult::DngStraightened ? 22
                            : dng                                    ? 20
                                                                     : 5);
         m_catalog.setBusy(false);
