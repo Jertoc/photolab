@@ -52,10 +52,7 @@ QString SideView::label() const {
     const auto &open = m_library.selectedPhoto();
     switch (m_beforeKind) {
     case Snapshot:
-        for (const auto &snapshot : open.snapshots)
-            if (snapshot.id == m_beforeValue)
-                return tr("Before: snapshot “%1”").arg(snapshot.name);
-        break;
+        return tr("Before: snapshot “%1”").arg(m_beforeValue);
     case Step:
         return tr("Before: history step %1").arg(m_beforeValue.toInt() + 1);
     case Version: {
@@ -90,13 +87,21 @@ bool SideView::setBefore(int kind, const QString &value) {
         return false;
     const auto &open = m_library.selectedPhoto();
     bool valid = kind == Unedited;
+    Adjustments edits;
+    QString label = value;
     if (kind == Snapshot)
-        valid = std::any_of(open.snapshots.cbegin(), open.snapshots.cend(),
-                            [&](const CatalogSnapshot &snapshot) { return snapshot.id == value; });
+        for (const auto &snapshot : open.snapshots)
+            if (snapshot.id == value) {
+                valid = true;
+                edits = snapshot.edits;
+                label = snapshot.name;
+            }
     if (kind == Step) {
         bool number = false;
         const int step = value.toInt(&number);
         valid = number && step >= 0 && step < open.history.size();
+        if (valid)
+            edits = open.history[step];
     }
     if (kind == Version) {
         const int row = m_library.rowForKey(value);
@@ -105,7 +110,8 @@ bool SideView::setBefore(int kind, const QString &value) {
     if (!valid)
         return false;
     m_beforeKind = kind;
-    m_beforeValue = kind == Unedited ? QString() : value;
+    m_beforeValue = kind == Unedited ? QString() : label;
+    m_beforeEdits = edits;
     m_beforeFor = open.key();
     m_view = Before;
     update();
@@ -127,15 +133,21 @@ bool SideView::setReference(const QString &key) {
 }
 
 void SideView::reset() {
+    const bool notify = m_view != None || !m_referenceKey.isEmpty() || m_request || !m_image.isNull();
     m_view = None;
     m_beforeKind = Unedited;
     m_beforeValue.clear();
     m_beforeFor.clear();
+    m_beforeEdits = {};
     m_referenceKey.clear();
     m_request.reset();
     m_image = {};
     m_loading = false;
     ++m_generation;
+    if (notify) {
+        ++m_revision;
+        emit changed();
+    }
 }
 
 std::optional<SideView::Request> SideView::resolve() {
@@ -160,18 +172,9 @@ std::optional<SideView::Request> SideView::resolve() {
     }
     Adjustments edits;
     bool found = m_beforeKind == Unedited;
-    if (m_beforeKind == Snapshot) {
-        for (const auto &snapshot : open.snapshots)
-            if (snapshot.id == m_beforeValue) {
-                edits = snapshot.edits;
-                found = true;
-            }
-    } else if (m_beforeKind == Step) {
-        const int step = m_beforeValue.toInt();
-        if (step >= 0 && step < open.history.size()) {
-            edits = open.history[step];
-            found = true;
-        }
+    if (m_beforeKind == Snapshot || m_beforeKind == Step) {
+        edits = m_beforeEdits;
+        found = true;
     } else if (m_beforeKind == Version) {
         const int row = m_library.rowForKey(m_beforeValue);
         if (m_library.contains(row) && m_library.photo(row).path == open.path) {
@@ -184,7 +187,10 @@ std::optional<SideView::Request> SideView::resolve() {
         m_beforeValue.clear();
         edits = {};
     }
-    // The same file as the open photo: its decoded preview, as the main preview uses.
+    // The same file as the open photo: its decoded preview, as the main preview uses; nothing until
+    // it's loaded, rather than reading the file a second time.
+    if (m_originals.originalPreview().isNull())
+        return std::nullopt;
     return Request{open.key(), {open.path, open.id, open.size, edits, open.pngExifOrientation},
                    m_originals.originalPreview()};
 }

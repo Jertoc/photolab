@@ -3028,6 +3028,35 @@ private slots:
         QCOMPARE(backend.sideLabel(), QString("Before: history step 2"));
         QCOMPARE(sideImage(), bright);
         QVERIFY(!backend.setBefore(2, 99));
+        // A step is fixed when chosen: at the 100-step bound every new step renumbers the rest, and a
+        // drag replaces the newest, yet the pane keeps what was chosen, without another render.
+        for (int value = 1; backend.historySteps().size() < CatalogHistory::maximumSteps; ++value) {
+            backend.adjust(Adjustments::Shadows, value);
+            backend.finishAdjustment();
+        }
+        QVERIFY(backend.setBefore(2, CatalogHistory::maximumSteps - 1));
+        const QImage chosen = sideImage();
+        const int fixed = backend.sideRevision();
+        for (const int value : {10, 20, 30}) {
+            backend.adjust(Adjustments::Contrast, value);
+            QCOMPARE(backend.sideRevision(), fixed);
+        }
+        backend.finishAdjustment();
+        backend.adjust(Adjustments::Exposure, 5);
+        backend.finishAdjustment();
+        QCOMPARE(backend.sideRevision(), fixed);
+        QCOMPARE(backend.sidePreview(), chosen);
+        QCOMPARE(backend.sideLabel(), QString("Before: history step 100"));
+        // A deleted snapshot stays as it was chosen too.
+        QCOMPARE(backend.saveSnapshot("Passing"), QString("saved"));
+        const QImage passing = backend.preview();
+        QVERIFY(backend.setBefore(1, 1));
+        QCOMPARE(sideImage(), passing);
+        QVERIFY(backend.deleteSnapshot(1));
+        backend.adjust(Adjustments::Shadows, 0); // Leaves only Exposure and Contrast for the copy below.
+        backend.finishAdjustment();
+        QCOMPARE(backend.sideLabel(), QString("Before: snapshot “Passing”"));
+        QCOMPARE(backend.sidePreview(), passing);
         // Choices made in quick succession: only the last one's result is kept.
         QVERIFY(backend.setBefore(0));
         QVERIFY(backend.setBefore(1, 0));

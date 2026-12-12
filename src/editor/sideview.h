@@ -31,7 +31,8 @@ class SideView : public QObject {
 public:
     enum View { None = 0, Before = 1, Reference = 2 };
     // Before shows the open photo unedited, as a snapshot (value: its id), as a history step (value:
-    // its number), or as another version of its file (value: that photo's key).
+    // its number), or as another version of its file (value: that photo's key). A snapshot or step is
+    // fixed when chosen; a version follows its own edits.
     enum BeforeKind { Unedited = 0, Snapshot = 1, Step = 2, Version = 3 };
 
     SideView(PhotoLibrary &library, CatalogSession &catalog, const OfflineOriginals &originals);
@@ -53,10 +54,11 @@ public:
     bool setBefore(int kind, const QString &value);
     // Pins a photo by key; an empty key unpins it and leaves the reference view.
     bool setReference(const QString &key);
-    // Follows the library: the open photo, its edits, and the pinned photo. A Before choice that no
-    // longer exists falls back to unedited; a pinned photo that's gone is unpinned.
+    // Follows the library: the open photo, its edits, and the pinned photo. A version chosen as Before
+    // that's gone falls back to unedited; a pinned photo that's gone is unpinned. Before waits for the
+    // open photo's decoded preview.
     void update();
-    // A new catalog: nothing pinned, no pane, without signals.
+    // A new catalog: nothing pinned, no pane. Emits changed only if anything was shown or pinned.
     void reset();
 
 signals:
@@ -70,8 +72,9 @@ private:
         // for a photo that must be read.
         QImage decoded;
         bool operator==(const Request &other) const {
-            return key == other.key && source.path == other.source.path && source.edits == other.source.edits &&
-                   decoded.cacheKey() == other.decoded.cacheKey();
+            return key == other.key && source.path == other.source.path && source.id == other.source.id &&
+                   source.size == other.source.size && source.oriented == other.source.oriented &&
+                   source.edits == other.source.edits && decoded.cacheKey() == other.decoded.cacheKey();
         }
     };
     std::optional<Request> resolve();
@@ -82,7 +85,11 @@ private:
     const OfflineOriginals &m_originals;
     int m_view = None;
     int m_beforeKind = Unedited;
+    // A version's key; for a snapshot or step, its name or number for the label.
     QString m_beforeValue;
+    // A snapshot's or step's edits, taken when chosen: later edits renumber steps (the history keeps
+    // the last 100) and can delete or rename a snapshot, but the pane keeps what was chosen.
+    Adjustments m_beforeEdits;
     // The photo the Before choice was made for; another open photo starts from unedited.
     QString m_beforeFor;
     QString m_referenceKey;

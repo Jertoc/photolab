@@ -66,6 +66,8 @@ Rectangle {
                     id: sidePhoto
                     objectName: "sidePhoto"
                     anchors.fill: parent
+                    Accessible.role: Accessible.Graphic
+                    Accessible.name: backend.sideLabel
                     fillMode: Image.PreserveAspectFit
                     cache: false
                     source: view.split ? "image://photos/side/" + backend.sideRevision : ""
@@ -88,7 +90,9 @@ Rectangle {
             PaneLabel {
                 objectName: "editLabel"
                 visible: view.split
-                x: preview.x + 6
+                maximumWidth: preview.width - 12
+                x: Qt.application.layoutDirection === Qt.RightToLeft ? preview.x + preview.width - width - 6
+                                                                      : preview.x + 6
                 y: preview.y + 6
                 z: 2
                 text: view.original ? qsTr("Original") : qsTr("Edit")
