@@ -130,4 +130,7 @@ private:
     int m_exportSelection = -1;
     ExportOptions m_exportOptions;
     int m_activeControl = -1;
+    // Whether the active curve gesture has its own undo step; until it bends the curve, it edits the
+    // current step in place.
+    bool m_curveStepPushed = false;
 };

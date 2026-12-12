@@ -271,6 +271,14 @@ private slots:
                                          .arg(QLatin1String(bad))}).isEmpty());
             QVERIFY2(loadCatalog(catalog).error == QString("The catalog contains an invalid photo record."), bad);
         }
+        // A straight curve someone stored reads as the identity.
+        QVERIFY(runSql(catalog, {"UPDATE photos SET recipe = '{\"rotation\":0,\"curves\":{\"red\":[[0,0],[9,9],[255,255]]}}' "
+                                 "WHERE id = 'plain'"}).isEmpty());
+        {
+            const auto straight = loadCatalog(catalog);
+            QVERIFY2(straight.error.isEmpty(), qPrintable(straight.error));
+            QVERIFY(straight.photos[1].edits.curves[Adjustments::RedCurve].empty());
+        }
         // An unknown channel is ignored, like an unknown key.
         QVERIFY(runSql(catalog, {"UPDATE photos SET recipe = '{\"rotation\":0,\"curves\":{\"luma\":[[0,0]]}}' "
                                  "WHERE id = 'plain'"}).isEmpty());

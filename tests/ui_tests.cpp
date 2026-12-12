@@ -1122,7 +1122,9 @@ private slots:
         QTRY_COMPARE(rgb().size(), 3);
         QVERIFY(qAbs(rgb()[1].toList()[1].toInt() - 190) <= 2);
         backend.undo();
-        QVERIFY(rgb().isEmpty());  // Adding and dragging the point was one step.
+        // One step: the drag. The press only placed a point on the line, which stays.
+        QVERIFY(!backend.canUndo());
+        QCOMPARE(rgb(), (QVariantList{QVariantList{0, 0}, QVariantList{128, 128}, QVariantList{255, 255}}));
         backend.redo();
         // The keyboard: undo and redo changed the points, so nothing is selected until ] chooses the
         // first point and again the middle one; Up moves it, Shift+Left by 10, ] picks the next.
@@ -1175,15 +1177,52 @@ private slots:
         area->forceActiveFocus();
         QTest::keyClick(window, Qt::Key_BracketRight);
         QTest::keyClick(window, Qt::Key_Insert);
-        QTRY_COMPARE(backend.curves()[3].toList().size(), 3);
+        QTRY_COMPARE(backend.curves()[3].toList(), (QVariantList{QVariantList{0, 0}, QVariantList{128, 128}, QVariantList{255, 255}}));
         QTest::keyClick(window, Qt::Key_Up);
         QTRY_COMPARE(backend.curves()[3].toList(), (QVariantList{QVariantList{0, 0}, QVariantList{128, 129}, QVariantList{255, 255}}));
         // An undo changes the points under the selection: the keys then move nothing until a point
         // is chosen again.
-        backend.undo();  // Inserting and moving were one step.
-        QCOMPARE(backend.curves()[3].toList(), (QVariantList{}));
+        // The point on the line was no step; the move was. Undo leaves the point on the line.
+        const QVariantList onTheLine{QVariantList{0, 0}, QVariantList{128, 128}, QVariantList{255, 255}};
+        backend.undo();
+        QCOMPARE(backend.curves()[3].toList(), onTheLine);
         QTest::keyClick(window, Qt::Key_Up);
-        QCOMPARE(backend.curves()[3].toList(), (QVariantList{}));
+        QCOMPARE(backend.curves()[3].toList(), onTheLine);
+
+        // A refresh that doesn't change the points, like export progress, doesn't end a drag.
+        QVERIFY(backend.setCurve(3, {}));
+        backend.finishAdjustment();
+        QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, at(128, 128));
+        QTest::mouseMove(window, at(128, 160));
+        emit backend.changed();
+        QTest::mouseMove(window, at(128, 200));
+        QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, at(128, 200));
+        QTRY_VERIFY(qAbs(backend.curves()[3].toList()[1].toList()[1].toInt() - 200) <= 2);
+        // A plain click on a straight curve leaves a point to pull later.
+        QVERIFY(backend.setCurve(3, {}));
+        backend.finishAdjustment();
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, at(100, 100));
+        QTRY_COMPARE(backend.curves()[3].toList().size(), 3);
+        // A double-click removes a point, and moving on before the release pulls nothing.
+        QVERIFY(backend.setCurve(3, {QVariant(QVariantList{0, 0}), QVariant(QVariantList{64, 89}),
+                                     QVariant(QVariantList{192, 230}), QVariant(QVariantList{255, 255})}));
+        backend.finishAdjustment();
+        // The double-click as the platform delivers it, with the cursor moving before the button
+        // comes up (QTest spaces separate calls past the double-click interval).
+        const auto send = [&](QEvent::Type type, QPoint position, Qt::MouseButtons buttons) {
+            QMouseEvent event(type, position, window->mapToGlobal(position),
+                              type == QEvent::MouseMove ? Qt::NoButton : Qt::LeftButton, buttons, Qt::NoModifier);
+            QCoreApplication::sendEvent(window, &event);
+        };
+        send(QEvent::MouseButtonPress, at(64, 89), Qt::LeftButton);
+        send(QEvent::MouseButtonRelease, at(64, 89), Qt::NoButton);
+        send(QEvent::MouseButtonPress, at(64, 89), Qt::LeftButton);
+        send(QEvent::MouseButtonDblClick, at(64, 89), Qt::LeftButton);
+        send(QEvent::MouseMove, at(66, 91), Qt::LeftButton);
+        send(QEvent::MouseMove, at(70, 95), Qt::LeftButton);
+        send(QEvent::MouseButtonRelease, at(70, 95), Qt::NoButton);
+        QTRY_COMPARE(backend.curves()[3].toList(),
+                     (QVariantList{QVariantList{0, 0}, QVariantList{192, 230}, QVariantList{255, 255}}));
         // A curve edit, like a slider, replaces the too-dark message.
         window->setProperty("neutralTooDark", true);
         QVERIFY(backend.setCurve(0, {QVariant(QVariantList{0, 10}), QVariant(QVariantList{255, 255})}));

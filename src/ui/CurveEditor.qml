@@ -16,6 +16,8 @@ ColumnLayout {
     // While this editor stores a curve; any other change of the points (undo, another photo, reset)
     // ends a drag and clears the selection, so a key or move never edits a point it didn't choose.
     property bool storing: false
+    // The points last shown, to tell a real change from a refresh that rebuilt the same list.
+    property string shownPoints: ""
     // Points being shown: the stored ones, or the identity's two ends.
     readonly property var points: {
         const stored = backend.curves[channel]
@@ -60,9 +62,9 @@ ColumnLayout {
         const x = Math.round((pts[from][0] + pts[from + 1][0]) / 2)
         if (x <= pts[from][0] || x >= pts[from + 1][0])
             return -1
-        // The gesture stays open: a point on a straight curve would otherwise be straightened away
-        // before an arrow key could move it. Adding and the next move are one step.
-        return editor.addPoint(x, backend.curveSamples(editor.channel, 256)[x] * 255)
+        const at = editor.addPoint(x, backend.curveSamples(editor.channel, 256)[x] * 255)
+        editor.finish()
+        return at
     }
     function removePoint(index) {
         const pts = editor.points.map(p => p.slice())
@@ -84,6 +86,10 @@ ColumnLayout {
 
     onChannelChanged: { selected = -1; graph.requestPaint() }
     onPointsChanged: {
+        const now = JSON.stringify(points)
+        if (now === shownPoints)
+            return
+        shownPoints = now
         if (!storing) {
             area.dragging = false
             selected = -1
@@ -92,9 +98,6 @@ ColumnLayout {
         }
         graph.requestPaint()
     }
-    // Another photo: its curve's points are not the ones chosen.
-    readonly property int photo: backend.selected
-    onPhotoChanged: { area.dragging = false; selected = -1 }
     onSelectedChanged: graph.requestPaint()
     spacing: 2
 
@@ -229,9 +232,13 @@ ColumnLayout {
             onReleased: { dragging = false; editor.finish() }
             onCanceled: { dragging = false; editor.finish() }
             onDoubleClicked: function(mouse) {
+                // The second press started a drag; removing ends it, so moving on doesn't pull the
+                // neighbouring point to the cursor.
+                dragging = false
                 const hit = nearest(mouse)
                 if (hit >= 0)
                     editor.removePoint(hit)
+                editor.selected = -1
             }
             Keys.onPressed: function(event) {
                 if (event.key === Qt.Key_BracketLeft || event.key === Qt.Key_BracketRight) {
