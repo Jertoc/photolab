@@ -237,8 +237,8 @@ private slots:
         QVERIFY2(problems.isEmpty(), qPrintable(problems.join('\n')));
     }
 
-    // Issue #16: the History tab's Versions section makes and removes a virtual copy (asking first),
-    // the Info tab keeps the sidecar to the original, and the library copies marked photos.
+    // Issue #16 slice 3: before/after and the reference pane beside the edit, from the buttons, the
+    // shortcuts, and the History tab, laid out in English and Arabic.
     void sidePaneShowsBeforeAfterAndReference() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
@@ -343,9 +343,24 @@ private slots:
                      QString("المرجع: photo.png"));
         QTest::keyClick(window, Qt::Key_Y, Qt::ShiftModifier);
         QTRY_VERIFY(!pane->isVisible());
+
+        // A restored catalog clears the pane and the pin, and the buttons say so.
+        QVERIFY(backend.toggleSideView(1));
+        QTRY_VERIFY(beforeAfter->property("highlighted").toBool());
+        QTRY_VERIFY(!backend.catalogSaving() && backend.canBackupCatalog());
+        backend.createCatalogBackup(QUrl::fromLocalFile(dir.filePath("backup.sqlite3")));
+        QTRY_VERIFY(QFileInfo::exists(dir.filePath("backup.sqlite3")) && backend.canBackupCatalog());
+        backend.restoreCatalogBackup(QUrl::fromLocalFile(dir.filePath("backup.sqlite3")));
+        QTRY_VERIFY(backend.canBackupCatalog() && backend.sourceReady());
+        QTRY_VERIFY(!beforeAfter->property("highlighted").toBool());
+        QVERIFY(!pane->isVisible());
+        QVERIFY(!reference->isEnabled());
+        QCOMPARE(backend.referenceKey(), QString());
         QTRY_VERIFY(!backend.catalogSaving());
     }
 
+    // Issue #16: the History tab's Versions section makes and removes a virtual copy (asking first),
+    // the Info tab keeps the sidecar to the original, and the library copies marked photos.
     void historyTabMakesAndRemovesVirtualCopies() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());

@@ -41,7 +41,7 @@ Item {
     Shortcut { sequence: "Space"; autoRepeat: false; enabled: shortcuts.canEdit && !shortcuts.cropping && !shortcuts.dialogOpen && !shortcuts.editingSearch; onActivated: shortcuts.toggleOriginal() }
     // Before/after and the reference pane (issue #16).
     Shortcut { sequence: "Y"; autoRepeat: false; enabled: shortcuts.canEdit && !shortcuts.cropping && !shortcuts.dialogOpen && !shortcuts.editingSearch; onActivated: backend.toggleSideView(1) }
-    Shortcut { sequence: "Shift+Y"; autoRepeat: false; enabled: shortcuts.canEdit && backend.referenceKey !== "" && !shortcuts.cropping && !shortcuts.dialogOpen && !shortcuts.editingSearch; onActivated: backend.toggleSideView(2) }
+    Shortcut { sequence: "Shift+Y"; autoRepeat: false; enabled: shortcuts.canEdit && backend.referenceKey !== "" && backend.referenceKey !== backend.photoKey && !shortcuts.cropping && !shortcuts.dialogOpen && !shortcuts.editingSearch; onActivated: backend.toggleSideView(2) }
     Shortcut { sequence: "Ctrl+Z"; enabled: shortcuts.canEdit && backend.canUndo && !shortcuts.cropping; onActivated: backend.undo() }
     Shortcut { sequence: "Ctrl+Shift+Z"; enabled: shortcuts.canEdit && backend.canRedo && !shortcuts.cropping; onActivated: backend.redo() }
     Shortcut { sequence: "Ctrl+Shift+C"; enabled: shortcuts.canEdit && !shortcuts.cropping && !shortcuts.dialogOpen && !shortcuts.editingSearch; onActivated: shortcuts.copySettings() }
