@@ -210,6 +210,84 @@ private slots:
         QCOMPARE(hash(second), secondHash);
     }
 
+    // Virtual copies (issue #16, schema v9): records sharing an original's file.
+    void storesVirtualCopies() {
+        QTemporaryDir dir;
+        const auto catalog = dir.filePath("catalog.sqlite3");
+        const auto load = [&catalog] {
+            auto contents = loadCatalog(catalog);
+            contents.lock.reset();
+            return contents;
+        };
+        auto albums = load().albums;
+        QVERIFY(!albums.isEmpty());
+        const QString path = dir.filePath("p.png");
+        Adjustments bright;
+        bright.values[Adjustments::Exposure] = 80;
+        CatalogPhoto original{"p", path, QSize(32, 20), bright, dir.path()};
+        CatalogPhoto copy{"c", path, QSize(32, 20), {}, dir.path(), {3, 1, 2}};
+        copy.copyOf = "p";
+        copy.versionName = "Copy 1";
+        copy.snapshots = QList<CatalogSnapshot>{{"s1", "Plain", Adjustments{}, "2026-12-12T10:00:00Z"}};
+        copy.metadata = sampleMetadata();
+        albums.append({"album", "Picks", {"c"}, CatalogAlbum::Manual});
+        QString saved = saveCatalog(catalog, {original, copy}, "c", albums);
+        QVERIFY2(saved.isEmpty(), qPrintable(saved));
+        auto loaded = load();
+        QVERIFY2(loaded.error.isEmpty(), qPrintable(loaded.error));
+        QCOMPARE(loaded.photos.size(), 2);
+        QCOMPARE(loaded.photos[1].copyOf, QString("p"));
+        QCOMPARE(loaded.photos[1].versionName, QString("Copy 1"));
+        QCOMPARE(loaded.photos[1].path, path);
+        QCOMPARE(loaded.photos[1].culling.rating, 3);
+        QCOMPARE(loaded.albums.last().photoIds, QStringList{"c"});
+        QVERIFY(loaded.photos[0].copyOf.isEmpty() && loaded.photos[0].versionName.isEmpty());
+        QCOMPARE(loaded.photos[0].edits.values[Adjustments::Exposure], 80);
+        QCOMPARE(loaded.photos[1].edits.values[Adjustments::Exposure], 0);
+
+        // Only one original per file; a copy must name an original with its file and a valid name.
+        CatalogPhoto twin{"t", path, QSize(32, 20), {}, dir.path()};
+        QVERIFY(!saveCatalog(catalog, {twin}, "t").isEmpty());
+        for (const auto &[copyOf, name, file] : {std::tuple<QString, QString, QString>{"p", "", path},
+                                                  {"", "Copy 2", path}, {"missing", "Copy 2", path},
+                                                  {"c", "Copy 2", path}, {"p", "Copy 2", dir.filePath("q.png")},
+                                                  {"p", " ", path}}) {
+            CatalogPhoto invalid{"x", file, QSize(32, 20), {}, dir.path()};
+            invalid.copyOf = copyOf;
+            invalid.versionName = name;
+            QVERIFY2(!saveCatalog(catalog, {invalid}, "x").isEmpty(), qPrintable(copyOf + "|" + name + "|" + file));
+        }
+        QCOMPARE(load().photos.size(), 2);
+
+        // A record the catalog's file can't hold refuses to load.
+        QVERIFY(runSql(catalog, {"PRAGMA ignore_check_constraints = ON",
+                                 "UPDATE photos SET path = 'elsewhere.png' WHERE id = 'c'"}).isEmpty());
+        QVERIFY(!load().error.isEmpty());
+        QVERIFY(runSql(catalog, {"PRAGMA ignore_check_constraints = ON",
+                                 "UPDATE photos SET path = '" + path + "' WHERE id = 'c'"}).isEmpty());
+        QVERIFY2(load().error.isEmpty(), qPrintable(load().error));
+
+        // Removing: an original never; a copy with its history, snapshots, metadata, and album
+        // places, while its other changes in the same save are dropped.
+        auto removeOriginal = original;
+        removeOriginal.remove = true;
+        QVERIFY(!saveCatalog(catalog, {removeOriginal}, "p").isEmpty());
+        QCOMPARE(load().photos.size(), 2);
+        auto removeCopy = copy;
+        removeCopy.remove = true;
+        removeCopy.edits.values[Adjustments::Exposure] = 40;
+        saved = saveCatalog(catalog, {removeCopy}, "p", std::nullopt);
+        QVERIFY2(saved.isEmpty(), qPrintable(saved));
+        loaded = load();
+        QVERIFY2(loaded.error.isEmpty(), qPrintable(loaded.error));
+        QCOMPARE(loaded.photos.size(), 1);
+        QCOMPARE(loaded.photos[0].id, QString("p"));
+        for (const QString table : {"photo_history", "snapshots", "photo_metadata", "photo_keywords", "album_members"})
+            QCOMPARE(sqlValue(catalog, "SELECT count(*) FROM " + table + " WHERE photo_id = 'c'").toInt(), 0);
+        // With the copy gone, the file can be a second original's no more than before.
+        QVERIFY(!saveCatalog(catalog, {twin}, "t").isEmpty());
+    }
+
     void storesHistoryAndSnapshots() {
         QTemporaryDir dir;
         const auto catalog = dir.filePath("catalog.sqlite3");

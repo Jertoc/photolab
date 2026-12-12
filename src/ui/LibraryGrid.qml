@@ -17,6 +17,8 @@ Item {
     signal pasteToMarked()
     signal presetsToMarked()
     signal undoPaste()
+    // A virtual copy of each marked photo (issue #16).
+    signal copyMarked()
 
     property var reviewKeys: []
     property string reviewMode: ""
@@ -514,6 +516,15 @@ Item {
                 text: qsTr("Apply preset (%1)…").arg(library.reviewKeys.length)
                 enabled: library.reviewKeys.length > 0 && !library.editor.catalogTransfer
                 onClicked: library.presetsToMarked()
+            }
+            Button {
+                objectName: "copyMarked"
+                text: qsTr("Virtual copies (%1)").arg(library.reviewKeys.length)
+                // As HistoryPanel's versionsEditable: canEditVersions last.
+                enabled: library.reviewKeys.length > 0 && !library.editor.busy && !library.editor.catalogTransfer
+                         && !library.editor.batchExportActive && !library.editor.copyImportActive
+                         && library.editor.canEditVersions
+                onClicked: library.copyMarked()
             }
             Button {
                 objectName: "undoLibraryPaste"

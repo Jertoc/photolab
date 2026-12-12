@@ -2714,6 +2714,196 @@ private slots:
         QTRY_VERIFY(!backend.catalogSaving());
     }
 
+    // Issue #16's second acceptance criterion: a virtual copy is a second version of the same file,
+    // with its own edits that survive a restart, and each version exports as edited.
+    void virtualCopiesAreVersionsOfOneFile() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QVERIFY(QDir().mkpath(dir.filePath("in")));
+        QImage image(40, 20, QImage::Format_RGB32);
+        image.fill(QColor(120, 120, 120));
+        const QString path = dir.filePath("in/photo.png");
+        QVERIFY(image.save(path));
+        QFile original(path);
+        QVERIFY(original.open(QIODevice::ReadOnly));
+        const QByteArray originalBytes = original.readAll();
+        original.close();
+        const QString catalog = dir.filePath("catalog.sqlite3");
+        const auto folder = [&] { return QDir(dir.filePath("in")).entryList(QDir::Files | QDir::Hidden); };
+        QString originalKey, copyKey;
+        {
+            Backend backend;
+            backend.openCatalog(catalog, {QUrl::fromLocalFile(path)});
+            QTRY_VERIFY(backend.sourceReady());
+            originalKey = backend.libraryModel()->keyAt(0);
+            backend.adjust(Adjustments::Exposure, 100);
+            backend.finishAdjustment();
+            QCOMPARE(backend.saveSnapshot("Bright"), QString("saved"));
+            QVERIFY(!backend.isVirtualCopy());
+            QVERIFY(backend.createVirtualCopy());
+            // The copy opens with the original's edits, its own history, and no snapshots.
+            QTRY_VERIFY(backend.sourceReady());
+            QCOMPARE(backend.selected(), 1);
+            QVERIFY(backend.isVirtualCopy());
+            QCOMPARE(backend.versionName(), QString("Copy 1"));
+            QCOMPARE(backend.values()[Adjustments::Exposure].toInt(), 100);
+            QVERIFY(!backend.canUndo());
+            QVERIFY(backend.snapshots().isEmpty());
+            copyKey = backend.libraryModel()->keyAt(1);
+            QVERIFY(copyKey != originalKey);
+            QCOMPARE(backend.libraryModel()->pathAt(1), path);
+            QCOMPARE(backend.libraryModel()->data(backend.libraryModel()->index(1, 0), PhotoListModel::NameRole).toString(),
+                     QString("photo.png · Copy 1"));
+            backend.adjust(Adjustments::Exposure, -100);
+            backend.finishAdjustment();
+            backend.setPhotoCulling(1, 4, 1, 2);
+            // A copy can't write the file's sidecar.
+            QCOMPARE(backend.writeSidecar(copyKey), QString("virtualCopy"));
+            QCOMPARE(backend.loadSidecar(copyKey), QString("virtualCopy"));
+            // Copies of the original and of the copy both name the original, with the next free number.
+            QCOMPARE(backend.createVirtualCopies({originalKey, copyKey, copyKey}), 2);
+            QCOMPARE(backend.photos().size(), 4);
+            QCOMPARE(backend.libraryModel()->data(backend.libraryModel()->index(3, 0), PhotoListModel::NameRole).toString(),
+                     QString("photo.png · Copy 3"));
+            QCOMPARE(backend.createVirtualCopies({"unknown"}), 0);
+            QTRY_VERIFY(!backend.catalogSaving());
+            QVERIFY2(backend.catalogSaveError().isEmpty(), qPrintable(backend.catalogSaveError()));
+        }
+        QImage originalExport, copyExport;
+        QString thirdKey;
+        {
+            Backend backend;
+            backend.openCatalog(catalog);
+            QTRY_VERIFY(backend.sourceReady());
+            QCOMPARE(backend.photos().size(), 4);
+            // The first copy was open, with its own edits, culling, and history.
+            QCOMPARE(backend.selected(), 1);
+            QVERIFY(backend.isVirtualCopy());
+            QCOMPARE(backend.versionName(), QString("Copy 1"));
+            QCOMPARE(backend.values()[Adjustments::Exposure].toInt(), -100);
+            QCOMPARE(backend.photoCulling(1).value("rating").toInt(), 4);
+            QVERIFY(backend.canUndo());
+            backend.exportPhoto(QUrl::fromLocalFile(dir.filePath("copy.png")), false);
+            QTRY_VERIFY(!backend.busy());
+            copyExport = QImage(dir.filePath("copy.png"));
+            backend.select(0);
+            QTRY_VERIFY(backend.sourceReady());
+            QVERIFY(!backend.isVirtualCopy());
+            QCOMPARE(backend.values()[Adjustments::Exposure].toInt(), 100);
+            QCOMPARE(backend.snapshots().size(), 1);
+            QCOMPARE(backend.photoCulling(0).value("rating").toInt(), 0);
+            backend.exportPhoto(QUrl::fromLocalFile(dir.filePath("original.png")), false);
+            QTRY_VERIFY(!backend.busy());
+            originalExport = QImage(dir.filePath("original.png"));
+
+            // Removing a copy: it leaves its album and a stack it made with the original, which,
+            // left with one photo, goes; the original can't be removed this way.
+            QVERIFY(!backend.removeVirtualCopy());
+            thirdKey = backend.libraryModel()->keyAt(3);
+            backend.createAlbum("Picks");
+            const QString album = backend.albums().last().toMap().value("id").toString();
+            backend.addPhotoToAlbum(album, 2);
+            backend.addPhotoToAlbum(album, 3);
+            QVERIFY(!backend.createStack({originalKey, thirdKey}).isEmpty());
+            QVERIFY(!backend.photoStack(0).isEmpty());
+            backend.select(3);
+            QTRY_VERIFY(backend.sourceReady());
+            QVERIFY(backend.removeVirtualCopy());
+            QTRY_VERIFY(backend.sourceReady());
+            QCOMPARE(backend.selected(), 0);
+            QCOMPARE(backend.photos().size(), 3);
+            QCOMPARE(backend.libraryModel()->sourceRowForKey(thirdKey), -1);
+            QVERIFY(backend.photoStack(0).isEmpty());
+            QTRY_VERIFY(!backend.catalogSaving());
+            QVERIFY2(backend.catalogSaveError().isEmpty(), qPrintable(backend.catalogSaveError()));
+        }
+        // The two versions export differently from one file: brighter and darker than it.
+        QVERIFY(!originalExport.isNull() && !copyExport.isNull());
+        QCOMPARE(originalExport.size(), QSize(40, 20));
+        QCOMPARE(copyExport.size(), QSize(40, 20));
+        const int source = QColor(image.pixel(10, 10)).red();
+        QVERIFY2(QColor(originalExport.pixel(10, 10)).red() > source + 40, "the original's +1 EV");
+        QVERIFY2(QColor(copyExport.pixel(10, 10)).red() < source - 30, "the copy's -1 EV");
+
+        Backend backend;
+        backend.openCatalog(catalog);
+        QTRY_VERIFY(backend.sourceReady());
+        QCOMPARE(backend.photos().size(), 3);
+        QCOMPARE(backend.libraryModel()->sourceRowForKey(thirdKey), -1);
+        QVERIFY(backend.photoStack(0).isEmpty());
+        const auto albums = backend.albums();
+        const auto picks = std::find_if(albums.cbegin(), albums.cend(),
+                                        [](const QVariant &album) { return album.toMap().value("name") == "Picks"; });
+        QVERIFY(picks != albums.cend());
+        backend.selectAlbum(picks->toMap().value("id").toString());
+        QTRY_COMPARE(backend.libraryModel()->rowCount(), 1);
+        QCOMPARE(backend.libraryModel()->keyAt(0), backend.photoModel()->data(backend.photoModel()->index(2, 0), PhotoListModel::KeyRole).toString());
+        // The original file is untouched and alone: versions are records in the catalog.
+        QCOMPARE(folder(), QStringList{"photo.png"});
+        QVERIFY(original.open(QIODevice::ReadOnly));
+        QCOMPARE(original.readAll(), originalBytes);
+        QTRY_VERIFY(!backend.catalogSaving());
+    }
+
+    // A virtual copy shares its original's file: relinking it or accepting it changed moves both.
+    void virtualCopiesFollowTheirFile() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QImage image(40, 20, QImage::Format_RGB32);
+        image.fill(QColor(120, 120, 120));
+        const QString path = dir.filePath("photo.png");
+        const QString moved = dir.filePath("moved.png");
+        QVERIFY(image.save(path));
+        const QString catalog = dir.filePath("catalog.sqlite3");
+        {
+            Backend backend;
+            backend.openCatalog(catalog, {QUrl::fromLocalFile(path)});
+            QTRY_VERIFY(backend.sourceReady());
+            QVERIFY(backend.createVirtualCopy());
+            QTRY_VERIFY(backend.sourceReady());
+            backend.select(0);
+            QTRY_VERIFY(backend.sourceReady());
+            QTRY_VERIFY(!backend.catalogSaving());
+        }
+        QVERIFY(QFile::rename(path, moved));
+        {
+            Backend backend;
+            backend.openCatalog(catalog);
+            QTRY_VERIFY(backend.sourceMissing());
+            QCOMPARE(backend.selected(), 0);
+            backend.relinkOriginal(QUrl::fromLocalFile(moved));
+            QTRY_VERIFY(backend.sourceReady());
+            QVERIFY(backend.catalogTransferError().isEmpty());
+            backend.select(1);
+            QTRY_VERIFY(backend.sourceReady());
+            QVERIFY(backend.isVirtualCopy());
+            QCOMPARE(backend.libraryModel()->pathAt(1), moved);
+            QTRY_VERIFY(!backend.catalogSaving());
+        }
+        // The same file, rewritten at its size, is accepted once for both.
+        image.fill(QColor(30, 60, 90));
+        QVERIFY(image.save(moved));
+        {
+            Backend backend;
+            backend.openCatalog(catalog);
+            QTRY_VERIFY(backend.sourceChanged());
+            QCOMPARE(backend.selected(), 1);
+            backend.acceptChangedSource();
+            QTRY_VERIFY(backend.sourceReady());
+            QVERIFY(backend.catalogTransferError().isEmpty());
+            backend.select(0);
+            QTRY_VERIFY(backend.sourceReady() || backend.sourceChanged() || backend.sourceMissing());
+            QVERIFY(backend.sourceReady());
+            QTRY_VERIFY(!backend.catalogSaving());
+        }
+        Backend backend;
+        backend.openCatalog(catalog);
+        QTRY_VERIFY(backend.sourceReady() || backend.sourceChanged() || backend.sourceMissing());
+        QVERIFY(backend.sourceReady());
+        QCOMPARE(backend.libraryModel()->pathAt(0), moved);
+        QCOMPARE(backend.libraryModel()->pathAt(1), moved);
+    }
+
     void appliesAnEditPresetOnImport() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());

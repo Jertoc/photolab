@@ -239,6 +239,104 @@ private slots:
 
     // Issue #16: the History tab saves, restores, renames, and deletes snapshots, and goes back to a
     // history step, in English and Arabic.
+    void historyTabMakesAndRemovesVirtualCopies() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        Translator translator(dir.filePath("language"));
+        QCoreApplication::installTranslator(&translator);
+        const auto uninstall = qScopeGuard([&] { QCoreApplication::removeTranslator(&translator); });
+        Theme theme(dir.path());
+        Backend backend;
+        CatalogTestPicker picker;
+        backend.setPicker(&picker);
+        QQmlApplicationEngine engine;
+        engine.addImageProvider("photos", new PhotoProvider(backend));
+        connect(&translator, &Translator::changed, &engine, &QQmlEngine::retranslate);
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window && QTest::qWaitForWindowExposed(window));
+        QImage photo(32, 20, QImage::Format_RGB32);
+        photo.fill(Qt::gray);
+        const auto path = dir.filePath("photo.png");
+        QVERIFY(photo.save(path));
+        backend.openCatalog(dir.filePath("catalog.sqlite3"), {QUrl::fromLocalFile(path)});
+        QTRY_VERIFY(backend.sourceReady() && !backend.catalogSaving());
+
+        auto *tabs = item(window->contentItem(), "adjustmentTabs");
+        QVERIFY(tabs);
+        tabs->setProperty("currentIndex", 4);
+        QTRY_VERIFY(item(window->contentItem(), "historyPanel")->isVisible());
+        auto *version = item(window->contentItem(), "versionStatus");
+        auto *create = item(window->contentItem(), "createVirtualCopy");
+        auto *remove = item(window->contentItem(), "removeVirtualCopy");
+        auto *status = item(window->contentItem(), "snapshotStatus");
+        QVERIFY(version && create && remove && status);
+        QCOMPARE(version->property("text").toString(), QString("This is the original."));
+        QVERIFY(create->isEnabled());
+        QVERIFY(!remove->isVisible());
+
+        // Make a copy of the open photo: the copy opens.
+        backend.adjust(Adjustments::Exposure, 50);
+        backend.finishAdjustment();
+        QVERIFY(QMetaObject::invokeMethod(create, "clicked"));
+        QTRY_VERIFY(backend.sourceReady());
+        QVERIFY(backend.isVirtualCopy());
+        QCOMPARE(backend.photos().size(), 2);
+        QCOMPARE(status->property("text").toString(), QString("Made the virtual copy “Copy 1”."));
+        QTRY_COMPARE(version->property("text").toString(),
+                     QString("This is the virtual copy “Copy 1”, sharing the original's file."));
+        QTRY_VERIFY(remove->isVisible());
+
+        // The Info tab keeps the sidecar to the original.
+        tabs->setProperty("currentIndex", 3);
+        QTRY_VERIFY(item(window->contentItem(), "virtualCopySidecarNote")->isVisible());
+        QVERIFY(!item(window->contentItem(), "writeSidecar")->isEnabled());
+        tabs->setProperty("currentIndex", 4);
+        QTRY_VERIFY(remove->isVisible());
+
+        // Removing asks first, naming the copy; Cancel keeps it.
+        auto *dialog = qobject_cast<QObject *>(window->findChild<QObject *>("removeVirtualCopyDialog"));
+        QVERIFY(dialog);
+        QVERIFY(QMetaObject::invokeMethod(remove, "clicked"));
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        QCOMPARE(dialog->property("name").toString(), QString("Copy 1"));
+        QVERIFY(QMetaObject::invokeMethod(dialog, "reject"));
+        QTRY_VERIFY(!dialog->property("visible").toBool());
+        QCOMPARE(backend.photos().size(), 2);
+        QVERIFY(QMetaObject::invokeMethod(remove, "clicked"));
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        QQuickItem *confirm = nullptr;
+        QTRY_VERIFY((confirm = item(window->contentItem(), "confirmRemoveVirtualCopy")) ||
+                    (confirm = window->findChild<QQuickItem *>("confirmRemoveVirtualCopy")));
+        QVERIFY(QMetaObject::invokeMethod(confirm, "clicked"));
+        QTRY_VERIFY(backend.sourceReady());
+        QCOMPARE(backend.photos().size(), 1);
+        QVERIFY(!backend.isVirtualCopy());
+        QCOMPARE(backend.values()[Adjustments::Exposure].toInt(), 50);
+        QCOMPARE(status->property("text").toString(), QString("Removed the virtual copy “Copy 1”."));
+        QTRY_VERIFY(!remove->isVisible());
+
+        // The library makes one copy of each marked photo.
+        auto *copyMarked = item(window->contentItem(), "copyMarked");
+        QVERIFY(copyMarked);
+        QVERIFY(!copyMarked->isEnabled());
+        auto *grid = window->findChild<QObject *>("libraryGrid");
+        QObject *library = grid ? grid : copyMarked->parent();
+        while (library && !library->property("reviewKeys").isValid())
+            library = library->parent();
+        QVERIFY(library);
+        library->setProperty("reviewKeys", QStringList{backend.libraryModel()->keyAt(0)});
+        QTRY_VERIFY(copyMarked->isEnabled());
+        QCOMPARE(copyMarked->property("text").toString(), QString("Virtual copies (1)"));
+        QVERIFY(QMetaObject::invokeMethod(copyMarked, "clicked"));
+        QCOMPARE(backend.photos().size(), 2);
+        QTRY_VERIFY(!backend.catalogSaving());
+    }
+
     void historyTabKeepsSnapshotsAndSteps() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
