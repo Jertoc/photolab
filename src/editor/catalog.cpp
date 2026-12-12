@@ -14,6 +14,7 @@
 #include <QLockFile>
 #include <QRegularExpression>
 #include <QSaveFile>
+#include <QScopeGuard>
 #include <QSet>
 #include <QSqlDatabase>
 #include <QSqlError>
@@ -48,7 +49,7 @@ bool isValidKeyword(const QString &keyword) {
 }
 
 namespace {
-constexpr int schemaVersion = 8;
+constexpr int schemaVersion = 9;
 constexpr int applicationId = 0x50484c42;  // PHLB
 
 enum class OpenMode { Create, Existing, ReadOnly };
@@ -747,6 +748,12 @@ QString migrate(QSqlDatabase &database) {
         return QStringLiteral("This database is not a Photo Lab catalog.");
     if (version == schemaVersion)
         return {};
+    // Version 9 rebuilds the photos table, which other tables reference with cascading deletes, so
+    // foreign keys are off for the migration (they can't change inside a transaction) and checked
+    // before it commits.
+    if (!query.exec("PRAGMA foreign_keys = OFF"))
+        return query.lastError().text();
+    const auto foreignKeysOn = qScopeGuard([&database] { QSqlQuery(database).exec("PRAGMA foreign_keys = ON"); });
     if (!database.transaction())
         return database.lastError().text();
 
@@ -832,6 +839,38 @@ QString migrate(QSqlDatabase &database) {
                         "created_at TEXT NOT NULL, position INTEGER NOT NULL, UNIQUE (photo_id, position))")
           && query.exec("PRAGMA user_version = 8");
     }
+    if (ok && version < 9) {
+        // Virtual copies (issue #16) share their original's path, so only an original's path is
+        // unique. The table is rebuilt with every row, column, and import order kept.
+        ok = query.exec("CREATE TABLE photos_v9 (id TEXT NOT NULL PRIMARY KEY, path TEXT NOT NULL, "
+                        "width INTEGER NOT NULL, height INTEGER NOT NULL, recipe TEXT NOT NULL, "
+                        "import_order INTEGER NOT NULL DEFAULT 0, folder TEXT NOT NULL DEFAULT '', "
+                        "rating INTEGER NOT NULL DEFAULT 0 CHECK(rating BETWEEN 0 AND 5), "
+                        "flag INTEGER NOT NULL DEFAULT 0 CHECK(flag BETWEEN -1 AND 1), "
+                        "color_label INTEGER NOT NULL DEFAULT 0 CHECK(color_label BETWEEN 0 AND 5), "
+                        "history_step INTEGER NOT NULL DEFAULT 0 CHECK(history_step >= 0), "
+                        "copy_of TEXT NULL REFERENCES photos(id) ON DELETE CASCADE, "
+                        "version_name TEXT NOT NULL DEFAULT '', "
+                        "CHECK(copy_of IS NULL OR copy_of <> id), CHECK((copy_of IS NULL) = (version_name = '')))")
+          && query.exec("INSERT INTO photos_v9 (id, path, width, height, recipe, import_order, folder, rating, flag, "
+                        "color_label, history_step) SELECT id, path, width, height, recipe, import_order, folder, "
+                        "rating, flag, color_label, history_step FROM photos")
+          && query.exec("DROP TABLE photos")
+          && query.exec("ALTER TABLE photos_v9 RENAME TO photos")
+          && query.exec("CREATE UNIQUE INDEX photos_import_order ON photos(import_order)")
+          && query.exec("CREATE INDEX photos_folder ON photos(folder)")
+          && query.exec("CREATE UNIQUE INDEX photos_original_path ON photos(path) WHERE copy_of IS NULL")
+          && query.exec("CREATE INDEX photos_copy_of ON photos(copy_of)")
+          && query.exec("PRAGMA user_version = 9");
+        if (ok) {
+            ok = query.exec("PRAGMA foreign_key_check") && !query.next();
+            query.finish();
+            if (!ok) {
+                database.rollback();
+                return QStringLiteral("The catalog contains an invalid reference to a photo.");
+            }
+        }
+    }
     if (ok && database.commit())
         return {};
     const QString error = ok ? database.lastError().text() : query.lastError().text();
@@ -883,8 +922,8 @@ CatalogContents loadCatalog(const QString &path) {
 
     QSqlQuery query(connection.database);
     QHash<QString, int> historySteps;
-    if (!query.exec("SELECT id, path, width, height, recipe, folder, rating, flag, color_label, history_step "
-                    "FROM photos ORDER BY import_order")) {
+    if (!query.exec("SELECT id, path, width, height, recipe, folder, rating, flag, color_label, history_step, "
+                    "copy_of, version_name FROM photos ORDER BY import_order")) {
         result.error = query.lastError().text();
         return result;
     }
@@ -899,6 +938,8 @@ CatalogContents loadCatalog(const QString &path) {
             return result;
         }
         historySteps.insert(photo.id, query.value(9).toInt());
+        photo.copyOf = query.value(10).toString();
+        photo.versionName = query.value(11).toString();
         result.photos.append(std::move(photo));
     }
     if (query.lastError().isValid() || !query.exec("SELECT selection FROM catalog_state WHERE singleton = 1")) {
@@ -913,6 +954,19 @@ CatalogContents loadCatalog(const QString &path) {
     result.error = readHistory(connection.database, result.photos, historySteps);
     if (!result.error.isEmpty())
         return result;
+    // A virtual copy names an original of the same file.
+    QHash<QString, const CatalogPhoto *> originals;
+    for (const auto &photo : std::as_const(result.photos))
+        if (photo.copyOf.isEmpty())
+            originals.insert(photo.id, &photo);
+    for (const auto &photo : std::as_const(result.photos)) {
+        if (photo.copyOf.isEmpty() ? !photo.versionName.isEmpty()
+                                   : !originals.contains(photo.copyOf) || originals[photo.copyOf]->path != photo.path ||
+                                         !isValidVersionName(photo.versionName)) {
+            result.error = QStringLiteral("The catalog contains an invalid virtual copy.");
+            return result;
+        }
+    }
     if (!query.exec("PRAGMA foreign_key_check(album_members)")) {
         result.error = query.lastError().text();
         return result;
@@ -989,6 +1043,20 @@ QString saveCatalog(const QString &path, const QList<CatalogPhoto> &photos, cons
     if (!std::all_of(photos.cbegin(), photos.cend(), validHistory) ||
         !std::all_of(photos.cbegin(), photos.cend(), validSnapshots))
         return QStringLiteral("A photo's history or snapshots are invalid.");
+    if (!std::all_of(photos.cbegin(), photos.cend(), [](const CatalogPhoto &photo) {
+            return photo.copyOf.isEmpty() ? photo.versionName.isEmpty()
+                                          : photo.copyOf != photo.id && isValidVersionName(photo.versionName);
+        }))
+        return QStringLiteral("A virtual copy is invalid.");
+    // A removed copy's other changes in this save are dropped: it is deleted after them.
+    QSet<QString> removed;
+    for (const auto &photo : photos)
+        if (photo.remove)
+            removed.insert(photo.id);
+    QList<CatalogPhoto> written;
+    for (const auto &photo : photos)
+        if (!removed.contains(photo.id))
+            written.append(photo);
     Connection connection(path, OpenMode::Existing);
     if (!connection.error.isEmpty())
         return connection.error;
@@ -997,15 +1065,16 @@ QString saveCatalog(const QString &path, const QList<CatalogPhoto> &photos, cons
         return database.lastError().text();
 
     QSqlQuery query(database);
-    if (!query.prepare("INSERT INTO photos(id, path, width, height, recipe, import_order, folder, rating, flag, color_label) "
-                       "VALUES (?, ?, ?, ?, ?, (SELECT COALESCE(MAX(import_order), 0) + 1 FROM photos), ?, ?, ?, ?) "
+    if (!query.prepare("INSERT INTO photos(id, path, width, height, recipe, import_order, folder, rating, flag, color_label, "
+                       "copy_of, version_name) "
+                       "VALUES (?, ?, ?, ?, ?, (SELECT COALESCE(MAX(import_order), 0) + 1 FROM photos), ?, ?, ?, ?, ?, ?) "
                        "ON CONFLICT(id) DO UPDATE SET recipe = excluded.recipe, rating = excluded.rating, "
-                       "flag = excluded.flag, color_label = excluded.color_label")) {
+                       "flag = excluded.flag, color_label = excluded.color_label, version_name = excluded.version_name")) {
         const QString error = query.lastError().text();
         database.rollback();
         return error;
     }
-    for (const auto &photo : photos) {
+    for (const auto &photo : std::as_const(written)) {
         query.bindValue(0, photo.id);
         query.bindValue(1, photo.path);
         query.bindValue(2, photo.size.width());
@@ -1015,19 +1084,42 @@ QString saveCatalog(const QString &path, const QList<CatalogPhoto> &photos, cons
         query.bindValue(6, photo.culling.rating);
         query.bindValue(7, photo.culling.flag);
         query.bindValue(8, photo.culling.label);
+        query.bindValue(9, photo.copyOf.isEmpty() ? QVariant(QMetaType(QMetaType::QString)) : QVariant(photo.copyOf));
+        query.bindValue(10, photo.versionName.isEmpty() ? QStringLiteral("") : photo.versionName.trimmed());
         if (!query.exec()) {
             const QString error = query.lastError().text();
             database.rollback();
             return error;
         }
     }
-    if (const QString error = writeMetadata(database, photos); !error.isEmpty()) {
+    if (const QString error = writeMetadata(database, written); !error.isEmpty()) {
         database.rollback();
         return error;
     }
-    if (const QString error = writeHistory(database, photos); !error.isEmpty()) {
+    if (const QString error = writeHistory(database, written); !error.isEmpty()) {
         database.rollback();
         return error;
+    }
+    // Removing a virtual copy deletes its history, snapshots, metadata, and album places with it.
+    for (const auto &id : std::as_const(removed)) {
+        QSqlQuery removal(database);
+        removal.prepare("DELETE FROM photos WHERE id = ? AND copy_of IS NOT NULL");
+        removal.addBindValue(id);
+        bool ok = removal.exec();
+        if (ok) {
+            removal.prepare("SELECT 1 FROM photos WHERE id = ?");
+            removal.addBindValue(id);
+            ok = removal.exec();
+            if (ok && removal.next()) {
+                database.rollback();
+                return QStringLiteral("Only a virtual copy can be removed.");
+            }
+        }
+        if (!ok) {
+            const QString error = removal.lastError().text();
+            database.rollback();
+            return error;
+        }
     }
 
     if (albums && !validAlbums(*albums)) {
@@ -1049,6 +1141,10 @@ QString saveCatalog(const QString &path, const QList<CatalogPhoto> &photos, cons
     const QString error = query.lastError().isValid() ? query.lastError().text() : database.lastError().text();
     database.rollback();
     return error;
+}
+
+bool isValidVersionName(const QString &name) {
+    return isValidSnapshotName(name);
 }
 
 bool isValidSnapshotName(const QString &name) {
