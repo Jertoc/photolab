@@ -24,7 +24,9 @@
 //     an even spread's 10%, down to -60, and Shadows tones below 12% beyond 12%, up to 50, measured
 //     once after the endpoints.
 // Exposure, Blacks, Whites, and Shadows share a clipping budget (a saturated color reaches white long
-// before its luminance does): together they clip at most 1% more of the sample than it started with.
+// before its luminance does): together they put at most 1% more of the sample's pixels at white than
+// it started with, and shift at most 1% of it in hue, where a channel already at white can't rise
+// with the others (a sunset sky turning yellow).
 // A flat photo (under 4% between those percentiles) gets exposure alone. Transparent pixels don't
 // count. The controls in fixed keep their values from edits and the others are found around them
 // (the CLI's explicit tone flags). Nothing when no pixel counts.
