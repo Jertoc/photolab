@@ -309,6 +309,24 @@ private slots:
         QCOMPARE(presetBox->property("currentText").toString(), QString("None"));
         QVERIFY(QMetaObject::invokeMethod(confirmImport, "clicked"));
         QTRY_VERIFY(!backend.busy() && backend.photoModel()->rowCount() == 2 && !importDialog->property("visible").toBool());
+
+        // A preset saved again under another case is the same preset: the menu names it as stored.
+        const auto renamed = makeEditPreset("bright", {"tone"}, QSize(10, 10), look);
+        QVERIFY(renamed && saveEditPresets(editPresetsPath(), {*renamed}).isEmpty());
+        importDialog->setProperty("presetName", "Bright");
+        const QString third = photo("third.png", Qt::darkYellow);
+        emit picker.openSelected({QUrl::fromLocalFile(third)});
+        QTRY_VERIFY(importDialog->property("opened").toBool());
+        QCOMPARE(importDialog->property("presetName").toString(), QString("bright"));
+        QCOMPARE(presetBox->property("currentText").toString(), QString("bright"));
+        // A presets file that can't be read refuses the import and says why.
+        QVERIFY(write(editPresetsPath(), "{\"version\":9}"));
+        QVERIFY(QMetaObject::invokeMethod(confirmImport, "clicked"));
+        QTRY_COMPARE(missing->property("text").toString(), QString("The edit presets file can't be read. Fix it, or import with None."));
+        QVERIFY(missing->property("visible").toBool() && importDialog->property("opened").toBool());
+        QCOMPARE(backend.photoModel()->rowCount(), 2);
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!importDialog->property("visible").toBool());
         QTRY_VERIFY(!backend.catalogSaving());
     }
 

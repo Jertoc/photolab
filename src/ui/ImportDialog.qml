@@ -61,6 +61,9 @@ AppDialog {
         const started = copyMode ? backend.importCopies(urls, destination, importPrefix.text, presetName)
                                  : backend.importPhotos(urls, presetName)
         if (!started) {
+            presetMissing.text = backend.editPresetsReadable
+                ? qsTr("That preset no longer exists. Choose another, or None.")
+                : qsTr("The edit presets file can't be read. Fix it, or import with None.")
             presetMissing.visible = true
             presetName = ""
             return
@@ -70,9 +73,12 @@ AppDialog {
     onAboutToShow: {
         backend.reloadEditPresets()
         presetMissing.visible = false
-        // A preset deleted since the last import is no longer chosen.
-        if (presetName !== "" && !backend.editPresets.some(preset => preset.name.toLowerCase() === presetName.toLowerCase()))
-            presetName = ""
+        // A preset deleted since the last import is no longer chosen; one that's there is named as stored,
+        // so the menu shows exactly the preset the import will apply.
+        if (presetName !== "") {
+            const found = backend.editPresets.find(preset => preset.name.toLowerCase() === presetName.toLowerCase())
+            presetName = found ? found.name : ""
+        }
     }
     contentItem: ColumnLayout {
         LayoutMirroring.enabled: importDialog.rightToLeft
@@ -110,7 +116,6 @@ AppDialog {
             Layout.fillWidth: true
             visible: false
             wrapMode: Text.Wrap
-            text: qsTr("That preset no longer exists. Choose another, or None.")
         }
 
         Label {
