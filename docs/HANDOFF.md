@@ -6,9 +6,9 @@ Read this when joining the project, resuming work, or switching agents. [AGENTS.
 
 | Item | Verified state |
 | --- | --- |
-| Snapshot | GitHub `main` was verified at `a8ccf61` on December 12, 2026, after [PR #159](https://github.com/Jertoc/photolab/pull/159) merged (issue #15 slice 3, a preset on import). Issues #4 through #14, #129, and #130 are closed, among others. |
+| Snapshot | GitHub `main` was verified at `0777089` on December 12, 2026, after [PR #161](https://github.com/Jertoc/photolab/pull/161) merged (issue #16 slice 1, persistent history and snapshots, catalog schema v8). Issues #4 through #15, #129, and #130 are closed, among others. |
 | Merge gate | `bin/finish-pr` requires a head that contains the reviewed `main` and counts only the Test workflow's Build and test job ([PR #66](https://github.com/Jertoc/photolab/pull/66)). Because the gate needs the reviewed `main`, the practice is that after each merge every other open PR merges the new `main`, passes CI again, and gets a quick re-review before its own merge. |
-| Next issue | [Issue #15](https://github.com/Jertoc/photolab/issues/15): all three agreed slices merged (PRs #156, #158, #159) and both acceptance criteria have tests; it stays open until the maintainer agrees to close it. Next on the roadmap is [issue #16](https://github.com/Jertoc/photolab/issues/16). Camera and creative profiles are [issue #144](https://github.com/Jertoc/photolab/issues/144). |
+| Next issue | [Issue #16](https://github.com/Jertoc/photolab/issues/16): slice 1 merged (PR #161); slice 2 is virtual copies (own library tiles sharing one original, each with its own edits, history, and snapshots, exportable), which covers the second acceptance criterion; slice 3 is reference and before/after views. Camera and creative profiles are [issue #144](https://github.com/Jertoc/photolab/issues/144). |
 | Local environment | Exiv2 0.28 (`exiv2` on Arch) is a build dependency since #9; a machine without it fails at CMake. Since #10 slice 5, TIFF export needs qt6-imageformats at run time, and configuring the build needs libtiff, which the imaging library links since #131 to write DNG exports (the tests also decode TIFF with it). |
 | Local work not on GitHub | `chore/delivery-tools` at `403d402` in the `photolab-delivery` worktree adds `bin/deploy-local`, `bin/pr-status`, `bin/test-ui`, and catalog and test changes. It is unpushed and its owner is unrecorded; the maintainer asked to leave it untouched. `docs/architecture-audit` at `3766400` holds an earlier audit; review it as a separate docs change if bringing it forward. |
 | Stale install incident | The installed app was a 403d402 build (schema v4) while the live catalog was already v6, so it failed with "Unsupported catalog version 6". [Issue #99](https://github.com/Jertoc/photolab/issues/99) ports the delivery tools to main, embeds the commit in `photolab --version`, and makes `bin/deploy-local` refuse an older, diverged, or off-main build unless `--allow-older` is passed. |
@@ -17,7 +17,7 @@ Read this when joining the project, resuming work, or switching agents. [AGENTS.
 
 ## Completed
 
-- Native file import, filmstrip and original preview, global Develop and Effects controls, crop and rotation, and session undo/redo.
+- Native file import, filmstrip and original preview, global Develop and Effects controls, crop and rotation, and session undo/redo (persistent since #16).
 - JPEG/PNG export, AVIF and supported RAW import, and CLI check/export with JSON output. The desktop and CLI share the renderer.
 - A local SQLite catalog saves photo references, import order, selection, and the current edit recipe. Backups validate before restore. Recovery preserves the previous catalog and companion files and protects live catalogs and existing journals.
 - Arch-based pull request CI, issue and pull request templates, and the issue delivery workflow with `bin/finish-pr`. [Roadmap tracker](https://github.com/Jertoc/photolab/issues/43)
@@ -284,10 +284,22 @@ Follow-ups from review (the shared preview bound, the shared catalog enqueue, `P
   - `bin/test` passes 9/9 and CI passed; four mutations were each caught.
   - **Non-blocking follow-ups:** a remembered preset deleted between imports, or an unreadable presets file at open, resets to None without a message (the row hides when there are no presets).
 - **Still to check by hand:** the paste and presets dialogs and the import menu in English and Arabic; export and import through the real portal picker; pasting and presets on many real photos.
+- **Closed** by the maintainer on December 12, 2026, after all three slices merged.
+
+## Issue #16 edit history, named versions, and reference views
+
+- **Decisions** (maintainer, December 12, 2026; [plan](https://github.com/Jertoc/photolab/issues/16#issuecomment-7655636943)): catalog schema v8 approved on the same terms as v7; snapshots first, then virtual copies, then reference views; the last 100 undo steps per photo survive a restart, snapshots kept regardless.
+- [PR #161](https://github.com/Jertoc/photolab/pull/161), slice 1, merged at `0777089`.
+  - **Review 1** found `48e788d` Not ready on base `354db5d`: a committed `bin/__pycache__` bytecode file, and a rename left open after leaving the History tab kept the window's shortcuts off. Fixed in `c5da716`, with history left out of culling, metadata, source-cache, and snapshot saves, and the panel reading only while shown.
+  - **Review 2** found `c5da716` Ready on base `354db5d`.
+  - **Acceptance (criterion 1):** two snapshots saved, the app restarted, history and its step back, undo and redo across the restart, switching between versions, the 100-step bound, and the original untouched with no file added.
+  - `bin/test` passes 9/9 and CI passed; six mutations were each caught.
+  - **Non-blocking follow-ups:** a culling or metadata save during a slider drag writes the recipe without the history until the drag ends (a crash in between drops the history on load); straight curve points cleared in place by Reset can return after a culling save (cosmetic); two mis-indented lines in `metadatacontroller.cpp`; one unreadable snapshot row fails the whole catalog load (as planned); no test that culling or metadata saves leave history rows alone.
+- **Still to check by hand:** the History tab on the desktop in English and Arabic, and migrating the real catalog (deploy saves a `pre-v8-*.sqlite3` backup first).
 
 ## Unfinished work and known issues
 
-- **Next task:** ask the maintainer to close [issue #15](https://github.com/Jertoc/photolab/issues/15) (all slices merged), then plan [issue #16](https://github.com/Jertoc/photolab/issues/16), edit history, named versions, and reference views. The local app at `~/.local/bin/photolab` was deployed from `2b134da` (#14 complete) and is older than #15; `bin/deploy-local` updates it with the maintainer's agreement. Issue #114 waits on the maintainer's manual checks. Optional follow-ups from the #128 review: draw the watermark on a layer the size of the text box rather than the whole image (about 192 MB less at 48 MP), and include `<cmath>` in `backend.cpp` explicitly. Manual Wayland checks pending for the maintainer: the export dialog (presets, file name, Export shown, sharpening, watermark) in English and Arabic, the sharpening and watermark on real photos, and an exported TIFF in another app.
+- **Next task:** plan and build [issue #16](https://github.com/Jertoc/photolab/issues/16) slice 2, virtual copies. The local app at `~/.local/bin/photolab` was deployed from `354db5d` (#15 complete, catalog schema v7) and is older than #16, whose v8 catalog it can't open; `bin/deploy-local` updates it with the maintainer's agreement. Issue #114 waits on the maintainer's manual checks. Optional follow-ups from the #128 review: draw the watermark on a layer the size of the text box rather than the whole image (about 192 MB less at 48 MP), and include `<cmath>` in `backend.cpp` explicitly. Manual Wayland checks pending for the maintainer: the export dialog (presets, file name, Export shown, sharpening, watermark) in English and Arabic, the sharpening and watermark on real photos, and an exported TIFF in another app.
 - **Remaining review findings.** None has an issue yet; each needs one, or a fix PR, before it is fixed.
   - Merge gate: GitHub cannot pin a merge's base, so a `main` that moves between the final check and the merge is only detected afterwards. Branch protection's "require branches to be up to date" setting would close that window. Changing it is a maintainer decision.
   - Catalog: the `folder` column is empty for migrated photos.
@@ -297,7 +309,7 @@ Follow-ups from review (the shared preview bound, the shared catalog enqueue, `P
   - UI: Tab doesn't reach the filter row from the grid. At the 680 px minimum width, the toolbar and the adjustment panel are cut off on the right.
   - Tests: the translation test allows missing keys, no test covers right-to-left layout, two Hyprland "nothing happens" checks use fixed waits, and the grid shortcuts P, U, and 0 are untested in the window.
   - GitHub issue bodies for older issues still say "The maintainer approves and merges", which predates the agent merge workflow in AGENTS.md.
-- **Catalog limitations:** Undo history is session-local. Backups contain catalog data and edit recipes. Offline previews rebuild from online originals and may be evicted. A second GUI process cannot take the same catalog lock. Photo Lab does not yet forward file-open requests to the first window.
+- **Catalog limitations:** Undo history keeps the last 100 steps per photo (schema v8, issue #16). Backups contain catalog data and edit recipes. Offline previews rebuild from online originals and may be evicted. A second GUI process cannot take the same catalog lock. Photo Lab does not yet forward file-open requests to the first window.
 - **Performance and fidelity risks:** Thumbnail work can decode entire source files, and some preview rendering runs on the UI thread. The current renderer works in 8-bit sRGB. Profile performance before redesigning the preview scheduler, and get approval before changing recipe compatibility or color behavior. [Full feature backlog](roadmap.md)
 
 ## Preview benchmark
