@@ -317,6 +317,24 @@ private slots:
         QTRY_VERIFY((field = item(window->contentItem(), "renameSnapshotField_0")));
         QTRY_VERIFY(field->hasActiveFocus());
         QVERIFY(panel->property("editingText").toBool());
+        // A refresh while typing keeps what is typed.
+        field->setProperty("text", "Typed");
+        backend.adjust(Adjustments::Exposure, 20);
+        backend.finishAdjustment();
+        QCOMPARE(item(window->contentItem(), "renameSnapshotField_0"), field);
+        QCOMPARE(field->property("text").toString(), QString("Typed"));
+        // Leaving the tab cancels the rename, so the window's shortcuts work again.
+        tabs->setProperty("currentIndex", 0);
+        QTRY_VERIFY(!panel->property("editingText").toBool());
+        QVERIFY(!item(window->contentItem(), "renameSnapshotField_0"));
+        tabs->setProperty("currentIndex", 4);
+        QTRY_VERIFY(panel->isVisible());
+        QVERIFY(!item(window->contentItem(), "renameSnapshotField_0"));
+        QCOMPARE(backend.snapshots()[0].toMap()["name"].toString(), QString("Plain"));
+        backend.undo();
+        QVERIFY(QMetaObject::invokeMethod(item(window->contentItem(), "renameSnapshot_0"), "clicked"));
+        QTRY_VERIFY((field = item(window->contentItem(), "renameSnapshotField_0")));
+        QTRY_VERIFY(field->hasActiveFocus());
         field->setProperty("text", "Untouched");
         QTest::keyClick(window, Qt::Key_Return);
         QTRY_COMPARE(backend.snapshots()[0].toMap()["name"].toString(), QString("Untouched"));

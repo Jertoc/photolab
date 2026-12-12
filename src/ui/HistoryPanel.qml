@@ -14,9 +14,15 @@ ColumnLayout {
     // The snapshot waiting for a second Delete press, or -1.
     property int confirmingDelete: -1
     property string status: ""
-    // Read once for all the rows.
-    readonly property var steps: backend.historySteps
-    readonly property bool editingText: snapshotName.activeFocus || renaming >= 0
+    // Read once for all the rows, and only while the tab shows: a slider drag elsewhere changes the
+    // current step on every tick.
+    readonly property var steps: visible ? backend.historySteps : []
+    // Read once too; the rows are made per snapshot count, so a refresh doesn't rebuild them (and a
+    // name being typed survives it).
+    readonly property var snapshotList: visible ? backend.snapshots : []
+    // Whether a rename field has focus; set by the field itself.
+    property bool renameFocused: false
+    readonly property bool editingText: snapshotName.activeFocus || renameFocused
     spacing: 4
 
     function message(result, name) {
@@ -80,6 +86,11 @@ ColumnLayout {
         confirmingDelete = -1
         status = ""
     }
+    // Leaving the tab cancels a rename or a half-confirmed delete.
+    onVisibleChanged: if (!visible) {
+        renaming = -1
+        confirmingDelete = -1
+    }
 
     Label {
         text: qsTr("Snapshots")
@@ -116,16 +127,16 @@ ColumnLayout {
         opacity: 0.8
     }
     Label {
-        visible: backend.snapshots.length === 0
+        visible: history.snapshotList.length === 0
         text: qsTr("No snapshots yet.")
         opacity: 0.7
     }
     Repeater {
-        model: backend.snapshots
+        model: history.snapshotList.length
         delegate: ColumnLayout {
             id: snapshot
-            required property var modelData
             required property int index
+            readonly property var modelData: history.snapshotList[index] ?? ({name: ""})
             Layout.fillWidth: true
             spacing: 0
             Loader {
@@ -145,10 +156,17 @@ ColumnLayout {
                 id: renameField
                 TextField {
                     objectName: "renameSnapshotField_" + snapshot.index
-                    text: snapshot.modelData.name
                     maximumLength: 64
                     Accessible.name: qsTr("New name for %1").arg(snapshot.modelData.name)
-                    Component.onCompleted: { forceActiveFocus(); selectAll() }
+                    // Set once, not bound, so a refresh never replaces what is typed.
+                    Component.onCompleted: { text = snapshot.modelData.name; forceActiveFocus(); selectAll() }
+                    // Clicking elsewhere cancels the rename, so no shortcut stays off.
+                    onActiveFocusChanged: {
+                        history.renameFocused = activeFocus
+                        if (!activeFocus && history.renaming === snapshot.index)
+                            history.renaming = -1
+                    }
+                    Component.onDestruction: history.renameFocused = false
                     Keys.onReturnPressed: history.rename(snapshot.index, text)
                     Keys.onEnterPressed: history.rename(snapshot.index, text)
                     Keys.onEscapePressed: history.renaming = -1
@@ -174,6 +192,8 @@ ColumnLayout {
                     Layout.fillWidth: true
                     horizontalPadding: 3
                     text: history.renaming === snapshot.index ? qsTr("Done") : qsTr("Rename")
+                    // Done must not take focus from the field, which would cancel the rename first.
+                    focusPolicy: Qt.NoFocus
                     enabled: history.canEdit
                     Accessible.name: qsTr("Rename %1").arg(snapshot.modelData.name)
                     onClicked: {

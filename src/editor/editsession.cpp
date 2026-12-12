@@ -723,7 +723,7 @@ QList<CatalogSnapshot> EditSession::snapshots() const {
 void EditSession::queueSnapshots() {
     if (!m_catalog.locked() || m_library.selected() < 0)
         return;
-    m_catalog.enqueuePhoto(m_library.selectedPhoto(), {false, false, true});
+    m_catalog.enqueuePhoto(m_library.selectedPhoto(), {false, false, true, false});
     m_catalog.queueSave();
 }
 
