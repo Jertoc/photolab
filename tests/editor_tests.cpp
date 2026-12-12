@@ -1327,6 +1327,53 @@ private slots:
         QCOMPARE(hash(), before);
     }
 
+    // Issue #13, third slice: Auto tone is one undo step, ends a drag, keeps the other settings, and
+    // judges the photo as shown: a crop to the dark half gets more exposure than one to the bright half.
+    void autoTonesAsOneStep() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QImage source(400, 200, QImage::Format_RGB32);
+        for (int y = 0; y < 200; ++y)
+            for (int x = 0; x < 400; ++x) {
+                const int v = x < 200 ? 20 + x / 8 : 150 + (x - 200) / 4;
+                source.setPixel(x, y, qRgb(v, v, v));
+            }
+        const QString path = dir.filePath("halves.png");
+        QVERIFY(source.save(path));
+        Backend backend;
+        backend.openCatalog(dir.filePath("catalog.sqlite3"), {QUrl::fromLocalFile(path)});
+        QTRY_VERIFY(backend.sourceReady() && !backend.busy());
+        const auto value = [&](Adjustments::Control c) { return backend.values()[c].toInt(); };
+        backend.adjust(Adjustments::Saturation, 25);
+        backend.finishAdjustment();
+        // During a drag: the drag ends, and Auto tone is its own step.
+        backend.adjust(Adjustments::Exposure, 120);
+        QVERIFY(backend.autoTone());
+        QVERIFY(value(Adjustments::Exposure) != 120);
+        QCOMPARE(value(Adjustments::Saturation), 25);
+        // The drag ended: moving Exposure again is a new step, not part of the old drag or Auto tone.
+        const int toned = value(Adjustments::Exposure);
+        backend.adjust(Adjustments::Exposure, toned + 10);
+        backend.finishAdjustment();
+        backend.undo();
+        QCOMPARE(value(Adjustments::Exposure), toned);
+        backend.undo();
+        QCOMPARE(value(Adjustments::Exposure), 120);
+        backend.undo();
+        QCOMPARE(value(Adjustments::Exposure), 0);
+        QCOMPARE(value(Adjustments::Saturation), 25);
+        // The shown crop decides.
+        backend.applyCrop(QRectF(0, 0, 0.5, 1));
+        QVERIFY(backend.autoTone());
+        const int dark = value(Adjustments::Exposure);
+        backend.undo();
+        backend.undo();
+        backend.applyCrop(QRectF(0.5, 0, 0.5, 1));
+        QVERIFY(backend.autoTone());
+        QVERIFY2(dark > value(Adjustments::Exposure) + 100, qPrintable(QString("%1 vs %2").arg(dark).arg(value(Adjustments::Exposure))));
+        QTRY_VERIFY(!backend.catalogSaving());
+    }
+
     // Issue #13, second slice: a curve drag is one undo step, curves save with the photo, and reset
     // straightens them.
     void editsPointCurvesAsGestures() {

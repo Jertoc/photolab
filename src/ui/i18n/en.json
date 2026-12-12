@@ -185,6 +185,8 @@
   "%1 curve, %2 points": "%1 curve, %2 points",
   "%1 curve, point %2 of %3: input %4, output %5": "%1 curve, point %2 of %3: input %4, output %5",
   "[ and ] choose a point, Insert adds one, the arrow keys move it, and Delete removes it.": "[ and ] choose a point, Insert adds one, the arrow keys move it, and Delete removes it.",
+  "Auto tone": "Auto tone",
+  "Sets exposure, highlights, shadows, whites, and blacks for a balanced range.": "Sets exposure, highlights, shadows, whites, and blacks for a balanced range.",
   "Warmth": "Warmth",
   "Working on the catalog…": "Working on the catalog…",
   "Your edits are kept for this session. Export any photos you want to keep before quitting.": "Your edits are kept for this session. Export any photos you want to keep before quitting.",
