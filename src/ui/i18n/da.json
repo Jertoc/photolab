@@ -550,5 +550,14 @@
   "Guide: thirds": "Hjælpelinjer: tredjedele",
   "Next crop guide": "Næste hjælpelinjer til beskæring",
   "Swap orientation": "Byt retning",
-  "Swap the crop's orientation": "Byt beskæringens retning"
+  "Swap the crop's orientation": "Byt beskæringens retning",
+  "Straighten and flip": "Opret og spejlvend",
+  "Straighten": "Opret",
+  "Straighten angle": "Opretningsvinkel",
+  "%1°": "%1°",
+  "Level": "Vater",
+  "Draw along a line that should be level or upright.": "Tegn langs en linje, der skal være vandret eller lodret.",
+  "Flip horizontal": "Spejlvend vandret",
+  "Flip vertical": "Spejlvend lodret",
+  "A DNG can't keep a straightened photo's angle. Set Straighten to 0° or choose JPEG, PNG, TIFF, AVIF, or JPEG XL.": "En DNG kan ikke gemme et oprettet fotos vinkel. Sæt Opret til 0°, eller vælg JPEG, PNG, TIFF, AVIF eller JPEG XL."
 }

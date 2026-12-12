@@ -75,6 +75,7 @@ Backend::Backend(QObject *parent, qsizetype thumbnailCacheKiB)
     });
     connect(&m_edit, &EditSession::changed, this, &Backend::changed);
     connect(&m_edit, &EditSession::changed, &m_side, &SideView::update);
+    connect(&m_edit, &EditSession::cropPreviewChanged, this, &Backend::cropPreviewChanged);
     connect(&m_side, &SideView::changed, this, &Backend::sideChanged);
     m_batchQueue = new BatchQueueModel(m_batchExport, this);
     connect(&m_batchExport, &BatchExport::progressChanged, this, &Backend::batchExportChanged);
@@ -1002,6 +1003,11 @@ void Backend::reset() {
 
 void Backend::rotate(bool clockwise) {
     m_edit.rotate(clockwise);
+}
+
+void Backend::applyCropGeometry(const QRectF &rect, int aspectWidth, int aspectHeight, int straighten,
+                                bool flipHorizontal, bool flipVertical) {
+    m_edit.applyCrop(rect, QSize(aspectWidth, aspectHeight), EditSession::Geometry{straighten, flipHorizontal, flipVertical});
 }
 
 void Backend::applyCrop(const QRectF &rect, int aspectWidth, int aspectHeight) {

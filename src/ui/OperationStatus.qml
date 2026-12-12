@@ -57,7 +57,8 @@ RowLayout {
             qsTr("A DNG keeps the camera RAW data, so it can't limit the longest side, sharpen, add a watermark, or convert the color profile. Turn those off to export a DNG."),
             qsTr("Only a camera RAW photo from a supported Bayer sensor can be exported as DNG. Choose JPEG, PNG, TIFF, AVIF, or JPEG XL."),
             qsTr("Export failed. Choose a writable DNG destination, or export as JPEG, PNG, TIFF, AVIF, or JPEG XL."),
-            qsTr("The export folder is gone or can't be written. Export the photos again.")
+            qsTr("The export folder is gone or can't be written. Export the photos again."),
+            qsTr("A DNG can't keep a straightened photo's angle. Set Straighten to 0° or choose JPEG, PNG, TIFF, AVIF, or JPEG XL.")
         ][messages.statusCode]
         readonly property string batchStatus: messages.batchResult.written < 0 ? ""
             : [messages.batchResult.cancelled ? qsTr("Export cancelled. Photos exported (%1).").arg(messages.batchResult.written)

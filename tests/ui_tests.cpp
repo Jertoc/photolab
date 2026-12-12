@@ -2725,7 +2725,16 @@ private slots:
         const auto at = [&](qreal x, qreal y) {
             return crop->mapToScene(QPointF(x * crop->width(), y * crop->height())).toPoint();
         };
+        // Crop's controls are laid out on the next polish after they show: until then they can sit
+        // over the photo and take a press meant for it. A frame always comes first for a person.
+        auto *straighten = item(window->contentItem(), "straightenSlider");
+        QVERIFY(straighten);
+        const auto laidOut = [&] {
+            const qreal photoBottom = crop->mapToScene(QPointF(0, crop->height())).y();
+            return straighten->mapToScene(QPointF(0, 0)).y() >= photoBottom;
+        };
         const auto dragFrom = [&](QPointF from, QPointF to) {
+            QTRY_VERIFY(laidOut());
             QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, at(from.x(), from.y()));
             for (int step = 1; step <= 4; ++step) {
                 const QPointF p = from + (to - from) * step / 4.0;
@@ -2872,9 +2881,12 @@ private slots:
         // Trying ratios in turn keeps the box's size rather than shrinking it each time.
         const auto areaInPixels = [&] { return box().width() * crop->width() * box().height() * crop->height(); };
         QVERIFY(QMetaObject::invokeMethod(aspect, "activated", Q_ARG(int, 6)));
+        // Hiding the Custom fields rewraps the crop controls and resizes the photo: measure settled.
+        QTest::qWait(250);
         const qreal wideArea = areaInPixels();
         for (const int choice : {2, 6, 2, 6})
             QVERIFY(QMetaObject::invokeMethod(aspect, "activated", Q_ARG(int, choice)));
+        QTest::qWait(250);
         QVERIFY2(qAbs(areaInPixels() / wideArea - 1) < 0.02, qPrintable(describe(box())));
         // Original turned is no longer the photo's aspect: it becomes Custom with the turned terms.
         QVERIFY(QMetaObject::invokeMethod(aspect, "activated", Q_ARG(int, 1)));
@@ -2901,6 +2913,152 @@ private slots:
         QCOMPARE(box(), QRectF(0, 0, 1, 1));
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!crop->isVisible());
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join("\n")));
+        QTRY_VERIFY(!backend.catalogSaving());
+    }
+
+    // Issue #17 slice 2: crop tries straighten, Level, and flips on its preview, keeps the box inside
+    // the straightened photo, and stores them only on Apply, as one step that undo takes back.
+    void cropToolStraightensLevelsAndFlips() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        Backend backend;
+        CatalogTestPicker picker;
+        backend.setPicker(&picker);
+        QQmlApplicationEngine engine;
+        engine.addImageProvider("photos", new PhotoProvider(backend));
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        window->resize(1400, 900);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+
+        QImage photo(300, 200, QImage::Format_RGB32);
+        photo.fill(Qt::gray);
+        const auto path = dir.filePath("photo.png");
+        QVERIFY(photo.save(path));
+        backend.openCatalog(dir.filePath("catalog.sqlite3"), {QUrl::fromLocalFile(path)});
+        QTRY_VERIFY(backend.sourceReady() && !backend.catalogSaving());
+
+        auto *view = window->findChild<QObject *>("photoView");
+        auto *crop = item(window->contentItem(), "cropOverlay");
+        auto *slider = item(window->contentItem(), "straightenSlider");
+        auto *level = item(window->contentItem(), "levelTool");
+        auto *flip = item(window->contentItem(), "flipHorizontal");
+        QVERIFY(view && crop && slider && level && flip);
+        const auto box = [&] { return crop->property("selection").toRectF(); };
+        const auto pending = [&] { return view->property("straighten").toInt(); };
+        const auto laidOut = [&] {
+            return slider->mapToScene(QPointF(0, 0)).y() >= crop->mapToScene(QPointF(0, crop->height())).y();
+        };
+        const auto at = [&](qreal x, qreal y) {
+            return crop->mapToScene(QPointF(x * crop->width(), y * crop->height())).toPoint();
+        };
+        const int steps = backend.historyStep();
+
+        QTest::keyClick(window, Qt::Key_C);
+        QTRY_VERIFY(crop->isVisible() && crop->width() > 200 && laidOut());
+        // The slider tries an angle: the preview turns, the box shrinks inside, nothing is stored.
+        const int before = backend.cropRevision();
+        slider->forceActiveFocus();
+        for (int i = 0; i < 5; ++i)
+            QTest::keyClick(window, Qt::Key_Right);
+        QCOMPARE(pending(), 5);
+        QVERIFY(backend.cropRevision() > before);
+        QVERIFY(box().width() < 1 && backend.cropFits(box(), 5));
+        QCOMPARE(backend.straighten(), 0);
+        auto *value = item(window->contentItem(), "straightenValue");
+        QVERIFY(value);
+        QCOMPARE(value->property("text").toString(), QString("0.5°"));
+        // Trying angles back to 0 regrows the box from the one drawn: it doesn't shrink step by step.
+        for (int i = 0; i < 5; ++i)
+            QTest::keyClick(window, Qt::Key_Left);
+        QCOMPARE(pending(), 0);
+        QCOMPARE(box(), QRectF(0, 0, 1, 1));
+
+        // A drag past the straightened photo's edge stops at it.
+        view->setProperty("straighten", 50);
+        QVERIFY(QMetaObject::invokeMethod(view, "showGeometry"));
+        const QRectF shrunk = box();
+        QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, at(shrunk.right() - 0.005, shrunk.center().y()));
+        QTest::mouseMove(window, at(0.999, shrunk.center().y()));
+        QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, at(0.999, shrunk.center().y()));
+        QVERIFY2(backend.cropFits(box(), 50), qPrintable(QString("%1").arg(box().right())));
+
+        // Flip mirrors what's shown: the angle turns the other way and the box mirrors.
+        const QRectF unflipped = box();
+        QVERIFY(QMetaObject::invokeMethod(flip, "clicked"));
+        QCOMPARE(pending(), -50);
+        QVERIFY(view->property("flipHorizontal").toBool());
+        QVERIFY(qAbs(box().x() - (1 - unflipped.right())) < 0.01);
+
+        // Level: a line drawn 3 degrees below level on screen turns the photo 3 degrees back.
+        level->setProperty("checked", true);
+        const qreal dx = 0.6 * crop->width(), dy = std::tan(qDegreesToRadians(3.0)) * dx;
+        const QPoint from = at(0.2, 0.5);
+        const QPoint to = from + QPoint(qRound(dx), qRound(dy));
+        QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, from);
+        QTest::mouseMove(window, (from + to) / 2);
+        QTest::mouseMove(window, to);
+        QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, to);
+        QVERIFY2(qAbs(pending() - (-50 - 30)) <= 1, qPrintable(QString::number(pending())));
+        QVERIFY(!level->property("checked").toBool());
+        // A nearly upright line levels to upright, not by 87 degrees.
+        level->setProperty("checked", true);
+        const QPoint up = from + QPoint(qRound(std::tan(qDegreesToRadians(2.0)) * 200), -200);
+        QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, from);
+        QTest::mouseMove(window, up);
+        QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, up);
+        QVERIFY2(qAbs(pending() - (-80 - 20)) <= 1, qPrintable(QString::number(pending())));
+
+        // Cancel stores nothing and shows the stored photo again.
+        const int tried = backend.cropRevision();
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!crop->isVisible());
+        QCOMPARE(backend.straighten(), 0);
+        QVERIFY(!backend.flipHorizontal());
+        QVERIFY(backend.cropRevision() > tried);
+        QCOMPARE(backend.historyStep(), steps);
+
+        // Apply stores the angle, the flip, and a crop inside, as one step; undo takes it all back.
+        QTest::keyClick(window, Qt::Key_C);
+        QTRY_VERIFY(crop->isVisible() && laidOut());
+        QCOMPARE(pending(), 0);
+        QVERIFY(!view->property("flipHorizontal").toBool());
+        QVERIFY(QMetaObject::invokeMethod(view, "setStraighten", Q_ARG(QVariant, -123)));
+        QVERIFY(QMetaObject::invokeMethod(flip, "clicked"));
+        QCOMPARE(pending(), 123);
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY(!crop->isVisible());
+        QCOMPARE(backend.straighten(), 123);
+        QVERIFY(backend.flipHorizontal());
+        QCOMPARE(backend.historyStep(), steps + 1);
+        QVERIFY(backend.dimensions().width() < 300);
+        // Reopened, the tool shows what's stored.
+        QTest::keyClick(window, Qt::Key_C);
+        QTRY_VERIFY(crop->isVisible());
+        QCOMPARE(pending(), 123);
+        QVERIFY(view->property("flipHorizontal").toBool());
+        QCOMPARE(slider->property("value").toDouble(), 12.3);
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!crop->isVisible());
+        QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier);
+        QCOMPARE(backend.straighten(), 0);
+        QVERIFY(!backend.flipHorizontal());
+        QCOMPARE(backend.dimensions(), QSize(300, 200));
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join("\n")));
         QTRY_VERIFY(!backend.catalogSaving());
     }

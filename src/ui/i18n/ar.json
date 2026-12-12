@@ -550,5 +550,14 @@
   "Guide: thirds": "الدليل: الأثلاث",
   "Next crop guide": "دليل الاقتصاص التالي",
   "Swap orientation": "بدّل الاتجاه",
-  "Swap the crop's orientation": "بدّل اتجاه الاقتصاص"
+  "Swap the crop's orientation": "بدّل اتجاه الاقتصاص",
+  "Straighten and flip": "التقويم والقلب",
+  "Straighten": "التقويم",
+  "Straighten angle": "زاوية التقويم",
+  "%1°": "%1°",
+  "Level": "تسوية",
+  "Draw along a line that should be level or upright.": "ارسم على امتداد خط يجب أن يكون أفقيًا أو رأسيًا.",
+  "Flip horizontal": "اقلب أفقيًا",
+  "Flip vertical": "اقلب رأسيًا",
+  "A DNG can't keep a straightened photo's angle. Set Straighten to 0° or choose JPEG, PNG, TIFF, AVIF, or JPEG XL.": "لا يمكن لملف DNG الاحتفاظ بزاوية صورة مقوّمة. اضبط التقويم على 0° أو اختر JPEG أو PNG أو TIFF أو AVIF أو JPEG XL."
 }

@@ -6227,6 +6227,54 @@ private slots:
         QTRY_VERIFY(!f.session.saving());
     }
 
+    // Issue #17 slice 2: the crop tool tries straighten and flips on its preview without storing
+    // them; Apply stores them with the crop, inside the straightened photo, as one step; a quarter
+    // turn swaps the flips; undo brings the geometry back.
+    void editSessionStraightensAndFlipsWithTheCrop() {
+        EditFixture f;
+        QVERIFY(f.start({Qt::cyan}));
+        const QImage stored = f.edit.cropPreview();
+        const int revision = f.edit.cropRevision();
+        f.edit.previewGeometry(80, true, false);
+        QVERIFY(f.edit.cropRevision() > revision);
+        QVERIFY(f.edit.cropPreview() != stored);
+        QCOMPARE(f.edit.cropPreview().size(), stored.size());
+        QCOMPARE(f.edit.straighten(), 0);
+        QCOMPARE(f.photo().history.size(), 1);
+        f.edit.clearPreviewGeometry();
+        QCOMPARE(f.edit.cropPreview(), stored);
+        // Out of range is clamped.
+        f.edit.previewGeometry(10000, false, false);
+        f.edit.clearPreviewGeometry();
+
+        // The box shrinks inside the straightened photo; one that fits is kept.
+        const QRectF inside = f.edit.constrainCropRect(QRectF(0, 0, 1, 1), 80, {});
+        QVERIFY(inside.width() < 1 && inside.height() < 1);
+        QVERIFY(f.edit.cropFits(inside, 80));
+        QVERIFY(!f.edit.cropFits(QRectF(0, 0, 1, 1), 80));
+        QVERIFY(f.edit.cropFits(QRectF(0, 0, 1, 1), 0));
+
+        f.edit.applyCrop(QRectF(0, 0, 1, 1), {}, EditSession::Geometry{80, true, false});
+        QCOMPARE(f.photo().history.size(), 2);
+        QCOMPARE(f.edit.straighten(), 80);
+        QVERIFY(f.edit.flipHorizontal() && !f.edit.flipVertical());
+        QVERIFY(cropInsidePhoto(f.photo().edits().crop, QSize(40, 24), 80));
+        QCOMPARE(f.edit.dimensions(), f.photo().edits().crop.size());
+        QCOMPARE(f.edit.historyChanges().last(), (QStringList{"geometry", "crop"}));
+        // A quarter turn swaps the flips and keeps the angle; the crop stays inside.
+        f.edit.rotate(true);
+        QVERIFY(!f.edit.flipHorizontal() && f.edit.flipVertical());
+        QCOMPARE(f.edit.straighten(), 80);
+        QVERIFY(cropInsidePhoto(f.photo().edits().crop, QSize(24, 40), 80));
+        f.edit.undo();
+        f.edit.undo();
+        QVERIFY(!f.photo().edits().hasGeometry());
+        QVERIFY(f.photo().edits().crop.isNull());
+        f.edit.redo();
+        QCOMPARE(f.edit.straighten(), 80);
+        QTRY_VERIFY(!f.session.saving());
+    }
+
     void editSessionClampsCropsAndValues() {
         EditFixture f;
         QVERIFY(f.start({Qt::cyan}));
