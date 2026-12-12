@@ -9,8 +9,8 @@ crop: detailChanged changed catalogAvailabilityChanged catalogChanged | saved: c
 detail-on: detailChanged detailChanged
 detail-off: detailChanged
 compare: compareChanged compareChanged
-thumbnail: thumbnailChanged(green.png)
-thumbnail-selected: thumbnailChanged(red.png)
+thumbnail: thumbnailChanged(<id>)
+thumbnail-selected: thumbnailChanged(<id>)
 thumbnail-release: 
 album-create: catalogAvailabilityChanged catalogChanged albumsChanged | saved: catalogChanged catalogAvailabilityChanged
 album-add: catalogAvailabilityChanged catalogChanged albumsChanged | saved: catalogChanged catalogAvailabilityChanged

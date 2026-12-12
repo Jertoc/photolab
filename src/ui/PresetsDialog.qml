@@ -8,14 +8,14 @@ AppDialog {
     id: presets
 
     // The photos to apply a preset to; empty applies to the open photo, where saving is offered too.
-    property var paths: []
-    readonly property bool forCurrent: paths.length === 0
+    property var keys: []
+    readonly property bool forCurrent: keys.length === 0
 
     // A preset was applied: changed is how many photos it changed. (Not "applied", which Dialog has.)
     signal presetApplied(int changed)
 
     function openFor(targets) {
-        paths = targets
+        keys = targets
         backend.reloadEditPresets()
         presetName.text = ""
         // A file Photo Lab can't read shows no presets; say why rather than show an empty list.
@@ -52,7 +52,7 @@ AppDialog {
     }
 
     function apply(name) {
-        const changed = forCurrent ? backend.applyEditPresetToCurrent(name) : backend.applyEditPreset(name, paths)
+        const changed = forCurrent ? backend.applyEditPresetToCurrent(name) : backend.applyEditPreset(name, keys)
         if (changed < 0) {
             status.text = !backend.editPresetsReadable ? message("unreadable", name)
                 : backend.catalogTransfer ? qsTr("Photo Lab is working on the catalog. Apply the preset when it finishes.")
@@ -76,7 +76,7 @@ AppDialog {
     }
 
     implicitWidth: 460
-    title: forCurrent ? qsTr("Edit presets") : qsTr("Apply a preset (%1)").arg(paths.length)
+    title: forCurrent ? qsTr("Edit presets") : qsTr("Apply a preset (%1)").arg(keys.length)
     footer: DialogButtonBox {
         alignment: Qt.AlignRight
         LayoutMirroring.enabled: presets.rightToLeft

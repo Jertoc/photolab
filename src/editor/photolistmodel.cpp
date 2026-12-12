@@ -18,6 +18,8 @@ QVariant PhotoListModel::data(const QModelIndex &index, int role) const {
         return QFileInfo(path).fileName();
     if (role == PathRole)
         return path;
+    if (role == KeyRole)
+        return m_keys[index.row()];
     if (role == FolderRole)
         return QFileInfo(path).absolutePath();
     if (role == SourceRowRole)
@@ -37,45 +39,54 @@ QHash<int, QByteArray> PhotoListModel::roleNames() const {
     return {{NameRole, "photoName"}, {PathRole, "photoPath"},
             {FolderRole, "folder"}, {SourceRowRole, "sourceRow"},
             {RatingRole, "rating"}, {FlagRole, "flag"}, {ColorLabelRole, "colorLabel"},
-            {KeywordsRole, "keywords"}};
+            {KeywordsRole, "keywords"}, {KeyRole, "photoKey"}};
+}
+
+int PhotoListModel::rowForKey(const QString &key) const {
+    return m_rows.value(key, -1);
 }
 
 int PhotoListModel::rowForPath(const QString &path) const {
-    return m_rows.value(path, -1);
+    return m_pathRows.value(path, -1);
 }
 
-void PhotoListModel::append(const QStringList &paths, const QList<QStringList> &keywords) {
-    if (paths.isEmpty())
+void PhotoListModel::append(const QList<Entry> &entries, const QList<QStringList> &keywords) {
+    if (entries.isEmpty())
         return;
     const auto previousFolderCount = m_folders.size();
-    beginInsertRows({}, m_paths.size(), m_paths.size() + paths.size() - 1);
-    addPaths(paths, keywords);
+    beginInsertRows({}, m_paths.size(), m_paths.size() + entries.size() - 1);
+    addEntries(entries, keywords);
     endInsertRows();
     if (m_folders.size() != previousFolderCount)
         emit foldersChanged();
 }
 
-void PhotoListModel::replace(const QStringList &paths, const QList<Culling> &culling,
+void PhotoListModel::replace(const QList<Entry> &entries, const QList<Culling> &culling,
                              const QList<QStringList> &keywords) {
     beginResetModel();
+    m_keys.clear();
+    m_pathRows.clear();
     m_paths.clear();
     m_culling.clear();
     m_keywords.clear();
     m_keywordKeys.clear();
     m_rows.clear();
     m_folders.clear();
-    addPaths(paths, keywords);
-    if (culling.size() == paths.size())
+    addEntries(entries, keywords);
+    if (culling.size() == entries.size())
         m_culling = culling;
     endResetModel();
     emit foldersChanged();
 }
 
-void PhotoListModel::addPaths(const QStringList &paths, const QList<QStringList> &keywords) {
-    const bool withKeywords = keywords.size() == paths.size();
-    for (qsizetype i = 0; i < paths.size(); ++i) {
-        const auto &path = paths[i];
-        m_rows.insert(path, m_paths.size());
+void PhotoListModel::addEntries(const QList<Entry> &entries, const QList<QStringList> &keywords) {
+    const bool withKeywords = keywords.size() == entries.size();
+    for (qsizetype i = 0; i < entries.size(); ++i) {
+        const auto &path = entries[i].path;
+        m_rows.insert(entries[i].key, m_paths.size());
+        if (!m_pathRows.contains(path))
+            m_pathRows.insert(path, m_paths.size());
+        m_keys.append(entries[i].key);
         m_paths.append(path);
         m_culling.append(Culling{});
         m_keywords.append(withKeywords ? keywords[i] : QStringList());
@@ -152,24 +163,32 @@ void LibraryPhotoModel::setFolder(const QString &folder) {
     emit folderChanged();
 }
 
-int LibraryPhotoModel::rowForPath(const QString &path) const {
-    const int sourceRow = sourceRowForPath(path);
+int LibraryPhotoModel::rowForKey(const QString &key) const {
+    const int sourceRow = sourceRowForKey(key);
     return sourceRow < 0 ? -1 : mapFromSource(m_photos.index(sourceRow, 0)).row();
+}
+
+QString LibraryPhotoModel::keyAt(int row) const {
+    return data(index(row, 0), PhotoListModel::KeyRole).toString();
 }
 
 QString LibraryPhotoModel::pathAt(int row) const {
     return data(index(row, 0), PhotoListModel::PathRole).toString();
 }
 
-int LibraryPhotoModel::sourceRowForPath(const QString &path) const {
-    return m_photos.rowForPath(path);
+int LibraryPhotoModel::sourceRowForKey(const QString &key) const {
+    return m_photos.rowForKey(key);
+}
+
+QString LibraryPhotoModel::nameForKey(const QString &key) const {
+    return m_photos.index(m_photos.rowForKey(key), 0).data(PhotoListModel::NameRole).toString();
 }
 
 
-void LibraryPhotoModel::setAlbumPaths(bool active, const QStringList &paths) {
+void LibraryPhotoModel::setAlbumKeys(bool active, const QStringList &keys) {
     QHash<QString, qsizetype> ranks;
-    for (qsizetype index = 0; index < paths.size(); ++index)
-        ranks.insert(paths[index], index);
+    for (qsizetype index = 0; index < keys.size(); ++index)
+        ranks.insert(keys[index], index);
     if (m_albumActive == active && m_albumRanks == ranks)
         return;
     m_albumActive = active;
@@ -181,8 +200,8 @@ void LibraryPhotoModel::setAlbumPaths(bool active, const QStringList &paths) {
 void LibraryPhotoModel::setStacks(const QList<StackDisplay> &stacks) {
     m_stacks.clear();
     for (const auto &stack : stacks) {
-        for (qsizetype index = 0; index < stack.paths.size(); ++index)
-            m_stacks.insert(stack.paths[index], {stack.paths.first(), index, index > 0 && !stack.expanded});
+        for (qsizetype index = 0; index < stack.keys.size(); ++index)
+            m_stacks.insert(stack.keys[index], {stack.keys.first(), index, index > 0 && !stack.expanded});
     }
     invalidate();
     updateSort();
@@ -225,11 +244,11 @@ bool LibraryPhotoModel::filterAcceptsRow(int sourceRow, const QModelIndex &paren
     if (!QSortFilterProxyModel::filterAcceptsRow(sourceRow, parent))
         return false;
     const auto index = m_photos.index(sourceRow, 0, parent);
-    const QString path = index.data(PhotoListModel::PathRole).toString();
-    if (m_albumActive && !m_albumRanks.contains(path))
+    const QString key = index.data(PhotoListModel::KeyRole).toString();
+    if (m_albumActive && !m_albumRanks.contains(key))
         return false;
     if (groupsStacks()) {
-        const auto stack = m_stacks.constFind(path);
+        const auto stack = m_stacks.constFind(key);
         if (stack != m_stacks.cend() && stack->hidden)
             return false;
     }
@@ -255,18 +274,18 @@ bool LibraryPhotoModel::lessThan(const QModelIndex &left, const QModelIndex &rig
         if (leftRating != rightRating)
             return leftRating > rightRating;
     }
-    const QString leftPath = left.data(PhotoListModel::PathRole).toString();
-    const QString rightPath = right.data(PhotoListModel::PathRole).toString();
+    const QString leftKey = left.data(PhotoListModel::KeyRole).toString();
+    const QString rightKey = right.data(PhotoListModel::KeyRole).toString();
     if (m_albumActive)
-        return m_albumRanks.value(leftPath) < m_albumRanks.value(rightPath);
+        return m_albumRanks.value(leftKey) < m_albumRanks.value(rightKey);
     if (groupsStacks() && !m_stacks.isEmpty()) {
-        const auto rank = [this](const QString &path, int row) {
-            const auto stack = m_stacks.constFind(path);
+        const auto rank = [this](const QString &key, int row) {
+            const auto stack = m_stacks.constFind(key);
             if (stack != m_stacks.cend())
-                return std::pair{m_photos.rowForPath(stack->head), stack->offset};
+                return std::pair{m_photos.rowForKey(stack->head), stack->offset};
             return std::pair{row, qsizetype{0}};
         };
-        return rank(leftPath, left.row()) < rank(rightPath, right.row());
+        return rank(leftKey, left.row()) < rank(rightKey, right.row());
     }
     return left.row() < right.row();
 }

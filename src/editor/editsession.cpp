@@ -184,22 +184,22 @@ void EditSession::loadDetail() {
     }));
 }
 
-void EditSession::setComparePaths(const QStringList &paths) {
-    const QStringList pair = paths.size() == 2 && paths[0] != paths[1] &&
-        m_library.rowForPath(paths[0]) >= 0 && m_library.rowForPath(paths[1]) >= 0
-        ? paths : QStringList{};
-    if (pair == m_comparePaths)
+void EditSession::setCompareKeys(const QStringList &keys) {
+    const QStringList pair = keys.size() == 2 && keys[0] != keys[1] &&
+        m_library.rowForKey(keys[0]) >= 0 && m_library.rowForKey(keys[1]) >= 0
+        ? keys : QStringList{};
+    if (pair == m_compareKeys)
         return;
-    m_comparePaths = pair;
+    m_compareKeys = pair;
     ++m_compareGeneration;
-    m_compareLoading = !m_comparePaths.isEmpty();
+    m_compareLoading = !m_compareKeys.isEmpty();
     m_comparePreviews.clear();
     emit compareChanged();
     loadCompare();
 }
 
 void EditSession::loadCompare() {
-    if (m_compareWorkerActive || m_comparePaths.isEmpty())
+    if (m_compareWorkerActive || m_compareKeys.isEmpty())
         return;
 
     struct Source {
@@ -210,10 +210,10 @@ void EditSession::loadCompare() {
         bool oriented = false;
     };
     QList<Source> photos;
-    for (const auto &path : std::as_const(m_comparePaths)) {
-        const int row = m_library.rowForPath(path);
+    for (const auto &key : std::as_const(m_compareKeys)) {
+        const int row = m_library.rowForKey(key);
         if (row < 0) {
-            setComparePaths({});
+            setCompareKeys({});
             return;
         }
         const auto &photo = m_library.photo(row);
@@ -567,13 +567,13 @@ std::optional<std::pair<Adjustments, QSize>> EditSession::currentSettings() cons
     return std::pair{photo.edits(), photo.size};
 }
 
-int EditSession::pasteSettings(const QStringList &paths, const QStringList &groups) {
+int EditSession::pasteSettings(const QStringList &keys, const QStringList &groups) {
     if (!m_copied)
         return -1;
-    return applySettings(paths, m_copied->first, m_copied->second, groups);
+    return applySettings(keys, m_copied->first, m_copied->second, groups);
 }
 
-int EditSession::applySettings(const QStringList &paths, const Adjustments &source, QSize sourceSize,
+int EditSession::applySettings(const QStringList &keys, const Adjustments &source, QSize sourceSize,
                                const QStringList &groups) {
     if (m_catalog.transfer())
         return -1;
@@ -583,8 +583,8 @@ int EditSession::applySettings(const QStringList &paths, const Adjustments &sour
     finishAdjustment();
     QList<Pasted> pasted;
     bool selectedChanged = false;
-    for (const QString &path : paths) {
-        const int row = m_library.rowForPath(path);
+    for (const QString &key : keys) {
+        const int row = m_library.rowForKey(key);
         if (!m_library.contains(row))
             continue;
         auto &photo = m_library.photo(row);

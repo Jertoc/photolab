@@ -2268,8 +2268,8 @@ private slots:
             QTRY_VERIFY(presetsToMarked->isVisible() && !presetsToMarked->isEnabled());
             for (const int index : {1, 2}) {
                 grid->setProperty("currentIndex", index);
-                QTRY_COMPARE(grid->property("currentItem").value<QObject *>()->property("photoPath").toString(),
-                             photos[index].toLocalFile());
+                QTRY_COMPARE(grid->property("currentItem").value<QObject *>()->property("photoKey").toString(),
+                             photoKey(backend.photoModel(), photos[index].toLocalFile()));
                 QTest::keyClick(window, Qt::Key_Space);
             }
             QTRY_COMPARE(presetsToMarked->property("text").toString(), QString("Apply preset (2)…"));
@@ -2304,8 +2304,8 @@ private slots:
             QTRY_VERIFY(pasteToMarked->isVisible() && !pasteToMarked->isEnabled());
             for (const int index : {1, 2}) {
                 grid->setProperty("currentIndex", index);
-                QTRY_COMPARE(grid->property("currentItem").value<QObject *>()->property("photoPath").toString(),
-                             photos[index].toLocalFile());
+                QTRY_COMPARE(grid->property("currentItem").value<QObject *>()->property("photoKey").toString(),
+                             photoKey(backend.photoModel(), photos[index].toLocalFile()));
                 QTest::keyClick(window, Qt::Key_Space);
             }
             QTRY_COMPARE(pasteToMarked->property("text").toString(), QString("Paste settings (2)"));
@@ -2375,9 +2375,9 @@ private slots:
             grid->setProperty("currentIndex", index);
             const auto currentPath = [grid] {
                 const auto *tile = grid->property("currentItem").value<QObject *>();
-                return tile ? tile->property("photoPath").toString() : QString{};
+                return tile ? tile->property("photoKey").toString() : QString{};
             };
-            QTRY_COMPARE(currentPath(), photos[index].toLocalFile());
+            QTRY_COMPARE(currentPath(), photoKey(backend.photoModel(), photos[index].toLocalFile()));
             QTest::keyClick(window, Qt::Key_Space);
             QTRY_COMPARE(openSurvey->property("text").toString(), QString("Survey (%1)").arg(index + 1));
         }
@@ -2644,11 +2644,11 @@ private slots:
         QTRY_VERIFY(grid->hasActiveFocus());
         const auto currentGridPath = [grid] {
             const auto *current = grid->property("currentItem").value<QObject *>();
-            return current ? current->property("photoPath").toString() : QString{};
+            return current ? current->property("photoKey").toString() : QString{};
         };
         for (int row = currentTile + 1; row <= currentTile + 2; ++row) {
             grid->setProperty("currentIndex", row);
-            QTRY_COMPARE(currentGridPath(), roll[row].toLocalFile());
+            QTRY_COMPARE(currentGridPath(), photoKey(backend.photoModel(), roll[row].toLocalFile()));
             QTest::keyClick(window, Qt::Key_Space);
         }
         auto *stackMarked = item(window->contentItem(), "createLibraryStack");

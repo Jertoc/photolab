@@ -1276,7 +1276,7 @@ private slots:
             QVERIFY(selectPath(backend, paths[0]));
             QTRY_VERIFY(backend.sourceReady());
             QVERIFY(!backend.hasCopiedSettings());
-            QCOMPARE(backend.pasteSettings({paths[1]}, {"tone"}), -1);  // Nothing copied yet.
+            QCOMPARE(backend.pasteSettings({photoKey(backend.photoModel(), paths[1])}, {"tone"}), -1);  // Nothing copied yet.
             set(backend, Adjustments::Exposure, 70);
             set(backend, Adjustments::Shadows, 30);
             set(backend, Adjustments::ShadowHue, 210);
@@ -1287,7 +1287,7 @@ private slots:
             QVERIFY(backend.copySettings());
             QVERIFY(backend.hasCopiedSettings());
 
-            QCOMPARE(backend.pasteSettings({paths[1], paths[2], paths[1]}, {"tone", "colorGrading"}), 2);
+            QCOMPARE(backend.pasteSettings({photoKey(backend.photoModel(), paths[1]), photoKey(backend.photoModel(), paths[2]), photoKey(backend.photoModel(), paths[1])}, {"tone", "colorGrading"}), 2);
             QCOMPARE(backend.pastedCount(), 2);
             for (const int i : {1, 2}) {
                 QVERIFY(selectPath(backend, paths[i]));
@@ -1331,7 +1331,7 @@ private slots:
             QCOMPARE(value(backend, Adjustments::Exposure), 0);
             // A last paste onto a photo that isn't open, to be found saved.
             QTRY_VERIFY(!backend.catalogSaving());
-            QCOMPARE(backend.pasteSettings({paths[1]}, {"effects"}), 1);
+            QCOMPARE(backend.pasteSettings({photoKey(backend.photoModel(), paths[1])}, {"effects"}), 1);
             // Saved now, not only when something else saves or the session closes.
             QVERIFY(backend.catalogSaving());
             const auto savedRecipe = [&] {
@@ -3344,11 +3344,11 @@ private slots:
         QStringList visibleWhenSaved;
         f.onDirty = [&] { visibleWhenSaved = f.visible(); };
 
-        QVERIFY(!f.collections.canCreateStack({f.a}));
-        QVERIFY(!f.collections.canCreateStack({f.a, "/photos/unknown.jpg"}));
-        QVERIFY(f.collections.canCreateStack({f.c, f.a}));
+        QVERIFY(!f.collections.canCreateStack({"a"}));
+        QVERIFY(!f.collections.canCreateStack({"a", "unknown"}));
+        QVERIFY(f.collections.canCreateStack({"c", "a"}));
         // Marked last, the earliest photo in the library still becomes the cover.
-        QCOMPARE(f.collections.createStack({f.c, f.a}), f.a);
+        QCOMPARE(f.collections.createStack({"c", "a"}), QString("a"));
         QCOMPARE(f.events, (QStringList{"dirty", "albumsChanged"}));
         // The stack was shown before the save was queued.
         QCOMPARE(visibleWhenSaved, (QStringList{f.a, f.b}));
@@ -3362,14 +3362,14 @@ private slots:
         const auto info = f.collections.photoStack(2);
         QCOMPARE(info.value("id").toString(), stack.id);
         QCOMPARE(info.value("size").toInt(), 2);
-        QCOMPARE(info.value("cover").toString(), f.a);
+        QCOMPARE(info.value("cover").toString(), QString("a"));
         QVERIFY(!info.value("expanded").toBool());
         QVERIFY(f.collections.photoStack(1).isEmpty());
         QVERIFY(f.collections.photoStack(3).isEmpty());
 
         // A photo belongs to one stack at most.
-        QVERIFY(!f.collections.canCreateStack({f.a, f.b}));
-        QVERIFY(f.collections.createStack({f.b, f.c}).isEmpty());
+        QVERIFY(!f.collections.canCreateStack({"a", "b"}));
+        QVERIFY(f.collections.createStack({"b", "c"}).isEmpty());
 
         f.events.clear();
         f.transfer = true;
@@ -3495,8 +3495,8 @@ private slots:
         f.writable = false;
         f.collections.createAlbum("Picks");
         f.collections.createSmartCollection("Rated");
-        QVERIFY(!f.collections.canCreateStack({f.b, f.c}));
-        QVERIFY(f.collections.createStack({f.b, f.c}).isEmpty());
+        QVERIFY(!f.collections.canCreateStack({"b", "c"}));
+        QVERIFY(f.collections.createStack({"b", "c"}).isEmpty());
         f.collections.unstack("stack");
         f.collections.addPhotoToAlbum(QuickCollectionId, 0);
         f.collections.toggleQuickCollection(0);
@@ -3648,14 +3648,14 @@ private slots:
         const QString alpha = "/photos/coast/alpha.jpg";
         const QString beta = "/photos/forest/Beta.jpg";
         PhotoListModel photos;
-        photos.replace({zebra, alpha, beta}, {{4, 1, 3}, {2, -1, 3}, {5, 1, 0}});
+        photos.replace(entries({zebra, alpha, beta}), {{4, 1, 3}, {2, -1, 3}, {5, 1, 0}});
         LibraryPhotoModel library(photos);
 
         library.setLibraryFilter("  .JPG ", 0, 2, -1, 2);
         QCOMPARE(library.rowCount(), 3);
         QCOMPARE(library.pathAt(0), alpha);
         QCOMPARE(library.pathAt(1), beta);
-        QCOMPARE(library.sourceRowForPath(library.pathAt(0)), 1);
+        QCOMPARE(library.sourceRowForKey(library.pathAt(0)), 1);
 
         library.setFolder("/photos/coast");
         library.setLibraryFilter("", 3, 1, 3, 3);
@@ -3668,7 +3668,7 @@ private slots:
         QCOMPARE(library.rowCount(), 1);
 
         library.setFolder({});
-        library.setAlbumPaths(true, {zebra, alpha});
+        library.setAlbumKeys(true, {zebra, alpha});
         library.setLibraryFilter("", 0, 2, -1, 0);
         QCOMPARE(library.rowCount(), 2);
         QCOMPARE(library.pathAt(0), zebra);
@@ -3676,7 +3676,7 @@ private slots:
         QCOMPARE(library.pathAt(0), alpha);
         library.setLibraryFilter("beta", 0, 2, -1, 1);
         QCOMPARE(library.rowCount(), 0);
-        library.setAlbumPaths(false, {});
+        library.setAlbumKeys(false, {});
         QCOMPARE(library.rowCount(), 1);
         QCOMPARE(library.pathAt(0), beta);
     }
@@ -3689,18 +3689,18 @@ private slots:
             const QString parent = i % 2 == 0 ? "/offline/Photos" : "/other/Photos";
             paths.append(parent + QString("/photo-%1.png").arg(i));
         }
-        photos.append(paths);
+        photos.append(entries(paths));
         QCOMPARE(library.folders(), QStringList({"/offline/Photos", "/other/Photos"}));
         library.setFolder("/other/Photos");
         QCOMPARE(library.rowCount(), 500);
         QCOMPARE(library.pathAt(0), paths[1]);
-        QCOMPARE(library.sourceRowForPath(paths[11]), 11);
-        QCOMPARE(library.rowForPath(paths[11]), 5);
-        QCOMPARE(library.rowForPath(paths[10]), -1);
-        photos.append({"/another folder/ü.png"});
+        QCOMPARE(library.sourceRowForKey(paths[11]), 11);
+        QCOMPARE(library.rowForKey(paths[11]), 5);
+        QCOMPARE(library.rowForKey(paths[10]), -1);
+        photos.append(entries({"/another folder/ü.png"}));
         QCOMPARE(library.folders().size(), 3);
         QCOMPARE(library.rowCount(), 500);
-        photos.replace({"/replacement/image.png"});
+        photos.replace(entries({"/replacement/image.png"}));
         QCOMPARE(library.folder(), QString());
         QCOMPARE(library.rowCount(), 1);
         QCOMPARE(library.pathAt(0), QString("/replacement/image.png"));
@@ -4063,21 +4063,21 @@ private slots:
         backend.importPhotos({QUrl::fromLocalFile(first), QUrl::fromLocalFile(second), QUrl::fromLocalFile(third)});
         QTRY_VERIFY(!backend.busy());
         QSignalSpy updates(&backend, &Backend::thumbnailChanged);
-        backend.requestThumbnail(first);
+        backend.requestThumbnail(photoKey(backend.photoModel(), first));
         QVERIFY(!backend.thumbnail(0).isNull());
-        backend.releaseThumbnail(first);
+        backend.releaseThumbnail(photoKey(backend.photoModel(), first));
 
-        backend.requestThumbnail(second);
-        backend.releaseThumbnail(second);
-        backend.requestThumbnail(third);
+        backend.requestThumbnail(photoKey(backend.photoModel(), second));
+        backend.releaseThumbnail(photoKey(backend.photoModel(), second));
+        backend.requestThumbnail(photoKey(backend.photoModel(), third));
         QTRY_VERIFY(!backend.thumbnail(2).isNull());
         QCOMPARE(backend.thumbnail(2).pixelColor(5, 5), QColor(Qt::blue));
         QVERIFY(backend.thumbnail(1).isNull());
         QVERIFY(backend.thumbnail(0).isNull());
         QCOMPARE(updates.size(), 2);
 
-        backend.releaseThumbnail(third);
-        backend.requestThumbnail(second);
+        backend.releaseThumbnail(photoKey(backend.photoModel(), third));
+        backend.requestThumbnail(photoKey(backend.photoModel(), second));
         QTRY_VERIFY(!backend.thumbnail(1).isNull());
         QCOMPARE(backend.thumbnail(1).pixelColor(5, 5), QColor(Qt::green));
         QVERIFY(backend.thumbnail(2).isNull());
@@ -5824,15 +5824,15 @@ private slots:
     void editSessionReloadsAStaleCompare() {
         EditFixture f;
         QVERIFY(f.start({Qt::cyan, Qt::red, Qt::blue}));
-        const auto cyan = f.library.photo(0).path, red = f.library.photo(1).path, blue = f.library.photo(2).path;
+        const auto cyan = f.library.photo(0).key(), red = f.library.photo(1).key(), blue = f.library.photo(2).key();
         // Anything but two different photos of the library clears the pair, which is already clear.
-        f.edit.setComparePaths({cyan, cyan});
-        f.edit.setComparePaths({cyan, f.dir.filePath("absent.png")});
-        f.edit.setComparePaths({cyan});
+        f.edit.setCompareKeys({cyan, cyan});
+        f.edit.setCompareKeys({cyan, f.dir.filePath("absent.png")});
+        f.edit.setCompareKeys({cyan});
         QVERIFY(f.take().isEmpty());
 
-        f.edit.setComparePaths({cyan, red});
-        f.edit.setComparePaths({red, blue});
+        f.edit.setCompareKeys({cyan, red});
+        f.edit.setCompareKeys({red, blue});
         QVERIFY(f.edit.compareLoading());
         QCOMPARE(f.take(), (QStringList{"compare", "compare"}));
         // The first worker's result is dropped and the pair loaded again.
@@ -5842,9 +5842,9 @@ private slots:
         QCOMPARE(f.edit.comparePreview(1).pixelColor(0, 0), QColor(Qt::blue));
         QVERIFY(f.edit.comparePreview(2).isNull());
 
-        f.edit.setComparePaths({red, blue});
+        f.edit.setCompareKeys({red, blue});
         QVERIFY(f.take().isEmpty());
-        f.edit.setComparePaths({});
+        f.edit.setCompareKeys({});
         QCOMPARE(f.take(), QStringList{"compare"});
         QVERIFY(f.edit.comparePreview(0).isNull());
     }

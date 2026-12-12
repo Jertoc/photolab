@@ -34,6 +34,8 @@ The editor defines the file picker interface. The desktop entry point supplies t
 
 Dependencies point one way. `CatalogSession`, `ThumbnailCache`, and `CollectionsController` use `PhotoLibrary`, and `MetadataController` uses the library and session, the latter two through injected callbacks for anything else. `ImportController` uses the library and session. `OfflineOriginals` uses the library, session, and thumbnails. `EditSession` uses the library, session, and originals. A part never reaches back into `Backend`; it reports through signals or injected callbacks.
 
+**Photo identity.** A library photo is identified by its key, `PhotoLibrary::Photo::key()`: its catalog id, or its path when there is no catalog. Several photos can share one file (virtual copies, issue #16), so the path is only for reaching the file. The list model's `photoKey` role, `rowForKey`, `keyAt`, and `sourceRowForKey`, the QML library, filmstrip, marked photos, compare, and survey, the thumbnail cache, and the backend calls that take photos (`setCompareKeys`, stacks, paste, presets, `requestThumbnail`, `thumbnailChanged`) all use keys. `rowForPath` and `pathAt` remain for checks on the file itself, such as import's check for a file already in the library.
+
 `tests/backend_signal_tests.cpp` records the order of every `Backend` signal through a long scripted session and compares it with `tests/fixtures/backend_signals.txt`. QML reacts to that order, so the fixture is a behavior contract: when a change alters a line, fix the code, unless the new order is intended and reviewed. New scenario steps are generated from the code before a change, with `PHOTOLAB_UPDATE_SIGNAL_FIXTURE=1`.
 
 ## Source metadata

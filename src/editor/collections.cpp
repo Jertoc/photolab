@@ -86,7 +86,7 @@ void CollectionsController::createSmartCollection(const QString &name) {
     queueAlbumSave();
 }
 
-QStringList CollectionsController::stackPhotoIds(const QStringList &paths) const {
+QStringList CollectionsController::stackPhotoIds(const QStringList &keys) const {
     QStringList ids;
     QSet<QString> used;
     for (const auto &album : m_albums) {
@@ -94,8 +94,8 @@ QStringList CollectionsController::stackPhotoIds(const QStringList &paths) const
             used.unite(QSet<QString>(album.photoIds.cbegin(), album.photoIds.cend()));
     }
     QList<int> rows;
-    for (const auto &path : paths) {
-        const int row = m_library.rowForPath(path);
+    for (const auto &key : keys) {
+        const int row = m_library.rowForKey(key);
         if (row < 0 || used.contains(m_library.photo(row).id))
             return {};
         rows.append(row);
@@ -108,14 +108,14 @@ QStringList CollectionsController::stackPhotoIds(const QStringList &paths) const
     return ids;
 }
 
-bool CollectionsController::canCreateStack(const QStringList &paths) const {
-    return paths.size() >= 2 && m_callbacks.writable() && stackPhotoIds(paths).size() >= 2;
+bool CollectionsController::canCreateStack(const QStringList &keys) const {
+    return keys.size() >= 2 && m_callbacks.writable() && stackPhotoIds(keys).size() >= 2;
 }
 
-QString CollectionsController::createStack(const QStringList &paths) {
+QString CollectionsController::createStack(const QStringList &keys) {
     if (!m_callbacks.writable())
         return {};
-    const QStringList ids = stackPhotoIds(paths);
+    const QStringList ids = stackPhotoIds(keys);
     if (ids.size() < 2)
         return {};
     const auto &photos = m_library.photos();
@@ -127,7 +127,7 @@ QString CollectionsController::createStack(const QStringList &paths) {
     // The library shows the stack before the save is queued.
     refreshStacks();
     queueAlbumSave();
-    return cover->path;
+    return cover->key();
 }
 
 QVariantMap CollectionsController::photoStack(int row) const {
@@ -142,7 +142,7 @@ QVariantMap CollectionsController::photoStack(int row) const {
         });
         return {{"id", stack.id}, {"size", stack.photoIds.size()},
                 {"expanded", m_expandedStacks.contains(stack.id)},
-                {"cover", cover == photos.cend() ? QString{} : cover->path}};
+                {"cover", cover == photos.cend() ? QString{} : cover->key()}};
     }
     return {};
 }
@@ -199,16 +199,16 @@ void CollectionsController::setAlbumMembership(const QString &id, int row, bool 
 void CollectionsController::refreshAlbumFilter() {
     const auto *album = findAlbum(m_activeAlbum);
     if (!album || album->kind != CatalogAlbum::Manual) {
-        m_library.libraryModel().setAlbumPaths(false, {});
+        m_library.libraryModel().setAlbumKeys(false, {});
         return;
     }
-    QHash<QString, QString> pathsById;
+    QHash<QString, QString> keysById;
     for (const auto &photo : m_library.photos())
-        pathsById.insert(photo.id, photo.path);
-    QStringList paths;
+        keysById.insert(photo.id, photo.key());
+    QStringList keys;
     for (const auto &id : album->photoIds)
-        paths.append(pathsById.value(id));
-    m_library.libraryModel().setAlbumPaths(true, paths);
+        keys.append(keysById.value(id));
+    m_library.libraryModel().setAlbumKeys(true, keys);
 }
 
 void CollectionsController::refreshStacks() {
@@ -218,16 +218,16 @@ void CollectionsController::refreshStacks() {
         return;
     }
     QList<LibraryPhotoModel::StackDisplay> stacks;
-    QHash<QString, QString> pathsById;
+    QHash<QString, QString> keysById;
     for (const auto &photo : m_library.photos())
-        pathsById.insert(photo.id, photo.path);
+        keysById.insert(photo.id, photo.key());
     for (const auto &album : m_albums) {
         if (album.kind != CatalogAlbum::Stack)
             continue;
-        QStringList paths;
+        QStringList keys;
         for (const auto &id : album.photoIds)
-            paths.append(pathsById.value(id));
-        stacks.append(LibraryPhotoModel::StackDisplay{std::move(paths), m_expandedStacks.contains(album.id)});
+            keys.append(keysById.value(id));
+        stacks.append(LibraryPhotoModel::StackDisplay{std::move(keys), m_expandedStacks.contains(album.id)});
     }
     m_library.libraryModel().setStacks(stacks);
 }
