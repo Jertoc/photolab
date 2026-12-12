@@ -805,6 +805,10 @@ bool Backend::isVirtualCopy() const {
     return m_library.selected() >= 0 && !m_library.selectedPhoto().copyOf.isEmpty();
 }
 
+QString Backend::photoKey() const {
+    return m_library.selected() >= 0 ? m_library.selectedPhoto().key() : QString();
+}
+
 QString Backend::versionName() const {
     return m_library.selected() >= 0 ? m_library.selectedPhoto().versionName : QString();
 }
@@ -841,13 +845,11 @@ int Backend::addVirtualCopy(int row) {
     copy.sidecarName.clear();
     copy.sidecarConflict = false;
     copy.sidecarConflictSha256.clear();
-    // The copy checks its file against the same fingerprint, and shows the same offline preview.
-    const auto preview = readOfflinePreview(m_catalog.path(), source.id);
-    if (!preview.fingerprint.isEmpty()) {
-        saveOfflinePreview(m_catalog.path(), copy.id, preview);
-        if (preview.verified.isValid())
-            saveVerifiedStamp(m_catalog.path(), copy.id, {preview.fingerprint, preview.verified});
-    }
+    // The copy checks its file against the same fingerprint (even one whose preview was evicted), so
+    // a changed file stays changed for it too. A source never fingerprinted gives none, like itself.
+    if (!readOfflinePreview(m_catalog.path(), source.id).fingerprint.isEmpty() &&
+        !copyOfflinePreview(m_catalog.path(), source.id, copy.id))
+        return -1;
     CatalogPhoto record{copy.id, copy.path, copy.size, copy.edits(), QFileInfo(copy.path).dir().absolutePath(),
                         copy.culling};
     record.pngExifOrientation = copy.pngExifOrientation;
@@ -897,8 +899,8 @@ int Backend::createVirtualCopies(const QStringList &keys) {
     return made;
 }
 
-bool Backend::removeVirtualCopy() {
-    if (!canEditVersions() || !isVirtualCopy())
+bool Backend::removeVirtualCopy(const QString &key) {
+    if (!canEditVersions() || !isVirtualCopy() || m_library.selectedPhoto().key() != key)
         return false;
     m_edit.finishAdjustment();
     const int row = m_library.selected();
