@@ -6,6 +6,7 @@
 #include "collections.h"
 #include "editpresets.h"
 #include "editsession.h"
+#include "sideview.h"
 #include "exportpresets.h"
 #include "importcontroller.h"
 #include "metadatacontroller.h"
@@ -70,6 +71,18 @@ class Backend : public QObject {
     Q_PROPERTY(bool isVirtualCopy READ isVirtualCopy NOTIFY changed)
     Q_PROPERTY(QString versionName READ versionName NOTIFY changed)
     Q_PROPERTY(QString photoKey READ photoKey NOTIFY changed)
+    // The open photo's other versions (issue #16): {key, name}, name empty for the original.
+    Q_PROPERTY(QVariantList versions READ versions NOTIFY changed)
+    // The pane beside the edited photo (issue #16): sideView is 0 (none), 1 (before/after), or 2
+    // (reference); sideShown whether it has something to show (not the open photo as its own
+    // reference); its image is image://photos/side/<sideRevision>, null until rendered.
+    Q_PROPERTY(int sideView READ sideView NOTIFY sideChanged)
+    Q_PROPERTY(bool sideShown READ sideShown NOTIFY sideChanged)
+    Q_PROPERTY(bool sideLoading READ sideLoading NOTIFY sideChanged)
+    Q_PROPERTY(bool sideReady READ sideReady NOTIFY sideChanged)
+    Q_PROPERTY(int sideRevision READ sideRevision NOTIFY sideChanged)
+    Q_PROPERTY(QString sideLabel READ sideLabel NOTIFY sideChanged)
+    Q_PROPERTY(QString referenceKey READ referenceKey NOTIFY sideChanged)
     // canEditVersions notifies only with changed: a binding reads busy, catalogTransfer,
     // batchExportActive, copyImportActive, and sidecarWriting first, whose own signals cover those.
     // writable() changes only while busy is set (open, restore, backup), so busyChanged covers it.
@@ -171,6 +184,15 @@ public:
     bool isVirtualCopy() const;
     QString versionName() const;
     bool canEditVersions() const;
+    QVariantList versions() const;
+    int sideView() const { return m_side.view(); }
+    bool sideShown() const { return m_side.shown(); }
+    bool sideLoading() const { return m_side.loading(); }
+    bool sideReady() const { return !m_side.image().isNull(); }
+    int sideRevision() const { return m_side.revision(); }
+    QString sideLabel() const { return m_side.label(); }
+    QString referenceKey() const { return m_side.referenceKey(); }
+    QImage sidePreview() const { return m_side.image(); }
     bool canRedo() const { return m_edit.canRedo(); }
     bool dirty() const { return m_edit.dirty(); }
     QImage preview() const { return m_edit.preview(); }
@@ -358,6 +380,16 @@ public:
     // snapshots, and album places, never the original or any file. Opens the original. False when
     // refused, or when another photo is open.
     Q_INVOKABLE bool removeVirtualCopy(const QString &key);
+    // The side pane (issue #16). setSideView shows 0 (none), 1 (before/after), or 2 (reference, once
+    // a photo is pinned); toggling one turns the other off. setBefore chooses Before for the open
+    // photo and shows it: 0 unedited, 1 a snapshot by index, 2 a history step, 3 another version by
+    // key. pinReference pins the open photo, or unpins it when it's already pinned. Each returns
+    // false, changing nothing, when refused.
+    Q_INVOKABLE bool setSideView(int view);
+    Q_INVOKABLE bool toggleSideView(int view);
+    Q_INVOKABLE bool setBefore(int kind, const QVariant &value = {});
+    Q_INVOKABLE bool setReference(const QString &key);
+    Q_INVOKABLE bool pinReference();
     // The open photo's key (its id, or its path without a catalog), or empty.
     QString photoKey() const;
     Q_INVOKABLE void reset();
@@ -408,6 +440,7 @@ signals:
     void photoCullingChanged(int row);
     void albumsChanged();
     void compareChanged();
+    void sideChanged();
     void detailChanged();
     void busyChanged();
     void thumbnailChanged(const QString &key);
@@ -470,6 +503,9 @@ private:
     // The selected photo's preview, history, adjustments, detail and compare renders, and export. The
     // catalog session's transfer gate reads its active control through a callback.
     EditSession m_edit;
+    // The pane beside the edited photo: before/after or a pinned reference (issue #16). Follows the
+    // edit session's changes.
+    SideView m_side;
     // The selected photo's editable metadata and the lazily filled source metadata cache.
     MetadataController m_metadata;
     // Exports several photos into a folder; the photos and choices wait in m_batch* for the folder.

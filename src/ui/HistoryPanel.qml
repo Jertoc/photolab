@@ -26,6 +26,8 @@ ColumnLayout {
     // Read once too; the rows are made per snapshot count, so a refresh doesn't rebuild them (and a
     // name being typed survives it).
     readonly property var snapshotList: visible ? backend.snapshots : []
+    // The open photo's other versions, to compare with (issue #16).
+    readonly property var versionList: visible ? backend.versions : []
     // Whether a rename field has focus; set by the field itself.
     property bool renameFocused: false
     readonly property bool editingText: snapshotName.activeFocus || renameFocused
@@ -134,6 +136,19 @@ ColumnLayout {
             Accessible.name: qsTr("Remove the virtual copy %1").arg(backend.versionName)
             enabled: history.canEdit && history.versionsEditable
             onClicked: removeDialog.open()
+        }
+    }
+    Repeater {
+        model: history.versionList.length
+        delegate: ActionButton {
+            required property int index
+            readonly property var version: history.versionList[index] ?? ({key: "", name: ""})
+            objectName: "compareVersion_" + index
+            Layout.fillWidth: true
+            horizontalPadding: 3
+            text: version.name === "" ? qsTr("Compare with the original") : qsTr("Compare with “%1”").arg(version.name)
+            enabled: history.canEdit
+            onClicked: backend.setBefore(3, version.key)
         }
     }
     AppDialog {
@@ -270,6 +285,15 @@ ColumnLayout {
                     }
                 }
                 ActionButton {
+                    objectName: "compareSnapshot_" + snapshot.index
+                    Layout.fillWidth: true
+                    horizontalPadding: 3
+                    text: qsTr("Compare")
+                    enabled: history.canEdit
+                    Accessible.name: qsTr("Compare %1 with the edit").arg(snapshot.modelData.name)
+                    onClicked: backend.setBefore(1, snapshot.index)
+                }
+                ActionButton {
                     objectName: "renameSnapshot_" + snapshot.index
                     Layout.fillWidth: true
                     horizontalPadding: 3
@@ -315,19 +339,34 @@ ColumnLayout {
         objectName: "historySteps"
         // Newest first.
         model: history.steps.length
-        delegate: ItemDelegate {
-            id: step
+        delegate: RowLayout {
+            id: stepRow
             required property int index
             readonly property int stepIndex: history.steps.length - 1 - index
-            readonly property bool current: stepIndex === backend.historyStep
-            objectName: "historyStep_" + stepIndex
             Layout.fillWidth: true
-            enabled: history.canEdit
-            highlighted: current
-            text: history.stepText(stepIndex, history.steps[stepIndex]?.groups ?? [])
-            Accessible.name: current ? qsTr("%1, current step").arg(text) : text
-            opacity: stepIndex > backend.historyStep ? 0.6 : 1
-            onClicked: backend.goToHistoryStep(stepIndex)
+            spacing: 2
+            ItemDelegate {
+                id: step
+                readonly property int stepIndex: stepRow.stepIndex
+                readonly property bool current: stepIndex === backend.historyStep
+                objectName: "historyStep_" + stepIndex
+                Layout.fillWidth: true
+                enabled: history.canEdit
+                highlighted: current
+                text: history.stepText(stepIndex, history.steps[stepIndex]?.groups ?? [])
+                Accessible.name: current ? qsTr("%1, current step").arg(text) : text
+                opacity: stepIndex > backend.historyStep ? 0.6 : 1
+                onClicked: backend.goToHistoryStep(stepIndex)
+            }
+            // Shows this step as Before beside the edit (issue #16).
+            ActionButton {
+                objectName: "compareStep_" + stepRow.stepIndex
+                horizontalPadding: 3
+                text: qsTr("Compare")
+                enabled: history.canEdit
+                Accessible.name: qsTr("Compare step %1 with the edit").arg(stepRow.stepIndex + 1)
+                onClicked: backend.setBefore(2, stepRow.stepIndex)
+            }
         }
     }
 }
