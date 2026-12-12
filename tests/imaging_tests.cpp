@@ -915,6 +915,35 @@ private slots:
 
     // Issue #15: a paste takes only the chosen fields, and a photo keeps its own framing unless
     // rotation or crop is chosen; a chosen crop keeps its place as fractions of each photo.
+    // Issue #17 review: whole pixels only come near a ratio, so a fitted crop must be fitted already,
+    // or each pass (history, reopening Crop, a same-size paste) would shave a pixel.
+    void fittingACropTwiceChangesNothing() {
+        const QList<QSize> aspects{{16, 9}, {9, 16}, {5, 7}, {7, 4}, {3, 2}, {1, 1}, {999, 1}, {1, 999}, {6000, 4001}};
+        for (const QSize aspect : aspects) {
+            for (int width = 1; width <= 400; width += 3) {
+                for (int height = 1; height <= 400; height += 7) {
+                    const QSize bounds(410, 410);
+                    const QRect crop(5, 5, width, height);
+                    const QRect once = editfields::fitAspect(crop, aspect, bounds);
+                    QVERIFY(crop.contains(once));
+                    const QRect twice = editfields::fitAspect(once, aspect, bounds);
+                    QVERIFY2(twice == once, qPrintable(QString("%1:%2 %3x%4 -> %5x%6 -> %7x%8")
+                                                           .arg(aspect.width()).arg(aspect.height()).arg(width).arg(height)
+                                                           .arg(once.width()).arg(once.height()).arg(twice.width()).arg(twice.height())));
+                }
+            }
+        }
+        // The reviewer's case: 205×116 at 16:9 is 206×116 rounded, so it is fitted to 205×115 once.
+        QCOMPARE(editfields::fitAspect(QRect(0, 0, 205, 116), QSize(16, 9), QSize(300, 300)).size(), QSize(205, 115));
+        QCOMPARE(editfields::fitAspect(QRect(0, 0, 205, 115), QSize(16, 9), QSize(300, 300)).size(), QSize(205, 115));
+        // Review 2: no int overflow at extreme ratios; a tall crop at 100000:1 is a 1-pixel strip.
+        QCOMPARE(editfields::fitAspect(QRect(0, 0, 32704, 42950), QSize(100000, 1), QSize(40000, 50000)).size(), QSize(32704, 1));
+        QCOMPARE(editfields::fitAspect(QRect(0, 0, 42950, 32704), QSize(1, 100000), QSize(50000, 40000)).size(), QSize(1, 32704));
+        // Cut to bounds first; no aspect leaves the crop alone.
+        QCOMPARE(editfields::fitAspect(QRect(-10, 0, 120, 100), QSize(1, 1), QSize(100, 100)), QRect(0, 0, 100, 100));
+        QCOMPARE(editfields::fitAspect(QRect(3, 4, 50, 20), QSize(), QSize(100, 100)), QRect(3, 4, 50, 20));
+    }
+
     void pastesOnlyTheChosenFields() {
         Adjustments source;
         source.values[Adjustments::Exposure] = 50;
@@ -985,6 +1014,58 @@ private slots:
         QCOMPARE(editfields::apply({}, sourceSize, source, sourceSize, editfields::fieldsOf({"crop"})).crop, source.crop);
         // No crop pastes as no crop.
         QVERIFY(editfields::apply(target, targetSize, Adjustments{}, sourceSize, editfields::fieldsOf({"crop"})).crop.isEmpty());
+
+        // Issue #17: the Crop group carries the locked aspect. Onto a photo of another shape the
+        // fractions would stretch it, so the crop keeps the aspect instead, centered where it lands.
+        Adjustments square = source;
+        square.crop = QRect(100, 0, 200, 200);  // A centered square of the 400×200 photo.
+        square.cropAspect = QSize(1, 1);
+        const auto squared = editfields::apply(target, targetSize, square, sourceSize, editfields::fieldsOf({"crop"}));
+        QCOMPARE(squared.cropAspect, QSize(1, 1));
+        QCOMPARE(squared.crop.width(), squared.crop.height());
+        QVERIFY(QRect(0, 0, 600, 900).contains(squared.crop));
+        QCOMPARE(squared.crop, QRect(150, 300, 300, 300));
+        // Other groups leave the target's aspect alone; no aspect pastes as free.
+        Adjustments lockedTarget = target;
+        lockedTarget.cropAspect = QSize(3, 4);
+        QCOMPARE(editfields::apply(lockedTarget, targetSize, square, sourceSize, editfields::fieldsOf({"tone"})).cropAspect,
+                 QSize(3, 4));
+        QVERIFY(editfields::apply(lockedTarget, targetSize, source, sourceSize, editfields::fieldsOf({"crop"})).cropAspect.isEmpty());
+        // A rotation without the crop turns the target's aspect with its crop.
+        Adjustments turnedSquare = square;
+        turnedSquare.rotation = 1;
+        lockedTarget.crop = QRect(0, 0, 300, 400);
+        const auto rotatedOnly = editfields::apply(lockedTarget, targetSize, turnedSquare, sourceSize, editfields::fieldsOf({"rotation"}));
+        QCOMPARE(rotatedOnly.cropAspect, QSize(4, 3));
+        QCOMPARE(rotatedOnly.crop.size(), QSize(400, 300));
+        // A lock without a crop turns with a pasted rotation, as Rotate turns it.
+        Adjustments original;
+        original.cropAspect = QSize(3, 2);
+        const auto turnedLock = editfields::apply(original, QSize(300, 200), turnedSquare, sourceSize, editfields::fieldsOf({"rotation"}));
+        QCOMPARE(turnedLock.rotation, 1);
+        QCOMPARE(turnedLock.cropAspect, QSize(2, 3));
+        QVERIFY(turnedLock.crop.isNull());
+        // A lock without a crop pasted onto a photo of another aspect crops it to the lock, centered;
+        // onto one of the same aspect it stays no crop. (The source isn't square, so 1:1 isn't its
+        // Original.)
+        Adjustments lockOnly;
+        lockOnly.cropAspect = QSize(1, 1);
+        QCOMPARE(editfields::apply(Adjustments{}, QSize(300, 200), lockOnly, QSize(80, 50), editfields::fieldsOf({"crop"})).crop,
+                 QRect(50, 0, 200, 200));
+        QVERIFY(editfields::apply(Adjustments{}, QSize(80, 80), lockOnly, QSize(80, 50), editfields::fieldsOf({"crop"})).crop.isNull());
+        // Review 2: Original (the source's own aspect, no crop) is each photo's own, so a portrait
+        // keeps its whole frame with its own lock.
+        Adjustments originalLock;
+        originalLock.cropAspect = QSize(3, 2);
+        const auto ontoPortrait = editfields::apply(Adjustments{}, QSize(200, 300), originalLock, QSize(300, 200),
+                                                    editfields::fieldsOf({"crop"}));
+        QVERIFY(ontoPortrait.crop.isNull());
+        QCOMPARE(ontoPortrait.cropAspect, QSize(2, 3));
+        // A changed aspect alone is a Crop change, so history names it.
+        Adjustments relocked = lockedTarget;
+        relocked.cropAspect = QSize(1, 1);
+        QVERIFY(!(editfields::apply(lockedTarget, targetSize, relocked, targetSize, editfields::fieldsOf({"crop"})) == lockedTarget));
+        QVERIFY(editfields::apply(lockedTarget, targetSize, relocked, targetSize, editfields::fieldsOf({"tone"})) == lockedTarget);
 
         // A rotation without the crop turns the target's own crop with the photo, as Rotate does:
         // a quarter turn clockwise of the 600×900 photo, then back, is where it started.

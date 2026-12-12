@@ -33,6 +33,7 @@ AppDialog {
                 [qsTr("Undo"), "Ctrl+Z"],
                 [qsTr("Redo"), "Ctrl+Shift+Z"], [qsTr("Crop"), "C"],
                 [qsTr("Apply crop"), "Enter"], [qsTr("Cancel crop"), "Esc"],
+                [qsTr("Swap the crop's orientation"), "X"], [qsTr("Next crop guide"), "O"],
                 [qsTr("Stop picking a point"), "Esc"],
                 [qsTr("Rotate right"), "Ctrl+R"], [qsTr("Rotate left"), "Ctrl+Shift+R"],
                 [qsTr("Copy settings"), "Ctrl+Shift+C"], [qsTr("Paste settings"), "Ctrl+Shift+V"],

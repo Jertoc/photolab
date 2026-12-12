@@ -20,6 +20,117 @@ Rectangle {
     // Picking a point of the photo: a neutral for white balance, or a color to sample.
     property bool picking: false
     property alias cropSelection: cropOverlay.selection
+    // The crop's locked aspect, width to height after rotation; zero for a free crop (issue #17).
+    property alias cropAspectWidth: cropOverlay.aspectWidth
+    property alias cropAspectHeight: cropOverlay.aspectHeight
+    // Free, Original, the fixed ratios, Custom; a fixed ratio's terms are its portrait form but 16:9.
+    readonly property var aspectRatios: [[0, 0], [0, 0], [1, 1], [4, 5], [5, 7], [2, 3], [16, 9], [0, 0]]
+    readonly property int customAspect: 7
+    property int aspectChoice: 0
+
+    function gcd(a, b) { return b ? gcd(b, a % b) : a }
+    function sameRatio(w, h, a, b) { return w * b === h * a }
+    // The tool's state from a stored aspect: the choice that names it, in its orientation.
+    function loadCropAspect(aspect) {
+        const w = aspect.width, h = aspect.height
+        cropOverlay.aspectWidth = w > 0 && h > 0 ? w : 0
+        cropOverlay.aspectHeight = w > 0 && h > 0 ? h : 0
+        if (!(w > 0 && h > 0)) {
+            view.aspectChoice = 0
+            return
+        }
+        const photo = backend.uncroppedSize
+        if (photo.width > 0 && sameRatio(w, h, photo.width, photo.height)) {
+            view.aspectChoice = 1
+            return
+        }
+        for (let i = 2; i < view.customAspect; ++i) {
+            const r = view.aspectRatios[i]
+            if (sameRatio(w, h, r[0], r[1]) || sameRatio(w, h, r[1], r[0])) {
+                view.aspectChoice = i
+                return
+            }
+        }
+        customWidth.value = w
+        customHeight.value = h
+        view.aspectChoice = view.customAspect
+    }
+    // A lock the stored box doesn't have (a crop made before it, or a photo of another aspect)
+    // reshapes the box, so Enter applies what's shown.
+    function fitLoadedAspect() {
+        if (!cropOverlay.hasAspect())
+            cropOverlay.lockBox()
+    }
+    // A typed Custom term the field hasn't taken yet, as when Enter applies the crop.
+    function commitCropTools() {
+        let changed = false
+        for (const box of [customWidth, customHeight]) {
+            const typed = box.valueFromText(box.contentItem.text, box.locale)
+            if (!isNaN(typed) && typed >= box.from && typed <= box.to && typed !== box.value) {
+                box.value = typed
+                changed = true
+            }
+        }
+        if (changed && view.aspectChoice === view.customAspect)
+            view.chooseAspect(view.customAspect)
+    }
+    // Lock the box to a choice: a fixed ratio in the box's own orientation, Original in the
+    // photo's, Custom as typed.
+    function chooseAspect(index) {
+        view.aspectChoice = index
+        let w = 0, h = 0
+        if (index === 1) {
+            const photo = backend.uncroppedSize
+            const d = gcd(photo.width, photo.height)
+            w = d ? photo.width / d : 0
+            h = d ? photo.height / d : 0
+        } else if (index === view.customAspect) {
+            w = customWidth.value
+            h = customHeight.value
+        } else if (index > 1) {
+            w = view.aspectRatios[index][0]
+            h = view.aspectRatios[index][1]
+            const box = cropOverlay.selection
+            const landscape = box.width * cropOverlay.width >= box.height * cropOverlay.height
+            if ((landscape && w < h) || (!landscape && w > h)) {
+                const t = w
+                w = h
+                h = t
+            }
+        }
+        cropOverlay.aspectWidth = w
+        cropOverlay.aspectHeight = h
+        cropOverlay.lockBox()
+    }
+    function swapCropAspect() {
+        if (!cropOverlay.locked)
+            return
+        const w = cropOverlay.aspectWidth
+        cropOverlay.aspectWidth = cropOverlay.aspectHeight
+        cropOverlay.aspectHeight = w
+        // Original turned is no longer the photo's aspect, unless the photo is square.
+        const photo = backend.uncroppedSize
+        if (view.aspectChoice === view.customAspect
+            || (view.aspectChoice === 1 && !sameRatio(cropOverlay.aspectWidth, cropOverlay.aspectHeight,
+                                                      photo.width, photo.height))) {
+            customWidth.value = cropOverlay.aspectWidth
+            customHeight.value = cropOverlay.aspectHeight
+            view.aspectChoice = view.customAspect
+        }
+        cropOverlay.swapBox()
+    }
+    // Leaving crop hides its tools: a hidden field keeping the focus would swallow the shortcuts.
+    onCroppingChanged: {
+        if (!view.cropping && (aspectBox.activeFocus || customWidth.activeFocus || customHeight.activeFocus))
+            view.forceActiveFocus()
+    }
+    function cycleCropGuide() { cropOverlay.guide = (cropOverlay.guide + 1) % cropOverlay.guideCount }
+    function clearCrop() {
+        view.aspectChoice = 0
+        cropOverlay.aspectWidth = 0
+        cropOverlay.aspectHeight = 0
+        cropOverlay.selection = Qt.rect(0, 0, 1, 1)
+    }
     // The pane beside the edited photo (issue #16): before/after or the pinned reference. Off while
     // cropping and at 1:1, so crop, picking, and the detail view keep to the edited photo.
     readonly property bool split: backend.sideView !== 0 && backend.sideShown && view.hasPhoto && !view.cropping
@@ -242,7 +353,7 @@ Rectangle {
             Layout.fillWidth: true
             visible: view.cropping
             wrapMode: Text.Wrap
-            text: qsTr("Drag on the photo to select the area to keep.")
+            text: qsTr("Drag on the photo to draw the area to keep. Drag its corners or edges to resize it, or inside it to move it.")
         }
 
         Flow {
@@ -256,10 +367,61 @@ Rectangle {
                 onClicked: view.applyCrop()
             }
             ActionButton {
+                objectName: "cropClear"
                 text: qsTr("Clear crop")
-                onClicked: cropOverlay.selection = Qt.rect(0, 0, 1, 1)
+                onClicked: view.clearCrop()
             }
             ActionButton { text: qsTr("Cancel"); onClicked: view.cancelCrop() }
+        }
+
+        Flow {
+            objectName: "cropTools"
+            Layout.fillWidth: true
+            visible: view.cropping
+            spacing: 6
+            ComboBox {
+                id: aspectBox
+                objectName: "cropAspect"
+                model: [qsTr("Free"), qsTr("Original"), "1:1", "4:5", "5:7", "2:3", "16:9", qsTr("Custom")]
+                currentIndex: view.aspectChoice
+                implicitContentWidthPolicy: ComboBox.WidestText
+                onActivated: function(index) { view.chooseAspect(index) }
+                Accessible.name: qsTr("Aspect ratio")
+            }
+            SpinBox {
+                id: customWidth
+                objectName: "cropCustomWidth"
+                visible: view.aspectChoice === view.customAspect
+                from: 1
+                to: 100000
+                value: 3
+                editable: true
+                Accessible.name: qsTr("Aspect width")
+                onValueModified: view.chooseAspect(view.customAspect)
+            }
+            SpinBox {
+                id: customHeight
+                objectName: "cropCustomHeight"
+                visible: view.aspectChoice === view.customAspect
+                from: 1
+                to: 100000
+                value: 2
+                editable: true
+                Accessible.name: qsTr("Aspect height")
+                onValueModified: view.chooseAspect(view.customAspect)
+            }
+            ActionButton {
+                objectName: "cropSwap"
+                text: qsTr("Swap orientation")
+                enabled: cropOverlay.locked && cropOverlay.aspectWidth !== cropOverlay.aspectHeight
+                onClicked: view.swapCropAspect()
+            }
+            ActionButton {
+                objectName: "cropGuide"
+                text: [qsTr("Guide: thirds"), qsTr("Guide: grid"), qsTr("Guide: diagonals"),
+                       qsTr("Guide: golden ratio")][cropOverlay.guide]
+                onClicked: view.cycleCropGuide()
+            }
         }
 
         Label {

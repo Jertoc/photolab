@@ -36,9 +36,33 @@ QRect turnedClockwise(const QRect &crop, QSize rotated) {
 }
 }  // namespace
 
+QRect fitAspect(const QRect &crop, QSize aspect, QSize bounds) {
+    const QRect inside = crop.intersected(QRect(QPoint(0, 0), bounds));
+    if (aspect.isEmpty() || inside.isEmpty())
+        return crop;
+    // Whole pixels can only come near a ratio: a crop whose one side is the other's at the ratio,
+    // rounded, already has it and is kept. A fitted crop always is, so fitting twice changes nothing.
+    const qint64 aw = aspect.width(), ah = aspect.height();
+    // In 64 bits throughout: a side times a term of up to 100000 passes 2^31.
+    const auto nearest = [](qint64 numerator, qint64 denominator) {
+        return (2 * numerator + denominator) / (2 * denominator);
+    };
+    const qint64 w = inside.width(), h = inside.height();
+    if (nearest(w * ah, aw) == h || nearest(h * aw, ah) == w)
+        return inside;
+    // Otherwise the largest rectangle of the aspect inside it, centered; each side is at most the
+    // crop's, so it fits an int again.
+    int width = inside.width(), height = inside.height();
+    if (w * ah > h * aw)
+        width = int(std::max<qint64>(1, nearest(h * aw, ah)));
+    else
+        height = int(std::max<qint64>(1, nearest(w * ah, aw)));
+    return QRect(inside.x() + (inside.width() - width) / 2, inside.y() + (inside.height() - height) / 2, width, height);
+}
+
 QStringList all() {
     QStringList fields = keysWhere([](const AdjustmentDescriptor &) { return true; });
-    fields << "curves" << "sampledColors" << "rotation" << "crop";
+    fields << "curves" << "sampledColors" << "rotation" << "crop" << "cropAspect";
     return fields;
 }
 
@@ -58,7 +82,7 @@ const QList<Group> &groups() {
              return row.group == AdjustmentGroup::Effects;
          })},
         {"rotation", QT_TR_NOOP("Rotation"), {"rotation"}},
-        {"crop", QT_TR_NOOP("Crop"), {"crop"}},
+        {"crop", QT_TR_NOOP("Crop"), {"crop", "cropAspect"}},
     };
     return list;
 }
@@ -83,32 +107,50 @@ Adjustments apply(const Adjustments &target, QSize targetSize, const Adjustments
     if (fields.contains("sampledColors"))
         result.sampledColors = source.sampledColors;
     if (fields.contains("rotation") && result.rotation != source.rotation) {
-        // The target's own crop turns with it, a quarter turn clockwise at a time (three land where one
-        // counterclockwise would), unless the crop is copied too.
-        if (!fields.contains("crop") && !result.crop.isEmpty()) {
+        // The target's own crop and its locked aspect turn with it, a quarter turn clockwise at a time
+        // (three land where one counterclockwise would), unless the crop is copied too.
+        if (!fields.contains("crop")) {
             while (result.rotation != source.rotation) {
-                result.crop = turnedClockwise(result.crop, rotatedSize(targetSize, result.rotation));
+                if (!result.crop.isEmpty())
+                    result.crop = turnedClockwise(result.crop, rotatedSize(targetSize, result.rotation));
+                result.cropAspect.transpose();
                 result.rotation = (result.rotation + 1) % 4;
             }
         }
         result.rotation = source.rotation;
     }
+    if (fields.contains("cropAspect")) {
+        result.cropAspect = source.cropAspect;
+        // Without a crop, a lock of the source's own aspect is Original: each photo's own, so a
+        // portrait isn't cut to a landscape band.
+        const QSize from = rotatedSize(sourceSize, source.rotation), to = rotatedSize(targetSize, result.rotation);
+        if (source.crop.isEmpty() && !source.cropAspect.isEmpty() &&
+            source.cropAspect == Adjustments::reducedAspect(from.width(), from.height())) {
+            const QSize own = Adjustments::reducedAspect(to.width(), to.height());
+            result.cropAspect = Adjustments::validAspect(own) ? own : QSize();
+        }
+    }
     if (fields.contains("crop")) {
+        const QSize to = rotatedSize(targetSize, result.rotation);
         if (source.crop.isEmpty()) {
             result.crop = QRect();
         } else {
             // The same place as fractions of each photo after its rotation.
-            const QSize from = rotatedSize(sourceSize, source.rotation), to = rotatedSize(targetSize, result.rotation);
+            const QSize from = rotatedSize(sourceSize, source.rotation);
             const double sx = double(to.width()) / from.width(), sy = double(to.height()) / from.height();
             const int x = std::clamp(int(std::lround(source.crop.x() * sx)), 0, to.width() - 1);
             const int y = std::clamp(int(std::lround(source.crop.y() * sy)), 0, to.height() - 1);
             const int right = std::clamp(int(std::lround((source.crop.x() + source.crop.width()) * sx)), x + 1, to.width());
             const int bottom = std::clamp(int(std::lround((source.crop.y() + source.crop.height()) * sy)), y + 1, to.height());
             result.crop = QRect(x, y, right - x, bottom - y);
-            // A crop covering the whole photo is no crop.
-            if (result.crop == QRect(QPoint(0, 0), to))
-                result.crop = QRect();
         }
+        // A photo of another shape would stretch a locked aspect: keep the aspect instead, and a lock
+        // without a crop on a photo of another aspect becomes the largest crop of it, centered.
+        if (fields.contains("cropAspect") && !result.cropAspect.isEmpty())
+            result.crop = fitAspect(result.crop.isEmpty() ? QRect(QPoint(0, 0), to) : result.crop, result.cropAspect, to);
+        // A crop covering the whole photo is no crop.
+        if (result.crop == QRect(QPoint(0, 0), to))
+            result.crop = QRect();
     }
     return result;
 }
