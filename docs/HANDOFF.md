@@ -6,9 +6,9 @@ Read this when joining the project, resuming work, or switching agents. [AGENTS.
 
 | Item | Verified state |
 | --- | --- |
-| Snapshot | GitHub `main` was verified at `41392e9` on December 12, 2026, after [PR #167](https://github.com/Jertoc/photolab/pull/167) merged (issue #16 slice 3, before/after and reference views), closing issue #16. Issues #4 through #16, #129, and #130 are closed, among others. |
+| Snapshot | GitHub `main` was verified at `b2b4161` on December 12, 2026, after [PR #170](https://github.com/Jertoc/photolab/pull/170) merged (issue #17 slice 2, straighten and flip). Issue #17 stays open for slice 3, perspective. Issues #4 through #16, #129, and #130 are closed, among others. |
 | Merge gate | `bin/finish-pr` requires a head that contains the reviewed `main` and counts only the Test workflow's Build and test job ([PR #66](https://github.com/Jertoc/photolab/pull/66)). Because the gate needs the reviewed `main`, the practice is that after each merge every other open PR merges the new `main`, passes CI again, and gets a quick re-review before its own merge. |
-| Next issue | The next roadmap issue in order is [issue #17](https://github.com/Jertoc/photolab/issues/17), crop refinements and perspective correction; the maintainer picks. Camera and creative profiles are [issue #144](https://github.com/Jertoc/photolab/issues/144). |
+| Next issue | [Issue #17](https://github.com/Jertoc/photolab/issues/17) slice 3, guided perspective, continues under the approved plan. Camera and creative profiles are [issue #144](https://github.com/Jertoc/photolab/issues/144). |
 | Local environment | Exiv2 0.28 (`exiv2` on Arch) is a build dependency since #9; a machine without it fails at CMake. Since #10 slice 5, TIFF export needs qt6-imageformats at run time, and configuring the build needs libtiff, which the imaging library links since #131 to write DNG exports (the tests also decode TIFF with it). |
 | Local work not on GitHub | `chore/delivery-tools` at `403d402` in the `photolab-delivery` worktree adds `bin/deploy-local`, `bin/pr-status`, `bin/test-ui`, and catalog and test changes. It is unpushed and its owner is unrecorded; the maintainer asked to leave it untouched. `docs/architecture-audit` at `3766400` holds an earlier audit; review it as a separate docs change if bringing it forward. |
 | Stale install incident | The installed app was a 403d402 build (schema v4) while the live catalog was already v6, so it failed with "Unsupported catalog version 6". [Issue #99](https://github.com/Jertoc/photolab/issues/99) ports the delivery tools to main, embeds the commit in `photolab --version`, and makes `bin/deploy-local` refuse an older, diverged, or off-main build unless `--allow-older` is passed. |
@@ -317,9 +317,63 @@ Follow-ups from review (the shared preview bound, the shared catalog enqueue, `P
 - **Test gaps from slice 3:** no automated test of a late result after a photo switch, export or picking with the pane on, or Y in a text field; no RAW reference; no desktop or screen reader check.
 - **Still to check by hand:** the History tab, the Versions section, the removal dialog, and the before/after and reference views on the desktop in English and Arabic.
 
+## Issue #17 crop refinements and perspective
+
+- **Decisions** (maintainer, December 12, 2026; [plan](https://github.com/Jertoc/photolab/issues/17#issuecomment-7660399103)):
+  - the crop always stays inside the image;
+  - a Geometry paste and preset group, unticked by default;
+  - guided perspective solves slider values from drawn lines;
+  - aspect presets and slice order as proposed: the crop tool, then straighten and flip, then perspective.
+  - No catalog schema change in slices 1 and 2.
+- [PR #169](https://github.com/Jertoc/photolab/pull/169), slice 1 (the crop tool), merged at `6109a3b` (base `b04c91c`).
+  - **Review 1** found `aa761db` Not ready: `fitAspect` was unstable, the handles were dead on a whole-photo box, and a lock didn't turn with a rotation paste. Fixed in `5d28065`.
+  - **Review 2** found `5d28065` Ready. Its overflow and Original-on-paste items were fixed in `c0da8dd`.
+  - **Review 3** found `c0da8dd` Ready.
+  - **Follow-ups:**
+    - at 900×700 the crop rows leave the photo short;
+    - Arabic combo padding;
+    - no keyboard move or resize of the box;
+    - handles not exposed to screen readers;
+    - Original falls back to free, without notice, on a coprime panorama over 100000 px;
+    - Original with a crop pastes as fixed numbers, and with no crop can't be told from an equal fixed ratio;
+    - review 2's overlay gesture items.
+- [PR #170](https://github.com/Jertoc/photolab/pull/170), slice 2 (straighten, Level, and flips), merged at `b2b4161` (base `6109a3b`).
+  - **Review 1** found `3dae974` Not ready: `constrainCrop` could return a crop past a 1 px photo's edge, which made the whole catalog fail to load. Fixed in `82dac8c`, with:
+    - a stable constraint (inside, or no crop);
+    - ratio cycling and Clear crop reshaping the drawn box;
+    - history groups measured after a step's quarter turns;
+    - the group named Geometry;
+    - the DNG XMP recording the flips.
+  - **Review 2** found `82dac8c` Ready, after about 876,000 constraint probes.
+  - **CI:** CI failed once on the 1:1 drag test (`windowLoadsAndAnswersTheKeyboard`), the flake also seen on #169. The unpaced drag never reached the Flickable, and the test passed on half a pixel of centering. It is now paced and must scroll more than 40 px.
+  - **Mutations caught:**
+    - flip keeping the angle;
+    - Level's sign;
+    - Cancel keeping the preview;
+    - gestures ignoring the edge;
+    - constraining from the shown box;
+    - no upright;
+    - no flip swap on rotate;
+    - flip after the turn;
+    - the old constraint;
+    - the old `keepInside`;
+    - the old history labels.
+- **Non-blocking follow-ups from slice 2:**
+  - a removed automatic crop in a step that also changes the angle is labelled only Geometry;
+  - strips of about 5 px or less, or past 100:1 at large angles, store no crop (corners show);
+  - a crop whose center is just past the edge jumps to the photo's center;
+  - opening Crop on a stored crop that doesn't match its lock can show the box past the edge until Apply;
+  - reopening Crop keeps the stored, shrunk box as the base;
+  - a fast drag can stop short of the edge;
+  - Level has no keyboard equivalent (the slider covers it).
+- **Intended:** in Arabic the Straighten slider is mirrored, as Qt's right-to-left convention.
+- **Still to check by hand:** the crop tool, Straighten, Level, and the flips on the desktop with a real cursor, in English and Arabic; a flipped DNG from a real RAW.
+- **Deploy:** none since `41392e9`. Slices 1 and 2 need the maintainer's yes before `bin/deploy-local`.
+- **Next:** slice 3, vertical and horizontal perspective sliders and guided lines, with the marked architectural fixture checking landmarks in the preview against the export.
+
 ## Unfinished work and known issues
 
-- **Next task:** the maintainer picks the next issue; [issue #17](https://github.com/Jertoc/photolab/issues/17) is next on the roadmap. The local app at `~/.local/bin/photolab` runs `41392e9` (#16 complete, catalog schema v9). Issue #114 waits on the maintainer's manual checks. Optional follow-ups from the #128 review: draw the watermark on a layer the size of the text box rather than the whole image (about 192 MB less at 48 MP), and include `<cmath>` in `backend.cpp` explicitly. Manual Wayland checks pending for the maintainer: the export dialog (presets, file name, Export shown, sharpening, watermark) in English and Arabic, the sharpening and watermark on real photos, and an exported TIFF in another app.
+- **Next task:** [issue #17](https://github.com/Jertoc/photolab/issues/17) slice 3, perspective. The local app at `~/.local/bin/photolab` runs `41392e9` (#16 complete, catalog schema v9); `main` holds #17 slices 1 and 2, not deployed. Issue #114 waits on the maintainer's manual checks. Optional follow-ups from the #128 review: draw the watermark on a layer the size of the text box rather than the whole image (about 192 MB less at 48 MP), and include `<cmath>` in `backend.cpp` explicitly. Manual Wayland checks pending for the maintainer: the export dialog (presets, file name, Export shown, sharpening, watermark) in English and Arabic, the sharpening and watermark on real photos, and an exported TIFF in another app.
 - **Remaining review findings.** None has an issue yet; each needs one, or a fix PR, before it is fixed.
   - Merge gate: GitHub cannot pin a merge's base, so a `main` that moves between the final check and the merge is only detected afterwards. Branch protection's "require branches to be up to date" setting would close that window. Changing it is a maintainer decision.
   - Catalog: the `folder` column is empty for migrated photos.
