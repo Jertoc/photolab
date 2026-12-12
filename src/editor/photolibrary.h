@@ -43,7 +43,22 @@ public:
         // For this session only.
         bool sidecarConflict = false;
         QString sidecarConflictSha256;
+        // Named snapshots of the edits (issue #16), in order.
+        QList<CatalogSnapshot> snapshots;
         const Adjustments &edits() const { return history[step]; }
+        // Adds edits as the next step, dropping any redo steps and the oldest beyond
+        // CatalogHistory::maximumSteps.
+        void pushEdits(const Adjustments &edits) {
+            history.resize(step + 1);
+            history.append(edits);
+            ++step;
+            const qsizetype excess = history.size() - CatalogHistory::maximumSteps;
+            if (excess > 0) {
+                history.remove(0, excess);
+                step -= int(excess);
+            }
+        }
+        CatalogHistory catalogHistory() const { return {history, step}; }
     };
 
     PhotoLibrary();

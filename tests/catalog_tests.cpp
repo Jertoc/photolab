@@ -193,7 +193,13 @@ private slots:
         QCOMPARE(reopened.values()[Adjustments::Glow].toInt(), 30);
         QCOMPARE(reopened.dimensions(), QSize(24, 12));
         QCOMPARE(reopened.preview(), expected);
-        QVERIFY(!reopened.canUndo());
+        // The undo history survives the restart (issue #16): the rotation is the step to undo.
+        QVERIFY(reopened.canUndo() && !reopened.canRedo());
+        reopened.undo();
+        QCOMPARE(reopened.dimensions(), QSize(12, 24));
+        QVERIFY(reopened.canRedo());
+        reopened.redo();
+        QCOMPARE(reopened.preview(), expected);
         reopened.importPhotos({QUrl::fromLocalFile(second)});
         QCOMPARE(reopened.photos().size(), 2);
         reopened.select(0);
@@ -796,7 +802,12 @@ private slots:
         QCOMPARE(backend.photos(), QVariantList({"one.png"}));
         QCOMPARE(backend.dimensions(), QSize(20, 32));
         QCOMPARE(backend.preview(), backedUpPreview);
-        QVERIFY(!backend.canUndo());
+        // The backup carries the photo's history: undo takes back the rotation (issue #16).
+        QVERIFY(backend.canUndo() && !backend.canRedo());
+        backend.undo();
+        QCOMPARE(backend.dimensions(), QSize(32, 20));
+        backend.redo();
+        QCOMPARE(backend.preview(), backedUpPreview);
 
         const auto previous = loadCatalog(backend.catalogRecoveryPath());
         QVERIFY2(previous.error.isEmpty(), qPrintable(previous.error));
@@ -1030,6 +1041,7 @@ private slots:
         QTest::newRow("version-4") << 4;
         QTest::newRow("version-5") << 5;
         QTest::newRow("version-6") << 6;
+        QTest::newRow("version-7") << 7;
     }
 
     void migratesAnOlderCatalogAndRollsBackFailedWrites() {
@@ -1083,6 +1095,24 @@ private slots:
                 QVERIFY(query.exec(R"(INSERT INTO albums VALUES ('smart', 'Rated', 2, 1, )"
                                    R"('{"search":"","minimumRating":3,"flag":2,"label":-1,"order":0}'))"));
             }
+            if (version >= 7) {
+                // The v7 tables as that build created them, left empty.
+                QVERIFY(query.exec("CREATE TABLE photo_metadata (photo_id TEXT NOT NULL PRIMARY KEY "
+                                   "REFERENCES photos(id) ON DELETE CASCADE, title TEXT NOT NULL DEFAULT '', "
+                                   "caption TEXT NOT NULL DEFAULT '', creator TEXT NOT NULL DEFAULT '', "
+                                   "copyright TEXT NOT NULL DEFAULT '', capture_override TEXT NULL, sidecar_sha256 TEXT NULL, "
+                                   "sidecar_size INTEGER NULL, sidecar_mtime_ns INTEGER NULL)"));
+                QVERIFY(query.exec("CREATE TABLE keywords (id INTEGER PRIMARY KEY, name TEXT NOT NULL, "
+                                   "name_key TEXT NOT NULL UNIQUE)"));
+                QVERIFY(query.exec("CREATE TABLE photo_keywords (photo_id TEXT NOT NULL REFERENCES photos(id) ON DELETE CASCADE, "
+                                   "keyword_id INTEGER NOT NULL REFERENCES keywords(id) ON DELETE CASCADE, "
+                                   "PRIMARY KEY (photo_id, keyword_id))"));
+                QVERIFY(query.exec("CREATE INDEX photo_keywords_keyword ON photo_keywords(keyword_id)"));
+                QVERIFY(query.exec("CREATE TABLE source_metadata (photo_id TEXT NOT NULL PRIMARY KEY "
+                                   "REFERENCES photos(id) ON DELETE CASCADE, read_ok INTEGER NOT NULL, captured_at TEXT, "
+                                   "utc_offset_min INTEGER, make TEXT, model TEXT, lens TEXT, focal_mm REAL, f_number REAL, "
+                                   "exposure_s REAL, iso INTEGER, gps_lat REAL, gps_lon REAL)"));
+            }
         }
         QSqlDatabase::removeDatabase(connection);
 
@@ -1114,8 +1144,14 @@ private slots:
             QVERIFY(migrated.albums[2].filter.keywords.isEmpty());
             QVERIFY(migrated.albums[2].filter.hasConditions());
         }
-        // The v7 tables exist and start empty: no metadata is invented for existing photos.
-        QCOMPARE(sqlValue(path, "PRAGMA user_version").toInt(), 7);
+        // The v7 and v8 tables exist and start empty: no metadata, history, or snapshots are invented
+        // for existing photos, whose edits alone are their history.
+        QCOMPARE(sqlValue(path, "PRAGMA user_version").toInt(), 8);
+        for (const QString table : {"photo_history", "snapshots"}) {
+            const auto count = sqlValue(path, "SELECT count(*) FROM " + table);
+            QVERIFY2(count.isValid() && count.toInt() == 0, qPrintable(table));
+        }
+        QVERIFY(!migrated.photos[0].history && migrated.photos[0].snapshots && migrated.photos[0].snapshots->isEmpty());
         for (const QString table : {"photo_metadata", "keywords", "photo_keywords", "source_metadata"}) {
             const auto count = sqlValue(path, "SELECT count(*) FROM " + table);
             QVERIFY2(count.isValid() && count.toInt() == 0, qPrintable(table));
@@ -1834,17 +1870,17 @@ private slots:
             photo.metadata = sampleMetadata();
             QVERIFY(saveCatalog(path, {photo}, "p1").isEmpty());
         }
-        QCOMPARE(catalogSchemaVersion(), 7);
-        QVERIFY(runSql(path, {"PRAGMA user_version = 8"}).isEmpty());
+        QCOMPARE(catalogSchemaVersion(), 8);
+        QVERIFY(runSql(path, {"PRAGMA user_version = 9"}).isEmpty());
 
         const auto loaded = loadCatalog(path);
-        QCOMPARE(loaded.error, QString("Unsupported catalog version 8."));
+        QCOMPARE(loaded.error, QString("Unsupported catalog version 9."));
         QVERIFY(!backupCatalog(path, dir.filePath("backup.sqlite3")).isEmpty());
         const QString target = dir.filePath("target.sqlite3");
         QVERIFY(loadCatalog(target).error.isEmpty());
-        QCOMPARE(restoreCatalog(target, path, true).error, QString("Unsupported catalog version 8."));
+        QCOMPARE(restoreCatalog(target, path, true).error, QString("Unsupported catalog version 9."));
         // The newer catalog is left exactly as it was.
-        QCOMPARE(sqlValue(path, "PRAGMA user_version").toInt(), 8);
+        QCOMPARE(sqlValue(path, "PRAGMA user_version").toInt(), 9);
         QCOMPARE(sqlValue(path, "SELECT count(*) FROM photo_keywords").toInt(), 4);
     }
 };
