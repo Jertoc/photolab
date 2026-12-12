@@ -2680,6 +2680,195 @@ private slots:
         }
     }
 
+    // Issue #17: the crop box resizes from its corners and edges, moves from inside, locks an aspect
+    // through every gesture, swaps it with X, cycles guides with O, and reopens with the stored aspect
+    // after undo and redo.
+    void cropToolResizesMovesAndLocksTheAspect() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        Backend backend;
+        CatalogTestPicker picker;
+        backend.setPicker(&picker);
+        QQmlApplicationEngine engine;
+        engine.addImageProvider("photos", new PhotoProvider(backend));
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        window->resize(1400, 900);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+
+        QImage photo(300, 200, QImage::Format_RGB32);
+        photo.fill(Qt::gray);
+        const auto path = dir.filePath("photo.png");
+        QVERIFY(photo.save(path));
+        backend.openCatalog(dir.filePath("catalog.sqlite3"), {QUrl::fromLocalFile(path)});
+        QTRY_VERIFY(backend.sourceReady() && !backend.catalogSaving());
+
+        QTest::keyClick(window, Qt::Key_C);
+        auto *crop = item(window->contentItem(), "cropOverlay");
+        QVERIFY(crop);
+        QTRY_VERIFY(crop->isVisible() && crop->width() > 200);
+        const auto box = [&] { return crop->property("selection").toRectF(); };
+        const auto at = [&](qreal x, qreal y) {
+            return crop->mapToScene(QPointF(x * crop->width(), y * crop->height())).toPoint();
+        };
+        const auto dragFrom = [&](QPointF from, QPointF to) {
+            QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, at(from.x(), from.y()));
+            for (int step = 1; step <= 4; ++step) {
+                const QPointF p = from + (to - from) * step / 4.0;
+                QTest::mouseMove(window, at(p.x(), p.y()));
+            }
+            QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, at(to.x(), to.y()));
+        };
+        const auto near = [](QRectF a, QRectF b) {
+            const qreal e = 0.02;
+            return qAbs(a.x() - b.x()) < e && qAbs(a.y() - b.y()) < e && qAbs(a.width() - b.width()) < e &&
+                   qAbs(a.height() - b.height()) < e;
+        };
+        const auto describe = [](QRectF r) {
+            return QString("%1,%2 %3x%4").arg(r.x()).arg(r.y()).arg(r.width()).arg(r.height());
+        };
+
+        // The whole photo has nothing to move: a drag inside it draws a box.
+        dragFrom({0.2, 0.2}, {0.6, 0.7});
+        QVERIFY2(near(box(), {0.2, 0.2, 0.4, 0.5}), qPrintable(describe(box())));
+        // The bottom-right corner resizes; the top-left stays.
+        dragFrom({0.6, 0.7}, {0.8, 0.9});
+        QVERIFY2(near(box(), {0.2, 0.2, 0.6, 0.7}), qPrintable(describe(box())));
+        // The left edge moves only the left.
+        dragFrom({0.2, 0.5}, {0.1, 0.5});
+        QVERIFY2(near(box(), {0.1, 0.2, 0.7, 0.7}), qPrintable(describe(box())));
+        // Inside moves it, kept inside the photo.
+        dragFrom({0.4, 0.5}, {0.9, 0.3});
+        QVERIFY2(near(box(), {0.3, 0, 0.7, 0.7}), qPrintable(describe(box())));
+        dragFrom({0.5, 0.5}, {0.9, 0.9});
+        QVERIFY2(near(box(), {0.3, 0.3, 0.7, 0.7}), qPrintable(describe(box())));
+
+        // 1:1, in the box's own orientation, fits the largest square inside it, centered.
+        auto *aspect = item(window->contentItem(), "cropAspect");
+        QVERIFY(aspect);
+        const auto squareInPixels = [&] {
+            const QRectF r = box();
+            return qAbs(r.width() * crop->width() - r.height() * crop->height()) < 2;
+        };
+        QVERIFY(QMetaObject::invokeMethod(aspect, "activated", Q_ARG(int, 2)));
+        QCOMPARE(aspect->property("currentIndex").toInt(), 2);
+        QVERIFY2(squareInPixels(), qPrintable(describe(box())));
+        // A locked box stays square through a corner, an edge, and a new box.
+        // Press just inside each handle: the photo's own edge is outside the overlay.
+        QRectF before = box();
+        dragFrom({box().right() - 0.01, box().bottom() - 0.01}, {0.7, 0.6});
+        QVERIFY2(box() != before && squareInPixels(), qPrintable(describe(box())));
+        before = box();
+        dragFrom({box().left() + 0.005, box().center().y()}, {box().left() - 0.1, box().center().y()});
+        QVERIFY2(box() != before && squareInPixels(), qPrintable(describe(box())));
+        QTest::keyClick(window, Qt::Key_X);  // A square has no orientation to swap.
+        QVERIFY2(squareInPixels(), qPrintable(describe(box())));
+
+        // 16:9 is landscape for a landscape box; X swaps it to 9:16.
+        QVERIFY(QMetaObject::invokeMethod(aspect, "activated", Q_ARG(int, 6)));
+        QCOMPARE(crop->property("aspectWidth").toInt(), 16);
+        QCOMPARE(crop->property("aspectHeight").toInt(), 9);
+        const auto ratioInPixels = [&] {
+            const QRectF r = box();
+            return r.width() * crop->width() / (r.height() * crop->height());
+        };
+        QVERIFY2(qAbs(ratioInPixels() - 16.0 / 9) < 0.03, qPrintable(describe(box())));
+        QTest::keyClick(window, Qt::Key_X);
+        QCOMPARE(crop->property("aspectWidth").toInt(), 9);
+        QCOMPARE(crop->property("aspectHeight").toInt(), 16);
+        QVERIFY2(qAbs(ratioInPixels() - 9.0 / 16) < 0.03, qPrintable(describe(box())));
+        dragFrom({0.05, 0.05}, {0.5, 0.95});
+        QVERIFY2(qAbs(ratioInPixels() - 9.0 / 16) < 0.03, qPrintable(describe(box())));
+
+        // O cycles the guides and comes back round.
+        auto *guide = item(window->contentItem(), "cropGuide");
+        QVERIFY(guide);
+        QCOMPARE(guide->property("text").toString(), QString("Guide: thirds"));
+        QTest::keyClick(window, Qt::Key_O);
+        QCOMPARE(guide->property("text").toString(), QString("Guide: grid"));
+        for (int i = 0; i < 3; ++i)
+            QTest::keyClick(window, Qt::Key_O);
+        QCOMPARE(guide->property("text").toString(), QString("Guide: thirds"));
+
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY(!crop->isVisible());
+        QCOMPARE(backend.cropAspect(), QSize(9, 16));
+        const QSize kept = backend.dimensions();
+        QVERIFY2(qAbs(kept.width() * 16 - kept.height() * 9) <= 16, qPrintable(QString("%1x%2").arg(kept.width()).arg(kept.height())));
+
+        // A second crop, free; undo brings back 9:16, and the tool reopens with it.
+        QTest::keyClick(window, Qt::Key_C);
+        QTRY_VERIFY(crop->isVisible());
+        QCOMPARE(aspect->property("currentIndex").toInt(), 6);
+        QCOMPARE(crop->property("aspectWidth").toInt(), 9);
+        QVERIFY(QMetaObject::invokeMethod(aspect, "activated", Q_ARG(int, 0)));
+        dragFrom({0.1, 0.1}, {0.9, 0.4});
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY(!crop->isVisible());
+        QVERIFY(backend.cropAspect().isEmpty());
+        QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier);
+        QCOMPARE(backend.cropAspect(), QSize(9, 16));
+        QTest::keyClick(window, Qt::Key_C);
+        QTRY_VERIFY(crop->isVisible());
+        QCOMPARE(aspect->property("currentIndex").toInt(), 6);
+        QCOMPARE(crop->property("aspectWidth").toInt(), 9);
+        QCOMPARE(crop->property("aspectHeight").toInt(), 16);
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier | Qt::ShiftModifier);
+        QVERIFY(backend.cropAspect().isEmpty());
+        QTest::keyClick(window, Qt::Key_C);
+        QTRY_VERIFY(crop->isVisible());
+        QCOMPARE(aspect->property("currentIndex").toInt(), 0);
+        QCOMPARE(crop->property("aspectWidth").toInt(), 0);
+
+        // Original names the photo's own aspect; a custom one reopens as Custom with its terms. (7:5
+        // would reopen as 5:7 turned landscape.)
+        QVERIFY(QMetaObject::invokeMethod(aspect, "activated", Q_ARG(int, 1)));
+        QCOMPARE(crop->property("aspectWidth").toInt(), 3);
+        QCOMPARE(crop->property("aspectHeight").toInt(), 2);
+        auto *customWidth = item(window->contentItem(), "cropCustomWidth");
+        auto *customHeight = item(window->contentItem(), "cropCustomHeight");
+        QVERIFY(customWidth && customHeight && !customWidth->isVisible());
+        customWidth->setProperty("value", 7);
+        customHeight->setProperty("value", 4);
+        QVERIFY(QMetaObject::invokeMethod(aspect, "activated", Q_ARG(int, 7)));
+        QVERIFY(customWidth->isVisible());
+        QCOMPARE(crop->property("aspectWidth").toInt(), 7);
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY(!crop->isVisible());
+        QCOMPARE(backend.cropAspect(), QSize(7, 4));
+        customWidth->setProperty("value", 1);
+        QTest::keyClick(window, Qt::Key_C);
+        QTRY_VERIFY(crop->isVisible());
+        QCOMPARE(aspect->property("currentIndex").toInt(), 7);
+        QCOMPARE(customWidth->property("value").toInt(), 7);
+        QCOMPARE(customHeight->property("value").toInt(), 4);
+        // Clear crop frees the box and covers the photo.
+        auto *clear = item(window->contentItem(), "cropClear");
+        QVERIFY(clear);
+        QVERIFY(QMetaObject::invokeMethod(clear, "clicked"));
+        QCOMPARE(aspect->property("currentIndex").toInt(), 0);
+        QCOMPARE(box(), QRectF(0, 0, 1, 1));
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!crop->isVisible());
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join("\n")));
+        QTRY_VERIFY(!backend.catalogSaving());
+    }
+
     void windowLoadsAndAnswersTheKeyboard() {
         // A temp language and theme, so the test never depends on the desktop's.
         QTemporaryDir dir;

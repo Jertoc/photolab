@@ -216,6 +216,8 @@ QString encodeRecipe(const Adjustments &edits, bool pngExifOrientation) {
     }
     if (!sampled.isEmpty())
         recipe.insert("sampledColors", sampled);
+    if (!edits.cropAspect.isEmpty())
+        recipe.insert("cropAspect", QJsonObject{{"width", edits.cropAspect.width()}, {"height", edits.cropAspect.height()}});
     if (edits.crop.isValid()) {
         recipe.insert("crop", QJsonObject{{"x", edits.crop.x()}, {"y", edits.crop.y()},
                                          {"width", edits.crop.width()}, {"height", edits.crop.height()}});
@@ -288,6 +290,15 @@ bool decodeRecipe(const QString &stored, const QSize &size, Adjustments &edits, 
                 return false;
             edits.sampledColors.push_back(color);
         }
+    }
+    // A locked crop aspect (issue #17): positive terms in lowest form, read as free when missing.
+    if (recipe.contains("cropAspect")) {
+        const auto aspect = recipe.value("cropAspect").toObject();
+        const int width = aspect.value("width").toInt(0), height = aspect.value("height").toInt(0);
+        const QSize reduced = Adjustments::reducedAspect(width, height);
+        if (reduced.isEmpty() || reduced != QSize(width, height) || !Adjustments::validAspect(reduced))
+            return false;
+        edits.cropAspect = reduced;
     }
     if (!recipe.contains("crop"))
         return true;

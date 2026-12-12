@@ -232,10 +232,11 @@ ApplicationWindow {
         win.original = false
         win.actualPixels = false
         photoView.cropSelection = backend.cropRect
+        photoView.loadCropAspect(backend.cropAspect)
         win.cropping = true
     }
     function applyCrop() {
-        backend.applyCrop(photoView.cropSelection)
+        backend.applyCrop(photoView.cropSelection, photoView.cropAspectWidth, photoView.cropAspectHeight)
         win.cropping = false
     }
     function discardAndQuit() {
@@ -299,6 +300,8 @@ ApplicationWindow {
         pickingNeutral: win.picking
         onCancelPickNeutral: win.endPicking()
         onCancelCrop: win.cropping = false
+        onSwapCropAspect: photoView.swapCropAspect()
+        onCycleCropGuide: photoView.cycleCropGuide()
         onSwitchAdjustmentTab: adjustmentPanel.switchTab()
         onShowHelp: help.open()
         onQuit: win.close()

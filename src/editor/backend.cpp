@@ -1004,6 +1004,6 @@ void Backend::rotate(bool clockwise) {
     m_edit.rotate(clockwise);
 }
 
-void Backend::applyCrop(const QRectF &rect) {
-    m_edit.applyCrop(rect);
+void Backend::applyCrop(const QRectF &rect, int aspectWidth, int aspectHeight) {
+    m_edit.applyCrop(rect, QSize(aspectWidth, aspectHeight));
 }

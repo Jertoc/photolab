@@ -46,6 +46,10 @@ public:
     QVariantList sampledColors() const;
     QSize dimensions() const;
     QRectF cropRect() const;
+    // The open photo's size after rotation, before the crop, and its locked crop aspect (empty
+    // for a free crop).
+    QSize uncroppedSize() const;
+    QSize cropAspect() const;
     bool canUndo() const;
     bool canRedo() const;
     bool dirty() const;
@@ -125,7 +129,9 @@ public:
     bool deleteSnapshot(int index);
     void reset();
     void rotate(bool clockwise);
-    void applyCrop(const QRectF &rect);
+    // The crop as fractions of the photo after rotation, with its locked aspect (empty for free),
+    // as one undo step.
+    void applyCrop(const QRectF &rect, QSize aspect = {});
 
     // Copy and paste settings (issue #15). Copy keeps the open photo's recipe for the session, across
     // catalogs. Paste applies the fields of these groups (editfields::groups) to the photos with these keys,
