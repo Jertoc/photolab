@@ -17,9 +17,10 @@ constexpr double highPercentile = 0.995;
 struct Tones {
     std::vector<double> sorted;  // The counted pixels' luminances, 0..1.
     double clipped = 0;          // The share of counted pixels with a channel at white.
-    // The share of counted pixels that had a channel at white in the reference and whose other
-    // channels rose: their hue shifts, since the one at white can't rise with them (a sunset sky with
-    // its red at white turns flat yellow without a single pixel more clipped).
+    // The share of counted pixels that had a channel at white and a clear color in the reference, and
+    // whose color has visibly changed: the channel at white can't rise with the others, so the hue
+    // shifts and the color fades (a sunset sky with its red at white turns flat yellow without a
+    // single pixel more clipped). Near-white pixels turning white don't count.
     double shifted = 0;
     double at(double p) const { return sorted[std::min(sorted.size() - 1, std::size_t(p * double(sorted.size() - 1) + 0.5))]; }
 };
@@ -28,8 +29,26 @@ QImage develop(const QImage &small, const Adjustments &edits) {
     return developBasePhoto(small, edits).convertToFormat(QImage::Format_ARGB32);
 }
 
-// A channel rising by more than this (of 255) in a pixel with another at white counts as a shift.
-constexpr int shiftTolerance = 4;
+// A pixel's saturation (max - min) / max, and its hue as where the middle channel sits between them.
+struct Color {
+    double saturation = 0, hue = 0;
+    explicit Color(const int c[3]) {
+        const int high = std::max({c[0], c[1], c[2]}), low = std::min({c[0], c[1], c[2]});
+        const int middle = c[0] + c[1] + c[2] - high - low;
+        saturation = high > 0 ? double(high - low) / high : 0;
+        hue = high > low ? double(middle - low) / (high - low) : 0;
+    }
+};
+
+// A pixel at white in a channel shifts when it had a clear color (saturation from 15%) and its hue
+// moves by over a tenth of the way between its channels or it loses over a quarter of its saturation.
+bool shiftedColor(const int was[3], const int now[3]) {
+    if (std::max({was[0], was[1], was[2]}) < 255)
+        return false;
+    const Color before(was), after(now);
+    return before.saturation >= 0.15 &&
+           (std::abs(after.hue - before.hue) > 0.1 || after.saturation < 0.75 * before.saturation);
+}
 
 Tones measure(const QImage &small, const Adjustments &edits, const QImage &reference = {}) {
     const QImage developed = develop(small, edits);
@@ -48,12 +67,7 @@ Tones measure(const QImage &small, const Adjustments &edits, const QImage &refer
             if (before) {
                 const QRgb b = before[x];
                 const int was[3] = {qRed(b), qGreen(b), qBlue(b)}, now[3] = {qRed(p), qGreen(p), qBlue(p)};
-                if (std::max({was[0], was[1], was[2]}) >= 255) {
-                    bool rose = false;
-                    for (int i = 0; i < 3; ++i)
-                        rose = rose || (was[i] < 255 && now[i] - was[i] > shiftTolerance);
-                    shifted += rose;
-                }
+                shifted += shiftedColor(was, now);
             }
         }
     }

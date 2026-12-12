@@ -304,6 +304,16 @@ private slots:
             const QRgb sky = developPhoto(sunset, *toned).pixel(120, 8);
             QVERIFY2(qGreen(sky) < 200, qPrintable(QString("sky %1,%2,%3").arg(qRed(sky)).arg(qGreen(sky)).arg(qBlue(sky))));
         }
+        // But near-white highlights (a warm window, a halo) turning white aren't a color change: a dark
+        // scene with 2% of them is still lifted.
+        {
+            QImage window(240, 160, QImage::Format_RGB32);
+            for (int y = 0; y < 160; ++y)
+                for (int x = 0; x < 240; ++x)
+                    window.setPixel(x, y, y < 3 ? qRgb(255, 240, 235) : qRgb(10 + x / 8, 9 + x / 9, 8 + x / 10));
+            const auto toned = autoTone(window, {});
+            QVERIFY(toned && toned->values[Adjustments::Exposure] >= 150);
+        }
         // Blown at 4% (5 rows of 120) the photo may still be darkened; at 7% (8 rows) it keeps its white.
         for (const auto &[blownRows, darkened] : {std::pair{5, true}, std::pair{8, false}}) {
             QImage bright = ramp(150, 245);
