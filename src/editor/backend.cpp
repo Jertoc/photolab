@@ -20,7 +20,7 @@ Backend::Backend(QObject *parent, qsizetype thumbnailCacheKiB)
                                     m_catalog.queueSave();
                                 },
                                 [this](int row) {
-                                    m_catalog.enqueuePhoto(m_library.photo(row));
+                                    m_catalog.enqueuePhoto(m_library.photo(row), {false, false, false, false});
                                     m_catalog.queueSave();
                                 }}),
       m_import(m_library, m_catalog), m_originals(m_library, m_catalog, m_thumbnails),
