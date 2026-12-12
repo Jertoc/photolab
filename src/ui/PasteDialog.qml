@@ -9,7 +9,7 @@ AppDialog {
 
     // The photos to paste onto; empty pastes onto the open photo.
     property var paths: []
-    property var chosen: backend.pasteGroups.map(group => group.key).filter(key => key !== "rotation" && key !== "crop")
+    property alias chosen: groupChoice.chosen
 
     // The paste ran: changed is how many photos it changed, or -1 when it was refused.
     signal pasted(int changed)
@@ -39,37 +39,9 @@ AppDialog {
         }
         ActionButton { text: qsTr("Cancel"); onClicked: paste.close() }
     }
-    contentItem: ColumnLayout {
+    contentItem: SettingsGroups {
+        id: groupChoice
         LayoutMirroring.enabled: paste.rightToLeft
         LayoutMirroring.childrenInherit: true
-        spacing: 0
-        RowLayout {
-            Button {
-                text: qsTr("All")
-                flat: true
-                onClicked: paste.chosen = backend.pasteGroups.map(group => group.key)
-            }
-            Button {
-                text: qsTr("None")
-                flat: true
-                onClicked: paste.chosen = []
-            }
-        }
-        GridLayout {
-            columns: 2
-            columnSpacing: 8
-            rowSpacing: 0
-            Repeater {
-                model: backend.pasteGroups
-                CheckBox {
-                    required property var modelData
-                    objectName: "pasteGroup_" + modelData.key
-                    text: qsTranslate("editfields", modelData.label)
-                    checked: paste.chosen.includes(modelData.key)
-                    onToggled: paste.chosen = checked ? [...paste.chosen, modelData.key]
-                                                      : paste.chosen.filter(key => key !== modelData.key)
-                }
-            }
-        }
     }
 }

@@ -22,6 +22,8 @@ public:
     void openExportFolder() override;
     void saveCatalogBackup(const QUrl &suggestedUrl) override;
     void openCatalogBackup() override;
+    void saveEditPreset(const QUrl &suggestedUrl) override;
+    void openEditPreset() override;
 
 private slots:
     void handleResponse(uint response, const QVariantMap &results);
@@ -36,7 +38,9 @@ private:
         Export,
         ExportFolder,
         CatalogBackup,
-        CatalogRestore
+        CatalogRestore,
+        EditPresetExport,
+        EditPresetImport
     };
 
     void requestFolder(const QString &title, Action action);

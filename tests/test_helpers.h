@@ -50,6 +50,14 @@ public:
     int exportFolderRequests = 0;
     void saveCatalogBackup(const QUrl &) override {}
     void openCatalogBackup() override {}
+    void saveEditPreset(const QUrl &suggestion) override {
+        ++presetExportRequests;
+        lastPresetSuggestion = suggestion;
+    }
+    int presetExportRequests = 0;
+    QUrl lastPresetSuggestion;
+    void openEditPreset() override { ++presetImportRequests; }
+    int presetImportRequests = 0;
 };
 
 bool write(const QString &path, const QByteArray &contents);

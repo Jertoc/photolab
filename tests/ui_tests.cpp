@@ -1918,12 +1918,20 @@ private slots:
         QTest::newRow("compare") << QString("compare");
         QTest::newRow("survey") << QString("survey");
         QTest::newRow("paste") << QString("paste");
+        QTest::newRow("presets") << QString("presets");
     }
 
     void libraryReview() {
         QFETCH(QString, feature);
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
+        // Edit presets are per user: keep them in the test's folder.
+        const QByteArray previousConfig = qgetenv("XDG_CONFIG_HOME");
+        const bool hadPreviousConfig = qEnvironmentVariableIsSet("XDG_CONFIG_HOME");
+        const auto restoreConfig = qScopeGuard([&] {
+            hadPreviousConfig ? qputenv("XDG_CONFIG_HOME", previousConfig) : qunsetenv("XDG_CONFIG_HOME");
+        });
+        qputenv("XDG_CONFIG_HOME", dir.filePath("config").toUtf8());
         Translator translator(dir.filePath("language"));
         Theme theme(dir.path());
         Backend backend;
@@ -1976,12 +1984,92 @@ private slots:
             QTest::keyClick(window, Qt::Key_Escape);
             QTRY_VERIFY(!confirmCurrent->isVisible());
         }
+        CatalogTestPicker picker;
+        if (feature == "presets") {
+            // Issue #15: save the open photo's settings as a preset from the panel.
+            backend.setPicker(&picker);
+            backend.adjust(Adjustments::Exposure, 45);
+            backend.finishAdjustment();
+            backend.adjust(Adjustments::Grain, 30);
+            backend.finishAdjustment();
+            auto *showPresets = item(window->contentItem(), "showEditPresets");
+            QVERIFY(showPresets);
+            QTRY_VERIFY(showPresets->isEnabled());
+            QVERIFY(QMetaObject::invokeMethod(showPresets, "clicked"));
+            auto *name = item(window->contentItem(), "editPresetName");
+            auto *save = item(window->contentItem(), "saveEditPreset");
+            auto *presetStatus = item(window->contentItem(), "editPresetStatus");
+            auto *effects = item(window->contentItem(), "presetGroup_effects");
+            QVERIFY(name && save && presetStatus && effects);
+            QTRY_VERIFY(name->isVisible());
+            QVERIFY(!save->isEnabled());
+            name->setProperty("text", "Bright");
+            // Leave out effects: the preset brightens without grain.
+            QVERIFY(QMetaObject::invokeMethod(effects, "toggle"));
+            QVERIFY(QMetaObject::invokeMethod(effects, "toggled"));
+            QTRY_VERIFY(save->isEnabled());
+            QVERIFY(QMetaObject::invokeMethod(save, "clicked"));
+            QTRY_COMPARE(presetStatus->property("text").toString(), QString("Preset saved."));
+            QCOMPARE(backend.editPresets().size(), 1);
+            QVERIFY(!backend.editPresets()[0].toMap()["groups"].toStringList().contains("effects"));
+            // Export and Import ask the picker.
+            auto *exportPreset = item(window->contentItem(), "exportEditPreset_0");
+            auto *importPreset = item(window->contentItem(), "importEditPreset");
+            QVERIFY(exportPreset && importPreset);
+            QVERIFY(QMetaObject::invokeMethod(exportPreset, "clicked"));
+            QCOMPARE(picker.presetExportRequests, 1);
+            emit picker.editPresetDestinationSelected(QUrl::fromLocalFile(dir.filePath("bright.json")));
+            QTRY_COMPARE(presetStatus->property("text").toString(), QString("Preset exported: Bright"));
+            QVERIFY(QMetaObject::invokeMethod(importPreset, "clicked"));
+            QCOMPARE(picker.presetImportRequests, 1);
+            emit picker.editPresetSourceSelected(QUrl::fromLocalFile(dir.filePath("bright.json")));
+            QTRY_COMPARE(presetStatus->property("text").toString(),
+                         QString("A preset named Bright already exists. Delete it to import this one."));
+            QTest::keyClick(window, Qt::Key_Escape);
+            QTRY_VERIFY(!name->isVisible());
+        }
         auto *libraryToggle = item(window->contentItem(), "libraryToggle");
         auto *grid = item(window->contentItem(), "libraryGrid");
         QVERIFY(libraryToggle && grid);
         QVERIFY(QMetaObject::invokeMethod(libraryToggle, "clicked"));
         QTRY_VERIFY(grid->isVisible() && grid->hasActiveFocus());
         QTRY_COMPARE(grid->property("currentIndex").toInt(), 0);
+
+        if (feature == "presets") {
+            auto *presetsToMarked = item(window->contentItem(), "presetsToMarked");
+            QVERIFY(presetsToMarked);
+            QTRY_VERIFY(presetsToMarked->isVisible() && !presetsToMarked->isEnabled());
+            for (const int index : {1, 2}) {
+                grid->setProperty("currentIndex", index);
+                QTRY_COMPARE(grid->property("currentItem").value<QObject *>()->property("photoPath").toString(),
+                             photos[index].toLocalFile());
+                QTest::keyClick(window, Qt::Key_Space);
+            }
+            QTRY_COMPARE(presetsToMarked->property("text").toString(), QString("Apply preset (2)…"));
+            QVERIFY(QMetaObject::invokeMethod(presetsToMarked, "clicked"));
+            auto *apply = item(window->contentItem(), "applyEditPreset_0");
+            auto *name = item(window->contentItem(), "editPresetName");
+            QVERIFY(apply && name);
+            QTRY_VERIFY(apply->isVisible());
+            // Nothing is open to save from in the library.
+            QVERIFY(!name->isVisible());
+            QVERIFY(QMetaObject::invokeMethod(apply, "clicked"));
+            QTRY_VERIFY(!apply->isVisible());
+            QTRY_COMPARE(status->property("text").toString(), QString("Preset applied to photos (2)."));
+            QCOMPARE(backend.pastedCount(), 2);
+            backend.select(2);
+            QTRY_VERIFY(backend.sourceReady());
+            QCOMPARE(backend.values().at(Adjustments::Exposure).toInt(), 45);
+            QCOMPARE(backend.values().at(Adjustments::Grain).toInt(), 0);
+            auto *undoPaste = item(window->contentItem(), "undoLibraryPaste");
+            QVERIFY(undoPaste);
+            QTRY_VERIFY(undoPaste->isVisible());
+            QVERIFY(QMetaObject::invokeMethod(undoPaste, "clicked"));
+            QTRY_COMPARE(status->property("text").toString(), QString("Paste undone (2)."));
+            QCOMPARE(backend.values().at(Adjustments::Exposure).toInt(), 0);
+            QTRY_VERIFY(!backend.catalogSaving());
+            return;
+        }
 
         if (feature == "paste") {
             auto *pasteToMarked = item(window->contentItem(), "pasteToMarked");

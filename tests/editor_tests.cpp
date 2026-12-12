@@ -39,6 +39,7 @@
 #include <unistd.h>
 #include "editor/backend.h"
 #include "editor/exportname.h"
+#include "editor/editpresets.h"
 #include "editor/exportpresets.h"
 #include "editor/catalogsession.h"
 #include "editor/collections.h"
@@ -2324,6 +2325,266 @@ private slots:
         QVERIFY(first.endsWith("-001.jpg"));
         QVERIFY(write(first, "x"));
         QVERIFY(availableExportPath(dir.path(), "{title}-{counter}", longTitle, "jpg").endsWith("-002.jpg"));
+    }
+
+    // Issue #15: edit presets keep only their groups' fields, round-trip exactly, and a malformed store
+    // or preset file is refused whole.
+    void editPresetsAreStoredPerUserAndRefuseMalformedFiles() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QByteArray previous = qgetenv("XDG_CONFIG_HOME");
+        const bool hadPrevious = qEnvironmentVariableIsSet("XDG_CONFIG_HOME");
+        const auto restore = qScopeGuard([&] {
+            hadPrevious ? qputenv("XDG_CONFIG_HOME", previous) : qunsetenv("XDG_CONFIG_HOME");
+        });
+        qputenv("XDG_CONFIG_HOME", dir.path().toUtf8());
+        const QString path = dir.filePath("photolab/edit-presets.json");
+        QCOMPARE(editPresetsPath(), path);
+        QVERIFY(loadEditPresets(path).presets.isEmpty() && loadEditPresets(path).error.isEmpty());
+
+        Adjustments edits;
+        edits.values[Adjustments::Exposure] = 40;
+        edits.values[Adjustments::Grain] = 25;
+        edits.values[Adjustments::ShadowHue] = 200;
+        edits.curves[1] = {{0, 0}, {100, 140}, {255, 255}};
+        edits.sampledColors = {{29, 79, 84, 10, 0, -100, 0}};
+        edits.rotation = 1;
+        edits.crop = QRect(20, 40, 100, 200);  // In the turned 300×400 frame of a 400×300 photo.
+        QVERIFY(!makeEditPreset("  ", {"tone"}, QSize(400, 300), edits));
+        QVERIFY(!makeEditPreset("Look", {}, QSize(400, 300), edits));
+        QVERIFY(!makeEditPreset("Look", {"tone", "nonsense"}, QSize(400, 300), edits));
+        QVERIFY(!makeEditPreset("Look", {"tone", "tone"}, QSize(400, 300), edits));
+        // Groups are put in order, and only their fields are kept.
+        const auto look = makeEditPreset(" Look ", {"crop", "curves", "tone"}, QSize(400, 300), edits);
+        QVERIFY(look);
+        QCOMPARE(look->name, QString("Look"));
+        QCOMPARE(look->groups, (QStringList{"tone", "curves", "crop"}));
+        QCOMPARE(look->edits.values[Adjustments::Exposure], 40);
+        QCOMPARE(look->edits.values[Adjustments::Grain], 0);
+        QCOMPARE(look->edits.values[Adjustments::ShadowHue], 0);
+        QVERIFY(look->edits.curves == edits.curves && look->edits.sampledColors.empty());
+        // A crop without its rotation keeps its pixels in the turned frame, which becomes the size.
+        QCOMPARE(look->size, QSize(300, 400));
+        QCOMPARE(look->edits.rotation, 0);
+        QCOMPARE(look->edits.crop, edits.crop);
+        const auto turned = makeEditPreset("Turned", {"rotation", "crop", "sampledColors"}, QSize(400, 300), edits);
+        QVERIFY(turned);
+        QCOMPARE(turned->size, QSize(400, 300));
+        QCOMPARE(turned->edits.rotation, 1);
+        QCOMPARE(turned->edits.crop, edits.crop);
+        QVERIFY(turned->edits.sampledColors == edits.sampledColors);
+
+        QVERIFY(!saveEditPresets(path, {*look, *look}).isEmpty());  // Duplicate names.
+        auto renamed = *look;
+        renamed.name = "LOOK";
+        QVERIFY(!saveEditPresets(path, {*look, renamed}).isEmpty());  // Duplicates ignoring case.
+        QVERIFY(saveEditPresets(path, {*look, *turned}).isEmpty());
+        const auto loaded = loadEditPresets(path);
+        QVERIFY2(loaded.error.isEmpty(), qPrintable(loaded.error));
+        QCOMPARE(loaded.presets.size(), 2);
+        for (int i = 0; i < 2; ++i) {
+            const auto &expected = i == 0 ? *look : *turned;
+            QCOMPARE(loaded.presets[i].name, expected.name);
+            QCOMPARE(loaded.presets[i].groups, expected.groups);
+            QCOMPARE(loaded.presets[i].size, expected.size);
+            QVERIFY(loaded.presets[i].edits == expected.edits);
+        }
+        QCOMPARE(findEditPreset(loaded.presets, "turned")->name, QString("Turned"));
+        QVERIFY(!findEditPreset(loaded.presets, "Other"));
+        // The file holds only the groups' keys, and saving what was read writes the same bytes.
+        QFile stored(path);
+        QVERIFY(stored.open(QIODevice::ReadOnly));
+        const QByteArray bytes = stored.readAll();
+        stored.close();
+        const auto recipe = QJsonDocument::fromJson(bytes).object()["presets"].toArray()[0].toObject()["recipe"].toObject();
+        QStringList keys = recipe.keys();
+        QCOMPARE(keys, (QStringList{"blacks", "contrast", "crop", "curves", "exposure", "highlights", "shadows", "whites"}));
+        QVERIFY(saveEditPresets(path, loaded.presets).isEmpty());
+        QVERIFY(stored.open(QIODevice::ReadOnly));
+        QCOMPARE(stored.readAll(), bytes);
+        stored.close();
+
+        // Each malformed store is refused whole.
+        const auto presetJson = [&](const QString &name, const QString &groups, const QString &size, const QString &recipe) {
+            return QString(R"({"name":"%1","groups":%2,"size":%3,"recipe":%4})").arg(name, groups, size, recipe);
+        };
+        const QString good = presetJson("Good", R"(["tone"])", R"({"width":10,"height":10})", R"({"exposure":20})");
+        const QStringList broken{
+            "not json",
+            R"({"version":2,"presets":[]})",
+            R"({"version":1,"presets":{}})",
+            QString(R"({"version":1,"presets":[%1,%2]})").arg(good, presetJson("GOOD", R"(["tone"])", R"({"width":10,"height":10})", "{}")),
+            QString(R"({"version":1,"presets":[%1]})").arg(presetJson("Bad", R"(["tone","nope"])", R"({"width":10,"height":10})", "{}")),
+            QString(R"({"version":1,"presets":[%1]})").arg(presetJson("Bad", R"([])", R"({"width":10,"height":10})", "{}")),
+            QString(R"({"version":1,"presets":[%1]})").arg(presetJson("Bad", R"(["tone"])", R"({"width":0,"height":10})", "{}")),
+            QString(R"({"version":1,"presets":[%1]})").arg(presetJson("Bad", R"(["tone"])", R"({"width":10.5,"height":10})", "{}")),
+            QString(R"({"version":1,"presets":[%1]})").arg(presetJson("Bad", R"(["tone"])", R"({"width":10,"height":10})", R"({"exposure":1000})")),
+            QString(R"({"version":1,"presets":[%1]})").arg(presetJson("Bad", R"(["crop"])", R"({"width":10,"height":10})", R"({"crop":{"x":5,"y":0,"width":6,"height":4}})")),
+            QString(R"({"version":1,"presets":[%1]})").arg(presetJson("Bad", R"(["tone"])", R"({"width":10,"height":10})", R"({"grain":5})")),
+            QString(R"({"version":1,"presets":[%1]})").arg(presetJson("Tab\\there", R"(["tone"])", R"({"width":10,"height":10})", "{}")),
+            QString(R"({"version":1,"presets":[%1]})").arg(good) + QString(1024 * 1024, ' '),
+        };
+        for (const QString &contents : broken) {
+            QVERIFY(write(path, contents.toUtf8()));
+            const auto refused = loadEditPresets(path);
+            QVERIFY2(!refused.error.isEmpty() && refused.presets.isEmpty(), qPrintable(contents.left(200)));
+        }
+        QVERIFY(write(path, QString(R"({"version":1,"presets":[%1]})").arg(good).toUtf8()));
+        QCOMPARE(loadEditPresets(path).presets.size(), 1);
+
+        // One preset as its own file.
+        const QString file = dir.filePath("shared/look.json");
+        QVERIFY(writeEditPresetFile(file, *turned).isEmpty());
+        const auto read = readEditPresetFile(file);
+        QVERIFY(read.error.isEmpty() && read.preset);
+        QVERIFY(read.preset->edits == turned->edits && read.preset->size == turned->size && read.preset->groups == turned->groups);
+        QFile shared(file);
+        QVERIFY(shared.open(QIODevice::ReadOnly));
+        const auto root = QJsonDocument::fromJson(shared.readAll()).object();
+        QCOMPARE(root["type"].toString(), QString("photolab-edit-preset"));
+        QCOMPARE(root["version"].toInt(), 1);
+        const QStringList notPresets{"[]", R"({"type":"something","version":1,"preset":{}})",
+                                     QString(R"({"type":"photolab-edit-preset","version":2,"preset":%1})").arg(good),
+                                     QString(R"({"type":"photolab-edit-preset","version":1,"preset":%1})").arg(good) + QString(1024 * 1024, ' ')};
+        for (const QString &contents : notPresets) {
+            QVERIFY(write(file, contents.toUtf8()));
+            QCOMPARE(readEditPresetFile(file).error, QString("notPreset"));
+        }
+        QVERIFY(write(file, QString(R"({"type":"photolab-edit-preset","version":1,"preset":%1})")
+                                .arg(presetJson("Bad", R"(["tone"])", R"({"width":10,"height":10})", R"({"grain":5})")).toUtf8()));
+        QCOMPARE(readEditPresetFile(file).error, QString("invalid"));
+        QVERIFY(!readEditPresetFile(dir.filePath("missing.json")).preset);
+
+        // A store that can't be read is never written over.
+        const QByteArray damaged = R"({"version":9,"presets":[]})";
+        QVERIFY(write(path, damaged));
+        Backend backend;
+        QVERIFY(!backend.editPresetsReadable());
+        QCOMPARE(backend.deleteEditPreset("Good"), QString("unreadable"));
+        QFile kept(path);
+        QVERIFY(kept.open(QIODevice::ReadOnly));
+        QCOMPARE(kept.readAll(), damaged);
+    }
+
+    // Issue #15 acceptance: a preset saved in one catalog and user's settings, exported, imported in a
+    // fresh one, and applied in another catalog to a photo of another size gives the chosen fields (the
+    // crop by fraction) and keeps the rest; exporting it again writes the same bytes.
+    void roundTripsAnEditPresetBetweenCatalogs() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QByteArray previous = qgetenv("XDG_CONFIG_HOME");
+        const bool hadPrevious = qEnvironmentVariableIsSet("XDG_CONFIG_HOME");
+        const auto restore = qScopeGuard([&] {
+            hadPrevious ? qputenv("XDG_CONFIG_HOME", previous) : qunsetenv("XDG_CONFIG_HOME");
+        });
+        const auto photo = [&](const QString &name, QSize size) {
+            QImage image(size, QImage::Format_RGB32);
+            for (int y = 0; y < size.height(); ++y)
+                for (int x = 0; x < size.width(); ++x)
+                    image.setPixel(x, y, QColor::fromHsv(x * 359 / size.width(), 180, 200).rgb());
+            const QString path = dir.filePath(name);
+            return image.save(path) ? path : QString();
+        };
+        const QString source = photo("source.png", QSize(400, 300)), target = photo("target.png", QSize(600, 900));
+        QVERIFY(!source.isEmpty() && !target.isEmpty());
+        const QString exported = dir.filePath("shared/warm.json"), again = dir.filePath("shared/again.json");
+        QVariantList curves, sampled;
+        {
+            qputenv("XDG_CONFIG_HOME", dir.filePath("config-a").toUtf8());
+            {
+                // Saving needs an open photo.
+                Backend empty;
+                QCOMPARE(empty.saveEditPreset("Warm look", {"tone"}), QString("noPhoto"));
+            }
+            Backend backend;
+            CatalogTestPicker picker;
+            backend.setPicker(&picker);
+            backend.openCatalog(dir.filePath("a.sqlite3"), {QUrl::fromLocalFile(source)});
+            QTRY_VERIFY(backend.sourceReady() && !backend.busy());
+            backend.adjust(Adjustments::Exposure, 60);
+            backend.adjust(Adjustments::Highlights, -30);
+            backend.finishAdjustment();
+            backend.adjust(Adjustments::Grain, 35);
+            backend.finishAdjustment();
+            QVERIFY(backend.setCurve(0, {QVariantList{0, 0}, QVariantList{128, 160}, QVariantList{255, 255}}));
+            QCOMPARE(backend.sampleColor(0.1, 0.5), 0);
+            backend.applyCrop(QRectF(0.2, 0.1, 0.5, 0.6));
+            curves = backend.curves();
+            sampled = backend.sampledColors();
+            QCOMPARE(backend.saveEditPreset("  ", {"tone"}), QString("invalidName"));
+            QCOMPARE(backend.saveEditPreset("Warm look", {"nonsense"}), QString("invalid"));
+            QCOMPARE(backend.saveEditPreset("Warm look", {"tone", "curves", "sampledColors", "crop"}), QString("saved"));
+            QCOMPARE(backend.editPresets().size(), 1);
+            QCOMPARE(backend.editPresets()[0].toMap()["groups"].toStringList(),
+                     (QStringList{"tone", "curves", "sampledColors", "crop"}));
+            QSignalSpy finished(&backend, &Backend::editPresetFileFinished);
+            backend.chooseEditPresetExport("warm LOOK");
+            QCOMPARE(picker.presetExportRequests, 1);
+            QVERIFY(picker.lastPresetSuggestion.toLocalFile().endsWith("/Warm look.json"));
+            emit picker.editPresetDestinationSelected(QUrl::fromLocalFile(exported));
+            QCOMPARE(finished.size(), 1);
+            QCOMPARE(finished.last()[0].toString(), QString("exported"));
+            QVERIFY(QFileInfo::exists(exported));
+            QTRY_VERIFY(!backend.catalogSaving());
+        }
+        qputenv("XDG_CONFIG_HOME", dir.filePath("config-b").toUtf8());
+        Backend backend;
+        CatalogTestPicker picker;
+        backend.setPicker(&picker);
+        backend.openCatalog(dir.filePath("b.sqlite3"), {QUrl::fromLocalFile(target)});
+        QTRY_VERIFY(backend.sourceReady() && !backend.busy());
+        backend.adjust(Adjustments::Grain, 7);
+        backend.finishAdjustment();
+        backend.adjust(Adjustments::Saturation, 20);
+        backend.finishAdjustment();
+        QVERIFY(backend.editPresets().isEmpty());
+        QCOMPARE(backend.applyEditPresetToCurrent("Warm look"), -1);
+        QSignalSpy finished(&backend, &Backend::editPresetFileFinished);
+        backend.chooseEditPresetImport();
+        QCOMPARE(picker.presetImportRequests, 1);
+        emit picker.editPresetSourceSelected(QUrl::fromLocalFile(exported));
+        QCOMPARE(finished.last()[0].toString(), QString("imported"));
+        QCOMPARE(finished.last()[1].toString(), QString("Warm look"));
+        QCOMPARE(backend.editPresets().size(), 1);
+        // Importing it again would replace it, so it's refused.
+        emit picker.editPresetSourceSelected(QUrl::fromLocalFile(exported));
+        QCOMPARE(finished.last()[0].toString(), QString("exists"));
+        QVERIFY(write(dir.filePath("broken.json"), "{}"));
+        emit picker.editPresetSourceSelected(QUrl::fromLocalFile(dir.filePath("broken.json")));
+        QCOMPARE(finished.last()[0].toString(), QString("notPreset"));
+        QCOMPARE(backend.editPresets().size(), 1);
+
+        QCOMPARE(backend.applyEditPresetToCurrent("warm look"), 1);
+        const auto value = [&](Adjustments::Control control) { return backend.values().at(control).toInt(); };
+        QCOMPARE(value(Adjustments::Exposure), 60);
+        QCOMPARE(value(Adjustments::Highlights), -30);
+        QCOMPARE(value(Adjustments::Grain), 7);
+        QCOMPARE(value(Adjustments::Saturation), 20);
+        QCOMPARE(backend.curves(), curves);
+        QCOMPARE(backend.sampledColors(), sampled);
+        const QRectF crop = backend.cropRect();
+        QVERIFY2(qAbs(crop.x() - 0.2) < 0.01 && qAbs(crop.y() - 0.1) < 0.01 && qAbs(crop.width() - 0.5) < 0.01 &&
+                 qAbs(crop.height() - 0.6) < 0.01, qPrintable(QString("%1 %2 %3 %4").arg(crop.x()).arg(crop.y()).arg(crop.width()).arg(crop.height())));
+        // Undo paste takes a preset back too.
+        QCOMPARE(backend.undoPaste().value("reverted").toInt(), 1);
+        QCOMPARE(value(Adjustments::Exposure), 0);
+        QCOMPARE(value(Adjustments::Saturation), 20);
+
+        // Exported again from here: the same bytes.
+        backend.chooseEditPresetExport("Warm look");
+        emit picker.editPresetDestinationSelected(QUrl::fromLocalFile(again));
+        QCOMPARE(finished.last()[0].toString(), QString("exported"));
+        QFile first(exported), second(again);
+        QVERIFY(first.open(QIODevice::ReadOnly) && second.open(QIODevice::ReadOnly));
+        QCOMPARE(second.readAll(), first.readAll());
+        // A destination without a pending export does nothing but report.
+        emit picker.editPresetDestinationSelected(QUrl::fromLocalFile(dir.filePath("stray.json")));
+        QCOMPARE(finished.last()[0].toString(), QString("exportFailed"));
+        QVERIFY(!QFileInfo::exists(dir.filePath("stray.json")));
+        QCOMPARE(backend.deleteEditPreset("WARM LOOK"), QString("deleted"));
+        QCOMPARE(backend.deleteEditPreset("Warm look"), QString("missing"));
+        QVERIFY(backend.editPresets().isEmpty());
+        QTRY_VERIFY(!backend.catalogSaving());
     }
 
     void exportPresetsAreStoredPerUserAndProtectTheFile() {

@@ -285,6 +285,8 @@ void Backend::setPicker(FilePicker *picker) {
     connect(picker, &FilePicker::exportFolderSelected, this, &Backend::exportToFolder);
     connect(picker, &FilePicker::catalogBackupDestinationSelected, this, &Backend::createCatalogBackup);
     connect(picker, &FilePicker::catalogBackupSourceSelected, this, &Backend::catalogRestoreSelected);
+    connect(picker, &FilePicker::editPresetDestinationSelected, this, &Backend::exportEditPresetTo);
+    connect(picker, &FilePicker::editPresetSourceSelected, this, &Backend::importEditPresetFrom);
     connect(picker, &FilePicker::failed, this, &Backend::pickerFailed);
 }
 
@@ -597,6 +599,154 @@ int Backend::pasteToCurrent(const QStringList &groups) {
     if (m_library.selected() < 0)
         return -1;
     return m_edit.pasteSettings({m_library.selectedPhoto().path}, groups);
+}
+
+void Backend::readEditPresets() {
+    const EditPresets loaded = loadEditPresets(editPresetsPath());
+    const auto names = [](const QList<EditPreset> &presets) {
+        QList<std::pair<QString, QStringList>> list;
+        for (const auto &preset : presets)
+            list.append({preset.name, preset.groups});
+        return list;
+    };
+    const bool changed = !m_editPresets || names(*m_editPresets) != names(loaded.presets) ||
+                         m_editPresetsReadable != loaded.error.isEmpty();
+    m_editPresets = loaded.presets;
+    m_editPresetsReadable = loaded.error.isEmpty();
+    if (changed)
+        emit editPresetsChanged();
+}
+
+QVariantList Backend::editPresets() {
+    if (!m_editPresets) {
+        const EditPresets loaded = loadEditPresets(editPresetsPath());
+        m_editPresets = loaded.presets;
+        m_editPresetsReadable = loaded.error.isEmpty();
+    }
+    QVariantList list;
+    for (const auto &preset : std::as_const(*m_editPresets))
+        list.append(QVariantMap{{"name", preset.name}, {"groups", preset.groups}});
+    return list;
+}
+
+bool Backend::editPresetsReadable() {
+    editPresets();
+    return m_editPresetsReadable;
+}
+
+void Backend::reloadEditPresets() {
+    readEditPresets();
+}
+
+QString Backend::writeEditPresets(const std::function<QString(QList<EditPreset> &)> &change) {
+    const QString path = editPresetsPath();
+    auto current = loadEditPresets(path);
+    if (!current.error.isEmpty()) {
+        readEditPresets();
+        return QStringLiteral("unreadable");
+    }
+    const QString result = change(current.presets);
+    if (result == QLatin1String("saved") || result == QLatin1String("deleted") || result == QLatin1String("imported")) {
+        if (!saveEditPresets(path, current.presets).isEmpty()) {
+            readEditPresets();
+            return QStringLiteral("failed");
+        }
+    }
+    readEditPresets();
+    return result;
+}
+
+QString Backend::saveEditPreset(const QString &name, const QStringList &groups) {
+    if (!isValidPresetName(name))
+        return QStringLiteral("invalidName");
+    m_edit.finishAdjustment();
+    const auto current = m_edit.currentSettings();
+    if (!current)
+        return QStringLiteral("noPhoto");
+    const auto preset = makeEditPreset(name, groups, current->second, current->first);
+    if (!preset)
+        return QStringLiteral("invalid");
+    return writeEditPresets([&](QList<EditPreset> &presets) {
+        // Replacing keeps the preset's place and takes the new spelling of its name.
+        if (const auto *existing = findEditPreset(presets, name))
+            presets[existing - presets.constData()] = *preset;
+        else
+            presets.append(*preset);
+        return QStringLiteral("saved");
+    });
+}
+
+QString Backend::deleteEditPreset(const QString &name) {
+    return writeEditPresets([&](QList<EditPreset> &presets) {
+        const auto *existing = findEditPreset(presets, name);
+        if (!existing)
+            return QStringLiteral("missing");
+        presets.removeAt(existing - presets.constData());
+        return QStringLiteral("deleted");
+    });
+}
+
+int Backend::applyEditPreset(const QString &name, const QStringList &paths) {
+    // The file as it is now, so a preset changed by another window applies as saved.
+    readEditPresets();
+    const auto *preset = findEditPreset(*m_editPresets, name);
+    if (!preset)
+        return -1;
+    return m_edit.applySettings(paths, preset->edits, preset->size, preset->groups);
+}
+
+int Backend::applyEditPresetToCurrent(const QString &name) {
+    if (m_library.selected() < 0)
+        return -1;
+    return applyEditPreset(name, {m_library.selectedPhoto().path});
+}
+
+void Backend::chooseEditPresetExport(const QString &name) {
+    readEditPresets();
+    const auto *preset = findEditPreset(*m_editPresets, name);
+    if (!m_picker || !preset)
+        return;
+    m_presetToExport = preset->name;
+    // The name as a file name: letters, digits, spaces, and dashes, the rest as dashes.
+    QString base;
+    for (const QChar c : preset->name)
+        base += c.isLetterOrNumber() || c == ' ' || c == '-' || c == '_' ? c : QChar('-');
+    const QString documents = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
+    const QString folder = QDir(documents).exists() && !documents.isEmpty() ? documents : QDir::homePath();
+    m_picker->saveEditPreset(QUrl::fromLocalFile(QDir(folder).filePath(base.trimmed() + ".json")));
+}
+
+void Backend::chooseEditPresetImport() {
+    if (m_picker)
+        m_picker->openEditPreset();
+}
+
+void Backend::exportEditPresetTo(const QUrl &url) {
+    const QString name = std::exchange(m_presetToExport, {});
+    readEditPresets();
+    const auto *preset = findEditPreset(*m_editPresets, name);
+    if (name.isEmpty() || !preset || !url.isLocalFile() ||
+        !writeEditPresetFile(url.toLocalFile(), *preset).isEmpty()) {
+        emit editPresetFileFinished(QStringLiteral("exportFailed"), name);
+        return;
+    }
+    emit editPresetFileFinished(QStringLiteral("exported"), preset->name);
+}
+
+void Backend::importEditPresetFrom(const QUrl &url) {
+    const auto read = url.isLocalFile() ? readEditPresetFile(url.toLocalFile()) : EditPresetFile{{}, "notPreset"};
+    if (!read.preset) {
+        emit editPresetFileFinished(read.error, {});
+        return;
+    }
+    const QString result = writeEditPresets([&](QList<EditPreset> &presets) {
+        // An import never replaces a preset: the user renames or deletes theirs first.
+        if (findEditPreset(presets, read.preset->name))
+            return QStringLiteral("exists");
+        presets.append(*read.preset);
+        return QStringLiteral("imported");
+    });
+    emit editPresetFileFinished(result, read.preset->name);
 }
 
 QVariantMap Backend::undoPaste() {

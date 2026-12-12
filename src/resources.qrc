@@ -25,6 +25,8 @@
         <file alias="CatalogQuitDialog.qml">ui/CatalogQuitDialog.qml</file>
         <file alias="DiscardDialog.qml">ui/DiscardDialog.qml</file>
         <file alias="PasteDialog.qml">ui/PasteDialog.qml</file>
+        <file alias="SettingsGroups.qml">ui/SettingsGroups.qml</file>
+        <file alias="PresetsDialog.qml">ui/PresetsDialog.qml</file>
         <file alias="agent-skill.md">app/agent-skill.md</file>
         <file alias="photolab.svg">../share/photolab.svg</file>
         <file alias="i18n/en.json">ui/i18n/en.json</file>
