@@ -707,7 +707,7 @@ void Backend::chooseEditPresetExport(const QString &name) {
     if (!m_picker || !preset)
         return;
     m_presetToExport = preset->name;
-    // The name as a file name: letters, digits, spaces, and dashes, the rest as dashes.
+    // The name as a file name: letters, digits, spaces, dashes, and underscores, the rest as dashes.
     QString base;
     for (const QChar c : preset->name)
         base += c.isLetterOrNumber() || c == ' ' || c == '-' || c == '_' ? c : QChar('-');
@@ -724,6 +724,10 @@ void Backend::chooseEditPresetImport() {
 void Backend::exportEditPresetTo(const QUrl &url) {
     const QString name = std::exchange(m_presetToExport, {});
     readEditPresets();
+    if (!m_editPresetsReadable) {
+        emit editPresetFileFinished(QStringLiteral("unreadable"), name);
+        return;
+    }
     const auto *preset = findEditPreset(*m_editPresets, name);
     if (name.isEmpty() || !preset || !url.isLocalFile() ||
         !writeEditPresetFile(url.toLocalFile(), *preset).isEmpty()) {

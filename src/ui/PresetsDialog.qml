@@ -11,8 +11,8 @@ AppDialog {
     property var paths: []
     readonly property bool forCurrent: paths.length === 0
 
-    // A preset was applied: changed is how many photos it changed.
-    signal applied(int changed)
+    // A preset was applied: changed is how many photos it changed. (Not "applied", which Dialog has.)
+    signal presetApplied(int changed)
 
     function openFor(targets) {
         paths = targets
@@ -35,6 +35,7 @@ AppDialog {
         case "exported": return qsTr("Preset exported: %1").arg(name)
         case "exportFailed": return qsTr("The preset couldn't be exported. Choose a writable file.")
         case "imported": return qsTr("Preset imported: %1").arg(name)
+        case "tooLarge": return qsTr("That file is too large to be an edit preset.")
         case "notPreset": return qsTr("That file isn't a Photo Lab edit preset, or it was made by a newer Photo Lab.")
         case "invalid-file": return qsTr("That preset file is damaged or holds values Photo Lab can't use.")
         case "exists": return qsTr("A preset named %1 already exists. Delete it to import this one.").arg(name)
@@ -53,11 +54,18 @@ AppDialog {
     function apply(name) {
         const changed = forCurrent ? backend.applyEditPresetToCurrent(name) : backend.applyEditPreset(name, paths)
         if (changed < 0) {
-            status.text = message("missing", name)
+            status.text = !backend.editPresetsReadable ? message("unreadable", name)
+                : backend.catalogTransfer ? qsTr("Photo Lab is working on the catalog. Apply the preset when it finishes.")
+                : message("missing", name)
             return
         }
         close()
-        applied(changed)
+        presetApplied(changed)
+    }
+
+    // The name is passed in: deleting rebuilds the list, so a row's data is gone once it returns.
+    function remove(name) {
+        status.text = message(backend.deleteEditPreset(name), name)
     }
 
     Connections {
@@ -127,7 +135,7 @@ AppDialog {
                     objectName: "deleteEditPreset_" + index
                     text: qsTr("Delete")
                     Accessible.name: qsTr("Delete %1").arg(modelData.name)
-                    onClicked: status.text = presets.message(backend.deleteEditPreset(modelData.name), modelData.name)
+                    onClicked: presets.remove(modelData.name)
                 }
             }
         }

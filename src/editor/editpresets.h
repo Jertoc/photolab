@@ -46,6 +46,8 @@ std::optional<EditPreset> makeEditPreset(const QString &name, const QStringList 
 QString writeEditPresetFile(const QString &path, const EditPreset &preset);
 struct EditPresetFile {
     std::optional<EditPreset> preset;
-    QString error;  // Empty when read.
+    // Empty when read; "tooLarge" over 1 MiB, "notPreset" for another kind of file or a newer version,
+    // "invalid" for a damaged preset.
+    QString error;
 };
 EditPresetFile readEditPresetFile(const QString &path);

@@ -2025,6 +2025,15 @@ private slots:
             emit picker.editPresetSourceSelected(QUrl::fromLocalFile(dir.filePath("bright.json")));
             QTRY_COMPARE(presetStatus->property("text").toString(),
                          QString("A preset named Bright already exists. Delete it to import this one."));
+            // Delete, then import it back.
+            auto *deletePreset = item(window->contentItem(), "deleteEditPreset_0");
+            QVERIFY(deletePreset);
+            QVERIFY(QMetaObject::invokeMethod(deletePreset, "clicked"));
+            QTRY_COMPARE(presetStatus->property("text").toString(), QString("Preset deleted."));
+            QVERIFY(backend.editPresets().isEmpty());
+            emit picker.editPresetSourceSelected(QUrl::fromLocalFile(dir.filePath("bright.json")));
+            QTRY_COMPARE(presetStatus->property("text").toString(), QString("Preset imported: Bright"));
+            QCOMPARE(backend.editPresets().size(), 1);
             QTest::keyClick(window, Qt::Key_Escape);
             QTRY_VERIFY(!name->isVisible());
         }
