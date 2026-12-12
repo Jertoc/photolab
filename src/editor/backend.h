@@ -36,6 +36,7 @@ class Backend : public QObject {
     Q_PROPERTY(int selected READ selected NOTIFY changed)
     Q_PROPERTY(int revision READ revision NOTIFY changed)
     Q_PROPERTY(QVariantList values READ values NOTIFY changed)
+    Q_PROPERTY(QVariantList curves READ curves NOTIFY changed)
     Q_PROPERTY(int firstEffectControl READ firstEffectControl CONSTANT)
     Q_PROPERTY(QStringList controlLabels READ controlLabels CONSTANT)
     Q_PROPERTY(QVariantList histogram READ histogram NOTIFY changed)
@@ -88,6 +89,7 @@ public:
     LibraryPhotoModel *libraryModel() { return &m_library.libraryModel(); }
     QVariantList photos() const;
     QVariantList values() const { return m_edit.values(); }
+    QVariantList curves() const { return m_edit.curves(); }
     int firstEffectControl() const { return ::firstEffectControl(); }
     // English source text, one per control in enum order; QML translates it.
     QStringList controlLabels() const { return EditSession::controlLabels(); }
@@ -245,6 +247,11 @@ public:
     // neutral, as one undo step: 0 when set, 1 when the point is too dark to judge, 2 when no photo
     // can be edited now. Anything but 0 changes nothing.
     Q_INVOKABLE int sampleWhiteBalance(double x, double y);
+    // Point curves (issue #13): 0 RGB, 1 Red, 2 Green, 3 Blue; points as [x, y] in 0..255, x
+    // increasing, 2 to 16 of them, or none for the identity. A drag is one undo step until
+    // finishAdjustment. False, changing nothing, for an invalid curve.
+    Q_INVOKABLE bool setCurve(int curve, const QVariantList &points);
+    Q_INVOKABLE QVariantList curveSamples(int curve, int count) const;
     Q_INVOKABLE void undo();
     Q_INVOKABLE void redo();
     Q_INVOKABLE void reset();

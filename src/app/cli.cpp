@@ -5,6 +5,7 @@
 #include "editor/exportpresets.h"
 #include "editor/metadatacontroller.h"
 #include "editor/sidecarimport.h"
+#include "imaging/curves.h"
 #include "imaging/develop.h"
 #include "imaging/photo_io.h"
 #include "metadata/metadata.h"
@@ -33,6 +34,8 @@ QString exportUsage() {
                 options << QString("[%1 %2]").arg(row.flag, row.cliUnit);
     };
     add(AdjustmentGroup::Develop);
+    for (const char *flag : curveFlags)
+        options << QString("[%1 X:Y,X:Y,...]").arg(QLatin1String(flag));
     options << "[--rotate DEGREES]" << "[--crop X,Y,WIDTH,HEIGHT]";
     add(AdjustmentGroup::Effects);
     options << "[--preset NAME]" << "[--name-template TEMPLATE]" << "[--format jpg|png|tif|avif|jxl]"
@@ -75,6 +78,9 @@ refuses an existing OUTPUT unless --overwrite is given, and never replaces
 INPUT.
 Exposure is -3 to 3 EV, other adjustments are -100 to 100 (grain and glow are 0
 to 100).
+--curve-rgb, then --curve-red, --curve-green, and --curve-blue, bend the tones
+through 2 to 16 X:Y points from 0 to 255, X increasing; outside the first and
+last X the curve is flat.
 Rotation is 0, 90, 180, or 270 degrees.
 Crop uses zero-based pixel coordinates after rotation.
 Check reports the photo's capture metadata; it includes the GPS location only
@@ -325,6 +331,14 @@ int runCommand(QStringList args) {
             }
             if (option == "--preset") {
                 presetName = argument;
+                continue;
+            }
+            // Point curves (issue #13): 2 to 16 points from 0 to 255, x increasing.
+            if (const auto flag = std::find(curveFlags.cbegin(), curveFlags.cend(), option); flag != curveFlags.cend()) {
+                const auto points = parseCurve(argument);
+                if (!points)
+                    return fail(QString("%1 needs 2 to 16 X:Y points from 0 to 255, X increasing.").arg(option), json);
+                edits.curves[std::size_t(flag - curveFlags.cbegin())] = *points;
                 continue;
             }
             if (option == "--name-template") {

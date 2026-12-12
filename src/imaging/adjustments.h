@@ -4,6 +4,7 @@
 #include <QtGlobal>
 #include <array>
 #include <cstddef>
+#include <vector>
 
 struct Adjustments {
     // The pixel code indexes values by this enum. Its order must match `adjustmentTable` below.
@@ -14,10 +15,28 @@ struct Adjustments {
     static int minimum(Control control);
     static int maximum(Control control);
     std::array<int, Count> values{};
+    // Point curves (issue #13), in display values 0..255: RGB, then Red, Green, and Blue. An empty
+    // list is the identity. See curves.h.
+    enum Curve { RgbCurve, RedCurve, GreenCurve, BlueCurve, CurveCount };
+    std::array<std::vector<QPoint>, CurveCount> curves;
     int rotation = 0;
     QRect crop;  // Full-resolution pixels after rotation. An empty rectangle means the full photo.
 
+    // A straight curve, empty or with every point on the diagonal from (0, 0) to (255, 255), changes
+    // nothing, so it equals the empty identity: adding a point on the line isn't an edit.
+    static bool straight(const std::vector<QPoint> &points) {
+        for (const QPoint p : points)
+            if (p.x() != p.y())
+                return false;
+        return points.empty() || (points.front() == QPoint(0, 0) && points.back() == QPoint(255, 255));
+    }
+    static bool sameCurve(const std::vector<QPoint> &a, const std::vector<QPoint> &b) {
+        return a == b || (straight(a) && straight(b));
+    }
     bool operator==(const Adjustments &other) const {
+        for (int c = 0; c < CurveCount; ++c)
+            if (!sameCurve(curves[c], other.curves[c]))
+                return false;
         return values == other.values && rotation == other.rotation && crop == other.crop;
     }
 };

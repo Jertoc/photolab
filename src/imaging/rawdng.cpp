@@ -1,5 +1,6 @@
 #include "rawdng.h"
 
+#include "curves.h"
 #include "develop.h"
 #include "photo_io.h"
 
@@ -53,6 +54,11 @@ QByteArray editsXmp(const Adjustments &edits) {
     QString attributes;
     for (const auto &row : adjustmentTable)
         attributes += QString("\n   photolab:%1=\"%2\"").arg(QLatin1String(row.key)).arg(edits.values[row.control]);
+    for (int c = 0; c < Adjustments::CurveCount; ++c)
+        if (!curveIsIdentity(edits.curves[c]))
+            attributes += QString("\n   photolab:curve%1=\"%2\"")
+                              .arg(QString(QLatin1String(curveKeys[c])).left(1).toUpper() + QLatin1String(curveKeys[c]).mid(1))
+                              .arg(formatCurve(edits.curves[c]));
     attributes += QString("\n   photolab:rotation=\"%1\"").arg(edits.rotation * 90);
     if (!edits.crop.isEmpty())
         attributes += QString("\n   photolab:crop=\"%1,%2,%3,%4\"")

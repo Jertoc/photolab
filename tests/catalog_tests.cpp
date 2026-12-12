@@ -37,6 +37,7 @@
 #include "editor/filepicker.h"
 #include "editor/importcopy.h"
 #include "editor/offlinepreview.h"
+#include "imaging/curves.h"
 #include "imaging/develop.h"
 #include "imaging/photo_io.h"
 #include "metadata/limits.h"
@@ -224,10 +225,65 @@ private slots:
                     .contains("\"pngExifOrientation\":true"));
         QVERIFY(!sqlValue(catalog, "SELECT recipe FROM photos WHERE id = 'legacy'").toString()
                      .contains("pngExifOrientation"));
-        // Anything but a boolean is an invalid record.
+        // Anything but a boolean is an invalid record. (The loaded catalog's lock goes first, so the
+        // refusal is for the record, not because the catalog is open.)
+        loaded.lock.reset();
         QVERIFY(runSql(catalog, {"UPDATE photos SET recipe = '{\"rotation\":0,\"pngExifOrientation\":1}' "
                                  "WHERE id = 'legacy'"}).isEmpty());
-        QVERIFY(!loadCatalog(catalog).error.isEmpty());
+        QCOMPARE(loadCatalog(catalog).error, QString("The catalog contains an invalid photo record."));
+    }
+
+    // Issue #13: point curves are stored only when they bend, an older recipe reads as straight, and
+    // an invalid curve is an invalid record.
+    void storesPointCurves() {
+        QTemporaryDir dir;
+        const auto catalog = dir.filePath("catalog.sqlite3");
+        CatalogPhoto curved{"curved", dir.filePath("curved.png"), QSize(24, 40), {}, dir.path()};
+        curved.edits.curves[Adjustments::RgbCurve] = {{0, 10}, {128, 150}, {255, 240}};
+        curved.edits.curves[Adjustments::BlueCurve] = {{0, 0}, {64, 80}, {255, 255}};
+        // A curve still on the diagonal bends nothing and isn't stored.
+        curved.edits.curves[Adjustments::GreenCurve] = {{0, 0}, {100, 100}, {255, 255}};
+        const CatalogPhoto plain{"plain", dir.filePath("plain.png"), QSize(40, 24), {}, dir.path()};
+        QVERIFY(loadCatalog(catalog).error.isEmpty());
+        QVERIFY(saveCatalog(catalog, {curved, plain}, "curved").isEmpty());
+        auto loaded = loadCatalog(catalog);
+        QVERIFY2(loaded.error.isEmpty(), qPrintable(loaded.error));
+        QCOMPARE(loaded.photos[0].edits.curves[Adjustments::RgbCurve], curved.edits.curves[Adjustments::RgbCurve]);
+        QCOMPARE(loaded.photos[0].edits.curves[Adjustments::BlueCurve], curved.edits.curves[Adjustments::BlueCurve]);
+        QVERIFY(loaded.photos[0].edits.curves[Adjustments::GreenCurve].empty());
+        QVERIFY(loaded.photos[0].edits.curves[Adjustments::RedCurve].empty());
+        const QString recipe = sqlValue(catalog, "SELECT recipe FROM photos WHERE id = 'curved'").toString();
+        QVERIFY2(recipe.contains("\"curves\":{\"blue\":[[0,0],[64,80],[255,255]],\"rgb\":[[0,10],[128,150],[255,240]]}"),
+                 qPrintable(recipe));
+        // Without curves, no key: the recipe is what it was before curves.
+        QVERIFY(!sqlValue(catalog, "SELECT recipe FROM photos WHERE id = 'plain'").toString().contains("curves"));
+        for (const auto &curve : loaded.photos[1].edits.curves)
+            QVERIFY(curve.empty());
+        // Invalid curves make an invalid record.
+        loaded.lock.reset();
+        for (const char *bad : {"\"curves\":[]", "\"curves\":null", "\"curves\":{\"rgb\":[[0,0],[1.5,9]]}",
+                                "\"curves\":{\"rgb\":[[0,0],[1e300,9]]}",
+                                "\"curves\":{\"rgb\":[[0,0],[1,1],[2,2],[3,3],[4,4],[5,5],[6,6],[7,7],[8,8],[9,9],"
+                                "[10,10],[11,11],[12,12],[13,13],[14,14],[15,15],[16,16]]}", "\"curves\":{\"rgb\":[]}", "\"curves\":{\"rgb\":[[0,0]]}",
+                                "\"curves\":{\"rgb\":[[10,0],[5,9]]}", "\"curves\":{\"red\":[[0,0],[256,9]]}",
+                                "\"curves\":{\"red\":[[0,0],[255,\"9\"]]}", "\"curves\":{\"red\":[[0,0,1],[255,9]]}"}) {
+            QVERIFY(runSql(catalog, {QString("UPDATE photos SET recipe = '{\"rotation\":0,%1}' WHERE id = 'plain'")
+                                         .arg(QLatin1String(bad))}).isEmpty());
+            QVERIFY2(loadCatalog(catalog).error == QString("The catalog contains an invalid photo record."), bad);
+        }
+        // A straight curve someone stored reads as the identity.
+        QVERIFY(runSql(catalog, {"UPDATE photos SET recipe = '{\"rotation\":0,\"curves\":{\"red\":[[0,0],[9,9],[255,255]]}}' "
+                                 "WHERE id = 'plain'"}).isEmpty());
+        {
+            const auto straight = loadCatalog(catalog);
+            QVERIFY2(straight.error.isEmpty(), qPrintable(straight.error));
+            QVERIFY(straight.photos[1].edits.curves[Adjustments::RedCurve].empty());
+        }
+        // An unknown channel is ignored, like an unknown key.
+        QVERIFY(runSql(catalog, {"UPDATE photos SET recipe = '{\"rotation\":0,\"curves\":{\"luma\":[[0,0]]}}' "
+                                 "WHERE id = 'plain'"}).isEmpty());
+        const QString error = loadCatalog(catalog).error;
+        QVERIFY2(error.isEmpty(), qPrintable(error));
     }
 
     void importsPngsUprightAndKeepsCatalogedOnesAsEdited() {
