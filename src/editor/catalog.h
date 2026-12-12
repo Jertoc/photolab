@@ -76,6 +76,10 @@ struct CatalogHistory {
     bool operator==(const CatalogHistory &other) const { return steps == other.steps && step == other.step; }
 };
 
+// Whether a snapshot can have this name once trimmed: not blank, at most
+// CatalogSnapshot::maximumNameLength characters, without control characters.
+bool isValidSnapshotName(const QString &name);
+
 // A named, saved state of a photo's edits (issue #16).
 struct CatalogSnapshot {
     static constexpr int maximumNameLength = 64;

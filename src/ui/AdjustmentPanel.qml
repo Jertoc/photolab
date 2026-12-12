@@ -4,8 +4,8 @@ import QtQuick.Controls.Material
 import QtQuick.Layouts
 
 // The detail view's side panel: Develop, Color, and Effects tabs, with the histogram,
-// the adjustment sliders, and the crop, reset, and rotate actions, and the Info tab
-// with the photo's metadata.
+// the adjustment sliders, and the crop, reset, and rotate actions; the Info tab
+// with the photo's metadata; and the History tab with snapshots and undo history.
 Rectangle {
     id: panel
     property color panelColor
@@ -19,6 +19,9 @@ Rectangle {
     property bool pickingColor: false
     property int colorRefused: 0
     readonly property bool showingInfo: effectTabs.currentIndex === 3
+    // The History tab: snapshots and undo history (issue #16).
+    readonly property bool showingHistory: effectTabs.currentIndex === 4
+    readonly property bool showingAdjustments: effectTabs.currentIndex < 3
     // The color mixer's tab (issue #14).
     readonly property bool showingColor: effectTabs.currentIndex === 1
     // The color mixer's ranges, in the table's order, with a swatch for each.
@@ -34,7 +37,7 @@ Rectangle {
     ]
     // Whether the Develop tab, where Pick neutral lives, is showing.
     readonly property bool showingDevelop: effectTabs.currentIndex === 0
-    readonly property bool editingText: metadataPanel.editingText
+    readonly property bool editingText: metadataPanel.editingText || historyPanel.editingText
 
     // Emitted before an adjustment changes, so the window shows the edit.
     signal adjusting()
@@ -50,7 +53,7 @@ Rectangle {
     // Chooses the newest sampled color, as Sample color adds it.
     function chooseLastSample() { sampled.chosen = backend.sampledColors.length - 1 }
 
-    // Develop, Color, Effects, and around again; from Info, back to Develop.
+    // Develop, Color, Effects, and around again; from Info or History, back to Develop.
     function switchTab() { effectTabs.currentIndex = effectTabs.currentIndex >= 2 ? 0 : effectTabs.currentIndex + 1 }
 
     // One control's label, value, and slider; the label shown may be shorter than the accessible name.
@@ -145,6 +148,14 @@ Rectangle {
                 AdjustmentTab { objectName: "colorTab"; text: qsTr("Color") }
                 AdjustmentTab { text: qsTr("Effects") }
                 AdjustmentTab { objectName: "infoTab"; text: qsTr("Info") }
+                AdjustmentTab { objectName: "historyTab"; text: qsTr("History") }
+            }
+            HistoryPanel {
+                id: historyPanel
+                objectName: "historyPanel"
+                Layout.fillWidth: true
+                visible: panel.showingHistory
+                canEdit: panel.canEdit && !panel.cropping
             }
             MetadataPanel {
                 id: metadataPanel
@@ -153,9 +164,9 @@ Rectangle {
                 visible: panel.showingInfo
                 compact: panel.compact
             }
-            Label { text: qsTr("Histogram"); opacity: 0.8; visible: !panel.showingInfo }
+            Label { text: qsTr("Histogram"); opacity: 0.8; visible: panel.showingAdjustments }
             Rectangle {
-                visible: !panel.showingInfo
+                visible: panel.showingAdjustments
                 Layout.fillWidth: true
                 Layout.preferredHeight: panel.compact ? 40 : 58
                 color: theme.background
@@ -535,7 +546,7 @@ Rectangle {
                 onAdjusting: panel.adjusting()
             }
             GridLayout {
-                visible: !panel.showingInfo
+                visible: panel.showingAdjustments
                 columns: 2
                 rowSpacing: 2
                 Layout.fillWidth: true

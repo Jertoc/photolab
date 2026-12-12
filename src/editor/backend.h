@@ -59,6 +59,12 @@ class Backend : public QObject {
     Q_PROPERTY(QRectF cropRect READ cropRect NOTIFY changed)
     Q_PROPERTY(QSize dimensions READ dimensions NOTIFY changed)
     Q_PROPERTY(bool canUndo READ canUndo NOTIFY changed)
+    // The open photo's history (issue #16): for each step, oldest first, {groups: the labels of the
+    // editfields groups it changed}; and the current step.
+    Q_PROPERTY(QVariantList historySteps READ historySteps NOTIFY changed)
+    Q_PROPERTY(int historyStep READ historyStep NOTIFY changed)
+    // The open photo's named snapshots, in order: {name, createdAt (ISO 8601 UTC)}.
+    Q_PROPERTY(QVariantList snapshots READ snapshots NOTIFY changed)
     Q_PROPERTY(bool canRedo READ canRedo NOTIFY changed)
     Q_PROPERTY(bool dirty READ dirty NOTIFY changed)
     Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
@@ -150,6 +156,9 @@ public:
     Q_INVOKABLE void chooseReplacement();
     Q_INVOKABLE void relinkOriginal(const QUrl &url);
     bool canUndo() const { return m_edit.canUndo(); }
+    QVariantList historySteps() const;
+    int historyStep() const { return m_edit.historyStep(); }
+    QVariantList snapshots() const;
     bool canRedo() const { return m_edit.canRedo(); }
     bool dirty() const { return m_edit.dirty(); }
     QImage preview() const { return m_edit.preview(); }
@@ -317,6 +326,14 @@ public:
     Q_INVOKABLE QVariantList curveSamples(int curve, int count) const;
     Q_INVOKABLE void undo();
     Q_INVOKABLE void redo();
+    // Jumps to a history step, as undo and redo would.
+    Q_INVOKABLE bool goToHistoryStep(int step);
+    // Snapshots of the open photo, saved at once (see EditSession::saveSnapshot for the results).
+    Q_INVOKABLE QString saveSnapshot(const QString &name);
+    Q_INVOKABLE QString renameSnapshot(int index, const QString &name);
+    // Makes the snapshot's edits the photo's, as a new undo step.
+    Q_INVOKABLE bool restoreSnapshot(int index);
+    Q_INVOKABLE bool deleteSnapshot(int index);
     Q_INVOKABLE void reset();
     Q_INVOKABLE void rotate(bool clockwise);
     Q_INVOKABLE void applyCrop(const QRectF &rect);

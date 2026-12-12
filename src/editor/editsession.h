@@ -102,6 +102,24 @@ public:
     bool autoTone();
     void undo();
     void redo();
+    // Makes step the current one, as undo and redo would; false for a bad step or when no photo can be
+    // edited.
+    bool goToStep(int step);
+    // The open photo's history, oldest first: for each step, the keys of the editfields groups it
+    // changed from the step before (none for the first).
+    QList<QStringList> historyChanges() const;
+    int historyStep() const;
+
+    // Named snapshots of the open photo's edits (issue #16), saved at once. saveSnapshot returns
+    // "saved", "invalidName", "exists" (the name, ignoring case, is taken), "full" (maximumSnapshots),
+    // or "noPhoto"; renameSnapshot the same with "renamed" and "missing". Restoring one is a new undo
+    // step.
+    static constexpr int maximumSnapshots = 100;
+    QList<CatalogSnapshot> snapshots() const;
+    QString saveSnapshot(const QString &name);
+    QString renameSnapshot(int index, const QString &name);
+    bool restoreSnapshot(int index);
+    bool deleteSnapshot(int index);
     void reset();
     void rotate(bool clockwise);
     void applyCrop(const QRectF &rect);
@@ -142,6 +160,13 @@ signals:
     void statusChanged(int status);
 
 private:
+    // historyChanges for the history it was worked out from, kept while that history stays the same.
+    mutable QString m_changesPhoto;
+    mutable QList<Adjustments> m_changesHistory;
+    mutable QList<QStringList> m_changes;
+    // Saves the open photo's snapshots with its edits.
+    void queueSnapshots();
+    bool editable() const;
     void push(const Adjustments &edits, bool rebuildBase = true);
     void queueCurrentEdit();
     void updateDetail();

@@ -2,10 +2,12 @@
 
 #include "imaging/editfields.h"
 
+#include <QDateTime>
 #include <QEventLoopLocker>
 #include <QFileInfo>
 #include <QFutureWatcher>
 #include <QTransform>
+#include <QUuid>
 #include <QtConcurrentRun>
 #include <algorithm>
 #include <cmath>
@@ -662,6 +664,137 @@ void EditSession::redo() {
         refresh();
         queueCurrentEdit();
     }
+}
+
+bool EditSession::editable() const {
+    return !m_catalog.transfer() && m_originals.sourceReady() && m_library.selected() >= 0;
+}
+
+bool EditSession::goToStep(int step) {
+    finishAdjustment();
+    if (!editable())
+        return false;
+    auto &photo = m_library.selectedPhoto();
+    if (step < 0 || step >= photo.history.size())
+        return false;
+    if (step != photo.step) {
+        photo.step = step;
+        refresh();
+        queueCurrentEdit();
+    }
+    return true;
+}
+
+int EditSession::historyStep() const {
+    return m_library.selected() >= 0 ? m_library.selectedPhoto().step : 0;
+}
+
+QList<QStringList> EditSession::historyChanges() const {
+    QList<QStringList> changes;
+    if (m_library.selected() < 0)
+        return changes;
+    const auto &photo = m_library.selectedPhoto();
+    // The panel reads this on every change, drags included; the history changes far less often.
+    if (photo.id == m_changesPhoto && photo.history == m_changesHistory)
+        return m_changes;
+    for (int i = 0; i < photo.history.size(); ++i) {
+        QStringList groups;
+        if (i > 0) {
+            const auto &before = photo.history[i - 1];
+            const auto &after = photo.history[i];
+            for (const auto &group : editfields::groups()) {
+                const auto fields = editfields::fieldsOf({group.key});
+                if (!(editfields::apply(before, photo.size, after, photo.size, fields) == before))
+                    groups.append(group.key);
+            }
+        }
+        changes.append(groups);
+    }
+    m_changesPhoto = photo.id;
+    m_changesHistory = photo.history;
+    m_changes = changes;
+    return changes;
+}
+
+QList<CatalogSnapshot> EditSession::snapshots() const {
+    return m_library.selected() >= 0 ? m_library.selectedPhoto().snapshots : QList<CatalogSnapshot>{};
+}
+
+void EditSession::queueSnapshots() {
+    if (!m_catalog.locked() || m_library.selected() < 0)
+        return;
+    m_catalog.enqueuePhoto(m_library.selectedPhoto(), {false, false, true});
+    m_catalog.queueSave();
+}
+
+namespace {
+bool nameTaken(const QList<CatalogSnapshot> &snapshots, const QString &name, int except = -1) {
+    for (int i = 0; i < snapshots.size(); ++i)
+        if (i != except && snapshots[i].name.compare(name, Qt::CaseInsensitive) == 0)
+            return true;
+    return false;
+}
+}
+
+QString EditSession::saveSnapshot(const QString &name) {
+    finishAdjustment();
+    if (m_catalog.transfer() || m_library.selected() < 0)
+        return QStringLiteral("noPhoto");
+    const QString trimmed = name.trimmed();
+    if (!isValidSnapshotName(trimmed))
+        return QStringLiteral("invalidName");
+    auto &photo = m_library.selectedPhoto();
+    if (nameTaken(photo.snapshots, trimmed))
+        return QStringLiteral("exists");
+    if (photo.snapshots.size() >= maximumSnapshots)
+        return QStringLiteral("full");
+    photo.snapshots.append({QUuid::createUuid().toString(QUuid::WithoutBraces), trimmed, photo.edits(),
+                            QDateTime::currentDateTimeUtc().toString(Qt::ISODate)});
+    queueSnapshots();
+    emit changed();
+    return QStringLiteral("saved");
+}
+
+QString EditSession::renameSnapshot(int index, const QString &name) {
+    if (m_catalog.transfer() || m_library.selected() < 0)
+        return QStringLiteral("noPhoto");
+    auto &photo = m_library.selectedPhoto();
+    if (index < 0 || index >= photo.snapshots.size())
+        return QStringLiteral("missing");
+    const QString trimmed = name.trimmed();
+    if (!isValidSnapshotName(trimmed))
+        return QStringLiteral("invalidName");
+    if (nameTaken(photo.snapshots, trimmed, index))
+        return QStringLiteral("exists");
+    if (photo.snapshots[index].name != trimmed) {
+        photo.snapshots[index].name = trimmed;
+        queueSnapshots();
+        emit changed();
+    }
+    return QStringLiteral("renamed");
+}
+
+bool EditSession::restoreSnapshot(int index) {
+    finishAdjustment();
+    if (!editable())
+        return false;
+    const auto &photo = m_library.selectedPhoto();
+    if (index < 0 || index >= photo.snapshots.size())
+        return false;
+    push(photo.snapshots[index].edits);
+    return true;
+}
+
+bool EditSession::deleteSnapshot(int index) {
+    if (m_catalog.transfer() || m_library.selected() < 0)
+        return false;
+    auto &photo = m_library.selectedPhoto();
+    if (index < 0 || index >= photo.snapshots.size())
+        return false;
+    photo.snapshots.removeAt(index);
+    queueSnapshots();
+    emit changed();
+    return true;
 }
 
 void EditSession::reset() {
