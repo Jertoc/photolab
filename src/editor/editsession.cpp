@@ -65,6 +65,20 @@ QVariantList EditSession::curves() const {
     return list;
 }
 
+QVariantList EditSession::sampledColors() const {
+    QVariantList list;
+    const Adjustments edits = m_library.selected() < 0 ? Adjustments{} : m_library.selectedPhoto().edits();
+    for (const auto &color : edits.sampledColors) {
+        QVariantMap entry;
+        const auto fields = color.fields();
+        for (int f = 0; f < Adjustments::SampledColor::FieldCount; ++f)
+            entry.insert(QLatin1String(Adjustments::SampledColor::keys[f]), fields[f]);
+        entry.insert("color", QColor::fromHsvF(color.hue / 360.0, color.saturation / 100.0, color.value / 100.0));
+        list.append(entry);
+    }
+    return list;
+}
+
 bool EditSession::canUndo() const {
     return m_originals.sourceReady() && m_library.selectedPhoto().step > 0;
 }
@@ -396,14 +410,11 @@ bool EditSession::autoTone() {
     return true;
 }
 
-EditSession::NeutralPick EditSession::sampleWhiteBalance(double x, double y) {
-    if (m_catalog.transfer() || !m_originals.sourceReady() || !std::isfinite(x) || !std::isfinite(y))
-        return NeutralPick::Unavailable;
-    const QImage shown = shownOriginal();
-    if (shown.isNull())
-        return NeutralPick::Unavailable;
-    auto &photo = m_library.selectedPhoto();
-    auto edits = photo.edits();
+namespace {
+// The opacity-weighted average of a 5 x 5 area around (x, y), as fractions of image, in channel
+// values from 0 to 1; nullopt when every pixel there is transparent.
+std::optional<std::array<double, 3>> averageAround(const QImage &image, double x, double y) {
+    const QImage shown = image.convertToFormat(QImage::Format_ARGB32);
     // Clamped as fractions first, so a huge coordinate can't overflow the conversion.
     const int cx = std::clamp(int(std::clamp(x, 0.0, 1.0) * shown.width()), 0, shown.width() - 1);
     const int cy = std::clamp(int(std::clamp(y, 0.0, 1.0) * shown.height()), 0, shown.height() - 1);
@@ -423,9 +434,22 @@ EditSession::NeutralPick EditSession::sampleWhiteBalance(double x, double y) {
             sums[2] += qBlue(pixel) * weight;
             count += weight;
         }
-    const auto balance = count > 0 ? neutralWhiteBalance(sums[0] / count / 255, sums[1] / count / 255,
-                                                         sums[2] / count / 255)
-                                   : std::nullopt;
+    if (count <= 0)
+        return std::nullopt;
+    return std::array<double, 3>{sums[0] / count / 255, sums[1] / count / 255, sums[2] / count / 255};
+}
+}  // namespace
+
+EditSession::NeutralPick EditSession::sampleWhiteBalance(double x, double y) {
+    if (m_catalog.transfer() || !m_originals.sourceReady() || !std::isfinite(x) || !std::isfinite(y))
+        return NeutralPick::Unavailable;
+    const QImage shown = shownOriginal();
+    if (shown.isNull())
+        return NeutralPick::Unavailable;
+    auto &photo = m_library.selectedPhoto();
+    auto edits = photo.edits();
+    const auto average = averageAround(shown, x, y);
+    const auto balance = average ? neutralWhiteBalance((*average)[0], (*average)[1], (*average)[2]) : std::nullopt;
     if (!balance)
         return NeutralPick::TooDark;
     // An adjustment being dragged ends first, so the balance is its own undo step.
@@ -436,6 +460,70 @@ EditSession::NeutralPick EditSession::sampleWhiteBalance(double x, double y) {
     edits.values[Adjustments::Tint] = balance->tint;
     push(edits, true);
     return NeutralPick::Balanced;
+}
+
+EditSession::ColorPick EditSession::sampleColor(double x, double y) {
+    if (m_catalog.transfer() || !m_originals.sourceReady() || !std::isfinite(x) || !std::isfinite(y))
+        return ColorPick::Unavailable;
+    const QImage shown = shownOriginal();
+    if (shown.isNull())
+        return ColorPick::Unavailable;
+    auto &photo = m_library.selectedPhoto();
+    auto edits = photo.edits();
+    if (edits.sampledColors.size() >= std::size_t(Adjustments::MaxSampledColors))
+        return ColorPick::Full;
+    // The color as the mixer sees it: the shown original through the tone the photo has.
+    const auto average = averageAround(mixerInput(shown, edits), x, y);
+    const auto color = average ? sampledColor((*average)[0], (*average)[1], (*average)[2]) : std::nullopt;
+    if (!color)
+        return ColorPick::TooGray;
+    finishAdjustment();
+    edits.sampledColors.push_back(*color);
+    push(edits, true);
+    return ColorPick::Added;
+}
+
+bool EditSession::setSampledColor(int index, int field, int value) {
+    if (m_catalog.transfer() || !m_originals.sourceReady() || field < 3 ||
+        field >= Adjustments::SampledColor::FieldCount)
+        return false;
+    auto &photo = m_library.selectedPhoto();
+    auto edits = photo.edits();
+    if (index < 0 || std::size_t(index) >= edits.sampledColors.size())
+        return false;
+    auto fields = edits.sampledColors[index].fields();
+    fields[field] = value;
+    const auto color = Adjustments::SampledColor::fromFields(fields);
+    if (!color.valid())
+        return false;
+    if (color == edits.sampledColors[index])
+        return true;
+    edits.sampledColors[index] = color;
+    // Sampled colors' fields are gestures after the curves', like a slider drag.
+    const int control = Adjustments::Count + Adjustments::CurveCount +
+                        index * Adjustments::SampledColor::FieldCount + field;
+    if (m_activeControl == control) {
+        photo.history[photo.step] = edits;
+        refresh(true);
+    } else {
+        finishAdjustment();
+        m_activeControl = control;
+        emit activeControlChanged();
+        push(edits, true);
+    }
+    return true;
+}
+
+bool EditSession::removeSampledColor(int index) {
+    if (m_catalog.transfer() || !m_originals.sourceReady())
+        return false;
+    auto edits = m_library.selectedPhoto().edits();
+    if (index < 0 || std::size_t(index) >= edits.sampledColors.size())
+        return false;
+    finishAdjustment();
+    edits.sampledColors.erase(edits.sampledColors.begin() + index);
+    push(edits, true);
+    return true;
 }
 
 void EditSession::finishAdjustment() {

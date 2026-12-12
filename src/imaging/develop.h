@@ -25,3 +25,12 @@ struct WhiteBalance {
     int tint = 0;
 };
 std::optional<WhiteBalance> neutralWhiteBalance(double red, double green, double blue);
+
+// Sampled colors (issue #14): the range a picked color starts, at the default width with no shifts;
+// nullopt when it is too gray (under 8% HSV saturation) to choose colors by hue. The channels are
+// display values from 0 to 1, as the mixer sees them (see mixerInput).
+std::optional<Adjustments::SampledColor> sampledColor(double red, double green, double blue);
+// The image as the color mixer sees it: developed through the tone tables (white balance, exposure,
+// contrast, endpoints, curves), before the mixer, sampled colors, black and white, Saturation,
+// Vibrance, Shadows, Highlights, and Warmth, and unrotated.
+QImage mixerInput(const QImage &image, Adjustments edits);
