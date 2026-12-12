@@ -237,8 +237,8 @@ private slots:
         QVERIFY2(problems.isEmpty(), qPrintable(problems.join('\n')));
     }
 
-    // Issue #16: the History tab saves, restores, renames, and deletes snapshots, and goes back to a
-    // history step, in English and Arabic.
+    // Issue #16: the History tab's Versions section makes and removes a virtual copy (asking first),
+    // the Info tab keeps the sidecar to the original, and the library copies marked photos.
     void historyTabMakesAndRemovesVirtualCopies() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
@@ -337,6 +337,8 @@ private slots:
         QTRY_VERIFY(!backend.catalogSaving());
     }
 
+    // Issue #16: the History tab saves, restores, renames, and deletes snapshots, and goes back to a
+    // history step, in English and Arabic.
     void historyTabKeepsSnapshotsAndSteps() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
