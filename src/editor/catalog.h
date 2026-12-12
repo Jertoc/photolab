@@ -201,6 +201,8 @@ bool isValidCaptureOverride(const QString &text);
 // Replaces one photo's cached source metadata in its own transaction, for a catalog transfer
 // that already holds the catalog (accepting a changed original). The photo must be saved.
 QString saveSourceMetadata(const QString &catalog, const QString &id, const SourceMetadataRecord &record);
+// Moves every photo of the file at previousPath (an original and its virtual copies) to newPath,
+// if the photo id is still there; otherwise says the entry changed.
 QString relinkCatalogPhoto(const QString &catalog, const QString &id,
                            const QString &previousPath, const QString &newPath);
 QString backupCatalog(const QString &path, const QString &destination);

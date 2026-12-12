@@ -45,6 +45,9 @@ public:
         QString sidecarConflictSha256;
         // Named snapshots of the edits (issue #16), in order.
         QList<CatalogSnapshot> snapshots;
+        // A virtual copy (issue #16): its original's id and its version name; empty for an original.
+        QString copyOf;
+        QString versionName;
         const Adjustments &edits() const { return history[step]; }
         // What identifies the photo in the library and the UI: its catalog id, or its path when there
         // is no catalog. Several photos can share a file (issue #16), so never the path alone.
@@ -89,6 +92,9 @@ public:
     void replaceFromCatalog(const CatalogContents &catalog);
     // Adds photos at the end of the library and of the photo model.
     void append(QList<Photo> photos);
+    // Removes a photo (a virtual copy, issue #16). Later rows move up, so the generation advances and
+    // row-bound work is dropped; the selection follows its photo, or is cleared if it was this one.
+    void removeAt(int row);
     // Rebuilds the photo model from the photos, for example after a path changes.
     void rebuildModel();
     void setCulling(int row, const Culling &culling);

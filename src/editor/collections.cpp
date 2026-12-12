@@ -108,6 +108,20 @@ QStringList CollectionsController::stackPhotoIds(const QStringList &keys) const 
     return ids;
 }
 
+void CollectionsController::forgetPhoto(const QString &id) {
+    bool changed = false;
+    for (auto &album : m_albums)
+        changed |= album.photoIds.removeAll(id) > 0;
+    if (!changed)
+        return;
+    m_albums.removeIf([](const CatalogAlbum &album) {
+        return album.kind == CatalogAlbum::Stack && album.photoIds.size() < 2;
+    });
+    refreshAlbumFilter();
+    refreshStacks();
+    queueAlbumSave();
+}
+
 bool CollectionsController::canCreateStack(const QStringList &keys) const {
     return keys.size() >= 2 && m_callbacks.writable() && stackPhotoIds(keys).size() >= 2;
 }

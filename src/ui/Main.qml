@@ -342,6 +342,11 @@ ApplicationWindow {
                 onPasteToMarked: win.pasteSettings()
                 onPresetsToMarked: win.showPresets()
                 onUndoPaste: win.undoPaste()
+                onCopyMarked: {
+                    const made = backend.createVirtualCopies(library.reviewKeys)
+                    win.pasteMessage = made < 0 ? qsTr("Virtual copies can't be made right now.")
+                                                : qsTr("Virtual copies made: %1.").arg(made)
+                }
                 onPhotoActivated: function(sourceRow) {
                     if (backend.catalogTransfer)
                         return

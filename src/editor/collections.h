@@ -50,6 +50,9 @@ public:
     bool canCreateStack(const QStringList &keys) const;
     // Returns the cover's path, or an empty string when no stack was made.
     QString createStack(const QStringList &keys);
+    // Takes a removed photo (a virtual copy, issue #16) out of every album and stack; a stack left
+    // with one photo is dissolved. Queues the album save.
+    void forgetPhoto(const QString &id);
     QVariantMap photoStack(int row) const;
     void toggleStack(const QString &id);
     void unstack(const QString &id);

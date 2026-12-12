@@ -1122,6 +1122,18 @@ QString saveCatalog(const QString &path, const QList<CatalogPhoto> &photos, cons
         }
     }
 
+    // Each virtual copy still names an original of its file, as a load requires.
+    {
+        QSqlQuery check(database);
+        if (!check.exec("SELECT 1 FROM photos AS copy LEFT JOIN photos AS original ON original.id = copy.copy_of "
+                        "WHERE copy.copy_of IS NOT NULL AND (original.id IS NULL OR original.copy_of IS NOT NULL "
+                        "OR original.path <> copy.path) LIMIT 1") ||
+            check.next()) {
+            database.rollback();
+            return QStringLiteral("A virtual copy is invalid.");
+        }
+    }
+
     if (albums && !validAlbums(*albums)) {
         database.rollback();
         return QStringLiteral("The catalog contains invalid album, stack, or smart collection data.");
@@ -1185,15 +1197,18 @@ QString relinkCatalogPhoto(const QString &catalog, const QString &id,
     if (!connection.error.isEmpty())
         return connection.error;
     QSqlQuery query(connection.database);
-    if (!query.prepare("UPDATE photos SET path = ?, folder = ? WHERE id = ? AND path = ?"))
+    // Every photo of the file moves together: an original and its virtual copies (issue #16).
+    if (!query.prepare("UPDATE photos SET path = ?, folder = ? WHERE path = ? "
+                       "AND EXISTS (SELECT 1 FROM photos WHERE id = ? AND path = ?)"))
         return query.lastError().text();
     query.addBindValue(newPath);
     query.addBindValue(QFileInfo(newPath).absolutePath());
+    query.addBindValue(previousPath);
     query.addBindValue(id);
     query.addBindValue(previousPath);
     if (!query.exec())
         return query.lastError().text();
-    if (query.numRowsAffected() != 1)
+    if (query.numRowsAffected() < 1)
         return QObject::tr("The original’s catalog entry changed. Try again.");
     return {};
 }

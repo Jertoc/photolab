@@ -129,6 +129,7 @@ ColumnLayout {
         case "": case "conflict": return ""
         case "readOnly": case "busy": return qsTr("Not written: the catalog can't be changed right now.")
         case "missing": return qsTr("Not written: the photo is no longer in the library.")
+        case "virtualCopy": return qsTr("Not written: a virtual copy shares its original's sidecar.")
         case "offline": return qsTr("Not written: the original isn't at its saved location.")
         case "symlink": return qsTr("Not written: the sidecar is a symbolic link.")
         case "notRegular": return qsTr("Not written: the sidecar isn't a regular file.")
@@ -413,11 +414,20 @@ ColumnLayout {
     ActionButton {
         objectName: "writeSidecar"
         Layout.topMargin: info.compact ? 4 : 8
-        enabled: info.canEdit && info.metadata.sidecar !== "conflict" && !backend.sidecarWriting
+        enabled: info.canEdit && info.metadata.sidecar !== "conflict" && !backend.sidecarWriting && !backend.isVirtualCopy
         text: qsTr("Write metadata to sidecar")
         Accessible.name: text
         Accessible.description: qsTr("Writes the title, caption, creator, copyright, capture time, and keywords to an XMP file beside the original")
         onClicked: info.writeSidecar(false)
+    }
+    // A sidecar belongs to the file, which a virtual copy shares with its original (issue #16).
+    Label {
+        objectName: "virtualCopySidecarNote"
+        Layout.fillWidth: true
+        visible: backend.isVirtualCopy
+        wrapMode: Text.Wrap
+        opacity: 0.7
+        text: qsTr("A virtual copy shares its original's sidecar. Write it from the original.")
     }
     Label {
         objectName: "sidecarMessage"

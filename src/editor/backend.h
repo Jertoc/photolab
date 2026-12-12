@@ -65,6 +65,13 @@ class Backend : public QObject {
     Q_PROPERTY(int historyStep READ historyStep NOTIFY changed)
     // The open photo's named snapshots, in order: {name, createdAt (ISO 8601 UTC)}.
     Q_PROPERTY(QVariantList snapshots READ snapshots NOTIFY changed)
+    // The open photo as a version (issue #16): whether it's a virtual copy, its version name, and the
+    // name of the original it shares a file with; and whether versions can be made or removed now.
+    Q_PROPERTY(bool isVirtualCopy READ isVirtualCopy NOTIFY changed)
+    Q_PROPERTY(QString versionName READ versionName NOTIFY changed)
+    // canEditVersions notifies only with changed: a binding reads busy, catalogTransfer,
+    // batchExportActive, and copyImportActive first, whose own signals cover the rest.
+    Q_PROPERTY(bool canEditVersions READ canEditVersions NOTIFY changed)
     Q_PROPERTY(bool canRedo READ canRedo NOTIFY changed)
     Q_PROPERTY(bool dirty READ dirty NOTIFY changed)
     Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
@@ -159,6 +166,9 @@ public:
     QVariantList historySteps() const;
     int historyStep() const { return m_edit.historyStep(); }
     QVariantList snapshots() const;
+    bool isVirtualCopy() const;
+    QString versionName() const;
+    bool canEditVersions() const;
     bool canRedo() const { return m_edit.canRedo(); }
     bool dirty() const { return m_edit.dirty(); }
     QImage preview() const { return m_edit.preview(); }
@@ -335,6 +345,16 @@ public:
     // Makes the snapshot's edits the photo's, as a new undo step.
     Q_INVOKABLE bool restoreSnapshot(int index);
     Q_INVOKABLE bool deleteSnapshot(int index);
+    // Virtual copies (issue #16): a new library photo sharing the original's file, with the photo's
+    // current edits, metadata, and culling, fresh history, no snapshots, and the next free "Copy N"
+    // name; added at the end of the library and, when one is open, to the open manual album. A copy
+    // of a copy shares the same original. createVirtualCopy copies the open photo and opens the copy;
+    // createVirtualCopies copies each photo of keys once and returns how many, or -1 when refused.
+    Q_INVOKABLE bool createVirtualCopy();
+    Q_INVOKABLE int createVirtualCopies(const QStringList &keys);
+    // Removes the open photo when it's a virtual copy: its catalog record, edits, history, snapshots,
+    // and album places, never the original or any file. Opens the original. False when refused.
+    Q_INVOKABLE bool removeVirtualCopy();
     Q_INVOKABLE void reset();
     Q_INVOKABLE void rotate(bool clockwise);
     Q_INVOKABLE void applyCrop(const QRectF &rect);
@@ -408,6 +428,8 @@ signals:
     void batchExportFinished(int written, int skipped, int failed, bool cancelled);
 
 private:
+    // Adds a virtual copy of the photo at row; returns its row, or -1.
+    int addVirtualCopy(int row);
     using Photo = PhotoLibrary::Photo;
     // Reads the presets file, emitting exportPresetsChanged when what it holds differs.
     void readExportPresets();

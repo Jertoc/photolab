@@ -28,6 +28,8 @@ void PhotoLibrary::replaceFromCatalog(const CatalogContents &catalog) {
             photo.history = {record.edits};
         }
         photo.snapshots = record.snapshots.value_or(QList<CatalogSnapshot>{});
+        photo.copyOf = record.copyOf;
+        photo.versionName = record.versionName;
         photo.metadata = record.metadata.value_or(PhotoMetadata{});
         photo.source = record.source;
         if (record.id == catalog.selection)
@@ -39,11 +41,23 @@ void PhotoLibrary::replaceFromCatalog(const CatalogContents &catalog) {
     replace(std::move(photos), selected);
 }
 
+void PhotoLibrary::removeAt(int row) {
+    if (!contains(row))
+        return;
+    ++m_generation;
+    m_photos.removeAt(row);
+    if (m_selected == row)
+        m_selected = -1;
+    else if (m_selected > row)
+        --m_selected;
+    rebuildModel();
+}
+
 void PhotoLibrary::append(QList<Photo> photos) {
     QList<PhotoListModel::Entry> entries;
     QList<QStringList> keywords;
     for (const auto &photo : std::as_const(photos)) {
-        entries.append({photo.key(), photo.path});
+        entries.append({photo.key(), photo.path, photo.versionName});
         keywords.append(photo.metadata.keywords);
     }
     m_photos.append(std::move(photos));
@@ -55,7 +69,7 @@ void PhotoLibrary::rebuildModel() {
     QList<Culling> culling;
     QList<QStringList> keywords;
     for (const auto &photo : std::as_const(m_photos)) {
-        entries.append({photo.key(), photo.path});
+        entries.append({photo.key(), photo.path, photo.versionName});
         culling.append(photo.culling);
         keywords.append(photo.metadata.keywords);
     }
