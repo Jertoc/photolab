@@ -2,8 +2,8 @@ import QtQuick
 
 // The crop box over the uncropped photo (issue #17). The selection is fractions of the photo after
 // rotation. Drag a corner or an edge to resize, inside to move, and elsewhere to draw a new box; a
-// box covering the whole photo has nothing to move, so a drag inside it draws too. A locked aspect,
-// width to height, holds through every gesture.
+// box covering the whole photo has nothing to move, so a drag inside it, away from its handles,
+// draws. A locked aspect, width to height, holds through every gesture.
 Item {
     id: overlay
     property rect selection: Qt.rect(0, 0, 1, 1)
@@ -29,22 +29,25 @@ Item {
         overlay.selection = Qt.rect(left / width, top / height, w / width, h / height)
     }
 
-    // The largest box of the locked aspect inside the selection, centered on it.
-    function fitAspect() {
-        if (!locked)
+    // Whether the box has the locked aspect, within rounding.
+    function hasAspect() {
+        const box = pixels(selection)
+        return !locked || (box.height > 0 && Math.abs(box.width / box.height / ratio - 1) < 0.01)
+    }
+    // The box at the locked aspect with the same area and center, shrunk to fit the photo. Keeping
+    // the area, not fitting inside, lets ratios be tried in turn without the box dwindling.
+    function lockBox() {
+        if (!locked || width <= 0 || height <= 0)
             return
         const box = pixels(selection)
-        let w = box.width, h = box.height
-        if (w <= 0 || h <= 0) {
-            w = width
-            h = height
-        }
-        if (w / h > ratio)
-            w = h * ratio
-        else
-            h = w / ratio
-        const cx = box.x + box.width / 2, cy = box.y + box.height / 2
-        setPixels(cx - w / 2, cy - h / 2, w, h)
+        const area = Math.max(1, box.width * box.height)
+        let w = Math.sqrt(area * ratio), h = w / ratio
+        const scale = Math.min(1, width / w, height / h)
+        w *= scale
+        h *= scale
+        const left = Math.max(0, Math.min(width - w, box.x + box.width / 2 - w / 2))
+        const top = Math.max(0, Math.min(height - h, box.y + box.height / 2 - h / 2))
+        setPixels(left, top, w, h)
     }
 
     // The box turned a quarter: its width becomes its height, kept centered and inside the photo.
@@ -191,8 +194,7 @@ Item {
             previous = overlay.selection
             startBox = overlay.pixels(overlay.selection)
             start = Qt.point(clampX(mouse.x), clampY(mouse.y))
-            const edges = whole() ? { left: false, right: false, top: false, bottom: false }
-                                  : edgesAt(mouse.x, mouse.y)
+            const edges = edgesAt(mouse.x, mouse.y)
             // A box too small to tell its edges apart: the nearer ones win.
             if (edges.left && edges.right) {
                 edges.left = mouse.x < startBox.x + startBox.width / 2

@@ -55,6 +55,25 @@ Rectangle {
         customHeight.value = h
         view.aspectChoice = view.customAspect
     }
+    // A lock the stored box doesn't have (a crop made before it, or a photo of another aspect)
+    // reshapes the box, so Enter applies what's shown.
+    function fitLoadedAspect() {
+        if (!cropOverlay.hasAspect())
+            cropOverlay.lockBox()
+    }
+    // A typed Custom term the field hasn't taken yet, as when Enter applies the crop.
+    function commitCropTools() {
+        let changed = false
+        for (const box of [customWidth, customHeight]) {
+            const typed = box.valueFromText(box.contentItem.text, box.locale)
+            if (!isNaN(typed) && typed >= box.from && typed <= box.to && typed !== box.value) {
+                box.value = typed
+                changed = true
+            }
+        }
+        if (changed && view.aspectChoice === view.customAspect)
+            view.chooseAspect(view.customAspect)
+    }
     // Lock the box to a choice: a fixed ratio in the box's own orientation, Original in the
     // photo's, Custom as typed.
     function chooseAspect(index) {
@@ -81,7 +100,7 @@ Rectangle {
         }
         cropOverlay.aspectWidth = w
         cropOverlay.aspectHeight = h
-        cropOverlay.fitAspect()
+        cropOverlay.lockBox()
     }
     function swapCropAspect() {
         if (!cropOverlay.locked)
@@ -89,12 +108,21 @@ Rectangle {
         const w = cropOverlay.aspectWidth
         cropOverlay.aspectWidth = cropOverlay.aspectHeight
         cropOverlay.aspectHeight = w
-        if (view.aspectChoice === view.customAspect) {
+        // Original turned is no longer the photo's aspect, unless the photo is square.
+        const photo = backend.uncroppedSize
+        if (view.aspectChoice === view.customAspect
+            || (view.aspectChoice === 1 && !sameRatio(cropOverlay.aspectWidth, cropOverlay.aspectHeight,
+                                                      photo.width, photo.height))) {
             customWidth.value = cropOverlay.aspectWidth
             customHeight.value = cropOverlay.aspectHeight
+            view.aspectChoice = view.customAspect
         }
         cropOverlay.swapBox()
-        cropOverlay.fitAspect()
+    }
+    // Leaving crop hides its tools: a hidden field keeping the focus would swallow the shortcuts.
+    onCroppingChanged: {
+        if (!view.cropping && (aspectBox.activeFocus || customWidth.activeFocus || customHeight.activeFocus))
+            view.forceActiveFocus()
     }
     function cycleCropGuide() { cropOverlay.guide = (cropOverlay.guide + 1) % cropOverlay.guideCount }
     function clearCrop() {
@@ -356,6 +384,7 @@ Rectangle {
                 objectName: "cropAspect"
                 model: [qsTr("Free"), qsTr("Original"), "1:1", "4:5", "5:7", "2:3", "16:9", qsTr("Custom")]
                 currentIndex: view.aspectChoice
+                implicitContentWidthPolicy: ComboBox.WidestText
                 onActivated: function(index) { view.chooseAspect(index) }
                 Accessible.name: qsTr("Aspect ratio")
             }
@@ -364,7 +393,7 @@ Rectangle {
                 objectName: "cropCustomWidth"
                 visible: view.aspectChoice === view.customAspect
                 from: 1
-                to: 999
+                to: 100000
                 value: 3
                 editable: true
                 Accessible.name: qsTr("Aspect width")
@@ -375,7 +404,7 @@ Rectangle {
                 objectName: "cropCustomHeight"
                 visible: view.aspectChoice === view.customAspect
                 from: 1
-                to: 999
+                to: 100000
                 value: 2
                 editable: true
                 Accessible.name: qsTr("Aspect height")
