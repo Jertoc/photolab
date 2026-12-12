@@ -516,15 +516,17 @@ int runCommand(QStringList args) {
     const QRect bounds(QPoint(), rotatedSize(source.size(), edits.rotation));
     if (!edits.crop.isEmpty() && !bounds.contains(edits.crop))
         return fail("Crop exceeds the photo bounds.", json);
-    // Auto tone (issue #13) judges INPUT as it will be shown, rotated and cropped, with the other
-    // settings; the tone flags given win over it.
+    // Auto tone (issue #13) judges INPUT as it will be shown, rotated and cropped, in the export's
+    // profile, with the other settings; the tone flags given keep their values, and the rest is found
+    // around them.
     if (autoToneRequested) {
         const QImage rotated = edits.rotation ? source.transformed(QTransform().rotate(edits.rotation * 90)) : source;
-        if (const auto toned = autoTone(cropPhoto(rotated, edits.crop, bounds.size()), edits)) {
-            for (const auto control : autoToneControls)
-                if (!givenControls.contains(control))
-                    edits.values[control] = toned->values[control];
-        }
+        std::vector<Adjustments::Control> fixed;
+        for (const auto control : autoToneControls)
+            if (givenControls.contains(control))
+                fixed.push_back(control);
+        if (const auto toned = autoTone(cropPhoto(rotated, edits.crop, bounds.size()), edits, fixed))
+            edits = *toned;
     }
     // A DNG is written from INPUT's RAW data, so nothing is developed for it.
     const QImage result = exporting && !dngOutput ? developPhoto(source, edits, highBitDepth) : source;

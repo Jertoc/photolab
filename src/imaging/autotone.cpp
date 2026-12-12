@@ -14,95 +14,132 @@ constexpr double targetWhite = 0.97;
 constexpr double lowPercentile = 0.005;
 constexpr double highPercentile = 0.995;
 
-// The developed luminances of the counted pixels, sorted, in 0..1.
-std::vector<double> luminances(const QImage &small, const Adjustments &edits) {
+struct Tones {
+    std::vector<double> sorted;  // The counted pixels' luminances, 0..1.
+    double clipped = 0;          // The share of counted pixels with a channel at white.
+    double at(double p) const { return sorted[std::min(sorted.size() - 1, std::size_t(p * double(sorted.size() - 1) + 0.5))]; }
+};
+
+Tones measure(const QImage &small, const Adjustments &edits) {
     const QImage developed = developBasePhoto(small, edits).convertToFormat(QImage::Format_ARGB32);
-    std::vector<double> values;
-    values.reserve(std::size_t(developed.width()) * std::size_t(developed.height()));
+    Tones tones;
+    tones.sorted.reserve(std::size_t(developed.width()) * std::size_t(developed.height()));
+    int clipped = 0;
     for (int y = 0; y < developed.height(); ++y) {
         const auto *line = reinterpret_cast<const QRgb *>(developed.constScanLine(y));
-        for (int x = 0; x < developed.width(); ++x)
-            if (qAlpha(line[x]) >= 128)
-                values.push_back((0.2126 * qRed(line[x]) + 0.7152 * qGreen(line[x]) + 0.0722 * qBlue(line[x])) / 255);
+        for (int x = 0; x < developed.width(); ++x) {
+            const QRgb p = line[x];
+            if (qAlpha(p) < 128)
+                continue;
+            tones.sorted.push_back((0.2126 * qRed(p) + 0.7152 * qGreen(p) + 0.0722 * qBlue(p)) / 255);
+            clipped += std::max({qRed(p), qGreen(p), qBlue(p)}) >= 255;
+        }
     }
-    std::sort(values.begin(), values.end());
-    return values;
+    std::sort(tones.sorted.begin(), tones.sorted.end());
+    if (!tones.sorted.empty())
+        tones.clipped = double(clipped) / double(tones.sorted.size());
+    return tones;
 }
 
-double percentile(const std::vector<double> &sorted, double p) {
-    return sorted[std::min(sorted.size() - 1, std::size_t(p * double(sorted.size() - 1) + 0.5))];
-}
-
-// The smallest value in low..high at which measure reaches target, measure rising with the value;
-// low or high when it never crosses.
-int bisect(int low, int high, double target, const std::function<double(int)> &measure) {
-    if (measure(low) >= target)
+// The smallest value in low..high whose measure reaches target, the measure rising with the value;
+// low or high when it never crosses. Always ends, in about log2(high - low) steps.
+int lowestReaching(int low, int high, double target, const std::function<double(int)> &rising) {
+    if (rising(low) >= target)
         return low;
-    if (measure(high) < target)
+    if (rising(high) < target)
         return high;
     while (high - low > 1) {
         const int middle = low + (high - low) / 2;
-        (measure(middle) >= target ? high : low) = middle;
+        (rising(middle) >= target ? high : low) = middle;
     }
     return high;
 }
+
+// The largest value in low..high whose measure stays at most limit, the measure rising.
+int highestWithin(int low, int high, double limit, const std::function<double(int)> &rising) {
+    if (rising(high) <= limit)
+        return high;
+    if (rising(low) > limit)
+        return low;
+    while (high - low > 1) {
+        const int middle = low + (high - low) / 2;
+        (rising(middle) <= limit ? low : high) = middle;
+    }
+    return low;
+}
+
+bool isFixed(const std::vector<Adjustments::Control> &fixed, Adjustments::Control control) {
+    return std::find(fixed.begin(), fixed.end(), control) != fixed.end();
+}
 } // namespace
 
-std::optional<Adjustments> autoTone(const QImage &shown, const Adjustments &edits) {
+std::optional<Adjustments> autoTone(const QImage &shown, const Adjustments &edits,
+                                    const std::vector<Adjustments::Control> &fixed) {
     if (shown.isNull())
         return std::nullopt;
     const int longEdge = std::max(shown.width(), shown.height());
     const QImage small = longEdge > 256 ? shown.scaled(QSize(256, 256), Qt::KeepAspectRatio, Qt::SmoothTransformation)
                                         : shown;
     // The analysis develops the shown photo as is: no rotation or crop again, no curves, and each
-    // tone control from 0.
+    // tone control it sets from 0 (a fixed one as given).
     Adjustments trial = edits;
     trial.rotation = 0;
     trial.crop = {};
     trial.curves = {};
     for (const auto control : autoToneControls)
-        trial.values[control] = 0;
-    if (luminances(small, trial).empty())
+        if (!isFixed(fixed, control))
+            trial.values[control] = 0;
+    const Tones original = measure(small, trial);
+    if (original.sorted.empty())
         return std::nullopt;
+    auto &v = trial.values;
 
-    // Exposure in hundredths of a stop, then to the slider's 0.05 EV steps.
-    auto &exposure = trial.values[Adjustments::Exposure];
-    const auto setExposure = [&] {
-        const int found = bisect(-300, 300, targetMedian, [&](int value) {
-            exposure = value;
-            return percentile(luminances(small, trial), 0.5);
-        });
-        exposure = int(std::lround(found / 5.0)) * 5;
-    };
-    // Exposure and the endpoints pull on each other (Whites and the lift move the midtones, exposure
-    // moves the ends), so they take turns until both hold; three rounds settle every photo tried.
-    for (int round = 0; round < 3; ++round) {
-        setExposure();
-        const auto spread = luminances(small, trial);
-        if (percentile(spread, highPercentile) - percentile(spread, lowPercentile) < 0.04)
-            break;
-        // Stretching only: Blacks deepens a black point above 3% and Whites brightens a white point
-        // below 97%, but neither lifts real blacks nor dims real whites.
-        auto &blacks = trial.values[Adjustments::Blacks];
-        blacks = bisect(-100, 0, targetBlack, [&](int value) {
-            blacks = value;
-            return percentile(luminances(small, trial), lowPercentile);
-        });
-        auto &whites = trial.values[Adjustments::Whites];
-        whites = bisect(0, 100, targetWhite, [&](int value) {
-            whites = value;
-            return percentile(luminances(small, trial), highPercentile);
-        });
-        const auto toned = luminances(small, trial);
-        const auto share = [&](auto inside) {
-            return double(std::count_if(toned.begin(), toned.end(), inside)) / double(toned.size());
+    // 1. Exposure, in hundredths of a stop, then to the slider's 0.05 EV steps. The median moves
+    // halfway from where it is to 46%, so a high-key or low-key photo keeps its key, and the photo's
+    // own range bounds it: darkening never pulls the 99.5th percentile below where it was (95% at
+    // most), and brightening never clips more than 1% more of the photo.
+    if (!isFixed(fixed, Adjustments::Exposure)) {
+        const auto with = [&](int exposure) {
+            v[Adjustments::Exposure] = exposure;
+            return measure(small, trial);
         };
-        const double bright = share([](double v) { return v > 0.9; });
-        const double dark = share([](double v) { return v < 0.12; });
-        // Only beyond what an even spread of tones holds there (10% and 12%): a photo crowded into
-        // its highlights or shadows gets them opened, an evenly toned one is left alone.
-        trial.values[Adjustments::Highlights] = -int(std::lround(std::clamp((bright - 0.10) * 300, 0.0, 60.0)));
-        trial.values[Adjustments::Shadows] = int(std::lround(std::clamp((dark - 0.12) * 250, 0.0, 50.0)));
+        const double median = original.at(0.5);
+        const double target = median + (targetMedian - median) / 2;
+        int exposure = lowestReaching(-300, 300, target, [&](int e) { return with(e).at(0.5); });
+        const double keepWhite = std::min(original.at(highPercentile), 0.95);
+        const int darkest = lowestReaching(-300, 0, keepWhite, [&](int e) { return with(e).at(highPercentile); });
+        const int brightest = highestWithin(0, 300, original.clipped + 0.01, [&](int e) { return with(e).clipped; });
+        exposure = std::clamp(exposure, std::min(darkest, 0), std::max(brightest, 0));
+        // Rounded toward 0, so the steps stay inside the bounds.
+        v[Adjustments::Exposure] = exposure / 5 * 5;
+    }
+
+    const Tones exposed = measure(small, trial);
+    if (exposed.at(highPercentile) - exposed.at(lowPercentile) >= 0.04) {
+        // 2. Stretching only: Blacks deepens a black point above 3% to about 3%, and Whites brightens
+        // a white point below 97% to about 97%, but neither lifts real blacks nor dims real whites.
+        if (!isFixed(fixed, Adjustments::Blacks))
+            v[Adjustments::Blacks] = lowestReaching(-100, 0, targetBlack, [&](int b) {
+                v[Adjustments::Blacks] = b;
+                return measure(small, trial).at(lowPercentile);
+            });
+        if (!isFixed(fixed, Adjustments::Whites))
+            v[Adjustments::Whites] = lowestReaching(0, 100, targetWhite, [&](int w) {
+                v[Adjustments::Whites] = w;
+                return measure(small, trial).at(highPercentile);
+            });
+        // 3. Highlights and Shadows, measured once in this single pass (so they can't feed back on
+        // themselves), only for tones crowded beyond an even spread's 10% above 90% and 12% below 12%.
+        const Tones toned = measure(small, trial);
+        const auto share = [&](auto inside) {
+            return double(std::count_if(toned.sorted.begin(), toned.sorted.end(), inside)) / double(toned.sorted.size());
+        };
+        if (!isFixed(fixed, Adjustments::Highlights))
+            v[Adjustments::Highlights] =
+                -int(std::lround(std::clamp((share([](double l) { return l > 0.9; }) - 0.10) * 300, 0.0, 60.0)));
+        if (!isFixed(fixed, Adjustments::Shadows))
+            v[Adjustments::Shadows] =
+                int(std::lround(std::clamp((share([](double l) { return l < 0.12; }) - 0.12) * 250, 0.0, 50.0)));
     }
 
     Adjustments result = edits;
