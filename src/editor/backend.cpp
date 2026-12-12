@@ -27,7 +27,7 @@ Backend::Backend(QObject *parent, qsizetype thumbnailCacheKiB)
                                     m_catalog.queueSave();
                                 }}),
       m_import(m_library, m_catalog), m_originals(m_library, m_catalog, m_thumbnails),
-      m_edit(m_library, m_catalog, m_originals), m_metadata(m_library, m_catalog), m_batchExport(m_library, m_catalog) {
+      m_edit(m_library, m_catalog, m_originals), m_side(m_library, m_catalog, m_originals), m_metadata(m_library, m_catalog), m_batchExport(m_library, m_catalog) {
     m_catalog.setAlbumsProvider([this] { return m_collections.albumList(); });
     // No restore or backup while a slider is held or a sidecar write is still to be recorded.
     m_catalog.setTransferGate([this] { return m_edit.activeControl() < 0 && !m_metadata.writing(); });
@@ -74,6 +74,8 @@ Backend::Backend(QObject *parent, qsizetype thumbnailCacheKiB)
         m_collections.refreshStacks();
     });
     connect(&m_edit, &EditSession::changed, this, &Backend::changed);
+    connect(&m_edit, &EditSession::changed, &m_side, &SideView::update);
+    connect(&m_side, &SideView::changed, this, &Backend::sideChanged);
     m_batchQueue = new BatchQueueModel(m_batchExport, this);
     connect(&m_batchExport, &BatchExport::progressChanged, this, &Backend::batchExportChanged);
     connect(&m_batchExport, &BatchExport::jobsReset, this, &Backend::batchExportChanged);
@@ -102,6 +104,7 @@ void Backend::applyCatalog(const CatalogContents &catalog) {
     m_thumbnails.clear();
     m_originals.reset();
     m_edit.forgetSelection();
+    m_side.reset();
     m_collections.replaceAlbums(catalog.albums);
     m_catalog.clearAlbumsDirty();
     // A new generation: in-flight workers retain their slots until completion but their old results are discarded.
@@ -797,8 +800,51 @@ QVariantList Backend::historySteps() const {
 QVariantList Backend::snapshots() const {
     QVariantList list;
     for (const auto &snapshot : m_edit.snapshots())
-        list.append(QVariantMap{{"name", snapshot.name}, {"createdAt", snapshot.createdAt}});
+        list.append(QVariantMap{{"name", snapshot.name}, {"createdAt", snapshot.createdAt}, {"id", snapshot.id}});
     return list;
+}
+
+QVariantList Backend::versions() const {
+    QVariantList list;
+    if (m_library.selected() < 0)
+        return list;
+    const auto &open = m_library.selectedPhoto();
+    if (open.id.isEmpty())
+        return list;
+    for (const auto &photo : m_library.photos())
+        if (photo.path == open.path && photo.id != open.id && !photo.id.isEmpty())
+            list.append(QVariantMap{{"key", photo.key()}, {"name", photo.versionName}});
+    return list;
+}
+
+bool Backend::setSideView(int view) {
+    return m_side.setView(view);
+}
+
+bool Backend::toggleSideView(int view) {
+    return m_side.setView(m_side.view() == view ? SideView::None : view);
+}
+
+bool Backend::setBefore(int kind, const QVariant &value) {
+    if (kind == SideView::Snapshot) {
+        const auto snapshots = m_edit.snapshots();
+        const int index = value.toInt();
+        if (index < 0 || index >= snapshots.size())
+            return false;
+        return m_side.setBefore(kind, snapshots[index].id);
+    }
+    return m_side.setBefore(kind, value.toString());
+}
+
+bool Backend::setReference(const QString &key) {
+    return m_side.setReference(key);
+}
+
+bool Backend::pinReference() {
+    if (m_library.selected() < 0)
+        return false;
+    const QString key = m_library.selectedPhoto().key();
+    return m_side.setReference(m_side.referenceKey() == key ? QString() : key);
 }
 
 bool Backend::isVirtualCopy() const {
