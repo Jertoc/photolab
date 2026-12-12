@@ -540,6 +540,13 @@ private slots:
         QVERIFY(out.xmp.contains("photolab:contrast=\"20\""));
         // Curves too, and only those that bend.
         QVERIFY(out.xmp.contains("photolab:curveBlue=\"0:0,128:150,255:255\""));
+        // Auto tone's values are recorded too, the given ones as given.
+        const QString toned = dir.filePath("toned.dng");
+        QCOMPARE(run(input, toned, {"--auto-tone", "--shadows", "7"}).first, 0);
+        const DngRead tonedOut = readDng(toned);
+        QVERIFY(tonedOut.ok && tonedOut.xmp.contains("photolab:shadows=\"7\""));
+        QVERIFY(!tonedOut.xmp.contains("photolab:exposure=\"0\"") || !tonedOut.xmp.contains("photolab:whites=\"0\"") ||
+                !tonedOut.xmp.contains("photolab:blacks=\"0\""));
         QVERIFY(!out.xmp.contains("photolab:curveRgb"));
         // The metadata flags apply as for every format; the DNG keeps its orientation and data.
         const QString located = dir.filePath("located.dng");

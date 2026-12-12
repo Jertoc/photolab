@@ -1101,14 +1101,19 @@ private slots:
         backend.finishAdjustment();
         QTRY_VERIFY(!window->property("neutralTooDark").toBool());
 
-        // Auto tone (issue #13): the button sets the tone as one step. Qt::gray is brighter than the
-        // 46% target, so exposure goes down.
+        // Auto tone (issue #13): the button sets the tone as one step. The photo is flat mid gray,
+        // which Auto tone leaves as it is (darkening would pull its white point down), so a darkened
+        // exposure comes back to 0.
         auto *autoToneButton = item(window->contentItem(), "autoTone");
         QVERIFY(autoToneButton && autoToneButton->isEnabled());
         while (backend.canUndo())
             backend.undo();
+        backend.adjust(Adjustments::Exposure, -150);
+        backend.finishAdjustment();
         QVERIFY(QMetaObject::invokeMethod(autoToneButton, "clicked"));
-        QTRY_VERIFY(backend.values()[Adjustments::Exposure].toInt() < 0);
+        QTRY_COMPARE(backend.values()[Adjustments::Exposure].toInt(), 0);
+        backend.undo();
+        QCOMPARE(backend.values()[Adjustments::Exposure].toInt(), -150);
         backend.undo();
         QVERIFY(!backend.canUndo());
 

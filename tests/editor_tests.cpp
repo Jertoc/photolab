@@ -1351,6 +1351,12 @@ private slots:
         QVERIFY(backend.autoTone());
         QVERIFY(value(Adjustments::Exposure) != 120);
         QCOMPARE(value(Adjustments::Saturation), 25);
+        // The drag ended: moving Exposure again is a new step, not part of the old drag or Auto tone.
+        const int toned = value(Adjustments::Exposure);
+        backend.adjust(Adjustments::Exposure, toned + 10);
+        backend.finishAdjustment();
+        backend.undo();
+        QCOMPARE(value(Adjustments::Exposure), toned);
         backend.undo();
         QCOMPARE(value(Adjustments::Exposure), 120);
         backend.undo();

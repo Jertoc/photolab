@@ -168,6 +168,8 @@ Rectangle {
                 ActionButton {
                     objectName: "autoTone"
                     Layout.fillWidth: true
+                    // Equal halves, whatever the labels' lengths.
+                    Layout.preferredWidth: 1
                     Layout.preferredHeight: 38
                     horizontalPadding: 3
                     text: qsTr("Auto tone")
@@ -181,6 +183,7 @@ Rectangle {
                 ActionButton {
                     objectName: "pickNeutral"
                     Layout.fillWidth: true
+                    Layout.preferredWidth: 1
                     Layout.preferredHeight: 38
                     horizontalPadding: 3
                     text: qsTr("Pick neutral")
