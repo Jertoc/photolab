@@ -2444,12 +2444,14 @@ private slots:
         QCOMPARE(root["type"].toString(), QString("photolab-edit-preset"));
         QCOMPARE(root["version"].toInt(), 1);
         const QStringList notPresets{"[]", R"({"type":"something","version":1,"preset":{}})",
-                                     QString(R"({"type":"photolab-edit-preset","version":2,"preset":%1})").arg(good),
-                                     QString(R"({"type":"photolab-edit-preset","version":1,"preset":%1})").arg(good) + QString(1024 * 1024, ' ')};
+                                     QString(R"({"type":"photolab-edit-preset","version":2,"preset":%1})").arg(good)};
         for (const QString &contents : notPresets) {
             QVERIFY(write(file, contents.toUtf8()));
             QCOMPARE(readEditPresetFile(file).error, QString("notPreset"));
         }
+        QVERIFY(write(file, (QString(R"({"type":"photolab-edit-preset","version":1,"preset":%1})").arg(good) +
+                             QString(1024 * 1024, ' ')).toUtf8()));
+        QCOMPARE(readEditPresetFile(file).error, QString("tooLarge"));
         QVERIFY(write(file, QString(R"({"type":"photolab-edit-preset","version":1,"preset":%1})")
                                 .arg(presetJson("Bad", R"(["tone"])", R"({"width":10,"height":10})", R"({"grain":5})")).toUtf8()));
         QCOMPARE(readEditPresetFile(file).error, QString("invalid"));
@@ -2461,6 +2463,12 @@ private slots:
         Backend backend;
         QVERIFY(!backend.editPresetsReadable());
         QCOMPARE(backend.deleteEditPreset("Good"), QString("unreadable"));
+        // Nor is a preset exported from it reported as a bad destination.
+        QSignalSpy finished(&backend, &Backend::editPresetFileFinished);
+        CatalogTestPicker picker;
+        backend.setPicker(&picker);
+        emit picker.editPresetDestinationSelected(QUrl::fromLocalFile(dir.filePath("out.json")));
+        QCOMPARE(finished.last()[0].toString(), QString("unreadable"));
         QFile kept(path);
         QVERIFY(kept.open(QIODevice::ReadOnly));
         QCOMPARE(kept.readAll(), damaged);

@@ -195,6 +195,10 @@ QString writeEditPresetFile(const QString &path, const EditPreset &preset) {
 
 EditPresetFile readEditPresetFile(const QString &path) {
     EditPresetFile result;
+    if (QFileInfo(path).size() > maximumFileBytes) {
+        result.error = QStringLiteral("tooLarge");
+        return result;
+    }
     const auto root = readObject(path);
     const int version = root ? root->value("version").toInt(-1) : -1;
     if (!root || root->value("type").toString() != QLatin1String(fileType) || version < 1 || version > fileVersion) {

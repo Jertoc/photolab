@@ -510,7 +510,7 @@ ApplicationWindow {
 
     PresetsDialog {
         id: presetsDialog
-        onApplied: function(changed) {
+        onPresetApplied: function(changed) {
             win.pasteMessage = changed > 0 ? qsTr("Preset applied to photos (%1).").arg(changed)
                                            : qsTr("Nothing to change: the photos already have these settings.")
         }

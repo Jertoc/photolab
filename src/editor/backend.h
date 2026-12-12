@@ -355,7 +355,8 @@ signals:
     void exportPresetsChanged();
     void editPresetsChanged();
     // An edit preset file was written or read: result is "exported", "exportFailed", "imported",
-    // "notPreset", "invalid", "exists", "unreadable" (the presets file), or "failed" (saving it).
+    // "notPreset", "tooLarge", "invalid", "exists", "unreadable" (the presets file), or "failed"
+    // (saving it).
     void editPresetFileFinished(const QString &result, const QString &name);
     void photoCullingChanged(int row);
     void albumsChanged();

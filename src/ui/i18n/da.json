@@ -465,5 +465,7 @@
   "The edit presets couldn't be saved.": "Redigeringsforudindstillingerne kunne ikke gemmes.",
   "The edit presets file can't be read, so it was left unchanged.": "Filen med redigeringsforudindstillinger kan ikke læses, så den blev ikke ændret.",
   "The edit presets file can't be read. Fix or remove it to save presets.": "Filen med redigeringsforudindstillinger kan ikke læses. Ret eller fjern den for at gemme forudindstillinger.",
-  "The preset couldn't be exported. Choose a writable file.": "Forudindstillingen kunne ikke eksporteres. Vælg en fil, der kan skrives til."
+  "The preset couldn't be exported. Choose a writable file.": "Forudindstillingen kunne ikke eksporteres. Vælg en fil, der kan skrives til.",
+  "That file is too large to be an edit preset.": "Filen er for stor til at være en redigeringsforudindstilling.",
+  "Photo Lab is working on the catalog. Apply the preset when it finishes.": "Photo Lab arbejder på kataloget. Anvend forudindstillingen, når det er færdigt."
 }
