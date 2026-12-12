@@ -48,7 +48,7 @@ bool isValidKeyword(const QString &keyword) {
 }
 
 namespace {
-constexpr int schemaVersion = 7;
+constexpr int schemaVersion = 8;
 constexpr int applicationId = 0x50484c42;  // PHLB
 
 enum class OpenMode { Create, Existing, ReadOnly };
@@ -606,6 +606,131 @@ QString readMetadata(QSqlDatabase &database, QList<CatalogPhoto> &photos) {
     return {};
 }
 
+bool validHistory(const CatalogPhoto &photo) {
+    if (!photo.history)
+        return true;
+    const auto &history = *photo.history;
+    return !history.steps.isEmpty() && history.steps.size() <= CatalogHistory::maximumSteps && history.step >= 0 &&
+           history.step < history.steps.size() && history.steps[history.step] == photo.edits;
+}
+
+bool validSnapshots(const CatalogPhoto &photo) {
+    if (!photo.snapshots)
+        return true;
+    QSet<QString> ids;
+    for (const auto &snapshot : *photo.snapshots) {
+        if (snapshot.id.isEmpty() || ids.contains(snapshot.id) || !isValidSnapshotName(snapshot.name) ||
+            snapshot.createdAt.isEmpty())
+            return false;
+        ids.insert(snapshot.id);
+    }
+    return true;
+}
+
+// Replaces the stored history and snapshots of each photo that carries them.
+QString writeHistory(QSqlDatabase &database, const QList<CatalogPhoto> &photos) {
+    QSqlQuery query(database);
+    for (const auto &photo : photos) {
+        if (photo.history) {
+            const auto &history = *photo.history;
+            query.prepare("DELETE FROM photo_history WHERE photo_id = ?");
+            query.addBindValue(photo.id);
+            if (!query.exec())
+                return query.lastError().text();
+            query.prepare("INSERT INTO photo_history(photo_id, position, recipe) VALUES (?, ?, ?)");
+            for (int i = 0; i < history.steps.size(); ++i) {
+                query.bindValue(0, photo.id);
+                query.bindValue(1, i);
+                query.bindValue(2, encodeRecipe(history.steps[i], photo.pngExifOrientation));
+                if (!query.exec())
+                    return query.lastError().text();
+            }
+            query.prepare("UPDATE photos SET history_step = ? WHERE id = ?");
+            query.addBindValue(history.step);
+            query.addBindValue(photo.id);
+            if (!query.exec())
+                return query.lastError().text();
+        }
+        if (photo.snapshots) {
+            query.prepare("DELETE FROM snapshots WHERE photo_id = ?");
+            query.addBindValue(photo.id);
+            if (!query.exec())
+                return query.lastError().text();
+            query.prepare("INSERT INTO snapshots(id, photo_id, name, recipe, created_at, position) VALUES (?, ?, ?, ?, ?, ?)");
+            for (int i = 0; i < photo.snapshots->size(); ++i) {
+                const auto &snapshot = (*photo.snapshots)[i];
+                query.bindValue(0, snapshot.id);
+                query.bindValue(1, photo.id);
+                query.bindValue(2, snapshot.name.trimmed());
+                query.bindValue(3, encodeRecipe(snapshot.edits, photo.pngExifOrientation));
+                query.bindValue(4, snapshot.createdAt);
+                query.bindValue(5, i);
+                if (!query.exec())
+                    return query.lastError().text();
+            }
+        }
+    }
+    return {};
+}
+
+// Reads the stored history and snapshots of photos. A history that is incomplete, too long, or
+// disagrees with the photo's edits is ignored, so the current edits are never lost; a snapshot that
+// can't be read makes the catalog invalid, like any other record.
+QString readHistory(QSqlDatabase &database, QList<CatalogPhoto> &photos, const QHash<QString, int> &steps) {
+    QHash<QString, int> rows;
+    for (int i = 0; i < photos.size(); ++i)
+        rows.insert(photos[i].id, i);
+    QSqlQuery query(database);
+    if (!query.exec("SELECT photo_id, position, recipe FROM photo_history ORDER BY photo_id, position"))
+        return query.lastError().text();
+    QHash<QString, QList<Adjustments>> histories;
+    QSet<QString> broken;
+    while (query.next()) {
+        const QString id = query.value(0).toString();
+        const int row = rows.value(id, -1);
+        if (row < 0 || broken.contains(id))
+            continue;
+        auto &steps = histories[id];
+        Adjustments edits;
+        bool orientation = false;
+        if (query.value(1).toInt() != steps.size() ||
+            !decodeRecipe(query.value(2).toString(), photos[row].size, edits, orientation)) {
+            broken.insert(id);
+            continue;
+        }
+        steps.append(edits);
+    }
+    if (query.lastError().isValid())
+        return query.lastError().text();
+    for (auto it = histories.cbegin(); it != histories.cend(); ++it) {
+        auto &photo = photos[rows.value(it.key())];
+        const CatalogHistory history{it.value(), steps.value(it.key(), 0)};
+        photo.history = history;
+        if (broken.contains(it.key()) || !validHistory(photo))
+            photo.history.reset();
+    }
+    for (auto &photo : photos)
+        photo.snapshots = QList<CatalogSnapshot>{};
+    if (!query.exec("SELECT photo_id, id, name, recipe, created_at FROM snapshots ORDER BY photo_id, position"))
+        return query.lastError().text();
+    while (query.next()) {
+        const int row = rows.value(query.value(0).toString(), -1);
+        if (row < 0)
+            return QStringLiteral("The catalog contains an invalid snapshot.");
+        CatalogSnapshot snapshot{query.value(1).toString(), query.value(2).toString(), {}, query.value(4).toString()};
+        bool orientation = false;
+        if (!decodeRecipe(query.value(3).toString(), photos[row].size, snapshot.edits, orientation))
+            return QStringLiteral("The catalog contains an invalid snapshot.");
+        photos[row].snapshots->append(snapshot);
+    }
+    if (query.lastError().isValid())
+        return query.lastError().text();
+    for (const auto &photo : photos)
+        if (!validSnapshots(photo))
+            return QStringLiteral("The catalog contains an invalid snapshot.");
+    return {};
+}
+
 QString migrate(QSqlDatabase &database) {
     QSqlQuery query(database);
     if (!query.exec("PRAGMA user_version") || !query.next())
@@ -694,6 +819,19 @@ QString migrate(QSqlDatabase &database) {
                         "exposure_s REAL, iso INTEGER, gps_lat REAL, gps_lon REAL)")
           && query.exec("PRAGMA user_version = 7");
     }
+    if (ok && version < 8) {
+        // Undo history and named snapshots (issue #16). photos.recipe stays the current edits, the
+        // history's step at history_step; a photo without history rows has just its recipe.
+        ok = query.exec("ALTER TABLE photos ADD COLUMN history_step INTEGER NOT NULL DEFAULT 0 CHECK(history_step >= 0)")
+          && query.exec("CREATE TABLE photo_history (photo_id TEXT NOT NULL REFERENCES photos(id) ON DELETE CASCADE, "
+                        "position INTEGER NOT NULL CHECK(position >= 0), recipe TEXT NOT NULL, "
+                        "PRIMARY KEY (photo_id, position))")
+          && query.exec("CREATE TABLE snapshots (id TEXT PRIMARY KEY NOT NULL, "
+                        "photo_id TEXT NOT NULL REFERENCES photos(id) ON DELETE CASCADE, "
+                        "name TEXT NOT NULL CHECK(length(trim(name)) > 0), recipe TEXT NOT NULL, "
+                        "created_at TEXT NOT NULL, position INTEGER NOT NULL, UNIQUE (photo_id, position))")
+          && query.exec("PRAGMA user_version = 8");
+    }
     if (ok && database.commit())
         return {};
     const QString error = ok ? database.lastError().text() : query.lastError().text();
@@ -744,7 +882,9 @@ CatalogContents loadCatalog(const QString &path) {
         return result;
 
     QSqlQuery query(connection.database);
-    if (!query.exec("SELECT id, path, width, height, recipe, folder, rating, flag, color_label FROM photos ORDER BY import_order")) {
+    QHash<QString, int> historySteps;
+    if (!query.exec("SELECT id, path, width, height, recipe, folder, rating, flag, color_label, history_step "
+                    "FROM photos ORDER BY import_order")) {
         result.error = query.lastError().text();
         return result;
     }
@@ -758,6 +898,7 @@ CatalogContents loadCatalog(const QString &path) {
             result.error = QStringLiteral("The catalog contains an invalid photo record.");
             return result;
         }
+        historySteps.insert(photo.id, query.value(9).toInt());
         result.photos.append(std::move(photo));
     }
     if (query.lastError().isValid() || !query.exec("SELECT selection FROM catalog_state WHERE singleton = 1")) {
@@ -767,6 +908,9 @@ CatalogContents loadCatalog(const QString &path) {
     if (query.next())
         result.selection = query.value(0).toString();
     result.error = readMetadata(connection.database, result.photos);
+    if (!result.error.isEmpty())
+        return result;
+    result.error = readHistory(connection.database, result.photos, historySteps);
     if (!result.error.isEmpty())
         return result;
     if (!query.exec("PRAGMA foreign_key_check(album_members)")) {
@@ -842,6 +986,9 @@ QString saveCatalog(const QString &path, const QList<CatalogPhoto> &photos, cons
                     const std::optional<QList<CatalogAlbum>> &albums) {
     if (!std::all_of(photos.cbegin(), photos.cend(), validMetadata))
         return invalidMetadataError();
+    if (!std::all_of(photos.cbegin(), photos.cend(), validHistory) ||
+        !std::all_of(photos.cbegin(), photos.cend(), validSnapshots))
+        return QStringLiteral("A photo's history or snapshots are invalid.");
     Connection connection(path, OpenMode::Existing);
     if (!connection.error.isEmpty())
         return connection.error;
@@ -878,6 +1025,10 @@ QString saveCatalog(const QString &path, const QList<CatalogPhoto> &photos, cons
         database.rollback();
         return error;
     }
+    if (const QString error = writeHistory(database, photos); !error.isEmpty()) {
+        database.rollback();
+        return error;
+    }
 
     if (albums && !validAlbums(*albums)) {
         database.rollback();
@@ -898,6 +1049,12 @@ QString saveCatalog(const QString &path, const QList<CatalogPhoto> &photos, cons
     const QString error = query.lastError().isValid() ? query.lastError().text() : database.lastError().text();
     database.rollback();
     return error;
+}
+
+bool isValidSnapshotName(const QString &name) {
+    const QString trimmed = name.trimmed();
+    return !trimmed.isEmpty() && trimmed.size() <= CatalogSnapshot::maximumNameLength &&
+           std::none_of(trimmed.cbegin(), trimmed.cend(), [](QChar c) { return c.category() == QChar::Other_Control; });
 }
 
 bool isValidCaptureOverride(const QString &text) {

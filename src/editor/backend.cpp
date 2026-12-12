@@ -20,7 +20,7 @@ Backend::Backend(QObject *parent, qsizetype thumbnailCacheKiB)
                                     m_catalog.queueSave();
                                 },
                                 [this](int row) {
-                                    m_catalog.enqueuePhoto(m_library.photo(row));
+                                    m_catalog.enqueuePhoto(m_library.photo(row), {false, false, false, false});
                                     m_catalog.queueSave();
                                 }}),
       m_import(m_library, m_catalog), m_originals(m_library, m_catalog, m_thumbnails),
@@ -775,6 +775,47 @@ void Backend::importEditPresetFrom(const QUrl &url) {
 QVariantMap Backend::undoPaste() {
     const auto [reverted, skipped] = m_edit.undoPaste();
     return {{"reverted", reverted}, {"skipped", skipped}};
+}
+
+QVariantList Backend::historySteps() const {
+    QHash<QString, QString> labels;
+    for (const auto &group : editfields::groups())
+        labels.insert(group.key, group.label);
+    QVariantList steps;
+    for (const auto &changed : m_edit.historyChanges()) {
+        QStringList names;
+        for (const auto &key : changed)
+            names.append(labels.value(key));
+        steps.append(QVariantMap{{"groups", names}});
+    }
+    return steps;
+}
+
+QVariantList Backend::snapshots() const {
+    QVariantList list;
+    for (const auto &snapshot : m_edit.snapshots())
+        list.append(QVariantMap{{"name", snapshot.name}, {"createdAt", snapshot.createdAt}});
+    return list;
+}
+
+bool Backend::goToHistoryStep(int step) {
+    return m_edit.goToStep(step);
+}
+
+QString Backend::saveSnapshot(const QString &name) {
+    return m_edit.saveSnapshot(name);
+}
+
+QString Backend::renameSnapshot(int index, const QString &name) {
+    return m_edit.renameSnapshot(index, name);
+}
+
+bool Backend::restoreSnapshot(int index) {
+    return m_edit.restoreSnapshot(index);
+}
+
+bool Backend::deleteSnapshot(int index) {
+    return m_edit.deleteSnapshot(index);
 }
 
 void Backend::undo() {

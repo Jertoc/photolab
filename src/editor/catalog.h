@@ -67,6 +67,32 @@ struct SourceMetadataRecord {
     bool operator!=(const SourceMetadataRecord &other) const { return !(*this == other); }
 };
 
+// A photo's undo history (issue #16): its steps, oldest first, and the current one, whose edits are
+// the photo's. At most maximumSteps are kept.
+struct CatalogHistory {
+    static constexpr int maximumSteps = 100;
+    QList<Adjustments> steps;
+    int step = 0;
+    bool operator==(const CatalogHistory &other) const { return steps == other.steps && step == other.step; }
+};
+
+// Whether a snapshot can have this name once trimmed: not blank, at most
+// CatalogSnapshot::maximumNameLength characters, without control characters.
+bool isValidSnapshotName(const QString &name);
+
+// A named, saved state of a photo's edits (issue #16).
+struct CatalogSnapshot {
+    static constexpr int maximumNameLength = 64;
+    QString id;
+    QString name;
+    Adjustments edits;
+    // ISO 8601 UTC, as written.
+    QString createdAt;
+    bool operator==(const CatalogSnapshot &other) const {
+        return id == other.id && name == other.name && edits == other.edits && createdAt == other.createdAt;
+    }
+};
+
 struct CatalogPhoto {
     QString id;
     QString path;
@@ -82,6 +108,12 @@ struct CatalogPhoto {
     // Whether its original decodes with a PNG's eXIf orientation applied (see readPhoto). Set for
     // photos imported since Photo Lab applies it; stored in the recipe.
     bool pngExifOrientation = false;
+    // On save, nullopt leaves the stored history or snapshots untouched and a value replaces them; the
+    // history's current step must be the photo's edits. On load, history is set when the stored steps
+    // are whole and agree with the edits (otherwise the edits alone are the history), and snapshots
+    // always, in order.
+    std::optional<CatalogHistory> history = std::nullopt;
+    std::optional<QList<CatalogSnapshot>> snapshots = std::nullopt;
 };
 
 inline const QString QuickCollectionId = QStringLiteral("quick-collection");
