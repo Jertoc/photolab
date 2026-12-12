@@ -304,6 +304,39 @@ Issue #14's second slice ([plan](https://github.com/Jertoc/photolab/issues/14#is
   - **CLI:** the flags and seven malformed samples.
   - **UI:** the refused message, sampling by clicking, the chip, a keyboard edit, picking ending on a tab change, remove, and the black-and-white checkbox with its sliders.
 
+## Color grading
+
+Issue #14's third slice ([plan](https://github.com/Jertoc/photolab/issues/14#issuecomment-7653031259)) adds eleven Color-group rows: Hue (0–359), Saturation (0–100), and Luminance (−100 to 100) for shadows, midtones, and highlights (`shadowHue` … `highlightLuminance`, flags `--shadow-hue` …), then `gradingBlending` and `gradingBalance` (−100 to 100). `Adjustments::gradingControl(zone, property)` finds one. Missing keys read as 0, so there's no grade and no schema change.
+
+- **Where.** Last in the pixel loop, on the finished color: after black and white, Saturation, Vibrance, the Shadows/Highlights lift, and Warmth, so it split-tones a black and white photo. With every Saturation and Luminance at 0 (a hue alone does nothing), a pixel takes the old arithmetic, byte for byte.
+- **Zones.** By the pixel's luma t, clamped to 0..1, with pivot p = 0.5 − 0.3 × Balance and half-width h = 0.125 × 2^Blending (0.0625 to 0.25):
+  - shadows fade out by smoothstep across p − 0.25 ± h;
+  - highlights fade in across p + 0.25 ± h;
+  - midtones take the rest.
+
+  The fades never cross p, so the three weights always sum to 1. Positive Balance gives the highlights more of the range, and positive Blending widens the fades into the midtones.
+- **Tint and lift.**
+  - **Tint:** each zone adds weight × Saturation × 0.25 × (its hue at full saturation minus that color's luma). This push toward the hue has no luma, so it keeps brightness unless a channel clips. Near black or white a strong tint can clip a channel and change the brightness a little. Fitting the tint into range instead was tried and dropped: it jumps as a channel crosses white, and the preview (scaled before developing) and the export landed on opposite sides of the jump, up to 27 levels apart.
+  - **Lift:** each zone adds weight × Luminance × 0.2 to every channel.
+- **Editor.** The Color tab's Color grading section has Shadows, Midtones, and Highlights buttons, which choose which zone's Hue (with a swatch of its tint), Saturation, and Luminance show. Blending and Balance are always shown. Accessible names are the table's labels, such as "Highlights saturation". `mixerInput` zeroes grading too, so sampling a color isn't affected by a grade.
+- **Tests.**
+  - **Acceptance (editor):**
+    - a smooth color field is graded in all three zones with Blending and Balance, then Exposure changes;
+    - the preview agrees with the export within 3 levels per channel and 1 on average;
+    - reopened, the grade and exposure come back, the preview is identical, and the export is identical to the first;
+    - Exposure changed again still agrees.
+  - **Imaging:**
+    - a hue without saturation does nothing;
+    - each zone tints its tones, leaves the far end within a level, and keeps brightness where nothing clips;
+    - Luminance lifts and lowers;
+    - the same grade in every zone grades every tone alike;
+    - Balance and Blending move and widen the zones;
+    - a black and white photo is split-toned;
+    - 16 bits match 8.
+  - **Catalog:** a round trip, and an out-of-range hue refused.
+  - **CLI:** the flags and their ranges.
+  - **UI:** the zone buttons, labels, accessible names, and a keyboard edit undone.
+
 ## How an edit reaches the screen and export
 
 1. A slider in `src/ui/AdjustmentPanel.qml` calls the editor. The editor records the adjustment in that photo’s history.

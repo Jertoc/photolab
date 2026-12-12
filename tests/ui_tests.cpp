@@ -1036,9 +1036,10 @@ private slots:
         // The color mixer (issue #14): the Color tab shows one property for the eight ranges, Hue first;
         // a button switches the property, and a slider edits its control with undo.
         tabs->setProperty("currentIndex", 1);
+        // The mixer's sliders shown (grading's show on the same tab).
         const auto visibleSliders = [&] {
             QList<int> controls;
-            for (int control = 0; control < Adjustments::Count; ++control) {
+            for (int control = Adjustments::RedHue; control <= Adjustments::MagentaLuminance; ++control) {
                 auto *slider = item(window->contentItem(), QString("adjustmentSlider%1").arg(control));
                 if (slider && slider->isVisible())
                     controls << control;
@@ -1136,6 +1137,30 @@ private slots:
         while (backend.canUndo())
             backend.undo();
         QTRY_VERIFY(!monochrome->property("checked").toBool());
+
+        // Color grading (issue #14): zone buttons choose which Hue, Saturation, and Luminance show;
+        // Blending and Balance always do.
+        const auto shownSlider = [&](Adjustments::Control control) {
+            auto *slider = item(window->contentItem(), QString("adjustmentSlider%1").arg(control));
+            return slider && slider->isVisible() ? slider : nullptr;
+        };
+        QTRY_VERIFY(shownSlider(Adjustments::ShadowHue) && shownSlider(Adjustments::ShadowLuminance));
+        QVERIFY(shownSlider(Adjustments::GradingBlending) && shownSlider(Adjustments::GradingBalance));
+        QVERIFY(!shownSlider(Adjustments::HighlightHue));
+        QCOMPARE(shownSlider(Adjustments::GradingBalance)->parentItem()->property("label").toString(), QString("Balance"));
+        QVERIFY(QMetaObject::invokeMethod(item(window->contentItem(), "gradingZone2"), "clicked"));
+        QTRY_VERIFY(shownSlider(Adjustments::HighlightSaturation));
+        QVERIFY(!shownSlider(Adjustments::ShadowHue));
+        auto *highlightSaturation = shownSlider(Adjustments::HighlightSaturation);
+        QCOMPARE(highlightSaturation->parentItem()->property("label").toString(), QString("Saturation"));
+        QQmlExpression gradeName(qmlContext(highlightSaturation), highlightSaturation, "Accessible.name");
+        QCOMPARE(gradeName.evaluate().toString(), QString("Highlights saturation"));
+        highlightSaturation->forceActiveFocus();
+        QTest::keyClick(window, Qt::Key_Right);
+        QTRY_COMPARE(backend.values()[Adjustments::HighlightSaturation].toInt(), 1);
+        QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier);
+        QTRY_COMPARE(backend.values()[Adjustments::HighlightSaturation].toInt(), 0);
+        QVERIFY(QMetaObject::invokeMethod(item(window->contentItem(), "gradingZone0"), "clicked"));
         tabs->setProperty("currentIndex", 0);
 
         // Pick neutral (issue #13): the button arms the picker over the photo, a click there sets the

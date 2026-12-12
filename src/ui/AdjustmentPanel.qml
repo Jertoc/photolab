@@ -43,6 +43,9 @@ Rectangle {
     signal togglePickNeutral()
     signal toggleSampleColor()
 
+    // Chooses the newest sampled color, as Sample color adds it.
+    function chooseLastSample() { sampled.chosen = backend.sampledColors.length - 1 }
+
     // Develop, Color, Effects, and around again; from Info, back to Develop.
     function switchTab() { effectTabs.currentIndex = effectTabs.currentIndex >= 2 ? 0 : effectTabs.currentIndex + 1 }
 
@@ -250,17 +253,11 @@ Rectangle {
             }
             RowLayout {
                 id: sampled
-                // The chip shown; a new sample is chosen as it arrives.
+                // The chip shown; Sample color chooses the one it adds (chooseLastSample).
                 property int chosen: 0
                 readonly property int count: backend.sampledColors.length
                 readonly property var current: count > 0 ? backend.sampledColors[Math.min(chosen, count - 1)] : null
                 readonly property int currentIndex: Math.min(chosen, count - 1)
-                property int previousCount: 0
-                onCountChanged: {
-                    if (count > previousCount)
-                        chosen = count - 1
-                    previousCount = count
-                }
                 visible: panel.showingColor
                 Layout.fillWidth: true
                 spacing: 4
@@ -311,7 +308,7 @@ Rectangle {
                     ? qsTr("That point is too gray to choose colors by. Pick a more colorful area.")
                     : panel.pickingColor
                     ? qsTr("Click a color in the photo to adjust colors like it.")
-                    : qsTr("Remove a sampled color to sample another; there can be four.")
+                    : qsTr("Remove a sampled color to sample another; there can be %1.").arg(backend.maxSampledColors)
             }
             Repeater {
                 // Width, then the Hue, Saturation, and Luminance shifts, by SampledColor field.
@@ -406,6 +403,72 @@ Rectangle {
                         return qsTranslate("AdjustmentPanel", modelData.name)
                     }
                     accessibleName: {
+                        const language = translator.language
+                        return qsTranslate("Adjustments", backend.controlLabels[control])
+                    }
+                }
+            }
+            // Color grading (issue #14): one zone's Hue, Saturation, and Luminance at a time, then how
+            // the zones blend.
+            Label {
+                visible: panel.showingColor
+                Layout.topMargin: 6
+                text: qsTr("Color grading")
+                opacity: 0.8
+            }
+            RowLayout {
+                id: grading
+                // The zone shown: 0 Shadows, 1 Midtones, 2 Highlights.
+                property int zone: 0
+                visible: panel.showingColor
+                Layout.fillWidth: true
+                spacing: 4
+                Repeater {
+                    model: [QT_TR_NOOP("Shadows"), QT_TR_NOOP("Midtones"), QT_TR_NOOP("Highlights")]
+                    delegate: ActionButton {
+                        required property int index
+                        required property string modelData
+                        objectName: "gradingZone" + index
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: 1
+                        Layout.preferredHeight: 34
+                        horizontalPadding: 3
+                        text: {
+                            const language = translator.language
+                            return qsTranslate("AdjustmentPanel", modelData)
+                        }
+                        checkable: true
+                        checked: grading.zone === index
+                        onClicked: grading.zone = index
+                    }
+                }
+            }
+            Repeater {
+                model: panel.showingColor ? [QT_TR_NOOP("Hue"), QT_TR_NOOP("Saturation"), QT_TR_NOOP("Luminance")] : []
+                delegate: AdjustmentSlider {
+                    required property int index
+                    required property string modelData
+                    control: backend.firstGradingControl + grading.zone * 3 + index
+                    // The hue's swatch shows the zone's tint.
+                    swatch: index === 0 ? Qt.hsva(backend.values[control] / 360, 1, 1, 1) : "transparent"
+                    label: {
+                        const language = translator.language
+                        return qsTranslate("AdjustmentPanel", modelData)
+                    }
+                    // The full name from the table, such as "Shadows hue".
+                    accessibleName: {
+                        const language = translator.language
+                        return qsTranslate("Adjustments", backend.controlLabels[control])
+                    }
+                }
+            }
+            Repeater {
+                // Blending, then Balance, after the three zones' controls.
+                model: panel.showingColor ? 2 : 0
+                delegate: AdjustmentSlider {
+                    required property int index
+                    control: backend.firstGradingControl + 9 + index
+                    label: {
                         const language = translator.language
                         return qsTranslate("Adjustments", backend.controlLabels[control])
                     }

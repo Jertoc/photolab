@@ -177,7 +177,6 @@
   "Pick neutral": "اختر نقطة محايدة",
   "Click a point in the photo that should be neutral gray or white.": "انقر على نقطة في الصورة يجب أن تكون رمادية محايدة أو بيضاء.",
   "That point is too dark to set the white balance. Pick a lighter neutral area.": "هذه النقطة داكنة جدًا لضبط توازن اللون الأبيض. اختر منطقة محايدة أفتح.",
-  "Stop picking a neutral point": "إيقاف اختيار نقطة محايدة",
   "RGB": "RGB",
   "Curve": "المنحنى",
   "Reset curve": "إعادة ضبط المنحنى",
@@ -405,5 +404,19 @@
   "Remove sampled color": "أزل اللون المختار",
   "That point is too gray to choose colors by. Pick a more colorful area.": "تلك النقطة رمادية جدًا لاختيار الألوان بها. اختر منطقة أكثر لونًا.",
   "Click a color in the photo to adjust colors like it.": "انقر لونًا في الصورة لضبط الألوان المشابهة له.",
-  "Remove a sampled color to sample another; there can be four.": "أزل لونًا مختارًا لاختيار غيره؛ يمكن أن تكون أربعة."
+  "Shadows hue": "درجة لون الظلال",
+  "Shadows saturation": "تشبّع الظلال",
+  "Shadows luminance": "إضاءة الظلال",
+  "Midtones hue": "درجة لون الدرجات المتوسطة",
+  "Midtones saturation": "تشبّع الدرجات المتوسطة",
+  "Midtones luminance": "إضاءة الدرجات المتوسطة",
+  "Highlights hue": "درجة لون المناطق الساطعة",
+  "Highlights saturation": "تشبّع المناطق الساطعة",
+  "Highlights luminance": "إضاءة المناطق الساطعة",
+  "Blending": "المزج",
+  "Balance": "التوازن",
+  "Midtones": "الدرجات المتوسطة",
+  "Color grading": "تدريج الألوان",
+  "Stop picking a point": "إيقاف اختيار نقطة",
+  "Remove a sampled color to sample another; there can be %1.": "أزل لونًا مختارًا لاختيار غيره؛ يمكن أن يكون عددها %1."
 }
