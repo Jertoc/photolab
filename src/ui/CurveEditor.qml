@@ -4,16 +4,18 @@ import QtQuick.Layouts
 
 // Point curves (issue #13): RGB, Red, Green, and Blue, each drawn from what develop applies.
 // Click to add a point, drag to move it between its neighbours, double-click to remove it. With
-// the graph focused, [ and ] choose a point, the arrow keys move it (Shift for 10), and Delete
-// removes it.
+// the graph focused, [ and ] choose a point, Insert or + adds one after it, the arrow keys move it
+// (Shift for 10), and Delete removes it.
 ColumnLayout {
     id: editor
     property bool canEdit: false
     property color lineColor
-    property bool compact: false
     // 0 RGB, 1 Red, 2 Green, 3 Blue, as backend.setCurve numbers them.
     property int channel: 0
     property int selected: -1
+    // While this editor stores a curve; any other change of the points (undo, another photo, reset)
+    // ends a drag and clears the selection, so a key or move never edits a point it didn't choose.
+    property bool storing: false
     // Points being shown: the stored ones, or the identity's two ends.
     readonly property var points: {
         const stored = backend.curves[channel]
@@ -27,7 +29,10 @@ ColumnLayout {
 
     function store(points) {
         editor.adjusting()
-        return backend.setCurve(editor.channel, points)
+        editor.storing = true
+        const stored = backend.setCurve(editor.channel, points)
+        editor.storing = false
+        return stored
     }
     function finish() { backend.finishAdjustment() }
     function moved(index, x, y) {
@@ -48,6 +53,17 @@ ColumnLayout {
         pts.splice(at, 0, [px, Math.round(Math.max(0, Math.min(255, y)))])
         return editor.store(pts) ? at : -1
     }
+    // A point on the curve halfway between the selected point (or the first) and the next.
+    function insertPoint() {
+        const pts = editor.points
+        const from = Math.max(0, Math.min(editor.selected, pts.length - 2))
+        const x = Math.round((pts[from][0] + pts[from + 1][0]) / 2)
+        if (x <= pts[from][0] || x >= pts[from + 1][0])
+            return -1
+        // The gesture stays open: a point on a straight curve would otherwise be straightened away
+        // before an arrow key could move it. Adding and the next move are one step.
+        return editor.addPoint(x, backend.curveSamples(editor.channel, 256)[x] * 255)
+    }
     function removePoint(index) {
         const pts = editor.points.map(p => p.slice())
         if (index < 0 || index >= pts.length || pts.length <= 2)
@@ -55,7 +71,7 @@ ColumnLayout {
         pts.splice(index, 1)
         editor.store(pts)
         editor.finish()
-        editor.selected = Math.min(index, pts.length - 1)
+        editor.selected = Math.min(index, editor.points.length - 1)
         return true
     }
     function describe() {
@@ -68,10 +84,17 @@ ColumnLayout {
 
     onChannelChanged: { selected = -1; graph.requestPaint() }
     onPointsChanged: {
-        if (selected >= points.length)
-            selected = points.length - 1
+        if (!storing) {
+            area.dragging = false
+            selected = -1
+        } else if (selected >= points.length) {
+            selected = -1
+        }
         graph.requestPaint()
     }
+    // Another photo: its curve's points are not the ones chosen.
+    readonly property int photo: backend.selected
+    onPhotoChanged: { area.dragging = false; selected = -1 }
     onSelectedChanged: graph.requestPaint()
     spacing: 2
 
@@ -104,9 +127,7 @@ ColumnLayout {
                 Layout.preferredHeight: 34
                 horizontalPadding: 2
                 text: modelData
-                checkable: true
-                checked: editor.channel === index
-                highlighted: checked
+                highlighted: editor.channel === index
                 Accessible.name: qsTr("%1 curve").arg(modelData)
                 onClicked: editor.channel = index
             }
@@ -176,6 +197,7 @@ ColumnLayout {
             property bool dragging: false
             Accessible.role: Accessible.Graphic
             Accessible.name: editor.describe()
+            Accessible.description: qsTr("[ and ] choose a point, Insert adds one, the arrow keys move it, and Delete removes it.")
             Accessible.focusable: true
             function value(mouse) { return [mouse.x / width * 255, (height - mouse.y) / height * 255] }
             function nearest(mouse) {
@@ -216,6 +238,13 @@ ColumnLayout {
                     const count = editor.points.length
                     const step = event.key === Qt.Key_BracketRight ? 1 : count - 1
                     editor.selected = editor.selected < 0 ? 0 : (editor.selected + step) % count
+                    event.accepted = true
+                    return
+                }
+                if (event.key === Qt.Key_Insert || event.key === Qt.Key_Plus) {
+                    const added = editor.insertPoint()
+                    if (added >= 0)
+                        editor.selected = added
                     event.accepted = true
                     return
                 }

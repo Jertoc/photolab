@@ -261,7 +261,10 @@ private slots:
             QVERIFY(curve.empty());
         // Invalid curves make an invalid record.
         loaded.lock.reset();
-        for (const char *bad : {"\"curves\":[]", "\"curves\":{\"rgb\":[]}", "\"curves\":{\"rgb\":[[0,0]]}",
+        for (const char *bad : {"\"curves\":[]", "\"curves\":null", "\"curves\":{\"rgb\":[[0,0],[1.5,9]]}",
+                                "\"curves\":{\"rgb\":[[0,0],[1e300,9]]}",
+                                "\"curves\":{\"rgb\":[[0,0],[1,1],[2,2],[3,3],[4,4],[5,5],[6,6],[7,7],[8,8],[9,9],"
+                                "[10,10],[11,11],[12,12],[13,13],[14,14],[15,15],[16,16]]}", "\"curves\":{\"rgb\":[]}", "\"curves\":{\"rgb\":[[0,0]]}",
                                 "\"curves\":{\"rgb\":[[10,0],[5,9]]}", "\"curves\":{\"red\":[[0,0],[256,9]]}",
                                 "\"curves\":{\"red\":[[0,0],[255,\"9\"]]}", "\"curves\":{\"red\":[[0,0,1],[255,9]]}"}) {
             QVERIFY(runSql(catalog, {QString("UPDATE photos SET recipe = '{\"rotation\":0,%1}' WHERE id = 'plain'")

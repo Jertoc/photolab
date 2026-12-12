@@ -238,13 +238,13 @@ bool decodeRecipe(const QString &stored, const QSize &size, Adjustments &edits, 
         if (!curves.isObject())
             return false;
         for (int c = 0; c < Adjustments::CurveCount; ++c) {
-            const auto stored = curves.toObject().value(QLatin1String(curveKeys[c]));
-            if (stored.isUndefined())
+            const auto storedCurve = curves.toObject().value(QLatin1String(curveKeys[c]));
+            if (storedCurve.isUndefined())
                 continue;
-            if (!stored.isArray())
+            if (!storedCurve.isArray())
                 return false;
             std::vector<QPoint> points;
-            for (const auto &point : stored.toArray()) {
+            for (const auto &point : storedCurve.toArray()) {
                 const auto xy = point.toArray();
                 if (xy.size() != 2 || !xy[0].isDouble() || !xy[1].isDouble())
                     return false;
@@ -252,7 +252,7 @@ bool decodeRecipe(const QString &stored, const QSize &size, Adjustments &edits, 
             }
             if (points.empty() || !curveIsValid(points))
                 return false;
-            edits.curves[c] = points;
+            edits.curves[c] = normalizedCurve(points);
         }
     }
     if (!recipe.contains("crop"))

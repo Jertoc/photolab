@@ -1124,8 +1124,14 @@ private slots:
         backend.undo();
         QVERIFY(rgb().isEmpty());  // Adding and dragging the point was one step.
         backend.redo();
-        // The keyboard: the middle point is selected; Up moves it, Shift+Left by 10, ] picks the next.
+        // The keyboard: undo and redo changed the points, so nothing is selected until ] chooses the
+        // first point and again the middle one; Up moves it, Shift+Left by 10, ] picks the next.
         QVERIFY(area->hasActiveFocus());
+        const QVariantList unmoved = rgb();
+        QTest::keyClick(window, Qt::Key_Up);
+        QCOMPARE(rgb(), unmoved);
+        QTest::keyClick(window, Qt::Key_BracketRight);
+        QTest::keyClick(window, Qt::Key_BracketRight);
         const int y = rgb()[1].toList()[1].toInt(), x = rgb()[1].toList()[0].toInt();
         QTest::keyClick(window, Qt::Key_Up);
         QTRY_COMPARE(rgb()[1].toList()[1].toInt(), y + 1);
@@ -1150,7 +1156,11 @@ private slots:
         QVERIFY(blue);
         QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier,
                           blue->mapToScene(QPointF(blue->width() / 2, blue->height() / 2)).toPoint());
-        QTRY_VERIFY(blue->property("checked").toBool());
+        QTRY_VERIFY(blue->property("highlighted").toBool());
+        // Clicking the shown channel again keeps it shown.
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier,
+                          blue->mapToScene(QPointF(blue->width() / 2, blue->height() / 2)).toPoint());
+        QVERIFY(blue->property("highlighted").toBool());
         QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, at(128, 100));
         QTRY_COMPARE(backend.curves()[3].toList().size(), 3);
         QCOMPARE(rgb().size(), 2);
@@ -1161,6 +1171,24 @@ private slots:
                           resetCurve->mapToScene(QPointF(resetCurve->width() / 2, resetCurve->height() / 2)).toPoint());
         QTRY_VERIFY(backend.curves()[3].toList().isEmpty());
         QCOMPARE(rgb().size(), 2);
+        // Insert adds a point on the curve after the selected one, from the keyboard alone.
+        area->forceActiveFocus();
+        QTest::keyClick(window, Qt::Key_BracketRight);
+        QTest::keyClick(window, Qt::Key_Insert);
+        QTRY_COMPARE(backend.curves()[3].toList().size(), 3);
+        QTest::keyClick(window, Qt::Key_Up);
+        QTRY_COMPARE(backend.curves()[3].toList(), (QVariantList{QVariantList{0, 0}, QVariantList{128, 129}, QVariantList{255, 255}}));
+        // An undo changes the points under the selection: the keys then move nothing until a point
+        // is chosen again.
+        backend.undo();  // Inserting and moving were one step.
+        QCOMPARE(backend.curves()[3].toList(), (QVariantList{}));
+        QTest::keyClick(window, Qt::Key_Up);
+        QCOMPARE(backend.curves()[3].toList(), (QVariantList{}));
+        // A curve edit, like a slider, replaces the too-dark message.
+        window->setProperty("neutralTooDark", true);
+        QVERIFY(backend.setCurve(0, {QVariant(QVariantList{0, 10}), QVariant(QVariantList{255, 255})}));
+        backend.finishAdjustment();
+        QTRY_VERIFY(!window->property("neutralTooDark").toBool());
         QCoreApplication::removeTranslator(&translator);
     }
 
