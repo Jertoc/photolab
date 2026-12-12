@@ -236,7 +236,8 @@ public:
     Q_INVOKABLE void restoreCatalogBackup(const QUrl &url);
 
     // With presetName, each new photo gets that edit preset (issue #15); false, importing nothing, when
-    // there's no such preset.
+    // there's no such preset (or the presets file can't be read). True otherwise, though a busy catalog
+    // still imports nothing, as before.
     Q_INVOKABLE bool importPhotos(const QList<QUrl> &urls, const QString &presetName = {});
     Q_INVOKABLE bool importCopies(const QList<QUrl> &urls, const QString &destination, const QString &prefix = {},
                                   const QString &presetName = {});

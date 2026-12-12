@@ -469,5 +469,6 @@
   "That file is too large to be an edit preset.": "Filen er for stor til at være en redigeringsforudindstilling.",
   "Photo Lab is working on the catalog. Apply the preset when it finishes.": "Photo Lab arbejder på kataloget. Anvend forudindstillingen, når det er færdigt.",
   "Apply preset": "Anvend forudindstilling",
-  "That preset no longer exists. Choose another, or None.": "Forudindstillingen findes ikke længere. Vælg en anden eller Ingen."
+  "That preset no longer exists. Choose another, or None.": "Forudindstillingen findes ikke længere. Vælg en anden eller Ingen.",
+  "The edit presets file can't be read. Fix it, or import with None.": "Filen med redigeringsforudindstillinger kan ikke læses. Ret den, eller importér med Ingen."
 }
