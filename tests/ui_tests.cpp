@@ -2742,7 +2742,18 @@ private slots:
             return QString("%1,%2 %3x%4").arg(r.x()).arg(r.y()).arg(r.width()).arg(r.height());
         };
 
-        // The whole photo has nothing to move: a drag inside it draws a box.
+        // Crop usually opens on the whole photo: its handles work there too.
+        dragFrom({0.995, 0.5}, {0.7, 0.5});
+        QVERIFY2(near(box(), {0, 0, 0.7, 1}), qPrintable(describe(box())));
+        auto *clear = item(window->contentItem(), "cropClear");
+        QVERIFY(clear);
+        QVERIFY(QMetaObject::invokeMethod(clear, "clicked"));
+        dragFrom({0.99, 0.99}, {0.7, 0.7});
+        QVERIFY2(near(box(), {0, 0, 0.7, 0.7}), qPrintable(describe(box())));
+        QVERIFY(QMetaObject::invokeMethod(clear, "clicked"));
+        QCOMPARE(box(), QRectF(0, 0, 1, 1));
+
+        // The whole photo has nothing to move: a drag inside it, away from the handles, draws a box.
         dragFrom({0.2, 0.2}, {0.6, 0.7});
         QVERIFY2(near(box(), {0.2, 0.2, 0.4, 0.5}), qPrintable(describe(box())));
         // The bottom-right corner resizes; the top-left stays.
@@ -2857,9 +2868,34 @@ private slots:
         QCOMPARE(aspect->property("currentIndex").toInt(), 7);
         QCOMPARE(customWidth->property("value").toInt(), 7);
         QCOMPARE(customHeight->property("value").toInt(), 4);
+
+        // Trying ratios in turn keeps the box's size rather than shrinking it each time.
+        const auto areaInPixels = [&] { return box().width() * crop->width() * box().height() * crop->height(); };
+        QVERIFY(QMetaObject::invokeMethod(aspect, "activated", Q_ARG(int, 6)));
+        const qreal wideArea = areaInPixels();
+        for (const int choice : {2, 6, 2, 6})
+            QVERIFY(QMetaObject::invokeMethod(aspect, "activated", Q_ARG(int, choice)));
+        QVERIFY2(qAbs(areaInPixels() / wideArea - 1) < 0.02, qPrintable(describe(box())));
+        // Original turned is no longer the photo's aspect: it becomes Custom with the turned terms.
+        QVERIFY(QMetaObject::invokeMethod(aspect, "activated", Q_ARG(int, 1)));
+        QTest::keyClick(window, Qt::Key_X);
+        QCOMPARE(aspect->property("currentIndex").toInt(), 7);
+        QCOMPARE(customWidth->property("value").toInt(), 2);
+        QCOMPARE(customHeight->property("value").toInt(), 3);
+        QCOMPARE(crop->property("aspectWidth").toInt(), 2);
+        // A Custom term typed and applied with Enter at once is the one applied.
+        customWidth->forceActiveFocus();
+        QTRY_VERIFY(window->activeFocusItem() && customWidth->isAncestorOf(window->activeFocusItem()));
+        QTest::keyClick(window, Qt::Key_A, Qt::ControlModifier);
+        QTest::keyClick(window, Qt::Key_1);
+        QTest::keyClick(window, Qt::Key_6);
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY(!crop->isVisible());
+        QCOMPARE(backend.cropAspect(), QSize(16, 3));
+        QTest::keyClick(window, Qt::Key_C);
+        QTRY_VERIFY(crop->isVisible());
+
         // Clear crop frees the box and covers the photo.
-        auto *clear = item(window->contentItem(), "cropClear");
-        QVERIFY(clear);
         QVERIFY(QMetaObject::invokeMethod(clear, "clicked"));
         QCOMPARE(aspect->property("currentIndex").toInt(), 0);
         QCOMPARE(box(), QRectF(0, 0, 1, 1));

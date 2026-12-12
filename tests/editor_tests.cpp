@@ -6193,6 +6193,18 @@ private slots:
         QCOMPARE(f.edit.cropAspect(), QSize(5, 3));
         QVERIFY(f.edit.historyChanges().last().contains("crop"));
 
+        // Review: a 16:9 fit is stable, so a later step is only what it changed, and reapplying the
+        // shown crop (reopening Crop and pressing Enter) adds no step.
+        f.edit.applyCrop(QRectF(0, 0, 38.0 / 40, 22.0 / 24), QSize(16, 9));
+        QCOMPARE(f.photo().edits().crop.size(), QSize(38, 21));
+        const auto fitted = f.photo().edits().crop;
+        const auto cropSteps = f.photo().history.size();
+        f.edit.applyCrop(f.edit.cropRect(), f.edit.cropAspect());
+        QCOMPARE(f.photo().history.size(), cropSteps);
+        QCOMPARE(f.photo().edits().crop, fitted);
+        f.edit.adjust(Adjustments::Exposure, 10);
+        f.edit.finishAdjustment();
+        QCOMPARE(f.edit.historyChanges().last(), QStringList{"tone"});
         f.edit.applyCrop(QRectF(0.25, 0, 0.5, 1), QSize(1, 1));
         QCOMPARE(f.photo().edits().crop, QRect(10, 2, 20, 20));
         QCOMPARE(f.edit.cropAspect(), QSize(1, 1));

@@ -234,8 +234,10 @@ ApplicationWindow {
         photoView.cropSelection = backend.cropRect
         photoView.loadCropAspect(backend.cropAspect)
         win.cropping = true
+        photoView.fitLoadedAspect()
     }
     function applyCrop() {
+        photoView.commitCropTools()
         backend.applyCrop(photoView.cropSelection, photoView.cropAspectWidth, photoView.cropAspectHeight)
         win.cropping = false
     }

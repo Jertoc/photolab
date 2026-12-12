@@ -25,14 +25,15 @@ const QList<Group> &groups();
 // The fields of these group keys; unknown keys are ignored.
 QSet<QString> fieldsOf(const QStringList &groupKeys);
 
+// The crop cut to bounds, then, unless it already has the aspect (width to height) to the nearest
+// pixel, the largest rectangle of the aspect centered in it. Fitting a fitted crop changes nothing.
+// The crop itself for an empty aspect.
+QRect fitAspect(const QRect &crop, QSize aspect, QSize bounds);
+
 // The target with the masked fields taken from source; everything else is the target's own.
 // Sizes are the photos' full-resolution sizes before rotation. A copied crop keeps its place as
 // fractions of the source after rotation, scaled to the target after rotation; a copied rotation
-// without the crop turns the target's own crop with the photo, as Rotate does.
-// The largest rectangle of the aspect, width to height, centered in the crop and inside bounds;
-// the crop itself for an empty aspect.
-QRect fitAspect(const QRect &crop, QSize aspect, QSize bounds);
-
+// without the crop turns the target's own crop and locked aspect with the photo, as Rotate does.
 Adjustments apply(const Adjustments &target, QSize targetSize, const Adjustments &source, QSize sourceSize,
                   const QSet<QString> &fields);
 

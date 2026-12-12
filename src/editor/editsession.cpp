@@ -844,7 +844,7 @@ void EditSession::applyCrop(const QRectF &rect, QSize aspect) {
     const QSize locked = Adjustments::reducedAspect(aspect.width(), aspect.height());
     if (!Adjustments::validAspect(locked))
         return;
-    // A locked aspect is exact to the pixel: the overlay keeps it as fractions, which round.
+    // A locked aspect to the nearest pixel: the overlay keeps it as fractions, which round.
     const QRect crop = editfields::fitAspect(QRect(x, y, std::max(1, right - x), std::max(1, bottom - y)), locked, size);
     edits.crop = crop.size() == size ? QRect() : crop;
     edits.cropAspect = locked;
