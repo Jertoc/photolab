@@ -8,7 +8,8 @@
 #include <QStringList>
 
 // Fields of a recipe that copy and paste and presets choose between (issue #15). A field is a
-// recipe key: each adjustment table key, then "curves", "sampledColors", "rotation", and "crop".
+// recipe key: each adjustment table key, then "curves", "sampledColors", "rotation", "crop", and
+// "cropAspect", which the Crop group copies with the crop.
 namespace editfields {
 
 // Every field, in table order and then the four above.
@@ -28,6 +29,10 @@ QSet<QString> fieldsOf(const QStringList &groupKeys);
 // Sizes are the photos' full-resolution sizes before rotation. A copied crop keeps its place as
 // fractions of the source after rotation, scaled to the target after rotation; a copied rotation
 // without the crop turns the target's own crop with the photo, as Rotate does.
+// The largest rectangle of the aspect, width to height, centered in the crop and inside bounds;
+// the crop itself for an empty aspect.
+QRect fitAspect(const QRect &crop, QSize aspect, QSize bounds);
+
 Adjustments apply(const Adjustments &target, QSize targetSize, const Adjustments &source, QSize sourceSize,
                   const QSet<QString> &fields);
 

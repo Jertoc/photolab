@@ -58,6 +58,8 @@ class Backend : public QObject {
     Q_PROPERTY(QVariantList histogram READ histogram NOTIFY changed)
     Q_PROPERTY(QString name READ name NOTIFY changed)
     Q_PROPERTY(QRectF cropRect READ cropRect NOTIFY changed)
+    Q_PROPERTY(QSize uncroppedSize READ uncroppedSize NOTIFY changed)
+    Q_PROPERTY(QSize cropAspect READ cropAspect NOTIFY changed)
     Q_PROPERTY(QSize dimensions READ dimensions NOTIFY changed)
     Q_PROPERTY(bool canUndo READ canUndo NOTIFY changed)
     // The open photo's history (issue #16): for each step, oldest first, {groups: the labels of the
@@ -151,6 +153,8 @@ public:
     QString name() const;
     QSize dimensions() const { return m_edit.dimensions(); }
     QRectF cropRect() const { return m_edit.cropRect(); }
+    QSize uncroppedSize() const { return m_edit.uncroppedSize(); }
+    QSize cropAspect() const { return m_edit.cropAspect(); }
     int selected() const { return m_library.selected(); }
     int revision() const { return m_edit.revision(); }
     bool busy() const { return m_catalog.busy(); }
@@ -394,7 +398,8 @@ public:
     QString photoKey() const;
     Q_INVOKABLE void reset();
     Q_INVOKABLE void rotate(bool clockwise);
-    Q_INVOKABLE void applyCrop(const QRectF &rect);
+    // aspectWidth and aspectHeight lock the crop's aspect; zero for a free crop.
+    Q_INVOKABLE void applyCrop(const QRectF &rect, int aspectWidth = 0, int aspectHeight = 0);
     QVariantMap metadata() const { return m_metadata.metadata(); }
     QVariantMap sourceMetadata() const { return m_metadata.sourceMetadata(); }
     Q_INVOKABLE QVariantMap sourceLocation() const { return m_metadata.sourceLocation(); }

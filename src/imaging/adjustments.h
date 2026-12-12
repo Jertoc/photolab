@@ -72,6 +72,26 @@ struct Adjustments {
     std::vector<SampledColor> sampledColors;
     int rotation = 0;
     QRect crop;  // Full-resolution pixels after rotation. An empty rectangle means the full photo.
+    // The crop's locked aspect (issue #17), width to height after rotation, in lowest terms; empty
+    // for a free crop. Kept with the crop so the tool reopens with it, and turned with the photo.
+    QSize cropAspect;
+    static constexpr int MaxAspectTerm = 100000;
+    static bool validAspect(QSize aspect) {
+        return aspect.isEmpty() ? aspect == QSize() || aspect == QSize(0, 0)
+                                : aspect.width() <= MaxAspectTerm && aspect.height() <= MaxAspectTerm;
+    }
+    // An aspect in lowest terms, or empty for anything not positive.
+    static QSize reducedAspect(int width, int height) {
+        if (width <= 0 || height <= 0)
+            return {};
+        int a = width, b = height;
+        while (b) {
+            const int t = a % b;
+            a = b;
+            b = t;
+        }
+        return {width / a, height / a};
+    }
 
     // A straight curve, empty or with every point on the diagonal from (0, 0) to (255, 255), changes
     // nothing, so it equals the empty identity: adding a point on the line isn't an edit.
@@ -89,7 +109,7 @@ struct Adjustments {
             if (!sameCurve(curves[c], other.curves[c]))
                 return false;
         return values == other.values && sampledColors == other.sampledColors && rotation == other.rotation &&
-               crop == other.crop;
+               crop == other.crop && (cropAspect.isEmpty() ? other.cropAspect.isEmpty() : cropAspect == other.cropAspect);
     }
 };
 

@@ -1,8 +1,63 @@
 import QtQuick
 
+// The crop box over the uncropped photo (issue #17). The selection is fractions of the photo after
+// rotation. Drag a corner or an edge to resize, inside to move, and elsewhere to draw a new box; a
+// box covering the whole photo has nothing to move, so a drag inside it draws too. A locked aspect,
+// width to height, holds through every gesture.
 Item {
     id: overlay
     property rect selection: Qt.rect(0, 0, 1, 1)
+    property int aspectWidth: 0
+    property int aspectHeight: 0
+    // 0 thirds, 1 grid, 2 diagonals, 3 golden ratio.
+    property int guide: 0
+    readonly property int guideCount: 4
+    readonly property bool locked: aspectWidth > 0 && aspectHeight > 0
+    readonly property real ratio: locked ? aspectWidth / aspectHeight : 0
+    readonly property real handleSize: 14
+    readonly property real minimum: 3
+
+    Accessible.role: Accessible.Graphic
+    Accessible.name: qsTr("Crop area")
+
+    function pixels(rect) {
+        return Qt.rect(rect.x * width, rect.y * height, rect.width * width, rect.height * height)
+    }
+    function setPixels(left, top, w, h) {
+        if (width <= 0 || height <= 0)
+            return
+        overlay.selection = Qt.rect(left / width, top / height, w / width, h / height)
+    }
+
+    // The largest box of the locked aspect inside the selection, centered on it.
+    function fitAspect() {
+        if (!locked)
+            return
+        const box = pixels(selection)
+        let w = box.width, h = box.height
+        if (w <= 0 || h <= 0) {
+            w = width
+            h = height
+        }
+        if (w / h > ratio)
+            w = h * ratio
+        else
+            h = w / ratio
+        const cx = box.x + box.width / 2, cy = box.y + box.height / 2
+        setPixels(cx - w / 2, cy - h / 2, w, h)
+    }
+
+    // The box turned a quarter: its width becomes its height, kept centered and inside the photo.
+    function swapBox() {
+        const box = pixels(selection)
+        let w = box.height, h = box.width
+        const scale = Math.min(1, width / w, height / h)
+        w *= scale
+        h *= scale
+        const left = Math.max(0, Math.min(width - w, box.x + box.width / 2 - w / 2))
+        const top = Math.max(0, Math.min(height - h, box.y + box.height / 2 - h / 2))
+        setPixels(left, top, w, h)
+    }
 
     Canvas {
         id: guides
@@ -23,14 +78,51 @@ Item {
             ctx.strokeStyle = "#ddffffff"
             ctx.lineWidth = 1
             ctx.strokeRect(left + 0.5, top + 0.5, Math.max(0, w - 1), Math.max(0, h - 1))
+
             ctx.strokeStyle = "#99ffffff"
             ctx.beginPath()
-            for (let part = 1; part < 3; ++part) {
-                ctx.moveTo(left + w * part / 3, top)
-                ctx.lineTo(left + w * part / 3, top + h)
-                ctx.moveTo(left, top + h * part / 3)
-                ctx.lineTo(left + w, top + h * part / 3)
+            const across = function(fraction) {
+                ctx.moveTo(left + w * fraction, top)
+                ctx.lineTo(left + w * fraction, top + h)
+                ctx.moveTo(left, top + h * fraction)
+                ctx.lineTo(left + w, top + h * fraction)
             }
+            if (overlay.guide === 0) {
+                across(1 / 3)
+                across(2 / 3)
+            } else if (overlay.guide === 1) {
+                for (let part = 1; part < 8; ++part)
+                    across(part / 8)
+            } else if (overlay.guide === 2) {
+                ctx.moveTo(left, top)
+                ctx.lineTo(left + w, top + h)
+                ctx.moveTo(left + w, top)
+                ctx.lineTo(left, top + h)
+            } else {
+                across(0.382)
+                across(0.618)
+            }
+            ctx.stroke()
+
+            // Corner brackets and edge ticks show where the box takes hold.
+            ctx.strokeStyle = "#ffffffff"
+            ctx.lineWidth = 3
+            const arm = Math.min(overlay.handleSize, w / 3, h / 3)
+            ctx.beginPath()
+            for (const corner of [[left, top, 1, 1], [left + w, top, -1, 1], [left, top + h, 1, -1],
+                                  [left + w, top + h, -1, -1]]) {
+                ctx.moveTo(corner[0] + corner[2] * arm, corner[1])
+                ctx.lineTo(corner[0], corner[1])
+                ctx.lineTo(corner[0], corner[1] + corner[3] * arm)
+            }
+            ctx.moveTo(left + w / 2 - arm / 2, top)
+            ctx.lineTo(left + w / 2 + arm / 2, top)
+            ctx.moveTo(left + w / 2 - arm / 2, top + h)
+            ctx.lineTo(left + w / 2 + arm / 2, top + h)
+            ctx.moveTo(left, top + h / 2 - arm / 2)
+            ctx.lineTo(left, top + h / 2 + arm / 2)
+            ctx.moveTo(left + w, top + h / 2 - arm / 2)
+            ctx.lineTo(left + w, top + h / 2 + arm / 2)
             ctx.stroke()
         }
 
@@ -38,36 +130,184 @@ Item {
         onHeightChanged: requestPaint()
     }
     onSelectionChanged: guides.requestPaint()
+    onGuideChanged: guides.requestPaint()
     onVisibleChanged: if (visible) guides.requestPaint()
 
     MouseArea {
+        id: drag
         anchors.fill: parent
-        cursorShape: Qt.CrossCursor
+        hoverEnabled: true
+        // "new", "move", or "resize" with the edges taken.
+        property string mode: ""
+        property bool takeLeft: false
+        property bool takeRight: false
+        property bool takeTop: false
+        property bool takeBottom: false
         property point start
+        property rect startBox
         property rect previous
 
-        function normalized(x, y) {
-            return Qt.point(Math.max(0, Math.min(1, x / width)), Math.max(0, Math.min(1, y / height)))
+        function clampX(x) { return Math.max(0, Math.min(width, x)) }
+        function clampY(y) { return Math.max(0, Math.min(height, y)) }
+
+        // The edges under the pointer: a corner takes two, an edge one, nowhere none.
+        function edgesAt(x, y) {
+            const box = overlay.pixels(overlay.selection)
+            const reach = overlay.handleSize
+            const inY = y >= box.y - reach && y <= box.y + box.height + reach
+            const inX = x >= box.x - reach && x <= box.x + box.width + reach
+            return {
+                left: inY && Math.abs(x - box.x) <= reach,
+                right: inY && Math.abs(x - box.x - box.width) <= reach,
+                top: inX && Math.abs(y - box.y) <= reach,
+                bottom: inX && Math.abs(y - box.y - box.height) <= reach
+            }
+        }
+        function whole() {
+            const s = overlay.selection
+            return s.x <= 0.0005 && s.y <= 0.0005 && s.width >= 0.999 && s.height >= 0.999
+        }
+        function inside(x, y) {
+            const box = overlay.pixels(overlay.selection)
+            return x > box.x && x < box.x + box.width && y > box.y && y < box.y + box.height
+        }
+
+        cursorShape: {
+            if (!containsMouse)
+                return Qt.CrossCursor
+            const edges = edgesAt(mouseX, mouseY)
+            if ((edges.left && edges.top) || (edges.right && edges.bottom))
+                return Qt.SizeFDiagCursor
+            if ((edges.right && edges.top) || (edges.left && edges.bottom))
+                return Qt.SizeBDiagCursor
+            if (edges.left || edges.right)
+                return Qt.SizeHorCursor
+            if (edges.top || edges.bottom)
+                return Qt.SizeVerCursor
+            return inside(mouseX, mouseY) && !whole() ? Qt.SizeAllCursor : Qt.CrossCursor
         }
 
         onPressed: function(mouse) {
-            start = normalized(mouse.x, mouse.y)
             previous = overlay.selection
+            startBox = overlay.pixels(overlay.selection)
+            start = Qt.point(clampX(mouse.x), clampY(mouse.y))
+            const edges = whole() ? { left: false, right: false, top: false, bottom: false }
+                                  : edgesAt(mouse.x, mouse.y)
+            // A box too small to tell its edges apart: the nearer ones win.
+            if (edges.left && edges.right) {
+                edges.left = mouse.x < startBox.x + startBox.width / 2
+                edges.right = !edges.left
+            }
+            if (edges.top && edges.bottom) {
+                edges.top = mouse.y < startBox.y + startBox.height / 2
+                edges.bottom = !edges.top
+            }
+            takeLeft = edges.left
+            takeRight = edges.right
+            takeTop = edges.top
+            takeBottom = edges.bottom
+            if (takeLeft || takeRight || takeTop || takeBottom)
+                mode = "resize"
+            else if (inside(mouse.x, mouse.y) && !whole())
+                mode = "move"
+            else
+                mode = "new"
         }
-        function updateSelection(x, y) {
-            const end = normalized(x, y)
-            overlay.selection = Qt.rect(Math.min(start.x, end.x), Math.min(start.y, end.y),
-                                        Math.abs(start.x - end.x), Math.abs(start.y - end.y))
+
+        // A box from the anchor toward the pointer, of the locked aspect when there is one, inside
+        // the photo. dirX and dirY are the sides of the anchor it grows to.
+        function fromAnchor(ax, ay, px, py, dirX, dirY) {
+            const maxW = dirX > 0 ? width - ax : ax
+            const maxH = dirY > 0 ? height - ay : ay
+            let w = Math.min(Math.abs(px - ax), maxW)
+            let h = Math.min(Math.abs(py - ay), maxH)
+            if (overlay.locked) {
+                w = Math.max(w, h * overlay.ratio)
+                h = w / overlay.ratio
+                if (w > maxW) {
+                    w = maxW
+                    h = w / overlay.ratio
+                }
+                if (h > maxH) {
+                    h = maxH
+                    w = h * overlay.ratio
+                }
+            }
+            return Qt.rect(dirX > 0 ? ax : ax - w, dirY > 0 ? ay : ay - h, w, h)
         }
+
+        function update(x, y) {
+            const px = clampX(x), py = clampY(y)
+            const box = startBox
+            if (mode === "move") {
+                const left = Math.max(0, Math.min(width - box.width, box.x + px - start.x))
+                const top = Math.max(0, Math.min(height - box.height, box.y + py - start.y))
+                overlay.setPixels(left, top, box.width, box.height)
+                return
+            }
+            if (mode === "new") {
+                const r = fromAnchor(start.x, start.y, px, py, px >= start.x ? 1 : -1, py >= start.y ? 1 : -1)
+                overlay.setPixels(r.x, r.y, r.width, r.height)
+                return
+            }
+            const corner = (takeLeft || takeRight) && (takeTop || takeBottom)
+            if (corner) {
+                const ax = takeLeft ? box.x + box.width : box.x
+                const ay = takeTop ? box.y + box.height : box.y
+                const r = fromAnchor(ax, ay, takeLeft ? Math.min(px, ax) : Math.max(px, ax),
+                                     takeTop ? Math.min(py, ay) : Math.max(py, ay),
+                                     takeLeft ? -1 : 1, takeTop ? -1 : 1)
+                overlay.setPixels(r.x, r.y, r.width, r.height)
+                return
+            }
+            if (!overlay.locked) {
+                let left = box.x, top = box.y, right = box.x + box.width, bottom = box.y + box.height
+                if (takeLeft) left = Math.min(px, right)
+                if (takeRight) right = Math.max(px, left)
+                if (takeTop) top = Math.min(py, bottom)
+                if (takeBottom) bottom = Math.max(py, top)
+                overlay.setPixels(left, top, right - left, bottom - top)
+                return
+            }
+            // One edge of a locked box: the other dimension follows, centered across.
+            if (takeLeft || takeRight) {
+                const ax = takeLeft ? box.x + box.width : box.x
+                const cy = box.y + box.height / 2
+                let w = takeLeft ? Math.max(0, ax - px) : Math.max(0, px - ax)
+                let h = w / overlay.ratio
+                const maxH = 2 * Math.min(cy, height - cy)
+                if (h > maxH) {
+                    h = maxH
+                    w = h * overlay.ratio
+                }
+                overlay.setPixels(takeLeft ? ax - w : ax, cy - h / 2, w, h)
+            } else {
+                const ay = takeTop ? box.y + box.height : box.y
+                const cx = box.x + box.width / 2
+                let h = takeTop ? Math.max(0, ay - py) : Math.max(0, py - ay)
+                let w = h * overlay.ratio
+                const maxW = 2 * Math.min(cx, width - cx)
+                if (w > maxW) {
+                    w = maxW
+                    h = w / overlay.ratio
+                }
+                overlay.setPixels(cx - w / 2, takeTop ? ay - h : ay, w, h)
+            }
+        }
+
         onPositionChanged: function(mouse) {
             if (pressed)
-                updateSelection(mouse.x, mouse.y)
+                update(mouse.x, mouse.y)
         }
         onReleased: function(mouse) {
-            updateSelection(mouse.x, mouse.y)
-            if (overlay.selection.width * width < 3 || overlay.selection.height * height < 3)
+            update(mouse.x, mouse.y)
+            if (overlay.selection.width * width < overlay.minimum || overlay.selection.height * height < overlay.minimum)
                 overlay.selection = previous
+            mode = ""
         }
-        onCanceled: overlay.selection = previous
+        onCanceled: {
+            overlay.selection = previous
+            mode = ""
+        }
     }
 }

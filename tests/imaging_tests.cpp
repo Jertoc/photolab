@@ -986,6 +986,35 @@ private slots:
         // No crop pastes as no crop.
         QVERIFY(editfields::apply(target, targetSize, Adjustments{}, sourceSize, editfields::fieldsOf({"crop"})).crop.isEmpty());
 
+        // Issue #17: the Crop group carries the locked aspect. Onto a photo of another shape the
+        // fractions would stretch it, so the crop keeps the aspect instead, centered where it lands.
+        Adjustments square = source;
+        square.crop = QRect(100, 0, 200, 200);  // A centered square of the 400×200 photo.
+        square.cropAspect = QSize(1, 1);
+        const auto squared = editfields::apply(target, targetSize, square, sourceSize, editfields::fieldsOf({"crop"}));
+        QCOMPARE(squared.cropAspect, QSize(1, 1));
+        QCOMPARE(squared.crop.width(), squared.crop.height());
+        QVERIFY(QRect(0, 0, 600, 900).contains(squared.crop));
+        QCOMPARE(squared.crop, QRect(150, 300, 300, 300));
+        // Other groups leave the target's aspect alone; no aspect pastes as free.
+        Adjustments lockedTarget = target;
+        lockedTarget.cropAspect = QSize(3, 4);
+        QCOMPARE(editfields::apply(lockedTarget, targetSize, square, sourceSize, editfields::fieldsOf({"tone"})).cropAspect,
+                 QSize(3, 4));
+        QVERIFY(editfields::apply(lockedTarget, targetSize, source, sourceSize, editfields::fieldsOf({"crop"})).cropAspect.isEmpty());
+        // A rotation without the crop turns the target's aspect with its crop.
+        Adjustments turnedSquare = square;
+        turnedSquare.rotation = 1;
+        lockedTarget.crop = QRect(0, 0, 300, 400);
+        const auto rotatedOnly = editfields::apply(lockedTarget, targetSize, turnedSquare, sourceSize, editfields::fieldsOf({"rotation"}));
+        QCOMPARE(rotatedOnly.cropAspect, QSize(4, 3));
+        QCOMPARE(rotatedOnly.crop.size(), QSize(400, 300));
+        // A changed aspect alone is a Crop change, so history names it.
+        Adjustments relocked = lockedTarget;
+        relocked.cropAspect = QSize(1, 1);
+        QVERIFY(!(editfields::apply(lockedTarget, targetSize, relocked, targetSize, editfields::fieldsOf({"crop"})) == lockedTarget));
+        QVERIFY(editfields::apply(lockedTarget, targetSize, relocked, targetSize, editfields::fieldsOf({"tone"})) == lockedTarget);
+
         // A rotation without the crop turns the target's own crop with the photo, as Rotate does:
         // a quarter turn clockwise of the 600×900 photo, then back, is where it started.
         Adjustments turned;

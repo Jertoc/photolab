@@ -6167,6 +6167,54 @@ private slots:
         QTRY_VERIFY(!f.session.saving());
     }
 
+    // Issue #17: a locked aspect is exact to the pixel, kept in lowest terms with the crop, turned
+    // with the photo, and back where it was after undo and redo.
+    void editSessionLocksTheCropAspect() {
+        EditFixture f;
+        QVERIFY(f.start({Qt::cyan}));
+        QCOMPARE(f.edit.uncroppedSize(), QSize(40, 24));
+        QVERIFY(f.edit.cropAspect().isEmpty());
+        // A box a little taller than square, locked square: the largest square inside it, centered.
+        f.edit.applyCrop(QRectF(0, 0, 0.5, 22.0 / 24), QSize(1, 1));
+        QCOMPARE(f.photo().edits().crop, QRect(0, 1, 20, 20));
+        QCOMPARE(f.edit.cropAspect(), QSize(1, 1));
+        QCOMPARE(f.edit.dimensions(), QSize(20, 20));
+        // Lowest terms; an aspect too large to store changes nothing; none is free.
+        f.edit.applyCrop(QRectF(0, 0, 1, 1), QSize(4, 2));
+        QCOMPARE(f.edit.cropAspect(), QSize(2, 1));
+        QCOMPARE(f.photo().edits().crop, QRect(0, 2, 40, 20));
+        const auto steps = f.photo().history.size();
+        f.edit.applyCrop(QRectF(0, 0, 1, 1), QSize(Adjustments::MaxAspectTerm + 1, 1));
+        QCOMPARE(f.photo().history.size(), steps);
+        QCOMPARE(f.edit.cropAspect(), QSize(2, 1));
+        // The photo's own aspect over the whole photo is no crop, but the lock stays, as a Crop step.
+        f.edit.applyCrop(QRectF(0, 0, 1, 1), QSize(5, 3));
+        QVERIFY(f.photo().edits().crop.isNull());
+        QCOMPARE(f.edit.cropAspect(), QSize(5, 3));
+        QVERIFY(f.edit.historyChanges().last().contains("crop"));
+
+        f.edit.applyCrop(QRectF(0.25, 0, 0.5, 1), QSize(1, 1));
+        QCOMPARE(f.photo().edits().crop, QRect(10, 2, 20, 20));
+        QCOMPARE(f.edit.cropAspect(), QSize(1, 1));
+        f.edit.applyCrop(QRectF(0, 0, 0.75, 1), QSize(3, 2));
+        QCOMPARE(f.photo().edits().crop, QRect(0, 2, 30, 20));
+        f.edit.rotate(true);
+        QCOMPARE(f.edit.cropAspect(), QSize(2, 3));
+        QCOMPARE(f.photo().edits().crop.size(), QSize(20, 30));
+        f.edit.undo();
+        QCOMPARE(f.edit.cropAspect(), QSize(3, 2));
+        QCOMPARE(f.photo().edits().crop, QRect(0, 2, 30, 20));
+        f.edit.undo();
+        QCOMPARE(f.edit.cropAspect(), QSize(1, 1));
+        f.edit.redo();
+        f.edit.redo();
+        QCOMPARE(f.edit.cropAspect(), QSize(2, 3));
+        // A free crop clears the lock.
+        f.edit.applyCrop(QRectF(0, 0, 0.5, 0.5));
+        QVERIFY(f.edit.cropAspect().isEmpty());
+        QTRY_VERIFY(!f.session.saving());
+    }
+
     void editSessionClampsCropsAndValues() {
         EditFixture f;
         QVERIFY(f.start({Qt::cyan}));
