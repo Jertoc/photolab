@@ -242,6 +242,70 @@ double vibranceScale(double r, double g, double b, double vibrance) {
     return 1 + vibrance * (1 - saturation) * (1 - skin / 2);
 }
 
+// Color grading (issue #14): a tint and a lift for shadows, midtones, and highlights, by the
+// pixel's final luma. Shadows fade out across p - 0.25 +- h, highlights in across p + 0.25 +- h, and
+// midtones take the rest, so the three weights sum to 1. Balance moves the pivot p from 0.5 (positive
+// gives the highlights more of the range) and Blending widens the fades: h is 0.125 at 0, from 0.0625
+// to 0.25, where the fades meet at p and the midtones are only there.
+constexpr double gradingTint = 0.25;      // Saturation 100 pushes this far toward the zone's hue.
+constexpr double gradingLuminance = 0.2;  // Luminance at +-100 adds or takes this much.
+
+double smoothstep(double low, double high, double x) {
+    const double t = std::clamp((x - low) / (high - low), 0.0, 1.0);
+    return t * t * (3 - 2 * t);
+}
+
+struct ColorGrade {
+    // Per zone at full weight: the tint it adds to red, green, and blue, which has no luma, and its lift.
+    std::array<std::array<double, 3>, Adjustments::GradingZones> tints{};
+    std::array<double, Adjustments::GradingZones> lifts{};
+    double pivot = 0.5, halfWidth = 0.125;
+    bool active = false;
+
+    explicit ColorGrade(const Adjustments &edits) {
+        const auto &v = edits.values;
+        for (int zone = 0; zone < Adjustments::GradingZones; ++zone) {
+            const auto z = Adjustments::GradingZone(zone);
+            const double saturation = v[Adjustments::gradingControl(z, 1)] / 100.0;
+            const double lift = v[Adjustments::gradingControl(z, 2)] / 100.0 * gradingLuminance;
+            active = active || saturation || lift;
+            // The hue at full saturation, less its luma: a push toward the hue that keeps brightness.
+            const QColor full = QColor::fromHsvF(v[Adjustments::gradingControl(z, 0)] / 360.0, 1, 1);
+            const double rgb[3] = {full.redF(), full.greenF(), full.blueF()};
+            const double y = 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
+            for (int c = 0; c < 3; ++c)
+                tints[zone][c] = saturation * gradingTint * (rgb[c] - y);
+            lifts[zone] = lift;
+        }
+        pivot = 0.5 - 0.3 * v[Adjustments::GradingBalance] / 100.0;
+        halfWidth = 0.125 * std::exp2(v[Adjustments::GradingBlending] / 100.0);
+    }
+
+    // The zones' weights for a luma, shadows first; they sum to 1.
+    std::array<double, 3> weights(double luma) const {
+        const double t = std::clamp(luma, 0.0, 1.0);
+        const double shadows = 1 - smoothstep(pivot - 0.25 - halfWidth, pivot - 0.25 + halfWidth, t);
+        const double highlights = smoothstep(pivot + 0.25 - halfWidth, pivot + 0.25 + halfWidth, t);
+        return {shadows, 1 - shadows - highlights, highlights};
+    }
+
+    void apply(double &r, double &g, double &b) const {
+        const auto w = weights(0.2126 * r + 0.7152 * g + 0.0722 * b);
+        double *channels[3] = {&r, &g, &b};
+        const double lift = w[0] * lifts[0] + w[1] * lifts[1] + w[2] * lifts[2];
+        std::array<double, 3> tint{};
+        for (int c = 0; c < 3; ++c) {
+            *channels[c] += lift;
+            tint[c] = w[0] * tints[0][c] + w[1] * tints[1][c] + w[2] * tints[2][c];
+        }
+        // Near black or white a strong tint clips a channel, changing the brightness a little. Fitting
+        // it into range instead would jump as a channel crosses white, which the preview, scaled
+        // before developing, and the export would land on either side of.
+        for (int c = 0; c < 3; ++c)
+            *channels[c] += tint[c];
+    }
+};
+
 template <typename P>
 void developPixels(QImage &image, const Adjustments &edits) {
     const auto &v = edits.values;
@@ -254,6 +318,8 @@ void developPixels(QImage &image, const Adjustments &edits) {
     // values after the tone tables, before Saturation; with every one at 0 a pixel takes exactly the
     // old path.
     const ColorMixer mixer(edits);
+    // Color grading (issue #14) comes last, on the finished color.
+    const ColorGrade grade(edits);
     const auto gains = workingGains(image, v[Adjustments::Temperature], v[Adjustments::Tint]);
     // The black and white points (issue #13), in display values after contrast: black and white move
     // by up to 15%, and the shift fades out toward the other end (as (1 - v)^2 or v^2, with v clamped
@@ -308,9 +374,16 @@ void developPixels(QImage &image, const Adjustments &edits) {
             const double lift = t * (1 - t) * 0.012 *
                 (v[Adjustments::Shadows] * (1 - t) + v[Adjustments::Highlights] * t);
             const double chroma = vibrance ? saturation * vibranceScale(r, g, b, vibrance) : saturation;
-            line[x] = P::make(channel(luma + (r - luma) * chroma + lift + warmth * t),
-                              channel(luma + (g - luma) * chroma + lift),
-                              channel(luma + (b - luma) * chroma + lift - warmth * t), P::alpha(pixel));
+            if (!grade.active) {
+                line[x] = P::make(channel(luma + (r - luma) * chroma + lift + warmth * t),
+                                  channel(luma + (g - luma) * chroma + lift),
+                                  channel(luma + (b - luma) * chroma + lift - warmth * t), P::alpha(pixel));
+                continue;
+            }
+            double outR = luma + (r - luma) * chroma + lift + warmth * t, outG = luma + (g - luma) * chroma + lift,
+                   outB = luma + (b - luma) * chroma + lift - warmth * t;
+            grade.apply(outR, outG, outB);
+            line[x] = P::make(channel(outR), channel(outG), channel(outB), P::alpha(pixel));
         }
     }
 }
@@ -335,7 +408,7 @@ QImage mixerInput(const QImage &image, Adjustments edits) {
     for (const auto control : {Adjustments::Saturation, Adjustments::Vibrance, Adjustments::Warmth,
                                Adjustments::Shadows, Adjustments::Highlights, Adjustments::Monochrome})
         edits.values[control] = 0;
-    for (int c = Adjustments::RedHue; c <= Adjustments::MagentaGray; ++c)
+    for (int c = Adjustments::RedHue; c <= Adjustments::GradingBalance; ++c)
         edits.values[c] = 0;
     edits.sampledColors.clear();
     edits.rotation = 0;

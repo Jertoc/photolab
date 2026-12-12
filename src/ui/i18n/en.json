@@ -177,7 +177,6 @@
   "Pick neutral": "Pick neutral",
   "Click a point in the photo that should be neutral gray or white.": "Click a point in the photo that should be neutral gray or white.",
   "That point is too dark to set the white balance. Pick a lighter neutral area.": "That point is too dark to set the white balance. Pick a lighter neutral area.",
-  "Stop picking a neutral point": "Stop picking a neutral point",
   "RGB": "RGB",
   "Curve": "Curve",
   "Reset curve": "Reset curve",
@@ -405,5 +404,19 @@
   "Remove sampled color": "Remove sampled color",
   "That point is too gray to choose colors by. Pick a more colorful area.": "That point is too gray to choose colors by. Pick a more colorful area.",
   "Click a color in the photo to adjust colors like it.": "Click a color in the photo to adjust colors like it.",
-  "Remove a sampled color to sample another; there can be four.": "Remove a sampled color to sample another; there can be four."
+  "Shadows hue": "Shadows hue",
+  "Shadows saturation": "Shadows saturation",
+  "Shadows luminance": "Shadows luminance",
+  "Midtones hue": "Midtones hue",
+  "Midtones saturation": "Midtones saturation",
+  "Midtones luminance": "Midtones luminance",
+  "Highlights hue": "Highlights hue",
+  "Highlights saturation": "Highlights saturation",
+  "Highlights luminance": "Highlights luminance",
+  "Blending": "Blending",
+  "Balance": "Balance",
+  "Midtones": "Midtones",
+  "Color grading": "Color grading",
+  "Stop picking a point": "Stop picking a point",
+  "Remove a sampled color to sample another; there can be %1.": "Remove a sampled color to sample another; there can be %1."
 }

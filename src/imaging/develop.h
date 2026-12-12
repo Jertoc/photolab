@@ -32,5 +32,5 @@ std::optional<WhiteBalance> neutralWhiteBalance(double red, double green, double
 std::optional<Adjustments::SampledColor> sampledColor(double red, double green, double blue);
 // The image as the color mixer sees it: developed through the tone tables (white balance, exposure,
 // contrast, endpoints, curves), before the mixer, sampled colors, black and white, Saturation,
-// Vibrance, Shadows, Highlights, and Warmth, and unrotated.
+// Vibrance, Shadows, Highlights, Warmth, and color grading, and unrotated.
 QImage mixerInput(const QImage &image, Adjustments edits);

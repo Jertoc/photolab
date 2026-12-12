@@ -99,6 +99,10 @@ private slots:
             for (const char *range : {"red", "orange", "yellow", "green", "aqua", "blue", "purple", "magenta"})
                 mixer << QString(range) + property;
         mixer << "monochrome";
+        for (const char *zone : {"shadow", "midtone", "highlight"})
+            for (const char *property : {"Hue", "Saturation", "Luminance"})
+                mixer << QString(zone) + property;
+        mixer << "gradingBlending" << "gradingBalance";
         QCOMPARE(stored, QStringList({"exposure", "contrast", "highlights", "shadows", "whites", "blacks", "saturation",
                                       "vibrance", "warmth", "temperature", "tint"})
                              + mixer + QStringList({"texture", "clarity", "dehaze", "vignette", "grain", "glow"}));
@@ -906,6 +910,100 @@ private slots:
             for (int i = 0; i < patches.size(); ++i)
                 QVERIFY2(distance(patch(eight, i), patch(sixteen, i)) <= 1, qPrintable(QString("patch %1").arg(i + 1)));
         }
+    }
+
+    // Issue #14: color grading tints and lifts shadows, midtones, and highlights by the final luma,
+    // keeping brightness, with Balance and Blending moving and widening the zones.
+    void gradesShadowsMidtonesAndHighlights() {
+        const auto developed = [](QRgb color, const Adjustments &edits) {
+            QImage one(1, 1, QImage::Format_RGB32);
+            one.setPixel(0, 0, color);
+            return developPhoto(one, edits).pixel(0, 0);
+        };
+        const auto distance = [](QRgb a, QRgb b) {
+            return std::max({qAbs(qRed(a) - qRed(b)), qAbs(qGreen(a) - qGreen(b)), qAbs(qBlue(a) - qBlue(b))});
+        };
+        const auto luma = [](QRgb c) { return 0.2126 * qRed(c) + 0.7152 * qGreen(c) + 0.0722 * qBlue(c); };
+        const QRgb dark = qRgb(25, 25, 25), middle = qRgb(128, 128, 128), bright = qRgb(235, 235, 235);
+        const auto zone = [](Adjustments::GradingZone z, int hue, int saturation, int luminance = 0) {
+            Adjustments edits;
+            edits.values[Adjustments::gradingControl(z, 0)] = hue;
+            edits.values[Adjustments::gradingControl(z, 1)] = saturation;
+            edits.values[Adjustments::gradingControl(z, 2)] = luminance;
+            return edits;
+        };
+
+        // A hue alone, without saturation, is no grade.
+        QCOMPARE(developed(dark, zone(Adjustments::ShadowZone, 220, 0)), dark);
+        // Teal shadows color the dark patch and leave the bright one; orange highlights the reverse.
+        const auto teal = zone(Adjustments::ShadowZone, 190, 100);
+        const QRgb tealDark = developed(dark, teal);
+        QVERIFY(qBlue(tealDark) > qRed(tealDark) + 20 && qGreen(tealDark) > qRed(tealDark) + 10);
+        // Where no channel clips, the tint keeps the brightness.
+        const QRgb shadow = qRgb(55, 55, 55), tealShadow = developed(shadow, teal);
+        QVERIFY(qBlue(tealShadow) > qRed(tealShadow) + 20);
+        QVERIFY2(qAbs(luma(tealShadow) - luma(shadow)) <= 1, qPrintable(QString::number(tealShadow, 16)));
+        QVERIFY(distance(developed(bright, teal), bright) <= 1);
+        const auto warm = zone(Adjustments::HighlightZone, 30, 100);
+        const QRgb warmBright = developed(bright, warm);
+        QVERIFY(qRed(warmBright) > qBlue(warmBright) + 30);
+        QVERIFY(qAbs(luma(warmBright) - luma(bright)) <= 2);
+        QVERIFY(distance(developed(dark, warm), dark) <= 1);
+        // Midtones color the middle and fade toward both ends.
+        const auto green = zone(Adjustments::MidtoneZone, 120, 100);
+        const int inMiddle = distance(developed(middle, green), middle);
+        QVERIFY(inMiddle > 20);
+        QVERIFY(distance(developed(dark, green), dark) < inMiddle / 4 && distance(developed(bright, green), bright) < inMiddle / 4);
+        QVERIFY(distance(developed(qRgb(4, 4, 4), green), qRgb(4, 4, 4)) <= 1);
+        QVERIFY(distance(developed(qRgb(251, 251, 251), green), qRgb(251, 251, 251)) <= 1);
+        // Luminance lifts or lowers its zone.
+        QVERIFY(luma(developed(dark, zone(Adjustments::ShadowZone, 0, 0, 100))) > luma(dark) + 30);
+        QVERIFY(luma(developed(bright, zone(Adjustments::HighlightZone, 0, 0, -100))) < luma(bright) - 30);
+
+        // The same grade in every zone grades every tone alike: the weights sum to 1.
+        Adjustments everywhere;
+        for (int z = 0; z < Adjustments::GradingZones; ++z) {
+            everywhere.values[Adjustments::gradingControl(Adjustments::GradingZone(z), 0)] = 260;
+            everywhere.values[Adjustments::gradingControl(Adjustments::GradingZone(z), 1)] = 40;
+        }
+        const QRgb firstShift = developed(qRgb(60, 60, 60), everywhere);
+        for (int gray = 60; gray <= 200; gray += 5) {
+            const QRgb out = developed(qRgb(gray, gray, gray), everywhere);
+            QVERIFY2(qAbs((qBlue(out) - qRed(out)) - (qBlue(firstShift) - qRed(firstShift))) <= 1, qPrintable(QString::number(gray)));
+        }
+
+        // Balance toward the highlights gives them the middle; Blending widens the shadows' reach.
+        Adjustments balanced = warm;
+        balanced.values[Adjustments::GradingBalance] = 100;
+        QVERIFY(distance(developed(middle, balanced), middle) > distance(developed(middle, warm), middle) + 10);
+        Adjustments blended = teal;
+        blended.values[Adjustments::GradingBlending] = 100;
+        const QRgb lowMiddle = qRgb(80, 80, 80);
+        QVERIFY(distance(developed(lowMiddle, blended), lowMiddle) > distance(developed(lowMiddle, teal), lowMiddle) + 3);
+        Adjustments narrow = teal;
+        narrow.values[Adjustments::GradingBlending] = -100;
+        QVERIFY(distance(developed(lowMiddle, narrow), lowMiddle) < distance(developed(lowMiddle, teal), lowMiddle));
+
+        // A black and white photo is split-toned.
+        Adjustments split = teal;
+        split.values[Adjustments::gradingControl(Adjustments::HighlightZone, 0)] = 40;
+        split.values[Adjustments::gradingControl(Adjustments::HighlightZone, 1)] = 80;
+        split.values[Adjustments::Monochrome] = 1;
+        const QRgb splitDark = developed(qRgb(30, 60, 20), split), splitBright = developed(qRgb(240, 220, 200), split);
+        QVERIFY(qBlue(splitDark) > qRed(splitDark) && qRed(splitBright) > qBlue(splitBright));
+
+        // At 16 bits a grade gives what it does at 8, within rounding.
+        QImage ramp(256, 1, QImage::Format_RGB32);
+        for (int x = 0; x < 256; ++x)
+            ramp.setPixel(x, 0, qRgb(x, 255 - x / 2, x / 3));
+        Adjustments all = split;
+        all.values[Adjustments::Monochrome] = 0;
+        all.values[Adjustments::gradingControl(Adjustments::MidtoneZone, 2)] = -40;
+        all.values[Adjustments::GradingBalance] = -30;
+        const QImage eight = developPhoto(ramp, all);
+        const QImage sixteen = developPhoto(ramp, all, true).convertToFormat(QImage::Format_RGB32);
+        for (int x = 0; x < 256; ++x)
+            QVERIFY2(distance(eight.pixel(x, 0), sixteen.pixel(x, 0)) <= 1, qPrintable(QString::number(x)));
     }
 
     void balancesWhiteAndMovesTheEndpoints() {
