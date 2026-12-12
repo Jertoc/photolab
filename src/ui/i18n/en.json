@@ -122,7 +122,6 @@
   "Develop": "Develop",
   "Discard": "Discard",
   "Discard unexported edits?": "Discard unexported edits?",
-  "Drag on the photo to select the area to keep.": "Drag on the photo to select the area to keep.",
   "Drop photos here or choose files to import.": "Drop photos here or choose files to import.",
   "Effects": "Effects",
   "Export": "Export",
@@ -538,5 +537,18 @@
   "Reference: %1": "Reference: %1",
   "Show before and after side by side": "Show before and after side by side",
   "Show the reference photo beside": "Show the reference photo beside",
-  "Unpin reference": "Unpin reference"
+  "Unpin reference": "Unpin reference",
+  "Aspect height": "Aspect height",
+  "Aspect ratio": "Aspect ratio",
+  "Aspect width": "Aspect width",
+  "Crop area": "Crop area",
+  "Drag on the photo to draw the area to keep. Drag its corners or edges to resize it, or inside it to move it.": "Drag on the photo to draw the area to keep. Drag its corners or edges to resize it, or inside it to move it.",
+  "Free": "Free",
+  "Guide: diagonals": "Guide: diagonals",
+  "Guide: golden ratio": "Guide: golden ratio",
+  "Guide: grid": "Guide: grid",
+  "Guide: thirds": "Guide: thirds",
+  "Next crop guide": "Next crop guide",
+  "Swap orientation": "Swap orientation",
+  "Swap the crop's orientation": "Swap the crop's orientation"
 }

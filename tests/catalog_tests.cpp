@@ -522,6 +522,7 @@ private slots:
         full.edits.curves[0] = {{0, 0}, {128, 150}, {255, 255}};
         full.edits.sampledColors = {{29, 79, 84, 10, 0, -100, 0}};
         full.edits.crop = QRect(2, 2, 20, 10);
+        full.edits.cropAspect = QSize(2, 1);
         full.edits.rotation = 1;
         full.pngExifOrientation = true;
         QVERIFY(loadCatalog(catalog).error.isEmpty());
@@ -540,6 +541,44 @@ private slots:
             grouped << group.fields;
         grouped.sort();
         QCOMPARE(grouped, fields);
+    }
+
+    // Issue #17: a locked crop aspect is stored in lowest terms only when there is one, read back
+    // exactly, and refused when malformed. Missing, it reads as a free crop.
+    void storesTheCropAspect() {
+        QTemporaryDir dir;
+        const auto catalog = dir.filePath("catalog.sqlite3");
+        CatalogPhoto locked{"locked", dir.filePath("locked.png"), QSize(40, 24), {}, dir.path()};
+        locked.edits.crop = QRect(0, 0, 30, 20);
+        locked.edits.cropAspect = QSize(3, 2);
+        const CatalogPhoto plain{"plain", dir.filePath("plain.png"), QSize(40, 24), {}, dir.path()};
+        QVERIFY(loadCatalog(catalog).error.isEmpty());
+        QVERIFY(saveCatalog(catalog, {locked, plain}, "locked").isEmpty());
+        {
+            const auto loaded = loadCatalog(catalog);
+            QVERIFY2(loaded.error.isEmpty(), qPrintable(loaded.error));
+            QCOMPARE(loaded.photos[0].edits.cropAspect, QSize(3, 2));
+            QVERIFY(loaded.photos[0].edits == locked.edits);
+            QVERIFY(loaded.photos[1].edits.cropAspect.isEmpty());
+        }
+        const QString recipe = sqlValue(catalog, "SELECT recipe FROM photos WHERE id = 'locked'").toString();
+        QVERIFY2(recipe.contains("\"cropAspect\":{\"height\":2,\"width\":3}"), qPrintable(recipe));
+        QVERIFY(!sqlValue(catalog, "SELECT recipe FROM photos WHERE id = 'plain'").toString().contains("cropAspect"));
+        for (const QString &bad : {QString("{}"), QString("[3,2]"), QString("\"3:2\""), QString("{\"width\":6,\"height\":4}"),
+                                   QString("{\"width\":0,\"height\":1}"), QString("{\"width\":-3,\"height\":2}"),
+                                   QString("{\"width\":3}"), QString("{\"width\":1.5,\"height\":1}"),
+                                   QString("{\"width\":100001,\"height\":1}")}) {
+            QVERIFY(runSql(catalog, {QString("UPDATE photos SET recipe = '{\"rotation\":0,\"cropAspect\":%1}' "
+                                             "WHERE id = 'plain'").arg(bad)}).isEmpty());
+            QVERIFY2(loadCatalog(catalog).error == QString("The catalog contains an invalid photo record."), qPrintable(bad));
+        }
+        QVERIFY(runSql(catalog, {"UPDATE photos SET recipe = '{\"rotation\":0,\"cropAspect\":{\"width\":16,\"height\":9}}' "
+                                 "WHERE id = 'plain'"}).isEmpty());
+        const auto loaded = loadCatalog(catalog);
+        QVERIFY2(loaded.error.isEmpty(), qPrintable(loaded.error));
+        // An aspect without a crop is a lock on the whole photo: kept for the tool, no crop.
+        QCOMPARE(loaded.photos[1].edits.cropAspect, QSize(16, 9));
+        QVERIFY(loaded.photos[1].edits.crop.isNull());
     }
 
     // Issue #14: sampled colors are stored only when there are some, read back exactly, and refused

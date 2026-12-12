@@ -39,6 +39,17 @@ QSize EditSession::dimensions() const {
     return photo.edits().crop.isEmpty() ? rotatedSize(photo.size, photo.edits().rotation) : photo.edits().crop.size();
 }
 
+QSize EditSession::uncroppedSize() const {
+    if (m_library.selected() < 0)
+        return {};
+    const auto &photo = m_library.selectedPhoto();
+    return rotatedSize(photo.size, photo.edits().rotation);
+}
+
+QSize EditSession::cropAspect() const {
+    return m_library.selected() < 0 ? QSize() : m_library.selectedPhoto().edits().cropAspect;
+}
+
 QRectF EditSession::cropRect() const {
     const QRectF full(0, 0, 1, 1);
     if (m_library.selected() < 0 || m_library.selectedPhoto().edits().crop.isEmpty())
@@ -809,11 +820,12 @@ void EditSession::rotate(bool clockwise) {
             ? QRect(size.height() - crop.y() - crop.height(), crop.x(), crop.height(), crop.width())
             : QRect(crop.y(), size.width() - crop.x() - crop.width(), crop.height(), crop.width());
     }
+    edits.cropAspect.transpose();
     edits.rotation = (edits.rotation + (clockwise ? 1 : 3)) % 4;
     push(edits);
 }
 
-void EditSession::applyCrop(const QRectF &rect) {
+void EditSession::applyCrop(const QRectF &rect, QSize aspect) {
     if (m_catalog.transfer() || !m_originals.sourceReady() || !qIsFinite(rect.left()) || !qIsFinite(rect.top()) ||
         !qIsFinite(rect.right()) || !qIsFinite(rect.bottom()))
         return;
@@ -829,8 +841,13 @@ void EditSession::applyCrop(const QRectF &rect) {
     const int y = std::min(size.height() - 1, qRound(bounded.top() * size.height()));
     const int right = qRound(bounded.right() * size.width());
     const int bottom = qRound(bounded.bottom() * size.height());
-    const QRect crop(x, y, std::max(1, right - x), std::max(1, bottom - y));
+    const QSize locked = Adjustments::reducedAspect(aspect.width(), aspect.height());
+    if (!Adjustments::validAspect(locked))
+        return;
+    // A locked aspect to the nearest pixel: the overlay keeps it as fractions, which round.
+    const QRect crop = editfields::fitAspect(QRect(x, y, std::max(1, right - x), std::max(1, bottom - y)), locked, size);
     edits.crop = crop.size() == size ? QRect() : crop;
+    edits.cropAspect = locked;
     push(edits);
 }
 

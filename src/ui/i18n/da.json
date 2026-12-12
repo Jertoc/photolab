@@ -122,7 +122,6 @@
   "Develop": "Fremkald",
   "Discard": "Kassér",
   "Discard unexported edits?": "Kassér ændringer, der ikke er eksporteret?",
-  "Drag on the photo to select the area to keep.": "Træk på fotoet for at vælge det område, der skal beholdes.",
   "Drop photos here or choose files to import.": "Slip fotos her, eller vælg filer til import.",
   "Effects": "Effekter",
   "Export": "Eksportér",
@@ -538,5 +537,18 @@
   "Reference: %1": "Reference: %1",
   "Show before and after side by side": "Vis før og efter side om side",
   "Show the reference photo beside": "Vis referencefotoet ved siden af",
-  "Unpin reference": "Frigør reference"
+  "Unpin reference": "Frigør reference",
+  "Aspect height": "Højde i forhold",
+  "Aspect ratio": "Billedformat",
+  "Aspect width": "Bredde i forhold",
+  "Crop area": "Beskæringsområde",
+  "Drag on the photo to draw the area to keep. Drag its corners or edges to resize it, or inside it to move it.": "Træk på fotoet for at tegne det område, der skal beholdes. Træk i hjørner eller kanter for at ændre størrelsen, eller inde i det for at flytte det.",
+  "Free": "Fri",
+  "Guide: diagonals": "Hjælpelinjer: diagonaler",
+  "Guide: golden ratio": "Hjælpelinjer: gyldent snit",
+  "Guide: grid": "Hjælpelinjer: gitter",
+  "Guide: thirds": "Hjælpelinjer: tredjedele",
+  "Next crop guide": "Næste hjælpelinjer til beskæring",
+  "Swap orientation": "Byt retning",
+  "Swap the crop's orientation": "Byt beskæringens retning"
 }
