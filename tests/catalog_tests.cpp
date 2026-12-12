@@ -614,6 +614,18 @@ private slots:
             QVERIFY(runSql(catalog, {QString("UPDATE photos SET recipe = '{\"rotation\":0,%1}' WHERE id = 'plain'").arg(bad)}).isEmpty());
             QVERIFY2(loadCatalog(catalog).error == QString("The catalog contains an invalid photo record."), qPrintable(bad));
         }
+        // Review of PR #170: a photo too thin for any crop inside, straightened, saves and loads.
+        {
+            const auto strip = dir.filePath("strip.sqlite3");
+            CatalogPhoto thin{"thin", dir.filePath("thin.png"), QSize(1, 500), {}, dir.path()};
+            thin.edits.straighten = 10;
+            thin.edits.crop = constrainCrop({}, thin.size, 10);
+            QVERIFY(loadCatalog(strip).error.isEmpty());
+            QVERIFY(saveCatalog(strip, {thin}, "thin").isEmpty());
+            const auto loaded = loadCatalog(strip);
+            QVERIFY2(loaded.error.isEmpty(), qPrintable(loaded.error));
+            QVERIFY(loaded.photos[0].edits == thin.edits);
+        }
         // Straightened with no crop, or a crop past the photo: read with the crop inside it.
         QVERIFY(runSql(catalog, {"UPDATE photos SET recipe = '{\"rotation\":0,\"straighten\":100}' WHERE id = 'plain'"}).isEmpty());
         {

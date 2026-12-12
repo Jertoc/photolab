@@ -7,6 +7,8 @@
 
 #include <QColor>
 #include <QPainter>
+
+#include <optional>
 #include <QTransform>
 #include <QColorSpace>
 #include <QColorTransform>
@@ -103,13 +105,11 @@ bool cropInsidePhoto(const QRect &crop, QSize canvas, int straighten) {
     return true;
 }
 
-QRect constrainCrop(const QRect &crop, QSize canvas, int straighten, QSize aspect) {
-    if (!straighten || canvas.isEmpty())
-        return crop;
-    const QRect whole(QPoint(), canvas);
-    const QRect start = crop.isEmpty() ? whole : (crop & whole);
-    if (cropInsidePhoto(start, canvas, straighten))
-        return start;
+namespace {
+
+// start shrunk inside the straightened photo, or nothing when rounding to pixels leaves no crop
+// inside it, as for a crop a pixel thick or a photo smaller than the margin.
+std::optional<QRect> shrinkInside(const QRect &start, QSize canvas, int straighten, QSize aspect) {
     const double angle = straighten / 10.0 * M_PI / 180, c = std::abs(std::cos(angle)), s = std::abs(std::sin(angle));
     const double m = straightenMargin(canvas);
     const double limitX = canvas.width() / 2.0 - m, limitY = canvas.height() / 2.0 - m;
@@ -140,7 +140,28 @@ QRect constrainCrop(const QRect &crop, QSize canvas, int straighten, QSize aspec
     // Rounded inward it is inside, but a corner a hair out on the margin is pulled in a pixel.
     while (!cropInsidePhoto(result, canvas, straighten) && result.width() > 2 && result.height() > 2)
         result.adjust(1, 1, -1, -1);
-    return editfields::fitAspect(result, aspect, canvas);
+    result = editfields::fitAspect(result, aspect, canvas);
+    if (!cropInsidePhoto(result, canvas, straighten))
+        return std::nullopt;
+    return result;
+}
+
+} // namespace
+
+// Stable: what it returns is inside, so returned again; or, when not even the whole photo shrunk
+// fits inside, no crop, which it returns again too.
+QRect constrainCrop(const QRect &crop, QSize canvas, int straighten, QSize aspect) {
+    if (!straighten || canvas.isEmpty())
+        return crop;
+    const QRect whole(QPoint(), canvas);
+    const QRect start = crop.isEmpty() ? whole : (crop & whole);
+    if (cropInsidePhoto(start, canvas, straighten))
+        return start;
+    if (const auto shrunk = shrinkInside(start.isEmpty() ? whole : start, canvas, straighten, aspect))
+        return *shrunk;
+    if (const auto shrunk = shrinkInside(whole, canvas, straighten, aspect))
+        return *shrunk;
+    return {};
 }
 
 namespace {

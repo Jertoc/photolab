@@ -6265,6 +6265,8 @@ private slots:
         f.edit.rotate(true);
         QVERIFY(!f.edit.flipHorizontal() && f.edit.flipVertical());
         QCOMPARE(f.edit.straighten(), 80);
+        // The turn swapped the flips and turned the crop, and is only Rotation in the history.
+        QCOMPARE(f.edit.historyChanges().last(), QStringList{"rotation"});
         QVERIFY(cropInsidePhoto(f.photo().edits().crop, QSize(24, 40), 80));
         f.edit.undo();
         f.edit.undo();

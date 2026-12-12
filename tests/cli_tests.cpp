@@ -229,6 +229,7 @@ private slots:
         const DngRead flipped = readDng(dng);
         QVERIFY(flipped.ok);
         QCOMPARE(flipped.orientation, quint16(2));
+        QVERIFY(flipped.xmp.contains("photolab:flipHorizontal=\"true\"") && !flipped.xmp.contains("flipVertical"));
     }
 
     // Issue #14: the color mixer's flags change one range, and --auto-tone leaves them as given.

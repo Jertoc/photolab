@@ -2988,6 +2988,23 @@ private slots:
             QTest::keyClick(window, Qt::Key_Left);
         QCOMPARE(pending(), 0);
         QCOMPARE(box(), QRectF(0, 0, 1, 1));
+        // Trying ratios in turn while straightened doesn't shrink the box step by step either.
+        view->setProperty("straighten", 30);
+        QVERIFY(QMetaObject::invokeMethod(view, "showGeometry"));
+        // (16:9 to 1:1 meets the photo's edge, as at no angle; after that the cycle repeats exactly.)
+        for (const int ratio : {6, 2, 6})
+            QVERIFY(QMetaObject::invokeMethod(view, "chooseAspect", Q_ARG(QVariant, ratio)));
+        const QRectF wide = box();
+        for (const int ratio : {2, 6, 2, 6})
+            QVERIFY(QMetaObject::invokeMethod(view, "chooseAspect", Q_ARG(QVariant, ratio)));
+        QVERIFY2(qAbs(box().width() * box().height() - wide.width() * wide.height()) < 0.01,
+                 qPrintable(QString("%1 -> %2").arg(wide.width() * wide.height()).arg(box().width() * box().height())));
+        QVERIFY(backend.cropFits(box(), 30));
+        // Clearing the crop while straightened regrows it to the whole photo at no angle.
+        QVERIFY(QMetaObject::invokeMethod(view, "clearCrop"));
+        QVERIFY(box().width() < 1);
+        QVERIFY(QMetaObject::invokeMethod(view, "setStraighten", Q_ARG(QVariant, 0)));
+        QCOMPARE(box(), QRectF(0, 0, 1, 1));
 
         // A drag past the straightened photo's edge stops at it.
         view->setProperty("straighten", 50);
@@ -3333,11 +3350,14 @@ private slots:
         QVERIFY(viewport->property("contentHeight").toDouble() > viewport->height());
         const QPoint center = viewport->mapToScene(QPointF(viewport->width() / 2, viewport->height() / 2)).toPoint();
         const double centeredY = viewport->property("contentY").toDouble();
+        // Paced like a hand: unpaced, the Flickable never took the drag, and the old check passed on
+        // half a pixel of centering when the viewport's height was odd.
         QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, center);
-        QTest::mouseMove(window, center - QPoint(0, 40));
-        QTest::mouseMove(window, center - QPoint(0, 90));
-        QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, center - QPoint(0, 90));
-        QTRY_VERIFY(viewport->property("contentY").toDouble() > centeredY);
+        for (int step = 1; step <= 9; ++step)
+            QTest::mouseMove(window, center - QPoint(0, 10 * step), 16);
+        QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, center - QPoint(0, 90), 16);
+        QTRY_VERIFY2(viewport->property("contentY").toDouble() > centeredY + 40,
+                     qPrintable(QString("%1 from %2").arg(viewport->property("contentY").toDouble()).arg(centeredY)));
         const QSize initialWindowSize = window->size();
         const QSize resizedWindowSize = initialWindowSize + QSize(50, 30);
         window->resize(resizedWindowSize);
