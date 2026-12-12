@@ -2,9 +2,11 @@
 
 #include <QEventLoopLocker>
 #include <QFileInfo>
+#include <QTransform>
 #include <QFutureWatcher>
 #include <QtConcurrentRun>
 #include <algorithm>
+#include <cmath>
 #include <array>
 #include <memory>
 
@@ -287,6 +289,48 @@ void EditSession::adjust(int control, int value) {
         emit activeControlChanged();
         push(edits, rebuildBase);
     }
+}
+
+bool EditSession::sampleWhiteBalance(double x, double y) {
+    if (m_catalog.transfer() || !m_originals.sourceReady() || !std::isfinite(x) || !std::isfinite(y))
+        return false;
+    const QImage original = m_originals.originalPreview();
+    if (original.isNull())
+        return false;
+    auto &photo = m_library.selectedPhoto();
+    auto edits = photo.edits();
+    // The original as the editor shows it: rotated, then cropped, before any adjustment.
+    const QImage rotated = edits.rotation ? original.transformed(QTransform().rotate(edits.rotation * 90)) : original;
+    const QImage shown = cropPhoto(rotated, edits.crop, rotatedSize(photo.size, edits.rotation))
+                             .convertToFormat(QImage::Format_ARGB32);
+    if (shown.isNull())
+        return false;
+    const int cx = std::clamp(int(x * shown.width()), 0, shown.width() - 1);
+    const int cy = std::clamp(int(y * shown.height()), 0, shown.height() - 1);
+    // A 5 x 5 average, so one noisy pixel doesn't decide it.
+    double sums[3] = {0, 0, 0};
+    int count = 0;
+    for (int dy = -2; dy <= 2; ++dy)
+        for (int dx = -2; dx <= 2; ++dx) {
+            const int px = cx + dx, py = cy + dy;
+            if (px < 0 || py < 0 || px >= shown.width() || py >= shown.height())
+                continue;
+            const QRgb pixel = shown.pixel(px, py);
+            sums[0] += qRed(pixel);
+            sums[1] += qGreen(pixel);
+            sums[2] += qBlue(pixel);
+            ++count;
+        }
+    const auto balance = neutralWhiteBalance(sums[0] / count / 255, sums[1] / count / 255, sums[2] / count / 255);
+    if (!balance)
+        return false;
+    finishAdjustment();
+    if (edits.values[Adjustments::Temperature] == balance->temperature && edits.values[Adjustments::Tint] == balance->tint)
+        return true;
+    edits.values[Adjustments::Temperature] = balance->temperature;
+    edits.values[Adjustments::Tint] = balance->tint;
+    push(edits, true);
+    return true;
 }
 
 void EditSession::finishAdjustment() {

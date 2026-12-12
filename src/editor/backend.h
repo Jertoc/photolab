@@ -241,6 +241,9 @@ public:
     Q_INVOKABLE int controlMaximum(int control) const { return EditSession::controlMaximum(control); }
     Q_INVOKABLE void adjust(int control, int value);
     Q_INVOKABLE void finishAdjustment();
+    // Sets Temperature and Tint so the point at (x, y), as fractions of the shown photo, becomes
+    // neutral, as one undo step; false when it can't (no editable photo, or the point is too dark).
+    Q_INVOKABLE bool sampleWhiteBalance(double x, double y);
     Q_INVOKABLE void undo();
     Q_INVOKABLE void redo();
     Q_INVOKABLE void reset();

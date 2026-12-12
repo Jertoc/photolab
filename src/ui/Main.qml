@@ -34,6 +34,9 @@ ApplicationWindow {
     onWantsDetailChanged: backend.setDetailZoom(wantsDetail, original)
     onOriginalChanged: backend.setDetailZoom(wantsDetail, original)
     property bool original: false
+    // Picking a neutral point for white balance (issue #13), and whether the last pick was too dark.
+    property bool pickingNeutral: false
+    property bool neutralTooDark: false
     property bool cropping: false
     property int statusCode: 0
     property int skippedDuplicates: 0
@@ -56,11 +59,15 @@ ApplicationWindow {
         target: backend
         property int selectedRow: -1
         function onChanged() {
-            if (!backend.sourceReady)
+            if (!backend.sourceReady) {
                 win.cropping = false
+                win.pickingNeutral = false
+            }
             if (selectedRow !== backend.selected) {
                 selectedRow = backend.selected
                 win.actualPixels = false
+                win.pickingNeutral = false
+                win.neutralTooDark = false
             }
         }
         function onStatusChanged(code) {
@@ -159,6 +166,7 @@ ApplicationWindow {
         backend.rotate(clockwise)
     }
     function startCrop() {
+        win.pickingNeutral = false
         win.original = false
         win.actualPixels = false
         photoView.cropSelection = backend.cropRect
@@ -295,6 +303,7 @@ ApplicationWindow {
                     original: win.original
                     actualPixels: win.actualPixels
                     wantsDetail: win.wantsDetail
+                    pickingNeutral: win.pickingNeutral
                     // Qt 6.11 exposes the window ratio, including fractional Wayland scaling.
                     pixelRatio: win["devicePixelRatio"] ?? Screen.devicePixelRatio
                     onImportPhotos: win.importPhotos()
@@ -302,6 +311,11 @@ ApplicationWindow {
                     onCancelCrop: win.cropping = false
                     onToggleActualPixels: win.actualPixels = !win.actualPixels
                     onToggleOriginal: win.original = !win.original
+                    onNeutralPicked: function(x, y) {
+                        win.pickingNeutral = false
+                        win.original = false
+                        win.neutralTooDark = !backend.sampleWhiteBalance(x, y)
+                    }
                 }
 
                 AdjustmentPanel {
@@ -316,6 +330,13 @@ ApplicationWindow {
                     onAdjusting: win.original = false
                     onStartCrop: win.startCrop()
                     onRotate: function(clockwise) { win.rotatePhoto(clockwise) }
+                    pickingNeutral: win.pickingNeutral
+                    neutralTooDark: win.neutralTooDark
+                    onTogglePickNeutral: {
+                        win.neutralTooDark = false
+                        win.actualPixels = false
+                        win.pickingNeutral = !win.pickingNeutral
+                    }
                 }
             }
 

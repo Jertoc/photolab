@@ -26,6 +26,13 @@ QImage cropPhoto(const QImage &image, const QRect &crop, QSize fullSize) {
 }
 
 namespace {
+double linearFromSrgb(double x) {
+    return x <= 0.04045 ? x / 12.92 : std::pow((x + 0.055) / 1.055, 2.4);
+}
+
+constexpr double temperatureStops = 1.0 / 100;
+constexpr double tintStops = 0.7 / 100;
+
 template <typename P>
 void developPixels(QImage &image, const Adjustments &edits) {
     const auto &v = edits.values;
@@ -33,20 +40,33 @@ void developPixels(QImage &image, const Adjustments &edits) {
     const double contrast = 1 + v[Adjustments::Contrast] / 125.0;
     const double saturation = 1 + v[Adjustments::Saturation] / 100.0;
     const double warmth = v[Adjustments::Warmth] / 450.0;
-    std::vector<float> tone(P::max + 1);
-    for (int i = 0; i <= P::max; ++i) {
-        const double x = i / double(P::max);
-        const double linear = x <= 0.04045 ? x / 12.92 : std::pow((x + 0.055) / 1.055, 2.4);
-        const double lit = linear * exposure;
-        const double srgb = lit <= 0.0031308 ? lit * 12.92 : 1.055 * std::pow(lit, 1 / 2.4) - 0.055;
-        tone[i] = (srgb - 0.5) * contrast + 0.5;
+    const auto gains = whiteBalanceGains(v[Adjustments::Temperature], v[Adjustments::Tint]);
+    // The black and white points (issue #13), in display values after contrast: black and white move
+    // by up to 15%, and the shift fades out toward the other end (as (1 - v)^2 or v^2), so Blacks
+    // barely touches the highlights and Whites the shadows. Monotonic over every value contrast and
+    // exposure can give.
+    const bool endpoints = v[Adjustments::Whites] || v[Adjustments::Blacks];
+    const double blacks = v[Adjustments::Blacks] / 100.0 * 0.15;
+    const double whites = v[Adjustments::Whites] / 100.0 * 0.15;
+    // One table per channel, since white balance scales each differently; with every new control at
+    // 0 each holds exactly what the single table did.
+    std::array<std::vector<float>, 3> tone;
+    for (int c = 0; c < 3; ++c) {
+        tone[c].resize(P::max + 1);
+        for (int i = 0; i <= P::max; ++i) {
+            const double x = i / double(P::max);
+            const double lit = linearFromSrgb(x) * gains[c] * exposure;
+            const double srgb = lit <= 0.0031308 ? lit * 12.92 : 1.055 * std::pow(lit, 1 / 2.4) - 0.055;
+            const double toned = (srgb - 0.5) * contrast + 0.5;
+            tone[c][i] = endpoints ? toned + blacks * (1 - toned) * (1 - toned) + whites * toned * toned : toned;
+        }
     }
     auto channel = [](double value) { return qRound(std::clamp(value, 0.0, 1.0) * P::max); };
     for (int y = 0; y < image.height(); ++y) {
         auto *line = reinterpret_cast<typename P::Pixel *>(image.scanLine(y));
         for (int x = 0; x < image.width(); ++x) {
             const auto pixel = line[x];
-            const double r = tone[P::red(pixel)], g = tone[P::green(pixel)], b = tone[P::blue(pixel)];
+            const double r = tone[0][P::red(pixel)], g = tone[1][P::green(pixel)], b = tone[2][P::blue(pixel)];
             const double luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
             const double t = std::clamp(luma, 0.0, 1.0);
             const double lift = t * (1 - t) * 0.012 *
@@ -58,6 +78,31 @@ void developPixels(QImage &image, const Adjustments &edits) {
     }
 }
 } // namespace
+
+std::array<double, 3> whiteBalanceGains(int temperature, int tint) {
+    if (!temperature && !tint)
+        return {1, 1, 1};
+    std::array<double, 3> gains{std::exp2(temperature * temperatureStops), std::exp2(-tint * tintStops),
+                                std::exp2(-temperature * temperatureStops)};
+    const double luminance = 0.2126 * gains[0] + 0.7152 * gains[1] + 0.0722 * gains[2];
+    for (double &gain : gains)
+        gain /= luminance;
+    return gains;
+}
+
+std::optional<WhiteBalance> neutralWhiteBalance(double red, double green, double blue) {
+    const double r = linearFromSrgb(red), g = linearFromSrgb(green), b = linearFromSrgb(blue);
+    // Below about 2% of white a channel is mostly noise and rounding.
+    constexpr double darkest = 0.002;
+    if (!(r > darkest && g > darkest && b > darkest))
+        return std::nullopt;
+    // Red times 2^(T s) equals blue times 2^(-T s), and green times 2^(-tint u) equals that red.
+    const double temperature = std::log2(b / r) / (2 * temperatureStops);
+    const double tint = (std::log2(g / r) - temperature * temperatureStops) / tintStops;
+    const int limit = 100;
+    return WhiteBalance{std::clamp(int(std::lround(temperature)), -limit, limit),
+                        std::clamp(int(std::lround(tint)), -limit, limit)};
+}
 
 QImage developBasePhoto(const QImage &source, const Adjustments &edits, bool highBitDepth) {
     if (source.isNull())

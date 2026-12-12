@@ -13,6 +13,8 @@ Rectangle {
     property bool canEdit: false
     property bool cropping: false
     property bool compact: false
+    property bool pickingNeutral: false
+    property bool neutralTooDark: false
     readonly property bool showingInfo: effectTabs.currentIndex === 2
     readonly property bool editingText: metadataPanel.editingText
 
@@ -20,6 +22,7 @@ Rectangle {
     signal adjusting()
     signal startCrop()
     signal rotate(bool clockwise)
+    signal togglePickNeutral()
 
     // Between Develop and Effects; from Info, back to Develop.
     function switchTab() { effectTabs.currentIndex = effectTabs.currentIndex === 0 ? 1 : 0 }
@@ -153,6 +156,30 @@ Rectangle {
                         onPressedChanged: if (!pressed) backend.finishAdjustment()
                     }
                 }
+            }
+            // White balance from a point that should be neutral (issue #13), on the Develop tab.
+            ActionButton {
+                objectName: "pickNeutral"
+                visible: effectTabs.currentIndex === 0
+                Layout.fillWidth: true
+                Layout.preferredHeight: 38
+                text: qsTr("Pick neutral")
+                checkable: true
+                checked: panel.pickingNeutral
+                enabled: panel.canEdit && !panel.cropping
+                Accessible.description: neutralHint.text
+                onClicked: panel.togglePickNeutral()
+            }
+            Label {
+                id: neutralHint
+                objectName: "neutralHint"
+                visible: effectTabs.currentIndex === 0 && (panel.pickingNeutral || panel.neutralTooDark)
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                opacity: 0.8
+                text: panel.neutralTooDark
+                    ? qsTr("That point is too dark to set the white balance. Pick a lighter neutral area.")
+                    : qsTr("Click a point in the photo that should be neutral gray or white.")
             }
             GridLayout {
                 visible: !panel.showingInfo
