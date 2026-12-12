@@ -181,12 +181,31 @@ QImage Backend::thumbnail(int index) const {
     return m_thumbnails.image(m_library.photo(index).path);
 }
 
-void Backend::importPhotos(const QList<QUrl> &urls) {
-    m_import.importPhotos(urls);
+std::optional<std::optional<EditPreset>> Backend::importPreset(const QString &name) {
+    if (name.isEmpty())
+        return std::optional<EditPreset>{};
+    readEditPresets();
+    const auto *preset = findEditPreset(*m_editPresets, name);
+    if (!preset)
+        return std::nullopt;
+    return std::optional<EditPreset>{*preset};
 }
 
-void Backend::importCopies(const QList<QUrl> &urls, const QString &destination, const QString &prefix) {
-    m_import.importCopies(urls, destination, prefix);
+bool Backend::importPhotos(const QList<QUrl> &urls, const QString &presetName) {
+    const auto preset = importPreset(presetName);
+    if (!preset)
+        return false;
+    m_import.importPhotos(urls, *preset);
+    return true;
+}
+
+bool Backend::importCopies(const QList<QUrl> &urls, const QString &destination, const QString &prefix,
+                           const QString &presetName) {
+    const auto preset = importPreset(presetName);
+    if (!preset)
+        return false;
+    m_import.importCopies(urls, destination, prefix, *preset);
+    return true;
 }
 
 void Backend::chooseImportFolder() {

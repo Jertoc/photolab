@@ -1,5 +1,7 @@
 #pragma once
 
+#include "editpresets.h"
+
 #include <QImage>
 #include <QList>
 #include <QObject>
@@ -8,6 +10,7 @@
 #include <QVariantList>
 #include <atomic>
 #include <memory>
+#include <optional>
 
 class CatalogSession;
 class FilePicker;
@@ -36,9 +39,12 @@ public:
     bool copyActive() const { return bool(m_copyCancellation); }
     bool copyCancelling() const { return m_copyCancellation && m_copyCancellation->load(); }
 
-    void importPhotos(const QList<QUrl> &urls);
+    // With a preset (issue #15), each new photo gets its fields as its first edit, one undo step
+    // from unedited; photos already in the library and skipped duplicates are untouched.
+    void importPhotos(const QList<QUrl> &urls, const std::optional<EditPreset> &preset = std::nullopt);
     // Copies into destination, an existing writable folder, naming each copy with prefix.
-    void importCopies(const QList<QUrl> &urls, const QString &destination, const QString &prefix = {});
+    void importCopies(const QList<QUrl> &urls, const QString &destination, const QString &prefix = {},
+                      const std::optional<EditPreset> &preset = std::nullopt);
     void chooseFolder();
     void scanFolder(const QUrl &url);
     void chooseDestination();
@@ -60,7 +66,8 @@ signals:
     void firstPhotoReady(int row, const QImage &preview);
 
 private:
-    void start(const QList<QUrl> &urls, const QString &destination, const QString &prefix);
+    void start(const QList<QUrl> &urls, const QString &destination, const QString &prefix,
+               const std::optional<EditPreset> &preset);
 
     PhotoLibrary &m_library;
     CatalogSession &m_catalog;

@@ -30,6 +30,7 @@
 #include <algorithm>
 #include <sys/stat.h>
 #include "editor/backend.h"
+#include "editor/editpresets.h"
 #include "editor/filepicker.h"
 #include "editor/importcopy.h"
 #include "editor/offlinepreview.h"
@@ -234,6 +235,81 @@ private slots:
             }
         }
         QVERIFY2(problems.isEmpty(), qPrintable(problems.join('\n')));
+    }
+
+    // Issue #15: the import dialog applies a chosen edit preset to the new photos, and stays open to
+    // say so when the preset was deleted meanwhile.
+    void importDialogAppliesAnEditPreset() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QByteArray previousConfig = qgetenv("XDG_CONFIG_HOME");
+        const bool hadPreviousConfig = qEnvironmentVariableIsSet("XDG_CONFIG_HOME");
+        const auto restoreConfig = qScopeGuard([&] {
+            hadPreviousConfig ? qputenv("XDG_CONFIG_HOME", previousConfig) : qunsetenv("XDG_CONFIG_HOME");
+        });
+        qputenv("XDG_CONFIG_HOME", dir.filePath("config").toUtf8());
+        Adjustments look;
+        look.values[Adjustments::Exposure] = 55;
+        const auto preset = makeEditPreset("Bright", {"tone"}, QSize(10, 10), look);
+        QVERIFY(preset && saveEditPresets(editPresetsPath(), {*preset}).isEmpty());
+
+        Translator translator(dir.filePath("language"));
+        Theme theme(dir.path());
+        Backend backend;
+        CatalogTestPicker picker;
+        backend.setPicker(&picker);
+        QQmlApplicationEngine engine;
+        engine.addImageProvider("photos", new PhotoProvider(backend));
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window && QTest::qWaitForWindowExposed(window));
+        backend.openCatalog(dir.filePath("catalog.sqlite3"));
+        QTRY_VERIFY(!backend.busy() && backend.catalogLoadError().isEmpty());
+        // Different pixels: an exact duplicate would be skipped.
+        const auto photo = [&](const QString &name, QColor color) {
+            QImage image(40, 30, QImage::Format_RGB32);
+            image.fill(color);
+            const QString path = dir.filePath(name);
+            return image.save(path) ? path : QString();
+        };
+        const QString first = photo("first.png", Qt::darkCyan), second = photo("second.png", Qt::darkMagenta);
+        QVERIFY(!first.isEmpty() && !second.isEmpty());
+
+        auto *importDialog = window->findChild<QObject *>("importSelectionDialog");
+        QVERIFY(importDialog);
+        auto *confirmImport = importDialog->findChild<QObject *>("confirmImport");
+        auto *presetBox = importDialog->findChild<QObject *>("importPreset");
+        auto *missing = importDialog->findChild<QObject *>("importPresetMissing");
+        QVERIFY(confirmImport && presetBox && missing);
+        emit picker.openSelected({QUrl::fromLocalFile(first)});
+        QTRY_VERIFY(importDialog->property("opened").toBool());
+        QCOMPARE(presetBox->property("count").toInt(), 2);
+        QCOMPARE(presetBox->property("currentText").toString(), QString("None"));
+        QVERIFY(QMetaObject::invokeMethod(presetBox, "activated", Q_ARG(int, 1)));
+        QTRY_COMPARE(presetBox->property("currentText").toString(), QString("Bright"));
+        QVERIFY(QMetaObject::invokeMethod(confirmImport, "clicked"));
+        QTRY_VERIFY(!backend.busy() && !importDialog->property("visible").toBool());
+        QTRY_VERIFY(backend.sourceReady());
+        QCOMPARE(backend.values().at(Adjustments::Exposure).toInt(), 55);
+
+        // The choice is kept for the next import, until the preset is deleted while the dialog is open.
+        emit picker.openSelected({QUrl::fromLocalFile(second)});
+        QTRY_VERIFY(importDialog->property("opened").toBool());
+        QCOMPARE(presetBox->property("currentText").toString(), QString("Bright"));
+        QCOMPARE(backend.deleteEditPreset("Bright"), QString("deleted"));
+        QVERIFY(QMetaObject::invokeMethod(confirmImport, "clicked"));
+        QTRY_VERIFY(missing->property("visible").toBool());
+        QVERIFY(importDialog->property("opened").toBool());
+        QCOMPARE(backend.photoModel()->rowCount(), 1);
+        QCOMPARE(missing->property("text").toString(), QString("That preset no longer exists. Choose another, or None."));
+        QCOMPARE(presetBox->property("currentText").toString(), QString("None"));
+        QVERIFY(QMetaObject::invokeMethod(confirmImport, "clicked"));
+        QTRY_VERIFY(!backend.busy() && backend.photoModel()->rowCount() == 2 && !importDialog->property("visible").toBool());
+        QTRY_VERIFY(!backend.catalogSaving());
     }
 
     void windowImportsAndRelinksFolderSelection() {
