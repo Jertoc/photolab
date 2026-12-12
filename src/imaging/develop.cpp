@@ -63,6 +63,123 @@ std::array<double, 3> workingGains(const QImage &image, int temperature, int tin
     return result;
 }
 
+// The color mixer (issue #14). Each range is centred on an HSV hue; between two neighbouring
+// centres a color takes a cosine blend of their amounts, so the weights sum to 1, change smoothly,
+// and wrap from Magenta back to Red.
+constexpr std::array<double, Adjustments::MixerRanges + 1> mixerCentres{0, 30, 60, 120, 180, 240, 270, 300, 360};
+constexpr double mixerHueDegrees = 30;   // Hue at ±100 turns the color this far.
+constexpr double mixerLuminance = 0.5;   // Luminance at ±100 scales the color by 1 ± this.
+constexpr double mixerFullChroma = 0.2;  // Hue and Luminance fade in with chroma up to here.
+constexpr double pi = 3.14159265358979323846;
+
+struct ColorMixer {
+    // Amounts from -1 to 1, by property, then range.
+    std::array<std::array<double, Adjustments::MixerRanges>, Adjustments::MixerProperties> amounts{};
+    bool active = false;
+
+    explicit ColorMixer(const Adjustments &edits) {
+        for (int p = 0; p < Adjustments::MixerProperties; ++p)
+            for (int r = 0; r < Adjustments::MixerRanges; ++r) {
+                const int value = edits.values[Adjustments::mixerControl(Adjustments::MixerProperty(p), r)];
+                amounts[p][r] = value / 100.0;
+                active = active || value;
+            }
+    }
+};
+
+// The HSV hue in degrees, 0 to 360, and the chroma of a color clamped to 0..1; the hue is 0 for gray.
+struct HueChroma {
+    double hue;
+    double chroma;
+    double value;
+};
+
+HueChroma hueChroma(double r, double g, double b) {
+    r = std::clamp(r, 0.0, 1.0), g = std::clamp(g, 0.0, 1.0), b = std::clamp(b, 0.0, 1.0);
+    const double high = std::max({r, g, b}), low = std::min({r, g, b}), chroma = high - low;
+    if (chroma <= 0)
+        return {0, 0, high};
+    double hue = high == r ? (g - b) / chroma : high == g ? 2 + (b - r) / chroma : 4 + (r - g) / chroma;
+    hue *= 60;
+    if (hue < 0)
+        hue += 360;
+    // A hue a hair below 0 can round up to exactly 360 when wrapped.
+    if (hue >= 360)
+        hue -= 360;
+    return {hue, chroma, high};
+}
+
+double lumaOf(double r, double g, double b) { return 0.2126 * r + 0.7152 * g + 0.0722 * b; }
+
+void mixColor(double &r, double &g, double &b, const ColorMixer &mixer) {
+    const auto [hue, chroma, value] = hueChroma(r, g, b);
+    if (chroma <= 0)
+        return;
+    std::size_t low = 0;
+    while (hue >= mixerCentres[low + 1])
+        ++low;
+    const double t = (hue - mixerCentres[low]) / (mixerCentres[low + 1] - mixerCentres[low]);
+    const double upperWeight = (1 - std::cos(t * pi)) / 2;
+    const std::size_t high = (low + 1) % Adjustments::MixerRanges;
+    const auto amount = [&](int property) {
+        return mixer.amounts[property][low] * (1 - upperWeight) + mixer.amounts[property][high] * upperWeight;
+    };
+    // Near gray the hue is mostly noise, so Hue and Luminance fade in with chroma.
+    const double reach = std::min(1.0, chroma / mixerFullChroma);
+    const double fade = reach * reach * (3 - 2 * reach);
+    if (const double turn = amount(Adjustments::MixerHue) * fade) {
+        // Turn the color about the gray axis, positive toward the next hue (red toward orange), and
+        // keep its luminance.
+        const double before = lumaOf(r, g, b);
+        const double mean = (r + g + b) / 3;
+        const double dr = r - mean, dg = g - mean, db = b - mean;
+        const double angle = turn * mixerHueDegrees * pi / 180;
+        const double c = std::cos(angle), s = std::sin(angle) / std::sqrt(3.0);
+        r = mean + dr * c + (db - dg) * s;
+        g = mean + dg * c + (dr - db) * s;
+        b = mean + db * c + (dg - dr) * s;
+        const double shift = before - lumaOf(r, g, b);
+        r += shift, g += shift, b += shift;
+        // A turned color can leave the range: then it gives up just enough chroma to fit, so the
+        // clip keeps its hue and luminance.
+        if (before > 0 && before < 1) {
+            double fit = 1;
+            for (const double channel : {r, g, b}) {
+                if (channel < 0)
+                    fit = std::min(fit, before / (before - channel));
+                else if (channel > 1)
+                    fit = std::min(fit, (1 - before) / (channel - before));
+            }
+            r = before + (r - before) * fit;
+            g = before + (g - before) * fit;
+            b = before + (b - before) * fit;
+        }
+    }
+    if (const double saturation = amount(Adjustments::MixerSaturation)) {
+        const double y = lumaOf(r, g, b);
+        r = y + (r - y) * (1 + saturation);
+        g = y + (g - y) * (1 + saturation);
+        b = y + (b - y) * (1 + saturation);
+    }
+    if (const double lightness = amount(Adjustments::MixerLuminance) * fade) {
+        const double scale = 1 + lightness * mixerLuminance;
+        r *= scale, g *= scale, b *= scale;
+    }
+}
+
+// Vibrance (issue #14) scales a color's saturation: raised, muted colors gain most and skin hues,
+// around 25 degrees, half as much; lowered, vivid colors keep more of theirs.
+double vibranceScale(double r, double g, double b, double vibrance) {
+    const auto [hue, chroma, value] = hueChroma(r, g, b);
+    const double saturation = value > 0 ? chroma / value : 0;
+    if (vibrance < 0)
+        return 1 + vibrance * (1 - saturation / 2);
+    // Distance around the hue circle, so reds just below 360 are as protected as those just above 0.
+    const double away = std::abs(hue - 25);
+    const double skin = std::max(0.0, 1 - std::min(away, 360 - away) / 35);
+    return 1 + vibrance * (1 - saturation) * (1 - skin / 2);
+}
+
 template <typename P>
 void developPixels(QImage &image, const Adjustments &edits) {
     const auto &v = edits.values;
@@ -70,6 +187,10 @@ void developPixels(QImage &image, const Adjustments &edits) {
     const double contrast = 1 + v[Adjustments::Contrast] / 125.0;
     const double saturation = 1 + v[Adjustments::Saturation] / 100.0;
     const double warmth = v[Adjustments::Warmth] / 450.0;
+    const double vibrance = v[Adjustments::Vibrance] / 100.0;
+    // The color mixer and Vibrance (issue #14) work in display values after the tone tables, before
+    // Saturation; with every one at 0 a pixel takes exactly the old path.
+    const ColorMixer mixer(edits);
     const auto gains = workingGains(image, v[Adjustments::Temperature], v[Adjustments::Tint]);
     // The black and white points (issue #13), in display values after contrast: black and white move
     // by up to 15%, and the shift fades out toward the other end (as (1 - v)^2 or v^2, with v clamped
@@ -114,14 +235,17 @@ void developPixels(QImage &image, const Adjustments &edits) {
         auto *line = reinterpret_cast<typename P::Pixel *>(image.scanLine(y));
         for (int x = 0; x < image.width(); ++x) {
             const auto pixel = line[x];
-            const double r = tone[0][P::red(pixel)], g = tone[1][P::green(pixel)], b = tone[2][P::blue(pixel)];
+            double r = tone[0][P::red(pixel)], g = tone[1][P::green(pixel)], b = tone[2][P::blue(pixel)];
+            if (mixer.active)
+                mixColor(r, g, b, mixer);
             const double luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
             const double t = std::clamp(luma, 0.0, 1.0);
             const double lift = t * (1 - t) * 0.012 *
                 (v[Adjustments::Shadows] * (1 - t) + v[Adjustments::Highlights] * t);
-            line[x] = P::make(channel(luma + (r - luma) * saturation + lift + warmth * t),
-                              channel(luma + (g - luma) * saturation + lift),
-                              channel(luma + (b - luma) * saturation + lift - warmth * t), P::alpha(pixel));
+            const double chroma = vibrance ? saturation * vibranceScale(r, g, b, vibrance) : saturation;
+            line[x] = P::make(channel(luma + (r - luma) * chroma + lift + warmth * t),
+                              channel(luma + (g - luma) * chroma + lift),
+                              channel(luma + (b - luma) * chroma + lift - warmth * t), P::alpha(pixel));
         }
     }
 }

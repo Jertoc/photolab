@@ -37,6 +37,7 @@ class Backend : public QObject {
     Q_PROPERTY(int revision READ revision NOTIFY changed)
     Q_PROPERTY(QVariantList values READ values NOTIFY changed)
     Q_PROPERTY(QVariantList curves READ curves NOTIFY changed)
+    Q_PROPERTY(int firstColorControl READ firstColorControl CONSTANT)
     Q_PROPERTY(int firstEffectControl READ firstEffectControl CONSTANT)
     Q_PROPERTY(QStringList controlLabels READ controlLabels CONSTANT)
     Q_PROPERTY(QVariantList histogram READ histogram NOTIFY changed)
@@ -90,6 +91,7 @@ public:
     QVariantList photos() const;
     QVariantList values() const { return m_edit.values(); }
     QVariantList curves() const { return m_edit.curves(); }
+    int firstColorControl() const { return ::firstColorControl(); }
     int firstEffectControl() const { return ::firstEffectControl(); }
     // English source text, one per control in enum order; QML translates it.
     QStringList controlLabels() const { return EditSession::controlLabels(); }

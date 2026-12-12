@@ -71,25 +71,36 @@ private slots:
             keys << row.key;
             flags << row.flag;
             labels << row.label;
-            QCOMPARE(QString(row.flag), "--" + QString(row.key));
+            // The flag is the key in lowercase words: redHue is --red-hue.
+            QString flag = "--";
+            for (const QChar c : QString(row.key))
+                flag += c.isUpper() ? QString("-") + c.toLower() : QString(c);
+            QCOMPARE(QString(row.flag), flag);
             QVERIFY(row.minimum <= 0 && row.maximum > 0);
             QCOMPARE(Adjustments::minimum(row.control), row.minimum);
             QCOMPARE(Adjustments::maximum(row.control), row.maximum);
             QVERIFY(row.cliScale > 0 && QString(row.cliUnit).size() > 0);
-            QCOMPARE(row.group, i < firstEffectControl() ? AdjustmentGroup::Develop : AdjustmentGroup::Effects);
+            QCOMPARE(row.group, i < firstColorControl()    ? AdjustmentGroup::Develop
+                                : i < firstEffectControl() ? AdjustmentGroup::Color
+                                                           : AdjustmentGroup::Effects);
         }
         QCOMPARE(keys.size(), int(Adjustments::Count));
         QCOMPARE(flags.size(), int(Adjustments::Count));
         QCOMPARE(labels.size(), int(Adjustments::Count));
+        QCOMPARE(firstColorControl(), int(Adjustments::RedHue));
         QCOMPARE(firstEffectControl(), int(Adjustments::Texture));
 
         // Catalogs store these keys: they never change.
         QStringList stored;
         for (const auto &row : adjustmentTable)
             stored << row.key;
-        QCOMPARE(stored, (QStringList{"exposure", "contrast", "highlights", "shadows", "whites", "blacks",
-                                      "saturation", "warmth", "temperature", "tint", "texture", "clarity", "dehaze",
-                                      "vignette", "grain", "glow"}));
+        QStringList mixer;
+        for (const char *property : {"Hue", "Saturation", "Luminance"})
+            for (const char *range : {"red", "orange", "yellow", "green", "aqua", "blue", "purple", "magenta"})
+                mixer << QString(range) + property;
+        QCOMPARE(stored, QStringList({"exposure", "contrast", "highlights", "shadows", "whites", "blacks", "saturation",
+                                      "vibrance", "warmth", "temperature", "tint"})
+                             + mixer + QStringList({"texture", "clarity", "dehaze", "vignette", "grain", "glow"}));
         // The ranges the controls always had: exposure in hundredths of an EV.
         QCOMPARE(adjustmentTable[Adjustments::Exposure].minimum, -300);
         QCOMPARE(adjustmentTable[Adjustments::Exposure].maximum, 300);
@@ -652,6 +663,130 @@ private slots:
     }
 
     // Issue #13: white balance from a neutral target, and the black and white points on a stepped one.
+    // Issue #14: the color mixer changes one range of hues, blending into its neighbours, and leaves
+    // gray alone; Vibrance favors muted colors.
+    void mixesColorRanges() {
+        const auto developed = [](QRgb color, const Adjustments &edits) {
+            QImage patch(4, 4, QImage::Format_RGB32);
+            patch.fill(color);
+            return developPhoto(patch, edits).pixel(1, 1);
+        };
+        const auto with = [](std::initializer_list<std::pair<Adjustments::Control, int>> values) {
+            Adjustments edits;
+            for (const auto &[control, value] : values)
+                edits.values[control] = value;
+            return edits;
+        };
+        const auto spread = [](QRgb c) {
+            return std::max({qRed(c), qGreen(c), qBlue(c)}) - std::min({qRed(c), qGreen(c), qBlue(c)});
+        };
+        const auto luma = [](QRgb c) { return 0.2126 * qRed(c) + 0.7152 * qGreen(c) + 0.0722 * qBlue(c); };
+        const auto hue = [](QRgb c) { return QColor(c).hsvHueF() * 360; };
+        const QRgb red = qRgb(200, 40, 40), blue = qRgb(40, 60, 200), gray = qRgb(128, 128, 128);
+
+        // Red Saturation -100 grays red, and leaves blue and gray as they were.
+        const auto noRed = with({{Adjustments::RedSaturation, -100}});
+        QVERIFY(spread(developed(red, noRed)) <= 1);
+        QCOMPARE(developed(blue, noRed), blue);
+        QCOMPARE(developed(gray, noRed), gray);
+
+        // A hue of 345 degrees sits between Magenta (300) and Red (360, which is 0), three quarters of
+        // the way to Red: each moves it, Red the most, and together they gray it.
+        const QRgb rose = qRgb(220, 40, 85);
+        QVERIFY(qAbs(hue(rose) - 345) < 1);
+        const int roseSpread = spread(rose);
+        QVERIFY(spread(developed(rose, with({{Adjustments::RedSaturation, -100}}))) < roseSpread * 0.2);
+        QVERIFY(spread(developed(rose, with({{Adjustments::MagentaSaturation, -100}}))) < roseSpread * 0.9);
+        QVERIFY(spread(developed(rose, with({{Adjustments::RedSaturation, -100}, {Adjustments::MagentaSaturation, -100}}))) <= 1);
+
+        // A sweep of every hue, saturated and muted.
+        std::vector<QRgb> sweep;
+        for (int degrees = 0; degrees < 360; ++degrees)
+            for (const double saturation : {0.8, 0.3})
+                sweep.push_back(QColor::fromHsvF(degrees / 360.0, saturation, 0.8).rgb());
+
+        // The same amount in every range acts as the overall Saturation: the weights sum to 1.
+        Adjustments everywhere;
+        for (int range = 0; range < Adjustments::MixerRanges; ++range)
+            everywhere.values[Adjustments::mixerControl(Adjustments::MixerSaturation, range)] = -50;
+        const auto overall = with({{Adjustments::Saturation, -50}});
+        for (const QRgb color : sweep) {
+            const QRgb a = developed(color, everywhere), b = developed(color, overall);
+            QVERIFY2(qAbs(qRed(a) - qRed(b)) <= 1 && qAbs(qGreen(a) - qGreen(b)) <= 1 && qAbs(qBlue(a) - qBlue(b)) <= 1,
+                     qPrintable(QString::number(color, 16)));
+        }
+
+        // One range changed, neighbouring hues still change smoothly: no step between one degree and
+        // the next is much larger than the photo's own.
+        for (const auto control : {Adjustments::GreenLuminance, Adjustments::GreenHue, Adjustments::OrangeSaturation}) {
+            for (const int amount : {-100, 100}) {
+                const auto edits = with({{control, amount}});
+                int largest = 0, before = 0;
+                for (std::size_t i = 2; i < sweep.size(); ++i) {
+                    const QRgb a = developed(sweep[i - 2], edits), b = developed(sweep[i], edits);
+                    largest = std::max({largest, qAbs(qRed(a) - qRed(b)), qAbs(qGreen(a) - qGreen(b)), qAbs(qBlue(a) - qBlue(b))});
+                    before = std::max({before, qAbs(qRed(sweep[i - 2]) - qRed(sweep[i])),
+                                       qAbs(qGreen(sweep[i - 2]) - qGreen(sweep[i])), qAbs(qBlue(sweep[i - 2]) - qBlue(sweep[i]))});
+                }
+                QVERIFY2(largest <= before + 4, qPrintable(QString("%1 %2: %3 against %4").arg(control).arg(amount).arg(largest).arg(before)));
+            }
+        }
+
+        // Hue +100 turns red toward orange by up to 30 degrees, -100 toward magenta, keeping its luminance.
+        const QRgb warmer = developed(red, with({{Adjustments::RedHue, 100}}));
+        QVERIFY2(hue(warmer) > 20 && hue(warmer) <= 31, qPrintable(QString::number(hue(warmer))));
+        QVERIFY(qAbs(luma(warmer) - luma(red)) <= 1.5);
+        const QRgb cooler = developed(red, with({{Adjustments::RedHue, -100}}));
+        QVERIFY2(hue(cooler) < 340 && hue(cooler) >= 329, qPrintable(QString::number(hue(cooler))));
+        QVERIFY(qAbs(luma(cooler) - luma(red)) <= 1.5);
+        QCOMPARE(developed(blue, with({{Adjustments::RedHue, 100}})), blue);
+
+        // Luminance darkens or lightens the range; gray, and a nearly gray red, barely move.
+        const QRgb darker = developed(red, with({{Adjustments::RedLuminance, -100}}));
+        const QRgb lighter = developed(red, with({{Adjustments::RedLuminance, 100}}));
+        QVERIFY(luma(darker) < luma(red) * 0.6 && luma(lighter) > luma(red) * 1.3);
+        QCOMPARE(developed(gray, with({{Adjustments::RedLuminance, 100}})), gray);
+        const QRgb pale = qRgb(132, 126, 126);
+        QVERIFY(qAbs(luma(developed(pale, with({{Adjustments::RedLuminance, 100}}))) - luma(pale)) <= 3);
+        QVERIFY(qAbs(luma(developed(pale, with({{Adjustments::RedHue, 100}}))) - luma(pale)) <= 1);
+
+        // Vibrance lifts a muted color more than a vivid one, and skin less than blue of the same
+        // saturation; lowered, it grays the muted color first. Gray never moves.
+        const auto gain = [&](QRgb color, int vibrance) {
+            return double(spread(developed(color, with({{Adjustments::Vibrance, vibrance}})))) / spread(color);
+        };
+        const QRgb muted = qRgb(118, 128, 150), skin = QColor::fromHsvF(25 / 360.0, 0.45, 0.85).rgb(),
+                   sky = QColor::fromHsvF(215 / 360.0, 0.45, 0.85).rgb();
+        QVERIFY(gain(muted, 100) > 1.5 && gain(red, 100) < 1.25);
+        QVERIFY2(gain(sky, 100) > gain(skin, 100) + 0.2, qPrintable(QString("%1 %2").arg(gain(sky, 100)).arg(gain(skin, 100))));
+        QVERIFY(gain(muted, -100) < 0.6 && gain(red, -100) > gain(muted, -100));
+        QCOMPARE(developed(gray, with({{Adjustments::Vibrance, 100}})), gray);
+        // Skin protection fades around the hue circle: no seam between reds either side of 0 degrees.
+        for (const int vibrance : {100, -100}) {
+            const auto scaled = [&](double degrees) {
+                QImage patch(1, 1, QImage::Format_RGBA64);
+                patch.setPixelColor(0, 0, QColor::fromHsvF(degrees / 360, 0.3f, 0.8f));
+                const QColor out = developPhoto(patch, with({{Adjustments::Vibrance, vibrance}}), true).pixelColor(0, 0);
+                return out.hsvSaturationF();
+            };
+            QVERIFY2(qAbs(scaled(359.5) - scaled(0.5)) < 0.005, qPrintable(QString("%1 %2").arg(scaled(359.5)).arg(scaled(0.5))));
+        }
+
+        // At 16 bits the mixer gives what it does at 8, within rounding.
+        QImage strip(int(sweep.size()), 1, QImage::Format_RGB32);
+        for (int x = 0; x < strip.width(); ++x)
+            strip.setPixel(x, 0, sweep[x]);
+        const auto mixed = with({{Adjustments::GreenHue, 60}, {Adjustments::BlueSaturation, -40},
+                                 {Adjustments::RedLuminance, 70}, {Adjustments::Vibrance, 50}});
+        const QImage eight = developPhoto(strip, mixed);
+        const QImage sixteen = developPhoto(strip, mixed, true).convertToFormat(QImage::Format_RGB32);
+        for (int x = 0; x < strip.width(); ++x) {
+            const QRgb a = eight.pixel(x, 0), b = sixteen.pixel(x, 0);
+            QVERIFY2(qAbs(qRed(a) - qRed(b)) <= 1 && qAbs(qGreen(a) - qGreen(b)) <= 1 && qAbs(qBlue(a) - qBlue(b)) <= 1,
+                     qPrintable(QString::number(x)));
+        }
+    }
+
     void balancesWhiteAndMovesTheEndpoints() {
         // Both 0 is no change at all; a warmer temperature raises red and lowers blue, keeping gray's luminance.
         QCOMPARE(whiteBalanceGains(0, 0), (std::array<double, 3>{1, 1, 1}));
