@@ -1065,6 +1065,41 @@ private slots:
         QTRY_VERIFY(!neutralPicker->isVisible());
         QVERIFY(!window->property("pickingNeutral").toBool());
         window->setProperty("original", false);
+        const auto arm = [&] {
+            QVERIFY(QMetaObject::invokeMethod(pick, "clicked"));
+            QTRY_VERIFY(neutralPicker->isVisible());
+        };
+        // Opened from the library, Escape stops picking first and leaves the editor showing.
+        window->setProperty("openedFromLibrary", true);
+        arm();
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!window->property("pickingNeutral").toBool());
+        QVERIFY(!window->property("showLibrary").toBool());
+        window->setProperty("openedFromLibrary", false);
+        // 1:1, another tab, and the library each end it.
+        arm();
+        window->setProperty("actualPixels", true);
+        QTRY_VERIFY(!window->property("pickingNeutral").toBool());
+        window->setProperty("actualPixels", false);
+        auto *panel = item(window->contentItem(), "adjustmentPanel");
+        QVERIFY(panel);
+        arm();
+        QVERIFY(QMetaObject::invokeMethod(panel, "switchTab"));
+        QTRY_VERIFY(!window->property("pickingNeutral").toBool());
+        QVERIFY(!neutralPicker->isVisible());
+        QVERIFY(QMetaObject::invokeMethod(panel, "switchTab"));
+        arm();
+        window->setProperty("showLibrary", true);
+        QTRY_VERIFY(!window->property("pickingNeutral").toBool());
+        window->setProperty("showLibrary", false);
+        // The too-dark message stays through changes that aren't edits and goes with the next edit.
+        window->setProperty("neutralTooDark", true);
+        QTRY_VERIFY(item(window->contentItem(), "neutralHint")->isVisible());
+        emit backend.changed();
+        QVERIFY(window->property("neutralTooDark").toBool());
+        backend.adjust(Adjustments::Exposure, 10);
+        backend.finishAdjustment();
+        QTRY_VERIFY(!window->property("neutralTooDark").toBool());
         QCoreApplication::removeTranslator(&translator);
     }
 

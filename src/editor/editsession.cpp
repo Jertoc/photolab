@@ -305,8 +305,9 @@ EditSession::NeutralPick EditSession::sampleWhiteBalance(double x, double y) {
                              .convertToFormat(QImage::Format_ARGB32);
     if (shown.isNull())
         return NeutralPick::Unavailable;
-    const int cx = std::clamp(int(x * shown.width()), 0, shown.width() - 1);
-    const int cy = std::clamp(int(y * shown.height()), 0, shown.height() - 1);
+    // Clamped as fractions first, so a huge coordinate can't overflow the conversion.
+    const int cx = std::clamp(int(std::clamp(x, 0.0, 1.0) * shown.width()), 0, shown.width() - 1);
+    const int cy = std::clamp(int(std::clamp(y, 0.0, 1.0) * shown.height()), 0, shown.height() - 1);
     // A 5 x 5 average, so one noisy pixel doesn't decide it, weighted by opacity: a transparent
     // pixel's color is arbitrary.
     double sums[3] = {0, 0, 0};
