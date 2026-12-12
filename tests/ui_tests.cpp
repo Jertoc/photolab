@@ -1917,6 +1917,7 @@ private slots:
         QTest::newRow("culling") << QString("culling");
         QTest::newRow("compare") << QString("compare");
         QTest::newRow("survey") << QString("survey");
+        QTest::newRow("paste") << QString("paste");
     }
 
     void libraryReview() {
@@ -1952,12 +1953,86 @@ private slots:
         backend.openCatalog(dir.filePath("catalog.sqlite3"), photos);
         QTRY_VERIFY(!backend.busy() && backend.sourceReady());
         QTRY_COMPARE(backend.photoModel()->rowCount(), photos.size());
+        auto *status = item(window->contentItem(), "operationStatus");
+        QVERIFY(status);
+        if (feature == "paste") {
+            // Issue #15: copy the open photo's settings with the keyboard.
+            QVERIFY(!item(window->contentItem(), "pasteToMarked")->isVisible());
+            backend.adjust(Adjustments::Exposure, 50);
+            backend.adjust(Adjustments::Grain, 20);
+            backend.finishAdjustment();
+            QTest::keyClick(window, Qt::Key_C, Qt::ControlModifier | Qt::ShiftModifier);
+            QTRY_VERIFY(backend.hasCopiedSettings());
+            QTRY_COMPARE(status->property("text").toString(), QString("Settings copied."));
+            // The panel's buttons: Paste waits for a copy; both fit the panel.
+            auto *copyButton = item(window->contentItem(), "copySettings");
+            auto *pasteButton = item(window->contentItem(), "pasteSettings");
+            QVERIFY(copyButton && pasteButton);
+            QTRY_VERIFY(copyButton->isVisible() && pasteButton->isEnabled());
+            QVERIFY(QMetaObject::invokeMethod(pasteButton, "clicked"));
+            auto *confirmCurrent = item(window->contentItem(), "confirmPaste");
+            QVERIFY(confirmCurrent);
+            QTRY_VERIFY(confirmCurrent->isVisible());
+            QTest::keyClick(window, Qt::Key_Escape);
+            QTRY_VERIFY(!confirmCurrent->isVisible());
+        }
         auto *libraryToggle = item(window->contentItem(), "libraryToggle");
         auto *grid = item(window->contentItem(), "libraryGrid");
         QVERIFY(libraryToggle && grid);
         QVERIFY(QMetaObject::invokeMethod(libraryToggle, "clicked"));
         QTRY_VERIFY(grid->isVisible() && grid->hasActiveFocus());
         QTRY_COMPARE(grid->property("currentIndex").toInt(), 0);
+
+        if (feature == "paste") {
+            auto *pasteToMarked = item(window->contentItem(), "pasteToMarked");
+            QVERIFY(pasteToMarked);
+            QTRY_VERIFY(pasteToMarked->isVisible() && !pasteToMarked->isEnabled());
+            for (const int index : {1, 2}) {
+                grid->setProperty("currentIndex", index);
+                QTRY_COMPARE(grid->property("currentItem").value<QObject *>()->property("photoPath").toString(),
+                             photos[index].toLocalFile());
+                QTest::keyClick(window, Qt::Key_Space);
+            }
+            QTRY_COMPARE(pasteToMarked->property("text").toString(), QString("Paste settings (2)"));
+            QVERIFY(pasteToMarked->isEnabled());
+            QVERIFY(QMetaObject::invokeMethod(pasteToMarked, "clicked"));
+            auto *confirm = item(window->contentItem(), "confirmPaste");
+            auto *tone = item(window->contentItem(), "pasteGroup_tone");
+            auto *effects = item(window->contentItem(), "pasteGroup_effects");
+            auto *crop = item(window->contentItem(), "pasteGroup_crop");
+            QVERIFY(confirm && tone && effects && crop);
+            QTRY_VERIFY(confirm->isVisible());
+            // Everything but rotation and crop starts chosen; leave out effects.
+            QVERIFY(tone->property("checked").toBool() && effects->property("checked").toBool());
+            QVERIFY(!crop->property("checked").toBool());
+            QVERIFY(QMetaObject::invokeMethod(effects, "toggle"));
+            QVERIFY(QMetaObject::invokeMethod(effects, "toggled"));
+            QTRY_VERIFY(!effects->property("checked").toBool());
+            QVERIFY(QMetaObject::invokeMethod(confirm, "clicked"));
+            QTRY_VERIFY(!confirm->isVisible());
+            QTRY_COMPARE(status->property("text").toString(), QString("Settings pasted to photos (2)."));
+            QCOMPARE(backend.pastedCount(), 2);
+            auto *undoPaste = item(window->contentItem(), "undoLibraryPaste");
+            QVERIFY(undoPaste);
+            QTRY_VERIFY(undoPaste->isVisible());
+            // The keyboard opens the same dialog, with the choice kept for the session.
+            QTest::keyClick(window, Qt::Key_V, Qt::ControlModifier | Qt::ShiftModifier);
+            QTRY_VERIFY(confirm->isVisible());
+            QVERIFY(!effects->property("checked").toBool());
+            QTest::keyClick(window, Qt::Key_Escape);
+            QTRY_VERIFY(!confirm->isVisible());
+            QVERIFY(grid->isVisible());
+            backend.select(1);
+            QTRY_VERIFY(backend.sourceReady());
+            QCOMPARE(backend.values().at(Adjustments::Exposure).toInt(), 50);
+            QCOMPARE(backend.values().at(Adjustments::Grain).toInt(), 0);
+            QVERIFY(QMetaObject::invokeMethod(undoPaste, "clicked"));
+            QTRY_COMPARE(status->property("text").toString(), QString("Paste undone (2)."));
+            QCOMPARE(backend.values().at(Adjustments::Exposure).toInt(), 0);
+            QTRY_VERIFY(!undoPaste->isVisible());
+            QTRY_VERIFY(!backend.catalogSaving());
+            return;
+        }
 
         if (feature == "culling") {
             QTest::keyClick(window, Qt::Key_5);

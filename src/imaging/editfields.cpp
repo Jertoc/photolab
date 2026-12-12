@@ -1,0 +1,116 @@
+#include "editfields.h"
+
+#include "develop.h"
+
+#include <QtGlobal>
+#include <algorithm>
+#include <cmath>
+
+namespace editfields {
+namespace {
+QStringList keysWhere(bool (*keep)(const AdjustmentDescriptor &)) {
+    QStringList keys;
+    for (const auto &row : adjustmentTable)
+        if (keep(row))
+            keys << QLatin1String(row.key);
+    return keys;
+}
+
+QStringList controlKeys(std::initializer_list<Adjustments::Control> controls) {
+    QStringList keys;
+    for (const auto control : controls)
+        keys << QLatin1String(adjustmentTable[control].key);
+    return keys;
+}
+
+QStringList controlRange(Adjustments::Control first, Adjustments::Control last) {
+    QStringList keys;
+    for (int c = first; c <= last; ++c)
+        keys << QLatin1String(adjustmentTable[c].key);
+    return keys;
+}
+
+// The crop turned a quarter turn clockwise with the photo, in the turned photo's pixels, as Rotate does.
+QRect turnedClockwise(const QRect &crop, QSize rotated) {
+    return QRect(rotated.height() - crop.y() - crop.height(), crop.x(), crop.height(), crop.width());
+}
+}  // namespace
+
+QStringList all() {
+    QStringList fields = keysWhere([](const AdjustmentDescriptor &) { return true; });
+    fields << "curves" << "sampledColors" << "rotation" << "crop";
+    return fields;
+}
+
+const QList<Group> &groups() {
+    static const QList<Group> list{
+        {"tone", QT_TR_NOOP("Tone"),
+         controlKeys({Adjustments::Exposure, Adjustments::Contrast, Adjustments::Highlights, Adjustments::Shadows,
+                      Adjustments::Whites, Adjustments::Blacks})},
+        {"curves", QT_TR_NOOP("Curves"), {"curves"}},
+        {"whiteBalance", QT_TR_NOOP("White balance"), controlKeys({Adjustments::Temperature, Adjustments::Tint})},
+        {"color", QT_TR_NOOP("Color"), controlKeys({Adjustments::Saturation, Adjustments::Vibrance, Adjustments::Warmth})},
+        {"colorMixer", QT_TR_NOOP("Color mixer"), controlRange(Adjustments::RedHue, Adjustments::MagentaLuminance)},
+        {"sampledColors", QT_TR_NOOP("Sampled colors"), {"sampledColors"}},
+        {"blackAndWhite", QT_TR_NOOP("Black and white"), controlRange(Adjustments::RedGray, Adjustments::Monochrome)},
+        {"colorGrading", QT_TR_NOOP("Color grading"), controlRange(Adjustments::ShadowHue, Adjustments::GradingBalance)},
+        {"effects", QT_TR_NOOP("Effects"), keysWhere([](const AdjustmentDescriptor &row) {
+             return row.group == AdjustmentGroup::Effects;
+         })},
+        {"rotation", QT_TR_NOOP("Rotation"), {"rotation"}},
+        {"crop", QT_TR_NOOP("Crop"), {"crop"}},
+    };
+    return list;
+}
+
+QSet<QString> fieldsOf(const QStringList &groupKeys) {
+    QSet<QString> fields;
+    for (const auto &group : groups())
+        if (groupKeys.contains(QLatin1String(group.key)))
+            for (const auto &field : group.fields)
+                fields.insert(field);
+    return fields;
+}
+
+Adjustments apply(const Adjustments &target, QSize targetSize, const Adjustments &source, QSize sourceSize,
+                  const QSet<QString> &fields) {
+    Adjustments result = target;
+    for (const auto &row : adjustmentTable)
+        if (fields.contains(QLatin1String(row.key)))
+            result.values[row.control] = source.values[row.control];
+    if (fields.contains("curves"))
+        result.curves = source.curves;
+    if (fields.contains("sampledColors"))
+        result.sampledColors = source.sampledColors;
+    if (fields.contains("rotation") && result.rotation != source.rotation) {
+        // The target's own crop turns with it, a quarter turn clockwise at a time (three land where one
+        // counterclockwise would), unless the crop is copied too.
+        if (!fields.contains("crop") && !result.crop.isEmpty()) {
+            while (result.rotation != source.rotation) {
+                result.crop = turnedClockwise(result.crop, rotatedSize(targetSize, result.rotation));
+                result.rotation = (result.rotation + 1) % 4;
+            }
+        }
+        result.rotation = source.rotation;
+    }
+    if (fields.contains("crop")) {
+        if (source.crop.isEmpty()) {
+            result.crop = QRect();
+        } else {
+            // The same place as fractions of each photo after its rotation.
+            const QSize from = rotatedSize(sourceSize, source.rotation), to = rotatedSize(targetSize, result.rotation);
+            const double sx = double(to.width()) / from.width(), sy = double(to.height()) / from.height();
+            const int x = std::clamp(int(std::lround(source.crop.x() * sx)), 0, to.width() - 1);
+            const int y = std::clamp(int(std::lround(source.crop.y() * sy)), 0, to.height() - 1);
+            const int right = std::clamp(int(std::lround((source.crop.x() + source.crop.width()) * sx)), x + 1, to.width());
+            const int bottom = std::clamp(int(std::lround((source.crop.y() + source.crop.height()) * sy)), y + 1, to.height());
+            result.crop = QRect(x, y, right - x, bottom - y);
+            // A crop covering the whole photo is no crop.
+            if (result.crop == QRect(QPoint(0, 0), to))
+                result.crop = QRect();
+        }
+    }
+    return result;
+}
+
+}  // namespace editfields

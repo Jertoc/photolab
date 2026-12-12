@@ -1,4 +1,6 @@
 #include "backend.h"
+
+#include "imaging/editfields.h"
 #include <QDate>
 #include <QDir>
 #include <QFileInfo>
@@ -574,6 +576,32 @@ bool Backend::setSampledColor(int index, int field, int value) {
 
 bool Backend::removeSampledColor(int index) {
     return m_edit.removeSampledColor(index);
+}
+
+QVariantList Backend::pasteGroups() {
+    QVariantList list;
+    for (const auto &group : editfields::groups())
+        list.append(QVariantMap{{"key", QLatin1String(group.key)}, {"label", QLatin1String(group.label)}});
+    return list;
+}
+
+bool Backend::copySettings() {
+    return m_edit.copySettings();
+}
+
+int Backend::pasteSettings(const QStringList &paths, const QStringList &groups) {
+    return m_edit.pasteSettings(paths, groups);
+}
+
+int Backend::pasteToCurrent(const QStringList &groups) {
+    if (m_library.selected() < 0)
+        return -1;
+    return m_edit.pasteSettings({m_library.selectedPhoto().path}, groups);
+}
+
+QVariantMap Backend::undoPaste() {
+    const auto [reverted, skipped] = m_edit.undoPaste();
+    return {{"reverted", reverted}, {"skipped", skipped}};
 }
 
 void Backend::undo() {

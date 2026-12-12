@@ -13,6 +13,9 @@ Item {
     required property color accentColor
     required property real cornerRadius
     signal photoActivated(int sourceRow)
+    // Paste copied settings onto the marked photos, or undo the last paste (issue #15).
+    signal pasteToMarked()
+    signal undoPaste()
 
     property var reviewPaths: []
     property string reviewMode: ""
@@ -493,6 +496,25 @@ Item {
                 text: qsTr("Survey (%1)").arg(library.reviewPaths.length)
                 enabled: library.reviewPaths.length >= 2 && !library.editor.catalogTransfer
                 onClicked: library.openReview("survey")
+            }
+        }
+
+        RowLayout {
+            Layout.fillWidth: true
+            visible: library.editor.hasCopiedSettings || library.editor.pastedCount > 0
+            Button {
+                objectName: "pasteToMarked"
+                text: qsTr("Paste settings (%1)").arg(library.reviewPaths.length)
+                visible: library.editor.hasCopiedSettings
+                enabled: library.reviewPaths.length > 0 && !library.editor.catalogTransfer
+                onClicked: library.pasteToMarked()
+            }
+            Button {
+                objectName: "undoLibraryPaste"
+                text: qsTr("Undo paste")
+                visible: library.editor.pastedCount > 0
+                enabled: !library.editor.catalogTransfer
+                onClicked: library.undoPaste()
             }
         }
 
