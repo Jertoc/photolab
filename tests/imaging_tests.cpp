@@ -165,6 +165,11 @@ private slots:
                 }
             return image;
         };
+        const auto solid = [](QRgb color) {
+            QImage image(64, 64, QImage::Format_RGB32);
+            image.fill(color);
+            return image;
+        };
         const auto stats = [](const QImage &image, const Adjustments &edits) {
             const QImage out = developPhoto(image, edits).convertToFormat(QImage::Format_ARGB32);
             std::vector<double> l;
@@ -202,6 +207,12 @@ private slots:
             return image;
         };
 
+        // Underexposed by three stops or more: lifted as far as the bounds allow, not left alone
+        // because the halfway target is out of reach.
+        {
+            const auto toned = autoTone(ramp(2, 30), {});
+            QVERIFY(toned && toned->values[Adjustments::Exposure] >= 200);
+        }
         // Underexposed: lifted halfway toward the 46% median, without clipping.
         {
             const QImage image = ramp(8, 70);
@@ -267,6 +278,45 @@ private slots:
             QVERIFY(redToned);
             QVERIFY2(clippedShare(red, *redToned) <= 0.011, qPrintable(QString::number(clippedShare(red, *redToned))));
         }
+        // Saturation up: deeper Blacks pushes saturated colors to white too, so Blacks also stays within
+        // the budget.
+        {
+            QImage rainbow(240, 160, QImage::Format_RGB32);
+            for (int y = 0; y < 160; ++y)
+                for (int x = 0; x < 240; ++x)
+                    rainbow.setPixel(x, y, QColor::fromHsv(x * 359 / 239, 255, 80 + y).rgb());
+            Adjustments vivid;
+            vivid.values[Adjustments::Saturation] = 50;
+            const auto toned = autoTone(rainbow, vivid);
+            QVERIFY(toned);
+            QVERIFY2(clippedShare(rainbow, *toned) <= clippedShare(rainbow, vivid) + 0.011,
+                     qPrintable(QString("%1 -> %2").arg(clippedShare(rainbow, vivid)).arg(clippedShare(rainbow, *toned))));
+        }
+        // Blown at 4% (5 rows of 120) the photo may still be darkened; at 7% (8 rows) it keeps its white.
+        for (const auto &[blownRows, darkened] : {std::pair{5, true}, std::pair{8, false}}) {
+            QImage bright = ramp(150, 245);
+            for (int y = 0; y < blownRows; ++y)
+                for (int x = 0; x < bright.width(); ++x)
+                    bright.setPixel(x, y, qRgb(255, 255, 255));
+            const auto toned = autoTone(bright, {});
+            QVERIFY(toned);
+            QVERIFY2((toned->values[Adjustments::Exposure] < 0) == darkened,
+                     qPrintable(QString("%1 rows: E %2").arg(blownRows).arg(toned->values[Adjustments::Exposure])));
+        }
+        // Thin saturated highlights in a large photo: the analysis samples pixels rather than averaging
+        // them, so the lines aren't blurred away and the budget holds at full size.
+        {
+            QImage lines(1024, 768, QImage::Format_RGB32);
+            for (int y = 0; y < lines.height(); ++y)
+                for (int x = 0; x < lines.width(); ++x)
+                    // Irregular columns, about one in six, as in a photo (a regular pattern would alias).
+                    lines.setPixel(x, y, (x * 7919u + 13) % 101 < 17 ? qRgb(40, 90, 235)
+                                                                    : qRgb(30 + x / 20, 30 + x / 20, 30 + x / 20));
+            const auto toned = autoTone(lines, {});
+            QVERIFY(toned);
+            QVERIFY2(clippedShare(lines, *toned) <= clippedShare(lines, {}) + 0.015,
+                     qPrintable(QString("%1 -> %2").arg(clippedShare(lines, {})).arg(clippedShare(lines, *toned))));
+        }
         // A product on white: the blown background stays white rather than turning gray.
         {
             QImage product(240, 160, QImage::Format_RGB32);
@@ -294,11 +344,28 @@ private slots:
                 }
             const auto alone = autoTone(subject, {}), onMat = autoTone(matted, {});
             QVERIFY(alone && onMat);
+            // Nor crowds its shadows (the mat's black is the black point, so Blacks may do less on it).
+            QVERIFY2(onMat->values[Adjustments::Shadows] <= alone->values[Adjustments::Shadows] + 5,
+                     qPrintable(QString("%1 vs %2").arg(onMat->values[Adjustments::Shadows]).arg(alone->values[Adjustments::Shadows])));
+            // Black means at most 2%: a background of 5 counts as black, one of 10 as the subject.
+            for (const auto &[background, black] : {std::pair{5, true}, std::pair{10, false}}) {
+                QImage framed = matted;
+                for (int y = 0; y < framed.height(); ++y)
+                    for (int x = 0; x < framed.width(); ++x)
+                        if (x < 120 || x >= 360 || y < 80 || y >= 240)
+                            framed.setPixel(x, y, qRgb(background, background, background));
+                const auto toned = autoTone(framed, {});
+                QVERIFY(toned);
+                const int gap = qAbs(toned->values[Adjustments::Exposure] - alone->values[Adjustments::Exposure]);
+                QVERIFY2(black ? gap <= 15 : gap > 15, qPrintable(QString("%1: %2").arg(background).arg(gap)));
+            }
             QVERIFY2(qAbs(onMat->values[Adjustments::Exposure] - alone->values[Adjustments::Exposure]) <= 15,
                      qPrintable(QString("%1 vs %2").arg(onMat->values[Adjustments::Exposure]).arg(alone->values[Adjustments::Exposure])));
-            for (const QRgb fill : {qRgb(0, 0, 255), qRgb(0, 0, 0)}) {
-                QImage plain(64, 64, QImage::Format_RGB32);
-                plain.fill(fill);
+            QImage stars(240, 160, QImage::Format_RGB32);
+            stars.fill(qRgb(2, 2, 2));
+            for (int k = 0; k < 60; ++k)
+                stars.setPixel(k * 37 % 240, k * 53 % 160, qRgb(6, 6, 6));
+            for (const QImage &plain : {solid(qRgb(0, 0, 255)), solid(qRgb(0, 0, 0)), stars}) {
                 const auto toned = autoTone(plain, {});
                 QVERIFY(toned);
                 for (const auto control : autoToneControls)
