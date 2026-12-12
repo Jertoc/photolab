@@ -23,9 +23,9 @@ ListView {
         id: tile
         required property int index
         required property string photoName
-        required property string photoPath
+        required property string photoKey
         property bool initialized: false
-        property string requestedPath: ""
+        property string requestedKey: ""
         property int thumbnailRevision: 0
         readonly property bool inViewport: visible &&
             x < strip.contentX + strip.width && x + width > strip.contentX
@@ -33,28 +33,28 @@ ListView {
         function syncThumbnailRequest() {
             if (!initialized)
                 return
-            const path = inViewport ? photoPath : ""
-            if (path === requestedPath)
+            const key = inViewport ? photoKey : ""
+            if (key === requestedKey)
                 return
-            if (requestedPath)
-                backend.releaseThumbnail(requestedPath)
-            requestedPath = path
-            if (requestedPath)
-                backend.requestThumbnail(requestedPath)
+            if (requestedKey)
+                backend.releaseThumbnail(requestedKey)
+            requestedKey = key
+            if (requestedKey)
+                backend.requestThumbnail(requestedKey)
         }
 
         Component.onCompleted: {
             initialized = true
             syncThumbnailRequest()
         }
-        Component.onDestruction: if (requestedPath && backend) backend.releaseThumbnail(requestedPath)
+        Component.onDestruction: if (requestedKey && backend) backend.releaseThumbnail(requestedKey)
         onInViewportChanged: syncThumbnailRequest()
-        onPhotoPathChanged: syncThumbnailRequest()
+        onPhotoKeyChanged: syncThumbnailRequest()
 
         Connections {
             target: backend
-            function onThumbnailChanged(path) {
-                if (path === tile.requestedPath)
+            function onThumbnailChanged(key) {
+                if (key === tile.requestedKey)
                     ++tile.thumbnailRevision
             }
         }
@@ -79,7 +79,7 @@ ListView {
                 Layout.fillWidth: true
                 Layout.preferredHeight: 42
                 cache: false
-                source: tile.requestedPath
+                source: tile.requestedKey
                     ? "image://photos/thumb/" + tile.index + "/" + tile.thumbnailRevision : ""
                 fillMode: Image.PreserveAspectCrop
                 clip: true

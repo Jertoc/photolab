@@ -47,9 +47,9 @@ public:
     void createAlbum(const QString &name);
     // Saves the current library filter as a smart collection. Refuses a filter without conditions.
     void createSmartCollection(const QString &name);
-    bool canCreateStack(const QStringList &paths) const;
+    bool canCreateStack(const QStringList &keys) const;
     // Returns the cover's path, or an empty string when no stack was made.
-    QString createStack(const QStringList &paths);
+    QString createStack(const QStringList &keys);
     QVariantMap photoStack(int row) const;
     void toggleStack(const QString &id);
     void unstack(const QString &id);
@@ -73,8 +73,8 @@ private:
     const CatalogAlbum *findAlbum(const QString &id) const;
     CatalogAlbum *findAlbum(const QString &id);
     void setAlbumMembership(const QString &id, int row, bool included);
-    // Ids of the photos at paths in library order, or none if any is unknown or already stacked.
-    QStringList stackPhotoIds(const QStringList &paths) const;
+    // Ids of the photos with these keys (PhotoLibrary::Photo::key) in library order, or none if any is unknown or already stacked.
+    QStringList stackPhotoIds(const QStringList &keys) const;
     void queueAlbumSave();
 
     PhotoLibrary &m_library;

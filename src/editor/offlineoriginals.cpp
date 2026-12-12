@@ -51,7 +51,7 @@ OfflineOriginals::OfflineOriginals(PhotoLibrary &library, CatalogSession &catalo
         ++m_sourceGeneration;
         m_originalPreview = {};
         m_library.selectedPhoto().missing = false;
-        m_thumbnails.remove(path);
+        m_thumbnails.remove(m_library.selectedPhoto().key());
         emit sourceUpdated();
         loadSelectedPreview();
     });
@@ -81,7 +81,7 @@ void OfflineOriginals::select(int row, QImage original) {
     watchSelectedSource();
     m_originalPreview = std::move(original);
     if (sourceReady())
-        m_thumbnails.offer(m_library.photo(row).path, m_originalPreview);
+        m_thumbnails.offer(m_library.photo(row).key(), m_originalPreview);
 }
 
 void OfflineOriginals::watchSelectedSource() {
@@ -120,7 +120,7 @@ void OfflineOriginals::loadSelectedPreview() {
             m_library.photo(index).changed = preview.changed;
             m_originalPreview = preview.image;
             watchSelectedSource();
-            m_thumbnails.offer(path, preview.image);
+            m_thumbnails.offer(m_library.photo(index).key(), preview.image);
             if (!preview.missing)
                 emit originalLoaded(index);
             emit sourceUpdated();
@@ -159,7 +159,7 @@ void OfflineOriginals::loadSelectedPreview() {
 void OfflineOriginals::retrySource() {
     if (m_catalog.transfer() || !sourceMissing())
         return;
-    m_thumbnails.remove(m_library.selectedPhoto().path);
+    m_thumbnails.remove(m_library.selectedPhoto().key());
     m_originalPreview = {};
     m_library.selectedPhoto().missing = false;
     m_library.selectedPhoto().changed = false;
@@ -186,14 +186,14 @@ void OfflineOriginals::acceptChangedSource() {
         bool saveSource = false;
         if (result.error.isEmpty() && m_library.selected() >= 0 && m_library.selectedPhoto().id == id) {
             auto &selected = m_library.selectedPhoto();
-            m_thumbnails.remove(selected.path);
+            m_thumbnails.remove(selected.key());
             selected.missing = false;
             selected.changed = false;
             selected.source = result.source;
             saveSource = !result.sourceSaved;
             m_originalPreview = result.preview;
             // Replace a thumbnail already on screen with the accepted file's.
-            m_thumbnails.offer(selected.path, result.preview);
+            m_thumbnails.offer(selected.key(), result.preview);
             watchSelectedSource();
             emit sourceUpdated();
         }
@@ -271,7 +271,7 @@ void OfflineOriginals::relinkOriginal(const QUrl &url) {
         watcher->deleteLater();
         if (result.error.isEmpty()) {
             auto &photo = m_library.selectedPhoto();
-            m_thumbnails.remove(photo.path);
+            m_thumbnails.remove(photo.key());
             photo.path = target;
             photo.missing = false;
             photo.changed = false;

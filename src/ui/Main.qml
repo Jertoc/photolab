@@ -86,16 +86,16 @@ ApplicationWindow {
             return
         if (!win.showLibrary)
             pasteDialog.openFor([])
-        else if (library.reviewPaths.length > 0)
-            pasteDialog.openFor(library.reviewPaths)
+        else if (library.reviewKeys.length > 0)
+            pasteDialog.openFor(library.reviewKeys)
         else
             win.pasteMessage = qsTr("Mark the photos to paste settings onto.")
     }
     function showPresets() {
         if (!win.showLibrary)
             presetsDialog.openFor([])
-        else if (library.reviewPaths.length > 0)
-            presetsDialog.openFor(library.reviewPaths)
+        else if (library.reviewKeys.length > 0)
+            presetsDialog.openFor(library.reviewKeys)
     }
     function undoPaste() {
         const result = backend.undoPaste()

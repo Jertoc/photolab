@@ -14,6 +14,7 @@
 #include <QUrl>
 
 #include "editor/filepicker.h"
+#include "editor/photolistmodel.h"
 
 class QQuickItem;
 
@@ -136,6 +137,10 @@ struct DngRead {
 DngRead readDng(const QString &path);
 int lines(const QString &path);
 QQuickItem *item(QQuickItem *from, const QString &name);
+// The key (photoKey) of the first library photo of this file, or empty.
+QString photoKey(const PhotoListModel *model, const QString &path);
+// Model entries for photos without a catalog, whose keys are their paths.
+QList<PhotoListModel::Entry> entries(const QStringList &paths);
 QString fakeHyprctl(const QString &directory);
 QJsonObject readCatalog(const QString &path);
 QStringList placeholders(const QString &text);
