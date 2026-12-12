@@ -234,6 +234,7 @@ QString MetadataController::setField(const QString &field, const QString &value,
     target = *cleaned;
     photo.metadata = metadata;
     MetadataParts parts;
+    parts.history = false;
     parts.edited = true;
     m_catalog.enqueuePhoto(photo, parts);
     m_catalog.queueSave();
@@ -273,6 +274,7 @@ void MetadataController::saveKeywords(int row, const QStringList &keywords) {
     auto &photo = m_library.photo(row);
     m_library.setKeywords(row, keywords);
     MetadataParts parts;
+    parts.history = false;
     parts.edited = true;
     m_catalog.enqueuePhoto(photo, parts);
     m_catalog.queueSave();
@@ -358,6 +360,7 @@ QStringList MetadataController::keywordSuggestions(const QString &prefix) const 
 
 void MetadataController::saveMetadata(int row) {
     MetadataParts parts;
+    parts.history = false;
     parts.edited = true;
     m_catalog.enqueuePhoto(m_library.photo(row), parts);
     m_catalog.queueSave();
@@ -513,6 +516,7 @@ void MetadataController::transferFinished() {
         if (photo.id != request.id || !photo.source)
             continue;
         MetadataParts parts;
+    parts.history = false;
         parts.source = true;
         m_catalog.enqueuePhoto(photo, parts);
         queued = true;
@@ -548,6 +552,7 @@ void MetadataController::startRead(const Request &request) {
                 photo.source = *record;
                 if (m_catalog.writable()) {
                     MetadataParts parts;
+    parts.history = false;
                     parts.source = true;
                     m_catalog.enqueuePhoto(photo, parts);
                     m_catalog.queueSave();

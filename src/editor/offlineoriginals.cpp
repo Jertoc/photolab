@@ -202,6 +202,7 @@ void OfflineOriginals::acceptChangedSource() {
         if (saveSource && m_library.selected() >= 0 && m_library.selectedPhoto().id == id && m_catalog.writable()) {
             MetadataParts parts;
             parts.source = true;
+            parts.history = false;
             m_catalog.enqueuePhoto(m_library.selectedPhoto(), parts);
             m_catalog.queueSave();
         }

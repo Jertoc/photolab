@@ -193,7 +193,13 @@ private slots:
         QCOMPARE(reopened.values()[Adjustments::Glow].toInt(), 30);
         QCOMPARE(reopened.dimensions(), QSize(24, 12));
         QCOMPARE(reopened.preview(), expected);
-        QVERIFY(!reopened.canUndo());
+        // The undo history survives the restart (issue #16): the rotation is the step to undo.
+        QVERIFY(reopened.canUndo() && !reopened.canRedo());
+        reopened.undo();
+        QCOMPARE(reopened.dimensions(), QSize(12, 24));
+        QVERIFY(reopened.canRedo());
+        reopened.redo();
+        QCOMPARE(reopened.preview(), expected);
         reopened.importPhotos({QUrl::fromLocalFile(second)});
         QCOMPARE(reopened.photos().size(), 2);
         reopened.select(0);
@@ -202,6 +208,114 @@ private slots:
         QTRY_VERIFY(!reopened.catalogSaving());
         QCOMPARE(hash(first), firstHash);
         QCOMPARE(hash(second), secondHash);
+    }
+
+    void storesHistoryAndSnapshots() {
+        QTemporaryDir dir;
+        const auto catalog = dir.filePath("catalog.sqlite3");
+        // Each load releases the catalog's lock at once, so the next can take it.
+        const auto load = [&catalog] {
+            auto contents = loadCatalog(catalog);
+            contents.lock.reset();
+            return contents;
+        };
+        QVERIFY(load().error.isEmpty());
+        Adjustments bright;
+        bright.values[Adjustments::Exposure] = 80;
+        Adjustments cropped = bright;
+        cropped.crop = QRect(2, 2, 20, 10);
+        CatalogPhoto photo{"p", dir.filePath("p.png"), QSize(32, 20), cropped, dir.path()};
+        photo.history = CatalogHistory{{Adjustments{}, bright, cropped}, 2};
+        photo.snapshots = QList<CatalogSnapshot>{{"s1", "Bright", bright, "2026-12-12T10:00:00Z"},
+                                                 {"s2", "Plain", Adjustments{}, "2026-12-12T10:01:00Z"}};
+        CatalogPhoto other{"o", dir.filePath("o.png"), QSize(10, 10), {}, dir.path()};
+        const QString saved = saveCatalog(catalog, {photo, other}, "p");
+        QVERIFY2(saved.isEmpty(), qPrintable(saved));
+
+        auto loaded = load();
+        QVERIFY2(loaded.error.isEmpty(), qPrintable(loaded.error));
+        QCOMPARE(loaded.photos.size(), 2);
+        QCOMPARE(loaded.photos[0].history, photo.history);
+        QCOMPARE(loaded.photos[0].snapshots, photo.snapshots);
+        // A photo saved without history or snapshots has its edits alone, and none.
+        QVERIFY(!loaded.photos[1].history && loaded.photos[1].snapshots->isEmpty());
+
+        // nullopt leaves the stored history and snapshots as they were.
+        CatalogPhoto edited = photo;
+        edited.history.reset();
+        edited.snapshots.reset();
+        edited.culling.rating = 3;
+        QVERIFY(saveCatalog(catalog, {edited}, "p").isEmpty());
+        loaded = load();
+        QCOMPARE(loaded.photos[0].history, photo.history);
+        QCOMPARE(loaded.photos[0].snapshots, photo.snapshots);
+
+        // A value replaces them; an undone step is still stored, with the step it's at.
+        edited = photo;
+        edited.edits = bright;
+        edited.history = CatalogHistory{{Adjustments{}, bright, cropped}, 1};
+        edited.snapshots = QList<CatalogSnapshot>{photo.snapshots->at(1)};
+        QVERIFY(saveCatalog(catalog, {edited}, "p").isEmpty());
+        loaded = load();
+        QCOMPARE(loaded.photos[0].edits, bright);
+        QCOMPARE(loaded.photos[0].history, edited.history);
+        QCOMPARE(loaded.photos[0].snapshots, edited.snapshots);
+
+        // Saves that would store a broken history or snapshots are refused, writing nothing.
+        const auto refused = [&](CatalogPhoto bad) {
+            const QString error = saveCatalog(catalog, {bad}, "p");
+            return !error.isEmpty() && load().photos[0].history == edited.history;
+        };
+        CatalogPhoto bad = edited;
+        bad.history->step = 2; // the current step must be the edits
+        QVERIFY(refused(bad));
+        bad = edited;
+        bad.history->step = 3;
+        QVERIFY(refused(bad));
+        bad = edited;
+        bad.history->steps.clear();
+        QVERIFY(refused(bad));
+        bad = edited;
+        bad.history = CatalogHistory{QList<Adjustments>(CatalogHistory::maximumSteps + 1, bright), 0};
+        QVERIFY(refused(bad));
+        for (const QString name : {QString(), QString("  "), QString(65, 'x'), QString("a\tb")}) {
+            bad = edited;
+            (*bad.snapshots)[0].name = name;
+            QVERIFY2(refused(bad), qPrintable(name));
+        }
+        bad = edited;
+        bad.snapshots->append(bad.snapshots->at(0)); // the same id twice
+        QVERIFY(refused(bad));
+        // Exactly the bound is accepted.
+        CatalogPhoto full = edited;
+        full.history = CatalogHistory{QList<Adjustments>(CatalogHistory::maximumSteps, bright), 99};
+        QVERIFY(saveCatalog(catalog, {full}, "p").isEmpty());
+        QCOMPARE(load().photos[0].history->steps.size(), CatalogHistory::maximumSteps);
+        QVERIFY(saveCatalog(catalog, {edited}, "p").isEmpty());
+
+        // Stored history that disagrees with the edits, or has a gap, is ignored: the edits win.
+        QVERIFY(runSql(catalog, {"UPDATE photos SET history_step = 2 WHERE id = 'p'"}).isEmpty());
+        loaded = load();
+        QVERIFY2(loaded.error.isEmpty(), qPrintable(loaded.error));
+        QVERIFY(!loaded.photos[0].history);
+        QCOMPARE(loaded.photos[0].edits, bright);
+        QVERIFY(runSql(catalog, {"UPDATE photos SET history_step = 1 WHERE id = 'p'",
+                                 "DELETE FROM photo_history WHERE photo_id = 'p' AND position = 0"}).isEmpty());
+        loaded = load();
+        QVERIFY(loaded.error.isEmpty() && !loaded.photos[0].history);
+        QVERIFY(runSql(catalog, {"INSERT INTO photo_history VALUES ('p', 0, 'not json')"}).isEmpty());
+        loaded = load();
+        QVERIFY(loaded.error.isEmpty() && !loaded.photos[0].history);
+        // A snapshot that can't be read makes the catalog invalid, like any record.
+        QVERIFY(runSql(catalog, {"UPDATE snapshots SET recipe = 'not json'"}).isEmpty());
+        QCOMPARE(load().error, QString("The catalog contains an invalid snapshot."));
+        QVERIFY(runSql(catalog, {"UPDATE snapshots SET recipe = '{}'"}).isEmpty());
+        QVERIFY(load().error.isEmpty());
+
+        // Removing a photo removes its history and snapshots.
+        QVERIFY(runSql(catalog, {"DELETE FROM photos WHERE id = 'p'"}).isEmpty());
+        QCOMPARE(sqlValue(catalog, "SELECT count(*) FROM photo_history").toInt(), 0);
+        QCOMPARE(sqlValue(catalog, "SELECT count(*) FROM snapshots").toInt(), 0);
     }
 
     void storesWhetherAPngsExifOrientationApplies() {
@@ -796,7 +910,12 @@ private slots:
         QCOMPARE(backend.photos(), QVariantList({"one.png"}));
         QCOMPARE(backend.dimensions(), QSize(20, 32));
         QCOMPARE(backend.preview(), backedUpPreview);
-        QVERIFY(!backend.canUndo());
+        // The backup carries the photo's history: undo takes back the rotation (issue #16).
+        QVERIFY(backend.canUndo() && !backend.canRedo());
+        backend.undo();
+        QCOMPARE(backend.dimensions(), QSize(32, 20));
+        backend.redo();
+        QCOMPARE(backend.preview(), backedUpPreview);
 
         const auto previous = loadCatalog(backend.catalogRecoveryPath());
         QVERIFY2(previous.error.isEmpty(), qPrintable(previous.error));
@@ -1030,6 +1149,7 @@ private slots:
         QTest::newRow("version-4") << 4;
         QTest::newRow("version-5") << 5;
         QTest::newRow("version-6") << 6;
+        QTest::newRow("version-7") << 7;
     }
 
     void migratesAnOlderCatalogAndRollsBackFailedWrites() {
@@ -1083,6 +1203,24 @@ private slots:
                 QVERIFY(query.exec(R"(INSERT INTO albums VALUES ('smart', 'Rated', 2, 1, )"
                                    R"('{"search":"","minimumRating":3,"flag":2,"label":-1,"order":0}'))"));
             }
+            if (version >= 7) {
+                // The v7 tables as that build created them, left empty.
+                QVERIFY(query.exec("CREATE TABLE photo_metadata (photo_id TEXT NOT NULL PRIMARY KEY "
+                                   "REFERENCES photos(id) ON DELETE CASCADE, title TEXT NOT NULL DEFAULT '', "
+                                   "caption TEXT NOT NULL DEFAULT '', creator TEXT NOT NULL DEFAULT '', "
+                                   "copyright TEXT NOT NULL DEFAULT '', capture_override TEXT NULL, sidecar_sha256 TEXT NULL, "
+                                   "sidecar_size INTEGER NULL, sidecar_mtime_ns INTEGER NULL)"));
+                QVERIFY(query.exec("CREATE TABLE keywords (id INTEGER PRIMARY KEY, name TEXT NOT NULL, "
+                                   "name_key TEXT NOT NULL UNIQUE)"));
+                QVERIFY(query.exec("CREATE TABLE photo_keywords (photo_id TEXT NOT NULL REFERENCES photos(id) ON DELETE CASCADE, "
+                                   "keyword_id INTEGER NOT NULL REFERENCES keywords(id) ON DELETE CASCADE, "
+                                   "PRIMARY KEY (photo_id, keyword_id))"));
+                QVERIFY(query.exec("CREATE INDEX photo_keywords_keyword ON photo_keywords(keyword_id)"));
+                QVERIFY(query.exec("CREATE TABLE source_metadata (photo_id TEXT NOT NULL PRIMARY KEY "
+                                   "REFERENCES photos(id) ON DELETE CASCADE, read_ok INTEGER NOT NULL, captured_at TEXT, "
+                                   "utc_offset_min INTEGER, make TEXT, model TEXT, lens TEXT, focal_mm REAL, f_number REAL, "
+                                   "exposure_s REAL, iso INTEGER, gps_lat REAL, gps_lon REAL)"));
+            }
         }
         QSqlDatabase::removeDatabase(connection);
 
@@ -1114,8 +1252,14 @@ private slots:
             QVERIFY(migrated.albums[2].filter.keywords.isEmpty());
             QVERIFY(migrated.albums[2].filter.hasConditions());
         }
-        // The v7 tables exist and start empty: no metadata is invented for existing photos.
-        QCOMPARE(sqlValue(path, "PRAGMA user_version").toInt(), 7);
+        // The v7 and v8 tables exist and start empty: no metadata, history, or snapshots are invented
+        // for existing photos, whose edits alone are their history.
+        QCOMPARE(sqlValue(path, "PRAGMA user_version").toInt(), 8);
+        for (const QString table : {"photo_history", "snapshots"}) {
+            const auto count = sqlValue(path, "SELECT count(*) FROM " + table);
+            QVERIFY2(count.isValid() && count.toInt() == 0, qPrintable(table));
+        }
+        QVERIFY(!migrated.photos[0].history && migrated.photos[0].snapshots && migrated.photos[0].snapshots->isEmpty());
         for (const QString table : {"photo_metadata", "keywords", "photo_keywords", "source_metadata"}) {
             const auto count = sqlValue(path, "SELECT count(*) FROM " + table);
             QVERIFY2(count.isValid() && count.toInt() == 0, qPrintable(table));
@@ -1834,17 +1978,17 @@ private slots:
             photo.metadata = sampleMetadata();
             QVERIFY(saveCatalog(path, {photo}, "p1").isEmpty());
         }
-        QCOMPARE(catalogSchemaVersion(), 7);
-        QVERIFY(runSql(path, {"PRAGMA user_version = 8"}).isEmpty());
+        QCOMPARE(catalogSchemaVersion(), 8);
+        QVERIFY(runSql(path, {"PRAGMA user_version = 9"}).isEmpty());
 
         const auto loaded = loadCatalog(path);
-        QCOMPARE(loaded.error, QString("Unsupported catalog version 8."));
+        QCOMPARE(loaded.error, QString("Unsupported catalog version 9."));
         QVERIFY(!backupCatalog(path, dir.filePath("backup.sqlite3")).isEmpty());
         const QString target = dir.filePath("target.sqlite3");
         QVERIFY(loadCatalog(target).error.isEmpty());
-        QCOMPARE(restoreCatalog(target, path, true).error, QString("Unsupported catalog version 8."));
+        QCOMPARE(restoreCatalog(target, path, true).error, QString("Unsupported catalog version 9."));
         // The newer catalog is left exactly as it was.
-        QCOMPARE(sqlValue(path, "PRAGMA user_version").toInt(), 8);
+        QCOMPARE(sqlValue(path, "PRAGMA user_version").toInt(), 9);
         QCOMPARE(sqlValue(path, "SELECT count(*) FROM photo_keywords").toInt(), 4);
     }
 };

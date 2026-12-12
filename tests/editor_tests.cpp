@@ -2597,6 +2597,123 @@ private slots:
 
     // Issue #15: an import can apply an edit preset to each new photo, as its first undo step, saved;
     // photos already in the library are untouched, and a preset that's gone refuses the import.
+    // Issue #16's first acceptance criterion: two saved versions survive a restart, with the history,
+    // and switching between them creates no copy of the original.
+    void keepsHistoryAndSnapshotsAcrossARestart() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QVERIFY(QDir().mkpath(dir.filePath("in")));
+        QImage image(40, 20, QImage::Format_RGB32);
+        image.fill(QColor(90, 120, 150));
+        const QString path = dir.filePath("in/photo.png");
+        QVERIFY(image.save(path));
+        const QString catalog = dir.filePath("catalog.sqlite3");
+        const auto folder = [&] { return QDir(dir.filePath("in")).entryList(QDir::Files | QDir::Hidden); };
+        QImage warm, cool;
+        {
+            Backend backend;
+            backend.openCatalog(catalog, {QUrl::fromLocalFile(path)});
+            QTRY_VERIFY(backend.sourceReady());
+            QCOMPARE(backend.saveSnapshot("Warm"), QString("saved")); // of the unedited photo
+            backend.adjust(Adjustments::Warmth, 60);
+            backend.finishAdjustment();
+            QCOMPARE(backend.renameSnapshot(0, "Original"), QString("renamed"));
+            QCOMPARE(backend.saveSnapshot(" warm "), QString("saved"));
+            warm = backend.preview();
+            QCOMPARE(backend.saveSnapshot("WARM"), QString("exists"));
+            QCOMPARE(backend.saveSnapshot("   "), QString("invalidName"));
+            QCOMPARE(backend.saveSnapshot(QString(65, 'x')), QString("invalidName"));
+            QCOMPARE(backend.renameSnapshot(0, "Warm"), QString("exists"));
+            QCOMPARE(backend.renameSnapshot(5, "Other"), QString("missing"));
+            backend.adjust(Adjustments::Warmth, -60);
+            backend.finishAdjustment();
+            backend.rotate(true);
+            QCOMPARE(backend.saveSnapshot("Cool"), QString("saved"));
+            cool = backend.preview();
+            QCOMPARE(backend.saveSnapshot("Scratch"), QString("saved"));
+            QVERIFY(backend.deleteSnapshot(3));
+            QVERIFY(!backend.deleteSnapshot(3));
+            backend.adjust(Adjustments::Exposure, 40);
+            backend.finishAdjustment();
+            backend.undo(); // An undone step is kept, to redo after the restart.
+            QCOMPARE(backend.historyStep(), 3);
+            QCOMPARE(backend.historySteps().size(), 5);
+            QTRY_VERIFY(!backend.catalogSaving());
+            QVERIFY2(backend.catalogSaveError().isEmpty(), qPrintable(backend.catalogSaveError()));
+        }
+        {
+            Backend backend;
+            backend.openCatalog(catalog);
+            QTRY_VERIFY(backend.sourceReady());
+            QCOMPARE(backend.preview(), cool);
+            QCOMPARE(backend.historyStep(), 3);
+            const auto steps = backend.historySteps();
+            QCOMPARE(steps.size(), 5);
+            QCOMPARE(steps[0].toMap()["groups"].toStringList(), QStringList());
+            QCOMPARE(steps[1].toMap()["groups"].toStringList(), QStringList{"Color"});
+            QCOMPARE(steps[3].toMap()["groups"].toStringList(), QStringList{"Rotation"});
+            QCOMPARE(steps[4].toMap()["groups"].toStringList(), QStringList{"Tone"});
+            QVERIFY(backend.canUndo() && backend.canRedo());
+            QStringList names;
+            for (const auto &snapshot : backend.snapshots())
+                names.append(snapshot.toMap()["name"].toString());
+            QCOMPARE(names, QStringList({"Original", "warm", "Cool"}));
+            QVERIFY(!backend.snapshots()[0].toMap()["createdAt"].toString().isEmpty());
+
+            // Switching between the versions: each restore is a new step, and Undo takes it back.
+            QVERIFY(backend.restoreSnapshot(1));
+            QCOMPARE(backend.preview(), warm);
+            QCOMPARE(backend.dimensions(), QSize(40, 20));
+            QCOMPARE(backend.historyStep(), 4);
+            QCOMPARE(backend.historySteps().size(), 5); // The undone step was replaced.
+            QVERIFY(backend.restoreSnapshot(2));
+            QCOMPARE(backend.preview(), cool);
+            QVERIFY(backend.restoreSnapshot(0));
+            QCOMPARE(backend.values()[Adjustments::Warmth].toInt(), 0);
+            backend.undo();
+            QCOMPARE(backend.preview(), cool);
+            QVERIFY(!backend.restoreSnapshot(3));
+            // A step can be chosen directly.
+            QVERIFY(backend.goToHistoryStep(1));
+            QCOMPARE(backend.preview(), warm);
+            QVERIFY(!backend.goToHistoryStep(99) && !backend.goToHistoryStep(-1));
+            QCOMPARE(backend.historyStep(), 1);
+            QTRY_VERIFY(!backend.catalogSaving());
+        }
+        {
+            Backend backend;
+            backend.openCatalog(catalog);
+            QTRY_VERIFY(backend.sourceReady());
+            QCOMPARE(backend.preview(), warm);
+            QCOMPARE(backend.historyStep(), 1);
+            QCOMPARE(backend.snapshots().size(), 3);
+
+            // History is bounded: the oldest steps go, the snapshots stay.
+            for (int i = 1; i <= CatalogHistory::maximumSteps + 5; ++i) {
+                backend.adjust(Adjustments::Exposure, i);
+                backend.finishAdjustment();
+            }
+            QCOMPARE(backend.historySteps().size(), CatalogHistory::maximumSteps);
+            QCOMPARE(backend.historyStep(), CatalogHistory::maximumSteps - 1);
+            QTRY_VERIFY(!backend.catalogSaving());
+        }
+        Backend backend;
+        backend.openCatalog(catalog);
+        QTRY_VERIFY(backend.sourceReady());
+        QCOMPARE(backend.historySteps().size(), CatalogHistory::maximumSteps);
+        QCOMPARE(backend.values()[Adjustments::Exposure].toInt(), CatalogHistory::maximumSteps + 5);
+        for (int i = 0; i < CatalogHistory::maximumSteps - 1; ++i)
+            backend.undo();
+        QVERIFY(!backend.canUndo());
+        QCOMPARE(backend.values()[Adjustments::Exposure].toInt(), 6);
+        QCOMPARE(backend.snapshots().size(), 3);
+        // The original is untouched and alone: versions are recipes in the catalog, not files.
+        QCOMPARE(folder(), QStringList{"photo.png"});
+        QImage reread(path);
+        QCOMPARE(reread.convertToFormat(QImage::Format_RGB32), image);
+        QTRY_VERIFY(!backend.catalogSaving());
+    }
+
     void appliesAnEditPresetOnImport() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
