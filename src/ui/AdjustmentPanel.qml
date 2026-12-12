@@ -42,6 +42,9 @@ Rectangle {
     signal rotate(bool clockwise)
     signal togglePickNeutral()
     signal toggleSampleColor()
+    // Copy and paste settings (issue #15).
+    signal copySettings()
+    signal pasteSettings()
 
     // Chooses the newest sampled color, as Sample color adds it.
     function chooseLastSample() { sampled.chosen = backend.sampledColors.length - 1 }
@@ -566,6 +569,24 @@ Rectangle {
                     text: qsTr("Rotate right")
                     enabled: panel.canEdit && !panel.cropping
                     onClicked: panel.rotate(true)
+                }
+                ActionButton {
+                    objectName: "copySettings"
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 38
+                    horizontalPadding: 3
+                    text: qsTr("Copy settings")
+                    enabled: panel.canEdit && !panel.cropping
+                    onClicked: panel.copySettings()
+                }
+                ActionButton {
+                    objectName: "pasteSettings"
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 38
+                    horizontalPadding: 3
+                    text: qsTr("Paste settings…")
+                    enabled: panel.canEdit && !panel.cropping && backend.hasCopiedSettings
+                    onClicked: panel.pasteSettings()
                 }
             }
         }

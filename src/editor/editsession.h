@@ -1,5 +1,7 @@
 #pragma once
 
+#include <optional>
+
 #include <QImage>
 #include <QObject>
 #include <QRectF>
@@ -104,6 +106,19 @@ public:
     void rotate(bool clockwise);
     void applyCrop(const QRectF &rect);
 
+    // Copy and paste settings (issue #15). Copy keeps the open photo's recipe for the session, across
+    // catalogs. Paste applies the fields of these groups (editfields::groups) to the photos at paths,
+    // as one step in each one's history, saved; it returns how many changed. A paste remembers what it
+    // did, replacing the last, for undoPaste.
+    bool copySettings();
+    bool hasCopiedSettings() const { return m_copied.has_value(); }
+    int pasteSettings(const QStringList &paths, const QStringList &groups);
+    // How many photos the last paste changed that undoPaste can still revert, or 0.
+    int pastedCount() const { return int(m_lastPaste.size()); }
+    // Steps every photo of the last paste back, as one operation, if its edits are still exactly what
+    // the paste left; the others are skipped. Returns {reverted, skipped}.
+    QPair<int, int> undoPaste();
+
     // Exports the selected photo to url, embedding its metadata as options ask.
     void exportPhoto(const QUrl &url, const ExportOptions &options = {});
     // Asks the picker for a destination, then exports with options.
@@ -153,4 +168,11 @@ private:
     // Whether the active curve gesture has its own undo step; until it bends the curve, it edits the
     // current step in place.
     bool m_curveStepPushed = false;
+    std::optional<std::pair<Adjustments, QSize>> m_copied;
+    struct Pasted {
+        QString id;
+        int step;  // The history step the paste added.
+        Adjustments edits;
+    };
+    QList<Pasted> m_lastPaste;
 };

@@ -37,6 +37,7 @@
 #include "editor/filepicker.h"
 #include "editor/importcopy.h"
 #include "editor/offlinepreview.h"
+#include "imaging/editfields.h"
 #include "imaging/curves.h"
 #include "imaging/develop.h"
 #include "imaging/photo_io.h"
@@ -317,6 +318,36 @@ private slots:
         // Out of range is an invalid record, as for every control.
         QVERIFY(runSql(catalog, {"UPDATE photos SET recipe = '{\"rotation\":0,\"greenHue\":101}'"}).isEmpty());
         QCOMPARE(loadCatalog(catalog).error, QString("The catalog contains an invalid photo record."));
+    }
+
+    // Issue #15: copy and paste choose between the recipe's fields, so every key a full recipe stores
+    // is a field, in exactly one of the paste dialog's groups.
+    void pasteFieldsCoverTheRecipe() {
+        QTemporaryDir dir;
+        const auto catalog = dir.filePath("catalog.sqlite3");
+        CatalogPhoto full{"full", dir.filePath("full.png"), QSize(40, 24), {}, dir.path()};
+        full.edits.values[Adjustments::Exposure] = 10;
+        full.edits.curves[0] = {{0, 0}, {128, 150}, {255, 255}};
+        full.edits.sampledColors = {{29, 79, 84, 10, 0, -100, 0}};
+        full.edits.crop = QRect(2, 2, 20, 10);
+        full.edits.rotation = 1;
+        full.pngExifOrientation = true;
+        QVERIFY(loadCatalog(catalog).error.isEmpty());
+        QVERIFY(saveCatalog(catalog, {full}, "full").isEmpty());
+        const auto recipe = QJsonDocument::fromJson(
+            sqlValue(catalog, "SELECT recipe FROM photos WHERE id = 'full'").toString().toUtf8()).object();
+        QStringList stored = recipe.keys();
+        // Not an edit: how the original decodes.
+        stored.removeAll("pngExifOrientation");
+        QStringList fields = editfields::all();
+        stored.sort();
+        fields.sort();
+        QCOMPARE(stored, fields);
+        QStringList grouped;
+        for (const auto &group : editfields::groups())
+            grouped << group.fields;
+        grouped.sort();
+        QCOMPARE(grouped, fields);
     }
 
     // Issue #14: sampled colors are stored only when there are some, read back exactly, and refused

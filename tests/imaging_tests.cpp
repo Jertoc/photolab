@@ -35,6 +35,7 @@
 #include "imaging/autotone.h"
 #include "imaging/curves.h"
 #include "imaging/develop.h"
+#include "imaging/editfields.h"
 #include "imaging/photo_io.h"
 #include "imaging/pixels.h"
 #include "imaging/rawdng.h"
@@ -914,6 +915,79 @@ private slots:
 
     // Issue #14: color grading tints and lifts shadows, midtones, and highlights by the final luma,
     // keeping brightness, with Balance and Blending moving and widening the zones.
+    // Issue #15: a paste takes only the chosen fields, and a photo keeps its own framing unless
+    // rotation or crop is chosen; a chosen crop keeps its place as fractions of each photo.
+    void pastesOnlyTheChosenFields() {
+        Adjustments source;
+        source.values[Adjustments::Exposure] = 50;
+        source.values[Adjustments::Contrast] = 20;
+        source.values[Adjustments::Saturation] = -30;
+        source.values[Adjustments::ShadowHue] = 200;
+        source.values[Adjustments::ShadowSaturation] = 40;
+        source.values[Adjustments::Grain] = 30;
+        source.curves[0] = {{0, 0}, {128, 160}, {255, 255}};
+        source.sampledColors = {{29, 79, 84, 10, 0, -100, 0}};
+        source.crop = QRect(100, 50, 200, 100);  // Of a 400×200 photo: the right half, middle.
+        const QSize sourceSize(400, 200);
+        Adjustments target;
+        target.values[Adjustments::Exposure] = -20;
+        target.values[Adjustments::Saturation] = 15;
+        target.values[Adjustments::Grain] = 5;
+        target.crop = QRect(10, 20, 300, 400);
+        const QSize targetSize(600, 900);
+
+        // Nothing chosen changes nothing.
+        QVERIFY(editfields::apply(target, targetSize, source, sourceSize, {}) == target);
+
+        const auto pasted = editfields::apply(target, targetSize, source, sourceSize,
+                                              editfields::fieldsOf({"tone", "colorGrading"}));
+        QCOMPARE(pasted.values[Adjustments::Exposure], 50);
+        QCOMPARE(pasted.values[Adjustments::Contrast], 20);
+        QCOMPARE(pasted.values[Adjustments::ShadowHue], 200);
+        QCOMPARE(pasted.values[Adjustments::ShadowSaturation], 40);
+        // What wasn't chosen is the target's own.
+        QCOMPARE(pasted.values[Adjustments::Saturation], 15);
+        QCOMPARE(pasted.values[Adjustments::Grain], 5);
+        QVERIFY(pasted.curves == target.curves);
+        QVERIFY(pasted.sampledColors.empty());
+        QCOMPARE(pasted.crop, target.crop);
+        QCOMPARE(pasted.rotation, 0);
+        for (int c = 0; c < Adjustments::Count; ++c) {
+            const auto key = QLatin1String(adjustmentTable[c].key);
+            const bool chosen = editfields::fieldsOf({"tone", "colorGrading"}).contains(key);
+            QCOMPARE(pasted.values[c], (chosen ? source : target).values[c]);
+        }
+
+        // Every group together is the whole recipe, with the crop as fractions: the right half, middle.
+        QStringList everything;
+        for (const auto &group : editfields::groups())
+            everything << QLatin1String(group.key);
+        const auto whole = editfields::apply(target, targetSize, source, sourceSize, editfields::fieldsOf(everything));
+        QVERIFY(whole.curves == source.curves && whole.sampledColors == source.sampledColors);
+        QCOMPARE(whole.crop, QRect(150, 225, 300, 450));
+        // A crop of the same fractions on a photo of the same size is the same crop.
+        QCOMPARE(editfields::apply({}, sourceSize, source, sourceSize, editfields::fieldsOf({"crop"})).crop, source.crop);
+        // No crop pastes as no crop.
+        QVERIFY(editfields::apply(target, targetSize, Adjustments{}, sourceSize, editfields::fieldsOf({"crop"})).crop.isEmpty());
+
+        // A rotation without the crop turns the target's own crop with the photo, as Rotate does:
+        // a quarter turn clockwise of the 600×900 photo, then back, is where it started.
+        Adjustments turned;
+        turned.rotation = 1;
+        const auto rotated = editfields::apply(target, targetSize, turned, sourceSize, editfields::fieldsOf({"rotation"}));
+        QCOMPARE(rotated.rotation, 1);
+        QCOMPARE(rotated.crop, QRect(900 - 20 - 400, 10, 400, 300));
+        QCOMPARE(editfields::apply(rotated, targetSize, Adjustments{}, sourceSize, editfields::fieldsOf({"rotation"})).crop,
+                 target.crop);
+        // Half a turn, and three quarters, land where Rotate's steps would (three quarters as one to the left).
+        turned.rotation = 2;
+        QCOMPARE(editfields::apply(target, targetSize, turned, sourceSize, editfields::fieldsOf({"rotation"})).crop,
+                 QRect(600 - 10 - 300, 900 - 20 - 400, 300, 400));
+        turned.rotation = 3;
+        QCOMPARE(editfields::apply(target, targetSize, turned, sourceSize, editfields::fieldsOf({"rotation"})).crop,
+                 QRect(20, 600 - 10 - 300, 400, 300));
+    }
+
     void gradesShadowsMidtonesAndHighlights() {
         const auto developed = [](QRgb color, const Adjustments &edits) {
             QImage one(1, 1, QImage::Format_RGB32);

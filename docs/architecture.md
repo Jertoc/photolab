@@ -337,6 +337,24 @@ Issue #14's third slice ([plan](https://github.com/Jertoc/photolab/issues/14#iss
   - **CLI:** the flags and their ranges.
   - **UI:** the zone buttons, labels, accessible names, and a keyboard edit undone.
 
+## Copy and paste settings
+
+Issue #15's first slice ([plan](https://github.com/Jertoc/photolab/issues/15#issuecomment-7653507477)) copies one photo's edits onto others. There is no catalog or file format change.
+
+- **Fields.** `src/imaging/editfields.h` names a recipe's fields by their recipe keys: each adjustment table key, then `curves`, `sampledColors`, `rotation`, and `crop`. A catalog test checks that a full recipe stores exactly these keys (and `pngExifOrientation`, which isn't an edit), so a new recipe key must become a field.
+- **Groups.** The paste dialog offers eleven groups: Tone, Curves, White balance, Color, Color mixer, Sampled colors, Black and white, Color grading, Effects, Rotation, and Crop. Each field is in exactly one. Rotation and Crop start unchecked, so each photo keeps its framing; the choice lasts for the session.
+- **Apply.** `editfields::apply(target, targetSize, source, sourceSize, fields)` takes the chosen fields from the source and keeps everything else. Presets (the next slice) are to use the same function.
+  - A copied crop keeps its place as fractions of each photo after its rotation, and no crop pastes as no crop.
+  - A copied rotation without the crop turns the target's own crop with the photo, a quarter turn at a time as Rotate does, so it stays on the same pixels.
+- **Editor.** `EditSession::copySettings` keeps the open photo's edits and full size for the session, across catalogs. `pasteSettings(paths, groups)` adds one history step to each photo it changes and saves them together, refreshing the preview if the open photo is among them. It remembers each photo's id, step, and edits as the last paste.
+- **Undo paste.** `undoPaste` steps back every photo of the last paste whose step and edits are still exactly what the paste left, and skips the rest (edited, undone, or gone), so it never throws away later work. Each photo's own undo also steps over the paste. Opening or restoring a catalog forgets the last paste.
+- **UI.** Copy settings and Paste settings… are at the bottom of the adjustment panel, with Ctrl+Shift+C and Ctrl+Shift+V. In the library, Paste settings (N) pastes onto the marked photos and Undo paste reverts the last paste; Ctrl+Shift+V pastes onto the marked photos there. The status line reports how many photos changed, and how many Undo paste skipped.
+- **Tests.**
+  - **Acceptance (editor):** three photos of different sizes, each with its own crop, get Tone and Color grading; the other fields and each crop are kept. Undo paste reverts the one photo not edited since and reports the other as skipped; the open photo's own undo and redo step over a paste; a chosen crop maps by fraction; a paste onto a photo that isn't open is in the reopened catalog.
+  - **Imaging:** nothing chosen changes nothing; every control follows its group; the crop maps by fraction; rotation turns the target's crop for each quarter.
+  - **Catalog:** the fields are a full recipe's keys, each in one group.
+  - **UI:** copy by keyboard, the panel's paste, the dialog's starting choice and a kept unchecked group, paste onto marked photos, and Undo paste (`bin/test-ui paste`).
+
 ## How an edit reaches the screen and export
 
 1. A slider in `src/ui/AdjustmentPanel.qml` calls the editor. The editor records the adjustment in that photo’s history.

@@ -25,6 +25,7 @@ add_library(photolab_imaging STATIC
   src/imaging/develop.cpp
   src/imaging/curves.cpp
   src/imaging/autotone.cpp
+  src/imaging/editfields.cpp
   src/imaging/effects.cpp
   src/imaging/photo_io.cpp
   src/imaging/rawdng.cpp)
