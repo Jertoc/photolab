@@ -17,7 +17,7 @@ Read this when joining the project, resuming work, or switching agents. [AGENTS.
 
 ## Completed
 
-- Native file import, filmstrip and original preview, global Develop and Effects controls, crop and rotation, and session undo/redo.
+- Native file import, filmstrip and original preview, global Develop and Effects controls, crop and rotation, and session undo/redo (persistent since #16).
 - JPEG/PNG export, AVIF and supported RAW import, and CLI check/export with JSON output. The desktop and CLI share the renderer.
 - A local SQLite catalog saves photo references, import order, selection, and the current edit recipe. Backups validate before restore. Recovery preserves the previous catalog and companion files and protects live catalogs and existing journals.
 - Arch-based pull request CI, issue and pull request templates, and the issue delivery workflow with `bin/finish-pr`. [Roadmap tracker](https://github.com/Jertoc/photolab/issues/43)
@@ -309,7 +309,7 @@ Follow-ups from review (the shared preview bound, the shared catalog enqueue, `P
   - UI: Tab doesn't reach the filter row from the grid. At the 680 px minimum width, the toolbar and the adjustment panel are cut off on the right.
   - Tests: the translation test allows missing keys, no test covers right-to-left layout, two Hyprland "nothing happens" checks use fixed waits, and the grid shortcuts P, U, and 0 are untested in the window.
   - GitHub issue bodies for older issues still say "The maintainer approves and merges", which predates the agent merge workflow in AGENTS.md.
-- **Catalog limitations:** Undo history is session-local. Backups contain catalog data and edit recipes. Offline previews rebuild from online originals and may be evicted. A second GUI process cannot take the same catalog lock. Photo Lab does not yet forward file-open requests to the first window.
+- **Catalog limitations:** Undo history keeps the last 100 steps per photo (schema v8, issue #16). Backups contain catalog data and edit recipes. Offline previews rebuild from online originals and may be evicted. A second GUI process cannot take the same catalog lock. Photo Lab does not yet forward file-open requests to the first window.
 - **Performance and fidelity risks:** Thumbnail work can decode entire source files, and some preview rendering runs on the UI thread. The current renderer works in 8-bit sRGB. Profile performance before redesigning the preview scheduler, and get approval before changing recipe compatibility or color behavior. [Full feature backlog](roadmap.md)
 
 ## Preview benchmark
