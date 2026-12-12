@@ -6,9 +6,9 @@ Read this when joining the project, resuming work, or switching agents. [AGENTS.
 
 | Item | Verified state |
 | --- | --- |
-| Snapshot | GitHub `main` was verified at `49c780c` on December 11, 2026, after [PR #149](https://github.com/Jertoc/photolab/pull/149) merged (issue #13 slice 3, Auto tone). Issues #4 through #13, #129, and #130 are closed. |
+| Snapshot | GitHub `main` was verified at `c493719` on December 12, 2026, after [PR #151](https://github.com/Jertoc/photolab/pull/151) merged (issue #14 slice 1, color mixer and Vibrance). Issues #4 through #13, #129, and #130 are closed. |
 | Merge gate | `bin/finish-pr` requires a head that contains the reviewed `main` and counts only the Test workflow's Build and test job ([PR #66](https://github.com/Jertoc/photolab/pull/66)). Because the gate needs the reviewed `main`, the practice is that after each merge every other open PR merges the new `main`, passes CI again, and gets a quick re-review before its own merge. |
-| Next issue | [Issue #14](https://github.com/Jertoc/photolab/issues/14), color mixer, sampled colors, and color grading, the next roadmap issue. Issue #13 closed December 11, 2026 at the maintainer's agreement, after slices 1 (PRs #145, #146), 2 (PRs #147, #148), and 3 (PR #149). Camera and creative profiles moved to [issue #144](https://github.com/Jertoc/photolab/issues/144). |
+| Next issue | [Issue #14](https://github.com/Jertoc/photolab/issues/14), color mixer, sampled colors, and color grading, is in progress: slice 1 merged (PR #151); slice 2, sampled colors and a black-and-white mix, is next, then slice 3, shadow, midtone, and highlight grading. Issue #13 closed December 11, 2026 after PRs #145 to #149. Camera and creative profiles moved to [issue #144](https://github.com/Jertoc/photolab/issues/144). |
 | Local environment | Exiv2 0.28 (`exiv2` on Arch) is a build dependency since #9; a machine without it fails at CMake. Since #10 slice 5, TIFF export needs qt6-imageformats at run time, and configuring the build needs libtiff, which the imaging library links since #131 to write DNG exports (the tests also decode TIFF with it). |
 | Local work not on GitHub | `chore/delivery-tools` at `403d402` in the `photolab-delivery` worktree adds `bin/deploy-local`, `bin/pr-status`, `bin/test-ui`, and catalog and test changes. It is unpushed and its owner is unrecorded; the maintainer asked to leave it untouched. `docs/architecture-audit` at `3766400` holds an earlier audit; review it as a separate docs change if bringing it forward. |
 | Stale install incident | The installed app was a 403d402 build (schema v4) while the live catalog was already v6, so it failed with "Unsupported catalog version 6". [Issue #99](https://github.com/Jertoc/photolab/issues/99) ports the delivery tools to main, embeds the commit in `photolab --version`, and makes `bin/deploy-local` refuse an older, diverged, or off-main build unless `--allow-older` is passed. |
@@ -214,9 +214,24 @@ Follow-ups from review (the shared preview bound, the shared catalog enqueue, `P
 - Auto tone follow-ups (Low, no issue yet): pin the saturation-loss condition and the 15% saturation floor in tests; pale tints 18 to 25% saturated still block the lift; the desktop judges the smoothed 1280-pixel preview, so its full-size exports can clip a few percent more than the CLI's (judging the source would need a background decode); a code comment at `autotone.cpp` still says "shifted in hue".
 - Still to check by hand: Auto tone on real photos on the desktop. Also dragging curve points on Wayland, in English and Arabic. Also check Pick neutral on a real photo on Wayland, in English and Arabic. Also check whether the Pick neutral button needs scrolling to reach in a short window.
 
+## Issue #14 color mixer, sampled colors, and grading
+
+- Maintainer decisions, December 12, 2026 ([plan](https://github.com/Jertoc/photolab/issues/14#issuecomment-7651500397)): three slices, mixer and Vibrance, then sampled colors and a black-and-white mix, then grading; a sampled color adds its own narrow range (up to 4), with its own width and Hue, Saturation, and Luminance; grading uses sliders per zone with Blending and Balance, not wheels.
+- [PR #151](https://github.com/Jertoc/photolab/pull/151), slice 1, merged at `c493719`.
+  - **Review 1** (`03a8662`) found a seam in Vibrance's skin protection at 0°/360° and a possible out-of-bounds read when a hue rounds to 360. Both were fixed with a test.
+  - **Review 2** found `ba62d22` Ready on base `15f7744`.
+  - `bin/test` passes 9/9, CI passed, and the 80-output harness is byte-identical. The reviewer also compared base and head exports byte for byte.
+  - The mixer adds about 0.7 s to a 24 MP export.
+- **Slice 1 follow-ups** (Low, non-blocking from review 2):
+  - add a unit test for byte identity (only the harness covers it);
+  - the −100 half of the Vibrance seam test checks nothing;
+  - the QML hard-codes the 8 ranges;
+  - the Hue gamut fit is skipped when luma is at or past 0 or 1.
+- **Still to check by hand:** the Color tab on real photos on the desktop, in English and Arabic (right to left), and the slider feel on a large photo.
+
 ## Unfinished work and known issues
 
-- **Next task:** [Issue #14](https://github.com/Jertoc/photolab/issues/14), color mixer, sampled colors, and color grading, the next in the tracker. The local app at `~/.local/bin/photolab` is older than #13; `bin/deploy-local` updates it with the maintainer's agreement. Issue #114 waits on the maintainer's manual checks. Optional follow-ups from the #128 review: draw the watermark on a layer the size of the text box rather than the whole image (about 192 MB less at 48 MP), and include `<cmath>` in `backend.cpp` explicitly. Manual Wayland checks pending for the maintainer: the export dialog (presets, file name, Export shown, sharpening, watermark) in English and Arabic, the sharpening and watermark on real photos, and an exported TIFF in another app.
+- **Next task:** [Issue #14](https://github.com/Jertoc/photolab/issues/14) slice 2, sampled colors and a black-and-white mix (plan it on the issue first). The local app at `~/.local/bin/photolab` was deployed from `15f7744` (#13 complete) and is older than #14's slice 1; `bin/deploy-local` updates it with the maintainer's agreement. Issue #114 waits on the maintainer's manual checks. Optional follow-ups from the #128 review: draw the watermark on a layer the size of the text box rather than the whole image (about 192 MB less at 48 MP), and include `<cmath>` in `backend.cpp` explicitly. Manual Wayland checks pending for the maintainer: the export dialog (presets, file name, Export shown, sharpening, watermark) in English and Arabic, the sharpening and watermark on real photos, and an exported TIFF in another app.
 - **Remaining review findings.** None has an issue yet; each needs one, or a fix PR, before it is fixed.
   - Merge gate: GitHub cannot pin a merge's base, so a `main` that moves between the final check and the merge is only detected afterwards. Branch protection's "require branches to be up to date" setting would close that window. Changing it is a maintainer decision.
   - Catalog: the `folder` column is empty for migrated photos.
