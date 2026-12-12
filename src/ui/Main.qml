@@ -235,10 +235,12 @@ ApplicationWindow {
         photoView.loadCropAspect(backend.cropAspect)
         win.cropping = true
         photoView.fitLoadedAspect()
+        photoView.loadGeometry()
     }
     function applyCrop() {
         photoView.commitCropTools()
-        backend.applyCrop(photoView.cropSelection, photoView.cropAspectWidth, photoView.cropAspectHeight)
+        backend.applyCropGeometry(photoView.cropSelection, photoView.cropAspectWidth, photoView.cropAspectHeight,
+                                  photoView.straighten, photoView.flipHorizontal, photoView.flipVertical)
         win.cropping = false
     }
     function discardAndQuit() {
@@ -371,6 +373,7 @@ ApplicationWindow {
 
                 PhotoView {
                     id: photoView
+                    objectName: "photoView"
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     panelColor: win.panel

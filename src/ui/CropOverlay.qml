@@ -16,6 +16,18 @@ Item {
     readonly property real ratio: locked ? aspectWidth / aspectHeight : 0
     readonly property real handleSize: 14
     readonly property real minimum: 3
+    // Straighten (issue #17): whether a box, as fractions, lies inside the straightened photo; a
+    // gesture stops where the next box wouldn't. Null when anything fits.
+    property var fits: null
+    // Level: a drag draws a line instead, and leveled reports its angle in degrees, clockwise from
+    // the horizontal on screen.
+    property bool leveling: false
+    signal leveled(real degrees)
+    // A gesture finished and moved the box.
+    signal edited()
+    property point lineStart
+    property point lineEnd
+    property bool drawingLine: false
 
     Accessible.role: Accessible.Graphic
     Accessible.name: qsTr("Crop area")
@@ -127,18 +139,68 @@ Item {
             ctx.moveTo(left + w, top + h / 2 - arm / 2)
             ctx.lineTo(left + w, top + h / 2 + arm / 2)
             ctx.stroke()
+
+            if (overlay.drawingLine) {
+                ctx.strokeStyle = "#ffffd54f"
+                ctx.lineWidth = 2
+                ctx.beginPath()
+                ctx.moveTo(overlay.lineStart.x, overlay.lineStart.y)
+                ctx.lineTo(overlay.lineEnd.x, overlay.lineEnd.y)
+                ctx.stroke()
+            }
         }
 
         onWidthChanged: requestPaint()
         onHeightChanged: requestPaint()
     }
     onSelectionChanged: guides.requestPaint()
+    onLevelingChanged: {
+        drawingLine = false
+        guides.requestPaint()
+    }
+
+    // The Level line, over the box and its handles.
+    MouseArea {
+        anchors.fill: parent
+        enabled: overlay.leveling
+        visible: overlay.leveling
+        cursorShape: Qt.CrossCursor
+        function clamped(mouse) {
+            return Qt.point(Math.max(0, Math.min(width, mouse.x)), Math.max(0, Math.min(height, mouse.y)))
+        }
+        onPressed: function(mouse) {
+            overlay.lineStart = clamped(mouse)
+            overlay.lineEnd = overlay.lineStart
+            overlay.drawingLine = true
+            guides.requestPaint()
+        }
+        onPositionChanged: function(mouse) {
+            if (!pressed)
+                return
+            overlay.lineEnd = clamped(mouse)
+            guides.requestPaint()
+        }
+        onReleased: function(mouse) {
+            overlay.lineEnd = clamped(mouse)
+            overlay.drawingLine = false
+            guides.requestPaint()
+            const dx = overlay.lineEnd.x - overlay.lineStart.x, dy = overlay.lineEnd.y - overlay.lineStart.y
+            // Too short to tell a direction.
+            if (Math.hypot(dx, dy) >= 10)
+                overlay.leveled(Math.atan2(dy, dx) * 180 / Math.PI)
+        }
+        onCanceled: {
+            overlay.drawingLine = false
+            guides.requestPaint()
+        }
+    }
     onGuideChanged: guides.requestPaint()
     onVisibleChanged: if (visible) guides.requestPaint()
 
     MouseArea {
         id: drag
         anchors.fill: parent
+        enabled: !overlay.leveling
         hoverEnabled: true
         // "new", "move", or "resize" with the edges taken.
         property string mode: ""
@@ -238,18 +300,26 @@ Item {
             return Qt.rect(dirX > 0 ? ax : ax - w, dirY > 0 ? ay : ay - h, w, h)
         }
 
+        // A box from the gesture, unless it would leave the straightened photo.
+        function place(left, top, w, h) {
+            if (overlay.fits && width > 0 && height > 0
+                && !overlay.fits(Qt.rect(left / width, top / height, w / width, h / height)))
+                return
+            overlay.setPixels(left, top, w, h)
+        }
+
         function update(x, y) {
             const px = clampX(x), py = clampY(y)
             const box = startBox
             if (mode === "move") {
                 const left = Math.max(0, Math.min(width - box.width, box.x + px - start.x))
                 const top = Math.max(0, Math.min(height - box.height, box.y + py - start.y))
-                overlay.setPixels(left, top, box.width, box.height)
+                place(left, top, box.width, box.height)
                 return
             }
             if (mode === "new") {
                 const r = fromAnchor(start.x, start.y, px, py, px >= start.x ? 1 : -1, py >= start.y ? 1 : -1)
-                overlay.setPixels(r.x, r.y, r.width, r.height)
+                place(r.x, r.y, r.width, r.height)
                 return
             }
             const corner = (takeLeft || takeRight) && (takeTop || takeBottom)
@@ -259,7 +329,7 @@ Item {
                 const r = fromAnchor(ax, ay, takeLeft ? Math.min(px, ax) : Math.max(px, ax),
                                      takeTop ? Math.min(py, ay) : Math.max(py, ay),
                                      takeLeft ? -1 : 1, takeTop ? -1 : 1)
-                overlay.setPixels(r.x, r.y, r.width, r.height)
+                place(r.x, r.y, r.width, r.height)
                 return
             }
             if (!overlay.locked) {
@@ -268,7 +338,7 @@ Item {
                 if (takeRight) right = Math.max(px, left)
                 if (takeTop) top = Math.min(py, bottom)
                 if (takeBottom) bottom = Math.max(py, top)
-                overlay.setPixels(left, top, right - left, bottom - top)
+                place(left, top, right - left, bottom - top)
                 return
             }
             // One edge of a locked box: the other dimension follows, centered across.
@@ -282,7 +352,7 @@ Item {
                     h = maxH
                     w = h * overlay.ratio
                 }
-                overlay.setPixels(takeLeft ? ax - w : ax, cy - h / 2, w, h)
+                place(takeLeft ? ax - w : ax, cy - h / 2, w, h)
             } else {
                 const ay = takeTop ? box.y + box.height : box.y
                 const cx = box.x + box.width / 2
@@ -293,7 +363,7 @@ Item {
                     w = maxW
                     h = w / overlay.ratio
                 }
-                overlay.setPixels(cx - w / 2, takeTop ? ay - h : ay, w, h)
+                place(cx - w / 2, takeTop ? ay - h : ay, w, h)
             }
         }
 
@@ -306,6 +376,8 @@ Item {
             if (overlay.selection.width * width < overlay.minimum || overlay.selection.height * height < overlay.minimum)
                 overlay.selection = previous
             mode = ""
+            if (overlay.selection !== previous)
+                overlay.edited()
         }
         onCanceled: {
             overlay.selection = previous

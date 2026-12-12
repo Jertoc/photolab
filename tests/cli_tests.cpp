@@ -176,6 +176,61 @@ private slots:
         QCOMPARE(check.exitCode(), 1);
     }
 
+    // Issue #17 slice 2: --flip mirrors exactly, --straighten crops to the largest of the photo's
+    // aspect inside it, a crop past the straightened photo is refused, and a DNG refuses straighten
+    // but keeps a flip.
+    void cliExportStraightensAndFlips() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString executable = QDir(QCoreApplication::applicationDirPath()).filePath("photolab");
+        QImage photo(60, 40, QImage::Format_RGB32);
+        photo.fill(Qt::black);
+        photo.setPixelColor(2, 1, Qt::red);
+        const QString input = dir.filePath("photo.png"), out = dir.filePath("out.png");
+        QVERIFY(photo.save(input));
+        const auto run = [&](const QString &from, const QString &to, const QStringList &extra) {
+            QProcess process;
+            process.start(executable, QStringList{"export", from, to, "--overwrite", "--json"} + extra);
+            process.waitForFinished(30000);
+            return std::pair{process.exitCode(),
+                             QJsonDocument::fromJson(process.readAllStandardOutput() + process.readAllStandardError()).object()};
+        };
+        QCOMPARE(run(input, out, {"--flip", "horizontal"}).first, 0);
+        QCOMPARE(QImage(out).pixelColor(57, 1), QColor(Qt::red));
+        QCOMPARE(run(input, out, {"--flip", "both"}).first, 0);
+        QCOMPARE(QImage(out).pixelColor(57, 38), QColor(Qt::red));
+        QCOMPARE(run(input, out, {"--flip", "vertical", "--rotate", "90"}).first, 0);
+        QCOMPARE(QImage(out).size(), QSize(40, 60));
+        for (const char *bad : {"sideways", "h", ""})
+            QCOMPARE(run(input, out, {"--flip", bad}).first, 1);
+
+        const auto straightened = run(input, out, {"--straighten", "5"});
+        QCOMPARE(straightened.first, 0);
+        const QRect expected = constrainCrop({}, QSize(60, 40), 50);
+        QCOMPARE(QImage(out).size(), expected.size());
+        QCOMPARE(straightened.second.value("width").toInt(), expected.width());
+        QCOMPARE(run(input, out, {"--straighten", "-45"}).first, 0);
+        for (const char *bad : {"45.1", "-46", "1.25", "x"})
+            QCOMPARE(run(input, out, {"--straighten", bad}).first, 1);
+        // A crop is measured on the straightened photo and must lie inside it.
+        QCOMPARE(run(input, out, {"--straighten", "5", "--crop", "20,10,20,20"}).first, 0);
+        QCOMPARE(QImage(out).size(), QSize(20, 20));
+        const auto outside = run(input, out, {"--straighten", "5", "--crop", "0,0,60,40"});
+        QCOMPARE(outside.first, 1);
+        QCOMPARE(outside.second.value("error").toString(), QString("Crop extends past the straightened photo."));
+
+        const QString raw = dir.filePath("camera.dng"), dng = dir.filePath("out.dng");
+        QVERIFY(writeSyntheticDng(raw));
+        const auto refused = run(raw, dng, {"--straighten", "2"});
+        QCOMPARE(refused.first, 1);
+        QVERIFY(refused.second.value("error").toString().startsWith("A DNG can't keep a straightened photo's angle."));
+        QVERIFY(!QFile::exists(dng));
+        QCOMPARE(run(raw, dng, {"--flip", "horizontal"}).first, 0);
+        const DngRead flipped = readDng(dng);
+        QVERIFY(flipped.ok);
+        QCOMPARE(flipped.orientation, quint16(2));
+    }
+
     // Issue #14: the color mixer's flags change one range, and --auto-tone leaves them as given.
     void cliExportMixesColors() {
         const QString executable = QDir(QCoreApplication::applicationDirPath()).filePath("photolab");
