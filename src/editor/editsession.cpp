@@ -460,8 +460,18 @@ void EditSession::redo() {
 
 void EditSession::reset() {
     finishAdjustment();
-    if (!m_catalog.transfer() && m_originals.sourceReady())
-        push({});
+    if (m_catalog.transfer() || !m_originals.sourceReady())
+        return;
+    auto &photo = m_library.selectedPhoto();
+    if (photo.edits() == Adjustments{}) {
+        // Nothing to undo, but points left on straight curves still go: in place, as they came.
+        if (photo.edits().curves != Adjustments{}.curves) {
+            photo.history[photo.step].curves = {};
+            refresh(false);
+        }
+        return;
+    }
+    push({});
 }
 
 void EditSession::rotate(bool clockwise) {
