@@ -35,19 +35,31 @@ ApplicationWindow {
     onOriginalChanged: {
         backend.setDetailZoom(wantsDetail, original)
         if (original)
-            pickingNeutral = false
+            endPicking()
     }
     property bool original: false
     // Picking a neutral point for white balance (issue #13), and whether the last pick was too dark.
     property bool pickingNeutral: false
     property bool neutralTooDark: false
+    // Picking a color for a sampled range (issue #14), on the Color tab, with the same picker, and why
+    // the last pick added nothing: 0 none, 1 too gray, 2 already four.
+    property bool pickingColor: false
+    property int colorRefused: 0
+    readonly property bool picking: pickingNeutral || pickingColor
+    function endPicking() {
+        pickingNeutral = false
+        pickingColor = false
+    }
     // Picking is for the edited photo as shown, fitted: the original, 1:1, the library, or losing the
     // photo ends it.
-    onCanEditChanged: if (!canEdit) pickingNeutral = false
-    onActualPixelsChanged: if (actualPixels) pickingNeutral = false
+    onCanEditChanged: if (!canEdit) endPicking()
+    onActualPixelsChanged: if (actualPixels) endPicking()
     // The values when a pick was refused as too dark: the message stays until they change.
     property var neutralTooDarkValues: null
-    onNeutralTooDarkChanged: neutralTooDarkValues = neutralTooDark ? JSON.stringify([backend.values, backend.curves]) : null
+    onNeutralTooDarkChanged: neutralTooDarkValues = neutralTooDark ? win.editState() : null
+    property var colorRefusedValues: null
+    onColorRefusedChanged: colorRefusedValues = colorRefused ? win.editState() : null
+    function editState() { return JSON.stringify([backend.values, backend.curves, backend.sampledColors]) }
     property bool cropping: false
     property int statusCode: 0
     property int skippedDuplicates: 0
@@ -71,17 +83,20 @@ ApplicationWindow {
         property int selectedRow: -1
         function onChanged() {
             // A later edit replaces the too-dark message; other changes, like export progress, don't.
-            if (win.neutralTooDark && JSON.stringify([backend.values, backend.curves]) !== win.neutralTooDarkValues)
+            if (win.neutralTooDark && win.editState() !== win.neutralTooDarkValues)
                 win.neutralTooDark = false
+            if (win.colorRefused && win.editState() !== win.colorRefusedValues)
+                win.colorRefused = 0
             if (!backend.sourceReady) {
                 win.cropping = false
-                win.pickingNeutral = false
+                win.endPicking()
             }
             if (selectedRow !== backend.selected) {
                 selectedRow = backend.selected
                 win.actualPixels = false
-                win.pickingNeutral = false
+                win.endPicking()
                 win.neutralTooDark = false
+                win.colorRefused = 0
             }
         }
         function onStatusChanged(code) {
@@ -180,7 +195,7 @@ ApplicationWindow {
         backend.rotate(clockwise)
     }
     function startCrop() {
-        win.pickingNeutral = false
+        win.endPicking()
         win.original = false
         win.actualPixels = false
         photoView.cropSelection = backend.cropRect
@@ -246,8 +261,8 @@ ApplicationWindow {
         onRotatePhoto: function(clockwise) { win.rotatePhoto(clockwise) }
         onStartCrop: win.startCrop()
         onApplyCrop: win.applyCrop()
-        pickingNeutral: win.pickingNeutral
-        onCancelPickNeutral: win.pickingNeutral = false
+        pickingNeutral: win.picking
+        onCancelPickNeutral: win.endPicking()
         onCancelCrop: win.cropping = false
         onSwitchAdjustmentTab: adjustmentPanel.switchTab()
         onShowHelp: help.open()
@@ -319,7 +334,7 @@ ApplicationWindow {
                     original: win.original
                     actualPixels: win.actualPixels
                     wantsDetail: win.wantsDetail
-                    pickingNeutral: win.pickingNeutral
+                    picking: win.picking
                     // Qt 6.11 exposes the window ratio, including fractional Wayland scaling.
                     pixelRatio: win["devicePixelRatio"] ?? Screen.devicePixelRatio
                     onImportPhotos: win.importPhotos()
@@ -327,10 +342,16 @@ ApplicationWindow {
                     onCancelCrop: win.cropping = false
                     onToggleActualPixels: win.actualPixels = !win.actualPixels
                     onToggleOriginal: win.original = !win.original
-                    onNeutralPicked: function(x, y) {
-                        win.pickingNeutral = false
+                    onPicked: function(x, y) {
+                        const neutral = win.pickingNeutral
+                        win.endPicking()
                         win.original = false
-                        win.neutralTooDark = backend.sampleWhiteBalance(x, y) === 1
+                        if (neutral) {
+                            win.neutralTooDark = backend.sampleWhiteBalance(x, y) === 1
+                        } else {
+                            const result = backend.sampleColor(x, y)
+                            win.colorRefused = result === 1 || result === 2 ? result : 0
+                        }
                     }
                 }
 
@@ -349,13 +370,24 @@ ApplicationWindow {
                     onRotate: function(clockwise) { win.rotatePhoto(clockwise) }
                     pickingNeutral: win.pickingNeutral
                     neutralTooDark: win.neutralTooDark
-                    // Picking belongs to the Develop tab: another tab hides the button, so it ends picking.
+                    pickingColor: win.pickingColor
+                    colorRefused: win.colorRefused
+                    // Each picker belongs to its tab: another tab hides the button, so it ends picking.
                     onShowingDevelopChanged: if (!showingDevelop) win.pickingNeutral = false
+                    onShowingColorChanged: if (!showingColor) win.pickingColor = false
                     onTogglePickNeutral: {
                         win.neutralTooDark = false
                         win.actualPixels = false
                         win.original = false
+                        win.pickingColor = false
                         win.pickingNeutral = !win.pickingNeutral
+                    }
+                    onToggleSampleColor: {
+                        win.colorRefused = 0
+                        win.actualPixels = false
+                        win.original = false
+                        win.pickingNeutral = false
+                        win.pickingColor = !win.pickingColor
                     }
                 }
             }

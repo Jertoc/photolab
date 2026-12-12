@@ -564,6 +564,18 @@ int Backend::sampleWhiteBalance(double x, double y) {
     return int(m_edit.sampleWhiteBalance(x, y));
 }
 
+int Backend::sampleColor(double x, double y) {
+    return int(m_edit.sampleColor(x, y));
+}
+
+bool Backend::setSampledColor(int index, int field, int value) {
+    return m_edit.setSampledColor(index, field, value);
+}
+
+bool Backend::removeSampledColor(int index) {
+    return m_edit.removeSampledColor(index);
+}
+
 void Backend::undo() {
     m_edit.undo();
 }

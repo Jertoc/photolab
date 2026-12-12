@@ -95,9 +95,10 @@ private slots:
         for (const auto &row : adjustmentTable)
             stored << row.key;
         QStringList mixer;
-        for (const char *property : {"Hue", "Saturation", "Luminance"})
+        for (const char *property : {"Hue", "Saturation", "Luminance", "Gray"})
             for (const char *range : {"red", "orange", "yellow", "green", "aqua", "blue", "purple", "magenta"})
                 mixer << QString(range) + property;
+        mixer << "monochrome";
         QCOMPARE(stored, QStringList({"exposure", "contrast", "highlights", "shadows", "whites", "blacks", "saturation",
                                       "vibrance", "warmth", "temperature", "tint"})
                              + mixer + QStringList({"texture", "clarity", "dehaze", "vignette", "grain", "glow"}));
@@ -784,6 +785,126 @@ private slots:
             const QRgb a = eight.pixel(x, 0), b = sixteen.pixel(x, 0);
             QVERIFY2(qAbs(qRed(a) - qRed(b)) <= 1 && qAbs(qGreen(a) - qGreen(b)) <= 1 && qAbs(qBlue(a) - qBlue(b)) <= 1,
                      qPrintable(QString::number(x)));
+        }
+    }
+
+    // Issue #14's acceptance: a sampled color on a color chart changes that patch while every other
+    // patch, the nearest in hue included, stays within 2 levels. Also the sampled range's selection,
+    // and black and white.
+    void adjustsASampledChartPatch() {
+        // A 24-patch chart's usual sRGB values, six by four, ten pixels a patch.
+        const QList<QRgb> patches{
+            qRgb(115, 82, 68), qRgb(194, 150, 130), qRgb(98, 122, 157), qRgb(87, 108, 67), qRgb(133, 128, 177),
+            qRgb(103, 189, 170), qRgb(214, 126, 44), qRgb(80, 91, 166), qRgb(193, 90, 99), qRgb(94, 60, 108),
+            qRgb(157, 188, 64), qRgb(224, 163, 46), qRgb(56, 61, 150), qRgb(70, 148, 73), qRgb(175, 54, 60),
+            qRgb(231, 199, 31), qRgb(187, 86, 149), qRgb(8, 133, 161), qRgb(243, 243, 242), qRgb(200, 200, 200),
+            qRgb(160, 160, 160), qRgb(122, 122, 121), qRgb(85, 85, 85), qRgb(52, 52, 52)};
+        constexpr int orange = 6, orangeYellow = 11, side = 10;
+        QImage chart(6 * side, 4 * side, QImage::Format_RGB32);
+        for (int i = 0; i < patches.size(); ++i)
+            for (int y = 0; y < side; ++y)
+                for (int x = 0; x < side; ++x)
+                    chart.setPixel(i % 6 * side + x, i / 6 * side + y, patches[i]);
+        const auto patch = [&](const QImage &image, int i) { return image.pixel(i % 6 * side + side / 2, i / 6 * side + side / 2); };
+        const auto distance = [](QRgb a, QRgb b) {
+            return std::max({qAbs(qRed(a) - qRed(b)), qAbs(qGreen(a) - qGreen(b)), qAbs(qBlue(a) - qBlue(b))});
+        };
+        const auto spread = [](QRgb c) {
+            return std::max({qRed(c), qGreen(c), qBlue(c)}) - std::min({qRed(c), qGreen(c), qBlue(c)});
+        };
+
+        // Sample Orange as the editor does, from the colors the mixer sees.
+        const QImage input = mixerInput(chart, {});
+        const QRgb seen = patch(input, orange);
+        const auto sample = sampledColor(qRed(seen) / 255.0, qGreen(seen) / 255.0, qBlue(seen) / 255.0);
+        QVERIFY(sample);
+        QCOMPARE(sample->hue, 29);
+        QCOMPARE(sample->width, 10);
+        QVERIFY(!sampledColor(0.5, 0.5, 0.48));  // Too gray to sample.
+
+        for (const auto &[hueShift, saturationShift] : {std::pair{0, -100}, std::pair{100, 0}, std::pair{-100, 60}}) {
+            Adjustments edits;
+            auto color = *sample;
+            color.hueShift = hueShift;
+            color.saturationShift = saturationShift;
+            edits.sampledColors = {color};
+            const QImage out = developPhoto(chart, edits);
+            QVERIFY2(distance(patch(out, orange), patches[orange]) > 40,
+                     qPrintable(QString::number(patch(out, orange), 16)));
+            for (int i = 0; i < patches.size(); ++i)
+                if (i != orange)
+                    QVERIFY2(distance(patch(out, i), patches[i]) <= 2, qPrintable(QString("patch %1").arg(i + 1)));
+        }
+        // The fixed Orange range, by contrast, moves Orange Yellow too.
+        Adjustments band;
+        band.values[Adjustments::OrangeSaturation] = -100;
+        QVERIFY(distance(patch(developPhoto(chart, band), orangeYellow), patches[orangeYellow]) > 20);
+
+        // Selection: a sampled range around 355 degrees reaches across 0, fades smoothly over its width,
+        // and leaves the same hue at a far saturation or value alone.
+        Adjustments::SampledColor rose{355, 70, 80, 20, 0, -100, 0};
+        Adjustments wrapped;
+        wrapped.sampledColors = {rose};
+        const auto developed = [](QRgb color, const Adjustments &edits) {
+            QImage one(1, 1, QImage::Format_RGB32);
+            one.setPixel(0, 0, color);
+            return developPhoto(one, edits).pixel(0, 0);
+        };
+        const auto hsv = [](double h, double sat, double val) { return QColor::fromHsvF(h / 360, sat, val).rgb(); };
+        QVERIFY(spread(developed(hsv(355, 0.7, 0.8), wrapped)) <= 1);
+        const double across = spread(developed(hsv(5, 0.7, 0.8), wrapped)) / double(spread(hsv(5, 0.7, 0.8)));
+        QVERIFY2(across > 0.4 && across < 0.6, qPrintable(QString::number(across)));  // Half way out: cos^2 is 0.5.
+        QCOMPARE(developed(hsv(16, 0.7, 0.8), wrapped), hsv(16, 0.7, 0.8));
+        QCOMPARE(developed(hsv(355, 0.25, 0.8), wrapped), hsv(355, 0.25, 0.8));
+        QCOMPARE(developed(hsv(355, 0.7, 0.3), wrapped), hsv(355, 0.7, 0.3));
+        int largest = 0;
+        QRgb previous = developed(hsv(320, 0.7, 0.8), wrapped);
+        for (int tenth = 3201; tenth <= 3900; ++tenth) {
+            const QRgb next = developed(hsv(tenth / 10.0 - (tenth >= 3600 ? 360 : 0), 0.7, 0.8), wrapped);
+            largest = std::max(largest, distance(previous, next));
+            previous = next;
+        }
+        QVERIFY2(largest <= 6, qPrintable(QString::number(largest)));
+        // Ranges together saturate no further than one at its limit: they never invert a color.
+        Adjustments doubled;
+        doubled.values[Adjustments::RedSaturation] = -100;
+        doubled.sampledColors = {rose};
+        QVERIFY(spread(developed(hsv(355, 0.7, 0.8), doubled)) <= 1);
+
+        // Black and white: every patch turns gray at its luma; Blue gray darkens blue and leaves red;
+        // Warmth tones the result.
+        Adjustments mono;
+        mono.values[Adjustments::Monochrome] = 1;
+        const QImage gray = developPhoto(chart, mono);
+        for (int i = 0; i < patches.size(); ++i) {
+            const QRgb c = patch(gray, i);
+            QVERIFY(spread(c) == 0);
+            const double luma = 0.2126 * qRed(patches[i]) + 0.7152 * qGreen(patches[i]) + 0.0722 * qBlue(patches[i]);
+            QVERIFY2(qAbs(qRed(c) - luma) <= 1, qPrintable(QString("patch %1").arg(i + 1)));
+        }
+        constexpr int blue = 12, red = 14;
+        Adjustments darkBlue = mono;
+        darkBlue.values[Adjustments::BlueGray] = -100;
+        const QImage mixed = developPhoto(chart, darkBlue);
+        QVERIFY(qRed(patch(mixed, blue)) < qRed(patch(gray, blue)) - 5);
+        QCOMPARE(patch(mixed, red), patch(gray, red));
+        QCOMPARE(spread(patch(mixed, blue)), 0);
+        Adjustments toned = mono;
+        toned.values[Adjustments::Warmth] = 60;
+        const QRgb warm = patch(developPhoto(chart, toned), 20);
+        QVERIFY(qRed(warm) > qBlue(warm) + 5);
+
+        // At 16 bits all of it gives what it does at 8, within rounding.
+        Adjustments all = darkBlue;
+        all.sampledColors = {rose, *sample};
+        all.sampledColors[1].luminanceShift = 70;
+        all.values[Adjustments::Monochrome] = 0;
+        for (const int monochrome : {0, 1}) {
+            all.values[Adjustments::Monochrome] = monochrome;
+            const QImage eight = developPhoto(chart, all);
+            const QImage sixteen = developPhoto(chart, all, true).convertToFormat(QImage::Format_RGB32);
+            for (int i = 0; i < patches.size(); ++i)
+                QVERIFY2(distance(patch(eight, i), patch(sixteen, i)) <= 1, qPrintable(QString("patch %1").arg(i + 1)));
         }
     }
 

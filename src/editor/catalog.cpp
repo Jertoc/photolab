@@ -204,6 +204,17 @@ QString encodeRecipe(const Adjustments &edits, bool pngExifOrientation) {
     }
     if (!curves.isEmpty())
         recipe.insert("curves", curves);
+    // Sampled colors (issue #14): no key without any, like the curves.
+    QJsonArray sampled;
+    for (const auto &color : edits.sampledColors) {
+        QJsonObject entry;
+        const auto fields = color.fields();
+        for (int f = 0; f < Adjustments::SampledColor::FieldCount; ++f)
+            entry.insert(QLatin1String(Adjustments::SampledColor::keys[f]), fields[f]);
+        sampled.append(entry);
+    }
+    if (!sampled.isEmpty())
+        recipe.insert("sampledColors", sampled);
     if (edits.crop.isValid()) {
         recipe.insert("crop", QJsonObject{{"x", edits.crop.x()}, {"y", edits.crop.y()},
                                          {"width", edits.crop.width()}, {"height", edits.crop.height()}});
@@ -253,6 +264,28 @@ bool decodeRecipe(const QString &stored, const QSize &size, Adjustments &edits, 
             if (points.empty() || !curveIsValid(points))
                 return false;
             edits.curves[c] = normalizedCurve(points);
+        }
+    }
+    edits.sampledColors.clear();
+    if (recipe.contains("sampledColors")) {
+        const auto sampled = recipe.value("sampledColors");
+        if (!sampled.isArray() || sampled.toArray().size() > Adjustments::MaxSampledColors)
+            return false;
+        for (const auto &stored : sampled.toArray()) {
+            if (!stored.isObject())
+                return false;
+            std::array<int, Adjustments::SampledColor::FieldCount> fields{};
+            for (int f = 0; f < Adjustments::SampledColor::FieldCount; ++f) {
+                const auto field = stored.toObject().value(QLatin1String(Adjustments::SampledColor::keys[f]));
+                // Whole numbers only; a missing field is invalid, since a sample has no neutral value.
+                if (!field.isDouble() || field.toDouble() != std::floor(field.toDouble()) || std::abs(field.toDouble()) > 1000)
+                    return false;
+                fields[f] = field.toInt();
+            }
+            const auto color = Adjustments::SampledColor::fromFields(fields);
+            if (!color.valid())
+                return false;
+            edits.sampledColors.push_back(color);
         }
     }
     if (!recipe.contains("crop"))

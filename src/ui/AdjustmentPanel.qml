@@ -15,9 +15,23 @@ Rectangle {
     property bool compact: false
     property bool pickingNeutral: false
     property bool neutralTooDark: false
+    // Sampling a color (issue #14), and why the last sample added nothing: 1 too gray, 2 already four.
+    property bool pickingColor: false
+    property int colorRefused: 0
     readonly property bool showingInfo: effectTabs.currentIndex === 3
     // The color mixer's tab (issue #14).
     readonly property bool showingColor: effectTabs.currentIndex === 1
+    // The color mixer's ranges, in the table's order, with a swatch for each.
+    readonly property var mixerColors: [
+        {name: QT_TR_NOOP("Red"), swatch: "#e0403a"},
+        {name: QT_TR_NOOP("Orange"), swatch: "#ec8a2e"},
+        {name: QT_TR_NOOP("Yellow"), swatch: "#e6cf3a"},
+        {name: QT_TR_NOOP("Green"), swatch: "#52b649"},
+        {name: QT_TR_NOOP("Aqua"), swatch: "#3ac3c0"},
+        {name: QT_TR_NOOP("Blue"), swatch: "#3f6fe0"},
+        {name: QT_TR_NOOP("Purple"), swatch: "#8a4fd8"},
+        {name: QT_TR_NOOP("Magenta"), swatch: "#d548b8"}
+    ]
     // Whether the Develop tab, where Pick neutral lives, is showing.
     readonly property bool showingDevelop: effectTabs.currentIndex === 0
     readonly property bool editingText: metadataPanel.editingText
@@ -27,6 +41,7 @@ Rectangle {
     signal startCrop()
     signal rotate(bool clockwise)
     signal togglePickNeutral()
+    signal toggleSampleColor()
 
     // Develop, Color, Effects, and around again; from Info, back to Develop.
     function switchTab() { effectTabs.currentIndex = effectTabs.currentIndex >= 2 ? 0 : effectTabs.currentIndex + 1 }
@@ -208,26 +223,188 @@ Rectangle {
                 }
             }
             Repeater {
-                model: panel.showingColor ? [
-                    {name: QT_TR_NOOP("Red"), swatch: "#e0403a"},
-                    {name: QT_TR_NOOP("Orange"), swatch: "#ec8a2e"},
-                    {name: QT_TR_NOOP("Yellow"), swatch: "#e6cf3a"},
-                    {name: QT_TR_NOOP("Green"), swatch: "#52b649"},
-                    {name: QT_TR_NOOP("Aqua"), swatch: "#3ac3c0"},
-                    {name: QT_TR_NOOP("Blue"), swatch: "#3f6fe0"},
-                    {name: QT_TR_NOOP("Purple"), swatch: "#8a4fd8"},
-                    {name: QT_TR_NOOP("Magenta"), swatch: "#d548b8"}
-                ] : []
+                model: panel.showingColor ? panel.mixerColors : []
                 delegate: AdjustmentSlider {
                     required property int index
                     required property var modelData
-                    control: backend.firstColorControl + mixer.property * 8 + index
+                    control: backend.firstColorControl + mixer.property * backend.mixerRanges + index
                     swatch: modelData.swatch
                     label: {
                         const language = translator.language
                         return qsTranslate("AdjustmentPanel", modelData.name)
                     }
                     // The full name from the table, such as "Red saturation".
+                    accessibleName: {
+                        const language = translator.language
+                        return qsTranslate("Adjustments", backend.controlLabels[control])
+                    }
+                }
+            }
+            // Sampled colors (issue #14): chips for the ranges picked in the photo, Sample color to pick
+            // another, and the chosen range's width and shifts.
+            Label {
+                visible: panel.showingColor
+                Layout.topMargin: 6
+                text: qsTr("Sampled colors")
+                opacity: 0.8
+            }
+            RowLayout {
+                id: sampled
+                // The chip shown; a new sample is chosen as it arrives.
+                property int chosen: 0
+                readonly property int count: backend.sampledColors.length
+                readonly property var current: count > 0 ? backend.sampledColors[Math.min(chosen, count - 1)] : null
+                readonly property int currentIndex: Math.min(chosen, count - 1)
+                property int previousCount: 0
+                onCountChanged: {
+                    if (count > previousCount)
+                        chosen = count - 1
+                    previousCount = count
+                }
+                visible: panel.showingColor
+                Layout.fillWidth: true
+                spacing: 4
+                Repeater {
+                    model: backend.sampledColors
+                    delegate: AbstractButton {
+                        id: chip
+                        required property int index
+                        required property var modelData
+                        objectName: "sampledColor" + index
+                        Layout.preferredWidth: 30
+                        Layout.preferredHeight: 30
+                        checkable: true
+                        checked: sampled.currentIndex === index
+                        enabled: panel.canEdit && !panel.cropping
+                        Accessible.name: qsTr("Sampled color %1").arg(index + 1)
+                        onClicked: sampled.chosen = index
+                        background: Rectangle {
+                            radius: theme.radius
+                            color: chip.modelData.color
+                            border.width: chip.checked || chip.activeFocus ? 2 : 1
+                            border.color: chip.checked || chip.activeFocus ? theme.accent : panel.lineColor
+                        }
+                    }
+                }
+                ActionButton {
+                    objectName: "sampleColor"
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 34
+                    horizontalPadding: 3
+                    text: qsTr("Sample color")
+                    checkable: true
+                    checked: panel.pickingColor
+                    enabled: panel.canEdit && !panel.cropping && (sampled.count < backend.maxSampledColors || panel.pickingColor)
+                    Accessible.description: sampleHint.text
+                    onClicked: panel.toggleSampleColor()
+                }
+            }
+            Label {
+                id: sampleHint
+                objectName: "sampleHint"
+                visible: panel.showingColor && (panel.pickingColor || panel.colorRefused > 0 ||
+                                                sampled.count >= backend.maxSampledColors)
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                opacity: 0.8
+                text: panel.colorRefused === 1
+                    ? qsTr("That point is too gray to choose colors by. Pick a more colorful area.")
+                    : panel.pickingColor
+                    ? qsTr("Click a color in the photo to adjust colors like it.")
+                    : qsTr("Remove a sampled color to sample another; there can be four.")
+            }
+            Repeater {
+                // Width, then the Hue, Saturation, and Luminance shifts, by SampledColor field.
+                model: panel.showingColor && sampled.current ? [
+                    {field: 3, key: "width", name: QT_TR_NOOP("Width"), from: 5, to: 60},
+                    {field: 4, key: "hueShift", name: QT_TR_NOOP("Hue"), from: -100, to: 100},
+                    {field: 5, key: "saturationShift", name: QT_TR_NOOP("Saturation"), from: -100, to: 100},
+                    {field: 6, key: "luminanceShift", name: QT_TR_NOOP("Luminance"), from: -100, to: 100}
+                ] : []
+                delegate: ColumnLayout {
+                    id: sampledField
+                    required property var modelData
+                    readonly property string label: {
+                        const language = translator.language
+                        return qsTranslate("AdjustmentPanel", modelData.name)
+                    }
+                    readonly property int value: sampled.current ? sampled.current[modelData.key] : 0
+                    Layout.fillWidth: true
+                    spacing: 0
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Label { Layout.fillWidth: true; text: sampledField.label }
+                        Label {
+                            opacity: 0.8
+                            text: {
+                                const language = translator.language
+                                return sampledField.value.toLocaleString(Qt.locale(), 'f', 0)
+                            }
+                        }
+                    }
+                    Slider {
+                        objectName: "sampledSlider" + sampledField.modelData.field
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: panel.compact ? 18 : 26
+                        from: sampledField.modelData.from
+                        to: sampledField.modelData.to
+                        stepSize: 1
+                        value: sampledField.value
+                        enabled: panel.canEdit && !panel.cropping
+                        Accessible.name: {
+                            const language = translator.language
+                            return qsTr("Sampled color %1 %2").arg(sampled.currentIndex + 1).arg(sampledField.label)
+                        }
+                        onMoved: {
+                            panel.adjusting()
+                            backend.setSampledColor(sampled.currentIndex, sampledField.modelData.field, value)
+                            if (!pressed)
+                                backend.finishAdjustment()
+                        }
+                        onPressedChanged: if (!pressed) backend.finishAdjustment()
+                    }
+                }
+            }
+            ActionButton {
+                objectName: "removeSampledColor"
+                visible: panel.showingColor && sampled.current !== null
+                Layout.fillWidth: true
+                Layout.preferredHeight: 34
+                horizontalPadding: 3
+                text: qsTr("Remove sampled color")
+                enabled: panel.canEdit && !panel.cropping
+                onClicked: {
+                    panel.adjusting()
+                    backend.removeSampledColor(sampled.currentIndex)
+                }
+            }
+            // Black and white (issue #14): the photo as gray, each range lighter or darker.
+            CheckBox {
+                id: monochrome
+                objectName: "monochrome"
+                visible: panel.showingColor
+                Layout.topMargin: 6
+                text: qsTr("Black and white")
+                checked: backend.values[backend.monochromeControl] === 1
+                enabled: panel.canEdit && !panel.cropping
+                onToggled: {
+                    panel.adjusting()
+                    backend.adjust(backend.monochromeControl, checked ? 1 : 0)
+                    backend.finishAdjustment()
+                }
+            }
+            Repeater {
+                model: panel.showingColor && monochrome.checked ? panel.mixerColors : []
+                delegate: AdjustmentSlider {
+                    required property int index
+                    required property var modelData
+                    // The gray levels are the rows just before Black and white.
+                    control: backend.monochromeControl - backend.mixerRanges + index
+                    swatch: modelData.swatch
+                    label: {
+                        const language = translator.language
+                        return qsTranslate("AdjustmentPanel", modelData.name)
+                    }
                     accessibleName: {
                         const language = translator.language
                         return qsTranslate("Adjustments", backend.controlLabels[control])

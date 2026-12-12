@@ -1068,6 +1068,74 @@ private slots:
         QVERIFY(QMetaObject::invokeMethod(item(window->contentItem(), "mixerProperty2"), "clicked"));
         QTRY_COMPARE(visibleSliders(), run(Adjustments::RedLuminance));
         QVERIFY(QMetaObject::invokeMethod(item(window->contentItem(), "mixerProperty0"), "clicked"));
+
+        // Sampled colors (issue #14): Sample color arms the photo picker; the gray photo is refused with
+        // a message; warmed, a click adds a chip whose sliders edit it, and Remove takes it away.
+        auto *sampleButton = item(window->contentItem(), "sampleColor");
+        auto *photoPicker = item(window->contentItem(), "neutralPicker");
+        auto *sampleHint = item(window->contentItem(), "sampleHint");
+        QVERIFY(sampleButton && photoPicker && sampleHint);
+        QTRY_VERIFY(sampleButton->isVisible() && sampleButton->isEnabled());
+        const auto clickPhoto = [&] {
+            QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier,
+                              photoPicker->mapToScene(QPointF(photoPicker->width() / 2, photoPicker->height() / 2)).toPoint());
+        };
+        QVERIFY(QMetaObject::invokeMethod(sampleButton, "clicked"));
+        QTRY_VERIFY(photoPicker->isVisible() && window->property("pickingColor").toBool());
+        QVERIFY(sampleHint->isVisible());
+        clickPhoto();
+        QTRY_VERIFY(!photoPicker->isVisible());
+        QCOMPARE(window->property("colorRefused").toInt(), 1);
+        QVERIFY(sampleHint->isVisible());
+        QVERIFY(!backend.canUndo());
+        backend.adjust(Adjustments::Temperature, 100);
+        backend.finishAdjustment();
+        QTRY_COMPARE(window->property("colorRefused").toInt(), 0);
+        QVERIFY(QMetaObject::invokeMethod(sampleButton, "clicked"));
+        QTRY_VERIFY(photoPicker->isVisible());
+        clickPhoto();
+        QTRY_COMPARE(backend.sampledColors().size(), 1);
+        QCOMPARE(window->property("colorRefused").toInt(), 0);
+        QVERIFY(!sampleHint->isVisible());
+        QQuickItem *chip = nullptr;
+        QTRY_VERIFY((chip = item(window->contentItem(), "sampledColor0")) && chip->isVisible());
+        QVERIFY(chip->property("checked").toBool());
+        auto *saturationShift = item(window->contentItem(), "sampledSlider5");
+        QVERIFY(saturationShift && saturationShift->isVisible());
+        QQmlExpression shiftName(qmlContext(saturationShift), saturationShift, "Accessible.name");
+        QCOMPARE(shiftName.evaluate().toString(), QString("Sampled color 1 Saturation"));
+        saturationShift->forceActiveFocus();
+        QTest::keyClick(window, Qt::Key_Left);
+        QTRY_COMPARE(backend.sampledColors()[0].toMap().value("saturationShift").toInt(), -1);
+        auto *width = item(window->contentItem(), "sampledSlider3");
+        QVERIFY(width && width->isVisible());
+        QCOMPARE(width->property("value").toInt(), 10);
+        // Picking a color ends when another tab shows, and Pick neutral replaces it.
+        QVERIFY(QMetaObject::invokeMethod(sampleButton, "clicked"));
+        QTRY_VERIFY(window->property("pickingColor").toBool());
+        tabs->setProperty("currentIndex", 2);
+        QTRY_VERIFY(!window->property("pickingColor").toBool());
+        tabs->setProperty("currentIndex", 1);
+        auto *remove = item(window->contentItem(), "removeSampledColor");
+        QTRY_VERIFY(remove && remove->isVisible());
+        QVERIFY(QMetaObject::invokeMethod(remove, "clicked"));
+        QTRY_VERIFY(backend.sampledColors().isEmpty());
+        QTRY_VERIFY(!remove->isVisible());
+
+        // Black and white (issue #14): the checkbox sets the control and shows the gray levels.
+        auto *monochrome = item(window->contentItem(), "monochrome");
+        QVERIFY(monochrome && monochrome->isVisible());
+        QVERIFY(!item(window->contentItem(), QString("adjustmentSlider%1").arg(Adjustments::BlueGray)));
+        QVERIFY(QMetaObject::invokeMethod(monochrome, "toggle"));
+        QVERIFY(QMetaObject::invokeMethod(monochrome, "toggled"));
+        QTRY_COMPARE(backend.values()[Adjustments::Monochrome].toInt(), 1);
+        QQuickItem *blueGray = nullptr;
+        QTRY_VERIFY((blueGray = item(window->contentItem(), QString("adjustmentSlider%1").arg(Adjustments::BlueGray))) &&
+                    blueGray->isVisible());
+        QCOMPARE(blueGray->parentItem()->property("label").toString(), QString("Blue"));
+        while (backend.canUndo())
+            backend.undo();
+        QTRY_VERIFY(!monochrome->property("checked").toBool());
         tabs->setProperty("currentIndex", 0);
 
         // Pick neutral (issue #13): the button arms the picker over the photo, a click there sets the

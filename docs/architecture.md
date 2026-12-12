@@ -260,6 +260,50 @@ Issue #14's first slice (maintainer decisions December 12, 2026: the mixer and V
 - **Editor.** A **Color** tab between Develop and Effects (E cycles Develop, Color, and Effects; Info stays its own tab). Hue, Saturation, and Luminance buttons choose what its eight sliders edit. Each slider shows a swatch and the range's name, and its accessible name is the full label, such as "Red saturation". The chosen property lasts while the window is open.
 - **Tests.** Red Saturation −100 grays red and leaves blue and gray; a 345° hue is moved by both Red and Magenta, mostly Red, and grayed by both; the same Saturation in every range matches the overall control within a level over a full hue sweep; neighbouring hues stay as smooth as the photo's own with one range at ±100; Hue ±100 turns red to between 20° and 30° either way and keeps its luminance; Luminance darkens and lightens red, leaves gray, and barely moves a pale red; Vibrance lifts a muted blue more than a vivid red and sky more than skin, lowered grays muted first, and leaves gray; 16-bit matches 8-bit; the catalog round trip, an old recipe reading as 0, and an out-of-range value refused; the editor's undo, redo, and export; the CLI flags, their range checks, and `--auto-tone` keeping them; the UI's tab, property switch, labels, and a keyboard edit undone.
 
+## Sampled colors and black and white
+
+Issue #14's second slice ([plan](https://github.com/Jertoc/photolab/issues/14#issuecomment-7652713790)).
+
+- **Model.** `Adjustments::sampledColors` is a list of up to four `SampledColor`s, so it isn't in `adjustmentTable`. Each holds the sample's HSV hue (0–359), saturation and value (0–100), a width (5–60°, default 10) and Hue, Saturation and Luminance shifts (−100 to 100). `SampledColor::keys` names the fields in the order recipes, the CLI and the XMP use. Black and white adds nine rows to the Color group: a gray level for each range (`redGray` … `magentaGray`, flags `--red-gray` …), then `monochrome`, 0 or 1. The editor finds the gray levels as the rows just before `monochrome`, and a `static_assert` keeps them there.
+- **Selection.** A pixel's weight for a sampled range is the product of three raised-cosine falloffs (cos² of π/2 times the distance over the reach, and 0 beyond it):
+  - hue distance, the short way around the circle, against the width;
+  - HSV saturation distance against 0.3;
+  - value distance against 0.4.
+
+  Weighted shifts add to the mixer's band amounts. The sum is clamped to ±1 per property, so overlapping ranges never invert a color. It is then applied with the mixer's Hue, Saturation and Luminance math, chroma fade included. A range with all three shifts at 0 is skipped.
+- **Sampling.** `EditSession::sampleColor` takes the shown original (rotated and cropped, as Pick neutral does) through `mixerInput` and averages a 5 × 5 area, weighted by opacity. `mixerInput` develops with the tone the photo has but zeroes everything from the mixer on: the mixer, gray levels and black and white, sampled colors, Saturation, Vibrance, Shadows, Highlights and Warmth. So the sample is the color the range will be compared against.
+  - `sampledColor` turns the average into a range, refusing it below 8% saturation (gray has no hue).
+  - Adding is one undo step. A fifth range is refused.
+  - `setSampledColor(index, field, value)` edits the width or a shift as a gesture, like a slider drag. Its active control follows the curves' (`Count + CurveCount + index × 7 + field`).
+  - `removeSampledColor` is one step, and Reset clears all of them.
+- **Black and white.** After the mixer and the sampled ranges, a pixel becomes its luma, times 1 + 0.5 × the cosine-blended gray level for its hue, faded in with chroma like Luminance. Saturation and Vibrance then have nothing to act on. The Shadows and Highlights lift and Warmth still apply, so Warmth tones the result.
+- **Recipe, CLI and DNG.**
+  - The recipe holds a `sampledColors` array of objects, omitted when empty. A missing or non-integer field, a value out of range, or more than four entries is an invalid record.
+  - The CLI takes `--sampled-color H,S,V,WIDTH,HUE,SATURATION,LUMINANCE` up to four times.
+  - The DNG's XMP has `photolab:sampledColors` in the same comma form, separated by semicolons.
+- **Editor.** The Color tab's Sampled colors row shows a chip per range and **Sample color**. Sample color arms the photo picker Pick neutral uses: `PhotoView.picking`, with `Main.qml` routing the click by `pickingNeutral` or `pickingColor`, and the window's `endPicking()` ending both. A new sample is chosen as it arrives, and the chosen chip shows Width, Hue, Saturation and Luminance sliders and **Remove sampled color**. A too-gray point leaves a message until the next edit, and with four ranges a note says to remove one first. Picking a color ends when the Color tab hides, along with the other ends Pick neutral has. The **Black and white** checkbox shows the eight gray sliders.
+- **Tests.**
+  - **Acceptance:** on a 24-patch chart with the usual sRGB values, sampling Orange and changing its saturation or hue moves it by over 40 levels. Every other patch stays within 2, Orange Yellow about 10° away included, while the fixed Orange range moves Orange Yellow by over 20.
+  - **Selection:**
+    - a range at 355° reaches across 0°, giving half its effect at half its width;
+    - it leaves the same hue at a far saturation or value;
+    - it varies smoothly over a fine hue sweep;
+    - it doesn't invert when stacked with the mixer.
+  - **Black and white:**
+    - every patch becomes gray at its luma;
+    - Blue gray darkens only blue;
+    - Warmth tones the result;
+    - 16 bits match 8.
+  - **Catalog:** a round trip, nothing stored without samples, and nine malformed forms refused.
+  - **Editor:**
+    - gray is refused and orange added, sampled after exposure and before Saturation and black and white;
+    - bad fields are refused, and a drag is one step;
+    - the export matches the preview;
+    - four is the limit;
+    - remove, undo and reset work.
+  - **CLI:** the flags and seven malformed samples.
+  - **UI:** the refused message, sampling by clicking, the chip, a keyboard edit, picking ending on a tab change, remove, and the black-and-white checkbox with its sliders.
+
 ## How an edit reaches the screen and export
 
 1. A slider in `src/ui/AdjustmentPanel.qml` calls the editor. The editor records the adjustment in that photo’s history.

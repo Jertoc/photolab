@@ -207,6 +207,25 @@ private slots:
         QVERIFY(run({"--magenta-luminance", "-101"}).isNull());
         QVERIFY(run({"--vibrance", "101"}).isNull());
         QVERIFY(!run({"--vibrance", "-100", "--aqua-hue", "100"}).isNull());
+        // Sampled colors: the red swatch alone, up to four, each field checked.
+        const QImage sampled = run({"--sampled-color", "0,80,78,10,0,-100,0"});
+        QVERIFY(!sampled.isNull());
+        QVERIFY(spread(sampled.pixel(5, 5)) <= 1);
+        QCOMPARE(sampled.pixel(35, 5), qRgb(40, 60, 200));
+        const QString one = "0,80,78,10,0,-100,0";
+        QVERIFY(!run({"--sampled-color", one, "--sampled-color", one, "--sampled-color", one, "--sampled-color", one}).isNull());
+        QVERIFY(run({"--sampled-color", one, "--sampled-color", one, "--sampled-color", one, "--sampled-color", one,
+                     "--sampled-color", one}).isNull());
+        for (const char *bad : {"360,80,78,10,0,0,0", "0,80,78,4,0,0,0", "0,80,78,10,0,0", "0,80,78,10,0,0,0,0",
+                                "0,101,78,10,0,0,0", "a,80,78,10,0,0,0", "0,80,78,10,0,-101,0"})
+            QVERIFY2(run({"--sampled-color", bad}).isNull(), bad);
+        // Black and white, with a gray level.
+        const QImage mono = run({"--monochrome", "1"});
+        QVERIFY(!mono.isNull() && spread(mono.pixel(5, 5)) == 0 && spread(mono.pixel(35, 5)) == 0);
+        const QImage darker = run({"--monochrome", "1", "--blue-gray", "-100"});
+        QVERIFY(qRed(darker.pixel(35, 5)) < qRed(mono.pixel(35, 5)) - 5);
+        QCOMPARE(darker.pixel(5, 5), mono.pixel(5, 5));
+        QVERIFY(run({"--monochrome", "2"}).isNull());
     }
 
     // Issue #12: --profile display-p3 reads and develops a Display P3 original in Display P3, keeping its red.
