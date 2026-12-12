@@ -1019,19 +1019,52 @@ private slots:
             tabs->setProperty("currentIndex", 0);
             return labels;
         };
-        QCOMPARE(shown(), (QStringList{"Exposure", "Contrast", "Highlights", "Shadows", "Saturation", "Warmth",
-                                       "Texture", "Clarity", "Dehaze", "Vignette", "Grain", "Glow"}));
+        QCOMPARE(shown(), (QStringList{"Exposure", "Contrast", "Highlights", "Shadows", "Whites", "Blacks",
+                                       "Saturation", "Warmth", "Temperature", "Tint", "Texture", "Clarity", "Dehaze", "Vignette", "Grain", "Glow"}));
         QVERIFY(write(dir.filePath("language"), "da\n"));
         QTRY_COMPARE(translator.language(), QString("da"));
-        QCOMPARE(shown(), (QStringList{"Eksponering", "Kontrast", "Højlys", "Skygger", "Mætning", "Varme",
-                                       "Tekstur", "Klarhed", "Fjern dis", "Vignettering", "Korn", "Glød"}));
+        QCOMPARE(shown(), (QStringList{"Eksponering", "Kontrast", "Højlys", "Skygger", "Hvide", "Sorte", "Mætning",
+                                       "Varme", "Temperatur", "Nuance", "Tekstur", "Klarhed", "Fjern dis", "Vignettering", "Korn", "Glød"}));
         QVERIFY(write(dir.filePath("language"), "ar\n"));
         QTRY_COMPARE(translator.language(), QString("ar"));
-        QCOMPARE(shown(), (QStringList{"التعريض", "التباين", "المناطق الساطعة", "الظلال", "التشبّع", "الدفء",
-                                       "الملمس", "الوضوح", "إزالة الضباب", "تظليل الحواف", "التحبّب", "التوهّج"}));
+        QCOMPARE(shown(), (QStringList{"التعريض", "التباين", "المناطق الساطعة", "الظلال", "البياض", "السواد",
+                                       "التشبّع", "الدفء", "درجة الحرارة", "الصبغة", "الملمس", "الوضوح", "إزالة الضباب", "تظليل الحواف", "التحبّب", "التوهّج"}));
         // Back to English, which also restores the locale and left-to-right layout.
         QVERIFY(write(dir.filePath("language"), "en\n"));
         QTRY_COMPARE(translator.language(), QString("en"));
+
+        // Pick neutral (issue #13): the button arms the picker over the photo, a click there sets the
+        // white balance as one step, and the picker closes.
+        auto *pick = item(window->contentItem(), "pickNeutral");
+        auto *neutralPicker = item(window->contentItem(), "neutralPicker");
+        QVERIFY(pick && neutralPicker);
+        QTRY_VERIFY(pick->isVisible() && pick->isEnabled());
+        QVERIFY(!neutralPicker->isVisible());
+        // The panel scrolls, so the button may be below its view; clicked is what a press emits.
+        QVERIFY(QMetaObject::invokeMethod(pick, "clicked"));
+        QTRY_VERIFY(neutralPicker->isVisible());
+        QVERIFY(item(window->contentItem(), "neutralHint")->isVisible());
+        QVERIFY(!backend.canUndo());
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier,
+                          neutralPicker->mapToScene(QPointF(neutralPicker->width() / 2, neutralPicker->height() / 2)).toPoint());
+        QTRY_VERIFY(!neutralPicker->isVisible());
+        // Qt::gray is a touch blue, so the balance warms it.
+        QVERIFY(backend.values()[Adjustments::Temperature].toInt() > 0);
+        QVERIFY(backend.canUndo());
+        QVERIFY(!item(window->contentItem(), "neutralHint")->isVisible());
+        // Escape stops picking; so does showing the original, which is uncropped and unrotated.
+        QVERIFY(QMetaObject::invokeMethod(pick, "clicked"));
+        QTRY_VERIFY(neutralPicker->isVisible());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!neutralPicker->isVisible());
+        QVERIFY(!window->property("pickingNeutral").toBool());
+        QVERIFY(!window->property("showLibrary").toBool());
+        QVERIFY(QMetaObject::invokeMethod(pick, "clicked"));
+        QTRY_VERIFY(neutralPicker->isVisible());
+        window->setProperty("original", true);
+        QTRY_VERIFY(!neutralPicker->isVisible());
+        QVERIFY(!window->property("pickingNeutral").toBool());
+        window->setProperty("original", false);
         QCoreApplication::removeTranslator(&translator);
     }
 

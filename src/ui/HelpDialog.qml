@@ -31,6 +31,7 @@ AppDialog {
                 [qsTr("Compare with original"), "Space"], [qsTr("Undo"), "Ctrl+Z"],
                 [qsTr("Redo"), "Ctrl+Shift+Z"], [qsTr("Crop"), "C"],
                 [qsTr("Apply crop"), "Enter"], [qsTr("Cancel crop"), "Esc"],
+                [qsTr("Stop picking a neutral point"), "Esc"],
                 [qsTr("Rotate right"), "Ctrl+R"], [qsTr("Rotate left"), "Ctrl+Shift+R"],
                 [qsTr("Switch adjustment tabs"), "E"],
                 [qsTr("Quit"), "Q"], [qsTr("Keyboard shortcuts"), "?"]
