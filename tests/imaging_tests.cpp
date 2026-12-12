@@ -32,6 +32,7 @@
 #include "editor/filepicker.h"
 #include "editor/importcopy.h"
 #include "editor/offlinepreview.h"
+#include "imaging/autotone.h"
 #include "imaging/curves.h"
 #include "imaging/develop.h"
 #include "imaging/photo_io.h"
@@ -150,6 +151,128 @@ private slots:
         QVERIFY(image.save(jpeg));
         QCOMPARE(pngExifOrientation(jpeg), 1);
         QCOMPARE(pngExifOrientation(dir.filePath("absent.png")), 1);
+    }
+
+    // Issue #13, third slice: Auto tone sets the five tone controls for a balanced range and nothing else.
+    void autoTonesTheRange() {
+        // A gray ramp from low to high (display values), as wide as asked.
+        const auto ramp = [](int low, int high) {
+            QImage image(200, 120, QImage::Format_RGB32);
+            for (int y = 0; y < image.height(); ++y)
+                for (int x = 0; x < image.width(); ++x) {
+                    const int v = low + (high - low) * x / (image.width() - 1);
+                    image.setPixel(x, y, qRgb(v, v, v));
+                }
+            return image;
+        };
+        const auto stats = [](const QImage &image, const Adjustments &edits) {
+            const QImage out = developPhoto(image, edits).convertToFormat(QImage::Format_ARGB32);
+            std::vector<double> l;
+            for (int y = 0; y < out.height(); ++y)
+                for (int x = 0; x < out.width(); ++x)
+                    if (qAlpha(out.pixel(x, y)) >= 128)
+                        l.push_back(qGray(out.pixel(x, y)) / 255.0);
+            std::sort(l.begin(), l.end());
+            const auto at = [&](double p) { return l[std::size_t(p * double(l.size() - 1) + 0.5)]; };
+            return std::array<double, 3>{at(0.005), at(0.5), at(0.995)};
+        };
+        const auto others = [](const Adjustments &a, const Adjustments &b) {
+            for (int c = 0; c < Adjustments::Count; ++c)
+                if (std::find(autoToneControls.begin(), autoToneControls.end(), Adjustments::Control(c)) ==
+                        autoToneControls.end() && a.values[c] != b.values[c])
+                    return false;
+            return a.curves == b.curves && a.rotation == b.rotation && a.crop == b.crop;
+        };
+
+        // Underexposed: lifted so the median is near 46%; overexposed: lowered.
+        for (const auto &[low, high, brighter] : {std::tuple{8, 70, true}, std::tuple{170, 250, false}}) {
+            const QImage image = ramp(low, high);
+            const auto toned = autoTone(image, {});
+            QVERIFY(toned);
+            QVERIFY(brighter ? toned->values[Adjustments::Exposure] > 0 : toned->values[Adjustments::Exposure] < 0);
+            QCOMPARE(toned->values[Adjustments::Exposure] % 5, 0);
+            const auto s = stats(image, *toned);
+            QVERIFY2(qAbs(s[1] - 0.46) < 0.05, qPrintable(QString("%1..%2: median %3").arg(low).arg(high).arg(s[1])));
+        }
+        // Low contrast: the range is stretched, black down and white up.
+        {
+            const QImage image = ramp(90, 160);
+            const auto toned = autoTone(image, {});
+            QVERIFY(toned);
+            QVERIFY(toned->values[Adjustments::Blacks] < 0 && toned->values[Adjustments::Whites] > 0);
+            const auto before = stats(image, {}), after = stats(image, *toned);
+            QVERIFY(after[2] - after[0] > before[2] - before[0] + 0.05);
+        }
+        // Full range: black stays black and white stays white, exposure barely moves, and black is never
+        // lifted (Blacks only deepens).
+        {
+            const QImage image = ramp(0, 255);
+            const auto toned = autoTone(image, {});
+            QVERIFY(toned);
+            QCOMPARE(toned->values[Adjustments::Blacks], 0);
+            QVERIFY(toned->values[Adjustments::Whites] >= 0);
+            // Its median is 50%, so the 46% target takes a little under half a stop down.
+            QVERIFY(toned->values[Adjustments::Exposure] < 0 && toned->values[Adjustments::Exposure] >= -50);
+            QCOMPARE(toned->values[Adjustments::Highlights], 0);
+            QVERIFY(toned->values[Adjustments::Shadows] <= 10);
+            const auto s = stats(image, *toned);
+            QVERIFY2(s[0] <= 0.03 && s[2] >= 0.97, qPrintable(QString("%1..%2").arg(s[0]).arg(s[2])));
+        }
+        // Flat gray: exposure alone.
+        {
+            QImage flat(64, 64, QImage::Format_RGB32);
+            flat.fill(qRgb(40, 40, 40));
+            const auto toned = autoTone(flat, {});
+            QVERIFY(toned && toned->values[Adjustments::Exposure] > 0);
+            for (const auto control : {Adjustments::Highlights, Adjustments::Shadows, Adjustments::Whites, Adjustments::Blacks})
+                QCOMPARE(toned->values[control], 0);
+        }
+        // Mostly bright highlights pull Highlights down; deep shadows push Shadows up.
+        {
+            QImage split = ramp(0, 255);
+            for (int y = 0; y < split.height(); ++y)
+                for (int x = 0; x < split.width(); ++x)
+                    split.setPixel(x, y, x < 60 ? qRgb(8, 8, 8) : x > 140 ? qRgb(245, 245, 245) : qRgb(120, 120, 120));
+            const auto toned = autoTone(split, {});
+            QVERIFY(toned);
+            QVERIFY(toned->values[Adjustments::Highlights] < 0 && toned->values[Adjustments::Highlights] >= -60);
+            QVERIFY(toned->values[Adjustments::Shadows] > 0 && toned->values[Adjustments::Shadows] <= 50);
+        }
+        // Every other setting is kept, and replaced tone values don't matter; deterministic.
+        {
+            Adjustments edits;
+            edits.values[Adjustments::Saturation] = 30;
+            edits.values[Adjustments::Temperature] = 20;
+            edits.values[Adjustments::Clarity] = 40;
+            edits.values[Adjustments::Exposure] = 250;
+            edits.values[Adjustments::Whites] = -80;
+            edits.curves[Adjustments::RgbCurve] = {{0, 0}, {128, 200}, {255, 255}};
+            edits.rotation = 1;
+            edits.crop = QRect(0, 0, 50, 50);
+            const QImage image = ramp(20, 120);
+            const auto toned = autoTone(image, edits);
+            QVERIFY(toned && others(*toned, edits));
+            Adjustments plainTone = edits;
+            for (const auto control : autoToneControls)
+                plainTone.values[control] = 0;
+            const auto again = autoTone(image, plainTone);
+            QVERIFY(again && *again == *toned);
+        }
+        // Transparent pixels don't count, whatever color they hold; nothing at all counts: nothing.
+        {
+            QImage holes(200, 120, QImage::Format_ARGB32);
+            const QImage opaque = ramp(8, 70);
+            for (int y = 0; y < 120; ++y)
+                for (int x = 0; x < 200; ++x)
+                    holes.setPixel(x, y, y % 2 ? qRgba(255, 255, 255, 0) : opaque.pixel(x, y));
+            const auto withHoles = autoTone(holes, {}), plain = autoTone(opaque, {});
+            QVERIFY(withHoles && plain);
+            QVERIFY(qAbs(withHoles->values[Adjustments::Exposure] - plain->values[Adjustments::Exposure]) <= 5);
+            QImage clear(10, 10, QImage::Format_ARGB32);
+            clear.fill(Qt::transparent);
+            QVERIFY(!autoTone(clear, {}));
+            QVERIFY(!autoTone(QImage(), {}));
+        }
     }
 
     // Issue #13, second slice: point curves pass through their points, never overshoot, and bend

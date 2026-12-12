@@ -556,6 +556,10 @@ QVariantList Backend::curveSamples(int curve, int count) const {
     return m_edit.curveSamples(curve, count);
 }
 
+bool Backend::autoTone() {
+    return m_edit.autoTone();
+}
+
 int Backend::sampleWhiteBalance(double x, double y) {
     return int(m_edit.sampleWhiteBalance(x, y));
 }

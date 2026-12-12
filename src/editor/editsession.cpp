@@ -13,6 +13,7 @@
 #include "catalogsession.h"
 #include "exportfile.h"
 #include "filepicker.h"
+#include "imaging/autotone.h"
 #include "imaging/curves.h"
 #include "imaging/develop.h"
 #include "imaging/photo_io.h"
@@ -372,20 +373,37 @@ QVariantList EditSession::curveSamples(int curve, int count) const {
     return samples;
 }
 
+QImage EditSession::shownOriginal() const {
+    const QImage original = m_originals.originalPreview();
+    if (original.isNull() || m_library.selected() < 0)
+        return {};
+    const auto &photo = m_library.selectedPhoto();
+    const auto edits = photo.edits();
+    // The original as the editor shows it: rotated, then cropped, before any adjustment.
+    const QImage rotated = edits.rotation ? original.transformed(QTransform().rotate(edits.rotation * 90)) : original;
+    return cropPhoto(rotated, edits.crop, rotatedSize(photo.size, edits.rotation)).convertToFormat(QImage::Format_ARGB32);
+}
+
+bool EditSession::autoTone() {
+    if (m_catalog.transfer() || !m_originals.sourceReady())
+        return false;
+    const auto toned = ::autoTone(shownOriginal(), m_library.selectedPhoto().edits());
+    if (!toned)
+        return false;
+    // A slider being dragged ends first, so Auto tone is its own undo step.
+    finishAdjustment();
+    push(*toned, true);
+    return true;
+}
+
 EditSession::NeutralPick EditSession::sampleWhiteBalance(double x, double y) {
     if (m_catalog.transfer() || !m_originals.sourceReady() || !std::isfinite(x) || !std::isfinite(y))
         return NeutralPick::Unavailable;
-    const QImage original = m_originals.originalPreview();
-    if (original.isNull())
+    const QImage shown = shownOriginal();
+    if (shown.isNull())
         return NeutralPick::Unavailable;
     auto &photo = m_library.selectedPhoto();
     auto edits = photo.edits();
-    // The original as the editor shows it: rotated, then cropped, before any adjustment.
-    const QImage rotated = edits.rotation ? original.transformed(QTransform().rotate(edits.rotation * 90)) : original;
-    const QImage shown = cropPhoto(rotated, edits.crop, rotatedSize(photo.size, edits.rotation))
-                             .convertToFormat(QImage::Format_ARGB32);
-    if (shown.isNull())
-        return NeutralPick::Unavailable;
     // Clamped as fractions first, so a huge coordinate can't overflow the conversion.
     const int cx = std::clamp(int(std::clamp(x, 0.0, 1.0) * shown.width()), 0, shown.width() - 1);
     const int cy = std::clamp(int(std::clamp(y, 0.0, 1.0) * shown.height()), 0, shown.height() - 1);
