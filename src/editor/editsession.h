@@ -69,8 +69,9 @@ public:
     void finishAdjustment();
     // Sets Temperature and Tint, as one undo step, so the point at (x, y), as fractions of the shown
     // photo (rotated and cropped), becomes neutral, judged from the original before any adjustment
-    // (issue #13). False, changing nothing, when no photo can be edited or the point is too dark.
-    bool sampleWhiteBalance(double x, double y);
+    // (issue #13). Anything but Balanced changes nothing.
+    enum class NeutralPick { Balanced = 0, TooDark = 1, Unavailable = 2 };
+    NeutralPick sampleWhiteBalance(double x, double y);
     void undo();
     void redo();
     void reset();

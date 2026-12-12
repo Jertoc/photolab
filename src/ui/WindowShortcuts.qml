@@ -9,6 +9,7 @@ Item {
     property bool canImport: false
     property bool canEdit: false
     property bool cropping: false
+    property bool pickingNeutral: false
     property bool showLibrary: false
     property bool openedFromLibrary: false
     // Help or the discard confirmation is open.
@@ -26,6 +27,7 @@ Item {
     signal startCrop()
     signal applyCrop()
     signal cancelCrop()
+    signal cancelPickNeutral()
     signal switchAdjustmentTab()
     signal showHelp()
     signal quit()
@@ -42,7 +44,8 @@ Item {
     Shortcut { sequence: "C"; enabled: shortcuts.canEdit && !backend.busy && !shortcuts.cropping && !shortcuts.dialogOpen && !shortcuts.editingSearch; onActivated: shortcuts.startCrop() }
     Shortcut { sequences: ["Return", "Enter"]; enabled: shortcuts.cropping && !shortcuts.dialogOpen; onActivated: shortcuts.applyCrop() }
     Shortcut { sequence: "Escape"; enabled: shortcuts.cropping && !shortcuts.dialogOpen; onActivated: shortcuts.cancelCrop() }
-    Shortcut { sequence: "Escape"; enabled: (shortcuts.showLibrary || shortcuts.openedFromLibrary) && !shortcuts.editingSearch && shortcuts.canSwitchView && !shortcuts.dialogOpen; onActivated: shortcuts.toggleLibrary() }
+    Shortcut { sequence: "Escape"; enabled: shortcuts.pickingNeutral && !shortcuts.cropping && !shortcuts.dialogOpen; onActivated: shortcuts.cancelPickNeutral() }
+    Shortcut { sequence: "Escape"; enabled: (shortcuts.showLibrary || shortcuts.openedFromLibrary) && !shortcuts.pickingNeutral && !shortcuts.editingSearch && shortcuts.canSwitchView && !shortcuts.dialogOpen; onActivated: shortcuts.toggleLibrary() }
     Shortcut { sequence: "E"; autoRepeat: false; enabled: !shortcuts.showLibrary && !shortcuts.dialogOpen && !shortcuts.editingSearch; onActivated: shortcuts.switchAdjustmentTab() }
     Shortcut { sequence: "?"; enabled: !shortcuts.albumDialogOpen && !shortcuts.editingSearch; onActivated: shortcuts.showHelp() }
     Shortcut { sequence: "Q"; enabled: !shortcuts.albumDialogOpen && !shortcuts.editingSearch; onActivated: shortcuts.quit() }
