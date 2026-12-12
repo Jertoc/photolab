@@ -1,5 +1,7 @@
 #include "editsession.h"
 
+#include "imaging/editfields.h"
+
 #include <QEventLoopLocker>
 #include <QFileInfo>
 #include <QFutureWatcher>
@@ -125,6 +127,8 @@ QUrl EditSession::suggestedExport(const QString &nameTemplate) const {
 void EditSession::forgetSelection() {
     m_exportSelection = -1;
     m_activeControl = -1;
+    // Another catalog's photos: nothing of the last paste is here to undo. The copy stays.
+    m_lastPaste.clear();
 }
 
 void EditSession::setDetailZoom(bool enabled, bool original) {
@@ -544,6 +548,92 @@ void EditSession::finishAdjustment() {
     m_activeControl = -1;
     queueCurrentEdit();
     emit activeControlChanged();
+}
+
+bool EditSession::copySettings() {
+    if (m_library.selected() < 0)
+        return false;
+    finishAdjustment();
+    const auto &photo = m_library.selectedPhoto();
+    m_copied = std::pair{photo.edits(), photo.size};
+    emit changed();
+    return true;
+}
+
+int EditSession::pasteSettings(const QStringList &paths, const QStringList &groups) {
+    if (!m_copied || m_catalog.transfer())
+        return 0;
+    const auto fields = editfields::fieldsOf(groups);
+    if (fields.isEmpty())
+        return 0;
+    finishAdjustment();
+    QList<Pasted> pasted;
+    bool selectedChanged = false;
+    for (const QString &path : paths) {
+        const int row = m_library.rowForPath(path);
+        if (!m_library.contains(row))
+            continue;
+        auto &photo = m_library.photo(row);
+        if (std::any_of(pasted.cbegin(), pasted.cend(), [&](const Pasted &p) { return p.id == photo.id; }))
+            continue;
+        const auto edits = editfields::apply(photo.edits(), photo.size, m_copied->first, m_copied->second, fields);
+        if (edits == photo.edits())
+            continue;
+        photo.history.resize(photo.step + 1);
+        photo.history.append(edits);
+        ++photo.step;
+        pasted.append({photo.id, photo.step, edits});
+        selectedChanged = selectedChanged || row == m_library.selected();
+        if (m_catalog.locked())
+            m_catalog.enqueuePhoto(photo);
+    }
+    if (pasted.isEmpty())
+        return 0;
+    m_lastPaste = pasted;
+    if (m_catalog.locked())
+        m_catalog.queueSave();
+    if (selectedChanged)
+        refresh(true);
+    else
+        emit changed();
+    return int(pasted.size());
+}
+
+QPair<int, int> EditSession::undoPaste() {
+    if (m_lastPaste.isEmpty() || m_catalog.transfer())
+        return {0, 0};
+    finishAdjustment();
+    int reverted = 0, skipped = 0;
+    bool selectedChanged = false;
+    for (const auto &entry : std::as_const(m_lastPaste)) {
+        int row = -1;
+        for (int r = 0; r < m_library.count() && row < 0; ++r)
+            if (m_library.photo(r).id == entry.id)
+                row = r;
+        if (row < 0) {
+            ++skipped;
+            continue;
+        }
+        auto &photo = m_library.photo(row);
+        // Only a photo still exactly as the paste left it: anything since would be lost.
+        if (photo.step != entry.step || !(photo.edits() == entry.edits)) {
+            ++skipped;
+            continue;
+        }
+        --photo.step;
+        ++reverted;
+        selectedChanged = selectedChanged || row == m_library.selected();
+        if (m_catalog.locked())
+            m_catalog.enqueuePhoto(photo);
+    }
+    m_lastPaste.clear();
+    if (reverted && m_catalog.locked())
+        m_catalog.queueSave();
+    if (selectedChanged)
+        refresh(true);
+    else
+        emit changed();
+    return {reverted, skipped};
 }
 
 void EditSession::undo() {

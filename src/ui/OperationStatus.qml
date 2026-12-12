@@ -16,6 +16,8 @@ RowLayout {
     property var batchResult: ({ written: -1, skipped: 0, failed: 0, cancelled: false })
     property bool savingBeforeQuit: false
     property string pickerError: ""
+    // The last copy, paste, or undo of a paste of settings (issue #15).
+    property string pasteMessage: ""
     // Asks for the export queue (ExportQueueDialog).
     signal showQueue()
 
@@ -75,7 +77,7 @@ RowLayout {
             : backend.batchExportActive ? (backend.batchExportCancelling
                 ? qsTr("Cancelling the export…")
                 : qsTr("Exporting photos (%1 of %2)…").arg(backend.batchExportDone + 1).arg(backend.batchExportTotal))
-            : backend.busy ? qsTr("Processing photos…") : messages.pickerError ||
+            : backend.busy ? qsTr("Processing photos…") : messages.pickerError || messages.pasteMessage ||
             [status, copyStatus, batchStatus,
              messages.skippedDuplicates > 0 ? qsTr("Skipped exact duplicates (%1).").arg(messages.skippedDuplicates) : "",
              messages.unreadableSidecars > 0

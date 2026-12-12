@@ -74,6 +74,29 @@ ApplicationWindow {
     property var batchResult: ({ written: -1, skipped: 0, failed: 0, cancelled: false })
     property bool batchExportWasActive: false
     property string pickerError: ""
+    property string pasteMessage: ""
+    // Copy and paste settings (issue #15): copy from the open photo; paste onto it, or in the library
+    // onto the marked photos.
+    function copySettings() {
+        if (backend.copySettings())
+            win.pasteMessage = qsTr("Settings copied.")
+    }
+    function pasteSettings() {
+        if (!backend.hasCopiedSettings)
+            return
+        if (!win.showLibrary)
+            pasteDialog.openFor([])
+        else if (library.reviewPaths.length > 0)
+            pasteDialog.openFor(library.reviewPaths)
+        else
+            win.pasteMessage = qsTr("Mark the photos to paste settings onto.")
+    }
+    function undoPaste() {
+        const result = backend.undoPaste()
+        win.pasteMessage = [qsTr("Paste undone (%1).").arg(result.reverted),
+                            result.skipped > 0 ? qsTr("Kept photos edited since the paste (%1).").arg(result.skipped) : ""]
+            .filter(message => message.length > 0).join(" ")
+    }
     property bool discardConfirmed: false
     property bool quitWhenSaved: false
     property url restoreSource
@@ -109,6 +132,7 @@ ApplicationWindow {
             win.copyCancelled = false
             win.batchResult = { written: -1, skipped: 0, failed: 0, cancelled: false }
             win.pickerError = ""
+            win.pasteMessage = ""
         }
         function onBatchExportFinished(written, skipped, failed, cancelled) {
             win.batchResult = { written: written, skipped: skipped, failed: failed, cancelled: cancelled }
@@ -250,12 +274,14 @@ ApplicationWindow {
         cropping: win.cropping
         showLibrary: win.showLibrary
         openedFromLibrary: win.openedFromLibrary
-        dialogOpen: help.opened || discard.opened
+        dialogOpen: help.opened || discard.opened || pasteDialog.opened
         editingSearch: library.editingSearch || adjustmentPanel.editingText
         albumDialogOpen: library.albumDialogOpen
         onToggleLibrary: win.toggleLibrary()
         onImportPhotos: win.importPhotos()
         onExportPhoto: win.exportPhoto()
+        onCopySettings: win.copySettings()
+        onPasteSettings: win.pasteSettings()
         onExportShown: win.exportShown()
         onToggleOriginal: win.original = !win.original
         onRotatePhoto: function(clockwise) { win.rotatePhoto(clockwise) }
@@ -304,6 +330,8 @@ ApplicationWindow {
                 borderColor: win.line
                 accentColor: theme.accent
                 cornerRadius: theme.radius
+                onPasteToMarked: win.pasteSettings()
+                onUndoPaste: win.undoPaste()
                 onPhotoActivated: function(sourceRow) {
                     if (backend.catalogTransfer)
                         return
@@ -369,6 +397,8 @@ ApplicationWindow {
                     compact: win.compact
                     onAdjusting: win.original = false
                     onStartCrop: win.startCrop()
+                    onCopySettings: win.copySettings()
+                    onPasteSettings: win.pasteSettings()
                     onRotate: function(clockwise) { win.rotatePhoto(clockwise) }
                     pickingNeutral: win.pickingNeutral
                     neutralTooDark: win.neutralTooDark
@@ -421,6 +451,7 @@ ApplicationWindow {
                 batchResult: win.batchResult
                 savingBeforeQuit: win.quitWhenSaved
                 pickerError: win.pickerError
+                pasteMessage: win.pasteMessage
                 onShowQueue: exportQueue.open()
             }
         }
@@ -452,6 +483,14 @@ ApplicationWindow {
         onRetrySaveRequested: {
             win.quitWhenSaved = true
             backend.retryCatalogSave()
+        }
+    }
+
+    PasteDialog {
+        id: pasteDialog
+        onPasted: function(changed) {
+            win.pasteMessage = changed > 0 ? qsTr("Settings pasted to photos (%1).").arg(changed)
+                                           : qsTr("Nothing to change: the photos already have these settings.")
         }
     }
 

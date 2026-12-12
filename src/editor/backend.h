@@ -38,6 +38,10 @@ class Backend : public QObject {
     Q_PROPERTY(QVariantList values READ values NOTIFY changed)
     Q_PROPERTY(QVariantList curves READ curves NOTIFY changed)
     Q_PROPERTY(QVariantList sampledColors READ sampledColors NOTIFY changed)
+    // Copy and paste settings (issue #15).
+    Q_PROPERTY(bool hasCopiedSettings READ hasCopiedSettings NOTIFY changed)
+    Q_PROPERTY(int pastedCount READ pastedCount NOTIFY changed)
+    Q_PROPERTY(QVariantList pasteGroups READ pasteGroups CONSTANT)
     Q_PROPERTY(int firstColorControl READ firstColorControl CONSTANT)
     Q_PROPERTY(int mixerRanges READ mixerRanges CONSTANT)
     Q_PROPERTY(int monochromeControl READ monochromeControl CONSTANT)
@@ -97,6 +101,10 @@ public:
     QVariantList values() const { return m_edit.values(); }
     QVariantList curves() const { return m_edit.curves(); }
     QVariantList sampledColors() const { return m_edit.sampledColors(); }
+    bool hasCopiedSettings() const { return m_edit.hasCopiedSettings(); }
+    int pastedCount() const { return m_edit.pastedCount(); }
+    // The groups of fields a paste chooses between, as {key, label} with English labels.
+    static QVariantList pasteGroups();
     int firstColorControl() const { return ::firstColorControl(); }
     int mixerRanges() const { return Adjustments::MixerRanges; }
     int monochromeControl() const { return Adjustments::Monochrome; }
@@ -266,6 +274,13 @@ public:
     // Width (field 3) or Hue, Saturation, Luminance shift (4, 5, 6): a gesture until finishAdjustment.
     Q_INVOKABLE bool setSampledColor(int index, int field, int value);
     Q_INVOKABLE bool removeSampledColor(int index);
+    // Copy and paste settings (issue #15): copy the open photo's edits; paste the fields of these
+    // group keys onto the photos at paths, or the open photo, returning how many changed; undo the
+    // last paste on every photo still as it left them, returning {reverted, skipped}.
+    Q_INVOKABLE bool copySettings();
+    Q_INVOKABLE int pasteSettings(const QStringList &paths, const QStringList &groups);
+    Q_INVOKABLE int pasteToCurrent(const QStringList &groups);
+    Q_INVOKABLE QVariantMap undoPaste();
     // Auto tone (issue #13): Exposure, Highlights, Shadows, Whites, and Blacks for a balanced range,
     // as one undo step. False, changing nothing, when no photo can be edited or none of it is opaque.
     Q_INVOKABLE bool autoTone();
