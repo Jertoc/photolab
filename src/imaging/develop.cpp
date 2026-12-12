@@ -103,6 +103,9 @@ HueChroma hueChroma(double r, double g, double b) {
     hue *= 60;
     if (hue < 0)
         hue += 360;
+    // A hue a hair below 0 can round up to exactly 360 when wrapped.
+    if (hue >= 360)
+        hue -= 360;
     return {hue, chroma, high};
 }
 
@@ -171,7 +174,9 @@ double vibranceScale(double r, double g, double b, double vibrance) {
     const double saturation = value > 0 ? chroma / value : 0;
     if (vibrance < 0)
         return 1 + vibrance * (1 - saturation / 2);
-    const double skin = std::max(0.0, 1 - std::abs(hue - 25) / 35);
+    // Distance around the hue circle, so reds just below 360 are as protected as those just above 0.
+    const double away = std::abs(hue - 25);
+    const double skin = std::max(0.0, 1 - std::min(away, 360 - away) / 35);
     return 1 + vibrance * (1 - saturation) * (1 - skin / 2);
 }
 
