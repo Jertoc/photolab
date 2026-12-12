@@ -1008,7 +1008,7 @@ private slots:
         QVERIFY(tabs);
         const auto shown = [&] {
             QStringList labels;
-            for (int tab : {0, 1}) {
+            for (int tab : {0, 2}) {
                 tabs->setProperty("currentIndex", tab);
                 for (int control = 0; control < Adjustments::Count; ++control) {
                     auto *slider = item(window->contentItem(), QString("adjustmentSlider%1").arg(control));
@@ -1020,18 +1020,55 @@ private slots:
             return labels;
         };
         QCOMPARE(shown(), (QStringList{"Exposure", "Contrast", "Highlights", "Shadows", "Whites", "Blacks",
-                                       "Saturation", "Warmth", "Temperature", "Tint", "Texture", "Clarity", "Dehaze", "Vignette", "Grain", "Glow"}));
+                                       "Saturation", "Vibrance", "Warmth", "Temperature", "Tint", "Texture", "Clarity", "Dehaze", "Vignette", "Grain", "Glow"}));
         QVERIFY(write(dir.filePath("language"), "da\n"));
         QTRY_COMPARE(translator.language(), QString("da"));
         QCOMPARE(shown(), (QStringList{"Eksponering", "Kontrast", "Højlys", "Skygger", "Hvide", "Sorte", "Mætning",
-                                       "Varme", "Temperatur", "Nuance", "Tekstur", "Klarhed", "Fjern dis", "Vignettering", "Korn", "Glød"}));
+                                       "Livlighed", "Varme", "Temperatur", "Nuance", "Tekstur", "Klarhed", "Fjern dis", "Vignettering", "Korn", "Glød"}));
         QVERIFY(write(dir.filePath("language"), "ar\n"));
         QTRY_COMPARE(translator.language(), QString("ar"));
         QCOMPARE(shown(), (QStringList{"التعريض", "التباين", "المناطق الساطعة", "الظلال", "البياض", "السواد",
-                                       "التشبّع", "الدفء", "درجة الحرارة", "الصبغة", "الملمس", "الوضوح", "إزالة الضباب", "تظليل الحواف", "التحبّب", "التوهّج"}));
+                                       "التشبّع", "الحيوية", "الدفء", "درجة الحرارة", "الصبغة", "الملمس", "الوضوح", "إزالة الضباب", "تظليل الحواف", "التحبّب", "التوهّج"}));
         // Back to English, which also restores the locale and left-to-right layout.
         QVERIFY(write(dir.filePath("language"), "en\n"));
         QTRY_COMPARE(translator.language(), QString("en"));
+
+        // The color mixer (issue #14): the Color tab shows one property for the eight ranges, Hue first;
+        // a button switches the property, and a slider edits its control with undo.
+        tabs->setProperty("currentIndex", 1);
+        const auto visibleSliders = [&] {
+            QList<int> controls;
+            for (int control = 0; control < Adjustments::Count; ++control) {
+                auto *slider = item(window->contentItem(), QString("adjustmentSlider%1").arg(control));
+                if (slider && slider->isVisible())
+                    controls << control;
+            }
+            return controls;
+        };
+        const auto run = [](Adjustments::Control first) {
+            QList<int> controls;
+            for (int range = 0; range < Adjustments::MixerRanges; ++range)
+                controls << first + range;
+            return controls;
+        };
+        QTRY_COMPARE(visibleSliders(), run(Adjustments::RedHue));
+        auto *saturationButton = item(window->contentItem(), "mixerProperty1");
+        QVERIFY(saturationButton && saturationButton->isVisible());
+        QVERIFY(QMetaObject::invokeMethod(saturationButton, "clicked"));
+        QTRY_COMPARE(visibleSliders(), run(Adjustments::RedSaturation));
+        auto *redSaturation = item(window->contentItem(), QString("adjustmentSlider%1").arg(Adjustments::RedSaturation));
+        QCOMPARE(redSaturation->parentItem()->property("label").toString(), QString("Red"));
+        QQmlExpression accessibleName(qmlContext(redSaturation), redSaturation, "Accessible.name");
+        QCOMPARE(accessibleName.evaluate().toString(), QString("Red saturation"));
+        redSaturation->forceActiveFocus();
+        QTest::keyClick(window, Qt::Key_Left);
+        QTRY_COMPARE(backend.values()[Adjustments::RedSaturation].toInt(), -1);
+        QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier);
+        QTRY_COMPARE(backend.values()[Adjustments::RedSaturation].toInt(), 0);
+        QVERIFY(QMetaObject::invokeMethod(item(window->contentItem(), "mixerProperty2"), "clicked"));
+        QTRY_COMPARE(visibleSliders(), run(Adjustments::RedLuminance));
+        QVERIFY(QMetaObject::invokeMethod(item(window->contentItem(), "mixerProperty0"), "clicked"));
+        tabs->setProperty("currentIndex", 0);
 
         // Pick neutral (issue #13): the button arms the picker over the photo, a click there sets the
         // white balance as one step, and the picker closes.
@@ -1087,6 +1124,8 @@ private slots:
         QVERIFY(QMetaObject::invokeMethod(panel, "switchTab"));
         QTRY_VERIFY(!window->property("pickingNeutral").toBool());
         QVERIFY(!neutralPicker->isVisible());
+        // Through Effects and back to Develop.
+        QVERIFY(QMetaObject::invokeMethod(panel, "switchTab"));
         QVERIFY(QMetaObject::invokeMethod(panel, "switchTab"));
         arm();
         window->setProperty("showLibrary", true);
@@ -1313,7 +1352,7 @@ private slots:
         auto *panel = item(window->contentItem(), "metadataPanel");
         QVERIFY(tabs && panel && item(window->contentItem(), "infoTab"));
         QVERIFY(!panel->isVisible());
-        tabs->setProperty("currentIndex", 2);
+        tabs->setProperty("currentIndex", 3);
         QTRY_VERIFY(panel->isVisible());
         QVERIFY(!item(window->contentItem(), QString("adjustmentSlider%1").arg(Adjustments::Exposure)));
 
@@ -1380,7 +1419,7 @@ private slots:
         QTRY_COMPARE(backend.metadata().value("title").toString(), QString("Quay E"));
         QCOMPARE(title->property("text").toString(), QString("Quay E"));
         QVERIFY(window->isVisible());
-        QCOMPARE(tabs->property("currentIndex").toInt(), 2);
+        QCOMPARE(tabs->property("currentIndex").toInt(), 3);
         QTRY_VERIFY(!backend.catalogSaving());
         QVERIFY(backend.catalogSaveError().isEmpty());
         // A change from the backend reaches the field.
@@ -1476,7 +1515,7 @@ private slots:
         QTRY_COMPARE(backend.keywords(), QStringList({"Beach", "Quay"}));
         QCOMPARE(keywordInput->property("text").toString(), QString());
         QVERIFY(window->isVisible());
-        QCOMPARE(tabs->property("currentIndex").toInt(), 2);
+        QCOMPARE(tabs->property("currentIndex").toInt(), 3);
         QQuickItem *beachChip = nullptr;
         QTRY_VERIFY((beachChip = item(window->contentItem(), "keywordChip-Beach")) && beachChip->isVisible());
         auto *quayChip = item(window->contentItem(), "keywordChip-Quay");
@@ -1979,8 +2018,11 @@ private slots:
         auto *tabs = item(window->contentItem(), "adjustmentTabs");
         QVERIFY(tabs);
         QCOMPARE(tabs->property("currentIndex").toInt(), 0);
+        // E cycles Develop, Color, and Effects (issue #14).
         QTest::keyClick(window, Qt::Key_E);
         QTRY_COMPARE(tabs->property("currentIndex").toInt(), 1);
+        QTest::keyClick(window, Qt::Key_E);
+        QTRY_COMPARE(tabs->property("currentIndex").toInt(), 2);
         auto *grain = item(window->contentItem(), QString("adjustmentSlider%1").arg(Adjustments::Grain));
         QVERIFY(grain && grain->isVisible());
         grain->forceActiveFocus();
