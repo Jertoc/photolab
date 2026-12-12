@@ -2798,7 +2798,7 @@ private slots:
 
             // Removing a copy: it leaves its album and a stack it made with the original, which,
             // left with one photo, goes; the original can't be removed this way.
-            QVERIFY(!backend.removeVirtualCopy());
+            QVERIFY(!backend.removeVirtualCopy(originalKey));
             thirdKey = backend.libraryModel()->keyAt(3);
             backend.createAlbum("Picks");
             const QString album = backend.albums().last().toMap().value("id").toString();
@@ -2808,7 +2808,10 @@ private slots:
             QVERIFY(!backend.photoStack(0).isEmpty());
             backend.select(3);
             QTRY_VERIFY(backend.sourceReady());
-            QVERIFY(backend.removeVirtualCopy());
+            // Only the copy named, and only while it's open.
+            QVERIFY(!backend.removeVirtualCopy(copyKey));
+            QCOMPARE(backend.photos().size(), 4);
+            QVERIFY(backend.removeVirtualCopy(thirdKey));
             QTRY_VERIFY(backend.sourceReady());
             QCOMPARE(backend.selected(), 0);
             QCOMPARE(backend.photos().size(), 3);
@@ -2902,6 +2905,45 @@ private slots:
         QVERIFY(backend.sourceReady());
         QCOMPARE(backend.libraryModel()->pathAt(0), moved);
         QCOMPARE(backend.libraryModel()->pathAt(1), moved);
+    }
+
+    // A copy made after its original's preview was evicted from the offline cache still has the
+    // original's fingerprint, so a file changed since then is changed for the copy too.
+    void virtualCopiesKeepAnEvictedFingerprint() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QImage image(40, 20, QImage::Format_RGB32);
+        image.fill(QColor(120, 120, 120));
+        const QString path = dir.filePath("photo.png");
+        QVERIFY(image.save(path));
+        const QString catalog = dir.filePath("catalog.sqlite3");
+        QString id;
+        {
+            Backend backend;
+            backend.openCatalog(catalog, {QUrl::fromLocalFile(path)});
+            QTRY_VERIFY(backend.sourceReady());
+            id = backend.libraryModel()->keyAt(0);
+            QTRY_VERIFY(!backend.catalogSaving());
+        }
+        // Evict the preview as the cache does: keep the 32-byte digest alone.
+        const QString record = catalog + ".previews/" +
+                               QCryptographicHash::hash(id.toUtf8(), QCryptographicHash::Sha256).toHex() + ".preview";
+        QFile preview(record);
+        QVERIFY(preview.open(QIODevice::ReadWrite));
+        QVERIFY(preview.resize(32));
+        preview.close();
+        image.fill(QColor(30, 60, 90));
+        QVERIFY(image.save(path));
+
+        Backend backend;
+        backend.openCatalog(catalog);
+        QTRY_VERIFY(backend.sourceChanged());
+        QCOMPARE(backend.createVirtualCopies({id}), 1);
+        backend.select(1);
+        QTRY_VERIFY(backend.sourceChanged() || backend.sourceReady());
+        QVERIFY(backend.isVirtualCopy());
+        QVERIFY(backend.sourceChanged());
+        QTRY_VERIFY(!backend.catalogSaving());
     }
 
     void appliesAnEditPresetOnImport() {

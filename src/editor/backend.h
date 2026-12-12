@@ -69,6 +69,7 @@ class Backend : public QObject {
     // name of the original it shares a file with; and whether versions can be made or removed now.
     Q_PROPERTY(bool isVirtualCopy READ isVirtualCopy NOTIFY changed)
     Q_PROPERTY(QString versionName READ versionName NOTIFY changed)
+    Q_PROPERTY(QString photoKey READ photoKey NOTIFY changed)
     // canEditVersions notifies only with changed: a binding reads busy, catalogTransfer,
     // batchExportActive, and copyImportActive first, whose own signals cover the rest.
     Q_PROPERTY(bool canEditVersions READ canEditVersions NOTIFY changed)
@@ -352,9 +353,12 @@ public:
     // createVirtualCopies copies each photo of keys once and returns how many, or -1 when refused.
     Q_INVOKABLE bool createVirtualCopy();
     Q_INVOKABLE int createVirtualCopies(const QStringList &keys);
-    // Removes the open photo when it's a virtual copy: its catalog record, edits, history, snapshots,
-    // and album places, never the original or any file. Opens the original. False when refused.
-    Q_INVOKABLE bool removeVirtualCopy();
+    // Removes the open photo when it's the virtual copy with key: its catalog record, edits, history,
+    // snapshots, and album places, never the original or any file. Opens the original. False when
+    // refused, or when another photo is open.
+    Q_INVOKABLE bool removeVirtualCopy(const QString &key);
+    // The open photo's key (its id, or its path without a catalog), or empty.
+    QString photoKey() const;
     Q_INVOKABLE void reset();
     Q_INVOKABLE void rotate(bool clockwise);
     Q_INVOKABLE void applyCrop(const QRectF &rect);

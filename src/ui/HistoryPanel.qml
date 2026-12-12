@@ -139,8 +139,13 @@ ColumnLayout {
         id: removeDialog
         objectName: "removeVirtualCopyDialog"
         title: qsTr("Remove virtual copy")
+        // The copy the dialog names, which Remove removes only if it's still the open photo.
         property string name: ""
-        onAboutToShow: name = backend.versionName
+        property string key: ""
+        onAboutToShow: {
+            name = backend.versionName
+            key = backend.photoKey
+        }
         standardButtons: Dialog.Cancel
         ColumnLayout {
             width: parent.width
@@ -158,7 +163,7 @@ ColumnLayout {
                 highlighted: true
                 onClicked: {
                     removeDialog.close()
-                    if (backend.removeVirtualCopy())
+                    if (backend.removeVirtualCopy(removeDialog.key))
                         history.status = qsTr("Removed the virtual copy “%1”.").arg(removeDialog.name)
                     else
                         history.status = qsTr("The virtual copy can't be removed right now.")
