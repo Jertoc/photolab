@@ -4,6 +4,7 @@
 #include "catalog.h"
 #include "catalogsession.h"
 #include "collections.h"
+#include "editpresets.h"
 #include "editsession.h"
 #include "exportpresets.h"
 #include "importcontroller.h"
@@ -28,6 +29,10 @@ class Backend : public QObject {
     Q_PROPERTY(QVariantList exportPresets READ exportPresets NOTIFY exportPresetsChanged)
     // False when the presets file exists but can't be read; saving and deleting then refuse.
     Q_PROPERTY(bool exportPresetsReadable READ exportPresetsReadable NOTIFY exportPresetsChanged)
+    // Edit presets (issue #15), as {name, groups}, from the per-user file (see editpresets.h), read on
+    // first use and again by reloadEditPresets.
+    Q_PROPERTY(QVariantList editPresets READ editPresets NOTIFY editPresetsChanged)
+    Q_PROPERTY(bool editPresetsReadable READ editPresetsReadable NOTIFY editPresetsChanged)
     Q_PROPERTY(QString defaultExportNameTemplate READ defaultExportNameTemplate CONSTANT)
     Q_PROPERTY(QString activeAlbum READ activeAlbum NOTIFY albumsChanged)
     Q_PROPERTY(bool compareLoading READ compareLoading NOTIFY compareChanged)
@@ -282,6 +287,22 @@ public:
     Q_INVOKABLE int pasteSettings(const QStringList &paths, const QStringList &groups);
     Q_INVOKABLE int pasteToCurrent(const QStringList &groups);
     Q_INVOKABLE QVariantMap undoPaste();
+
+    // Edit presets (issue #15). Saving takes the open photo's edits, keeping the fields of groups, and
+    // replaces a preset of the same name (ignoring case); results as for export presets: "saved",
+    // "invalidName", "invalid", "noPhoto", "unreadable", "failed"; deleting: "deleted", "missing", ...
+    // Applying works as Paste does, onto paths or the open photo, returning how many photos changed or
+    // -1 when it can't (no such preset, a catalog transfer); Undo paste takes it back. Export and import
+    // ask the picker for a file; editPresetFileFinished reports the result.
+    QVariantList editPresets();
+    bool editPresetsReadable();
+    Q_INVOKABLE void reloadEditPresets();
+    Q_INVOKABLE QString saveEditPreset(const QString &name, const QStringList &groups);
+    Q_INVOKABLE QString deleteEditPreset(const QString &name);
+    Q_INVOKABLE int applyEditPreset(const QString &name, const QStringList &paths);
+    Q_INVOKABLE int applyEditPresetToCurrent(const QString &name);
+    Q_INVOKABLE void chooseEditPresetExport(const QString &name);
+    Q_INVOKABLE void chooseEditPresetImport();
     // Auto tone (issue #13): Exposure, Highlights, Shadows, Whites, and Blacks for a balanced range,
     // as one undo step. False, changing nothing, when no photo can be edited or none of it is opaque.
     Q_INVOKABLE bool autoTone();
@@ -332,6 +353,11 @@ public:
 signals:
     void changed();
     void exportPresetsChanged();
+    void editPresetsChanged();
+    // An edit preset file was written or read: result is "exported", "exportFailed", "imported",
+    // "notPreset", "tooLarge", "invalid", "exists", "unreadable" (the presets file), or "failed"
+    // (saving it).
+    void editPresetFileFinished(const QString &result, const QString &name);
     void photoCullingChanged(int row);
     void albumsChanged();
     void compareChanged();
@@ -367,6 +393,13 @@ private:
     QString writeExportPresets(const std::function<QString(QList<ExportPreset> &)> &change);
     std::optional<QList<ExportPreset>> m_exportPresets;
     bool m_exportPresetsReadable = true;
+    void readEditPresets();
+    QString writeEditPresets(const std::function<QString(QList<EditPreset> &)> &change);
+    void exportEditPresetTo(const QUrl &url);
+    void importEditPresetFrom(const QUrl &url);
+    std::optional<QList<EditPreset>> m_editPresets;
+    bool m_editPresetsReadable = true;
+    QString m_presetToExport;
     void activatePhoto(int index, QImage original = {});
     void applyCatalog(const CatalogContents &catalog);
     // Declared first: the other members read the photos and selection it holds.

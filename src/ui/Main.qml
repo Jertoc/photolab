@@ -91,6 +91,12 @@ ApplicationWindow {
         else
             win.pasteMessage = qsTr("Mark the photos to paste settings onto.")
     }
+    function showPresets() {
+        if (!win.showLibrary)
+            presetsDialog.openFor([])
+        else if (library.reviewPaths.length > 0)
+            presetsDialog.openFor(library.reviewPaths)
+    }
     function undoPaste() {
         const result = backend.undoPaste()
         // Nothing reverted or skipped: refused, as during a catalog transfer, which shows its own status.
@@ -277,7 +283,7 @@ ApplicationWindow {
         cropping: win.cropping
         showLibrary: win.showLibrary
         openedFromLibrary: win.openedFromLibrary
-        dialogOpen: help.opened || discard.opened || pasteDialog.opened
+        dialogOpen: help.opened || discard.opened || pasteDialog.opened || presetsDialog.opened
         editingSearch: library.editingSearch || adjustmentPanel.editingText
         albumDialogOpen: library.albumDialogOpen
         onToggleLibrary: win.toggleLibrary()
@@ -334,6 +340,7 @@ ApplicationWindow {
                 accentColor: theme.accent
                 cornerRadius: theme.radius
                 onPasteToMarked: win.pasteSettings()
+                onPresetsToMarked: win.showPresets()
                 onUndoPaste: win.undoPaste()
                 onPhotoActivated: function(sourceRow) {
                     if (backend.catalogTransfer)
@@ -402,6 +409,7 @@ ApplicationWindow {
                     onStartCrop: win.startCrop()
                     onCopySettings: win.copySettings()
                     onPasteSettings: win.pasteSettings()
+                    onShowPresets: win.showPresets()
                     onRotate: function(clockwise) { win.rotatePhoto(clockwise) }
                     pickingNeutral: win.pickingNeutral
                     neutralTooDark: win.neutralTooDark
@@ -496,6 +504,14 @@ ApplicationWindow {
             if (changed < 0)
                 return
             win.pasteMessage = changed > 0 ? qsTr("Settings pasted to photos (%1).").arg(changed)
+                                           : qsTr("Nothing to change: the photos already have these settings.")
+        }
+    }
+
+    PresetsDialog {
+        id: presetsDialog
+        onPresetApplied: function(changed) {
+            win.pasteMessage = changed > 0 ? qsTr("Preset applied to photos (%1).").arg(changed)
                                            : qsTr("Nothing to change: the photos already have these settings.")
         }
     }

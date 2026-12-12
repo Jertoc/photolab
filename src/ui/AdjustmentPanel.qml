@@ -45,6 +45,7 @@ Rectangle {
     // Copy and paste settings (issue #15).
     signal copySettings()
     signal pasteSettings()
+    signal showPresets()
 
     // Chooses the newest sampled color, as Sample color adds it.
     function chooseLastSample() { sampled.chosen = backend.sampledColors.length - 1 }
@@ -587,6 +588,16 @@ Rectangle {
                     text: qsTr("Paste settings…")
                     enabled: panel.canEdit && !panel.cropping && backend.hasCopiedSettings
                     onClicked: panel.pasteSettings()
+                }
+                ActionButton {
+                    objectName: "showEditPresets"
+                    Layout.fillWidth: true
+                    Layout.columnSpan: 2
+                    Layout.preferredHeight: 38
+                    horizontalPadding: 3
+                    text: qsTr("Presets…")
+                    enabled: panel.canEdit && !panel.cropping
+                    onClicked: panel.showPresets()
                 }
             }
         }
