@@ -114,7 +114,19 @@ struct CatalogPhoto {
     // always, in order.
     std::optional<CatalogHistory> history = std::nullopt;
     std::optional<QList<CatalogSnapshot>> snapshots = std::nullopt;
+    // A virtual copy (issue #16): the id of the original whose file it shares, and its version name
+    // ("Copy 1"); both empty for an original. Set when the copy is first saved; a copy of a copy names
+    // the original.
+    QString copyOf;
+    QString versionName;
+    // On save, removes this virtual copy, with everything keyed to it, instead of writing it; any
+    // other change to it in the same save is dropped. An original is never removed.
+    bool remove = false;
 };
+
+// Whether a virtual copy can have this version name once trimmed: 1 to 64 characters, no control
+// characters.
+bool isValidVersionName(const QString &name);
 
 inline const QString QuickCollectionId = QStringLiteral("quick-collection");
 
