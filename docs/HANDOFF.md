@@ -6,9 +6,9 @@ Read this when joining the project, resuming work, or switching agents. [AGENTS.
 
 | Item | Verified state |
 | --- | --- |
-| Snapshot | GitHub `main` was verified at `46d5bb3` on December 12, 2026, after [PR #154](https://github.com/Jertoc/photolab/pull/154) merged (issue #14 slice 3, color grading). Issues #4 through #13, #129, and #130 are closed, among others. |
+| Snapshot | GitHub `main` was verified at `8329f04` on December 12, 2026, after [PR #156](https://github.com/Jertoc/photolab/pull/156) merged (issue #15 slice 1, copy and paste settings). Issues #4 through #14, #129, and #130 are closed, among others. |
 | Merge gate | `bin/finish-pr` requires a head that contains the reviewed `main` and counts only the Test workflow's Build and test job ([PR #66](https://github.com/Jertoc/photolab/pull/66)). Because the gate needs the reviewed `main`, the practice is that after each merge every other open PR merges the new `main`, passes CI again, and gets a quick re-review before its own merge. |
-| Next issue | [Issue #14](https://github.com/Jertoc/photolab/issues/14): all three agreed slices merged (PRs #151, #153, #154) and both acceptance criteria have tests; it stays open until the maintainer agrees to close it. After it, [issue #15](https://github.com/Jertoc/photolab/issues/15), presets, copy and paste, and batch editing, is the next roadmap issue. Camera and creative profiles are [issue #144](https://github.com/Jertoc/photolab/issues/144). |
+| Next issue | [Issue #15](https://github.com/Jertoc/photolab/issues/15), presets, copy and paste, and batch editing: slice 1 merged (PR #156); slice 2, named edit presets with export and import, is next. Camera and creative profiles are [issue #144](https://github.com/Jertoc/photolab/issues/144). |
 | Local environment | Exiv2 0.28 (`exiv2` on Arch) is a build dependency since #9; a machine without it fails at CMake. Since #10 slice 5, TIFF export needs qt6-imageformats at run time, and configuring the build needs libtiff, which the imaging library links since #131 to write DNG exports (the tests also decode TIFF with it). |
 | Local work not on GitHub | `chore/delivery-tools` at `403d402` in the `photolab-delivery` worktree adds `bin/deploy-local`, `bin/pr-status`, `bin/test-ui`, and catalog and test changes. It is unpushed and its owner is unrecorded; the maintainer asked to leave it untouched. `docs/architecture-audit` at `3766400` holds an earlier audit; review it as a separate docs change if bringing it forward. |
 | Stale install incident | The installed app was a 403d402 build (schema v4) while the live catalog was already v6, so it failed with "Unsupported catalog version 6". [Issue #99](https://github.com/Jertoc/photolab/issues/99) ports the delivery tools to main, embeds the commit in `photolab --version`, and makes `bin/deploy-local` refuse an older, diverged, or off-main build unless `--allow-older` is passed. |
@@ -250,22 +250,39 @@ Follow-ups from review (the shared preview bound, the shared catalog enqueue, `P
     - at Balance +100 a shadow tint barely reaches black (about 22% weight);
     - preview and export agreement at the clipping extremes isn't measured;
     - the hue swatch shows at Saturation 0.
+- **Closed** on December 12, 2026, with the maintainer's agreement, after all three slices merged.
 - **Still to check by hand:**
   - the Color tab on real photos on the desktop, in English and Arabic (right to left);
   - the slider feel on a large photo;
   - sampling real colors and the chips at compact width;
   - Color grading on real photos.
 
+## Issue #15 presets, copy and paste, and batch editing
+
+- Maintainer decisions, December 12, 2026 ([plan](https://github.com/Jertoc/photolab/issues/15#issuecomment-7653507477)):
+  - edit presets live in a per-user file in `~/.config/photolab`, like export presets, with export and import of a single preset as a `.json` file, so no catalog schema change;
+  - a batch paste is one step in each photo's own history, and Undo paste reverts the whole batch, skipping photos edited since and saying how many;
+  - in the library a paste or preset applies to the marked photos; in the editor, to the open photo.
+- Slices: (1) copy and paste with field selection and Undo paste; (2) named presets with the same fields and apply logic, export and import, and a round trip between catalogs; (3) a preset on import.
+- [PR #156](https://github.com/Jertoc/photolab/pull/156), slice 1, merged at `8329f04`.
+  - **Review 1** found `4852724` Ready on base `2b134da`, with non-blocking findings; six were fixed in `1af9491`.
+  - **Review 2** found `1af9491` Ready on base `2b134da`.
+  - **Acceptance:** two photos of different sizes and crops get only Tone and Color grading from a third and keep their crops; Undo paste reverts the one not edited since and reports the other as skipped; pasted edits are saved at once.
+  - `bin/test` passes 9/9 and CI passed. Mutations (no undo guard, crop always copied, no crop turning, no save queued) were each caught.
+  - **Departure from the plan:** Copy and Paste are at the bottom of the adjustment panel, not in the toolbar, which already overflows at the 680 px minimum width on `main` (a separate follow-up).
+  - **Non-blocking follow-ups:** a refused paste or undo leaves the previous status message; `pasteToCurrent` doesn't wait for the original to load (harmless: a paste needs no pixels).
+- **Still to check by hand:** the paste dialog in English and Arabic, and pasting onto many real photos.
+
 ## Unfinished work and known issues
 
-- **Next task:** ask the maintainer to close [issue #14](https://github.com/Jertoc/photolab/issues/14) (all slices merged), then plan [issue #15](https://github.com/Jertoc/photolab/issues/15). The local app at `~/.local/bin/photolab` was deployed from `07bf1c0` (#14 slice 1) and is older than slices 2 and 3; `bin/deploy-local` updates it with the maintainer's agreement. Issue #114 waits on the maintainer's manual checks. Optional follow-ups from the #128 review: draw the watermark on a layer the size of the text box rather than the whole image (about 192 MB less at 48 MP), and include `<cmath>` in `backend.cpp` explicitly. Manual Wayland checks pending for the maintainer: the export dialog (presets, file name, Export shown, sharpening, watermark) in English and Arabic, the sharpening and watermark on real photos, and an exported TIFF in another app.
+- **Next task:** [issue #15](https://github.com/Jertoc/photolab/issues/15) slice 2, named edit presets. The local app at `~/.local/bin/photolab` was deployed from `2b134da` (#14 complete) and is older than #15's slice 1; `bin/deploy-local` updates it with the maintainer's agreement. Issue #114 waits on the maintainer's manual checks. Optional follow-ups from the #128 review: draw the watermark on a layer the size of the text box rather than the whole image (about 192 MB less at 48 MP), and include `<cmath>` in `backend.cpp` explicitly. Manual Wayland checks pending for the maintainer: the export dialog (presets, file name, Export shown, sharpening, watermark) in English and Arabic, the sharpening and watermark on real photos, and an exported TIFF in another app.
 - **Remaining review findings.** None has an issue yet; each needs one, or a fix PR, before it is fixed.
   - Merge gate: GitHub cannot pin a merge's base, so a `main` that moves between the final check and the merge is only detected afterwards. Branch protection's "require branches to be up to date" setting would close that window. Changing it is a maintainer decision.
   - Catalog: the `folder` column is empty for migrated photos.
   - Every preview, thumbnail, compare, and detail load hashes the whole original.
   - Copy import: a crash during the copy fallback can leave a partial file under the published name, and cancellation isn't checked during that copy.
   - Smart collections: opening one replaces the session filters (a product decision).
-  - UI: Tab doesn't reach the filter row from the grid.
+  - UI: Tab doesn't reach the filter row from the grid. At the 680 px minimum width, the toolbar and the adjustment panel are cut off on the right.
   - Tests: the translation test allows missing keys, no test covers right-to-left layout, two Hyprland "nothing happens" checks use fixed waits, and the grid shortcuts P, U, and 0 are untested in the window.
   - GitHub issue bodies for older issues still say "The maintainer approves and merges", which predates the agent merge workflow in AGENTS.md.
 - **Catalog limitations:** Undo history is session-local. Backups contain catalog data and edit recipes. Offline previews rebuild from online originals and may be evicted. A second GUI process cannot take the same catalog lock. Photo Lab does not yet forward file-open requests to the first window.
