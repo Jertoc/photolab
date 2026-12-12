@@ -550,5 +550,14 @@
   "Guide: thirds": "Guide: thirds",
   "Next crop guide": "Next crop guide",
   "Swap orientation": "Swap orientation",
-  "Swap the crop's orientation": "Swap the crop's orientation"
+  "Swap the crop's orientation": "Swap the crop's orientation",
+  "Geometry": "Geometry",
+  "Straighten": "Straighten",
+  "Straighten angle": "Straighten angle",
+  "%1°": "%1°",
+  "Level": "Level",
+  "Draw along a line that should be level or upright.": "Draw along a line that should be level or upright.",
+  "Flip horizontal": "Flip horizontal",
+  "Flip vertical": "Flip vertical",
+  "A DNG can't keep a straightened photo's angle. Set Straighten to 0° or choose JPEG, PNG, TIFF, AVIF, or JPEG XL.": "A DNG can't keep a straightened photo's angle. Set Straighten to 0° or choose JPEG, PNG, TIFF, AVIF, or JPEG XL."
 }

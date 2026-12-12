@@ -71,6 +71,14 @@ struct Adjustments {
     static constexpr int MaxSampledColors = 4;
     std::vector<SampledColor> sampledColors;
     int rotation = 0;
+    // Straighten and flip (issue #17), after the quarter turns, about the photo's center, in that
+    // order: flipped across the shown photo's axes, then turned by straighten tenths of a degree,
+    // clockwise when positive. The canvas keeps its size; the crop always lies inside the turned photo.
+    static constexpr int MaxStraighten = 450;
+    int straighten = 0;
+    bool flipHorizontal = false;
+    bool flipVertical = false;
+    bool hasGeometry() const { return straighten || flipHorizontal || flipVertical; }
     QRect crop;  // Full-resolution pixels after rotation. An empty rectangle means the full photo.
     // The crop's locked aspect (issue #17), width to height after rotation, in lowest terms; empty
     // for a free crop. Kept with the crop so the tool reopens with it, and turned with the photo.
@@ -109,6 +117,8 @@ struct Adjustments {
             if (!sameCurve(curves[c], other.curves[c]))
                 return false;
         return values == other.values && sampledColors == other.sampledColors && rotation == other.rotation &&
+               straighten == other.straighten && flipHorizontal == other.flipHorizontal &&
+               flipVertical == other.flipVertical &&
                crop == other.crop && (cropAspect.isEmpty() ? other.cropAspect.isEmpty() : cropAspect == other.cropAspect);
     }
 };

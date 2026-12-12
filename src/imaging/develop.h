@@ -8,6 +8,22 @@
 
 QSize rotatedSize(QSize size, int rotation);
 QImage cropPhoto(const QImage &image, const QRect &crop, QSize fullSize);
+
+// Geometry (issue #17). The canvas is the photo after its quarter turns; straighten and flip keep
+// its size and turn about its center.
+// Where a point of the turned photo is shown, for a canvas of that size at any scale.
+QTransform geometryTransform(QSizeF canvas, const Adjustments &edits);
+// The turned photo flipped and straightened, the same size; what falls outside is transparent, or
+// black in an opaque format, and always outside the crop.
+QImage applyGeometry(const QImage &turned, const Adjustments &edits);
+// The quarter turns, then the geometry: the photo as the crop is measured on it.
+QImage orientPhoto(const QImage &image, const Adjustments &edits);
+// Whether a crop of the canvas lies inside the straightened photo, a small margin in from its edges.
+bool cropInsidePhoto(const QRect &crop, QSize canvas, int straighten);
+// The crop shrunk about its center (the canvas's, if its own is outside) until it lies inside the
+// straightened photo, then to the aspect if one is locked. An empty crop is the whole canvas; a
+// crop already inside is kept. Without straighten, the crop as it is.
+QRect constrainCrop(const QRect &crop, QSize canvas, int straighten, QSize aspect = {});
 // With highBitDepth the result is 16-bit RGBA64 (issue #12), for a 16-bit export; else 8-bit ARGB32,
 // as the editor's preview and an 8-bit export use. Effects keep the depth they're given.
 QImage developBasePhoto(const QImage &source, const Adjustments &edits, bool highBitDepth = false);

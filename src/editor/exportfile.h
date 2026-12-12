@@ -53,8 +53,10 @@ ExportMetadata exportMetadataFor(const PhotoMetadata &edited, const std::optiona
                                  bool includeLocation);
 
 // TooLarge: the image is larger than the format holds (AVIF, see fitsExportFormat); nothing is written.
-// NotBayerRaw: a DNG export of a photo that isn't a Bayer camera RAW (see rawdng.h).
-enum class ExportResult { Written, WriteFailed, MetadataFailed, TooLarge, NotBayerRaw };
+// NotBayerRaw: a DNG export of a photo that isn't a Bayer camera RAW (see rawdng.h). DngStraightened:
+// a DNG export of a straightened photo (issue #17): a DNG's orientation holds the quarter turns and
+// flips, but nothing turns its sensor data by a fraction of a degree.
+enum class ExportResult { Written, WriteFailed, MetadataFailed, TooLarge, NotBayerRaw, DngStraightened };
 
 // Whether path names a DNG, which export writes from the original's RAW data (issue #131), not from the
 // rendered image.
