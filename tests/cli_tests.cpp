@@ -145,6 +145,31 @@ private slots:
                       "--blacks", "0"}), 0);
         const QByteArray overridden = contents();
         QCOMPARE(overridden, plain);
+        // Auto tone judges INPUT as cropped: a dark corner of a bright photo, cropped, is lifted.
+        {
+            QImage scene(200, 200, QImage::Format_RGB32);
+            for (int y = 0; y < 200; ++y)
+                for (int x = 0; x < 200; ++x) {
+                    const int g = x < 50 && y < 50 ? 10 + x : 200 + x / 8;
+                    scene.setPixel(x, y, qRgb(g, g, g));
+                }
+            const QString input = dir.filePath("scene.png"), out = dir.filePath("corner.png");
+            QVERIFY(scene.save(input));
+            const auto mean = [&](const QStringList &extra) {
+                QProcess process;
+                process.start(executable, QStringList{"export", input, out, "--overwrite", "--crop", "0,0,50,50"} + extra);
+                process.waitForFinished(10000);
+                const QImage image(out);
+                double sum = 0;
+                for (int y = 0; y < image.height(); ++y)
+                    for (int x = 0; x < image.width(); ++x)
+                        sum += qGray(image.pixel(x, y));
+                return process.exitCode() == 0 && !image.isNull() ? sum / (image.width() * image.height()) : -1.0;
+            };
+            const double plainCorner = mean({}), tonedCorner = mean({"--auto-tone"});
+            QVERIFY2(plainCorner >= 0 && tonedCorner > plainCorner + 30,
+                     qPrintable(QString("%1 -> %2").arg(plainCorner).arg(tonedCorner)));
+        }
         QProcess check;
         check.start(executable, {"check", fixture, "--auto-tone"});
         check.waitForFinished(10000);
@@ -545,8 +570,27 @@ private slots:
         QCOMPARE(run(input, toned, {"--auto-tone", "--shadows", "7"}).first, 0);
         const DngRead tonedOut = readDng(toned);
         QVERIFY(tonedOut.ok && tonedOut.xmp.contains("photolab:shadows=\"7\""));
-        QVERIFY(!tonedOut.xmp.contains("photolab:exposure=\"0\"") || !tonedOut.xmp.contains("photolab:whites=\"0\"") ||
-                !tonedOut.xmp.contains("photolab:blacks=\"0\""));
+        // The XMP holds exactly what Auto tone chose: typing those values in gives the same export.
+        {
+            QStringList given{"--shadows", "7"};
+            const QRegularExpression attribute("photolab:(exposure|highlights|whites|blacks)=\"([^\"]*)\"");
+            for (auto match = attribute.globalMatch(QString::fromUtf8(tonedOut.xmp)); match.hasNext();) {
+                const auto found = match.next();
+                // The XMP holds Exposure in hundredths of a stop, the flag in stops.
+                const bool exposure = found.captured(1) == "exposure";
+                given << "--" + found.captured(1)
+                      << (exposure ? QString::number(found.captured(2).toInt() / 100.0) : found.captured(2));
+            }
+            QCOMPARE(given.size(), 10);
+            QVERIFY(given != QStringList({"--shadows", "7", "--exposure", "0", "--highlights", "0", "--whites", "0",
+                                          "--blacks", "0"}));
+            QCOMPARE(run(input, dir.filePath("auto.png"), {"--auto-tone", "--shadows", "7"}).first, 0);
+            const auto typed = run(input, dir.filePath("typed.png"), given);
+            QVERIFY2(typed.first == 0, qPrintable(given.join(" ") + " " + QJsonDocument(typed.second).toJson()));
+            QFile autoFile(dir.filePath("auto.png")), typedFile(dir.filePath("typed.png"));
+            QVERIFY(autoFile.open(QIODevice::ReadOnly) && typedFile.open(QIODevice::ReadOnly));
+            QCOMPARE(autoFile.readAll(), typedFile.readAll());
+        }
         QVERIFY(!out.xmp.contains("photolab:curveRgb"));
         // The metadata flags apply as for every format; the DNG keeps its orientation and data.
         const QString located = dir.filePath("located.dng");
