@@ -292,6 +292,18 @@ private slots:
             QVERIFY2(clippedShare(rainbow, *toned) <= clippedShare(rainbow, vivid) + 0.011,
                      qPrintable(QString("%1 -> %2").arg(clippedShare(rainbow, vivid)).arg(clippedShare(rainbow, *toned))));
         }
+        // A sunset sky with its red already at white, over a dark foreground: lifting the foreground
+        // mustn't turn the sky flat yellow, which a per-pixel count of clipping wouldn't notice.
+        {
+            QImage sunset(240, 160, QImage::Format_RGB32);
+            for (int y = 0; y < 160; ++y)
+                for (int x = 0; x < 240; ++x)
+                    sunset.setPixel(x, y, y < 16 ? qRgb(255, 150, 40) : qRgb(10 + x / 12, 8 + x / 14, 6 + x / 16));
+            const auto toned = autoTone(sunset, {});
+            QVERIFY(toned);
+            const QRgb sky = developPhoto(sunset, *toned).pixel(120, 8);
+            QVERIFY2(qGreen(sky) < 200, qPrintable(QString("sky %1,%2,%3").arg(qRed(sky)).arg(qGreen(sky)).arg(qBlue(sky))));
+        }
         // Blown at 4% (5 rows of 120) the photo may still be darkened; at 7% (8 rows) it keeps its white.
         for (const auto &[blownRows, darkened] : {std::pair{5, true}, std::pair{8, false}}) {
             QImage bright = ramp(150, 245);
@@ -344,6 +356,20 @@ private slots:
                 }
             const auto alone = autoTone(subject, {}), onMat = autoTone(matted, {});
             QVERIFY(alone && onMat);
+            // Nor how crowded its highlights are: a bright subject on the mat gets its Highlights.
+            {
+                QImage bright(480, 320, QImage::Format_RGB32);
+                bright.fill(Qt::black);
+                for (int y = 0; y < 160; ++y)
+                    for (int x = 0; x < 240; ++x) {
+                        const int g = 199 + 36 * x / 239;
+                        bright.setPixel(x + 120, y + 80, qRgb(g, g, g));
+                    }
+                const auto toned = autoTone(bright, {});
+                QVERIFY(toned);
+                QVERIFY2(toned->values[Adjustments::Highlights] <= -50,
+                         qPrintable(QString::number(toned->values[Adjustments::Highlights])));
+            }
             // Nor crowds its shadows (the mat's black is the black point, so Blacks may do less on it).
             QVERIFY2(onMat->values[Adjustments::Shadows] <= alone->values[Adjustments::Shadows] + 5,
                      qPrintable(QString("%1 vs %2").arg(onMat->values[Adjustments::Shadows]).arg(alone->values[Adjustments::Shadows])));
@@ -365,6 +391,16 @@ private slots:
             stars.fill(qRgb(2, 2, 2));
             for (int k = 0; k < 60; ++k)
                 stars.setPixel(k * 37 % 240, k * 53 % 160, qRgb(6, 6, 6));
+            // 95% black is still a photo: the small subject on it is exposed.
+            {
+                QImage mostlyBlack(240, 160, QImage::Format_RGB32);
+                mostlyBlack.fill(Qt::black);
+                for (int y = 0; y < 40; ++y)
+                    for (int x = 0; x < 48; ++x)
+                        mostlyBlack.setPixel(x, y, qRgb(20 + x, 20 + x, 20 + x));
+                const auto toned = autoTone(mostlyBlack, {});
+                QVERIFY(toned && toned->values[Adjustments::Exposure] > 0);
+            }
             for (const QImage &plain : {solid(qRgb(0, 0, 255)), solid(qRgb(0, 0, 0)), stars}) {
                 const auto toned = autoTone(plain, {});
                 QVERIFY(toned);

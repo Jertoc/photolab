@@ -17,27 +17,51 @@ constexpr double highPercentile = 0.995;
 struct Tones {
     std::vector<double> sorted;  // The counted pixels' luminances, 0..1.
     double clipped = 0;          // The share of counted pixels with a channel at white.
+    // The share of counted pixels that had a channel at white in the reference and whose other
+    // channels rose: their hue shifts, since the one at white can't rise with them (a sunset sky with
+    // its red at white turns flat yellow without a single pixel more clipped).
+    double shifted = 0;
     double at(double p) const { return sorted[std::min(sorted.size() - 1, std::size_t(p * double(sorted.size() - 1) + 0.5))]; }
 };
 
-Tones measure(const QImage &small, const Adjustments &edits) {
-    const QImage developed = developBasePhoto(small, edits).convertToFormat(QImage::Format_ARGB32);
+QImage develop(const QImage &small, const Adjustments &edits) {
+    return developBasePhoto(small, edits).convertToFormat(QImage::Format_ARGB32);
+}
+
+// A channel rising by more than this (of 255) in a pixel with another at white counts as a shift.
+constexpr int shiftTolerance = 4;
+
+Tones measure(const QImage &small, const Adjustments &edits, const QImage &reference = {}) {
+    const QImage developed = develop(small, edits);
     Tones tones;
     tones.sorted.reserve(std::size_t(developed.width()) * std::size_t(developed.height()));
-    int clipped = 0;
+    int clipped = 0, shifted = 0;
     for (int y = 0; y < developed.height(); ++y) {
         const auto *line = reinterpret_cast<const QRgb *>(developed.constScanLine(y));
+        const auto *before = reference.isNull() ? nullptr : reinterpret_cast<const QRgb *>(reference.constScanLine(y));
         for (int x = 0; x < developed.width(); ++x) {
             const QRgb p = line[x];
             if (qAlpha(p) < 128)
                 continue;
             tones.sorted.push_back((0.2126 * qRed(p) + 0.7152 * qGreen(p) + 0.0722 * qBlue(p)) / 255);
             clipped += std::max({qRed(p), qGreen(p), qBlue(p)}) >= 255;
+            if (before) {
+                const QRgb b = before[x];
+                const int was[3] = {qRed(b), qGreen(b), qBlue(b)}, now[3] = {qRed(p), qGreen(p), qBlue(p)};
+                if (std::max({was[0], was[1], was[2]}) >= 255) {
+                    bool rose = false;
+                    for (int i = 0; i < 3; ++i)
+                        rose = rose || (was[i] < 255 && now[i] - was[i] > shiftTolerance);
+                    shifted += rose;
+                }
+            }
         }
     }
     std::sort(tones.sorted.begin(), tones.sorted.end());
-    if (!tones.sorted.empty())
+    if (!tones.sorted.empty()) {
         tones.clipped = double(clipped) / double(tones.sorted.size());
+        tones.shifted = double(shifted) / double(tones.sorted.size());
+    }
     return tones;
 }
 
@@ -92,16 +116,20 @@ std::optional<Adjustments> autoTone(const QImage &shown, const Adjustments &edit
     for (const auto control : autoToneControls)
         if (!isFixed(fixed, control))
             trial.values[control] = 0;
+    const QImage reference = develop(small, trial);
     const Tones original = measure(small, trial);
     if (original.sorted.empty())
         return std::nullopt;
     auto &v = trial.values;
     // Every step that can push a channel to white (a saturated color gets there long before its
-    // luminance does) stays within this: at most 1% more of the photo clipped than it started with.
-    const double budget = original.clipped + 0.01;
+    // luminance does) stays within this: at most 1% more of the photo's pixels at white than it
+    // started with, and at most 1% of it shifted in hue around a channel already at white. The cost
+    // rises with each of those steps.
+    constexpr double budget = 0.01;
+    const auto cost = [&](const Tones &tones) { return std::max(tones.clipped - original.clipped, tones.shifted); };
     const auto clippedWith = [&](Adjustments::Control control, int value) {
         v[control] = value;
-        return measure(small, trial).clipped;
+        return cost(measure(small, trial, reference));
     };
     // The black (a mat, letterbox bars, a night sky) decides neither how bright the subject is nor
     // how crowded its shadows are. The tone controls keep the order of the pixels near enough, so
