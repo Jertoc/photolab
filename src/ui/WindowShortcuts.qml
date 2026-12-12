@@ -30,6 +30,8 @@ Item {
     signal cancelPickNeutral()
     signal switchAdjustmentTab()
     signal showHelp()
+    signal copySettings()
+    signal pasteSettings()
     signal quit()
 
     Shortcut { sequence: "Ctrl+L"; enabled: shortcuts.canSwitchView && !shortcuts.dialogOpen; onActivated: shortcuts.toggleLibrary() }
@@ -39,6 +41,8 @@ Item {
     Shortcut { sequence: "Space"; autoRepeat: false; enabled: shortcuts.canEdit && !shortcuts.cropping && !shortcuts.dialogOpen && !shortcuts.editingSearch; onActivated: shortcuts.toggleOriginal() }
     Shortcut { sequence: "Ctrl+Z"; enabled: shortcuts.canEdit && backend.canUndo && !shortcuts.cropping; onActivated: backend.undo() }
     Shortcut { sequence: "Ctrl+Shift+Z"; enabled: shortcuts.canEdit && backend.canRedo && !shortcuts.cropping; onActivated: backend.redo() }
+    Shortcut { sequence: "Ctrl+Shift+C"; enabled: shortcuts.canEdit && !shortcuts.cropping && !shortcuts.dialogOpen && !shortcuts.editingSearch; onActivated: shortcuts.copySettings() }
+    Shortcut { sequence: "Ctrl+Shift+V"; enabled: backend.hasCopiedSettings && !backend.catalogTransfer && (shortcuts.canEdit || shortcuts.showLibrary) && !shortcuts.cropping && !shortcuts.dialogOpen && !shortcuts.editingSearch && !shortcuts.albumDialogOpen; onActivated: shortcuts.pasteSettings() }
     Shortcut { sequence: "Ctrl+R"; enabled: shortcuts.canEdit && !shortcuts.cropping; onActivated: shortcuts.rotatePhoto(true) }
     Shortcut { sequence: "Ctrl+Shift+R"; enabled: shortcuts.canEdit && !shortcuts.cropping; onActivated: shortcuts.rotatePhoto(false) }
     Shortcut { sequence: "C"; enabled: shortcuts.canEdit && !backend.busy && !shortcuts.cropping && !shortcuts.dialogOpen && !shortcuts.editingSearch; onActivated: shortcuts.startCrop() }

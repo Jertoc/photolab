@@ -1227,6 +1227,147 @@ private slots:
         QVERIFY(!QFileInfo::exists(dir.filePath("desktop-wide.avif")));
     }
 
+    // Issue #15 acceptance: only the chosen fields paste onto two photos of different sizes and crops, each
+    // keeps its own crop when Crop isn't chosen, Undo paste reverts the batch as one operation (skipping
+    // a photo edited since), each photo's own undo steps over it, and the pasted edits are saved.
+    void pastesChosenSettingsOntoMarkedPhotos() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QStringList paths{dir.filePath("source.png"), dir.filePath("wide.png"), dir.filePath("tall.png")};
+        const QList<QSize> sizes{QSize(400, 200), QSize(600, 300), QSize(300, 500)};
+        for (int i = 0; i < 3; ++i) {
+            QImage image(sizes[i], QImage::Format_RGB32);
+            image.fill(QColor(90 + 30 * i, 120, 150));
+            QVERIFY(image.save(paths[i]));
+        }
+        const QString catalog = dir.filePath("catalog.sqlite3");
+        const auto value = [](Backend &backend, Adjustments::Control control) {
+            return backend.values().at(control).toInt();
+        };
+        const auto selectPath = [](Backend &backend, const QString &path) {
+            const int row = backend.photoModel()->rowForPath(path);
+            if (row < 0)
+                return false;
+            backend.select(row);
+            return true;
+        };
+        const auto set = [](Backend &backend, Adjustments::Control control, int to) {
+            backend.adjust(control, to);
+            backend.finishAdjustment();
+        };
+        const QRectF wideCrop(0.1, 0.2, 0.5, 0.6), tallCrop(0.3, 0.1, 0.4, 0.3);
+        {
+            Backend backend;
+            backend.openCatalog(catalog, {QUrl::fromLocalFile(paths[0]), QUrl::fromLocalFile(paths[1]),
+                                          QUrl::fromLocalFile(paths[2])});
+            QTRY_VERIFY(backend.photoModel()->rowCount() == 3 && !backend.busy());
+            // The targets' own edits: a crop and a saturation each.
+            QVERIFY(selectPath(backend, paths[1]));
+            QTRY_VERIFY(backend.sourceReady());
+            backend.applyCrop(wideCrop);
+            set(backend, Adjustments::Saturation, 25);
+            QVERIFY(selectPath(backend, paths[2]));
+            QTRY_VERIFY(backend.sourceReady());
+            backend.applyCrop(tallCrop);
+            set(backend, Adjustments::Saturation, -10);
+            set(backend, Adjustments::Grain, 12);
+            // The source: tone, a grade, color, effects, and a crop of its own.
+            QVERIFY(selectPath(backend, paths[0]));
+            QTRY_VERIFY(backend.sourceReady());
+            QVERIFY(!backend.hasCopiedSettings());
+            QCOMPARE(backend.pasteSettings({paths[1]}, {"tone"}), -1);  // Nothing copied yet.
+            set(backend, Adjustments::Exposure, 70);
+            set(backend, Adjustments::Shadows, 30);
+            set(backend, Adjustments::ShadowHue, 210);
+            set(backend, Adjustments::ShadowSaturation, 50);
+            set(backend, Adjustments::Saturation, 60);
+            set(backend, Adjustments::Grain, 40);
+            backend.applyCrop(QRectF(0.25, 0.25, 0.5, 0.5));
+            QVERIFY(backend.copySettings());
+            QVERIFY(backend.hasCopiedSettings());
+
+            QCOMPARE(backend.pasteSettings({paths[1], paths[2], paths[1]}, {"tone", "colorGrading"}), 2);
+            QCOMPARE(backend.pastedCount(), 2);
+            for (const int i : {1, 2}) {
+                QVERIFY(selectPath(backend, paths[i]));
+                QTRY_VERIFY(backend.sourceReady());
+                QCOMPARE(value(backend, Adjustments::Exposure), 70);
+                QCOMPARE(value(backend, Adjustments::Shadows), 30);
+                QCOMPARE(value(backend, Adjustments::ShadowHue), 210);
+                QCOMPARE(value(backend, Adjustments::ShadowSaturation), 50);
+                QCOMPARE(value(backend, Adjustments::Saturation), i == 1 ? 25 : -10);
+                QCOMPARE(value(backend, Adjustments::Grain), i == 1 ? 0 : 12);
+                const QRectF own = i == 1 ? wideCrop : tallCrop;
+                QVERIFY2(qAbs(backend.cropRect().x() - own.x()) < 0.01 && qAbs(backend.cropRect().width() - own.width()) < 0.01 &&
+                         qAbs(backend.cropRect().y() - own.y()) < 0.01 && qAbs(backend.cropRect().height() - own.height()) < 0.01,
+                         qPrintable(QString("photo %1 lost its crop").arg(i)));
+            }
+            // The tall photo is edited after the paste: Undo paste reverts the wide one and keeps the tall.
+            set(backend, Adjustments::Contrast, 15);
+            const auto undone = backend.undoPaste();
+            QCOMPARE(undone.value("reverted").toInt(), 1);
+            QCOMPARE(undone.value("skipped").toInt(), 1);
+            QCOMPARE(backend.pastedCount(), 0);
+            QCOMPARE(value(backend, Adjustments::Exposure), 70);
+            QCOMPARE(value(backend, Adjustments::Contrast), 15);
+            QVERIFY(selectPath(backend, paths[1]));
+            QTRY_VERIFY(backend.sourceReady());
+            QCOMPARE(value(backend, Adjustments::Exposure), 0);
+            QCOMPARE(value(backend, Adjustments::Saturation), 25);
+
+            // The open photo is a target too, and its own undo steps over the paste; the crop pastes as
+            // fractions when chosen.
+            QCOMPARE(backend.pasteToCurrent({"tone", "crop"}), 1);
+            QCOMPARE(value(backend, Adjustments::Exposure), 70);
+            QVERIFY(qAbs(backend.cropRect().x() - 0.25) < 0.01 && qAbs(backend.cropRect().width() - 0.5) < 0.01);
+            backend.undo();
+            QCOMPARE(value(backend, Adjustments::Exposure), 0);
+            QVERIFY(qAbs(backend.cropRect().x() - wideCrop.x()) < 0.01);
+            backend.redo();
+            QCOMPARE(value(backend, Adjustments::Exposure), 70);
+            // Undo paste finds the photo as the paste left it again, so reverts it.
+            QCOMPARE(backend.undoPaste().value("reverted").toInt(), 1);
+            QCOMPARE(value(backend, Adjustments::Exposure), 0);
+            // A last paste onto a photo that isn't open, to be found saved.
+            QTRY_VERIFY(!backend.catalogSaving());
+            QCOMPARE(backend.pasteSettings({paths[1]}, {"effects"}), 1);
+            // Saved now, not only when something else saves or the session closes.
+            QVERIFY(backend.catalogSaving());
+            const auto savedRecipe = [&] {
+                QString recipe;
+                {
+                    auto database = QSqlDatabase::addDatabase("QSQLITE", "paste-test");
+                    database.setDatabaseName(catalog);
+                    if (database.open()) {
+                        QSqlQuery query(database);
+                        query.prepare("SELECT recipe FROM photos WHERE path = ?");
+                        query.addBindValue(paths[1]);
+                        if (query.exec() && query.next())
+                            recipe = query.value(0).toString();
+                    }
+                }
+                QSqlDatabase::removeDatabase("paste-test");
+                return recipe;
+            };
+            QTRY_VERIFY2(savedRecipe().contains("\"grain\":40"), qPrintable(savedRecipe()));
+            QTRY_VERIFY(!backend.catalogSaving());
+        }
+        Backend reopened;
+        reopened.openCatalog(catalog, {});
+        QTRY_VERIFY(reopened.photoModel()->rowCount() == 3 && !reopened.busy());
+        QVERIFY(selectPath(reopened, paths[1]));
+        QTRY_VERIFY(reopened.sourceReady());
+        QCOMPARE(value(reopened, Adjustments::Grain), 40);
+        QCOMPARE(value(reopened, Adjustments::Exposure), 0);
+        QCOMPARE(value(reopened, Adjustments::Saturation), 25);
+        QVERIFY(selectPath(reopened, paths[2]));
+        QTRY_VERIFY(reopened.sourceReady());
+        QCOMPARE(value(reopened, Adjustments::Exposure), 70);
+        QCOMPARE(value(reopened, Adjustments::Contrast), 15);
+        // Nothing of the last session's paste is left to undo.
+        QCOMPARE(reopened.pastedCount(), 0);
+    }
+
     // Issue #14's acceptance: a grade saved and reopened gives the same preview, and the export
     // matches it, after Exposure changes. The comparison is the documented one: every channel within 3
     // levels and on average within 1, after scaling the export to the preview's size.
