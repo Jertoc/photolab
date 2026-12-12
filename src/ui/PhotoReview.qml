@@ -8,17 +8,17 @@ ColumnLayout {
     id: review
     required property var editor
     required property bool compare
-    required property list<string> paths
+    required property list<string> keys
     signal back()
-    signal removePhoto(string path)
+    signal removePhoto(string key)
 
     property int revision: 0
     property real zoom: 1
     property real centerX: 0.5
     property real centerY: 0.5
 
-    function nameForPath(path) {
-        return path.substring(path.lastIndexOf("/") + 1)
+    function nameForKey(key) {
+        return editor.libraryModel.nameForKey(key)
     }
 
     function changeZoom(multiplier) {
@@ -31,7 +31,7 @@ ColumnLayout {
 
     Component.onCompleted: {
         if (compare)
-            editor.setComparePaths(paths)
+            editor.setCompareKeys(keys)
         backButton.forceActiveFocus()
     }
 
@@ -76,7 +76,7 @@ ColumnLayout {
         Layout.fillHeight: true
 
         Repeater {
-            model: review.compare ? review.paths : []
+            model: review.compare ? review.keys : []
             delegate: ColumnLayout {
                 id: pane
                 required property int index
@@ -87,7 +87,7 @@ ColumnLayout {
                 Label {
                     Layout.fillWidth: true
                     Layout.minimumWidth: 0
-                    text: review.nameForPath(pane.modelData)
+                    text: review.nameForKey(pane.modelData)
                     textFormat: Text.PlainText
                     elide: Text.ElideMiddle
                 }
@@ -162,7 +162,7 @@ ColumnLayout {
         cellHeight: 218
         cacheBuffer: 0
         clip: true
-        model: review.compare ? [] : review.paths
+        model: review.compare ? [] : review.keys
         ScrollBar.vertical: ScrollBar {}
         delegate: ColumnLayout {
             id: entry
@@ -170,29 +170,29 @@ ColumnLayout {
             width: survey.cellWidth - 12
             height: survey.cellHeight - 12
             property int revision: 0
-            property string requestedPath: ""
+            property string requestedKey: ""
             readonly property bool inViewport: visible && y < survey.contentY + survey.height && y + height > survey.contentY
 
             function syncThumbnail() {
-                const path = inViewport ? modelData : ""
-                if (path === requestedPath)
+                const key = inViewport ? modelData : ""
+                if (key === requestedKey)
                     return
-                if (requestedPath)
-                    review.editor.releaseThumbnail(requestedPath)
-                requestedPath = path
-                if (requestedPath)
-                    review.editor.requestThumbnail(requestedPath)
+                if (requestedKey)
+                    review.editor.releaseThumbnail(requestedKey)
+                requestedKey = key
+                if (requestedKey)
+                    review.editor.requestThumbnail(requestedKey)
             }
 
             Component.onCompleted: syncThumbnail()
-            Component.onDestruction: if (requestedPath && review.editor) review.editor.releaseThumbnail(requestedPath)
+            Component.onDestruction: if (requestedKey && review.editor) review.editor.releaseThumbnail(requestedKey)
             onInViewportChanged: syncThumbnail()
             onModelDataChanged: syncThumbnail()
 
             Connections {
                 target: review.editor
-                function onThumbnailChanged(path) {
-                    if (path === entry.requestedPath)
+                function onThumbnailChanged(key) {
+                    if (key === entry.requestedKey)
                         ++entry.revision
                 }
             }
@@ -202,14 +202,14 @@ ColumnLayout {
                 Layout.fillHeight: true
                 fillMode: Image.PreserveAspectFit
                 cache: false
-                source: entry.requestedPath
-                    ? "image://photos/thumb/" + review.editor.libraryModel.sourceRowForPath(entry.requestedPath) + "/" + entry.revision
+                source: entry.requestedKey
+                    ? "image://photos/thumb/" + review.editor.libraryModel.sourceRowForKey(entry.requestedKey) + "/" + entry.revision
                     : ""
             }
             Label {
                 Layout.fillWidth: true
                 Layout.minimumWidth: 0
-                text: review.nameForPath(entry.modelData)
+                text: review.nameForKey(entry.modelData)
                 textFormat: Text.PlainText
                 elide: Text.ElideMiddle
             }

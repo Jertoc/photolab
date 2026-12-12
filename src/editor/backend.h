@@ -169,8 +169,9 @@ public:
     bool detailFailed() const { return m_edit.detailFailed(); }
     Q_INVOKABLE void setDetailZoom(bool enabled, bool original);
     QImage thumbnail(int index) const;
-    Q_INVOKABLE void requestThumbnail(const QString &path);
-    Q_INVOKABLE void releaseThumbnail(const QString &path);
+    // Thumbnails are requested and announced by photo key (the model's photoKey), not by file.
+    Q_INVOKABLE void requestThumbnail(const QString &key);
+    Q_INVOKABLE void releaseThumbnail(const QString &key);
     QUrl suggestedExport() const { return m_edit.suggestedExport(defaultNameTemplate); }
     void setPicker(FilePicker *picker);
     Q_INVOKABLE void openPicker();
@@ -265,15 +266,15 @@ public:
     Q_INVOKABLE void selectAlbum(const QString &id);
     Q_INVOKABLE void createAlbum(const QString &name);
     Q_INVOKABLE void createSmartCollection(const QString &name);
-    Q_INVOKABLE bool canCreateStack(const QStringList &paths) const;
-    Q_INVOKABLE QString createStack(const QStringList &paths);
+    Q_INVOKABLE bool canCreateStack(const QStringList &keys) const;
+    Q_INVOKABLE QString createStack(const QStringList &keys);
     Q_INVOKABLE QVariantMap photoStack(int row) const;
     Q_INVOKABLE void toggleStack(const QString &id);
     Q_INVOKABLE void unstack(const QString &id);
     Q_INVOKABLE void addPhotoToAlbum(const QString &id, int row);
     Q_INVOKABLE void removePhotoFromAlbum(const QString &id, int row);
     Q_INVOKABLE void toggleQuickCollection(int row);
-    Q_INVOKABLE void setComparePaths(const QStringList &paths);
+    Q_INVOKABLE void setCompareKeys(const QStringList &keys);
     QImage comparePreview(int slot) const { return m_edit.comparePreview(slot); }
     Q_INVOKABLE bool comparePreviewAvailable(int slot) const { return !comparePreview(slot).isNull(); }
     bool compareLoading() const { return m_edit.compareLoading(); }
@@ -293,18 +294,18 @@ public:
     Q_INVOKABLE bool setSampledColor(int index, int field, int value);
     Q_INVOKABLE bool removeSampledColor(int index);
     // Copy and paste settings (issue #15): copy the open photo's edits; paste the fields of these
-    // group keys onto the photos at paths, or the open photo, returning how many changed (-1 when it
+    // group keys onto the photos with these photo keys, or the open photo, returning how many changed (-1 when it
     // can't paste, as during a catalog transfer); undo the
     // last paste on every photo still as it left them, returning {reverted, skipped}.
     Q_INVOKABLE bool copySettings();
-    Q_INVOKABLE int pasteSettings(const QStringList &paths, const QStringList &groups);
+    Q_INVOKABLE int pasteSettings(const QStringList &keys, const QStringList &groups);
     Q_INVOKABLE int pasteToCurrent(const QStringList &groups);
     Q_INVOKABLE QVariantMap undoPaste();
 
     // Edit presets (issue #15). Saving takes the open photo's edits, keeping the fields of groups, and
     // replaces a preset of the same name (ignoring case); results as for export presets: "saved",
     // "invalidName", "invalid", "noPhoto", "unreadable", "failed"; deleting: "deleted", "missing", ...
-    // Applying works as Paste does, onto paths or the open photo, returning how many photos changed or
+    // Applying works as Paste does, onto photo keys or the open photo, returning how many photos changed or
     // -1 when it can't (no such preset, a catalog transfer); Undo paste takes it back. Export and import
     // ask the picker for a file; editPresetFileFinished reports the result.
     QVariantList editPresets();
@@ -312,7 +313,7 @@ public:
     Q_INVOKABLE void reloadEditPresets();
     Q_INVOKABLE QString saveEditPreset(const QString &name, const QStringList &groups);
     Q_INVOKABLE QString deleteEditPreset(const QString &name);
-    Q_INVOKABLE int applyEditPreset(const QString &name, const QStringList &paths);
+    Q_INVOKABLE int applyEditPreset(const QString &name, const QStringList &keys);
     Q_INVOKABLE int applyEditPresetToCurrent(const QString &name);
     Q_INVOKABLE void chooseEditPresetExport(const QString &name);
     Q_INVOKABLE void chooseEditPresetImport();
@@ -384,7 +385,7 @@ signals:
     void compareChanged();
     void detailChanged();
     void busyChanged();
-    void thumbnailChanged(const QString &path);
+    void thumbnailChanged(const QString &key);
     void catalogChanged();
     void catalogAvailabilityChanged();
     void importDuplicatesSkipped(int count);

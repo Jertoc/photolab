@@ -62,7 +62,8 @@ public:
     bool detailFailed() const { return m_detailFailed; }
     void setDetailZoom(bool enabled, bool original);
 
-    void setComparePaths(const QStringList &paths);
+    // The two photos to compare, by key (PhotoLibrary::Photo::key); anything else clears it.
+    void setCompareKeys(const QStringList &keys);
     QImage comparePreview(int slot) const { return m_comparePreviews.value(slot); }
     bool compareLoading() const { return m_compareLoading; }
 
@@ -125,16 +126,16 @@ public:
     void applyCrop(const QRectF &rect);
 
     // Copy and paste settings (issue #15). Copy keeps the open photo's recipe for the session, across
-    // catalogs. Paste applies the fields of these groups (editfields::groups) to the photos at paths,
+    // catalogs. Paste applies the fields of these groups (editfields::groups) to the photos with these keys,
     // as one step in each one's history, saved; it returns how many changed, or -1 when it can't paste
     // (nothing copied, no group, or a catalog transfer). A paste that changed something remembers what
     // it did, replacing the last, for undoPaste.
     bool copySettings();
     bool hasCopiedSettings() const { return m_copied.has_value(); }
-    int pasteSettings(const QStringList &paths, const QStringList &groups);
+    int pasteSettings(const QStringList &keys, const QStringList &groups);
     // The same for any source edits, from a photo of sourceSize: an edit preset (issue #15). It is the
     // last paste for undoPaste too.
-    int applySettings(const QStringList &paths, const Adjustments &source, QSize sourceSize, const QStringList &groups);
+    int applySettings(const QStringList &keys, const Adjustments &source, QSize sourceSize, const QStringList &groups);
     // The open photo's edits and full size, for saving a preset; nullopt without one.
     std::optional<std::pair<Adjustments, QSize>> currentSettings() const;
     // How many photos the last paste changed, whatever happened to them since, or 0 when there's no
@@ -183,7 +184,7 @@ private:
     int m_detailGeneration = 0;
     bool m_loadingDetail = false;
     bool m_detailFailed = false;
-    QStringList m_comparePaths;
+    QStringList m_compareKeys;
     QList<QImage> m_comparePreviews;
     int m_compareGeneration = 0;
     bool m_compareLoading = false;

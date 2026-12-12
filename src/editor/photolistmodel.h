@@ -17,14 +17,22 @@ public:
     QVariant data(const QModelIndex &index, int role) const override;
     QHash<int, QByteArray> roleNames() const override;
 
+    // KeyRole ("photoKey") identifies a photo: its catalog id, or its path without a catalog. Two
+    // photos can share a file (issue #16), so PathRole is for the file, never for identity.
     enum Role { NameRole = Qt::UserRole + 1, PathRole, FolderRole, SourceRowRole, RatingRole, FlagRole, ColorLabelRole,
-                KeywordsRole };
+                KeywordsRole, KeyRole };
     static int folderRole() { return FolderRole; }
     QStringList folders() const;
+    int rowForKey(const QString &key) const;
+    // The first row whose photo is this file, for checks on the file itself.
     int rowForPath(const QString &path) const;
-    // keywords, when given, holds one list per path.
-    void append(const QStringList &paths, const QList<QStringList> &keywords = {});
-    void replace(const QStringList &paths, const QList<Culling> &culling = {}, const QList<QStringList> &keywords = {});
+    struct Entry {
+        QString key;
+        QString path;
+    };
+    // keywords, when given, holds one list per entry.
+    void append(const QList<Entry> &entries, const QList<QStringList> &keywords = {});
+    void replace(const QList<Entry> &entries, const QList<Culling> &culling = {}, const QList<QStringList> &keywords = {});
     void setCulling(int row, const Culling &culling);
     // Replaces the row's keywords; a library filter with a keyword rule re-evaluates the row.
     void setKeywords(int row, const QStringList &keywords);
@@ -35,14 +43,16 @@ signals:
     void foldersChanged();
 
 private:
-    void addPaths(const QStringList &paths, const QList<QStringList> &keywords);
+    void addEntries(const QList<Entry> &entries, const QList<QStringList> &keywords);
     static QSet<QString> keywordKeys(const QStringList &keywords);
 
+    QStringList m_keys;
     QStringList m_paths;
     QList<Culling> m_culling;
     QList<QStringList> m_keywords;
     QList<QSet<QString>> m_keywordKeys;
     QHash<QString, int> m_rows;
+    QHash<QString, int> m_pathRows;
     QSet<QString> m_folders;
 };
 
@@ -56,9 +66,10 @@ public:
     QStringList folders() const;
     QString folder() const { return m_folder; }
     void setFolder(const QString &folder);
-    void setAlbumPaths(bool active, const QStringList &paths);
+    // keys are photo keys (KeyRole), in the album's order.
+    void setAlbumKeys(bool active, const QStringList &keys);
     struct StackDisplay {
-        QStringList paths;
+        QStringList keys;
         bool expanded;
     };
     void setStacks(const QList<StackDisplay> &stacks);
@@ -67,9 +78,13 @@ public:
     // removed. A keyword the catalog couldn't store leaves the filter unchanged.
     Q_INVOKABLE void setLibraryFilter(const QString &search, int minimumRating, int flag, int label, int order,
                                       const QStringList &keywords = {});
-    Q_INVOKABLE int rowForPath(const QString &path) const;
+    Q_INVOKABLE int rowForKey(const QString &key) const;
+    Q_INVOKABLE QString keyAt(int row) const;
+    // The row's file, which other photos may share; for identity use keyAt.
     Q_INVOKABLE QString pathAt(int row) const;
-    Q_INVOKABLE int sourceRowForPath(const QString &path) const;
+    Q_INVOKABLE int sourceRowForKey(const QString &key) const;
+    // The photo's name as the library shows it, or empty for an unknown key.
+    Q_INVOKABLE QString nameForKey(const QString &key) const;
 
 signals:
     void foldersChanged();
