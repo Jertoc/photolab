@@ -230,12 +230,88 @@ private slots:
             QVERIFY2(after[1] > before[1] - 0.1, qPrintable(QString("%1..%2: median %3 -> %4").arg(low).arg(high).arg(before[1]).arg(after[1])));
             QVERIFY2(after[2] >= std::min(before[2], 0.95) - 0.015,
                      qPrintable(QString("%1..%2: white %3 -> %4").arg(low).arg(high).arg(before[2]).arg(after[2])));
+            // Whites only stretches up; it never dims whites.
+            QVERIFY(toned->values[Adjustments::Whites] >= 0);
+        }
+        // Overexposed, its white blown: the 95% cap still lets exposure come down.
+        {
+            const auto toned = autoTone(ramp(200, 255), {});
+            QVERIFY(toned && toned->values[Adjustments::Exposure] < 0);
+        }
+        // Crowded highlights and a crowded low key reach the Highlights and Shadows limits exactly.
+        {
+            const auto bright = autoTone(ramp(199, 235), {});
+            QVERIFY(bright);
+            QCOMPARE(bright->values[Adjustments::Highlights], -60);
+            const auto dark = autoTone(band(5, 200, 150), {});
+            QVERIFY(dark);
+            QCOMPARE(dark->values[Adjustments::Shadows], 50);
+        }
+        // Color: a saturated blue sky over a dim foreground. A saturated color has a channel at white
+        // long before its luminance is near white, so Exposure, Whites, and Shadows together stay
+        // within the clipping budget (the image is under 256 pixels, so judged exactly).
+        {
+            QImage sky(240, 160, QImage::Format_RGB32);
+            for (int y = 0; y < 160; ++y)
+                for (int x = 0; x < 240; ++x)
+                    sky.setPixel(x, y, y < 100 ? qRgb(20, 60, 200) : qRgb(30 + x / 8, 25 + x / 8, 20 + x / 8));
+            const auto toned = autoTone(sky, {});
+            QVERIFY(toned);
+            QVERIFY2(clippedShare(sky, *toned) <= 0.011, qPrintable(QString::number(clippedShare(sky, *toned))));
+            // Saturated red, dark in luminance: Whites would clip it long before 97%.
+            QImage red(240, 160, QImage::Format_RGB32);
+            for (int y = 0; y < 160; ++y)
+                for (int x = 0; x < 240; ++x)
+                    red.setPixel(x, y, qRgb(60 + 170 * x / 239, 30, 30));
+            const auto redToned = autoTone(red, {});
+            QVERIFY(redToned);
+            QVERIFY2(clippedShare(red, *redToned) <= 0.011, qPrintable(QString::number(clippedShare(red, *redToned))));
+        }
+        // A product on white: the blown background stays white rather than turning gray.
+        {
+            QImage product(240, 160, QImage::Format_RGB32);
+            product.fill(Qt::white);
+            for (int y = 50; y < 110; ++y)
+                for (int x = 80; x < 160; ++x)
+                    product.setPixel(x, y, qRgb(120, 90, 60));
+            const auto toned = autoTone(product, {});
+            QVERIFY(toned);
+            QCOMPARE(qGray(developPhoto(product, *toned).pixel(5, 5)), 255);
+            // And Highlights, which can't bring back a blown area, is left alone.
+            QCOMPARE(toned->values[Adjustments::Highlights], 0);
+        }
+        // A black mat or a night sky doesn't decide the subject's brightness, and a target no exposure
+        // reaches (pure color, nothing but black) moves nothing.
+        {
+            QImage subject(240, 160, QImage::Format_RGB32);
+            QImage matted(480, 320, QImage::Format_RGB32);
+            matted.fill(Qt::black);
+            for (int y = 0; y < 160; ++y)
+                for (int x = 0; x < 240; ++x) {
+                    const int g = 20 + 60 * x / 239;
+                    subject.setPixel(x, y, qRgb(g, g, g));
+                    matted.setPixel(x + 120, y + 80, qRgb(g, g, g));
+                }
+            const auto alone = autoTone(subject, {}), onMat = autoTone(matted, {});
+            QVERIFY(alone && onMat);
+            QVERIFY2(qAbs(onMat->values[Adjustments::Exposure] - alone->values[Adjustments::Exposure]) <= 15,
+                     qPrintable(QString("%1 vs %2").arg(onMat->values[Adjustments::Exposure]).arg(alone->values[Adjustments::Exposure])));
+            for (const QRgb fill : {qRgb(0, 0, 255), qRgb(0, 0, 0)}) {
+                QImage plain(64, 64, QImage::Format_RGB32);
+                plain.fill(fill);
+                const auto toned = autoTone(plain, {});
+                QVERIFY(toned);
+                for (const auto control : autoToneControls)
+                    QCOMPARE(toned->values[control], 0);
+            }
         }
         // Low key and backlit: a dark subject under a small light or a bright sky. Brightening never
         // clips more than about 1% more of the photo, so the light and the sky keep their detail.
         for (const QImage &image : {band(5, 200, 150), band(20, 250, 90)}) {
             const auto toned = autoTone(image, {});
             QVERIFY(toned);
+            // The backlit sky is above 97% already: Whites never dims it.
+            QVERIFY(toned->values[Adjustments::Whites] >= 0);
             QVERIFY(clippedShare(image, *toned) <= clippedShare(image, {}) + 0.02);
             QVERIFY(stats(image, *toned)[1] < 0.35);
         }
@@ -320,8 +396,11 @@ private slots:
             const auto free = autoTone(image, {});
             QVERIFY(toned && free);
             QCOMPARE(toned->values[Adjustments::Exposure], 50);
-            QVERIFY(toned->values[Adjustments::Whites] != free->values[Adjustments::Whites] ||
-                    toned->values[Adjustments::Blacks] != free->values[Adjustments::Blacks]);
+            QVERIFY(free->values[Adjustments::Exposure] > 50);
+            // Less exposure leaves the white point lower, so Whites does more to reach 97%.
+            QVERIFY2(toned->values[Adjustments::Whites] > free->values[Adjustments::Whites] ||
+                         toned->values[Adjustments::Whites] == 100,
+                     qPrintable(QString("%1 vs %2").arg(toned->values[Adjustments::Whites]).arg(free->values[Adjustments::Whites])));
         }
         // Transparent pixels don't count, whatever color they hold; nothing at all counts: nothing.
         {

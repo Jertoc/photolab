@@ -42,7 +42,8 @@ Tones measure(const QImage &small, const Adjustments &edits) {
 }
 
 // The smallest value in low..high whose measure reaches target, the measure rising with the value;
-// low or high when it never crosses. Always ends, in about log2(high - low) steps.
+// low or high when it never crosses. Always ends, in about log2(high - low) steps, even where the
+// measure isn't strictly rising (Saturation above 0 can make a channel dip as exposure rises).
 int lowestReaching(int low, int high, double target, const std::function<double(int)> &rising) {
     if (rising(low) >= target)
         return low;
@@ -103,10 +104,23 @@ std::optional<Adjustments> autoTone(const QImage &shown, const Adjustments &edit
             v[Adjustments::Exposure] = exposure;
             return measure(small, trial);
         };
-        const double median = original.at(0.5);
+        // The median of the photo apart from its black: a black mat or a night sky shouldn't decide
+        // how bright the subject is. Exposure keeps the order of the pixels, so the black stay at
+        // the bottom, and the percentile halfway through the rest is that median at any exposure.
+        const double blackShare = double(std::count_if(original.sorted.begin(), original.sorted.end(),
+                                                       [](double l) { return l <= 0.02; })) /
+                                  double(original.sorted.size());
+        const double middle = blackShare + (1 - blackShare) / 2;
+        const double median = original.at(middle);
         const double target = median + (targetMedian - median) / 2;
-        int exposure = lowestReaching(-300, 300, target, [&](int e) { return with(e).at(0.5); });
-        const double keepWhite = std::min(original.at(highPercentile), 0.95);
+        // A target no exposure reaches (pure primaries, or nothing but black) moves nothing.
+        int exposure = lowestReaching(-300, 300, target, [&](int e) { return with(e).at(middle); });
+        if ((exposure == 300 && with(300).at(middle) < target) || (exposure == -300 && with(-300).at(middle) > target))
+            exposure = 0;
+        // A photo more than 5% blown keeps its white point: darkening can't bring back a blown
+        // area's detail, only turn it gray (a product on white, an overexposed sky).
+        const double keepWhite = original.clipped > 0.05 ? original.at(highPercentile)
+                                                         : std::min(original.at(highPercentile), 0.95);
         const int darkest = lowestReaching(-300, 0, keepWhite, [&](int e) { return with(e).at(highPercentile); });
         const int brightest = highestWithin(0, 300, original.clipped + 0.01, [&](int e) { return with(e).clipped; });
         exposure = std::clamp(exposure, std::min(darkest, 0), std::max(brightest, 0));
@@ -123,23 +137,42 @@ std::optional<Adjustments> autoTone(const QImage &shown, const Adjustments &edit
                 v[Adjustments::Blacks] = b;
                 return measure(small, trial).at(lowPercentile);
             });
-        if (!isFixed(fixed, Adjustments::Whites))
-            v[Adjustments::Whites] = lowestReaching(0, 100, targetWhite, [&](int w) {
-                v[Adjustments::Whites] = w;
+        // Whites shares exposure's clipping budget: a saturated highlight has a channel at white well
+        // before its luminance reaches 97%, and stretching it further would flatten it.
+        if (!isFixed(fixed, Adjustments::Whites)) {
+            auto &whites = v[Adjustments::Whites];
+            const int reach = lowestReaching(0, 100, targetWhite, [&](int w) {
+                whites = w;
                 return measure(small, trial).at(highPercentile);
             });
+            const int budget = highestWithin(0, reach, original.clipped + 0.01, [&](int w) {
+                whites = w;
+                return measure(small, trial).clipped;
+            });
+            whites = budget;
+        }
         // 3. Highlights and Shadows, measured once in this single pass (so they can't feed back on
         // themselves), only for tones crowded beyond an even spread's 10% above 90% and 12% below 12%.
         const Tones toned = measure(small, trial);
         const auto share = [&](auto inside) {
             return double(std::count_if(toned.sorted.begin(), toned.sorted.end(), inside)) / double(toned.sorted.size());
         };
+        // Blown pixels (at white) aren't counted as highlights: no setting brings back their detail,
+        // and pulling them down only turns a white background gray.
         if (!isFixed(fixed, Adjustments::Highlights))
-            v[Adjustments::Highlights] =
-                -int(std::lround(std::clamp((share([](double l) { return l > 0.9; }) - 0.10) * 300, 0.0, 60.0)));
-        if (!isFixed(fixed, Adjustments::Shadows))
-            v[Adjustments::Shadows] =
+            v[Adjustments::Highlights] = -int(std::lround(
+                std::clamp((share([](double l) { return l > 0.9 && l < 0.995; }) - 0.10) * 300, 0.0, 60.0)));
+        // Shadows lifts by luminance, so a saturated dark color (a deep blue with one bright channel)
+        // can reach white: it shares the same clipping budget.
+        if (!isFixed(fixed, Adjustments::Shadows)) {
+            const int wanted =
                 int(std::lround(std::clamp((share([](double l) { return l < 0.12; }) - 0.12) * 250, 0.0, 50.0)));
+            auto &shadows = v[Adjustments::Shadows];
+            shadows = highestWithin(0, wanted, original.clipped + 0.01, [&](int s) {
+                shadows = s;
+                return measure(small, trial).clipped;
+            });
+        }
     }
 
     Adjustments result = edits;

@@ -82,8 +82,9 @@ refuses an existing OUTPUT unless --overwrite is given, and never replaces
 INPUT.
 Exposure is -3 to 3 EV, other adjustments are -100 to 100 (grain and glow are 0
 to 100).
---auto-tone sets exposure, highlights, shadows, whites, and blacks for a
-balanced range, as the desktop's Auto tone does; those flags given too win.
+--auto-tone sets exposure, highlights, shadows, whites, and blacks for a fuller
+range, as the desktop's Auto tone does; those flags given keep their values and
+the rest is found around them.
 --curve-rgb, then --curve-red, --curve-green, and --curve-blue, bend the tones
 through 2 to 16 X:Y points from 0 to 255, X increasing; outside the first and
 last X the curve is flat.
