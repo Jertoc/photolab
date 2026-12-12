@@ -1227,6 +1227,166 @@ private slots:
         QVERIFY(!QFileInfo::exists(dir.filePath("desktop-wide.avif")));
     }
 
+    // Issue #13: the eyedropper sets white balance as one undo step, the preview agrees with the export
+    // within the documented tolerance, and the new controls are saved.
+    void picksWhiteBalanceAndExportsWhatThePreviewShows() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        // A warm-cast gray ramp, with a black band at the top that's too dark to judge.
+        QImage source(1800, 1200, QImage::Format_RGB32);
+        for (int y = 0; y < source.height(); ++y)
+            for (int x = 0; x < source.width(); ++x) {
+                const double level = 0.35 + 0.5 * x / source.width();
+                source.setPixel(x, y, y < 100 ? qRgb(2, 2, 2)
+                                              : qRgb(int(255 * level), int(235 * level), int(190 * level)));
+            }
+        const QString path = dir.filePath("cast.png");
+        QVERIFY(source.save(path));
+        const auto hash = [&] {
+            QFile file(path);
+            return file.open(QIODevice::ReadOnly) ? QCryptographicHash::hash(file.readAll(), QCryptographicHash::Sha256)
+                                                  : QByteArray();
+        };
+        const QByteArray before = hash();
+        const QString catalog = dir.filePath("catalog.sqlite3");
+        {
+            Backend backend;
+            backend.openCatalog(catalog, {QUrl::fromLocalFile(path)});
+            QTRY_VERIFY(backend.sourceReady() && !backend.busy());
+            const auto value = [&](Adjustments::Control control) { return backend.values()[control].toInt(); };
+            // Too dark: nothing changes.
+            QCOMPARE(backend.sampleWhiteBalance(0.5, 0.02), 1);
+            QCOMPARE(value(Adjustments::Temperature), 0);
+            QVERIFY(!backend.canUndo());
+            // A neutral point: both sliders move, and the preview there is neutral.
+            QCOMPARE(backend.sampleWhiteBalance(0.5, 0.6), 0);
+            QVERIFY(value(Adjustments::Temperature) < 0);
+            QVERIFY(value(Adjustments::Tint) != 0);
+            const QRgb centre = backend.preview().pixel(backend.preview().width() / 2, backend.preview().height() * 3 / 5);
+            QVERIFY2(std::max({qRed(centre), qGreen(centre), qBlue(centre)}) -
+                             std::min({qRed(centre), qGreen(centre), qBlue(centre)}) <= 2,
+                     qPrintable(QString::number(centre, 16)));
+            const int temperature = value(Adjustments::Temperature), tint = value(Adjustments::Tint);
+            // One undo step takes both back; redo restores both.
+            backend.undo();
+            QCOMPARE(value(Adjustments::Temperature), 0);
+            QCOMPARE(value(Adjustments::Tint), 0);
+            QVERIFY(!backend.canUndo());
+            backend.redo();
+            QCOMPARE(value(Adjustments::Temperature), temperature);
+            QCOMPARE(value(Adjustments::Tint), tint);
+            backend.adjust(Adjustments::Whites, 30);
+            backend.finishAdjustment();
+            backend.adjust(Adjustments::Blacks, -40);
+            backend.finishAdjustment();
+
+            // The preview agrees with the export, scaled to the preview's size: every channel within
+            // 3 levels, and on average within 1.
+            QSignalSpy status(&backend, &Backend::statusChanged);
+            backend.exportPhoto(QUrl::fromLocalFile(dir.filePath("out.png")), false);
+            QTRY_VERIFY(!backend.busy() && !status.isEmpty());
+            QCOMPARE(status.last().first().toInt(), 4);
+            const QImage preview = backend.preview().convertToFormat(QImage::Format_RGB32);
+            const QImage exported = QImage(dir.filePath("out.png"))
+                                        .scaled(preview.size(), Qt::IgnoreAspectRatio, Qt::SmoothTransformation)
+                                        .convertToFormat(QImage::Format_RGB32);
+            int worst = 0;
+            double total = 0;
+            for (int y = 0; y < preview.height(); ++y)
+                for (int x = 0; x < preview.width(); ++x) {
+                    const QRgb a = preview.pixel(x, y), b = exported.pixel(x, y);
+                    const int d[3] = {qAbs(qRed(a) - qRed(b)), qAbs(qGreen(a) - qGreen(b)), qAbs(qBlue(a) - qBlue(b))};
+                    worst = std::max({worst, d[0], d[1], d[2]});
+                    total += d[0] + d[1] + d[2];
+                }
+            const double mean = total / (3.0 * preview.width() * preview.height());
+            QVERIFY2(worst <= 3 && mean <= 1, qPrintable(QString("worst %1, mean %2").arg(worst).arg(mean)));
+            QTRY_VERIFY(!backend.catalogSaving());
+        }
+        // Saved with the photo, and the original untouched.
+        {
+            Backend reopened;
+            reopened.openCatalog(catalog);
+            QTRY_VERIFY(reopened.sourceReady());
+            QVERIFY(reopened.values()[Adjustments::Temperature].toInt() < 0);
+            QCOMPARE(reopened.values()[Adjustments::Whites].toInt(), 30);
+            QCOMPARE(reopened.values()[Adjustments::Blacks].toInt(), -40);
+            reopened.reset();
+            for (const auto control : {Adjustments::Temperature, Adjustments::Tint, Adjustments::Whites, Adjustments::Blacks})
+                QCOMPARE(reopened.values()[control].toInt(), 0);
+            QTRY_VERIFY(!reopened.catalogSaving());
+        }
+        QCOMPARE(hash(), before);
+    }
+
+    // Issue #13: the eyedropper samples where the click lands in the photo as shown, rotated and cropped.
+    void picksWhiteBalanceWhereTheShownPhotoIs() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QRgb warm = qRgb(200, 180, 140), cool = qRgb(140, 170, 210);
+        QImage source(400, 200, QImage::Format_RGB32);
+        for (int y = 0; y < 200; ++y)
+            for (int x = 0; x < 400; ++x)
+                source.setPixel(x, y, x < 200 ? warm : cool);
+        const QString path = dir.filePath("halves.png");
+        QVERIFY(source.save(path));
+        Backend backend;
+        backend.openCatalog(dir.filePath("catalog.sqlite3"), {QUrl::fromLocalFile(path)});
+        QTRY_VERIFY(backend.sourceReady() && !backend.busy());
+        const auto expected = [](QRgb c) {
+            return *neutralWhiteBalance(qRed(c) / 255.0, qGreen(c) / 255.0, qBlue(c) / 255.0);
+        };
+        const auto picked = [&](double x, double y) {
+            if (backend.sampleWhiteBalance(x, y) != 0)
+                return QPoint(999, 999);
+            return QPoint(backend.values()[Adjustments::Temperature].toInt(), backend.values()[Adjustments::Tint].toInt());
+        };
+        const auto as = [](WhiteBalance b) { return QPoint(b.temperature, b.tint); };
+        QCOMPARE(picked(0.25, 0.5), as(expected(warm)));
+        QCOMPARE(picked(0.75, 0.5), as(expected(cool)));
+        // Turned a quarter right, the warm left half is on top; a quarter left, at the bottom.
+        backend.rotate(true);
+        QCOMPARE(picked(0.5, 0.25), as(expected(warm)));
+        QCOMPARE(picked(0.5, 0.75), as(expected(cool)));
+        backend.rotate(false);
+        backend.rotate(false);
+        QCOMPARE(picked(0.5, 0.25), as(expected(cool)));
+        QCOMPARE(picked(0.5, 0.75), as(expected(warm)));
+        // Turned upside down, the left of the shown photo is the cool half.
+        backend.rotate(false);
+        QCOMPARE(picked(0.25, 0.5), as(expected(cool)));
+        // Cropped to the shown photo's right half, which is now the warm one: its left quarter is warm.
+        backend.applyCrop(QRectF(0.5, 0, 0.5, 1));
+        QCOMPARE(picked(0.1, 0.5), as(expected(warm)));
+
+        // A pick during a slider drag ends the drag first: the balance is its own undo step, and the
+        // drag's next move starts a new one rather than folding into it.
+        backend.reset();
+        backend.adjust(Adjustments::Exposure, 40);
+        const QPoint balance = picked(0.1, 0.5);
+        QVERIFY(balance != QPoint(999, 999) && balance != QPoint(0, 0));
+        backend.adjust(Adjustments::Exposure, 60);
+        backend.finishAdjustment();
+        backend.undo();
+        QCOMPARE(backend.values()[Adjustments::Exposure].toInt(), 40);
+        QCOMPARE(backend.values()[Adjustments::Temperature].toInt(), balance.x());
+        backend.undo();
+        QCOMPARE(backend.values()[Adjustments::Exposure].toInt(), 40);
+        QCOMPARE(backend.values()[Adjustments::Temperature].toInt(), 0);
+
+        // Transparent pixels, whatever color they hold, don't count.
+        QImage holes(100, 100, QImage::Format_ARGB32);
+        for (int y = 0; y < 100; ++y)
+            for (int x = 0; x < 100; ++x)
+                holes.setPixel(x, y, x % 2 ? qRgba(255, 0, 0, 0) : cool);
+        QVERIFY(holes.save(dir.filePath("holes.png")));
+        backend.importPhotos({QUrl::fromLocalFile(dir.filePath("holes.png"))});
+        QTRY_VERIFY(!backend.busy() && backend.photos().size() == 2);
+        backend.select(backend.photos().indexOf(QVariant("holes.png")));
+        QTRY_VERIFY(backend.sourceReady() && !backend.busy());
+        QCOMPARE(picked(0.5, 0.5), as(expected(cool)));
+    }
+
     // Issue #12: the desktop export, single and batch, reads and develops in a wider chosen profile.
     void desktopExportKeepsWideColors() {
         QTemporaryDir dir;
