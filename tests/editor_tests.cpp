@@ -1329,6 +1329,38 @@ private slots:
 
     // Issue #13, third slice: Auto tone is one undo step, ends a drag, keeps the other settings, and
     // judges the photo as shown: a crop to the dark half gets more exposure than one to the bright half.
+    // Issue #14: a color mixer control redevelops the preview, as a Develop control does, with undo,
+    // and the export matches it.
+    void mixesColorsWithUndo() {
+        QTemporaryDir dir;
+        QImage source(150, 120, QImage::Format_RGB32);
+        source.fill(QColor(200, 40, 40));
+        const auto input = dir.filePath("red.png");
+        QVERIFY(source.save(input));
+        Backend backend;
+        backend.importPhotos({QUrl::fromLocalFile(input)});
+        QTRY_VERIFY(!backend.busy());
+        const auto before = backend.preview().pixelColor(5, 5);
+        backend.adjust(Adjustments::RedSaturation, -60);
+        backend.adjust(Adjustments::RedSaturation, -100);
+        backend.finishAdjustment();
+        const auto gray = backend.preview().pixelColor(5, 5);
+        QVERIFY(qAbs(gray.red() - gray.green()) <= 1 && qAbs(gray.green() - gray.blue()) <= 1);
+        backend.adjust(Adjustments::Vibrance, 40);
+        backend.finishAdjustment();
+        backend.undo();
+        QCOMPARE(backend.values()[Adjustments::Vibrance].toInt(), 0);
+        backend.undo();
+        QCOMPARE(backend.values()[Adjustments::RedSaturation].toInt(), 0);
+        QCOMPARE(backend.preview().pixelColor(5, 5), before);
+        backend.redo();
+        QCOMPARE(backend.preview().pixelColor(5, 5), gray);
+        const auto output = dir.filePath("gray.png");
+        backend.exportPhoto(QUrl::fromLocalFile(output));
+        QTRY_VERIFY(!backend.busy());
+        QCOMPARE(QImage(output).pixelColor(5, 5), gray);
+    }
+
     void autoTonesAsOneStep() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());

@@ -3,8 +3,8 @@ import QtQuick.Controls
 import QtQuick.Controls.Material
 import QtQuick.Layouts
 
-// The detail view's side panel: Develop and Effects tabs, with the histogram, the
-// adjustment sliders, and the crop, reset, and rotate actions, and the Info tab
+// The detail view's side panel: Develop, Color, and Effects tabs, with the histogram,
+// the adjustment sliders, and the crop, reset, and rotate actions, and the Info tab
 // with the photo's metadata.
 Rectangle {
     id: panel
@@ -15,7 +15,9 @@ Rectangle {
     property bool compact: false
     property bool pickingNeutral: false
     property bool neutralTooDark: false
-    readonly property bool showingInfo: effectTabs.currentIndex === 2
+    readonly property bool showingInfo: effectTabs.currentIndex === 3
+    // The color mixer's tab (issue #14).
+    readonly property bool showingColor: effectTabs.currentIndex === 1
     // Whether the Develop tab, where Pick neutral lives, is showing.
     readonly property bool showingDevelop: effectTabs.currentIndex === 0
     readonly property bool editingText: metadataPanel.editingText
@@ -26,8 +28,59 @@ Rectangle {
     signal rotate(bool clockwise)
     signal togglePickNeutral()
 
-    // Between Develop and Effects; from Info, back to Develop.
-    function switchTab() { effectTabs.currentIndex = effectTabs.currentIndex === 0 ? 1 : 0 }
+    // Develop, Color, Effects, and around again; from Info, back to Develop.
+    function switchTab() { effectTabs.currentIndex = effectTabs.currentIndex >= 2 ? 0 : effectTabs.currentIndex + 1 }
+
+    // One control's label, value, and slider; the label shown may be shorter than the accessible name.
+    component AdjustmentSlider: ColumnLayout {
+        id: adjustment
+        property int control
+        property string label
+        property string accessibleName: label
+        property color swatch: "transparent"
+        Layout.fillWidth: true
+        spacing: 0
+        RowLayout {
+            Layout.fillWidth: true
+            Rectangle {
+                visible: adjustment.swatch.a > 0
+                Layout.preferredWidth: 10
+                Layout.preferredHeight: 10
+                radius: 5
+                color: adjustment.swatch
+            }
+            Label { Layout.fillWidth: true; text: adjustment.label }
+            Label {
+                opacity: 0.8
+                text: {
+                    const language = translator.language
+                    const value = backend.values[adjustment.control]
+                    const locale = Qt.locale()
+                    return adjustment.control === 0
+                        ? qsTr("%1 EV").arg((value / 100).toLocaleString(locale, 'f', 2))
+                        : value.toLocaleString(locale, 'f', 0)
+                }
+            }
+        }
+        Slider {
+            Layout.fillWidth: true
+            Layout.preferredHeight: panel.compact ? 18 : 26
+            objectName: "adjustmentSlider" + adjustment.control
+            from: backend.controlMinimum(adjustment.control)
+            to: backend.controlMaximum(adjustment.control)
+            stepSize: adjustment.control === 0 ? 5 : 1
+            value: backend.values[adjustment.control]
+            enabled: panel.canEdit && !panel.cropping
+            Accessible.name: adjustment.accessibleName
+            onMoved: {
+                panel.adjusting()
+                backend.adjust(adjustment.control, value)
+                if (!pressed)
+                    backend.finishAdjustment()
+            }
+            onPressedChanged: if (!pressed) backend.finishAdjustment()
+        }
+    }
 
     component AdjustmentTab: TabButton {
         id: tab
@@ -67,6 +120,7 @@ Rectangle {
                 background: Rectangle { color: panel.panelColor; radius: theme.radius }
 
                 AdjustmentTab { text: qsTr("Develop") }
+                AdjustmentTab { objectName: "colorTab"; text: qsTr("Color") }
                 AdjustmentTab { text: qsTr("Effects") }
                 AdjustmentTab { objectName: "infoTab"; text: qsTr("Info") }
             }
@@ -109,53 +163,74 @@ Rectangle {
 
             Repeater {
                 // English labels from the adjustment table, in control order.
-                model: panel.showingInfo ? []
-                    : effectTabs.currentIndex === 0
-                    ? backend.controlLabels.slice(0, backend.firstEffectControl)
-                    : backend.controlLabels.slice(backend.firstEffectControl)
-                delegate: ColumnLayout {
-                    id: adjustment
+                model: effectTabs.currentIndex === 0
+                    ? backend.controlLabels.slice(0, backend.firstColorControl)
+                    : effectTabs.currentIndex === 2
+                    ? backend.controlLabels.slice(backend.firstEffectControl)
+                    : []
+                delegate: AdjustmentSlider {
                     required property int index
                     required property string modelData
-                    readonly property int control: index + (effectTabs.currentIndex === 0 ? 0 : backend.firstEffectControl)
-                    readonly property string label: {
+                    control: index + (effectTabs.currentIndex === 0 ? 0 : backend.firstEffectControl)
+                    label: {
                         const language = translator.language
                         return qsTranslate("Adjustments", modelData)
                     }
-                    Layout.fillWidth: true
-                    spacing: 0
-                    RowLayout {
+                }
+            }
+            // The color mixer (issue #14): one property, Hue, Saturation, or Luminance, for the eight
+            // color ranges, in the table's order.
+            RowLayout {
+                id: mixer
+                // The property the range sliders edit: 0 Hue, 1 Saturation, 2 Luminance.
+                property int property: 0
+                visible: panel.showingColor
+                Layout.fillWidth: true
+                spacing: 4
+                Repeater {
+                    model: [QT_TR_NOOP("Hue"), QT_TR_NOOP("Saturation"), QT_TR_NOOP("Luminance")]
+                    delegate: ActionButton {
+                        required property int index
+                        required property string modelData
+                        objectName: "mixerProperty" + index
                         Layout.fillWidth: true
-                        Label { Layout.fillWidth: true; text: adjustment.label }
-                        Label {
-                            opacity: 0.8
-                            text: {
-                                const language = translator.language
-                                const value = backend.values[adjustment.control]
-                                const locale = Qt.locale()
-                                return adjustment.control === 0
-                                    ? qsTr("%1 EV").arg((value / 100).toLocaleString(locale, 'f', 2))
-                                    : value.toLocaleString(locale, 'f', 0)
-                            }
+                        Layout.preferredWidth: 1
+                        Layout.preferredHeight: 34
+                        horizontalPadding: 3
+                        text: {
+                            const language = translator.language
+                            return qsTranslate("AdjustmentPanel", modelData)
                         }
+                        checkable: true
+                        checked: mixer.property === index
+                        onClicked: mixer.property = index
                     }
-                    Slider {
-                        Layout.fillWidth: true
-                        Layout.preferredHeight: panel.compact ? 18 : 26
-                        objectName: "adjustmentSlider" + adjustment.control
-                        from: backend.controlMinimum(adjustment.control)
-                        to: backend.controlMaximum(adjustment.control)
-                        stepSize: adjustment.control === 0 ? 5 : 1
-                        value: backend.values[adjustment.control]
-                        enabled: panel.canEdit && !panel.cropping
-                        Accessible.name: adjustment.label
-                        onMoved: {
-                            panel.adjusting()
-                            backend.adjust(adjustment.control, value)
-                            if (!pressed)
-                                backend.finishAdjustment()
-                        }
-                        onPressedChanged: if (!pressed) backend.finishAdjustment()
+                }
+            }
+            Repeater {
+                model: panel.showingColor ? [
+                    {name: QT_TR_NOOP("Red"), swatch: "#e0403a"},
+                    {name: QT_TR_NOOP("Orange"), swatch: "#ec8a2e"},
+                    {name: QT_TR_NOOP("Yellow"), swatch: "#e6cf3a"},
+                    {name: QT_TR_NOOP("Green"), swatch: "#52b649"},
+                    {name: QT_TR_NOOP("Aqua"), swatch: "#3ac3c0"},
+                    {name: QT_TR_NOOP("Blue"), swatch: "#3f6fe0"},
+                    {name: QT_TR_NOOP("Purple"), swatch: "#8a4fd8"},
+                    {name: QT_TR_NOOP("Magenta"), swatch: "#d548b8"}
+                ] : []
+                delegate: AdjustmentSlider {
+                    required property int index
+                    required property var modelData
+                    control: backend.firstColorControl + mixer.property * 8 + index
+                    swatch: modelData.swatch
+                    label: {
+                        const language = translator.language
+                        return qsTranslate("AdjustmentPanel", modelData.name)
+                    }
+                    // The full name from the table, such as "Red saturation".
+                    accessibleName: {
+                        const language = translator.language
+                        return qsTranslate("Adjustments", backend.controlLabels[control])
                     }
                 }
             }

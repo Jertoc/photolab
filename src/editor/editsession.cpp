@@ -294,7 +294,7 @@ void EditSession::adjust(int control, int value) {
     if (m_activeControl != control)
         finishAdjustment();
     edits.values[control] = value;
-    const bool rebuildBase = adjustmentTable[kind].group == AdjustmentGroup::Develop;
+    const bool rebuildBase = adjustmentTable[kind].group != AdjustmentGroup::Effects;
     if (m_activeControl == control) {
         photo.history[photo.step] = edits;
         refresh(rebuildBase);

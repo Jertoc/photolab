@@ -176,6 +176,39 @@ private slots:
         QCOMPARE(check.exitCode(), 1);
     }
 
+    // Issue #14: the color mixer's flags change one range, and --auto-tone leaves them as given.
+    void cliExportMixesColors() {
+        const QString executable = QDir(QCoreApplication::applicationDirPath()).filePath("photolab");
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QImage swatches(40, 20, QImage::Format_RGB32);
+        for (int y = 0; y < 20; ++y)
+            for (int x = 0; x < 40; ++x)
+                swatches.setPixel(x, y, x < 20 ? qRgb(200, 40, 40) : qRgb(40, 60, 200));
+        const QString input = dir.filePath("swatches.png"), out = dir.filePath("out.png");
+        QVERIFY(swatches.save(input));
+        const auto run = [&](const QStringList &extra) {
+            QProcess process;
+            process.start(executable, QStringList{"export", input, out, "--overwrite"} + extra);
+            process.waitForFinished(10000);
+            return process.exitCode() == 0 ? QImage(out) : QImage();
+        };
+        const auto spread = [](QRgb c) {
+            return std::max({qRed(c), qGreen(c), qBlue(c)}) - std::min({qRed(c), qGreen(c), qBlue(c)});
+        };
+        const QImage gray = run({"--red-saturation", "-100"});
+        QVERIFY(!gray.isNull());
+        QVERIFY(spread(gray.pixel(5, 5)) <= 1);
+        QCOMPARE(gray.pixel(35, 5), qRgb(40, 60, 200));
+        const QImage toned = run({"--red-saturation", "-100", "--auto-tone"});
+        QVERIFY(!toned.isNull());
+        QVERIFY(spread(toned.pixel(5, 5)) <= 1);
+        QVERIFY(spread(toned.pixel(35, 5)) > 100);
+        QVERIFY(run({"--magenta-luminance", "-101"}).isNull());
+        QVERIFY(run({"--vibrance", "101"}).isNull());
+        QVERIFY(!run({"--vibrance", "-100", "--aqua-hue", "100"}).isNull());
+    }
+
     // Issue #12: --profile display-p3 reads and develops a Display P3 original in Display P3, keeping its red.
     void cliKeepsWideColorsInTheChosenProfile() {
         QTemporaryDir dir;

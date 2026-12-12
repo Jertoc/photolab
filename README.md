@@ -2,7 +2,7 @@
 
 ![Photo Lab showing two imported photos, a luminance histogram, and six effects sliders](docs/photo-lab.webp)
 
-Photo Lab is a Qt Quick photo editor for Omarchy. Import local images via the native file picker or drag and drop. Select a photo in the filmstrip, adjust exposure, contrast, highlights, shadows, whites, blacks, saturation, warmth, temperature, and tint, or crop and rotate it. **Auto tone** sets exposure, highlights, shadows, whites, and blacks for a fuller range while keeping the photo's key, and **Pick neutral** sets the temperature and tint from a point in the photo that should be gray or white. The **Curve** under the Develop sliders bends the tones for RGB together or for red, green, or blue alone: click to add a point, drag it, and double-click to remove it. In crop mode, drag a box over the area to keep and press Enter. Reopen Crop to expand the selection or clear it. Use the Effects tab to adjust texture, clarity, dehaze, vignette, grain, and glow. Compare your edits with the original and export a full-resolution JPEG, PNG, TIFF, AVIF, or JPEG XL copy.
+Photo Lab is a Qt Quick photo editor for Omarchy. Import local images via the native file picker or drag and drop. Select a photo in the filmstrip, adjust exposure, contrast, highlights, shadows, whites, blacks, saturation, vibrance, warmth, temperature, and tint, or crop and rotate it. **Auto tone** sets exposure, highlights, shadows, whites, and blacks for a fuller range while keeping the photo's key, and **Pick neutral** sets the temperature and tint from a point in the photo that should be gray or white. The **Curve** under the Develop sliders bends the tones for RGB together or for red, green, or blue alone: click to add a point, drag it, and double-click to remove it. The **Color** tab's mixer changes the hue, saturation, or luminance of one color range (red, orange, yellow, green, aqua, blue, purple, or magenta), blending smoothly into its neighbors. In crop mode, drag a box over the area to keep and press Enter. Reopen Crop to expand the selection or clear it. Use the Effects tab to adjust texture, clarity, dehaze, vignette, grain, and glow. Compare your edits with the original and export a full-resolution JPEG, PNG, TIFF, AVIF, or JPEG XL copy.
 
 Photo Lab saves the filmstrip, selected photo, and current edits in a local catalog. The originals stay in their folders. Undo history is available during the current session. Export a JPEG, PNG, TIFF, AVIF, or JPEG XL copy to use the edited image outside Photo Lab, or a camera RAW photo as a DNG that keeps its sensor data. JPEG, PNG, and AVIF are supported for import, as are other formats provided by Qt image plugins and camera RAW formats supported by LibRaw. RAW images are developed to 8-bit sRGB for editing; an export can choose 16 bits per channel to read, develop, and write the photo at 16 bits.
 
@@ -21,7 +21,7 @@ To recover, open **Catalog → Restore catalog**, select a backup, and confirm. 
 | Ctrl+Shift+S | In the library, export the photos it shows into a folder |
 | Space | Toggle the original preview |
 | Ctrl+Z / Ctrl+Shift+Z | Undo / redo |
-| E | Switch between Develop and Effects |
+| E | Switch between the Develop, Color, and Effects tabs |
 | C | Open crop mode |
 | Enter / Esc | Apply or cancel the crop |
 | Ctrl+R / Ctrl+Shift+R | Rotate clockwise / counterclockwise |
