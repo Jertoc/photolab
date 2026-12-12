@@ -1227,10 +1227,7 @@ private slots:
         QVERIFY(!QFileInfo::exists(dir.filePath("desktop-wide.avif")));
     }
 
-    // Issue #14's acceptance: a grade saved and reopened gives the same preview, and the export
-    // matches it, after Exposure changes. The comparison is the documented one: every channel within 3
-    // levels and on average within 1, after scaling the export to the preview's size.
-    // Issue #15 acceptance: only the chosen fields paste onto photos of different sizes and crops, each
+    // Issue #15 acceptance: only the chosen fields paste onto two photos of different sizes and crops, each
     // keeps its own crop when Crop isn't chosen, Undo paste reverts the batch as one operation (skipping
     // a photo edited since), each photo's own undo steps over it, and the pasted edits are saved.
     void pastesChosenSettingsOntoMarkedPhotos() {
@@ -1278,7 +1275,7 @@ private slots:
             QVERIFY(selectPath(backend, paths[0]));
             QTRY_VERIFY(backend.sourceReady());
             QVERIFY(!backend.hasCopiedSettings());
-            QCOMPARE(backend.pasteSettings({paths[1]}, {"tone"}), 0);  // Nothing copied yet.
+            QCOMPARE(backend.pasteSettings({paths[1]}, {"tone"}), -1);  // Nothing copied yet.
             set(backend, Adjustments::Exposure, 70);
             set(backend, Adjustments::Shadows, 30);
             set(backend, Adjustments::ShadowHue, 210);
@@ -1371,6 +1368,9 @@ private slots:
         QCOMPARE(reopened.pastedCount(), 0);
     }
 
+    // Issue #14's acceptance: a grade saved and reopened gives the same preview, and the export
+    // matches it, after Exposure changes. The comparison is the documented one: every channel within 3
+    // levels and on average within 1, after scaling the export to the preview's size.
     void reopensAGradeThatMatchesTheExport() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());

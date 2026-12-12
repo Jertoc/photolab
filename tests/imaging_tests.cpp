@@ -913,8 +913,6 @@ private slots:
         }
     }
 
-    // Issue #14: color grading tints and lifts shadows, midtones, and highlights by the final luma,
-    // keeping brightness, with Balance and Blending moving and widening the zones.
     // Issue #15: a paste takes only the chosen fields, and a photo keeps its own framing unless
     // rotation or crop is chosen; a chosen crop keeps its place as fractions of each photo.
     void pastesOnlyTheChosenFields() {
@@ -951,7 +949,25 @@ private slots:
         QVERIFY(pasted.curves == target.curves);
         QVERIFY(pasted.sampledColors.empty());
         QCOMPARE(pasted.crop, target.crop);
-        QCOMPARE(pasted.rotation, 0);
+        // A target turned its own way keeps its rotation, and its crop when Crop isn't chosen.
+        Adjustments turnedSource = source;
+        turnedSource.rotation = 3;
+        turnedSource.crop = QRect(50, 100, 100, 200);  // The middle quarter of its turned 200×400 frame.
+        Adjustments turnedTarget = target;
+        turnedTarget.rotation = 1;
+        turnedTarget.crop = QRect(30, 40, 500, 200);  // Of its turned 900×600 frame.
+        const auto toneOnly = editfields::apply(turnedTarget, targetSize, turnedSource, sourceSize, editfields::fieldsOf({"tone"}));
+        QCOMPARE(toneOnly.rotation, 1);
+        QCOMPARE(toneOnly.crop, turnedTarget.crop);
+        // Crop chosen: the middle quarter of the target's own turned frame.
+        const auto cropOnly = editfields::apply(turnedTarget, targetSize, turnedSource, sourceSize, editfields::fieldsOf({"crop"}));
+        QCOMPARE(cropOnly.rotation, 1);
+        QCOMPARE(cropOnly.crop, QRect(225, 150, 450, 300));
+        // Rotation and Crop both chosen, onto the unturned 600×900 target: the fractions are of the frame
+        // after the new rotation, 900×600.
+        const auto both = editfields::apply(target, targetSize, turnedSource, sourceSize, editfields::fieldsOf({"rotation", "crop"}));
+        QCOMPARE(both.rotation, 3);
+        QCOMPARE(both.crop, QRect(225, 150, 450, 300));
         for (int c = 0; c < Adjustments::Count; ++c) {
             const auto key = QLatin1String(adjustmentTable[c].key);
             const bool chosen = editfields::fieldsOf({"tone", "colorGrading"}).contains(key);
@@ -988,6 +1004,8 @@ private slots:
                  QRect(20, 600 - 10 - 300, 400, 300));
     }
 
+    // Issue #14: color grading tints and lifts shadows, midtones, and highlights by the final luma,
+    // keeping brightness, with Balance and Blending moving and widening the zones.
     void gradesShadowsMidtonesAndHighlights() {
         const auto developed = [](QRgb color, const Adjustments &edits) {
             QImage one(1, 1, QImage::Format_RGB32);

@@ -93,7 +93,10 @@ ApplicationWindow {
     }
     function undoPaste() {
         const result = backend.undoPaste()
-        win.pasteMessage = [qsTr("Paste undone (%1).").arg(result.reverted),
+        // Nothing reverted or skipped: refused, as during a catalog transfer, which shows its own status.
+        if (result.reverted === 0 && result.skipped === 0)
+            return
+        win.pasteMessage = [result.reverted > 0 ? qsTr("Paste undone (%1).").arg(result.reverted) : "",
                             result.skipped > 0 ? qsTr("Kept photos edited since the paste (%1).").arg(result.skipped) : ""]
             .filter(message => message.length > 0).join(" ")
     }
@@ -489,6 +492,9 @@ ApplicationWindow {
     PasteDialog {
         id: pasteDialog
         onPasted: function(changed) {
+            // Refused (-1), as during a catalog transfer, which shows its own status.
+            if (changed < 0)
+                return
             win.pasteMessage = changed > 0 ? qsTr("Settings pasted to photos (%1).").arg(changed)
                                            : qsTr("Nothing to change: the photos already have these settings.")
         }

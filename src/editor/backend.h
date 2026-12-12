@@ -275,7 +275,8 @@ public:
     Q_INVOKABLE bool setSampledColor(int index, int field, int value);
     Q_INVOKABLE bool removeSampledColor(int index);
     // Copy and paste settings (issue #15): copy the open photo's edits; paste the fields of these
-    // group keys onto the photos at paths, or the open photo, returning how many changed; undo the
+    // group keys onto the photos at paths, or the open photo, returning how many changed (-1 when it
+    // can't paste, as during a catalog transfer); undo the
     // last paste on every photo still as it left them, returning {reverted, skipped}.
     Q_INVOKABLE bool copySettings();
     Q_INVOKABLE int pasteSettings(const QStringList &paths, const QStringList &groups);

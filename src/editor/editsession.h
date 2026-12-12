@@ -108,12 +108,14 @@ public:
 
     // Copy and paste settings (issue #15). Copy keeps the open photo's recipe for the session, across
     // catalogs. Paste applies the fields of these groups (editfields::groups) to the photos at paths,
-    // as one step in each one's history, saved; it returns how many changed. A paste remembers what it
-    // did, replacing the last, for undoPaste.
+    // as one step in each one's history, saved; it returns how many changed, or -1 when it can't paste
+    // (nothing copied, no group, or a catalog transfer). A paste that changed something remembers what
+    // it did, replacing the last, for undoPaste.
     bool copySettings();
     bool hasCopiedSettings() const { return m_copied.has_value(); }
     int pasteSettings(const QStringList &paths, const QStringList &groups);
-    // How many photos the last paste changed that undoPaste can still revert, or 0.
+    // How many photos the last paste changed, whatever happened to them since, or 0 when there's no
+    // paste to undo.
     int pastedCount() const { return int(m_lastPaste.size()); }
     // Steps every photo of the last paste back, as one operation, if its edits are still exactly what
     // the paste left; the others are skipped. Returns {reverted, skipped}.

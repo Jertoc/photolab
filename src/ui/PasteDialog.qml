@@ -11,7 +11,7 @@ AppDialog {
     property var paths: []
     property var chosen: backend.pasteGroups.map(group => group.key).filter(key => key !== "rotation" && key !== "crop")
 
-    // The paste ran: changed is how many photos it changed.
+    // The paste ran: changed is how many photos it changed, or -1 when it was refused.
     signal pasted(int changed)
 
     function openFor(targets) {
