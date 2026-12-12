@@ -1,4 +1,5 @@
 #include "catalog.h"
+#include "imaging/curves.h"
 #include "imaging/photo_io.h"
 #include "metadata/limits.h"
 
@@ -190,6 +191,19 @@ QString encodeRecipe(const Adjustments &edits, bool pngExifOrientation) {
         recipe.insert("pngExifOrientation", true);
     for (const auto &row : adjustmentTable)
         recipe.insert(QLatin1String(row.key), edits.values[row.control]);
+    // Point curves (issue #13): only the channels that aren't the identity, and no key without any,
+    // so an edit without curves stores exactly what it did before.
+    QJsonObject curves;
+    for (int c = 0; c < Adjustments::CurveCount; ++c) {
+        if (curveIsIdentity(edits.curves[c]))
+            continue;
+        QJsonArray points;
+        for (const QPoint p : edits.curves[c])
+            points.append(QJsonArray{p.x(), p.y()});
+        curves.insert(QLatin1String(curveKeys[c]), points);
+    }
+    if (!curves.isEmpty())
+        recipe.insert("curves", curves);
     if (edits.crop.isValid()) {
         recipe.insert("crop", QJsonObject{{"x", edits.crop.x()}, {"y", edits.crop.y()},
                                          {"width", edits.crop.width()}, {"height", edits.crop.height()}});
@@ -217,6 +231,29 @@ bool decodeRecipe(const QString &stored, const QSize &size, Adjustments &edits, 
         if (value < row.minimum || value > row.maximum)
             return false;
         edits.values[row.control] = value;
+    }
+    edits.curves = {};
+    if (recipe.contains("curves")) {
+        const auto curves = recipe.value("curves");
+        if (!curves.isObject())
+            return false;
+        for (int c = 0; c < Adjustments::CurveCount; ++c) {
+            const auto stored = curves.toObject().value(QLatin1String(curveKeys[c]));
+            if (stored.isUndefined())
+                continue;
+            if (!stored.isArray())
+                return false;
+            std::vector<QPoint> points;
+            for (const auto &point : stored.toArray()) {
+                const auto xy = point.toArray();
+                if (xy.size() != 2 || !xy[0].isDouble() || !xy[1].isDouble())
+                    return false;
+                points.push_back(QPoint(xy[0].toInt(-1), xy[1].toInt(-1)));
+            }
+            if (points.empty() || !curveIsValid(points))
+                return false;
+            edits.curves[c] = points;
+        }
     }
     if (!recipe.contains("crop"))
         return true;

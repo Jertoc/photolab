@@ -32,6 +32,7 @@
 #include "editor/filepicker.h"
 #include "editor/importcopy.h"
 #include "editor/offlinepreview.h"
+#include "imaging/curves.h"
 #include "imaging/develop.h"
 #include "imaging/photo_io.h"
 #include "imaging/pixels.h"
@@ -149,6 +150,107 @@ private slots:
         QVERIFY(image.save(jpeg));
         QCOMPARE(pngExifOrientation(jpeg), 1);
         QCOMPARE(pngExifOrientation(dir.filePath("absent.png")), 1);
+    }
+
+    // Issue #13, second slice: point curves pass through their points, never overshoot, and bend
+    // develop's tones channel by channel.
+    void bendsTonesThroughPointCurves() {
+        using Points = std::vector<QPoint>;
+        // Validity: 2 to 16 points from 0 to 255, x strictly increasing; empty is the identity.
+        QVERIFY(curveIsValid({}));
+        QVERIFY(curveIsValid({{0, 0}, {255, 255}}));
+        QVERIFY(!curveIsValid({{0, 0}}));
+        QVERIFY(!curveIsValid({{0, 0}, {0, 10}}));
+        QVERIFY(!curveIsValid({{10, 0}, {5, 10}}));
+        QVERIFY(!curveIsValid({{0, -1}, {255, 255}}));
+        QVERIFY(!curveIsValid({{0, 0}, {256, 255}}));
+        Points many;
+        for (int i = 0; i < 17; ++i)
+            many.push_back({i * 15, i * 15});
+        QVERIFY(!curveIsValid(many));
+        many.pop_back();
+        QVERIFY(curveIsValid(many));
+        QVERIFY(curveIsIdentity({}) && curveIsIdentity({{0, 0}, {100, 100}, {255, 255}}) && curveIsIdentity({{0, 0}, {255, 255}}));
+        QVERIFY(!curveIsIdentity(many));  // On the diagonal, but white moved down to 225.
+        QVERIFY(!curveIsIdentity({{0, 10}, {255, 255}}));
+        // Text form.
+        QVERIFY(parseCurve("0:0, 64:50,255:255") == std::optional<Points>(Points{{0, 0}, {64, 50}, {255, 255}}));
+        QCOMPARE(formatCurve({{0, 0}, {64, 50}, {255, 255}}), QString("0:0,64:50,255:255"));
+        for (const char *bad : {"", "0:0", "0:0,a:5", "0:0,300:5", "5:0,4:9", "0:0;255:255", "0:0:1,255:255"})
+            QVERIFY2(!parseCurve(bad), bad);
+
+        // Through every point, flat outside the ends, identity exact.
+        const Points s{{30, 10}, {64, 40}, {128, 128}, {192, 220}, {230, 250}};
+        for (const QPoint p : s)
+            QVERIFY(qAbs(evaluateCurve(s, p.x() / 255.0) - p.y() / 255.0) < 1e-12);
+        QCOMPARE(evaluateCurve(s, 0.0), 10 / 255.0);
+        QCOMPARE(evaluateCurve(s, 1.0), 250 / 255.0);
+        for (int i = 0; i <= 1000; ++i)
+            QCOMPARE(evaluateCurve({}, i / 1000.0), i / 1000.0);
+        // Monotone between monotone points, and never past either neighbour: a steep step and a plateau.
+        for (const Points &curve : {s, Points{{0, 0}, {100, 10}, {110, 240}, {255, 255}},
+                                    Points{{0, 0}, {60, 128}, {200, 128}, {255, 255}}}) {
+            double previous = -1;
+            for (int i = 0; i <= 2550; ++i) {
+                const double x = i / 2550.0, y = evaluateCurve(curve, x);
+                QVERIFY2(y >= previous - 1e-12, qPrintable(formatCurve(curve) + " at " + QString::number(x)));
+                previous = y;
+                for (std::size_t k = 0; k + 1 < curve.size(); ++k)
+                    if (x * 255 >= curve[k].x() && x * 255 <= curve[k + 1].x())
+                        QVERIFY(y * 255 >= curve[k].y() - 1e-9 && y * 255 <= curve[k + 1].y() + 1e-9);
+            }
+        }
+        // A falling curve inverts.
+        QVERIFY(qAbs(evaluateCurve({{0, 255}, {255, 0}}, 0.25) - 0.75) < 1e-12);
+
+        // Develop: an RGB curve moves gray steps to the curve's values.
+        QImage steps(9, 1, QImage::Format_RGB32);
+        for (int i = 0; i < 9; ++i)
+            steps.setPixel(i, 0, qRgb(std::min(255, i * 32), std::min(255, i * 32), std::min(255, i * 32)));
+        Adjustments lifted;
+        lifted.curves[Adjustments::RgbCurve] = {{0, 0}, {128, 192}, {255, 255}};
+        const QImage curved = developPhoto(steps, lifted);
+        for (int i = 0; i < 9; ++i) {
+            const int input = std::min(255, i * 32);
+            const int expected = qRound(evaluateCurve(lifted.curves[0], input / 255.0) * 255);
+            const QRgb p = curved.pixel(i, 0);
+            QVERIFY2(qAbs(qRed(p) - expected) <= 1 && qRed(p) == qGreen(p) && qGreen(p) == qBlue(p),
+                     qPrintable(QString("%1 -> %2, expected %3").arg(input).arg(qRed(p)).arg(expected)));
+        }
+        QCOMPARE(qRed(curved.pixel(4, 0)), 192);
+        // A Red curve changes only red, after the RGB curve.
+        Adjustments red = lifted;
+        red.curves[Adjustments::RedCurve] = {{0, 0}, {192, 96}, {255, 255}};
+        const QImage reddened = developPhoto(steps, red);
+        for (int i = 0; i < 9; ++i) {
+            QCOMPARE(qGreen(reddened.pixel(i, 0)), qGreen(curved.pixel(i, 0)));
+            QCOMPARE(qBlue(reddened.pixel(i, 0)), qBlue(curved.pixel(i, 0)));
+        }
+        QCOMPARE(qRed(reddened.pixel(4, 0)), 96);
+        // At 16 bits the same curve agrees within a level.
+        const QImage deep = developPhoto(steps.convertToFormat(QImage::Format_RGBX64), red, true)
+                                .convertToFormat(QImage::Format_RGB32);
+        for (int i = 0; i < 9; ++i)
+            QVERIFY(qAbs(qRed(deep.pixel(i, 0)) - qRed(reddened.pixel(i, 0))) <= 1);
+        // Monotone curves keep develop monotonic at the extremes.
+        QImage ramp(256, 1, QImage::Format_RGB32);
+        for (int x = 0; x < 256; ++x)
+            ramp.setPixel(x, 0, qRgb(x, x, x));
+        for (const int exposure : {-300, 300})
+            for (const int contrast : {-100, 100})
+                for (const int ends : {-100, 100}) {
+                    Adjustments edits = red;
+                    edits.curves[Adjustments::BlueCurve] = s;
+                    edits.values[Adjustments::Exposure] = exposure;
+                    edits.values[Adjustments::Contrast] = contrast;
+                    edits.values[Adjustments::Whites] = ends;
+                    edits.values[Adjustments::Blacks] = -ends;
+                    const QImage out = developPhoto(ramp, edits);
+                    for (int x = 1; x < 256; ++x) {
+                        const QRgb a = out.pixel(x - 1, 0), b = out.pixel(x, 0);
+                        QVERIFY(qRed(b) >= qRed(a) && qGreen(b) >= qGreen(a) && qBlue(b) >= qBlue(a));
+                    }
+                }
     }
 
     // Issue #13: white balance from a neutral target, and the black and white points on a stepped one.

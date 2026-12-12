@@ -3,7 +3,9 @@ photolab open [PHOTO...]
 photolab check INPUT [--include-location] [--json]
 photolab export INPUT OUTPUT [--exposure EV] [--contrast N] [--highlights N]
     [--shadows N] [--whites N] [--blacks N] [--saturation N] [--warmth N]
-    [--temperature N] [--tint N] [--rotate DEGREES] [--crop X,Y,WIDTH,HEIGHT]
+    [--temperature N] [--tint N] [--curve-rgb X:Y,X:Y,...]
+    [--curve-red X:Y,X:Y,...] [--curve-green X:Y,X:Y,...]
+    [--curve-blue X:Y,X:Y,...] [--rotate DEGREES] [--crop X,Y,WIDTH,HEIGHT]
     [--texture N] [--clarity N] [--dehaze N] [--vignette N] [--grain N]
     [--glow N] [--preset NAME] [--name-template TEMPLATE]
     [--format jpg|png|tif|avif|jxl] [--quality 1-100]
@@ -30,6 +32,9 @@ refuses an existing OUTPUT unless --overwrite is given, and never replaces
 INPUT.
 Exposure is -3 to 3 EV, other adjustments are -100 to 100 (grain and glow are 0
 to 100).
+--curve-rgb, then --curve-red, --curve-green, and --curve-blue, bend the tones
+through 2 to 16 X:Y points from 0 to 255, X increasing; outside the first and
+last X the curve is flat.
 Rotation is 0, 90, 180, or 270 degrees.
 Crop uses zero-based pixel coordinates after rotation.
 Check reports the photo's capture metadata; it includes the GPS location only

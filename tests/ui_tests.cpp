@@ -1100,6 +1100,67 @@ private slots:
         backend.adjust(Adjustments::Exposure, 10);
         backend.finishAdjustment();
         QTRY_VERIFY(!window->property("neutralTooDark").toBool());
+
+        // Point curves (issue #13): click adds a point, dragging moves it as one step, double-click
+        // removes it; the keyboard chooses and moves points; the channel buttons switch curves.
+        window->resize(1160, 1800);
+        QTRY_COMPARE(window->contentItem()->height(), 1800.0);
+        auto *area = item(window->contentItem(), "curveArea");
+        QVERIFY(area);
+        QTRY_VERIFY(area->isVisible() && area->isEnabled() && area->height() > 100);
+        const auto at = [&](double x, double y) {
+            return area->mapToScene(QPointF(x / 255 * area->width(), (255 - y) / 255 * area->height())).toPoint();
+        };
+        const auto rgb = [&] { return backend.curves()[0].toList(); };
+        while (backend.canUndo())
+            backend.undo();
+        QVERIFY(rgb().isEmpty());
+        QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, at(128, 128));
+        QTest::mouseMove(window, at(128, 160));
+        QTest::mouseMove(window, at(128, 190));
+        QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, at(128, 190));
+        QTRY_COMPARE(rgb().size(), 3);
+        QVERIFY(qAbs(rgb()[1].toList()[1].toInt() - 190) <= 2);
+        backend.undo();
+        QVERIFY(rgb().isEmpty());  // Adding and dragging the point was one step.
+        backend.redo();
+        // The keyboard: the middle point is selected; Up moves it, Shift+Left by 10, ] picks the next.
+        QVERIFY(area->hasActiveFocus());
+        const int y = rgb()[1].toList()[1].toInt(), x = rgb()[1].toList()[0].toInt();
+        QTest::keyClick(window, Qt::Key_Up);
+        QTRY_COMPARE(rgb()[1].toList()[1].toInt(), y + 1);
+        QTest::keyClick(window, Qt::Key_Left, Qt::ShiftModifier);
+        QTRY_COMPARE(rgb()[1].toList()[0].toInt(), x - 10);
+        QTest::keyClick(window, Qt::Key_BracketRight);
+        QTest::keyClick(window, Qt::Key_Down);
+        QTRY_COMPARE(rgb()[2].toList(), (QVariantList{255, 254}));
+        // Delete removes the selected point; the ends stay at least two.
+        QTest::keyClick(window, Qt::Key_BracketLeft);
+        QTest::keyClick(window, Qt::Key_Delete);
+        QTRY_COMPARE(rgb().size(), 2);
+        QTest::keyClick(window, Qt::Key_Delete);
+        QCOMPARE(rgb().size(), 2);
+        // Double-click removes a point.
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, at(64, 64));
+        QTRY_COMPARE(rgb().size(), 3);
+        QTest::mouseDClick(window, Qt::LeftButton, Qt::NoModifier, at(64, 64));
+        QTRY_COMPARE(rgb().size(), 2);
+        // Another channel edits its own curve.
+        auto *blue = item(window->contentItem(), "curveChannel3");
+        QVERIFY(blue);
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier,
+                          blue->mapToScene(QPointF(blue->width() / 2, blue->height() / 2)).toPoint());
+        QTRY_VERIFY(blue->property("checked").toBool());
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, at(128, 100));
+        QTRY_COMPARE(backend.curves()[3].toList().size(), 3);
+        QCOMPARE(rgb().size(), 2);
+        // Reset curve straightens the shown channel only.
+        auto *resetCurve = item(window->contentItem(), "resetCurve");
+        QVERIFY(resetCurve && resetCurve->isEnabled());
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier,
+                          resetCurve->mapToScene(QPointF(resetCurve->width() / 2, resetCurve->height() / 2)).toPoint());
+        QTRY_VERIFY(backend.curves()[3].toList().isEmpty());
+        QCOMPARE(rgb().size(), 2);
         QCoreApplication::removeTranslator(&translator);
     }
 
