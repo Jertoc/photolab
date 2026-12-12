@@ -1386,8 +1386,12 @@ private slots:
             backend.undo();
             QCOMPARE(backend.values()[Adjustments::Exposure].toInt(), 0);
             QVERIFY(!backend.canUndo());
-            QVERIFY(backend.setCurve(0, {}));
+            // Reset clears points left on a straight curve, in place: nothing to undo.
+            QVERIFY(backend.setCurve(0, {point(0, 0), point(64, 64), point(255, 255)}));
             backend.finishAdjustment();
+            backend.reset();
+            QVERIFY(curve(backend, 0).isEmpty());
+            QVERIFY(!backend.canUndo() && !backend.dirty());
             // The map form QML may send works too.
             QVERIFY(backend.setCurve(0, {QVariantMap{{"x", 0}, {"y", 0}}, QVariantMap{{"x", 255}, {"y", 250}}}));
             backend.finishAdjustment();

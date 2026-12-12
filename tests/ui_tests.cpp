@@ -1223,6 +1223,24 @@ private slots:
         send(QEvent::MouseButtonRelease, at(70, 95), Qt::NoButton);
         QTRY_COMPARE(backend.curves()[3].toList(),
                      (QVariantList{QVariantList{0, 0}, QVariantList{192, 230}, QVariantList{255, 255}}));
+        // Another photo whose curve shows the same points: the selection doesn't carry over, so a key
+        // doesn't move the new photo's point.
+        QVERIFY(backend.setCurve(3, {}));
+        backend.finishAdjustment();
+        QImage second(32, 20, QImage::Format_RGB32);
+        second.fill(Qt::darkGray);
+        QVERIFY(second.save(dir.filePath("second.png")));
+        backend.importPhotos({QUrl::fromLocalFile(dir.filePath("second.png"))});
+        QTRY_VERIFY(!backend.busy() && backend.photos().size() == 2);
+        backend.select(0);
+        QTRY_VERIFY(backend.sourceReady());
+        area->forceActiveFocus();
+        QTest::keyClick(window, Qt::Key_BracketRight);
+        backend.select(1);
+        QTRY_VERIFY(backend.sourceReady() && backend.selected() == 1);
+        QTest::keyClick(window, Qt::Key_Up);
+        QVERIFY(backend.curves()[3].toList().isEmpty());
+        QVERIFY(!backend.canUndo());
         // A curve edit, like a slider, replaces the too-dark message.
         window->setProperty("neutralTooDark", true);
         QVERIFY(backend.setCurve(0, {QVariant(QVariantList{0, 10}), QVariant(QVariantList{255, 255})}));

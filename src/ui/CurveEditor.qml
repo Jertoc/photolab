@@ -16,8 +16,11 @@ ColumnLayout {
     // While this editor stores a curve; any other change of the points (undo, another photo, reset)
     // ends a drag and clears the selection, so a key or move never edits a point it didn't choose.
     property bool storing: false
-    // The points last shown, to tell a real change from a refresh that rebuilt the same list.
+    // The photo and points last shown, to tell a real change from a refresh that rebuilt the same
+    // list: another photo with the same points is still a change.
     property string shownPoints: ""
+    function shownKey() { return JSON.stringify([backend.selected, editor.channel, editor.points]) }
+    Component.onCompleted: shownPoints = shownKey()
     // Points being shown: the stored ones, or the identity's two ends.
     readonly property var points: {
         const stored = backend.curves[channel]
@@ -86,7 +89,7 @@ ColumnLayout {
 
     onChannelChanged: { selected = -1; graph.requestPaint() }
     onPointsChanged: {
-        const now = JSON.stringify(points)
+        const now = shownKey()
         if (now === shownPoints)
             return
         shownPoints = now
