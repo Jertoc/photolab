@@ -59,6 +59,17 @@ QByteArray editsXmp(const Adjustments &edits) {
             attributes += QString("\n   photolab:curve%1=\"%2\"")
                               .arg(QString(QLatin1String(curveKeys[c])).left(1).toUpper() + QLatin1String(curveKeys[c]).mid(1))
                               .arg(formatCurve(edits.curves[c]));
+    // Sampled colors (issue #14), as the command line takes them, separated by semicolons.
+    if (!edits.sampledColors.empty()) {
+        QStringList colors;
+        for (const auto &color : edits.sampledColors) {
+            QStringList fields;
+            for (const int field : color.fields())
+                fields << QString::number(field);
+            colors << fields.join(',');
+        }
+        attributes += QString("\n   photolab:sampledColors=\"%1\"").arg(colors.join(';'));
+    }
     attributes += QString("\n   photolab:rotation=\"%1\"").arg(edits.rotation * 90);
     if (!edits.crop.isEmpty())
         attributes += QString("\n   photolab:crop=\"%1,%2,%3,%4\"")

@@ -319,6 +319,54 @@ private slots:
         QCOMPARE(loadCatalog(catalog).error, QString("The catalog contains an invalid photo record."));
     }
 
+    // Issue #14: sampled colors are stored only when there are some, read back exactly, and refused
+    // when malformed; Black and white is a control like the others.
+    void storesSampledColors() {
+        QTemporaryDir dir;
+        const auto catalog = dir.filePath("catalog.sqlite3");
+        CatalogPhoto sampled{"sampled", dir.filePath("sampled.png"), QSize(24, 40), {}, dir.path()};
+        sampled.edits.sampledColors = {{29, 79, 84, 10, 0, -100, 0}, {355, 70, 80, 60, 100, 0, -40}};
+        sampled.edits.values[Adjustments::Monochrome] = 1;
+        sampled.edits.values[Adjustments::BlueGray] = -70;
+        const CatalogPhoto plain{"plain", dir.filePath("plain.png"), QSize(40, 24), {}, dir.path()};
+        QVERIFY(loadCatalog(catalog).error.isEmpty());
+        QVERIFY(saveCatalog(catalog, {sampled, plain}, "sampled").isEmpty());
+        {
+            const auto loaded = loadCatalog(catalog);
+            QVERIFY2(loaded.error.isEmpty(), qPrintable(loaded.error));
+            QVERIFY(loaded.photos[0].edits == sampled.edits);
+            QVERIFY(loaded.photos[1].edits.sampledColors.empty());
+        }
+        const QString recipe = sqlValue(catalog, "SELECT recipe FROM photos WHERE id = 'sampled'").toString();
+        QVERIFY2(recipe.contains("\"sampledColors\":[{\"hue\":29,\"hueShift\":0,\"luminanceShift\":0,\"saturation\":79,"
+                                 "\"saturationShift\":-100,\"value\":84,\"width\":10}"),
+                 qPrintable(recipe));
+        QVERIFY(recipe.contains("\"monochrome\":1") && recipe.contains("\"blueGray\":-70"));
+        QVERIFY(!sqlValue(catalog, "SELECT recipe FROM photos WHERE id = 'plain'").toString().contains("sampledColors"));
+        const QString good = "{\"hue\":29,\"saturation\":79,\"value\":84,\"width\":10,\"hueShift\":0,"
+                             "\"saturationShift\":0,\"luminanceShift\":0}";
+        for (const QString &bad : {QString("{}"), QString("[[]]"), QString("[%1,%1,%1,%1,%1]").arg(good),
+                                   QString("[%1]").arg(QString(good).replace("\"hue\":29", "\"hue\":360")),
+                                   QString("[%1]").arg(QString(good).replace("\"width\":10", "\"width\":4")),
+                                   QString("[%1]").arg(QString(good).replace("\"value\":84", "\"value\":84.5")),
+                                   QString("[%1]").arg(QString(good).replace("\"value\":84", "\"value\":\"84\"")),
+                                   QString("[%1]").arg(QString(good).replace(",\"luminanceShift\":0", "")),
+                                   QString("[%1]").arg(QString(good).replace("\"hueShift\":0", "\"hueShift\":101"))}) {
+            QVERIFY(runSql(catalog, {QString("UPDATE photos SET recipe = '{\"rotation\":0,\"sampledColors\":%1}' "
+                                             "WHERE id = 'plain'").arg(bad)}).isEmpty());
+            QVERIFY2(loadCatalog(catalog).error == QString("The catalog contains an invalid photo record."), qPrintable(bad));
+        }
+        QVERIFY(runSql(catalog, {QString("UPDATE photos SET recipe = '{\"rotation\":0,\"sampledColors\":[%1]}' "
+                                         "WHERE id = 'plain'").arg(good)}).isEmpty());
+        {
+            const auto loaded = loadCatalog(catalog);
+            QVERIFY2(loaded.error.isEmpty(), qPrintable(loaded.error));
+            QCOMPARE(int(loaded.photos[1].edits.sampledColors.size()), 1);
+        }
+        QVERIFY(runSql(catalog, {"UPDATE photos SET recipe = '{\"rotation\":0,\"monochrome\":2}' WHERE id = 'plain'"}).isEmpty());
+        QCOMPARE(loadCatalog(catalog).error, QString("The catalog contains an invalid photo record."));
+    }
+
     void importsPngsUprightAndKeepsCatalogedOnesAsEdited() {
         QTemporaryDir dir;
         const auto catalog = dir.filePath("catalog.sqlite3");

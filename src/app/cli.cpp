@@ -41,6 +41,7 @@ QString exportUsage() {
         options << QString("[%1 X:Y,X:Y,...]").arg(QLatin1String(flag));
     options << "[--auto-tone]";
     add(AdjustmentGroup::Color);
+    options << "[--sampled-color H,S,V,WIDTH,HUE,SATURATION,LUMINANCE]";
     options << "[--rotate DEGREES]" << "[--crop X,Y,WIDTH,HEIGHT]";
     add(AdjustmentGroup::Effects);
     options << "[--preset NAME]" << "[--name-template TEMPLATE]" << "[--format jpg|png|tif|avif|jxl]"
@@ -82,7 +83,7 @@ applied, the metadata flags apply as for other formats, and it takes no
 refuses an existing OUTPUT unless --overwrite is given, and never replaces
 INPUT.
 Exposure is -3 to 3 EV, other adjustments are -100 to 100 (grain and glow are 0
-to 100).
+to 100, and --monochrome is 0 or 1).
 --auto-tone sets exposure, highlights, shadows, whites, and blacks for a fuller
 range, as the desktop's Auto tone does; those flags given keep their values and
 the rest is found around them.
@@ -94,6 +95,12 @@ The color mixer's --red-hue through --magenta-luminance change one color range:
 red, orange, yellow, green, aqua, blue, purple, or magenta, blending into the
 neighboring ranges. Hue turns the range's colors up to 30 degrees, saturation
 -100 makes them gray, and luminance darkens or lightens them by up to half.
+--sampled-color, up to 4 times, changes a narrow range around one color: its
+HSV hue (0 to 359), saturation and value (0 to 100), the hue distance where the
+range fades out (5 to 60), and the hue, saturation, and luminance shifts as
+above. Colors far from its saturation or value are left alone.
+--monochrome 1 makes the photo black and white; --red-gray through
+--magenta-gray make each range's colors lighter or darker in it.
 Rotation is 0, 90, 180, or 270 degrees.
 Crop uses zero-based pixel coordinates after rotation.
 Check reports the photo's capture metadata; it includes the GPS location only
@@ -350,6 +357,23 @@ int runCommand(QStringList args) {
             }
             if (option == "--preset") {
                 presetName = argument;
+                continue;
+            }
+            // Sampled colors (issue #14): up to 4, each H,S,V,WIDTH,HUE,SATURATION,LUMINANCE.
+            if (option == "--sampled-color") {
+                const auto parts = argument.split(',');
+                std::array<int, Adjustments::SampledColor::FieldCount> fields{};
+                bool valid = parts.size() == qsizetype(fields.size()) &&
+                             edits.sampledColors.size() < std::size_t(Adjustments::MaxSampledColors);
+                for (qsizetype i = 0; valid && i < parts.size(); ++i)
+                    fields[i] = parts[i].trimmed().toInt(&valid);
+                const auto color = Adjustments::SampledColor::fromFields(fields);
+                if (!valid || !color.valid())
+                    return fail("--sampled-color needs H,S,V,WIDTH,HUE,SATURATION,LUMINANCE: a hue of 0 to 359, "
+                                "saturation and value of 0 to 100, a width of 5 to 60, and shifts of -100 to 100; "
+                                "at most 4 of them.",
+                                json);
+                edits.sampledColors.push_back(color);
                 continue;
             }
             // Point curves (issue #13): 2 to 16 points from 0 to 255, x increasing.

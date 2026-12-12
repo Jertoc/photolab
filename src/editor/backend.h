@@ -37,7 +37,11 @@ class Backend : public QObject {
     Q_PROPERTY(int revision READ revision NOTIFY changed)
     Q_PROPERTY(QVariantList values READ values NOTIFY changed)
     Q_PROPERTY(QVariantList curves READ curves NOTIFY changed)
+    Q_PROPERTY(QVariantList sampledColors READ sampledColors NOTIFY changed)
     Q_PROPERTY(int firstColorControl READ firstColorControl CONSTANT)
+    Q_PROPERTY(int mixerRanges READ mixerRanges CONSTANT)
+    Q_PROPERTY(int monochromeControl READ monochromeControl CONSTANT)
+    Q_PROPERTY(int maxSampledColors READ maxSampledColors CONSTANT)
     Q_PROPERTY(int firstEffectControl READ firstEffectControl CONSTANT)
     Q_PROPERTY(QStringList controlLabels READ controlLabels CONSTANT)
     Q_PROPERTY(QVariantList histogram READ histogram NOTIFY changed)
@@ -91,7 +95,11 @@ public:
     QVariantList photos() const;
     QVariantList values() const { return m_edit.values(); }
     QVariantList curves() const { return m_edit.curves(); }
+    QVariantList sampledColors() const { return m_edit.sampledColors(); }
     int firstColorControl() const { return ::firstColorControl(); }
+    int mixerRanges() const { return Adjustments::MixerRanges; }
+    int monochromeControl() const { return Adjustments::Monochrome; }
+    int maxSampledColors() const { return Adjustments::MaxSampledColors; }
     int firstEffectControl() const { return ::firstEffectControl(); }
     // English source text, one per control in enum order; QML translates it.
     QStringList controlLabels() const { return EditSession::controlLabels(); }
@@ -249,6 +257,12 @@ public:
     // neutral, as one undo step: 0 when set, 1 when the point is too dark to judge, 2 when no photo
     // can be edited now. Anything but 0 changes nothing.
     Q_INVOKABLE int sampleWhiteBalance(double x, double y);
+    // Sampled colors (issue #14): adds one around the color at (x, y) of the shown photo, returning
+    // 0 when added, 1 when too gray, 2 when there are already 4, and 3 when no photo can be edited.
+    Q_INVOKABLE int sampleColor(double x, double y);
+    // Width (field 3) or Hue, Saturation, Luminance shift (4, 5, 6): a gesture until finishAdjustment.
+    Q_INVOKABLE bool setSampledColor(int index, int field, int value);
+    Q_INVOKABLE bool removeSampledColor(int index);
     // Auto tone (issue #13): Exposure, Highlights, Shadows, Whites, and Blacks for a balanced range,
     // as one undo step. False, changing nothing, when no photo can be edited or none of it is opaque.
     Q_INVOKABLE bool autoTone();
