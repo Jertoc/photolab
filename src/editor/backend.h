@@ -235,8 +235,11 @@ public:
     Q_INVOKABLE void createCatalogBackup(const QUrl &url);
     Q_INVOKABLE void restoreCatalogBackup(const QUrl &url);
 
-    Q_INVOKABLE void importPhotos(const QList<QUrl> &urls);
-    Q_INVOKABLE void importCopies(const QList<QUrl> &urls, const QString &destination, const QString &prefix = {});
+    // With presetName, each new photo gets that edit preset (issue #15); false, importing nothing, when
+    // there's no such preset.
+    Q_INVOKABLE bool importPhotos(const QList<QUrl> &urls, const QString &presetName = {});
+    Q_INVOKABLE bool importCopies(const QList<QUrl> &urls, const QString &destination, const QString &prefix = {},
+                                  const QString &presetName = {});
     Q_INVOKABLE void chooseImportFolder();
     Q_INVOKABLE void scanImportFolder(const QUrl &url);
     Q_INVOKABLE void chooseImportDestination();
@@ -394,6 +397,8 @@ private:
     std::optional<QList<ExportPreset>> m_exportPresets;
     bool m_exportPresetsReadable = true;
     void readEditPresets();
+    // The preset named name for an import: an empty optional for no name, nullopt when it's missing.
+    std::optional<std::optional<EditPreset>> importPreset(const QString &name);
     QString writeEditPresets(const std::function<QString(QList<EditPreset> &)> &change);
     void exportEditPresetTo(const QUrl &url);
     void importEditPresetFrom(const QUrl &url);

@@ -2595,6 +2595,116 @@ private slots:
         QTRY_VERIFY(!backend.catalogSaving());
     }
 
+    // Issue #15: an import can apply an edit preset to each new photo, as its first undo step, saved;
+    // photos already in the library are untouched, and a preset that's gone refuses the import.
+    void appliesAnEditPresetOnImport() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QByteArray previous = qgetenv("XDG_CONFIG_HOME");
+        const bool hadPrevious = qEnvironmentVariableIsSet("XDG_CONFIG_HOME");
+        const auto restore = qScopeGuard([&] {
+            hadPrevious ? qputenv("XDG_CONFIG_HOME", previous) : qunsetenv("XDG_CONFIG_HOME");
+        });
+        qputenv("XDG_CONFIG_HOME", dir.filePath("config").toUtf8());
+        Adjustments look;
+        look.values[Adjustments::Exposure] = 55;
+        look.values[Adjustments::Grain] = 40;  // Not in the preset's groups.
+        look.crop = QRect(100, 50, 200, 100);  // The middle quarter of a 400×200 photo.
+        const auto preset = makeEditPreset("Bright", {"tone", "crop"}, QSize(400, 200), look);
+        QVERIFY(preset);
+        QVERIFY(saveEditPresets(editPresetsPath(), {*preset}).isEmpty());
+
+        const auto photo = [&](const QString &folder, const QString &name, QSize size, QColor color) {
+            QDir().mkpath(dir.filePath(folder));
+            QImage image(size, QImage::Format_RGB32);
+            image.fill(color);
+            const QString path = dir.filePath(folder + "/" + name);
+            return image.save(path) ? path : QString();
+        };
+        const QString existing = photo("in", "existing.png", QSize(300, 300), Qt::gray);
+        const QString first = photo("in", "first.png", QSize(800, 600), Qt::red);
+        const QString second = photo("in", "second.png", QSize(600, 900), Qt::blue);
+        const QString copied = photo("in", "copied.png", QSize(500, 500), Qt::green);
+        QVERIFY(!existing.isEmpty() && !first.isEmpty() && !second.isEmpty() && !copied.isEmpty());
+        QVERIFY(QDir().mkpath(dir.filePath("copies")));
+        const QString catalog = dir.filePath("catalog.sqlite3");
+        const auto selectPath = [](Backend &backend, const QString &path) {
+            const int row = backend.photoModel()->rowForPath(path);
+            if (row >= 0)
+                backend.select(row);
+            return row >= 0;
+        };
+        const auto checkPresetApplied = [&](Backend &backend, const QString &path) {
+            if (!selectPath(backend, path))
+                return QString("not in the library: ") + path;
+            if (!QTest::qWaitFor([&] { return backend.sourceReady(); }))
+                return QString("not ready");
+            const QRectF crop = backend.cropRect();
+            if (backend.values().at(Adjustments::Exposure).toInt() != 55 || backend.values().at(Adjustments::Grain).toInt() != 0 ||
+                qAbs(crop.x() - 0.25) > 0.01 || qAbs(crop.y() - 0.25) > 0.01 || qAbs(crop.width() - 0.5) > 0.01 ||
+                qAbs(crop.height() - 0.5) > 0.01)
+                return QString("preset not applied to ") + path;
+            return QString();
+        };
+        QString copyPath;
+        {
+            Backend backend;
+            backend.openCatalog(catalog, {QUrl::fromLocalFile(existing)});
+            QTRY_VERIFY(backend.sourceReady() && !backend.busy());
+            backend.adjust(Adjustments::Exposure, -20);
+            backend.finishAdjustment();
+            // A preset that isn't there refuses the import.
+            QVERIFY(!backend.importPhotos({QUrl::fromLocalFile(first)}, "Missing"));
+            QTest::qWait(50);
+            QCOMPARE(backend.photoModel()->rowCount(), 1);
+            // Referenced in place, with the preset; the photo already there, imported again, is skipped.
+            QVERIFY(backend.importPhotos({QUrl::fromLocalFile(first), QUrl::fromLocalFile(second),
+                                          QUrl::fromLocalFile(existing)}, "bright"));
+            QTRY_VERIFY(!backend.busy() && backend.photoModel()->rowCount() == 3);
+            for (const QString &path : {first, second}) {
+                const QString problem = checkPresetApplied(backend, path);
+                QVERIFY2(problem.isEmpty(), qPrintable(problem));
+                // One undo step back to unedited.
+                QVERIFY(backend.canUndo());
+                backend.undo();
+                QCOMPARE(backend.values().at(Adjustments::Exposure).toInt(), 0);
+                QCOMPARE(backend.cropRect(), QRectF(0, 0, 1, 1));
+                QVERIFY(!backend.canUndo());
+                backend.redo();
+                QCOMPARE(backend.values().at(Adjustments::Exposure).toInt(), 55);
+            }
+            QVERIFY(selectPath(backend, existing));
+            QTRY_VERIFY(backend.sourceReady());
+            QCOMPARE(backend.values().at(Adjustments::Exposure).toInt(), -20);
+            QCOMPARE(backend.cropRect(), QRectF(0, 0, 1, 1));
+            // Copied, with the preset.
+            QVERIFY(backend.importCopies({QUrl::fromLocalFile(copied)}, dir.filePath("copies"), "", "Bright"));
+            QTRY_VERIFY(!backend.busy() && backend.photoModel()->rowCount() == 4);
+            const auto copies = QDir(dir.filePath("copies")).entryList(QDir::Files);
+            QCOMPARE(copies.size(), 1);
+            copyPath = QDir(dir.filePath("copies")).filePath(copies.first());
+            const QString problem = checkPresetApplied(backend, copyPath);
+            QVERIFY2(problem.isEmpty(), qPrintable(problem));
+            // Without a preset, an import is as it was.
+            const QString plain = photo("in", "plain.png", QSize(200, 200), Qt::yellow);
+            QVERIFY(backend.importPhotos({QUrl::fromLocalFile(plain)}));
+            QTRY_VERIFY(!backend.busy() && backend.photoModel()->rowCount() == 5);
+            QVERIFY(selectPath(backend, plain));
+            QTRY_VERIFY(backend.sourceReady());
+            QCOMPARE(backend.values().at(Adjustments::Exposure).toInt(), 0);
+            QVERIFY(!backend.canUndo());
+            QTRY_VERIFY(!backend.catalogSaving());
+        }
+        // Saved with the photos.
+        Backend reopened;
+        reopened.openCatalog(catalog, {});
+        QTRY_VERIFY(!reopened.busy() && reopened.photoModel()->rowCount() == 5);
+        for (const QString &path : {first, second, copyPath}) {
+            const QString problem = checkPresetApplied(reopened, path);
+            QVERIFY2(problem.isEmpty(), qPrintable(problem));
+        }
+    }
+
     void exportPresetsAreStoredPerUserAndProtectTheFile() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
