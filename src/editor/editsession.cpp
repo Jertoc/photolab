@@ -560,8 +560,22 @@ bool EditSession::copySettings() {
     return true;
 }
 
+std::optional<std::pair<Adjustments, QSize>> EditSession::currentSettings() const {
+    if (m_library.selected() < 0)
+        return std::nullopt;
+    const auto &photo = m_library.selectedPhoto();
+    return std::pair{photo.edits(), photo.size};
+}
+
 int EditSession::pasteSettings(const QStringList &paths, const QStringList &groups) {
-    if (!m_copied || m_catalog.transfer())
+    if (!m_copied)
+        return -1;
+    return applySettings(paths, m_copied->first, m_copied->second, groups);
+}
+
+int EditSession::applySettings(const QStringList &paths, const Adjustments &source, QSize sourceSize,
+                               const QStringList &groups) {
+    if (m_catalog.transfer())
         return -1;
     const auto fields = editfields::fieldsOf(groups);
     if (fields.isEmpty())
@@ -576,7 +590,7 @@ int EditSession::pasteSettings(const QStringList &paths, const QStringList &grou
         auto &photo = m_library.photo(row);
         if (std::any_of(pasted.cbegin(), pasted.cend(), [&](const Pasted &p) { return p.id == photo.id; }))
             continue;
-        const auto edits = editfields::apply(photo.edits(), photo.size, m_copied->first, m_copied->second, fields);
+        const auto edits = editfields::apply(photo.edits(), photo.size, source, sourceSize, fields);
         if (edits == photo.edits())
             continue;
         photo.history.resize(photo.step + 1);

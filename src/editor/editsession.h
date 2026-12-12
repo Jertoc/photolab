@@ -114,6 +114,11 @@ public:
     bool copySettings();
     bool hasCopiedSettings() const { return m_copied.has_value(); }
     int pasteSettings(const QStringList &paths, const QStringList &groups);
+    // The same for any source edits, from a photo of sourceSize: an edit preset (issue #15). It is the
+    // last paste for undoPaste too.
+    int applySettings(const QStringList &paths, const Adjustments &source, QSize sourceSize, const QStringList &groups);
+    // The open photo's edits and full size, for saving a preset; nullopt without one.
+    std::optional<std::pair<Adjustments, QSize>> currentSettings() const;
     // How many photos the last paste changed, whatever happened to them since, or 0 when there's no
     // paste to undo.
     int pastedCount() const { return int(m_lastPaste.size()); }

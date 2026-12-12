@@ -355,6 +355,21 @@ Issue #15's first slice ([plan](https://github.com/Jertoc/photolab/issues/15#iss
   - **Catalog:** the fields are a full recipe's keys, each in one group.
   - **UI:** copy by keyboard, the panel's paste, the dialog's starting choice and a kept unchecked group, paste onto marked photos, and Undo paste (`bin/test-ui paste`).
 
+## Edit presets
+
+Issue #15's second slice ([plan](https://github.com/Jertoc/photolab/issues/15#issuecomment-7654030558)) names a photo's chosen groups of settings and applies them the way Paste does. There is no catalog schema change.
+
+- **Storage.** `src/editor/editpresets.h` keeps presets per user in `$XDG_CONFIG_HOME/photolab/edit-presets.json` (`{"version": 1, "presets": [...]}`), shared by every catalog and outside catalog backups, like export presets. Names follow `isValidPresetName` and are unique ignoring case. Writes are atomic, each change rereads the file first, and a file that can't be read (newer, damaged, over 1 MiB, or with one bad preset) is never written over.
+- **A preset** is `name`, `groups` (paste dialog group keys, in order), `size` (the full size of the photo it came from), and `recipe`: the catalog's recipe encoding (`catalogRecipe`) holding only the groups' keys. It's read back with the catalog's own checks (`readCatalogRecipe`), so every range, curve, sampled color, and crop bound is refused as the catalog refuses it; a recipe key outside the preset's groups is refused too.
+  - A preset with Crop but not Rotation stores the crop in the turned photo's frame and takes that frame as its size, so the crop is exact and maps by fraction.
+- **Applying** goes through `EditSession::applySettings`, the same path as Paste: `editfields::apply` with the preset's groups and size, one history step per changed photo, saved, and Undo paste takes it back.
+- **Sharing.** Export writes one preset as `{"type": "photolab-edit-preset", "version": 1, "preset": {...}}` through the portal's save picker; Import reads one through the open picker. Import never replaces a preset: a name that exists is refused, as is a file over 1 MiB ("tooLarge"), of another type or a newer version ("notPreset"), or a damaged preset ("invalid"). Exporting while the presets file can't be read reports "unreadable". `Backend::editPresetFileFinished` reports each result.
+- **UI.** Presets… in the adjustment panel opens `PresetsDialog` for the open photo: the list with Apply, Export…, and Delete; saving the open photo's settings with the same group checkboxes as Paste (`SettingsGroups`, Rotation and Crop unchecked at first); and Import…. In the library, Apply preset (N)… opens it for the marked photos, without saving.
+- **Tests.**
+  - **Acceptance (editor):** a preset of Tone, Curves, Sampled colors, and Crop is saved and exported in one catalog with one config folder, imported in a fresh config folder, and applied in another catalog to a photo of another size: the chosen fields match, the crop maps by fraction, the photo's own Grain and Saturation are kept, Undo paste reverts it, and exporting it again writes the same bytes.
+  - **Storage (editor):** groups ordered and fields limited; the crop-without-rotation frame; save and load round trip to identical bytes; thirteen malformed stores and five malformed preset files refused (an oversized one as too large); a store that can't be read left unchanged, and exporting from it reported as such.
+  - **UI:** saving from the panel with a group left out, export and import through the test picker (and the refusal of an existing name), Delete and importing it back, applying to two marked photos, and Undo paste (`bin/test-ui presets`).
+
 ## How an edit reaches the screen and export
 
 1. A slider in `src/ui/AdjustmentPanel.qml` calls the editor. The editor records the adjustment in that photo’s history.
