@@ -351,6 +351,8 @@ ApplicationWindow {
                         } else {
                             const result = backend.sampleColor(x, y)
                             win.colorRefused = result === 1 || result === 2 ? result : 0
+                            if (result === 0)
+                                adjustmentPanel.chooseLastSample()
                         }
                     }
                 }

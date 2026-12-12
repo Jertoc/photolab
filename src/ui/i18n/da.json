@@ -177,7 +177,6 @@
   "Pick neutral": "Vælg neutral",
   "Click a point in the photo that should be neutral gray or white.": "Klik på et punkt i billedet, der bør være neutralt gråt eller hvidt.",
   "That point is too dark to set the white balance. Pick a lighter neutral area.": "Det punkt er for mørkt til at indstille hvidbalancen. Vælg et lysere neutralt område.",
-  "Stop picking a neutral point": "Stop valg af neutralt punkt",
   "RGB": "RGB",
   "Curve": "Kurve",
   "Reset curve": "Nulstil kurve",
@@ -405,5 +404,19 @@
   "Remove sampled color": "Fjern valgt farve",
   "That point is too gray to choose colors by. Pick a more colorful area.": "Det punkt er for gråt til at vælge farver ud fra. Vælg et mere farverigt område.",
   "Click a color in the photo to adjust colors like it.": "Klik på en farve i fotoet for at justere farver som den.",
-  "Remove a sampled color to sample another; there can be four.": "Fjern en valgt farve for at vælge en anden; der kan være fire."
+  "Shadows hue": "Farvetone for skygger",
+  "Shadows saturation": "Mætning for skygger",
+  "Shadows luminance": "Luminans for skygger",
+  "Midtones hue": "Farvetone for mellemtoner",
+  "Midtones saturation": "Mætning for mellemtoner",
+  "Midtones luminance": "Luminans for mellemtoner",
+  "Highlights hue": "Farvetone for højlys",
+  "Highlights saturation": "Mætning for højlys",
+  "Highlights luminance": "Luminans for højlys",
+  "Blending": "Blanding",
+  "Balance": "Balance",
+  "Midtones": "Mellemtoner",
+  "Color grading": "Farvegradering",
+  "Stop picking a point": "Stop valg af punkt",
+  "Remove a sampled color to sample another; there can be %1.": "Fjern en valgt farve for at vælge en anden; der kan være %1."
 }

@@ -1227,6 +1227,84 @@ private slots:
         QVERIFY(!QFileInfo::exists(dir.filePath("desktop-wide.avif")));
     }
 
+    // Issue #14's acceptance: a grade saved and reopened gives the same preview, and the export
+    // matches it, after Exposure changes. The comparison is the documented one: every channel within 3
+    // levels and on average within 1, after scaling the export to the preview's size.
+    void reopensAGradeThatMatchesTheExport() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        // A smooth color field: brightness across, hue down.
+        QImage source(1800, 1200, QImage::Format_RGB32);
+        for (int y = 0; y < source.height(); ++y)
+            for (int x = 0; x < source.width(); ++x)
+                source.setPixel(x, y, QColor::fromHsvF(y / 1200.0 * 0.9, 0.5, 0.1 + 0.85 * x / 1800.0).rgb());
+        const QString path = dir.filePath("field.png");
+        QVERIFY(source.save(path));
+        const QString catalog = dir.filePath("catalog.sqlite3");
+        const auto comparesToExport = [&](Backend &backend, const QString &name) {
+            QSignalSpy status(&backend, &Backend::statusChanged);
+            backend.exportPhoto(QUrl::fromLocalFile(dir.filePath(name)), false);
+            QTRY_VERIFY(!backend.busy() && !status.isEmpty());
+            QCOMPARE(status.last().first().toInt(), 4);
+            const QImage preview = backend.preview().convertToFormat(QImage::Format_RGB32);
+            const QImage exported = QImage(dir.filePath(name))
+                                        .scaled(preview.size(), Qt::IgnoreAspectRatio, Qt::SmoothTransformation)
+                                        .convertToFormat(QImage::Format_RGB32);
+            int worst = 0;
+            double total = 0;
+            for (int y = 0; y < preview.height(); ++y)
+                for (int x = 0; x < preview.width(); ++x) {
+                    const QRgb a = preview.pixel(x, y), b = exported.pixel(x, y);
+                    const int d[3] = {qAbs(qRed(a) - qRed(b)), qAbs(qGreen(a) - qGreen(b)), qAbs(qBlue(a) - qBlue(b))};
+                    worst = std::max({worst, d[0], d[1], d[2]});
+                    total += d[0] + d[1] + d[2];
+                }
+            const double mean = total / (3.0 * preview.width() * preview.height());
+            QVERIFY2(worst <= 3 && mean <= 1, qPrintable(QString("worst %1, mean %2").arg(worst).arg(mean)));
+        };
+        const std::vector<std::pair<Adjustments::Control, int>> grade{
+            {Adjustments::ShadowHue, 200}, {Adjustments::ShadowSaturation, 60}, {Adjustments::ShadowLuminance, 10},
+            {Adjustments::MidtoneHue, 100}, {Adjustments::MidtoneSaturation, 20},
+            {Adjustments::HighlightHue, 35}, {Adjustments::HighlightSaturation, 70}, {Adjustments::HighlightLuminance, -15},
+            {Adjustments::GradingBlending, 40}, {Adjustments::GradingBalance, -25}};
+        QImage graded;
+        {
+            Backend backend;
+            backend.openCatalog(catalog, {QUrl::fromLocalFile(path)});
+            QTRY_VERIFY(backend.sourceReady() && !backend.busy());
+            const QImage plain = backend.preview();
+            for (const auto &[control, value] : grade) {
+                backend.adjust(control, value);
+                backend.finishAdjustment();
+            }
+            QVERIFY(backend.preview() != plain);
+            // Exposure changes after the grade, and the grade follows the new brightness.
+            const QImage beforeExposure = backend.preview();
+            backend.adjust(Adjustments::Exposure, 60);
+            backend.finishAdjustment();
+            QVERIFY(backend.preview() != beforeExposure);
+            comparesToExport(backend, "graded.png");
+            graded = backend.preview();
+            QTRY_VERIFY(!backend.catalogSaving());
+        }
+        {
+            Backend reopened;
+            reopened.openCatalog(catalog);
+            QTRY_VERIFY(reopened.sourceReady() && !reopened.busy());
+            for (const auto &[control, value] : grade)
+                QCOMPARE(reopened.values()[control].toInt(), value);
+            QCOMPARE(reopened.values()[Adjustments::Exposure].toInt(), 60);
+            QCOMPARE(reopened.preview(), graded);
+            comparesToExport(reopened, "reopened.png");
+            QCOMPARE(QImage(dir.filePath("reopened.png")), QImage(dir.filePath("graded.png")));
+            // Exposure changed again after reopening still matches.
+            reopened.adjust(Adjustments::Exposure, -40);
+            reopened.finishAdjustment();
+            comparesToExport(reopened, "darker.png");
+            QTRY_VERIFY(!reopened.catalogSaving());
+        }
+    }
+
     // Issue #13: the eyedropper sets white balance as one undo step, the preview agrees with the export
     // within the documented tolerance, and the new controls are saved.
     void picksWhiteBalanceAndExportsWhatThePreviewShows() {
@@ -1442,6 +1520,12 @@ private slots:
         QCOMPARE(backend.sampleColor(0.25, 0.25), 0);
         backend.adjust(Adjustments::Monochrome, 0);
         backend.adjust(Adjustments::Saturation, -100);
+        backend.finishAdjustment();
+        // And before color grading (issue #14, third slice).
+        backend.adjust(Adjustments::MidtoneHue, 220);
+        backend.adjust(Adjustments::MidtoneSaturation, 100);
+        backend.adjust(Adjustments::ShadowHue, 220);
+        backend.adjust(Adjustments::ShadowSaturation, 100);
         backend.finishAdjustment();
         QCOMPARE(backend.sampleColor(0.25, 0.25), 0);
         for (const auto &color : backend.sampledColors())
