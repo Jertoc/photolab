@@ -28,7 +28,7 @@
 
 namespace {
 // The export options, wrapped as `photolab --help` has always shown them:
-// develop controls, rotation and crop, then the effects.
+// develop controls, auto tone, the color mixer, rotation and crop, then the effects.
 QString exportUsage() {
     QStringList options;
     const auto add = [&](AdjustmentGroup group) {
@@ -40,6 +40,7 @@ QString exportUsage() {
     for (const char *flag : curveFlags)
         options << QString("[%1 X:Y,X:Y,...]").arg(QLatin1String(flag));
     options << "[--auto-tone]";
+    add(AdjustmentGroup::Color);
     options << "[--rotate DEGREES]" << "[--crop X,Y,WIDTH,HEIGHT]";
     add(AdjustmentGroup::Effects);
     options << "[--preset NAME]" << "[--name-template TEMPLATE]" << "[--format jpg|png|tif|avif|jxl]"
@@ -88,6 +89,11 @@ the rest is found around them.
 --curve-rgb, then --curve-red, --curve-green, and --curve-blue, bend the tones
 through 2 to 16 X:Y points from 0 to 255, X increasing; outside the first and
 last X the curve is flat.
+--vibrance saturates muted colors more than vivid ones, and skin tones less.
+The color mixer's --red-hue through --magenta-luminance change one color range:
+red, orange, yellow, green, aqua, blue, purple, or magenta, blending into the
+neighboring ranges. Hue turns the range's colors up to 30 degrees, saturation
+-100 makes them gray, and luminance darkens or lightens them by up to half.
 Rotation is 0, 90, 180, or 270 degrees.
 Crop uses zero-based pixel coordinates after rotation.
 Check reports the photo's capture metadata; it includes the GPS location only

@@ -286,6 +286,39 @@ private slots:
         QVERIFY2(error.isEmpty(), qPrintable(error));
     }
 
+    // Issue #14: Vibrance and the color mixer are stored under their keys, and a recipe from before
+    // them reads them as 0.
+    void storesTheColorMixer() {
+        QTemporaryDir dir;
+        const auto catalog = dir.filePath("catalog.sqlite3");
+        CatalogPhoto mixed{"mixed", dir.filePath("mixed.png"), QSize(24, 40), {}, dir.path()};
+        mixed.edits.values[Adjustments::Vibrance] = 35;
+        mixed.edits.values[Adjustments::RedHue] = -20;
+        mixed.edits.values[Adjustments::AquaSaturation] = 60;
+        mixed.edits.values[Adjustments::MagentaLuminance] = -100;
+        QVERIFY(loadCatalog(catalog).error.isEmpty());
+        QVERIFY(saveCatalog(catalog, {mixed}, "mixed").isEmpty());
+        {
+            const auto loaded = loadCatalog(catalog);
+            QVERIFY2(loaded.error.isEmpty(), qPrintable(loaded.error));
+            QCOMPARE(loaded.photos[0].edits.values, mixed.edits.values);
+        }
+        const QString recipe = sqlValue(catalog, "SELECT recipe FROM photos").toString();
+        for (const char *stored : {"\"vibrance\":35", "\"redHue\":-20", "\"aquaSaturation\":60", "\"magentaLuminance\":-100"})
+            QVERIFY2(recipe.contains(QLatin1String(stored)), qPrintable(recipe));
+        QVERIFY(runSql(catalog, {"UPDATE photos SET recipe = '{\"rotation\":0,\"saturation\":20}'"}).isEmpty());
+        {
+            const auto loaded = loadCatalog(catalog);
+            QVERIFY2(loaded.error.isEmpty(), qPrintable(loaded.error));
+            Adjustments expected;
+            expected.values[Adjustments::Saturation] = 20;
+            QCOMPARE(loaded.photos[0].edits.values, expected.values);
+        }
+        // Out of range is an invalid record, as for every control.
+        QVERIFY(runSql(catalog, {"UPDATE photos SET recipe = '{\"rotation\":0,\"greenHue\":101}'"}).isEmpty());
+        QCOMPARE(loadCatalog(catalog).error, QString("The catalog contains an invalid photo record."));
+    }
+
     void importsPngsUprightAndKeepsCatalogedOnesAsEdited() {
         QTemporaryDir dir;
         const auto catalog = dir.filePath("catalog.sqlite3");
