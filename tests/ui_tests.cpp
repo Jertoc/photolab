@@ -278,6 +278,12 @@ private slots:
         QCOMPARE(version->property("text").toString(), QString("This is the original."));
         QVERIFY(create->isEnabled());
         QVERIFY(!remove->isVisible());
+        // A sidecar write holds versions back, and the button follows it both ways.
+        QCOMPARE(backend.writeSidecar(), QString("started"));
+        QVERIFY(backend.sidecarWriting());
+        QVERIFY(!create->isEnabled());
+        QTRY_VERIFY(!backend.sidecarWriting());
+        QTRY_VERIFY(create->isEnabled());
 
         // Make a copy of the open photo: the copy opens.
         backend.adjust(Adjustments::Exposure, 50);
