@@ -2,7 +2,7 @@
 
 The roadmap uses Lightroom desktop and Lightroom Classic as references and tracks mobile and web capabilities separately. Photo Lab will use its own interface and compatible or independently implemented tools. Cloud services and model-backed features require a provider, licensing, privacy, and hardware decision during planning.
 
-Photo Lab already has native import, a session filmstrip, JPEG/PNG/AVIF and supported RAW decoding, global tone and color controls, six basic effects, crop and 90° rotation, session undo/redo, an original preview, and single-photo JPEG or PNG export. The roadmap extends those capabilities.
+Photo Lab already has native import, a session filmstrip, JPEG/PNG/AVIF and supported RAW decoding, global tone and color controls, six basic effects, crop and 90° rotation, undo/redo (persistent per photo since issue #16), an original preview, and single-photo JPEG or PNG export. The roadmap extends those capabilities.
 
 Issues #4 through #8 are complete. [The handoff](HANDOFF.md) names the next issue. Break larger issues into smaller pull requests when their components can be tested independently.
 
