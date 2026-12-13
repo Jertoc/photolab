@@ -566,5 +566,6 @@
   "Horizontal perspective": "المنظور الأفقي",
   "Guided": "موجَّه",
   "Draw along two lines that should be upright, and two that should be level if you like.": "ارسم على امتداد خطين يجب أن يكونا رأسيين، وخطين يجب أن يكونا أفقيين إن شئت.",
-  "Those lines are too close together to set the perspective. Draw along edges further apart.": "الخطان متقاربان جدًا لضبط المنظور. ارسم على امتداد حواف أبعد عن بعضها."
+  "Those lines are too close together to set the perspective. Draw along edges further apart.": "الخطان متقاربان جدًا لضبط المنظور. ارسم على امتداد حواف أبعد عن بعضها.",
+  "More": "المزيد"
 }
