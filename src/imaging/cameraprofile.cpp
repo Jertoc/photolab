@@ -687,3 +687,76 @@ double applyProfileToneCurve(const QList<QPointF> &curve, double x) {
     return (2 * t3 - 3 * t2 + 1) * curve[i].y() + (t3 - 2 * t2 + t) * h * tangent(i)
            + (-2 * t3 + 3 * t2) * curve[i + 1].y() + (t3 - t2) * h * tangent(i + 1);
 }
+
+Vec3 applyProfileRgbTone(const QList<QPointF> &curve, const Vec3 &rgb) {
+    if (curve.size() < 2)
+        return rgb;
+    auto tone = [&curve](double v) { return applyProfileToneCurve(curve, std::clamp(v, 0.0, 1.0)); };
+    const double r = std::clamp(rgb[0], 0.0, 1.0), g = std::clamp(rgb[1], 0.0, 1.0), b = std::clamp(rgb[2], 0.0, 1.0);
+    // The middle channel, between the two the curve maps, keeps its fraction of the way from one to the other.
+    auto between = [](double low, double high, double lowOut, double highOut, double middle) {
+        return high > low ? lowOut + (highOut - lowOut) * (middle - low) / (high - low) : lowOut;
+    };
+    if (r >= g) {
+        if (g > b) {
+            const double rr = tone(r), bb = tone(b);
+            return {rr, between(b, r, bb, rr, g), bb};
+        }
+        if (b > r) {
+            const double bb = tone(b), gg = tone(g);
+            return {between(g, b, gg, bb, r), gg, bb};
+        }
+        const double rr = tone(r), gg = tone(g);
+        return {rr, gg, between(g, r, gg, rr, b)};
+    }
+    if (r >= b) {
+        const double gg = tone(g), bb = tone(b);
+        return {between(b, g, bb, gg, r), gg, bb};
+    }
+    if (b > g) {
+        const double bb = tone(b), rr = tone(r);
+        return {rr, between(r, b, rr, bb, g), bb};
+    }
+    const double gg = tone(g), rr = tone(r);
+    return {rr, gg, between(r, g, rr, gg, b)};
+}
+
+const Matrix3 &xyzD50ToProPhoto() {
+    static const Matrix3 matrix =
+        *inverted({0.7976749, 0.1351917, 0.0313534, 0.2880402, 0.7118741, 0.0000857, 0.0, 0.0, 0.8252100});
+    return matrix;
+}
+
+std::optional<ProfileTransform> ProfileTransform::prepare(const CameraProfile &profile, const Vec3 &whiteBalance) {
+    if (!(whiteBalance[0] > 0 && whiteBalance[1] > 0 && whiteBalance[2] > 0))
+        return std::nullopt;
+    const Vec3 neutral{1 / whiteBalance[0], 1 / whiteBalance[1], 1 / whiteBalance[2]};
+    ProfileTransform transform;
+    const auto cameraToXyz = cameraToXyzD50(profile, neutral, &transform.m_temperature);
+    if (!cameraToXyz)
+        return std::nullopt;
+    // Balanced camera RGB is the raw camera RGB times the multipliers: divide them out first, and
+    // scale so a balanced white of 1 has Y = 1, whatever scale the multipliers have.
+    Matrix3 balancedToXyz = multiply(*cameraToXyz, Matrix3{neutral[0], 0, 0, 0, neutral[1], 0, 0, 0, neutral[2]});
+    const double y = multiply(balancedToXyz, Vec3{1, 1, 1})[1];
+    if (!(y > 0) || !std::isfinite(y))
+        return std::nullopt;
+    for (double &value : balancedToXyz)
+        value /= y;
+    transform.m_cameraToProPhoto = multiply(xyzD50ToProPhoto(), balancedToXyz);
+    transform.m_hueSatMap = blendHueSatMaps(profile.hueSatMap1, profile.hueSatMap2,
+                                            illuminantWeight(profile, transform.m_temperature));
+    transform.m_lookTable = profile.lookTable;
+    transform.m_toneCurve = profile.toneCurve;
+    return transform;
+}
+
+Vec3 ProfileTransform::operator()(const Vec3 &balancedCamera) const {
+    Vec3 rgb = multiply(m_cameraToProPhoto, balancedCamera);
+    // Kept within 0 to 1, as the DNG SDK pins it before the maps.
+    for (double &v : rgb)
+        v = std::clamp(v, 0.0, 1.0);
+    rgb = applyHueSatMap(m_hueSatMap, rgb);
+    rgb = applyHueSatMap(m_lookTable, rgb);
+    return applyProfileRgbTone(m_toneCurve, rgb);
+}
