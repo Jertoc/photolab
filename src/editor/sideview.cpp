@@ -188,6 +188,11 @@ void SideView::update() {
     render();
 }
 
+void SideView::rerender() {
+    m_request.reset();
+    update();
+}
+
 void SideView::render() {
     if (m_rendering || !m_request)
         return;

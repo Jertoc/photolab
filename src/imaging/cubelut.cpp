@@ -146,8 +146,11 @@ CubeRead readCube(const QByteArray &bytes) {
             // Quoted, as the specification asks; some tools leave the quotes off, and their title is
             // the rest of the line.
             const qsizetype open = line.indexOf('"'), close = line.lastIndexOf('"');
-            const QByteArrayView title = open >= 0 && close > open ? line.sliced(open + 1, close - open - 1)
-                                                                    : trimmed(line.sliced(key.size()));
+            QByteArrayView title = open >= 0 && close > open ? line.sliced(open + 1, close - open - 1)
+                                                              : trimmed(line.sliced(key.size()));
+            // A quote left open is dropped.
+            if (!(open >= 0 && close > open) && title.startsWith('"'))
+                title.slice(1);
             lut.title = QString::fromUtf8(title).simplified();
             // Not splitting a character in two.
             if (lut.title.size() > 200)
