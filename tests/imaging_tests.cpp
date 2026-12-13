@@ -24,6 +24,8 @@
 #include <QUuid>
 #include <QTemporaryDir>
 #include <QtTest>
+#include <functional>
+#include <limits>
 #include <libraw/libraw.h>
 #include <fcntl.h>
 #include <tuple>
@@ -36,6 +38,7 @@
 #include "editor/offlinepreview.h"
 #include "imaging/autotone.h"
 #include "imaging/cameraprofile.h"
+#include "imaging/cubelut.h"
 #include "imaging/curves.h"
 #include "architecturefixture.h"
 #include "imaging/develop.h"
@@ -3574,6 +3577,204 @@ private slots:
                 QVERIFY(qAbs(white[i] - d50White[i]) < 1e-3);
         }
         QVERIFY(!ProfileTransform::prepare(profile, {0, 1, 1}));
+    }
+
+    // A .cube table of size points a side, each point mapped by f, red varying fastest.
+    static QByteArray cubeText(int size, const std::function<std::array<float, 3>(float, float, float)> &f,
+                               const QByteArray &header = {}) {
+        QByteArray text = "# A test table\r\nTITLE \"Test look\"\r\n" + header +
+                          "LUT_3D_SIZE " + QByteArray::number(size) + "\r\n";
+        for (int b = 0; b < size; ++b)
+            for (int g = 0; g < size; ++g)
+                for (int r = 0; r < size; ++r) {
+                    const auto out = f(r / float(size - 1), g / float(size - 1), b / float(size - 1));
+                    text += QByteArray::number(out[0], 'f', 6) + ' ' + QByteArray::number(out[1], 'f', 6) + ' ' +
+                            QByteArray::number(out[2], 'f', 6) + "\r\n";
+                }
+        return text;
+    }
+
+    // Issue #144, slice 4: .cube tables are read as the specification describes them, and anything
+    // else is refused with a reason.
+    void cubeLutsReadAndRefuse() {
+        const auto identity = [](float r, float g, float b) { return std::array<float, 3>{r, g, b}; };
+        const CubeRead read = readCube(cubeText(3, identity));
+        QCOMPARE(int(read.status), int(CubeStatus::Read));
+        QCOMPARE(read.lut.title, QString("Test look"));
+        QCOMPARE(read.lut.size, 3);
+        QCOMPARE(read.lut.values.size(), 81);
+        // Red varies fastest: the second entry is red at its middle point.
+        QCOMPARE(read.lut.values[3], 0.5f);
+        QCOMPARE(read.lut.values[4], 0.f);
+        const CubeRead ranged = readCube(cubeText(2, identity, "DOMAIN_MIN 0 0 0\nDOMAIN_MAX 2 4 1\n"));
+        QCOMPARE(int(ranged.status), int(CubeStatus::Read));
+        QCOMPARE(ranged.lut.domainMax[1], 4.f);
+        const CubeRead inputRange = readCube(cubeText(2, identity, "LUT_3D_INPUT_RANGE -1 2\nLUT_1D_INPUT_RANGE 0 1\n"));
+        QCOMPARE(int(inputRange.status), int(CubeStatus::Read));
+        for (int c = 0; c < 3; ++c) {
+            QCOMPARE(inputRange.lut.domainMin[c], -1.f);
+            QCOMPARE(inputRange.lut.domainMax[c], 2.f);
+        }
+        // What real files carry: a byte order mark, lone-CR or LF endings, tabs, a comment after a
+        // row, and a title without its quotes.
+        QByteArray variant = "\xEF\xBB\xBF" + cubeText(2, identity);
+        QCOMPARE(readCube(variant).lut.title, QString("Test look"));
+        variant.replace("\r\n", "\r");
+        QCOMPARE(int(readCube(variant).status), int(CubeStatus::Read));
+        variant.replace('\r', '\n').replace("1.000000 1.000000 1.000000", "1\t1 1   # white");
+        const CubeRead varied = readCube(variant);
+        QCOMPARE(int(varied.status), int(CubeStatus::Read));
+        QCOMPARE(varied.lut.values.last(), 1.f);
+        const CubeRead bare = readCube(cubeText(2, identity).replace("TITLE \"Test look\"", "TITLE Bare  title"));
+        QCOMPARE(int(bare.status), int(CubeStatus::Read));
+        QCOMPARE(bare.lut.title, QString("Bare title"));
+        QCOMPARE(readCube(cubeText(2, identity).replace("Test look", QByteArray(199, 'a') + "\xF0\x9F\x8E\x9E" + "b")).lut.title.size(),
+                 199);
+
+        const auto status = [](const QByteArray &bytes) { return int(readCube(bytes).status); };
+        QCOMPARE(status({}), int(CubeStatus::NotCube));
+        QCOMPARE(status("Hello, world\n"), int(CubeStatus::NotCube));
+        QCOMPARE(status(QByteArray("\x89PNG\r\n\x1a\n", 8)), int(CubeStatus::NotCube));
+        QCOMPARE(status("0 0 0\n"), int(CubeStatus::NotCube));
+        QCOMPARE(status("LUT_1D_SIZE 4\n0 0 0\n"), int(CubeStatus::Unsupported));
+        QCOMPARE(status("LUT_3D_SIZE 130\n"), int(CubeStatus::Unsupported));
+        QCOMPARE(status("LUT_3D_SIZE 1\n0 0 0\n"), int(CubeStatus::Malformed));
+        QCOMPARE(status("LUT_3D_SIZE 2.5\n"), int(CubeStatus::Malformed));
+        QCOMPARE(status("LUT_3D_SIZE 2\nLUT_3D_SIZE 2\n"), int(CubeStatus::Malformed));
+        QByteArray good = cubeText(2, identity);
+        QCOMPARE(status(good + "1 1 1\n"), int(CubeStatus::Malformed));  // Too many
+        QCOMPARE(status(good.left(good.lastIndexOf("1.000000 1.000000 1.000000"))), int(CubeStatus::Malformed));
+        QByteArray bad = good;
+        bad.replace("1.000000 1.000000 1.000000", "nan 1 1");
+        QCOMPARE(status(bad), int(CubeStatus::Malformed));
+        for (const QByteArray &value : {QByteArray("inf"), QByteArray("1e7"), QByteArray("-2e6")}) {
+            bad = good;
+            bad.replace("1.000000 1.000000 1.000000", value + " 1 1");
+            QVERIFY2(status(bad) == int(CubeStatus::Malformed), value.constData());
+        }
+        bad = good;
+        bad.replace("1.000000 1.000000 1.000000", "1 1");
+        QCOMPARE(status(bad), int(CubeStatus::Malformed));
+        QCOMPARE(status(good + "DOMAIN_MIN 0 0 0\n"), int(CubeStatus::Malformed));  // A keyword after the table
+        QCOMPARE(status(cubeText(2, identity, "DOMAIN_MIN 1 0 0\nDOMAIN_MAX 1 1 1\n")), int(CubeStatus::Malformed));
+        // A line far longer than any keyword or row is refused before it is split up.
+        QCOMPARE(status("LUT_3D_SIZE 2\n" + QByteArray(5000, '1')), int(CubeStatus::Malformed));
+        // Before anything names it a .cube file, it isn't one.
+        QCOMPARE(status("TITLE \"" + QByteArray(5000, 'a') + "\"\nLUT_3D_SIZE 2\n"), int(CubeStatus::NotCube));
+        QCOMPARE(status(cubeText(2, identity).replace("0.000000 0.000000 0.000000", "0 0 0 0")), int(CubeStatus::Malformed));
+        QCOMPARE(status(QByteArray(maximumCubeBytes + 1, ' ')), int(CubeStatus::Unreadable));
+    }
+
+    // A look maps colors through the table by tetrahedral interpolation, mixed by its amount.
+    void cubeLooksApplyWithAnAmount() {
+        // Exact on the identity, between and on the points.
+        const CubeLut identity = readCube(cubeText(5, [](float r, float g, float b) {
+            return std::array<float, 3>{r, g, b};
+        })).lut;
+        for (const std::array<float, 3> rgb : {std::array<float, 3>{0.1f, 0.6f, 0.95f}, {0.25f, 0.5f, 1}, {0, 0, 0}}) {
+            const auto out = sampleCube(identity, rgb);
+            for (int c = 0; c < 3; ++c)
+                QVERIFY2(qAbs(out[c] - rgb[c]) < 1e-6, qPrintable(QString::number(out[c])));
+        }
+        // Off the points of a table with arbitrary corners, a gray stays on the line between the
+        // black and white points: the property tetrahedral interpolation has and trilinear lacks.
+        CubeLut skewed = readCube(cubeText(2, [](float r, float g, float b) {
+            return std::array<float, 3>{0.1f + 0.8f * r * r + 0.05f * b, 0.1f + 0.8f * g * b, 0.1f + 0.8f * b + 0.05f * g * r};
+        })).lut;
+        const auto black = sampleCube(skewed, {0, 0, 0}), white = sampleCube(skewed, {1, 1, 1});
+        const auto gray = sampleCube(skewed, {0.3f, 0.3f, 0.3f});
+        for (int c = 0; c < 3; ++c)
+            QVERIFY(qAbs(gray[c] - (black[c] + 0.3f * (white[c] - black[c]))) < 1e-6);
+        // Each of the six tetrahedra, against the formula for its ordering.
+        CubeLut corners;
+        corners.size = 2;
+        for (int i = 0; i < 24; ++i)
+            corners.values << float((i * 7919) % 101) / 100.f;
+        const auto corner = [&](int r, int g, int b, int c) { return corners.values[((b * 2 + g) * 2 + r) * 3 + c]; };
+        for (const std::array<float, 3> p : {std::array<float, 3>{0.7f, 0.4f, 0.2f}, {0.7f, 0.2f, 0.4f}, {0.4f, 0.2f, 0.7f},
+                                              {0.2f, 0.4f, 0.7f}, {0.2f, 0.7f, 0.4f}, {0.4f, 0.7f, 0.2f}}) {
+            // Walk from black, along the largest fraction's axis, then the next, then to white.
+            std::array<int, 3> order{0, 1, 2};
+            std::sort(order.begin(), order.end(), [&](int a, int b) { return p[a] > p[b]; });
+            std::array<int, 3> at{0, 0, 0};
+            std::array<float, 3> expected{};
+            for (int c = 0; c < 3; ++c)
+                expected[c] = corner(0, 0, 0, c);
+            for (int step = 0; step < 3; ++step) {
+                std::array<int, 3> next = at;
+                next[order[step]] = 1;
+                for (int c = 0; c < 3; ++c)
+                    expected[c] += p[order[step]] * (corner(next[0], next[1], next[2], c) - corner(at[0], at[1], at[2], c));
+                at = next;
+            }
+            const auto got = sampleCube(corners, p);
+            for (int c = 0; c < 3; ++c)
+                QVERIFY2(qAbs(got[c] - expected[c]) < 1e-5, qPrintable(QString("%1 %2").arg(got[c]).arg(expected[c])));
+        }
+        // A domain scales the input; outside it, the input is held at its edge.
+        const CubeLut wide = readCube(cubeText(2, [](float r, float g, float b) { return std::array<float, 3>{r, g, b}; },
+                                               "DOMAIN_MIN 0 0 0\nDOMAIN_MAX 2 2 2\n")).lut;
+        QCOMPARE(sampleCube(wide, {1, 0.5f, 3})[0], 0.5f);
+        QCOMPARE(sampleCube(wide, {1, 0.5f, 3})[2], 1.f);
+        QCOMPARE(sampleCube(wide, {std::nanf(""), 0, 0})[0], 0.f);
+        QCOMPARE(sampleCube(wide, {std::numeric_limits<float>::infinity(), 0, 0})[0], 1.f);
+        // Each channel has its own domain.
+        const CubeLut perChannel = readCube(cubeText(2, [](float r, float g, float b) { return std::array<float, 3>{r, g, b}; },
+                                                     "DOMAIN_MIN 0 -1 0\nDOMAIN_MAX 2 1 4\n")).lut;
+        const auto mapped = sampleCube(perChannel, {1, 0, 1});
+        QCOMPARE(mapped[0], 0.5f);
+        QCOMPARE(mapped[1], 0.5f);
+        QCOMPARE(mapped[2], 0.25f);
+
+        // On images: red and blue swapped at 100, half way at 50, nothing at 0; alpha kept.
+        const CubeLut swap = readCube(cubeText(3, [](float r, float g, float b) { return std::array<float, 3>{b, g, r}; })).lut;
+        QImage eight(4, 2, QImage::Format_ARGB32);
+        eight.fill(QColor(200, 100, 20, 128));
+        QImage full = eight, half = eight, none = eight;
+        applyLook(full, swap, 100);
+        applyLook(half, swap, 50);
+        applyLook(none, swap, 0);
+        QCOMPARE(full.pixel(1, 1), qRgba(20, 100, 200, 128));
+        QCOMPARE(half.pixel(1, 1), qRgba(110, 100, 110, 128));
+        QCOMPARE(none, eight);
+        // More than 100 is 100.
+        QImage over = eight;
+        QVERIFY(applyLook(over, swap, 400));
+        QCOMPARE(over, full);
+        // Other formats, premultiplied ones among them, are refused and left alone.
+        QImage premultiplied = eight.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+        const QImage before = premultiplied;
+        QVERIFY(!applyLook(premultiplied, swap, 100));
+        QCOMPARE(premultiplied, before);
+        QImage deep(3, 3, QImage::Format_RGBA64);
+        deep.fill(QColor::fromRgba64(60000, 30000, 1000, 40000));
+        applyLook(deep, swap, 100);
+        const QRgba64 p = reinterpret_cast<const QRgba64 *>(deep.constScanLine(2))[2];
+        QVERIFY(qAbs(int(p.red()) - 1000) <= 1 && qAbs(int(p.blue()) - 60000) <= 1 && qAbs(int(p.green()) - 30000) <= 1);
+        QCOMPARE(int(p.alpha()), 40000);
+        // Rounded at 16 bits, not cut: half of 1 is 1.
+        QImage odd(1, 1, QImage::Format_RGBX64);
+        odd.fill(QColor::fromRgba64(1, 0, 0));
+        applyLook(odd, swap, 50);
+        QCOMPARE(int(reinterpret_cast<const QRgba64 *>(odd.constScanLine(0))[0].red()), 1);
+        // Every row of an image of many bands, at both depths.
+        for (const auto format : {QImage::Format_RGB32, QImage::Format_RGBA64}) {
+            QImage tall(7, 203, format);
+            tall.fill(QColor(200, 100, 20));
+            applyLook(tall, swap, 100);
+            const QImage check = tall.convertToFormat(QImage::Format_RGB32);
+            for (int y = 0; y < check.height(); ++y)
+                for (int x = 0; x < check.width(); ++x)
+                    QVERIFY2(check.pixel(x, y) == qRgb(20, 100, 200), qPrintable(QString("%1,%2").arg(x).arg(y)));
+        }
+        // A table that leaves 0..1 is clamped back into it.
+        const CubeLut bright = readCube(cubeText(2, [](float r, float g, float b) {
+            return std::array<float, 3>{r * 2, g - 1, b};
+        })).lut;
+        QImage clamped(1, 1, QImage::Format_RGB32);
+        clamped.fill(QColor(200, 100, 20));
+        applyLook(clamped, bright, 100);
+        QCOMPARE(clamped.pixel(0, 0), qRgb(255, 0, 20));
     }
 
     // Issue #144: the camera a profile is matched against is the DNG's UniqueCameraModel, compared
