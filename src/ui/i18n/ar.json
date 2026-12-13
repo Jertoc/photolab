@@ -559,5 +559,11 @@
   "Draw along a line that should be level or upright.": "ارسم على امتداد خط يجب أن يكون أفقيًا أو رأسيًا.",
   "Flip horizontal": "اقلب أفقيًا",
   "Flip vertical": "اقلب رأسيًا",
-  "A DNG can't keep a straightened photo's angle. Set Straighten to 0° or choose JPEG, PNG, TIFF, AVIF, or JPEG XL.": "لا يمكن لملف DNG الاحتفاظ بزاوية صورة مقوّمة. اضبط التقويم على 0° أو اختر JPEG أو PNG أو TIFF أو AVIF أو JPEG XL."
+  "A DNG can't keep straighten or perspective. Set them to 0 or choose JPEG, PNG, TIFF, AVIF, or JPEG XL.": "لا يمكن لملف DNG الاحتفاظ بالتقويم أو المنظور. اضبطهما على 0 أو اختر JPEG أو PNG أو TIFF أو AVIF أو JPEG XL.",
+  "Vertical": "رأسي",
+  "Horizontal": "أفقي",
+  "Vertical perspective": "المنظور الرأسي",
+  "Horizontal perspective": "المنظور الأفقي",
+  "Guided": "موجَّه",
+  "Draw along two lines that should be upright, and two that should be level if you like.": "ارسم على امتداد خطين يجب أن يكونا رأسيين، وخطين يجب أن يكونا أفقيين إن شئت."
 }

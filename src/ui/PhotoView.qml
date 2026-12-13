@@ -130,66 +130,136 @@ Rectangle {
     // Leaving crop hides its tools: a hidden field keeping the focus would swallow the shortcuts.
     onCroppingChanged: {
         if (!view.cropping && (aspectBox.activeFocus || customWidth.activeFocus || customHeight.activeFocus
-                               || straightenSlider.activeFocus))
+                               || straightenSlider.activeFocus || verticalSlider.activeFocus
+                               || horizontalSlider.activeFocus))
             view.forceActiveFocus()
         if (!view.cropping) {
             levelTool.checked = false
+            guidedTool.checked = false
             backend.clearPreviewGeometry()
         }
     }
-    // Straighten and flip being tried (issue #17): stored only when the crop is applied. The box
-    // a straighten change starts from is the last one drawn, so trying angles doesn't shrink it.
+    // Straighten, flip, and perspective being tried (issue #17): stored only when the crop is
+    // applied. The box a change starts from is the last one drawn, so trying values doesn't shrink it.
     property int straighten: 0
     property bool flipHorizontal: false
     property bool flipVertical: false
+    property int perspectiveVertical: 0
+    property int perspectiveHorizontal: 0
     property rect geometryBase: Qt.rect(0, 0, 1, 1)
+    // Guided's lines: objects with x1, y1, x2, y2 as fractions where the photo itself has them,
+    // before straighten and perspective, and upright.
+    property var guideLines: []
+    readonly property bool warped: view.straighten !== 0 || view.perspectiveVertical !== 0
+                                   || view.perspectiveHorizontal !== 0
+    function geometry() {
+        return { straighten: view.straighten, flipHorizontal: view.flipHorizontal,
+                 flipVertical: view.flipVertical, vertical: view.perspectiveVertical,
+                 horizontal: view.perspectiveHorizontal }
+    }
     function loadGeometry() {
         view.straighten = backend.straighten
         view.flipHorizontal = backend.flipHorizontal
         view.flipVertical = backend.flipVertical
+        view.perspectiveVertical = backend.perspectiveVertical
+        view.perspectiveHorizontal = backend.perspectiveHorizontal
         view.geometryBase = cropOverlay.selection
+        view.guideLines = []
         levelTool.checked = false
+        guidedTool.checked = false
     }
     function showGeometry() {
-        backend.previewGeometry(view.straighten, view.flipHorizontal, view.flipVertical)
-        cropOverlay.selection = backend.constrainCropRect(view.geometryBase, view.straighten,
+        const shown = view.geometry()
+        backend.previewGeometry(shown)
+        cropOverlay.selection = backend.constrainCropRect(view.geometryBase, shown,
                                                           cropOverlay.aspectWidth, cropOverlay.aspectHeight)
+        cropOverlay.guideLines = view.guideLines.map(function(line) {
+            const from = backend.warpPoint(Qt.point(line.x1, line.y1), shown)
+            const to = backend.warpPoint(Qt.point(line.x2, line.y2), shown)
+            return { x1: from.x, y1: from.y, x2: to.x, y2: to.y }
+        })
     }
     function setStraighten(tenths) {
         view.straighten = Math.max(-450, Math.min(450, Math.round(tenths)))
         view.showGeometry()
     }
-    // Leveling a line drawn at this angle on screen: the nearer of level and upright.
-    function level(degrees) {
-        let a = degrees
-        while (a > 90) a -= 180
-        while (a <= -90) a += 180
-        if (Math.abs(a) > 45)
-            a -= a > 0 ? 90 : -90
-        levelTool.checked = false
-        view.setStraighten(view.straighten - a * 10)
+    function setPerspective(vertical, horizontal) {
+        view.perspectiveVertical = Math.max(-100, Math.min(100, Math.round(vertical)))
+        view.perspectiveHorizontal = Math.max(-100, Math.min(100, Math.round(horizontal)))
+        view.showGeometry()
     }
-    // Mirrors what's shown: the box mirrors with it, and the angle turns the other way.
+    function solve(lines, axes) {
+        const solved = backend.solveGuides(lines, view.geometry(), axes)
+        view.straighten = solved.straighten
+        view.perspectiveVertical = solved.vertical
+        view.perspectiveHorizontal = solved.horizontal
+        view.showGeometry()
+    }
+    // A line drawn on screen, in the overlay's pixels, where the photo itself has it: upright when
+    // it is nearer upright than level on screen. Null when it runs off the photo.
+    function lineOnPhoto(from, to) {
+        const w = cropOverlay.width, h = cropOverlay.height
+        const shown = view.geometry()
+        const start = backend.unwarpPoint(Qt.point(from.x / w, from.y / h), shown)
+        const end = backend.unwarpPoint(Qt.point(to.x / w, to.y / h), shown)
+        if (start === undefined || start === null || end === undefined || end === null)
+            return null
+        return { x1: start.x, y1: start.y, x2: end.x, y2: end.y,
+                 upright: Math.abs(to.y - from.y) > Math.abs(to.x - from.x) }
+    }
+    function lineDrawn(from, to) {
+        const line = view.lineOnPhoto(from, to)
+        if (levelTool.checked) {
+            // Level: the straighten that makes this one line level or upright.
+            levelTool.checked = false
+            if (line)
+                view.solve([line], { straighten: true })
+            return
+        }
+        if (!line)
+            return
+        // Guided: up to two upright and two level lines, a third replacing the older of its kind.
+        // Two of a kind solve that axis's perspective; any line solves the straighten.
+        let lines = view.guideLines.slice()
+        if (lines.filter(function(l) { return l.upright === line.upright }).length >= 2)
+            lines.splice(lines.findIndex(function(l) { return l.upright === line.upright }), 1)
+        lines.push(line)
+        view.guideLines = lines
+        const upright = lines.filter(function(l) { return l.upright }).length
+        view.solve(lines, { straighten: true, vertical: upright >= 2, horizontal: lines.length - upright >= 2 })
+    }
+    function clearGuides() {
+        view.guideLines = []
+        cropOverlay.guideLines = []
+    }
+    // Mirrors what's shown: the box and Guided's lines mirror with it, and the angle and the
+    // perspective across the flip change sign.
     function flip(horizontal) {
         const box = cropOverlay.selection, base = view.geometryBase
         if (horizontal) {
             view.flipHorizontal = !view.flipHorizontal
             cropOverlay.selection = Qt.rect(1 - box.x - box.width, box.y, box.width, box.height)
             view.geometryBase = Qt.rect(1 - base.x - base.width, base.y, base.width, base.height)
+            view.perspectiveHorizontal = -view.perspectiveHorizontal
         } else {
             view.flipVertical = !view.flipVertical
             cropOverlay.selection = Qt.rect(box.x, 1 - box.y - box.height, box.width, box.height)
             view.geometryBase = Qt.rect(base.x, 1 - base.y - base.height, base.width, base.height)
+            view.perspectiveVertical = -view.perspectiveVertical
         }
+        view.guideLines = view.guideLines.map(function(l) {
+            return horizontal ? { x1: 1 - l.x1, y1: l.y1, x2: 1 - l.x2, y2: l.y2, upright: l.upright }
+                              : { x1: l.x1, y1: 1 - l.y1, x2: l.x2, y2: 1 - l.y2, upright: l.upright }
+        })
         view.straighten = -view.straighten
         view.showGeometry()
     }
-    // An aspect change reshapes the box drawn, before the straighten shrank it, so trying ratios in
-    // turn doesn't shrink it step by step; what's shown is that box kept inside the photo.
+    // An aspect change reshapes the box drawn, before the warp shrank it, so trying ratios in turn
+    // doesn't shrink it step by step; what's shown is that box kept inside the photo.
     function keepInside() {
         view.geometryBase = cropOverlay.selection
-        if (view.straighten !== 0)
-            cropOverlay.selection = backend.constrainCropRect(view.geometryBase, view.straighten,
+        if (view.warped)
+            cropOverlay.selection = backend.constrainCropRect(view.geometryBase, view.geometry(),
                                                               cropOverlay.aspectWidth, cropOverlay.aspectHeight)
     }
     function cycleCropGuide() { cropOverlay.guide = (cropOverlay.guide + 1) % cropOverlay.guideCount }
@@ -416,9 +486,9 @@ Rectangle {
                 width: preview.paintedWidth
                 height: preview.paintedHeight
                 visible: view.cropping
-                fits: function(box) { return view.straighten === 0 || backend.cropFits(box, view.straighten) }
-                leveling: levelTool.checked
-                onLeveled: function(degrees) { view.level(degrees) }
+                fits: function(box) { return !view.warped || backend.cropFits(box, view.geometry()) }
+                drawingLines: levelTool.checked || guidedTool.checked
+                onLineDrawn: function(from, to) { view.lineDrawn(from, to) }
                 onEdited: view.geometryBase = cropOverlay.selection
             }
         }
@@ -428,7 +498,8 @@ Rectangle {
             visible: view.cropping
             wrapMode: Text.Wrap
             text: levelTool.checked ? qsTr("Draw along a line that should be level or upright.")
-                                    : qsTr("Drag on the photo to draw the area to keep. Drag its corners or edges to resize it, or inside it to move it.")
+                : guidedTool.checked ? qsTr("Draw along two lines that should be upright, and two that should be level if you like.")
+                : qsTr("Drag on the photo to draw the area to keep. Drag its corners or edges to resize it, or inside it to move it.")
         }
 
         Flow {
@@ -470,7 +541,48 @@ Rectangle {
                 }
                 Label {
                     objectName: "straightenValue"
+                    Layout.rightMargin: 10
                     text: qsTr("%1°").arg((view.straighten / 10).toLocaleString(Qt.locale(translator.language), "f", 1))
+                }
+            }
+            RowLayout {
+                spacing: 4
+                Label { text: qsTr("Vertical") }
+                Slider {
+                    id: verticalSlider
+                    objectName: "perspectiveVerticalSlider"
+                    from: -100
+                    to: 100
+                    stepSize: 1
+                    value: view.perspectiveVertical
+                    Layout.preferredWidth: 120
+                    Accessible.name: qsTr("Vertical perspective")
+                    onMoved: view.setPerspective(value, view.perspectiveHorizontal)
+                }
+                Label {
+                    objectName: "perspectiveVerticalValue"
+                    Layout.rightMargin: 10
+                    text: view.perspectiveVertical.toLocaleString(Qt.locale(translator.language), "f", 0)
+                }
+            }
+            RowLayout {
+                spacing: 4
+                Label { text: qsTr("Horizontal") }
+                Slider {
+                    id: horizontalSlider
+                    objectName: "perspectiveHorizontalSlider"
+                    from: -100
+                    to: 100
+                    stepSize: 1
+                    value: view.perspectiveHorizontal
+                    Layout.preferredWidth: 120
+                    Accessible.name: qsTr("Horizontal perspective")
+                    onMoved: view.setPerspective(view.perspectiveVertical, value)
+                }
+                Label {
+                    objectName: "perspectiveHorizontalValue"
+                    Layout.rightMargin: 10
+                    text: view.perspectiveHorizontal.toLocaleString(Qt.locale(translator.language), "f", 0)
                 }
             }
             ComboBox {
@@ -516,6 +628,20 @@ Rectangle {
                 text: qsTr("Level")
                 checkable: true
                 Accessible.description: qsTr("Draw along a line that should be level or upright.")
+                onCheckedChanged: if (checked) guidedTool.checked = false
+            }
+            ActionButton {
+                id: guidedTool
+                objectName: "guidedTool"
+                text: qsTr("Guided")
+                checkable: true
+                Accessible.description: qsTr("Draw along two lines that should be upright, and two that should be level if you like.")
+                onCheckedChanged: {
+                    if (checked)
+                        levelTool.checked = false
+                    else
+                        view.clearGuides()
+                }
             }
             ActionButton {
                 objectName: "flipHorizontal"

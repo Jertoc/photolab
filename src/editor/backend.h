@@ -60,10 +60,12 @@ class Backend : public QObject {
     Q_PROPERTY(QRectF cropRect READ cropRect NOTIFY changed)
     Q_PROPERTY(QSize uncroppedSize READ uncroppedSize NOTIFY changed)
     Q_PROPERTY(QSize cropAspect READ cropAspect NOTIFY changed)
-    // Straighten (tenths of a degree) and flips stored for the open photo (issue #17).
+    // Straighten (tenths of a degree), flips, and perspective stored for the open photo (issue #17).
     Q_PROPERTY(int straighten READ straighten NOTIFY changed)
     Q_PROPERTY(bool flipHorizontal READ flipHorizontal NOTIFY changed)
     Q_PROPERTY(bool flipVertical READ flipVertical NOTIFY changed)
+    Q_PROPERTY(int perspectiveVertical READ perspectiveVertical NOTIFY changed)
+    Q_PROPERTY(int perspectiveHorizontal READ perspectiveHorizontal NOTIFY changed)
     // Bumps when the crop tool's preview changes with the geometry being tried.
     Q_PROPERTY(int cropRevision READ cropRevision NOTIFY cropPreviewChanged)
     Q_PROPERTY(QSize dimensions READ dimensions NOTIFY changed)
@@ -164,6 +166,8 @@ public:
     int straighten() const { return m_edit.straighten(); }
     bool flipHorizontal() const { return m_edit.flipHorizontal(); }
     bool flipVertical() const { return m_edit.flipVertical(); }
+    int perspectiveVertical() const { return m_edit.perspectiveVertical(); }
+    int perspectiveHorizontal() const { return m_edit.perspectiveHorizontal(); }
     int cropRevision() const { return m_edit.cropRevision(); }
     int selected() const { return m_library.selected(); }
     int revision() const { return m_edit.revision(); }
@@ -410,19 +414,33 @@ public:
     Q_INVOKABLE void rotate(bool clockwise);
     // aspectWidth and aspectHeight lock the crop's aspect; zero for a free crop.
     Q_INVOKABLE void applyCrop(const QRectF &rect, int aspectWidth = 0, int aspectHeight = 0);
-    // The crop with the crop tool's straighten and flips, as one undo step.
-    Q_INVOKABLE void applyCropGeometry(const QRectF &rect, int aspectWidth, int aspectHeight, int straighten,
-                                       bool flipHorizontal, bool flipVertical);
+    // The crop tool's geometry is an object with straighten (tenths of a degree), flipHorizontal,
+    // flipVertical, vertical, and horizontal (perspective); a missing key is 0 or false.
+    // The crop with the crop tool's geometry, as one undo step.
+    Q_INVOKABLE void applyCropGeometry(const QRectF &rect, int aspectWidth, int aspectHeight,
+                                       const QVariantMap &geometry);
     // The crop tool's geometry, shown in cropPreview until applied or cleared.
-    Q_INVOKABLE void previewGeometry(int straighten, bool flipHorizontal, bool flipVertical) {
-        m_edit.previewGeometry(straighten, flipHorizontal, flipVertical);
-    }
+    Q_INVOKABLE void previewGeometry(const QVariantMap &geometry) { m_edit.previewGeometry(geometryOf(geometry)); }
     Q_INVOKABLE void clearPreviewGeometry() { m_edit.clearPreviewGeometry(); }
-    // A box as fractions shrunk inside the photo straightened by straighten, at the aspect.
-    Q_INVOKABLE QRectF constrainCropRect(const QRectF &rect, int straighten, int aspectWidth, int aspectHeight) const {
-        return m_edit.constrainCropRect(rect, straighten, QSize(aspectWidth, aspectHeight));
+    // A box as fractions shrunk inside the photo with the geometry, at the aspect.
+    Q_INVOKABLE QRectF constrainCropRect(const QRectF &rect, const QVariantMap &geometry, int aspectWidth,
+                                         int aspectHeight) const {
+        return m_edit.constrainCropRect(rect, warpOf(geometry), QSize(aspectWidth, aspectHeight));
     }
-    Q_INVOKABLE bool cropFits(const QRectF &rect, int straighten) const { return m_edit.cropFits(rect, straighten); }
+    Q_INVOKABLE bool cropFits(const QRectF &rect, const QVariantMap &geometry) const {
+        return m_edit.cropFits(rect, warpOf(geometry));
+    }
+    // A point as fractions: where the geometry's straighten and perspective show it, and back (null
+    // where nothing of the photo is shown). Flips aren't applied.
+    Q_INVOKABLE QPointF warpPoint(QPointF point, const QVariantMap &geometry) const {
+        return m_edit.warpPoint(point, warpOf(geometry));
+    }
+    Q_INVOKABLE QVariant unwarpPoint(QPointF shown, const QVariantMap &geometry) const;
+    // Level and guided perspective: lines are objects with x1, y1, x2, y2 as fractions before the
+    // straighten and perspective, and upright; axes has straighten, vertical, and horizontal set for
+    // those to solve. The geometry with those solved, the rest as given.
+    Q_INVOKABLE QVariantMap solveGuides(const QVariantList &lines, const QVariantMap &geometry,
+                                        const QVariantMap &axes) const;
     QVariantMap metadata() const { return m_metadata.metadata(); }
     QVariantMap sourceMetadata() const { return m_metadata.sourceMetadata(); }
     Q_INVOKABLE QVariantMap sourceLocation() const { return m_metadata.sourceLocation(); }
@@ -495,6 +513,8 @@ signals:
     void batchExportFinished(int written, int skipped, int failed, bool cancelled);
 
 private:
+    static EditSession::Geometry geometryOf(const QVariantMap &geometry);
+    static PhotoWarp warpOf(const QVariantMap &geometry);
     // Adds a virtual copy of the photo at row; returns its row, or -1.
     int addVirtualCopy(int row);
     using Photo = PhotoLibrary::Photo;

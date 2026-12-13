@@ -78,7 +78,14 @@ struct Adjustments {
     int straighten = 0;
     bool flipHorizontal = false;
     bool flipVertical = false;
-    bool hasGeometry() const { return straighten || flipHorizontal || flipVertical; }
+    // Perspective (issue #17 slice 3), after straighten: a tilt of the photo's plane about its
+    // center. Positive vertical widens the top, positive horizontal heightens the right side.
+    static constexpr int MaxPerspective = 100;
+    int perspectiveVertical = 0;
+    int perspectiveHorizontal = 0;
+    bool hasGeometry() const {
+        return straighten || flipHorizontal || flipVertical || perspectiveVertical || perspectiveHorizontal;
+    }
     QRect crop;  // Full-resolution pixels after rotation. An empty rectangle means the full photo.
     // The crop's locked aspect (issue #17), width to height after rotation, in lowest terms; empty
     // for a free crop. Kept with the crop so the tool reopens with it, and turned with the photo.
@@ -118,7 +125,8 @@ struct Adjustments {
                 return false;
         return values == other.values && sampledColors == other.sampledColors && rotation == other.rotation &&
                straighten == other.straighten && flipHorizontal == other.flipHorizontal &&
-               flipVertical == other.flipVertical &&
+               flipVertical == other.flipVertical && perspectiveVertical == other.perspectiveVertical &&
+               perspectiveHorizontal == other.perspectiveHorizontal &&
                crop == other.crop && (cropAspect.isEmpty() ? other.cropAspect.isEmpty() : cropAspect == other.cropAspect);
     }
 };

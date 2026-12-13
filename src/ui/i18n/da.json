@@ -559,5 +559,11 @@
   "Draw along a line that should be level or upright.": "Tegn langs en linje, der skal være vandret eller lodret.",
   "Flip horizontal": "Spejlvend vandret",
   "Flip vertical": "Spejlvend lodret",
-  "A DNG can't keep a straightened photo's angle. Set Straighten to 0° or choose JPEG, PNG, TIFF, AVIF, or JPEG XL.": "En DNG kan ikke gemme et oprettet fotos vinkel. Sæt Opret til 0°, eller vælg JPEG, PNG, TIFF, AVIF eller JPEG XL."
+  "A DNG can't keep straighten or perspective. Set them to 0 or choose JPEG, PNG, TIFF, AVIF, or JPEG XL.": "En DNG kan ikke beholde opretning eller perspektiv. Sæt dem til 0, eller vælg JPEG, PNG, TIFF, AVIF eller JPEG XL.",
+  "Vertical": "Lodret",
+  "Horizontal": "Vandret",
+  "Vertical perspective": "Lodret perspektiv",
+  "Horizontal perspective": "Vandret perspektiv",
+  "Guided": "Guidet",
+  "Draw along two lines that should be upright, and two that should be level if you like.": "Tegn langs to linjer, der skal være lodrette, og eventuelt to, der skal være vandrette."
 }

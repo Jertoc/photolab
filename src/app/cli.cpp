@@ -43,6 +43,7 @@ QString exportUsage() {
     add(AdjustmentGroup::Color);
     options << "[--sampled-color H,S,V,WIDTH,HUE,SATURATION,LUMINANCE]";
     options << "[--rotate DEGREES]" << "[--straighten DEGREES]" << "[--flip horizontal|vertical|both]"
+            << "[--perspective-vertical -100..100]" << "[--perspective-horizontal -100..100]"
             << "[--crop X,Y,WIDTH,HEIGHT]";
     add(AdjustmentGroup::Effects);
     options << "[--preset NAME]" << "[--name-template TEMPLATE]" << "[--format jpg|png|tif|avif|jxl]"
@@ -76,11 +77,11 @@ OUTPUT must end in .jpg, .jpeg, .png, .tif, .tiff, .avif, .jxl, or .dng, or be
 a folder (see below). TIFF is RGB, compressed losslessly. JPEG and TIFF flatten
 transparency onto white; PNG, AVIF, and JPEG XL keep it. Export writes 8 bits a
 channel; --bit-depth 16 reads, edits, and writes at 16 bits (AVIF holds 10),
-for a PNG, TIFF, AVIF, or JPEG XL OUTPUT. A .dng OUTPUT keeps a Bayer camera
-RAW INPUT's sensor data: the rotation, flips, and crop are stored as its
-orientation and default crop (a straightened photo can't be), the other
-adjustments are recorded in its XMP but not applied, the metadata flags apply
-as for other formats, and it takes no --long-edge, --sharpen, --watermark,
+for a PNG, TIFF, AVIF, or JPEG XL OUTPUT. A .dng OUTPUT keeps a Bayer camera RAW
+INPUT's sensor data: the rotation, flips, and crop are stored as its orientation
+and default crop (a straightened or perspective-corrected photo can't be), the
+other adjustments are recorded in its XMP but not applied, the metadata flags
+apply as for other formats, and it takes no --long-edge, --sharpen, --watermark,
 --profile, or --bit-depth 16. Export refuses an existing OUTPUT unless
 --overwrite is given, and never replaces INPUT.
 Exposure is -3 to 3 EV, other adjustments are -100 to 100 (grain, glow, and the
@@ -88,9 +89,11 @@ grading saturations are 0 to 100, the grading hues 0 to 359, and --monochrome is
 0 or 1).
 --rotate turns by quarter turns (0, 90, 180, 270); --flip mirrors across the
 turned photo's axes; --straighten turns it by up to 45 degrees either way
-(clockwise positive, steps of 0.1). --crop is measured on the photo after them,
-and with --straighten it must lie inside the straightened photo; without
---crop, a straightened photo is cropped to the largest of its own aspect.
+(clockwise positive, steps of 0.1); --perspective-vertical tilts it so the top
+widens (positive) or narrows, and --perspective-horizontal so the right side
+heightens or shortens. --crop is measured on the photo after them and must lie
+inside it when straightened or tilted; without --crop, such a photo is cropped
+to the largest of its own aspect.
 --auto-tone sets exposure, highlights, shadows, whites, and blacks for a fuller
 range, as the desktop's Auto tone does; those flags given keep their values and
 the rest is found around them.
@@ -467,6 +470,14 @@ int runCommand(QStringList args) {
                 format = argument;
                 continue;
             }
+            if (option == "--perspective-vertical" || option == "--perspective-horizontal") {
+                bool ok;
+                const int value = argument.toInt(&ok);
+                if (!ok || std::abs(value) > Adjustments::MaxPerspective)
+                    return fail("Perspective is a whole number from -100 to 100.", json);
+                (option == "--perspective-vertical" ? edits.perspectiveVertical : edits.perspectiveHorizontal) = value;
+                continue;
+            }
             if (option == "--quality" || option == "--long-edge") {
                 bool ok;
                 const int value = argument.toInt(&ok);
@@ -573,16 +584,16 @@ int runCommand(QStringList args) {
     const QRect bounds(QPoint(), rotatedSize(source.size(), edits.rotation));
     if (!edits.crop.isEmpty() && !bounds.contains(edits.crop))
         return fail("Crop exceeds the photo bounds.", json);
-    if (edits.straighten) {
+    if (!warpOf(edits).isIdentity()) {
         if (dngOutput)
-            return fail("A DNG can't keep a straightened photo's angle. Leave out --straighten or choose JPEG, "
-                        "PNG, TIFF, AVIF, or JPEG XL.",
+            return fail("A DNG can't keep straighten or perspective. Leave out --straighten and "
+                        "--perspective-vertical and -horizontal, or choose JPEG, PNG, TIFF, AVIF, or JPEG XL.",
                         json);
-        // The crop is measured on the straightened photo and lies inside it; without one, the
-        // largest of the photo's aspect, as the editor makes.
-        if (!edits.crop.isEmpty() && !cropInsidePhoto(edits.crop, bounds.size(), edits.straighten))
-            return fail("Crop extends past the straightened photo.", json);
-        edits.crop = constrainCrop(edits.crop, bounds.size(), edits.straighten);
+        // The crop is measured on the warped photo and lies inside it; without one, the largest of
+        // the photo's aspect, as the editor makes.
+        if (!edits.crop.isEmpty() && !cropInsidePhoto(edits.crop, bounds.size(), warpOf(edits)))
+            return fail("Crop extends past the straightened or tilted photo.", json);
+        edits.crop = constrainCrop(edits.crop, bounds.size(), warpOf(edits));
     }
     // Auto tone (issue #13) judges INPUT as it will be shown, rotated and cropped, in the export's
     // profile, with the other settings; the tone flags given keep their values, and the rest is found

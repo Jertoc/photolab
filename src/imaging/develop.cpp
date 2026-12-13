@@ -36,15 +36,61 @@ QImage cropPhoto(const QImage &image, const QRect &crop, QSize fullSize) {
     return image.copy(x, y, std::max(1, right - x), std::max(1, bottom - y));
 }
 
+PhotoWarp warpOf(const Adjustments &edits) {
+    return {edits.straighten, edits.perspectiveVertical, edits.perspectiveHorizontal};
+}
+
+namespace {
+// How far the strongest perspective tilts, as a coefficient over the half diagonal: at full strength
+// on both axes the denominator stays above 1 - 0.6 * sqrt(2), about 0.15, over the whole canvas.
+constexpr double perspectiveStrength = 0.6;
+
+double halfDiagonal(QSizeF canvas) {
+    return 0.5 * std::hypot(canvas.width(), canvas.height());
+}
+}  // namespace
+
+std::pair<double, double> perspectiveTilt(QSizeF canvas, int vertical, int horizontal) {
+    const double scale = perspectiveStrength / Adjustments::MaxPerspective / std::max(1e-9, halfDiagonal(canvas));
+    return {-horizontal * scale, vertical * scale};
+}
+
+std::pair<int, int> turnPerspective(int vertical, int horizontal, bool clockwise) {
+    // Turning the plane a quarter turns its tilt with it: what widened the top widens the right.
+    return clockwise ? std::pair{-horizontal, vertical} : std::pair{horizontal, -vertical};
+}
+
 QTransform geometryTransform(QSizeF canvas, const Adjustments &edits) {
     const double cx = canvas.width() / 2, cy = canvas.height() / 2;
-    // Applied last call first: about the center, flipped, then turned.
-    QTransform transform;
-    transform.translate(cx, cy);
-    transform.rotate(edits.straighten / 10.0);
-    transform.scale(edits.flipHorizontal ? -1 : 1, edits.flipVertical ? -1 : 1);
-    transform.translate(-cx, -cy);
-    return transform;
+    const auto [a, b] = perspectiveTilt(canvas, edits.perspectiveVertical, edits.perspectiveHorizontal);
+    // Applied left to right: to the center, flipped, turned, tilted, and back.
+    return QTransform::fromTranslate(-cx, -cy) *
+           QTransform::fromScale(edits.flipHorizontal ? -1 : 1, edits.flipVertical ? -1 : 1) *
+           QTransform().rotate(edits.straighten / 10.0) * QTransform(1, 0, a, 0, 1, b, 0, 0, 1) *
+           QTransform::fromTranslate(cx, cy);
+}
+
+QPointF warpPoint(QPointF point, QSizeF canvas, PhotoWarp warp) {
+    const double cx = canvas.width() / 2, cy = canvas.height() / 2;
+    const double angle = warp.straighten / 10.0 * M_PI / 180, c = std::cos(angle), s = std::sin(angle);
+    const double dx = point.x() - cx, dy = point.y() - cy;
+    const double x = c * dx - s * dy, y = s * dx + c * dy;
+    const auto [a, b] = perspectiveTilt(canvas, warp.vertical, warp.horizontal);
+    const double w = 1 + a * x + b * y;
+    return {cx + x / w, cy + y / w};
+}
+
+std::optional<QPointF> unwarpPoint(QPointF shown, QSizeF canvas, PhotoWarp warp) {
+    const double cx = canvas.width() / 2, cy = canvas.height() / 2;
+    const auto [a, b] = perspectiveTilt(canvas, warp.vertical, warp.horizontal);
+    const double sx = shown.x() - cx, sy = shown.y() - cy;
+    // The tilt's inverse is the opposite tilt.
+    const double w = 1 - a * sx - b * sy;
+    if (w <= 1e-9)
+        return std::nullopt;
+    const double x = sx / w, y = sy / w;
+    const double angle = warp.straighten / 10.0 * M_PI / 180, c = std::cos(angle), s = std::sin(angle);
+    return QPointF(cx + c * x + s * y, cy - s * x + c * y);
 }
 
 QImage applyGeometry(const QImage &turned, const Adjustments &edits) {
@@ -55,7 +101,7 @@ QImage applyGeometry(const QImage &turned, const Adjustments &edits) {
         flips |= Qt::Horizontal;
     if (edits.flipVertical)
         flips |= Qt::Vertical;
-    if (!edits.straighten)
+    if (warpOf(edits).isIdentity())
         return turned.flipped(flips);
     QImage out(turned.size(), turned.format());
     out.setColorSpace(turned.colorSpace());
@@ -76,59 +122,77 @@ QImage orientPhoto(const QImage &image, const Adjustments &edits) {
 }
 
 namespace {
-// The margin a crop keeps from the straightened photo's edges, in the canvas's pixels: smoothing at a
-// preview's scale blends a pixel or two across the edge.
-double straightenMargin(QSize canvas) {
+// The margin a crop keeps from the warped photo's edges, in the photo's own pixels: smoothing at a
+// preview's scale blends a pixel or two across the edge. (Checked at full strength on every axis down
+// to an eighth of the size.)
+double warpMargin(QSize canvas, PhotoWarp) {
     return 1 + 0.002 * std::min(canvas.width(), canvas.height());
+}
+
+// Whether a corner of a crop, in the canvas, shows a point of the photo inside the margin.
+bool cornerInside(QPointF corner, QSize canvas, PhotoWarp warp, double margin) {
+    const auto source = unwarpPoint(corner, QSizeF(canvas), warp);
+    return source && source->x() >= margin - 1e-9 && source->x() <= canvas.width() - margin + 1e-9 &&
+           source->y() >= margin - 1e-9 && source->y() <= canvas.height() - margin + 1e-9;
+}
+
+bool rectInside(double left, double top, double right, double bottom, QSize canvas, PhotoWarp warp,
+                double margin) {
+    return cornerInside({left, top}, canvas, warp, margin) && cornerInside({right, top}, canvas, warp, margin) &&
+           cornerInside({left, bottom}, canvas, warp, margin) && cornerInside({right, bottom}, canvas, warp, margin);
 }
 }  // namespace
 
-bool cropInsidePhoto(const QRect &crop, QSize canvas, int straighten) {
+bool cropInsidePhoto(const QRect &crop, QSize canvas, PhotoWarp warp) {
     if (crop.isEmpty() || canvas.isEmpty())
         return false;
     if (!QRect(QPoint(), canvas).contains(crop))
         return false;
-    if (!straighten)
+    if (warp.isIdentity())
         return true;
-    const double angle = straighten / 10.0 * M_PI / 180, c = std::cos(angle), s = std::sin(angle);
-    const double m = straightenMargin(canvas);
-    const double limitX = canvas.width() / 2.0 - m, limitY = canvas.height() / 2.0 - m;
-    const double cx = canvas.width() / 2.0, cy = canvas.height() / 2.0;
-    for (const double x : {double(crop.x()), double(crop.x() + crop.width())})
-        for (const double y : {double(crop.y()), double(crop.y() + crop.height())}) {
-            // Turned back by the angle into the photo's own frame.
-            const double dx = x - cx, dy = y - cy;
-            const double px = c * dx + s * dy, py = -s * dx + c * dy;
-            if (std::abs(px) > limitX + 1e-9 || std::abs(py) > limitY + 1e-9)
-                return false;
-        }
-    return true;
+    // The photo's outline is convex, so a crop is inside when its corners are.
+    return rectInside(crop.x(), crop.y(), crop.x() + crop.width(), crop.y() + crop.height(), canvas, warp,
+                      warpMargin(canvas, warp));
 }
 
 namespace {
 
-// start shrunk inside the straightened photo, or nothing when rounding to pixels leaves no crop
-// inside it, as for a crop a pixel thick or a photo smaller than the margin.
-std::optional<QRect> shrinkInside(const QRect &start, QSize canvas, int straighten, QSize aspect) {
-    const double angle = straighten / 10.0 * M_PI / 180, c = std::abs(std::cos(angle)), s = std::abs(std::sin(angle));
-    const double m = straightenMargin(canvas);
-    const double limitX = canvas.width() / 2.0 - m, limitY = canvas.height() / 2.0 - m;
+// start shrunk inside the warped photo, or nothing when rounding to pixels leaves no crop inside it,
+// as for a crop a pixel thick or a photo smaller than the margin.
+std::optional<QRect> shrinkInside(const QRect &start, QSize canvas, PhotoWarp warp, QSize aspect) {
+    const double margin = warpMargin(canvas, warp);
     double cx = start.x() + start.width() / 2.0, cy = start.y() + start.height() / 2.0;
     const double a = std::max(0.5, start.width() / 2.0), b = std::max(0.5, start.height() / 2.0);
-    const auto offset = [&](double x, double y) {
-        const double dx = x - canvas.width() / 2.0, dy = y - canvas.height() / 2.0;
-        const double sa = std::sin(angle), ca = std::cos(angle);
-        return std::pair{ca * dx + sa * dy, -sa * dx + ca * dy};
-    };
-    auto [ux, uy] = offset(cx, cy);
-    if (std::abs(ux) >= limitX || std::abs(uy) >= limitY) {
+    // The center stays where it is, unless it is outside the photo: then the canvas's, which every
+    // warp keeps.
+    if (!cornerInside({cx, cy}, canvas, warp, margin)) {
         cx = canvas.width() / 2.0;
         cy = canvas.height() / 2.0;
-        ux = uy = 0;
     }
-    // Each corner turned back is the center's offset plus the half sizes turned: the largest scale
-    // keeping every corner inside the photo's frame on both axes.
-    const double scale = std::min({1.0, (limitX - std::abs(ux)) / (c * a + s * b), (limitY - std::abs(uy)) / (s * a + c * b)});
+    double scale = 1;
+    if (!warp.vertical && !warp.horizontal) {
+        // Turned only: each corner turned back is the center's offset plus the half sizes turned, so
+        // the largest scale keeping every corner inside the photo's frame has a closed form.
+        const double angle = warp.straighten / 10.0 * M_PI / 180, c = std::abs(std::cos(angle)),
+                     s = std::abs(std::sin(angle));
+        const double limitX = canvas.width() / 2.0 - margin, limitY = canvas.height() / 2.0 - margin;
+        const double dx = cx - canvas.width() / 2.0, dy = cy - canvas.height() / 2.0;
+        const double sa = std::sin(angle), ca = std::cos(angle);
+        const double ux = ca * dx + sa * dy, uy = -sa * dx + ca * dy;
+        scale = std::min({1.0, (limitX - std::abs(ux)) / (c * a + s * b), (limitY - std::abs(uy)) / (s * a + c * b)});
+    } else if (!rectInside(cx - a, cy - b, cx + a, cy + b, canvas, warp, margin)) {
+        // The photo's outline is convex and holds the center, so a box about it is inside up to one
+        // scale and outside beyond it.
+        double inside = 0, outside = 1;
+        for (int step = 0; step < 60; ++step) {
+            const double middle = (inside + outside) / 2;
+            if (rectInside(cx - middle * a, cy - middle * b, cx + middle * a, cy + middle * b, canvas, warp, margin))
+                inside = middle;
+            else
+                outside = middle;
+        }
+        scale = inside;
+    }
     const double halfWidth = std::max(0.0, scale * a), halfHeight = std::max(0.0, scale * b);
     int left = int(std::ceil(cx - halfWidth - 1e-9)), top = int(std::ceil(cy - halfHeight - 1e-9));
     int right = int(std::floor(cx + halfWidth + 1e-9)), bottom = int(std::floor(cy + halfHeight + 1e-9));
@@ -138,10 +202,10 @@ std::optional<QRect> shrinkInside(const QRect &start, QSize canvas, int straight
         bottom = top + 1;
     QRect result(left, top, right - left, bottom - top);
     // Rounded inward it is inside, but a corner a hair out on the margin is pulled in a pixel.
-    while (!cropInsidePhoto(result, canvas, straighten) && result.width() > 2 && result.height() > 2)
+    while (!cropInsidePhoto(result, canvas, warp) && result.width() > 2 && result.height() > 2)
         result.adjust(1, 1, -1, -1);
     result = editfields::fitAspect(result, aspect, canvas);
-    if (!cropInsidePhoto(result, canvas, straighten))
+    if (!cropInsidePhoto(result, canvas, warp))
         return std::nullopt;
     return result;
 }
@@ -150,16 +214,16 @@ std::optional<QRect> shrinkInside(const QRect &start, QSize canvas, int straight
 
 // Stable: what it returns is inside, so returned again; or, when not even the whole photo shrunk
 // fits inside, no crop, which it returns again too.
-QRect constrainCrop(const QRect &crop, QSize canvas, int straighten, QSize aspect) {
-    if (!straighten || canvas.isEmpty())
+QRect constrainCrop(const QRect &crop, QSize canvas, PhotoWarp warp, QSize aspect) {
+    if (warp.isIdentity() || canvas.isEmpty())
         return crop;
     const QRect whole(QPoint(), canvas);
     const QRect start = crop.isEmpty() ? whole : (crop & whole);
-    if (cropInsidePhoto(start, canvas, straighten))
+    if (cropInsidePhoto(start, canvas, warp))
         return start;
-    if (const auto shrunk = shrinkInside(start.isEmpty() ? whole : start, canvas, straighten, aspect))
+    if (const auto shrunk = shrinkInside(start.isEmpty() ? whole : start, canvas, warp, aspect))
         return *shrunk;
-    if (const auto shrunk = shrinkInside(whole, canvas, straighten, aspect))
+    if (const auto shrunk = shrinkInside(whole, canvas, warp, aspect))
         return *shrunk;
     return {};
 }
