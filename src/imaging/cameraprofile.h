@@ -62,7 +62,8 @@ enum class ProfileStatus {
     Unreadable,   // The file couldn't be opened or is too large.
     NotProfile,   // Neither a DCP nor an ICC profile.
     Malformed,    // A DCP or ICC profile whose contents are broken or out of range.
-    Unsupported,  // A valid profile Photo Lab can't develop with: four colors, or ICC that isn't RGB.
+    Unsupported,  // A valid profile Photo Lab can't develop with: four colors, a third illuminant or one
+                  // given by its chromaticity (DNG 1.6), or ICC that isn't RGB.
 };
 
 enum class ProfileKind { Dcp, Icc };
@@ -80,8 +81,8 @@ inline constexpr qint64 maximumProfileBytes = 32 * 1024 * 1024;
 ProfileRead readProfile(const QByteArray &bytes);
 ProfileRead readProfileFile(const QString &path);
 
-// The correlated color temperature, in kelvin, of an EXIF LightSource, as the DNG SDK assigns them; 0
-// for an unknown or "other" source.
+// The correlated color temperature, in kelvin, of an EXIF LightSource, as the DNG SDK assigns them
+// (a fluorescent range's middle); 0 for an unknown or "other" source.
 double illuminantTemperature(int lightSource);
 // The correlated color temperature of a chromaticity (McCamy's approximation), within 2000 to 50000 K.
 double temperatureFromXy(double x, double y);
@@ -94,19 +95,21 @@ double illuminantWeight(const CameraProfile &profile, double temperature);
 // white, as AsShotNeutral) is cameraNeutral, following the DNG specification's "Mapping Camera
 // Color Space to CIE XYZ Space": the illuminant is found iteratively from the neutral, the matrices
 // are interpolated for it, and a forward matrix is used when present, otherwise the inverted color
-// matrix with a Bradford adaptation to D50. The neutral maps to D50 white with Y = 1. temperature,
-// when given, receives the illuminant found. Nothing for matrices that can't be inverted or a
-// neutral that isn't positive.
+// matrix with a Bradford adaptation to D50; forward matrices are first scaled to map white to D50.
+// As in the DNG SDK, the neutral is scaled to a largest channel of 1, and that maps to D50 white with
+// Y = 1. temperature, when given, receives the illuminant found. Nothing for matrices that can't be
+// inverted or a neutral that isn't positive and finite.
 std::optional<Matrix3> cameraToXyzD50(const CameraProfile &profile, const Vec3 &cameraNeutral,
                                       double *temperature = nullptr);
 // The two maps blended at weight (as illuminantWeight gives it); the first when the second is empty
 // or a different shape.
 HueSatMap blendHueSatMaps(const HueSatMap &first, const HueSatMap &second, double weight);
 // A linear ProPhoto RGB pixel through a hue, saturation, and value map, interpolated between
-// entries and wrapping around in hue. Saturation is capped at 1.
+// entries and wrapping around in hue. Saturation is capped at 1. A pixel that isn't finite is
+// returned as it is.
 Vec3 applyHueSatMap(const HueSatMap &map, const Vec3 &rgb);
 // The profile's tone curve at x in 0..1: a monotone cubic through its points, so it never
-// overshoots; x itself when there is no curve.
+// overshoots; x itself when there is no curve or x is NaN.
 double applyProfileToneCurve(const QList<QPointF> &curve, double x);
 
 // The profile's tone curve applied to an RGB pixel as the DNG SDK does (RefBaselineRGBTone): the

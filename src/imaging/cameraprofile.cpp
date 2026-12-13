@@ -31,7 +31,11 @@ enum DcpTag : quint16 {
     ProfileHueSatMapEncoding = 51107,
     ProfileLookTableEncoding = 51108,
     BaselineExposureOffset = 51109,
+    CalibrationIlluminant3 = 52529,
 };
+
+// LightSource "other", whose white is given as IlluminantData (DNG 1.6).
+constexpr int otherIlluminant = 255;
 
 // The largest table dimension and the most entries in a hue, saturation, and value table. Adobe's
 // own are at most 90 x 30 x 1 and 36 x 8 x 16.
@@ -89,10 +93,13 @@ public:
     bool has(quint16 tag) const { return m_entries.contains(tag); }
     quint32 count(quint16 tag) const { return m_entries.value(tag).count; }
 
-    // Every value of a numeric tag; nothing for a tag that isn't numeric, a zero denominator, or a
-    // value that isn't finite.
-    std::optional<std::vector<double>> numbers(quint16 tag) const {
+    // Every value of a numeric tag; nothing for a tag that isn't numeric, more than maximum values,
+    // a zero denominator, or a value that isn't finite. The count is checked before anything is
+    // allocated.
+    std::optional<std::vector<double>> numbers(quint16 tag, quint32 maximum) const {
         const Entry entry = m_entries.value(tag);
+        if (entry.count > maximum)
+            return std::nullopt;
         std::vector<double> values;
         values.reserve(entry.count);
         for (quint32 i = 0; i < entry.count; ++i) {
@@ -183,7 +190,7 @@ Failure readMatrix(const Ifd &ifd, quint16 tag, std::optional<Matrix3> &out) {
         return Failure::None;
     if (ifd.count(tag) == 12)
         return Failure::Unsupported;
-    const auto values = ifd.numbers(tag);
+    const auto values = ifd.numbers(tag, 9);
     if (!values || values->size() != 9)
         return Failure::Malformed;
     Matrix3 matrix{};
@@ -201,7 +208,7 @@ Failure readMatrix(const Ifd &ifd, quint16 tag, std::optional<Matrix3> &out) {
 bool readEncoding(const Ifd &ifd, quint16 tag, bool &srgb) {
     if (!ifd.has(tag))
         return true;
-    const auto values = ifd.numbers(tag);
+    const auto values = ifd.numbers(tag, 1);
     if (!values || values->size() != 1 || ((*values)[0] != 0 && (*values)[0] != 1))
         return false;
     srgb = (*values)[0] == 1;
@@ -212,7 +219,7 @@ bool readEncoding(const Ifd &ifd, quint16 tag, bool &srgb) {
 bool readTable(const Ifd &ifd, quint16 dimsTag, quint16 dataTag, quint16 encodingTag, HueSatMap &map) {
     if (!ifd.has(dataTag))
         return true;
-    const auto dims = ifd.numbers(dimsTag);
+    const auto dims = ifd.numbers(dimsTag, 3);
     if (!dims || dims->size() != 3)
         return false;
     const double hues = (*dims)[0], saturations = (*dims)[1], values = (*dims)[2];
@@ -225,7 +232,7 @@ bool readTable(const Ifd &ifd, quint16 dimsTag, quint16 dataTag, quint16 encodin
     const qint64 entries = qint64(map.hues) * map.saturations * map.values;
     if (entries > maximumTableEntries || ifd.count(dataTag) != entries * 3)
         return false;
-    const auto data = ifd.numbers(dataTag);
+    const auto data = ifd.numbers(dataTag, quint32(entries * 3));
     if (!data)
         return false;
     map.entries.reserve(data->size());
@@ -242,7 +249,7 @@ bool readTable(const Ifd &ifd, quint16 dimsTag, quint16 dataTag, quint16 encodin
 int readIlluminant(const Ifd &ifd, quint16 tag, bool &ok) {
     if (!ifd.has(tag))
         return 0;
-    const auto values = ifd.numbers(tag);
+    const auto values = ifd.numbers(tag, 1);
     if (!values || values->size() != 1 || (*values)[0] < 0 || (*values)[0] > 65535) {
         ok = false;
         return 0;
@@ -286,6 +293,10 @@ ProfileRead readDcp(const QByteArray &bytes) {
     profile.illuminant2 = readIlluminant(ifd, CalibrationIlluminant2, ok);
     if (!ok)
         return fail(Failure::Malformed);
+    // A third illuminant, or one given by its chromaticity (DNG 1.6), isn't read yet.
+    if (ifd.has(CalibrationIlluminant3) || profile.illuminant1 == otherIlluminant
+        || (profile.colorMatrix2 && profile.illuminant2 == otherIlluminant))
+        return fail(Failure::Unsupported);
     if (!profile.colorMatrix2 || profile.illuminant2 == 0) {
         // One illuminant: anything for a second is ignored, as the DNG specification says.
         profile.colorMatrix2.reset();
@@ -302,7 +313,7 @@ ProfileRead readDcp(const QByteArray &bytes) {
         profile.hueSatMap2 = {};
 
     if (ifd.has(ProfileToneCurve)) {
-        const auto values = ifd.numbers(ProfileToneCurve);
+        const auto values = ifd.numbers(ProfileToneCurve, maximumToneCurvePoints * 2);
         if (!values || values->size() % 2 != 0 || values->size() < 4
             || values->size() > size_t(maximumToneCurvePoints) * 2)
             return fail(Failure::Malformed);
@@ -315,7 +326,7 @@ ProfileRead readDcp(const QByteArray &bytes) {
         }
     }
     if (ifd.has(BaselineExposureOffset)) {
-        const auto values = ifd.numbers(BaselineExposureOffset);
+        const auto values = ifd.numbers(BaselineExposureOffset, 1);
         if (!values || values->size() != 1 || std::abs((*values)[0]) > 10)
             return fail(Failure::Malformed);
         profile.baselineExposureOffset = (*values)[0];
@@ -401,9 +412,13 @@ ProfileRead readProfile(const QByteArray &bytes) {
 
 ProfileRead readProfileFile(const QString &path) {
     QFile file(path);
-    if (!file.open(QIODevice::ReadOnly) || file.size() > maximumProfileBytes)
+    if (!file.open(QIODevice::ReadOnly))
         return {};
-    return readProfile(file.readAll());
+    // Read with a limit rather than trust the size, which a pipe or /proc file doesn't report.
+    const QByteArray bytes = file.read(maximumProfileBytes + 1);
+    if (bytes.size() > maximumProfileBytes)
+        return {};
+    return readProfile(bytes);
 }
 
 double illuminantTemperature(int lightSource) {
@@ -414,8 +429,9 @@ double illuminantTemperature(int lightSource) {
     case 24:  // ISO studio tungsten
         return 3200;
     case 23:  // D50
-    case 13:  // Day white fluorescent
         return 5000;
+    case 13:  // Day white fluorescent, the middle of 4600 to 5500
+        return 5050;
     case 20:  // D55
     case 1:   // Daylight
     case 9:   // Fine weather
@@ -429,15 +445,15 @@ double illuminantTemperature(int lightSource) {
     case 22:  // D75
     case 11:  // Shade
         return 7500;
-    case 12:  // Daylight fluorescent
-        return 6300;
+    case 12:  // Daylight fluorescent, the middle of 5700 to 7100
+        return 6400;
     case 14:  // Cool white fluorescent
     case 2:   // Fluorescent
         return 4150;
-    case 15:  // White fluorescent
-        return 3450;
-    case 16:  // Warm white fluorescent
-        return 2950;
+    case 15:  // White fluorescent, the middle of 3250 to 3800
+        return 3525;
+    case 16:  // Warm white fluorescent, the middle of 2600 to 3250
+        return 2925;
     default:
         return 0;
     }
@@ -467,12 +483,23 @@ Matrix3 bradfordAdaptation(const Vec3 &fromWhite, const Vec3 &toWhite) {
     static const Matrix3 inverse = *inverted(bradford);
     const Vec3 from = multiply(bradford, fromWhite);
     const Vec3 to = multiply(bradford, toWhite);
-    return multiply(inverse, multiply(diagonal({to[0] / from[0], to[1] / from[1], to[2] / from[2]}), bradford));
+    // As the DNG SDK's MapWhiteMatrix: negative cone responses count as 0, and each ratio is kept
+    // within 0.1 to 10, so an extreme white can't give a wild matrix.
+    Vec3 scale{};
+    for (int i = 0; i < 3; ++i) {
+        const double source = std::max(from[i], 0.0), destination = std::max(to[i], 0.0);
+        scale[i] = source > 0 ? std::clamp(destination / source, 0.1, 10.0) : 10.0;
+    }
+    return multiply(inverse, multiply(diagonal(scale), bradford));
 }
 
-std::optional<Matrix3> cameraToXyzD50(const CameraProfile &profile, const Vec3 &cameraNeutral, double *temperature) {
-    if (cameraNeutral[0] <= 0 || cameraNeutral[1] <= 0 || cameraNeutral[2] <= 0)
+std::optional<Matrix3> cameraToXyzD50(const CameraProfile &profile, const Vec3 &givenNeutral, double *temperature) {
+    if (!(givenNeutral[0] > 0 && givenNeutral[1] > 0 && givenNeutral[2] > 0)
+        || !std::isfinite(givenNeutral[0] + givenNeutral[1] + givenNeutral[2]))
         return std::nullopt;
+    // As the DNG SDK, the neutral is scaled so its largest channel is 1.
+    const double largest = std::max({givenNeutral[0], givenNeutral[1], givenNeutral[2]});
+    const Vec3 cameraNeutral{givenNeutral[0] / largest, givenNeutral[1] / largest, givenNeutral[2] / largest};
     // The illuminant whose white the interpolated color matrix gives for the neutral: found by
     // iterating from D50, which converges in a few steps.
     double found = 5000;
@@ -500,9 +527,19 @@ std::optional<Matrix3> cameraToXyzD50(const CameraProfile &profile, const Vec3 &
 
     Matrix3 result{};
     if (profile.forwardMatrix1) {
+        // Each forward matrix is first scaled, row by row, to map camera white exactly to D50, as the
+        // DNG SDK's NormalizeForwardMatrix does.
+        auto normalized = [](const Matrix3 &m) {
+            const Vec3 white = multiply(m, Vec3{1, 1, 1});
+            Matrix3 result = m;
+            for (int row = 0; row < 3; ++row)
+                for (int column = 0; column < 3; ++column)
+                    result[row * 3 + column] *= white[row] > 0 ? d50White[row] / white[row] : 1;
+            return result;
+        };
         const Matrix3 forward = profile.dualIlluminant() && profile.forwardMatrix2
-                                    ? blend(*profile.forwardMatrix1, *profile.forwardMatrix2, weight)
-                                    : *profile.forwardMatrix1;
+                                    ? blend(normalized(*profile.forwardMatrix1), normalized(*profile.forwardMatrix2), weight)
+                                    : normalized(*profile.forwardMatrix1);
         result = multiply(forward, diagonal({1 / cameraNeutral[0], 1 / cameraNeutral[1], 1 / cameraNeutral[2]}));
     } else {
         const Matrix3 colorMatrix = profile.dualIlluminant() ? blend(profile.colorMatrix1, *profile.colorMatrix2, weight)
@@ -515,7 +552,7 @@ std::optional<Matrix3> cameraToXyzD50(const CameraProfile &profile, const Vec3 &
     }
     // Scale so the neutral comes out with Y = 1.
     const double y = multiply(result, cameraNeutral)[1];
-    if (!(y > 0))
+    if (!(y > 0) || !std::isfinite(y))
         return std::nullopt;
     for (double &value : result)
         value /= y;
@@ -532,7 +569,8 @@ HueSatMap blendHueSatMaps(const HueSatMap &first, const HueSatMap &second, doubl
 }
 
 Vec3 applyHueSatMap(const HueSatMap &map, const Vec3 &rgb) {
-    if (map.isEmpty())
+    // A pixel that isn't finite is left alone: its hue would index nowhere.
+    if (map.isEmpty() || !std::isfinite(rgb[0]) || !std::isfinite(rgb[1]) || !std::isfinite(rgb[2]))
         return rgb;
     // Hue in 0..6, as the DNG SDK works it.
     const double r = rgb[0], g = rgb[1], b = rgb[2];
@@ -612,7 +650,7 @@ Vec3 applyHueSatMap(const HueSatMap &map, const Vec3 &rgb) {
 }
 
 double applyProfileToneCurve(const QList<QPointF> &curve, double x) {
-    if (curve.size() < 2)
+    if (curve.size() < 2 || std::isnan(x))
         return x;
     if (x <= curve.first().x())
         return curve.first().y();
@@ -637,7 +675,7 @@ double applyProfileToneCurve(const QList<QPointF> &curve, double x) {
     };
     const auto upper = std::upper_bound(curve.begin(), curve.end(), x,
                                         [](double value, const QPointF &point) { return value < point.x(); });
-    const qsizetype i = std::distance(curve.begin(), upper) - 1;
+    const qsizetype i = std::clamp<qsizetype>(std::distance(curve.begin(), upper) - 1, 0, n - 2);
     const double h = curve[i + 1].x() - curve[i].x();
     const double t = (x - curve[i].x()) / h;
     const double t2 = t * t, t3 = t2 * t;
