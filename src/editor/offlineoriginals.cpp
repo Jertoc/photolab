@@ -116,11 +116,11 @@ QImage OfflineOriginals::previewThrough(const QString &profile) const {
                : QImage();
 }
 
-void OfflineOriginals::retryProfilePreview() {
+void OfflineOriginals::retryProfilePreview(bool discardReadUnderWay) {
     if (m_profilePreview.missing || m_profilePreview.failed)
         m_profilePreview = {};
-    // A read under way began before the profile came back, so it may have found it missing.
-    ++m_profileGeneration;
+    if (discardReadUnderWay)
+        ++m_profileGeneration;
     loadProfilePreview();
 }
 

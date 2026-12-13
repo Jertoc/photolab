@@ -38,7 +38,9 @@ public:
     QImage previewThrough(const QString &profile) const;
     // Forgets a missing or failed read, so the next loadProfilePreview tries again: for a profile
     // added back to the store, or chosen again.
-    void retryProfilePreview();
+    // With discardReadUnderWay, a read begun before now isn't kept either: for a profile added back,
+    // which such a read may have found missing. Not for a choice, whose read is already the new one.
+    void retryProfilePreview(bool discardReadUnderWay = false);
     // Forgets the read through the open photo's profile whatever it found, and any read under way,
     // so the next reads it afresh: for a profile removed from the store (slice 5c).
     void forgetProfilePreview();

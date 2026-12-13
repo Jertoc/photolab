@@ -112,8 +112,8 @@ QString cameraOf(const LibRaw &raw) {
 }
 }  // namespace
 
-void setRawCameraObserver(RawCameraObserver observer) {
-    rawCameraObserver.store(observer);
+RawCameraObserver setRawCameraObserver(RawCameraObserver observer) {
+    return rawCameraObserver.exchange(observer);
 }
 
 QString rawCameraModel(const QString &path) {

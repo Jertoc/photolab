@@ -87,7 +87,7 @@ Backend::Backend(QObject *parent, qsizetype thumbnailCacheKiB)
             // The open photo, if it has it, reads it again, as choosing it would.
             if (!chosen && m_library.selected() >= 0 &&
                 m_library.selectedPhoto().edits().cameraProfile.id == profile.id)
-                m_originals.retryProfilePreview();
+                m_originals.retryProfilePreview(true);
             redevelopAfterStoreChange(profile.id, false);
         }
         emit cameraProfileAdded(int(result), profile.name, profile.cameraModel, chosen);

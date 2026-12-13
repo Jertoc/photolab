@@ -218,6 +218,7 @@ Rectangle {
                         valueRole: "id"
                         enabled: panel.canEdit && !panel.cropping
                         Accessible.name: qsTr("Camera profile")
+                        Accessible.description: qsTr("In the open list, press Delete to remove the highlighted profile from Photo Lab.")
                         // Copies of the backend's values that change only when they do, so a slider's
                         // every step doesn't rebuild the list (and close an open popup).
                         readonly property string forCamera: backend.photoCamera
@@ -370,6 +371,7 @@ Rectangle {
                         valueRole: "id"
                         enabled: panel.canEdit && !panel.cropping
                         Accessible.name: qsTr("Look")
+                        Accessible.description: qsTr("In the open list, press Delete to remove the highlighted look from Photo Lab.")
                         // Copies that change only when their values do, so a slider doesn't rebuild
                         // the list.
                         readonly property string chosenId: backend.lookId
