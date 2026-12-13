@@ -203,8 +203,11 @@ QColorSpace workingColorSpace(ExportProfile profile) {
 
 namespace {
 // LibRaw's linear, white-balanced camera RGB (16 bits, three samples a pixel) through a camera
-// profile into target, at 16 bits when deep and 8 otherwise. Bands of rows are worked in parallel,
-// each through a float image that Qt converts to the target in one pass.
+// profile into target, at 16 bits when deep and 8 otherwise, in bands of rows worked in parallel.
+// Every working space has sRGB's curve, so a DCP's ProPhoto or an ICC matrix profile reaches it by
+// one exact matrix and the curve worked out per sample (Qt's image conversion rounds the dark tones
+// through a table, by up to about 100 levels in 65535); an ICC profile of another kind goes through
+// Qt's transform pixel by pixel, which is exact too.
 QImage developThroughProfile(const libraw_processed_image_t &pixels, const float *whiteBalance,
                              const ProfileRead &profile, const QColorSpace &target, bool deep) {
     std::optional<ProfileTransform> dcp;
@@ -222,41 +225,59 @@ QImage developThroughProfile(const libraw_processed_image_t &pixels, const float
     }
     if (!source.isValid())
         return {};
+    const bool byMatrix = target.transferFunction() == QColorSpace::TransferFunction::SRgb
+                          && source.transformModel() == QColorSpace::TransformModel::ThreeComponentMatrix
+                          && source.transferFunction() == QColorSpace::TransferFunction::Linear;
+    Matrix3 toLinearTarget{};
+    QColorTransform toTarget;
+    if (byMatrix) {
+        // Qt's transform between two linear spaces is their matrix, unclamped: its columns are where
+        // the source's primaries land.
+        const QColorTransform linear =
+            source.transformationToColorSpace(target.withTransferFunction(QColorSpace::TransferFunction::Linear));
+        for (int column = 0; column < 3; ++column) {
+            const QRgbaFloat32 primary = linear.map(
+                QRgbaFloat32{float(column == 0), float(column == 1), float(column == 2), 1.0f});
+            toLinearTarget[column] = primary.r;
+            toLinearTarget[3 + column] = primary.g;
+            toLinearTarget[6 + column] = primary.b;
+        }
+    } else {
+        toTarget = source.transformationToColorSpace(target);
+    }
     QImage image(pixels.width, pixels.height, QImage::Format_RGBX64);
     if (image.isNull())
         return {};
     image.setColorSpace(target);
     const auto *samples = reinterpret_cast<const quint16 *>(pixels.data);
+    auto level = [](double v) { return quint16(std::lround(std::clamp(v, 0.0, 1.0) * 65535.0)); };
+    auto encoded = [](double v) {
+        v = std::clamp(v, 0.0, 1.0);
+        return v <= 0.0031308 ? 12.92 * v : 1.055 * std::pow(v, 1 / 2.4) - 0.055;
+    };
     constexpr int bandRows = 32;
     const int bands = (image.height() + bandRows - 1) / bandRows;
     std::atomic<int> next{0};
-    std::atomic<bool> failed{false};
     auto work = [&] {
-        for (int band = next++; band < bands && !failed; band = next++) {
-            const int top = band * bandRows, rows = std::min(bandRows, image.height() - top);
-            QImage linear(image.width(), rows, QImage::Format_RGBX32FPx4);
-            if (linear.isNull()) {
-                failed = true;
-                return;
-            }
-            linear.setColorSpace(source);
-            for (int y = 0; y < rows; ++y) {
-                auto *out = reinterpret_cast<QRgbaFloat32 *>(linear.scanLine(y));
-                const quint16 *in = samples + qsizetype(top + y) * image.width() * 3;
+        for (int band = next++; band < bands; band = next++) {
+            const int top = band * bandRows, bottom = std::min(top + bandRows, image.height());
+            for (int y = top; y < bottom; ++y) {
+                auto *row = reinterpret_cast<QRgba64 *>(image.scanLine(y));
+                const quint16 *in = samples + qsizetype(y) * image.width() * 3;
                 for (int x = 0; x < image.width(); ++x, in += 3) {
                     Vec3 rgb{in[0] / 65535.0, in[1] / 65535.0, in[2] / 65535.0};
                     if (dcp)
                         rgb = (*dcp)(rgb);
-                    out[x] = QRgbaFloat32{float(rgb[0]), float(rgb[1]), float(rgb[2]), 1.0f};
+                    if (byMatrix) {
+                        const Vec3 out = multiply(toLinearTarget, rgb);
+                        row[x] = qRgba64(level(encoded(out[0])), level(encoded(out[1])), level(encoded(out[2])), 65535);
+                    } else {
+                        const QRgbaFloat32 out =
+                            toTarget.map(QRgbaFloat32{float(rgb[0]), float(rgb[1]), float(rgb[2]), 1.0f});
+                        row[x] = qRgba64(level(out.r), level(out.g), level(out.b), 65535);
+                    }
                 }
             }
-            const QImage converted = linear.convertedToColorSpace(target, QImage::Format_RGBX64);
-            if (converted.isNull()) {
-                failed = true;
-                return;
-            }
-            for (int y = 0; y < rows; ++y)
-                std::memcpy(image.scanLine(top + y), converted.constScanLine(y), size_t(image.width()) * 8);
         }
     };
     const int threads = std::clamp(QThread::idealThreadCount(), 1, std::max(1, bands));
@@ -266,8 +287,6 @@ QImage developThroughProfile(const libraw_processed_image_t &pixels, const float
     work();
     for (auto &worker : workers)
         worker.join();
-    if (failed)
-        return {};
     if (!deep)
         image.convertTo(QImage::Format_RGB888);
     return image;
