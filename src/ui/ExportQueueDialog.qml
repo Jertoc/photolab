@@ -20,7 +20,8 @@ AppDialog {
         return ["", qsTr("The original is offline."), qsTr("The original changed or isn't the cataloged file."),
                 qsTr("The original can't be read."), qsTr("No free file name for the template."),
                 qsTr("The folder couldn't be written."), qsTr("The metadata couldn't be added."),
-                qsTr("Too large for AVIF.")][reason] || ""
+                qsTr("Too large for AVIF."), qsTr("Its camera profile is missing. Add the profile again."),
+                qsTr("It couldn't be developed through its camera profile.")][reason] || ""
     }
 
     footer: DialogButtonBox {

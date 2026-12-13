@@ -568,5 +568,12 @@
   "Guided": "Guided",
   "Draw along two lines that should be upright, and two that should be level if you like.": "Draw along two lines that should be upright, and two that should be level if you like.",
   "Those lines are too close together to set the perspective. Draw along edges further apart.": "Those lines are too close together to set the perspective. Draw along edges further apart.",
-  "More": "More"
+  "More": "More",
+  "A DNG keeps the camera RAW data, so it can't use a camera profile. Choose the built-in camera color, or JPEG, PNG, TIFF, AVIF, or JPEG XL.": "A DNG keeps the camera RAW data, so it can't use a camera profile. Choose the built-in camera color, or JPEG, PNG, TIFF, AVIF, or JPEG XL.",
+  "Export failed: this photo's camera profile is missing. Add the profile again, or choose another.": "Export failed: this photo's camera profile is missing. Add the profile again, or choose another.",
+  "Its camera profile is missing. Add the profile again.": "Its camera profile is missing. Add the profile again.",
+  "The camera profile “%1” is missing, so this photo shows in the built-in camera color and can't be exported. Add the profile again, or choose another.": "The camera profile “%1” is missing, so this photo shows in the built-in camera color and can't be exported. Add the profile again, or choose another.",
+  "Photo Lab couldn't develop this photo through the camera profile “%1”, so it shows in the built-in camera color.": "Photo Lab couldn't develop this photo through the camera profile “%1”, so it shows in the built-in camera color.",
+  "It couldn't be developed through its camera profile.": "It couldn't be developed through its camera profile.",
+  "Export failed: Photo Lab couldn't develop this photo through its camera profile. Choose the built-in camera color or another profile.": "Export failed: Photo Lab couldn't develop this photo through its camera profile. Choose the built-in camera color or another profile."
 }

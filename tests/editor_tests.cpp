@@ -2418,6 +2418,241 @@ private slots:
         QVERIFY(blocked.failedToWrite);
     }
 
+    // Red against blue over a whole image: its sign tells a camera profile that swaps them.
+    static double redOverBlue(const QImage &image) {
+        const QImage rgb = image.convertToFormat(QImage::Format_RGB888);
+        double sum = 0;
+        for (int y = 0; y < rgb.height(); ++y)
+            for (int x = 0; x < rgb.width(); ++x) {
+                const QColor c = rgb.pixelColor(x, y);
+                sum += c.red() - c.blue();
+            }
+        return rgb.isNull() ? 0 : sum / (rgb.width() * rgb.height());
+    }
+    // A DCP for the synthetic DNG whose forward matrix swaps red and blue, so it can't be missed.
+    static QByteArray swappingDcp() {
+        const QList<double> swapped{0.1430804, 0.3850649, 0.4360747, 0.0606169, 0.7168786, 0.2225045,
+                                    0.7141733, 0.0971045, 0.0139322};
+        return syntheticDcp({{50708, {2, {}, "Testmaker Bayer 1"}},
+                             {50721, {10, {1, 0, 0, 0, 1, 0, 0, 0, 1}, {}}},
+                             {50778, {3, {21}, {}}},
+                             {50936, {2, {}, "Swapped <b>test</b>"}},
+                             {50964, {10, swapped, {}}}});
+    }
+
+    // Issue #144, slice 3b: the open RAW develops through its chosen profile in the preview and in
+    // both exports; a missing profile shows the built-in color under a notice and isn't exported.
+    void developsAndExportsThroughTheCameraProfile() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QByteArray previous = qgetenv("XDG_DATA_HOME");
+        const bool hadPrevious = qEnvironmentVariableIsSet("XDG_DATA_HOME");
+        const auto restore = qScopeGuard([&] {
+            hadPrevious ? qputenv("XDG_DATA_HOME", previous) : qunsetenv("XDG_DATA_HOME");
+        });
+        qputenv("XDG_DATA_HOME", dir.filePath("data").toUtf8());
+        QVERIFY(QDir().mkpath(dir.filePath("src")) && QDir().mkpath(dir.filePath("out")));
+        QVERIFY(writeSyntheticDng(dir.filePath("src/camera.dng")));
+        QImage png(8, 8, QImage::Format_RGB32);
+        png.fill(Qt::gray);
+        QVERIFY(png.save(dir.filePath("src/photo.png")));
+        const QByteArray dcp = swappingDcp();
+        QVERIFY(write(dir.filePath("swapped.dcp"), dcp));
+        const auto imported = importCameraProfile(dir.filePath("swapped.dcp"));
+        QCOMPARE(int(imported.status), int(ProfileStatus::Read));
+        const QString id = imported.profile.id;
+
+        Backend backend;
+        CatalogTestPicker picker;
+        backend.setPicker(&picker);
+        backend.openCatalog(dir.filePath("catalog.sqlite3"), {QUrl::fromLocalFile(dir.filePath("src/camera.dng")),
+                                                              QUrl::fromLocalFile(dir.filePath("src/photo.png"))});
+        QTRY_VERIFY(!backend.busy() && backend.shownPhotoCount() == 2);
+        const int raw = [&] {
+            for (int row = 0; row < 2; ++row) {
+                backend.select(row);
+                if (backend.name().startsWith("camera"))
+                    return row;
+            }
+            return -1;
+        }();
+        QVERIFY(raw >= 0);
+        const int other = 1 - raw;
+        backend.select(other);
+        QTRY_VERIFY(backend.sourceReady() && !backend.busy());
+        // Only a RAW takes a profile, and only one in the store.
+        QVERIFY(!backend.setCameraProfile(id));
+        backend.select(raw);
+        QTRY_VERIFY(backend.sourceReady() && !backend.busy());
+        QVERIFY(!backend.setCameraProfile(QString(64, 'a') + ".dcp"));
+        QVERIFY(!backend.setCameraProfile("../swapped.dcp"));
+        const QImage builtIn = backend.preview().convertToFormat(QImage::Format_RGB888);
+        QVERIFY(!builtIn.isNull());
+        const double before = redOverBlue(builtIn);
+        QVERIFY2(qAbs(before) > 5, qPrintable(QString::number(before)));
+
+        QSignalSpy status(&backend, &Backend::statusChanged);
+        const auto exportTo = [&](const QString &name) {
+            status.clear();
+            backend.exportPhoto(QUrl::fromLocalFile(dir.filePath(name)), false);
+            [&] { QTRY_VERIFY(!backend.busy() && !status.isEmpty()); }();
+            return status.last().first().toInt();
+        };
+        QCOMPARE(exportTo("out/built-in.png"), 4);
+        QVERIFY(backend.setCameraProfile(id));
+        QCOMPARE(backend.cameraProfileName(), QString("Swapped <b>test</b>"));
+        // The preview is read again through the profile: red and blue change places.
+        QTRY_VERIFY2(redOverBlue(backend.preview()) * before < 0, qPrintable(QString::number(redOverBlue(backend.preview()))));
+        QVERIFY(!backend.cameraProfileMissing() && !backend.cameraProfileFailed());
+        // Before, unedited, is in the built-in color; a snapshot with the profile is as restoring it shows.
+        QVERIFY(!backend.saveSnapshot("Profiled").isEmpty());
+        QVERIFY(backend.toggleSideView(1));
+        QTRY_VERIFY(backend.sideReady());
+        QVERIFY(redOverBlue(backend.sidePreview()) * before > 0);
+        QVERIFY(backend.setBefore(1, 0));
+        QTRY_VERIFY(backend.sideReady() && redOverBlue(backend.sidePreview()) * before < 0);
+        QVERIFY(backend.setSideView(0));
+        QCOMPARE(exportTo("out/profiled.png"), 4);
+        const double exportedBefore = redOverBlue(QImage(dir.filePath("out/built-in.png")));
+        const double exportedAfter = redOverBlue(QImage(dir.filePath("out/profiled.png")));
+        QVERIFY2(exportedBefore * before > 0 && exportedAfter * before < 0,
+                 qPrintable(QString("%1 %2").arg(exportedBefore).arg(exportedAfter)));
+        // Exactly the profile's develop, which the edit leaves alone.
+        const ProfileRead read = loadCameraProfile(id);
+        const QImage expected = readPhoto(dir.filePath("src/camera.dng"), true, false, ExportProfile::SRgb, &read)
+                                    .convertToFormat(QImage::Format_RGB888);
+        QCOMPARE(QImage(dir.filePath("out/profiled.png")).convertToFormat(QImage::Format_RGB888), expected);
+        // The full-resolution view and Compare develop through it too; the original's own pixels don't.
+        backend.setDetailZoom(true, false);
+        QTRY_VERIFY(backend.detailReady());
+        QVERIFY(redOverBlue(backend.detailImage()) * before < 0);
+        backend.setDetailZoom(true, true);
+        QTRY_VERIFY(backend.detailReady());
+        QVERIFY(redOverBlue(backend.detailImage()) * before > 0);
+        backend.setDetailZoom(false, false);
+        const QString rawKey = backend.photoKey();
+        backend.select(other);
+        QTRY_VERIFY(backend.sourceReady() && !backend.busy());
+        backend.setCompareKeys({rawKey, backend.photoKey()});
+        QTRY_VERIFY(!backend.compareLoading() && backend.comparePreviewAvailable(0));
+        QVERIFY(redOverBlue(backend.comparePreview(0)) * before < 0);
+        backend.setCompareKeys({});
+        backend.select(raw);
+        QTRY_VERIFY(backend.sourceReady() && !backend.busy());
+        // A DNG keeps the sensor data, so it can't carry the profile.
+        QCOMPARE(exportTo("out/refused.dng"), 23);
+        QVERIFY(!QFileInfo::exists(dir.filePath("out/refused.dng")));
+        // The choice is an undoable step, and the built-in color comes back with undo.
+        backend.undo();
+        QTRY_VERIFY(redOverBlue(backend.preview()) * before > 0);
+        backend.redo();
+        QTRY_VERIFY(redOverBlue(backend.preview()) * before < 0);
+
+        // The store loses the profile: the photo shows in the built-in color with the notice, and
+        // neither export writes it in that color instead.
+        QVERIFY(QFile::remove(QDir(cameraProfileStorePath()).filePath(id)));
+        backend.select(other);
+        QTRY_VERIFY(backend.sourceReady() && !backend.busy());
+        QVERIFY(!backend.cameraProfileMissing());
+        backend.select(raw);
+        QTRY_VERIFY(backend.sourceReady() && !backend.busy());
+        QTRY_VERIFY(backend.cameraProfileMissing());
+        QVERIFY(!backend.cameraProfileFailed());
+        QVERIFY(redOverBlue(backend.preview()) * before > 0);
+        QCOMPARE(exportTo("out/missing.png"), 24);
+        QVERIFY(!QFileInfo::exists(dir.filePath("out/missing.png")));
+        QSignalSpy finished(&backend, &Backend::batchExportFinished);
+        backend.chooseBatchExportFolder(false, false, 95, 0, "{name}", 0, {}, 0, "png", false);
+        backend.exportToFolder(QUrl::fromLocalFile(dir.filePath("out")));
+        QTRY_VERIFY(!backend.busy() && !finished.isEmpty());
+        QCOMPARE(finished.last().at(0).toInt(), 1);
+        QCOMPARE(finished.last().at(2).toInt(), 1);
+        QVERIFY(QFileInfo::exists(dir.filePath("out/photo.png")));
+        QVERIFY(!QFileInfo::exists(dir.filePath("out/camera.png")));
+        // Adding the profile again and choosing it brings it back, without opening the photo again.
+        QCOMPARE(int(importCameraProfile(dir.filePath("swapped.dcp")).status), int(ProfileStatus::Read));
+        QVERIFY(backend.setCameraProfile(id));
+        QTRY_VERIFY(redOverBlue(backend.preview()) * before < 0);
+        QVERIFY(!backend.cameraProfileMissing());
+        // A stored file that changes in place is no longer the profile, though read before.
+        const QString stored = QDir(cameraProfileStorePath()).filePath(id);
+        QVERIFY(!chosenCameraProfile({id, {}}).missing);
+        QVERIFY(write(stored, dcp + QByteArray(1, '\0')));
+        QFile touched(stored);
+        QVERIFY(touched.open(QIODevice::ReadWrite) &&
+                touched.setFileTime(QDateTime::currentDateTime().addSecs(60), QFileDevice::FileModificationTime));
+        touched.close();
+        QVERIFY(chosenCameraProfile({id, {}}).missing);
+        QVERIFY(write(stored, dcp));
+        QVERIFY(!chosenCameraProfile({id, {}}).missing);
+        // Clearing it returns to LibRaw's matrix.
+        QVERIFY(backend.setCameraProfile(""));
+        QTRY_VERIFY(redOverBlue(backend.preview()) * before > 0);
+        // A step of its own, even chosen while a slider is held: undoing the next slider leaves it.
+        backend.adjust(Adjustments::Exposure, 10);
+        QVERIFY(backend.setCameraProfile(id));
+        QTRY_VERIFY(redOverBlue(backend.preview()) * before < 0);
+        backend.adjust(Adjustments::Exposure, 20);
+        backend.finishAdjustment();
+        backend.undo();
+        QVERIFY(redOverBlue(backend.preview()) * before < 0);
+        // A history step with the profile, seen from an edit without it, is read through it.
+        const int profiledStep = backend.historyStep();
+        backend.undo();
+        QTRY_VERIFY(redOverBlue(backend.preview()) * before > 0);
+        QVERIFY(backend.toggleSideView(1));
+        QVERIFY(backend.setBefore(2, profiledStep));
+        QTRY_VERIFY(backend.sideReady() && redOverBlue(backend.sidePreview()) * before < 0);
+    }
+
+    // A relinked RAW develops through its profile again once the relink finishes (review of #185).
+    void relinkedRawKeepsItsCameraProfile() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QByteArray previous = qgetenv("XDG_DATA_HOME");
+        const bool hadPrevious = qEnvironmentVariableIsSet("XDG_DATA_HOME");
+        const auto restore = qScopeGuard([&] {
+            hadPrevious ? qputenv("XDG_DATA_HOME", previous) : qunsetenv("XDG_DATA_HOME");
+        });
+        qputenv("XDG_DATA_HOME", dir.filePath("data").toUtf8());
+        const QString path = dir.filePath("camera.dng"), moved = dir.filePath("moved.dng");
+        QVERIFY(writeSyntheticDng(path));
+        QVERIFY(write(dir.filePath("swapped.dcp"), swappingDcp()));
+        const QString id = importCameraProfile(dir.filePath("swapped.dcp")).profile.id;
+        QVERIFY(!id.isEmpty());
+        const double builtIn = redOverBlue(readPhoto(path));
+        QVERIFY(qAbs(builtIn) > 5);
+        const QString catalog = dir.filePath("catalog.sqlite3");
+        {
+            Backend backend;
+            backend.openCatalog(catalog, {QUrl::fromLocalFile(path)});
+            QTRY_VERIFY(backend.sourceReady() && !backend.busy());
+            QVERIFY(backend.setCameraProfile(id));
+            QTRY_VERIFY(redOverBlue(backend.preview()) * builtIn < 0);
+            QTRY_VERIFY(!backend.catalogSaving());
+        }
+        QVERIFY(QFile::rename(path, moved));
+        Backend backend;
+        backend.openCatalog(catalog);
+        QTRY_VERIFY(backend.sourceMissing());
+        backend.relinkOriginal(QUrl::fromLocalFile(moved));
+        QTRY_VERIFY(backend.sourceReady() && !backend.busy());
+        QTRY_VERIFY(redOverBlue(backend.preview()) * builtIn < 0);
+        QVERIFY(!backend.cameraProfileMissing());
+        // Another profile chosen while the first is being read: that read is dropped when it lands,
+        // and the current one read after it.
+        QByteArray other = swappingDcp();
+        other.replace("Swapped", "Swapper");
+        QVERIFY(write(dir.filePath("other.dcp"), other));
+        const QString otherId = importCameraProfile(dir.filePath("other.dcp")).profile.id;
+        QVERIFY(!otherId.isEmpty() && otherId != id);
+        QVERIFY(backend.setCameraProfile(""));
+        QTRY_VERIFY(redOverBlue(backend.preview()) * builtIn > 0);
+        QVERIFY(backend.setCameraProfile(id));
+        QVERIFY(backend.setCameraProfile(otherId));
+        QTRY_VERIFY(redOverBlue(backend.preview()) * builtIn < 0);
+    }
+
     // Issue #144: a camera profile is copied by paste like any field.
     void pasteCopiesTheCameraProfile() {
         Adjustments source, target;

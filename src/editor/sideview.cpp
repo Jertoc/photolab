@@ -160,11 +160,12 @@ std::optional<SideView::Request> SideView::resolve() {
         edits = {};
     }
     // The same file as the open photo: its decoded preview, as the main preview uses; nothing until
-    // it's loaded, rather than reading the file a second time.
+    // it's loaded, rather than reading the file a second time. A version naming a camera profile the
+    // open edit hasn't read is read through it, as Reference reads it (issue #144).
     if (m_originals.originalPreview().isNull())
         return std::nullopt;
     return Request{open.key(), {open.path, open.id, open.size, edits, open.pngExifOrientation},
-                   m_originals.originalPreview()};
+                   m_originals.previewThrough(edits.cameraProfile.id)};
 }
 
 void SideView::update() {

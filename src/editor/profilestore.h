@@ -1,9 +1,13 @@
 #pragma once
 
+#include "imaging/adjustments.h"
 #include "imaging/cameraprofile.h"
 
 #include <QList>
 #include <QString>
+
+#include <memory>
+#include <optional>
 
 // The camera profiles photos are developed through (issue #144), copied into a store in Photo Lab's
 // data folder and named by their contents' SHA-256, so a photo keeps its profile after the file it
@@ -45,3 +49,21 @@ QList<StoredCameraProfile> storedCameraProfiles(const QString &store = cameraPro
 // The profile with id, read from store and checked against its id: Unreadable when it is missing
 // or its contents changed.
 ProfileRead loadCameraProfile(const QString &id, const QString &store = cameraProfileStorePath());
+
+// The stored profile with id, described as storedCameraProfiles lists it; nothing when it is missing
+// or changed.
+std::optional<StoredCameraProfile> storedCameraProfile(const QString &id,
+                                                       const QString &store = cameraProfileStorePath());
+
+// What a photo with choice develops through: nothing for the built-in camera color, else the stored
+// profile, or missing when the store doesn't hold it as stored. A profile is read once and kept while
+// its file is unchanged (a few at a time); safe to call from any thread.
+struct ChosenCameraProfile {
+    std::shared_ptr<const ProfileRead> profile;  // Null for the built-in color, or when missing
+    bool missing = false;
+    const ProfileRead *get() const { return profile.get(); }
+};
+ChosenCameraProfile chosenCameraProfile(const Adjustments::CameraProfileChoice &choice,
+                                        const QString &store = cameraProfileStorePath());
+// Whether the photo at path develops through a camera profile when one is chosen: a camera RAW.
+bool takesCameraProfile(const QString &path);
