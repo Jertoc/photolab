@@ -16,6 +16,8 @@
 #include <avif/avif.h>
 #include <jxl/decode.h>
 #include <memory>
+#include <cstring>
+#include <cmath>
 #include <libraw/libraw.h>
 #include <tiffio.h>
 
@@ -321,6 +323,68 @@ ModernRead readAvifWithLibavif(const QString &path) {
     rgb.rowBytes = uint32_t(read.pixels.bytesPerLine());
     read.ok = image->depth == 8 && avifImageYUVToRGB(image, &rgb) == AVIF_RESULT_OK;
     return read;
+}
+
+QByteArray syntheticDcp(const QMap<quint16, DcpTag> &tags, bool bigEndian) {
+    auto put16 = [bigEndian](QByteArray &out, quint16 v) {
+        uchar b[2];
+        bigEndian ? qToBigEndian(v, b) : qToLittleEndian(v, b);
+        out.append(reinterpret_cast<const char *>(b), 2);
+    };
+    auto put32 = [bigEndian](QByteArray &out, quint32 v) {
+        uchar b[4];
+        bigEndian ? qToBigEndian(v, b) : qToLittleEndian(v, b);
+        out.append(reinterpret_cast<const char *>(b), 4);
+    };
+    QByteArray header(bigEndian ? "MMCR" : "IIRC");
+    put32(header, 8);
+    QByteArray directory;
+    put16(directory, quint16(tags.size()));
+    const qsizetype dataStart = 8 + 2 + tags.size() * 12 + 4;
+    QByteArray data;
+    for (auto it = tags.cbegin(); it != tags.cend(); ++it) {
+        const DcpTag &tag = it.value();
+        QByteArray value;
+        quint32 count = 0;
+        if (tag.type == 2) {
+            value = tag.text + '\0';
+            count = quint32(value.size());
+        } else {
+            for (double v : tag.values) {
+                switch (tag.type) {
+                case 1: value.append(char(quint8(v))); break;
+                case 3: put16(value, quint16(v)); break;
+                case 4: put32(value, quint32(v)); break;
+                case 10:
+                    put32(value, quint32(qint32(std::lround(v * 10000))));
+                    put32(value, 10000);
+                    break;
+                case 11: {
+                    const float f = float(v);
+                    quint32 bits;
+                    std::memcpy(&bits, &f, 4);
+                    put32(value, bits);
+                    break;
+                }
+                default: qFatal("syntheticDcp: unsupported type %d", tag.type);
+                }
+            }
+            count = quint32(tag.values.size());
+        }
+        put16(directory, it.key());
+        put16(directory, tag.type);
+        put32(directory, count);
+        if (value.size() <= 4) {
+            directory.append(value.leftJustified(4, '\0'));
+        } else {
+            put32(directory, quint32(dataStart + data.size()));
+            data.append(value);
+            if (data.size() % 2)
+                data.append('\0');
+        }
+    }
+    put32(directory, 0);
+    return header + directory + data;
 }
 
 bool writeSyntheticDng(const QString &path, const SyntheticDng &dng) {
