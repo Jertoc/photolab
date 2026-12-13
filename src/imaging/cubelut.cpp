@@ -118,16 +118,17 @@ CubeRead readCube(const QByteArray &bytes) {
         qsizetype end = at;
         while (end < text.size() && text[end] != '\n' && text[end] != '\r')
             ++end;
-        if (end - at > maximumLine)
-            return fail();
         QByteArrayView line = trimmed(text.sliced(at, end - at));
         at = end + 1;
+        // Comments, however long, are skipped unread.
         if (line.isEmpty() || line.front() == '#')
             continue;
+        if (line.size() > maximumLine)
+            return fail();
         const char first = line.front();
         const bool data = first == '-' || first == '+' || first == '.' || (first >= '0' && first <= '9');
-        // A comment after a row of numbers is set aside too.
-        if (data && line.contains('#'))
+        // A comment after a row or a keyword is set aside too; a title may hold a '#'.
+        if (!line.startsWith("TITLE") && line.contains('#'))
             line = trimmed(line.first(line.indexOf('#')));
         const Words list = words(line);
         const QByteArrayView key = list.word[0];

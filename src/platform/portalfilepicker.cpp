@@ -93,6 +93,11 @@ PortalFileFilters presetFilters() {
             {PortalFilePicker::tr("All files"), {{0, QStringLiteral("*")}}}};
 }
 
+PortalFileFilters lookFilters() {
+    return {{PortalFilePicker::tr("Looks"), {{0, QStringLiteral("*.[cC][uU][bB][eE]")}}},
+            {PortalFilePicker::tr("All files"), {{0, QStringLiteral("*")}}}};
+}
+
 PortalFileFilters cameraProfileFilters() {
     return {{PortalFilePicker::tr("Camera profiles"),
              {{0, QStringLiteral("*.[dD][cC][pP]")}, {0, QStringLiteral("*.[iI][cC][cC]")},
@@ -215,6 +220,13 @@ void PortalFilePicker::openCameraProfile() {
     options.insert(QStringLiteral("modal"), true);
     options.insert(QStringLiteral("filters"), QVariant::fromValue(cameraProfileFilters()));
     requestFile(QStringLiteral("OpenFile"), tr("Add camera profile"), options, Action::CameraProfile);
+}
+
+void PortalFilePicker::openLook() {
+    QVariantMap options;
+    options.insert(QStringLiteral("modal"), true);
+    options.insert(QStringLiteral("filters"), QVariant::fromValue(lookFilters()));
+    requestFile(QStringLiteral("OpenFile"), tr("Add look"), options, Action::Look);
 }
 
 bool PortalFilePicker::connectToRequestPath(const QString &path) {
@@ -346,6 +358,8 @@ void PortalFilePicker::handleResponse(uint response, const QVariantMap &results)
         emit editPresetSourceSelected(QUrl(uris.first()));
     } else if (action == Action::CameraProfile) {
         emit cameraProfileSelected(QUrl(uris.first()));
+    } else if (action == Action::Look) {
+        emit lookSelected(QUrl(uris.first()));
     }
 }
 

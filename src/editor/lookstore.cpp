@@ -1,5 +1,7 @@
 #include "lookstore.h"
 
+#include "imaging/develop.h"
+
 #include <QCryptographicHash>
 #include <QDateTime>
 #include <QDir>
@@ -135,6 +137,19 @@ std::optional<StoredLook> storedLook(const QString &id, const QString &store) {
         return std::nullopt;
     return describe(read.lut, id, addedName(store, id));
 }
+
+bool lookFileMissing(const Adjustments::LookChoice &choice, const QString &store) {
+    return !choice.isEmpty() && (!isLookId(choice.id) || !QFileInfo(QDir(store).filePath(choice.id)).isFile());
+}
+
+namespace {
+// Developing reads a recipe's look from the store; installed when the store is linked in, which
+// every program with a catalog does.
+const bool resolverInstalled = [] {
+    setLookResolver([](const Adjustments::LookChoice &choice) { return chosenLook(choice).lut; });
+    return true;
+}();
+}  // namespace
 
 ChosenLook chosenLook(const Adjustments::LookChoice &choice, const QString &store) {
     if (choice.isEmpty())

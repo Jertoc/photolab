@@ -319,6 +319,130 @@ Rectangle {
                     }
                 }
             }
+            // The look (issue #144, slice 4): none, or a .cube table from the store, applied before the
+            // adjustments, with how much of it. Names come from the files, so they show as plain text.
+            ColumnLayout {
+                objectName: "lookPicker"
+                // A message about adding a look belongs to the photo it was added for.
+                readonly property string forPhoto: backend.photoKey
+                onForPhotoChanged: lookStatus.text = ""
+                visible: panel.showingColor && backend.lookAvailable
+                Layout.fillWidth: true
+                spacing: 2
+                Label { text: qsTr("Look"); opacity: 0.8 }
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 4
+                    ComboBox {
+                        id: lookChoice
+                        objectName: "lookChoice"
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: panel.compact ? 34 : 40
+                        textRole: "name"
+                        valueRole: "id"
+                        enabled: panel.canEdit && !panel.cropping
+                        Accessible.name: qsTr("Look")
+                        // Copies that change only when their values do, so a slider doesn't rebuild
+                        // the list.
+                        readonly property string chosenId: backend.lookId
+                        readonly property string chosenName: backend.lookName
+                        model: {
+                            const language = translator.language
+                            const list = [{id: "", name: qsTr("None")}]
+                            for (const look of backend.looks)
+                                list.push({id: look.id, name: look.name})
+                            if (chosenId && !list.some(look => look.id === chosenId))
+                                list.push({id: chosenId, name: qsTr("%1 (missing)").arg(chosenName)})
+                            return list
+                        }
+                        currentIndex: Math.max(0, model.findIndex(look => look.id === chosenId))
+                        delegate: ItemDelegate {
+                            required property var modelData
+                            required property int index
+                            width: ListView.view ? ListView.view.width : implicitWidth
+                            highlighted: lookChoice.highlightedIndex === index
+                            contentItem: Label {
+                                text: modelData.name
+                                textFormat: Text.PlainText
+                                elide: Text.ElideRight
+                                verticalAlignment: Text.AlignVCenter
+                            }
+                        }
+                        onActivated: function(index) {
+                            panel.adjusting()
+                            lookStatus.text = ""
+                            // A refused choice (the look left the store meanwhile) shows the one kept.
+                            if (!backend.setLook(model[index].id))
+                                currentIndex = Qt.binding(() => Math.max(0, model.findIndex(look => look.id === chosenId)))
+                        }
+                    }
+                    ActionButton {
+                        objectName: "addLook"
+                        Layout.preferredHeight: panel.compact ? 34 : 40
+                        horizontalPadding: 8
+                        text: qsTr("Add…")
+                        enabled: panel.canEdit && !panel.cropping && !backend.addingLook
+                        Accessible.name: qsTr("Add look")
+                        Accessible.description: qsTr("Adds a look from a .cube file.")
+                        onClicked: {
+                            lookStatus.text = ""
+                            backend.addLook()
+                        }
+                    }
+                }
+                RowLayout {
+                    visible: backend.lookId.length > 0
+                    Layout.fillWidth: true
+                    Label { Layout.fillWidth: true; text: qsTr("Amount") }
+                    Label {
+                        opacity: 0.8
+                        text: {
+                            const language = translator.language
+                            return backend.lookAmount.toLocaleString(Qt.locale(), 'f', 0)
+                        }
+                    }
+                }
+                Slider {
+                    objectName: "lookAmount"
+                    visible: backend.lookId.length > 0
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: panel.compact ? 18 : 26
+                    from: 1
+                    to: 100
+                    stepSize: 1
+                    value: backend.lookAmount
+                    enabled: panel.canEdit && !panel.cropping
+                    Accessible.name: qsTr("Look amount")
+                    onMoved: {
+                        panel.adjusting()
+                        backend.setLookAmount(value)
+                        if (!pressed)
+                            backend.finishAdjustment()
+                    }
+                    onPressedChanged: if (!pressed) backend.finishAdjustment()
+                }
+                Label {
+                    id: lookStatus
+                    objectName: "lookStatus"
+                    Layout.fillWidth: true
+                    visible: text.length > 0
+                    wrapMode: Text.Wrap
+                    textFormat: Text.PlainText
+                    opacity: 0.8
+                }
+                Connections {
+                    target: backend
+                    function onLookAdded(result, name, chosen) {
+                        lookStatus.text = [
+                            qsTr("Added “%1”.").arg(name),
+                            qsTr("That file isn't a look. Choose a .cube file."),
+                            qsTr("That look is damaged."),
+                            qsTr("Photo Lab takes only 3D .cube looks of up to 129 points a side."),
+                            qsTr("The look couldn't be saved in Photo Lab's data folder.")
+                        ][result] || ""
+                    }
+                }
+            }
             // The color mixer (issue #14): one property, Hue, Saturation, or Luminance, for the eight
             // color ranges, in the table's order.
             RowLayout {

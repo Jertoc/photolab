@@ -589,5 +589,18 @@
   "Add…": "إضافة…",
   "Camera profiles": "ملفات تعريف الكاميرا",
   "The camera profile wasn't pasted onto photos from another camera or that aren't camera RAW (%1).": "لم يُلصق ملف تعريف الكاميرا على الصور الملتقطة بكاميرا أخرى أو التي ليست بصيغة RAW (%1).",
-  "%1 (for %2)": "%1 (لـ %2)"
+  "%1 (for %2)": "%1 (لـ %2)",
+  "Look": "المظهر",
+  "Add look": "إضافة مظهر",
+  "Adds a look from a .cube file.": "يضيف مظهرًا من ملف ‎.cube.",
+  "Look amount": "مقدار المظهر",
+  "That file isn't a look. Choose a .cube file.": "هذا الملف ليس مظهرًا. اختر ملف ‎.cube.",
+  "That look is damaged.": "هذا المظهر تالف.",
+  "Photo Lab takes only 3D .cube looks of up to 129 points a side.": "يقبل Photo Lab مظاهر ‎.cube الثلاثية الأبعاد فقط، بما لا يتجاوز 129 نقطة لكل جانب.",
+  "The look couldn't be saved in Photo Lab's data folder.": "تعذّر حفظ المظهر في مجلد بيانات Photo Lab.",
+  "The look “%1” is missing, so this photo shows without it and can't be exported. Add the look again, or choose another.": "المظهر “%1” مفقود، لذا تظهر هذه الصورة من دونه ولا يمكن تصديرها. أضف المظهر مجددًا أو اختر غيره.",
+  "Its look is missing. Add the look again.": "مظهرها مفقود. أضف المظهر مجددًا.",
+  "Export failed: this photo's look is missing. Add the look again, or choose another.": "فشل التصدير: مظهر هذه الصورة مفقود. أضف المظهر مجددًا أو اختر غيره.",
+  "Looks": "المظاهر",
+  "Amount": "المقدار"
 }

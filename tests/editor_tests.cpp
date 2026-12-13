@@ -2443,6 +2443,142 @@ private slots:
 
     // Issue #144, slice 3b: the open RAW develops through its chosen profile in the preview and in
     // both exports; a missing profile shows the built-in color under a notice and isn't exported.
+    // Issue #144, slice 4: a look is chosen from the store for any photo, applied before the
+    // adjustments by its amount in the editor and exports, undone like any step, copied by paste, and
+    // when the store loses it, shown without it under a notice and refused for export.
+    void developsAndExportsThroughTheLook() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QByteArray previous = qgetenv("XDG_DATA_HOME");
+        const bool hadPrevious = qEnvironmentVariableIsSet("XDG_DATA_HOME");
+        const auto restore = qScopeGuard([&] {
+            hadPrevious ? qputenv("XDG_DATA_HOME", previous) : qunsetenv("XDG_DATA_HOME");
+        });
+        qputenv("XDG_DATA_HOME", dir.filePath("data").toUtf8());
+        QVERIFY(QDir().mkpath(dir.filePath("src")) && QDir().mkpath(dir.filePath("out")));
+        for (const QString name : {"a", "b"}) {
+            QImage png(8, 8, QImage::Format_RGB32);
+            // Different, or the second is taken for the first.
+            png.fill(QColor(200, 100, name == QString("a") ? 20 : 30));
+            QVERIFY(png.save(dir.filePath("src/" + name + ".png")));
+        }
+        // Red and blue change places.
+        QByteArray cube = "TITLE \"Swap <b>look</b>\"\nLUT_3D_SIZE 2\n";
+        for (int i = 0; i < 8; ++i)
+            cube += QByteArray::number(i >> 2 & 1) + ' ' + QByteArray::number(i >> 1 & 1) + ' ' + QByteArray::number(i & 1) + '\n';
+        QVERIFY(write(dir.filePath("swap.cube"), cube));
+        const auto imported = importLook(dir.filePath("swap.cube"));
+        QCOMPARE(int(imported.status), int(CubeStatus::Read));
+        const QString id = imported.look.id;
+
+        Backend backend;
+        CatalogTestPicker picker;
+        backend.setPicker(&picker);
+        backend.openCatalog(dir.filePath("catalog.sqlite3"), {QUrl::fromLocalFile(dir.filePath("src/a.png")),
+                                                              QUrl::fromLocalFile(dir.filePath("src/b.png"))});
+        QTRY_VERIFY(!backend.busy() && backend.shownPhotoCount() == 2);
+        backend.select(0);
+        QTRY_VERIFY(backend.sourceReady() && !backend.busy());
+        QVERIFY(backend.lookAvailable());
+        QTRY_COMPARE(backend.looks().size(), 1);
+        QCOMPARE(backend.looks().first().toMap().value("name").toString(), QString("Swap <b>look</b>"));
+        // Only a look in the store, and an amount only with a look.
+        QVERIFY(!backend.setLook(QString(64, 'a') + ".cube"));
+        QVERIFY(!backend.setLook("../swap.cube"));
+        QVERIFY(!backend.setLookAmount(50));
+        const double before = redOverBlue(backend.preview());
+        QVERIFY2(before > 100, qPrintable(QString::number(before)));
+
+        QSignalSpy status(&backend, &Backend::statusChanged);
+        const auto exportTo = [&](const QString &name) {
+            status.clear();
+            backend.exportPhoto(QUrl::fromLocalFile(dir.filePath(name)), false);
+            [&] { QTRY_VERIFY(!backend.busy() && !status.isEmpty()); }();
+            return status.last().first().toInt();
+        };
+        QVERIFY(backend.setLook(id));
+        QCOMPARE(backend.lookId(), id);
+        QCOMPARE(backend.lookName(), QString("Swap <b>look</b>"));
+        QCOMPARE(backend.lookAmount(), 100);
+        QVERIFY(!backend.lookMissing());
+        QTRY_VERIFY2(redOverBlue(backend.preview()) < -100, qPrintable(QString::number(redOverBlue(backend.preview()))));
+        QCOMPARE(exportTo("out/looked.png"), 4);
+        QCOMPARE(QImage(dir.filePath("out/looked.png")).pixel(3, 3), qRgb(20, 100, 200));
+        // Before the adjustments: a look that sets red to a quarter, brightened by exposure after,
+        // ends above a quarter; brightened first, it would stay at a quarter.
+        QByteArray quarter = "LUT_3D_SIZE 2\n";
+        for (int i = 0; i < 8; ++i)
+            quarter += "0.25 " + QByteArray::number(i >> 1 & 1) + ' ' + QByteArray::number(i >> 2 & 1) + '\n';
+        QVERIFY(write(dir.filePath("quarter.cube"), quarter));
+        const QString quarterId = importLook(dir.filePath("quarter.cube")).look.id;
+        QVERIFY(backend.setLook(quarterId));
+        backend.adjust(Adjustments::Exposure, 100);
+        backend.finishAdjustment();
+        QCOMPARE(exportTo("out/brightened.png"), 4);
+        const QColor brightened = QImage(dir.filePath("out/brightened.png")).pixelColor(3, 3);
+        // In linear light: a quarter (64) doubled is about 90.
+        QVERIFY2(brightened.red() > 80, qPrintable(brightened.name()));
+        backend.undo();
+        backend.undo();
+        QCOMPARE(backend.lookId(), id);
+        // An amount of 50 mixes halfway; a drag of several steps is one undo step.
+        const int steps = backend.historyStep();
+        QVERIFY(backend.setLookAmount(70));
+        QVERIFY(backend.setLookAmount(50));
+        backend.finishAdjustment();
+        QCOMPARE(backend.historyStep(), steps + 1);
+        QCOMPARE(backend.lookAmount(), 50);
+        QTRY_VERIFY2(qAbs(redOverBlue(backend.preview())) < 3, qPrintable(QString::number(redOverBlue(backend.preview()))));
+        QVERIFY(!backend.setLookAmount(0) && !backend.setLookAmount(101));
+        // Choosing it again keeps the amount.
+        QVERIFY(backend.setLook(id));
+        QCOMPARE(backend.lookAmount(), 50);
+        backend.undo();
+        QCOMPARE(backend.lookAmount(), 100);
+        QTRY_VERIFY(redOverBlue(backend.preview()) < -100);
+        // Paste copies it to another photo, with the group's own box only.
+        QVERIFY(backend.copySettings());
+        backend.select(1);
+        QTRY_VERIFY(backend.sourceReady() && !backend.busy());
+        QVERIFY(backend.lookId().isEmpty());
+        QVERIFY(backend.pasteToCurrent({"tone"}) >= 0);
+        QVERIFY(backend.lookId().isEmpty());
+        QVERIFY(backend.pasteToCurrent({"look"}) > 0);
+        QCOMPARE(backend.lookId(), id);
+        QTRY_VERIFY(redOverBlue(backend.preview()) < -100);
+        // None clears it.
+        QVERIFY(backend.setLook(""));
+        QVERIFY(backend.lookId().isEmpty());
+        QTRY_VERIFY(redOverBlue(backend.preview()) > 100);
+        QVERIFY(backend.pasteToCurrent({"look"}) > 0);
+
+        // The store loses it: shown without it, under the notice, and neither export writes it so.
+        QVERIFY(QFile::remove(QDir(lookStorePath()).filePath(id)));
+        backend.select(0);
+        QTRY_VERIFY(backend.sourceReady() && !backend.busy());
+        QVERIFY(backend.lookMissing());
+        QCOMPARE(backend.lookId(), id);
+        QTRY_VERIFY(redOverBlue(backend.preview()) > 100);
+        QCOMPARE(exportTo("out/missing.png"), 26);
+        QVERIFY(!QFileInfo::exists(dir.filePath("out/missing.png")));
+        QVERIFY(!backend.setLook(id));
+        QSignalSpy finished(&backend, &Backend::batchExportFinished);
+        backend.chooseBatchExportFolder(false, false, 95, 0, "{name}", 0, {}, 0, "png", false);
+        backend.exportToFolder(QUrl::fromLocalFile(dir.filePath("out")));
+        QTRY_VERIFY(!backend.busy() && !finished.isEmpty());
+        QCOMPARE(finished.last().at(0).toInt(), 0);
+        QCOMPARE(finished.last().at(2).toInt(), 2);
+        // Added again, it comes back without choosing it again.
+        QSignalSpy added(&backend, &Backend::lookAdded);
+        backend.addLookFrom(QUrl::fromLocalFile(dir.filePath("swap.cube")));
+        QTRY_COMPARE(added.size(), 1);
+        QCOMPARE(added.first().at(0).toInt(), int(Looks::Added::Added));
+        QVERIFY(added.first().at(2).toBool());
+        QVERIFY(!backend.lookMissing());
+        QTRY_VERIFY(redOverBlue(backend.preview()) < -100);
+        QCOMPARE(exportTo("out/back.png"), 4);
+    }
+
     void developsAndExportsThroughTheCameraProfile() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());

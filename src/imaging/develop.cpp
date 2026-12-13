@@ -5,6 +5,7 @@
 
 #include "editfields.h"
 
+#include <atomic>
 #include <QColor>
 #include <QPainter>
 
@@ -639,6 +640,14 @@ std::optional<WhiteBalance> neutralWhiteBalance(double red, double green, double
     return WhiteBalance{temperature, std::clamp(int(std::lround(tint)), -limit, limit)};
 }
 
+namespace {
+std::atomic<LookResolver> lookResolver{nullptr};
+}
+
+void setLookResolver(LookResolver resolver) {
+    lookResolver.store(resolver);
+}
+
 QImage developBasePhoto(const QImage &source, const Adjustments &edits, bool highBitDepth) {
     if (source.isNull())
         return {};
@@ -650,6 +659,12 @@ QImage developBasePhoto(const QImage &source, const Adjustments &edits, bool hig
                                                                         : Pixels16::opaqueFormat);
     if (image.isNull())
         return {};
+    // A look comes first, so the adjustments work on the graded image as they would on a photo
+    // shot that way.
+    if (!edits.look.isEmpty())
+        if (const LookResolver resolve = lookResolver.load())
+            if (const auto lut = resolve(edits.look))
+                applyLook(image, *lut, edits.look.amount);
     if (highBitDepth)
         developPixels<Pixels16>(image, edits);
     else

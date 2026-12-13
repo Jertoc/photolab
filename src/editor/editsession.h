@@ -179,6 +179,13 @@ public:
     // LibRaw's own matrix for an empty id, as an undoable step. False, changing nothing, for a photo
     // that isn't a RAW or isn't ready, or an id the store doesn't hold.
     bool setCameraProfile(const QString &id);
+    // Chooses the look (issue #144, slice 4) the selected photo develops through: a look store id,
+    // or empty for none, as one undo step, keeping the amount. False, changing nothing, during a
+    // transfer, before the source is ready, or for an id the store doesn't hold.
+    bool setLook(const QString &id);
+    // Sets the look's amount, 1 to 100; consecutive calls are one gesture, like a slider drag, until
+    // finishAdjustment. False, changing nothing, with no look or an amount out of range.
+    bool setLookAmount(int amount);
     int pasteSettings(const QStringList &keys, const QStringList &groups);
     // The same for any source edits, from a photo of sourceSize: an edit preset (issue #15). It is the
     // last paste for undoPaste too.
