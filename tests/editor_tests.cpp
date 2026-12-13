@@ -2703,10 +2703,22 @@ private slots:
             return status.last().first().toInt();
         };
         QCOMPARE(exportTo("out/built-in.png"), 4);
+        // Choosing it reads the RAW through it once, not a second time over the first read.
+        static std::atomic<int> rawOpens{0};
+        static RawCameraObserver keeper = nullptr;
+        keeper = setRawCameraObserver([](const QString &path, const QFileInfo &before, const QString &camera) {
+            ++rawOpens;
+            if (keeper)
+                keeper(path, before, camera);
+        });
+        const auto unobserve = qScopeGuard([] { setRawCameraObserver(keeper); });
+        rawOpens = 0;
         QVERIFY(backend.setCameraProfile(id));
         QCOMPARE(backend.cameraProfileName(), QString("Swapped <b>test</b>"));
         // The preview is read again through the profile: red and blue change places.
         QTRY_VERIFY2(redOverBlue(backend.preview()) * before < 0, qPrintable(QString::number(redOverBlue(backend.preview()))));
+        QTest::qWait(200);
+        QCOMPARE(rawOpens.load(), 1);
         QVERIFY(!backend.cameraProfileMissing() && !backend.cameraProfileFailed());
         // Before, unedited, is in the built-in color; a snapshot with the profile is as restoring it shows.
         QVERIFY(!backend.saveSnapshot("Profiled").isEmpty());

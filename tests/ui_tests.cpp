@@ -1783,6 +1783,34 @@ private slots:
         emit picker.cameraProfileSelected(QUrl::fromLocalFile(dir.filePath("bad.dcp")));
         QTRY_COMPARE(status->property("text").toString(),
                      QString("That file isn't a camera profile. Choose a DNG camera profile (.dcp) or an ICC profile."));
+        // Slice 5c: a stored profile is removed from its entry's button, after asking; the built-in
+        // color has none.
+        const QString theirs = [&] {
+            for (const QVariant &entry : choice->property("model").toList())
+                if (entry.toMap().value("name").toString().startsWith("Theirs"))
+                    return entry.toMap().value("id").toString();
+            return QString();
+        }();
+        QVERIFY(!theirs.isEmpty());
+        auto *popup = choice->property("popup").value<QObject *>();
+        auto *asked = window->findChild<QObject *>("removeFromStoreDialog");
+        QVERIFY(popup && asked);
+        QVERIFY(QMetaObject::invokeMethod(popup, "open"));
+        QTRY_VERIFY(popup->property("opened").toBool());
+        QQuickItem *removeTheirs = nullptr;
+        QTRY_VERIFY((removeTheirs = item(window->contentItem(), "removeCameraProfile-" + theirs)));
+        QVERIFY(removeTheirs->isVisible());
+        QQuickItem *removeBuiltIn = item(window->contentItem(), "removeCameraProfile-");
+        QVERIFY(!removeBuiltIn || !removeBuiltIn->isVisible());
+        QVERIFY(QMetaObject::invokeMethod(removeTheirs, "clicked"));
+        QTRY_VERIFY(asked->property("visible").toBool());
+        QCOMPARE(asked->property("title").toString(), QString("Remove camera profile"));
+        QCOMPARE(asked->property("name").toString(), QString("Theirs"));
+        QVERIFY(QMetaObject::invokeMethod(window->findChild<QObject *>("confirmRemoveFromStore"), "clicked"));
+        QVERIFY(!names().contains("Theirs (for Othermaker Mark II)"));
+        QCOMPARE(status->property("text").toString(), QString("Removed “Theirs”."));
+        QVERIFY(!QFile::exists(QDir(cameraProfileStorePath()).filePath(theirs)));
+        QTRY_VERIFY(!asked->property("visible").toBool());
         // A photo that isn't a RAW has no picker, and the message stays with its photo.
         backend.select(1 - raw);
         QTRY_VERIFY(backend.sourceReady() && !backend.busy());

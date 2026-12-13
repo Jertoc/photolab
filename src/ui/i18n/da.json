@@ -597,10 +597,10 @@
   "That file isn't a look. Choose a .cube file.": "Den fil er ikke et look. Vælg en .cube-fil.",
   "That look is damaged.": "Det look er beskadiget.",
   "Photo Lab takes only 3D .cube looks of up to 129 points a side.": "Photo Lab tager kun 3D-looks i .cube med op til 129 punkter pr. side.",
-  "The look couldn't be saved in Photo Lab's data folder.": "Lookket kunne ikke gemmes i Photo Labs datamappe.",
-  "The look “%1” is missing, so this photo shows without it and can't be exported. Add the look again, or choose another.": "Lookket “%1” mangler, så billedet vises uden det og kan ikke eksporteres. Tilføj lookket igen, eller vælg et andet.",
-  "Its look is missing. Add the look again.": "Dets look mangler. Tilføj lookket igen.",
-  "Export failed: this photo's look is missing. Add the look again, or choose another.": "Eksporten mislykkedes: billedets look mangler. Tilføj lookket igen, eller vælg et andet.",
+  "The look couldn't be saved in Photo Lab's data folder.": "Looket kunne ikke gemmes i Photo Labs datamappe.",
+  "The look “%1” is missing, so this photo shows without it and can't be exported. Add the look again, or choose another.": "Looket “%1” mangler, så billedet vises uden det og kan ikke eksporteres. Tilføj looket igen, eller vælg et andet.",
+  "Its look is missing. Add the look again.": "Dets look mangler. Tilføj looket igen.",
+  "Export failed: this photo's look is missing. Add the look again, or choose another.": "Eksporten mislykkedes: billedets look mangler. Tilføj looket igen, eller vælg et andet.",
   "Looks": "Looks",
   "Amount": "Styrke",
   "Remove the camera profile “%1”": "Fjern kameraprofilen “%1”",
@@ -609,6 +609,8 @@
   "Remove look": "Fjern look",
   "Remove the camera profile “%1” from Photo Lab? Photos that use it develop in the built-in camera color, and show it as missing, until you add the same file again. The file you added it from isn't changed.": "Fjern kameraprofilen “%1” fra Photo Lab? Fotos, der bruger den, fremkaldes i kameraets indbyggede farver og viser den som manglende, indtil du tilføjer den samme fil igen. Filen, du tilføjede den fra, ændres ikke.",
   "Remove the look “%1” from Photo Lab? Photos that use it develop without it, and show it as missing, until you add the same file again. The file you added it from isn't changed.": "Fjern looket “%1” fra Photo Lab? Fotos, der bruger det, fremkaldes uden det og viser det som manglende, indtil du tilføjer den samme fil igen. Filen, du tilføjede det fra, ændres ikke.",
-  "Removed “%1”.": "Fjernede “%1”.",
-  "“%1” couldn't be removed right now.": "“%1” kunne ikke fjernes lige nu."
+  "Removed “%1”.": "“%1” er fjernet.",
+  "“%1” couldn't be removed right now.": "“%1” kunne ikke fjernes lige nu.",
+  "In the open list, press Delete to remove the highlighted profile from Photo Lab.": "Tryk på Delete i den åbne liste for at fjerne den fremhævede profil fra Photo Lab.",
+  "In the open list, press Delete to remove the highlighted look from Photo Lab.": "Tryk på Delete i den åbne liste for at fjerne det fremhævede look fra Photo Lab."
 }
