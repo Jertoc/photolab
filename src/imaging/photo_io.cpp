@@ -4,6 +4,8 @@
 
 #include <QBuffer>
 #include <QColorSpace>
+#include <QColorTransform>
+#include <QRgbaFloat>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -196,7 +198,52 @@ QColorSpace workingColorSpace(ExportProfile profile) {
     return exportColorSpace(profile);
 }
 
-QImage readPhoto(const QString &path, bool applyPngExifOrientation, bool highBitDepth, ExportProfile working) {
+namespace {
+// LibRaw's linear, white-balanced camera RGB (16 bits, three samples a pixel) through a camera
+// profile into target, at 16 bits when deep and 8 otherwise.
+QImage developThroughProfile(const libraw_processed_image_t &pixels, const float *whiteBalance,
+                             const ProfileRead &profile, const QColorSpace &target, bool deep) {
+    std::optional<ProfileTransform> dcp;
+    QColorSpace source;
+    if (profile.kind == ProfileKind::Dcp) {
+        dcp = ProfileTransform::prepare(profile.camera, {whiteBalance[0], whiteBalance[1], whiteBalance[2]});
+        if (!dcp)
+            return {};
+        source = QColorSpace(QColorSpace::Primaries::ProPhotoRgb, QColorSpace::TransferFunction::Linear);
+    } else {
+        // The data is linear: a matrix profile's own curve would decode it a second time.
+        source = profile.icc.transformModel() == QColorSpace::TransformModel::ThreeComponentMatrix
+                     ? profile.icc.withTransferFunction(QColorSpace::TransferFunction::Linear)
+                     : profile.icc;
+    }
+    if (!source.isValid())
+        return {};
+    const QColorTransform toTarget = source.transformationToColorSpace(target);
+    QImage image(pixels.width, pixels.height, QImage::Format_RGBX64);
+    if (image.isNull())
+        return {};
+    image.setColorSpace(target);
+    const auto *samples = reinterpret_cast<const quint16 *>(pixels.data);
+    auto level = [](float v) { return quint16(std::lround(std::clamp(v, 0.0f, 1.0f) * 65535.0f)); };
+    for (int y = 0; y < image.height(); ++y) {
+        auto *row = reinterpret_cast<QRgba64 *>(image.scanLine(y));
+        const quint16 *in = samples + qsizetype(y) * image.width() * 3;
+        for (int x = 0; x < image.width(); ++x, in += 3) {
+            Vec3 rgb{in[0] / 65535.0, in[1] / 65535.0, in[2] / 65535.0};
+            if (dcp)
+                rgb = (*dcp)(rgb);
+            const QRgbaFloat32 out = toTarget.map(QRgbaFloat32{float(rgb[0]), float(rgb[1]), float(rgb[2]), 1.0f});
+            row[x] = qRgba64(level(out.r), level(out.g), level(out.b), 65535);
+        }
+    }
+    if (!deep)
+        image.convertTo(QImage::Format_RGB888);
+    return image;
+}
+}  // namespace
+
+QImage readPhoto(const QString &path, bool applyPngExifOrientation, bool highBitDepth, ExportProfile working,
+                 const ProfileRead *cameraProfile) {
     const QColorSpace target = workingColorSpace(working);
     if (!target.isValid())
         return {};
@@ -224,10 +271,18 @@ QImage readPhoto(const QString &path, bool applyPngExifOrientation, bool highBit
         image = readAvif(path, highBitDepth);
     } else if (image.isNull()) {
         LibRaw raw;
+        const bool profiled = cameraProfile && cameraProfile->status == ProfileStatus::Read;
         // sRGB, or Adobe RGB for a wider export, where a 16-bit decode keeps the conversion's precision.
         raw.imgdata.params.output_color = wide ? 2 : 1;
         // At 16 bits the same gamma curve is applied, so the two depths agree to within a level.
         raw.imgdata.params.output_bps = highBitDepth || wide ? 16 : 8;
+        if (profiled) {
+            // Linear camera RGB, balanced, for the profile to take from there.
+            raw.imgdata.params.output_color = 0;
+            raw.imgdata.params.output_bps = 16;
+            raw.imgdata.params.gamm[0] = 1.0;
+            raw.imgdata.params.gamm[1] = 1.0;
+        }
         raw.imgdata.params.no_auto_bright = 1;
         raw.imgdata.params.use_camera_wb = 1;
         if (raw.open_file(QFile::encodeName(path).constData()) != LIBRAW_SUCCESS ||
@@ -238,7 +293,12 @@ QImage readPhoto(const QString &path, bool applyPngExifOrientation, bool highBit
         if (!pixels || pixels->type != LIBRAW_IMAGE_BITMAP || pixels->colors != 3 ||
             pixels->bits != raw.imgdata.params.output_bps)
             return {};
-        if (pixels->bits == 8) {
+        if (profiled) {
+            image = developThroughProfile(*pixels, raw.imgdata.color.pre_mul, *cameraProfile, target,
+                                          highBitDepth || wide);
+            if (image.isNull())
+                return {};
+        } else if (pixels->bits == 8) {
             image = QImage(pixels->data, pixels->width, pixels->height,
                            pixels->width * 3, QImage::Format_RGB888).copy();
         } else {
@@ -256,7 +316,7 @@ QImage readPhoto(const QString &path, bool applyPngExifOrientation, bool highBit
         }
         // The sRGB decode is treated as sRGB though LibRaw's curve is its own, so the Adobe RGB decode
         // is treated as having the same curve: a neutral tone then converts to the same value.
-        if (wide)
+        if (wide && !profiled)
             image.setColorSpace(QColorSpace(QColorSpace::Primaries::AdobeRgb, QColorSpace::TransferFunction::SRgb));
     }
     if (!image.colorSpace().isValid())

@@ -24,6 +24,7 @@
 #include <QUuid>
 #include <QTemporaryDir>
 #include <QtTest>
+#include <libraw/libraw.h>
 #include <fcntl.h>
 #include <tuple>
 #include <algorithm>
@@ -3231,6 +3232,231 @@ private slots:
         const QList<QPointF> curve{{0, 0}, {0.1, 0.4}, {0.5, 0.45}, {1, 1}};
         QCOMPARE(applyProfileToneCurve(curve, -1), 0.0);
         QCOMPARE(applyProfileToneCurve(curve, 2), 1.0);
+    }
+
+    // Issue #144, slice 2: developing a RAW through a camera profile.
+    // LibRaw's white-balanced, linear camera RGB for the RAW at path, 0..1, row by row.
+    static QList<Vec3> balancedCameraRgb(const QString &path, QSize *size) {
+        LibRaw raw;
+        raw.imgdata.params.output_color = 0;
+        raw.imgdata.params.output_bps = 16;
+        raw.imgdata.params.gamm[0] = raw.imgdata.params.gamm[1] = 1.0;
+        raw.imgdata.params.no_auto_bright = 1;
+        raw.imgdata.params.use_camera_wb = 1;
+        if (raw.open_file(QFile::encodeName(path).constData()) != LIBRAW_SUCCESS || raw.unpack() != LIBRAW_SUCCESS
+            || raw.dcraw_process() != LIBRAW_SUCCESS)
+            return {};
+        std::unique_ptr<libraw_processed_image_t, decltype(&LibRaw::dcraw_clear_mem)> pixels(raw.dcraw_make_mem_image(),
+                                                                                            &LibRaw::dcraw_clear_mem);
+        QList<Vec3> values;
+        const auto *samples = reinterpret_cast<const quint16 *>(pixels->data);
+        for (int i = 0; i < pixels->width * pixels->height; ++i)
+            values.append({samples[i * 3] / 65535.0, samples[i * 3 + 1] / 65535.0, samples[i * 3 + 2] / 65535.0});
+        *size = QSize(pixels->width, pixels->height);
+        return values;
+    }
+    static double srgbEncoded(double v) {
+        v = std::clamp(v, 0.0, 1.0);
+        return v <= 0.0031308 ? 12.92 * v : 1.055 * std::pow(v, 1 / 2.4) - 0.055;
+    }
+    static ProfileRead dcpWithForwardMatrix(const Matrix3 &forward) {
+        ProfileRead profile;
+        profile.status = ProfileStatus::Read;
+        profile.camera.colorMatrix1 = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+        profile.camera.illuminant1 = 21;
+        profile.camera.forwardMatrix1 = forward;
+        return profile;
+    }
+    // The largest difference between two 16-bit RGB images' channels, after mapping b's channels by order.
+    static int largestDifference(const QImage &a, const QImage &b, std::array<int, 3> order = {0, 1, 2}) {
+        if (a.size() != b.size())
+            return 65536;
+        const QImage x = a.convertToFormat(QImage::Format_RGBX64), y = b.convertToFormat(QImage::Format_RGBX64);
+        int largest = 0;
+        for (int row = 0; row < x.height(); ++row) {
+            const auto *p = reinterpret_cast<const QRgba64 *>(x.constScanLine(row));
+            const auto *q = reinterpret_cast<const QRgba64 *>(y.constScanLine(row));
+            for (int column = 0; column < x.width(); ++column) {
+                const int first[3] = {p[column].red(), p[column].green(), p[column].blue()};
+                const int second[3] = {q[column].red(), q[column].green(), q[column].blue()};
+                for (int c = 0; c < 3; ++c)
+                    largest = std::max(largest, std::abs(first[c] - second[order[c]]));
+            }
+        }
+        return largest;
+    }
+
+    void rawDevelopsThroughACameraProfile() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        SyntheticDng linear;
+        linear.linear = true;
+        const QString path = dir.filePath("camera.dng");
+        QVERIFY(writeSyntheticDng(path, linear));
+        QSize size;
+        const QList<Vec3> balanced = balancedCameraRgb(path, &size);
+        QCOMPARE(size, QSize(64, 48));
+
+        // A forward matrix that is sRGB's, adapted to D50: the balanced camera RGB is taken as linear sRGB.
+        const Matrix3 srgbToXyz{0.4124564, 0.3575761, 0.1804375, 0.2126729, 0.7151522, 0.0721750,
+                                0.0193339, 0.1191920, 0.9503041};
+        const Vec3 d65 = multiply(srgbToXyz, Vec3{1, 1, 1});
+        const Matrix3 srgbD50 = multiply(bradfordAdaptation(d65, d50White), srgbToXyz);
+        const ProfileRead asSrgb = dcpWithForwardMatrix(srgbD50);
+        const QImage developed = readPhoto(path, true, true, ExportProfile::SRgb, &asSrgb);
+        QCOMPARE(developed.size(), size);
+        QVERIFY(developed.format() == QImage::Format_RGBX64);
+        QCOMPARE(developed.colorSpace(), QColorSpace(QColorSpace::SRgb));
+        int worst = 0;
+        for (int y = 0; y < size.height(); ++y) {
+            const auto *row = reinterpret_cast<const QRgba64 *>(developed.constScanLine(y));
+            for (int x = 0; x < size.width(); ++x) {
+                const Vec3 &camera = balanced[y * size.width() + x];
+                const int got[3] = {row[x].red(), row[x].green(), row[x].blue()};
+                for (int c = 0; c < 3; ++c)
+                    worst = std::max(worst, int(std::abs(got[c] - srgbEncoded(camera[c]) * 65535)));
+            }
+        }
+        // Within an 8-bit level.
+        QVERIFY2(worst <= 257, qPrintable(QString::number(worst)));
+
+        // Swapping the forward matrix's red and blue columns swaps red and blue in the result.
+        Matrix3 swapped = srgbD50;
+        for (int row = 0; row < 3; ++row)
+            std::swap(swapped[row * 3], swapped[row * 3 + 2]);
+        const ProfileRead swappedProfile = dcpWithForwardMatrix(swapped);
+        const QImage swappedImage = readPhoto(path, true, true, ExportProfile::SRgb, &swappedProfile);
+        QVERIFY2(largestDifference(swappedImage, developed, {2, 1, 0}) <= 64,
+                 qPrintable(QString::number(largestDifference(swappedImage, developed, {2, 1, 0}))));
+        QVERIFY(largestDifference(swappedImage, developed) > 10000);
+
+        // Without a forward matrix, the color matrix is inverted and adapted from the camera's white
+        // (the inverse of the multipliers it was balanced with) to D50. A color matrix that is sRGB's
+        // inverse then gives raw camera RGB, unbalanced, adapted from that white.
+        ProfileRead colorOnly;
+        colorOnly.status = ProfileStatus::Read;
+        colorOnly.camera.colorMatrix1 = *inverted(srgbToXyz);
+        colorOnly.camera.illuminant1 = 21;
+        LibRaw raw;
+        raw.imgdata.params.use_camera_wb = 1;
+        QVERIFY(raw.open_file(QFile::encodeName(path).constData()) == LIBRAW_SUCCESS && raw.unpack() == LIBRAW_SUCCESS
+                && raw.dcraw_process() == LIBRAW_SUCCESS);
+        const Vec3 multipliers{raw.imgdata.color.pre_mul[0], raw.imgdata.color.pre_mul[1], raw.imgdata.color.pre_mul[2]};
+        QVERIFY(multipliers[0] > 1.5 * multipliers[1]);  // AsShotNeutral is 0.5, 1, 0.7
+        const Vec3 neutral{1 / multipliers[0], 1 / multipliers[1], 1 / multipliers[2]};
+        Matrix3 rawToXyz = multiply(bradfordAdaptation(multiply(srgbToXyz, neutral), d50White), srgbToXyz);
+        const double scale = multiply(rawToXyz, neutral)[1];
+        for (double &value : rawToXyz)
+            value /= scale;
+        const Matrix3 xyzToSrgb = *inverted(srgbD50);
+        const QImage colorDeveloped = readPhoto(path, true, true, ExportProfile::SRgb, &colorOnly);
+        worst = 0;
+        for (int y = 0; y < size.height(); ++y) {
+            const auto *row = reinterpret_cast<const QRgba64 *>(colorDeveloped.constScanLine(y));
+            for (int x = 0; x < size.width(); ++x) {
+                const Vec3 &camera = balanced[y * size.width() + x];
+                const Vec3 unbalanced{camera[0] * neutral[0], camera[1] * neutral[1], camera[2] * neutral[2]};
+                const Vec3 rgb = multiply(xyzToSrgb, multiply(rawToXyz, unbalanced));
+                const int got[3] = {row[x].red(), row[x].green(), row[x].blue()};
+                for (int c = 0; c < 3; ++c)
+                    worst = std::max(worst, int(std::abs(got[c] - srgbEncoded(rgb[c]) * 65535)));
+            }
+        }
+        QVERIFY2(worst <= 257, qPrintable(QString::number(worst)));
+
+        // It differs from LibRaw's own matrix, which develops the same photo otherwise.
+        QVERIFY(largestDifference(developed, readPhoto(path, true, true)) > 2000);
+        // Without a profile, or with one that wasn't read, the photo develops exactly as before.
+        ProfileRead unread = asSrgb;
+        unread.status = ProfileStatus::Malformed;
+        QCOMPARE(readPhoto(path, true, true, ExportProfile::SRgb, &unread), readPhoto(path, true, true));
+        QCOMPARE(readPhoto(path, true, false, ExportProfile::SRgb, nullptr), readPhoto(path));
+
+        // At 8 bits, the same to within a level.
+        const QImage eight = readPhoto(path, true, false, ExportProfile::SRgb, &asSrgb);
+        QCOMPARE(eight.format(), QImage::Format_RGB888);
+        QVERIFY(largestDifference(eight, developed) <= 257);
+
+        // An ICC profile of linear sRGB gives the same.
+        ProfileRead icc;
+        icc.status = ProfileStatus::Read;
+        icc.kind = ProfileKind::Icc;
+        icc.icc = QColorSpace(QColorSpace::SRgb);
+        QVERIFY(largestDifference(readPhoto(path, true, true, ExportProfile::SRgb, &icc), developed) <= 257);
+
+        // A wide read lands in its working space.
+        const QImage wide = readPhoto(path, true, false, ExportProfile::DisplayP3, &asSrgb);
+        QCOMPARE(wide.colorSpace(), workingColorSpace(ExportProfile::DisplayP3));
+        QVERIFY(wide.format() == QImage::Format_RGBX64);
+
+        // A photo that isn't RAW ignores the profile.
+        QImage png(8, 8, QImage::Format_RGB32);
+        png.fill(QColor(200, 100, 50));
+        QVERIFY(png.save(dir.filePath("photo.png")));
+        QCOMPARE(readPhoto(dir.filePath("photo.png"), true, false, ExportProfile::SRgb, &asSrgb),
+                 readPhoto(dir.filePath("photo.png")));
+    }
+
+    void rawProfileMapsAndCurvesApply() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        SyntheticDng linear;
+        linear.linear = true;
+        const QString path = dir.filePath("camera.dng");
+        QVERIFY(writeSyntheticDng(path, linear));
+        // Camera RGB taken as ProPhoto: a map shifting every hue by 120 degrees gives what a forward
+        // matrix rotating the channels does, red to green.
+        const Matrix3 proPhotoToXyz = *inverted(xyzD50ToProPhoto());
+        ProfileRead mapped = dcpWithForwardMatrix(proPhotoToXyz);
+        HueSatMap shift;
+        shift.hues = 6;
+        shift.saturations = 2;
+        shift.values = 1;
+        for (int i = 0; i < 12; ++i)
+            shift.entries << 120 << 1 << 1;
+        mapped.camera.hueSatMap1 = shift;
+        const ProfileRead rotated = dcpWithForwardMatrix(multiply(proPhotoToXyz, Matrix3{0, 0, 1, 1, 0, 0, 0, 1, 0}));
+        const QImage expected = readPhoto(path, true, true, ExportProfile::SRgb, &rotated);
+        const ProfileRead unmapped = dcpWithForwardMatrix(proPhotoToXyz);
+        const QImage plain = readPhoto(path, true, true, ExportProfile::SRgb, &unmapped);
+        QVERIFY(largestDifference(readPhoto(path, true, true, ExportProfile::SRgb, &mapped), expected) <= 64);
+        QVERIFY(largestDifference(plain, expected) > 10000);
+        // The look table applies the same way.
+        mapped.camera.hueSatMap1 = {};
+        mapped.camera.lookTable = shift;
+        QVERIFY(largestDifference(readPhoto(path, true, true, ExportProfile::SRgb, &mapped), expected) <= 64);
+        // An identity map changes nothing.
+        for (qsizetype i = 0; i < shift.entries.size(); i += 3)
+            shift.entries[i] = 0;
+        mapped.camera.lookTable = shift;
+        QVERIFY(largestDifference(readPhoto(path, true, true, ExportProfile::SRgb, &mapped), plain) <= 2);
+        // A tone curve darkens it.
+        mapped.camera.lookTable = {};
+        mapped.camera.toneCurve = {{0, 0}, {0.5, 0.25}, {1, 1}};
+        const QImage toned = readPhoto(path, true, true, ExportProfile::SRgb, &mapped);
+        QVERIFY(largestDifference(toned, plain) > 1000);
+        QVERIFY(toned.convertToFormat(QImage::Format_Grayscale16).pixelColor(20, 20).lightness()
+                < plain.convertToFormat(QImage::Format_Grayscale16).pixelColor(20, 20).lightness());
+    }
+
+    void profileRgbToneKeepsHue() {
+        const QList<QPointF> curve{{0, 0}, {0.5, 0.25}, {1, 1}};
+        QCOMPARE(applyProfileRgbTone({}, {0.2, 0.5, 0.7}), (Vec3{0.2, 0.5, 0.7}));
+        for (const Vec3 &rgb : {Vec3{0.8, 0.5, 0.2}, Vec3{0.2, 0.5, 0.8}, Vec3{0.5, 0.8, 0.2}, Vec3{0.5, 0.2, 0.8},
+                                Vec3{0.8, 0.2, 0.5}, Vec3{0.2, 0.8, 0.5}, Vec3{0.4, 0.4, 0.4}, Vec3{0.6, 0.6, 0.1}}) {
+            const Vec3 out = applyProfileRgbTone(curve, rgb);
+            const int high = int(std::max_element(rgb.begin(), rgb.end()) - rgb.begin());
+            const int low = int(std::min_element(rgb.begin(), rgb.end()) - rgb.begin());
+            QVERIFY(qAbs(out[high] - applyProfileToneCurve(curve, rgb[high])) < 1e-12);
+            QVERIFY(qAbs(out[low] - applyProfileToneCurve(curve, rgb[low])) < 1e-12);
+            // The middle channel keeps its place between them.
+            const int middle = 3 - high - low;
+            if (high != low && rgb[high] != rgb[low]) {
+                const double before = (rgb[middle] - rgb[low]) / (rgb[high] - rgb[low]);
+                const double after = (out[middle] - out[low]) / (out[high] - out[low]);
+                QVERIFY2(qAbs(before - after) < 1e-12, qPrintable(QString::number(middle)));
+            }
+        }
     }
 };
 

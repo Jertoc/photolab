@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QByteArray>
+#include "cameraprofile.h"
 #include <QColorSpace>
 #include <QImage>
 #include <QString>
@@ -40,8 +41,13 @@ const QStringList &rawPhotoExtensions();
 // output, treated as having the sRGB decode's tone curve, so neutral tones match; colors outside sRGB
 // stay. A RAW without a color matrix, which LibRaw leaves in camera RGB, is treated the same way, so it
 // exports more saturated in a wider profile.
+// With a camera profile that was Read (issue #144), a RAW is developed through it instead of LibRaw's
+// matrix: LibRaw's white-balanced, linear camera RGB at 16 bits goes through a DCP's matrices, maps,
+// and tone curve to linear ProPhoto, or is taken as in an ICC profile's space (a matrix profile's
+// curve taken as linear), and is then converted to the working space with sRGB's curve, at 16 bits
+// for a 16-bit or wide read and 8 otherwise. Other photos ignore it.
 QImage readPhoto(const QString &path, bool applyPngExifOrientation = true, bool highBitDepth = false,
-                 ExportProfile working = ExportProfile::SRgb);
+                 ExportProfile working = ExportProfile::SRgb, const ProfileRead *cameraProfile = nullptr);
 // The EXIF orientation (1 to 8) in the eXIf chunk of the PNG at path, or 1 when it has none, isn't a
 // PNG, or can't be read. Reads only chunk headers and at most a 1 MiB eXIf chunk.
 int pngExifOrientation(const QString &path);

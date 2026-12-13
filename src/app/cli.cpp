@@ -50,7 +50,7 @@ QString exportUsage() {
             << "[--quality 1-100]" << "[--sharpen off|low|standard|high]" << "[--watermark TEXT]"
             << "[--watermark-position bottom-right|bottom-left|top-right|top-left|center]"
             << "[--watermark-size 1-20]" << "[--watermark-opacity 10-100]"
-            << "[--profile srgb|display-p3|adobe-rgb]" << "[--bit-depth 8|16]" << "[--long-edge PIXELS]" << "[--include-metadata]"
+            << "[--profile srgb|display-p3|adobe-rgb]" << "[--camera-profile FILE]" << "[--bit-depth 8|16]" << "[--long-edge PIXELS]" << "[--include-metadata]"
             << "[--include-location]"
             << "[--overwrite]" << "[--json]";
 
@@ -139,6 +139,8 @@ shadow, after sharpening: at --watermark-position (default bottom-right),
 srgb). Display P3 and Adobe RGB read and edit INPUT in that profile, so colors
 outside sRGB in INPUT or a camera RAW are kept; use one when a printer or
 client asks for it.
+--camera-profile develops a camera RAW INPUT through FILE, a DNG camera profile
+(.dcp) or an ICC profile for the camera, instead of LibRaw's built-in matrix.
 OUTPUT may be an existing folder: the file is then named by --name-template
 (or the preset's; default {name}-edited) from {name}, {date}, {time}, {title},
 and {counter}, as --format (default jpg). A taken name gets the next counter,
@@ -335,6 +337,8 @@ int runCommand(QStringList args) {
     std::optional<QString> nameTemplate, format;
     bool folderOutput = false;
     std::optional<QString> presetName;
+    // A camera profile to develop a RAW through (issue #144).
+    std::optional<ProfileRead> cameraProfile;
     // What export embeds: the flags, plus a preset's choices.
     bool embedMetadata = includeMetadata, embedLocation = includeLocation;
     if (exporting) {
@@ -456,6 +460,22 @@ int runCommand(QStringList args) {
                 profile = int(profiles.indexOf(argument));
                 continue;
             }
+            if (option == "--camera-profile") {
+                if (!rawPhotoExtensions().contains(QFileInfo(input).suffix().toLower()))
+                    return fail("--camera-profile applies only to a camera RAW photo.", json);
+                cameraProfile = readProfileFile(argument);
+                switch (cameraProfile->status) {
+                case ProfileStatus::Read: break;
+                case ProfileStatus::Unreadable: return fail("Could not read the camera profile " + argument + ".", json);
+                case ProfileStatus::NotProfile:
+                    return fail("The camera profile must be a DNG camera profile (.dcp) or an ICC profile.", json);
+                case ProfileStatus::Malformed: return fail("The camera profile " + argument + " is damaged.", json);
+                case ProfileStatus::Unsupported:
+                    return fail("Photo Lab develops only through three-color DNG camera profiles and RGB ICC profiles.",
+                                json);
+                }
+                continue;
+            }
             if (option == "--sharpen") {
                 static const QStringList levels{"off", "low", "standard", "high"};
                 if (!levels.contains(argument))
@@ -555,7 +575,7 @@ int runCommand(QStringList args) {
         exportOptions.watermark.opacity = watermarkOpacity.value_or(exportOptions.watermark.opacity);
         // A DNG keeps the RAW data: nothing that renders pixels applies to it.
         if (!folderOutput && isDngExport(output)) {
-            if (!dngKeepsOptions(exportOptions)) {
+            if (!dngKeepsOptions(exportOptions) || cameraProfile) {
                 QStringList set;
                 if (exportOptions.longEdge)
                     set << "--long-edge";
@@ -565,6 +585,8 @@ int runCommand(QStringList args) {
                     set << "--watermark";
                 if (exportOptions.colorProfile)
                     set << "--profile";
+                if (cameraProfile)
+                    set << "--camera-profile";
                 const QString named = set.size() > 1 ? set.mid(0, set.size() - 1).join(", ") + " or " + set.last()
                                                      : set.first();
                 return fail(QString("A DNG keeps the camera RAW data, so it can't take %1. Leave %2 out%3.")
@@ -578,7 +600,8 @@ int runCommand(QStringList args) {
     // Read in the export's profile (issue #12), so a wider one keeps the original's colors.
     const QImage source = readPhoto(input, true, highBitDepth,
                                     exporting && !dngOutput ? ExportProfile(exportOptions.colorProfile)
-                                                            : ExportProfile::SRgb);
+                                                            : ExportProfile::SRgb,
+                                    cameraProfile ? &*cameraProfile : nullptr);
     if (source.isNull())
         return fail("Could not open the input photo.", json);
     const QRect bounds(QPoint(), rotatedSize(source.size(), edits.rotation));
