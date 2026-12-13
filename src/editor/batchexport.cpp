@@ -207,7 +207,7 @@ void BatchExport::next() {
             return {JobState::Failed, JobReason::ProfileMissing, {}};
         const QImage image = readPhoto(item.path, item.pngExifOrientation, options.highBitDepth,
                                        ExportProfile(options.colorProfile), profile.get());
-        if (image.isNull() && profile.get())
+        if (image.isNull() && profile.get() && sameFileVersion(sourceInfo, QFileInfo(item.path)))
             return {JobState::Failed, JobReason::ProfileFailed, {}};
         if (image.isNull())
             return {JobState::Skipped, JobReason::Unreadable, {}};

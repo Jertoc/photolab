@@ -2605,6 +2605,160 @@ private slots:
         QTRY_VERIFY(backend.sideReady() && redOverBlue(backend.sidePreview()) * before < 0);
     }
 
+    // Issue #144, slice 3c: profiles are added from a file and chosen for the open RAW when they're
+    // for its camera; pasting a profile reaches only RAWs from the camera it was made for.
+    void addsAndPastesCameraProfilesByCamera() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QByteArray previous = qgetenv("XDG_DATA_HOME");
+        const bool hadPrevious = qEnvironmentVariableIsSet("XDG_DATA_HOME");
+        const auto restore = qScopeGuard([&] {
+            hadPrevious ? qputenv("XDG_DATA_HOME", previous) : qunsetenv("XDG_DATA_HOME");
+        });
+        qputenv("XDG_DATA_HOME", dir.filePath("data").toUtf8());
+        QVERIFY(QDir().mkpath(dir.filePath("src")));
+        SyntheticDng otherCamera;
+        otherCamera.camera = "Othermaker Mark II";
+        // The same camera, different photos (an identical file would be skipped as a duplicate).
+        SyntheticDng sameCamera;
+        sameCamera.width = 80;
+        QVERIFY(writeSyntheticDng(dir.filePath("src/a.dng")) && writeSyntheticDng(dir.filePath("src/a2.dng"), sameCamera) &&
+                writeSyntheticDng(dir.filePath("src/b.dng"), otherCamera));
+        QImage png(8, 8, QImage::Format_RGB32);
+        png.fill(Qt::gray);
+        QVERIFY(png.save(dir.filePath("src/c.png")));
+        QVERIFY(write(dir.filePath("swapped.dcp"), swappingDcp()));
+        // The same, without the swap: each row of the forward matrix reversed.
+        QByteArray plain = syntheticDcp({{50708, {2, {}, "Testmaker Bayer 1"}},
+                                         {50721, {10, {1, 0, 0, 0, 1, 0, 0, 0, 1}, {}}},
+                                         {50778, {3, {21}, {}}},
+                                         {50936, {2, {}, "Plain"}},
+                                         {50964, {10, {0.4360747, 0.3850649, 0.1430804, 0.2225045, 0.7168786,
+                                                       0.0606169, 0.0139322, 0.0971045, 0.7141733}, {}}}});
+        QVERIFY(write(dir.filePath("plain.dcp"), plain));
+        QByteArray elsewhere = swappingDcp();
+        elsewhere.replace("Testmaker Bayer 1", "Othermaker Mark II");
+        QVERIFY(write(dir.filePath("elsewhere.dcp"), elsewhere));
+        QVERIFY(write(dir.filePath("bad.dcp"), "not a profile"));
+        QVERIFY(write(dir.filePath("srgb.icc"), QColorSpace(QColorSpace::SRgb).iccProfile()));
+
+        Backend backend;
+        CatalogTestPicker picker;
+        backend.setPicker(&picker);
+        backend.openCatalog(dir.filePath("catalog.sqlite3"),
+                            {QUrl::fromLocalFile(dir.filePath("src/a.dng")), QUrl::fromLocalFile(dir.filePath("src/a2.dng")),
+                             QUrl::fromLocalFile(dir.filePath("src/b.dng")), QUrl::fromLocalFile(dir.filePath("src/c.png"))});
+        QTRY_VERIFY(!backend.busy() && backend.shownPhotoCount() == 4);
+        QHash<QString, QString> keys;
+        QHash<QString, int> rows;
+        for (int row = 0; row < 4; ++row) {
+            backend.select(row);
+            QTRY_VERIFY(backend.sourceReady() && !backend.busy());
+            keys.insert(backend.name(), backend.photoKey());
+            rows.insert(backend.name(), row);
+            // Only a RAW offers a profile.
+            QCOMPARE(backend.cameraProfileAvailable(), !backend.name().endsWith(".png"));
+        }
+        const auto open = [&](const QString &name) {
+            backend.select(rows.value(name));
+            [&] { QTRY_VERIFY(backend.sourceReady() && !backend.busy()); }();
+        };
+        open("a.dng");
+        QCOMPARE(backend.photoCamera(), QString("Testmaker Bayer 1"));
+        const double builtIn = redOverBlue(backend.preview());
+        QVERIFY(qAbs(builtIn) > 5);
+        backend.addCameraProfile();
+        QCOMPARE(picker.cameraProfileRequests, 1);
+        QSignalSpy added(&backend, &Backend::cameraProfileAdded);
+        const auto add = [&](const QString &file) {
+            added.clear();
+            backend.addCameraProfileFrom(QUrl::fromLocalFile(dir.filePath(file)));
+            [&] { QTRY_VERIFY(!added.isEmpty() && !backend.addingCameraProfile()); }();
+            return added.last();
+        };
+        // Added and chosen, for this camera.
+        QList<QVariant> result = add("swapped.dcp");
+        QCOMPARE(result.at(0).toInt(), 0);
+        QCOMPARE(result.at(1).toString(), QString("Swapped <b>test</b>"));
+        QVERIFY(result.at(3).toBool());
+        const QString swappedId = backend.cameraProfileId();
+        QVERIFY(isCameraProfileId(swappedId));
+        QTRY_VERIFY(redOverBlue(backend.preview()) * builtIn < 0);
+        QTRY_COMPARE(backend.cameraProfiles().size(), 1);
+        const int swappedStep = backend.historyStep();
+        // Refused, naming why; stored but not chosen when it's for another camera.
+        QCOMPARE(add("bad.dcp").at(0).toInt(), 1);
+        result = add("elsewhere.dcp");
+        QCOMPARE(result.at(0).toInt(), 0);
+        QCOMPARE(result.at(2).toString(), QString("Othermaker Mark II"));
+        QVERIFY(!result.at(3).toBool());
+        QCOMPARE(backend.cameraProfileId(), swappedId);
+        QTRY_COMPARE(backend.cameraProfiles().size(), 2);
+        // Another profile for this camera: the Before of the step with the first is still read
+        // through the first, not the one the edit has now.
+        QVERIFY(add("plain.dcp").at(3).toBool());
+        QTRY_VERIFY(redOverBlue(backend.preview()) * builtIn > 0);
+        QVERIFY(backend.cameraProfileId() != swappedId);
+        QVERIFY(backend.toggleSideView(1));
+        QVERIFY(backend.setBefore(2, swappedStep));
+        QTRY_VERIFY(backend.sideReady() && redOverBlue(backend.sidePreview()) * builtIn < 0);
+        QVERIFY(backend.setSideView(0));
+
+        // Pasted only onto RAWs from its camera: a2, not b or the PNG.
+        QVERIFY(backend.setCameraProfile(swappedId));
+        QVERIFY(backend.copySettings());
+        const QStringList targets{keys.value("a2.dng"), keys.value("b.dng"), keys.value("c.png")};
+        QCOMPARE(backend.pasteSettings(targets, {"cameraProfile"}), 1);
+        QCOMPARE(backend.lastPasteProfileSkipped(), 2);
+        open("a2.dng");
+        QCOMPARE(backend.cameraProfileId(), swappedId);
+        QTRY_VERIFY(redOverBlue(backend.preview()) * builtIn < 0);
+        open("b.dng");
+        QVERIFY(backend.cameraProfileId().isEmpty());
+        // A photo that already has it isn't skipped, or changed.
+        open("a.dng");
+        QCOMPARE(backend.pasteSettings(targets, {"cameraProfile"}), 0);
+        QCOMPARE(backend.lastPasteProfileSkipped(), 2);
+        // A DCP goes by its own camera, whatever photo it was copied from.
+        open("a2.dng");
+        QVERIFY(backend.setCameraProfile(""));
+        open("b.dng");
+        QVERIFY(backend.setCameraProfile(swappedId));
+        QVERIFY(backend.copySettings());
+        QCOMPARE(backend.pasteSettings({keys.value("a2.dng")}, {"cameraProfile"}), 1);
+        QCOMPARE(backend.lastPasteProfileSkipped(), 0);
+        // Pasted onto the photo from another camera that already has it, it is neither skipped nor
+        // changed.
+        QCOMPARE(backend.pasteSettings({keys.value("b.dng")}, {"cameraProfile"}), 0);
+        QCOMPARE(backend.lastPasteProfileSkipped(), 0);
+        QVERIFY(backend.setCameraProfile(""));
+        // Other groups still reach every photo.
+        open("a.dng");
+        backend.adjust(Adjustments::Exposure, 30);
+        backend.finishAdjustment();
+        QVERIFY(backend.copySettings());
+        QCOMPARE(backend.pasteSettings(targets, {"cameraProfile", "tone"}), 3);
+        QCOMPARE(backend.lastPasteProfileSkipped(), 2);
+        // An ICC profile belongs to the camera of the photo it was copied from.
+        const auto icc = importCameraProfile(dir.filePath("srgb.icc"));
+        QCOMPARE(int(icc.status), int(ProfileStatus::Read));
+        QVERIFY(backend.setCameraProfile(icc.profile.id));
+        QVERIFY(backend.copySettings());
+        QCOMPARE(backend.pasteSettings(targets, {"cameraProfile"}), 1);
+        QCOMPARE(backend.lastPasteProfileSkipped(), 2);
+        // And so does the built-in color: it clears a2's, not b's.
+        open("b.dng");
+        QVERIFY(backend.setCameraProfile(""));
+        open("a.dng");
+        QVERIFY(backend.setCameraProfile(""));
+        QVERIFY(backend.copySettings());
+        QCOMPARE(backend.pasteSettings({keys.value("a2.dng")}, {"cameraProfile"}), 1);
+        open("a2.dng");
+        QVERIFY(backend.cameraProfileId().isEmpty());
+        // Every target matched, so nothing was skipped.
+        QCOMPARE(backend.lastPasteProfileSkipped(), 0);
+    }
+
     // A relinked RAW develops through its profile again once the relink finishes (review of #185).
     void relinkedRawKeepsItsCameraProfile() {
         QTemporaryDir dir;

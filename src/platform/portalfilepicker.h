@@ -23,6 +23,7 @@ public:
     void saveCatalogBackup(const QUrl &suggestedUrl) override;
     void openCatalogBackup() override;
     void saveEditPreset(const QUrl &suggestedUrl) override;
+    void openCameraProfile() override;
     void openEditPreset() override;
 
 private slots:
@@ -40,7 +41,8 @@ private:
         CatalogBackup,
         CatalogRestore,
         EditPresetExport,
-        EditPresetImport
+        EditPresetImport,
+        CameraProfile
     };
 
     void requestFolder(const QString &title, Action action);

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "batchexport.h"
+#include "cameraprofiles.h"
 #include "catalog.h"
 #include "catalogsession.h"
 #include "collections.h"
@@ -111,6 +112,14 @@ class Backend : public QObject {
     Q_PROPERTY(bool cameraProfileMissing READ cameraProfileMissing NOTIFY changed)
     Q_PROPERTY(bool cameraProfileFailed READ cameraProfileFailed NOTIFY changed)
     Q_PROPERTY(QString cameraProfileName READ cameraProfileName NOTIFY changed)
+    // The open photo takes a camera profile (a ready camera RAW), the id of the one it develops
+    // through ("" for the built-in color), and the camera it was taken with.
+    Q_PROPERTY(bool cameraProfileAvailable READ cameraProfileAvailable NOTIFY changed)
+    Q_PROPERTY(QString cameraProfileId READ cameraProfileId NOTIFY changed)
+    Q_PROPERTY(QString photoCamera READ photoCamera NOTIFY changed)
+    // The store's profiles, by name: {id, name, kind ("dcp" or "icc"), camera (a DCP's)}.
+    Q_PROPERTY(QVariantList cameraProfiles READ cameraProfiles NOTIFY cameraProfilesChanged)
+    Q_PROPERTY(bool addingCameraProfile READ addingCameraProfile NOTIFY cameraProfilesChanged)
     Q_PROPERTY(bool catalogEnabled READ catalogEnabled NOTIFY catalogChanged)
     Q_PROPERTY(bool catalogSaving READ catalogSaving NOTIFY catalogChanged)
     Q_PROPERTY(QString catalogLoadError READ catalogLoadError NOTIFY catalogChanged)
@@ -185,6 +194,13 @@ public:
     bool sourceChanged() const { return m_originals.sourceChanged(); }
     bool offlinePreviewReady() const { return m_originals.offlinePreviewReady(); }
     bool cameraProfileMissing() const { return m_originals.cameraProfileMissing(); }
+    bool cameraProfileAvailable() const;
+    QString cameraProfileId() const {
+        return m_library.selected() < 0 ? QString() : m_library.selectedPhoto().edits().cameraProfile.id;
+    }
+    QString photoCamera() const;
+    QVariantList cameraProfiles() const;
+    bool addingCameraProfile() const { return m_cameraProfiles.adding(); }
     bool cameraProfileFailed() const { return m_originals.cameraProfileFailed(); }
     QString cameraProfileName() const {
         return m_library.selected() < 0 ? QString() : m_library.selectedPhoto().edits().cameraProfile.name;
@@ -363,6 +379,14 @@ public:
     Q_INVOKABLE int pasteSettings(const QStringList &keys, const QStringList &groups);
     // Develops the open RAW through the stored camera profile with id, or the built-in color for "".
     Q_INVOKABLE bool setCameraProfile(const QString &id);
+    // Asks the picker for a profile to add; addCameraProfileFrom adds it to the store and, when the
+    // same RAW is still open and the profile is for its camera, develops it through it.
+    Q_INVOKABLE void addCameraProfile();
+    Q_INVOKABLE void addCameraProfileFrom(const QUrl &url);
+    // Whether two camera names are the same camera, as pasting a profile compares them.
+    Q_INVOKABLE bool sameCamera(const QString &a, const QString &b) const;
+    // The photos the last paste or preset left with their own camera profile.
+    Q_INVOKABLE int lastPasteProfileSkipped() const { return m_edit.lastPasteProfileSkipped(); }
     Q_INVOKABLE int pasteToCurrent(const QStringList &groups);
     Q_INVOKABLE QVariantMap undoPaste();
 
@@ -490,6 +514,10 @@ public:
 
 signals:
     void changed();
+    void cameraProfilesChanged();
+    // How adding a profile ended (CameraProfiles::Added), its name, a DCP's camera, and whether the
+    // open photo now develops through it.
+    void cameraProfileAdded(int result, const QString &name, const QString &camera, bool chosen);
     void exportPresetsChanged();
     void editPresetsChanged();
     // An edit preset file was written or read: result is "exported", "exportFailed", "imported",
@@ -570,6 +598,10 @@ private:
     SideView m_side;
     // The selected photo's editable metadata and the lazily filled source metadata cache.
     MetadataController m_metadata;
+    // The profile store's list, and profiles being added (issue #144).
+    CameraProfiles m_cameraProfiles;
+    // The photo a profile is being added for.
+    QString m_cameraProfileFor;
     // Exports several photos into a folder; the photos and choices wait in m_batch* for the folder.
     BatchExport m_batchExport;
     QList<int> m_batchRows;

@@ -575,5 +575,18 @@
   "The camera profile “%1” is missing, so this photo shows in the built-in camera color and can't be exported. Add the profile again, or choose another.": "Kameraprofilen “%1” mangler, så fotoet vises i kameraets indbyggede farver og kan ikke eksporteres. Tilføj profilen igen, eller vælg en anden.",
   "Photo Lab couldn't develop this photo through the camera profile “%1”, so it shows in the built-in camera color.": "Photo Lab kunne ikke fremkalde fotoet gennem kameraprofilen “%1”, så det vises i kameraets indbyggede farver.",
   "It couldn't be developed through its camera profile.": "Det kunne ikke fremkaldes gennem sin kameraprofil.",
-  "Export failed: Photo Lab couldn't develop this photo through its camera profile. Choose the built-in camera color or another profile.": "Eksporten mislykkedes: Photo Lab kunne ikke fremkalde fotoet gennem dets kameraprofil. Vælg kameraets indbyggede farver eller en anden profil."
+  "Export failed: Photo Lab couldn't develop this photo through its camera profile. Choose the built-in camera color or another profile.": "Eksporten mislykkedes: Photo Lab kunne ikke fremkalde fotoet gennem dets kameraprofil. Vælg kameraets indbyggede farver eller en anden profil.",
+  "Built-in camera color": "Kameraets indbyggede farver",
+  "%1 (missing)": "%1 (mangler)",
+  "Add camera profile": "Tilføj kameraprofil",
+  "Adds a DNG camera profile (.dcp) or an ICC profile from a file.": "Tilføjer en DNG-kameraprofil (.dcp) eller en ICC-profil fra en fil.",
+  "Added “%1”.": "Tilføjede “%1”.",
+  "Added “%1”. It's for the %2, so it isn't offered for this photo.": "Tilføjede “%1”. Den er til %2, så den tilbydes ikke for dette foto.",
+  "That file isn't a camera profile. Choose a DNG camera profile (.dcp) or an ICC profile.": "Filen er ikke en kameraprofil. Vælg en DNG-kameraprofil (.dcp) eller en ICC-profil.",
+  "That camera profile is damaged.": "Kameraprofilen er beskadiget.",
+  "Photo Lab develops only through three-color DNG camera profiles and RGB ICC profiles.": "Photo Lab fremkalder kun gennem trefarvede DNG-kameraprofiler og RGB ICC-profiler.",
+  "The profile couldn't be saved in Photo Lab's data folder.": "Profilen kunne ikke gemmes i Photo Labs datamappe.",
+  "Add…": "Tilføj…",
+  "Camera profiles": "Kameraprofiler",
+  "The camera profile wasn't pasted onto photos from another camera or that aren't camera RAW (%1).": "Kameraprofilen blev ikke sat ind på fotos fra et andet kamera eller fotos, der ikke er kamera-RAW (%1)."
 }
