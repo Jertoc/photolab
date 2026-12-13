@@ -165,6 +165,7 @@ Rectangle {
         view.perspectiveHorizontal = backend.perspectiveHorizontal
         view.geometryBase = cropOverlay.selection
         view.guideLines = []
+        view.guidesTooClose = false
         levelTool.checked = false
         guidedTool.checked = false
     }
@@ -188,15 +189,19 @@ Rectangle {
         view.perspectiveHorizontal = Math.max(-100, Math.min(100, Math.round(horizontal)))
         view.showGeometry()
     }
+    // Set when Guided's last lines couldn't tell a tilt.
+    property bool guidesTooClose: false
     function solve(lines, axes) {
         const solved = backend.solveGuides(lines, view.geometry(), axes)
         view.straighten = solved.straighten
         view.perspectiveVertical = solved.vertical
         view.perspectiveHorizontal = solved.horizontal
         view.showGeometry()
+        return solved
     }
     // A line drawn on screen, in the overlay's pixels, where the photo itself has it: upright when
-    // it is nearer upright than level on screen. Null when it runs off the photo.
+    // it is nearer upright than level on screen. Null when its ends map to no point of the photo's
+    // plane, which a tilt within its range never makes on the canvas.
     function lineOnPhoto(from, to) {
         const w = cropOverlay.width, h = cropOverlay.height
         const shown = view.geometry()
@@ -226,11 +231,13 @@ Rectangle {
         lines.push(line)
         view.guideLines = lines
         const upright = lines.filter(function(l) { return l.upright }).length
-        view.solve(lines, { straighten: true, vertical: upright >= 2, horizontal: lines.length - upright >= 2 })
+        view.guidesTooClose = view.solve(lines, { straighten: true, vertical: upright >= 2,
+                                                  horizontal: lines.length - upright >= 2 }).tiltRefused
     }
     function clearGuides() {
         view.guideLines = []
         cropOverlay.guideLines = []
+        view.guidesTooClose = false
     }
     // Mirrors what's shown: the box and Guided's lines mirror with it, and the angle and the
     // perspective across the flip change sign.
@@ -494,10 +501,13 @@ Rectangle {
         }
 
         Label {
+            objectName: "cropHint"
             Layout.fillWidth: true
             visible: view.cropping
             wrapMode: Text.Wrap
             text: levelTool.checked ? qsTr("Draw along a line that should be level or upright.")
+                : guidedTool.checked && view.guidesTooClose
+                    ? qsTr("Those lines are too close together to set the perspective. Draw along edges further apart.")
                 : guidedTool.checked ? qsTr("Draw along two lines that should be upright, and two that should be level if you like.")
                 : qsTr("Drag on the photo to draw the area to keep. Drag its corners or edges to resize it, or inside it to move it.")
         }

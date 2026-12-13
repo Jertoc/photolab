@@ -1159,7 +1159,27 @@ private slots:
         QCOMPARE(alongOne.vertical, 0);
         QVERIFY(qAbs(alongOne.straighten - qRound(qRadiansToDegrees(std::atan2(20.0, 400.0)) * 10)) <= 1);
         const GuideLine near{QPointF(310, 100), QPointF(330, 500), true};
-        QCOMPARE(solveGuides({edge, near}, QSizeF(size), {0, 0, 0}, {true, true, false}).vertical, 0);
+        WarpAxes able;
+        QCOMPARE(solveGuides({edge, near}, QSizeF(size), {0, 0, 0}, {true, true, false}, &able).vertical, 0);
+        QVERIFY(able.straighten && !able.vertical && !able.horizontal);
+        // Close lines that converge plainly, as a narrow tower's sides shot from below, do tell it.
+        {
+            const double f = 1.11 * 0.5 * std::hypot(size.width(), size.height()), t = qDegreesToRadians(25.0);
+            const auto project = [&](double x, double y, double z) {
+                const double cy = std::cos(t) * y + std::sin(t) * z, cz = -std::sin(t) * y + std::cos(t) * z;
+                return QPointF(size.width() / 2.0 + f * x / cz, size.height() / 2.0 + f * cy / cz);
+            };
+            const QList<GuideLine> tower{{project(-25, -500, 1200), project(-25, -50, 1200), true},
+                                         {project(25, -500, 1200), project(25, -50, 1200), true}};
+            QVERIFY(QLineF(tower[0].from, tower[0].to).length() > 150);
+            const PhotoWarp solved = solveGuides(tower, QSizeF(size), {}, {true, true, false}, &able);
+            QVERIFY(able.vertical && solved.vertical > 0);
+            for (const auto &line : tower) {
+                const QPointF a = warpPoint(line.from, QSizeF(size), solved), b = warpPoint(line.to, QSizeF(size), solved);
+                QVERIFY2(qAbs(qRadiansToDegrees(std::atan2(b.x() - a.x(), b.y() - a.y()))) < 0.2,
+                         qPrintable(QString("%1/%2").arg(solved.straighten).arg(solved.vertical)));
+            }
+        }
         // A real camera tilted up at a building, not the tilt the solver models: its verticals come
         // out upright within a tenth of a degree.
         for (const double pitch : {5.0, 12.0, 20.0}) {

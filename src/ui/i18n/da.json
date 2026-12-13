@@ -565,5 +565,6 @@
   "Vertical perspective": "Lodret perspektiv",
   "Horizontal perspective": "Vandret perspektiv",
   "Guided": "Guidet",
-  "Draw along two lines that should be upright, and two that should be level if you like.": "Tegn langs to linjer, der skal være lodrette, og eventuelt to, der skal være vandrette."
+  "Draw along two lines that should be upright, and two that should be level if you like.": "Tegn langs to linjer, der skal være lodrette, og eventuelt to, der skal være vandrette.",
+  "Those lines are too close together to set the perspective. Draw along edges further apart.": "Linjerne ligger for tæt til at indstille perspektivet. Tegn langs kanter, der ligger længere fra hinanden."
 }
