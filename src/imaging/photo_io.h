@@ -4,6 +4,7 @@
 #include "cameraprofile.h"
 #include <QColorSpace>
 #include <QImage>
+#include <QFileInfo>
 #include <QString>
 #include <QStringList>
 #include <sys/types.h>
@@ -35,6 +36,12 @@ const QStringList &rawPhotoExtensions();
 // UniqueCameraModel, else LibRaw's normalized make and model; empty for anything else, or a file
 // LibRaw can't open. Reads only the file's metadata.
 QString rawCameraModel(const QString &path);
+// Told the camera, as rawCameraModel names it, of each RAW readPhoto opens, from that open, so a
+// cache of cameras needn't open the file again; installed by the profile store. Called from any
+// thread.
+// before is the file as it was just before the open, so a file replaced meanwhile isn't credited.
+using RawCameraObserver = void (*)(const QString &path, const QFileInfo &before, const QString &camera);
+void setRawCameraObserver(RawCameraObserver observer);
 // Whether two camera names are the same camera, ignoring case and spacing; never for an empty one.
 bool sameCameraModel(const QString &a, const QString &b);
 // Decodes the photo at path, upright as its format's orientation says, in sRGB (or the working profile below). Qt ignores a PNG's

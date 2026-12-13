@@ -1,5 +1,7 @@
 #include "profilestore.h"
 
+#include "boundedcache.h"
+
 #include <QCryptographicHash>
 #include <QDateTime>
 #include <QDir>
@@ -144,24 +146,22 @@ ChosenCameraProfile chosenCameraProfile(const Adjustments::CameraProfileChoice &
         std::shared_ptr<const ProfileRead> profile;
     };
     static QMutex mutex;
-    static QHash<QString, Cached> cache;
+    // A profile with large maps holds a few MiB; a handful covers a session's cameras.
+    static BoundedCache<Cached> cache(8);
     const QString path = QDir(store).filePath(choice.id);
     QFileInfo info(path);
     if (!isCameraProfileId(choice.id) || !info.isFile())
         return {nullptr, true};
     {
         QMutexLocker lock(&mutex);
-        const auto found = cache.constFind(path);
-        if (found != cache.cend() && found->size == info.size() && found->modified == info.lastModified())
+        const auto *found = cache.find(path);
+        if (found && found->size == info.size() && found->modified == info.lastModified())
             return {found->profile, false};
     }
     auto read = std::make_shared<const ProfileRead>(loadCameraProfile(choice.id, store));
     if (read->status != ProfileStatus::Read)
         return {nullptr, true};
     QMutexLocker lock(&mutex);
-    // A profile with large maps holds a few MiB; a handful covers a session's cameras.
-    if (cache.size() >= 8)
-        cache.clear();
     cache.insert(path, {info.size(), info.lastModified(), read});
     return {read, false};
 }
@@ -173,16 +173,31 @@ struct CachedCamera {
     QString camera;
 };
 QMutex cameraMutex;
-QHash<QString, CachedCamera> cameraCache;
+// A path and three numbers each: a large library's worth.
+BoundedCache<CachedCamera> cameraCache(4096);
 
 // The cached camera for the file as info describes it, if it was read.
 std::optional<QString> cameraFromCache(const QString &path, const QFileInfo &info) {
     QMutexLocker lock(&cameraMutex);
-    const auto found = cameraCache.constFind(path);
-    if (found != cameraCache.cend() && found->size == info.size() && found->modified == info.lastModified())
+    const auto *found = cameraCache.find(path);
+    if (found && found->size == info.size() && found->modified == info.lastModified())
         return found->camera;
     return std::nullopt;
 }
+
+void keepCamera(const QString &path, const QFileInfo &info, const QString &camera) {
+    QMutexLocker lock(&cameraMutex);
+    cameraCache.insert(path, {info.size(), info.lastModified(), camera});
+}
+
+// Cameras come from readPhoto's own opens too; installed when the store is linked in.
+const bool cameraObserverInstalled = [] {
+    setRawCameraObserver([](const QString &path, const QFileInfo &before, const QString &camera) {
+        if (takesCameraProfile(path) && before.isFile())
+            keepCamera(path, before, camera);
+    });
+    return true;
+}();
 }  // namespace
 
 QString cachedCameraModel(const QString &path) {
@@ -192,10 +207,7 @@ QString cachedCameraModel(const QString &path) {
     if (const auto known = cameraFromCache(path, info))
         return *known;
     const QString camera = rawCameraModel(path);
-    QMutexLocker lock(&cameraMutex);
-    if (cameraCache.size() >= 4096)
-        cameraCache.clear();
-    cameraCache.insert(path, {info.size(), info.lastModified(), camera});
+    keepCamera(path, info, camera);
     return camera;
 }
 

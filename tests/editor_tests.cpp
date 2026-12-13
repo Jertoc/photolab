@@ -27,6 +27,8 @@
 #include <QSqlError>
 #include <QUuid>
 #include <QTemporaryDir>
+
+#include <thread>
 #include <QtTest>
 #include <fcntl.h>
 #include <tuple>
@@ -52,6 +54,7 @@
 #include "editor/offlineoriginals.h"
 #include "editor/offlinepreview.h"
 #include "editor/originalcheck.h"
+#include "editor/boundedcache.h"
 #include "editor/lookstore.h"
 #include "editor/profilestore.h"
 #include "imaging/editfields.h"
@@ -2497,6 +2500,9 @@ private slots:
             return status.last().first().toInt();
         };
         QVERIFY(backend.setLook(id));
+        // Not read yet, the table is read on a worker, not while the window waits: for a moment
+        // the photo shows without it.
+        QVERIFY(redOverBlue(backend.preview()) > 100);
         QCOMPARE(backend.lookId(), id);
         QCOMPARE(backend.lookName(), QString("Swap <b>look</b>"));
         QCOMPARE(backend.lookAmount(), 100);
@@ -2612,6 +2618,18 @@ private slots:
         // Added back, they render with it again.
         QTRY_VERIFY(!backend.compareLoading() && redOverBlue(backend.comparePreview(1)) < -100);
         QTRY_VERIFY(backend.sideReady() && redOverBlue(backend.sidePreview()) < -100);
+        // A look the Reference doesn't use, added (and chosen for the open photo), leaves it alone.
+        QTRY_VERIFY(!backend.compareLoading());
+        QVERIFY(write(dir.filePath("other.cube"), "TITLE \"Other\"\n" + cube.mid(cube.indexOf("LUT_3D_SIZE"))));
+        added.clear();
+        QSignalSpy side(&backend, &Backend::sideChanged);
+        backend.addLookFrom(QUrl::fromLocalFile(dir.filePath("other.cube")));
+        QTRY_COMPARE(added.size(), 1);
+        QVERIFY(added.first().at(2).toBool());
+        QVERIFY(backend.sideReady());
+        QCOMPARE(side.size(), 0);
+        backend.undo();
+        QCOMPARE(backend.lookId(), id);
         backend.setCompareKeys({});
         QVERIFY(backend.setSideView(0));
         QCOMPARE(exportTo("out/back.png"), 4);
@@ -2999,6 +3017,74 @@ private slots:
         QVERIFY(backend.setCameraProfile(id));
         QVERIFY(backend.setCameraProfile(otherId));
         QTRY_VERIFY(redOverBlue(backend.preview()) * builtIn < 0);
+    }
+
+    // Issue #144, slice 5: caches drop their oldest entry when full, not everything; a RAW's camera
+    // is kept from readPhoto's own open; and a develop may defer reading a look it hasn't cached.
+    void cachesKeepCamerasAndLooksCheaply() {
+        BoundedCache<int> cache(2);
+        cache.insert("a", 1);
+        cache.insert("b", 2);
+        cache.insert("a", 3);  // Replaced: keeps its age.
+        cache.insert("c", 4);
+        QCOMPARE(cache.size(), 2);
+        QVERIFY(!cache.find("a"));
+        QCOMPARE(*cache.find("b"), 2);
+        QCOMPARE(*cache.find("c"), 4);
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString raw = dir.filePath("camera.dng");
+        QVERIFY(writeSyntheticDng(raw));
+        QVERIFY(!knownCameraModel(raw).has_value());
+        QVERIFY(!readPhoto(raw, true).isNull());
+        QCOMPARE(knownCameraModel(raw).value_or("not kept"), QString("Testmaker Bayer 1"));
+
+        QByteArray cube = "LUT_3D_SIZE 2\n";
+        for (int i = 0; i < 8; ++i)
+            cube += QByteArray::number(i & 1) + ' ' + QByteArray::number(i >> 1 & 1) + ' ' + QByteArray::number(i >> 2 & 1) + '\n';
+        QVERIFY(write(dir.filePath("in.cube"), cube));
+        const QString store = dir.filePath("looks");
+        const auto imported = importLook(dir.filePath("in.cube"), store);
+        QCOMPARE(int(imported.status), int(CubeStatus::Read));
+        const Adjustments::LookChoice choice{imported.look.id, "x", 100};
+        QVERIFY(!lookReady(choice, store));
+        {
+            const DeferLookReads deferred;
+            QVERIFY(!deferred.skipped());
+            const ChosenLook look = chosenLook(choice, store);
+            QVERIFY(!look.lut && !look.missing);
+            QVERIFY(!lookReady(choice, store));
+            // Another thread reading it meanwhile doesn't undo that this develop went without it.
+            // (A thread of its own: a pool task waited for may run on the waiting thread instead.)
+            std::thread([&] { chosenLook(choice, store); }).join();
+            QVERIFY(lookReady(choice, store));
+            QVERIFY(deferred.skipped());
+            {
+                // A nested scope's skip is its own.
+                const DeferLookReads inner;
+                QVERIFY(chosenLook(choice, store).lut);
+                QVERIFY(!inner.skipped());
+            }
+            // The outer scope defers again once the inner one ends.
+            QVERIFY(write(dir.filePath("other.cube"), "TITLE \"Other\"\n" + cube));
+            const auto other = importLook(dir.filePath("other.cube"), store);
+            QCOMPARE(int(other.status), int(CubeStatus::Read));
+            const DeferLookReads probe;
+            {
+                const DeferLookReads inner;
+            }
+            QVERIFY(!chosenLook({other.look.id, "y", 100}, store).lut);
+            QVERIFY(probe.skipped());
+        }
+        QVERIFY(chosenLook(choice, store).lut);
+        QVERIFY(lookReady(choice, store));
+        {
+            // Once read, a deferred develop has it.
+            const DeferLookReads deferred;
+            QVERIFY(chosenLook(choice, store).lut);
+        }
+        QVERIFY(lookReady({}, store) && lookReady({QString(64, 'f') + ".cube", "gone", 100}, store));
     }
 
     // Issue #144, slice 4: looks are stored by their contents, named by their title or the file they
