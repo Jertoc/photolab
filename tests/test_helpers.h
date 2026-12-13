@@ -116,6 +116,15 @@ struct SyntheticDng {
     int margin = 0;
 };
 bool writeSyntheticDng(const QString &path, const SyntheticDng &dng = {});
+// A DNG camera profile (DCP) built tag by tag: each tag's type (TIFF numbering) and its values,
+// written as that type, rationals as value / 10000. Tags are written in increasing order, values over
+// four bytes after the directory.
+struct DcpTag {
+    quint16 type = 0;
+    QList<double> values;  // Numbers; for ASCII (type 2), use text
+    QByteArray text;
+};
+QByteArray syntheticDcp(const QMap<quint16, DcpTag> &tags, bool bigEndian = false);
 // A DNG as LibRaw unpacks it and libtiff reads its tags.
 struct DngRead {
     bool ok = false;
