@@ -338,6 +338,7 @@ ApplicationWindow {
 
             LibraryGrid {
                 id: library
+                objectName: "library"
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 visible: win.showLibrary
