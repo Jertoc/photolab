@@ -3636,6 +3636,8 @@ private slots:
         const CubeRead bare = readCube(cubeText(2, identity).replace("TITLE \"Test look\"", "TITLE Bare  title"));
         QCOMPARE(int(bare.status), int(CubeStatus::Read));
         QCOMPARE(bare.lut.title, QString("Bare title"));
+        QCOMPARE(readCube(cubeText(2, identity).replace("TITLE \"Test look\"", "TITLE \"Open quote")).lut.title,
+                 QString("Open quote"));
         QCOMPARE(readCube(cubeText(2, identity).replace("Test look", QByteArray(199, 'a') + "\xF0\x9F\x8E\x9E" + "b")).lut.title.size(),
                  199);
 

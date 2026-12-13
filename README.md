@@ -12,6 +12,16 @@ Open **Catalog → Back up catalog** to save the library, saved selection, and e
 
 To recover, open **Catalog → Restore catalog**, select a backup, and confirm. Photo Lab validates the backup before replacing the active catalog. Its previous catalog is kept in the `catalog-recovery/` folder next to the active database, under Photo Lab’s local application data directory (normally `~/.local/share/photolab/catalog-recovery/`). If the catalog cannot be opened, the same menu offers restore when Photo Lab can take ownership of the catalog. Recovery keeps an unreadable catalog and any SQLite companion files together in the recovery folder. Close other applications using the database before restoring. If a backup destination has existing SQLite journal files, choose a new filename.
 
+## Camera profiles and looks
+
+A **camera profile** changes how a camera RAW photo's colors are developed. On the Develop tab, **Camera profile** offers the built-in camera color, the profiles you've added for that camera, and ICC profiles; **Add…** adds a DNG camera profile (`.dcp`, as Adobe and others publish for each camera) or an ICC profile from a file. Profiles made for other cameras are listed after those for this one, named with their camera, in case the two programs name a camera differently.
+
+A **look** is a creative color grade from a `.cube` 3D LUT file, for any photo. On the Color tab, **Look** offers None and the looks you've added; **Add…** adds one from a file, and **Amount** sets how much of it applies. A look applies before every other adjustment, so the sliders work on the graded photo.
+
+Paste carries both (each has its own box in Paste settings; a camera profile goes only to photos from the same camera). Presets don't, so a preset file still opens in an older Photo Lab.
+
+Photo Lab copies each profile and look you add into `~/.local/share/photolab/profiles` and `~/.local/share/photolab/looks` (under `$XDG_DATA_HOME`), shared by every catalog, so moving or deleting the file you added it from changes nothing. Like presets, they aren't part of catalog backups; back up that folder with your home folder. If one goes missing, its photos show without it under a notice naming it, and won't export until you add the same file again, which brings it back as it was. On the command line, `--camera-profile FILE` and `--look FILE` (with `--look-amount`) develop through a file directly.
+
 ## Shortcuts
 
 | Shortcut | Action |

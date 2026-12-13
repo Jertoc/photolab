@@ -344,6 +344,15 @@ void EditSession::setCompareKeys(const QStringList &keys) {
     loadCompare();
 }
 
+void EditSession::reloadCompare() {
+    if (m_compareKeys.isEmpty())
+        return;
+    ++m_compareGeneration;
+    m_compareLoading = true;
+    emit compareChanged();
+    loadCompare();
+}
+
 void EditSession::loadCompare() {
     if (m_compareWorkerActive || m_compareKeys.isEmpty())
         return;
@@ -1180,7 +1189,9 @@ void EditSession::exportPhoto(const QUrl &url, const ExportOptions &chosen) {
         if (profile.missing)
             return ExportResult::ProfileMissing;
         // Nor is a photo whose look is gone exported without it.
-        if (chosenLook(edits.look).missing)
+        // Read once: the table checked here is the one developed, even if the file goes meanwhile.
+        const ChosenLook look = chosenLook(edits.look);
+        if (look.missing)
             return ExportResult::LookMissing;
         const QImage image = readPhoto(source, oriented, options.highBitDepth, ExportProfile(options.colorProfile),
                                        profile.get());
@@ -1190,7 +1201,11 @@ void EditSession::exportPhoto(const QUrl &url, const ExportOptions &chosen) {
         if (image.size() != expectedSize || !sameFileVersion(sourceInfo, QFileInfo(source)))
             return ExportResult::WriteFailed;
         const std::optional<ExportMetadata> embedded = embedding();
-        return writeExport(developPhoto(image, edits, options.highBitDepth), path, true, embedded, options);
+        Adjustments developed = edits;
+        developed.look = {};
+        return writeExport(developPhoto(developInput(image, options.highBitDepth, look.lut.get(), look.amount), developed,
+                                        options.highBitDepth),
+                           path, true, embedded, options);
     }));
 }
 

@@ -207,7 +207,9 @@ void BatchExport::next() {
                                                 : ChosenCameraProfile{};
         if (profile.missing)
             return {JobState::Failed, JobReason::ProfileMissing, {}};
-        if (chosenLook(item.edits.look).missing)
+        // Read once: the table checked here is the one developed, even if the file goes meanwhile.
+        const ChosenLook look = chosenLook(item.edits.look);
+        if (look.missing)
             return {JobState::Failed, JobReason::LookMissing, {}};
         const QImage image = readPhoto(item.path, item.pngExifOrientation, options.highBitDepth,
                                        ExportProfile(options.colorProfile), profile.get());
@@ -228,7 +230,10 @@ void BatchExport::next() {
                                    : record && record->readOk      ? record->capturedAt
                                                                    : QString();
         const ExportNameFields fields{QFileInfo(item.path).completeBaseName(), capturedAt, item.title};
-        const QImage rendered = developPhoto(image, item.edits, options.highBitDepth);
+        Adjustments developed = item.edits;
+        developed.look = {};
+        const QImage rendered =
+            developPhoto(developInput(image, options.highBitDepth, look.lut.get(), look.amount), developed, options.highBitDepth);
         for (int attempt = 0; attempt < nameRetries; ++attempt) {
             const QString path = availableExportPath(folder, options.nameTemplate, fields, suffix, reserved);
             if (path.isEmpty())
