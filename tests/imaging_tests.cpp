@@ -3499,10 +3499,15 @@ private slots:
         icc.icc = QColorSpace(QColorSpace::SRgb);
         QVERIFY(largestDifference(readPhoto(path, true, true, ExportProfile::SRgb, &icc), developed) <= 257);
 
-        // A wide read lands in its working space.
-        const QImage wide = readPhoto(path, true, false, ExportProfile::DisplayP3, &asSrgb);
-        QCOMPARE(wide.colorSpace(), workingColorSpace(ExportProfile::DisplayP3));
-        QVERIFY(wide.format() == QImage::Format_RGBX64);
+        // A wide read lands in its working space, with the colors the sRGB read has there.
+        for (const ExportProfile working : {ExportProfile::DisplayP3, ExportProfile::AdobeRgb}) {
+            const QImage wide = readPhoto(path, true, false, working, &asSrgb);
+            QCOMPARE(wide.colorSpace(), workingColorSpace(working));
+            QVERIFY(wide.format() == QImage::Format_RGBX64);
+            const QImage converted = developed.convertedToColorSpace(workingColorSpace(working));
+            QVERIFY2(largestDifference(wide, converted) <= 257,
+                     qPrintable(QString::number(largestDifference(wide, converted))));
+        }
 
         // A photo that isn't RAW ignores the profile.
         QImage png(8, 8, QImage::Format_RGB32);
@@ -3563,11 +3568,62 @@ private slots:
             const auto transform = ProfileTransform::prepare(profile, balance);
             QVERIFY(transform);
             const Vec3 white = multiply(*inverted(xyzD50ToProPhoto()), (*transform)({1, 1, 1}));
-            QVERIFY2(qAbs(white[1] - 1) < 1e-9, qPrintable(QString::number(white[1])));
+            // Within the rounding of D50's constants, and the pin at 1.
+            QVERIFY2(qAbs(white[1] - 1) < 1e-5, qPrintable(QString::number(white[1])));
             for (int i = 0; i < 3; ++i)
                 QVERIFY(qAbs(white[i] - d50White[i]) < 1e-3);
         }
         QVERIFY(!ProfileTransform::prepare(profile, {0, 1, 1}));
+    }
+
+    void profileTransformPinsAndBlends() {
+        // Camera RGB taken as ProPhoto: a value past 1 is pinned to 1 before the maps, as the DNG SDK does.
+        CameraProfile proPhoto;
+        proPhoto.colorMatrix1 = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+        proPhoto.illuminant1 = 23;
+        proPhoto.forwardMatrix1 = *inverted(xyzD50ToProPhoto());
+        const auto pinned = ProfileTransform::prepare(proPhoto, {1, 1, 1});
+        QVERIFY(pinned);
+        const Vec3 out = (*pinned)({1.8, 0.5, -0.2});
+        QVERIFY2(qAbs(out[0] - 1) < 1e-4 && qAbs(out[1] - 0.5) < 1e-4 && qAbs(out[2]) < 1e-4,
+                 qPrintable(QString("%1 %2 %3").arg(out[0]).arg(out[1]).arg(out[2])));
+
+        // Two illuminants: the maps are blended at the weight of the illuminant the neutral gives.
+        CameraProfile dual = proPhoto;
+        dual.colorMatrix1 = {1.2, -0.3, -0.1, -0.4, 1.3, 0.1, -0.05, 0.2, 0.6};
+        dual.illuminant1 = 17;
+        dual.colorMatrix2 = Matrix3{0.9, -0.2, -0.05, -0.35, 1.25, 0.1, -0.08, 0.25, 0.7};
+        dual.illuminant2 = 21;
+        dual.forwardMatrix2 = dual.forwardMatrix1;
+        auto uniform = [](float shift) {
+            HueSatMap map;
+            map.hues = 6;
+            map.saturations = 2;
+            map.values = 1;
+            for (int i = 0; i < 12; ++i)
+                map.entries << shift << 1 << 1;
+            return map;
+        };
+        dual.hueSatMap1 = uniform(60);
+        dual.hueSatMap2 = uniform(0);
+        const Vec3 xyzMid{(0.44757 / 0.40745 + 0.3127 / 0.3290) / 2, 1,
+                          ((1 - 0.44757 - 0.40745) / 0.40745 + (1 - 0.3127 - 0.3290) / 0.3290) / 2};
+        Matrix3 middle{};
+        for (int i = 0; i < 9; ++i)
+            middle[i] = (dual.colorMatrix1[i] + (*dual.colorMatrix2)[i]) / 2;
+        const Vec3 neutral = multiply(middle, xyzMid);
+        const auto blended = ProfileTransform::prepare(dual, {1 / neutral[0], 1 / neutral[1], 1 / neutral[2]});
+        QVERIFY(blended);
+        const double weight = illuminantWeight(dual, blended->temperature());
+        QVERIFY2(weight > 0.2 && weight < 0.8, qPrintable(QString::number(weight)));
+        CameraProfile expected = proPhoto;
+        expected.hueSatMap1 = blendHueSatMaps(dual.hueSatMap1, dual.hueSatMap2, weight);
+        const auto reference = ProfileTransform::prepare(expected, {1 / neutral[0], 1 / neutral[1], 1 / neutral[2]});
+        const Vec3 color{0.6 * neutral[0] / neutral[1], 0.3, 0.1};
+        const Vec3 got = (*blended)(color), want = (*reference)(color);
+        for (int i = 0; i < 3; ++i)
+            QVERIFY2(qAbs(got[i] - want[i]) < 1e-9, qPrintable(QString::number(i)));
+        QVERIFY(qAbs((*blended)(color)[1] - (*ProfileTransform::prepare(proPhoto, {1 / neutral[0], 1 / neutral[1], 1 / neutral[2]}))(color)[1]) > 0.01);
     }
 
     void profileRgbToneKeepsHue() {

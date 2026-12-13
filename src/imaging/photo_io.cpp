@@ -250,6 +250,10 @@ QImage developThroughProfile(const libraw_processed_image_t &pixels, const float
         return {};
     image.setColorSpace(target);
     const auto *samples = reinterpret_cast<const quint16 *>(pixels.data);
+    // Rows are written through the pixels' address, taken once: QImage::scanLine detaches, which
+    // isn't safe from several threads.
+    uchar *const bits = image.bits();
+    const qsizetype stride = image.bytesPerLine();
     auto level = [](double v) { return quint16(std::lround(std::clamp(v, 0.0, 1.0) * 65535.0)); };
     auto encoded = [](double v) {
         v = std::clamp(v, 0.0, 1.0);
@@ -262,7 +266,7 @@ QImage developThroughProfile(const libraw_processed_image_t &pixels, const float
         for (int band = next++; band < bands; band = next++) {
             const int top = band * bandRows, bottom = std::min(top + bandRows, image.height());
             for (int y = top; y < bottom; ++y) {
-                auto *row = reinterpret_cast<QRgba64 *>(image.scanLine(y));
+                auto *row = reinterpret_cast<QRgba64 *>(bits + y * stride);
                 const quint16 *in = samples + qsizetype(y) * image.width() * 3;
                 for (int x = 0; x < image.width(); ++x, in += 3) {
                     Vec3 rgb{in[0] / 65535.0, in[1] / 65535.0, in[2] / 65535.0};
@@ -282,8 +286,12 @@ QImage developThroughProfile(const libraw_processed_image_t &pixels, const float
     };
     const int threads = std::clamp(QThread::idealThreadCount(), 1, std::max(1, bands));
     std::vector<std::thread> workers;
-    for (int i = 1; i < threads; ++i)
-        workers.emplace_back(work);
+    // A thread that can't be started leaves its bands to the others, this one included.
+    try {
+        for (int i = 1; i < threads; ++i)
+            workers.emplace_back(work);
+    } catch (...) {
+    }
     work();
     for (auto &worker : workers)
         worker.join();

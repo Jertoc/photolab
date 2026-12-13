@@ -753,8 +753,9 @@ std::optional<ProfileTransform> ProfileTransform::prepare(const CameraProfile &p
 
 Vec3 ProfileTransform::operator()(const Vec3 &balancedCamera) const {
     Vec3 rgb = multiply(m_cameraToProPhoto, balancedCamera);
+    // Kept within 0 to 1, as the DNG SDK pins it before the maps.
     for (double &v : rgb)
-        v = std::max(v, 0.0);
+        v = std::clamp(v, 0.0, 1.0);
     rgb = applyHueSatMap(m_hueSatMap, rgb);
     rgb = applyHueSatMap(m_lookTable, rgb);
     return applyProfileRgbTone(m_toneCurve, rgb);

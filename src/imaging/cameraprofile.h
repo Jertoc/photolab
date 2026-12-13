@@ -123,8 +123,10 @@ const Matrix3 &xyzD50ToProPhoto();
 // A DCP prepared for one photo (issue #144, slice 2): from white-balanced linear camera RGB, as
 // LibRaw outputs it with output_color 0, to linear ProPhoto RGB. whiteBalance holds the multipliers
 // the camera RGB was balanced with (LibRaw's pre_mul), so the camera neutral is their inverse; a
-// balanced white of 1 comes out with Y = 1. Then the hue and saturation map (blended for the
-// illuminant), the look table, and the tone curve, in the DNG SDK's order.
+// balanced white of 1 comes out with Y = 1. Then, kept within 0 to 1 as the DNG SDK pins it, the hue
+// and saturation map (blended for the illuminant), the look table, and the tone curve, in the SDK's
+// order. The exposure ramp the SDK applies between the maps (BaselineExposure and its profile
+// offset) is not applied.
 class ProfileTransform {
 public:
     static std::optional<ProfileTransform> prepare(const CameraProfile &profile, const Vec3 &whiteBalance);
