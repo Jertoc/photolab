@@ -3139,6 +3139,37 @@ private slots:
         const auto scaled = cameraToXyzD50(single, {neutral[0] * 5, neutral[1] * 5, neutral[2] * 5});
         for (int i = 0; i < 9; ++i)
             QVERIFY(qAbs((*scaled)[i] - (*cameraToXyzD50(single, neutral))[i]) < 1e-12);
+        // A color matrix's scale doesn't matter, however far off 1 it is.
+        for (double factor : {0.05, 20.0}) {
+            CameraProfile scaledMatrix = single;
+            scaledMatrix.forwardMatrix1.reset();
+            for (double &value : scaledMatrix.colorMatrix1)
+                value *= factor;
+            CameraProfile unscaled = single;
+            unscaled.forwardMatrix1.reset();
+            const auto a = cameraToXyzD50(scaledMatrix, neutral), b = cameraToXyzD50(unscaled, neutral);
+            for (int i = 0; i < 9; ++i)
+                QVERIFY2(qAbs((*a)[i] - (*b)[i]) < 1e-9, qPrintable(QString("%1 %2").arg(factor).arg(i)));
+        }
+        // The adaptation takes whites at Y = 1, and clamps each cone's ratio to 0.1 to 10.
+        const Vec3 d65White{0.95047, 1, 1.08883};
+        const Matrix3 adaptation = bradfordAdaptation(d65White, d50White);
+        const Matrix3 scaledWhites = bradfordAdaptation({d65White[0] * 0.05, 0.05, d65White[2] * 0.05}, d50White);
+        for (int i = 0; i < 9; ++i)
+            QVERIFY(qAbs(adaptation[i] - scaledWhites[i]) < 1e-12);
+        const Vec3 mapped = multiply(adaptation, d65White);
+        for (int i = 0; i < 3; ++i)
+            QVERIFY(qAbs(mapped[i] - d50White[i]) < 1e-9);
+        // A white far bluer than any light: its cone ratios clamp, so it maps short of D50.
+        const Matrix3 bradford{0.8951, 0.2664, -0.1614, -0.7502, 1.7135, 0.0367, 0.0389, -0.0685, 1.0296};
+        const Vec3 blue{0.2, 1, 40};
+        const Vec3 cones = multiply(bradford, multiply(bradfordAdaptation(blue, d50White), blue));
+        const Vec3 fromCones = multiply(bradford, blue), toCones = multiply(bradford, d50White);
+        for (int i = 0; i < 3; ++i) {
+            const double ratio = std::clamp(std::max(toCones[i], 0.0) / std::max(fromCones[i], 1e-300), 0.1, 10.0);
+            QVERIFY2(qAbs(cones[i] - fromCones[i] * ratio) < 1e-9, qPrintable(QString::number(i)));
+        }
+        QVERIFY(qAbs(cones[2] - toCones[2]) > 0.1);
         // An extreme white is adapted within the DNG SDK's limits, not to a wild matrix.
         for (const Vec3 &white : {Vec3{1, 1e-9, 1}, Vec3{-0.5, 1, 1}, Vec3{0, 0, 0}}) {
             const Matrix3 adapted = bradfordAdaptation(white, d50White);
@@ -3163,8 +3194,12 @@ private slots:
         for (int i = 0; i < 3; ++i)
             QVERIFY(qAbs(roundedWhite[i] * largest - d50White[i]) < 1e-12);
 
-        // Two forward matrices are blended at the illuminant's weight: near standard light A, nearly the first.
+        // Two forward matrices are blended at the illuminant's weight, each normalized first: near
+        // standard light A, nearly the first. The second is stored at half scale.
         {
+            const Matrix3 storedSecond = *dual.forwardMatrix2;
+            for (double &value : *dual.forwardMatrix2)
+                value *= 0.5;
             const Vec3 xyzA{0.44757 / 0.40745, 1, (1 - 0.44757 - 0.40745) / 0.40745};
             const Vec3 cameraWhite = multiply(dual.colorMatrix1, xyzA);
             double found = 0;
@@ -3176,7 +3211,7 @@ private slots:
             for (int row = 0; row < 3; ++row)
                 for (int column = 0; column < 3; ++column) {
                     const double expected = (weight * (*dual.forwardMatrix1)[row * 3 + column]
-                                             + (1 - weight) * (*dual.forwardMatrix2)[row * 3 + column])
+                                             + (1 - weight) * storedSecond[row * 3 + column])
                                             / (cameraWhite[column] / top);
                     QVERIFY2(qAbs((*blended)[row * 3 + column] - expected) < 1e-6,
                              qPrintable(QString("%1 %2").arg(row).arg(column)));
