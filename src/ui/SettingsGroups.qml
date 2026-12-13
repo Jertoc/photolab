@@ -5,8 +5,13 @@ import QtQuick.Layouts
 // Checkboxes for the groups of settings a paste or an edit preset takes (issue #15), with All and None.
 ColumnLayout {
     id: groups
-    // The chosen group keys: at first all but Rotation and Crop, so each photo keeps its framing.
-    property var chosen: backend.pasteGroups.map(group => group.key).filter(key => key !== "rotation" && key !== "geometry" && key !== "crop")
+    // For an edit preset: only the groups a preset can hold (no camera profile, issue #144).
+    property bool forPresets: false
+    readonly property var offered: backend.pasteGroups.filter(group => !forPresets || group.inPresets)
+    // The chosen group keys: at first all but Rotation and Crop, so each photo keeps its framing, and
+    // the camera profile, which belongs to one camera.
+    property var chosen: offered.map(group => group.key).filter(key => key !== "rotation" && key !== "geometry" && key !== "crop"
+                                                                     && key !== "cameraProfile")
     // Prefixes the checkboxes' object names, for tests.
     property string namePrefix: "pasteGroup_"
 
@@ -15,7 +20,7 @@ ColumnLayout {
         Button {
             text: qsTr("All")
             flat: true
-            onClicked: groups.chosen = backend.pasteGroups.map(group => group.key)
+            onClicked: groups.chosen = groups.offered.map(group => group.key)
         }
         Button {
             text: qsTr("None")
@@ -28,7 +33,7 @@ ColumnLayout {
         columnSpacing: 8
         rowSpacing: 0
         Repeater {
-            model: backend.pasteGroups
+            model: groups.offered
             CheckBox {
                 required property var modelData
                 objectName: groups.namePrefix + modelData.key

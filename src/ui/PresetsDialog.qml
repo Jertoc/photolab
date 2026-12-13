@@ -151,6 +151,7 @@ AppDialog {
             SettingsGroups {
                 id: groupChoice
                 namePrefix: "presetGroup_"
+                forPresets: true
             }
             RowLayout {
                 Layout.fillWidth: true
