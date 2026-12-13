@@ -28,8 +28,9 @@ RowLayout {
         if (toolbar.showLibrary)
             shown.push(exportShownButton)
         let width = (shown.length - 1) * toolbar.spacing
+        // Each laid out at a whole pixel, rounded up.
         for (const button of shown)
-            width += button.implicitWidth
+            width += Math.ceil(button.implicitWidth)
         return width
     }
     // Where the whole row doesn't fit, the less-used actions go in More (issue #177), so the
