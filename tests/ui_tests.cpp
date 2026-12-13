@@ -3184,6 +3184,27 @@ private slots:
             auto *list = item(root, "cropTools");
             QVERIFY(bar && list);
             QTRY_COMPARE(bar->isVisible() && bar->width() > 0 && bar->opacity() > 0.5, list->height() > scroll->height() + 1);
+            // Through each guide's label, the longest words included, every tool stays clear of the
+            // scrollbar, inside the tools' own width, with its words in it.
+            for (int guide = 0; guide < 4; ++guide) {
+                if (guide > 0)
+                    QTest::keyClick(window, Qt::Key_O);
+                const QString shown = item(root, "cropGuide")->property("text").toString();
+                for (const auto &name : tools) {
+                    auto *control = item(root, name);
+                    const QRectF rect = sceneRect(control), inside = sceneRect(list);
+                    QTRY_VERIFY2(rect.left() >= inside.left() - 0.5 && rect.right() <= inside.right() + 0.5,
+                                 qPrintable(where + ": " + name + " runs past the tools with " + shown));
+                    if (bar->isVisible())
+                        QVERIFY2(!rect.adjusted(0.5, 0.5, -0.5, -0.5).intersects(sceneRect(bar)),
+                                 qPrintable(where + ": " + name + " runs under the scrollbar with " + shown));
+                    auto *words = control->property("contentItem").value<QQuickItem *>();
+                    if (words && words->property("paintedWidth").isValid() && control->inherits("QQuickButton"))
+                        QVERIFY2(words->property("paintedWidth").toReal() <= words->width() + 0.5,
+                                 qPrintable(where + ": " + name + "'s words are cut off with " + shown));
+                }
+            }
+            QTest::keyClick(window, Qt::Key_O);
             // The hint is in the language chosen.
             QCOMPARE(item(root, "cropHint")->property("text").toString().startsWith("Drag on the photo"), language == "en");
             // The keyboard reaches every control, Custom's fields too, and each scrolls into sight as it

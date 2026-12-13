@@ -7,6 +7,8 @@ Button {
     id: action
     property color panelColor: Qt.tint(theme.background, Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.05))
     property color lineColor: Qt.tint(theme.background, Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.18))
+    // Text.Wrap where a narrow place caps the button's width (the crop column, issue #173).
+    property int wrapMode: Text.NoWrap
     Material.roundedScale: theme.radius
     padding: 10
     topInset: 5
@@ -23,5 +25,6 @@ Button {
         opacity: action.enabled ? 1 : 0.5
         horizontalAlignment: Text.AlignHCenter
         verticalAlignment: Text.AlignVCenter
+        wrapMode: action.wrapMode
     }
 }

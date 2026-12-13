@@ -27,7 +27,7 @@ RowLayout {
         font.pixelSize: 25
         font.weight: Font.DemiBold
         // Measured against the room it is given: once too wide, the toolbar itself would be as wide.
-        visible: (toolbar.parent ? toolbar.parent.width : toolbar.width) >= implicitWidth + toolbar.spacing + actions.implicitWidth
+        visible: (toolbar.parent ? toolbar.parent.width : toolbar.width) >= implicitWidth + 2 * toolbar.spacing + actions.implicitWidth
     }
     Item { Layout.fillWidth: true }
     RowLayout {
