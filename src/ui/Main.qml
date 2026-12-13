@@ -240,7 +240,7 @@ ApplicationWindow {
     function applyCrop() {
         photoView.commitCropTools()
         backend.applyCropGeometry(photoView.cropSelection, photoView.cropAspectWidth, photoView.cropAspectHeight,
-                                  photoView.straighten, photoView.flipHorizontal, photoView.flipVertical)
+                                  photoView.geometry())
         win.cropping = false
     }
     function discardAndQuit() {

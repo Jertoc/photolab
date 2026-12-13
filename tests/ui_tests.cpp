@@ -29,6 +29,7 @@
 #include <tuple>
 #include <algorithm>
 #include <sys/stat.h>
+#include "architecturefixture.h"
 #include "editor/backend.h"
 #include "editor/editpresets.h"
 #include "editor/filepicker.h"
@@ -2978,7 +2979,7 @@ private slots:
             QTest::keyClick(window, Qt::Key_Right);
         QCOMPARE(pending(), 5);
         QVERIFY(backend.cropRevision() > before);
-        QVERIFY(box().width() < 1 && backend.cropFits(box(), 5));
+        QVERIFY(box().width() < 1 && backend.cropFits(box(), {{"straighten", 5}}));
         QCOMPARE(backend.straighten(), 0);
         auto *value = item(window->contentItem(), "straightenValue");
         QVERIFY(value);
@@ -2999,7 +3000,7 @@ private slots:
             QVERIFY(QMetaObject::invokeMethod(view, "chooseAspect", Q_ARG(QVariant, ratio)));
         QVERIFY2(qAbs(box().width() * box().height() - wide.width() * wide.height()) < 0.01,
                  qPrintable(QString("%1 -> %2").arg(wide.width() * wide.height()).arg(box().width() * box().height())));
-        QVERIFY(backend.cropFits(box(), 30));
+        QVERIFY(backend.cropFits(box(), {{"straighten", 30}}));
         // Clearing the crop while straightened regrows it to the whole photo at no angle.
         QVERIFY(QMetaObject::invokeMethod(view, "clearCrop"));
         QVERIFY(box().width() < 1);
@@ -3013,7 +3014,7 @@ private slots:
         QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, at(shrunk.right() - 0.005, shrunk.center().y()));
         QTest::mouseMove(window, at(0.999, shrunk.center().y()));
         QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, at(0.999, shrunk.center().y()));
-        QVERIFY2(backend.cropFits(box(), 50), qPrintable(QString("%1").arg(box().right())));
+        QVERIFY2(backend.cropFits(box(), {{"straighten", 50}}), qPrintable(QString("%1").arg(box().right())));
 
         // Flip mirrors what's shown: the angle turns the other way and the box mirrors.
         const QRectF unflipped = box();
@@ -3076,6 +3077,141 @@ private slots:
         QCOMPARE(backend.straighten(), 0);
         QVERIFY(!backend.flipHorizontal());
         QCOMPARE(backend.dimensions(), QSize(300, 200));
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join("\n")));
+        QTRY_VERIFY(!backend.catalogSaving());
+    }
+
+    // Issue #17 slice 3: the perspective sliders try a tilt; Guided solves straighten and both tilts
+    // from lines drawn along the architecture fixture's facade; flip mirrors the horizontal tilt;
+    // Apply stores it all as one step, and undo takes it back.
+    void cropToolCorrectsPerspective() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        Backend backend;
+        CatalogTestPicker picker;
+        backend.setPicker(&picker);
+        QQmlApplicationEngine engine;
+        engine.addImageProvider("photos", new PhotoProvider(backend));
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        window->resize(1400, 900);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+
+        const QSize size(480, 360);
+        const PhotoWarp correction{28, -46, 15};
+        const auto fixture = architectureFixture(size, correction);
+        const auto path = dir.filePath("facade.png");
+        QVERIFY(fixture.photo.save(path));
+        backend.openCatalog(dir.filePath("catalog.sqlite3"), {QUrl::fromLocalFile(path)});
+        QTRY_VERIFY(backend.sourceReady() && !backend.catalogSaving());
+
+        auto *view = window->findChild<QObject *>("photoView");
+        auto *crop = item(window->contentItem(), "cropOverlay");
+        auto *vertical = item(window->contentItem(), "perspectiveVerticalSlider");
+        auto *guided = item(window->contentItem(), "guidedTool");
+        auto *flip = item(window->contentItem(), "flipHorizontal");
+        auto *straighten = item(window->contentItem(), "straightenSlider");
+        QVERIFY(view && crop && vertical && guided && flip && straighten);
+        const auto pending = [&] {
+            return PhotoWarp(view->property("straighten").toInt(), view->property("perspectiveVertical").toInt(),
+                             view->property("perspectiveHorizontal").toInt());
+        };
+        const auto laidOut = [&] {
+            return straighten->mapToScene(QPointF(0, 0)).y() >= crop->mapToScene(QPointF(0, crop->height())).y();
+        };
+        const auto at = [&](QPointF photoPoint) {
+            return crop->mapToScene(QPointF(photoPoint.x() / size.width() * crop->width(),
+                                            photoPoint.y() / size.height() * crop->height())).toPoint();
+        };
+        const int steps = backend.historyStep();
+
+        QTest::keyClick(window, Qt::Key_C);
+        QTRY_VERIFY(crop->isVisible() && crop->width() > 200 && laidOut());
+        // The slider tries a tilt; nothing is stored.
+        const int before = backend.cropRevision();
+        vertical->forceActiveFocus();
+        for (int i = 0; i < 3; ++i)
+            QTest::keyClick(window, Qt::Key_Right);
+        QCOMPARE(pending(), PhotoWarp(0, 3, 0));
+        QVERIFY(backend.cropRevision() > before);
+        QCOMPARE(backend.perspectiveVertical(), 0);
+        auto *value = item(window->contentItem(), "perspectiveVerticalValue");
+        QVERIFY(value);
+        QCOMPARE(value->property("text").toString(), QString("3"));
+        QVERIFY(QMetaObject::invokeMethod(view, "setPerspective", Q_ARG(QVariant, 0), Q_ARG(QVariant, 0)));
+
+        // Guided: two lines along the facade's sides solve the straighten and the vertical tilt...
+        guided->setProperty("checked", true);
+        // Each line is drawn where the facade is shown now, after the lines before it.
+        const auto draw = [&](const GuideLine &line) {
+            const QPoint from = at(warpPoint(line.from, QSizeF(size), pending())),
+                         to = at(warpPoint(line.to, QSizeF(size), pending()));
+            QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, from);
+            QTest::mouseMove(window, (from + to) / 2);
+            QTest::mouseMove(window, to);
+            QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, to);
+        };
+        draw(fixture.guides[0]);
+        draw(fixture.guides[1]);
+        const PhotoWarp upright = solveGuides(fixture.guides.mid(0, 2), QSizeF(size), {}, {true, true, false});
+        QVERIFY2(qAbs(pending().straighten - upright.straighten) <= 3 && qAbs(pending().vertical - upright.vertical) <= 3 &&
+                     pending().horizontal == 0,
+                 qPrintable(QString("%1/%2/%3").arg(pending().straighten).arg(pending().vertical).arg(pending().horizontal)));
+        // ...and two along its top and bottom the horizontal one too: the correction it was tilted by.
+        draw(fixture.guides[2]);
+        draw(fixture.guides[3]);
+        QVERIFY2(qAbs(pending().straighten - correction.straighten) <= 3 && qAbs(pending().vertical - correction.vertical) <= 3 &&
+                     qAbs(pending().horizontal - correction.horizontal) <= 3,
+                 qPrintable(QString("%1/%2/%3").arg(pending().straighten).arg(pending().vertical).arg(pending().horizontal)));
+        QCOMPARE(crop->property("guideLines").toList().size(), 4);
+        QVERIFY(guided->property("checked").toBool());
+        QVERIFY(backend.cropFits(crop->property("selection").toRectF(),
+                                 {{"straighten", pending().straighten}, {"vertical", pending().vertical},
+                                  {"horizontal", pending().horizontal}}));
+        // A fifth upright line replaces the older one: still four.
+        draw(fixture.guides[0]);
+        QCOMPARE(crop->property("guideLines").toList().size(), 4);
+        const PhotoWarp corrected = pending();
+
+        // Flip mirrors what's shown: the angle and the horizontal tilt change sign.
+        QVERIFY(QMetaObject::invokeMethod(flip, "clicked"));
+        QCOMPARE(pending(), PhotoWarp(-corrected.straighten, corrected.vertical, -corrected.horizontal));
+        QVERIFY(QMetaObject::invokeMethod(flip, "clicked"));
+        QCOMPARE(pending(), corrected);
+        // Leaving Guided clears its lines and keeps the values.
+        guided->setProperty("checked", false);
+        QCOMPARE(crop->property("guideLines").toList().size(), 0);
+        QCOMPARE(pending(), corrected);
+
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY(!crop->isVisible());
+        QCOMPARE(PhotoWarp(backend.straighten(), backend.perspectiveVertical(), backend.perspectiveHorizontal()), corrected);
+        QCOMPARE(backend.historyStep(), steps + 1);
+        QVERIFY(backend.dimensions().width() < size.width());
+        // Reopened, the tool shows what's stored.
+        QTest::keyClick(window, Qt::Key_C);
+        QTRY_VERIFY(crop->isVisible());
+        QCOMPARE(pending(), corrected);
+        QCOMPARE(vertical->property("value").toDouble(), double(corrected.vertical));
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!crop->isVisible());
+        QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier);
+        QCOMPARE(backend.perspectiveVertical(), 0);
+        QCOMPARE(backend.dimensions(), size);
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join("\n")));
         QTRY_VERIFY(!backend.catalogSaving());
     }

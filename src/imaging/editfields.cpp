@@ -5,6 +5,7 @@
 #include <QtGlobal>
 #include <algorithm>
 #include <cmath>
+#include <tuple>
 
 namespace editfields {
 namespace {
@@ -62,7 +63,8 @@ QRect fitAspect(const QRect &crop, QSize aspect, QSize bounds) {
 
 QStringList all() {
     QStringList fields = keysWhere([](const AdjustmentDescriptor &) { return true; });
-    fields << "curves" << "sampledColors" << "rotation" << "straighten" << "flipHorizontal" << "flipVertical" << "crop"
+    fields << "curves" << "sampledColors" << "rotation" << "straighten" << "flipHorizontal" << "flipVertical"
+           << "perspectiveVertical" << "perspectiveHorizontal" << "crop"
            << "cropAspect";
     return fields;
 }
@@ -83,7 +85,7 @@ const QList<Group> &groups() {
              return row.group == AdjustmentGroup::Effects;
          })},
         {"rotation", QT_TR_NOOP("Rotation"), {"rotation"}},
-        {"geometry", QT_TR_NOOP("Geometry"), {"straighten", "flipHorizontal", "flipVertical"}},
+        {"geometry", QT_TR_NOOP("Geometry"), {"straighten", "flipHorizontal", "flipVertical", "perspectiveVertical", "perspectiveHorizontal"}},
         {"crop", QT_TR_NOOP("Crop"), {"crop", "cropAspect"}},
     };
     return list;
@@ -111,15 +113,19 @@ Adjustments apply(const Adjustments &target, QSize targetSize, const Adjustments
     if (fields.contains("rotation") && result.rotation != source.rotation) {
         // The target's own crop and its locked aspect turn with it, a quarter turn clockwise at a time
         // (three land where one counterclockwise would), unless the crop is copied too.
-        // Its own flips turn too: a quarter turn makes a horizontal flip a vertical one.
+        // Its own flips and perspective turn too: a quarter turn makes a horizontal flip a vertical
+        // one, and a tilt widening the top one widening the right.
         while (result.rotation != source.rotation) {
             if (!fields.contains("crop")) {
                 if (!result.crop.isEmpty())
                     result.crop = turnedClockwise(result.crop, rotatedSize(targetSize, result.rotation));
                 result.cropAspect.transpose();
             }
-            if (!fields.contains("straighten"))
+            if (!fields.contains("straighten")) {
                 std::swap(result.flipHorizontal, result.flipVertical);
+                std::tie(result.perspectiveVertical, result.perspectiveHorizontal) =
+                    turnPerspective(result.perspectiveVertical, result.perspectiveHorizontal, true);
+            }
             result.rotation = (result.rotation + 1) % 4;
         }
         result.rotation = source.rotation;
@@ -128,6 +134,8 @@ Adjustments apply(const Adjustments &target, QSize targetSize, const Adjustments
         result.straighten = source.straighten;
         result.flipHorizontal = source.flipHorizontal;
         result.flipVertical = source.flipVertical;
+        result.perspectiveVertical = source.perspectiveVertical;
+        result.perspectiveHorizontal = source.perspectiveHorizontal;
     }
     if (fields.contains("cropAspect")) {
         result.cropAspect = source.cropAspect;
@@ -162,8 +170,8 @@ Adjustments apply(const Adjustments &target, QSize targetSize, const Adjustments
         if (result.crop == QRect(QPoint(0, 0), to))
             result.crop = QRect();
     }
-    // A straightened photo's crop lies inside it, whatever was pasted: shrunk when it doesn't.
-    result.crop = constrainCrop(result.crop, rotatedSize(targetSize, result.rotation), result.straighten, result.cropAspect);
+    // A warped photo's crop lies inside it, whatever was pasted: shrunk when it doesn't.
+    result.crop = constrainCrop(result.crop, rotatedSize(targetSize, result.rotation), warpOf(result), result.cropAspect);
     return result;
 }
 

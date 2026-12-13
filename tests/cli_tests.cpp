@@ -27,6 +27,7 @@
 #include <tuple>
 #include <algorithm>
 #include <sys/stat.h>
+#include "architecturefixture.h"
 #include "editor/backend.h"
 #include "editor/catalog.h"
 #include "editor/exportpresets.h"
@@ -217,19 +218,67 @@ private slots:
         QCOMPARE(QImage(out).size(), QSize(20, 20));
         const auto outside = run(input, out, {"--straighten", "5", "--crop", "0,0,60,40"});
         QCOMPARE(outside.first, 1);
-        QCOMPARE(outside.second.value("error").toString(), QString("Crop extends past the straightened photo."));
+        QCOMPARE(outside.second.value("error").toString(), QString("Crop extends past the straightened or tilted photo."));
 
         const QString raw = dir.filePath("camera.dng"), dng = dir.filePath("out.dng");
         QVERIFY(writeSyntheticDng(raw));
         const auto refused = run(raw, dng, {"--straighten", "2"});
         QCOMPARE(refused.first, 1);
-        QVERIFY(refused.second.value("error").toString().startsWith("A DNG can't keep a straightened photo's angle."));
+        QVERIFY(refused.second.value("error").toString().startsWith("A DNG can't keep straighten or perspective."));
         QVERIFY(!QFile::exists(dng));
         QCOMPARE(run(raw, dng, {"--flip", "horizontal"}).first, 0);
         const DngRead flipped = readDng(dng);
         QVERIFY(flipped.ok);
         QCOMPARE(flipped.orientation, quint16(2));
         QVERIFY(flipped.xmp.contains("photolab:flipHorizontal=\"true\"") && !flipped.xmp.contains("flipVertical"));
+    }
+
+    // Issue #17 slice 3: --perspective-vertical and -horizontal correct the tilted architecture
+    // fixture upright, refuse values out of range, keep a given crop inside, and a DNG refuses them.
+    void cliExportCorrectsPerspective() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString executable = QDir(QCoreApplication::applicationDirPath()).filePath("photolab");
+        const QSize size(480, 360);
+        const auto fixture = architectureFixture(size, {28, -46, 15});
+        const QString input = dir.filePath("facade.png"), out = dir.filePath("out.png");
+        QVERIFY(fixture.photo.save(input));
+        const auto run = [&](const QString &from, const QString &to, const QStringList &extra) {
+            QProcess process;
+            process.start(executable, QStringList{"export", from, to, "--overwrite", "--json"} + extra);
+            process.waitForFinished(30000);
+            return std::pair{process.exitCode(),
+                             QJsonDocument::fromJson(process.readAllStandardOutput() + process.readAllStandardError()).object()};
+        };
+        const PhotoWarp solved = solveGuides(fixture.guides, QSizeF(size), {}, {true, true, true});
+        const QStringList flags{"--straighten", QString::number(solved.straighten / 10.0, 'f', 1),
+                                "--perspective-vertical", QString::number(solved.vertical),
+                                "--perspective-horizontal", QString::number(solved.horizontal)};
+        QCOMPARE(run(input, out, flags).first, 0);
+        const QImage corrected(out);
+        QCOMPARE(corrected.size(), constrainCrop({}, size, solved).size());
+        QList<QPointF> found;
+        for (const QColor &color : fixture.colors)
+            found << colorCentroid(corrected, color);
+        QVERIFY2(qAbs(found[0].x() - found[2].x()) < 1.5 && qAbs(found[1].x() - found[3].x()) < 1.5 &&
+                     qAbs(found[0].y() - found[1].y()) < 1.5 && qAbs(found[2].y() - found[3].y()) < 1.5,
+                 qPrintable(QString("%1,%2 %3,%4 %5,%6 %7,%8").arg(found[0].x()).arg(found[0].y()).arg(found[1].x())
+                                .arg(found[1].y()).arg(found[2].x()).arg(found[2].y()).arg(found[3].x()).arg(found[3].y())));
+        for (const char *bad : {"101", "-101", "2.5", "x", ""})
+            QCOMPARE(run(input, out, {"--perspective-vertical", bad}).first, 1);
+        QCOMPARE(run(input, out, {"--perspective-horizontal", "-100"}).first, 0);
+        // A crop is measured on the tilted photo and must lie inside it.
+        QCOMPARE(run(input, out, {"--perspective-vertical", "50", "--crop", "200,150,80,60"}).first, 0);
+        QCOMPARE(QImage(out).size(), QSize(80, 60));
+        const auto outside = run(input, out, {"--perspective-vertical", "50", "--crop", "0,0,480,360"});
+        QCOMPARE(outside.first, 1);
+        QCOMPARE(outside.second.value("error").toString(), QString("Crop extends past the straightened or tilted photo."));
+        const QString raw = dir.filePath("camera.dng"), dng = dir.filePath("out.dng");
+        QVERIFY(writeSyntheticDng(raw));
+        const auto refused = run(raw, dng, {"--perspective-horizontal", "3"});
+        QCOMPARE(refused.first, 1);
+        QVERIFY(refused.second.value("error").toString().startsWith("A DNG can't keep straighten or perspective."));
+        QVERIFY(!QFile::exists(dng));
     }
 
     // Issue #14: the color mixer's flags change one range, and --auto-tone leaves them as given.

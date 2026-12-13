@@ -1005,9 +1005,42 @@ void Backend::rotate(bool clockwise) {
     m_edit.rotate(clockwise);
 }
 
-void Backend::applyCropGeometry(const QRectF &rect, int aspectWidth, int aspectHeight, int straighten,
-                                bool flipHorizontal, bool flipVertical) {
-    m_edit.applyCrop(rect, QSize(aspectWidth, aspectHeight), EditSession::Geometry{straighten, flipHorizontal, flipVertical});
+EditSession::Geometry Backend::geometryOf(const QVariantMap &geometry) {
+    return {geometry.value("straighten").toInt(), geometry.value("flipHorizontal").toBool(),
+            geometry.value("flipVertical").toBool(), geometry.value("vertical").toInt(),
+            geometry.value("horizontal").toInt()};
+}
+
+PhotoWarp Backend::warpOf(const QVariantMap &geometry) {
+    return {geometry.value("straighten").toInt(), geometry.value("vertical").toInt(),
+            geometry.value("horizontal").toInt()};
+}
+
+void Backend::applyCropGeometry(const QRectF &rect, int aspectWidth, int aspectHeight, const QVariantMap &geometry) {
+    m_edit.applyCrop(rect, QSize(aspectWidth, aspectHeight), geometryOf(geometry));
+}
+
+QVariant Backend::unwarpPoint(QPointF shown, const QVariantMap &geometry) const {
+    const auto point = m_edit.unwarpPoint(shown, warpOf(geometry));
+    return point ? QVariant(*point) : QVariant();
+}
+
+QVariantMap Backend::solveGuides(const QVariantList &lines, const QVariantMap &geometry, const QVariantMap &axes) const {
+    QList<GuideLine> guides;
+    for (const auto &value : lines) {
+        const auto line = value.toMap();
+        guides << GuideLine{QPointF(line.value("x1").toDouble(), line.value("y1").toDouble()),
+                            QPointF(line.value("x2").toDouble(), line.value("y2").toDouble()),
+                            line.value("upright").toBool()};
+    }
+    const PhotoWarp solved = m_edit.solveGuides(guides, warpOf(geometry),
+                                                WarpAxes{axes.value("straighten").toBool(), axes.value("vertical").toBool(),
+                                                         axes.value("horizontal").toBool()});
+    QVariantMap result = geometry;
+    result.insert("straighten", solved.straighten);
+    result.insert("vertical", solved.vertical);
+    result.insert("horizontal", solved.horizontal);
+    return result;
 }
 
 void Backend::applyCrop(const QRectF &rect, int aspectWidth, int aspectHeight) {
