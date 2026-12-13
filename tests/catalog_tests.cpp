@@ -590,6 +590,27 @@ private slots:
             QVERIFY2(loadCatalog(catalog).error == QString("The catalog contains an invalid photo record."),
                      qPrintable(bad));
         }
+
+        // Saving writes only what loading accepts: a bad id is left out, and a long name shortened.
+        const auto other = dir.filePath("other.sqlite3");
+        CatalogPhoto badId = plain, longNamed = chosen;
+        badId.id = "badId";
+        badId.edits.cameraProfile = {"../" + id, "a"};
+        longNamed.id = "longNamed";
+        longNamed.edits.cameraProfile.name = longName;
+        QVERIFY(loadCatalog(other).error.isEmpty());
+        QVERIFY(saveCatalog(other, {badId, longNamed}, "badId").isEmpty());
+        const auto reloaded = loadCatalog(other);
+        QVERIFY(reloaded.error.isEmpty());
+        QCOMPARE(reloaded.photos.size(), 2);
+        for (const auto &photo : reloaded.photos) {
+            if (photo.id == "badId") {
+                QVERIFY(photo.edits.cameraProfile.isEmpty());
+            } else {
+                QCOMPARE(photo.edits.cameraProfile.id, id);
+                QCOMPARE(photo.edits.cameraProfile.name, longName.left(maximumCameraProfileName));
+            }
+        }
     }
 
     // Issue #17: a locked crop aspect is stored in lowest terms only when there is one, read back

@@ -175,6 +175,10 @@ public:
     // it did, replacing the last, for undoPaste.
     bool copySettings();
     bool hasCopiedSettings() const { return m_copied.has_value(); }
+    // Develops the selected camera RAW through the stored profile with id (issue #144), or through
+    // LibRaw's own matrix for an empty id, as an undoable step. False, changing nothing, for a photo
+    // that isn't a RAW or isn't ready, or an id the store doesn't hold.
+    bool setCameraProfile(const QString &id);
     int pasteSettings(const QStringList &keys, const QStringList &groups);
     // The same for any source edits, from a photo of sourceSize: an edit preset (issue #15). It is the
     // last paste for undoPaste too.

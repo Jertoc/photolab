@@ -797,6 +797,19 @@ Rectangle {
 
         SourceBanner { Layout.fillWidth: true }
 
+        // The photo's camera profile can't be used (issue #144). The name comes from the profile or
+        // the recipe, so it is shown as plain text.
+        Label {
+            objectName: "cameraProfileNotice"
+            Layout.fillWidth: true
+            visible: backend.cameraProfileMissing || backend.cameraProfileFailed
+            wrapMode: Text.Wrap
+            textFormat: Text.PlainText
+            text: backend.cameraProfileMissing
+                ? qsTr("The camera profile “%1” is missing, so this photo shows in the built-in camera color and can't be exported. Add the profile again, or choose another.").arg(backend.cameraProfileName)
+                : qsTr("Photo Lab couldn't develop this photo through the camera profile “%1”, so it shows in the built-in camera color.").arg(backend.cameraProfileName)
+        }
+
         RowLayout {
             visible: view.hasSelection && !view.cropping
             Layout.fillWidth: true

@@ -26,6 +26,7 @@
 #include "metadatacontroller.h"
 #include "offlineoriginals.h"
 #include "offlinepreview.h"
+#include "profilestore.h"
 #include "originalcheck.h"
 #include "photolibrary.h"
 #include "storedpreview.h"
@@ -315,7 +316,12 @@ void EditSession::loadDetail() {
         info.stat();
         if (!sourceMatches(catalog, id, readOfflinePreview(catalog, id), info))
             return QImage{};
-        const QImage source = readPhoto(path, oriented);
+        // The original's own pixels are in the built-in color, as Original shows them; a missing
+        // profile leaves the edit in it too, under the notice.
+        const ChosenCameraProfile profile = mode != OriginalPixels && takesCameraProfile(path)
+                                                ? chosenCameraProfile(edits.cameraProfile)
+                                                : ChosenCameraProfile{};
+        const QImage source = readPhoto(path, oriented, false, ExportProfile::SRgb, profile.get());
         if (source.size() != size || !sameFileVersion(info, QFileInfo(path)))
             return QImage{};
         return mode == OriginalPixels ? source : developPhoto(source, edits);
@@ -391,7 +397,7 @@ void EditSession::refresh(bool rebuildBase) {
     if (rebuildBase) {
         Adjustments unturned = edits;
         unturned.clearGeometry();
-        m_basePreview = developBasePhoto(m_originals.originalPreview(), unturned);
+        m_basePreview = developBasePhoto(m_originals.developedPreview(), unturned);
         m_fullPreview = applyGeometry(m_basePreview, edits);
     }
     if (m_pendingGeometry)
@@ -694,6 +700,24 @@ std::optional<std::pair<Adjustments, QSize>> EditSession::currentSettings() cons
         return std::nullopt;
     const auto &photo = m_library.selectedPhoto();
     return std::pair{photo.edits(), photo.size};
+}
+
+bool EditSession::setCameraProfile(const QString &id) {
+    if (m_catalog.transfer() || !m_originals.sourceReady() || !takesCameraProfile(m_library.selectedPhoto().path))
+        return false;
+    Adjustments::CameraProfileChoice choice;
+    if (!id.isEmpty()) {
+        // Only a profile in the store, named as the store names it, so the recipe always saves.
+        const auto stored = storedCameraProfile(id);
+        if (!stored)
+            return false;
+        choice = {stored->id, stored->name};
+    }
+    auto edits = m_library.selectedPhoto().edits();
+    finishAdjustment();
+    edits.cameraProfile = choice;
+    push(edits, true);
+    return true;
 }
 
 int EditSession::pasteSettings(const QStringList &keys, const QStringList &groups) {
@@ -1027,6 +1051,11 @@ void EditSession::exportPhoto(const QUrl &url, const ExportOptions &chosen) {
         emit statusChanged(18);
         return;
     }
+    // A DNG keeps the sensor's data, which a camera profile doesn't change (issue #144).
+    if (dng && !m_library.selectedPhoto().edits().cameraProfile.isEmpty()) {
+        emit statusChanged(23);
+        return;
+    }
     m_catalog.setBusy(true);
     const int index = m_library.selected();
     const QString source = m_library.photo(index).path;
@@ -1047,6 +1076,7 @@ void EditSession::exportPhoto(const QUrl &url, const ExportOptions &chosen) {
                            : result == ExportResult::TooLarge       ? 17
                            : result == ExportResult::NotBayerRaw    ? 19
                            : result == ExportResult::DngWarped ? 22
+                           : result == ExportResult::ProfileMissing ? 24
                            : dng                                    ? 20
                                                                     : 5);
         m_catalog.setBusy(false);
@@ -1071,7 +1101,13 @@ void EditSession::exportPhoto(const QUrl &url, const ExportOptions &chosen) {
         };
         if (dng)
             return writeRawDngExport(source, path, edits, expectedSize, true, embedding(), &sourceInfo);
-        const QImage image = readPhoto(source, oriented, options.highBitDepth, ExportProfile(options.colorProfile));
+        // A RAW whose profile is gone isn't exported in the built-in color instead.
+        const ChosenCameraProfile profile =
+            takesCameraProfile(source) ? chosenCameraProfile(edits.cameraProfile) : ChosenCameraProfile{};
+        if (profile.missing)
+            return ExportResult::ProfileMissing;
+        const QImage image = readPhoto(source, oriented, options.highBitDepth, ExportProfile(options.colorProfile),
+                                       profile.get());
         if (image.size() != expectedSize || !sameFileVersion(sourceInfo, QFileInfo(source)))
             return ExportResult::WriteFailed;
         const std::optional<ExportMetadata> embedded = embedding();

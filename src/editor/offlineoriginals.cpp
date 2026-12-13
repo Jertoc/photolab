@@ -19,6 +19,7 @@
 #include "offlinepreview.h"
 #include "originalcheck.h"
 #include "photolibrary.h"
+#include "profilestore.h"
 #include "thumbnailcache.h"
 
 namespace {
@@ -82,6 +83,81 @@ void OfflineOriginals::select(int row, QImage original) {
     m_originalPreview = std::move(original);
     if (sourceReady())
         m_thumbnails.offer(m_library.photo(row).key(), m_originalPreview);
+}
+
+OfflineOriginals::ProfilePreview OfflineOriginals::wantedProfilePreview() const {
+    if (!sourceReady())
+        return {};
+    const auto &photo = m_library.selectedPhoto();
+    ProfilePreview wanted;
+    wanted.photo = photo.key();
+    wanted.original = m_originalPreview.cacheKey();
+    wanted.profile = takesCameraProfile(photo.path) ? photo.edits().cameraProfile.id : QString();
+    return wanted;
+}
+
+bool OfflineOriginals::profilePreviewCurrent() const {
+    const ProfilePreview wanted = wantedProfilePreview();
+    return !wanted.profile.isEmpty() && wanted.photo == m_profilePreview.photo &&
+           wanted.original == m_profilePreview.original && wanted.profile == m_profilePreview.profile;
+}
+
+QImage OfflineOriginals::developedPreview() const {
+    return profilePreviewCurrent() && !m_profilePreview.image.isNull() ? m_profilePreview.image : m_originalPreview;
+}
+
+bool OfflineOriginals::cameraProfileMissing() const {
+    return profilePreviewCurrent() && m_profilePreview.missing;
+}
+
+bool OfflineOriginals::cameraProfileFailed() const {
+    return profilePreviewCurrent() && m_profilePreview.failed;
+}
+
+void OfflineOriginals::loadProfilePreview() {
+    if (m_loadingProfile || m_catalog.transfer())
+        return;
+    const ProfilePreview wanted = wantedProfilePreview();
+    if (wanted.profile.isEmpty() || profilePreviewCurrent())
+        return;
+    m_loadingProfile = true;
+    const auto &photo = m_library.selectedPhoto();
+    auto *watcher = new QFutureWatcher<ProfilePreview>(this);
+    connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, wanted] {
+        ProfilePreview result = watcher->result();
+        watcher->deleteLater();
+        m_loadingProfile = false;
+        // Kept only for the preview and profile it was read for; anything else reads again.
+        const ProfilePreview now = wantedProfilePreview();
+        if (now.photo == wanted.photo && now.original == wanted.original && now.profile == wanted.profile) {
+            m_profilePreview = std::move(result);
+            m_profilePreview.photo = wanted.photo;
+            m_profilePreview.original = wanted.original;
+            m_profilePreview.profile = wanted.profile;
+            emit sourceUpdated();
+        }
+        loadProfilePreview();
+    });
+    watcher->setFuture(QtConcurrent::run([path = photo.path, size = photo.size, oriented = photo.pngExifOrientation,
+                                         choice = photo.edits().cameraProfile] {
+        ProfilePreview result;
+        const ChosenCameraProfile profile = chosenCameraProfile(choice);
+        if (profile.missing) {
+            result.missing = true;
+            return result;
+        }
+        QFileInfo source(path);
+        source.stat();
+        const QImage image = readPhoto(path, oriented, false, ExportProfile::SRgb, profile.get());
+        // The original was checked when its preview was read; one that changed since is read again
+        // when the watcher sees it.
+        if (image.size() != size || !sameFileVersion(source, QFileInfo(path))) {
+            result.failed = true;
+            return result;
+        }
+        result.image = resizedPreview(image, previewBounds);
+        return result;
+    }));
 }
 
 void OfflineOriginals::watchSelectedSource() {
