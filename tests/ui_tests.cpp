@@ -3191,6 +3191,29 @@ private slots:
             auto *photoView = window->findChild<QObject *>("photoView");
             QVERIFY(QMetaObject::invokeMethod(photoView, "chooseAspect", Q_ARG(QVariant, 7)));
             QTRY_VERIFY(item(root, "cropCustomWidth")->isVisible());
+            // Custom's fields lie in the column, apart from the other tools, with room for the
+            // largest term they take.
+            for (const auto &name : custom) {
+                auto *field = item(root, name);
+                QTRY_VERIFY2(field->width() > 0 && column.adjusted(-0.5, 0, 0.5, 0).left() <= sceneRect(field).left()
+                                 && sceneRect(field).right() <= column.right() + 0.5,
+                             qPrintable(where + ": " + name + " sticks out of the column"));
+                for (const auto &other : tools + custom) {
+                    if (other == name || !item(root, other)->isVisible())
+                        continue;
+                    // Laid out on the next polish after they show; an overlap that stays is real.
+                    QTRY_VERIFY2(!sceneRect(field).adjusted(0.5, 0.5, -0.5, -0.5).intersects(sceneRect(item(root, other))),
+                             qPrintable(where + ": " + name + " overlaps " + other));
+                }
+                const QVariant was = field->property("value");
+                field->setProperty("value", 100000);
+                auto *number = field->property("contentItem").value<QQuickItem *>();
+                QVERIFY(number);
+                QTRY_VERIFY2(number->width() + 0.5 >= number->implicitWidth(),
+                             qPrintable(where + QString(": %1 shows %2 of %3 px").arg(name).arg(number->width())
+                                                    .arg(number->implicitWidth())));
+                field->setProperty("value", was);
+            }
             // Swap orientation is unavailable without a locked ratio, and the hint takes no focus.
             QSet<QString> expected;
             for (const auto &name : tools + actions + custom)

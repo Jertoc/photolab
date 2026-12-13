@@ -662,14 +662,14 @@ Rectangle {
                             onActivated: function(index) { view.chooseAspect(index) }
                             Accessible.name: qsTr("Aspect ratio")
                         }
-                        RowLayout {
+                        // One a row: beside each other their buttons leave a number no room.
+                        ColumnLayout {
                             Layout.fillWidth: true
                             visible: view.aspectChoice === view.customAspect
                             SpinBox {
                                 id: customWidth
                                 objectName: "cropCustomWidth"
                                 Layout.fillWidth: true
-                                Layout.preferredWidth: 1
                                 from: 1
                                 to: 100000
                                 value: 3
@@ -681,7 +681,6 @@ Rectangle {
                                 id: customHeight
                                 objectName: "cropCustomHeight"
                                 Layout.fillWidth: true
-                                Layout.preferredWidth: 1
                                 from: 1
                                 to: 100000
                                 value: 2
