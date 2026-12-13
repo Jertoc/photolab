@@ -312,7 +312,7 @@ Item {
             return Qt.rect(dirX > 0 ? ax : ax - w, dirY > 0 ? ay : ay - h, w, h)
         }
 
-        // A box from the gesture, unless it would leave the straightened photo.
+        // A box from the gesture, unless it would leave the straightened or tilted photo.
         function place(left, top, w, h) {
             if (overlay.fits && width > 0 && height > 0
                 && !overlay.fits(Qt.rect(left / width, top / height, w / width, h / height)))

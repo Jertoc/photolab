@@ -1033,13 +1033,16 @@ QVariantMap Backend::solveGuides(const QVariantList &lines, const QVariantMap &g
                             QPointF(line.value("x2").toDouble(), line.value("y2").toDouble()),
                             line.value("upright").toBool()};
     }
-    const PhotoWarp solved = m_edit.solveGuides(guides, warpOf(geometry),
-                                                WarpAxes{axes.value("straighten").toBool(), axes.value("vertical").toBool(),
-                                                         axes.value("horizontal").toBool()});
+    const WarpAxes asked{axes.value("straighten").toBool(), axes.value("vertical").toBool(),
+                         axes.value("horizontal").toBool()};
+    WarpAxes able;
+    const PhotoWarp solved = m_edit.solveGuides(guides, warpOf(geometry), asked, &able);
     QVariantMap result = geometry;
     result.insert("straighten", solved.straighten);
     result.insert("vertical", solved.vertical);
     result.insert("horizontal", solved.horizontal);
+    // A tilt asked for that the lines couldn't tell: two of a kind too close and too nearly parallel.
+    result.insert("tiltRefused", (asked.vertical && !able.vertical) || (asked.horizontal && !able.horizontal));
     return result;
 }
 

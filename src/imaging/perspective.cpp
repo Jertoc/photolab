@@ -23,7 +23,9 @@ double slopeError(const QList<GuideLine> &lines, QSizeF canvas, PhotoWarp warp) 
 }
 
 // Whether two of the lines of a kind lie apart: a tilt is measured from how they converge, and two
-// lines along nearly the same edge can't tell it, so they would answer with any tilt at all.
+// lines close together can't tell it from drawing's wobble, so they would answer with any tilt at all.
+// (Converging close lines were tried, PR #174: a pixel's wobble near an edge still gave the strongest
+// tilt.)
 bool apart(const QList<GuideLine> &lines, bool upright, double reach) {
     QList<const GuideLine *> kind;
     for (const auto &line : lines)
@@ -45,11 +47,13 @@ bool apart(const QList<GuideLine> &lines, bool upright, double reach) {
 
 }  // namespace
 
-PhotoWarp solveGuides(const QList<GuideLine> &lines, QSizeF canvas, PhotoWarp start, WarpAxes axes) {
+PhotoWarp solveGuides(const QList<GuideLine> &lines, QSizeF canvas, PhotoWarp start, WarpAxes axes, WarpAxes *solved) {
     // A tilt only from lines a tenth of the half diagonal apart.
     const double reach = 0.05 * std::hypot(canvas.width(), canvas.height());
     axes.vertical = axes.vertical && apart(lines, true, reach);
     axes.horizontal = axes.horizontal && apart(lines, false, reach);
+    if (solved)
+        *solved = axes;
     if (lines.isEmpty() || canvas.isEmpty() || !(axes.straighten || axes.vertical || axes.horizontal))
         return start;
     const int maxS = Adjustments::MaxStraighten, maxP = Adjustments::MaxPerspective;

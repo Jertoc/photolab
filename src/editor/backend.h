@@ -438,7 +438,8 @@ public:
     Q_INVOKABLE QVariant unwarpPoint(QPointF shown, const QVariantMap &geometry) const;
     // Level and guided perspective: lines are objects with x1, y1, x2, y2 as fractions before the
     // straighten and perspective, and upright; axes has straighten, vertical, and horizontal set for
-    // those to solve. The geometry with those solved, the rest as given.
+    // those to solve. The geometry with those solved, the rest as given, and tiltRefused when a tilt
+    // asked for couldn't be told from the lines.
     Q_INVOKABLE QVariantMap solveGuides(const QVariantList &lines, const QVariantMap &geometry,
                                         const QVariantMap &axes) const;
     QVariantMap metadata() const { return m_metadata.metadata(); }
