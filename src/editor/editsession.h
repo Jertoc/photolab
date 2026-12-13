@@ -117,8 +117,6 @@ public:
     // Renders the selected photo's preview again, emitting detailChanged, then changed. Without
     // rebuildBase the cached base preview is reused, for effects-only changes.
     void refresh(bool rebuildBase = true);
-    // Whether a look is being read for the open photo, which develops without it meanwhile.
-    bool readingLook() const { return !m_readingLook.isEmpty(); }
 
     void adjust(int control, int value);
     // Sets one curve's points, a list of [x, y] (or {x, y}) in 0..255 with x increasing; an empty

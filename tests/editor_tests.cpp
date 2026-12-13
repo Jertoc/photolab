@@ -27,6 +27,8 @@
 #include <QSqlError>
 #include <QUuid>
 #include <QTemporaryDir>
+
+#include <thread>
 #include <QtTest>
 #include <fcntl.h>
 #include <tuple>
@@ -3017,8 +3019,6 @@ private slots:
         QTRY_VERIFY(redOverBlue(backend.preview()) * builtIn < 0);
     }
 
-    // Issue #144, slice 4: looks are stored by their contents, named by their title or the file they
-    // came from, refused with a reason, and read back only while unchanged; paste copies them.
     // Issue #144, slice 5: caches drop their oldest entry when full, not everything; a RAW's camera
     // is kept from readPhoto's own open; and a develop may defer reading a look it hasn't cached.
     void cachesKeepCamerasAndLooksCheaply() {
@@ -3051,9 +3051,31 @@ private slots:
         QVERIFY(!lookReady(choice, store));
         {
             const DeferLookReads deferred;
+            QVERIFY(!deferred.skipped());
             const ChosenLook look = chosenLook(choice, store);
             QVERIFY(!look.lut && !look.missing);
             QVERIFY(!lookReady(choice, store));
+            // Another thread reading it meanwhile doesn't undo that this develop went without it.
+            // (A thread of its own: a pool task waited for may run on the waiting thread instead.)
+            std::thread([&] { chosenLook(choice, store); }).join();
+            QVERIFY(lookReady(choice, store));
+            QVERIFY(deferred.skipped());
+            {
+                // A nested scope's skip is its own.
+                const DeferLookReads inner;
+                QVERIFY(chosenLook(choice, store).lut);
+                QVERIFY(!inner.skipped());
+            }
+            // The outer scope defers again once the inner one ends.
+            QVERIFY(write(dir.filePath("other.cube"), "TITLE \"Other\"\n" + cube));
+            const auto other = importLook(dir.filePath("other.cube"), store);
+            QCOMPARE(int(other.status), int(CubeStatus::Read));
+            const DeferLookReads probe;
+            {
+                const DeferLookReads inner;
+            }
+            QVERIFY(!chosenLook({other.look.id, "y", 100}, store).lut);
+            QVERIFY(probe.skipped());
         }
         QVERIFY(chosenLook(choice, store).lut);
         QVERIFY(lookReady(choice, store));
@@ -3065,6 +3087,8 @@ private slots:
         QVERIFY(lookReady({}, store) && lookReady({QString(64, 'f') + ".cube", "gone", 100}, store));
     }
 
+    // Issue #144, slice 4: looks are stored by their contents, named by their title or the file they
+    // came from, refused with a reason, and read back only while unchanged; paste copies them.
     void storesLooksByTheirContents() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
