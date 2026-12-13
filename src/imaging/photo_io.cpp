@@ -95,6 +95,35 @@ QImage readAvif(const QString &path, bool highBitDepth) {
 }
 }
 
+QString rawCameraModel(const QString &path) {
+    if (!rawPhotoExtensions().contains(QFileInfo(path).suffix().toLower()))
+        return {};
+    LibRaw raw;
+    if (raw.open_file(QFile::encodeName(path).constData()) != LIBRAW_SUCCESS)
+        return {};
+    const auto text = [](const char *chars, std::size_t size) {
+        return QString::fromUtf8(chars, qsizetype(strnlen(chars, size))).simplified();
+    };
+    const QString unique = text(raw.imgdata.color.UniqueCameraModel, sizeof raw.imgdata.color.UniqueCameraModel);
+    if (!unique.isEmpty())
+        return unique;
+    const QString make = text(raw.imgdata.idata.normalized_make, sizeof raw.imgdata.idata.normalized_make);
+    const QString model = text(raw.imgdata.idata.normalized_model, sizeof raw.imgdata.idata.normalized_model);
+    return QStringList{make, model}.join(' ').simplified();
+}
+
+bool sameCameraModel(const QString &a, const QString &b) {
+    const auto key = [](const QString &name) {
+        QString compact;
+        for (const QChar c : name)
+            if (!c.isSpace())
+                compact += c.toCaseFolded();
+        return compact;
+    };
+    const QString first = key(a);
+    return !first.isEmpty() && first == key(b);
+}
+
 const QStringList &rawPhotoExtensions() {
     static const QStringList extensions{"3fr", "arw", "cr2", "cr3", "crw", "dcr", "dng", "erf", "iiq", "kdc",
                                         "mef", "mos", "mrw", "nef", "nrw", "orf", "pef", "raf", "raw", "rw2",
@@ -287,7 +316,8 @@ QImage developThroughProfile(const libraw_processed_image_t &pixels, const float
     };
     // Shared with the pool's other workers when called from one (the editor reads off the GUI
     // thread), so several reads at once don't each take every core.
-    const int busy = std::max(1, QThreadPool::globalInstance()->activeThreadCount());
+    QThreadPool *pool = QThreadPool::globalInstance();
+    const int busy = pool->contains(QThread::currentThread()) ? std::max(1, pool->activeThreadCount()) : 1;
     const int threads = std::clamp(QThread::idealThreadCount() / busy, 1, std::max(1, bands));
     std::vector<std::thread> workers;
     // A thread that can't be started leaves its bands to the others, this one included.

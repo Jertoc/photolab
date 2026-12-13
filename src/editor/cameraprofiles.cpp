@@ -1,0 +1,62 @@
+#include "cameraprofiles.h"
+
+#include <QFutureWatcher>
+#include <QtConcurrentRun>
+#include <algorithm>
+
+CameraProfiles::CameraProfiles(QObject *parent) : QObject(parent) {}
+
+void CameraProfiles::reload() {
+    if (m_loading) {
+        m_reloadAgain = true;
+        return;
+    }
+    m_loading = true;
+    auto *watcher = new QFutureWatcher<QList<StoredCameraProfile>>(this);
+    connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher] {
+        const QList<StoredCameraProfile> profiles = watcher->result();
+        watcher->deleteLater();
+        m_loading = false;
+        // Only a change is announced, so an empty store at startup is silent.
+        const auto same = [](const StoredCameraProfile &a, const StoredCameraProfile &b) {
+            return a.id == b.id && a.name == b.name && a.kind == b.kind && a.cameraModel == b.cameraModel;
+        };
+        if (!std::equal(profiles.cbegin(), profiles.cend(), m_profiles.cbegin(), m_profiles.cend(), same)) {
+            m_profiles = profiles;
+            emit listChanged();
+        }
+        if (std::exchange(m_reloadAgain, false))
+            reload();
+    });
+    watcher->setFuture(QtConcurrent::run([store = cameraProfileStorePath()] { return storedCameraProfiles(store); }));
+}
+
+bool CameraProfiles::add(const QUrl &url) {
+    if (m_adding)
+        return false;
+    if (!url.isLocalFile()) {
+        emit added(Added::NotProfile, {});
+        return true;
+    }
+    m_adding = true;
+    emit addingChanged();
+    auto *watcher = new QFutureWatcher<CameraProfileImport>(this);
+    connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher] {
+        const CameraProfileImport result = watcher->result();
+        watcher->deleteLater();
+        m_adding = false;
+        emit addingChanged();
+        const Added outcome = result.status == ProfileStatus::Read
+                                  ? (result.failedToWrite ? Added::NotSaved : Added::Added)
+                              : result.status == ProfileStatus::Malformed   ? Added::Damaged
+                              : result.status == ProfileStatus::Unsupported ? Added::Unsupported
+                                                                            : Added::NotProfile;
+        emit added(outcome, result.profile);
+        if (result.status == ProfileStatus::Read)
+            reload();
+    });
+    watcher->setFuture(QtConcurrent::run([path = url.toLocalFile(), store = cameraProfileStorePath()] {
+        return importCameraProfile(path, store);
+    }));
+    return true;
+}

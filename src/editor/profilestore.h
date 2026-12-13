@@ -67,3 +67,5 @@ ChosenCameraProfile chosenCameraProfile(const Adjustments::CameraProfileChoice &
                                         const QString &store = cameraProfileStorePath());
 // Whether the photo at path develops through a camera profile when one is chosen: a camera RAW.
 bool takesCameraProfile(const QString &path);
+// rawCameraModel, read once and kept while the file's size and time are unchanged; safe from any thread.
+QString cachedCameraModel(const QString &path);

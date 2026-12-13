@@ -575,5 +575,18 @@
   "The camera profile “%1” is missing, so this photo shows in the built-in camera color and can't be exported. Add the profile again, or choose another.": "The camera profile “%1” is missing, so this photo shows in the built-in camera color and can't be exported. Add the profile again, or choose another.",
   "Photo Lab couldn't develop this photo through the camera profile “%1”, so it shows in the built-in camera color.": "Photo Lab couldn't develop this photo through the camera profile “%1”, so it shows in the built-in camera color.",
   "It couldn't be developed through its camera profile.": "It couldn't be developed through its camera profile.",
-  "Export failed: Photo Lab couldn't develop this photo through its camera profile. Choose the built-in camera color or another profile.": "Export failed: Photo Lab couldn't develop this photo through its camera profile. Choose the built-in camera color or another profile."
+  "Export failed: Photo Lab couldn't develop this photo through its camera profile. Choose the built-in camera color or another profile.": "Export failed: Photo Lab couldn't develop this photo through its camera profile. Choose the built-in camera color or another profile.",
+  "Built-in camera color": "Built-in camera color",
+  "%1 (missing)": "%1 (missing)",
+  "Add camera profile": "Add camera profile",
+  "Adds a DNG camera profile (.dcp) or an ICC profile from a file.": "Adds a DNG camera profile (.dcp) or an ICC profile from a file.",
+  "Added “%1”.": "Added “%1”.",
+  "Added “%1”. It's for the %2, so it isn't offered for this photo.": "Added “%1”. It's for the %2, so it isn't offered for this photo.",
+  "That file isn't a camera profile. Choose a DNG camera profile (.dcp) or an ICC profile.": "That file isn't a camera profile. Choose a DNG camera profile (.dcp) or an ICC profile.",
+  "That camera profile is damaged.": "That camera profile is damaged.",
+  "Photo Lab develops only through three-color DNG camera profiles and RGB ICC profiles.": "Photo Lab develops only through three-color DNG camera profiles and RGB ICC profiles.",
+  "The profile couldn't be saved in Photo Lab's data folder.": "The profile couldn't be saved in Photo Lab's data folder.",
+  "Add…": "Add…",
+  "Camera profiles": "Camera profiles",
+  "The camera profile wasn't pasted onto photos from another camera or that aren't camera RAW (%1).": "The camera profile wasn't pasted onto photos from another camera or that aren't camera RAW (%1)."
 }

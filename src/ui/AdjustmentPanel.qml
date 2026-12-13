@@ -194,6 +194,101 @@ Rectangle {
                 }
             }
 
+            // The camera profile a RAW develops through (issue #144): the built-in color, a profile
+            // for its camera from the store, or one added from a file. Names come from the profiles,
+            // so they show as plain text.
+            ColumnLayout {
+                objectName: "cameraProfilePicker"
+                // A message about adding a profile belongs to the photo it was added for.
+                readonly property string forPhoto: backend.photoKey
+                onForPhotoChanged: profileStatus.text = ""
+                visible: effectTabs.currentIndex === 0 && backend.cameraProfileAvailable
+                Layout.fillWidth: true
+                spacing: 2
+                Label { text: qsTr("Camera profile"); opacity: 0.8 }
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 4
+                    ComboBox {
+                        id: profileChoice
+                        objectName: "cameraProfileChoice"
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: panel.compact ? 34 : 40
+                        textRole: "name"
+                        valueRole: "id"
+                        enabled: panel.canEdit && !panel.cropping
+                        Accessible.name: qsTr("Camera profile")
+                        model: {
+                            const language = translator.language
+                            const camera = backend.photoCamera
+                            const chosen = backend.cameraProfileId
+                            const list = [{id: "", name: qsTr("Built-in camera color")}]
+                            for (const profile of backend.cameraProfiles) {
+                                if (profile.kind === "icc" || !camera || !profile.camera
+                                        || backend.sameCamera(profile.camera, camera) || profile.id === chosen)
+                                    list.push({id: profile.id, name: profile.name})
+                            }
+                            if (chosen && !list.some(profile => profile.id === chosen))
+                                list.push({id: chosen, name: qsTr("%1 (missing)").arg(backend.cameraProfileName)})
+                            return list
+                        }
+                        currentIndex: Math.max(0, model.findIndex(profile => profile.id === backend.cameraProfileId))
+                        delegate: ItemDelegate {
+                            required property var modelData
+                            required property int index
+                            width: ListView.view ? ListView.view.width : implicitWidth
+                            highlighted: profileChoice.highlightedIndex === index
+                            contentItem: Label {
+                                text: modelData.name
+                                textFormat: Text.PlainText
+                                elide: Text.ElideRight
+                                verticalAlignment: Text.AlignVCenter
+                            }
+                        }
+                        onActivated: function(index) {
+                            panel.adjusting()
+                            profileStatus.text = ""
+                            backend.setCameraProfile(model[index].id)
+                        }
+                    }
+                    ActionButton {
+                        objectName: "addCameraProfile"
+                        Layout.preferredHeight: panel.compact ? 34 : 40
+                        horizontalPadding: 8
+                        text: qsTr("Add…")
+                        enabled: panel.canEdit && !panel.cropping && !backend.addingCameraProfile
+                        Accessible.name: qsTr("Add camera profile")
+                        Accessible.description: qsTr("Adds a DNG camera profile (.dcp) or an ICC profile from a file.")
+                        onClicked: {
+                            profileStatus.text = ""
+                            backend.addCameraProfile()
+                        }
+                    }
+                }
+                Label {
+                    id: profileStatus
+                    objectName: "cameraProfileStatus"
+                    Layout.fillWidth: true
+                    visible: text.length > 0
+                    wrapMode: Text.Wrap
+                    textFormat: Text.PlainText
+                    opacity: 0.8
+                }
+                Connections {
+                    target: backend
+                    function onCameraProfileAdded(result, name, camera, chosen) {
+                        profileStatus.text = [
+                            chosen || !camera || backend.sameCamera(camera, backend.photoCamera)
+                                ? qsTr("Added “%1”.").arg(name)
+                                : qsTr("Added “%1”. It's for the %2, so it isn't offered for this photo.").arg(name).arg(camera),
+                            qsTr("That file isn't a camera profile. Choose a DNG camera profile (.dcp) or an ICC profile."),
+                            qsTr("That camera profile is damaged."),
+                            qsTr("Photo Lab develops only through three-color DNG camera profiles and RGB ICC profiles."),
+                            qsTr("The profile couldn't be saved in Photo Lab's data folder.")
+                        ][result] || ""
+                    }
+                }
+            }
             Repeater {
                 // English labels from the adjustment table, in control order.
                 model: effectTabs.currentIndex === 0

@@ -59,6 +59,8 @@ public:
     QUrl lastPresetSuggestion;
     void openEditPreset() override { ++presetImportRequests; }
     int presetImportRequests = 0;
+    void openCameraProfile() override { ++cameraProfileRequests; }
+    int cameraProfileRequests = 0;
 };
 
 bool write(const QString &path, const QByteArray &contents);
@@ -114,6 +116,8 @@ struct SyntheticDng {
     QList<float> blackTable;
     // Pixels on each side outside the ActiveArea.
     int margin = 0;
+    // Its UniqueCameraModel; Make and Model stay "Testmaker" and "Bayer 1".
+    QByteArray camera = "Testmaker Bayer 1";
 };
 bool writeSyntheticDng(const QString &path, const SyntheticDng &dng = {});
 // A DNG camera profile (DCP) built tag by tag: each tag's type (TIFF numbering) and its values,

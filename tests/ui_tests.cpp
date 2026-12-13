@@ -33,6 +33,7 @@
 #include "editor/backend.h"
 #include "editor/editpresets.h"
 #include "editor/filepicker.h"
+#include "editor/profilestore.h"
 #include "editor/importcopy.h"
 #include "editor/offlinepreview.h"
 #include "imaging/develop.h"
@@ -1440,6 +1441,99 @@ private slots:
         QCOMPARE(backend.photoModel()->rowCount(), 1);
         QVERIFY(QFileInfo::exists(photo));
         QTRY_VERIFY(backend.canBackupCatalog());
+    }
+
+    // Issue #144: the Develop tab's camera profile picker shows for a camera RAW, offers the built-in
+    // color, ICC profiles, and the DCPs for its camera, and adds profiles from a file.
+    void cameraProfilePickerOffersProfilesForTheCamera() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QByteArray previous = qgetenv("XDG_DATA_HOME");
+        const bool hadPrevious = qEnvironmentVariableIsSet("XDG_DATA_HOME");
+        const auto restore = qScopeGuard([&] {
+            hadPrevious ? qputenv("XDG_DATA_HOME", previous) : qunsetenv("XDG_DATA_HOME");
+        });
+        qputenv("XDG_DATA_HOME", dir.filePath("data").toUtf8());
+        const auto dcpFor = [](const QByteArray &camera, const QByteArray &name) {
+            return syntheticDcp({{50708, {2, {}, camera}},
+                                 {50721, {10, {1, 0, 0, 0, 1, 0, 0, 0, 1}, {}}},
+                                 {50936, {2, {}, name}}});
+        };
+        QVERIFY(write(dir.filePath("mine.dcp"), dcpFor("Testmaker Bayer 1", "Mine <i>plain</i>")));
+        QVERIFY(write(dir.filePath("theirs.dcp"), dcpFor("Othermaker Mark II", "Theirs")));
+        QVERIFY(write(dir.filePath("bad.dcp"), "not a profile"));
+        QVERIFY(write(dir.filePath("wide.icc"), QColorSpace(QColorSpace::DisplayP3).iccProfile()));
+        const QString mine = importCameraProfile(dir.filePath("mine.dcp")).profile.id;
+        QVERIFY(!mine.isEmpty() && !importCameraProfile(dir.filePath("theirs.dcp")).profile.id.isEmpty());
+        QVERIFY(write(dir.filePath("language"), "en\n"));
+        Translator translator(dir.filePath("language"));
+        Theme theme(dir.path());
+        Backend backend;
+        CatalogTestPicker picker;
+        backend.setPicker(&picker);
+        QQmlApplicationEngine engine;
+        engine.addImageProvider("photos", new PhotoProvider(backend));
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        QVERIFY(writeSyntheticDng(dir.filePath("camera.dng")));
+        QImage photo(32, 20, QImage::Format_RGB32);
+        photo.fill(Qt::gray);
+        QVERIFY(photo.save(dir.filePath("photo.png")));
+        backend.openCatalog(dir.filePath("catalog.sqlite3"),
+                            {QUrl::fromLocalFile(dir.filePath("camera.dng")), QUrl::fromLocalFile(dir.filePath("photo.png"))});
+        QTRY_VERIFY(!backend.busy() && backend.shownPhotoCount() == 2);
+        int raw = -1;
+        for (int row = 0; row < 2 && raw < 0; ++row) {
+            backend.select(row);
+            QTRY_VERIFY(backend.sourceReady() && !backend.busy());
+            if (backend.name().endsWith(".dng"))
+                raw = row;
+        }
+        QVERIFY(raw >= 0);
+        auto *pickerPane = item(window->contentItem(), "cameraProfilePicker");
+        auto *choice = item(window->contentItem(), "cameraProfileChoice");
+        auto *add = item(window->contentItem(), "addCameraProfile");
+        auto *status = item(window->contentItem(), "cameraProfileStatus");
+        QVERIFY(pickerPane && choice && add && status);
+        QTRY_VERIFY(pickerPane->isVisible());
+        const auto names = [&] {
+            QStringList list;
+            for (const QVariant &entry : choice->property("model").toList())
+                list << entry.toMap().value("name").toString();
+            return list;
+        };
+        // The built-in color first, then this camera's DCP and the ICC profile, by name; not the DCP
+        // for another camera.
+        QTRY_COMPARE(names(), (QStringList{"Built-in camera color", "Mine <i>plain</i>"}));
+        QCOMPARE(choice->property("currentIndex").toInt(), 0);
+        QVERIFY(QMetaObject::invokeMethod(choice, "activated", Q_ARG(int, 1)));
+        QTRY_COMPARE(backend.cameraProfileId(), mine);
+        QTRY_COMPARE(choice->property("currentIndex").toInt(), 1);
+        // Added from a file: an ICC profile is offered for every camera, and chosen.
+        QVERIFY(QMetaObject::invokeMethod(add, "clicked"));
+        QCOMPARE(picker.cameraProfileRequests, 1);
+        emit picker.cameraProfileSelected(QUrl::fromLocalFile(dir.filePath("wide.icc")));
+        QTRY_VERIFY(names().size() == 3);
+        QTRY_VERIFY(backend.cameraProfileId().endsWith(".icc"));
+        const QVariantList entries = choice->property("model").toList();
+        QTRY_COMPARE(entries.value(choice->property("currentIndex").toInt()).toMap().value("id").toString(),
+                     backend.cameraProfileId());
+        QVERIFY(status->property("text").toString().startsWith("Added “"));
+        // A file that isn't a profile says so.
+        emit picker.cameraProfileSelected(QUrl::fromLocalFile(dir.filePath("bad.dcp")));
+        QTRY_COMPARE(status->property("text").toString(),
+                     QString("That file isn't a camera profile. Choose a DNG camera profile (.dcp) or an ICC profile."));
+        // A photo that isn't a RAW has no picker, and the message stays with its photo.
+        backend.select(1 - raw);
+        QTRY_VERIFY(backend.sourceReady() && !backend.busy());
+        QTRY_VERIFY(!pickerPane->isVisible());
+        QCOMPARE(status->property("text").toString(), QString());
     }
 
     void windowShowsTheAdjustmentLabels() {

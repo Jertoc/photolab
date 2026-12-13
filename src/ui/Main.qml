@@ -519,8 +519,13 @@ ApplicationWindow {
             // Refused (-1), as during a catalog transfer, which shows its own status.
             if (changed < 0)
                 return
-            win.pasteMessage = changed > 0 ? qsTr("Settings pasted to photos (%1).").arg(changed)
-                                           : qsTr("Nothing to change: the photos already have these settings.")
+            const pasted = changed > 0 ? qsTr("Settings pasted to photos (%1).").arg(changed)
+                                       : qsTr("Nothing to change: the photos already have these settings.")
+            // A camera profile goes only onto RAWs from its camera (issue #144).
+            const skipped = backend.lastPasteProfileSkipped()
+            win.pasteMessage = skipped > 0
+                ? pasted + " " + qsTr("The camera profile wasn't pasted onto photos from another camera or that aren't camera RAW (%1).").arg(skipped)
+                : pasted
         }
     }
 

@@ -66,6 +66,7 @@ add_library(photolab_editor STATIC
   src/editor/thumbnailcache.cpp
   src/editor/catalog.cpp
   src/editor/profilestore.cpp
+  src/editor/cameraprofiles.cpp
   src/editor/filepicker.h)
 target_include_directories(photolab_editor PUBLIC src)
 target_link_libraries(photolab_editor PUBLIC photolab_imaging photolab_metadata PRIVATE Qt6::Concurrent Qt6::Sql)
