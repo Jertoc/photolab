@@ -344,6 +344,31 @@ void EditSession::setCompareKeys(const QStringList &keys) {
     loadCompare();
 }
 
+void EditSession::readLook(const Adjustments::LookChoice &choice) {
+    if (m_readingLook == choice.id)
+        return;
+    m_readingLook = choice.id;
+    auto *watcher = new QFutureWatcher<void>(this);
+    connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, id = choice.id] {
+        watcher->deleteLater();
+        if (m_readingLook != id)
+            return;
+        m_readingLook.clear();
+        if (m_library.selected() >= 0 && m_library.selectedPhoto().edits().look.id == id)
+            refresh(true);
+    });
+    watcher->setFuture(QtConcurrent::run([choice] { chosenLook(choice); }));
+}
+
+bool EditSession::compareUses(const QString &id) const {
+    for (const auto &key : m_compareKeys) {
+        const int row = m_library.rowForKey(key);
+        if (row >= 0 && (m_library.photo(row).edits().cameraProfile.id == id || m_library.photo(row).edits().look.id == id))
+            return true;
+    }
+    return false;
+}
+
 void EditSession::reloadCompare() {
     if (m_compareKeys.isEmpty())
         return;
@@ -408,7 +433,13 @@ void EditSession::refresh(bool rebuildBase) {
     if (rebuildBase) {
         Adjustments unturned = edits;
         unturned.clearGeometry();
-        m_basePreview = developBasePhoto(m_originals.developedPreview(), unturned);
+        {
+            // A look not read yet is read on a worker, and the photo developed again with it then.
+            const DeferLookReads deferred;
+            m_basePreview = developBasePhoto(m_originals.developedPreview(), unturned);
+        }
+        if (!lookReady(edits.look))
+            readLook(edits.look);
         m_fullPreview = applyGeometry(m_basePreview, edits);
     }
     if (m_pendingGeometry)

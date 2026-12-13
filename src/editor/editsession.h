@@ -105,6 +105,8 @@ public:
     void setCompareKeys(const QStringList &keys);
     // Renders the photos being compared again, for a profile or look added back to its store.
     void reloadCompare();
+    // Whether a photo being compared develops through the profile or look with this store id.
+    bool compareUses(const QString &id) const;
     QImage comparePreview(int slot) const { return m_comparePreviews.value(slot); }
     bool compareLoading() const { return m_compareLoading; }
 
@@ -115,6 +117,8 @@ public:
     // Renders the selected photo's preview again, emitting detailChanged, then changed. Without
     // rebuildBase the cached base preview is reused, for effects-only changes.
     void refresh(bool rebuildBase = true);
+    // Whether a look is being read for the open photo, which develops without it meanwhile.
+    bool readingLook() const { return !m_readingLook.isEmpty(); }
 
     void adjust(int control, int value);
     // Sets one curve's points, a list of [x, y] (or {x, y}) in 0..255 with x increasing; an empty
@@ -285,4 +289,7 @@ private:
     int m_lastPasteProfileSkipped = 0;
     // The camera of the photo the settings were copied from, for pasting its camera profile.
     QString m_copiedCamera;
+    // Reads choice's table on a worker, then develops the open photo again if it still has it.
+    void readLook(const Adjustments::LookChoice &choice);
+    QString m_readingLook;
 };

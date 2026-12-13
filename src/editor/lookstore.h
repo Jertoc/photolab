@@ -59,6 +59,23 @@ struct ChosenLook {
 };
 ChosenLook chosenLook(const Adjustments::LookChoice &choice, const QString &store = lookStorePath());
 
+// While one lives on a thread, chosenLook there doesn't read a table it hasn't cached: it gives no
+// table, not missing, so a develop on the GUI thread shows the photo without the look for a moment
+// rather than reading and hashing the file. lookReady says whether it would have read.
+class DeferLookReads {
+public:
+    DeferLookReads();
+    ~DeferLookReads();
+    DeferLookReads(const DeferLookReads &) = delete;
+    DeferLookReads &operator=(const DeferLookReads &) = delete;
+
+private:
+    bool m_previous;
+};
+// Whether chosenLook has the outcome for choice's file as it is now (read, or found changed), or
+// there is nothing to read (no look, or no file): true when it wouldn't read.
+bool lookReady(const Adjustments::LookChoice &choice, const QString &store = lookStorePath());
+
 // Whether choice names a look the store doesn't hold: no file, or one developing (chosenLook) found
 // changed in place. Cheap enough for the GUI thread: it never reads the file.
 bool lookFileMissing(const Adjustments::LookChoice &choice, const QString &store = lookStorePath());
