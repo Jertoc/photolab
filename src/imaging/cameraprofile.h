@@ -109,6 +109,34 @@ Vec3 applyHueSatMap(const HueSatMap &map, const Vec3 &rgb);
 // overshoots; x itself when there is no curve.
 double applyProfileToneCurve(const QList<QPointF> &curve, double x);
 
+// The profile's tone curve applied to an RGB pixel as the DNG SDK does (RefBaselineRGBTone): the
+// largest and smallest channels go through the curve and the middle one keeps its place between
+// them, so hue is kept.
+Vec3 applyProfileRgbTone(const QList<QPointF> &curve, const Vec3 &rgb);
+
+// Linear ProPhoto RGB (ROMM, D50) from XYZ D50, the space the DNG SDK applies maps and curves in.
+const Matrix3 &xyzD50ToProPhoto();
+
+// A DCP prepared for one photo (issue #144, slice 2): from white-balanced linear camera RGB, as
+// LibRaw outputs it with output_color 0, to linear ProPhoto RGB. whiteBalance holds the multipliers
+// the camera RGB was balanced with (LibRaw's pre_mul), so the camera neutral is their inverse; a
+// balanced white of 1 comes out with Y = 1. Then the hue and saturation map (blended for the
+// illuminant), the look table, and the tone curve, in the DNG SDK's order.
+class ProfileTransform {
+public:
+    static std::optional<ProfileTransform> prepare(const CameraProfile &profile, const Vec3 &whiteBalance);
+    Vec3 operator()(const Vec3 &balancedCamera) const;
+    const Matrix3 &cameraToProPhoto() const { return m_cameraToProPhoto; }
+    double temperature() const { return m_temperature; }
+
+private:
+    Matrix3 m_cameraToProPhoto{};
+    HueSatMap m_hueSatMap;
+    HueSatMap m_lookTable;
+    QList<QPointF> m_toneCurve;
+    double m_temperature = 0;
+};
+
 // The Bradford adaptation from one white to another, both given as XYZ.
 Matrix3 bradfordAdaptation(const Vec3 &fromWhite, const Vec3 &toWhite);
 // D50 white as XYZ with Y = 1, as the ICC profile connection space uses it.
