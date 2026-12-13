@@ -128,16 +128,23 @@ Rectangle {
         view.keepInside()
     }
     // Leaving crop hides its tools: a hidden field keeping the focus would swallow the shortcuts.
+    // Starting it hides the adjustments, which may hold it too.
     onCroppingChanged: {
-        if (!view.cropping && (aspectBox.activeFocus || customWidth.activeFocus || customHeight.activeFocus
-                               || straightenSlider.activeFocus || verticalSlider.activeFocus
-                               || horizontalSlider.activeFocus))
+        if (view.cropping !== view.isInside(cropPanel, view.Window.activeFocusItem))
             view.forceActiveFocus()
+        if (view.cropping)
+            cropScroll.contentItem.contentY = 0
         if (!view.cropping) {
             levelTool.checked = false
             guidedTool.checked = false
             backend.clearPreviewGeometry()
         }
+    }
+    function isInside(ancestor, item) {
+        for (let inside = item; inside; inside = inside.parent)
+            if (inside === ancestor)
+                return true
+        return false
     }
     // Straighten, flip, and perspective being tried (issue #17): stored only when the crop is
     // applied. The box a change starts from is the last one drawn, so trying values doesn't shrink it.
@@ -298,376 +305,485 @@ Rectangle {
         anchors.margins: 16
         spacing: 12
 
-        Item {
-            id: photoArea
+        RowLayout {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            // Side by side, stacked when the area is taller than wide; the side pane comes first in
-            // reading order, so it's on the right in Arabic.
-            readonly property bool stacked: height > width
-            readonly property real gap: 8
-            readonly property real paneWidth: view.split && !stacked ? (width - gap) / 2 : width
-            readonly property real paneHeight: view.split && stacked ? (height - gap) / 2 : height
-            readonly property bool sideFirst: view.split
-                && (stacked || Qt.application.layoutDirection !== Qt.RightToLeft)
+            spacing: 14
 
             Item {
-                id: sidePane
-                objectName: "sidePane"
-                visible: view.split
-                x: photoArea.stacked || photoArea.sideFirst ? 0 : photoArea.paneWidth + photoArea.gap
-                y: 0
-                width: photoArea.paneWidth
-                height: photoArea.paneHeight
-                Image {
-                    id: sidePhoto
-                    objectName: "sidePhoto"
-                    anchors.fill: parent
-                    Accessible.role: Accessible.Graphic
-                    Accessible.name: {
-                        const language = translator.language
-                        return backend.sideLabel
+                id: photoArea
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                // Side by side, stacked when the area is taller than wide; the side pane comes first in
+                // reading order, so it's on the right in Arabic.
+                readonly property bool stacked: height > width
+                readonly property real gap: 8
+                readonly property real paneWidth: view.split && !stacked ? (width - gap) / 2 : width
+                readonly property real paneHeight: view.split && stacked ? (height - gap) / 2 : height
+                readonly property bool sideFirst: view.split
+                    && (stacked || Qt.application.layoutDirection !== Qt.RightToLeft)
+
+                Item {
+                    id: sidePane
+                    objectName: "sidePane"
+                    visible: view.split
+                    x: photoArea.stacked || photoArea.sideFirst ? 0 : photoArea.paneWidth + photoArea.gap
+                    y: 0
+                    width: photoArea.paneWidth
+                    height: photoArea.paneHeight
+                    Image {
+                        id: sidePhoto
+                        objectName: "sidePhoto"
+                        anchors.fill: parent
+                        Accessible.role: Accessible.Graphic
+                        Accessible.name: {
+                            const language = translator.language
+                            return backend.sideLabel
+                        }
+                        fillMode: Image.PreserveAspectFit
+                        cache: false
+                        source: view.split ? "image://photos/side/" + backend.sideRevision : ""
                     }
+                    BusyIndicator {
+                        anchors.centerIn: parent
+                        running: view.split && backend.sideLoading
+                        visible: running
+                    }
+                    PaneLabel {
+                        objectName: "sideLabel"
+                        // Translated in C++: read again when the language changes.
+                        text: {
+                            const language = translator.language
+                            return backend.sideLabel
+                        }
+                    }
+                }
+
+                PaneLabel {
+                    objectName: "editLabel"
+                    visible: view.split
+                    maximumWidth: preview.width - 12
+                    x: Qt.application.layoutDirection === Qt.RightToLeft ? preview.x + preview.width - width - 6
+                                                                          : preview.x + 6
+                    y: preview.y + 6
+                    z: 2
+                    text: view.original ? qsTr("Original") : qsTr("Edit")
+                }
+
+                Image {
+                    id: preview
+                    objectName: "fittedPhoto"
+                    x: !view.split ? 0 : photoArea.stacked ? 0 : photoArea.sideFirst ? photoArea.paneWidth + photoArea.gap : 0
+                    y: view.split && photoArea.stacked ? photoArea.paneHeight + photoArea.gap : 0
+                    width: photoArea.paneWidth
+                    height: photoArea.paneHeight
+                    visible: (view.hasPhoto || backend.offlinePreviewReady) && !detailViewport.visible
                     fillMode: Image.PreserveAspectFit
                     cache: false
-                    source: view.split ? "image://photos/side/" + backend.sideRevision : ""
+                    source: (view.hasPhoto || backend.offlinePreviewReady)
+                        ? "image://photos/" + (view.hasPhoto && view.original ? "original/" + backend.selected + "/" + backend.revision
+                        : view.hasPhoto && view.cropping ? "crop/" + backend.revision + "-" + backend.cropRevision
+                        : "edit/" + backend.revision) : ""
                 }
-                BusyIndicator {
-                    anchors.centerIn: parent
-                    running: view.split && backend.sideLoading
-                    visible: running
-                }
-                PaneLabel {
-                    objectName: "sideLabel"
-                    // Translated in C++: read again when the language changes.
-                    text: {
-                        const language = translator.language
-                        return backend.sideLabel
+
+                MouseArea {
+                    id: neutralPicker
+                    objectName: "neutralPicker"
+                    // Over the photo as painted, so the fractions are of the photo, not its margins.
+                    x: preview.x + (preview.width - preview.paintedWidth) / 2
+                    y: preview.y + (preview.height - preview.paintedHeight) / 2
+                    width: preview.paintedWidth
+                    height: preview.paintedHeight
+                    z: 1
+                    // Only over the edited photo: the original view is uncropped and unrotated.
+                    visible: view.picking && !view.original && preview.visible && preview.status === Image.Ready
+                    cursorShape: Qt.CrossCursor
+                    onClicked: function(mouse) {
+                        if (width > 0 && height > 0)
+                            view.picked(mouse.x / width, mouse.y / height)
                     }
                 }
-            }
 
-            PaneLabel {
-                objectName: "editLabel"
-                visible: view.split
-                maximumWidth: preview.width - 12
-                x: Qt.application.layoutDirection === Qt.RightToLeft ? preview.x + preview.width - width - 6
-                                                                      : preview.x + 6
-                y: preview.y + 6
-                z: 2
-                text: view.original ? qsTr("Original") : qsTr("Edit")
-            }
-
-            Image {
-                id: preview
-                objectName: "fittedPhoto"
-                x: !view.split ? 0 : photoArea.stacked ? 0 : photoArea.sideFirst ? photoArea.paneWidth + photoArea.gap : 0
-                y: view.split && photoArea.stacked ? photoArea.paneHeight + photoArea.gap : 0
-                width: photoArea.paneWidth
-                height: photoArea.paneHeight
-                visible: (view.hasPhoto || backend.offlinePreviewReady) && !detailViewport.visible
-                fillMode: Image.PreserveAspectFit
-                cache: false
-                source: (view.hasPhoto || backend.offlinePreviewReady)
-                    ? "image://photos/" + (view.hasPhoto && view.original ? "original/" + backend.selected + "/" + backend.revision
-                    : view.hasPhoto && view.cropping ? "crop/" + backend.revision + "-" + backend.cropRevision
-                    : "edit/" + backend.revision) : ""
-            }
-
-            MouseArea {
-                id: neutralPicker
-                objectName: "neutralPicker"
-                // Over the photo as painted, so the fractions are of the photo, not its margins.
-                x: preview.x + (preview.width - preview.paintedWidth) / 2
-                y: preview.y + (preview.height - preview.paintedHeight) / 2
-                width: preview.paintedWidth
-                height: preview.paintedHeight
-                z: 1
-                // Only over the edited photo: the original view is uncropped and unrotated.
-                visible: view.picking && !view.original && preview.visible && preview.status === Image.Ready
-                cursorShape: Qt.CrossCursor
-                onClicked: function(mouse) {
-                    if (width > 0 && height > 0)
-                        view.picked(mouse.x / width, mouse.y / height)
-                }
-            }
-
-            Flickable {
-                id: detailViewport
-                objectName: "detailViewport"
-                anchors.fill: parent
-                visible: view.wantsDetail && backend.detailReady
-                clip: true
-                boundsBehavior: Flickable.StopAtBounds
-                contentWidth: Math.max(width, detailPhoto.width)
-                contentHeight: Math.max(height, detailPhoto.height)
-                ScrollBar.horizontal: ScrollBar {}
-                ScrollBar.vertical: ScrollBar {}
-
-                onVisibleChanged: if (visible) Qt.callLater(centerPhoto)
-
-                function centerPhoto() {
-                    if (!visible)
-                        return
-                    contentX = (contentWidth - width) / 2
-                    contentY = (contentHeight - height) / 2
-                }
-
-                Image {
-                    id: detailPhoto
-                    objectName: "detailPhoto"
-                    x: (detailViewport.contentWidth - width) / 2
-                    y: (detailViewport.contentHeight - height) / 2
-                    width: implicitWidth / view.pixelRatio
-                    height: implicitHeight / view.pixelRatio
-                    cache: false
-                    source: detailViewport.visible
-                        ? "image://photos/detail/" + backend.revision + "/" + view.original : ""
-                    onStatusChanged: if (status === Image.Ready) Qt.callLater(detailViewport.centerPhoto)
-                }
-            }
-
-            ColumnLayout {
-                anchors.centerIn: parent
-                width: Math.min(320, parent.width)
-                visible: !view.hasSelection && !backend.busy && !backend.catalogLoadError
-                spacing: 12
-                Label {
-                    Layout.fillWidth: true
-                    text: qsTr("Open a photo to start editing")
-                    font.pixelSize: 21
-                    wrapMode: Text.Wrap
-                    horizontalAlignment: Text.AlignHCenter
-                }
-                Label {
-                    Layout.fillWidth: true
-                    text: qsTr("Drop photos here or choose files to import.")
-                    opacity: 0.8
-                    wrapMode: Text.Wrap
-                    horizontalAlignment: Text.AlignHCenter
-                }
-                ActionButton {
-                    Layout.alignment: Qt.AlignHCenter
-                    text: qsTr("Import photos")
-                    highlighted: true
-                    enabled: !backend.busy
-                    onClicked: view.importPhotos()
-                }
-            }
-
-            ColumnLayout {
-                anchors.centerIn: parent
-                width: Math.min(380, parent.width)
-                visible: view.hasSelection && !view.hasPhoto && !backend.sourceMissing
-                Label {
-                    Layout.fillWidth: true
-                    text: qsTr("Loading the photo…")
-                    wrapMode: Text.Wrap
-                    horizontalAlignment: Text.AlignHCenter
-                }
-
-            }
-
-            DropArea {
-                anchors.fill: parent
-                enabled: view.canImport
-                onDropped: function(drop) {
-                    if (drop.hasUrls) {
-                        backend.importPhotos(drop.urls)
-                        drop.acceptProposedAction()
-                    }
-                }
-                Rectangle {
+                Flickable {
+                    id: detailViewport
+                    objectName: "detailViewport"
                     anchors.fill: parent
-                    visible: parent.containsDrag
-                    color: "transparent"
-                    border.color: theme.accent
-                    border.width: 2
-                    radius: theme.radius
+                    visible: view.wantsDetail && backend.detailReady
+                    clip: true
+                    boundsBehavior: Flickable.StopAtBounds
+                    contentWidth: Math.max(width, detailPhoto.width)
+                    contentHeight: Math.max(height, detailPhoto.height)
+                    ScrollBar.horizontal: ScrollBar {}
+                    ScrollBar.vertical: ScrollBar {}
+
+                    onVisibleChanged: if (visible) Qt.callLater(centerPhoto)
+
+                    function centerPhoto() {
+                        if (!visible)
+                            return
+                        contentX = (contentWidth - width) / 2
+                        contentY = (contentHeight - height) / 2
+                    }
+
+                    Image {
+                        id: detailPhoto
+                        objectName: "detailPhoto"
+                        x: (detailViewport.contentWidth - width) / 2
+                        y: (detailViewport.contentHeight - height) / 2
+                        width: implicitWidth / view.pixelRatio
+                        height: implicitHeight / view.pixelRatio
+                        cache: false
+                        source: detailViewport.visible
+                            ? "image://photos/detail/" + backend.revision + "/" + view.original : ""
+                        onStatusChanged: if (status === Image.Ready) Qt.callLater(detailViewport.centerPhoto)
+                    }
+                }
+
+                ColumnLayout {
+                    anchors.centerIn: parent
+                    width: Math.min(320, parent.width)
+                    visible: !view.hasSelection && !backend.busy && !backend.catalogLoadError
+                    spacing: 12
+                    Label {
+                        Layout.fillWidth: true
+                        text: qsTr("Open a photo to start editing")
+                        font.pixelSize: 21
+                        wrapMode: Text.Wrap
+                        horizontalAlignment: Text.AlignHCenter
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        text: qsTr("Drop photos here or choose files to import.")
+                        opacity: 0.8
+                        wrapMode: Text.Wrap
+                        horizontalAlignment: Text.AlignHCenter
+                    }
+                    ActionButton {
+                        Layout.alignment: Qt.AlignHCenter
+                        text: qsTr("Import photos")
+                        highlighted: true
+                        enabled: !backend.busy
+                        onClicked: view.importPhotos()
+                    }
+                }
+
+                ColumnLayout {
+                    anchors.centerIn: parent
+                    width: Math.min(380, parent.width)
+                    visible: view.hasSelection && !view.hasPhoto && !backend.sourceMissing
+                    Label {
+                        Layout.fillWidth: true
+                        text: qsTr("Loading the photo…")
+                        wrapMode: Text.Wrap
+                        horizontalAlignment: Text.AlignHCenter
+                    }
+
+                }
+
+                DropArea {
+                    anchors.fill: parent
+                    enabled: view.canImport
+                    onDropped: function(drop) {
+                        if (drop.hasUrls) {
+                            backend.importPhotos(drop.urls)
+                            drop.acceptProposedAction()
+                        }
+                    }
+                    Rectangle {
+                        anchors.fill: parent
+                        visible: parent.containsDrag
+                        color: "transparent"
+                        border.color: theme.accent
+                        border.width: 2
+                        radius: theme.radius
+                    }
+                }
+                CropOverlay {
+                    id: cropOverlay
+                    objectName: "cropOverlay"
+                    anchors.centerIn: preview
+                    width: preview.paintedWidth
+                    height: preview.paintedHeight
+                    visible: view.cropping
+                    fits: function(box) { return !view.warped || backend.cropFits(box, view.geometry()) }
+                    drawingLines: levelTool.checked || guidedTool.checked
+                    onLineDrawn: function(from, to) { view.lineDrawn(from, to) }
+                    onEdited: view.geometryBase = cropOverlay.selection
                 }
             }
-            CropOverlay {
-                id: cropOverlay
-                objectName: "cropOverlay"
-                anchors.centerIn: preview
-                width: preview.paintedWidth
-                height: preview.paintedHeight
+
+            // The crop tools (issue #173), beside the photo where the adjustments are otherwise, so a
+            // short window keeps the photo tall: the hint, the tools scrolling, and the actions below.
+            ColumnLayout {
+                id: cropPanel
+                objectName: "cropPanel"
                 visible: view.cropping
-                fits: function(box) { return !view.warped || backend.cropFits(box, view.geometry()) }
-                drawingLines: levelTool.checked || guidedTool.checked
-                onLineDrawn: function(from, to) { view.lineDrawn(from, to) }
-                onEdited: view.geometryBase = cropOverlay.selection
-            }
-        }
+                Layout.preferredWidth: view.width < 780 ? 225 : 272
+                Layout.maximumWidth: Layout.preferredWidth
+                Layout.fillHeight: true
+                spacing: 10
 
-        Label {
-            objectName: "cropHint"
-            Layout.fillWidth: true
-            visible: view.cropping
-            wrapMode: Text.Wrap
-            text: levelTool.checked ? qsTr("Draw along a line that should be level or upright.")
-                : guidedTool.checked && view.guidesTooClose
-                    ? qsTr("Those lines are too close together to set the perspective. Draw along edges further apart.")
-                : guidedTool.checked ? qsTr("Draw along two lines that should be upright, and two that should be level if you like.")
-                : qsTr("Drag on the photo to draw the area to keep. Drag its corners or edges to resize it, or inside it to move it.")
-        }
+                Label {
+                    objectName: "cropHint"
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
+                    text: levelTool.checked ? qsTr("Draw along a line that should be level or upright.")
+                        : guidedTool.checked && view.guidesTooClose
+                            ? qsTr("Those lines are too close together to set the perspective. Draw along edges further apart.")
+                        : guidedTool.checked ? qsTr("Draw along two lines that should be upright, and two that should be level if you like.")
+                        : qsTr("Drag on the photo to draw the area to keep. Drag its corners or edges to resize it, or inside it to move it.")
+                }
 
-        Flow {
-            Layout.fillWidth: true
-            visible: view.cropping
-            spacing: 6
-            ActionButton {
-                text: qsTr("Apply crop")
-                highlighted: true
-                enabled: cropOverlay.selection.width > 0 && cropOverlay.selection.height > 0
-                onClicked: view.applyCrop()
-            }
-            ActionButton {
-                objectName: "cropClear"
-                text: qsTr("Clear crop")
-                onClicked: view.clearCrop()
-            }
-            ActionButton { text: qsTr("Cancel"); onClicked: view.cancelCrop() }
-        }
+                ScrollView {
+                    id: cropScroll
+                    objectName: "cropScroll"
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    contentWidth: availableWidth
+                    clip: true
+                    // Shown whenever the tools run past the column, so the ones below are known to be there.
+                    ScrollBar.vertical: ScrollBar {
+                        objectName: "cropScrollBar"
+                        parent: cropScroll
+                        x: cropScroll.mirrored ? 0 : cropScroll.width - width
+                        y: cropScroll.topPadding
+                        height: cropScroll.availableHeight
+                        policy: cropScroll.contentHeight > cropScroll.availableHeight ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
+                    }
+                    // The tools fit the column's width: nothing to scroll across.
+                    ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+                    readonly property real barWidth: ScrollBar.vertical.policy === ScrollBar.AlwaysOn ? ScrollBar.vertical.width + 4 : 0
 
-        Flow {
-            objectName: "cropTools"
-            Layout.fillWidth: true
-            visible: view.cropping
-            spacing: 6
-            RowLayout {
-                spacing: 4
-                Label { text: qsTr("Straighten") }
-                Slider {
-                    id: straightenSlider
-                    objectName: "straightenSlider"
-                    from: -45
-                    to: 45
-                    stepSize: 0.1
-                    value: view.straighten / 10
-                    Layout.preferredWidth: 160
-                    Accessible.name: qsTr("Straighten angle")
-                    onMoved: view.setStraighten(value * 10)
+                    // Keeps the control the keyboard reached in sight, with its caption: a click needs
+                    // no scrolling, since what was clicked is already in sight.
+                    function reveal(focused) {
+                        // The control the focus is in: a field's text takes it inside a SpinBox.
+                        let item = focused
+                        while (item && item !== cropTools && item.focusReason === undefined)
+                            item = item.parent
+                        if (!item || !view.cropping || !view.isInside(cropTools, item)
+                            || (item.focusReason !== Qt.TabFocusReason && item.focusReason !== Qt.BacktabFocusReason))
+                            return
+                        const flick = cropScroll.contentItem
+                        const top = (item.caption ?? item).mapToItem(cropTools, 0, 0).y
+                        const bottom = item.mapToItem(cropTools, 0, item.height).y
+                        if (top < flick.contentY)
+                            flick.contentY = top
+                        else if (bottom > flick.contentY + flick.height)
+                            flick.contentY = Math.min(bottom - flick.height, flick.contentHeight - flick.height)
+                    }
+                    Connections {
+                        target: view.Window.window
+                        function onActiveFocusItemChanged() { cropScroll.reveal(view.Window.activeFocusItem) }
+                    }
+
+                    ColumnLayout {
+                        id: cropTools
+                        objectName: "cropTools"
+                        x: cropScroll.mirrored ? cropScroll.barWidth : 0
+                        width: cropScroll.availableWidth - cropScroll.barWidth
+                        spacing: 6
+
+                        RowLayout {
+                            id: straightenSliderCaption
+                            Layout.fillWidth: true
+                            Layout.topMargin: 4
+                            Label { Layout.fillWidth: true; text: qsTr("Straighten"); elide: Text.ElideRight }
+                            Label {
+                                objectName: "straightenValue"
+                                text: qsTr("%1°").arg((view.straighten / 10).toLocaleString(Qt.locale(translator.language), "f", 1))
+                            }
+                        }
+                        Slider {
+                            id: straightenSlider
+                            readonly property Item caption: straightenSliderCaption
+                            objectName: "straightenSlider"
+                            Layout.fillWidth: true
+                            from: -45
+                            to: 45
+                            stepSize: 0.1
+                            value: view.straighten / 10
+                            Accessible.name: qsTr("Straighten angle")
+                            onMoved: view.setStraighten(value * 10)
+                        }
+                        RowLayout {
+                            id: verticalSliderCaption
+                            Layout.fillWidth: true
+                            Layout.topMargin: 4
+                            Label { Layout.fillWidth: true; text: qsTr("Vertical"); elide: Text.ElideRight }
+                            Label {
+                                objectName: "perspectiveVerticalValue"
+                                text: view.perspectiveVertical.toLocaleString(Qt.locale(translator.language), "f", 0)
+                            }
+                        }
+                        Slider {
+                            id: verticalSlider
+                            readonly property Item caption: verticalSliderCaption
+                            objectName: "perspectiveVerticalSlider"
+                            Layout.fillWidth: true
+                            from: -100
+                            to: 100
+                            stepSize: 1
+                            value: view.perspectiveVertical
+                            Accessible.name: qsTr("Vertical perspective")
+                            onMoved: view.setPerspective(value, view.perspectiveHorizontal)
+                        }
+                        RowLayout {
+                            id: horizontalSliderCaption
+                            Layout.fillWidth: true
+                            Layout.topMargin: 4
+                            Label { Layout.fillWidth: true; text: qsTr("Horizontal"); elide: Text.ElideRight }
+                            Label {
+                                objectName: "perspectiveHorizontalValue"
+                                text: view.perspectiveHorizontal.toLocaleString(Qt.locale(translator.language), "f", 0)
+                            }
+                        }
+                        Slider {
+                            id: horizontalSlider
+                            readonly property Item caption: horizontalSliderCaption
+                            objectName: "perspectiveHorizontalSlider"
+                            Layout.fillWidth: true
+                            from: -100
+                            to: 100
+                            stepSize: 1
+                            value: view.perspectiveHorizontal
+                            Accessible.name: qsTr("Horizontal perspective")
+                            onMoved: view.setPerspective(view.perspectiveVertical, value)
+                        }
+
+                        Item { Layout.preferredHeight: 4 }
+                        ComboBox {
+                            id: aspectBox
+                            objectName: "cropAspect"
+                            model: [qsTr("Free"), qsTr("Original"), "1:1", "4:5", "5:7", "2:3", "16:9", qsTr("Custom")]
+                            Layout.fillWidth: true
+                            currentIndex: view.aspectChoice
+                            implicitContentWidthPolicy: ComboBox.WidestText
+                            onActivated: function(index) { view.chooseAspect(index) }
+                            Accessible.name: qsTr("Aspect ratio")
+                        }
+                        // One a row: beside each other their buttons leave a number no room.
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            visible: view.aspectChoice === view.customAspect
+                            SpinBox {
+                                id: customWidth
+                                objectName: "cropCustomWidth"
+                                Layout.fillWidth: true
+                                from: 1
+                                to: 100000
+                                value: 3
+                                editable: true
+                                Accessible.name: qsTr("Aspect width")
+                                onValueModified: view.chooseAspect(view.customAspect)
+                            }
+                            SpinBox {
+                                id: customHeight
+                                objectName: "cropCustomHeight"
+                                Layout.fillWidth: true
+                                from: 1
+                                to: 100000
+                                value: 2
+                                editable: true
+                                Accessible.name: qsTr("Aspect height")
+                                onValueModified: view.chooseAspect(view.customAspect)
+                            }
+                        }
+                        ActionButton {
+                            objectName: "cropSwap"
+                            wrapMode: Text.Wrap
+                            Layout.fillWidth: true
+                            text: qsTr("Swap orientation")
+                            enabled: cropOverlay.locked && cropOverlay.aspectWidth !== cropOverlay.aspectHeight
+                            onClicked: view.swapCropAspect()
+                        }
+                        ActionButton {
+                            objectName: "cropClear"
+                            wrapMode: Text.Wrap
+                            Layout.fillWidth: true
+                            text: qsTr("Clear crop")
+                            onClicked: view.clearCrop()
+                        }
+
+                        Flow {
+                            Layout.fillWidth: true
+                            Layout.topMargin: 4
+                            spacing: 6
+                            ActionButton {
+                                id: levelTool
+                                objectName: "levelTool"
+                                width: Math.min(implicitWidth, parent.width)
+                                wrapMode: Text.Wrap
+                                text: qsTr("Level")
+                                checkable: true
+                                Accessible.description: qsTr("Draw along a line that should be level or upright.")
+                                onCheckedChanged: if (checked) guidedTool.checked = false
+                            }
+                            ActionButton {
+                                id: guidedTool
+                                objectName: "guidedTool"
+                                width: Math.min(implicitWidth, parent.width)
+                                wrapMode: Text.Wrap
+                                text: qsTr("Guided")
+                                checkable: true
+                                Accessible.description: qsTr("Draw along two lines that should be upright, and two that should be level if you like.")
+                                onCheckedChanged: {
+                                    if (checked)
+                                        levelTool.checked = false
+                                    else
+                                        view.clearGuides()
+                                }
+                            }
+                            ActionButton {
+                                objectName: "flipHorizontal"
+                                width: Math.min(implicitWidth, parent.width)
+                                wrapMode: Text.Wrap
+                                text: qsTr("Flip horizontal")
+                                onClicked: view.flip(true)
+                            }
+                            ActionButton {
+                                objectName: "flipVertical"
+                                width: Math.min(implicitWidth, parent.width)
+                                wrapMode: Text.Wrap
+                                text: qsTr("Flip vertical")
+                                onClicked: view.flip(false)
+                            }
+                        }
+                        // A row of its own: a Flow right to left keeps a button where it was when its
+                        // label, cycled, grows.
+                        ActionButton {
+                            objectName: "cropGuide"
+                            Layout.fillWidth: true
+                            wrapMode: Text.Wrap
+                            text: [qsTr("Guide: thirds"), qsTr("Guide: grid"), qsTr("Guide: diagonals"),
+                                   qsTr("Guide: golden ratio")][cropOverlay.guide]
+                            onClicked: view.cycleCropGuide()
+                        }
+                    }
                 }
-                Label {
-                    objectName: "straightenValue"
-                    Layout.rightMargin: 10
-                    text: qsTr("%1°").arg((view.straighten / 10).toLocaleString(Qt.locale(translator.language), "f", 1))
+
+                // Wrapping where the words are long, as in Danish, rather than widening the column.
+                Flow {
+                    objectName: "cropActions"
+                    Layout.fillWidth: true
+                    spacing: 6
+                    ActionButton {
+                        objectName: "cropCancel"
+                        width: Math.min(implicitWidth, parent.width)
+                        wrapMode: Text.Wrap
+                        text: qsTr("Cancel")
+                        onClicked: view.cancelCrop()
+                    }
+                    ActionButton {
+                        objectName: "cropApply"
+                        width: Math.min(implicitWidth, parent.width)
+                        wrapMode: Text.Wrap
+                        text: qsTr("Apply crop")
+                        highlighted: true
+                        enabled: cropOverlay.selection.width > 0 && cropOverlay.selection.height > 0
+                        onClicked: view.applyCrop()
+                    }
                 }
-            }
-            RowLayout {
-                spacing: 4
-                Label { text: qsTr("Vertical") }
-                Slider {
-                    id: verticalSlider
-                    objectName: "perspectiveVerticalSlider"
-                    from: -100
-                    to: 100
-                    stepSize: 1
-                    value: view.perspectiveVertical
-                    Layout.preferredWidth: 120
-                    Accessible.name: qsTr("Vertical perspective")
-                    onMoved: view.setPerspective(value, view.perspectiveHorizontal)
-                }
-                Label {
-                    objectName: "perspectiveVerticalValue"
-                    Layout.rightMargin: 10
-                    text: view.perspectiveVertical.toLocaleString(Qt.locale(translator.language), "f", 0)
-                }
-            }
-            RowLayout {
-                spacing: 4
-                Label { text: qsTr("Horizontal") }
-                Slider {
-                    id: horizontalSlider
-                    objectName: "perspectiveHorizontalSlider"
-                    from: -100
-                    to: 100
-                    stepSize: 1
-                    value: view.perspectiveHorizontal
-                    Layout.preferredWidth: 120
-                    Accessible.name: qsTr("Horizontal perspective")
-                    onMoved: view.setPerspective(view.perspectiveVertical, value)
-                }
-                Label {
-                    objectName: "perspectiveHorizontalValue"
-                    Layout.rightMargin: 10
-                    text: view.perspectiveHorizontal.toLocaleString(Qt.locale(translator.language), "f", 0)
-                }
-            }
-            ComboBox {
-                id: aspectBox
-                objectName: "cropAspect"
-                model: [qsTr("Free"), qsTr("Original"), "1:1", "4:5", "5:7", "2:3", "16:9", qsTr("Custom")]
-                currentIndex: view.aspectChoice
-                implicitContentWidthPolicy: ComboBox.WidestText
-                onActivated: function(index) { view.chooseAspect(index) }
-                Accessible.name: qsTr("Aspect ratio")
-            }
-            SpinBox {
-                id: customWidth
-                objectName: "cropCustomWidth"
-                visible: view.aspectChoice === view.customAspect
-                from: 1
-                to: 100000
-                value: 3
-                editable: true
-                Accessible.name: qsTr("Aspect width")
-                onValueModified: view.chooseAspect(view.customAspect)
-            }
-            SpinBox {
-                id: customHeight
-                objectName: "cropCustomHeight"
-                visible: view.aspectChoice === view.customAspect
-                from: 1
-                to: 100000
-                value: 2
-                editable: true
-                Accessible.name: qsTr("Aspect height")
-                onValueModified: view.chooseAspect(view.customAspect)
-            }
-            ActionButton {
-                objectName: "cropSwap"
-                text: qsTr("Swap orientation")
-                enabled: cropOverlay.locked && cropOverlay.aspectWidth !== cropOverlay.aspectHeight
-                onClicked: view.swapCropAspect()
-            }
-            ActionButton {
-                id: levelTool
-                objectName: "levelTool"
-                text: qsTr("Level")
-                checkable: true
-                Accessible.description: qsTr("Draw along a line that should be level or upright.")
-                onCheckedChanged: if (checked) guidedTool.checked = false
-            }
-            ActionButton {
-                id: guidedTool
-                objectName: "guidedTool"
-                text: qsTr("Guided")
-                checkable: true
-                Accessible.description: qsTr("Draw along two lines that should be upright, and two that should be level if you like.")
-                onCheckedChanged: {
-                    if (checked)
-                        levelTool.checked = false
-                    else
-                        view.clearGuides()
-                }
-            }
-            ActionButton {
-                objectName: "flipHorizontal"
-                text: qsTr("Flip horizontal")
-                onClicked: view.flip(true)
-            }
-            ActionButton {
-                objectName: "flipVertical"
-                text: qsTr("Flip vertical")
-                onClicked: view.flip(false)
-            }
-            ActionButton {
-                objectName: "cropGuide"
-                text: [qsTr("Guide: thirds"), qsTr("Guide: grid"), qsTr("Guide: diagonals"),
-                       qsTr("Guide: golden ratio")][cropOverlay.guide]
-                onClicked: view.cycleCropGuide()
             }
         }
 

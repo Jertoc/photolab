@@ -97,6 +97,18 @@ QQuickItem *item(QQuickItem *from, const QString &name) {
     return nullptr;
 }
 
+QRectF sceneRect(const QQuickItem *item) {
+    return QRectF(item->mapToScene(QPointF(0, 0)), QSizeF(item->width(), item->height()));
+}
+
+bool cropLaidOut(QQuickItem *root) {
+    auto *crop = item(root, "cropOverlay");
+    auto *panel = item(root, "cropPanel");
+    auto *adjustments = item(root, "adjustmentPanel");
+    return crop && panel && crop->isVisible() && panel->isVisible() && crop->width() > 0 && panel->width() > 0 &&
+           (!adjustments || !adjustments->isVisible()) && !sceneRect(crop).intersects(sceneRect(panel));
+}
+
 // A hyprctl that answers with response.json beside it and counts its calls.
 QString fakeHyprctl(const QString &directory) {
     const QString command = directory + "/hyprctl";
