@@ -3154,8 +3154,29 @@ private slots:
         QCOMPARE(value->property("text").toString(), QString("3"));
         QVERIFY(QMetaObject::invokeMethod(view, "setPerspective", Q_ARG(QVariant, 0), Q_ARG(QVariant, 0)));
 
-        // Guided: two lines along the facade's sides solve the straighten and the vertical tilt...
+        // Guided: two lines along one edge can't tell a tilt, and say so.
         guided->setProperty("checked", true);
+        auto *hint = item(window->contentItem(), "cropHint");
+        QVERIFY(hint && hint->property("text").toString().startsWith("Draw along two lines"));
+        const auto line = [&](QPointF from, QPointF to) {
+            QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, at(from));
+            QTest::mouseMove(window, at((from + to) / 2));
+            QTest::mouseMove(window, at(to));
+            QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, at(to));
+        };
+        // A wobble too: the second stroke leans a degree and a half and crosses the first.
+        line(QPointF(240, 60), QPointF(240, 300));
+        line(QPointF(246, 60), QPointF(240, 300));
+        QCOMPARE(pending().vertical, 0);
+        QVERIFY(hint->property("text").toString().startsWith("Those lines are too close together"));
+        // Leaving Guided clears them, and the message.
+        guided->setProperty("checked", false);
+        QVERIFY(hint->property("text").toString().startsWith("Drag on the photo"));
+        QVERIFY(QMetaObject::invokeMethod(view, "setStraighten", Q_ARG(QVariant, 0)));
+
+        // Two lines along the facade's sides solve the straighten and the vertical tilt...
+        guided->setProperty("checked", true);
+        QVERIFY(hint->property("text").toString().startsWith("Draw along two lines"));
         // Each line is drawn where the facade is shown now, after the lines before it.
         const auto draw = [&](const GuideLine &line) {
             const QPoint from = at(warpPoint(line.from, QSizeF(size), pending())),
@@ -3187,9 +3208,16 @@ private slots:
         QCOMPARE(crop->property("guideLines").toList().size(), 4);
         const PhotoWarp corrected = pending();
 
-        // Flip mirrors what's shown: the angle and the horizontal tilt change sign.
+        // Flip mirrors what's shown: the angle and the horizontal tilt change sign, and the lines land
+        // mirrored, still on the facade.
+        const QVariantMap shownLine = crop->property("guideLines").toList().first().toMap();
         QVERIFY(QMetaObject::invokeMethod(flip, "clicked"));
         QCOMPARE(pending(), PhotoWarp(-corrected.straighten, corrected.vertical, -corrected.horizontal));
+        const QVariantMap mirroredLine = crop->property("guideLines").toList().first().toMap();
+        for (const auto &[from, to] : {std::pair{"x1", "x1"}, {"x2", "x2"}})
+            QVERIFY2(qAbs(mirroredLine.value(to).toDouble() - (1 - shownLine.value(from).toDouble())) < 1e-6,
+                     qPrintable(QString("%1 -> %2").arg(shownLine.value(from).toDouble()).arg(mirroredLine.value(to).toDouble())));
+        QVERIFY(qAbs(mirroredLine.value("y1").toDouble() - shownLine.value("y1").toDouble()) < 1e-6);
         QVERIFY(QMetaObject::invokeMethod(flip, "clicked"));
         QCOMPARE(pending(), corrected);
         // Leaving Guided clears its lines and keeps the values.

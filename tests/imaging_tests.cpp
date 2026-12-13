@@ -1159,7 +1159,24 @@ private slots:
         QCOMPARE(alongOne.vertical, 0);
         QVERIFY(qAbs(alongOne.straighten - qRound(qRadiansToDegrees(std::atan2(20.0, 400.0)) * 10)) <= 1);
         const GuideLine near{QPointF(310, 100), QPointF(330, 500), true};
-        QCOMPARE(solveGuides({edge, near}, QSizeF(size), {0, 0, 0}, {true, true, false}).vertical, 0);
+        WarpAxes able;
+        QCOMPARE(solveGuides({edge, near}, QSizeF(size), {0, 0, 0}, {true, true, false}, &able).vertical, 0);
+        QVERIFY(able.straighten && !able.vertical && !able.horizontal);
+        // Reviews of PR #174: close strokes that wobble, crossing on the photo or not, near its middle
+        // or an edge, tell no tilt either.
+        for (const auto &[first, second] : {
+                 std::pair{GuideLine{QPointF(300, 200), QPointF(300, 350), true}, GuideLine{QPointF(300, 200), QPointF(303, 350), true}},
+                 std::pair{GuideLine{QPointF(300, 200), QPointF(300, 350), true}, GuideLine{QPointF(302, 200), QPointF(297, 350), true}},
+                 std::pair{GuideLine{QPointF(300, 100), QPointF(300, 350), true}, GuideLine{QPointF(300, 100), QPointF(307, 350), true}},
+                 std::pair{GuideLine{QPointF(700, 100), QPointF(700, 400), true}, GuideLine{QPointF(704, 100), QPointF(711, 400), true}},
+                 std::pair{GuideLine{QPointF(200, 300), QPointF(500, 300), false}, GuideLine{QPointF(200, 302), QPointF(500, 308), false}},
+                 std::pair{GuideLine{QPointF(60, 60), QPointF(60, 160), true}, GuideLine{QPointF(70, 60), QPointF(71.75, 160), true}},
+                 std::pair{GuideLine{QPointF(40, 300), QPointF(100, 300), false}, GuideLine{QPointF(40, 309), QPointF(100, 310.05), false}}}) {
+            const PhotoWarp wobble = solveGuides({first, second}, QSizeF(size), {}, {true, true, true}, &able);
+            QVERIFY2(!able.vertical && !able.horizontal && wobble.vertical == 0 && wobble.horizontal == 0 &&
+                         qAbs(wobble.straighten) < 45,
+                     qPrintable(QString("%1/%2/%3").arg(wobble.straighten).arg(wobble.vertical).arg(wobble.horizontal)));
+        }
         // A real camera tilted up at a building, not the tilt the solver models: its verticals come
         // out upright within a tenth of a degree.
         for (const double pitch : {5.0, 12.0, 20.0}) {
