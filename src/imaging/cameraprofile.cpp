@@ -730,10 +730,15 @@ std::optional<ProfileTransform> ProfileTransform::prepare(const CameraProfile &p
     const auto cameraToXyz = cameraToXyzD50(profile, neutral, &transform.m_temperature);
     if (!cameraToXyz)
         return std::nullopt;
-    // Balanced camera RGB is the raw camera RGB times the multipliers: divide them out first.
-    transform.m_cameraToProPhoto = multiply(xyzD50ToProPhoto(), multiply(*cameraToXyz, Matrix3{neutral[0], 0, 0, 0,
-                                                                                               neutral[1], 0, 0, 0,
-                                                                                               neutral[2]}));
+    // Balanced camera RGB is the raw camera RGB times the multipliers: divide them out first, and
+    // scale so a balanced white of 1 has Y = 1, whatever scale the multipliers have.
+    Matrix3 balancedToXyz = multiply(*cameraToXyz, Matrix3{neutral[0], 0, 0, 0, neutral[1], 0, 0, 0, neutral[2]});
+    const double y = multiply(balancedToXyz, Vec3{1, 1, 1})[1];
+    if (!(y > 0) || !std::isfinite(y))
+        return std::nullopt;
+    for (double &value : balancedToXyz)
+        value /= y;
+    transform.m_cameraToProPhoto = multiply(xyzD50ToProPhoto(), balancedToXyz);
     transform.m_hueSatMap = blendHueSatMaps(profile.hueSatMap1, profile.hueSatMap2,
                                             illuminantWeight(profile, transform.m_temperature));
     transform.m_lookTable = profile.lookTable;
