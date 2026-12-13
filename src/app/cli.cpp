@@ -140,7 +140,7 @@ srgb). Display P3 and Adobe RGB read and edit INPUT in that profile, so colors
 outside sRGB in INPUT or a camera RAW are kept; use one when a printer or
 client asks for it.
 --camera-profile develops a camera RAW INPUT through FILE, a DNG camera profile
-(.dcp) or an ICC profile for the camera, instead of LibRaw's built-in matrix.
+(.dcp) or an ICC profile for the camera, instead of the built-in camera color.
 OUTPUT may be an existing folder: the file is then named by --name-template
 (or the preset's; default {name}-edited) from {name}, {date}, {time}, {title},
 and {counter}, as --format (default jpg). A taken name gets the next counter,
@@ -591,7 +591,9 @@ int runCommand(QStringList args) {
                                                      : set.first();
                 return fail(QString("A DNG keeps the camera RAW data, so it can't take %1. Leave %2 out%3.")
                                 .arg(named, set.size() > 1 ? "them" : "it",
-                                     presetName ? ", or use a preset without them" : ""),
+                                     presetName && set != QStringList{"--camera-profile"}
+                                         ? ", or use a preset without them"
+                                         : ""),
                             json);
             }
         }
