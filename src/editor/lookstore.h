@@ -48,6 +48,10 @@ QList<StoredLook> storedLooks(const QString &store = lookStorePath());
 CubeRead loadLook(const QString &id, const QString &store = lookStorePath());
 // The stored look with id, described as storedLooks lists it; nothing when it is missing or changed.
 std::optional<StoredLook> storedLook(const QString &id, const QString &store = lookStorePath());
+// Takes the look with id out of the store, with the name it was added under (slice 5c): photos
+// with it then find it missing, until the same file is added again. True when it is gone, or was
+// never there; false for a name that isn't a look's, or a file that couldn't be removed.
+bool removeLook(const QString &id, const QString &store = lookStorePath());
 
 // What a photo with choice takes: nothing for no look, else the stored table, or missing when the
 // store doesn't hold it as stored. A table is read once and kept while its file is unchanged (a few
@@ -61,7 +65,7 @@ ChosenLook chosenLook(const Adjustments::LookChoice &choice, const QString &stor
 
 // While one lives on a thread, chosenLook there doesn't read a table it hasn't cached: it gives no
 // table, not missing, so a develop on the GUI thread shows the photo without the look for a moment
-// rather than reading and hashing the file. lookReady says whether it would have read.
+// rather than reading and hashing the file; skipped() says whether it did so.
 class DeferLookReads {
 public:
     DeferLookReads();
@@ -78,7 +82,9 @@ private:
     friend ChosenLook chosenLook(const Adjustments::LookChoice &, const QString &);
 };
 // Whether chosenLook has the outcome for choice's file as it is now (read, or found changed), or
-// there is nothing to read (no look, or no file): true when it wouldn't read.
+// there is nothing to read (no look, or no file): true when it wouldn't read. For checks only: a
+// develop learns that it went without a look from DeferLookReads::skipped, which another thread
+// reading the look meanwhile can't undo.
 bool lookReady(const Adjustments::LookChoice &choice, const QString &store = lookStorePath());
 
 // Whether choice names a look the store doesn't hold: no file, or one developing (chosenLook) found
