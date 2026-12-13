@@ -52,6 +52,7 @@
 #include "editor/offlineoriginals.h"
 #include "editor/offlinepreview.h"
 #include "editor/originalcheck.h"
+#include "editor/lookstore.h"
 #include "editor/profilestore.h"
 #include "imaging/editfields.h"
 #include "editor/photolibrary.h"
@@ -2807,6 +2808,93 @@ private slots:
         QTRY_VERIFY(redOverBlue(backend.preview()) * builtIn < 0);
     }
 
+    // Issue #144, slice 4: looks are stored by their contents, named by their title or the file they
+    // came from, refused with a reason, and read back only while unchanged; paste copies them.
+    void storesLooksByTheirContents() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QByteArray previous = qgetenv("XDG_DATA_HOME");
+        const bool hadPrevious = qEnvironmentVariableIsSet("XDG_DATA_HOME");
+        const auto restore = qScopeGuard([&] {
+            hadPrevious ? qputenv("XDG_DATA_HOME", previous) : qunsetenv("XDG_DATA_HOME");
+        });
+        qputenv("XDG_DATA_HOME", dir.filePath("data").toUtf8());
+        const QString store = dir.filePath("data/photolab/looks");
+        QCOMPARE(lookStorePath(), store);
+        QVERIFY(storedLooks().isEmpty());
+        QVERIFY(QDir().mkpath(dir.filePath("in")));
+        const auto table = [](const QByteArray &title, float lift) {
+            QByteArray text = title.isEmpty() ? QByteArray() : "TITLE \"" + title + "\"\n";
+            text += "LUT_3D_SIZE 2\n";
+            for (int i = 0; i < 8; ++i)
+                text += QByteArray::number((i & 1) * (1 - lift) + lift) + ' ' +
+                        QByteArray::number((i >> 1 & 1) * (1 - lift) + lift) + ' ' +
+                        QByteArray::number((i >> 2 & 1) * (1 - lift) + lift) + '\n';
+            return text;
+        };
+        const QByteArray titled = table("Zeta fade", 0.1f);
+        QVERIFY(write(dir.filePath("in/fade.cube"), titled));
+        const auto imported = importLook(dir.filePath("in/fade.cube"));
+        QCOMPARE(int(imported.status), int(CubeStatus::Read));
+        QVERIFY(!imported.failedToWrite);
+        const QString id =
+            QString::fromLatin1(QCryptographicHash::hash(titled, QCryptographicHash::Sha256).toHex()) + ".cube";
+        QCOMPARE(imported.look.id, id);
+        QVERIFY(isLookId(id));
+        QCOMPARE(imported.look.name, QString("Zeta fade"));
+        QCOMPARE(imported.look.size, 2);
+        QVERIFY(write(dir.filePath("in/copy.cube"), titled));
+        QCOMPARE(importLook(dir.filePath("in/copy.cube")).look.id, id);
+        QCOMPARE(QDir(store).entryList({"*.cube"}, QDir::Files).size(), 1);
+        // Untitled: named by the file it was first added from, kept when added again from another.
+        const QByteArray untitled = table({}, 0.2f);
+        QVERIFY(write(dir.filePath("in/Alpha warm.cube"), untitled));
+        const QString untitledId = importLook(dir.filePath("in/Alpha warm.cube")).look.id;
+        QVERIFY(write(dir.filePath("in/renamed.cube"), untitled));
+        QCOMPARE(importLook(dir.filePath("in/renamed.cube")).look.name, QString("Alpha warm"));
+        // Listed by name.
+        const auto listed = storedLooks();
+        QCOMPARE(listed.size(), 2);
+        QCOMPARE(listed[0].name, QString("Alpha warm"));
+        QCOMPARE(listed[1].name, QString("Zeta fade"));
+        QCOMPARE(storedLook(untitledId)->name, QString("Alpha warm"));
+        // Refused with readCube's reason, writing nothing.
+        QVERIFY(write(dir.filePath("in/notes.cube"), "Hello\n"));
+        QCOMPARE(int(importLook(dir.filePath("in/notes.cube")).status), int(CubeStatus::NotCube));
+        QVERIFY(write(dir.filePath("in/1d.cube"), "LUT_1D_SIZE 2\n0 0 0\n1 1 1\n"));
+        QCOMPARE(int(importLook(dir.filePath("in/1d.cube")).status), int(CubeStatus::Unsupported));
+        QCOMPARE(int(importLook(dir.filePath("in/absent.cube")).status), int(CubeStatus::Unreadable));
+        QCOMPARE(QDir(store).entryList({"*.cube"}, QDir::Files).size(), 2);
+        // Chosen looks: read and kept; missing when gone, unknown, or changed in place.
+        const ChosenLook chosen = chosenLook({id, "Zeta fade", 40});
+        QVERIFY(!chosen.missing && chosen.lut && chosen.lut->size == 2);
+        QCOMPARE(chosen.amount, 40);
+        QVERIFY(chosenLook({}).lut == nullptr && !chosenLook({}).missing);
+        QVERIFY(chosenLook({QString(64, 'a') + ".cube", "x", 50}).missing);
+        QVERIFY(chosenLook({"../in/fade.cube", "x", 50}).missing);
+        QVERIFY(write(QDir(store).filePath(id), titled + "# changed\n"));
+        QVERIFY(chosenLook({id, "Zeta fade", 40}).missing);
+        QCOMPARE(int(loadLook(id).status), int(CubeStatus::Unreadable));
+        QVERIFY(!storedLook(id));
+        // Adding it again repairs it.
+        QCOMPARE(int(importLook(dir.filePath("in/fade.cube")).status), int(CubeStatus::Read));
+        QVERIFY(!chosenLook({id, "Zeta fade", 40}).missing);
+        // An unwritable store says so.
+        QVERIFY(write(dir.filePath("blocked"), "file"));
+        QVERIFY(importLook(dir.filePath("in/fade.cube"), dir.filePath("blocked/looks")).failedToWrite);
+
+        // Paste copies it, amount and all, and only with its own group, which presets can't hold.
+        Adjustments source, target;
+        source.look = {id, "Zeta fade", 40};
+        const auto pasted = editfields::apply(target, QSize(10, 10), source, QSize(10, 10), editfields::fieldsOf({"look"}));
+        QVERIFY(pasted.look == source.look);
+        QCOMPARE(pasted.look.amount, 40);
+        QVERIFY(editfields::apply(target, QSize(10, 10), source, QSize(10, 10), editfields::fieldsOf({"tone"})).look.isEmpty());
+        for (const auto &group : editfields::groups())
+            if (QLatin1String(group.key) == QLatin1String("look"))
+                QVERIFY(!group.inPresets);
+    }
+
     // Issue #144: a camera profile is copied by paste like any field.
     void pasteCopiesTheCameraProfile() {
         Adjustments source, target;
@@ -2851,6 +2939,7 @@ private slots:
         // A camera profile belongs to one camera (issue #144): no preset holds it.
         QVERIFY(!makeEditPreset("Look", {"tone", "cameraProfile"}, QSize(400, 300), edits));
         QVERIFY(!makeEditPreset("Look", {"cameraProfile"}, QSize(400, 300), edits));
+        QVERIFY(!makeEditPreset("Look", {"tone", "look"}, QSize(400, 300), edits));
         QVERIFY(!makeEditPreset("Look", {"tone", "tone"}, QSize(400, 300), edits));
         // Groups are put in order, and only their fields are kept.
         const auto look = makeEditPreset(" Look ", {"crop", "curves", "tone"}, QSize(400, 300), edits);
