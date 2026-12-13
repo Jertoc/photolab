@@ -3121,10 +3121,13 @@ private slots:
                                 "cropAspect", "cropSwap", "levelTool", "guidedTool", "flipHorizontal",
                                 "cropClear", "flipVertical", "cropGuide"};
         const QStringList actions{"cropHint", "cropApply", "cropCancel"};
+        // Shown for Custom, where a field's text takes the focus inside each.
+        const QStringList custom{"cropCustomWidth", "cropCustomHeight"};
         // The control holding the focus, or the one it is part of.
         const auto focused = [&]() -> QString {
             for (auto *inside = window->activeFocusItem(); inside; inside = inside->parentItem())
-                if (tools.contains(inside->objectName()) || actions.contains(inside->objectName()))
+                if (tools.contains(inside->objectName()) || actions.contains(inside->objectName())
+                    || custom.contains(inside->objectName()))
                     return inside->objectName();
             return {};
         };
@@ -3146,7 +3149,8 @@ private slots:
             else
                 QVERIFY2(column.left() >= photo.right(), qPrintable(where));
             // Only Shortcuts can act while cropping: the toolbar's other actions step aside.
-            QVERIFY2(!item(root, "libraryToggle")->isVisible(), qPrintable(where));
+            auto *libraryToggle = item(root, "libraryToggle");
+            QVERIFY2(libraryToggle && !libraryToggle->isVisible(), qPrintable(where));
             // Nothing pushes the content past the window: long words in the toolbar give way first.
             QVERIFY2(QRectF(QPointF(0, 0), QSizeF(windowSize)).contains(sceneRect(item(root, "photoView"))),
                      qPrintable(where + QString(": %1").arg(sceneRect(item(root, "photoView")).right())));
@@ -3182,15 +3186,24 @@ private slots:
             QTRY_COMPARE(bar->isVisible() && bar->width() > 0 && bar->opacity() > 0.5, list->height() > scroll->height() + 1);
             // The hint is in the language chosen.
             QCOMPARE(item(root, "cropHint")->property("text").toString().startsWith("Drag on the photo"), language == "en");
-            // The keyboard reaches every control, and each scrolls into sight as it does.
+            // The keyboard reaches every control, Custom's fields too, and each scrolls into sight as it
+            // does.
+            auto *photoView = window->findChild<QObject *>("photoView");
+            QVERIFY(QMetaObject::invokeMethod(photoView, "chooseAspect", Q_ARG(QVariant, 7)));
+            QTRY_VERIFY(item(root, "cropCustomWidth")->isVisible());
+            // Swap orientation is unavailable without a locked ratio, and the hint takes no focus.
+            QSet<QString> expected;
+            for (const auto &name : tools + actions + custom)
+                if (name != "cropSwap" && name != "cropHint")
+                    expected.insert(name);
             QSet<QString> reached;
-            for (int step = 0; step < 80 && reached.size() < tools.size() + actions.size() - 2; ++step) {
+            for (int step = 0; step < 80 && !reached.contains(expected); ++step) {
                 QTest::keyClick(window, Qt::Key_Tab);
                 const QString name = focused();
                 if (name.isEmpty())
                     continue;
                 reached.insert(name);
-                if (tools.contains(name)) {
+                if (tools.contains(name) || custom.contains(name)) {
                     QTRY_VERIFY2(sceneRect(scroll).adjusted(-0.5, -0.5, 0.5, 0.5).contains(sceneRect(item(root, name))),
                                  qPrintable(where + ": " + name + " is out of sight"));
                 }
@@ -3210,10 +3223,8 @@ private slots:
                              qPrintable(where + ": " + name + "'s value is out of sight"));
             }
             QCOMPARE(backedTo.size(), values.size());
-            // Swap orientation is unavailable without a locked ratio, and the hint takes no focus.
-            for (const auto &name : tools + actions)
-                if (name != "cropSwap" && name != "cropHint")
-                    QVERIFY2(reached.contains(name), qPrintable(where + ": the keyboard doesn't reach " + name));
+            for (const auto &name : std::as_const(expected))
+                QVERIFY2(reached.contains(name), qPrintable(where + ": the keyboard doesn't reach " + name));
             QTest::keyClick(window, Qt::Key_Escape);
             QTRY_VERIFY(!crop->isVisible());
             QTRY_VERIFY(item(root, "adjustmentPanel")->isVisible());
