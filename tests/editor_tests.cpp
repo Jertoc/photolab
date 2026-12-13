@@ -2670,6 +2670,13 @@ private slots:
         backend.addCameraProfile();
         QCOMPARE(picker.cameraProfileRequests, 1);
         QSignalSpy added(&backend, &Backend::cameraProfileAdded);
+        // Listed by the time it's announced, so the picker never shows it as missing.
+        QStringList listedWhenAdded;
+        connect(&backend, &Backend::cameraProfileAdded, &backend, [&](int, const QString &name) {
+            for (const QVariant &profile : backend.cameraProfiles())
+                if (profile.toMap().value("name").toString() == name)
+                    listedWhenAdded << name;
+        });
         const auto add = [&](const QString &file) {
             added.clear();
             backend.addCameraProfileFrom(QUrl::fromLocalFile(dir.filePath(file)));
@@ -2685,6 +2692,7 @@ private slots:
         QVERIFY(isCameraProfileId(swappedId));
         QTRY_VERIFY(redOverBlue(backend.preview()) * builtIn < 0);
         QTRY_COMPARE(backend.cameraProfiles().size(), 1);
+        QCOMPARE(listedWhenAdded, QStringList{"Swapped <b>test</b>"});
         const int swappedStep = backend.historyStep();
         // Refused, naming why; stored but not chosen when it's for another camera.
         QCOMPARE(add("bad.dcp").at(0).toInt(), 1);
