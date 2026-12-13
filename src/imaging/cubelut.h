@@ -41,8 +41,10 @@ CubeRead readCube(const QByteArray &bytes);
 
 // The table's color for encoded RGB in 0..1, through tetrahedral interpolation, the input clamped to
 // the table's domain.
+// lut must be as readCube reads it: at least 2 points a side, and all of them.
 std::array<float, 3> sampleCube(const CubeLut &lut, std::array<float, 3> rgb);
 
 // Applies lut to image's encoded RGB, mixed with the original by amount (0 to 100); alpha is kept.
-// Takes 8-bit RGB32/ARGB32 and 16-bit RGBX64/RGBA64 images; others are left alone.
-void applyLook(QImage &image, const CubeLut &lut, int amount);
+// Takes 8-bit RGB32/ARGB32 and 16-bit RGBX64/RGBA64 images (straight alpha); others, premultiplied
+// ones among them, are left alone and refused with false.
+bool applyLook(QImage &image, const CubeLut &lut, int amount);

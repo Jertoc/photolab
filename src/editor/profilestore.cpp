@@ -166,29 +166,44 @@ ChosenCameraProfile chosenCameraProfile(const Adjustments::CameraProfileChoice &
     return {read, false};
 }
 
+namespace {
+struct CachedCamera {
+    qint64 size = -1;
+    QDateTime modified;
+    QString camera;
+};
+QMutex cameraMutex;
+QHash<QString, CachedCamera> cameraCache;
+
+// The cached camera for the file as info describes it, if it was read.
+std::optional<QString> cameraFromCache(const QString &path, const QFileInfo &info) {
+    QMutexLocker lock(&cameraMutex);
+    const auto found = cameraCache.constFind(path);
+    if (found != cameraCache.cend() && found->size == info.size() && found->modified == info.lastModified())
+        return found->camera;
+    return std::nullopt;
+}
+}  // namespace
+
 QString cachedCameraModel(const QString &path) {
-    struct Cached {
-        qint64 size = -1;
-        QDateTime modified;
-        QString camera;
-    };
-    static QMutex mutex;
-    static QHash<QString, Cached> cache;
     const QFileInfo info(path);
     if (!takesCameraProfile(path) || !info.isFile())
         return {};
-    {
-        QMutexLocker lock(&mutex);
-        const auto found = cache.constFind(path);
-        if (found != cache.cend() && found->size == info.size() && found->modified == info.lastModified())
-            return found->camera;
-    }
+    if (const auto known = cameraFromCache(path, info))
+        return *known;
     const QString camera = rawCameraModel(path);
-    QMutexLocker lock(&mutex);
-    if (cache.size() >= 4096)
-        cache.clear();
-    cache.insert(path, {info.size(), info.lastModified(), camera});
+    QMutexLocker lock(&cameraMutex);
+    if (cameraCache.size() >= 4096)
+        cameraCache.clear();
+    cameraCache.insert(path, {info.size(), info.lastModified(), camera});
     return camera;
+}
+
+std::optional<QString> knownCameraModel(const QString &path) {
+    const QFileInfo info(path);
+    if (!takesCameraProfile(path) || !info.isFile())
+        return QString();
+    return cameraFromCache(path, info);
 }
 
 bool takesCameraProfile(const QString &path) {
