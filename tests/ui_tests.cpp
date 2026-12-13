@@ -3164,8 +3164,9 @@ private slots:
             QTest::mouseMove(window, at(to));
             QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, at(to));
         };
+        // A wobble too: the second stroke leans a degree and a half and crosses the first.
         line(QPointF(240, 60), QPointF(240, 300));
-        line(QPointF(244, 60), QPointF(244, 300));
+        line(QPointF(246, 60), QPointF(240, 300));
         QCOMPARE(pending().vertical, 0);
         QVERIFY(hint->property("text").toString().startsWith("Those lines are too close together"));
         // Leaving Guided clears them, and the message.

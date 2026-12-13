@@ -1162,6 +1162,19 @@ private slots:
         WarpAxes able;
         QCOMPARE(solveGuides({edge, near}, QSizeF(size), {0, 0, 0}, {true, true, false}, &able).vertical, 0);
         QVERIFY(able.straighten && !able.vertical && !able.horizontal);
+        // Review of PR #174: strokes wobbling along one edge converge by a degree or two but cross on
+        // the photo, so they don't tell a tilt either.
+        for (const auto &[first, second] : {
+                 std::pair{GuideLine{QPointF(300, 200), QPointF(300, 350), true}, GuideLine{QPointF(300, 200), QPointF(303, 350), true}},
+                 std::pair{GuideLine{QPointF(300, 200), QPointF(300, 350), true}, GuideLine{QPointF(302, 200), QPointF(297, 350), true}},
+                 std::pair{GuideLine{QPointF(300, 100), QPointF(300, 350), true}, GuideLine{QPointF(300, 100), QPointF(307, 350), true}},
+                 std::pair{GuideLine{QPointF(700, 100), QPointF(700, 400), true}, GuideLine{QPointF(704, 100), QPointF(711, 400), true}},
+                 std::pair{GuideLine{QPointF(200, 300), QPointF(500, 300), false}, GuideLine{QPointF(200, 302), QPointF(500, 308), false}}}) {
+            const PhotoWarp wobble = solveGuides({first, second}, QSizeF(size), {}, {true, true, true}, &able);
+            QVERIFY2(!able.vertical && !able.horizontal && wobble.vertical == 0 && wobble.horizontal == 0 &&
+                         qAbs(wobble.straighten) < 45,
+                     qPrintable(QString("%1/%2/%3").arg(wobble.straighten).arg(wobble.vertical).arg(wobble.horizontal)));
+        }
         // Close lines that converge plainly, as a narrow tower's sides shot from below, do tell it.
         {
             const double f = 1.11 * 0.5 * std::hypot(size.width(), size.height()), t = qDegreesToRadians(25.0);
