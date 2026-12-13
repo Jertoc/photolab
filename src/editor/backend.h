@@ -641,8 +641,9 @@ private:
     // Reads the open RAW's camera off the GUI thread when no worker has, then announces it.
     void readOpenCamera();
     // After a profile or look is added to its store, which may bring back one a photo was missing:
-    // the side view and Compare render again, and the open photo too when openPhoto.
-    void redevelopAfterAdding(bool openPhoto);
+    // the side view and Compare render again when they show a photo with id, and the open photo too
+    // when openPhoto.
+    void redevelopAfterAdding(const QString &id, bool openPhoto);
     QString m_readingCamera;
     // Exports several photos into a folder; the photos and choices wait in m_batch* for the folder.
     BatchExport m_batchExport;

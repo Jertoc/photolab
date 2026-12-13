@@ -95,12 +95,11 @@ QImage readAvif(const QString &path, bool highBitDepth) {
 }
 }
 
-QString rawCameraModel(const QString &path) {
-    if (!rawPhotoExtensions().contains(QFileInfo(path).suffix().toLower()))
-        return {};
-    LibRaw raw;
-    if (raw.open_file(QFile::encodeName(path).constData()) != LIBRAW_SUCCESS)
-        return {};
+namespace {
+std::atomic<RawCameraObserver> rawCameraObserver{nullptr};
+
+// The camera of a RAW LibRaw has opened, as rawCameraModel names it.
+QString cameraOf(const LibRaw &raw) {
     const auto text = [](const char *chars, std::size_t size) {
         return QString::fromUtf8(chars, qsizetype(strnlen(chars, size))).simplified();
     };
@@ -110,6 +109,20 @@ QString rawCameraModel(const QString &path) {
     const QString make = text(raw.imgdata.idata.normalized_make, sizeof raw.imgdata.idata.normalized_make);
     const QString model = text(raw.imgdata.idata.normalized_model, sizeof raw.imgdata.idata.normalized_model);
     return QStringList{make, model}.join(' ').simplified();
+}
+}  // namespace
+
+void setRawCameraObserver(RawCameraObserver observer) {
+    rawCameraObserver.store(observer);
+}
+
+QString rawCameraModel(const QString &path) {
+    if (!rawPhotoExtensions().contains(QFileInfo(path).suffix().toLower()))
+        return {};
+    LibRaw raw;
+    if (raw.open_file(QFile::encodeName(path).constData()) != LIBRAW_SUCCESS)
+        return {};
+    return cameraOf(raw);
 }
 
 bool sameCameraModel(const QString &a, const QString &b) {
@@ -378,8 +391,14 @@ QImage readPhoto(const QString &path, bool applyPngExifOrientation, bool highBit
         }
         raw.imgdata.params.no_auto_bright = 1;
         raw.imgdata.params.use_camera_wb = 1;
-        if (raw.open_file(QFile::encodeName(path).constData()) != LIBRAW_SUCCESS ||
-            raw.unpack() != LIBRAW_SUCCESS || raw.dcraw_process() != LIBRAW_SUCCESS)
+        QFileInfo before(path);
+        before.stat();
+        if (raw.open_file(QFile::encodeName(path).constData()) != LIBRAW_SUCCESS)
+            return {};
+        // The camera is known from this open, so whoever keeps it needn't open the file again.
+        if (const RawCameraObserver observe = rawCameraObserver.load())
+            observe(path, before, cameraOf(raw));
+        if (raw.unpack() != LIBRAW_SUCCESS || raw.dcraw_process() != LIBRAW_SUCCESS)
             return {};
         std::unique_ptr<libraw_processed_image_t, decltype(&LibRaw::dcraw_clear_mem)> pixels(
             raw.dcraw_make_mem_image(), &LibRaw::dcraw_clear_mem);
