@@ -22,18 +22,44 @@ double slopeError(const QList<GuideLine> &lines, QSizeF canvas, PhotoWarp warp) 
     return sum;
 }
 
+// Whether two of the lines of a kind lie apart: a tilt is measured from how they converge, and two
+// lines along nearly the same edge can't tell it, so they would answer with any tilt at all.
+bool apart(const QList<GuideLine> &lines, bool upright, double reach) {
+    QList<const GuideLine *> kind;
+    for (const auto &line : lines)
+        if (line.upright == upright && line.from != line.to)
+            kind << &line;
+    const auto distance = [](const GuideLine &line, QPointF point) {
+        const QLineF along(line.from, line.to);
+        const double dx = along.dx(), dy = along.dy();
+        return std::abs(dy * (point.x() - line.from.x()) - dx * (point.y() - line.from.y())) / std::hypot(dx, dy);
+    };
+    for (int i = 0; i < kind.size(); ++i)
+        for (int j = i + 1; j < kind.size(); ++j) {
+            const QPointF a = (kind[i]->from + kind[i]->to) / 2, b = (kind[j]->from + kind[j]->to) / 2;
+            if (std::min(distance(*kind[i], b), distance(*kind[j], a)) > reach)
+                return true;
+        }
+    return false;
+}
+
 }  // namespace
 
 PhotoWarp solveGuides(const QList<GuideLine> &lines, QSizeF canvas, PhotoWarp start, WarpAxes axes) {
+    // A tilt only from lines a tenth of the half diagonal apart.
+    const double reach = 0.05 * std::hypot(canvas.width(), canvas.height());
+    axes.vertical = axes.vertical && apart(lines, true, reach);
+    axes.horizontal = axes.horizontal && apart(lines, false, reach);
     if (lines.isEmpty() || canvas.isEmpty() || !(axes.straighten || axes.vertical || axes.horizontal))
         return start;
     const int maxS = Adjustments::MaxStraighten, maxP = Adjustments::MaxPerspective;
     const auto cost = [&](PhotoWarp warp) {
-        // A tie, as when two upright lines leave the horizontal tilt free, goes to the least change.
+        // A near tie goes to the least change: weighed about as much as rounding to whole values leaves
+        // over, a tenth of a degree's slope.
         const double ds = (warp.straighten - start.straighten) / double(maxS),
                      dv = (warp.vertical - start.vertical) / double(maxP),
                      dh = (warp.horizontal - start.horizontal) / double(maxP);
-        return slopeError(lines, canvas, warp) + 1e-9 * (ds * ds + dv * dv + dh * dh);
+        return slopeError(lines, canvas, warp) + 1e-6 * (ds * ds + dv * dv + dh * dh);
     };
     const auto values = [](bool solved, int center, int reach, int step, int limit, int fixed) {
         QList<int> list;

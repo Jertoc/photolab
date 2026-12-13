@@ -86,6 +86,12 @@ struct Adjustments {
     bool hasGeometry() const {
         return straighten || flipHorizontal || flipVertical || perspectiveVertical || perspectiveHorizontal;
     }
+    // No straighten, flip, or perspective: for work on a photo already shown with them.
+    void clearGeometry() {
+        straighten = 0;
+        flipHorizontal = flipVertical = false;
+        perspectiveVertical = perspectiveHorizontal = 0;
+    }
     QRect crop;  // Full-resolution pixels after rotation. An empty rectangle means the full photo.
     // The crop's locked aspect (issue #17), width to height after rotation, in lowest terms; empty
     // for a free crop. Kept with the crop so the tool reopens with it, and turned with the photo.

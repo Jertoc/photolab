@@ -389,9 +389,7 @@ void EditSession::refresh(bool rebuildBase) {
     const auto &edits = photo.edits();
     if (rebuildBase) {
         Adjustments unturned = edits;
-        unturned.straighten = 0;
-        unturned.flipHorizontal = unturned.flipVertical = false;
-        unturned.perspectiveVertical = unturned.perspectiveHorizontal = 0;
+        unturned.clearGeometry();
         m_basePreview = developBasePhoto(m_originals.originalPreview(), unturned);
         m_fullPreview = applyGeometry(m_basePreview, edits);
     }
