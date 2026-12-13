@@ -6,9 +6,9 @@ Read this when joining the project, resuming work, or switching agents. [AGENTS.
 
 | Item | Verified state |
 | --- | --- |
-| Snapshot | GitHub `main` was verified at `b6bf900` on December 13, 2026, after [PR #176](https://github.com/Jertoc/photolab/pull/176) merged, closing [issue #173](https://github.com/Jertoc/photolab/issues/173) (crop tools beside the photo). Issue #17 closed with [PR #172](https://github.com/Jertoc/photolab/pull/172). Issues #4 through #17, #129, #130, and #173 are closed, among others. `b6bf900` is deployed locally (catalog schema 9), at the maintainer's request. |
+| Snapshot | GitHub `main` was verified at `6b15746` on December 13, 2026, after [PR #179](https://github.com/Jertoc/photolab/pull/179) merged, closing [issue #177](https://github.com/Jertoc/photolab/issues/177) (the toolbar's More menu). Issues #4 through #17, #129, #130, #173, and #177 are closed, among others. `6b15746` is deployed locally (catalog schema 9), at the maintainer's request. |
 | Merge gate | `bin/finish-pr` requires a head that contains the reviewed `main` and counts only the Test workflow's Build and test job ([PR #66](https://github.com/Jertoc/photolab/pull/66)). Because the gate needs the reviewed `main`, the practice is that after each merge every other open PR merges the new `main`, passes CI again, and gets a quick re-review before its own merge. |
-| Next issue | Choose with the maintainer. Open candidates include [issue #177](https://github.com/Jertoc/photolab/issues/177) (the toolbar runs past the window below about 720 px, outside crop mode) and camera and creative profiles ([issue #144](https://github.com/Jertoc/photolab/issues/144)). |
+| Next issue | Choose with the maintainer. Open candidates include camera and creative profiles ([issue #144](https://github.com/Jertoc/photolab/issues/144)) and the flaky signal-order test ([issue #180](https://github.com/Jertoc/photolab/issues/180)). |
 | Local environment | Exiv2 0.28 (`exiv2` on Arch) is a build dependency since #9; a machine without it fails at CMake. Since #10 slice 5, TIFF export needs qt6-imageformats at run time, and configuring the build needs libtiff, which the imaging library links since #131 to write DNG exports (the tests also decode TIFF with it). |
 | Local work not on GitHub | `chore/delivery-tools` at `403d402` in the `photolab-delivery` worktree adds `bin/deploy-local`, `bin/pr-status`, `bin/test-ui`, and catalog and test changes. It is unpushed and its owner is unrecorded; the maintainer asked to leave it untouched. `docs/architecture-audit` at `3766400` holds an earlier audit; review it as a separate docs change if bringing it forward. |
 | Stale install incident | The installed app was a 403d402 build (schema v4) while the live catalog was already v6, so it failed with "Unsupported catalog version 6". [Issue #99](https://github.com/Jertoc/photolab/issues/99) ports the delivery tools to main, embeds the commit in `photolab --version`, and makes `bin/deploy-local` refuse an older, diverged, or off-main build unless `--allow-older` is passed. |
@@ -404,26 +404,39 @@ Follow-ups from review (the shared preview bound, the shared catalog enqueue, `P
   - **Review 2** (`3eeb3b4`): Tab didn't reveal Custom's fields, because the focus is in the field's text.
   - **Review 3** (`bb3eecc`): side by side, Custom's fields hid their numbers. Each now has a row.
   - **Review 4** (`45aa929`): the Danish Guide label ran under the scrollbar. Buttons now wrap, and Guide has a row, since a right-to-left Flow didn't move it.
-  - **Review 5** found `cf31f97` Ready: a probe across 13 sizes, three languages and two fonts found no problems.
+  - **Review 5** found `cf31f97` Ready: a probe across 13 sizes, three languages and two fonts found no problems. `bin/test` passed 9/9 and CI passed on `cf31f97` before the merge.
 - **CI font:** CI renders with DejaVu Sans, which is wider than the local font. A scratch `FONTCONFIG_FILE` pointing at DejaVu reproduced CI locally without installing anything.
 - **Follow-ups:**
-  - [issue #177](https://github.com/Jertoc/photolab/issues/177): the toolbar overflows outside crop mode below about 720 px wide (815 px in Danish with DejaVu);
+  - [issue #177](https://github.com/Jertoc/photolab/issues/177): the toolbar overflowed outside crop mode below about 720 px wide (815 px in Danish with DejaVu), fixed by PR #179;
   - Arabic flip buttons lose their trailing border pixel at the column's clip edge;
   - Guide changes height as it cycles in Danish;
   - the test's text check is width-only;
   - the Arabic ComboBox text is flush with its border, and Danish SpinBoxes group digits the English way (both older than this PR).
 - **Still to check by hand:** the crop column on the desktop, with a real mouse, wheel and HiDPI.
 
+## Issue #177 toolbar More menu
+
+- [PR #179](https://github.com/Jertoc/photolab/pull/179) merged at `6b15746` (base `00abc26`), closing #177.
+  - **More menu:** outside crop mode, when the whole row of actions doesn't fit, Import folder, the catalog's backup and restore, and Shortcuts move into a More menu (Danish "Mere", Arabic "المزيد"). Library, Import, Export shown, and Export stay on the bar. The title gives way first.
+  - **Width:** the row's full width sums each action's implicit width rounded up to a whole pixel, plus the spacer's spacing, so the switch doesn't depend on the current state.
+  - **Test:** `toolbarFitsSmallWindows` checks en, da, and ar at five sizes in both views, opens More, and sweeps every width from 680 to 1000 px (en and da, detail view, 700 px high) against the side margins. It takes about 10 s.
+- **Reviews:**
+  - **Review 1** found `8dc2948` Ready, with one fix made before the merge: summing fractional widths let the row run up to 4 px into the side margin just above each switch point. Fixed in `f32852f` with the pixel sweep.
+  - **Review 2** found `f32852f` Ready: a probe of every width from 680 to 1400 px, at 700 and 540 px high, in three languages, both views, the catalog on and off, and both fonts, found no overflow. `bin/test` passed 9/9 and CI passed on `f32852f`.
+- **CI flake:** the first CI run failed in `BackendSignalTests::keepsSignalOrderAcrossASession`, unrelated to the PR; filed as [issue #180](https://github.com/Jertoc/photolab/issues/180). The rerun passed.
+- **Follow-ups:** the More and Catalog menus aren't mirrored in Arabic; with a photo loaded, Space doesn't press a focused toolbar button, because Space is compare (both older than this PR).
+- **Still to check by hand:** the More menu on the desktop, with a real mouse and HiDPI.
+
 ## Unfinished work and known issues
 
-- **Next task:** [issue #17](https://github.com/Jertoc/photolab/issues/17) slice 3, perspective. The local app at `~/.local/bin/photolab` runs `41392e9` (#16 complete, catalog schema v9); `main` holds #17 slices 1 and 2, not deployed. Issue #114 waits on the maintainer's manual checks. Optional follow-ups from the #128 review: draw the watermark on a layer the size of the text box rather than the whole image (about 192 MB less at 48 MP), and include `<cmath>` in `backend.cpp` explicitly. Manual Wayland checks pending for the maintainer: the export dialog (presets, file name, Export shown, sharpening, watermark) in English and Arabic, the sharpening and watermark on real photos, and an exported TIFF in another app.
+- **Next task:** choose with the maintainer (see Next issue above). The local app at `~/.local/bin/photolab` runs `6b15746` (catalog schema v9), the same as `main`. Issue #114 waits on the maintainer's manual checks. Optional follow-ups from the #128 review: draw the watermark on a layer the size of the text box rather than the whole image (about 192 MB less at 48 MP), and include `<cmath>` in `backend.cpp` explicitly. Manual Wayland checks pending for the maintainer: the export dialog (presets, file name, Export shown, sharpening, watermark) in English and Arabic, the sharpening and watermark on real photos, and an exported TIFF in another app.
 - **Remaining review findings.** None has an issue yet; each needs one, or a fix PR, before it is fixed.
   - Merge gate: GitHub cannot pin a merge's base, so a `main` that moves between the final check and the merge is only detected afterwards. Branch protection's "require branches to be up to date" setting would close that window. Changing it is a maintainer decision.
   - Catalog: the `folder` column is empty for migrated photos.
   - Every preview, thumbnail, compare, and detail load hashes the whole original.
   - Copy import: a crash during the copy fallback can leave a partial file under the published name, and cancellation isn't checked during that copy.
   - Smart collections: opening one replaces the session filters (a product decision).
-  - UI: Tab doesn't reach the filter row from the grid. At the 680 px minimum width, the toolbar and the adjustment panel are cut off on the right.
+  - UI: Tab doesn't reach the filter row from the grid.
   - Tests: the translation test allows missing keys, no test covers right-to-left layout, two Hyprland "nothing happens" checks use fixed waits, and the grid shortcuts P, U, and 0 are untested in the window.
   - GitHub issue bodies for older issues still say "The maintainer approves and merges", which predates the agent merge workflow in AGENTS.md.
 - **Catalog limitations:** Undo history keeps the last 100 steps per photo (schema v8, issue #16). A virtual copy is a catalog record sharing its original's file (schema v9). Backups contain catalog data and edit recipes. Offline previews rebuild from online originals and may be evicted. A second GUI process cannot take the same catalog lock. Photo Lab does not yet forward file-open requests to the first window.
