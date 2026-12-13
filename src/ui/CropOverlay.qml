@@ -16,13 +16,15 @@ Item {
     readonly property real ratio: locked ? aspectWidth / aspectHeight : 0
     readonly property real handleSize: 14
     readonly property real minimum: 3
-    // Straighten (issue #17): whether a box, as fractions, lies inside the straightened photo; a
-    // gesture stops where the next box wouldn't. Null when anything fits.
+    // Straighten and perspective (issue #17): whether a box, as fractions, lies inside the warped
+    // photo; a gesture stops where the next box wouldn't. Null when anything fits.
     property var fits: null
-    // Level: a drag draws a line instead, and leveled reports its angle in degrees, clockwise from
-    // the horizontal on screen.
-    property bool leveling: false
-    signal leveled(real degrees)
+    // Level and Guided: a drag draws a line instead, and lineDrawn reports its ends in the
+    // overlay's pixels.
+    property bool drawingLines: false
+    signal lineDrawn(point from, point to)
+    // Guided's lines, shown: objects with x1, y1, x2, y2 as fractions.
+    property var guideLines: []
     // A gesture finished and moved the box.
     signal edited()
     property point lineStart
@@ -140,6 +142,15 @@ Item {
             ctx.lineTo(left + w, top + h / 2 + arm / 2)
             ctx.stroke()
 
+            ctx.strokeStyle = "#ff4fc3f7"
+            ctx.lineWidth = 2
+            ctx.beginPath()
+            for (const line of overlay.guideLines) {
+                ctx.moveTo(line.x1 * width, line.y1 * height)
+                ctx.lineTo(line.x2 * width, line.y2 * height)
+            }
+            ctx.stroke()
+
             if (overlay.drawingLine) {
                 ctx.strokeStyle = "#ffffd54f"
                 ctx.lineWidth = 2
@@ -154,16 +165,17 @@ Item {
         onHeightChanged: requestPaint()
     }
     onSelectionChanged: guides.requestPaint()
-    onLevelingChanged: {
+    onDrawingLinesChanged: {
         drawingLine = false
         guides.requestPaint()
     }
+    onGuideLinesChanged: guides.requestPaint()
 
-    // The Level line, over the box and its handles.
+    // A Level or Guided line, over the box and its handles.
     MouseArea {
         anchors.fill: parent
-        enabled: overlay.leveling
-        visible: overlay.leveling
+        enabled: overlay.drawingLines
+        visible: overlay.drawingLines
         cursorShape: Qt.CrossCursor
         function clamped(mouse) {
             return Qt.point(Math.max(0, Math.min(width, mouse.x)), Math.max(0, Math.min(height, mouse.y)))
@@ -187,7 +199,7 @@ Item {
             const dx = overlay.lineEnd.x - overlay.lineStart.x, dy = overlay.lineEnd.y - overlay.lineStart.y
             // Too short to tell a direction.
             if (Math.hypot(dx, dy) >= 10)
-                overlay.leveled(Math.atan2(dy, dx) * 180 / Math.PI)
+                overlay.lineDrawn(overlay.lineStart, overlay.lineEnd)
         }
         onCanceled: {
             overlay.drawingLine = false
@@ -200,7 +212,7 @@ Item {
     MouseArea {
         id: drag
         anchors.fill: parent
-        enabled: !overlay.leveling
+        enabled: !overlay.drawingLines
         hoverEnabled: true
         // "new", "move", or "resize" with the edges taken.
         property string mode: ""

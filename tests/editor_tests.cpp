@@ -6235,7 +6235,7 @@ private slots:
         QVERIFY(f.start({Qt::cyan}));
         const QImage stored = f.edit.cropPreview();
         const int revision = f.edit.cropRevision();
-        f.edit.previewGeometry(80, true, false);
+        f.edit.previewGeometry({80, true, false});
         QVERIFY(f.edit.cropRevision() > revision);
         QVERIFY(f.edit.cropPreview() != stored);
         QCOMPARE(f.edit.cropPreview().size(), stored.size());
@@ -6244,7 +6244,7 @@ private slots:
         f.edit.clearPreviewGeometry();
         QCOMPARE(f.edit.cropPreview(), stored);
         // Out of range is clamped.
-        f.edit.previewGeometry(10000, false, false);
+        f.edit.previewGeometry({10000, false, false});
         f.edit.clearPreviewGeometry();
 
         // The box shrinks inside the straightened photo; one that fits is kept.
@@ -6274,6 +6274,54 @@ private slots:
         QVERIFY(f.photo().edits().crop.isNull());
         f.edit.redo();
         QCOMPARE(f.edit.straighten(), 80);
+        QTRY_VERIFY(!f.session.saving());
+    }
+
+    // Issue #17 slice 3: perspective is tried and applied with the crop like straighten; a quarter
+    // turn turns it; the session maps points through it and solves it from lines given as fractions.
+    void editSessionTiltsThePerspectiveWithTheCrop() {
+        EditFixture f;
+        QVERIFY(f.start({Qt::cyan}));
+        const QImage stored = f.edit.cropPreview();
+        f.edit.previewGeometry({0, false, false, 60, -20});
+        QVERIFY(f.edit.cropPreview() != stored);
+        QCOMPARE(f.edit.perspectiveVertical(), 0);
+        QCOMPARE(f.photo().history.size(), 1);
+        f.edit.clearPreviewGeometry();
+        // Out of range is clamped: the same preview as the limits.
+        f.edit.previewGeometry({0, false, false, 500, -500});
+        const QImage clamped = f.edit.cropPreview();
+        f.edit.previewGeometry({0, false, false, 100, -100});
+        QCOMPARE(f.edit.cropPreview(), clamped);
+        f.edit.clearPreviewGeometry();
+
+        const PhotoWarp warp{0, 60, -20};
+        const QRectF inside = f.edit.constrainCropRect(QRectF(0, 0, 1, 1), warp, {});
+        QVERIFY(inside.width() < 1 && f.edit.cropFits(inside, warp) && !f.edit.cropFits(QRectF(0, 0, 1, 1), warp));
+        // Points as fractions, there and back.
+        const QPointF shown = f.edit.warpPoint(QPointF(0.2, 0.1), warp);
+        QVERIFY(QLineF(shown, QPointF(0.2, 0.1)).length() > 0.01);
+        const auto back = f.edit.unwarpPoint(shown, warp);
+        QVERIFY(back && QLineF(*back, QPointF(0.2, 0.1)).length() < 1e-9);
+        // Two lines leaning in toward the top, as a tall building's sides do, need the top widened.
+        const PhotoWarp solved = f.edit.solveGuides({{QPointF(0.2, 0.9), QPointF(0.3, 0.1), true},
+                                                     {QPointF(0.8, 0.9), QPointF(0.7, 0.1), true}},
+                                                    {0, 0, -20}, {true, true, false});
+        QVERIFY(solved.vertical > 20 && qAbs(solved.straighten) <= 2 && solved.horizontal == -20);
+
+        f.edit.applyCrop(QRectF(0, 0, 1, 1), {}, EditSession::Geometry{30, false, true, 60, -20});
+        QCOMPARE(f.photo().history.size(), 2);
+        QCOMPARE(f.edit.perspectiveVertical(), 60);
+        QCOMPARE(f.edit.perspectiveHorizontal(), -20);
+        QVERIFY(cropInsidePhoto(f.photo().edits().crop, QSize(40, 24), PhotoWarp(30, 60, -20)));
+        QCOMPARE(f.edit.historyChanges().last(), (QStringList{"geometry", "crop"}));
+        f.edit.rotate(false);
+        QCOMPARE(std::pair(f.edit.perspectiveVertical(), f.edit.perspectiveHorizontal()), turnPerspective(60, -20, false));
+        QVERIFY(cropInsidePhoto(f.photo().edits().crop, QSize(24, 40), warpOf(f.photo().edits())));
+        QCOMPARE(f.edit.historyChanges().last(), QStringList{"rotation"});
+        f.edit.undo();
+        f.edit.undo();
+        QVERIFY(!f.photo().edits().hasGeometry());
         QTRY_VERIFY(!f.session.saving());
     }
 

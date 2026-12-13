@@ -9,21 +9,45 @@
 QSize rotatedSize(QSize size, int rotation);
 QImage cropPhoto(const QImage &image, const QRect &crop, QSize fullSize);
 
-// Geometry (issue #17). The canvas is the photo after its quarter turns; straighten and flip keep
-// its size and turn about its center.
+// Geometry (issue #17). The canvas is the photo after its quarter turns; flip, straighten, and
+// perspective, in that order, keep its size and its center.
 // Where a point of the turned photo is shown, for a canvas of that size at any scale.
 QTransform geometryTransform(QSizeF canvas, const Adjustments &edits);
+
+// The part of the geometry that moves the photo's edges: straighten (tenths of a degree), then
+// perspective. A flip maps the canvas onto itself, so the photo's outline doesn't depend on it.
+struct PhotoWarp {
+    PhotoWarp(int straighten = 0, int vertical = 0, int horizontal = 0)
+        : straighten(straighten), vertical(vertical), horizontal(horizontal) {}
+    int straighten;
+    int vertical;
+    int horizontal;
+    bool isIdentity() const { return !straighten && !vertical && !horizontal; }
+    bool operator==(const PhotoWarp &other) const {
+        return straighten == other.straighten && vertical == other.vertical && horizontal == other.horizontal;
+    }
+};
+PhotoWarp warpOf(const Adjustments &edits);
+// A point of the canvas, after any flip, where the warp shows it; and back. Back is nothing for a
+// point no point of the plane is shown at.
+QPointF warpPoint(QPointF point, QSizeF canvas, PhotoWarp warp);
+std::optional<QPointF> unwarpPoint(QPointF shown, QSizeF canvas, PhotoWarp warp);
+// The perspective's tilt as the homogeneous coefficients of x and y in the canvas's centered
+// pixels: a point p is shown at p / (1 + a.x + b.y).
+std::pair<double, double> perspectiveTilt(QSizeF canvas, int vertical, int horizontal);
+// What a quarter turn clockwise (or not) makes of the perspective, as seen on the turned photo.
+std::pair<int, int> turnPerspective(int vertical, int horizontal, bool clockwise);
 // The turned photo flipped and straightened, the same size; what falls outside is transparent, or
 // black in an opaque format, and always outside the crop.
 QImage applyGeometry(const QImage &turned, const Adjustments &edits);
 // The quarter turns, then the geometry: the photo as the crop is measured on it.
 QImage orientPhoto(const QImage &image, const Adjustments &edits);
-// Whether a crop of the canvas lies inside the straightened photo, a small margin in from its edges.
-bool cropInsidePhoto(const QRect &crop, QSize canvas, int straighten);
+// Whether a crop of the canvas lies inside the warped photo, a small margin in from its edges.
+bool cropInsidePhoto(const QRect &crop, QSize canvas, PhotoWarp warp);
 // The crop shrunk about its center (the canvas's, if its own is outside) until it lies inside the
-// straightened photo, then to the aspect if one is locked. An empty crop is the whole canvas; a
-// crop already inside is kept. Without straighten, the crop as it is.
-QRect constrainCrop(const QRect &crop, QSize canvas, int straighten, QSize aspect = {});
+// warped photo, then to the aspect if one is locked. An empty crop is the whole canvas; a crop
+// already inside is kept; when none fits, no crop. Without a warp, the crop as it is.
+QRect constrainCrop(const QRect &crop, QSize canvas, PhotoWarp warp, QSize aspect = {});
 // With highBitDepth the result is 16-bit RGBA64 (issue #12), for a 16-bit export; else 8-bit ARGB32,
 // as the editor's preview and an 8-bit export use. Effects keep the depth they're given.
 QImage developBasePhoto(const QImage &source, const Adjustments &edits, bool highBitDepth = false);
