@@ -106,6 +106,22 @@ QImage OfflineOriginals::developedPreview() const {
     return profilePreviewCurrent() && !m_profilePreview.image.isNull() ? m_profilePreview.image : m_originalPreview;
 }
 
+QImage OfflineOriginals::previewThrough(const QString &profile) const {
+    if (m_library.selected() < 0 || profile.isEmpty() || !takesCameraProfile(m_library.selectedPhoto().path))
+        return m_originalPreview;
+    const ProfilePreview wanted = wantedProfilePreview();
+    return wanted.photo == m_profilePreview.photo && wanted.original == m_profilePreview.original &&
+                   profile == m_profilePreview.profile
+               ? m_profilePreview.image
+               : QImage();
+}
+
+void OfflineOriginals::retryProfilePreview() {
+    if (m_profilePreview.missing || m_profilePreview.failed)
+        m_profilePreview = {};
+    loadProfilePreview();
+}
+
 bool OfflineOriginals::cameraProfileMissing() const {
     return profilePreviewCurrent() && m_profilePreview.missing;
 }

@@ -573,5 +573,7 @@
   "Export failed: this photo's camera profile is missing. Add the profile again, or choose another.": "Eksporten mislykkedes: fotoets kameraprofil mangler. Tilføj profilen igen, eller vælg en anden.",
   "Its camera profile is missing. Add the profile again.": "Kameraprofilen mangler. Tilføj profilen igen.",
   "The camera profile “%1” is missing, so this photo shows in the built-in camera color and can't be exported. Add the profile again, or choose another.": "Kameraprofilen “%1” mangler, så fotoet vises i kameraets indbyggede farver og kan ikke eksporteres. Tilføj profilen igen, eller vælg en anden.",
-  "Photo Lab couldn't develop this photo through the camera profile “%1”, so it shows in the built-in camera color.": "Photo Lab kunne ikke fremkalde fotoet gennem kameraprofilen “%1”, så det vises i kameraets indbyggede farver."
+  "Photo Lab couldn't develop this photo through the camera profile “%1”, so it shows in the built-in camera color.": "Photo Lab kunne ikke fremkalde fotoet gennem kameraprofilen “%1”, så det vises i kameraets indbyggede farver.",
+  "It couldn't be developed through its camera profile.": "Det kunne ikke fremkaldes gennem sin kameraprofil.",
+  "Export failed: Photo Lab couldn't develop this photo through its camera profile. Choose the built-in camera color or another profile.": "Eksporten mislykkedes: Photo Lab kunne ikke fremkalde fotoet gennem dets kameraprofil. Vælg kameraets indbyggede farver eller en anden profil."
 }

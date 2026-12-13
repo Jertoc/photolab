@@ -33,6 +33,12 @@ public:
     // The preview the edit develops from: the selected RAW's through its camera profile once read
     // (issue #144), else originalPreview().
     QImage developedPreview() const;
+    // The open photo's preview for edits naming profile: originalPreview() for none (or a photo that
+    // takes none), the read through it when that is the one read, else null, for the caller to read.
+    QImage previewThrough(const QString &profile) const;
+    // Forgets a missing or failed read, so the next loadProfilePreview tries again: for a profile
+    // added back to the store, or chosen again.
+    void retryProfilePreview();
     // The selected RAW's camera profile isn't in the store, or the photo couldn't be developed
     // through it; the edit shows in the built-in color meanwhile.
     bool cameraProfileMissing() const;

@@ -14,6 +14,7 @@
 #include <QPainter>
 #include <QSaveFile>
 #include <QThread>
+#include <QThreadPool>
 #include <QTransform>
 #include <QTemporaryFile>
 #include <avif/avif.h>
@@ -284,7 +285,10 @@ QImage developThroughProfile(const libraw_processed_image_t &pixels, const float
             }
         }
     };
-    const int threads = std::clamp(QThread::idealThreadCount(), 1, std::max(1, bands));
+    // Shared with the pool's other workers when called from one (the editor reads off the GUI
+    // thread), so several reads at once don't each take every core.
+    const int busy = std::max(1, QThreadPool::globalInstance()->activeThreadCount());
+    const int threads = std::clamp(QThread::idealThreadCount() / busy, 1, std::max(1, bands));
     std::vector<std::thread> workers;
     // A thread that can't be started leaves its bands to the others, this one included.
     try {

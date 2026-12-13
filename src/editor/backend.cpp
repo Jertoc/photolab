@@ -46,6 +46,8 @@ Backend::Backend(QObject *parent, qsizetype thumbnailCacheKiB)
     connect(&m_catalog, &CatalogSession::transferFinished, this, [this] {
         m_metadata.transferFinished();
         m_originals.loadSelectedPreview();
+        // A relink or accepted change refreshed the edit during the transfer, when it couldn't read.
+        m_originals.loadProfilePreview();
         m_thumbnails.loadNext();
     });
     connect(&m_thumbnails, &ThumbnailCache::thumbnailChanged, this, &Backend::thumbnailChanged);
@@ -621,7 +623,11 @@ bool Backend::copySettings() {
 }
 
 bool Backend::setCameraProfile(const QString &id) {
-    return m_edit.setCameraProfile(id);
+    if (!m_edit.setCameraProfile(id))
+        return false;
+    // Choosing it again, once back in the store, reads it again.
+    m_originals.retryProfilePreview();
+    return true;
 }
 
 int Backend::pasteSettings(const QStringList &keys, const QStringList &groups) {
