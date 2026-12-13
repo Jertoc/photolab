@@ -83,6 +83,13 @@ Backend::Backend(QObject *parent, qsizetype thumbnailCacheKiB)
         const bool chosen = result == CameraProfiles::Added::Added && cameraProfileAvailable() &&
                             m_library.selectedPhoto().key() == photo && forThisCamera &&
                             setCameraProfile(profile.id);
+        if (result == CameraProfiles::Added::Added) {
+            // The open photo, if it has it, reads it again, as choosing it would.
+            if (!chosen && m_library.selected() >= 0 &&
+                m_library.selectedPhoto().edits().cameraProfile.id == profile.id)
+                m_originals.retryProfilePreview();
+            redevelopAfterAdding(false);
+        }
         emit cameraProfileAdded(int(result), profile.name, profile.cameraModel, chosen);
     });
     m_cameraProfiles.reload();
@@ -94,6 +101,9 @@ Backend::Backend(QObject *parent, qsizetype thumbnailCacheKiB)
         // Chosen for the photo it was added for, while it's open.
         const bool chosen = result == Looks::Added::Added && lookAvailable() &&
                             m_library.selectedPhoto().key() == photo && setLook(look.id);
+        if (result == Looks::Added::Added)
+            redevelopAfterAdding(!chosen && m_library.selected() >= 0 &&
+                                 m_library.selectedPhoto().edits().look.id == look.id);
         emit lookAdded(int(result), look.name, chosen);
     });
     m_looks.reload();
@@ -684,6 +694,13 @@ void Backend::addCameraProfileFrom(const QUrl &url) {
     const QString photo = m_library.selected() < 0 ? QString() : m_library.selectedPhoto().key();
     if (m_cameraProfiles.add(url))
         m_cameraProfileFor = photo;
+}
+
+void Backend::redevelopAfterAdding(bool openPhoto) {
+    if (openPhoto)
+        m_edit.refresh();
+    m_side.rerender();
+    m_edit.reloadCompare();
 }
 
 bool Backend::lookMissing() const {

@@ -1487,6 +1487,71 @@ private slots:
                  QString("A DNG keeps the camera RAW data, so it can't take --camera-profile. Leave it out."));
         QVERIFY(!QFileInfo::exists(dir.filePath("a.png")) && !QFileInfo::exists(dir.filePath("a.dng")));
     }
+
+    // Issue #144, slice 5: --look applies a .cube look before the other adjustments, by --look-amount.
+    void cliDevelopsThroughALook() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString executable = QDir(QCoreApplication::applicationDirPath()).filePath("photolab");
+        const auto run = [&](const QString &from, const QString &to, const QStringList &extra) {
+            QProcess process;
+            process.start(executable, QStringList{"export", from, to, "--overwrite", "--json"} + extra);
+            process.waitForFinished(30000);
+            return std::pair{process.exitCode(),
+                             QJsonDocument::fromJson(process.readAllStandardOutput() + process.readAllStandardError()).object()};
+        };
+        auto refused = [&](const QString &from, const QString &to, const QStringList &extra) {
+            const auto result = run(from, to, extra);
+            return result.first == 1 ? result.second.value("error").toString() : QString("exit %1").arg(result.first);
+        };
+        QImage photo(8, 8, QImage::Format_RGB32);
+        photo.fill(QColor(200, 100, 20));
+        const QString input = dir.filePath("photo.png");
+        QVERIFY(photo.save(input));
+        // Red and blue change places; and one that sets red to a quarter.
+        QByteArray swap = "LUT_3D_SIZE 2\n", quarter = "LUT_3D_SIZE 2\n";
+        for (int i = 0; i < 8; ++i) {
+            swap += QByteArray::number(i >> 2 & 1) + ' ' + QByteArray::number(i >> 1 & 1) + ' ' + QByteArray::number(i & 1) + '\n';
+            quarter += "0.25 " + QByteArray::number(i >> 1 & 1) + ' ' + QByteArray::number(i >> 2 & 1) + '\n';
+        }
+        QVERIFY(write(dir.filePath("swap.cube"), swap));
+        QVERIFY(write(dir.filePath("quarter.cube"), quarter));
+        QCOMPARE(run(input, dir.filePath("full.png"), {"--look", dir.filePath("swap.cube")}).first, 0);
+        QCOMPARE(QImage(dir.filePath("full.png")).pixel(3, 3), qRgb(20, 100, 200));
+        QCOMPARE(run(input, dir.filePath("half.png"), {"--look", dir.filePath("swap.cube"), "--look-amount", "50"}).first, 0);
+        QCOMPARE(QImage(dir.filePath("half.png")).pixel(3, 3), qRgb(110, 100, 110));
+        // Before the adjustments: exposure brightens the quarter the look leaves (64 to about 90).
+        QCOMPARE(run(input, dir.filePath("bright.png"), {"--look", dir.filePath("quarter.cube"), "--exposure", "1"}).first, 0);
+        const int red = qRed(QImage(dir.filePath("bright.png")).pixel(3, 3));
+        QVERIFY2(red > 80 && red < 110, qPrintable(QString::number(red)));
+        // At 16 bits too.
+        QCOMPARE(run(input, dir.filePath("deep.png"), {"--look", dir.filePath("swap.cube"), "--bit-depth", "16"}).first, 0);
+        const QImage deep(dir.filePath("deep.png"));
+        QCOMPARE(deep.depth(), 64);
+        QCOMPARE(deep.convertToFormat(QImage::Format_RGB32).pixel(3, 3), qRgb(20, 100, 200));
+
+        // Refusals, writing nothing.
+        QVERIFY(write(dir.filePath("text.cube"), "Hello\n"));
+        QCOMPARE(refused(input, dir.filePath("a.png"), {"--look", dir.filePath("text.cube")}),
+                 QString("The look must be a .cube file."));
+        QVERIFY(write(dir.filePath("broken.cube"), "LUT_3D_SIZE 2\n0 0 0\n"));
+        QCOMPARE(refused(input, dir.filePath("a.png"), {"--look", dir.filePath("broken.cube")}),
+                 QString("The look %1 is damaged.").arg(dir.filePath("broken.cube")));
+        QVERIFY(write(dir.filePath("1d.cube"), "LUT_1D_SIZE 2\n0 0 0\n1 1 1\n"));
+        QCOMPARE(refused(input, dir.filePath("a.png"), {"--look", dir.filePath("1d.cube")}),
+                 QString("Photo Lab takes only 3D .cube looks of up to 129 points a side."));
+        QCOMPARE(refused(input, dir.filePath("a.png"), {"--look", dir.filePath("missing.cube")}),
+                 QString("Could not read the look %1.").arg(dir.filePath("missing.cube")));
+        for (const QString amount : {"0", "101", "50.5", "x"})
+            QCOMPARE(refused(input, dir.filePath("a.png"), {"--look", dir.filePath("swap.cube"), "--look-amount", amount}),
+                     QString("The look amount must be a whole percent from 1 to 100."));
+        QCOMPARE(refused(input, dir.filePath("a.png"), {"--look-amount", "50"}), QString("--look-amount needs --look."));
+        SyntheticDng raw;
+        QVERIFY(writeSyntheticDng(dir.filePath("camera.dng"), raw));
+        QCOMPARE(refused(dir.filePath("camera.dng"), dir.filePath("a.dng"), {"--look", dir.filePath("swap.cube")}),
+                 QString("A DNG keeps the camera RAW data, so it can't take --look. Leave it out."));
+        QVERIFY(!QFileInfo::exists(dir.filePath("a.png")) && !QFileInfo::exists(dir.filePath("a.dng")));
+    }
 };
 
 QTEST_MAIN(CliTests)

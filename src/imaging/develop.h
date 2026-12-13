@@ -54,6 +54,11 @@ QRect constrainCrop(const QRect &crop, QSize canvas, PhotoWarp warp, QSize aspec
 // as the editor's preview and an 8-bit export use. Effects keep the depth they're given.
 QImage developBasePhoto(const QImage &source, const Adjustments &edits, bool highBitDepth = false);
 
+// source in the format developing works in, through look by amount (1 to 100) when there is one:
+// where developBasePhoto starts. A caller holding the table already (an export that checked it, the
+// command line's --look) develops this with the recipe's look cleared, so it is read once.
+QImage developInput(const QImage &source, bool highBitDepth, const CubeLut *look = nullptr, int amount = 100);
+
 // How a recipe's look (issue #144, slice 4) becomes the table to apply: installed by the look store,
 // which imaging doesn't know. Null, or a resolver returning null (no look, or a missing one),
 // develops without one. Called from any thread.

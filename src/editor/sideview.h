@@ -48,6 +48,9 @@ public:
     // that's gone falls back to unedited; a pinned photo that's gone is unpinned. Before waits for the
     // open photo's decoded preview.
     void update();
+    // Renders the side view again even when what it shows is unchanged, for a profile or look added
+    // back to its store.
+    void rerender();
     // A new catalog: nothing pinned, no pane. Emits changed only if anything was shown or pinned.
     void reset();
 

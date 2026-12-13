@@ -5,6 +5,7 @@
 #include "editor/exportpresets.h"
 #include "editor/metadatacontroller.h"
 #include "editor/sidecarimport.h"
+#include "imaging/cubelut.h"
 #include "imaging/autotone.h"
 #include "imaging/curves.h"
 #include "imaging/develop.h"
@@ -50,7 +51,7 @@ QString exportUsage() {
             << "[--quality 1-100]" << "[--sharpen off|low|standard|high]" << "[--watermark TEXT]"
             << "[--watermark-position bottom-right|bottom-left|top-right|top-left|center]"
             << "[--watermark-size 1-20]" << "[--watermark-opacity 10-100]"
-            << "[--profile srgb|display-p3|adobe-rgb]" << "[--camera-profile FILE]" << "[--bit-depth 8|16]" << "[--long-edge PIXELS]" << "[--include-metadata]"
+            << "[--profile srgb|display-p3|adobe-rgb]" << "[--camera-profile FILE]" << "[--look FILE]" << "[--look-amount 1-100]" << "[--bit-depth 8|16]" << "[--long-edge PIXELS]" << "[--include-metadata]"
             << "[--include-location]"
             << "[--overwrite]" << "[--json]";
 
@@ -141,6 +142,8 @@ outside sRGB in INPUT or a camera RAW are kept; use one when a printer or
 client asks for it.
 --camera-profile develops a camera RAW INPUT through FILE, a DNG camera profile
 (.dcp) or an ICC profile for the camera, instead of the built-in camera color.
+--look applies FILE, a .cube 3D look, before the other adjustments, by
+--look-amount percent (1 to 100, default 100).
 OUTPUT may be an existing folder: the file is then named by --name-template
 (or the preset's; default {name}-edited) from {name}, {date}, {time}, {title},
 and {counter}, as --format (default jpg). A taken name gets the next counter,
@@ -339,6 +342,9 @@ int runCommand(QStringList args) {
     std::optional<QString> presetName;
     // A camera profile to develop a RAW through (issue #144).
     std::optional<ProfileRead> cameraProfile;
+    // A look to develop through, and how much of it (issue #144, slice 5).
+    std::optional<CubeLut> look;
+    std::optional<int> lookAmount;
     // What export embeds: the flags, plus a preset's choices.
     bool embedMetadata = includeMetadata, embedLocation = includeLocation;
     if (exporting) {
@@ -476,6 +482,30 @@ int runCommand(QStringList args) {
                 }
                 continue;
             }
+            if (option == "--look") {
+                QFile file(argument);
+                if (!file.open(QIODevice::ReadOnly))
+                    return fail("Could not read the look " + argument + ".", json);
+                CubeRead read = readCube(file.read(maximumCubeBytes + 1));
+                switch (read.status) {
+                case CubeStatus::Read: break;
+                case CubeStatus::Unreadable: return fail("Could not read the look " + argument + ".", json);
+                case CubeStatus::NotCube: return fail("The look must be a .cube file.", json);
+                case CubeStatus::Malformed: return fail("The look " + argument + " is damaged.", json);
+                case CubeStatus::Unsupported:
+                    return fail("Photo Lab takes only 3D .cube looks of up to 129 points a side.", json);
+                }
+                look = std::move(read.lut);
+                continue;
+            }
+            if (option == "--look-amount") {
+                bool ok = false;
+                const int value = argument.toInt(&ok);
+                if (!ok || value < Adjustments::LookChoice::MinAmount || value > Adjustments::LookChoice::MaxAmount)
+                    return fail("The look amount must be a whole percent from 1 to 100.", json);
+                lookAmount = value;
+                continue;
+            }
             if (option == "--sharpen") {
                 static const QStringList levels{"off", "low", "standard", "high"};
                 if (!levels.contains(argument))
@@ -567,6 +597,8 @@ int runCommand(QStringList args) {
         exportOptions.nameTemplate = nameTemplate.value_or(exportOptions.nameTemplate);
         exportOptions.sharpening = sharpening.value_or(exportOptions.sharpening);
         exportOptions.colorProfile = profile.value_or(exportOptions.colorProfile);
+        if (lookAmount && !look)
+            return fail("--look-amount needs --look.", json);
         // Presets don't hold it: only the flag asks for 16 bits.
         exportOptions.highBitDepth = highBitDepth;
         exportOptions.watermark.text = watermarkText.value_or(exportOptions.watermark.text);
@@ -575,7 +607,7 @@ int runCommand(QStringList args) {
         exportOptions.watermark.opacity = watermarkOpacity.value_or(exportOptions.watermark.opacity);
         // A DNG keeps the RAW data: nothing that renders pixels applies to it.
         if (!folderOutput && isDngExport(output)) {
-            if (!dngKeepsOptions(exportOptions) || cameraProfile) {
+            if (!dngKeepsOptions(exportOptions) || cameraProfile || look) {
                 QStringList set;
                 if (exportOptions.longEdge)
                     set << "--long-edge";
@@ -587,11 +619,15 @@ int runCommand(QStringList args) {
                     set << "--profile";
                 if (cameraProfile)
                     set << "--camera-profile";
+                if (look)
+                    set << "--look";
                 const QString named = set.size() > 1 ? set.mid(0, set.size() - 1).join(", ") + " or " + set.last()
                                                      : set.first();
                 return fail(QString("A DNG keeps the camera RAW data, so it can't take %1. Leave %2 out%3.")
                                 .arg(named, set.size() > 1 ? "them" : "it",
-                                     presetName && set != QStringList{"--camera-profile"}
+                                     presetName && std::any_of(set.cbegin(), set.cend(), [](const QString &flag) {
+                                         return flag != "--camera-profile" && flag != "--look";
+                                     })
                                          ? ", or use a preset without them"
                                          : ""),
                             json);
@@ -600,12 +636,19 @@ int runCommand(QStringList args) {
     }
     const bool dngOutput = exporting && !folderOutput && isDngExport(output);
     // Read in the export's profile (issue #12), so a wider one keeps the original's colors.
-    const QImage source = readPhoto(input, true, highBitDepth,
+    QImage source = readPhoto(input, true, highBitDepth,
                                     exporting && !dngOutput ? ExportProfile(exportOptions.colorProfile)
                                                             : ExportProfile::SRgb,
                                     cameraProfile ? &*cameraProfile : nullptr);
     if (source.isNull())
         return fail("Could not open the input photo.", json);
+    // A look is applied where the develop would apply it, before every adjustment, so auto tone
+    // judges the photo through it too.
+    if (look && exporting && !dngOutput) {
+        source = developInput(source, highBitDepth, &*look, lookAmount.value_or(Adjustments::LookChoice::MaxAmount));
+        if (source.isNull())
+            return fail("Could not open the input photo.", json);
+    }
     const QRect bounds(QPoint(), rotatedSize(source.size(), edits.rotation));
     if (!edits.crop.isEmpty() && !bounds.contains(edits.crop))
         return fail("Crop exceeds the photo bounds.", json);

@@ -2591,15 +2591,41 @@ private slots:
         QTRY_VERIFY(backend.lookMissing());
         QTRY_VERIFY(redOverBlue(backend.preview()) > 100);
         QVERIFY(!backend.setLook(id));
+        // Compare and the side pane's Reference, showing photos with it, render without it.
+        const QString keyB = backend.photoKey();
         backend.select(0);
         QTRY_VERIFY(backend.sourceReady() && !backend.busy());
+        const QString keyA = backend.photoKey();
+        backend.setCompareKeys({keyA, keyB});
+        QTRY_VERIFY(!backend.compareLoading() && backend.comparePreviewAvailable(1));
+        QVERIFY(redOverBlue(backend.comparePreview(1)) > 100);
+        QVERIFY(backend.setReference(keyB));
+        QVERIFY(backend.setSideView(2));
+        QTRY_VERIFY(backend.sideReady());
+        QVERIFY(redOverBlue(backend.sidePreview()) > 100);
         backend.addLookFrom(QUrl::fromLocalFile(dir.filePath("swap.cube")));
         QTRY_COMPARE(added.size(), 1);
         QCOMPARE(added.first().at(0).toInt(), int(Looks::Added::Added));
         QVERIFY(added.first().at(2).toBool());
         QVERIFY(!backend.lookMissing());
         QTRY_VERIFY(redOverBlue(backend.preview()) < -100);
+        // Added back, they render with it again.
+        QTRY_VERIFY(!backend.compareLoading() && redOverBlue(backend.comparePreview(1)) < -100);
+        QTRY_VERIFY(backend.sideReady() && redOverBlue(backend.sidePreview()) < -100);
+        backend.setCompareKeys({});
+        QVERIFY(backend.setSideView(0));
         QCOMPARE(exportTo("out/back.png"), 4);
+        // A batch export develops each photo through its own look, by its amount.
+        QVERIFY(backend.setLookAmount(50));
+        backend.finishAdjustment();
+        QVERIFY(QDir().mkpath(dir.filePath("batch")));
+        finished.clear();
+        backend.chooseBatchExportFolder(false, false, 95, 0, "{name}", 0, {}, 0, "png", false);
+        backend.exportToFolder(QUrl::fromLocalFile(dir.filePath("batch")));
+        QTRY_VERIFY(!backend.busy() && !finished.isEmpty());
+        QCOMPARE(finished.last().at(0).toInt(), 2);
+        QCOMPARE(QImage(dir.filePath("batch/a.png")).pixel(3, 3), qRgb(110, 100, 110));
+        QCOMPARE(QImage(dir.filePath("batch/b.png")).pixel(3, 3), qRgb(30, 100, 200));
     }
 
     void developsAndExportsThroughTheCameraProfile() {
