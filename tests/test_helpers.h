@@ -137,6 +137,12 @@ struct DngRead {
 DngRead readDng(const QString &path);
 int lines(const QString &path);
 QQuickItem *item(QQuickItem *from, const QString &name);
+// An item's bounds in its window.
+QRectF sceneRect(const QQuickItem *item);
+// Whether crop mode has been laid out: the photo beside the crop tools, which took the adjustments'
+// place (issue #173). Until the next polish after they show they can sit over the photo and take a
+// press meant for it; a frame always comes first for a person.
+bool cropLaidOut(QQuickItem *root);
 // The key (photoKey) of the first library photo of this file, or empty.
 QString photoKey(const PhotoListModel *model, const QString &path);
 // Model entries for photos without a catalog, whose keys are their paths.
