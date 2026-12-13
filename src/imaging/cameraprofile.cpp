@@ -481,8 +481,13 @@ double illuminantWeight(const CameraProfile &profile, double temperature) {
 Matrix3 bradfordAdaptation(const Vec3 &fromWhite, const Vec3 &toWhite) {
     static const Matrix3 bradford{0.8951, 0.2664, -0.1614, -0.7502, 1.7135, 0.0367, 0.0389, -0.0685, 1.0296};
     static const Matrix3 inverse = *inverted(bradford);
-    const Vec3 from = multiply(bradford, fromWhite);
-    const Vec3 to = multiply(bradford, toWhite);
+    // Both whites at Y = 1, as the DNG SDK's MapWhiteMatrix takes them (from chromaticities), so the
+    // clamp below doesn't depend on their scale.
+    auto unit = [](const Vec3 &white) {
+        return white[1] > 0 ? Vec3{white[0] / white[1], 1, white[2] / white[1]} : white;
+    };
+    const Vec3 from = multiply(bradford, unit(fromWhite));
+    const Vec3 to = multiply(bradford, unit(toWhite));
     // As the DNG SDK's MapWhiteMatrix: negative cone responses count as 0, and each ratio is kept
     // within 0.1 to 10, so an extreme white can't give a wild matrix.
     Vec3 scale{};

@@ -112,7 +112,9 @@ Vec3 applyHueSatMap(const HueSatMap &map, const Vec3 &rgb);
 // overshoots; x itself when there is no curve or x is NaN.
 double applyProfileToneCurve(const QList<QPointF> &curve, double x);
 
-// The Bradford adaptation from one white to another, both given as XYZ.
+// The Bradford adaptation from one white to another, both given as XYZ and taken at Y = 1 (their
+// chromaticities), so it maps fromWhite at Y = 1 to toWhite at Y = 1. As the DNG SDK's
+// MapWhiteMatrix, negative cone responses count as 0 and each cone's ratio is kept within 0.1 to 10.
 Matrix3 bradfordAdaptation(const Vec3 &fromWhite, const Vec3 &toWhite);
 // D50 white as XYZ with Y = 1, as the ICC profile connection space uses it.
 inline constexpr Vec3 d50White{0.9642, 1.0, 0.8249};
