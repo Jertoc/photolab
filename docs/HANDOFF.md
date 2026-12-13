@@ -6,9 +6,9 @@ Read this when joining the project, resuming work, or switching agents. [AGENTS.
 
 | Item | Verified state |
 | --- | --- |
-| Snapshot | GitHub `main` was verified at `98f357c` on December 12, 2026, after [PR #174](https://github.com/Jertoc/photolab/pull/174) merged (issue #17's Guided follow-up). Issue #17 closed with [PR #172](https://github.com/Jertoc/photolab/pull/172) (perspective). Issues #4 through #17, #129, and #130 are closed, among others. `98f357c` is deployed locally (catalog schema 9), at the maintainer's request. |
+| Snapshot | GitHub `main` was verified at `b6bf900` on December 13, 2026, after [PR #176](https://github.com/Jertoc/photolab/pull/176) merged, closing [issue #173](https://github.com/Jertoc/photolab/issues/173) (crop tools beside the photo). Issue #17 closed with [PR #172](https://github.com/Jertoc/photolab/pull/172). Issues #4 through #17, #129, #130, and #173 are closed, among others. `b6bf900` is deployed locally (catalog schema 9), at the maintainer's request. |
 | Merge gate | `bin/finish-pr` requires a head that contains the reviewed `main` and counts only the Test workflow's Build and test job ([PR #66](https://github.com/Jertoc/photolab/pull/66)). Because the gate needs the reviewed `main`, the practice is that after each merge every other open PR merges the new `main`, passes CI again, and gets a quick re-review before its own merge. |
-| Next issue | Choose with the maintainer. Open candidates include [issue #173](https://github.com/Jertoc/photolab/issues/173) (crop tools crowd the photo in small windows, from #17) and camera and creative profiles ([issue #144](https://github.com/Jertoc/photolab/issues/144)). |
+| Next issue | Choose with the maintainer. Open candidates include [issue #177](https://github.com/Jertoc/photolab/issues/177) (the toolbar runs past the window below about 720 px, outside crop mode) and camera and creative profiles ([issue #144](https://github.com/Jertoc/photolab/issues/144)). |
 | Local environment | Exiv2 0.28 (`exiv2` on Arch) is a build dependency since #9; a machine without it fails at CMake. Since #10 slice 5, TIFF export needs qt6-imageformats at run time, and configuring the build needs libtiff, which the imaging library links since #131 to write DNG exports (the tests also decode TIFF with it). |
 | Local work not on GitHub | `chore/delivery-tools` at `403d402` in the `photolab-delivery` worktree adds `bin/deploy-local`, `bin/pr-status`, `bin/test-ui`, and catalog and test changes. It is unpushed and its owner is unrecorded; the maintainer asked to leave it untouched. `docs/architecture-audit` at `3766400` holds an earlier audit; review it as a separate docs change if bringing it forward. |
 | Stale install incident | The installed app was a 403d402 build (schema v4) while the live catalog was already v6, so it failed with "Unsupported catalog version 6". [Issue #99](https://github.com/Jertoc/photolab/issues/99) ports the delivery tools to main, embeds the commit in `photolab --version`, and makes `bin/deploy-local` refuse an older, diverged, or off-main build unless `--allow-older` is passed. |
@@ -385,6 +385,34 @@ Follow-ups from review (the shared preview bound, the shared catalog enqueue, `P
   - a steep wide-angle tower can be out of the tilt's range;
   - the narrow layout is [issue #173](https://github.com/Jertoc/photolab/issues/173).
 - **Still to check by hand:** perspective and Guided on the desktop with a real cursor, in English and Arabic.
+- **Corrections to the above** (from the [PR #175](https://github.com/Jertoc/photolab/pull/175) review):
+  - Review 1 of #174 found that hand wobble gave tilts up to the ±100 limit and straighten up to 15.7°.
+  - Every reviewed head of #172 and #174 passed `bin/test` 9/9, and CI passed on each merged head.
+  - The architecture doc's mention of the rule tried in #174 is history: the merged rule is #172's lines-apart rule.
+  - The Arabic too-close message's dual form is wrong only when four lines are drawn.
+  - The flip assertion also has redundant pairs.
+
+## Issue #173 crop tools beside the photo
+
+- [Plan](https://github.com/Jertoc/photolab/issues/173#issuecomment-7663611986): while cropping, the crop tools take the Adjustments panel's place (both it and the filmstrip were disabled then).
+- [PR #176](https://github.com/Jertoc/photolab/pull/176) merged at `b6bf900` (base `0a94e38`), closing #173.
+  - **Photo height:** a 3:2 photo in crop mode is 361 px tall at 900 × 700 (it was about 150), 535 px at 1160 × 760, and 254 px at 680 × 540.
+  - **Column:** the tools sit in a column on the trailing side, 225 or 272 px wide, with the hint at the top, Cancel and Apply at the foot, and the tools scrolling between. Tab and Shift+Tab bring a tool into sight, with a slider's caption.
+  - **Toolbar:** while cropping it shows only Shortcuts, and its title gives way when the actions need the room.
+- **Reviews:**
+  - **Review 1** (`13069e0`): CI failed in Danish, and the column was clipped below about 870 px. Fixed by the toolbar changes.
+  - **Review 2** (`3eeb3b4`): Tab didn't reveal Custom's fields, because the focus is in the field's text.
+  - **Review 3** (`bb3eecc`): side by side, Custom's fields hid their numbers. Each now has a row.
+  - **Review 4** (`45aa929`): the Danish Guide label ran under the scrollbar. Buttons now wrap, and Guide has a row, since a right-to-left Flow didn't move it.
+  - **Review 5** found `cf31f97` Ready: a probe across 13 sizes, three languages and two fonts found no problems.
+- **CI font:** CI renders with DejaVu Sans, which is wider than the local font. A scratch `FONTCONFIG_FILE` pointing at DejaVu reproduced CI locally without installing anything.
+- **Follow-ups:**
+  - [issue #177](https://github.com/Jertoc/photolab/issues/177): the toolbar overflows outside crop mode below about 720 px wide (815 px in Danish with DejaVu);
+  - Arabic flip buttons lose their trailing border pixel at the column's clip edge;
+  - Guide changes height as it cycles in Danish;
+  - the test's text check is width-only;
+  - the Arabic ComboBox text is flush with its border, and Danish SpinBoxes group digits the English way (both older than this PR).
+- **Still to check by hand:** the crop column on the desktop, with a real mouse, wheel and HiDPI.
 
 ## Unfinished work and known issues
 
