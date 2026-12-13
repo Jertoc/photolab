@@ -1,5 +1,9 @@
 #include "backend.h"
 
+#include <QtConcurrentRun>
+
+#include <QFutureWatcher>
+
 #include "imaging/editfields.h"
 #include <QDate>
 #include <QDir>
@@ -65,14 +69,16 @@ Backend::Backend(QObject *parent, qsizetype thumbnailCacheKiB)
     connect(&m_originals, &OfflineOriginals::sourceUpdated, this, [this] { m_edit.refresh(); });
     // A RAW's camera profile, once chosen, pasted, or undone, is read for the preview after each refresh.
     connect(&m_edit, &EditSession::changed, &m_originals, &OfflineOriginals::loadProfilePreview);
+    connect(&m_edit, &EditSession::changed, this, &Backend::readOpenCamera);
     connect(&m_cameraProfiles, &CameraProfiles::listChanged, this, &Backend::cameraProfilesChanged);
     connect(&m_cameraProfiles, &CameraProfiles::addingChanged, this, &Backend::cameraProfilesChanged);
     connect(&m_cameraProfiles, &CameraProfiles::added, this,
             [this](CameraProfiles::Added result, const StoredCameraProfile &profile) {
         const QString photo = std::exchange(m_cameraProfileFor, {});
         // Chosen for the photo it was added for, while it's open, when it's for that camera.
-        const bool forThisCamera = profile.kind == ProfileKind::Icc || profile.cameraModel.isEmpty() ||
-                                   sameCameraModel(profile.cameraModel, photoCamera());
+        const bool forThisCamera =
+            profile.kind == ProfileKind::Icc || profile.cameraModel.isEmpty() || m_library.selected() < 0 ||
+            sameCameraModel(profile.cameraModel, cachedCameraModel(m_library.selectedPhoto().path));
         const bool chosen = result == CameraProfiles::Added::Added && cameraProfileAvailable() &&
                             m_library.selectedPhoto().key() == photo && forThisCamera &&
                             setCameraProfile(profile.id);
@@ -642,7 +648,8 @@ bool Backend::cameraProfileAvailable() const {
 }
 
 QString Backend::photoCamera() const {
-    return m_library.selected() < 0 ? QString() : cachedCameraModel(m_library.selectedPhoto().path);
+    // Only once a worker has read it: the picker shows every profile until then.
+    return m_library.selected() < 0 ? QString() : knownCameraModel(m_library.selectedPhoto().path).value_or(QString());
 }
 
 QVariantList Backend::cameraProfiles() const {
@@ -664,6 +671,24 @@ void Backend::addCameraProfileFrom(const QUrl &url) {
     const QString photo = m_library.selected() < 0 ? QString() : m_library.selectedPhoto().key();
     if (m_cameraProfiles.add(url))
         m_cameraProfileFor = photo;
+}
+
+void Backend::readOpenCamera() {
+    if (m_library.selected() < 0 || !m_readingCamera.isEmpty())
+        return;
+    const QString path = m_library.selectedPhoto().path;
+    if (knownCameraModel(path))
+        return;
+    m_readingCamera = path;
+    auto *watcher = new QFutureWatcher<QString>(this);
+    connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher] {
+        watcher->deleteLater();
+        m_readingCamera.clear();
+        emit changed();
+        // Another photo may have opened meanwhile.
+        readOpenCamera();
+    });
+    watcher->setFuture(QtConcurrent::run([path] { return cachedCameraModel(path); }));
 }
 
 bool Backend::sameCamera(const QString &a, const QString &b) const {

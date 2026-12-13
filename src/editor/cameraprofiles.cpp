@@ -51,6 +51,17 @@ bool CameraProfiles::add(const QUrl &url) {
                               : result.status == ProfileStatus::Malformed   ? Added::Damaged
                               : result.status == ProfileStatus::Unsupported ? Added::Unsupported
                                                                             : Added::NotProfile;
+        // Listed at once, so the picker can show it as soon as it's chosen; the reload confirms it.
+        if (outcome == Added::Added && std::none_of(m_profiles.cbegin(), m_profiles.cend(), [&](const auto &p) {
+                return p.id == result.profile.id;
+            })) {
+            const auto at = std::find_if(m_profiles.begin(), m_profiles.end(), [&](const StoredCameraProfile &p) {
+                const int order = QString::localeAwareCompare(result.profile.name, p.name);
+                return order != 0 ? order < 0 : result.profile.id < p.id;
+            });
+            m_profiles.insert(at, result.profile);
+            emit listChanged();
+        }
         emit added(outcome, result.profile);
         if (result.status == ProfileStatus::Read)
             reload();
