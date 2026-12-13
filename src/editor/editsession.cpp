@@ -590,7 +590,11 @@ EditSession::NeutralPick EditSession::sampleWhiteBalance(double x, double y) {
         return NeutralPick::Unavailable;
     auto &photo = m_library.selectedPhoto();
     auto edits = photo.edits();
-    const auto average = averageAround(shown, x, y);
+    // White balance follows the look, so it is judged on the original through it.
+    QImage looked = shown;
+    if (const auto look = chosenLook(edits.look); look.lut)
+        applyLook(looked, *look.lut, look.amount);
+    const auto average = averageAround(looked, x, y);
     const auto balance = average ? neutralWhiteBalance((*average)[0], (*average)[1], (*average)[2]) : std::nullopt;
     if (!balance)
         return NeutralPick::TooDark;
@@ -724,17 +728,16 @@ bool EditSession::setCameraProfile(const QString &id) {
     return true;
 }
 
-bool EditSession::setLook(const QString &id) {
+bool EditSession::setLook(const QString &id, const QString &name) {
     if (m_catalog.transfer() || !m_originals.sourceReady() || m_library.selected() < 0)
         return false;
     auto edits = m_library.selectedPhoto().edits();
     Adjustments::LookChoice choice;
     if (!id.isEmpty()) {
-        // Only a look in the store, named as the store names it, so the recipe always saves.
-        const auto stored = storedLook(id);
-        if (!stored)
+        // Only a look in the store, with a name the recipe keeps, so it always saves.
+        choice = {id, name.left(maximumLookName), edits.look.isEmpty() ? 100 : edits.look.amount};
+        if (!isLookId(id) || lookFileMissing(choice))
             return false;
-        choice = {stored->id, stored->name, edits.look.isEmpty() ? 100 : edits.look.amount};
     }
     finishAdjustment();
     // Choosing it again develops it again, as when it was added back to the store.

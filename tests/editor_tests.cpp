@@ -2510,8 +2510,9 @@ private slots:
         for (int i = 0; i < 8; ++i)
             quarter += "0.25 " + QByteArray::number(i >> 1 & 1) + ' ' + QByteArray::number(i >> 2 & 1) + '\n';
         QVERIFY(write(dir.filePath("quarter.cube"), quarter));
-        const QString quarterId = importLook(dir.filePath("quarter.cube")).look.id;
-        QVERIFY(backend.setLook(quarterId));
+        // Added as the picker adds it, which lists it and chooses it.
+        backend.addLookFrom(QUrl::fromLocalFile(dir.filePath("quarter.cube")));
+        QTRY_VERIFY(!backend.lookId().isEmpty() && backend.lookId() != id);
         backend.adjust(Adjustments::Exposure, 100);
         backend.finishAdjustment();
         QCOMPARE(exportTo("out/brightened.png"), 4);
@@ -2536,6 +2537,19 @@ private slots:
         backend.undo();
         QCOMPARE(backend.lookAmount(), 100);
         QTRY_VERIFY(redOverBlue(backend.preview()) < -100);
+        // White balance follows the look, so its picker judges the photo through it: the swapped
+        // blue is warmed, where the orange original would be cooled.
+        const auto temperature = [&] { return backend.values().at(Adjustments::Temperature).toInt(); };
+        QVERIFY(backend.sampleWhiteBalance(0.5, 0.5) == 0);
+        const int throughLook = temperature();
+        backend.undo();
+        QVERIFY(backend.setLook(""));
+        QVERIFY(backend.sampleWhiteBalance(0.5, 0.5) == 0);
+        const int without = temperature();
+        QVERIFY2(throughLook * without < 0, qPrintable(QString("%1 %2").arg(throughLook).arg(without)));
+        backend.undo();
+        backend.undo();
+        QCOMPARE(backend.lookId(), id);
         // Paste copies it to another photo, with the group's own box only.
         QVERIFY(backend.copySettings());
         backend.select(1);
@@ -2570,6 +2584,15 @@ private slots:
         QCOMPARE(finished.last().at(2).toInt(), 2);
         // Added again, it comes back without choosing it again.
         QSignalSpy added(&backend, &Backend::lookAdded);
+        // A stored file changed in place isn't the look: once developed, it shows as missing too.
+        QVERIFY(write(QDir(lookStorePath()).filePath(id), cube + "# changed\n"));
+        backend.select(1);
+        QTRY_VERIFY(backend.sourceReady() && !backend.busy());
+        QTRY_VERIFY(backend.lookMissing());
+        QTRY_VERIFY(redOverBlue(backend.preview()) > 100);
+        QVERIFY(!backend.setLook(id));
+        backend.select(0);
+        QTRY_VERIFY(backend.sourceReady() && !backend.busy());
         backend.addLookFrom(QUrl::fromLocalFile(dir.filePath("swap.cube")));
         QTRY_COMPARE(added.size(), 1);
         QCOMPARE(added.first().at(0).toInt(), int(Looks::Added::Added));
