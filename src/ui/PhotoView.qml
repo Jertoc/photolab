@@ -691,6 +691,7 @@ Rectangle {
                         }
                         ActionButton {
                             objectName: "cropSwap"
+                            wrapMode: Text.Wrap
                             Layout.fillWidth: true
                             text: qsTr("Swap orientation")
                             enabled: cropOverlay.locked && cropOverlay.aspectWidth !== cropOverlay.aspectHeight
@@ -698,6 +699,7 @@ Rectangle {
                         }
                         ActionButton {
                             objectName: "cropClear"
+                            wrapMode: Text.Wrap
                             Layout.fillWidth: true
                             text: qsTr("Clear crop")
                             onClicked: view.clearCrop()
@@ -710,6 +712,8 @@ Rectangle {
                             ActionButton {
                                 id: levelTool
                                 objectName: "levelTool"
+                                width: Math.min(implicitWidth, parent.width)
+                                wrapMode: Text.Wrap
                                 text: qsTr("Level")
                                 checkable: true
                                 Accessible.description: qsTr("Draw along a line that should be level or upright.")
@@ -718,6 +722,8 @@ Rectangle {
                             ActionButton {
                                 id: guidedTool
                                 objectName: "guidedTool"
+                                width: Math.min(implicitWidth, parent.width)
+                                wrapMode: Text.Wrap
                                 text: qsTr("Guided")
                                 checkable: true
                                 Accessible.description: qsTr("Draw along two lines that should be upright, and two that should be level if you like.")
@@ -730,20 +736,28 @@ Rectangle {
                             }
                             ActionButton {
                                 objectName: "flipHorizontal"
+                                width: Math.min(implicitWidth, parent.width)
+                                wrapMode: Text.Wrap
                                 text: qsTr("Flip horizontal")
                                 onClicked: view.flip(true)
                             }
                             ActionButton {
                                 objectName: "flipVertical"
+                                width: Math.min(implicitWidth, parent.width)
+                                wrapMode: Text.Wrap
                                 text: qsTr("Flip vertical")
                                 onClicked: view.flip(false)
                             }
-                            ActionButton {
-                                objectName: "cropGuide"
-                                text: [qsTr("Guide: thirds"), qsTr("Guide: grid"), qsTr("Guide: diagonals"),
-                                       qsTr("Guide: golden ratio")][cropOverlay.guide]
-                                onClicked: view.cycleCropGuide()
-                            }
+                        }
+                        // A row of its own: a Flow right to left keeps a button where it was when its
+                        // label, cycled, grows.
+                        ActionButton {
+                            objectName: "cropGuide"
+                            Layout.fillWidth: true
+                            wrapMode: Text.Wrap
+                            text: [qsTr("Guide: thirds"), qsTr("Guide: grid"), qsTr("Guide: diagonals"),
+                                   qsTr("Guide: golden ratio")][cropOverlay.guide]
+                            onClicked: view.cycleCropGuide()
                         }
                     }
                 }
@@ -753,9 +767,17 @@ Rectangle {
                     objectName: "cropActions"
                     Layout.fillWidth: true
                     spacing: 6
-                    ActionButton { objectName: "cropCancel"; text: qsTr("Cancel"); onClicked: view.cancelCrop() }
+                    ActionButton {
+                        objectName: "cropCancel"
+                        width: Math.min(implicitWidth, parent.width)
+                        wrapMode: Text.Wrap
+                        text: qsTr("Cancel")
+                        onClicked: view.cancelCrop()
+                    }
                     ActionButton {
                         objectName: "cropApply"
+                        width: Math.min(implicitWidth, parent.width)
+                        wrapMode: Text.Wrap
                         text: qsTr("Apply crop")
                         highlighted: true
                         enabled: cropOverlay.selection.width > 0 && cropOverlay.selection.height > 0
