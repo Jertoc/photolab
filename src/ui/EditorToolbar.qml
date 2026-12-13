@@ -18,16 +18,34 @@ RowLayout {
     signal showShortcuts()
 
     spacing: 12
-    // The title gives way when the actions need its room, as long words do in a narrow window
-    // (issue #173), so the content below stays within the window.
+    // The room the toolbar is given: once its row is too wide, the toolbar itself would be as wide.
+    readonly property real room: parent ? parent.width : width
+    // The actions' row with all of them on the bar, whether or not they are collapsed now.
+    readonly property real fullWidth: {
+        const shown = [libraryToggle, importButton, folderButton, shortcutsButton, exportButton]
+        if (backend.catalogEnabled)
+            shown.push(catalogButton)
+        if (toolbar.showLibrary)
+            shown.push(exportShownButton)
+        let width = (shown.length - 1) * toolbar.spacing
+        for (const button of shown)
+            width += button.implicitWidth
+        return width
+    }
+    // Where the whole row doesn't fit, the less-used actions go in More (issue #177), so the
+    // content below stays within the window.
+    // The spacer before the actions adds a spacing even when the title is hidden.
+    readonly property bool collapsed: !toolbar.cropping && toolbar.room < toolbar.fullWidth + toolbar.spacing
+
+    // The title gives way first, whenever the whole row needs its room.
     Label {
         id: title
         objectName: "appTitle"
         text: "Photo Lab"
         font.pixelSize: 25
         font.weight: Font.DemiBold
-        // Measured against the room it is given: once too wide, the toolbar itself would be as wide.
-        visible: (toolbar.parent ? toolbar.parent.width : toolbar.width) >= implicitWidth + 2 * toolbar.spacing + actions.implicitWidth
+        visible: toolbar.room >= implicitWidth + 2 * toolbar.spacing
+                 + (toolbar.cropping ? actions.implicitWidth : toolbar.fullWidth)
     }
     Item { Layout.fillWidth: true }
     RowLayout {
@@ -36,23 +54,34 @@ RowLayout {
         // While cropping only Shortcuts can act: the rest step aside, so the toolbar fits the
         // narrowest window and the crop tools beside the photo stay within it (issue #173).
         ActionButton {
+            id: libraryToggle
             objectName: "libraryToggle"
             visible: !toolbar.cropping
             text: toolbar.showLibrary ? qsTr("Detail") : qsTr("Library")
             enabled: toolbar.canSwitchView
             onClicked: toolbar.toggleLibrary()
         }
-        ActionButton { text: qsTr("Import"); visible: !toolbar.cropping; enabled: toolbar.canImport; onClicked: toolbar.importPhotos() }
         ActionButton {
-            text: qsTr("Import folder")
+            id: importButton
+            objectName: "importButton"
+            text: qsTr("Import")
             visible: !toolbar.cropping
+            enabled: toolbar.canImport
+            onClicked: toolbar.importPhotos()
+        }
+        ActionButton {
+            id: folderButton
+            objectName: "importFolderButton"
+            text: qsTr("Import folder")
+            visible: !toolbar.cropping && !toolbar.collapsed
             enabled: toolbar.canImport
             onClicked: backend.chooseImportFolder()
         }
         ActionButton {
             id: catalogButton
+            objectName: "catalogButton"
             text: qsTr("Catalog")
-            visible: backend.catalogEnabled && !toolbar.cropping
+            visible: backend.catalogEnabled && !toolbar.cropping && !toolbar.collapsed
             enabled: !backend.busy && !toolbar.cropping
             onClicked: catalogMenu.open()
             Menu {
@@ -70,8 +99,55 @@ RowLayout {
                 }
             }
         }
-        ActionButton { text: qsTr("Shortcuts"); onClicked: toolbar.showShortcuts() }
         ActionButton {
+            id: shortcutsButton
+            objectName: "shortcutsButton"
+            text: qsTr("Shortcuts")
+            visible: !toolbar.collapsed
+            onClicked: toolbar.showShortcuts()
+        }
+        ActionButton {
+            id: moreButton
+            objectName: "moreActions"
+            text: qsTr("More")
+            visible: toolbar.collapsed
+            onClicked: moreMenu.open()
+            Menu {
+                id: moreMenu
+                objectName: "moreMenu"
+                y: moreButton.height
+                MenuItem {
+                    objectName: "moreImportFolder"
+                    text: qsTr("Import folder")
+                    enabled: toolbar.canImport
+                    onTriggered: backend.chooseImportFolder()
+                }
+                // Hidden items take no room in the menu.
+                MenuItem {
+                    objectName: "moreBackUpCatalog"
+                    text: qsTr("Back up catalog…")
+                    visible: backend.catalogEnabled
+                    height: visible ? implicitHeight : 0
+                    enabled: !backend.busy && backend.canBackupCatalog
+                    onTriggered: backend.chooseCatalogBackupDestination()
+                }
+                MenuItem {
+                    objectName: "moreRestoreCatalog"
+                    text: qsTr("Restore catalog…")
+                    visible: backend.catalogEnabled
+                    height: visible ? implicitHeight : 0
+                    enabled: !backend.busy && backend.canRestoreCatalog
+                    onTriggered: backend.chooseCatalogBackupSource()
+                }
+                MenuItem {
+                    objectName: "moreShortcuts"
+                    text: qsTr("Shortcuts")
+                    onTriggered: toolbar.showShortcuts()
+                }
+            }
+        }
+        ActionButton {
+            id: exportShownButton
             objectName: "exportShownPhotos"
             text: qsTr("Export shown")
             visible: toolbar.showLibrary
@@ -79,6 +155,8 @@ RowLayout {
             onClicked: toolbar.exportShown()
         }
         ActionButton {
+            id: exportButton
+            objectName: "exportButton"
             text: qsTr("Export")
             visible: !toolbar.cropping
             highlighted: true

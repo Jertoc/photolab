@@ -3072,6 +3072,124 @@ private slots:
         QTRY_VERIFY(!backend.catalogSaving());
     }
 
+    // Issue #177: where the toolbar's whole row doesn't fit, its less-used actions go in More, so
+    // the toolbar and the content below stay within the window, down to the smallest window.
+    void toolbarFitsSmallWindows() {
+        QTemporaryDir dir;
+        QVERIFY(write(dir.filePath("language"), "en\n"));
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        Backend backend;
+        CatalogTestPicker picker;
+        backend.setPicker(&picker);
+        QQmlApplicationEngine engine;
+        engine.addImageProvider("photos", new PhotoProvider(backend));
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        // As the app does, so the toolbar shows the language chosen.
+        connect(&translator, &Translator::changed, &engine, &QQmlEngine::retranslate);
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        window->resize(900, 700);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        QImage photo(600, 400, QImage::Format_RGB32);
+        photo.fill(Qt::gray);
+        const auto path = dir.filePath("photo.png");
+        QVERIFY(photo.save(path));
+        backend.openCatalog(dir.filePath("catalog.sqlite3"), {QUrl::fromLocalFile(path)});
+        QTRY_VERIFY(backend.sourceReady() && !backend.catalogSaving());
+
+        auto *root = window->contentItem();
+        auto *main = engine.rootObjects().first();
+        auto *more = item(root, "moreActions");
+        auto *help = main->findChild<QObject *>("help");
+        QVERIFY(more && help);
+        const QStringList buttons{"libraryToggle", "importButton", "importFolderButton", "catalogButton",
+                                  "shortcutsButton", "moreActions", "exportShownPhotos", "exportButton"};
+        const auto check = [&](QSize windowSize, const QString &language, bool library) {
+            const QString where = QString("%1x%2 %3%4").arg(windowSize.width()).arg(windowSize.height())
+                                      .arg(language, library ? " library" : "");
+            window->resize(windowSize);
+            QTRY_COMPARE(window->size(), windowSize);
+            if (main->property("showLibrary").toBool() != library)
+                QVERIFY(QMetaObject::invokeMethod(main, "toggleLibrary"));
+            QTRY_COMPARE(main->property("showLibrary").toBool(), library);
+            // Every action on the bar and the content below lie within the window's side margins
+            // (14 px in a short window, 20 otherwise), once laid out for its size: the first that
+            // doesn't, if any.
+            const qreal margin = windowSize.height() < 660 ? 14 : 20;
+            const QRectF inside(QPointF(margin - 0.5, 0), QSizeF(windowSize.width() - 2 * margin + 1, windowSize.height()));
+            const auto pastTheWindow = [&]() -> QString {
+                for (const auto &name : buttons + (library ? QStringList{"library"}
+                                                           : QStringList{"photoView", "adjustmentPanel"})) {
+                    auto *part = item(root, name);
+                    if (!part)
+                        return name + " (missing)";
+                    if (part->isVisible() && !inside.contains(sceneRect(part)))
+                        return name;
+                }
+                return {};
+            };
+            QTRY_VERIFY2(pastTheWindow().isEmpty(), qPrintable(where + ": " + pastTheWindow() + " runs past the window"));
+            // The whole row fits a large window; the smallest needs More, except in Arabic, whose words
+            // are short. Settled before it is read.
+            if (windowSize.width() >= 1400)
+                QTRY_VERIFY2(!more->isVisible(), qPrintable(where));
+            if (windowSize.width() <= 720 && language != "ar")
+                QTRY_VERIFY2(more->isVisible(), qPrintable(where));
+            // More stands in for exactly the actions it holds.
+            const bool collapsed = more->isVisible();
+            QCOMPARE(item(root, "importFolderButton")->isVisible(), !collapsed);
+            QCOMPARE(item(root, "shortcutsButton")->isVisible(), !collapsed);
+            QVERIFY(item(root, "libraryToggle")->isVisible() && item(root, "importButton")->isVisible()
+                    && item(root, "exportButton")->isVisible());
+            QCOMPARE(item(root, "exportShownPhotos")->isVisible(), library);
+            if (!collapsed)
+                return;
+            // Its menu offers them, and Shortcuts from it shows the help.
+            QVERIFY(QMetaObject::invokeMethod(more, "clicked"));
+            auto *menu = more->findChild<QObject *>("moreMenu");
+            QVERIFY(menu);
+            QTRY_VERIFY(menu->property("opened").toBool());
+            for (const char *name : {"moreImportFolder", "moreBackUpCatalog", "moreRestoreCatalog", "moreShortcuts"}) {
+                auto *entry = menu->findChild<QQuickItem *>(name);
+                QVERIFY2(entry && entry->isVisible() && entry->height() > 0, qPrintable(where + ": " + name));
+            }
+            QCOMPARE(menu->findChild<QQuickItem *>("moreShortcuts")->property("text").toString(),
+                     item(root, "shortcutsButton")->property("text").toString());
+            QVERIFY(QMetaObject::invokeMethod(menu->findChild<QObject *>("moreShortcuts"), "triggered"));
+            QTRY_VERIFY(help->property("opened").toBool());
+            QTest::keyClick(window, Qt::Key_Escape);
+            QTRY_VERIFY(!help->property("opened").toBool());
+            QTRY_VERIFY(!menu->property("opened").toBool());
+        };
+
+        for (const char *language : {"en", "da", "ar"}) {
+            if (translator.language() != language) {
+                QVERIFY(write(dir.filePath("language"), QByteArray(language) + "\n"));
+                QTRY_COMPARE(translator.language(), QString(language));
+            }
+            for (const QSize size : {QSize(680, 540), QSize(720, 700), QSize(800, 600), QSize(900, 700), QSize(1400, 900)})
+                for (const bool library : {false, true}) {
+                    check(size, language, library);
+                    if (QTest::currentTestFailed())
+                        return;
+                }
+        }
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+    }
+
     // Issue #173: in crop mode the tools take the adjustments' place, beside the photo, so a short
     // window keeps the photo tall; every tool is in sight or scrolls into it, mouse or keyboard, down
     // to the smallest window.
