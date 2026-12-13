@@ -556,7 +556,11 @@ Rectangle {
 
                     // Keeps the control the keyboard reached in sight, with its caption: a click needs
                     // no scrolling, since what was clicked is already in sight.
-                    function reveal(item) {
+                    function reveal(focused) {
+                        // The control the focus is in: a field's text takes it inside a SpinBox.
+                        let item = focused
+                        while (item && item !== cropTools && item.focusReason === undefined)
+                            item = item.parent
                         if (!item || !view.cropping || !view.isInside(cropTools, item)
                             || (item.focusReason !== Qt.TabFocusReason && item.focusReason !== Qt.BacktabFocusReason))
                             return
