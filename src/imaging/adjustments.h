@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QRect>
+#include <QString>
 #include <QtGlobal>
 #include <array>
 #include <cstddef>
@@ -97,6 +98,17 @@ struct Adjustments {
     // The crop's locked aspect (issue #17), width to height after rotation, in lowest terms; empty
     // for a free crop. Kept with the crop so the tool reopens with it, and turned with the photo.
     QSize cropAspect;
+    // The camera profile a RAW is developed through (issue #144), from the profile store: its id,
+    // "<sha256>.dcp" or "<sha256>.icc" from the file's contents, and its name, kept so a profile
+    // that has gone missing can still be named. An empty id develops through LibRaw's own matrix.
+    struct CameraProfileChoice {
+        QString id;
+        QString name;
+        bool isEmpty() const { return id.isEmpty(); }
+        // The name follows from the id.
+        bool operator==(const CameraProfileChoice &other) const { return id == other.id; }
+    };
+    CameraProfileChoice cameraProfile;
     static constexpr int MaxAspectTerm = 100000;
     static bool validAspect(QSize aspect) {
         return aspect.isEmpty() ? aspect == QSize() || aspect == QSize(0, 0)
@@ -134,7 +146,8 @@ struct Adjustments {
                straighten == other.straighten && flipHorizontal == other.flipHorizontal &&
                flipVertical == other.flipVertical && perspectiveVertical == other.perspectiveVertical &&
                perspectiveHorizontal == other.perspectiveHorizontal &&
-               crop == other.crop && (cropAspect.isEmpty() ? other.cropAspect.isEmpty() : cropAspect == other.cropAspect);
+               crop == other.crop && (cropAspect.isEmpty() ? other.cropAspect.isEmpty() : cropAspect == other.cropAspect) &&
+               cameraProfile == other.cameraProfile;
     }
 };
 

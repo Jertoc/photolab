@@ -1,0 +1,133 @@
+#include "profilestore.h"
+
+#include <QCryptographicHash>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QRegularExpression>
+#include <QSaveFile>
+#include <QStandardPaths>
+#include <algorithm>
+
+namespace {
+
+// The file's bytes, read with the profile size limit; nothing when it can't be read or is larger.
+std::optional<QByteArray> readLimited(const QString &path) {
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+        return std::nullopt;
+    QByteArray bytes = file.read(maximumProfileBytes + 1);
+    if (bytes.size() > maximumProfileBytes)
+        return std::nullopt;
+    return bytes;
+}
+
+QString idFor(const QByteArray &bytes, ProfileKind kind) {
+    return QString::fromLatin1(QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex())
+           + (kind == ProfileKind::Dcp ? ".dcp" : ".icc");
+}
+
+// The name a profile without one of its own was added under, kept beside it as "<id>.name".
+QString namePath(const QString &store, const QString &id) {
+    return QDir(store).filePath(id + ".name");
+}
+
+QString addedName(const QString &store, const QString &id) {
+    QFile file(namePath(store, id));
+    if (!file.open(QIODevice::ReadOnly))
+        return {};
+    return QString::fromUtf8(file.read(4 * maximumCameraProfileName)).simplified().left(maximumCameraProfileName);
+}
+
+StoredCameraProfile describe(const ProfileRead &read, const QString &id, const QString &fallbackName) {
+    StoredCameraProfile stored;
+    stored.id = id;
+    stored.kind = read.kind;
+    if (read.kind == ProfileKind::Dcp) {
+        stored.name = read.camera.name;
+        stored.cameraModel = read.camera.cameraModel;
+    } else {
+        stored.name = read.icc.description();
+    }
+    stored.name = stored.name.simplified();
+    if (stored.name.isEmpty())
+        stored.name = fallbackName.simplified();
+    if (stored.name.isEmpty())
+        stored.name = id.left(12);
+    stored.name.truncate(maximumCameraProfileName);
+    return stored;
+}
+
+}  // namespace
+
+bool isCameraProfileId(const QString &id) {
+    static const QRegularExpression pattern("\\A[0-9a-f]{64}\\.(dcp|icc)\\z");
+    return pattern.match(id).hasMatch();
+}
+
+QString cameraProfileStorePath() {
+    return QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + "/photolab/profiles";
+}
+
+CameraProfileImport importCameraProfile(const QString &source, const QString &store) {
+    CameraProfileImport result;
+    const auto bytes = readLimited(source);
+    if (!bytes)
+        return result;
+    const ProfileRead read = readProfile(*bytes);
+    result.status = read.status;
+    if (read.status != ProfileStatus::Read)
+        return result;
+    const QString id = idFor(*bytes, read.kind);
+    // A profile without a name of its own keeps the one it was first added under.
+    const QString earlier = addedName(store, id);
+    result.profile = describe(read, id, earlier.isEmpty() ? QFileInfo(source).completeBaseName() : earlier);
+    const bool named = !describe(read, id, {}).name.startsWith(id.left(12)) || !earlier.isEmpty();
+    if (!QDir().mkpath(store)) {
+        result.failedToWrite = true;
+        return result;
+    }
+    if (!named) {
+        QSaveFile name(namePath(store, id));
+        if (!name.open(QIODevice::WriteOnly) || name.write(result.profile.name.toUtf8()) < 0 || !name.commit())
+            result.failedToWrite = true;
+    }
+    const QString path = QDir(store).filePath(id);
+    // Already stored, unchanged: nothing to write.
+    if (const auto stored = readLimited(path); stored && *stored == *bytes)
+        return result;
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly) || file.write(*bytes) != bytes->size() || !file.commit())
+        result.failedToWrite = true;
+    return result;
+}
+
+QList<StoredCameraProfile> storedCameraProfiles(const QString &store) {
+    QList<StoredCameraProfile> profiles;
+    const auto names = QDir(store).entryList(QDir::Files, QDir::Name);
+    for (const QString &id : names) {
+        if (!isCameraProfileId(id))
+            continue;
+        const ProfileRead read = loadCameraProfile(id, store);
+        if (read.status == ProfileStatus::Read)
+            profiles << describe(read, id, addedName(store, id));
+    }
+    std::stable_sort(profiles.begin(), profiles.end(), [](const StoredCameraProfile &a, const StoredCameraProfile &b) {
+        const int order = QString::localeAwareCompare(a.name, b.name);
+        return order != 0 ? order < 0 : a.id < b.id;
+    });
+    return profiles;
+}
+
+ProfileRead loadCameraProfile(const QString &id, const QString &store) {
+    if (!isCameraProfileId(id))
+        return {};
+    const auto bytes = readLimited(QDir(store).filePath(id));
+    if (!bytes)
+        return {};
+    ProfileRead read = readProfile(*bytes);
+    // A file changed since it was stored is not the profile the photo chose.
+    if (read.status == ProfileStatus::Read && idFor(*bytes, read.kind) != id)
+        return {};
+    return read;
+}

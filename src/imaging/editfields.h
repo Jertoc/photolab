@@ -8,8 +8,9 @@
 #include <QStringList>
 
 // Fields of a recipe that copy and paste and presets choose between (issue #15). A field is a
-// recipe key: each adjustment table key, then "curves", "sampledColors", "rotation", "crop", and
-// "cropAspect", which the Crop group copies with the crop.
+// recipe key: each adjustment table key, then "curves", "sampledColors", "rotation", the geometry
+// keys, "crop", and "cropAspect", which the Crop group copies with the crop, and "cameraProfile"
+// (issue #144).
 namespace editfields {
 
 // Every field, in table order and then the four above.
@@ -20,6 +21,9 @@ struct Group {
     const char *key;    // Stable, for remembering choices: "tone", "curves", ...
     const char *label;  // English, translated in the UI.
     QStringList fields;
+    // Whether an edit preset can hold the group. A camera profile can't (issue #144): it belongs to
+    // one camera, and an older Photo Lab refuses a presets file naming a group it doesn't know.
+    bool inPresets = true;
 };
 const QList<Group> &groups();
 // The fields of these group keys; unknown keys are ignored.

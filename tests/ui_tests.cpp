@@ -2469,6 +2469,8 @@ private slots:
             auto *effects = item(window->contentItem(), "presetGroup_effects");
             QVERIFY(name && save && presetStatus && effects);
             QTRY_VERIFY(name->isVisible());
+            // A preset can't hold a camera profile (issue #144).
+            QVERIFY(!item(window->contentItem(), "presetGroup_cameraProfile"));
             QVERIFY(!save->isEnabled());
             name->setProperty("text", "Bright");
             // Leave out effects: the preset brightens without grain.
@@ -2564,11 +2566,13 @@ private slots:
             auto *tone = item(window->contentItem(), "pasteGroup_tone");
             auto *effects = item(window->contentItem(), "pasteGroup_effects");
             auto *crop = item(window->contentItem(), "pasteGroup_crop");
-            QVERIFY(confirm && tone && effects && crop);
+            auto *cameraProfile = item(window->contentItem(), "pasteGroup_cameraProfile");
+            QVERIFY(confirm && tone && effects && crop && cameraProfile);
             QTRY_VERIFY(confirm->isVisible());
-            // Everything but rotation and crop starts chosen; leave out effects.
+            // Everything but rotation, crop, and the camera profile starts chosen; leave out effects.
             QVERIFY(tone->property("checked").toBool() && effects->property("checked").toBool());
             QVERIFY(!crop->property("checked").toBool());
+            QVERIFY(!cameraProfile->property("checked").toBool());
             QVERIFY(QMetaObject::invokeMethod(effects, "toggle"));
             QVERIFY(QMetaObject::invokeMethod(effects, "toggled"));
             QTRY_VERIFY(!effects->property("checked").toBool());
