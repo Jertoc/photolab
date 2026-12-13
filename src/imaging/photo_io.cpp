@@ -21,6 +21,9 @@
 #include <jxl/thread_parallel_runner.h>
 #include <libraw/libraw.h>
 #include <algorithm>
+#include <atomic>
+#include <thread>
+#include <vector>
 #include <cmath>
 #include <cstring>
 #include <functional>
@@ -200,7 +203,8 @@ QColorSpace workingColorSpace(ExportProfile profile) {
 
 namespace {
 // LibRaw's linear, white-balanced camera RGB (16 bits, three samples a pixel) through a camera
-// profile into target, at 16 bits when deep and 8 otherwise.
+// profile into target, at 16 bits when deep and 8 otherwise. Bands of rows are worked in parallel,
+// each through a float image that Qt converts to the target in one pass.
 QImage developThroughProfile(const libraw_processed_image_t &pixels, const float *whiteBalance,
                              const ProfileRead &profile, const QColorSpace &target, bool deep) {
     std::optional<ProfileTransform> dcp;
@@ -218,24 +222,52 @@ QImage developThroughProfile(const libraw_processed_image_t &pixels, const float
     }
     if (!source.isValid())
         return {};
-    const QColorTransform toTarget = source.transformationToColorSpace(target);
     QImage image(pixels.width, pixels.height, QImage::Format_RGBX64);
     if (image.isNull())
         return {};
     image.setColorSpace(target);
     const auto *samples = reinterpret_cast<const quint16 *>(pixels.data);
-    auto level = [](float v) { return quint16(std::lround(std::clamp(v, 0.0f, 1.0f) * 65535.0f)); };
-    for (int y = 0; y < image.height(); ++y) {
-        auto *row = reinterpret_cast<QRgba64 *>(image.scanLine(y));
-        const quint16 *in = samples + qsizetype(y) * image.width() * 3;
-        for (int x = 0; x < image.width(); ++x, in += 3) {
-            Vec3 rgb{in[0] / 65535.0, in[1] / 65535.0, in[2] / 65535.0};
-            if (dcp)
-                rgb = (*dcp)(rgb);
-            const QRgbaFloat32 out = toTarget.map(QRgbaFloat32{float(rgb[0]), float(rgb[1]), float(rgb[2]), 1.0f});
-            row[x] = qRgba64(level(out.r), level(out.g), level(out.b), 65535);
+    constexpr int bandRows = 32;
+    const int bands = (image.height() + bandRows - 1) / bandRows;
+    std::atomic<int> next{0};
+    std::atomic<bool> failed{false};
+    auto work = [&] {
+        for (int band = next++; band < bands && !failed; band = next++) {
+            const int top = band * bandRows, rows = std::min(bandRows, image.height() - top);
+            QImage linear(image.width(), rows, QImage::Format_RGBX32FPx4);
+            if (linear.isNull()) {
+                failed = true;
+                return;
+            }
+            linear.setColorSpace(source);
+            for (int y = 0; y < rows; ++y) {
+                auto *out = reinterpret_cast<QRgbaFloat32 *>(linear.scanLine(y));
+                const quint16 *in = samples + qsizetype(top + y) * image.width() * 3;
+                for (int x = 0; x < image.width(); ++x, in += 3) {
+                    Vec3 rgb{in[0] / 65535.0, in[1] / 65535.0, in[2] / 65535.0};
+                    if (dcp)
+                        rgb = (*dcp)(rgb);
+                    out[x] = QRgbaFloat32{float(rgb[0]), float(rgb[1]), float(rgb[2]), 1.0f};
+                }
+            }
+            const QImage converted = linear.convertedToColorSpace(target, QImage::Format_RGBX64);
+            if (converted.isNull()) {
+                failed = true;
+                return;
+            }
+            for (int y = 0; y < rows; ++y)
+                std::memcpy(image.scanLine(top + y), converted.constScanLine(y), size_t(image.width()) * 8);
         }
-    }
+    };
+    const int threads = std::clamp(QThread::idealThreadCount(), 1, std::max(1, bands));
+    std::vector<std::thread> workers;
+    for (int i = 1; i < threads; ++i)
+        workers.emplace_back(work);
+    work();
+    for (auto &worker : workers)
+        worker.join();
+    if (failed)
+        return {};
     if (!deep)
         image.convertTo(QImage::Format_RGB888);
     return image;
