@@ -162,13 +162,14 @@ std::optional<QPointF> EditSession::unwarpPoint(QPointF shown, PhotoWarp warp) c
     return QPointF(point->x() / size.width(), point->y() / size.height());
 }
 
-PhotoWarp EditSession::solveGuides(const QList<GuideLine> &lines, PhotoWarp start, WarpAxes axes) const {
+PhotoWarp EditSession::solveGuides(const QList<GuideLine> &lines, PhotoWarp start, WarpAxes axes,
+                                   WarpAxes *solved) const {
     const QSizeF size = uncroppedSize();
     QList<GuideLine> pixels;
     for (const auto &line : lines)
         pixels << GuideLine{QPointF(line.from.x() * size.width(), line.from.y() * size.height()),
                             QPointF(line.to.x() * size.width(), line.to.y() * size.height()), line.upright};
-    return ::solveGuides(pixels, size, clampedWarp(start), axes);
+    return ::solveGuides(pixels, size, clampedWarp(start), axes, solved);
 }
 
 QSize EditSession::cropAspect() const {

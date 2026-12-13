@@ -65,8 +65,10 @@ public:
     // for a point no point of the photo's plane is shown at).
     QPointF warpPoint(QPointF point, PhotoWarp warp) const;
     std::optional<QPointF> unwarpPoint(QPointF shown, PhotoWarp warp) const;
-    // The warp from start that makes the lines, as fractions before the warp, upright or level.
-    PhotoWarp solveGuides(const QList<GuideLine> &lines, PhotoWarp start, WarpAxes axes) const;
+    // The warp from start that makes the lines, as fractions before the warp, upright or level;
+    // solved, when given, is set to the axes it could solve.
+    PhotoWarp solveGuides(const QList<GuideLine> &lines, PhotoWarp start, WarpAxes axes,
+                          WarpAxes *solved = nullptr) const;
     QVariantList histogram() const { return m_histogram; }
     int revision() const { return m_revision; }
     // The control a drag is moving, or -1.
@@ -234,7 +236,7 @@ private:
     bool m_compareWorkerActive = false;
     QImage m_preview;
     QImage m_fullPreview;
-    // Developed and turned a quarter at a time, before straighten and flip: the crop tool tries
+    // Developed and turned a quarter at a time, before the geometry: the crop tool tries
     // geometry on it without developing again.
     QImage m_basePreview;
     std::optional<Geometry> m_pendingGeometry;

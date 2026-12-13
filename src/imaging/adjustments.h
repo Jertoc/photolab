@@ -71,9 +71,10 @@ struct Adjustments {
     static constexpr int MaxSampledColors = 4;
     std::vector<SampledColor> sampledColors;
     int rotation = 0;
-    // Straighten and flip (issue #17), after the quarter turns, about the photo's center, in that
-    // order: flipped across the shown photo's axes, then turned by straighten tenths of a degree,
-    // clockwise when positive. The canvas keeps its size; the crop always lies inside the turned photo.
+    // Geometry (issue #17), after the quarter turns, about the photo's center, in this order: flipped
+    // across the shown photo's axes, turned by straighten tenths of a degree (clockwise when
+    // positive), then tilted by the perspective below. The canvas keeps its size; the crop always lies
+    // inside the warped photo.
     static constexpr int MaxStraighten = 450;
     int straighten = 0;
     bool flipHorizontal = false;
