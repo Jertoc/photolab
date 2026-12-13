@@ -445,16 +445,16 @@ Plan: [issuecomment-7673696910](https://github.com/Jertoc/photolab/issues/144#is
 Each passed `bin/test`, a fresh review recorded on the PR with both SHAs, and CI on the exact head before `bin/finish-pr`. Reviews that found blockers were fixed and re-reviewed: #182 (fluorescent temperatures, NaN indexing in the hue/sat table and tone curve, test gaps; then the Bradford clamp on whites not scaled to Y = 1), #185 (relink reload and side-pane Before), #188 (unbounded memory reading a crafted `.cube`), and #189 (the white balance picker ignoring the look).
 
 **Slice 5, still to do** (non-blocking findings carried from the reviews and PR notes):
-- Docs: user-facing notes; backup and restore of the two stores (catalog backups don't include them); deleting profiles and looks.
+- Docs: user-facing notes; backup and restore of the two stores (catalog backups don't include them); deleting profiles and looks; architecture.md should say a look's first develop still reads it on the GUI thread.
 - A CLI `--look FILE`, like `--camera-profile`.
 - Speed: a single or half-size decode for profiled RAWs; the camera cache (4096 entries, now filled by thumbnails), the profile cache, and the look cache clear whole when full (the look cache's failed reads go with them); a look's first develop reads the file on the GUI thread; the white balance picker runs the look over the whole preview for a 5×5 patch; adding a look rebuilds the picker twice.
-- Cameras: the preview and thumbnail workers open each RAW a second time to read its camera; a RAW still being written is read again on each change; the profile `added` handler reads the camera on the GUI thread.
+- Cameras: the preview and thumbnail workers open each RAW a second time to read its camera; a RAW still being written is read again on each change; the profile `added` handler reads the camera on the GUI thread, and its status message uses the camera as peeked; pasting the camera profile group onto RAWs whose thumbnails were never shown still runs LibRaw on the GUI thread.
 - Stale views: the side pane and Compare keep their render after a look is added back; re-adding a look while another photo is open leaves that photo's notice until its next change; the side pane re-reads a Before whose profile the edit no longer uses.
 - Export reads a look twice (the missing check, then the develop), so a file deleted in between exports without it.
-- Small items: a "(missing)" flicker when a startup reload lands after an add; the paste message for a built-in color copied from a non-RAW; a silent `.name` write failure; `TITLE "abc` keeps its quote.
+- Small items: a "(missing)" flicker when a startup reload lands after an add; the paste message for a built-in color copied from a non-RAW; a silent `.name` write failure; `TITLE "abc` keeps its quote; a profile name cut at 200 can split a surrogate pair; an empty `writableLocation` gives a store path at the root; `m_cameraProfileFor` can go stale for a non-local URL (harmless).
 - Compatibility constraint: `cameraProfile` and `look` must have exactly their fields (`size() == 2` and `3`), so a future field would make this build reject the whole catalog; a new field needs a reader that tolerates extras first.
-- Test gaps listed in the review comments on #186 to #189.
-- Unverified: real camera RAWs (LibRaw against Adobe camera names, cost of the extra open), real vendor `.cube` files, a manual GUI run of both pickers.
+- Test gaps listed in the review comments on #182 to #189 (for example status 25 and the batch ProfileFailed reason, the thread-start and non-matrix ICC fallbacks).
+- Unverified: real camera RAWs (LibRaw against Adobe camera names, cost of the extra open); four-color cameras, where `output_color` 0 may give a null image (left from #183's review); real vendor `.cube` files; more than 8 looks in a session; GUI-thread time with a 129-point look; an older build opening a catalog with a look (assessed from the code: it ignores the key and drops it on its next save); a manual GUI run of both pickers.
 
 ## Unfinished work and known issues
 
