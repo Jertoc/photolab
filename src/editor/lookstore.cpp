@@ -1,5 +1,7 @@
 #include "lookstore.h"
 
+#include "boundedcache.h"
+
 #include "imaging/develop.h"
 
 #include <QCryptographicHash>
@@ -147,16 +149,35 @@ struct CachedLook {
     std::shared_ptr<const CubeLut> lut;
 };
 QMutex lookMutex;
-QHash<QString, CachedLook> lookCache;
+// A 65-point table holds about 3 MiB; a handful covers a session.
+BoundedCache<CachedLook> lookCache(8);
 
 std::optional<std::shared_ptr<const CubeLut>> cachedLook(const QString &path, const QFileInfo &info) {
     QMutexLocker lock(&lookMutex);
-    const auto found = lookCache.constFind(path);
-    if (found != lookCache.cend() && found->size == info.size() && found->modified == info.lastModified())
+    const auto *found = lookCache.find(path);
+    if (found && found->size == info.size() && found->modified == info.lastModified())
         return found->lut;
     return std::nullopt;
 }
 }  // namespace
+
+namespace {
+thread_local bool deferLookReads = false;
+}
+
+DeferLookReads::DeferLookReads() : m_previous(std::exchange(deferLookReads, true)) {}
+
+DeferLookReads::~DeferLookReads() {
+    deferLookReads = m_previous;
+}
+
+bool lookReady(const Adjustments::LookChoice &choice, const QString &store) {
+    if (choice.isEmpty() || !isLookId(choice.id))
+        return true;
+    const QString path = QDir(store).filePath(choice.id);
+    const QFileInfo info(path);
+    return !info.isFile() || cachedLook(path, info).has_value();
+}
 
 bool lookFileMissing(const Adjustments::LookChoice &choice, const QString &store) {
     if (choice.isEmpty())
@@ -190,14 +211,13 @@ ChosenLook chosenLook(const Adjustments::LookChoice &choice, const QString &stor
         return {nullptr, amount, true};
     if (const auto cached = cachedLook(path, info))
         return {*cached, amount, !*cached};
+    if (deferLookReads)
+        return {nullptr, amount, false};
     CubeRead read = loadLook(choice.id, store);
     std::shared_ptr<const CubeLut> lut;
     if (read.status == CubeStatus::Read)
         lut = std::make_shared<const CubeLut>(std::move(read.lut));
     QMutexLocker lock(&lookMutex);
-    // A 65-point table holds about 3 MiB; a handful covers a session.
-    if (lookCache.size() >= 8)
-        lookCache.clear();
     lookCache.insert(path, {info.size(), info.lastModified(), lut});
     return {lut, amount, !lut};
 }

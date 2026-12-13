@@ -51,6 +51,10 @@ public:
     // Renders the side view again even when what it shows is unchanged, for a profile or look added
     // back to its store.
     void rerender();
+    // Whether the photo shown develops through the profile or look with this store id.
+    bool uses(const QString &id) const {
+        return m_request && (m_request->source.edits.cameraProfile.id == id || m_request->source.edits.look.id == id);
+    }
     // A new catalog: nothing pinned, no pane. Emits changed only if anything was shown or pinned.
     void reset();
 

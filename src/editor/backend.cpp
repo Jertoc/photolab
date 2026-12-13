@@ -88,7 +88,7 @@ Backend::Backend(QObject *parent, qsizetype thumbnailCacheKiB)
             if (!chosen && m_library.selected() >= 0 &&
                 m_library.selectedPhoto().edits().cameraProfile.id == profile.id)
                 m_originals.retryProfilePreview();
-            redevelopAfterAdding(false);
+            redevelopAfterAdding(profile.id, false);
         }
         emit cameraProfileAdded(int(result), profile.name, profile.cameraModel, chosen);
     });
@@ -102,7 +102,7 @@ Backend::Backend(QObject *parent, qsizetype thumbnailCacheKiB)
         const bool chosen = result == Looks::Added::Added && lookAvailable() &&
                             m_library.selectedPhoto().key() == photo && setLook(look.id);
         if (result == Looks::Added::Added)
-            redevelopAfterAdding(!chosen && m_library.selected() >= 0 &&
+            redevelopAfterAdding(look.id, !chosen && m_library.selected() >= 0 &&
                                  m_library.selectedPhoto().edits().look.id == look.id);
         emit lookAdded(int(result), look.name, chosen);
     });
@@ -696,11 +696,14 @@ void Backend::addCameraProfileFrom(const QUrl &url) {
         m_cameraProfileFor = photo;
 }
 
-void Backend::redevelopAfterAdding(bool openPhoto) {
+void Backend::redevelopAfterAdding(const QString &id, bool openPhoto) {
     if (openPhoto)
         m_edit.refresh();
-    m_side.rerender();
-    m_edit.reloadCompare();
+    // Only views showing a photo with it, so an unrelated add doesn't flicker or reread originals.
+    if (m_side.uses(id))
+        m_side.rerender();
+    if (m_edit.compareUses(id))
+        m_edit.reloadCompare();
 }
 
 bool Backend::lookMissing() const {
