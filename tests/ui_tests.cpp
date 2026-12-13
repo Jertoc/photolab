@@ -1556,6 +1556,137 @@ private slots:
         QTRY_COMPARE(names().value(choice->property("currentIndex").toInt()), QString("Cool (missing)"));
     }
 
+    // Issue #144, slice 5c: a stored look is taken out of the store from the picker's list, after
+    // asking; a photo with it then shows it missing until the same file is added again.
+    void lookPickerRemovesLooksAfterAsking() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QByteArray previous = qgetenv("XDG_DATA_HOME");
+        const bool hadPrevious = qEnvironmentVariableIsSet("XDG_DATA_HOME");
+        const auto restore = qScopeGuard([&] {
+            hadPrevious ? qputenv("XDG_DATA_HOME", previous) : qunsetenv("XDG_DATA_HOME");
+        });
+        qputenv("XDG_DATA_HOME", dir.filePath("data").toUtf8());
+        const auto cubeTitled = [](const QByteArray &title, int lift) {
+            QByteArray text = "TITLE \"" + title + "\"\nLUT_3D_SIZE 2\n";
+            for (int i = 0; i < 8; ++i)
+                text += QByteArray::number(qMin(1.0, (i & 1) + lift / 100.0)) + ' ' +
+                        QByteArray::number(i >> 1 & 1) + ' ' + QByteArray::number(i >> 2 & 1) + '\n';
+            return text;
+        };
+        QVERIFY(write(dir.filePath("warm.cube"), cubeTitled("Warm", 10)));
+        QVERIFY(write(dir.filePath("cool.cube"), cubeTitled("Cool", 20)));
+        const QString warm = importLook(dir.filePath("warm.cube")).look.id;
+        const QString cool = importLook(dir.filePath("cool.cube")).look.id;
+        QVERIFY(!warm.isEmpty() && !cool.isEmpty());
+        QVERIFY(write(dir.filePath("language"), "en\n"));
+        Translator translator(dir.filePath("language"));
+        Theme theme(dir.path());
+        Backend backend;
+        CatalogTestPicker picker;
+        backend.setPicker(&picker);
+        QQmlApplicationEngine engine;
+        engine.addImageProvider("photos", new PhotoProvider(backend));
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        QImage photo(32, 20, QImage::Format_RGB32);
+        photo.fill(Qt::gray);
+        QVERIFY(photo.save(dir.filePath("photo.png")));
+        backend.openCatalog(dir.filePath("catalog.sqlite3"), {QUrl::fromLocalFile(dir.filePath("photo.png"))});
+        QTRY_VERIFY(!backend.busy() && backend.shownPhotoCount() == 1);
+        backend.select(0);
+        QTRY_VERIFY(backend.sourceReady() && !backend.busy());
+        auto *tabs = item(window->contentItem(), "adjustmentTabs");
+        auto *choice = item(window->contentItem(), "lookChoice");
+        auto *status = item(window->contentItem(), "lookStatus");
+        auto *notice = item(window->contentItem(), "lookNotice");
+        QVERIFY(tabs && choice && status && notice);
+        tabs->setProperty("currentIndex", 1);
+        const auto names = [&] {
+            QStringList list;
+            for (const QVariant &entry : choice->property("model").toList())
+                list << entry.toMap().value("name").toString();
+            return list;
+        };
+        QTRY_COMPARE(names(), (QStringList{"None", "Cool", "Warm"}));
+        QVERIFY(backend.setLook(warm));
+        auto *popup = choice->property("popup").value<QObject *>();
+        QVERIFY(popup);
+        auto *asked = window->findChild<QObject *>("removeFromStoreDialog");
+        QVERIFY(asked);
+        const auto confirm = [&] { return window->findChild<QObject *>("confirmRemoveFromStore"); };
+
+        // Each stored entry has its button; None has none.
+        QVERIFY(QMetaObject::invokeMethod(popup, "open"));
+        QTRY_VERIFY(popup->property("opened").toBool());
+        QQuickItem *removeCool = nullptr;
+        QTRY_VERIFY((removeCool = item(window->contentItem(), "removeLook-" + cool)));
+        QVERIFY(removeCool->isVisible());
+        QQuickItem *removeNone = item(window->contentItem(), "removeLook-");
+        QVERIFY(!removeNone || !removeNone->isVisible());
+        // Asked first: Cancel keeps it.
+        QVERIFY(QMetaObject::invokeMethod(removeCool, "clicked"));
+        QTRY_VERIFY(!popup->property("visible").toBool());
+        QTRY_VERIFY(asked->property("visible").toBool());
+        QCOMPARE(asked->property("title").toString(), QString("Remove look"));
+        QCOMPARE(asked->property("name").toString(), QString("Cool"));
+        QVERIFY(QMetaObject::invokeMethod(asked, "reject"));
+        QTRY_VERIFY(!asked->property("visible").toBool());
+        QVERIFY(QFile::exists(QDir(lookStorePath()).filePath(cool)));
+        QCOMPARE(names(), (QStringList{"None", "Cool", "Warm"}));
+        // Remove takes it out of the store and the list; the photo's own look is untouched.
+        QVERIFY(QMetaObject::invokeMethod(popup, "open"));
+        QTRY_VERIFY((removeCool = item(window->contentItem(), "removeLook-" + cool)) && removeCool->isVisible());
+        QVERIFY(QMetaObject::invokeMethod(removeCool, "clicked"));
+        QTRY_VERIFY(asked->property("visible").toBool());
+        QVERIFY(QMetaObject::invokeMethod(confirm(), "clicked"));
+        // Gone from the list at once, not only when the store is next listed.
+        QCOMPARE(names(), (QStringList{"None", "Warm"}));
+        QTRY_VERIFY(!asked->property("visible").toBool());
+        QVERIFY(!QFile::exists(QDir(lookStorePath()).filePath(cool)));
+        QCOMPARE(status->property("text").toString(), QString("Removed “Cool”."));
+        QCOMPARE(backend.lookId(), warm);
+        QVERIFY(!backend.lookMissing());
+
+        // Delete in the open list offers to remove the highlighted entry: the photo's own look,
+        // which it then shows missing.
+        choice->forceActiveFocus();
+        QVERIFY(QMetaObject::invokeMethod(popup, "open"));
+        QTRY_VERIFY(popup->property("opened").toBool());
+        QTRY_COMPARE(names().value(choice->property("highlightedIndex").toInt()), QString("Warm"));
+        QTest::keyClick(window, Qt::Key_Delete);
+        QTRY_VERIFY(asked->property("visible").toBool());
+        QCOMPARE(asked->property("name").toString(), QString("Warm"));
+        QVERIFY(QMetaObject::invokeMethod(confirm(), "clicked"));
+        QTRY_VERIFY(!QFile::exists(QDir(lookStorePath()).filePath(warm)));
+        QTRY_COMPARE(names(), (QStringList{"None", "Warm (missing)"}));
+        QVERIFY(backend.lookMissing());
+        QTRY_VERIFY(notice->isVisible());
+        // The missing entry has no button: it isn't in the store.
+        QVERIFY(QMetaObject::invokeMethod(popup, "open"));
+        QTRY_VERIFY(popup->property("opened").toBool());
+        QQuickItem *removeMissing = nullptr;
+        QTRY_VERIFY((removeMissing = item(window->contentItem(), "removeLook-" + warm)));
+        QVERIFY(!removeMissing->isVisible());
+        QVERIFY(QMetaObject::invokeMethod(popup, "close"));
+        // Delete with the list closed asks nothing.
+        QTest::keyClick(window, Qt::Key_Delete);
+        QTest::qWait(50);
+        QVERIFY(!asked->property("visible").toBool());
+        // Added back from the same file, it is whole again, with its name.
+        QVERIFY(QMetaObject::invokeMethod(item(window->contentItem(), "addLook"), "clicked"));
+        emit picker.lookSelected(QUrl::fromLocalFile(dir.filePath("warm.cube")));
+        QTRY_VERIFY(!backend.lookMissing());
+        QTRY_COMPARE(names(), (QStringList{"None", "Warm"}));
+        QTRY_VERIFY(!notice->isVisible());
+    }
+
     void cameraProfilePickerOffersProfilesForTheCamera() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
@@ -1652,6 +1783,34 @@ private slots:
         emit picker.cameraProfileSelected(QUrl::fromLocalFile(dir.filePath("bad.dcp")));
         QTRY_COMPARE(status->property("text").toString(),
                      QString("That file isn't a camera profile. Choose a DNG camera profile (.dcp) or an ICC profile."));
+        // Slice 5c: a stored profile is removed from its entry's button, after asking; the built-in
+        // color has none.
+        const QString theirs = [&] {
+            for (const QVariant &entry : choice->property("model").toList())
+                if (entry.toMap().value("name").toString().startsWith("Theirs"))
+                    return entry.toMap().value("id").toString();
+            return QString();
+        }();
+        QVERIFY(!theirs.isEmpty());
+        auto *popup = choice->property("popup").value<QObject *>();
+        auto *asked = window->findChild<QObject *>("removeFromStoreDialog");
+        QVERIFY(popup && asked);
+        QVERIFY(QMetaObject::invokeMethod(popup, "open"));
+        QTRY_VERIFY(popup->property("opened").toBool());
+        QQuickItem *removeTheirs = nullptr;
+        QTRY_VERIFY((removeTheirs = item(window->contentItem(), "removeCameraProfile-" + theirs)));
+        QVERIFY(removeTheirs->isVisible());
+        QQuickItem *removeBuiltIn = item(window->contentItem(), "removeCameraProfile-");
+        QVERIFY(!removeBuiltIn || !removeBuiltIn->isVisible());
+        QVERIFY(QMetaObject::invokeMethod(removeTheirs, "clicked"));
+        QTRY_VERIFY(asked->property("visible").toBool());
+        QCOMPARE(asked->property("title").toString(), QString("Remove camera profile"));
+        QCOMPARE(asked->property("name").toString(), QString("Theirs"));
+        QVERIFY(QMetaObject::invokeMethod(window->findChild<QObject *>("confirmRemoveFromStore"), "clicked"));
+        QVERIFY(!names().contains("Theirs (for Othermaker Mark II)"));
+        QCOMPARE(status->property("text").toString(), QString("Removed “Theirs”."));
+        QVERIFY(!QFile::exists(QDir(cameraProfileStorePath()).filePath(theirs)));
+        QTRY_VERIFY(!asked->property("visible").toBool());
         // A photo that isn't a RAW has no picker, and the message stays with its photo.
         backend.select(1 - raw);
         QTRY_VERIFY(backend.sourceReady() && !backend.busy());

@@ -602,5 +602,15 @@
   "Its look is missing. Add the look again.": "مظهرها مفقود. أضف المظهر مجددًا.",
   "Export failed: this photo's look is missing. Add the look again, or choose another.": "فشل التصدير: مظهر هذه الصورة مفقود. أضف المظهر مجددًا أو اختر غيره.",
   "Looks": "المظاهر",
-  "Amount": "المقدار"
+  "Amount": "المقدار",
+  "Remove the camera profile “%1”": "إزالة ملف تعريف الكاميرا “%1”",
+  "Remove the look “%1”": "إزالة المظهر “%1”",
+  "Remove camera profile": "إزالة ملف تعريف الكاميرا",
+  "Remove look": "إزالة المظهر",
+  "Remove the camera profile “%1” from Photo Lab? Photos that use it develop in the built-in camera color, and show it as missing, until you add the same file again. The file you added it from isn't changed.": "هل تريد إزالة ملف تعريف الكاميرا “%1” من Photo Lab؟ الصور التي تستخدمه تُحمَّض بألوان الكاميرا المدمجة، وتعرضه على أنه مفقود، حتى تضيف الملف نفسه مرة أخرى. لا يتغير الملف الذي أضفته منه.",
+  "Remove the look “%1” from Photo Lab? Photos that use it develop without it, and show it as missing, until you add the same file again. The file you added it from isn't changed.": "هل تريد إزالة المظهر “%1” من Photo Lab؟ الصور التي تستخدمه تُحمَّض بدونه، وتعرضه على أنه مفقود، حتى تضيف الملف نفسه مرة أخرى. لا يتغير الملف الذي أضفته منه.",
+  "Removed “%1”.": "تمت إزالة “%1”.",
+  "“%1” couldn't be removed right now.": "تعذّرت إزالة “%1” الآن.",
+  "In the open list, press Delete to remove the highlighted profile from Photo Lab.": "في القائمة المفتوحة، اضغط Delete لإزالة ملف التعريف المحدد من Photo Lab.",
+  "In the open list, press Delete to remove the highlighted look from Photo Lab.": "في القائمة المفتوحة، اضغط Delete لإزالة المظهر المحدد من Photo Lab."
 }

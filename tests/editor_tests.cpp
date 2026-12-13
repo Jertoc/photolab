@@ -2703,10 +2703,22 @@ private slots:
             return status.last().first().toInt();
         };
         QCOMPARE(exportTo("out/built-in.png"), 4);
+        // Choosing it reads the RAW through it once, not a second time over the first read.
+        static std::atomic<int> rawOpens{0};
+        static RawCameraObserver keeper = nullptr;
+        keeper = setRawCameraObserver([](const QString &path, const QFileInfo &before, const QString &camera) {
+            ++rawOpens;
+            if (keeper)
+                keeper(path, before, camera);
+        });
+        const auto unobserve = qScopeGuard([] { setRawCameraObserver(keeper); });
+        rawOpens = 0;
         QVERIFY(backend.setCameraProfile(id));
         QCOMPARE(backend.cameraProfileName(), QString("Swapped <b>test</b>"));
         // The preview is read again through the profile: red and blue change places.
         QTRY_VERIFY2(redOverBlue(backend.preview()) * before < 0, qPrintable(QString::number(redOverBlue(backend.preview()))));
+        QTest::qWait(200);
+        QCOMPARE(rawOpens.load(), 1);
         QVERIFY(!backend.cameraProfileMissing() && !backend.cameraProfileFailed());
         // Before, unedited, is in the built-in color; a snapshot with the profile is as restoring it shows.
         QVERIFY(!backend.saveSnapshot("Profiled").isEmpty());
@@ -2806,6 +2818,41 @@ private slots:
         QTRY_VERIFY(redOverBlue(backend.preview()) * before > 0);
         QVERIFY(backend.toggleSideView(1));
         QVERIFY(backend.setBefore(2, profiledStep));
+        QTRY_VERIFY(backend.sideReady() && redOverBlue(backend.sidePreview()) * before < 0);
+
+        // Slice 5c: removed from the store, the open photo and the side pane develop in the built-in
+        // color at once, the photo with the notice; adding it back restores both.
+        backend.redo();
+        QTRY_VERIFY(redOverBlue(backend.preview()) * before < 0);
+        QVERIFY(!backend.removeCameraProfile("../swapped.dcp"));
+        QVERIFY(!backend.removeCameraProfile(QString(64, 'a')));
+        QVERIFY(backend.removeCameraProfile(id));
+        QVERIFY(!QFileInfo::exists(stored));
+        QTRY_VERIFY(backend.cameraProfileMissing());
+        QTRY_VERIFY(redOverBlue(backend.preview()) * before > 0);
+        QTRY_VERIFY(backend.sideReady() && redOverBlue(backend.sidePreview()) * before > 0);
+        QCOMPARE(backend.cameraProfileId(), id);
+        QTRY_VERIFY(backend.cameraProfiles().isEmpty());
+        // Removing what isn't there is no failure.
+        QVERIFY(backend.removeCameraProfile(id));
+        QSignalSpy added(&backend, &Backend::cameraProfileAdded);
+        backend.addCameraProfileFrom(QUrl::fromLocalFile(dir.filePath("swapped.dcp")));
+        QTRY_COMPARE(added.size(), 1);
+        QTRY_VERIFY(!backend.cameraProfileMissing());
+        QTRY_VERIFY(redOverBlue(backend.preview()) * before < 0);
+        QTRY_VERIFY(backend.sideReady() && redOverBlue(backend.sidePreview()) * before < 0);
+        // The RAW as the Reference beside another photo: removing and adding the profile back
+        // renders the pane again each time, though the open photo doesn't use it.
+        backend.select(other);
+        QTRY_VERIFY(backend.sourceReady() && !backend.busy());
+        QVERIFY(backend.setReference(rawKey));
+        QVERIFY(backend.setSideView(2));
+        QTRY_VERIFY(backend.sideReady() && redOverBlue(backend.sidePreview()) * before < 0);
+        QVERIFY(backend.removeCameraProfile(id));
+        QTRY_VERIFY(backend.sideReady() && redOverBlue(backend.sidePreview()) * before > 0);
+        added.clear();
+        backend.addCameraProfileFrom(QUrl::fromLocalFile(dir.filePath("swapped.dcp")));
+        QTRY_COMPARE(added.size(), 1);
         QTRY_VERIFY(backend.sideReady() && redOverBlue(backend.sidePreview()) * before < 0);
     }
 
@@ -3066,7 +3113,7 @@ private slots:
                 QVERIFY(chosenLook(choice, store).lut);
                 QVERIFY(!inner.skipped());
             }
-            // The outer scope defers again once the inner one ends.
+            // Once an inner scope ends, the scope enclosing it defers again.
             QVERIFY(write(dir.filePath("other.cube"), "TITLE \"Other\"\n" + cube));
             const auto other = importLook(dir.filePath("other.cube"), store);
             QCOMPARE(int(other.status), int(CubeStatus::Read));
@@ -3085,6 +3132,41 @@ private slots:
             QVERIFY(chosenLook(choice, store).lut);
         }
         QVERIFY(lookReady({}, store) && lookReady({QString(64, 'f') + ".cube", "gone", 100}, store));
+    }
+
+    // Issue #144, slice 5c: removing takes a look or profile out of its store with the name it was
+    // added under, and nothing else; a name that isn't a store id is refused.
+    void removesLooksAndProfilesFromTheirStores() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QByteArray cube = "LUT_3D_SIZE 2\n";
+        for (int i = 0; i < 8; ++i)
+            cube += QByteArray::number(i & 1) + ' ' + QByteArray::number(i >> 1 & 1) + ' ' + QByteArray::number(i >> 2 & 1) + '\n';
+        QVERIFY(write(dir.filePath("Untitled film.cube"), cube));
+        QVERIFY(write(dir.filePath("other.cube"), "TITLE \"Other\"\n" + cube));
+        const QString looks = dir.filePath("looks");
+        const QString id = importLook(dir.filePath("Untitled film.cube"), looks).look.id;
+        const QString other = importLook(dir.filePath("other.cube"), looks).look.id;
+        QVERIFY(QFileInfo::exists(QDir(looks).filePath(id + ".name")));
+        QCOMPARE(storedLooks(looks).size(), 2);
+        QVERIFY(!removeLook("../other.cube", looks));
+        QVERIFY(!removeLook(id + ".name", looks));
+        QVERIFY(removeLook(id, looks));
+        QCOMPARE(QDir(looks).entryList(QDir::Files), QStringList{other});
+        QVERIFY(lookFileMissing({id, "x", 100}, looks));
+        QVERIFY(removeLook(id, looks));
+        QVERIFY(QFileInfo::exists(dir.filePath("Untitled film.cube")));
+        // Added again, it is the same look, under the same name.
+        QCOMPARE(importLook(dir.filePath("Untitled film.cube"), looks).look.name, QString("Untitled film"));
+
+        QVERIFY(write(dir.filePath("swapped.dcp"), swappingDcp()));
+        const QString profiles = dir.filePath("profiles");
+        const QString profile = importCameraProfile(dir.filePath("swapped.dcp"), profiles).profile.id;
+        QVERIFY(!profile.isEmpty());
+        QVERIFY(!removeCameraProfile(id, profiles));
+        QVERIFY(removeCameraProfile(profile, profiles));
+        QVERIFY(QDir(profiles).entryList(QDir::Files).isEmpty());
+        QVERIFY(chosenCameraProfile({profile, {}}, profiles).missing);
     }
 
     // Issue #144, slice 4: looks are stored by their contents, named by their title or the file they

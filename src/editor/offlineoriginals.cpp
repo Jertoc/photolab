@@ -116,9 +116,17 @@ QImage OfflineOriginals::previewThrough(const QString &profile) const {
                : QImage();
 }
 
-void OfflineOriginals::retryProfilePreview() {
+void OfflineOriginals::retryProfilePreview(bool discardReadUnderWay) {
     if (m_profilePreview.missing || m_profilePreview.failed)
         m_profilePreview = {};
+    if (discardReadUnderWay)
+        ++m_profileGeneration;
+    loadProfilePreview();
+}
+
+void OfflineOriginals::forgetProfilePreview() {
+    m_profilePreview = {};
+    ++m_profileGeneration;
     loadProfilePreview();
 }
 
@@ -139,13 +147,14 @@ void OfflineOriginals::loadProfilePreview() {
     m_loadingProfile = true;
     const auto &photo = m_library.selectedPhoto();
     auto *watcher = new QFutureWatcher<ProfilePreview>(this);
-    connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, wanted] {
+    connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, wanted, generation = m_profileGeneration] {
         ProfilePreview result = watcher->result();
         watcher->deleteLater();
         m_loadingProfile = false;
-        // Kept only for the preview and profile it was read for; anything else reads again.
+        // Kept only for the preview and profile it was read for, and only if not forgotten since;
+        // anything else reads again.
         const ProfilePreview now = wantedProfilePreview();
-        if (now.photo == wanted.photo && now.original == wanted.original && now.profile == wanted.profile) {
+        if (generation == m_profileGeneration && now.photo == wanted.photo && now.original == wanted.original && now.profile == wanted.profile) {
             m_profilePreview = std::move(result);
             m_profilePreview.photo = wanted.photo;
             m_profilePreview.original = wanted.original;

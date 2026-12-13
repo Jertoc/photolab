@@ -133,6 +133,17 @@ CubeRead loadLook(const QString &id, const QString &store) {
     return readCube(*bytes);
 }
 
+bool removeLook(const QString &id, const QString &store) {
+    if (!isLookId(id))
+        return false;
+    QFile look(QDir(store).filePath(id));
+    if (look.exists() && !look.remove())
+        return false;
+    // The name only once the look is gone, so a look kept keeps its name.
+    QFile::remove(namePath(store, id));
+    return true;
+}
+
 std::optional<StoredLook> storedLook(const QString &id, const QString &store) {
     const CubeRead read = loadLook(id, store);
     if (read.status != CubeStatus::Read)

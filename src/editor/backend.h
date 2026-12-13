@@ -413,6 +413,12 @@ public:
     // added for is still open, chooses it.
     Q_INVOKABLE void addLook();
     Q_INVOKABLE void addLookFrom(const QUrl &url);
+    // Take the profile or look with id out of its store (issue #144, slice 5c), after the panel has
+    // asked: photos with it then show it missing, and develop without it, until the same file is
+    // added again. False, with nothing changed, while one is being added or when it couldn't be
+    // removed.
+    Q_INVOKABLE bool removeCameraProfile(const QString &id);
+    Q_INVOKABLE bool removeLook(const QString &id);
     // Whether two camera names are the same camera, as pasting a profile compares them.
     Q_INVOKABLE bool sameCamera(const QString &a, const QString &b) const;
     // The photos the last paste or preset left with their own camera profile.
@@ -640,10 +646,10 @@ private:
     QString m_cameraProfileFor;
     // Reads the open RAW's camera off the GUI thread when no worker has, then announces it.
     void readOpenCamera();
-    // After a profile or look is added to its store, which may bring back one a photo was missing:
-    // the side view and Compare render again when they show a photo with id, and the open photo too
-    // when openPhoto.
-    void redevelopAfterAdding(const QString &id, bool openPhoto);
+    // After a profile or look is added to its store, which may bring back one a photo was missing,
+    // or removed from it: the side view and Compare render again when they show a photo with id, and
+    // the open photo too when openPhoto.
+    void redevelopAfterStoreChange(const QString &id, bool openPhoto);
     QString m_readingCamera;
     // Exports several photos into a folder; the photos and choices wait in m_batch* for the folder.
     BatchExport m_batchExport;

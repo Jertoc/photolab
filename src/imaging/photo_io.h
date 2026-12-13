@@ -41,7 +41,8 @@ QString rawCameraModel(const QString &path);
 // thread.
 // before is the file as it was just before the open, so a file replaced meanwhile isn't credited.
 using RawCameraObserver = void (*)(const QString &path, const QFileInfo &before, const QString &camera);
-void setRawCameraObserver(RawCameraObserver observer);
+// Returns the observer it replaces.
+RawCameraObserver setRawCameraObserver(RawCameraObserver observer);
 // Whether two camera names are the same camera, ignoring case and spacing; never for an empty one.
 bool sameCameraModel(const QString &a, const QString &b);
 // Decodes the photo at path, upright as its format's orientation says, in sRGB (or the working profile below). Qt ignores a PNG's
