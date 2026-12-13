@@ -588,5 +588,6 @@
   "The profile couldn't be saved in Photo Lab's data folder.": "The profile couldn't be saved in Photo Lab's data folder.",
   "Add…": "Add…",
   "Camera profiles": "Camera profiles",
-  "The camera profile wasn't pasted onto photos from another camera or that aren't camera RAW (%1).": "The camera profile wasn't pasted onto photos from another camera or that aren't camera RAW (%1)."
+  "The camera profile wasn't pasted onto photos from another camera or that aren't camera RAW (%1).": "The camera profile wasn't pasted onto photos from another camera or that aren't camera RAW (%1).",
+  "%1 (for %2)": "%1 (for %2)"
 }

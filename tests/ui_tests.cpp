@@ -1508,9 +1508,9 @@ private slots:
                 list << entry.toMap().value("name").toString();
             return list;
         };
-        // The built-in color first, then this camera's DCP and the ICC profile, by name; not the DCP
-        // for another camera.
-        QTRY_COMPARE(names(), (QStringList{"Built-in camera color", "Mine <i>plain</i>"}));
+        // The built-in color first, then this camera's DCPs and ICC profiles, by name, then the DCPs
+        // for other cameras, named with theirs.
+        QTRY_COMPARE(names(), (QStringList{"Built-in camera color", "Mine <i>plain</i>", "Theirs (for Othermaker Mark II)"}));
         QCOMPARE(choice->property("currentIndex").toInt(), 0);
         QVERIFY(QMetaObject::invokeMethod(choice, "activated", Q_ARG(int, 1)));
         QTRY_COMPARE(backend.cameraProfileId(), mine);
@@ -1519,12 +1519,24 @@ private slots:
         QVERIFY(QMetaObject::invokeMethod(add, "clicked"));
         QCOMPARE(picker.cameraProfileRequests, 1);
         emit picker.cameraProfileSelected(QUrl::fromLocalFile(dir.filePath("wide.icc")));
-        QTRY_VERIFY(names().size() == 3);
+        QTRY_VERIFY(names().size() == 4);
+        QCOMPARE(names().last(), QString("Theirs (for Othermaker Mark II)"));
         QTRY_VERIFY(backend.cameraProfileId().endsWith(".icc"));
         const QVariantList entries = choice->property("model").toList();
         QTRY_COMPARE(entries.value(choice->property("currentIndex").toInt()).toMap().value("id").toString(),
                      backend.cameraProfileId());
         QVERIFY(status->property("text").toString().startsWith("Added “"));
+        // A choice the backend refuses, its profile gone from the store meanwhile, shows the one kept.
+        const QString kept = backend.cameraProfileId();
+        QVERIFY(QFile::remove(QDir(cameraProfileStorePath()).filePath(mine)));
+        // As a click does: the index moves, then activated.
+        const int mineAt = int(names().indexOf("Mine <i>plain</i>"));
+        QVERIFY(mineAt > 0);
+        choice->setProperty("currentIndex", mineAt);
+        QVERIFY(QMetaObject::invokeMethod(choice, "activated", Q_ARG(int, mineAt)));
+        QCOMPARE(backend.cameraProfileId(), kept);
+        QTRY_COMPARE(choice->property("model").toList().value(choice->property("currentIndex").toInt()).toMap().value("id").toString(),
+                     kept);
         // A file that isn't a profile says so.
         emit picker.cameraProfileSelected(QUrl::fromLocalFile(dir.filePath("bad.dcp")));
         QTRY_COMPARE(status->property("text").toString(),
