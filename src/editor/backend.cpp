@@ -698,7 +698,13 @@ QVariantList Backend::looks() const {
 }
 
 bool Backend::setLook(const QString &id) {
-    return m_edit.setLook(id);
+    if (id.isEmpty())
+        return m_edit.setLook({}, {});
+    // Named as the store's list names it, so choosing doesn't read and hash the file here.
+    for (const auto &look : m_looks.looks())
+        if (look.id == id)
+            return m_edit.setLook(id, look.name);
+    return false;
 }
 
 bool Backend::setLookAmount(int amount) {

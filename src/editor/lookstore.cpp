@@ -138,8 +138,36 @@ std::optional<StoredLook> storedLook(const QString &id, const QString &store) {
     return describe(read.lut, id, addedName(store, id));
 }
 
+namespace {
+// Tables read from the store, by path, while the file keeps its size and time; a null table is a
+// file that didn't read as its id.
+struct CachedLook {
+    qint64 size = -1;
+    QDateTime modified;
+    std::shared_ptr<const CubeLut> lut;
+};
+QMutex lookMutex;
+QHash<QString, CachedLook> lookCache;
+
+std::optional<std::shared_ptr<const CubeLut>> cachedLook(const QString &path, const QFileInfo &info) {
+    QMutexLocker lock(&lookMutex);
+    const auto found = lookCache.constFind(path);
+    if (found != lookCache.cend() && found->size == info.size() && found->modified == info.lastModified())
+        return found->lut;
+    return std::nullopt;
+}
+}  // namespace
+
 bool lookFileMissing(const Adjustments::LookChoice &choice, const QString &store) {
-    return !choice.isEmpty() && (!isLookId(choice.id) || !QFileInfo(QDir(store).filePath(choice.id)).isFile());
+    if (choice.isEmpty())
+        return false;
+    const QString path = QDir(store).filePath(choice.id);
+    const QFileInfo info(path);
+    if (!isLookId(choice.id) || !info.isFile())
+        return true;
+    // A file developing found changed in place, while it stays so.
+    const auto cached = cachedLook(path, info);
+    return cached && !*cached;
 }
 
 namespace {
@@ -151,35 +179,25 @@ const bool resolverInstalled = [] {
 }();
 }  // namespace
 
+
 ChosenLook chosenLook(const Adjustments::LookChoice &choice, const QString &store) {
     if (choice.isEmpty())
         return {};
-    struct Cached {
-        qint64 size = -1;
-        QDateTime modified;
-        std::shared_ptr<const CubeLut> lut;
-    };
-    static QMutex mutex;
-    static QHash<QString, Cached> cache;
     const int amount = std::clamp(choice.amount, Adjustments::LookChoice::MinAmount, Adjustments::LookChoice::MaxAmount);
     const QString path = QDir(store).filePath(choice.id);
     const QFileInfo info(path);
     if (!isLookId(choice.id) || !info.isFile())
         return {nullptr, amount, true};
-    {
-        QMutexLocker lock(&mutex);
-        const auto found = cache.constFind(path);
-        if (found != cache.cend() && found->size == info.size() && found->modified == info.lastModified())
-            return {found->lut, amount, false};
-    }
+    if (const auto cached = cachedLook(path, info))
+        return {*cached, amount, !*cached};
     CubeRead read = loadLook(choice.id, store);
-    if (read.status != CubeStatus::Read)
-        return {nullptr, amount, true};
-    auto lut = std::make_shared<const CubeLut>(std::move(read.lut));
-    QMutexLocker lock(&mutex);
+    std::shared_ptr<const CubeLut> lut;
+    if (read.status == CubeStatus::Read)
+        lut = std::make_shared<const CubeLut>(std::move(read.lut));
+    QMutexLocker lock(&lookMutex);
     // A 65-point table holds about 3 MiB; a handful covers a session.
-    if (cache.size() >= 8)
-        cache.clear();
-    cache.insert(path, {info.size(), info.lastModified(), lut});
-    return {lut, amount, false};
+    if (lookCache.size() >= 8)
+        lookCache.clear();
+    lookCache.insert(path, {info.size(), info.lastModified(), lut});
+    return {lut, amount, !lut};
 }

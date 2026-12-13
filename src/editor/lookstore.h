@@ -59,6 +59,6 @@ struct ChosenLook {
 };
 ChosenLook chosenLook(const Adjustments::LookChoice &choice, const QString &store = lookStorePath());
 
-// Whether choice names a look the store doesn't hold, by its file alone: cheap enough for the GUI
-// thread. A file changed in place shows as missing only once developing finds it so.
+// Whether choice names a look the store doesn't hold: no file, or one developing (chosenLook) found
+// changed in place. Cheap enough for the GUI thread: it never reads the file.
 bool lookFileMissing(const Adjustments::LookChoice &choice, const QString &store = lookStorePath());
