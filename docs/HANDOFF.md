@@ -6,9 +6,9 @@ Read this when joining the project, resuming work, or switching agents. [AGENTS.
 
 | Item | Verified state |
 | --- | --- |
-| Snapshot | GitHub `main` was verified at `b2b4161` on December 12, 2026, after [PR #170](https://github.com/Jertoc/photolab/pull/170) merged (issue #17 slice 2, straighten and flip). Issue #17 stays open for slice 3, perspective. Issues #4 through #16, #129, and #130 are closed, among others. |
+| Snapshot | GitHub `main` was verified at `98f357c` on December 12, 2026, after [PR #174](https://github.com/Jertoc/photolab/pull/174) merged (issue #17's Guided follow-up). Issue #17 closed with [PR #172](https://github.com/Jertoc/photolab/pull/172) (perspective). Issues #4 through #17, #129, and #130 are closed, among others. `98f357c` is deployed locally (catalog schema 9), at the maintainer's request. |
 | Merge gate | `bin/finish-pr` requires a head that contains the reviewed `main` and counts only the Test workflow's Build and test job ([PR #66](https://github.com/Jertoc/photolab/pull/66)). Because the gate needs the reviewed `main`, the practice is that after each merge every other open PR merges the new `main`, passes CI again, and gets a quick re-review before its own merge. |
-| Next issue | [Issue #17](https://github.com/Jertoc/photolab/issues/17) slice 3, guided perspective, continues under the approved plan. Camera and creative profiles are [issue #144](https://github.com/Jertoc/photolab/issues/144). |
+| Next issue | Choose with the maintainer. Open candidates include [issue #173](https://github.com/Jertoc/photolab/issues/173) (crop tools crowd the photo in small windows, from #17) and camera and creative profiles ([issue #144](https://github.com/Jertoc/photolab/issues/144)). |
 | Local environment | Exiv2 0.28 (`exiv2` on Arch) is a build dependency since #9; a machine without it fails at CMake. Since #10 slice 5, TIFF export needs qt6-imageformats at run time, and configuring the build needs libtiff, which the imaging library links since #131 to write DNG exports (the tests also decode TIFF with it). |
 | Local work not on GitHub | `chore/delivery-tools` at `403d402` in the `photolab-delivery` worktree adds `bin/deploy-local`, `bin/pr-status`, `bin/test-ui`, and catalog and test changes. It is unpushed and its owner is unrecorded; the maintainer asked to leave it untouched. `docs/architecture-audit` at `3766400` holds an earlier audit; review it as a separate docs change if bringing it forward. |
 | Stale install incident | The installed app was a 403d402 build (schema v4) while the live catalog was already v6, so it failed with "Unsupported catalog version 6". [Issue #99](https://github.com/Jertoc/photolab/issues/99) ports the delivery tools to main, embeds the commit in `photolab --version`, and makes `bin/deploy-local` refuse an older, diverged, or off-main build unless `--allow-older` is passed. |
@@ -368,8 +368,23 @@ Follow-ups from review (the shared preview bound, the shared catalog enqueue, `P
   - Level has no keyboard equivalent (the slider covers it).
 - **Intended:** in Arabic the Straighten slider is mirrored, as Qt's right-to-left convention.
 - **Still to check by hand:** the crop tool, Straighten, Level, and the flips on the desktop with a real cursor, in English and Arabic; a flipped DNG from a real RAW.
-- **Deploy:** none since `41392e9`. Slices 1 and 2 need the maintainer's yes before `bin/deploy-local`.
-- **Next:** slice 3, vertical and horizontal perspective sliders and guided lines, with the marked architectural fixture checking landmarks in the preview against the export.
+- **Deploy:** `b2b4161` (slices 1 and 2) and then `98f357c` (all of #17) were deployed at the maintainer's request, catalog schema 9.
+- [PR #172](https://github.com/Jertoc/photolab/pull/172), slice 3 (vertical and horizontal perspective, Guided), merged at `7674329` (base `a2ea2ca`), closing #17.
+  - **Model:** a tilt about the canvas center after straighten, its own inverse when negated; a quarter turn turns it and a flip negates it across the flip's axis. Recipe keys `perspectiveVertical` and `perspectiveHorizontal` (±100), with no schema change. A RAW-preserving DNG refuses any straighten or perspective. The CLI gains `--perspective-vertical` and `--perspective-horizontal`.
+  - **Guided** solves the sliders from up to two upright and two level lines; the marked architecture fixture (`tests/architecturefixture.h`) checks landmarks in the preview against the export.
+  - **Review 1** found `12a980a` Not ready: Sample color warped the shown photo a second time (`mixerInput` didn't clear the perspective). Fixed in `7869c83`, with `Adjustments::clearGeometry` as the one place geometry is cleared, a tilt solved only from lines lying apart, and a real-camera test (upright within 0.1° up to 20° pitch).
+  - **Review 2** found `7869c83` Ready.
+- [PR #174](https://github.com/Jertoc/photolab/pull/174), the Guided follow-up, merged at `98f357c` (base `7674329`).
+  - Guided says when lines are too close to tell a tilt; the UI test checks where lines land after a flip; stale comments fixed.
+  - Accepting close lines that converge (a narrow tower) was tried twice and dropped. **Review 1** (`5b74cb2`) found hand wobble along one edge gave the strongest tilt. **Review 2** (`70cdbcf`) found close pairs near an edge still did, flipping on a sub-pixel change. **Review 3** found `d08093c`, with the rule dropped, Ready.
+- **Non-blocking follow-ups from slice 3:**
+  - `backend.cpp`'s `tiltRefused` comment still says "too nearly parallel";
+  - the too-close message doesn't say which pair, and its Arabic uses the dual form;
+  - a slider move doesn't clear the message;
+  - the flip assertion checks only the first line;
+  - a steep wide-angle tower can be out of the tilt's range;
+  - the narrow layout is [issue #173](https://github.com/Jertoc/photolab/issues/173).
+- **Still to check by hand:** perspective and Guided on the desktop with a real cursor, in English and Arabic.
 
 ## Unfinished work and known issues
 
