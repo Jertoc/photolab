@@ -69,3 +69,6 @@ ChosenCameraProfile chosenCameraProfile(const Adjustments::CameraProfileChoice &
 bool takesCameraProfile(const QString &path);
 // rawCameraModel, read once and kept while the file's size and time are unchanged; safe from any thread.
 QString cachedCameraModel(const QString &path);
+// The same without reading the file: nothing when the RAW's camera hasn't been read (the preview and
+// thumbnail workers read it), so the GUI thread never waits on LibRaw.
+std::optional<QString> knownCameraModel(const QString &path);

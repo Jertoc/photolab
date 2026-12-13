@@ -226,6 +226,8 @@ void OfflineOriginals::loadSelectedPreview() {
         QFileInfo source(path);
         source.stat();
         const QImage image = readPhoto(path, oriented);
+        // Its camera, for the camera profile picker and paste (issue #144), off the GUI thread.
+        cachedCameraModel(path);
         const auto cached = readOfflinePreview(catalog, id);
         const bool matches = sourceMatches(catalog, id, cached, source);
         previewChecked();

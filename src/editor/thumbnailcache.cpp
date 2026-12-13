@@ -8,6 +8,7 @@
 #include "imaging/photo_io.h"
 #include "importcopy.h"
 #include "offlinepreview.h"
+#include "profilestore.h"
 #include "originalcheck.h"
 #include "photolibrary.h"
 
@@ -97,6 +98,8 @@ void ThumbnailCache::loadNext() {
         QFileInfo source(path);
         source.stat();
         const QImage image = readPhoto(path, oriented);
+        // Its camera, so pasting a camera profile onto shown photos needn't read them on the GUI thread.
+        cachedCameraModel(path);
         const auto cached = readOfflinePreview(catalog, id);
         const bool matches = sourceMatches(catalog, id, cached, source);
         if (image.size() == expectedSize && matches && sameFileVersion(source, QFileInfo(path)))
