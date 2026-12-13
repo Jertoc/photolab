@@ -61,6 +61,8 @@ public:
     int presetImportRequests = 0;
     void openCameraProfile() override { ++cameraProfileRequests; }
     int cameraProfileRequests = 0;
+    void openLook() override { ++lookRequests; }
+    int lookRequests = 0;
 };
 
 bool write(const QString &path, const QByteArray &contents);

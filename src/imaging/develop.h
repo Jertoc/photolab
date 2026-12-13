@@ -1,7 +1,9 @@
 #pragma once
 
 #include "adjustments.h"
+#include "cubelut.h"
 
+#include <memory>
 #include <QImage>
 #include <array>
 #include <optional>
@@ -51,6 +53,12 @@ QRect constrainCrop(const QRect &crop, QSize canvas, PhotoWarp warp, QSize aspec
 // With highBitDepth the result is 16-bit RGBA64 (issue #12), for a 16-bit export; else 8-bit ARGB32,
 // as the editor's preview and an 8-bit export use. Effects keep the depth they're given.
 QImage developBasePhoto(const QImage &source, const Adjustments &edits, bool highBitDepth = false);
+
+// How a recipe's look (issue #144, slice 4) becomes the table to apply: installed by the look store,
+// which imaging doesn't know. Null, or a resolver returning null (no look, or a missing one),
+// develops without one. Called from any thread.
+using LookResolver = std::shared_ptr<const CubeLut> (*)(const Adjustments::LookChoice &);
+void setLookResolver(LookResolver resolver);
 QImage applyEffects(QImage image, const Adjustments &edits);
 QImage developPhoto(const QImage &source, const Adjustments &edits, bool highBitDepth = false);
 

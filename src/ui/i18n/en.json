@@ -589,5 +589,18 @@
   "Add…": "Add…",
   "Camera profiles": "Camera profiles",
   "The camera profile wasn't pasted onto photos from another camera or that aren't camera RAW (%1).": "The camera profile wasn't pasted onto photos from another camera or that aren't camera RAW (%1).",
-  "%1 (for %2)": "%1 (for %2)"
+  "%1 (for %2)": "%1 (for %2)",
+  "Look": "Look",
+  "Add look": "Add look",
+  "Adds a look from a .cube file.": "Adds a look from a .cube file.",
+  "Look amount": "Look amount",
+  "That file isn't a look. Choose a .cube file.": "That file isn't a look. Choose a .cube file.",
+  "That look is damaged.": "That look is damaged.",
+  "Photo Lab takes only 3D .cube looks of up to 129 points a side.": "Photo Lab takes only 3D .cube looks of up to 129 points a side.",
+  "The look couldn't be saved in Photo Lab's data folder.": "The look couldn't be saved in Photo Lab's data folder.",
+  "The look “%1” is missing, so this photo shows without it and can't be exported. Add the look again, or choose another.": "The look “%1” is missing, so this photo shows without it and can't be exported. Add the look again, or choose another.",
+  "Its look is missing. Add the look again.": "Its look is missing. Add the look again.",
+  "Export failed: this photo's look is missing. Add the look again, or choose another.": "Export failed: this photo's look is missing. Add the look again, or choose another.",
+  "Looks": "Looks",
+  "Amount": "Amount"
 }

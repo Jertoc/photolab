@@ -1,5 +1,7 @@
 #include "batchexport.h"
 
+#include "lookstore.h"
+
 #include "catalogsession.h"
 #include "exportname.h"
 #include "imaging/develop.h"
@@ -205,6 +207,8 @@ void BatchExport::next() {
                                                 : ChosenCameraProfile{};
         if (profile.missing)
             return {JobState::Failed, JobReason::ProfileMissing, {}};
+        if (chosenLook(item.edits.look).missing)
+            return {JobState::Failed, JobReason::LookMissing, {}};
         const QImage image = readPhoto(item.path, item.pngExifOrientation, options.highBitDepth,
                                        ExportProfile(options.colorProfile), profile.get());
         if (image.isNull() && profile.get() && sameFileVersion(sourceInfo, QFileInfo(item.path)))

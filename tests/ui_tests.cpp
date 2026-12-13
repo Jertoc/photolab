@@ -33,6 +33,7 @@
 #include "editor/backend.h"
 #include "editor/editpresets.h"
 #include "editor/filepicker.h"
+#include "editor/lookstore.h"
 #include "editor/profilestore.h"
 #include "editor/importcopy.h"
 #include "editor/offlinepreview.h"
@@ -1445,6 +1446,116 @@ private slots:
 
     // Issue #144: the Develop tab's camera profile picker shows for a camera RAW, offers the built-in
     // color, ICC profiles, and the DCPs for its camera, and adds profiles from a file.
+    // Issue #144, slice 4: the Color tab's look picker offers none and the stored looks, by name as
+    // plain text; a chosen look shows its amount slider; an added look is chosen; a missing one is
+    // named, with the photo's notice.
+    void lookPickerChoosesAndAddsLooks() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QByteArray previous = qgetenv("XDG_DATA_HOME");
+        const bool hadPrevious = qEnvironmentVariableIsSet("XDG_DATA_HOME");
+        const auto restore = qScopeGuard([&] {
+            hadPrevious ? qputenv("XDG_DATA_HOME", previous) : qunsetenv("XDG_DATA_HOME");
+        });
+        qputenv("XDG_DATA_HOME", dir.filePath("data").toUtf8());
+        const auto cubeTitled = [](const QByteArray &title, int lift) {
+            QByteArray text = "TITLE \"" + title + "\"\nLUT_3D_SIZE 2\n";
+            for (int i = 0; i < 8; ++i)
+                text += QByteArray::number(qMin(1.0, (i & 1) + lift / 100.0)) + ' ' +
+                        QByteArray::number(i >> 1 & 1) + ' ' + QByteArray::number(i >> 2 & 1) + '\n';
+            return text;
+        };
+        QVERIFY(write(dir.filePath("warm.cube"), cubeTitled("Warm <i>film</i>", 10)));
+        QVERIFY(write(dir.filePath("cool.cube"), cubeTitled("Cool", 20)));
+        QVERIFY(write(dir.filePath("bad.cube"), "LUT_3D_SIZE 2\n0 0 0\n"));
+        const QString warm = importLook(dir.filePath("warm.cube")).look.id;
+        QVERIFY(!warm.isEmpty());
+        QVERIFY(write(dir.filePath("language"), "en\n"));
+        Translator translator(dir.filePath("language"));
+        Theme theme(dir.path());
+        Backend backend;
+        CatalogTestPicker picker;
+        backend.setPicker(&picker);
+        QQmlApplicationEngine engine;
+        engine.addImageProvider("photos", new PhotoProvider(backend));
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        QImage photo(32, 20, QImage::Format_RGB32);
+        photo.fill(Qt::gray);
+        QVERIFY(photo.save(dir.filePath("photo.png")));
+        backend.openCatalog(dir.filePath("catalog.sqlite3"), {QUrl::fromLocalFile(dir.filePath("photo.png"))});
+        QTRY_VERIFY(!backend.busy() && backend.shownPhotoCount() == 1);
+        backend.select(0);
+        QTRY_VERIFY(backend.sourceReady() && !backend.busy());
+        auto *tabs = item(window->contentItem(), "adjustmentTabs");
+        auto *pane = item(window->contentItem(), "lookPicker");
+        auto *choice = item(window->contentItem(), "lookChoice");
+        auto *add = item(window->contentItem(), "addLook");
+        auto *amount = item(window->contentItem(), "lookAmount");
+        auto *status = item(window->contentItem(), "lookStatus");
+        auto *notice = item(window->contentItem(), "lookNotice");
+        QVERIFY(tabs && pane && choice && add && amount && status && notice);
+        // On the Color tab only.
+        QVERIFY(!pane->isVisible());
+        tabs->setProperty("currentIndex", 1);
+        QTRY_VERIFY(pane->isVisible());
+        const auto names = [&] {
+            QStringList list;
+            for (const QVariant &entry : choice->property("model").toList())
+                list << entry.toMap().value("name").toString();
+            return list;
+        };
+        QTRY_COMPARE(names(), (QStringList{"None", "Warm <i>film</i>"}));
+        QCOMPARE(choice->property("currentIndex").toInt(), 0);
+        QVERIFY(!amount->isVisible());
+        choice->setProperty("currentIndex", 1);
+        QVERIFY(QMetaObject::invokeMethod(choice, "activated", Q_ARG(int, 1)));
+        QCOMPARE(backend.lookId(), warm);
+        QTRY_VERIFY(amount->isVisible());
+        QCOMPARE(amount->property("value").toInt(), 100);
+        // The slider sets the amount.
+        amount->setProperty("value", 40);
+        QVERIFY(QMetaObject::invokeMethod(amount, "moved"));
+        QCOMPARE(backend.lookAmount(), 40);
+        // Added from a file: listed by name and chosen; a damaged one says so.
+        QVERIFY(QMetaObject::invokeMethod(add, "clicked"));
+        QCOMPARE(picker.lookRequests, 1);
+        emit picker.lookSelected(QUrl::fromLocalFile(dir.filePath("cool.cube")));
+        QTRY_COMPARE(names(), (QStringList{"None", "Cool", "Warm <i>film</i>"}));
+        QTRY_COMPARE(status->property("text").toString(), QString("Added “Cool”."));
+        QCOMPARE(names().value(choice->property("currentIndex").toInt()), QString("Cool"));
+        QCOMPARE(backend.lookAmount(), 40);
+        emit picker.lookSelected(QUrl::fromLocalFile(dir.filePath("bad.cube")));
+        QTRY_COMPARE(status->property("text").toString(), QString("That look is damaged."));
+        // A look gone from the store: named as missing, with the notice; a refused choice snaps back.
+        const QString cool = backend.lookId();
+        QVERIFY(QFile::remove(QDir(lookStorePath()).filePath(warm)));
+        QVERIFY(QFile::remove(QDir(lookStorePath()).filePath(cool)));
+        // Adding Warm again lists the store anew, and chooses it.
+        emit picker.lookSelected(QUrl::fromLocalFile(dir.filePath("warm.cube")));
+        QTRY_COMPARE(backend.lookId(), warm);
+        QTRY_COMPARE(names(), (QStringList{"None", "Warm <i>film</i>"}));
+        QVERIFY(!notice->isVisible());
+        backend.undo();
+        QCOMPARE(backend.lookId(), cool);
+        QTRY_COMPARE(names(), (QStringList{"None", "Warm <i>film</i>", "Cool (missing)"}));
+        QCOMPARE(names().value(choice->property("currentIndex").toInt()), QString("Cool (missing)"));
+        QTRY_VERIFY(notice->isVisible());
+        QCOMPARE(notice->property("textFormat").toInt(), int(Qt::PlainText));
+        QVERIFY(notice->property("text").toString().contains("“Cool”"));
+        QVERIFY(QFile::remove(QDir(lookStorePath()).filePath(warm)));
+        choice->setProperty("currentIndex", 1);
+        QVERIFY(QMetaObject::invokeMethod(choice, "activated", Q_ARG(int, 1)));
+        QCOMPARE(backend.lookId(), cool);
+        QTRY_COMPARE(names().value(choice->property("currentIndex").toInt()), QString("Cool (missing)"));
+    }
+
     void cameraProfilePickerOffersProfilesForTheCamera() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());

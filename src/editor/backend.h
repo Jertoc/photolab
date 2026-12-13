@@ -2,6 +2,7 @@
 
 #include "batchexport.h"
 #include "cameraprofiles.h"
+#include "looks.h"
 #include "catalog.h"
 #include "catalogsession.h"
 #include "collections.h"
@@ -120,6 +121,16 @@ class Backend : public QObject {
     // The store's profiles, by name: {id, name, kind ("dcp" or "icc"), camera (a DCP's)}.
     Q_PROPERTY(QVariantList cameraProfiles READ cameraProfiles NOTIFY cameraProfilesChanged)
     Q_PROPERTY(bool addingCameraProfile READ addingCameraProfile NOTIFY cameraProfilesChanged)
+    // The selected photo's look (issue #144, slice 4): its store id (empty for none), name, amount,
+    // and whether the store lacks it, so it develops without it and can't be exported.
+    Q_PROPERTY(bool lookAvailable READ lookAvailable NOTIFY changed)
+    Q_PROPERTY(QString lookId READ lookId NOTIFY changed)
+    Q_PROPERTY(QString lookName READ lookName NOTIFY changed)
+    Q_PROPERTY(int lookAmount READ lookAmount NOTIFY changed)
+    Q_PROPERTY(bool lookMissing READ lookMissing NOTIFY changed)
+    // The looks in the store, by name: {id, name, size}.
+    Q_PROPERTY(QVariantList looks READ looks NOTIFY looksChanged)
+    Q_PROPERTY(bool addingLook READ addingLook NOTIFY looksChanged)
     Q_PROPERTY(bool catalogEnabled READ catalogEnabled NOTIFY catalogChanged)
     Q_PROPERTY(bool catalogSaving READ catalogSaving NOTIFY catalogChanged)
     Q_PROPERTY(QString catalogLoadError READ catalogLoadError NOTIFY catalogChanged)
@@ -201,6 +212,17 @@ public:
     QString photoCamera() const;
     QVariantList cameraProfiles() const;
     bool addingCameraProfile() const { return m_cameraProfiles.adding(); }
+    bool lookAvailable() const { return sourceReady() && !m_catalog.transfer(); }
+    QString lookId() const { return m_library.selected() < 0 ? QString() : m_library.selectedPhoto().edits().look.id; }
+    QString lookName() const { return m_library.selected() < 0 ? QString() : m_library.selectedPhoto().edits().look.name; }
+    int lookAmount() const {
+        return m_library.selected() < 0 || m_library.selectedPhoto().edits().look.isEmpty()
+                   ? 100
+                   : m_library.selectedPhoto().edits().look.amount;
+    }
+    bool lookMissing() const;
+    QVariantList looks() const;
+    bool addingLook() const { return m_looks.adding(); }
     bool cameraProfileFailed() const { return m_originals.cameraProfileFailed(); }
     QString cameraProfileName() const {
         return m_library.selected() < 0 ? QString() : m_library.selectedPhoto().edits().cameraProfile.name;
@@ -383,6 +405,14 @@ public:
     // same RAW is still open and the profile is for its camera, develops it through it.
     Q_INVOKABLE void addCameraProfile();
     Q_INVOKABLE void addCameraProfileFrom(const QUrl &url);
+    // Chooses the selected photo's look, by store id, or none for an empty id; false when refused.
+    Q_INVOKABLE bool setLook(const QString &id);
+    // Sets its amount, 1 to 100, as a gesture until finishAdjustment; false when refused.
+    Q_INVOKABLE bool setLookAmount(int amount);
+    // Asks the picker for a look to add; addLookFrom adds it to the store and, when the photo it was
+    // added for is still open, chooses it.
+    Q_INVOKABLE void addLook();
+    Q_INVOKABLE void addLookFrom(const QUrl &url);
     // Whether two camera names are the same camera, as pasting a profile compares them.
     Q_INVOKABLE bool sameCamera(const QString &a, const QString &b) const;
     // The photos the last paste or preset left with their own camera profile.
@@ -515,6 +545,9 @@ public:
 signals:
     void changed();
     void cameraProfilesChanged();
+    void looksChanged();
+    // How adding a look ended (Looks::Added), its name, and whether it was chosen for the open photo.
+    void lookAdded(int result, const QString &name, bool chosen);
     // How adding a profile ended (CameraProfiles::Added), its name, a DCP's camera, and whether the
     // open photo now develops through it.
     void cameraProfileAdded(int result, const QString &name, const QString &camera, bool chosen);
@@ -600,6 +633,9 @@ private:
     MetadataController m_metadata;
     // The profile store's list, and profiles being added (issue #144).
     CameraProfiles m_cameraProfiles;
+    Looks m_looks;
+    // The photo a look is being added for.
+    QString m_lookFor;
     // The photo a profile is being added for.
     QString m_cameraProfileFor;
     // Reads the open RAW's camera off the GUI thread when no worker has, then announces it.
