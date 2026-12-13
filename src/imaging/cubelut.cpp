@@ -12,16 +12,41 @@
 
 namespace {
 
-// The line's whitespace-separated words.
-QList<QByteArray> words(const QByteArray &line) {
-    QList<QByteArray> list;
-    for (const QByteArray &word : line.simplified().split(' '))
-        if (!word.isEmpty())
-            list << word;
+// The longest line read: far more than any keyword, title, or row needs, so a file of one huge
+// line is refused before it costs anything.
+constexpr qsizetype maximumLine = 4096;
+
+bool space(char c) {
+    return c == ' ' || c == '\t' || c == '\r' || c == '\v' || c == '\f';
+}
+
+// A line's first few whitespace-separated words, as views into it; count says how many there
+// were, up to one past what is kept.
+struct Words {
+    static constexpr int kept = 4;
+    QByteArrayView word[kept];
+    int count = 0;
+};
+
+Words words(QByteArrayView line) {
+    Words list;
+    qsizetype i = 0;
+    while (list.count <= Words::kept) {
+        while (i < line.size() && space(line[i]))
+            ++i;
+        if (i == line.size())
+            break;
+        const qsizetype from = i;
+        while (i < line.size() && !space(line[i]))
+            ++i;
+        if (list.count < Words::kept)
+            list.word[list.count] = line.sliced(from, i - from);
+        ++list.count;
+    }
     return list;
 }
 
-bool number(const QByteArray &word, float *out) {
+bool number(QByteArrayView word, float *out) {
     bool ok = false;
     const double value = word.toDouble(&ok);
     if (!ok || !std::isfinite(value) || std::abs(value) > 1e6)
@@ -30,13 +55,21 @@ bool number(const QByteArray &word, float *out) {
     return true;
 }
 
-bool triple(const QList<QByteArray> &list, qsizetype from, std::array<float, 3> *out) {
-    if (list.size() != from + 3)
+bool triple(const Words &list, int from, std::array<float, 3> *out) {
+    if (list.count != from + 3)
         return false;
     for (int c = 0; c < 3; ++c)
-        if (!number(list[from + c], &(*out)[c]))
+        if (!number(list.word[from + c], &(*out)[c]))
             return false;
     return true;
+}
+
+QByteArrayView trimmed(QByteArrayView text) {
+    while (!text.isEmpty() && space(text.front()))
+        text.slice(1);
+    while (!text.isEmpty() && space(text.back()))
+        text.chop(1);
+    return text;
 }
 
 // Runs rows(first, last) over bands of 32 rows of height on as many threads as are free: the cores,
@@ -76,16 +109,30 @@ CubeRead readCube(const QByteArray &bytes) {
     bool cube = false;
     const auto fail = [&] { return CubeRead{cube ? CubeStatus::Malformed : CubeStatus::NotCube, {}}; };
     qsizetype expected = 0;
-    for (QByteArray line : bytes.split('\n')) {
-        line = line.trimmed();
-        if (line.isEmpty() || line.startsWith('#'))
+    QByteArrayView text(bytes);
+    // A byte order mark, as Windows tools write.
+    if (text.startsWith("\xEF\xBB\xBF"))
+        text.slice(3);
+    // Lines end with LF, CRLF, or a lone CR; each is read in place.
+    for (qsizetype at = 0; at < text.size();) {
+        qsizetype end = at;
+        while (end < text.size() && text[end] != '\n' && text[end] != '\r')
+            ++end;
+        if (end - at > maximumLine)
+            return fail();
+        QByteArrayView line = trimmed(text.sliced(at, end - at));
+        at = end + 1;
+        if (line.isEmpty() || line.front() == '#')
             continue;
-        const QList<QByteArray> list = words(line);
-        const QByteArray &key = list.first();
+        const char first = line.front();
+        const bool data = first == '-' || first == '+' || first == '.' || (first >= '0' && first <= '9');
+        // A comment after a row of numbers is set aside too.
+        if (data && line.contains('#'))
+            line = trimmed(line.first(line.indexOf('#')));
+        const Words list = words(line);
+        const QByteArrayView key = list.word[0];
         cube = cube || key == "TITLE" || key == "LUT_3D_SIZE" || key == "LUT_1D_SIZE" || key == "DOMAIN_MIN" ||
                key == "DOMAIN_MAX" || key == "LUT_3D_INPUT_RANGE";
-        const bool data = key.front() == '-' || key.front() == '+' || key.front() == '.' ||
-                          (key.front() >= '0' && key.front() <= '9');
         if (data) {
             std::array<float, 3> rgb{};
             if (!sized || lut.values.size() >= expected * 3 || !triple(list, 0, &rgb))
@@ -95,15 +142,20 @@ CubeRead readCube(const QByteArray &bytes) {
             // Keywords come before the table.
             return fail();
         } else if (key == "TITLE") {
+            // Quoted, as the specification asks; some tools leave the quotes off, and their title is
+            // the rest of the line.
             const qsizetype open = line.indexOf('"'), close = line.lastIndexOf('"');
-            if (open < 0 || close <= open)
-                return fail();
-            lut.title = QString::fromUtf8(line.mid(open + 1, close - open - 1)).simplified().left(200);
+            const QByteArrayView title = open >= 0 && close > open ? line.sliced(open + 1, close - open - 1)
+                                                                    : trimmed(line.sliced(key.size()));
+            lut.title = QString::fromUtf8(title).simplified();
+            // Not splitting a character in two.
+            if (lut.title.size() > 200)
+                lut.title.truncate(lut.title.at(199).isHighSurrogate() ? 199 : 200);
         } else if (key == "LUT_1D_SIZE") {
             return {CubeStatus::Unsupported, {}};
         } else if (key == "LUT_3D_SIZE") {
             float size = 0;
-            if (sized || list.size() != 2 || !number(list[1], &size) || size != std::floor(size) || size < 2)
+            if (sized || list.count != 2 || !number(list.word[1], &size) || size != std::floor(size) || size < 2)
                 return fail();
             if (size > maximumCubeSize)
                 return {CubeStatus::Unsupported, {}};
@@ -119,7 +171,7 @@ CubeRead readCube(const QByteArray &bytes) {
                 return fail();
         } else if (key == "LUT_3D_INPUT_RANGE") {
             float low = 0, high = 0;
-            if (list.size() != 3 || !number(list[1], &low) || !number(list[2], &high))
+            if (list.count != 3 || !number(list.word[1], &low) || !number(list.word[2], &high))
                 return fail();
             lut.domainMin = {low, low, low};
             lut.domainMax = {high, high, high};
@@ -149,7 +201,8 @@ std::array<float, 3> sampleCube(const CubeLut &lut, std::array<float, 3> rgb) {
     int i[3];
     for (int c = 0; c < 3; ++c) {
         const float span = lut.domainMax[c] - lut.domainMin[c];
-        float v = std::isfinite(rgb[c]) ? (rgb[c] - lut.domainMin[c]) / span : 0.f;
+        // NaN counts as the low edge; infinities hold to their own.
+        float v = std::isnan(rgb[c]) ? 0.f : (rgb[c] - lut.domainMin[c]) / span;
         v = std::clamp(v, 0.f, 1.f) * float(n - 1);
         i[c] = std::min(int(v), n - 2);
         f[c] = v - float(i[c]);
@@ -188,18 +241,22 @@ std::array<float, 3> sampleCube(const CubeLut &lut, std::array<float, 3> rgb) {
     return out;
 }
 
-void applyLook(QImage &image, const CubeLut &lut, int amount) {
+bool applyLook(QImage &image, const CubeLut &lut, int amount) {
+    const QImage::Format format = image.format();
+    const bool eight = format == QImage::Format_RGB32 || format == QImage::Format_ARGB32;
+    const bool sixteen = format == QImage::Format_RGBX64 || format == QImage::Format_RGBA64;
+    if (!eight && !sixteen)
+        return false;
     if (lut.size < 2 || lut.values.size() != qsizetype(lut.size) * lut.size * lut.size * 3 || amount <= 0)
-        return;
+        return true;
     const float mixAmount = std::min(amount, 100) / 100.f;
     const auto blend = [&](float original, float looked) {
         return original + (std::clamp(looked, 0.f, 1.f) - original) * mixAmount;
     };
-    const QImage::Format format = image.format();
     // The address is taken once, here: scanLine may detach, which isn't safe from several threads.
     uchar *const bits = image.bits();
     const qsizetype stride = image.bytesPerLine();
-    if (format == QImage::Format_RGB32 || format == QImage::Format_ARGB32) {
+    if (eight) {
         inBands(image.height(), [&](int first, int last) {
         for (int y = first; y < last; ++y) {
             auto *row = reinterpret_cast<QRgb *>(bits + y * stride);
@@ -212,7 +269,7 @@ void applyLook(QImage &image, const CubeLut &lut, int amount) {
             }
         }
         });
-    } else if (format == QImage::Format_RGBX64 || format == QImage::Format_RGBA64) {
+    } else {
         inBands(image.height(), [&](int first, int last) {
         for (int y = first; y < last; ++y) {
             auto *row = reinterpret_cast<QRgba64 *>(bits + y * stride);
@@ -227,4 +284,5 @@ void applyLook(QImage &image, const CubeLut &lut, int amount) {
         }
         });
     }
+    return true;
 }

@@ -25,6 +25,7 @@
 #include <QTemporaryDir>
 #include <QtTest>
 #include <functional>
+#include <limits>
 #include <libraw/libraw.h>
 #include <fcntl.h>
 #include <tuple>
@@ -3608,8 +3609,27 @@ private slots:
         const CubeRead ranged = readCube(cubeText(2, identity, "DOMAIN_MIN 0 0 0\nDOMAIN_MAX 2 4 1\n"));
         QCOMPARE(int(ranged.status), int(CubeStatus::Read));
         QCOMPARE(ranged.lut.domainMax[1], 4.f);
-        QCOMPARE(int(readCube(cubeText(2, identity, "LUT_3D_INPUT_RANGE 0 2\nLUT_1D_INPUT_RANGE 0 1\n")).status),
-                 int(CubeStatus::Read));
+        const CubeRead inputRange = readCube(cubeText(2, identity, "LUT_3D_INPUT_RANGE -1 2\nLUT_1D_INPUT_RANGE 0 1\n"));
+        QCOMPARE(int(inputRange.status), int(CubeStatus::Read));
+        for (int c = 0; c < 3; ++c) {
+            QCOMPARE(inputRange.lut.domainMin[c], -1.f);
+            QCOMPARE(inputRange.lut.domainMax[c], 2.f);
+        }
+        // What real files carry: a byte order mark, lone-CR or LF endings, tabs, a comment after a
+        // row, and a title without its quotes.
+        QByteArray variant = "\xEF\xBB\xBF" + cubeText(2, identity);
+        QCOMPARE(readCube(variant).lut.title, QString("Test look"));
+        variant.replace("\r\n", "\r");
+        QCOMPARE(int(readCube(variant).status), int(CubeStatus::Read));
+        variant.replace('\r', '\n').replace("1.000000 1.000000 1.000000", "1\t1 1   # white");
+        const CubeRead varied = readCube(variant);
+        QCOMPARE(int(varied.status), int(CubeStatus::Read));
+        QCOMPARE(varied.lut.values.last(), 1.f);
+        const CubeRead bare = readCube(cubeText(2, identity).replace("TITLE \"Test look\"", "TITLE Bare  title"));
+        QCOMPARE(int(bare.status), int(CubeStatus::Read));
+        QCOMPARE(bare.lut.title, QString("Bare title"));
+        QCOMPARE(readCube(cubeText(2, identity).replace("Test look", QByteArray(199, 'a') + "\xF0\x9F\x8E\x9E" + "b")).lut.title.size(),
+                 199);
 
         const auto status = [](const QByteArray &bytes) { return int(readCube(bytes).status); };
         QCOMPARE(status({}), int(CubeStatus::NotCube));
@@ -3637,7 +3657,11 @@ private slots:
         QCOMPARE(status(bad), int(CubeStatus::Malformed));
         QCOMPARE(status(good + "DOMAIN_MIN 0 0 0\n"), int(CubeStatus::Malformed));  // A keyword after the table
         QCOMPARE(status(cubeText(2, identity, "DOMAIN_MIN 1 0 0\nDOMAIN_MAX 1 1 1\n")), int(CubeStatus::Malformed));
-        QCOMPARE(status(cubeText(2, identity, "TITLE unquoted\n")), int(CubeStatus::Malformed));
+        // A line far longer than any keyword or row is refused before it is split up.
+        QCOMPARE(status("LUT_3D_SIZE 2\n" + QByteArray(5000, '1')), int(CubeStatus::Malformed));
+        // Before anything names it a .cube file, it isn't one.
+        QCOMPARE(status("TITLE \"" + QByteArray(5000, 'a') + "\"\nLUT_3D_SIZE 2\n"), int(CubeStatus::NotCube));
+        QCOMPARE(status(cubeText(2, identity).replace("0.000000 0.000000 0.000000", "0 0 0 0")), int(CubeStatus::Malformed));
         QCOMPARE(status(QByteArray(maximumCubeBytes + 1, ' ')), int(CubeStatus::Unreadable));
     }
 
@@ -3693,6 +3717,14 @@ private slots:
         QCOMPARE(sampleCube(wide, {1, 0.5f, 3})[0], 0.5f);
         QCOMPARE(sampleCube(wide, {1, 0.5f, 3})[2], 1.f);
         QCOMPARE(sampleCube(wide, {std::nanf(""), 0, 0})[0], 0.f);
+        QCOMPARE(sampleCube(wide, {std::numeric_limits<float>::infinity(), 0, 0})[0], 1.f);
+        // Each channel has its own domain.
+        const CubeLut perChannel = readCube(cubeText(2, [](float r, float g, float b) { return std::array<float, 3>{r, g, b}; },
+                                                     "DOMAIN_MIN 0 -1 0\nDOMAIN_MAX 2 1 4\n")).lut;
+        const auto mapped = sampleCube(perChannel, {1, 0, 1});
+        QCOMPARE(mapped[0], 0.5f);
+        QCOMPARE(mapped[1], 0.5f);
+        QCOMPARE(mapped[2], 0.25f);
 
         // On images: red and blue swapped at 100, half way at 50, nothing at 0; alpha kept.
         const CubeLut swap = readCube(cubeText(3, [](float r, float g, float b) { return std::array<float, 3>{b, g, r}; })).lut;
@@ -3705,11 +3737,26 @@ private slots:
         QCOMPARE(full.pixel(1, 1), qRgba(20, 100, 200, 128));
         QCOMPARE(half.pixel(1, 1), qRgba(110, 100, 110, 128));
         QCOMPARE(none, eight);
-        QImage deep(3, 3, QImage::Format_RGBX64);
-        deep.fill(QColor::fromRgba64(60000, 30000, 1000));
+        // More than 100 is 100.
+        QImage over = eight;
+        QVERIFY(applyLook(over, swap, 400));
+        QCOMPARE(over, full);
+        // Other formats, premultiplied ones among them, are refused and left alone.
+        QImage premultiplied = eight.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+        const QImage before = premultiplied;
+        QVERIFY(!applyLook(premultiplied, swap, 100));
+        QCOMPARE(premultiplied, before);
+        QImage deep(3, 3, QImage::Format_RGBA64);
+        deep.fill(QColor::fromRgba64(60000, 30000, 1000, 40000));
         applyLook(deep, swap, 100);
         const QRgba64 p = reinterpret_cast<const QRgba64 *>(deep.constScanLine(2))[2];
         QVERIFY(qAbs(int(p.red()) - 1000) <= 1 && qAbs(int(p.blue()) - 60000) <= 1 && qAbs(int(p.green()) - 30000) <= 1);
+        QCOMPARE(int(p.alpha()), 40000);
+        // Rounded at 16 bits, not cut: half of 1 is 1.
+        QImage odd(1, 1, QImage::Format_RGBX64);
+        odd.fill(QColor::fromRgba64(1, 0, 0));
+        applyLook(odd, swap, 50);
+        QCOMPARE(int(reinterpret_cast<const QRgba64 *>(odd.constScanLine(0))[0].red()), 1);
         // Every row of an image of many bands, at both depths.
         for (const auto format : {QImage::Format_RGB32, QImage::Format_RGBA64}) {
             QImage tall(7, 203, format);
