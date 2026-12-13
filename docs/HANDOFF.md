@@ -6,9 +6,9 @@ Read this when joining the project, resuming work, or switching agents. [AGENTS.
 
 | Item | Verified state |
 | --- | --- |
-| Snapshot | GitHub `main` was verified at `6b15746` on December 13, 2026, after [PR #179](https://github.com/Jertoc/photolab/pull/179) merged, closing [issue #177](https://github.com/Jertoc/photolab/issues/177) (the toolbar's More menu). Issues #4 through #17, #129, #130, #173, and #177 are closed, among others. `6b15746` is deployed locally (catalog schema 9), at the maintainer's request. |
+| Snapshot | GitHub `main` was verified at `55a85d9` on December 13, 2026, after [PR #189](https://github.com/Jertoc/photolab/pull/189) merged (issue #144 slice 4b). Issues #4 through #17, #129, #130, #173, and #177 are closed, among others. The local app runs `6b15746` (catalog schema 9), deployed at the maintainer's request after [PR #179](https://github.com/Jertoc/photolab/pull/179); the #144 work isn't deployed. |
 | Merge gate | `bin/finish-pr` requires a head that contains the reviewed `main` and counts only the Test workflow's Build and test job ([PR #66](https://github.com/Jertoc/photolab/pull/66)). Because the gate needs the reviewed `main`, the practice is that after each merge every other open PR merges the new `main`, passes CI again, and gets a quick re-review before its own merge. |
-| Current issue | Camera and creative profiles ([issue #144](https://github.com/Jertoc/photolab/issues/144)), open. Slices 1 to 4 merged; `main` verified at `55a85d9` on December 13, 2026, after [PR #189](https://github.com/Jertoc/photolab/pull/189). Next is slice 5, follow-ups and docs (see the #144 section). No deploy of the #144 work has been approved; the local app still runs `6b15746`. The flaky signal-order test is [issue #180](https://github.com/Jertoc/photolab/issues/180). |
+| Current issue | Camera and creative profiles ([issue #144](https://github.com/Jertoc/photolab/issues/144)), open. Slices 1 to 4 merged; next is slice 5, follow-ups and docs (see the #144 section). No deploy of the #144 work has been approved. The flaky signal-order test is [issue #180](https://github.com/Jertoc/photolab/issues/180). |
 | Local environment | Exiv2 0.28 (`exiv2` on Arch) is a build dependency since #9; a machine without it fails at CMake. Since #10 slice 5, TIFF export needs qt6-imageformats at run time, and configuring the build needs libtiff, which the imaging library links since #131 to write DNG exports (the tests also decode TIFF with it). |
 | Local work not on GitHub | `chore/delivery-tools` at `403d402` in the `photolab-delivery` worktree adds `bin/deploy-local`, `bin/pr-status`, `bin/test-ui`, and catalog and test changes. It is unpushed and its owner is unrecorded; the maintainer asked to leave it untouched. `docs/architecture-audit` at `3766400` holds an earlier audit; review it as a separate docs change if bringing it forward. |
 | Stale install incident | The installed app was a 403d402 build (schema v4) while the live catalog was already v6, so it failed with "Unsupported catalog version 6". [Issue #99](https://github.com/Jertoc/photolab/issues/99) ports the delivery tools to main, embeds the commit in `photolab --version`, and makes `bin/deploy-local` refuse an older, diverged, or off-main build unless `--allow-older` is passed. |
@@ -431,27 +431,28 @@ Follow-ups from review (the shared preview bound, the shared catalog enqueue, `P
 
 Plan: [issuecomment-7673696910](https://github.com/Jertoc/photolab/issues/144#issuecomment-7673696910); slice 3 decisions: [issuecomment-7674508588](https://github.com/Jertoc/photolab/issues/144#issuecomment-7674508588). The recipe keys `cameraProfile` and `look` are optional, with no schema change (decision 1). Profiles and looks live in content-addressed stores under `$XDG_DATA_HOME/photolab/profiles` and `.../looks`; nothing is bundled. A missing profile or look keeps its key, shows a notice, and refuses export. Both groups are kept out of presets, since an older build rejects a presets file naming an unknown group.
 
-| PR | Merged | Slice |
-| --- | --- | --- |
-| [#182](https://github.com/Jertoc/photolab/pull/182) | `be6dd1a` | 1: read DCP and ICC profiles |
-| [#183](https://github.com/Jertoc/photolab/pull/183) | `77ca29c` | 2: develop a RAW through a profile (DNG SDK math, dual-illuminant) |
-| [#184](https://github.com/Jertoc/photolab/pull/184) | `bc61257` | 3a: the per-photo choice and the profile store |
-| [#185](https://github.com/Jertoc/photolab/pull/185) | `4f30508` | 3b: develop and export the open RAW through its profile |
-| [#186](https://github.com/Jertoc/photolab/pull/186) | `97f4df9` | 3c: the picker, adding profiles, pasting by camera |
-| [#187](https://github.com/Jertoc/photolab/pull/187) | `853a490` | picker follow-ups: other cameras' DCPs, camera read off the GUI thread |
-| [#188](https://github.com/Jertoc/photolab/pull/188) | `7b537a4` | 4a: the `.cube` reader and `applyLook` |
-| [#189](https://github.com/Jertoc/photolab/pull/189) | `55a85d9` | 4b: per-photo looks, applied before the adjustments |
+| PR | Reviewed head | Merged | Slice |
+| --- | --- | --- | --- |
+| [#182](https://github.com/Jertoc/photolab/pull/182) | `e1cfa19` | `be6dd1a` | 1: read DCP and ICC profiles |
+| [#183](https://github.com/Jertoc/photolab/pull/183) | `5f916dd` | `77ca29c` | 2: develop a RAW through a profile (DNG SDK math, dual-illuminant) |
+| [#184](https://github.com/Jertoc/photolab/pull/184) | `72ab401` | `bc61257` | 3a: the per-photo choice and the profile store |
+| [#185](https://github.com/Jertoc/photolab/pull/185) | `e6c3a53` | `4f30508` | 3b: develop and export the open RAW through its profile |
+| [#186](https://github.com/Jertoc/photolab/pull/186) | `5ac9795` | `97f4df9` | 3c: the picker, adding profiles, pasting by camera |
+| [#187](https://github.com/Jertoc/photolab/pull/187) | `ba6b918` | `853a490` | picker follow-ups: other cameras' DCPs, camera read off the GUI thread |
+| [#188](https://github.com/Jertoc/photolab/pull/188) | `9a34bbe` | `7b537a4` | 4a: the `.cube` reader and `applyLook` |
+| [#189](https://github.com/Jertoc/photolab/pull/189) | `835c319` | `55a85d9` | 4b: per-photo looks, applied before the adjustments |
 
-Each passed `bin/test`, a fresh review recorded on the PR with both SHAs, and CI on the exact head before `bin/finish-pr`. Reviews that found blockers (#185: relink reload and side-pane Before; #188: unbounded memory reading a crafted `.cube`; #189: the white balance picker ignoring the look) were fixed and re-reviewed.
+Each passed `bin/test`, a fresh review recorded on the PR with both SHAs, and CI on the exact head before `bin/finish-pr`. Reviews that found blockers were fixed and re-reviewed: #182 (fluorescent temperatures, NaN indexing in the hue/sat table and tone curve, test gaps; then the Bradford clamp on whites not scaled to Y = 1), #185 (relink reload and side-pane Before), #188 (unbounded memory reading a crafted `.cube`), and #189 (the white balance picker ignoring the look).
 
-**Slice 5, still to do** (non-blocking findings carried from the reviews):
+**Slice 5, still to do** (non-blocking findings carried from the reviews and PR notes):
 - Docs: user-facing notes; backup and restore of the two stores (catalog backups don't include them); deleting profiles and looks.
 - A CLI `--look FILE`, like `--camera-profile`.
-- Speed: a single or half-size decode for profiled RAWs; the look and profile caches clear whole when full (the look cache's failed reads go with them); a profiled RAW's or a look's first develop reads the file on the GUI thread.
-- The preview and thumbnail workers open each RAW a second time to read its camera.
-- Stale views: the side pane and Compare keep their render after a profile or look is added back; re-adding a look while another photo is open leaves that photo's notice until its next change.
+- Speed: a single or half-size decode for profiled RAWs; the camera cache (4096 entries, now filled by thumbnails), the profile cache, and the look cache clear whole when full (the look cache's failed reads go with them); a look's first develop reads the file on the GUI thread; the white balance picker runs the look over the whole preview for a 5×5 patch; adding a look rebuilds the picker twice.
+- Cameras: the preview and thumbnail workers open each RAW a second time to read its camera; a RAW still being written is read again on each change; the profile `added` handler reads the camera on the GUI thread.
+- Stale views: the side pane and Compare keep their render after a look is added back; re-adding a look while another photo is open leaves that photo's notice until its next change; the side pane re-reads a Before whose profile the edit no longer uses.
 - Export reads a look twice (the missing check, then the develop), so a file deleted in between exports without it.
-- Small UI items: a "(missing)" flicker when a startup reload lands after an add; the paste message for a built-in color copied from a non-RAW; a silent `.name` write failure.
+- Small items: a "(missing)" flicker when a startup reload lands after an add; the paste message for a built-in color copied from a non-RAW; a silent `.name` write failure; `TITLE "abc` keeps its quote.
+- Compatibility constraint: `cameraProfile` and `look` must have exactly their fields (`size() == 2` and `3`), so a future field would make this build reject the whole catalog; a new field needs a reader that tolerates extras first.
 - Test gaps listed in the review comments on #186 to #189.
 - Unverified: real camera RAWs (LibRaw against Adobe camera names, cost of the extra open), real vendor `.cube` files, a manual GUI run of both pickers.
 
