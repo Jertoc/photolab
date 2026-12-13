@@ -4,6 +4,8 @@
 
 #include <QBuffer>
 #include <QColorSpace>
+#include <QColorTransform>
+#include <QRgbaFloat>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -19,6 +21,9 @@
 #include <jxl/thread_parallel_runner.h>
 #include <libraw/libraw.h>
 #include <algorithm>
+#include <atomic>
+#include <thread>
+#include <vector>
 #include <cmath>
 #include <cstring>
 #include <functional>
@@ -196,7 +201,108 @@ QColorSpace workingColorSpace(ExportProfile profile) {
     return exportColorSpace(profile);
 }
 
-QImage readPhoto(const QString &path, bool applyPngExifOrientation, bool highBitDepth, ExportProfile working) {
+namespace {
+// LibRaw's linear, white-balanced camera RGB (16 bits, three samples a pixel) through a camera
+// profile into target, at 16 bits when deep and 8 otherwise, in bands of rows worked in parallel.
+// Every working space has sRGB's curve, so a DCP's ProPhoto or an ICC matrix profile reaches it by
+// one exact matrix and the curve worked out per sample (Qt's image conversion rounds the dark tones
+// through a table, by up to about 100 levels in 65535); an ICC profile of another kind goes through
+// Qt's transform pixel by pixel, which is exact too.
+QImage developThroughProfile(const libraw_processed_image_t &pixels, const float *whiteBalance,
+                             const ProfileRead &profile, const QColorSpace &target, bool deep) {
+    std::optional<ProfileTransform> dcp;
+    QColorSpace source;
+    if (profile.kind == ProfileKind::Dcp) {
+        dcp = ProfileTransform::prepare(profile.camera, {whiteBalance[0], whiteBalance[1], whiteBalance[2]});
+        if (!dcp)
+            return {};
+        source = QColorSpace(QColorSpace::Primaries::ProPhotoRgb, QColorSpace::TransferFunction::Linear);
+    } else {
+        // The data is linear: a matrix profile's own curve would decode it a second time.
+        source = profile.icc.transformModel() == QColorSpace::TransformModel::ThreeComponentMatrix
+                     ? profile.icc.withTransferFunction(QColorSpace::TransferFunction::Linear)
+                     : profile.icc;
+    }
+    if (!source.isValid())
+        return {};
+    const bool byMatrix = target.transferFunction() == QColorSpace::TransferFunction::SRgb
+                          && source.transformModel() == QColorSpace::TransformModel::ThreeComponentMatrix
+                          && source.transferFunction() == QColorSpace::TransferFunction::Linear;
+    Matrix3 toLinearTarget{};
+    QColorTransform toTarget;
+    if (byMatrix) {
+        // Qt's transform between two linear spaces is their matrix, unclamped: its columns are where
+        // the source's primaries land.
+        const QColorTransform linear =
+            source.transformationToColorSpace(target.withTransferFunction(QColorSpace::TransferFunction::Linear));
+        for (int column = 0; column < 3; ++column) {
+            const QRgbaFloat32 primary = linear.map(
+                QRgbaFloat32{float(column == 0), float(column == 1), float(column == 2), 1.0f});
+            toLinearTarget[column] = primary.r;
+            toLinearTarget[3 + column] = primary.g;
+            toLinearTarget[6 + column] = primary.b;
+        }
+    } else {
+        toTarget = source.transformationToColorSpace(target);
+    }
+    QImage image(pixels.width, pixels.height, QImage::Format_RGBX64);
+    if (image.isNull())
+        return {};
+    image.setColorSpace(target);
+    const auto *samples = reinterpret_cast<const quint16 *>(pixels.data);
+    // Rows are written through the pixels' address, taken once: QImage::scanLine detaches, which
+    // isn't safe from several threads.
+    uchar *const bits = image.bits();
+    const qsizetype stride = image.bytesPerLine();
+    auto level = [](double v) { return quint16(std::lround(std::clamp(v, 0.0, 1.0) * 65535.0)); };
+    auto encoded = [](double v) {
+        v = std::clamp(v, 0.0, 1.0);
+        return v <= 0.0031308 ? 12.92 * v : 1.055 * std::pow(v, 1 / 2.4) - 0.055;
+    };
+    constexpr int bandRows = 32;
+    const int bands = (image.height() + bandRows - 1) / bandRows;
+    std::atomic<int> next{0};
+    auto work = [&] {
+        for (int band = next++; band < bands; band = next++) {
+            const int top = band * bandRows, bottom = std::min(top + bandRows, image.height());
+            for (int y = top; y < bottom; ++y) {
+                auto *row = reinterpret_cast<QRgba64 *>(bits + y * stride);
+                const quint16 *in = samples + qsizetype(y) * image.width() * 3;
+                for (int x = 0; x < image.width(); ++x, in += 3) {
+                    Vec3 rgb{in[0] / 65535.0, in[1] / 65535.0, in[2] / 65535.0};
+                    if (dcp)
+                        rgb = (*dcp)(rgb);
+                    if (byMatrix) {
+                        const Vec3 out = multiply(toLinearTarget, rgb);
+                        row[x] = qRgba64(level(encoded(out[0])), level(encoded(out[1])), level(encoded(out[2])), 65535);
+                    } else {
+                        const QRgbaFloat32 out =
+                            toTarget.map(QRgbaFloat32{float(rgb[0]), float(rgb[1]), float(rgb[2]), 1.0f});
+                        row[x] = qRgba64(level(out.r), level(out.g), level(out.b), 65535);
+                    }
+                }
+            }
+        }
+    };
+    const int threads = std::clamp(QThread::idealThreadCount(), 1, std::max(1, bands));
+    std::vector<std::thread> workers;
+    // A thread that can't be started leaves its bands to the others, this one included.
+    try {
+        for (int i = 1; i < threads; ++i)
+            workers.emplace_back(work);
+    } catch (...) {
+    }
+    work();
+    for (auto &worker : workers)
+        worker.join();
+    if (!deep)
+        image.convertTo(QImage::Format_RGB888);
+    return image;
+}
+}  // namespace
+
+QImage readPhoto(const QString &path, bool applyPngExifOrientation, bool highBitDepth, ExportProfile working,
+                 const ProfileRead *cameraProfile) {
     const QColorSpace target = workingColorSpace(working);
     if (!target.isValid())
         return {};
@@ -224,10 +330,18 @@ QImage readPhoto(const QString &path, bool applyPngExifOrientation, bool highBit
         image = readAvif(path, highBitDepth);
     } else if (image.isNull()) {
         LibRaw raw;
+        const bool profiled = cameraProfile && cameraProfile->status == ProfileStatus::Read;
         // sRGB, or Adobe RGB for a wider export, where a 16-bit decode keeps the conversion's precision.
         raw.imgdata.params.output_color = wide ? 2 : 1;
         // At 16 bits the same gamma curve is applied, so the two depths agree to within a level.
         raw.imgdata.params.output_bps = highBitDepth || wide ? 16 : 8;
+        if (profiled) {
+            // Linear camera RGB, balanced, for the profile to take from there.
+            raw.imgdata.params.output_color = 0;
+            raw.imgdata.params.output_bps = 16;
+            raw.imgdata.params.gamm[0] = 1.0;
+            raw.imgdata.params.gamm[1] = 1.0;
+        }
         raw.imgdata.params.no_auto_bright = 1;
         raw.imgdata.params.use_camera_wb = 1;
         if (raw.open_file(QFile::encodeName(path).constData()) != LIBRAW_SUCCESS ||
@@ -238,7 +352,12 @@ QImage readPhoto(const QString &path, bool applyPngExifOrientation, bool highBit
         if (!pixels || pixels->type != LIBRAW_IMAGE_BITMAP || pixels->colors != 3 ||
             pixels->bits != raw.imgdata.params.output_bps)
             return {};
-        if (pixels->bits == 8) {
+        if (profiled) {
+            image = developThroughProfile(*pixels, raw.imgdata.color.pre_mul, *cameraProfile, target,
+                                          highBitDepth || wide);
+            if (image.isNull())
+                return {};
+        } else if (pixels->bits == 8) {
             image = QImage(pixels->data, pixels->width, pixels->height,
                            pixels->width * 3, QImage::Format_RGB888).copy();
         } else {
@@ -256,7 +375,7 @@ QImage readPhoto(const QString &path, bool applyPngExifOrientation, bool highBit
         }
         // The sRGB decode is treated as sRGB though LibRaw's curve is its own, so the Adobe RGB decode
         // is treated as having the same curve: a neutral tone then converts to the same value.
-        if (wide)
+        if (wide && !profiled)
             image.setColorSpace(QColorSpace(QColorSpace::Primaries::AdobeRgb, QColorSpace::TransferFunction::SRgb));
     }
     if (!image.colorSpace().isValid())

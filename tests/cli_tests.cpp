@@ -1422,6 +1422,71 @@ private slots:
             QCOMPARE(QString::fromUtf8(process.readAllStandardOutput()), "32 × 24\nExposure: " + printed + "\n");
         }
     }
+
+    // Issue #144: --camera-profile develops a camera RAW through a DCP or ICC profile.
+    void cliDevelopsThroughACameraProfile() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        SyntheticDng linear;
+        linear.linear = true;
+        const QString input = dir.filePath("camera.dng");
+        QVERIFY(writeSyntheticDng(input, linear));
+        const QString executable = QDir(QCoreApplication::applicationDirPath()).filePath("photolab");
+        const auto run = [&](const QString &from, const QString &to, const QStringList &extra) {
+            QProcess process;
+            process.start(executable, QStringList{"export", from, to, "--overwrite", "--json"} + extra);
+            process.waitForFinished(30000);
+            return std::pair{process.exitCode(),
+                             QJsonDocument::fromJson(process.readAllStandardOutput() + process.readAllStandardError()).object()};
+        };
+        // A forward matrix with red and blue swapped.
+        const QList<double> swapped{0.1431, 0.3851, 0.4361, 0.0606, 0.7169, 0.2225, 0.7142, 0.0971, 0.0139};
+        const QString dcp = dir.filePath("swap.dcp");
+        QVERIFY(write(dcp, syntheticDcp({{50721, {10, {1, 0, 0, 0, 1, 0, 0, 0, 1}, {}}}, {50778, {3, {21}, {}}},
+                                          {50964, {10, swapped, {}}}})));
+        const QString straight = dir.filePath("straight.dcp");
+        QVERIFY(write(straight, syntheticDcp({{50721, {10, {1, 0, 0, 0, 1, 0, 0, 0, 1}, {}}}, {50778, {3, {21}, {}}},
+                                             {50964, {10, {0.4361, 0.3851, 0.1431, 0.2225, 0.7169, 0.0606, 0.0139,
+                                                           0.0971, 0.7142}, {}}}})));
+        QCOMPARE(run(input, dir.filePath("swap.png"), {"--camera-profile", dcp}).first, 0);
+        QCOMPARE(run(input, dir.filePath("straight.png"), {"--camera-profile", straight}).first, 0);
+        QCOMPARE(run(input, dir.filePath("builtin.png"), {}).first, 0);
+        const QImage swappedOut(dir.filePath("swap.png")), straightOut(dir.filePath("straight.png")),
+            builtin(dir.filePath("builtin.png"));
+        QCOMPARE(swappedOut.size(), QSize(64, 48));
+        for (const QPoint at : {QPoint(5, 5), QPoint(40, 30), QPoint(63, 47)}) {
+            const QRgb a = swappedOut.pixel(at), b = straightOut.pixel(at);
+            QVERIFY2(qAbs(qRed(a) - qBlue(b)) <= 1 && qAbs(qGreen(a) - qGreen(b)) <= 1 && qAbs(qBlue(a) - qRed(b)) <= 1,
+                     qPrintable(QString("%1 %2").arg(a, 0, 16).arg(b, 0, 16)));
+        }
+        QVERIFY(straightOut != builtin);
+
+        // Refusals.
+        auto refused = [&](const QString &from, const QString &to, const QStringList &extra) {
+            const auto result = run(from, to, extra);
+            return result.first == 1 ? result.second.value("error").toString() : QString("exit %1").arg(result.first);
+        };
+        QVERIFY(write(dir.filePath("text.dcp"), "not a profile"));
+        QCOMPARE(refused(input, dir.filePath("a.png"), {"--camera-profile", dir.filePath("text.dcp")}),
+                 QString("The camera profile must be a DNG camera profile (.dcp) or an ICC profile."));
+        QVERIFY(write(dir.filePath("broken.dcp"), QByteArray("IIRC\x08\0\0\0", 8)));
+        QCOMPARE(refused(input, dir.filePath("a.png"), {"--camera-profile", dir.filePath("broken.dcp")}),
+                 QString("The camera profile %1 is damaged.").arg(dir.filePath("broken.dcp")));
+        QCOMPARE(refused(input, dir.filePath("a.png"), {"--camera-profile", dir.filePath("missing.dcp")}),
+                 QString("Could not read the camera profile %1.").arg(dir.filePath("missing.dcp")));
+        QVERIFY(write(dir.filePath("gray.icc"),
+                      QColorSpace(QPointF(0.3457, 0.3585), QColorSpace::TransferFunction::SRgb).iccProfile()));
+        QCOMPARE(refused(input, dir.filePath("a.png"), {"--camera-profile", dir.filePath("gray.icc")}),
+                 QString("Photo Lab develops only through three-color DNG camera profiles and RGB ICC profiles."));
+        QImage photo(8, 8, QImage::Format_RGB32);
+        photo.fill(Qt::gray);
+        QVERIFY(photo.save(dir.filePath("photo.png")));
+        QCOMPARE(refused(dir.filePath("photo.png"), dir.filePath("a.png"), {"--camera-profile", dcp}),
+                 QString("--camera-profile applies only to a camera RAW photo."));
+        QCOMPARE(refused(input, dir.filePath("a.dng"), {"--camera-profile", dcp}),
+                 QString("A DNG keeps the camera RAW data, so it can't take --camera-profile. Leave it out."));
+        QVERIFY(!QFileInfo::exists(dir.filePath("a.png")) && !QFileInfo::exists(dir.filePath("a.dng")));
+    }
 };
 
 QTEST_MAIN(CliTests)
