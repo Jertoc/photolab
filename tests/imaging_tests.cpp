@@ -3033,6 +3033,11 @@ private slots:
         refused(with(50940, {11, {0, 0, 1, 1.5}, {}}), ProfileStatus::Malformed, "y past 1");
         refused(with(50940, {11, {0, 0, 1}, {}}), ProfileStatus::Malformed, "odd count");
         refused(with(51109, {10, {20}, {}}), ProfileStatus::Malformed, "exposure offset");
+        refused(with(50721, {1, QList<double>(100000, 1), {}}), ProfileStatus::Malformed, "a long matrix");
+        // DNG 1.6's third illuminant, and an illuminant given by its chromaticity.
+        refused(with(52529, {3, {23}, {}}), ProfileStatus::Unsupported, "a third illuminant");
+        refused(with(50778, {3, {255}, {}}), ProfileStatus::Unsupported, "illuminant other");
+        refused(with(50779, {3, {255}, {}}), ProfileStatus::Unsupported, "second illuminant other");
 
         // A zero denominator.
         QByteArray zero = syntheticDcp({{50721, {10, {1, 0, 0, 0, 1, 0, 0, 0, 1}, {}}}});
@@ -3070,6 +3075,8 @@ private slots:
         QVERIFY(huge.resize(maximumProfileBytes + 1));
         huge.close();
         QCOMPARE(int(readProfileFile(huge.fileName()).status), int(ProfileStatus::Unreadable));
+        // Read with a limit: a device's size says 0.
+        QCOMPARE(int(readProfileFile("/dev/zero").status), int(ProfileStatus::Unreadable));
         QVERIFY(write(dir.filePath("good.dcp"), good));
         QCOMPARE(readProfileFile(dir.filePath("good.dcp")).camera.name, QString("Photo Lab test"));
     }
@@ -3102,6 +3109,13 @@ private slots:
         single.illuminant1 = 21;
         QCOMPARE(illuminantWeight(single, 3000), 1.0);
         QVERIFY(qAbs(temperatureFromXy(0.3127, 0.3290) - 6504) < 5);
+        // The DNG SDK's temperatures, a fluorescent range's middle.
+        const QMap<int, double> temperatures{{1, 5500},  {2, 4150},  {3, 2850},  {4, 5500},  {9, 5500},
+                                             {10, 6500}, {11, 7500}, {12, 6400}, {13, 5050}, {14, 4150},
+                                             {15, 3525}, {16, 2925}, {17, 2850}, {18, 5500}, {19, 6500},
+                                             {20, 5500}, {21, 6500}, {22, 7500}, {23, 5000}, {24, 3200}};
+        for (int source = 0; source < 256; ++source)
+            QVERIFY2(illuminantTemperature(source) == temperatures.value(source, 0), qPrintable(QString::number(source)));
         QVERIFY(qAbs(temperatureFromXy(0.44757, 0.40745) - 2856) < 5);
 
         // A color matrix that is sRGB's (D65): a neutral camera white gives sRGB adapted to D50 by Bradford.
@@ -3120,6 +3134,17 @@ private slots:
         for (int i = 0; i < 3; ++i)
             QVERIFY(qAbs(white[i] - d50White[i]) < 2e-3);
         QVERIFY(!cameraToXyzD50(single, {0, 1, 1}));
+        QVERIFY(!cameraToXyzD50(single, {std::numeric_limits<double>::infinity(), 1, 1}));
+        // The neutral's scale doesn't matter: it is scaled to a largest channel of 1.
+        const auto scaled = cameraToXyzD50(single, {neutral[0] * 5, neutral[1] * 5, neutral[2] * 5});
+        for (int i = 0; i < 9; ++i)
+            QVERIFY(qAbs((*scaled)[i] - (*cameraToXyzD50(single, neutral))[i]) < 1e-12);
+        // An extreme white is adapted within the DNG SDK's limits, not to a wild matrix.
+        for (const Vec3 &white : {Vec3{1, 1e-9, 1}, Vec3{-0.5, 1, 1}, Vec3{0, 0, 0}}) {
+            const Matrix3 adapted = bradfordAdaptation(white, d50White);
+            for (double value : adapted)
+                QVERIFY(std::isfinite(value) && qAbs(value) < 20);
+        }
 
         // A forward matrix is used as given, after dividing out the neutral.
         single.forwardMatrix1 = Matrix3{0.6, 0.25, 0.1142, 0.25, 0.7, 0.05, 0.02, 0.1, 0.7049};
@@ -3129,6 +3154,34 @@ private slots:
             for (int row = 0; row < 3; ++row)
                 QVERIFY(qAbs((*forward)[row * 3 + column] - (*single.forwardMatrix1)[row * 3 + column] / neutral[column])
                         < 1e-9);
+
+        // Forward matrices are scaled to map white to D50 exactly.
+        CameraProfile rounded = single;
+        rounded.forwardMatrix1 = Matrix3{0.61, 0.25, 0.1142, 0.25, 0.7, 0.05, 0.02, 0.1, 0.7149};
+        const Vec3 roundedWhite = multiply(*cameraToXyzD50(rounded, neutral), neutral);
+        const double largest = std::max({neutral[0], neutral[1], neutral[2]});
+        for (int i = 0; i < 3; ++i)
+            QVERIFY(qAbs(roundedWhite[i] * largest - d50White[i]) < 1e-12);
+
+        // Two forward matrices are blended at the illuminant's weight: near standard light A, nearly the first.
+        {
+            const Vec3 xyzA{0.44757 / 0.40745, 1, (1 - 0.44757 - 0.40745) / 0.40745};
+            const Vec3 cameraWhite = multiply(dual.colorMatrix1, xyzA);
+            double found = 0;
+            const auto blended = cameraToXyzD50(dual, cameraWhite, &found);
+            QVERIFY(blended);
+            const double weight = illuminantWeight(dual, found);
+            QVERIFY2(weight > 0.95 && weight < 1, qPrintable(QString::number(weight)));
+            const double top = std::max({cameraWhite[0], cameraWhite[1], cameraWhite[2]});
+            for (int row = 0; row < 3; ++row)
+                for (int column = 0; column < 3; ++column) {
+                    const double expected = (weight * (*dual.forwardMatrix1)[row * 3 + column]
+                                             + (1 - weight) * (*dual.forwardMatrix2)[row * 3 + column])
+                                            / (cameraWhite[column] / top);
+                    QVERIFY2(qAbs((*blended)[row * 3 + column] - expected) < 1e-6,
+                             qPrintable(QString("%1 %2").arg(row).arg(column)));
+                }
+        }
 
         // Two illuminants: the temperature found is the one the interpolated matrix gives for the neutral.
         dual.forwardMatrix1.reset();
@@ -3194,6 +3247,32 @@ private slots:
         QVERIFY(near(applyHueSatMap(wraps, {1, 0, 1}), {1, 0, 0}));
         QVERIFY(near(applyHueSatMap(wraps, {1, 0, 0.5}), {1, 0, 0}));
 
+        // A table with values: stored value by value, then hue by hue, saturation fastest; the value
+        // looked up through the sRGB curve when encoded. The second value plane scales by 0.5, red's
+        // entries of the first plane by 3.
+        HueSatMap planes;
+        planes.hues = 2;
+        planes.saturations = 2;
+        planes.values = 3;
+        planes.srgbValues = true;
+        for (int v = 0; v < 3; ++v)
+            for (int h = 0; h < 2; ++h)
+                for (int sat = 0; sat < 2; ++sat)
+                    planes.entries << 0 << 1 << (v == 1 ? 0.5f : v == 0 && h == 1 ? 3.0f : 1.0f);
+        // Encoded 0.5 is exactly the middle plane.
+        const double middle = std::pow((0.5 + 0.055) / 1.055, 2.4);
+        const Vec3 halved = applyHueSatMap(planes, {middle, middle, middle});
+        const double quarter = std::pow((0.25 + 0.055) / 1.055, 2.4);
+        QVERIFY2(near(halved, {quarter, quarter, quarter}), qPrintable(QString::number(halved[0])));
+
+        // A pixel that isn't finite is left alone, never indexing outside the table.
+        const double nan = std::numeric_limits<double>::quiet_NaN(), inf = std::numeric_limits<double>::infinity();
+        for (const Vec3 &odd : {Vec3{nan, 0.5, 0.2}, Vec3{inf, 0.5, 0.2}, Vec3{0.1, -inf, 0.2}}) {
+            const Vec3 out = applyHueSatMap(planes, odd);
+            for (int c = 0; c < 3; ++c)
+                QVERIFY(out[c] == odd[c] || (std::isnan(out[c]) && std::isnan(odd[c])));
+        }
+
         // Values in sRGB encoding: a scale of 0.5 halves the encoded value.
         HueSatMap encoded = uniform(2, 2, 2, 0, 1, 0.5);
         encoded.srgbValues = true;
@@ -3230,6 +3309,7 @@ private slots:
             QVERIFY2(applyProfileToneCurve(peak, i / 1000.0) <= 1 + 1e-12, qPrintable(QString::number(i)));
         const QList<QPointF> curve{{0, 0}, {0.1, 0.4}, {0.5, 0.45}, {1, 1}};
         QCOMPARE(applyProfileToneCurve(curve, -1), 0.0);
+        QVERIFY(std::isnan(applyProfileToneCurve(curve, std::numeric_limits<double>::quiet_NaN())));
         QCOMPARE(applyProfileToneCurve(curve, 2), 1.0);
     }
 };
