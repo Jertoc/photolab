@@ -130,7 +130,7 @@ Rectangle {
     // Leaving crop hides its tools: a hidden field keeping the focus would swallow the shortcuts.
     // Starting it hides the adjustments, which may hold it too.
     onCroppingChanged: {
-        if (view.cropping !== view.contains(cropPanel, view.Window.activeFocusItem))
+        if (view.cropping !== view.isInside(cropPanel, view.Window.activeFocusItem))
             view.forceActiveFocus()
         if (view.cropping)
             cropScroll.contentItem.contentY = 0
@@ -140,7 +140,7 @@ Rectangle {
             backend.clearPreviewGeometry()
         }
     }
-    function contains(ancestor, item) {
+    function isInside(ancestor, item) {
         for (let inside = item; inside; inside = inside.parent)
             if (inside === ancestor)
                 return true
@@ -554,16 +554,15 @@ Rectangle {
                     ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
                     readonly property real barWidth: ScrollBar.vertical.policy === ScrollBar.AlwaysOn ? ScrollBar.vertical.width + 4 : 0
 
-                    // Keeps the control the keyboard reached in sight.
+                    // Keeps the control the keyboard reached in sight, with its caption: a click needs
+                    // no scrolling, since what was clicked is already in sight.
                     function reveal(item) {
-                        let inside = item
-                        while (inside && inside !== cropTools)
-                            inside = inside.parent
-                        if (!inside || !view.cropping)
+                        if (!item || !view.cropping || !view.isInside(cropTools, item)
+                            || (item.focusReason !== Qt.TabFocusReason && item.focusReason !== Qt.BacktabFocusReason))
                             return
                         const flick = cropScroll.contentItem
-                        const top = item.mapToItem(cropTools, 0, 0).y
-                        const bottom = top + item.height
+                        const top = (item.caption ?? item).mapToItem(cropTools, 0, 0).y
+                        const bottom = item.mapToItem(cropTools, 0, item.height).y
                         if (top < flick.contentY)
                             flick.contentY = top
                         else if (bottom > flick.contentY + flick.height)
@@ -582,6 +581,7 @@ Rectangle {
                         spacing: 6
 
                         RowLayout {
+                            id: straightenSliderCaption
                             Layout.fillWidth: true
                             Layout.topMargin: 4
                             Label { Layout.fillWidth: true; text: qsTr("Straighten"); elide: Text.ElideRight }
@@ -592,6 +592,7 @@ Rectangle {
                         }
                         Slider {
                             id: straightenSlider
+                            readonly property Item caption: straightenSliderCaption
                             objectName: "straightenSlider"
                             Layout.fillWidth: true
                             from: -45
@@ -602,6 +603,7 @@ Rectangle {
                             onMoved: view.setStraighten(value * 10)
                         }
                         RowLayout {
+                            id: verticalSliderCaption
                             Layout.fillWidth: true
                             Layout.topMargin: 4
                             Label { Layout.fillWidth: true; text: qsTr("Vertical"); elide: Text.ElideRight }
@@ -612,6 +614,7 @@ Rectangle {
                         }
                         Slider {
                             id: verticalSlider
+                            readonly property Item caption: verticalSliderCaption
                             objectName: "perspectiveVerticalSlider"
                             Layout.fillWidth: true
                             from: -100
@@ -622,6 +625,7 @@ Rectangle {
                             onMoved: view.setPerspective(value, view.perspectiveHorizontal)
                         }
                         RowLayout {
+                            id: horizontalSliderCaption
                             Layout.fillWidth: true
                             Layout.topMargin: 4
                             Label { Layout.fillWidth: true; text: qsTr("Horizontal"); elide: Text.ElideRight }
@@ -632,6 +636,7 @@ Rectangle {
                         }
                         Slider {
                             id: horizontalSlider
+                            readonly property Item caption: horizontalSliderCaption
                             objectName: "perspectiveHorizontalSlider"
                             Layout.fillWidth: true
                             from: -100

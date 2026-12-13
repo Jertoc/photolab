@@ -3072,11 +3072,9 @@ private slots:
         QTRY_VERIFY(!backend.catalogSaving());
     }
 
-    // Issue #17 slice 3: the perspective sliders try a tilt; Guided solves straighten and both tilts
-    // from lines drawn along the architecture fixture's facade; flip mirrors the horizontal tilt;
-    // Apply stores it all as one step, and undo takes it back.
     // Issue #173: in crop mode the tools take the adjustments' place, beside the photo, so a short
-    // window keeps the photo tall; every tool is in sight or scrolls into it, mouse or keyboard.
+    // window keeps the photo tall; every tool is in sight or scrolls into it, mouse or keyboard, down
+    // to the smallest window.
     void cropToolsKeepThePhotoTallInSmallWindows() {
         QTemporaryDir dir;
         QVERIFY(write(dir.filePath("language"), "en\n"));
@@ -3138,7 +3136,8 @@ private slots:
             QTest::keyClick(window, Qt::Key_C);
             QTRY_VERIFY2(cropLaidOut(root), qPrintable(where));
             // The photo keeps its height, and the filmstrip makes way.
-            QVERIFY2(crop->height() >= 300, qPrintable(where + QString(": %1 px").arg(crop->height())));
+            if (windowSize.width() >= 900)
+                QVERIFY2(crop->height() >= 300, qPrintable(where + QString(": %1 px").arg(crop->height())));
             QVERIFY(!strip || !strip->isVisible());
             // The tools sit at the trailing side: the right, or the left in Arabic.
             const QRectF photo = sceneRect(crop), column = sceneRect(panel), shown = sceneRect(scroll);
@@ -3146,6 +3145,11 @@ private slots:
                 QVERIFY2(column.right() <= photo.left(), qPrintable(where));
             else
                 QVERIFY2(column.left() >= photo.right(), qPrintable(where));
+            // Only Shortcuts can act while cropping: the toolbar's other actions step aside.
+            QVERIFY2(!item(root, "libraryToggle")->isVisible(), qPrintable(where));
+            // Nothing pushes the content past the window: long words in the toolbar give way first.
+            QVERIFY2(QRectF(QPointF(0, 0), QSizeF(windowSize)).contains(sceneRect(item(root, "photoView"))),
+                     qPrintable(where + QString(": %1").arg(sceneRect(item(root, "photoView")).right())));
             QVERIFY2(QRectF(QPointF(0, 0), QSizeF(windowSize)).contains(column), qPrintable(where));
             // Each is shown whole in the column, the hint and actions always and the tools within
             // the scroll's reach, and none overlaps another.
@@ -3154,18 +3158,22 @@ private slots:
                 auto *control = item(root, name);
                 QVERIFY2(control && control->isVisible() && control->width() > 0 && control->height() > 0,
                          qPrintable(where + ": " + name));
-                // A tool scrolled out of sight is clipped: only what shows can overlap.
+                // Tools scroll together, so they are compared whole; against the hint and actions only
+                // what shows of them can overlap.
                 const QRectF whole = sceneRect(control);
-                const QRectF rect = tools.contains(name) ? whole.intersected(sceneRect(scroll)) : whole;
                 QVERIFY2(column.adjusted(-0.5, -0.5, 0.5, 0.5).contains(QRectF(whole.left(), column.top(), whole.width(), 1)),
                          qPrintable(where + ": " + name + " sticks out of the column"));
                 if (actions.contains(name))
-                    QVERIFY2(column.adjusted(-0.5, -0.5, 0.5, 0.5).contains(rect) && !rect.intersects(shown),
+                    QVERIFY2(column.adjusted(-0.5, -0.5, 0.5, 0.5).contains(whole) && !whole.intersects(shown),
                              qPrintable(where + ": " + name));
-                for (const auto &[other, otherRect] : std::as_const(placed))
-                    QVERIFY2(!rect.adjusted(0.5, 0.5, -0.5, -0.5).intersects(otherRect),
+                for (const auto &[other, otherRect] : std::as_const(placed)) {
+                    const bool scrolled = tools.contains(name) != tools.contains(other);
+                    const QRectF mine = scrolled && tools.contains(name) ? whole.intersected(shown) : whole;
+                    const QRectF theirs = scrolled && tools.contains(other) ? otherRect.intersected(shown) : otherRect;
+                    QVERIFY2(!mine.adjusted(0.5, 0.5, -0.5, -0.5).intersects(theirs),
                              qPrintable(where + ": " + name + " overlaps " + other));
-                placed.append({name, rect});
+                }
+                placed.append({name, whole});
             }
             // Tools past the column show a scrollbar, so they're known to be there.
             auto *bar = item(root, "cropScrollBar");
@@ -3187,6 +3195,21 @@ private slots:
                                  qPrintable(where + ": " + name + " is out of sight"));
                 }
             }
+            // Back up the column: a slider comes into sight with its name and value above it.
+            const QMap<QString, QString> values{{"straightenSlider", "straightenValue"},
+                                                {"perspectiveVerticalSlider", "perspectiveVerticalValue"},
+                                                {"perspectiveHorizontalSlider", "perspectiveHorizontalValue"}};
+            QSet<QString> backedTo;
+            for (int step = 0; step < 80 && backedTo.size() < values.size(); ++step) {
+                QTest::keyClick(window, Qt::Key_Backtab, Qt::ShiftModifier);
+                const QString name = focused();
+                if (!values.contains(name))
+                    continue;
+                backedTo.insert(name);
+                QTRY_VERIFY2(sceneRect(scroll).adjusted(-0.5, -0.5, 0.5, 0.5).contains(sceneRect(item(root, values.value(name)))),
+                             qPrintable(where + ": " + name + "'s value is out of sight"));
+            }
+            QCOMPARE(backedTo.size(), values.size());
             // Swap orientation is unavailable without a locked ratio, and the hint takes no focus.
             for (const auto &name : tools + actions)
                 if (name != "cropSwap" && name != "cropHint")
@@ -3196,17 +3219,25 @@ private slots:
             QTRY_VERIFY(item(root, "adjustmentPanel")->isVisible());
         };
 
-        check(QSize(900, 700), "en");
-        check(QSize(1160, 760), "en");
-        QVERIFY(write(dir.filePath("language"), "da\n"));
-        QTRY_COMPARE(translator.language(), QString("da"));
-        check(QSize(900, 700), "da");
-        QVERIFY(write(dir.filePath("language"), "ar\n"));
-        QTRY_COMPARE(translator.language(), QString("ar"));
-        check(QSize(900, 700), "ar");
+        // A failure inside a check returns from it alone: stop there rather than go on in crop mode.
+        for (const auto &[windowSize, language] : {std::pair{QSize(900, 700), "en"}, {QSize(1160, 760), "en"},
+                                                   {QSize(680, 540), "en"}, {QSize(900, 700), "da"},
+                                                   {QSize(680, 540), "da"}, {QSize(900, 700), "ar"},
+                                                   {QSize(680, 540), "ar"}}) {
+            if (translator.language() != language) {
+                QVERIFY(write(dir.filePath("language"), QByteArray(language) + "\n"));
+                QTRY_COMPARE(translator.language(), QString(language));
+            }
+            check(windowSize, language);
+            if (QTest::currentTestFailed())
+                return;
+        }
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
     }
 
+    // Issue #17 slice 3: the perspective sliders try a tilt; Guided solves straighten and both tilts
+    // from lines drawn along the architecture fixture's facade; flip mirrors the horizontal tilt;
+    // Apply stores it all as one step, and undo takes it back.
     void cropToolCorrectsPerspective() {
         QTemporaryDir dir;
         Translator translator(dir.path() + "/language");
