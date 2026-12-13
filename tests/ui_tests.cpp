@@ -3187,6 +3187,23 @@ private slots:
                         return;
                 }
         }
+        // Every width, pixel by pixel: near where More takes over, a row rounded to whole pixels
+        // must still fit the margins (review of PR #179).
+        for (const char *language : {"en", "da"}) {
+            QVERIFY(write(dir.filePath("language"), QByteArray(language) + "\n"));
+            QTRY_COMPARE(translator.language(), QString(language));
+            if (main->property("showLibrary").toBool())
+                QVERIFY(QMetaObject::invokeMethod(main, "toggleLibrary"));
+            for (int width = 680; width <= 1000; ++width) {
+                window->resize(width, 700);
+                QTRY_COMPARE(window->width(), width);
+                QCoreApplication::processEvents();
+                const QRectF inside(QPointF(19.5, 0), QSizeF(width - 39, 700));
+                for (const char *name : {"libraryToggle", "exportButton", "photoView", "adjustmentPanel"})
+                    QTRY_VERIFY2(inside.contains(sceneRect(item(root, name))),
+                                 qPrintable(QString("%1 %2: %3 runs into the margin").arg(width).arg(language, name)));
+            }
+        }
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
     }
 
