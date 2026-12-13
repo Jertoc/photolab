@@ -27,11 +27,12 @@ QString nameKey(const QString &name) {
     return name.trimmed().toCaseFolded();
 }
 
-// The groups in editfields order, or nullopt when one is unknown or repeated, or there are none.
+// The groups in editfields order, or nullopt when one is unknown, repeated, or not for presets (a
+// camera profile), or there are none.
 std::optional<QStringList> orderedGroups(const QStringList &groups) {
     QStringList ordered;
     for (const auto &group : editfields::groups())
-        if (groups.contains(QLatin1String(group.key)))
+        if (group.inPresets && groups.contains(QLatin1String(group.key)))
             ordered << QLatin1String(group.key);
     if (ordered.isEmpty() || ordered.size() != groups.size())
         return std::nullopt;

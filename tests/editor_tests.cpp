@@ -52,6 +52,8 @@
 #include "editor/offlineoriginals.h"
 #include "editor/offlinepreview.h"
 #include "editor/originalcheck.h"
+#include "editor/profilestore.h"
+#include "imaging/editfields.h"
 #include "editor/photolibrary.h"
 #include "editor/sidecarwrite.h"
 #include "editor/thumbnailcache.h"
@@ -2329,6 +2331,110 @@ private slots:
 
     // Issue #15: edit presets keep only their groups' fields, round-trip exactly, and a malformed store
     // or preset file is refused whole.
+    // Issue #144: camera profiles are copied into a store, named by their contents' hash.
+    void storesCameraProfilesByTheirContents() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QByteArray previous = qgetenv("XDG_DATA_HOME");
+        const bool hadPrevious = qEnvironmentVariableIsSet("XDG_DATA_HOME");
+        const auto restore = qScopeGuard([&] {
+            hadPrevious ? qputenv("XDG_DATA_HOME", previous) : qunsetenv("XDG_DATA_HOME");
+        });
+        qputenv("XDG_DATA_HOME", dir.filePath("data").toUtf8());
+        const QString store = dir.filePath("data/photolab/profiles");
+        QCOMPARE(cameraProfileStorePath(), store);
+        QVERIFY(storedCameraProfiles().isEmpty());
+        QVERIFY(QDir().mkpath(dir.filePath("in")));
+
+        const QByteArray dcpBytes = syntheticDcp({{50708, {2, {}, "Testmaker Bayer 1"}},
+                                                  {50721, {10, {1, 0, 0, 0, 1, 0, 0, 0, 1}, {}}},
+                                                  {50936, {2, {}, "Zeta neutral"}}});
+        QVERIFY(write(dir.filePath("in/camera.dcp"), dcpBytes));
+        const auto imported = importCameraProfile(dir.filePath("in/camera.dcp"));
+        QCOMPARE(int(imported.status), int(ProfileStatus::Read));
+        QVERIFY(!imported.failedToWrite);
+        const QString dcpId =
+            QString::fromLatin1(QCryptographicHash::hash(dcpBytes, QCryptographicHash::Sha256).toHex()) + ".dcp";
+        QCOMPARE(imported.profile.id, dcpId);
+        QVERIFY(isCameraProfileId(dcpId));
+        QCOMPARE(imported.profile.name, QString("Zeta neutral"));
+        QCOMPARE(imported.profile.cameraModel, QString("Testmaker Bayer 1"));
+        QFile stored(QDir(store).filePath(dcpId));
+        QVERIFY(stored.open(QIODevice::ReadOnly));
+        QCOMPARE(stored.readAll(), dcpBytes);
+        // The same profile again, from anywhere, is the same entry.
+        QVERIFY(write(dir.filePath("in/copy.dcp"), dcpBytes));
+        QCOMPARE(importCameraProfile(dir.filePath("in/copy.dcp")).profile.id, dcpId);
+        QCOMPARE(QDir(store).entryList({"*.dcp", "*.icc"}, QDir::Files).size(), 1);
+
+        // An ICC profile, named by its description; without one, by its file name.
+        QColorSpace wide(QColorSpace::AdobeRgb);
+        wide.setDescription("Alpha studio");
+        QVERIFY(write(dir.filePath("in/studio.icc"), wide.iccProfile()));
+        const auto icc = importCameraProfile(dir.filePath("in/studio.icc"));
+        QCOMPARE(int(icc.status), int(ProfileStatus::Read));
+        QVERIFY(icc.profile.id.endsWith(".icc"));
+        QCOMPARE(icc.profile.name, QString("Alpha studio"));
+        QCOMPARE(int(icc.profile.kind), int(ProfileKind::Icc));
+        const QByteArray unnamedDcp = syntheticDcp({{50721, {10, {2, 0, 0, 0, 1, 0, 0, 0, 1}, {}}}});
+        QVERIFY(write(dir.filePath("in/Mid  light.dcp"), unnamedDcp));
+        QCOMPARE(importCameraProfile(dir.filePath("in/Mid  light.dcp")).profile.name, QString("Mid light"));
+        // Added again under another file name, it keeps the first.
+        QVERIFY(write(dir.filePath("in/other.dcp"), unnamedDcp));
+        QCOMPARE(importCameraProfile(dir.filePath("in/other.dcp")).profile.name, QString("Mid light"));
+
+        // Listed by name.
+        const auto listed = storedCameraProfiles();
+        QCOMPARE(listed.size(), 3);
+        QCOMPARE(listed[0].name, QString("Alpha studio"));
+        QCOMPARE(listed[1].name, QString("Mid light"));
+        QCOMPARE(listed[2].id, dcpId);
+
+        // What isn't a profile Photo Lab can use is refused, and nothing is written.
+        QVERIFY(write(dir.filePath("in/notes.txt"), "not a profile"));
+        QCOMPARE(int(importCameraProfile(dir.filePath("in/notes.txt")).status), int(ProfileStatus::NotProfile));
+        QVERIFY(write(dir.filePath("in/gray.icc"),
+                      QColorSpace(QPointF(0.3457, 0.3585), QColorSpace::TransferFunction::SRgb).iccProfile()));
+        QCOMPARE(int(importCameraProfile(dir.filePath("in/gray.icc")).status), int(ProfileStatus::Unsupported));
+        QCOMPARE(int(importCameraProfile(dir.filePath("in/missing.dcp")).status), int(ProfileStatus::Unreadable));
+        QCOMPARE(QDir(store).entryList({"*.dcp", "*.icc"}, QDir::Files).size(), 3);
+
+        // Loading checks the contents against the id.
+        QCOMPARE(int(loadCameraProfile(dcpId).status), int(ProfileStatus::Read));
+        QCOMPARE(loadCameraProfile(dcpId).camera.name, QString("Zeta neutral"));
+        QCOMPARE(int(loadCameraProfile(QString(64, '0') + ".dcp").status), int(ProfileStatus::Unreadable));
+        QCOMPARE(int(loadCameraProfile("../in/camera.dcp").status), int(ProfileStatus::Unreadable));
+        QVERIFY(write(QDir(store).filePath(dcpId), unnamedDcp));
+        QCOMPARE(int(loadCameraProfile(dcpId).status), int(ProfileStatus::Unreadable));
+        QCOMPARE(storedCameraProfiles().size(), 2);
+        // Adding it again repairs it.
+        QCOMPARE(importCameraProfile(dir.filePath("in/camera.dcp")).profile.id, dcpId);
+        QCOMPARE(int(loadCameraProfile(dcpId).status), int(ProfileStatus::Read));
+
+        // A store that can't be written.
+        QVERIFY(write(dir.filePath("blocked"), "a file"));
+        const auto blocked = importCameraProfile(dir.filePath("in/camera.dcp"), dir.filePath("blocked/profiles"));
+        QCOMPARE(int(blocked.status), int(ProfileStatus::Read));
+        QVERIFY(blocked.failedToWrite);
+    }
+
+    // Issue #144: a camera profile is copied by paste like any field.
+    void pasteCopiesTheCameraProfile() {
+        Adjustments source, target;
+        source.cameraProfile = {QString(64, 'b') + ".dcp", "B"};
+        target.values[Adjustments::Exposure] = 20;
+        const auto pasted = editfields::apply(target, QSize(10, 10), source, QSize(10, 10), editfields::fieldsOf({"cameraProfile"}));
+        QVERIFY(pasted.cameraProfile == source.cameraProfile);
+        QCOMPARE(pasted.values[Adjustments::Exposure], 20);
+        QVERIFY(editfields::apply(target, QSize(10, 10), source, QSize(10, 10), editfields::fieldsOf({"tone"})).cameraProfile.isEmpty());
+        QVERIFY(!(pasted == target));
+        bool inPresets = true;
+        for (const auto &group : editfields::groups())
+            if (QLatin1String(group.key) == QLatin1String("cameraProfile"))
+                inPresets = group.inPresets;
+        QVERIFY(!inPresets);
+    }
+
     void editPresetsAreStoredPerUserAndRefuseMalformedFiles() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
@@ -2353,6 +2459,9 @@ private slots:
         QVERIFY(!makeEditPreset("  ", {"tone"}, QSize(400, 300), edits));
         QVERIFY(!makeEditPreset("Look", {}, QSize(400, 300), edits));
         QVERIFY(!makeEditPreset("Look", {"tone", "nonsense"}, QSize(400, 300), edits));
+        // A camera profile belongs to one camera (issue #144): no preset holds it.
+        QVERIFY(!makeEditPreset("Look", {"tone", "cameraProfile"}, QSize(400, 300), edits));
+        QVERIFY(!makeEditPreset("Look", {"cameraProfile"}, QSize(400, 300), edits));
         QVERIFY(!makeEditPreset("Look", {"tone", "tone"}, QSize(400, 300), edits));
         // Groups are put in order, and only their fields are kept.
         const auto look = makeEditPreset(" Look ", {"crop", "curves", "tone"}, QSize(400, 300), edits);
@@ -2415,6 +2524,7 @@ private slots:
             R"({"version":1,"presets":{}})",
             QString(R"({"version":1,"presets":[%1,%2]})").arg(good, presetJson("GOOD", R"(["tone"])", R"({"width":10,"height":10})", "{}")),
             QString(R"({"version":1,"presets":[%1]})").arg(presetJson("Bad", R"(["tone","nope"])", R"({"width":10,"height":10})", "{}")),
+            QString(R"({"version":1,"presets":[%1]})").arg(presetJson("Camera", R"(["cameraProfile"])", R"({"width":10,"height":10})", "{}")),
             QString(R"({"version":1,"presets":[%1]})").arg(presetJson("Bad", R"([])", R"({"width":10,"height":10})", "{}")),
             QString(R"({"version":1,"presets":[%1]})").arg(presetJson("Bad", R"(["tone"])", R"({"width":0,"height":10})", "{}")),
             QString(R"({"version":1,"presets":[%1]})").arg(presetJson("Bad", R"(["tone"])", R"({"width":10.5,"height":10})", "{}")),
