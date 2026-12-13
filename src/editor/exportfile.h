@@ -56,8 +56,11 @@ ExportMetadata exportMetadataFor(const PhotoMetadata &edited, const std::optiona
 // NotBayerRaw: a DNG export of a photo that isn't a Bayer camera RAW (see rawdng.h). DngWarped: a DNG
 // export of a straightened or perspective-corrected photo (issue #17): a DNG's orientation holds the
 // quarter turns and flips, but nothing turns or tilts its sensor data.
-// ProfileMissing: the camera profile the RAW develops through isn't in the store (issue #144).
-enum class ExportResult { Written, WriteFailed, MetadataFailed, TooLarge, NotBayerRaw, DngWarped, ProfileMissing };
+// ProfileMissing: the camera profile the RAW develops through isn't in the store (issue #144);
+// ProfileFailed: the RAW couldn't be developed through it.
+enum class ExportResult {
+    Written, WriteFailed, MetadataFailed, TooLarge, NotBayerRaw, DngWarped, ProfileMissing, ProfileFailed
+};
 
 // Whether path names a DNG, which export writes from the original's RAW data (issue #131), not from the
 // rendered image.

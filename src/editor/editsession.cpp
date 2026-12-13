@@ -527,7 +527,8 @@ QVariantList EditSession::curveSamples(int curve, int count) const {
 }
 
 QImage EditSession::shownOriginal() const {
-    const QImage original = m_originals.originalPreview();
+    // The pixels the edit develops from, through its camera profile when it has one.
+    const QImage original = m_originals.developedPreview();
     if (original.isNull() || m_library.selected() < 0)
         return {};
     const auto &photo = m_library.selectedPhoto();
@@ -1052,7 +1053,8 @@ void EditSession::exportPhoto(const QUrl &url, const ExportOptions &chosen) {
         return;
     }
     // A DNG keeps the sensor's data, which a camera profile doesn't change (issue #144).
-    if (dng && !m_library.selectedPhoto().edits().cameraProfile.isEmpty()) {
+    if (dng && takesCameraProfile(m_library.selectedPhoto().path) &&
+        !m_library.selectedPhoto().edits().cameraProfile.isEmpty()) {
         emit statusChanged(23);
         return;
     }
@@ -1077,6 +1079,7 @@ void EditSession::exportPhoto(const QUrl &url, const ExportOptions &chosen) {
                            : result == ExportResult::NotBayerRaw    ? 19
                            : result == ExportResult::DngWarped ? 22
                            : result == ExportResult::ProfileMissing ? 24
+                           : result == ExportResult::ProfileFailed ? 25
                            : dng                                    ? 20
                                                                     : 5);
         m_catalog.setBusy(false);
@@ -1108,6 +1111,8 @@ void EditSession::exportPhoto(const QUrl &url, const ExportOptions &chosen) {
             return ExportResult::ProfileMissing;
         const QImage image = readPhoto(source, oriented, options.highBitDepth, ExportProfile(options.colorProfile),
                                        profile.get());
+        if (image.isNull() && profile.get())
+            return ExportResult::ProfileFailed;
         if (image.size() != expectedSize || !sameFileVersion(sourceInfo, QFileInfo(source)))
             return ExportResult::WriteFailed;
         const std::optional<ExportMetadata> embedded = embedding();

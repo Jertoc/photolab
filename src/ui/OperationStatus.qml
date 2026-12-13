@@ -60,7 +60,8 @@ RowLayout {
             qsTr("The export folder is gone or can't be written. Export the photos again."),
             qsTr("A DNG can't keep straighten or perspective. Set them to 0 or choose JPEG, PNG, TIFF, AVIF, or JPEG XL."),
             qsTr("A DNG keeps the camera RAW data, so it can't use a camera profile. Choose the built-in camera color, or JPEG, PNG, TIFF, AVIF, or JPEG XL."),
-            qsTr("Export failed: this photo's camera profile is missing. Add the profile again, or choose another.")
+            qsTr("Export failed: this photo's camera profile is missing. Add the profile again, or choose another."),
+            qsTr("Export failed: Photo Lab couldn't develop this photo through its camera profile. Choose the built-in camera color or another profile.")
         ][messages.statusCode]
         readonly property string batchStatus: messages.batchResult.written < 0 ? ""
             : [messages.batchResult.cancelled ? qsTr("Export cancelled. Photos exported (%1).").arg(messages.batchResult.written)

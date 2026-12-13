@@ -573,5 +573,7 @@
   "Export failed: this photo's camera profile is missing. Add the profile again, or choose another.": "فشل التصدير: ملف تعريف الكاميرا لهذه الصورة مفقود. أضف ملف التعريف مرة أخرى، أو اختر غيره.",
   "Its camera profile is missing. Add the profile again.": "ملف تعريف الكاميرا الخاص بها مفقود. أضف ملف التعريف مرة أخرى.",
   "The camera profile “%1” is missing, so this photo shows in the built-in camera color and can't be exported. Add the profile again, or choose another.": "ملف تعريف الكاميرا “%1” مفقود، لذا تظهر هذه الصورة بألوان الكاميرا المدمجة ولا يمكن تصديرها. أضف ملف التعريف مرة أخرى، أو اختر غيره.",
-  "Photo Lab couldn't develop this photo through the camera profile “%1”, so it shows in the built-in camera color.": "تعذّر على Photo Lab تحميض هذه الصورة عبر ملف تعريف الكاميرا “%1”، لذا تظهر بألوان الكاميرا المدمجة."
+  "Photo Lab couldn't develop this photo through the camera profile “%1”, so it shows in the built-in camera color.": "تعذّر على Photo Lab تحميض هذه الصورة عبر ملف تعريف الكاميرا “%1”، لذا تظهر بألوان الكاميرا المدمجة.",
+  "It couldn't be developed through its camera profile.": "تعذّر تحميضها عبر ملف تعريف الكاميرا الخاص بها.",
+  "Export failed: Photo Lab couldn't develop this photo through its camera profile. Choose the built-in camera color or another profile.": "فشل التصدير: تعذّر على Photo Lab تحميض هذه الصورة عبر ملف تعريف الكاميرا الخاص بها. اختر ألوان الكاميرا المدمجة أو ملف تعريف آخر."
 }
