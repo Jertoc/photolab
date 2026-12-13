@@ -3519,6 +3519,22 @@ private slots:
                 < plain.convertToFormat(QImage::Format_Grayscale16).pixelColor(20, 20).lightness());
     }
 
+    void profileTransformKeepsWhiteAtOne() {
+        // Whatever the multipliers' scale, a balanced white of 1 comes out with Y = 1.
+        CameraProfile profile;
+        profile.colorMatrix1 = {1.2, -0.3, -0.1, -0.4, 1.3, 0.1, -0.05, 0.2, 0.6};
+        profile.illuminant1 = 21;
+        for (const Vec3 &balance : {Vec3{2, 1, 1.4}, Vec3{6, 3, 4.2}, Vec3{0.2, 0.1, 0.14}}) {
+            const auto transform = ProfileTransform::prepare(profile, balance);
+            QVERIFY(transform);
+            const Vec3 white = multiply(*inverted(xyzD50ToProPhoto()), (*transform)({1, 1, 1}));
+            QVERIFY2(qAbs(white[1] - 1) < 1e-9, qPrintable(QString::number(white[1])));
+            for (int i = 0; i < 3; ++i)
+                QVERIFY(qAbs(white[i] - d50White[i]) < 1e-3);
+        }
+        QVERIFY(!ProfileTransform::prepare(profile, {0, 1, 1}));
+    }
+
     void profileRgbToneKeepsHue() {
         const QList<QPointF> curve{{0, 0}, {0.5, 0.25}, {1, 1}};
         QCOMPARE(applyProfileRgbTone({}, {0.2, 0.5, 0.7}), (Vec3{0.2, 0.5, 0.7}));
