@@ -391,11 +391,13 @@ QImage readPhoto(const QString &path, bool applyPngExifOrientation, bool highBit
         }
         raw.imgdata.params.no_auto_bright = 1;
         raw.imgdata.params.use_camera_wb = 1;
+        QFileInfo before(path);
+        before.stat();
         if (raw.open_file(QFile::encodeName(path).constData()) != LIBRAW_SUCCESS)
             return {};
         // The camera is known from this open, so whoever keeps it needn't open the file again.
         if (const RawCameraObserver observe = rawCameraObserver.load())
-            observe(path, cameraOf(raw));
+            observe(path, before, cameraOf(raw));
         if (raw.unpack() != LIBRAW_SUCCESS || raw.dcraw_process() != LIBRAW_SUCCESS)
             return {};
         std::unique_ptr<libraw_processed_image_t, decltype(&LibRaw::dcraw_clear_mem)> pixels(

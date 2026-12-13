@@ -433,12 +433,10 @@ void EditSession::refresh(bool rebuildBase) {
     if (rebuildBase) {
         Adjustments unturned = edits;
         unturned.clearGeometry();
-        {
-            // A look not read yet is read on a worker, and the photo developed again with it then.
-            const DeferLookReads deferred;
-            m_basePreview = developBasePhoto(m_originals.developedPreview(), unturned);
-        }
-        if (!lookReady(edits.look))
+        // A look not read yet is read on a worker, and the photo developed again with it then.
+        const DeferLookReads deferred;
+        m_basePreview = developBasePhoto(m_originals.developedPreview(), unturned);
+        if (deferred.skipped())
             readLook(edits.look);
         m_fullPreview = applyGeometry(m_basePreview, edits);
     }

@@ -192,10 +192,9 @@ void keepCamera(const QString &path, const QFileInfo &info, const QString &camer
 
 // Cameras come from readPhoto's own opens too; installed when the store is linked in.
 const bool cameraObserverInstalled = [] {
-    setRawCameraObserver([](const QString &path, const QString &camera) {
-        const QFileInfo info(path);
-        if (takesCameraProfile(path) && info.isFile())
-            keepCamera(path, info, camera);
+    setRawCameraObserver([](const QString &path, const QFileInfo &before, const QString &camera) {
+        if (takesCameraProfile(path) && before.isFile())
+            keepCamera(path, before, camera);
     });
     return true;
 }();

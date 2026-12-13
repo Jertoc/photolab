@@ -162,10 +162,11 @@ std::optional<std::shared_ptr<const CubeLut>> cachedLook(const QString &path, co
 }  // namespace
 
 namespace {
-thread_local bool deferLookReads = false;
+// The innermost DeferLookReads on this thread, if any.
+thread_local DeferLookReads *deferLookReads = nullptr;
 }
 
-DeferLookReads::DeferLookReads() : m_previous(std::exchange(deferLookReads, true)) {}
+DeferLookReads::DeferLookReads() : m_previous(std::exchange(deferLookReads, this)) {}
 
 DeferLookReads::~DeferLookReads() {
     deferLookReads = m_previous;
@@ -211,8 +212,10 @@ ChosenLook chosenLook(const Adjustments::LookChoice &choice, const QString &stor
         return {nullptr, amount, true};
     if (const auto cached = cachedLook(path, info))
         return {*cached, amount, !*cached};
-    if (deferLookReads)
+    if (deferLookReads) {
+        deferLookReads->m_skipped = true;
         return {nullptr, amount, false};
+    }
     CubeRead read = loadLook(choice.id, store);
     std::shared_ptr<const CubeLut> lut;
     if (read.status == CubeStatus::Read)
