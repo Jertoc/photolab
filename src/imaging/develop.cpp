@@ -610,8 +610,7 @@ QImage mixerInput(const QImage &image, Adjustments edits) {
         edits.values[c] = 0;
     edits.sampledColors.clear();
     edits.rotation = 0;
-    edits.straighten = 0;
-    edits.flipHorizontal = edits.flipVertical = false;
+    edits.clearGeometry();
     return developBasePhoto(image, edits);
 }
 

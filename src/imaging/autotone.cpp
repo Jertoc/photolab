@@ -125,9 +125,7 @@ std::optional<Adjustments> autoTone(const QImage &shown, const Adjustments &edit
     // tone control it sets from 0 (a fixed one as given).
     Adjustments trial = edits;
     trial.rotation = 0;
-    trial.straighten = 0;
-    trial.flipHorizontal = trial.flipVertical = false;
-    trial.perspectiveVertical = trial.perspectiveHorizontal = 0;
+    trial.clearGeometry();
     trial.crop = {};
     trial.curves = {};
     for (const auto control : autoToneControls)

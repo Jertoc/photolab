@@ -820,6 +820,26 @@ private slots:
             return std::max({qRed(c), qGreen(c), qBlue(c)}) - std::min({qRed(c), qGreen(c), qBlue(c)});
         };
 
+        // Review of PR #172: the mixer sees the photo as shown, so it adds none of the geometry again:
+        // straightened, flipped, and tilted, every pixel is the one shown.
+        {
+            QImage gradient(400, 300, QImage::Format_ARGB32);
+            for (int y = 0; y < 300; ++y)
+                for (int x = 0; x < 400; ++x)
+                    gradient.setPixel(x, y, qRgb(x * 255 / 400, y * 255 / 300, 128));
+            Adjustments warped;
+            warped.straighten = -40;
+            warped.flipHorizontal = true;
+            warped.perspectiveVertical = 80;
+            warped.perspectiveHorizontal = -60;
+            const QImage shown = orientPhoto(gradient, warped);
+            const QImage seen = mixerInput(shown, warped);
+            for (const QPoint at : {QPoint(200, 150), QPoint(60, 60), QPoint(340, 240), QPoint(380, 280)})
+                QVERIFY2(shown.pixel(at) == seen.pixel(at),
+                         qPrintable(QString("%1,%2: %3 seen %4").arg(at.x()).arg(at.y()).arg(shown.pixel(at), 8, 16)
+                                        .arg(seen.pixel(at), 8, 16)));
+        }
+
         // Sample Orange as the editor does, from the colors the mixer sees.
         const QImage input = mixerInput(chart, {});
         const QRgb seen = patch(input, orange);
@@ -1133,6 +1153,34 @@ private slots:
         QCOMPARE(leveled.horizontal, -10);
         const QPointF a = warpPoint(level[0].from, QSizeF(size), leveled), b = warpPoint(level[0].to, QSizeF(size), leveled);
         QVERIFY2(qAbs(qRadiansToDegrees(std::atan2(b.y() - a.y(), b.x() - a.x()))) < 0.1, qPrintable(QString::number(leveled.straighten)));
+        // Review of PR #172: two lines along one edge can't tell a tilt; the straighten only.
+        const GuideLine edge{QPointF(300, 100), QPointF(320, 500), true};
+        const PhotoWarp alongOne = solveGuides({edge, edge}, QSizeF(size), {0, 0, 0}, {true, true, false});
+        QCOMPARE(alongOne.vertical, 0);
+        QVERIFY(qAbs(alongOne.straighten - qRound(qRadiansToDegrees(std::atan2(20.0, 400.0)) * 10)) <= 1);
+        const GuideLine near{QPointF(310, 100), QPointF(330, 500), true};
+        QCOMPARE(solveGuides({edge, near}, QSizeF(size), {0, 0, 0}, {true, true, false}).vertical, 0);
+        // A real camera tilted up at a building, not the tilt the solver models: its verticals come
+        // out upright within a tenth of a degree.
+        for (const double pitch : {5.0, 12.0, 20.0}) {
+            const double f = 1.11 * 0.5 * std::hypot(size.width(), size.height()), t = qDegreesToRadians(pitch);
+            const auto project = [&](double x, double y, double z) {
+                // The camera turned up by pitch (y runs down): the building's top recedes.
+                const double cy = std::cos(t) * y + std::sin(t) * z, cz = -std::sin(t) * y + std::cos(t) * z;
+                return QPointF(size.width() / 2.0 + f * x / cz, size.height() / 2.0 + f * cy / cz);
+            };
+            const QList<GuideLine> edges{{project(-300, -500, 1200), project(-300, -50, 1200), true},
+                                         {project(280, -500, 1200), project(280, -50, 1200), true}};
+            // Its sides lean in toward the top, so the top widens.
+            QVERIFY(edges[1].from.x() - edges[0].from.x() < edges[1].to.x() - edges[0].to.x());
+            const PhotoWarp camera = solveGuides(edges, QSizeF(size), {}, {true, true, false});
+            QVERIFY(camera.vertical > 0);
+            for (const auto &line : edges) {
+                const QPointF a = warpPoint(line.from, QSizeF(size), camera), b = warpPoint(line.to, QSizeF(size), camera);
+                QVERIFY2(qAbs(qRadiansToDegrees(std::atan2(b.x() - a.x(), b.y() - a.y()))) < 0.1,
+                         qPrintable(QString("pitch %1: %2/%3").arg(pitch).arg(camera.straighten).arg(camera.vertical)));
+            }
+        }
         // Nothing to solve, or no lines: as given.
         QCOMPARE(solveGuides({}, QSizeF(size), {5, 6, 7}, {true, true, true}), PhotoWarp(5, 6, 7));
         QCOMPARE(solveGuides(level, QSizeF(size), {5, 6, 7}, {false, false, false}), PhotoWarp(5, 6, 7));
