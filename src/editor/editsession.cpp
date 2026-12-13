@@ -13,6 +13,7 @@
 #include <cmath>
 #include <array>
 #include <memory>
+#include <tuple>
 
 #include "catalogsession.h"
 #include "exportfile.h"
@@ -58,11 +59,35 @@ bool EditSession::flipVertical() const {
     return m_library.selected() >= 0 && m_library.selectedPhoto().edits().flipVertical;
 }
 
-void EditSession::previewGeometry(int straighten, bool flipHorizontal, bool flipVertical) {
+int EditSession::perspectiveVertical() const {
+    return m_library.selected() < 0 ? 0 : m_library.selectedPhoto().edits().perspectiveVertical;
+}
+
+int EditSession::perspectiveHorizontal() const {
+    return m_library.selected() < 0 ? 0 : m_library.selectedPhoto().edits().perspectiveHorizontal;
+}
+
+namespace {
+PhotoWarp clampedWarp(PhotoWarp warp) {
+    return {std::clamp(warp.straighten, -Adjustments::MaxStraighten, Adjustments::MaxStraighten),
+            std::clamp(warp.vertical, -Adjustments::MaxPerspective, Adjustments::MaxPerspective),
+            std::clamp(warp.horizontal, -Adjustments::MaxPerspective, Adjustments::MaxPerspective)};
+}
+
+void setGeometry(Adjustments &edits, const EditSession::Geometry &geometry) {
+    const PhotoWarp warp = clampedWarp({geometry.straighten, geometry.perspectiveVertical, geometry.perspectiveHorizontal});
+    edits.straighten = warp.straighten;
+    edits.perspectiveVertical = warp.vertical;
+    edits.perspectiveHorizontal = warp.horizontal;
+    edits.flipHorizontal = geometry.flipHorizontal;
+    edits.flipVertical = geometry.flipVertical;
+}
+}  // namespace
+
+void EditSession::previewGeometry(const Geometry &geometry) {
     if (m_library.selected() < 0)
         return;
-    straighten = std::clamp(straighten, -Adjustments::MaxStraighten, Adjustments::MaxStraighten);
-    m_pendingGeometry = Geometry{straighten, flipHorizontal, flipVertical};
+    m_pendingGeometry = geometry;
     m_pendingFor = m_library.selectedPhoto().key();
     updatePendingPreview();
 }
@@ -83,16 +108,14 @@ void EditSession::updatePendingPreview() {
         m_pendingPreview = {};
     } else {
         Adjustments tried = m_library.selectedPhoto().edits();
-        tried.straighten = m_pendingGeometry->straighten;
-        tried.flipHorizontal = m_pendingGeometry->flipHorizontal;
-        tried.flipVertical = m_pendingGeometry->flipVertical;
+        setGeometry(tried, *m_pendingGeometry);
         m_pendingPreview = applyGeometry(m_basePreview, tried);
     }
     ++m_cropRevision;
     emit cropPreviewChanged();
 }
 
-QRectF EditSession::constrainCropRect(const QRectF &rect, int straighten, QSize aspect) const {
+QRectF EditSession::constrainCropRect(const QRectF &rect, PhotoWarp warp, QSize aspect) const {
     const QSize size = uncroppedSize();
     if (size.isEmpty() || !qIsFinite(rect.x()) || !qIsFinite(rect.y()) || !qIsFinite(rect.width()) || !qIsFinite(rect.height()))
         return {0, 0, 1, 1};
@@ -104,23 +127,48 @@ QRectF EditSession::constrainCropRect(const QRectF &rect, int straighten, QSize 
                        std::max(1, qRound(bounded.bottom() * size.height()) - y));
     }
     const QSize locked = Adjustments::reducedAspect(aspect.width(), aspect.height());
-    straighten = std::clamp(straighten, -Adjustments::MaxStraighten, Adjustments::MaxStraighten);
-    QRect kept = constrainCrop(pixels, size, straighten, Adjustments::validAspect(locked) ? locked : QSize());
+    QRect kept = constrainCrop(pixels, size, clampedWarp(warp), Adjustments::validAspect(locked) ? locked : QSize());
     if (kept.isEmpty())
         kept = QRect(QPoint(), size);
     return {double(kept.x()) / size.width(), double(kept.y()) / size.height(), double(kept.width()) / size.width(),
             double(kept.height()) / size.height()};
 }
 
-bool EditSession::cropFits(const QRectF &rect, int straighten) const {
+bool EditSession::cropFits(const QRectF &rect, PhotoWarp warp) const {
     const QSize size = uncroppedSize();
     if (size.isEmpty() || !rect.isValid())
         return false;
     // In pixels rounded outward, so a box that fits here still fits once applied.
     const QRect pixels = QRectF(rect.x() * size.width(), rect.y() * size.height(), rect.width() * size.width(),
                                 rect.height() * size.height()).toAlignedRect();
-    return cropInsidePhoto(pixels & QRect(QPoint(), size), size, std::clamp(straighten, -Adjustments::MaxStraighten,
-                                                                            Adjustments::MaxStraighten));
+    return cropInsidePhoto(pixels & QRect(QPoint(), size), size, clampedWarp(warp));
+}
+
+QPointF EditSession::warpPoint(QPointF point, PhotoWarp warp) const {
+    const QSizeF size = uncroppedSize();
+    if (size.isEmpty())
+        return point;
+    const QPointF shown = ::warpPoint(QPointF(point.x() * size.width(), point.y() * size.height()), size, clampedWarp(warp));
+    return {shown.x() / size.width(), shown.y() / size.height()};
+}
+
+std::optional<QPointF> EditSession::unwarpPoint(QPointF shown, PhotoWarp warp) const {
+    const QSizeF size = uncroppedSize();
+    if (size.isEmpty())
+        return std::nullopt;
+    const auto point = ::unwarpPoint(QPointF(shown.x() * size.width(), shown.y() * size.height()), size, clampedWarp(warp));
+    if (!point)
+        return std::nullopt;
+    return QPointF(point->x() / size.width(), point->y() / size.height());
+}
+
+PhotoWarp EditSession::solveGuides(const QList<GuideLine> &lines, PhotoWarp start, WarpAxes axes) const {
+    const QSizeF size = uncroppedSize();
+    QList<GuideLine> pixels;
+    for (const auto &line : lines)
+        pixels << GuideLine{QPointF(line.from.x() * size.width(), line.from.y() * size.height()),
+                            QPointF(line.to.x() * size.width(), line.to.y() * size.height()), line.upright};
+    return ::solveGuides(pixels, size, clampedWarp(start), axes);
 }
 
 QSize EditSession::cropAspect() const {
@@ -341,8 +389,7 @@ void EditSession::refresh(bool rebuildBase) {
     const auto &edits = photo.edits();
     if (rebuildBase) {
         Adjustments unturned = edits;
-        unturned.straighten = 0;
-        unturned.flipHorizontal = unturned.flipVertical = false;
+        unturned.clearGeometry();
         m_basePreview = developBasePhoto(m_originals.originalPreview(), unturned);
         m_fullPreview = applyGeometry(m_basePreview, edits);
     }
@@ -913,8 +960,11 @@ void EditSession::rotate(bool clockwise) {
             : QRect(crop.y(), size.width() - crop.x() - crop.width(), crop.height(), crop.width());
     }
     edits.cropAspect.transpose();
-    // A quarter turn makes a horizontal flip a vertical one; straighten turns about the same center.
+    // A quarter turn makes a horizontal flip a vertical one and turns the perspective's tilt with it;
+    // straighten turns about the same center.
     std::swap(edits.flipHorizontal, edits.flipVertical);
+    std::tie(edits.perspectiveVertical, edits.perspectiveHorizontal) =
+        turnPerspective(edits.perspectiveVertical, edits.perspectiveHorizontal, clockwise);
     edits.rotation = (edits.rotation + (clockwise ? 1 : 3)) % 4;
     push(edits);
 }
@@ -940,13 +990,10 @@ void EditSession::applyCrop(const QRectF &rect, QSize aspect, std::optional<Geom
         return;
     // A locked aspect to the nearest pixel: the overlay keeps it as fractions, which round.
     const QRect crop = editfields::fitAspect(QRect(x, y, std::max(1, right - x), std::max(1, bottom - y)), locked, size);
-    if (geometry) {
-        edits.straighten = std::clamp(geometry->straighten, -Adjustments::MaxStraighten, Adjustments::MaxStraighten);
-        edits.flipHorizontal = geometry->flipHorizontal;
-        edits.flipVertical = geometry->flipVertical;
-    }
-    // A straightened photo keeps its crop inside it.
-    const QRect inside = constrainCrop(crop, size, edits.straighten, locked);
+    if (geometry)
+        setGeometry(edits, *geometry);
+    // A warped photo keeps its crop inside it.
+    const QRect inside = constrainCrop(crop, size, warpOf(edits), locked);
     edits.crop = inside.size() == size ? QRect() : inside;
     edits.cropAspect = locked;
     push(edits);
@@ -998,7 +1045,7 @@ void EditSession::exportPhoto(const QUrl &url, const ExportOptions &chosen) {
                            : result == ExportResult::MetadataFailed ? 14
                            : result == ExportResult::TooLarge       ? 17
                            : result == ExportResult::NotBayerRaw    ? 19
-                           : result == ExportResult::DngStraightened ? 22
+                           : result == ExportResult::DngWarped ? 22
                            : dng                                    ? 20
                                                                     : 5);
         m_catalog.setBusy(false);

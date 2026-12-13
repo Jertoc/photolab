@@ -526,6 +526,8 @@ private slots:
         full.edits.rotation = 1;
         full.edits.straighten = 15;
         full.edits.flipHorizontal = true;
+        full.edits.perspectiveVertical = 12;
+        full.edits.perspectiveHorizontal = -7;
         full.edits.flipVertical = true;
         full.pngExifOrientation = true;
         QVERIFY(loadCatalog(catalog).error.isEmpty());
@@ -613,6 +615,34 @@ private slots:
                                    QString("\"flipVertical\":\"true\"")}) {
             QVERIFY(runSql(catalog, {QString("UPDATE photos SET recipe = '{\"rotation\":0,%1}' WHERE id = 'plain'").arg(bad)}).isEmpty());
             QVERIFY2(loadCatalog(catalog).error == QString("The catalog contains an invalid photo record."), qPrintable(bad));
+        }
+        // Slice 3: perspective, stored only when set and read back; refused out of range or not a
+        // whole number; and the crop kept inside the tilted photo.
+        {
+            const auto tilt = dir.filePath("tilt.sqlite3");
+            CatalogPhoto tilted{"tilted", dir.filePath("tilted.png"), QSize(600, 400), {}, dir.path()};
+            tilted.edits.perspectiveVertical = 64;
+            tilted.edits.perspectiveHorizontal = -100;
+            tilted.edits.crop = constrainCrop({}, tilted.size, warpOf(tilted.edits));
+            QVERIFY(loadCatalog(tilt).error.isEmpty());
+            QVERIFY(saveCatalog(tilt, {tilted}, "tilted").isEmpty());
+            {
+                const auto loaded = loadCatalog(tilt);
+                QVERIFY2(loaded.error.isEmpty(), qPrintable(loaded.error));
+                QVERIFY(loaded.photos[0].edits == tilted.edits);
+            }
+            const QString stored = sqlValue(tilt, "SELECT recipe FROM photos WHERE id = 'tilted'").toString();
+            QVERIFY(stored.contains("\"perspectiveVertical\":64") && stored.contains("\"perspectiveHorizontal\":-100"));
+            for (const QString &bad : {QString("\"perspectiveVertical\":101"), QString("\"perspectiveHorizontal\":-101"),
+                                       QString("\"perspectiveVertical\":2.5"), QString("\"perspectiveHorizontal\":\"3\"")}) {
+                QVERIFY(runSql(tilt, {QString("UPDATE photos SET recipe = '{\"rotation\":0,%1}'").arg(bad)}).isEmpty());
+                QVERIFY2(loadCatalog(tilt).error == QString("The catalog contains an invalid photo record."), qPrintable(bad));
+            }
+            QVERIFY(runSql(tilt, {"UPDATE photos SET recipe = '{\"rotation\":0,\"perspectiveVertical\":90,"
+                                  "\"crop\":{\"x\":0,\"y\":0,\"width\":600,\"height\":400}}'"}).isEmpty());
+            const auto normalized = loadCatalog(tilt);
+            QVERIFY2(normalized.error.isEmpty(), qPrintable(normalized.error));
+            QVERIFY(cropInsidePhoto(normalized.photos[0].edits.crop, QSize(600, 400), PhotoWarp(0, 90, 0)));
         }
         // Review of PR #170: a photo too thin for any crop inside, straightened, saves and loads.
         {

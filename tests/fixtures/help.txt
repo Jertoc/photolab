@@ -22,6 +22,7 @@ photolab export INPUT OUTPUT [--exposure EV] [--contrast N] [--highlights N]
     [--grading-balance N]
     [--sampled-color H,S,V,WIDTH,HUE,SATURATION,LUMINANCE] [--rotate DEGREES]
     [--straighten DEGREES] [--flip horizontal|vertical|both]
+    [--perspective-vertical -100..100] [--perspective-horizontal -100..100]
     [--crop X,Y,WIDTH,HEIGHT] [--texture N] [--clarity N] [--dehaze N]
     [--vignette N] [--grain N] [--glow N] [--preset NAME]
     [--name-template TEMPLATE] [--format jpg|png|tif|avif|jxl]
@@ -39,11 +40,11 @@ OUTPUT must end in .jpg, .jpeg, .png, .tif, .tiff, .avif, .jxl, or .dng, or be
 a folder (see below). TIFF is RGB, compressed losslessly. JPEG and TIFF flatten
 transparency onto white; PNG, AVIF, and JPEG XL keep it. Export writes 8 bits a
 channel; --bit-depth 16 reads, edits, and writes at 16 bits (AVIF holds 10),
-for a PNG, TIFF, AVIF, or JPEG XL OUTPUT. A .dng OUTPUT keeps a Bayer camera
-RAW INPUT's sensor data: the rotation, flips, and crop are stored as its
-orientation and default crop (a straightened photo can't be), the other
-adjustments are recorded in its XMP but not applied, the metadata flags apply
-as for other formats, and it takes no --long-edge, --sharpen, --watermark,
+for a PNG, TIFF, AVIF, or JPEG XL OUTPUT. A .dng OUTPUT keeps a Bayer camera RAW
+INPUT's sensor data: the rotation, flips, and crop are stored as its orientation
+and default crop (a straightened or perspective-corrected photo can't be), the
+other adjustments are recorded in its XMP but not applied, the metadata flags
+apply as for other formats, and it takes no --long-edge, --sharpen, --watermark,
 --profile, or --bit-depth 16. Export refuses an existing OUTPUT unless
 --overwrite is given, and never replaces INPUT.
 Exposure is -3 to 3 EV, other adjustments are -100 to 100 (grain, glow, and the
@@ -51,9 +52,11 @@ grading saturations are 0 to 100, the grading hues 0 to 359, and --monochrome is
 0 or 1).
 --rotate turns by quarter turns (0, 90, 180, 270); --flip mirrors across the
 turned photo's axes; --straighten turns it by up to 45 degrees either way
-(clockwise positive, steps of 0.1). --crop is measured on the photo after them,
-and with --straighten it must lie inside the straightened photo; without
---crop, a straightened photo is cropped to the largest of its own aspect.
+(clockwise positive, steps of 0.1); --perspective-vertical tilts it so the top
+widens (positive) or narrows, and --perspective-horizontal so the right side
+heightens or shortens. --crop is measured on the photo after them and must lie
+inside it when straightened or tilted; without --crop, such a photo is cropped
+to the largest of its own aspect.
 --auto-tone sets exposure, highlights, shadows, whites, and blacks for a fuller
 range, as the desktop's Auto tone does; those flags given keep their values and
 the rest is found around them.

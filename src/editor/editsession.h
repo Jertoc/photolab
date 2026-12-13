@@ -2,6 +2,8 @@
 
 #include <optional>
 
+#include "imaging/perspective.h"
+
 #include <QImage>
 #include <QObject>
 #include <QRectF>
@@ -36,19 +38,35 @@ public:
     // The uncropped photo the crop tool shows: with the geometry being tried, while there is one.
     QImage cropPreview() const { return m_pendingGeometry ? m_pendingPreview : m_fullPreview; }
     int cropRevision() const { return m_cropRevision; }
-    // Straighten and flip (issue #17) while cropping: shown in cropPreview, stored only by applyCrop.
-    // Straighten is clamped to its range; clearing goes back to the stored geometry.
-    void previewGeometry(int straighten, bool flipHorizontal, bool flipVertical);
+    // The crop tool's geometry (issue #17): straighten, flips, and perspective.
+    struct Geometry {
+        int straighten = 0;
+        bool flipHorizontal = false;
+        bool flipVertical = false;
+        int perspectiveVertical = 0;
+        int perspectiveHorizontal = 0;
+    };
+    // Geometry while cropping: shown in cropPreview, stored only by applyCrop. Values are clamped to
+    // their ranges; clearing goes back to the stored geometry.
+    void previewGeometry(const Geometry &geometry);
     void clearPreviewGeometry();
-    // The open photo's stored straighten (tenths of a degree) and flips.
+    // The open photo's stored straighten (tenths of a degree), flips, and perspective.
     int straighten() const;
     bool flipHorizontal() const;
     bool flipVertical() const;
-    // A crop as fractions of the open photo after rotation, shrunk to lie inside it straightened by
-    // straighten, and to the aspect; the whole photo for an empty one.
-    QRectF constrainCropRect(const QRectF &rect, int straighten, QSize aspect) const;
-    // Whether the box lies inside the photo straightened by straighten, as fractions, unrounded.
-    bool cropFits(const QRectF &rect, int straighten) const;
+    int perspectiveVertical() const;
+    int perspectiveHorizontal() const;
+    // A crop as fractions of the open photo after rotation, shrunk to lie inside it warped by warp,
+    // and to the aspect; the whole photo for an empty one, or when none fits.
+    QRectF constrainCropRect(const QRectF &rect, PhotoWarp warp, QSize aspect) const;
+    // Whether the box lies inside the photo warped by warp, as fractions, unrounded.
+    bool cropFits(const QRectF &rect, PhotoWarp warp) const;
+    // A point as fractions of the open photo after rotation: where warp shows it, and back (nothing
+    // for a point no point of the photo's plane is shown at).
+    QPointF warpPoint(QPointF point, PhotoWarp warp) const;
+    std::optional<QPointF> unwarpPoint(QPointF shown, PhotoWarp warp) const;
+    // The warp from start that makes the lines, as fractions before the warp, upright or level.
+    PhotoWarp solveGuides(const QList<GuideLine> &lines, PhotoWarp start, WarpAxes axes) const;
     QVariantList histogram() const { return m_histogram; }
     int revision() const { return m_revision; }
     // The control a drag is moving, or -1.
@@ -145,12 +163,7 @@ public:
     void reset();
     void rotate(bool clockwise);
     // The crop as fractions of the photo after rotation, with its locked aspect (empty for free) and
-    // the geometry the crop tool chose, as one undo step. The crop is kept inside the straightened photo.
-    struct Geometry {
-        int straighten = 0;
-        bool flipHorizontal = false;
-        bool flipVertical = false;
-    };
+    // the geometry the crop tool chose, as one undo step. The crop is kept inside the warped photo.
     void applyCrop(const QRectF &rect, QSize aspect = {}, std::optional<Geometry> geometry = std::nullopt);
 
     // Copy and paste settings (issue #15). Copy keeps the open photo's recipe for the session, across

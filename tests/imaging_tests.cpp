@@ -35,6 +35,7 @@
 #include "editor/offlinepreview.h"
 #include "imaging/autotone.h"
 #include "imaging/curves.h"
+#include "architecturefixture.h"
 #include "imaging/develop.h"
 #include "imaging/editfields.h"
 #include "imaging/photo_io.h"
@@ -819,6 +820,26 @@ private slots:
             return std::max({qRed(c), qGreen(c), qBlue(c)}) - std::min({qRed(c), qGreen(c), qBlue(c)});
         };
 
+        // Review of PR #172: the mixer sees the photo as shown, so it adds none of the geometry again:
+        // straightened, flipped, and tilted, every pixel is the one shown.
+        {
+            QImage gradient(400, 300, QImage::Format_ARGB32);
+            for (int y = 0; y < 300; ++y)
+                for (int x = 0; x < 400; ++x)
+                    gradient.setPixel(x, y, qRgb(x * 255 / 400, y * 255 / 300, 128));
+            Adjustments warped;
+            warped.straighten = -40;
+            warped.flipHorizontal = true;
+            warped.perspectiveVertical = 80;
+            warped.perspectiveHorizontal = -60;
+            const QImage shown = orientPhoto(gradient, warped);
+            const QImage seen = mixerInput(shown, warped);
+            for (const QPoint at : {QPoint(200, 150), QPoint(60, 60), QPoint(340, 240), QPoint(380, 280)})
+                QVERIFY2(shown.pixel(at) == seen.pixel(at),
+                         qPrintable(QString("%1,%2: %3 seen %4").arg(at.x()).arg(at.y()).arg(shown.pixel(at), 8, 16)
+                                        .arg(seen.pixel(at), 8, 16)));
+        }
+
         // Sample Orange as the editor does, from the colors the mixer sees.
         const QImage input = mixerInput(chart, {});
         const QRgb seen = patch(input, orange);
@@ -973,6 +994,238 @@ private slots:
         }
     }
 
+    // Issue #17 slice 3: perspective tilts the plane about the center, after straighten; warpPoint is
+    // the transform without the flips, unwarpPoint its inverse, and the stated directions hold.
+    void tiltsThePerspectiveAboutTheCenter() {
+        const QSizeF canvas(300, 200);
+        const QPointF center(150, 100);
+        QRandomGenerator random(17);
+        for (int i = 0; i < 2000; ++i) {
+            const PhotoWarp warp{random.bounded(-450, 451), random.bounded(-100, 101), random.bounded(-100, 101)};
+            const QPointF point(random.bounded(300.0), random.bounded(200.0));
+            const QPointF shown = warpPoint(point, canvas, warp);
+            const auto back = unwarpPoint(shown, canvas, warp);
+            QVERIFY(back && QLineF(*back, point).length() < 1e-6);
+            QVERIFY(QLineF(warpPoint(center, canvas, warp), center).length() < 1e-9);
+            // The transform the renderer draws with is the same map, after the flips.
+            Adjustments edits;
+            edits.straighten = warp.straighten;
+            edits.perspectiveVertical = warp.vertical;
+            edits.perspectiveHorizontal = warp.horizontal;
+            edits.flipHorizontal = random.bounded(2);
+            edits.flipVertical = random.bounded(2);
+            const QPointF flipped(edits.flipHorizontal ? 300 - point.x() : point.x(),
+                                  edits.flipVertical ? 200 - point.y() : point.y());
+            QVERIFY(QLineF(geometryTransform(canvas, edits).map(point), warpPoint(flipped, canvas, warp)).length() < 1e-6);
+        }
+        // Positive vertical widens the top and narrows the bottom; positive horizontal heightens the
+        // right side.
+        const auto span = [&](QPointF a, QPointF b, PhotoWarp warp) {
+            return QLineF(warpPoint(a, canvas, warp), warpPoint(b, canvas, warp)).length();
+        };
+        QVERIFY(span({0, 0}, {300, 0}, {0, 40, 0}) > 300 && span({0, 200}, {300, 200}, {0, 40, 0}) < 300);
+        QVERIFY(span({300, 0}, {300, 200}, {0, 0, 40}) > 200 && span({0, 0}, {0, 200}, {0, 0, 40}) < 200);
+        // A line through the center along an axis stays on it.
+        QCOMPARE(warpPoint({150, 10}, canvas, {0, 70, -30}).x(), 150.0);
+    }
+
+    // A quarter turn of a corrected photo shows the same photo turned, and a flip in the crop tool
+    // the same photo mirrored: the stored values change as turnPerspective and the crop tool say.
+    void turnsAndFlipsKeepThePerspective() {
+        const QSize photo(300, 200);
+        QRandomGenerator random(18);
+        for (int i = 0; i < 500; ++i) {
+            Adjustments edits;
+            edits.rotation = random.bounded(4);
+            edits.straighten = random.bounded(-450, 451);
+            edits.perspectiveVertical = random.bounded(-100, 101);
+            edits.perspectiveHorizontal = random.bounded(-100, 101);
+            edits.flipHorizontal = random.bounded(2);
+            edits.flipVertical = random.bounded(2);
+            const QSize canvas = rotatedSize(photo, edits.rotation);
+            const QPointF point(random.bounded(double(photo.width())), random.bounded(double(photo.height())));
+            const auto shownBy = [&](const Adjustments &e) {
+                const QTransform turn = QImage::trueMatrix(QTransform().rotate(90 * e.rotation), photo.width(), photo.height());
+                return geometryTransform(QSizeF(rotatedSize(photo, e.rotation)), e).map(turn.map(point));
+            };
+            const QPointF before = shownBy(edits);
+            for (const bool clockwise : {true, false}) {
+                Adjustments turned = edits;
+                turned.rotation = (edits.rotation + (clockwise ? 1 : 3)) % 4;
+                std::swap(turned.flipHorizontal, turned.flipVertical);
+                std::tie(turned.perspectiveVertical, turned.perspectiveHorizontal) =
+                    turnPerspective(edits.perspectiveVertical, edits.perspectiveHorizontal, clockwise);
+                const QTransform quarter =
+                    QImage::trueMatrix(QTransform().rotate(clockwise ? 90 : 270), canvas.width(), canvas.height());
+                QVERIFY2(QLineF(shownBy(turned), quarter.map(before)).length() < 1e-6,
+                         qPrintable(QString("clockwise %1").arg(clockwise)));
+            }
+            // Mirroring what's shown: the flip toggles, and the angle and that axis's tilt change sign.
+            Adjustments mirrored = edits;
+            mirrored.flipHorizontal = !edits.flipHorizontal;
+            mirrored.straighten = -edits.straighten;
+            mirrored.perspectiveHorizontal = -edits.perspectiveHorizontal;
+            const QPointF across = shownBy(mirrored);
+            QVERIFY(qAbs(across.x() - (canvas.width() - before.x())) < 1e-6 && qAbs(across.y() - before.y()) < 1e-6);
+            mirrored = edits;
+            mirrored.flipVertical = !edits.flipVertical;
+            mirrored.straighten = -edits.straighten;
+            mirrored.perspectiveVertical = -edits.perspectiveVertical;
+            const QPointF down = shownBy(mirrored);
+            QVERIFY(qAbs(down.x() - before.x()) < 1e-6 && qAbs(down.y() - (canvas.height() - before.y())) < 1e-6);
+        }
+    }
+
+    // The crop of a tilted photo: inside it, stable, of its aspect when locked, and nothing from
+    // outside the photo shows at full size or at a preview's scale.
+    void constrainsTheCropInsideTheTiltedPhoto() {
+        QRandomGenerator random(19);
+        for (int i = 0; i < 4000; ++i) {
+            const QSize canvas(1 + random.bounded(2000), 1 + random.bounded(2000));
+            const PhotoWarp warp{random.bounded(-450, 451), random.bounded(-100, 101), random.bounded(-100, 101)};
+            const int x = random.bounded(canvas.width()), y = random.bounded(canvas.height());
+            const QRect crop = random.bounded(4) == 0 ? QRect()
+                : QRect(x, y, 1 + random.bounded(canvas.width() - x), 1 + random.bounded(canvas.height() - y));
+            const QSize aspect = random.bounded(3) == 0 ? QSize(1 + random.bounded(16), 1 + random.bounded(16)) : QSize();
+            const QRect once = constrainCrop(crop, canvas, warp, aspect);
+            QVERIFY2(once.isNull() || cropInsidePhoto(once, canvas, warp),
+                     qPrintable(QString("%1x%2 %3/%4/%5").arg(canvas.width()).arg(canvas.height())
+                                    .arg(warp.straighten).arg(warp.vertical).arg(warp.horizontal)));
+            QCOMPARE(constrainCrop(once, canvas, warp, aspect), once);
+            // A crop already inside is kept as it is; one shrunk takes the aspect.
+            const bool kept = !crop.isEmpty() && cropInsidePhoto(crop, canvas, warp);
+            if (!kept && !aspect.isEmpty() && !once.isNull() && once.width() > 50 && once.height() > 50)
+                // To the pixel: within one of each side's rounding.
+                QVERIFY(qAbs(once.width() * aspect.height() - once.height() * aspect.width()) <= aspect.width() + aspect.height());
+        }
+        // Large photos always get a crop, and a sizable one.
+        for (const PhotoWarp warp : {PhotoWarp{0, 100, 0}, PhotoWarp{0, -100, 100}, PhotoWarp{450, 100, -100}}) {
+            const QRect whole = constrainCrop({}, QSize(6000, 4000), warp);
+            QVERIFY(whole.width() > 1500 && whole.height() > 1000);
+        }
+        QImage white(601, 401, QImage::Format_RGB32);
+        white.fill(Qt::white);
+        for (const PhotoWarp warp : {PhotoWarp{0, 100, 0}, PhotoWarp{0, 0, -100}, PhotoWarp{-77, 60, 45}, PhotoWarp{450, 100, -100}, PhotoWarp{-450, -100, 100}, PhotoWarp{0, -100, -100}, PhotoWarp{3, 100, 100}}) {
+            Adjustments edits;
+            edits.straighten = warp.straighten;
+            edits.perspectiveVertical = warp.vertical;
+            edits.perspectiveHorizontal = warp.horizontal;
+            edits.crop = constrainCrop({}, white.size(), warp);
+            for (const bool deep : {false, true}) {
+                for (const qreal scale : {1.0, 0.37, 0.21, 0.13}) {
+                    const QImage source = scale == 1 ? white : white.scaled(white.size() * scale, Qt::IgnoreAspectRatio,
+                                                                            Qt::SmoothTransformation);
+                    const QImage developed = scale == 1 ? developPhoto(source, edits, deep)
+                                                        : cropPhoto(developBasePhoto(source, edits, deep), edits.crop, white.size());
+                    for (int y = 0; y < developed.height(); ++y)
+                        for (int x = 0; x < developed.width(); ++x) {
+                            const QColor c = developed.pixelColor(x, y);
+                            QVERIFY2(c.alpha() == 255 && c.red() >= 250 && c.green() >= 250,
+                                     qPrintable(QString("%1 at %2,%3, warp %4/%5/%6, scale %7").arg(c.name(QColor::HexArgb))
+                                                    .arg(x).arg(y).arg(warp.straighten).arg(warp.vertical)
+                                                    .arg(warp.horizontal).arg(scale)));
+                        }
+                }
+            }
+        }
+    }
+
+    // Guided perspective and Level: lines the warp would bring upright and level give that warp back,
+    // to the whole value; two upright lines leave the horizontal tilt as it was.
+    void solvesTheWarpFromGuideLines() {
+        const QSize size(900, 600);
+        for (const PhotoWarp correction : {PhotoWarp{23, 35, -12}, PhotoWarp{-61, -48, 30}, PhotoWarp{0, 80, 0}}) {
+            const QList<GuideLine> lines = architectureFixture(size, correction).guides;
+            const PhotoWarp all = solveGuides(lines, QSizeF(size), {}, {true, true, true});
+            QVERIFY2(qAbs(all.straighten - correction.straighten) <= 1 && qAbs(all.vertical - correction.vertical) <= 1 &&
+                         qAbs(all.horizontal - correction.horizontal) <= 1,
+                     qPrintable(QString("%1/%2/%3").arg(all.straighten).arg(all.vertical).arg(all.horizontal)));
+        }
+        // Two upright lines: straighten and vertical, with horizontal kept.
+        const auto upright = architectureFixture(size, {40, -55, 0}).guides.mid(0, 2);
+        const PhotoWarp two = solveGuides(upright, QSizeF(size), {0, 0, 0}, {true, true, false});
+        QVERIFY2(qAbs(two.straighten - 40) <= 1 && qAbs(two.vertical + 55) <= 1 && two.horizontal == 0,
+                 qPrintable(QString("%1/%2/%3").arg(two.straighten).arg(two.vertical).arg(two.horizontal)));
+        // Level: one line, the straighten only, keeping the perspective given.
+        const QList<GuideLine> level{{QPointF(100, 300), QPointF(800, 300 + 700 * std::tan(qDegreesToRadians(3.0))), false}};
+        const PhotoWarp leveled = solveGuides(level, QSizeF(size), {0, 20, -10}, {true, false, false});
+        QCOMPARE(leveled.vertical, 20);
+        QCOMPARE(leveled.horizontal, -10);
+        const QPointF a = warpPoint(level[0].from, QSizeF(size), leveled), b = warpPoint(level[0].to, QSizeF(size), leveled);
+        QVERIFY2(qAbs(qRadiansToDegrees(std::atan2(b.y() - a.y(), b.x() - a.x()))) < 0.1, qPrintable(QString::number(leveled.straighten)));
+        // Review of PR #172: two lines along one edge can't tell a tilt; the straighten only.
+        const GuideLine edge{QPointF(300, 100), QPointF(320, 500), true};
+        const PhotoWarp alongOne = solveGuides({edge, edge}, QSizeF(size), {0, 0, 0}, {true, true, false});
+        QCOMPARE(alongOne.vertical, 0);
+        QVERIFY(qAbs(alongOne.straighten - qRound(qRadiansToDegrees(std::atan2(20.0, 400.0)) * 10)) <= 1);
+        const GuideLine near{QPointF(310, 100), QPointF(330, 500), true};
+        QCOMPARE(solveGuides({edge, near}, QSizeF(size), {0, 0, 0}, {true, true, false}).vertical, 0);
+        // A real camera tilted up at a building, not the tilt the solver models: its verticals come
+        // out upright within a tenth of a degree.
+        for (const double pitch : {5.0, 12.0, 20.0}) {
+            const double f = 1.11 * 0.5 * std::hypot(size.width(), size.height()), t = qDegreesToRadians(pitch);
+            const auto project = [&](double x, double y, double z) {
+                // The camera turned up by pitch (y runs down): the building's top recedes.
+                const double cy = std::cos(t) * y + std::sin(t) * z, cz = -std::sin(t) * y + std::cos(t) * z;
+                return QPointF(size.width() / 2.0 + f * x / cz, size.height() / 2.0 + f * cy / cz);
+            };
+            const QList<GuideLine> edges{{project(-300, -500, 1200), project(-300, -50, 1200), true},
+                                         {project(280, -500, 1200), project(280, -50, 1200), true}};
+            // Its sides lean in toward the top, so the top widens.
+            QVERIFY(edges[1].from.x() - edges[0].from.x() < edges[1].to.x() - edges[0].to.x());
+            const PhotoWarp camera = solveGuides(edges, QSizeF(size), {}, {true, true, false});
+            QVERIFY(camera.vertical > 0);
+            for (const auto &line : edges) {
+                const QPointF a = warpPoint(line.from, QSizeF(size), camera), b = warpPoint(line.to, QSizeF(size), camera);
+                QVERIFY2(qAbs(qRadiansToDegrees(std::atan2(b.x() - a.x(), b.y() - a.y()))) < 0.1,
+                         qPrintable(QString("pitch %1: %2/%3").arg(pitch).arg(camera.straighten).arg(camera.vertical)));
+            }
+        }
+        // Nothing to solve, or no lines: as given.
+        QCOMPARE(solveGuides({}, QSizeF(size), {5, 6, 7}, {true, true, true}), PhotoWarp(5, 6, 7));
+        QCOMPARE(solveGuides(level, QSizeF(size), {5, 6, 7}, {false, false, false}), PhotoWarp(5, 6, 7));
+    }
+
+    // Acceptance (issue #17 criteria 1 and 2): the tilted architecture fixture, corrected from its
+    // guide lines, stands upright in the export, and its landmarks are where the preview shows them.
+    void correctsTheArchitectureFixture() {
+        const QSize size(600, 450);
+        const auto fixture = architectureFixture(size, {-37, 42, 18});
+        const PhotoWarp solved = solveGuides(fixture.guides, QSizeF(size), {}, {true, true, true});
+        Adjustments edits;
+        edits.straighten = solved.straighten;
+        edits.perspectiveVertical = solved.vertical;
+        edits.perspectiveHorizontal = solved.horizontal;
+        edits.crop = constrainCrop({}, size, solved);
+        QVERIFY(!edits.crop.isEmpty());
+        const QImage exported = developPhoto(fixture.photo, edits);
+        QList<QPointF> found;
+        for (int i = 0; i < 4; ++i) {
+            const QPointF at = colorCentroid(exported, fixture.colors[i]);
+            const QPointF expected = warpPoint(fixture.photoCorners[i], QSizeF(size), solved) - QPointF(edits.crop.topLeft());
+            QVERIFY2(QLineF(at, expected).length() < 1.5,
+                     qPrintable(QString("landmark %1 at %2,%3, expected %4,%5").arg(i).arg(at.x()).arg(at.y())
+                                    .arg(expected.x()).arg(expected.y())));
+            found << at;
+        }
+        // Upright and level: the facade's sides share an x, its top and bottom a y.
+        QVERIFY2(qAbs(found[0].x() - found[2].x()) < 1.5 && qAbs(found[1].x() - found[3].x()) < 1.5,
+                 qPrintable(QString("%1 %2 %3 %4").arg(found[0].x()).arg(found[2].x()).arg(found[1].x()).arg(found[3].x())));
+        QVERIFY(qAbs(found[0].y() - found[1].y()) < 1.5 && qAbs(found[2].y() - found[3].y()) < 1.5);
+        // Uncorrected they weren't.
+        QVERIFY(qAbs(fixture.photoCorners[0].x() - fixture.photoCorners[2].x()) > 10);
+        // The preview, made from a smaller original, shows them in the same places.
+        const QImage small = fixture.photo.scaled(size / 2, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+        const QImage preview = applyEffects(cropPhoto(developBasePhoto(small, edits), edits.crop, size), edits);
+        for (int i = 0; i < 4; ++i) {
+            const QPointF at = colorCentroid(preview, fixture.colors[i]);
+            const QPointF back(at.x() * edits.crop.width() / preview.width(), at.y() * edits.crop.height() / preview.height());
+            QVERIFY2(QLineF(back, found[i]).length() < 3,
+                     qPrintable(QString("preview landmark %1 at %2,%3, export %4,%5").arg(i).arg(back.x()).arg(back.y())
+                                    .arg(found[i].x()).arg(found[i].y())));
+        }
+    }
+
     // The crop a straightened photo keeps: inside it, as large as its center allows, stable, and the
     // same crop when already inside.
     // Review of PR #170: whatever it's given, the constraint returns a crop inside the photo, or no
@@ -1052,19 +1305,28 @@ private slots:
                 }
             return total ? QPointF(sx / total, sy / total) : QPointF(-1, -1);
         };
+        int checked = 0;
         for (const int rotation : {0, 1, 3}) {
             for (const int angle : {0, 77, -210}) {
                 for (const bool flip : {false, true}) {
+                  for (const int tilt : {0, 55}) {
                     Adjustments edits;
                     edits.rotation = rotation;
                     edits.straighten = angle;
                     edits.flipHorizontal = flip;
+                    // Perspective too (slice 3).
+                    edits.perspectiveVertical = tilt;
+                    edits.perspectiveHorizontal = -tilt / 2;
                     const QSize canvas = rotatedSize(photo.size(), rotation);
-                    edits.crop = constrainCrop(QRect(QPoint(), canvas).adjusted(20, 30, -10, -5), canvas, angle);
+                    edits.crop = constrainCrop(QRect(QPoint(), canvas).adjusted(20, 30, -10, -5), canvas, warpOf(edits));
                     // Where it should be: the landmark's center turned, flipped and straightened, then cropped.
                     const QTransform turn = QImage::trueMatrix(QTransform().rotate(90 * rotation), photo.width(), photo.height());
                     const QPointF expected = geometryTransform(QSizeF(canvas), edits).map(turn.map(landmark + QPointF(0.5, 0.5)))
                                              - QPointF(edits.crop.topLeft());
+                    // A strong tilt can move it out of the crop.
+                    if (!QRectF(QPointF(6, 6), QSizeF(edits.crop.size()) - QSizeF(12, 12)).contains(expected))
+                        continue;
+                    ++checked;
                     const QPointF full = centroid(developPhoto(photo, edits));
                     QVERIFY2(QLineF(full, expected).length() < 1.0,
                              qPrintable(QString("full %1,%2 expected %3,%4 (rotation %5, angle %6, flip %7)")
@@ -1080,9 +1342,11 @@ private slots:
                              qPrintable(QString("preview %1,%2 expected %3,%4 (rotation %5, angle %6, flip %7)")
                                             .arg(back.x()).arg(back.y()).arg(expected.x()).arg(expected.y())
                                             .arg(rotation).arg(angle).arg(flip)));
+                  }
                 }
             }
         }
+        QVERIFY2(checked >= 30, qPrintable(QString::number(checked)));
     }
 
     // Issue #17 review: whole pixels only come near a ratio, so a fitted crop must be fitted already,
@@ -1245,6 +1509,21 @@ private slots:
                                                 editfields::fieldsOf({"rotation", "geometry"}));
         QVERIFY(together.flipHorizontal && !together.flipVertical);
         QCOMPARE(together.straighten, -120);
+        // Slice 3: perspective is in the group, and a rotation pasted without it turns the target's.
+        Adjustments tilt;
+        tilt.perspectiveVertical = 40;
+        tilt.perspectiveHorizontal = -15;
+        const auto tilted = editfields::apply(framed, QSize(300, 200), tilt, QSize(40, 40), editfields::fieldsOf({"geometry"}));
+        QCOMPARE(tilted.perspectiveVertical, 40);
+        QCOMPARE(tilted.perspectiveHorizontal, -15);
+        QVERIFY(cropInsidePhoto(tilted.crop, QSize(300, 200), warpOf(tilted)));
+        const auto tiltTurned = editfields::apply(tilt, QSize(300, 200), turnedSquare, sourceSize, editfields::fieldsOf({"rotation"}));
+        QCOMPARE(std::pair(tiltTurned.perspectiveVertical, tiltTurned.perspectiveHorizontal), turnPerspective(40, -15, true));
+        Adjustments tiltOnTurned = tilt;
+        tiltOnTurned.rotation = 1;
+        const auto tiltTogether = editfields::apply(Adjustments{}, QSize(300, 200), tiltOnTurned, QSize(40, 40),
+                                                    editfields::fieldsOf({"rotation", "geometry"}));
+        QCOMPARE(tiltTogether.perspectiveVertical, 40);
         // Review 2: Original (the source's own aspect, no crop) is each photo's own, so a portrait
         // keeps its whole frame with its own lock.
         Adjustments originalLock;
@@ -2571,6 +2850,16 @@ private slots:
                                  readPhoto(dir.filePath("camera.dng")).size(), false).status),
                  int(RawDngStatus::Failed));
         QVERIFY(!QFile::exists(dir.filePath("export.dng")));
+        // Nor perspective (slice 3).
+        for (const auto &[vertical, horizontal] : {std::pair{1, 0}, {0, -1}}) {
+            Adjustments tilted;
+            tilted.perspectiveVertical = vertical;
+            tilted.perspectiveHorizontal = horizontal;
+            QCOMPARE(int(writeRawDng(dir.filePath("camera.dng"), dir.filePath("export.dng"), tilted,
+                                     readPhoto(dir.filePath("camera.dng")).size(), false).status),
+                     int(RawDngStatus::Failed));
+            QVERIFY(!QFile::exists(dir.filePath("export.dng")));
+        }
     }
 
     void rawDngRefusesWhatItCantKeep() {
