@@ -34,6 +34,7 @@
 #include "editor/importcopy.h"
 #include "editor/offlinepreview.h"
 #include "imaging/autotone.h"
+#include "imaging/cameraprofile.h"
 #include "imaging/curves.h"
 #include "architecturefixture.h"
 #include "imaging/develop.h"
@@ -2916,6 +2917,435 @@ private slots:
         QCOMPARE(int(writeRawDng(dir.filePath("camera.dng"), output, {}, QSize(64, 48), true).status),
                  int(RawDngStatus::Written));
         QVERIFY(readDng(output).ok);
+    }
+
+    // Issue #144, slice 1: reading camera profiles.
+    static QMap<quint16, DcpTag> fullDcp() {
+        const QList<double> colorMatrixA{1.2, -0.3, -0.1, -0.4, 1.3, 0.1, -0.05, 0.2, 0.6};
+        const QList<double> colorMatrixD65{0.9, -0.2, -0.05, -0.35, 1.25, 0.1, -0.08, 0.25, 0.7};
+        const QList<double> forward1{0.6, 0.25, 0.1142, 0.25, 0.7, 0.05, 0.02, 0.1, 0.7049};
+        const QList<double> forward2{0.65, 0.2, 0.1142, 0.28, 0.67, 0.05, 0.03, 0.09, 0.7049};
+        QList<double> map1, map2, look;
+        for (int i = 0; i < 4; ++i) {
+            map1 << 10.0 * i << 1.0 << 1.0;
+            map2 << -10.0 * i << 0.5 << 1.0;
+        }
+        for (int i = 0; i < 8; ++i)
+            look << 0.0 << 1.0 + i * 0.1 << 1.0;
+        return {
+            {50708, {2, {}, "Test Camera X1"}},
+            {50721, {10, colorMatrixA, {}}},
+            {50722, {10, colorMatrixD65, {}}},
+            {50778, {3, {17}, {}}},
+            {50779, {3, {21}, {}}},
+            {50936, {2, {}, "Photo Lab test"}},
+            {50937, {4, {2, 2, 1}, {}}},
+            {50938, {11, map1, {}}},
+            {50939, {11, map2, {}}},
+            {50940, {11, {0, 0, 0.25, 0.3, 0.75, 0.8, 1, 1}, {}}},
+            {50942, {2, {}, "Public domain"}},
+            {50964, {10, forward1, {}}},
+            {50965, {10, forward2, {}}},
+            {50981, {4, {2, 2, 2}, {}}},
+            {50982, {11, look, {}}},
+            {51108, {4, {1}, {}}},
+            {51109, {10, {-0.5}, {}}},
+        };
+    }
+
+    void dcpReadsItsTags() {
+        for (bool bigEndian : {false, true}) {
+            const ProfileRead read = readProfile(syntheticDcp(fullDcp(), bigEndian));
+            QCOMPARE(int(read.status), int(ProfileStatus::Read));
+            QCOMPARE(int(read.kind), int(ProfileKind::Dcp));
+            const CameraProfile &profile = read.camera;
+            QCOMPARE(profile.name, QString("Photo Lab test"));
+            QCOMPARE(profile.cameraModel, QString("Test Camera X1"));
+            QCOMPARE(profile.copyright, QString("Public domain"));
+            QCOMPARE(profile.illuminant1, 17);
+            QCOMPARE(profile.illuminant2, 21);
+            QVERIFY(profile.dualIlluminant());
+            QCOMPARE(profile.colorMatrix1[1], -0.3);
+            QVERIFY(profile.colorMatrix2 && (*profile.colorMatrix2)[8] == 0.7);
+            QVERIFY(profile.forwardMatrix1 && (*profile.forwardMatrix1)[8] == 0.7049);
+            QVERIFY(profile.forwardMatrix2 && (*profile.forwardMatrix2)[0] == 0.65);
+            QCOMPARE(profile.hueSatMap1.hues, 2);
+            QCOMPARE(profile.hueSatMap1.saturations, 2);
+            QCOMPARE(profile.hueSatMap1.values, 1);
+            QVERIFY(!profile.hueSatMap1.srgbValues);
+            QCOMPARE(profile.hueSatMap1.entries.size(), 12);
+            QCOMPARE(profile.hueSatMap1.entries[9], 30.0f);
+            QCOMPARE(profile.hueSatMap2.entries[10], 0.5f);
+            QCOMPARE(profile.lookTable.values, 2);
+            QVERIFY(profile.lookTable.srgbValues);
+            QCOMPARE(profile.lookTable.entries[22], 1.7f);
+            QCOMPARE(profile.toneCurve.size(), 4);
+            QCOMPARE(profile.toneCurve[1], QPointF(0.25, 0.30000001192092896));
+            QCOMPARE(profile.baselineExposureOffset, -0.5);
+        }
+        // One illuminant: a second matrix, forward matrix, and map without CalibrationIlluminant2 are ignored.
+        auto single = fullDcp();
+        single.remove(50779);
+        const ProfileRead read = readProfile(syntheticDcp(single));
+        QCOMPARE(int(read.status), int(ProfileStatus::Read));
+        QVERIFY(!read.camera.dualIlluminant());
+        QVERIFY(!read.camera.colorMatrix2 && !read.camera.forwardMatrix2 && read.camera.hueSatMap2.isEmpty());
+        // Only ColorMatrix1 is needed.
+        QCOMPARE(int(readProfile(syntheticDcp({{50721, fullDcp()[50721]}})).status), int(ProfileStatus::Read));
+    }
+
+    void dcpRefusesBrokenFiles() {
+        const QByteArray good = syntheticDcp(fullDcp());
+        // Every truncation is refused, never read past the end.
+        for (qsizetype size = 0; size < good.size(); ++size) {
+            const ProfileStatus status = readProfile(good.left(size)).status;
+            QVERIFY2(status == (size < 4 ? ProfileStatus::NotProfile : ProfileStatus::Malformed),
+                     qPrintable(QString::number(size)));
+        }
+        auto refused = [](QMap<quint16, DcpTag> tags, ProfileStatus expected, const char *what) {
+            const ProfileStatus status = readProfile(syntheticDcp(tags)).status;
+            QVERIFY2(status == expected, what);
+        };
+        auto with = [](quint16 tag, DcpTag value) {
+            auto tags = fullDcp();
+            tags[tag] = value;
+            return tags;
+        };
+        auto without = [](quint16 tag) {
+            auto tags = fullDcp();
+            tags.remove(tag);
+            return tags;
+        };
+        refused(without(50721), ProfileStatus::Malformed, "no ColorMatrix1");
+        refused(with(50721, {10, QList<double>(12, 0.5), {}}), ProfileStatus::Unsupported, "four colors");
+        refused(with(50721, {10, QList<double>(8, 0.5), {}}), ProfileStatus::Malformed, "eight values");
+        refused(with(50721, {10, {1, 2, 3, 2, 4, 6, 0, 0, 1}, {}}), ProfileStatus::Malformed, "singular");
+        refused(with(50721, {10, {1e5, 0, 0, 0, 1, 0, 0, 0, 1}, {}}), ProfileStatus::Malformed, "huge");
+        refused(with(50964, {11, QList<double>(9, std::nan("")), {}}), ProfileStatus::Malformed, "not finite");
+        refused(with(50937, {4, {2, 2}, {}}), ProfileStatus::Malformed, "two dimensions");
+        refused(with(50937, {4, {3, 2, 1}, {}}), ProfileStatus::Malformed, "too few entries");
+        refused(with(50937, {4, {2, 1, 1}, {}}), ProfileStatus::Malformed, "one saturation");
+        refused(with(50937, {4, {1000, 1000, 1000}, {}}), ProfileStatus::Malformed, "huge table");
+        refused(without(50937), ProfileStatus::Malformed, "a map without dimensions");
+        refused(with(50938, {11, QList<double>(12, -1), {}}), ProfileStatus::Malformed, "negative scales");
+        refused(with(51108, {4, {2}, {}}), ProfileStatus::Malformed, "unknown encoding");
+        refused(with(50940, {11, {0, 0, 0.5, 0.5, 0.5, 0.6, 1, 1}, {}}), ProfileStatus::Malformed, "x repeated");
+        refused(with(50940, {11, {0, 0, 1, 1.5}, {}}), ProfileStatus::Malformed, "y past 1");
+        refused(with(50940, {11, {0, 0, 1}, {}}), ProfileStatus::Malformed, "odd count");
+        refused(with(51109, {10, {20}, {}}), ProfileStatus::Malformed, "exposure offset");
+        refused(with(50721, {1, QList<double>(100000, 1), {}}), ProfileStatus::Malformed, "a long matrix");
+        // DNG 1.6's third illuminant, and an illuminant given by its chromaticity.
+        refused(with(52529, {3, {23}, {}}), ProfileStatus::Unsupported, "a third illuminant");
+        refused(with(50778, {3, {255}, {}}), ProfileStatus::Unsupported, "illuminant other");
+        refused(with(50779, {3, {255}, {}}), ProfileStatus::Unsupported, "second illuminant other");
+
+        // A zero denominator.
+        QByteArray zero = syntheticDcp({{50721, {10, {1, 0, 0, 0, 1, 0, 0, 0, 1}, {}}}});
+        const qsizetype data = 8 + 2 + 12 + 4;
+        QCOMPARE(zero.size(), data + 72);
+        zero[data + 4] = 0;
+        zero[data + 5] = 0;
+        QCOMPARE(int(readProfile(zero).status), int(ProfileStatus::Malformed));
+        // A directory or value offset past the end.
+        QByteArray past = good;
+        past[7] = char(0x7f);
+        QCOMPARE(int(readProfile(past).status), int(ProfileStatus::Malformed));
+        past = syntheticDcp({{50721, {10, {1, 0, 0, 0, 1, 0, 0, 0, 1}, {}}}});
+        past[8 + 2 + 8 + 3] = char(0x7f);
+        QCOMPARE(int(readProfile(past).status), int(ProfileStatus::Malformed));
+        // Text whose offset is past the end.
+        past = syntheticDcp({{50721, {10, {1, 0, 0, 0, 1, 0, 0, 0, 1}, {}}}, {50936, {2, {}, "A long profile name"}}});
+        past[8 + 2 + 12 + 8 + 3] = char(0x7f);
+        QCOMPARE(int(readProfile(past).status), int(ProfileStatus::Malformed));
+        // An entry count past the end.
+        past = good;
+        past[8] = char(0xff);
+        past[9] = char(0x7f);
+        QCOMPARE(int(readProfile(past).status), int(ProfileStatus::Malformed));
+
+        QCOMPARE(int(readProfile("not a profile at all").status), int(ProfileStatus::NotProfile));
+        QCOMPARE(int(readProfile({}).status), int(ProfileStatus::NotProfile));
+        QCOMPARE(int(readProfile(QByteArray("II*\0\x08\0\0\0", 8)).status), int(ProfileStatus::NotProfile));
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QCOMPARE(int(readProfileFile(dir.filePath("missing.dcp")).status), int(ProfileStatus::Unreadable));
+        QFile huge(dir.filePath("huge.dcp"));
+        QVERIFY(huge.open(QIODevice::WriteOnly) && huge.write(good) == good.size());
+        QVERIFY(huge.resize(maximumProfileBytes + 1));
+        huge.close();
+        QCOMPARE(int(readProfileFile(huge.fileName()).status), int(ProfileStatus::Unreadable));
+        // Read with a limit: a device's size says 0.
+        QCOMPARE(int(readProfileFile("/dev/zero").status), int(ProfileStatus::Unreadable));
+        QVERIFY(write(dir.filePath("good.dcp"), good));
+        QCOMPARE(readProfileFile(dir.filePath("good.dcp")).camera.name, QString("Photo Lab test"));
+    }
+
+    void iccProfilesAreRgbOnly() {
+        const ProfileRead rgb = readProfile(QColorSpace(QColorSpace::AdobeRgb).iccProfile());
+        QCOMPARE(int(rgb.status), int(ProfileStatus::Read));
+        QCOMPARE(int(rgb.kind), int(ProfileKind::Icc));
+        QCOMPARE(rgb.icc.primaries(), QColorSpace::Primaries::AdobeRgb);
+        const QColorSpace gray(QPointF(0.3457, 0.3585), QColorSpace::TransferFunction::SRgb);
+        QVERIFY(gray.isValid());
+        const ProfileRead grayRead = readProfile(gray.iccProfile());
+        QCOMPARE(int(grayRead.status), int(ProfileStatus::Unsupported));
+        QCOMPARE(int(grayRead.kind), int(ProfileKind::Icc));
+        QByteArray broken = QColorSpace(QColorSpace::SRgb).iccProfile();
+        broken.truncate(140);
+        QCOMPARE(int(readProfile(broken).status), int(ProfileStatus::Malformed));
+    }
+
+    void profileMathFollowsTheDngSpecification() {
+        // Weights by inverse temperature between standard light A (2850 K) and D65 (6500 K).
+        CameraProfile dual = readProfile(syntheticDcp(fullDcp())).camera;
+        QCOMPARE(illuminantWeight(dual, 2850), 1.0);
+        QCOMPARE(illuminantWeight(dual, 2000), 1.0);
+        QVERIFY(qAbs(illuminantWeight(dual, 6500)) < 1e-12);
+        QCOMPARE(illuminantWeight(dual, 20000), 0.0);
+        QVERIFY(qAbs(illuminantWeight(dual, 2 / (1 / 2850.0 + 1 / 6500.0)) - 0.5) < 1e-12);
+        CameraProfile single;
+        single.colorMatrix1 = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+        single.illuminant1 = 21;
+        QCOMPARE(illuminantWeight(single, 3000), 1.0);
+        QVERIFY(qAbs(temperatureFromXy(0.3127, 0.3290) - 6504) < 5);
+        // The DNG SDK's temperatures, a fluorescent range's middle.
+        const QMap<int, double> temperatures{{1, 5500},  {2, 4150},  {3, 2850},  {4, 5500},  {9, 5500},
+                                             {10, 6500}, {11, 7500}, {12, 6400}, {13, 5050}, {14, 4150},
+                                             {15, 3525}, {16, 2925}, {17, 2850}, {18, 5500}, {19, 6500},
+                                             {20, 5500}, {21, 6500}, {22, 7500}, {23, 5000}, {24, 3200}};
+        for (int source = 0; source < 256; ++source)
+            QVERIFY2(illuminantTemperature(source) == temperatures.value(source, 0), qPrintable(QString::number(source)));
+        QVERIFY(qAbs(temperatureFromXy(0.44757, 0.40745) - 2856) < 5);
+
+        // A color matrix that is sRGB's (D65): a neutral camera white gives sRGB adapted to D50 by Bradford.
+        const Matrix3 srgbToXyz{0.4124, 0.3576, 0.1805, 0.2126, 0.7152, 0.0722, 0.0193, 0.1192, 0.9505};
+        single.colorMatrix1 = *inverted(srgbToXyz);
+        double temperature = 0;
+        const auto matrix = cameraToXyzD50(single, {1, 1, 1}, &temperature);
+        QVERIFY(matrix);
+        QVERIFY(qAbs(temperature - 6504) < 10);
+        const Matrix3 srgbD50{0.4361, 0.3851, 0.1431, 0.2225, 0.7169, 0.0606, 0.0139, 0.0971, 0.7142};
+        for (int i = 0; i < 9; ++i)
+            QVERIFY2(qAbs((*matrix)[i] - srgbD50[i]) < 2e-3, qPrintable(QString::number(i)));
+        // Whatever the neutral, it comes out as D50 white.
+        const Vec3 neutral{0.45, 1.0, 0.7};
+        const Vec3 white = multiply(*cameraToXyzD50(single, neutral), neutral);
+        for (int i = 0; i < 3; ++i)
+            QVERIFY(qAbs(white[i] - d50White[i]) < 2e-3);
+        QVERIFY(!cameraToXyzD50(single, {0, 1, 1}));
+        QVERIFY(!cameraToXyzD50(single, {std::numeric_limits<double>::infinity(), 1, 1}));
+        // The neutral's scale doesn't matter: it is scaled to a largest channel of 1.
+        const auto scaled = cameraToXyzD50(single, {neutral[0] * 5, neutral[1] * 5, neutral[2] * 5});
+        for (int i = 0; i < 9; ++i)
+            QVERIFY(qAbs((*scaled)[i] - (*cameraToXyzD50(single, neutral))[i]) < 1e-12);
+        // A color matrix's scale doesn't matter, however far off 1 it is.
+        for (double factor : {0.05, 20.0}) {
+            CameraProfile scaledMatrix = single;
+            scaledMatrix.forwardMatrix1.reset();
+            for (double &value : scaledMatrix.colorMatrix1)
+                value *= factor;
+            CameraProfile unscaled = single;
+            unscaled.forwardMatrix1.reset();
+            const auto a = cameraToXyzD50(scaledMatrix, neutral), b = cameraToXyzD50(unscaled, neutral);
+            for (int i = 0; i < 9; ++i)
+                QVERIFY2(qAbs((*a)[i] - (*b)[i]) < 1e-9, qPrintable(QString("%1 %2").arg(factor).arg(i)));
+        }
+        // The adaptation takes whites at Y = 1, and clamps each cone's ratio to 0.1 to 10.
+        const Vec3 d65White{0.95047, 1, 1.08883};
+        const Matrix3 adaptation = bradfordAdaptation(d65White, d50White);
+        const Matrix3 scaledWhites = bradfordAdaptation({d65White[0] * 0.05, 0.05, d65White[2] * 0.05}, d50White);
+        for (int i = 0; i < 9; ++i)
+            QVERIFY(qAbs(adaptation[i] - scaledWhites[i]) < 1e-12);
+        const Vec3 mapped = multiply(adaptation, d65White);
+        for (int i = 0; i < 3; ++i)
+            QVERIFY(qAbs(mapped[i] - d50White[i]) < 1e-9);
+        // A white far bluer than any light: its cone ratios clamp, so it maps short of D50.
+        const Matrix3 bradford{0.8951, 0.2664, -0.1614, -0.7502, 1.7135, 0.0367, 0.0389, -0.0685, 1.0296};
+        const Vec3 blue{0.2, 1, 40};
+        const Vec3 cones = multiply(bradford, multiply(bradfordAdaptation(blue, d50White), blue));
+        const Vec3 fromCones = multiply(bradford, blue), toCones = multiply(bradford, d50White);
+        for (int i = 0; i < 3; ++i) {
+            const double ratio = std::clamp(std::max(toCones[i], 0.0) / std::max(fromCones[i], 1e-300), 0.1, 10.0);
+            QVERIFY2(qAbs(cones[i] - fromCones[i] * ratio) < 1e-9, qPrintable(QString::number(i)));
+        }
+        QVERIFY(qAbs(cones[2] - toCones[2]) > 0.1);
+        // An extreme white is adapted within the DNG SDK's limits, not to a wild matrix.
+        for (const Vec3 &white : {Vec3{1, 1e-9, 1}, Vec3{-0.5, 1, 1}, Vec3{0, 0, 0}}) {
+            const Matrix3 adapted = bradfordAdaptation(white, d50White);
+            for (double value : adapted)
+                QVERIFY(std::isfinite(value) && qAbs(value) < 20);
+        }
+
+        // A forward matrix is used as given, after dividing out the neutral.
+        single.forwardMatrix1 = Matrix3{0.6, 0.25, 0.1142, 0.25, 0.7, 0.05, 0.02, 0.1, 0.7049};
+        const auto forward = cameraToXyzD50(single, neutral);
+        QVERIFY(forward);
+        for (int column = 0; column < 3; ++column)
+            for (int row = 0; row < 3; ++row)
+                QVERIFY(qAbs((*forward)[row * 3 + column] - (*single.forwardMatrix1)[row * 3 + column] / neutral[column])
+                        < 1e-9);
+
+        // Forward matrices are scaled to map white to D50 exactly.
+        CameraProfile rounded = single;
+        rounded.forwardMatrix1 = Matrix3{0.61, 0.25, 0.1142, 0.25, 0.7, 0.05, 0.02, 0.1, 0.7149};
+        const Vec3 roundedWhite = multiply(*cameraToXyzD50(rounded, neutral), neutral);
+        const double largest = std::max({neutral[0], neutral[1], neutral[2]});
+        for (int i = 0; i < 3; ++i)
+            QVERIFY(qAbs(roundedWhite[i] * largest - d50White[i]) < 1e-12);
+
+        // Two forward matrices are blended at the illuminant's weight, each normalized first: near
+        // standard light A, nearly the first. The second is stored at half scale.
+        {
+            const Matrix3 storedSecond = *dual.forwardMatrix2;
+            for (double &value : *dual.forwardMatrix2)
+                value *= 0.5;
+            const Vec3 xyzA{0.44757 / 0.40745, 1, (1 - 0.44757 - 0.40745) / 0.40745};
+            const Vec3 cameraWhite = multiply(dual.colorMatrix1, xyzA);
+            double found = 0;
+            const auto blended = cameraToXyzD50(dual, cameraWhite, &found);
+            QVERIFY(blended);
+            const double weight = illuminantWeight(dual, found);
+            QVERIFY2(weight > 0.95 && weight < 1, qPrintable(QString::number(weight)));
+            const double top = std::max({cameraWhite[0], cameraWhite[1], cameraWhite[2]});
+            for (int row = 0; row < 3; ++row)
+                for (int column = 0; column < 3; ++column) {
+                    const double expected = (weight * (*dual.forwardMatrix1)[row * 3 + column]
+                                             + (1 - weight) * storedSecond[row * 3 + column])
+                                            / (cameraWhite[column] / top);
+                    QVERIFY2(qAbs((*blended)[row * 3 + column] - expected) < 1e-6,
+                             qPrintable(QString("%1 %2").arg(row).arg(column)));
+                }
+        }
+
+        // Two illuminants: the temperature found is the one the interpolated matrix gives for the neutral.
+        dual.forwardMatrix1.reset();
+        dual.forwardMatrix2.reset();
+        const Vec3 xyzA{0.44757 / 0.40745, 1, (1 - 0.44757 - 0.40745) / 0.40745};
+        const Vec3 xyzD65{0.3127 / 0.3290, 1, (1 - 0.3127 - 0.3290) / 0.3290};
+        const Vec3 xyzMid{(xyzA[0] + xyzD65[0]) / 2, 1, (xyzA[2] + xyzD65[2]) / 2};
+        for (const auto &[xyz, expected] : {std::pair{xyzA, 2856.0}, std::pair{xyzD65, 6504.0}, std::pair{xyzMid, 0.0}}) {
+            const Vec3 cameraWhite = multiply(expected == 6504.0 ? *dual.colorMatrix2 : dual.colorMatrix1, xyz);
+            double found = 0;
+            QVERIFY(cameraToXyzD50(dual, cameraWhite, &found));
+            const double weight = illuminantWeight(dual, found);
+            Matrix3 blended{};
+            for (int i = 0; i < 9; ++i)
+                blended[i] = weight * dual.colorMatrix1[i] + (1 - weight) * (*dual.colorMatrix2)[i];
+            const Vec3 back = multiply(*inverted(blended), cameraWhite);
+            const double sum = back[0] + back[1] + back[2];
+            QVERIFY2(qAbs(temperatureFromXy(back[0] / sum, back[1] / sum) - found) < 1,
+                     qPrintable(QString::number(found)));
+            if (expected > 0)
+                QVERIFY2(qAbs(found - expected) < 40, qPrintable(QString::number(found)));
+            else
+                QVERIFY2(found > 2856 && found < 6504, qPrintable(QString::number(found)));
+        }
+    }
+
+    void hueSatMapsShiftHueSaturationAndValue() {
+        auto uniform = [](int hues, int saturations, int values, float shift, float sat, float val) {
+            HueSatMap map;
+            map.hues = hues;
+            map.saturations = saturations;
+            map.values = values;
+            for (int i = 0; i < hues * saturations * values; ++i)
+                map.entries << shift << sat << val;
+            return map;
+        };
+        auto near = [](const Vec3 &a, const Vec3 &b) {
+            return qAbs(a[0] - b[0]) < 1e-6 && qAbs(a[1] - b[1]) < 1e-6 && qAbs(a[2] - b[2]) < 1e-6;
+        };
+        const QList<Vec3> colors{{0.2, 0.5, 0.9}, {1, 0, 0}, {0.3, 0.3, 0.3}, {0, 0, 0}, {0.9, 0.85, 0.1}, {2, 1, 0.5}};
+        const HueSatMap identity = uniform(6, 3, 2, 0, 1, 1);
+        for (const Vec3 &color : colors) {
+            QVERIFY(near(applyHueSatMap(identity, color), color));
+            QVERIFY(near(applyHueSatMap({}, color), color));
+        }
+        QVERIFY(near(applyHueSatMap(uniform(6, 2, 1, 120, 1, 1), {1, 0, 0}), {0, 1, 0}));
+        QVERIFY(near(applyHueSatMap(uniform(6, 2, 1, -120, 1, 1), {0.5, 0.2, 0.2}), {0.2, 0.2, 0.5}));
+        QVERIFY(near(applyHueSatMap(uniform(6, 2, 1, 0, 0, 1), {0.2, 0.5, 0.9}), {0.9, 0.9, 0.9}));
+        QVERIFY(near(applyHueSatMap(uniform(6, 2, 1, 0, 1, 0.5), {0.2, 0.5, 0.9}), {0.1, 0.25, 0.45}));
+        QVERIFY(near(applyHueSatMap(uniform(6, 2, 1, 0, 5, 1), {0.6, 0.3, 0.3}), {0.6, 0, 0}));
+
+        // Between entries: red's entry shifts 60 degrees and the others nothing, so a hue halfway to the
+        // next entry (30 degrees, orange) shifts by half as much.
+        HueSatMap one = uniform(6, 2, 1, 0, 1, 1);
+        one.entries[0] = one.entries[3] = 60;
+        QVERIFY(near(applyHueSatMap(one, {1, 0, 0}), {1, 1, 0}));
+        // Orange (30 degrees) shifts 30 degrees, to yellow; a hue past the next entry doesn't move.
+        QVERIFY(near(applyHueSatMap(one, {1, 0.5, 0}), {1, 1, 0}));
+        QVERIFY(near(applyHueSatMap(one, {0.5, 1, 0}), {0.5, 1, 0}));
+        // Hue wraps: the last entry (magenta, 300 degrees) interpolates toward the first.
+        HueSatMap wraps = uniform(6, 2, 1, 0, 1, 1);
+        wraps.entries[30] = wraps.entries[33] = 60;
+        QVERIFY(near(applyHueSatMap(wraps, {1, 0, 1}), {1, 0, 0}));
+        QVERIFY(near(applyHueSatMap(wraps, {1, 0, 0.5}), {1, 0, 0}));
+
+        // A table with values: stored value by value, then hue by hue, saturation fastest; the value
+        // looked up through the sRGB curve when encoded. The second value plane scales by 0.5, red's
+        // entries of the first plane by 3.
+        HueSatMap planes;
+        planes.hues = 2;
+        planes.saturations = 2;
+        planes.values = 3;
+        planes.srgbValues = true;
+        for (int v = 0; v < 3; ++v)
+            for (int h = 0; h < 2; ++h)
+                for (int sat = 0; sat < 2; ++sat)
+                    planes.entries << 0 << 1 << (v == 1 ? 0.5f : v == 0 && h == 1 ? 3.0f : 1.0f);
+        // Encoded 0.5 is exactly the middle plane.
+        const double middle = std::pow((0.5 + 0.055) / 1.055, 2.4);
+        const Vec3 halved = applyHueSatMap(planes, {middle, middle, middle});
+        const double quarter = std::pow((0.25 + 0.055) / 1.055, 2.4);
+        QVERIFY2(near(halved, {quarter, quarter, quarter}), qPrintable(QString::number(halved[0])));
+
+        // A pixel that isn't finite is left alone, never indexing outside the table.
+        const double nan = std::numeric_limits<double>::quiet_NaN(), inf = std::numeric_limits<double>::infinity();
+        for (const Vec3 &odd : {Vec3{nan, 0.5, 0.2}, Vec3{inf, 0.5, 0.2}, Vec3{0.1, -inf, 0.2}}) {
+            const Vec3 out = applyHueSatMap(planes, odd);
+            for (int c = 0; c < 3; ++c)
+                QVERIFY(out[c] == odd[c] || (std::isnan(out[c]) && std::isnan(odd[c])));
+        }
+
+        // Values in sRGB encoding: a scale of 0.5 halves the encoded value.
+        HueSatMap encoded = uniform(2, 2, 2, 0, 1, 0.5);
+        encoded.srgbValues = true;
+        const Vec3 gray = applyHueSatMap(encoded, {0.2, 0.2, 0.2});
+        const double expected = std::pow((0.5 * (1.055 * std::pow(0.2, 1 / 2.4) - 0.055) + 0.055) / 1.055, 2.4);
+        QVERIFY(qAbs(gray[0] - expected) < 1e-9);
+
+        // Blending two maps of one shape.
+        const HueSatMap blended = blendHueSatMaps(uniform(2, 2, 1, 20, 1, 1), uniform(2, 2, 1, 0, 0.5, 1), 0.25);
+        QCOMPARE(blended.entries[0], 5.0f);
+        QCOMPARE(blended.entries[1], 0.625f);
+        QCOMPARE(blendHueSatMaps(uniform(2, 2, 1, 20, 1, 1), uniform(3, 2, 1, 0, 0.5, 1), 0.25).entries[0], 20.0f);
+        QCOMPARE(blendHueSatMaps(uniform(2, 2, 1, 20, 1, 1), {}, 0).entries[0], 20.0f);
+    }
+
+    void profileToneCurvesAreMonotone() {
+        QCOMPARE(applyProfileToneCurve({}, 0.3), 0.3);
+        // A steep start, and a flat stretch, which stays flat.
+        const QList<QPointF> flat{{0, 0}, {0.3, 0.5}, {0.6, 0.5}, {1, 1}};
+        for (const QList<QPointF> &curve : {QList<QPointF>{{0, 0}, {0.1, 0.4}, {0.5, 0.45}, {1, 1}}, flat}) {
+            for (const QPointF &point : curve)
+                QVERIFY(qAbs(applyProfileToneCurve(curve, point.x()) - point.y()) < 1e-12);
+            double last = 0;
+            for (int i = 0; i <= 1000; ++i) {
+                const double y = applyProfileToneCurve(curve, i / 1000.0);
+                QVERIFY2(y >= last - 1e-12 && y <= 1, qPrintable(QString::number(i)));
+                last = y;
+            }
+        }
+        QCOMPARE(applyProfileToneCurve(flat, 0.45), 0.5);
+        // Around a peak the curve doesn't overshoot it.
+        const QList<QPointF> peak{{0, 0}, {0.5, 1}, {0.7, 0.6}, {1, 0.9}};
+        for (int i = 0; i <= 1000; ++i)
+            QVERIFY2(applyProfileToneCurve(peak, i / 1000.0) <= 1 + 1e-12, qPrintable(QString::number(i)));
+        const QList<QPointF> curve{{0, 0}, {0.1, 0.4}, {0.5, 0.45}, {1, 1}};
+        QCOMPARE(applyProfileToneCurve(curve, -1), 0.0);
+        QVERIFY(std::isnan(applyProfileToneCurve(curve, std::numeric_limits<double>::quiet_NaN())));
+        QCOMPARE(applyProfileToneCurve(curve, 2), 1.0);
     }
 };
 
