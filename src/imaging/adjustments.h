@@ -109,6 +109,22 @@ struct Adjustments {
         bool operator==(const CameraProfileChoice &other) const { return id == other.id; }
     };
     CameraProfileChoice cameraProfile;
+    // The creative look (issue #144, slice 4), a .cube table from the look store applied before the
+    // adjustments: its id, "<sha256>.cube" from the file's contents, its name, kept so a missing
+    // look can still be named, and how much of it, 1 to 100. An empty id is no look.
+    struct LookChoice {
+        QString id;
+        QString name;
+        int amount = 100;
+        static constexpr int MinAmount = 1;
+        static constexpr int MaxAmount = 100;
+        bool isEmpty() const { return id.isEmpty(); }
+        // The name follows from the id.
+        bool operator==(const LookChoice &other) const {
+            return id == other.id && (id.isEmpty() || amount == other.amount);
+        }
+    };
+    LookChoice look;
     static constexpr int MaxAspectTerm = 100000;
     static bool validAspect(QSize aspect) {
         return aspect.isEmpty() ? aspect == QSize() || aspect == QSize(0, 0)
@@ -147,7 +163,7 @@ struct Adjustments {
                flipVertical == other.flipVertical && perspectiveVertical == other.perspectiveVertical &&
                perspectiveHorizontal == other.perspectiveHorizontal &&
                crop == other.crop && (cropAspect.isEmpty() ? other.cropAspect.isEmpty() : cropAspect == other.cropAspect) &&
-               cameraProfile == other.cameraProfile;
+               cameraProfile == other.cameraProfile && look == other.look;
     }
 };
 

@@ -37,6 +37,7 @@
 #include "editor/filepicker.h"
 #include "editor/importcopy.h"
 #include "editor/offlinepreview.h"
+#include "editor/lookstore.h"
 #include "editor/profilestore.h"
 #include "imaging/editfields.h"
 #include "imaging/curves.h"
@@ -531,6 +532,7 @@ private slots:
         full.edits.perspectiveHorizontal = -7;
         full.edits.flipVertical = true;
         full.edits.cameraProfile = {QString(64, 'a') + ".dcp", "Neutral"};
+        full.edits.look = {QString(64, 'c') + ".cube", "Teal", 40};
         full.pngExifOrientation = true;
         QVERIFY(loadCatalog(catalog).error.isEmpty());
         QVERIFY(saveCatalog(catalog, {full}, "full").isEmpty());
@@ -609,6 +611,80 @@ private slots:
             } else {
                 QCOMPARE(photo.edits.cameraProfile.id, id);
                 QCOMPARE(photo.edits.cameraProfile.name, longName.left(maximumCameraProfileName));
+            }
+        }
+    }
+
+    // Issue #144, slice 4: a look is stored by its id, name, and amount only when one is chosen, read
+    // back exactly, and a malformed one is an invalid record; saving writes only what loading accepts.
+    void storesTheLook() {
+        QTemporaryDir dir;
+        const auto catalog = dir.filePath("catalog.sqlite3");
+        CatalogPhoto plain{"plain", dir.filePath("plain.png"), QSize(40, 24), {}, dir.path()};
+        CatalogPhoto chosen{"chosen", dir.filePath("chosen.png"), QSize(40, 24), {}, dir.path()};
+        const QString id = QString(64, 'e') + ".cube";
+        chosen.edits.look = {id, "Fadé film", 35};
+        QVERIFY(loadCatalog(catalog).error.isEmpty());
+        QVERIFY(saveCatalog(catalog, {plain, chosen}, "plain").isEmpty());
+        QVERIFY(!sqlValue(catalog, "SELECT recipe FROM photos WHERE id = 'plain'").toString().contains("look"));
+        {
+            const auto loaded = loadCatalog(catalog);
+            QVERIFY(loaded.error.isEmpty());
+            for (const auto &photo : loaded.photos) {
+                if (photo.id == "chosen") {
+                    QCOMPARE(photo.edits.look.id, id);
+                    QCOMPARE(photo.edits.look.name, QString("Fadé film"));
+                    QCOMPARE(photo.edits.look.amount, 35);
+                    QVERIFY(photo.edits == chosen.edits);
+                } else {
+                    QVERIFY(photo.edits.look.isEmpty());
+                }
+            }
+        }
+        // The amount is part of the choice; with no look, it isn't.
+        Adjustments a, b;
+        a.look = b.look = {id, "x", 35};
+        b.look.amount = 36;
+        QVERIFY(!(a == b));
+        a.look = {};
+        b.look = {};
+        b.look.amount = 5;
+        QVERIFY(a == b);
+
+        const QString longName(maximumLookName + 1, 'n');
+        for (const QString &bad : {QString("\"x\""), QString("{\"id\":\"%1\",\"name\":\"a\"}").arg(id),
+                                   QString("{\"id\":\"%1\",\"name\":\"a\",\"amount\":0}").arg(id),
+                                   QString("{\"id\":\"%1\",\"name\":\"a\",\"amount\":101}").arg(id),
+                                   QString("{\"id\":\"%1\",\"name\":\"a\",\"amount\":50.5}").arg(id),
+                                   QString("{\"id\":\"%1\",\"name\":\"a\",\"amount\":\"50\"}").arg(id),
+                                   QString("{\"id\":\"%1\",\"name\":3,\"amount\":50}").arg(id),
+                                   QString("{\"id\":\"%1\",\"name\":\"a\",\"amount\":50,\"x\":1}").arg(id),
+                                   QString("{\"id\":\"%1.dcp\",\"name\":\"a\",\"amount\":50}").arg(QString(64, 'a')),
+                                   QString("{\"id\":\"%1.CUBE\",\"name\":\"a\",\"amount\":50}").arg(QString(64, 'a')),
+                                   QString("{\"id\":\"%1\",\"name\":\"%2\",\"amount\":50}").arg(id, longName)}) {
+            QVERIFY(runSql(catalog, {QString("UPDATE photos SET recipe = '{\"rotation\":0,\"look\":%1}' "
+                                             "WHERE id = 'chosen'").arg(bad)}).isEmpty());
+            QVERIFY2(loadCatalog(catalog).error == QString("The catalog contains an invalid photo record."),
+                     qPrintable(bad));
+        }
+
+        const auto other = dir.filePath("other.sqlite3");
+        CatalogPhoto badId = plain, clamped = chosen;
+        badId.id = "badId";
+        badId.edits.look = {"../" + id, "a", 50};
+        clamped.id = "clamped";
+        clamped.edits.look = {id, longName, 400};
+        QVERIFY(loadCatalog(other).error.isEmpty());
+        QVERIFY(saveCatalog(other, {badId, clamped}, "badId").isEmpty());
+        const auto reloaded = loadCatalog(other);
+        QVERIFY(reloaded.error.isEmpty());
+        QCOMPARE(reloaded.photos.size(), 2);
+        for (const auto &photo : reloaded.photos) {
+            if (photo.id == "badId") {
+                QVERIFY(photo.edits.look.isEmpty());
+            } else {
+                QCOMPARE(photo.edits.look.name, longName.left(maximumLookName));
+                QCOMPARE(photo.edits.look.amount, 100);
             }
         }
     }

@@ -1,0 +1,60 @@
+#pragma once
+
+#include "imaging/adjustments.h"
+#include "imaging/cubelut.h"
+
+#include <QList>
+#include <QString>
+
+#include <memory>
+#include <optional>
+
+// The creative looks photos take (issue #144, slice 4): .cube tables copied into a store in Photo
+// Lab's data folder and named by their contents' SHA-256, as camera profiles are (profilestore), so a
+// photo keeps its look after the file it came from moves. A recipe names a look by that id
+// (Adjustments::LookChoice).
+
+// "<64 lowercase hex digits>.cube".
+bool isLookId(const QString &id);
+// The longest look name kept in a recipe.
+inline constexpr int maximumLookName = 200;
+
+// $XDG_DATA_HOME/photolab/looks (by default ~/.local/share/photolab/looks), shared by every catalog.
+QString lookStorePath();
+
+struct StoredLook {
+    QString id;
+    // The table's TITLE, else the name of the file it was first added from, without its suffix
+    // (kept beside it as "<id>.name"); at most maximumLookName characters.
+    QString name;
+    int size = 0;  // Points a side
+};
+
+struct LookImport {
+    CubeStatus status = CubeStatus::Unreadable;  // Read when it is in the store
+    StoredLook look;
+    bool failedToWrite = false;  // Read, but the store couldn't be written
+};
+
+// Reads the .cube file at source and copies it into store unless it is there already. Anything
+// readCube doesn't read is refused with its status.
+LookImport importLook(const QString &source, const QString &store = lookStorePath());
+
+// The looks in store that read, by name (then id).
+QList<StoredLook> storedLooks(const QString &store = lookStorePath());
+
+// The look with id, read from store and checked against its id: Unreadable when it is missing or
+// its contents changed.
+CubeRead loadLook(const QString &id, const QString &store = lookStorePath());
+// The stored look with id, described as storedLooks lists it; nothing when it is missing or changed.
+std::optional<StoredLook> storedLook(const QString &id, const QString &store = lookStorePath());
+
+// What a photo with choice takes: nothing for no look, else the stored table, or missing when the
+// store doesn't hold it as stored. A table is read once and kept while its file is unchanged (a few
+// at a time); safe to call from any thread.
+struct ChosenLook {
+    std::shared_ptr<const CubeLut> lut;  // Null for no look, or when missing
+    int amount = 0;
+    bool missing = false;
+};
+ChosenLook chosenLook(const Adjustments::LookChoice &choice, const QString &store = lookStorePath());
