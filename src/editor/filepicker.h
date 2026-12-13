@@ -24,6 +24,8 @@ public:
     // A file to export one edit preset to, and one to import (issue #15).
     virtual void saveEditPreset(const QUrl &suggestedUrl) = 0;
     virtual void openEditPreset() = 0;
+    // A DNG camera profile or ICC profile to add to the profile store (issue #144).
+    virtual void openCameraProfile() = 0;
 
 signals:
     void openSelected(const QList<QUrl> &urls);
@@ -36,5 +38,6 @@ signals:
     void catalogBackupSourceSelected(const QUrl &url);
     void editPresetDestinationSelected(const QUrl &url);
     void editPresetSourceSelected(const QUrl &url);
+    void cameraProfileSelected(const QUrl &url);
     void failed(const QString &message);
 };

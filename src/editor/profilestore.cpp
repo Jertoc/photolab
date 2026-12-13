@@ -92,18 +92,22 @@ CameraProfileImport importCameraProfile(const QString &source, const QString &st
         result.failedToWrite = true;
         return result;
     }
-    if (!named) {
-        QSaveFile name(namePath(store, id));
-        if (!name.open(QIODevice::WriteOnly) || name.write(result.profile.name.toUtf8()) < 0 || !name.commit())
-            result.failedToWrite = true;
-    }
     const QString path = QDir(store).filePath(id);
     // Already stored, unchanged: nothing to write.
-    if (const auto stored = readLimited(path); stored && *stored == *bytes)
-        return result;
-    QSaveFile file(path);
-    if (!file.open(QIODevice::WriteOnly) || file.write(*bytes) != bytes->size() || !file.commit())
-        result.failedToWrite = true;
+    if (const auto stored = readLimited(path); !stored || *stored != *bytes) {
+        QSaveFile file(path);
+        if (!file.open(QIODevice::WriteOnly) || file.write(*bytes) != bytes->size() || !file.commit()) {
+            result.failedToWrite = true;
+            return result;
+        }
+    }
+    // The file name it was added under, once the profile is stored, and only a real one: a name
+    // that can't be kept leaves the profile named by its id, and stored all the same.
+    if (!named && !QFileInfo(source).completeBaseName().simplified().isEmpty()) {
+        QSaveFile name(namePath(store, id));
+        if (name.open(QIODevice::WriteOnly) && name.write(result.profile.name.toUtf8()) >= 0)
+            name.commit();
+    }
     return result;
 }
 
@@ -160,6 +164,31 @@ ChosenCameraProfile chosenCameraProfile(const Adjustments::CameraProfileChoice &
         cache.clear();
     cache.insert(path, {info.size(), info.lastModified(), read});
     return {read, false};
+}
+
+QString cachedCameraModel(const QString &path) {
+    struct Cached {
+        qint64 size = -1;
+        QDateTime modified;
+        QString camera;
+    };
+    static QMutex mutex;
+    static QHash<QString, Cached> cache;
+    const QFileInfo info(path);
+    if (!takesCameraProfile(path) || !info.isFile())
+        return {};
+    {
+        QMutexLocker lock(&mutex);
+        const auto found = cache.constFind(path);
+        if (found != cache.cend() && found->size == info.size() && found->modified == info.lastModified())
+            return found->camera;
+    }
+    const QString camera = rawCameraModel(path);
+    QMutexLocker lock(&mutex);
+    if (cache.size() >= 4096)
+        cache.clear();
+    cache.insert(path, {info.size(), info.lastModified(), camera});
+    return camera;
 }
 
 bool takesCameraProfile(const QString &path) {

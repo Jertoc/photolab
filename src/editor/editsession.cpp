@@ -692,6 +692,7 @@ bool EditSession::copySettings() {
     finishAdjustment();
     const auto &photo = m_library.selectedPhoto();
     m_copied = std::pair{photo.edits(), photo.size};
+    m_copiedCamera = cachedCameraModel(photo.path);
     emit changed();
     return true;
 }
@@ -724,17 +725,25 @@ bool EditSession::setCameraProfile(const QString &id) {
 int EditSession::pasteSettings(const QStringList &keys, const QStringList &groups) {
     if (!m_copied)
         return -1;
-    return applySettings(keys, m_copied->first, m_copied->second, groups);
+    return applySettings(keys, m_copied->first, m_copied->second, groups, m_copiedCamera);
 }
 
 int EditSession::applySettings(const QStringList &keys, const Adjustments &source, QSize sourceSize,
-                               const QStringList &groups) {
+                               const QStringList &groups, const QString &sourceCamera) {
     if (m_catalog.transfer())
         return -1;
     const auto fields = editfields::fieldsOf(groups);
     if (fields.isEmpty())
         return -1;
     finishAdjustment();
+    m_lastPasteProfileSkipped = 0;
+    // The camera the profile belongs to: a DCP names its own; an ICC profile, or the built-in color,
+    // belongs to the source photo's camera.
+    const bool pastesProfile = fields.contains("cameraProfile");
+    QString profileCamera = sourceCamera;
+    if (pastesProfile && source.cameraProfile.id.endsWith(".dcp"))
+        if (const auto stored = storedCameraProfile(source.cameraProfile.id); stored && !stored->cameraModel.isEmpty())
+            profileCamera = stored->cameraModel;
     QList<Pasted> pasted;
     bool selectedChanged = false;
     for (const QString &key : keys) {
@@ -744,7 +753,13 @@ int EditSession::applySettings(const QStringList &keys, const Adjustments &sourc
         auto &photo = m_library.photo(row);
         if (std::any_of(pasted.cbegin(), pasted.cend(), [&](const Pasted &p) { return p.id == photo.id; }))
             continue;
-        const auto edits = editfields::apply(photo.edits(), photo.size, source, sourceSize, fields);
+        auto targetFields = fields;
+        if (pastesProfile && !(photo.edits().cameraProfile == source.cameraProfile) &&
+            !sameCameraModel(profileCamera, cachedCameraModel(photo.path))) {
+            targetFields.remove("cameraProfile");
+            ++m_lastPasteProfileSkipped;
+        }
+        const auto edits = editfields::apply(photo.edits(), photo.size, source, sourceSize, targetFields);
         if (edits == photo.edits())
             continue;
         photo.pushEdits(edits);
@@ -1111,7 +1126,8 @@ void EditSession::exportPhoto(const QUrl &url, const ExportOptions &chosen) {
             return ExportResult::ProfileMissing;
         const QImage image = readPhoto(source, oriented, options.highBitDepth, ExportProfile(options.colorProfile),
                                        profile.get());
-        if (image.isNull() && profile.get())
+        // Only when the file is still the one read: one moved or rewritten meanwhile is a plain failure.
+        if (image.isNull() && profile.get() && sameFileVersion(sourceInfo, QFileInfo(source)))
             return ExportResult::ProfileFailed;
         if (image.size() != expectedSize || !sameFileVersion(sourceInfo, QFileInfo(source)))
             return ExportResult::WriteFailed;

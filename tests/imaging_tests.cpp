@@ -3576,6 +3576,26 @@ private slots:
         QVERIFY(!ProfileTransform::prepare(profile, {0, 1, 1}));
     }
 
+    // Issue #144: the camera a profile is matched against is the DNG's UniqueCameraModel, compared
+    // ignoring case and spacing; other photos have none.
+    void readsTheCameraOfARaw() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        SyntheticDng other;
+        other.camera = "Othermaker  Mark II";
+        QVERIFY(writeSyntheticDng(dir.filePath("a.dng")) && writeSyntheticDng(dir.filePath("b.dng"), other));
+        QCOMPARE(rawCameraModel(dir.filePath("a.dng")), QString("Testmaker Bayer 1"));
+        QCOMPARE(rawCameraModel(dir.filePath("b.dng")), QString("Othermaker Mark II"));
+        QImage png(4, 4, QImage::Format_RGB32);
+        png.fill(Qt::gray);
+        QVERIFY(png.save(dir.filePath("c.png")));
+        QVERIFY(rawCameraModel(dir.filePath("c.png")).isEmpty());
+        QVERIFY(rawCameraModel(dir.filePath("absent.dng")).isEmpty());
+        QVERIFY(sameCameraModel("Testmaker Bayer 1", "testmaker  bayer1"));
+        QVERIFY(!sameCameraModel("Testmaker Bayer 1", "Testmaker Bayer 2"));
+        QVERIFY(!sameCameraModel("", "") && !sameCameraModel(" ", " "));
+    }
+
     void profileTransformPinsAndBlends() {
         // Camera RGB taken as ProPhoto: a value past 1 is pinned to 1 before the maps, as the DNG SDK does.
         CameraProfile proPhoto;

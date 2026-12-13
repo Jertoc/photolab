@@ -65,6 +65,20 @@ Backend::Backend(QObject *parent, qsizetype thumbnailCacheKiB)
     connect(&m_originals, &OfflineOriginals::sourceUpdated, this, [this] { m_edit.refresh(); });
     // A RAW's camera profile, once chosen, pasted, or undone, is read for the preview after each refresh.
     connect(&m_edit, &EditSession::changed, &m_originals, &OfflineOriginals::loadProfilePreview);
+    connect(&m_cameraProfiles, &CameraProfiles::listChanged, this, &Backend::cameraProfilesChanged);
+    connect(&m_cameraProfiles, &CameraProfiles::addingChanged, this, &Backend::cameraProfilesChanged);
+    connect(&m_cameraProfiles, &CameraProfiles::added, this,
+            [this](CameraProfiles::Added result, const StoredCameraProfile &profile) {
+        const QString photo = std::exchange(m_cameraProfileFor, {});
+        // Chosen for the photo it was added for, while it's open, when it's for that camera.
+        const bool forThisCamera = profile.kind == ProfileKind::Icc || profile.cameraModel.isEmpty() ||
+                                   sameCameraModel(profile.cameraModel, photoCamera());
+        const bool chosen = result == CameraProfiles::Added::Added && cameraProfileAvailable() &&
+                            m_library.selectedPhoto().key() == photo && forThisCamera &&
+                            setCameraProfile(profile.id);
+        emit cameraProfileAdded(int(result), profile.name, profile.cameraModel, chosen);
+    });
+    m_cameraProfiles.reload();
     connect(&m_originals, &OfflineOriginals::originalLoaded, &m_metadata, &MetadataController::originalLoaded);
     connect(&m_metadata, &MetadataController::metadataChanged, this, &Backend::metadataChanged);
     connect(&m_metadata, &MetadataController::sidecarWriteFinished, this, &Backend::sidecarWriteFinished);
@@ -317,6 +331,7 @@ void Backend::setPicker(FilePicker *picker) {
     connect(picker, &FilePicker::catalogBackupSourceSelected, this, &Backend::catalogRestoreSelected);
     connect(picker, &FilePicker::editPresetDestinationSelected, this, &Backend::exportEditPresetTo);
     connect(picker, &FilePicker::editPresetSourceSelected, this, &Backend::importEditPresetFrom);
+    connect(picker, &FilePicker::cameraProfileSelected, this, &Backend::addCameraProfileFrom);
     connect(picker, &FilePicker::failed, this, &Backend::pickerFailed);
 }
 
@@ -620,6 +635,39 @@ QVariantList Backend::pasteGroups() {
 
 bool Backend::copySettings() {
     return m_edit.copySettings();
+}
+
+bool Backend::cameraProfileAvailable() const {
+    return sourceReady() && !m_catalog.transfer() && takesCameraProfile(m_library.selectedPhoto().path);
+}
+
+QString Backend::photoCamera() const {
+    return m_library.selected() < 0 ? QString() : cachedCameraModel(m_library.selectedPhoto().path);
+}
+
+QVariantList Backend::cameraProfiles() const {
+    QVariantList list;
+    for (const auto &profile : m_cameraProfiles.profiles())
+        list.append(QVariantMap{{"id", profile.id},
+                                {"name", profile.name},
+                                {"kind", profile.kind == ProfileKind::Dcp ? "dcp" : "icc"},
+                                {"camera", profile.cameraModel}});
+    return list;
+}
+
+void Backend::addCameraProfile() {
+    if (m_picker && cameraProfileAvailable() && !m_cameraProfiles.adding())
+        m_picker->openCameraProfile();
+}
+
+void Backend::addCameraProfileFrom(const QUrl &url) {
+    const QString photo = m_library.selected() < 0 ? QString() : m_library.selectedPhoto().key();
+    if (m_cameraProfiles.add(url))
+        m_cameraProfileFor = photo;
+}
+
+bool Backend::sameCamera(const QString &a, const QString &b) const {
+    return sameCameraModel(a, b);
 }
 
 bool Backend::setCameraProfile(const QString &id) {

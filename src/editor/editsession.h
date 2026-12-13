@@ -182,7 +182,14 @@ public:
     int pasteSettings(const QStringList &keys, const QStringList &groups);
     // The same for any source edits, from a photo of sourceSize: an edit preset (issue #15). It is the
     // last paste for undoPaste too.
-    int applySettings(const QStringList &keys, const Adjustments &source, QSize sourceSize, const QStringList &groups);
+    // A camera profile (issue #144) goes only onto camera RAWs from the camera it was made for: a
+    // DCP's own camera, else sourceCamera, the camera of the photo it was copied from. Other targets
+    // keep theirs and are counted in lastPasteProfileSkipped().
+    int applySettings(const QStringList &keys, const Adjustments &source, QSize sourceSize, const QStringList &groups,
+                      const QString &sourceCamera = {});
+    // The photos the last paste or preset left with their own camera profile, being from another
+    // camera, not a RAW, or offline.
+    int lastPasteProfileSkipped() const { return m_lastPasteProfileSkipped; }
     // The open photo's edits and full size, for saving a preset; nullopt without one.
     std::optional<std::pair<Adjustments, QSize>> currentSettings() const;
     // How many photos the last paste changed, whatever happened to them since, or 0 when there's no
@@ -265,4 +272,7 @@ private:
         Adjustments edits;
     };
     QList<Pasted> m_lastPaste;
+    int m_lastPasteProfileSkipped = 0;
+    // The camera of the photo the settings were copied from, for pasting its camera profile.
+    QString m_copiedCamera;
 };
