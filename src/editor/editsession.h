@@ -103,6 +103,8 @@ public:
 
     // The two photos to compare, by key (PhotoLibrary::Photo::key); anything else clears it.
     void setCompareKeys(const QStringList &keys);
+    // Renders the photos being compared again, for a profile or look added back to its store.
+    void reloadCompare();
     QImage comparePreview(int slot) const { return m_comparePreviews.value(slot); }
     bool compareLoading() const { return m_compareLoading; }
 

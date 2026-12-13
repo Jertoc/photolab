@@ -648,7 +648,7 @@ void setLookResolver(LookResolver resolver) {
     lookResolver.store(resolver);
 }
 
-QImage developBasePhoto(const QImage &source, const Adjustments &edits, bool highBitDepth) {
+QImage developInput(const QImage &source, bool highBitDepth, const CubeLut *look, int amount) {
     if (source.isNull())
         return {};
     // At 16 bits a photo without a transparent pixel, whatever its format, is developed in an opaque
@@ -657,14 +657,21 @@ QImage developBasePhoto(const QImage &source, const Adjustments &edits, bool hig
     QImage image = source.convertToFormat(!highBitDepth                ? Pixels8::format
                                           : hasTransparentPixel(source) ? Pixels16::format
                                                                         : Pixels16::opaqueFormat);
-    if (image.isNull())
-        return {};
     // A look comes first, so the adjustments work on the graded image as they would on a photo
     // shot that way.
+    if (!image.isNull() && look)
+        applyLook(image, *look, amount);
+    return image;
+}
+
+QImage developBasePhoto(const QImage &source, const Adjustments &edits, bool highBitDepth) {
+    std::shared_ptr<const CubeLut> look;
     if (!edits.look.isEmpty())
         if (const LookResolver resolve = lookResolver.load())
-            if (const auto lut = resolve(edits.look))
-                applyLook(image, *lut, edits.look.amount);
+            look = resolve(edits.look);
+    QImage image = developInput(source, highBitDepth, look.get(), edits.look.amount);
+    if (image.isNull())
+        return {};
     if (highBitDepth)
         developPixels<Pixels16>(image, edits);
     else
