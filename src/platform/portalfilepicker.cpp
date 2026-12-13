@@ -93,6 +93,13 @@ PortalFileFilters presetFilters() {
             {PortalFilePicker::tr("All files"), {{0, QStringLiteral("*")}}}};
 }
 
+PortalFileFilters cameraProfileFilters() {
+    return {{PortalFilePicker::tr("Camera profiles"),
+             {{0, QStringLiteral("*.[dD][cC][pP]")}, {0, QStringLiteral("*.[iI][cC][cC]")},
+              {0, QStringLiteral("*.[iI][cC][mM]")}}},
+            {PortalFilePicker::tr("All files"), {{0, QStringLiteral("*")}}}};
+}
+
 QString portalToken() {
     return QStringLiteral("photolab_%1").arg(QRandomGenerator::global()->generate());
 }
@@ -201,6 +208,13 @@ void PortalFilePicker::openEditPreset() {
     options.insert(QStringLiteral("modal"), true);
     options.insert(QStringLiteral("filters"), QVariant::fromValue(presetFilters()));
     requestFile(QStringLiteral("OpenFile"), tr("Import edit preset"), options, Action::EditPresetImport);
+}
+
+void PortalFilePicker::openCameraProfile() {
+    QVariantMap options;
+    options.insert(QStringLiteral("modal"), true);
+    options.insert(QStringLiteral("filters"), QVariant::fromValue(cameraProfileFilters()));
+    requestFile(QStringLiteral("OpenFile"), tr("Add camera profile"), options, Action::CameraProfile);
 }
 
 bool PortalFilePicker::connectToRequestPath(const QString &path) {
@@ -330,6 +344,8 @@ void PortalFilePicker::handleResponse(uint response, const QVariantMap &results)
         emit editPresetDestinationSelected(QUrl(uris.first()));
     } else if (action == Action::EditPresetImport) {
         emit editPresetSourceSelected(QUrl(uris.first()));
+    } else if (action == Action::CameraProfile) {
+        emit cameraProfileSelected(QUrl(uris.first()));
     }
 }
 

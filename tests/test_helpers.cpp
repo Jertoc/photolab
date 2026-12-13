@@ -408,7 +408,7 @@ bool writeSyntheticDng(const QString &path, const SyntheticDng &dng) {
               TIFFSetField(t, TIFFTAG_ORIENTATION, dng.orientation) && TIFFSetField(t, TIFFTAG_MAKE, "Testmaker") &&
               TIFFSetField(t, TIFFTAG_MODEL, "Bayer 1") && TIFFSetField(t, TIFFTAG_DNGVERSION, version) &&
               TIFFSetField(t, TIFFTAG_DNGBACKWARDVERSION, version) &&
-              TIFFSetField(t, TIFFTAG_UNIQUECAMERAMODEL, "Testmaker Bayer 1") &&
+              TIFFSetField(t, TIFFTAG_UNIQUECAMERAMODEL, dng.camera.constData()) &&
               TIFFSetField(t, TIFFTAG_COLORMATRIX1, 9, matrix) && TIFFSetField(t, TIFFTAG_CALIBRATIONILLUMINANT1, 21) &&
               TIFFSetField(t, TIFFTAG_ASSHOTNEUTRAL, 3, neutral) && TIFFSetField(t, TIFFTAG_WHITELEVEL, 1, &white);
     if (!dng.linear)

@@ -31,6 +31,12 @@ QColorSpace exportColorSpace(ExportProfile profile);
 QColorSpace workingColorSpace(ExportProfile profile);
 // Camera RAW extensions decoded with LibRaw, lowercase. TIFF-based RAWs must not go to Qt's TIFF reader, which returns the embedded thumbnail.
 const QStringList &rawPhotoExtensions();
+// The camera a RAW at path was taken with, as DNG camera profiles name it (issue #144): a DNG's
+// UniqueCameraModel, else LibRaw's normalized make and model; empty for anything else, or a file
+// LibRaw can't open. Reads only the file's metadata.
+QString rawCameraModel(const QString &path);
+// Whether two camera names are the same camera, ignoring case and spacing; never for an empty one.
+bool sameCameraModel(const QString &a, const QString &b);
 // Decodes the photo at path, upright as its format's orientation says, in sRGB (or the working profile below). Qt ignores a PNG's
 // eXIf orientation; with applyPngExifOrientation it is applied too. Photos cataloged before Photo Lab
 // read it pass false, so they keep the pixels, size, and crop they were edited with. With highBitDepth,
