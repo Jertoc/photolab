@@ -29,7 +29,8 @@ add_library(photolab_imaging STATIC
   src/imaging/perspective.cpp
   src/imaging/effects.cpp
   src/imaging/photo_io.cpp
-  src/imaging/rawdng.cpp)
+  src/imaging/rawdng.cpp
+  src/imaging/cameraprofile.cpp)
 target_include_directories(photolab_imaging PUBLIC src)
 target_link_libraries(photolab_imaging PUBLIC Qt6::Gui
   PRIVATE PkgConfig::LibRaw PkgConfig::LibAvif PkgConfig::LibJxl PkgConfig::LibTiff)
