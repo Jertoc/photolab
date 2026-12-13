@@ -1,4 +1,5 @@
 #include "backend.h"
+#include "lookstore.h"
 
 #include <QtConcurrentRun>
 
@@ -85,6 +86,17 @@ Backend::Backend(QObject *parent, qsizetype thumbnailCacheKiB)
         emit cameraProfileAdded(int(result), profile.name, profile.cameraModel, chosen);
     });
     m_cameraProfiles.reload();
+    // A look added back to the store is developed again by choosing it, below.
+    connect(&m_looks, &Looks::listChanged, this, &Backend::looksChanged);
+    connect(&m_looks, &Looks::addingChanged, this, &Backend::looksChanged);
+    connect(&m_looks, &Looks::added, this, [this](Looks::Added result, const StoredLook &look) {
+        const QString photo = std::exchange(m_lookFor, {});
+        // Chosen for the photo it was added for, while it's open.
+        const bool chosen = result == Looks::Added::Added && lookAvailable() &&
+                            m_library.selectedPhoto().key() == photo && setLook(look.id);
+        emit lookAdded(int(result), look.name, chosen);
+    });
+    m_looks.reload();
     connect(&m_originals, &OfflineOriginals::originalLoaded, &m_metadata, &MetadataController::originalLoaded);
     connect(&m_metadata, &MetadataController::metadataChanged, this, &Backend::metadataChanged);
     connect(&m_metadata, &MetadataController::sidecarWriteFinished, this, &Backend::sidecarWriteFinished);
@@ -338,6 +350,7 @@ void Backend::setPicker(FilePicker *picker) {
     connect(picker, &FilePicker::editPresetDestinationSelected, this, &Backend::exportEditPresetTo);
     connect(picker, &FilePicker::editPresetSourceSelected, this, &Backend::importEditPresetFrom);
     connect(picker, &FilePicker::cameraProfileSelected, this, &Backend::addCameraProfileFrom);
+    connect(picker, &FilePicker::lookSelected, this, &Backend::addLookFrom);
     connect(picker, &FilePicker::failed, this, &Backend::pickerFailed);
 }
 
@@ -671,6 +684,43 @@ void Backend::addCameraProfileFrom(const QUrl &url) {
     const QString photo = m_library.selected() < 0 ? QString() : m_library.selectedPhoto().key();
     if (m_cameraProfiles.add(url))
         m_cameraProfileFor = photo;
+}
+
+bool Backend::lookMissing() const {
+    return m_library.selected() >= 0 && lookFileMissing(m_library.selectedPhoto().edits().look);
+}
+
+QVariantList Backend::looks() const {
+    QVariantList list;
+    for (const auto &look : m_looks.looks())
+        list.append(QVariantMap{{"id", look.id}, {"name", look.name}, {"size", look.size}});
+    return list;
+}
+
+bool Backend::setLook(const QString &id) {
+    if (id.isEmpty())
+        return m_edit.setLook({}, {});
+    // Named as the store's list names it, so choosing doesn't read and hash the file here.
+    for (const auto &look : m_looks.looks())
+        if (look.id == id)
+            return m_edit.setLook(id, look.name);
+    return false;
+}
+
+bool Backend::setLookAmount(int amount) {
+    return m_edit.setLookAmount(amount);
+}
+
+void Backend::addLook() {
+    if (m_picker && lookAvailable() && !m_looks.adding())
+        m_picker->openLook();
+}
+
+void Backend::addLookFrom(const QUrl &url) {
+    // Set first: a URL that isn't a file is answered at once.
+    const QString previous = std::exchange(m_lookFor, m_library.selected() < 0 ? QString() : m_library.selectedPhoto().key());
+    if (!m_looks.add(url))
+        m_lookFor = previous;
 }
 
 void Backend::readOpenCamera() {

@@ -26,6 +26,8 @@ public:
     virtual void openEditPreset() = 0;
     // A DNG camera profile or ICC profile to add to the profile store (issue #144).
     virtual void openCameraProfile() = 0;
+    // A .cube look to add to the look store (issue #144, slice 4).
+    virtual void openLook() = 0;
 
 signals:
     void openSelected(const QList<QUrl> &urls);
@@ -39,5 +41,6 @@ signals:
     void editPresetDestinationSelected(const QUrl &url);
     void editPresetSourceSelected(const QUrl &url);
     void cameraProfileSelected(const QUrl &url);
+    void lookSelected(const QUrl &url);
     void failed(const QString &message);
 };

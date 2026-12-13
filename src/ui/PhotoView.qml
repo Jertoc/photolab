@@ -810,6 +810,16 @@ Rectangle {
                 : qsTr("Photo Lab couldn't develop this photo through the camera profile “%1”, so it shows in the built-in camera color.").arg(backend.cameraProfileName)
         }
 
+        // The photo's look isn't in the store (issue #144, slice 4).
+        Label {
+            objectName: "lookNotice"
+            Layout.fillWidth: true
+            visible: backend.lookMissing
+            wrapMode: Text.Wrap
+            textFormat: Text.PlainText
+            text: qsTr("The look “%1” is missing, so this photo shows without it and can't be exported. Add the look again, or choose another.").arg(backend.lookName)
+        }
+
         RowLayout {
             visible: view.hasSelection && !view.cropping
             Layout.fillWidth: true

@@ -108,7 +108,7 @@ private slots:
     void recordsEverySignal() {
         Backend backend;
         SignalRecorder recorder(backend);
-        const QStringList expected{"changed", "cameraProfilesChanged", "cameraProfileAdded", "exportPresetsChanged", "editPresetsChanged", "editPresetFileFinished", "photoCullingChanged", "albumsChanged", "compareChanged", "sideChanged", "cropPreviewChanged",
+        const QStringList expected{"changed", "cameraProfilesChanged", "looksChanged", "lookAdded", "cameraProfileAdded", "exportPresetsChanged", "editPresetsChanged", "editPresetFileFinished", "photoCullingChanged", "albumsChanged", "compareChanged", "sideChanged", "cropPreviewChanged",
                                    "detailChanged", "busyChanged", "thumbnailChanged", "catalogChanged",
                                    "catalogAvailabilityChanged", "importDuplicatesSkipped", "importSidecarNotes",
                                    "importDestinationSelected", "importFolderScanned", "copyImportChanged",

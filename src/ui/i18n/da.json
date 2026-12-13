@@ -589,5 +589,18 @@
   "Add…": "Tilføj…",
   "Camera profiles": "Kameraprofiler",
   "The camera profile wasn't pasted onto photos from another camera or that aren't camera RAW (%1).": "Kameraprofilen blev ikke sat ind på fotos fra et andet kamera eller fotos, der ikke er kamera-RAW (%1).",
-  "%1 (for %2)": "%1 (til %2)"
+  "%1 (for %2)": "%1 (til %2)",
+  "Look": "Look",
+  "Add look": "Tilføj look",
+  "Adds a look from a .cube file.": "Tilføjer et look fra en .cube-fil.",
+  "Look amount": "Lookets styrke",
+  "That file isn't a look. Choose a .cube file.": "Den fil er ikke et look. Vælg en .cube-fil.",
+  "That look is damaged.": "Det look er beskadiget.",
+  "Photo Lab takes only 3D .cube looks of up to 129 points a side.": "Photo Lab tager kun 3D-looks i .cube med op til 129 punkter pr. side.",
+  "The look couldn't be saved in Photo Lab's data folder.": "Lookket kunne ikke gemmes i Photo Labs datamappe.",
+  "The look “%1” is missing, so this photo shows without it and can't be exported. Add the look again, or choose another.": "Lookket “%1” mangler, så billedet vises uden det og kan ikke eksporteres. Tilføj lookket igen, eller vælg et andet.",
+  "Its look is missing. Add the look again.": "Dets look mangler. Tilføj lookket igen.",
+  "Export failed: this photo's look is missing. Add the look again, or choose another.": "Eksporten mislykkedes: billedets look mangler. Tilføj lookket igen, eller vælg et andet.",
+  "Looks": "Looks",
+  "Amount": "Styrke"
 }
