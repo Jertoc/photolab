@@ -1,5 +1,7 @@
 #include "editsession.h"
 
+#include "lookstore.h"
+
 #include "imaging/editfields.h"
 
 #include <QDateTime>
@@ -588,7 +590,11 @@ EditSession::NeutralPick EditSession::sampleWhiteBalance(double x, double y) {
         return NeutralPick::Unavailable;
     auto &photo = m_library.selectedPhoto();
     auto edits = photo.edits();
-    const auto average = averageAround(shown, x, y);
+    // White balance follows the look, so it is judged on the original through it.
+    QImage looked = shown;
+    if (const auto look = chosenLook(edits.look); look.lut)
+        applyLook(looked, *look.lut, look.amount);
+    const auto average = averageAround(looked, x, y);
     const auto balance = average ? neutralWhiteBalance((*average)[0], (*average)[1], (*average)[2]) : std::nullopt;
     if (!balance)
         return NeutralPick::TooDark;
@@ -719,6 +725,54 @@ bool EditSession::setCameraProfile(const QString &id) {
     finishAdjustment();
     edits.cameraProfile = choice;
     push(edits, true);
+    return true;
+}
+
+bool EditSession::setLook(const QString &id, const QString &name) {
+    if (m_catalog.transfer() || !m_originals.sourceReady() || m_library.selected() < 0)
+        return false;
+    auto edits = m_library.selectedPhoto().edits();
+    Adjustments::LookChoice choice;
+    if (!id.isEmpty()) {
+        // Only a look in the store, with a name the recipe keeps, so it always saves.
+        choice = {id, name.left(maximumLookName), edits.look.isEmpty() ? 100 : edits.look.amount};
+        if (!isLookId(id) || lookFileMissing(choice))
+            return false;
+    }
+    finishAdjustment();
+    // Choosing it again develops it again, as when it was added back to the store.
+    if (choice == edits.look && choice.name == edits.look.name) {
+        refresh(true);
+        return true;
+    }
+    edits.look = choice;
+    push(edits, true);
+    return true;
+}
+
+bool EditSession::setLookAmount(int amount) {
+    if (m_catalog.transfer() || !m_originals.sourceReady() || m_library.selected() < 0)
+        return false;
+    auto &photo = m_library.selectedPhoto();
+    auto edits = photo.edits();
+    if (edits.look.isEmpty() || amount < Adjustments::LookChoice::MinAmount ||
+        amount > Adjustments::LookChoice::MaxAmount)
+        return false;
+    if (edits.look.amount == amount)
+        return true;
+    edits.look.amount = amount;
+    // The look's amount is a gesture after the sampled colors', like a slider drag.
+    constexpr int control = Adjustments::Count + Adjustments::CurveCount +
+                            Adjustments::MaxSampledColors * Adjustments::SampledColor::FieldCount;
+    if (m_activeControl == control) {
+        photo.history[photo.step] = edits;
+        refresh(true);
+    } else {
+        finishAdjustment();
+        m_activeControl = control;
+        emit activeControlChanged();
+        push(edits, true);
+    }
     return true;
 }
 
@@ -1095,6 +1149,7 @@ void EditSession::exportPhoto(const QUrl &url, const ExportOptions &chosen) {
                            : result == ExportResult::DngWarped ? 22
                            : result == ExportResult::ProfileMissing ? 24
                            : result == ExportResult::ProfileFailed ? 25
+                           : result == ExportResult::LookMissing ? 26
                            : dng                                    ? 20
                                                                     : 5);
         m_catalog.setBusy(false);
@@ -1124,6 +1179,9 @@ void EditSession::exportPhoto(const QUrl &url, const ExportOptions &chosen) {
             takesCameraProfile(source) ? chosenCameraProfile(edits.cameraProfile) : ChosenCameraProfile{};
         if (profile.missing)
             return ExportResult::ProfileMissing;
+        // Nor is a photo whose look is gone exported without it.
+        if (chosenLook(edits.look).missing)
+            return ExportResult::LookMissing;
         const QImage image = readPhoto(source, oriented, options.highBitDepth, ExportProfile(options.colorProfile),
                                        profile.get());
         // Only when the file is still the one read: one moved or rewritten meanwhile is a plain failure.

@@ -3625,6 +3625,14 @@ private slots:
         const CubeRead varied = readCube(variant);
         QCOMPARE(int(varied.status), int(CubeStatus::Read));
         QCOMPARE(varied.lut.values.last(), 1.f);
+        // A comment after a keyword, and one longer than any line read.
+        const CubeRead commented = readCube("# " + QByteArray(10000, 'c') + "\n" +
+                                            cubeText(2, identity).replace("LUT_3D_SIZE 2", "LUT_3D_SIZE 2 # two points"));
+        QCOMPARE(int(commented.status), int(CubeStatus::Read));
+        QCOMPARE(commented.lut.size, 2);
+        // A row may start with a sign.
+        QCOMPARE(int(readCube(cubeText(2, identity).replace("0.000000 0.000000 0.000000", "+0 -0 +0.0")).status),
+                 int(CubeStatus::Read));
         const CubeRead bare = readCube(cubeText(2, identity).replace("TITLE \"Test look\"", "TITLE Bare  title"));
         QCOMPARE(int(bare.status), int(CubeStatus::Read));
         QCOMPARE(bare.lut.title, QString("Bare title"));
@@ -3639,7 +3647,10 @@ private slots:
         QCOMPARE(status("LUT_1D_SIZE 4\n0 0 0\n"), int(CubeStatus::Unsupported));
         QCOMPARE(status("LUT_3D_SIZE 130\n"), int(CubeStatus::Unsupported));
         QCOMPARE(status("LUT_3D_SIZE 1\n0 0 0\n"), int(CubeStatus::Malformed));
-        QCOMPARE(status("LUT_3D_SIZE 2.5\n"), int(CubeStatus::Malformed));
+        // A whole table can't make a size of 2.5 into 2.
+        QCOMPARE(status(cubeText(2, identity).replace("LUT_3D_SIZE 2", "LUT_3D_SIZE 2.5")), int(CubeStatus::Malformed));
+        // A keyword with too many values.
+        QCOMPARE(status(cubeText(2, identity, "DOMAIN_MIN 0 0 0 5\n")), int(CubeStatus::Malformed));
         QCOMPARE(status("LUT_3D_SIZE 2\nLUT_3D_SIZE 2\n"), int(CubeStatus::Malformed));
         QByteArray good = cubeText(2, identity);
         QCOMPARE(status(good + "1 1 1\n"), int(CubeStatus::Malformed));  // Too many

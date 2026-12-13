@@ -1,4 +1,5 @@
 #include "catalog.h"
+#include "lookstore.h"
 #include "profilestore.h"
 #include "imaging/curves.h"
 #include "imaging/develop.h"
@@ -242,6 +243,12 @@ QString encodeRecipe(const Adjustments &edits, bool pngExifOrientation) {
     if (isCameraProfileId(edits.cameraProfile.id))
         recipe.insert("cameraProfile", QJsonObject{{"id", edits.cameraProfile.id},
                                                    {"name", edits.cameraProfile.name.left(maximumCameraProfileName)}});
+    // A look (issue #144, slice 4), likewise only when chosen, and only as decodeRecipe accepts it.
+    if (isLookId(edits.look.id))
+        recipe.insert("look", QJsonObject{{"id", edits.look.id},
+                                          {"name", edits.look.name.left(maximumLookName)},
+                                          {"amount", std::clamp(edits.look.amount, Adjustments::LookChoice::MinAmount,
+                                                                Adjustments::LookChoice::MaxAmount)}});
     return QString::fromUtf8(QJsonDocument(recipe).toJson(QJsonDocument::Compact));
 }
 
@@ -286,6 +293,19 @@ bool decodeRecipe(const QString &stored, const QSize &size, Adjustments &edits, 
             || !name.isString() || name.toString().size() > maximumCameraProfileName)
             return false;
         edits.cameraProfile = {id.toString(), name.toString()};
+    }
+    // A look: a store id, a name, and an amount. The file itself may be missing.
+    const auto look = recipe.value("look");
+    edits.look = {};
+    if (!look.isUndefined()) {
+        const auto object = look.toObject();
+        const auto id = object.value("id"), name = object.value("name"), amount = object.value("amount");
+        const int value = amount.isDouble() && amount.toDouble() == std::floor(amount.toDouble()) ? amount.toInt(-1) : -1;
+        if (!look.isObject() || object.size() != 3 || !id.isString() || !isLookId(id.toString()) || !name.isString() ||
+            name.toString().size() > maximumLookName || value < Adjustments::LookChoice::MinAmount ||
+            value > Adjustments::LookChoice::MaxAmount)
+            return false;
+        edits.look = {id.toString(), name.toString(), value};
     }
 
     for (const auto &row : adjustmentTable) {
