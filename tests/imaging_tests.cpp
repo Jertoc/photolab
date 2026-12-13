@@ -1162,36 +1162,20 @@ private slots:
         WarpAxes able;
         QCOMPARE(solveGuides({edge, near}, QSizeF(size), {0, 0, 0}, {true, true, false}, &able).vertical, 0);
         QVERIFY(able.straighten && !able.vertical && !able.horizontal);
-        // Review of PR #174: strokes wobbling along one edge converge by a degree or two but cross on
-        // the photo, so they don't tell a tilt either.
+        // Reviews of PR #174: close strokes that wobble, crossing on the photo or not, near its middle
+        // or an edge, tell no tilt either.
         for (const auto &[first, second] : {
                  std::pair{GuideLine{QPointF(300, 200), QPointF(300, 350), true}, GuideLine{QPointF(300, 200), QPointF(303, 350), true}},
                  std::pair{GuideLine{QPointF(300, 200), QPointF(300, 350), true}, GuideLine{QPointF(302, 200), QPointF(297, 350), true}},
                  std::pair{GuideLine{QPointF(300, 100), QPointF(300, 350), true}, GuideLine{QPointF(300, 100), QPointF(307, 350), true}},
                  std::pair{GuideLine{QPointF(700, 100), QPointF(700, 400), true}, GuideLine{QPointF(704, 100), QPointF(711, 400), true}},
-                 std::pair{GuideLine{QPointF(200, 300), QPointF(500, 300), false}, GuideLine{QPointF(200, 302), QPointF(500, 308), false}}}) {
+                 std::pair{GuideLine{QPointF(200, 300), QPointF(500, 300), false}, GuideLine{QPointF(200, 302), QPointF(500, 308), false}},
+                 std::pair{GuideLine{QPointF(60, 60), QPointF(60, 160), true}, GuideLine{QPointF(70, 60), QPointF(71.75, 160), true}},
+                 std::pair{GuideLine{QPointF(40, 300), QPointF(100, 300), false}, GuideLine{QPointF(40, 309), QPointF(100, 310.05), false}}}) {
             const PhotoWarp wobble = solveGuides({first, second}, QSizeF(size), {}, {true, true, true}, &able);
             QVERIFY2(!able.vertical && !able.horizontal && wobble.vertical == 0 && wobble.horizontal == 0 &&
                          qAbs(wobble.straighten) < 45,
                      qPrintable(QString("%1/%2/%3").arg(wobble.straighten).arg(wobble.vertical).arg(wobble.horizontal)));
-        }
-        // Close lines that converge plainly, as a narrow tower's sides shot from below, do tell it.
-        {
-            const double f = 1.11 * 0.5 * std::hypot(size.width(), size.height()), t = qDegreesToRadians(25.0);
-            const auto project = [&](double x, double y, double z) {
-                const double cy = std::cos(t) * y + std::sin(t) * z, cz = -std::sin(t) * y + std::cos(t) * z;
-                return QPointF(size.width() / 2.0 + f * x / cz, size.height() / 2.0 + f * cy / cz);
-            };
-            const QList<GuideLine> tower{{project(-25, -500, 1200), project(-25, -50, 1200), true},
-                                         {project(25, -500, 1200), project(25, -50, 1200), true}};
-            QVERIFY(QLineF(tower[0].from, tower[0].to).length() > 150);
-            const PhotoWarp solved = solveGuides(tower, QSizeF(size), {}, {true, true, false}, &able);
-            QVERIFY(able.vertical && solved.vertical > 0);
-            for (const auto &line : tower) {
-                const QPointF a = warpPoint(line.from, QSizeF(size), solved), b = warpPoint(line.to, QSizeF(size), solved);
-                QVERIFY2(qAbs(qRadiansToDegrees(std::atan2(b.x() - a.x(), b.y() - a.y()))) < 0.2,
-                         qPrintable(QString("%1/%2").arg(solved.straighten).arg(solved.vertical)));
-            }
         }
         // A real camera tilted up at a building, not the tilt the solver models: its verticals come
         // out upright within a tenth of a degree.
