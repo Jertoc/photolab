@@ -24,7 +24,8 @@ struct WarpAxes {
 // The whole-number warp, from start on the axes given and start's elsewhere, that brings the lines
 // nearest upright and level: the least squares of their slopes' sines, and of the axes it changes
 // when lines leave a choice. A tilt is solved only from two lines of its kind lying apart (a tenth
-// of the half diagonal) or converging by a degree, as two along one edge can't tell it; solved, when
+// of the half diagonal) or converging by a degree toward a point a tilt could reach, as two along one
+// edge can't tell it; solved, when
 // given, is set to the axes it solved. Nothing to solve or no line gives start.
 PhotoWarp solveGuides(const QList<GuideLine> &lines, QSizeF canvas, PhotoWarp start, WarpAxes axes,
                       WarpAxes *solved = nullptr);

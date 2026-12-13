@@ -24,8 +24,9 @@ double slopeError(const QList<GuideLine> &lines, QSizeF canvas, PhotoWarp warp) 
 
 // Whether two of the lines of a kind can tell a tilt: a tilt is measured from how they converge, and
 // two along nearly the same edge would answer with any tilt at all. Lines apart can, and so can lines
-// close together that converge plainly, as a narrow tower's sides do.
-bool apart(const QList<GuideLine> &lines, bool upright, double reach) {
+// close together that converge plainly toward a point far off the photo, as a narrow tower's sides
+// do; two strokes wobbling along one edge cross on the photo, which no tilt in range could fix.
+bool apart(const QList<GuideLine> &lines, bool upright, double reach, QPointF center, double halfDiagonal) {
     QList<const GuideLine *> kind;
     for (const auto &line : lines)
         if (line.upright == upright && line.from != line.to)
@@ -40,9 +41,15 @@ bool apart(const QList<GuideLine> &lines, bool upright, double reach) {
             const QPointF a = (kind[i]->from + kind[i]->to) / 2, b = (kind[j]->from + kind[j]->to) / 2;
             if (std::min(distance(*kind[i], b), distance(*kind[j], a)) > reach)
                 return true;
-            const double between = std::abs(QLineF(kind[i]->from, kind[i]->to).angleTo(QLineF(kind[j]->from, kind[j]->to)));
-            const double converging = std::min(std::fmod(between, 180.0), 180 - std::fmod(between, 180.0));
-            if (converging >= 1)
+            const QLineF first(kind[i]->from, kind[i]->to), second(kind[j]->from, kind[j]->to);
+            const double between = std::fmod(first.angleTo(second), 180.0);
+            if (std::min(between, 180 - between) < 1)
+                continue;
+            // The strongest tilt moves a vanishing point to 1 / 0.6 half diagonals from the center:
+            // nearer, the lines cross where no tilt brings them upright.
+            QPointF crossing;
+            if (first.intersects(second, &crossing) != QLineF::NoIntersection &&
+                QLineF(crossing, center).length() > 1.6 * halfDiagonal)
                 return true;
         }
     return false;
@@ -52,9 +59,10 @@ bool apart(const QList<GuideLine> &lines, bool upright, double reach) {
 
 PhotoWarp solveGuides(const QList<GuideLine> &lines, QSizeF canvas, PhotoWarp start, WarpAxes axes, WarpAxes *solved) {
     // A tilt only from lines a tenth of the half diagonal apart, or converging by a degree.
-    const double reach = 0.05 * std::hypot(canvas.width(), canvas.height());
-    axes.vertical = axes.vertical && apart(lines, true, reach);
-    axes.horizontal = axes.horizontal && apart(lines, false, reach);
+    const double halfDiagonal = 0.5 * std::hypot(canvas.width(), canvas.height());
+    const QPointF center(canvas.width() / 2, canvas.height() / 2);
+    axes.vertical = axes.vertical && apart(lines, true, 0.1 * halfDiagonal, center, halfDiagonal);
+    axes.horizontal = axes.horizontal && apart(lines, false, 0.1 * halfDiagonal, center, halfDiagonal);
     if (solved)
         *solved = axes;
     if (lines.isEmpty() || canvas.isEmpty() || !(axes.straighten || axes.vertical || axes.horizontal))
