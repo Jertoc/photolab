@@ -602,6 +602,9 @@ private:
     CameraProfiles m_cameraProfiles;
     // The photo a profile is being added for.
     QString m_cameraProfileFor;
+    // Reads the open RAW's camera off the GUI thread when no worker has, then announces it.
+    void readOpenCamera();
+    QString m_readingCamera;
     // Exports several photos into a folder; the photos and choices wait in m_batch* for the folder.
     BatchExport m_batchExport;
     QList<int> m_batchRows;

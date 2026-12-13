@@ -218,21 +218,32 @@ Rectangle {
                         valueRole: "id"
                         enabled: panel.canEdit && !panel.cropping
                         Accessible.name: qsTr("Camera profile")
+                        // Copies of the backend's values that change only when they do, so a slider's
+                        // every step doesn't rebuild the list (and close an open popup).
+                        readonly property string forCamera: backend.photoCamera
+                        readonly property string chosenId: backend.cameraProfileId
+                        readonly property string chosenName: backend.cameraProfileName
+                        // The built-in color; ICC profiles and the DCPs for this camera; then the
+                        // DCPs for other cameras, named with theirs, since LibRaw and Adobe sometimes
+                        // name a camera differently; and a chosen profile no longer in the store.
                         model: {
                             const language = translator.language
-                            const camera = backend.photoCamera
-                            const chosen = backend.cameraProfileId
+                            const camera = forCamera
                             const list = [{id: "", name: qsTr("Built-in camera color")}]
+                            const others = []
                             for (const profile of backend.cameraProfiles) {
                                 if (profile.kind === "icc" || !camera || !profile.camera
-                                        || backend.sameCamera(profile.camera, camera) || profile.id === chosen)
+                                        || backend.sameCamera(profile.camera, camera))
                                     list.push({id: profile.id, name: profile.name})
+                                else
+                                    others.push({id: profile.id, name: qsTr("%1 (for %2)").arg(profile.name).arg(profile.camera)})
                             }
-                            if (chosen && !list.some(profile => profile.id === chosen))
-                                list.push({id: chosen, name: qsTr("%1 (missing)").arg(backend.cameraProfileName)})
-                            return list
+                            const all = list.concat(others)
+                            if (chosenId && !all.some(profile => profile.id === chosenId))
+                                all.push({id: chosenId, name: qsTr("%1 (missing)").arg(chosenName)})
+                            return all
                         }
-                        currentIndex: Math.max(0, model.findIndex(profile => profile.id === backend.cameraProfileId))
+                        currentIndex: Math.max(0, model.findIndex(profile => profile.id === chosenId))
                         delegate: ItemDelegate {
                             required property var modelData
                             required property int index
@@ -248,7 +259,9 @@ Rectangle {
                         onActivated: function(index) {
                             panel.adjusting()
                             profileStatus.text = ""
-                            backend.setCameraProfile(model[index].id)
+                            // A refused choice (the profile left the store meanwhile) shows the one kept.
+                            if (!backend.setCameraProfile(model[index].id))
+                                currentIndex = Qt.binding(() => Math.max(0, model.findIndex(profile => profile.id === chosenId)))
                         }
                     }
                     ActionButton {
