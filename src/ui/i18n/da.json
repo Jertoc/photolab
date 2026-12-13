@@ -602,5 +602,13 @@
   "Its look is missing. Add the look again.": "Dets look mangler. Tilføj lookket igen.",
   "Export failed: this photo's look is missing. Add the look again, or choose another.": "Eksporten mislykkedes: billedets look mangler. Tilføj lookket igen, eller vælg et andet.",
   "Looks": "Looks",
-  "Amount": "Styrke"
+  "Amount": "Styrke",
+  "Remove the camera profile “%1”": "Fjern kameraprofilen “%1”",
+  "Remove the look “%1”": "Fjern looket “%1”",
+  "Remove camera profile": "Fjern kameraprofil",
+  "Remove look": "Fjern look",
+  "Remove the camera profile “%1” from Photo Lab? Photos that use it develop in the built-in camera color, and show it as missing, until you add the same file again. The file you added it from isn't changed.": "Fjern kameraprofilen “%1” fra Photo Lab? Fotos, der bruger den, fremkaldes i kameraets indbyggede farver og viser den som manglende, indtil du tilføjer den samme fil igen. Filen, du tilføjede den fra, ændres ikke.",
+  "Remove the look “%1” from Photo Lab? Photos that use it develop without it, and show it as missing, until you add the same file again. The file you added it from isn't changed.": "Fjern looket “%1” fra Photo Lab? Fotos, der bruger det, fremkaldes uden det og viser det som manglende, indtil du tilføjer den samme fil igen. Filen, du tilføjede det fra, ændres ikke.",
+  "Removed “%1”.": "Fjernede “%1”.",
+  "“%1” couldn't be removed right now.": "“%1” kunne ikke fjernes lige nu."
 }

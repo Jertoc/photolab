@@ -234,9 +234,9 @@ Rectangle {
                             for (const profile of backend.cameraProfiles) {
                                 if (profile.kind === "icc" || !camera || !profile.camera
                                         || backend.sameCamera(profile.camera, camera))
-                                    list.push({id: profile.id, name: profile.name})
+                                    list.push({id: profile.id, name: profile.name, stored: profile.name})
                                 else
-                                    others.push({id: profile.id, name: qsTr("%1 (for %2)").arg(profile.name).arg(profile.camera)})
+                                    others.push({id: profile.id, name: qsTr("%1 (for %2)").arg(profile.name).arg(profile.camera), stored: profile.name})
                             }
                             const all = list.concat(others)
                             if (chosenId && !all.some(profile => profile.id === chosenId))
@@ -249,11 +249,39 @@ Rectangle {
                             required property int index
                             width: ListView.view ? ListView.view.width : implicitWidth
                             highlighted: profileChoice.highlightedIndex === index
-                            contentItem: Label {
-                                text: modelData.name
-                                textFormat: Text.PlainText
-                                elide: Text.ElideRight
-                                verticalAlignment: Text.AlignVCenter
+                            contentItem: RowLayout {
+                                spacing: 0
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: modelData.name
+                                    textFormat: Text.PlainText
+                                    elide: Text.ElideRight
+                                    verticalAlignment: Text.AlignVCenter
+                                }
+                                // Stored entries can be taken out of the store, after asking.
+                                ToolButton {
+                                    objectName: "removeCameraProfile-" + modelData.id
+                                    visible: !!modelData.stored
+                                    text: "×"
+                                    focusPolicy: Qt.NoFocus
+                                    implicitWidth: 28
+                                    implicitHeight: 28
+                                    Accessible.name: qsTr("Remove the camera profile “%1”").arg(modelData.stored)
+                                    onClicked: {
+                                        profileChoice.popup.close()
+                                        removeFromStore.ask("profile", modelData.id, modelData.stored)
+                                    }
+                                }
+                            }
+                        }
+                        // Delete, in the open list, offers to remove the highlighted stored entry.
+                        Keys.onDeletePressed: function(event) {
+                            const entry = popup.visible ? model[highlightedIndex] : undefined
+                            if (entry && entry.stored) {
+                                popup.close()
+                                removeFromStore.ask("profile", entry.id, entry.stored)
+                            } else {
+                                event.accepted = false
                             }
                         }
                         onActivated: function(index) {
@@ -350,7 +378,7 @@ Rectangle {
                             const language = translator.language
                             const list = [{id: "", name: qsTr("None")}]
                             for (const look of backend.looks)
-                                list.push({id: look.id, name: look.name})
+                                list.push({id: look.id, name: look.name, stored: look.name})
                             if (chosenId && !list.some(look => look.id === chosenId))
                                 list.push({id: chosenId, name: qsTr("%1 (missing)").arg(chosenName)})
                             return list
@@ -361,11 +389,39 @@ Rectangle {
                             required property int index
                             width: ListView.view ? ListView.view.width : implicitWidth
                             highlighted: lookChoice.highlightedIndex === index
-                            contentItem: Label {
-                                text: modelData.name
-                                textFormat: Text.PlainText
-                                elide: Text.ElideRight
-                                verticalAlignment: Text.AlignVCenter
+                            contentItem: RowLayout {
+                                spacing: 0
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: modelData.name
+                                    textFormat: Text.PlainText
+                                    elide: Text.ElideRight
+                                    verticalAlignment: Text.AlignVCenter
+                                }
+                                // Stored entries can be taken out of the store, after asking.
+                                ToolButton {
+                                    objectName: "removeLook-" + modelData.id
+                                    visible: !!modelData.stored
+                                    text: "×"
+                                    focusPolicy: Qt.NoFocus
+                                    implicitWidth: 28
+                                    implicitHeight: 28
+                                    Accessible.name: qsTr("Remove the look “%1”").arg(modelData.stored)
+                                    onClicked: {
+                                        lookChoice.popup.close()
+                                        removeFromStore.ask("look", modelData.id, modelData.stored)
+                                    }
+                                }
+                            }
+                        }
+                        // Delete, in the open list, offers to remove the highlighted stored entry.
+                        Keys.onDeletePressed: function(event) {
+                            const entry = popup.visible ? model[highlightedIndex] : undefined
+                            if (entry && entry.stored) {
+                                popup.close()
+                                removeFromStore.ask("look", entry.id, entry.stored)
+                            } else {
+                                event.accepted = false
                             }
                         }
                         onActivated: function(index) {
@@ -841,6 +897,54 @@ Rectangle {
                     text: qsTr("Presets…")
                     enabled: panel.canEdit && !panel.cropping
                     onClicked: panel.showPresets()
+                }
+            }
+        }
+    }
+
+    // Asks before taking a camera profile or look out of its store (issue #144, slice 5c).
+    AppDialog {
+        id: removeFromStore
+        objectName: "removeFromStoreDialog"
+        // "profile" or "look", and the entry the dialog names.
+        property string kind: ""
+        property string storeId: ""
+        property string name: ""
+        function ask(kind, storeId, name) {
+            removeFromStore.kind = kind
+            removeFromStore.storeId = storeId
+            removeFromStore.name = name
+            open()
+        }
+        title: kind === "profile" ? qsTr("Remove camera profile") : qsTr("Remove look")
+        standardButtons: Dialog.Cancel
+        ColumnLayout {
+            width: parent.width
+            Label {
+                Layout.fillWidth: true
+                Layout.maximumWidth: 420
+                wrapMode: Text.Wrap
+                textFormat: Text.PlainText
+                text: removeFromStore.kind === "profile"
+                    ? qsTr("Remove the camera profile “%1” from Photo Lab? Photos that use it develop in the built-in camera color, and show it as missing, until you add the same file again. The file you added it from isn't changed.").arg(removeFromStore.name)
+                    : qsTr("Remove the look “%1” from Photo Lab? Photos that use it develop without it, and show it as missing, until you add the same file again. The file you added it from isn't changed.").arg(removeFromStore.name)
+            }
+            ActionButton {
+                objectName: "confirmRemoveFromStore"
+                Layout.alignment: Qt.AlignRight
+                text: qsTr("Remove")
+                highlighted: true
+                onClicked: {
+                    removeFromStore.close()
+                    const profile = removeFromStore.kind === "profile"
+                    const removed = profile ? backend.removeCameraProfile(removeFromStore.storeId)
+                                            : backend.removeLook(removeFromStore.storeId)
+                    const message = removed ? qsTr("Removed “%1”.").arg(removeFromStore.name)
+                                            : qsTr("“%1” couldn't be removed right now.").arg(removeFromStore.name)
+                    if (profile)
+                        profileStatus.text = message
+                    else
+                        lookStatus.text = message
                 }
             }
         }

@@ -21,12 +21,16 @@ void Looks::reload() {
         const auto same = [](const StoredLook &a, const StoredLook &b) {
             return a.id == b.id && a.name == b.name && a.size == b.size;
         };
+        // A read begun before a change is stale: the read after it decides.
+        if (m_reloadAgain) {
+            m_reloadAgain = false;
+            reload();
+            return;
+        }
         if (!std::equal(looks.cbegin(), looks.cend(), m_looks.cbegin(), m_looks.cend(), same)) {
             m_looks = looks;
             emit listChanged();
         }
-        if (std::exchange(m_reloadAgain, false))
-            reload();
     });
     watcher->setFuture(QtConcurrent::run([store = lookStorePath()] { return storedLooks(store); }));
 }
@@ -68,5 +72,17 @@ bool Looks::add(const QUrl &url) {
     watcher->setFuture(QtConcurrent::run([path = url.toLocalFile(), store = lookStorePath()] {
         return importLook(path, store);
     }));
+    return true;
+}
+
+bool Looks::remove(const QString &id) {
+    if (m_adding || !removeLook(id, lookStorePath()))
+        return false;
+    const auto gone = std::remove_if(m_looks.begin(), m_looks.end(), [&](const StoredLook &item) { return item.id == id; });
+    if (gone != m_looks.end()) {
+        m_looks.erase(gone, m_looks.end());
+        emit listChanged();
+    }
+    reload();
     return true;
 }

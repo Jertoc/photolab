@@ -88,7 +88,7 @@ Backend::Backend(QObject *parent, qsizetype thumbnailCacheKiB)
             if (!chosen && m_library.selected() >= 0 &&
                 m_library.selectedPhoto().edits().cameraProfile.id == profile.id)
                 m_originals.retryProfilePreview();
-            redevelopAfterAdding(profile.id, false);
+            redevelopAfterStoreChange(profile.id, false);
         }
         emit cameraProfileAdded(int(result), profile.name, profile.cameraModel, chosen);
     });
@@ -102,7 +102,7 @@ Backend::Backend(QObject *parent, qsizetype thumbnailCacheKiB)
         const bool chosen = result == Looks::Added::Added && lookAvailable() &&
                             m_library.selectedPhoto().key() == photo && setLook(look.id);
         if (result == Looks::Added::Added)
-            redevelopAfterAdding(look.id, !chosen && m_library.selected() >= 0 &&
+            redevelopAfterStoreChange(look.id, !chosen && m_library.selected() >= 0 &&
                                  m_library.selectedPhoto().edits().look.id == look.id);
         emit lookAdded(int(result), look.name, chosen);
     });
@@ -696,10 +696,10 @@ void Backend::addCameraProfileFrom(const QUrl &url) {
         m_cameraProfileFor = photo;
 }
 
-void Backend::redevelopAfterAdding(const QString &id, bool openPhoto) {
+void Backend::redevelopAfterStoreChange(const QString &id, bool openPhoto) {
     if (openPhoto)
         m_edit.refresh();
-    // Only views showing a photo with it, so an unrelated add doesn't flicker or reread originals.
+    // Only views showing a photo with it, so an unrelated change doesn't flicker or reread originals.
     if (m_side.uses(id))
         m_side.rerender();
     if (m_edit.compareUses(id))
@@ -725,6 +725,24 @@ bool Backend::setLook(const QString &id) {
         if (look.id == id)
             return m_edit.setLook(id, look.name);
     return false;
+}
+
+bool Backend::removeCameraProfile(const QString &id) {
+    if (!m_cameraProfiles.remove(id))
+        return false;
+    const bool open = m_library.selected() >= 0 && m_library.selectedPhoto().edits().cameraProfile.id == id;
+    // The open photo's read through it is dropped, so it shows in the built-in color, and missing.
+    if (open)
+        m_originals.forgetProfilePreview();
+    redevelopAfterStoreChange(id, open);
+    return true;
+}
+
+bool Backend::removeLook(const QString &id) {
+    if (!m_looks.remove(id))
+        return false;
+    redevelopAfterStoreChange(id, m_library.selected() >= 0 && m_library.selectedPhoto().edits().look.id == id);
+    return true;
 }
 
 bool Backend::setLookAmount(int amount) {

@@ -32,6 +32,9 @@ public:
     // Copies the profile at url into the store; added follows, then listChanged when it was stored.
     // Refused, with nothing emitted, while another is being added.
     bool add(const QUrl &url);
+    // Takes the item with id out of the store and the list (slice 5c): false, with nothing changed,
+    // while one is being added or when the file couldn't be removed.
+    bool remove(const QString &id);
 
 signals:
     void listChanged();
