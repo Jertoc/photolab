@@ -24,7 +24,7 @@ bool isBatchExportFormat(const QString &suffix);
 // one at a time off the UI thread, in order, while the catalog stays busy. Each is named by the
 // options' template in the folder, never replacing a file or taking a cataloged original's path,
 // missing ones included. A photo whose original is offline, changed, or unreadable is skipped; one
-// that can't be written fails, with its reason; the rest continue. Cancelling stops after the photo
+// that can't be written, or whose camera profile is missing, fails, with its reason; the rest continue. Cancelling stops after the photo
 // being written and leaves the rest not started. The jobs stay, for the session, until the next
 // export or clear(); retryUnfinished() runs again every job that wasn't written.
 class BatchExport : public QObject {
@@ -41,6 +41,8 @@ public:
         WriteFailed,     // The folder couldn't be written.
         MetadataFailed,  // The metadata couldn't be added.
         TooLarge,        // Larger than the format holds (AVIF).
+        ProfileMissing,  // The camera profile the RAW develops through isn't in the store (issue #144).
+        ProfileFailed,   // The RAW couldn't be developed through its camera profile.
     };
     struct Job {
         QString name;    // The original's file name

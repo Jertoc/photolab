@@ -106,6 +106,11 @@ class Backend : public QObject {
     Q_PROPERTY(bool sourceMissing READ sourceMissing NOTIFY changed)
     Q_PROPERTY(bool sourceChanged READ sourceChanged NOTIFY changed)
     Q_PROPERTY(bool offlinePreviewReady READ offlinePreviewReady NOTIFY changed)
+    // The selected RAW's camera profile is missing from the store, or it couldn't be developed through
+    // it, and the profile's name, from its recipe (issue #144).
+    Q_PROPERTY(bool cameraProfileMissing READ cameraProfileMissing NOTIFY changed)
+    Q_PROPERTY(bool cameraProfileFailed READ cameraProfileFailed NOTIFY changed)
+    Q_PROPERTY(QString cameraProfileName READ cameraProfileName NOTIFY changed)
     Q_PROPERTY(bool catalogEnabled READ catalogEnabled NOTIFY catalogChanged)
     Q_PROPERTY(bool catalogSaving READ catalogSaving NOTIFY catalogChanged)
     Q_PROPERTY(QString catalogLoadError READ catalogLoadError NOTIFY catalogChanged)
@@ -179,6 +184,11 @@ public:
     // The saved path holds a readable photo of the same size whose bytes no longer match the fingerprint.
     bool sourceChanged() const { return m_originals.sourceChanged(); }
     bool offlinePreviewReady() const { return m_originals.offlinePreviewReady(); }
+    bool cameraProfileMissing() const { return m_originals.cameraProfileMissing(); }
+    bool cameraProfileFailed() const { return m_originals.cameraProfileFailed(); }
+    QString cameraProfileName() const {
+        return m_library.selected() < 0 ? QString() : m_library.selectedPhoto().edits().cameraProfile.name;
+    }
     bool catalogEnabled() const { return m_catalog.enabled(); }
     bool catalogSaving() const { return m_catalog.saving(); }
     QString catalogLoadError() const { return m_catalog.loadError(); }
@@ -351,6 +361,8 @@ public:
     // last paste on every photo still as it left them, returning {reverted, skipped}.
     Q_INVOKABLE bool copySettings();
     Q_INVOKABLE int pasteSettings(const QStringList &keys, const QStringList &groups);
+    // Develops the open RAW through the stored camera profile with id, or the built-in color for "".
+    Q_INVOKABLE bool setCameraProfile(const QString &id);
     Q_INVOKABLE int pasteToCurrent(const QStringList &groups);
     Q_INVOKABLE QVariantMap undoPaste();
 

@@ -237,8 +237,11 @@ QString encodeRecipe(const Adjustments &edits, bool pngExifOrientation) {
                                          {"width", edits.crop.width()}, {"height", edits.crop.height()}});
     }
     // A camera profile (issue #144), only when one is chosen.
-    if (!edits.cameraProfile.isEmpty())
-        recipe.insert("cameraProfile", QJsonObject{{"id", edits.cameraProfile.id}, {"name", edits.cameraProfile.name}});
+    // Only what decodeRecipe accepts, so a bad value can't make the catalog unreadable once saved:
+    // an id that isn't a store id develops in the built-in color, and a long name is shortened.
+    if (isCameraProfileId(edits.cameraProfile.id))
+        recipe.insert("cameraProfile", QJsonObject{{"id", edits.cameraProfile.id},
+                                                   {"name", edits.cameraProfile.name.left(maximumCameraProfileName)}});
     return QString::fromUtf8(QJsonDocument(recipe).toJson(QJsonDocument::Compact));
 }
 
