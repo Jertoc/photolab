@@ -2726,14 +2726,7 @@ private slots:
         const auto at = [&](qreal x, qreal y) {
             return crop->mapToScene(QPointF(x * crop->width(), y * crop->height())).toPoint();
         };
-        // Crop's controls are laid out on the next polish after they show: until then they can sit
-        // over the photo and take a press meant for it. A frame always comes first for a person.
-        auto *straighten = item(window->contentItem(), "straightenSlider");
-        QVERIFY(straighten);
-        const auto laidOut = [&] {
-            const qreal photoBottom = crop->mapToScene(QPointF(0, crop->height())).y();
-            return straighten->mapToScene(QPointF(0, 0)).y() >= photoBottom;
-        };
+        const auto laidOut = [&] { return cropLaidOut(window->contentItem()); };
         const auto dragFrom = [&](QPointF from, QPointF to) {
             QTRY_VERIFY(laidOut());
             QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, at(from.x(), from.y()));
@@ -2962,9 +2955,7 @@ private slots:
         QVERIFY(view && crop && slider && level && flip);
         const auto box = [&] { return crop->property("selection").toRectF(); };
         const auto pending = [&] { return view->property("straighten").toInt(); };
-        const auto laidOut = [&] {
-            return slider->mapToScene(QPointF(0, 0)).y() >= crop->mapToScene(QPointF(0, crop->height())).y();
-        };
+        const auto laidOut = [&] { return cropLaidOut(window->contentItem()); };
         const auto at = [&](qreal x, qreal y) {
             return crop->mapToScene(QPointF(x * crop->width(), y * crop->height())).toPoint();
         };
@@ -3084,6 +3075,138 @@ private slots:
     // Issue #17 slice 3: the perspective sliders try a tilt; Guided solves straighten and both tilts
     // from lines drawn along the architecture fixture's facade; flip mirrors the horizontal tilt;
     // Apply stores it all as one step, and undo takes it back.
+    // Issue #173: in crop mode the tools take the adjustments' place, beside the photo, so a short
+    // window keeps the photo tall; every tool is in sight or scrolls into it, mouse or keyboard.
+    void cropToolsKeepThePhotoTallInSmallWindows() {
+        QTemporaryDir dir;
+        QVERIFY(write(dir.filePath("language"), "en\n"));
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        Backend backend;
+        CatalogTestPicker picker;
+        backend.setPicker(&picker);
+        QQmlApplicationEngine engine;
+        engine.addImageProvider("photos", new PhotoProvider(backend));
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        // As the app does, so the crop tools show the language chosen.
+        connect(&translator, &Translator::changed, &engine, &QQmlEngine::retranslate);
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        window->resize(900, 700);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+
+        const auto fixture = architectureFixture(QSize(600, 400), PhotoWarp{0, -30, 0});
+        const auto path = dir.filePath("facade.png");
+        QVERIFY(fixture.photo.save(path));
+        backend.openCatalog(dir.filePath("catalog.sqlite3"), {QUrl::fromLocalFile(path)});
+        QTRY_VERIFY(backend.sourceReady() && !backend.catalogSaving());
+
+        auto *root = window->contentItem();
+        auto *crop = item(root, "cropOverlay");
+        auto *panel = item(root, "cropPanel");
+        auto *scroll = item(root, "cropScroll");
+        auto *strip = item(root, "filmstrip");
+        QVERIFY(crop && panel && scroll);
+        const QStringList tools{"straightenSlider", "perspectiveVerticalSlider", "perspectiveHorizontalSlider",
+                                "cropAspect", "cropSwap", "levelTool", "guidedTool", "flipHorizontal",
+                                "cropClear", "flipVertical", "cropGuide"};
+        const QStringList actions{"cropHint", "cropApply", "cropCancel"};
+        // The control holding the focus, or the one it is part of.
+        const auto focused = [&]() -> QString {
+            for (auto *inside = window->activeFocusItem(); inside; inside = inside->parentItem())
+                if (tools.contains(inside->objectName()) || actions.contains(inside->objectName()))
+                    return inside->objectName();
+            return {};
+        };
+
+        const auto check = [&](QSize windowSize, const QString &language) {
+            const QString where = QString("%1x%2 %3").arg(windowSize.width()).arg(windowSize.height()).arg(language);
+            window->resize(windowSize);
+            QTRY_COMPARE(window->size(), windowSize);
+            QTest::keyClick(window, Qt::Key_C);
+            QTRY_VERIFY2(cropLaidOut(root), qPrintable(where));
+            // The photo keeps its height, and the filmstrip makes way.
+            QVERIFY2(crop->height() >= 300, qPrintable(where + QString(": %1 px").arg(crop->height())));
+            QVERIFY(!strip || !strip->isVisible());
+            // The tools sit at the trailing side: the right, or the left in Arabic.
+            const QRectF photo = sceneRect(crop), column = sceneRect(panel), shown = sceneRect(scroll);
+            if (language == "ar")
+                QVERIFY2(column.right() <= photo.left(), qPrintable(where));
+            else
+                QVERIFY2(column.left() >= photo.right(), qPrintable(where));
+            QVERIFY2(QRectF(QPointF(0, 0), QSizeF(windowSize)).contains(column), qPrintable(where));
+            // Each is shown whole in the column, the hint and actions always and the tools within
+            // the scroll's reach, and none overlaps another.
+            QList<QPair<QString, QRectF>> placed;
+            for (const auto &name : tools + actions) {
+                auto *control = item(root, name);
+                QVERIFY2(control && control->isVisible() && control->width() > 0 && control->height() > 0,
+                         qPrintable(where + ": " + name));
+                // A tool scrolled out of sight is clipped: only what shows can overlap.
+                const QRectF whole = sceneRect(control);
+                const QRectF rect = tools.contains(name) ? whole.intersected(sceneRect(scroll)) : whole;
+                QVERIFY2(column.adjusted(-0.5, -0.5, 0.5, 0.5).contains(QRectF(whole.left(), column.top(), whole.width(), 1)),
+                         qPrintable(where + ": " + name + " sticks out of the column"));
+                if (actions.contains(name))
+                    QVERIFY2(column.adjusted(-0.5, -0.5, 0.5, 0.5).contains(rect) && !rect.intersects(shown),
+                             qPrintable(where + ": " + name));
+                for (const auto &[other, otherRect] : std::as_const(placed))
+                    QVERIFY2(!rect.adjusted(0.5, 0.5, -0.5, -0.5).intersects(otherRect),
+                             qPrintable(where + ": " + name + " overlaps " + other));
+                placed.append({name, rect});
+            }
+            // Tools past the column show a scrollbar, so they're known to be there.
+            auto *bar = item(root, "cropScrollBar");
+            auto *list = item(root, "cropTools");
+            QVERIFY(bar && list);
+            QTRY_COMPARE(bar->isVisible() && bar->width() > 0 && bar->opacity() > 0.5, list->height() > scroll->height() + 1);
+            // The hint is in the language chosen.
+            QCOMPARE(item(root, "cropHint")->property("text").toString().startsWith("Drag on the photo"), language == "en");
+            // The keyboard reaches every control, and each scrolls into sight as it does.
+            QSet<QString> reached;
+            for (int step = 0; step < 80 && reached.size() < tools.size() + actions.size() - 2; ++step) {
+                QTest::keyClick(window, Qt::Key_Tab);
+                const QString name = focused();
+                if (name.isEmpty())
+                    continue;
+                reached.insert(name);
+                if (tools.contains(name)) {
+                    QTRY_VERIFY2(sceneRect(scroll).adjusted(-0.5, -0.5, 0.5, 0.5).contains(sceneRect(item(root, name))),
+                                 qPrintable(where + ": " + name + " is out of sight"));
+                }
+            }
+            // Swap orientation is unavailable without a locked ratio, and the hint takes no focus.
+            for (const auto &name : tools + actions)
+                if (name != "cropSwap" && name != "cropHint")
+                    QVERIFY2(reached.contains(name), qPrintable(where + ": the keyboard doesn't reach " + name));
+            QTest::keyClick(window, Qt::Key_Escape);
+            QTRY_VERIFY(!crop->isVisible());
+            QTRY_VERIFY(item(root, "adjustmentPanel")->isVisible());
+        };
+
+        check(QSize(900, 700), "en");
+        check(QSize(1160, 760), "en");
+        QVERIFY(write(dir.filePath("language"), "da\n"));
+        QTRY_COMPARE(translator.language(), QString("da"));
+        check(QSize(900, 700), "da");
+        QVERIFY(write(dir.filePath("language"), "ar\n"));
+        QTRY_COMPARE(translator.language(), QString("ar"));
+        check(QSize(900, 700), "ar");
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+    }
+
     void cropToolCorrectsPerspective() {
         QTemporaryDir dir;
         Translator translator(dir.path() + "/language");
@@ -3130,9 +3253,7 @@ private slots:
             return PhotoWarp(view->property("straighten").toInt(), view->property("perspectiveVertical").toInt(),
                              view->property("perspectiveHorizontal").toInt());
         };
-        const auto laidOut = [&] {
-            return straighten->mapToScene(QPointF(0, 0)).y() >= crop->mapToScene(QPointF(0, crop->height())).y();
-        };
+        const auto laidOut = [&] { return cropLaidOut(window->contentItem()); };
         const auto at = [&](QPointF photoPoint) {
             return crop->mapToScene(QPointF(photoPoint.x() / size.width() * crop->width(),
                                             photoPoint.y() / size.height() * crop->height())).toPoint();
@@ -3291,7 +3412,7 @@ private slots:
         QTest::keyClick(window, Qt::Key_C);
         auto *crop = item(window->contentItem(), "cropOverlay");
         QVERIFY(crop);
-        QTRY_VERIFY(crop->isVisible() && crop->width() > 100);
+        QTRY_VERIFY(crop->isVisible() && crop->width() > 100 && cropLaidOut(window->contentItem()));
         const auto start = crop->mapToScene(QPointF(crop->width() / 4, crop->height() / 4)).toPoint();
         const auto end = crop->mapToScene(QPointF(crop->width() * 3 / 4, crop->height() * 3 / 4)).toPoint();
         QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, start);
@@ -3302,7 +3423,7 @@ private slots:
         QCOMPARE(backend.dimensions(), QSize(20, 32));
 
         QTest::keyClick(window, Qt::Key_C);
-        QTRY_VERIFY(crop->isVisible());
+        QTRY_VERIFY(crop->isVisible() && cropLaidOut(window->contentItem()));
         QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, start);
         QTest::mouseMove(window, end);
         QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, end);

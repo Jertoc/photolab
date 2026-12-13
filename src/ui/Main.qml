@@ -413,6 +413,8 @@ ApplicationWindow {
                     objectName: "adjustmentPanel"
                     Layout.preferredWidth: win.width < 820 ? 225 : 272
                     Layout.fillHeight: true
+                    // While cropping, the crop tools take its place (issue #173).
+                    visible: !win.cropping
                     panelColor: win.panel
                     lineColor: win.line
                     canEdit: win.canEdit
@@ -451,7 +453,7 @@ ApplicationWindow {
             Filmstrip {
                 Layout.fillWidth: true
                 Layout.preferredHeight: 81
-                visible: !win.showLibrary && win.hasSelection
+                visible: !win.showLibrary && win.hasSelection && !win.cropping
                 panelColor: win.panel
                 lineColor: win.line
                 cropping: win.cropping
