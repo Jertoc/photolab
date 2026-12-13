@@ -183,6 +183,7 @@ A destination ending in `.dng` writes the original's RAW sensor data, not the re
 - **Unsupported for now.** DNG 1.6's third illuminant and illuminants given by chromaticity (LightSource 255).
 - **Where it differs from the DNG SDK.** The temperature comes from McCamy's approximation, iterated on temperature, where the SDK uses Robertson's table and iterates on chromaticity; they agree within a few kelvin near the Planckian locus. No default tone curve is applied when a profile has none.
 - **Tests** build DCPs tag by tag with `syntheticDcp` in `tests/test_helpers`.
+- **The choice and the store (slice 3a).** `Adjustments::cameraProfile` holds a store id (`<sha256>.dcp` or `.icc`, from the file's contents) and the profile's name, so a missing one can be named; empty means LibRaw's matrix. The recipe stores `"cameraProfile": {"id", "name"}` only when one is chosen, so other recipes are unchanged; a malformed one is an invalid record. It is a paste field in its own group, `cameraProfile`, which edit presets refuse (`editfields::Group::inPresets`), since a profile belongs to one camera and an older Photo Lab refuses a presets file naming a group it doesn't know. `src/editor/profilestore` copies profiles into `$XDG_DATA_HOME/photolab/profiles` by hash (adding the same one twice stores it once), lists them by name, and loads one only when its contents still match its id. A profile without a name of its own keeps the file name it was first added under, in `<id>.name` beside it. The editor doesn't use any of this yet.
 
 ## Export file names
 
