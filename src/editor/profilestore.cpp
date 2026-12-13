@@ -130,6 +130,17 @@ QList<StoredCameraProfile> storedCameraProfiles(const QString &store) {
     return profiles;
 }
 
+bool removeCameraProfile(const QString &id, const QString &store) {
+    if (!isCameraProfileId(id))
+        return false;
+    QFile profile(QDir(store).filePath(id));
+    if (profile.exists() && !profile.remove())
+        return false;
+    // The name only once the profile is gone, so a profile kept keeps its name.
+    QFile::remove(namePath(store, id));
+    return true;
+}
+
 std::optional<StoredCameraProfile> storedCameraProfile(const QString &id, const QString &store) {
     const ProfileRead read = loadCameraProfile(id, store);
     if (read.status != ProfileStatus::Read)

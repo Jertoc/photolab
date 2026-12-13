@@ -20,7 +20,7 @@ A **look** is a creative color grade from a `.cube` 3D LUT file, for any photo. 
 
 Paste carries both (each has its own box in Paste settings; a camera profile goes only to photos from the same camera). Presets don't, so a preset file still opens in an older Photo Lab.
 
-Photo Lab copies each profile and look you add into `~/.local/share/photolab/profiles` and `~/.local/share/photolab/looks` (under `$XDG_DATA_HOME`), shared by every catalog, so moving or deleting the file you added it from changes nothing. Like presets, they aren't part of catalog backups; back up that folder with your home folder. If one goes missing, its photos show without it under a notice naming it, and won't export until you add the same file again, which brings it back as it was. On the command line, `--camera-profile FILE` and `--look FILE` (with `--look-amount`) develop through a file directly.
+Photo Lab copies each profile and look you add into `~/.local/share/photolab/profiles` and `~/.local/share/photolab/looks` (under `$XDG_DATA_HOME`), shared by every catalog, so moving or deleting the file you added it from changes nothing. Like presets, they aren't part of catalog backups; back up that folder with your home folder. To remove one, open its list and choose **×** beside it (or highlight it and press Delete); Photo Lab asks first, and the file you added it from isn't touched. If one is removed or goes missing, its photos show without it under a notice naming it, and won't export until you add the same file again, which brings it back as it was. On the command line, `--camera-profile FILE` and `--look FILE` (with `--look-amount`) develop through a file directly.
 
 ## Shortcuts
 

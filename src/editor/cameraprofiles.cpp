@@ -21,12 +21,16 @@ void CameraProfiles::reload() {
         const auto same = [](const StoredCameraProfile &a, const StoredCameraProfile &b) {
             return a.id == b.id && a.name == b.name && a.kind == b.kind && a.cameraModel == b.cameraModel;
         };
+        // A read begun before a change is stale: the read after it decides.
+        if (m_reloadAgain) {
+            m_reloadAgain = false;
+            reload();
+            return;
+        }
         if (!std::equal(profiles.cbegin(), profiles.cend(), m_profiles.cbegin(), m_profiles.cend(), same)) {
             m_profiles = profiles;
             emit listChanged();
         }
-        if (std::exchange(m_reloadAgain, false))
-            reload();
     });
     watcher->setFuture(QtConcurrent::run([store = cameraProfileStorePath()] { return storedCameraProfiles(store); }));
 }
@@ -69,5 +73,17 @@ bool CameraProfiles::add(const QUrl &url) {
     watcher->setFuture(QtConcurrent::run([path = url.toLocalFile(), store = cameraProfileStorePath()] {
         return importCameraProfile(path, store);
     }));
+    return true;
+}
+
+bool CameraProfiles::remove(const QString &id) {
+    if (m_adding || !removeCameraProfile(id, cameraProfileStorePath()))
+        return false;
+    const auto gone = std::remove_if(m_profiles.begin(), m_profiles.end(), [&](const StoredCameraProfile &item) { return item.id == id; });
+    if (gone != m_profiles.end()) {
+        m_profiles.erase(gone, m_profiles.end());
+        emit listChanged();
+    }
+    reload();
     return true;
 }

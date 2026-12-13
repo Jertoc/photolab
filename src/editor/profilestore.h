@@ -54,6 +54,10 @@ ProfileRead loadCameraProfile(const QString &id, const QString &store = cameraPr
 // or changed.
 std::optional<StoredCameraProfile> storedCameraProfile(const QString &id,
                                                        const QString &store = cameraProfileStorePath());
+// Takes the profile with id out of the store, with the name it was added under (slice 5c): photos
+// with it then find it missing, until the same file is added again. True when it is gone, or was
+// never there; false for a name that isn't a profile's, or a file that couldn't be removed.
+bool removeCameraProfile(const QString &id, const QString &store = cameraProfileStorePath());
 
 // What a photo with choice develops through: nothing for the built-in camera color, else the stored
 // profile, or missing when the store doesn't hold it as stored. A profile is read once and kept while
