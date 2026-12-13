@@ -7,6 +7,7 @@
 #include "importcopy.h"
 #include "metadatacontroller.h"
 #include "offlinepreview.h"
+#include "profilestore.h"
 #include "originalcheck.h"
 #include "photolibrary.h"
 
@@ -198,8 +199,14 @@ void BatchExport::next() {
             return {JobState::Skipped, JobReason::Offline, {}};
         if (!sourceMatches(catalog, item.id, readOfflinePreview(catalog, item.id), sourceInfo))
             return {JobState::Skipped, JobReason::Changed, {}};
+        // A RAW whose profile is gone isn't exported in the built-in color instead.
+        const ChosenCameraProfile profile = takesCameraProfile(item.path)
+                                                ? chosenCameraProfile(item.edits.cameraProfile)
+                                                : ChosenCameraProfile{};
+        if (profile.missing)
+            return {JobState::Failed, JobReason::ProfileMissing, {}};
         const QImage image = readPhoto(item.path, item.pngExifOrientation, options.highBitDepth,
-                                       ExportProfile(options.colorProfile));
+                                       ExportProfile(options.colorProfile), profile.get());
         if (image.isNull())
             return {JobState::Skipped, JobReason::Unreadable, {}};
         if (image.size() != item.size || !sameFileVersion(sourceInfo, QFileInfo(item.path)))

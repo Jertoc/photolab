@@ -7,6 +7,7 @@
 #include "importcopy.h"
 #include "offlinepreview.h"
 #include "originalcheck.h"
+#include "profilestore.h"
 
 QImage developPreview(const QImage &decoded, const QSize &size, const Adjustments &edits) {
     if (decoded.isNull())
@@ -19,7 +20,11 @@ QImage renderStoredPreview(const QString &catalog, const StoredPreviewSource &ph
     QFileInfo source(photo.path);
     source.stat();
     const auto cached = readOfflinePreview(catalog, photo.id);
-    const QImage image = readPhoto(photo.path, photo.oriented);
+    // Through the photo's camera profile when it has one in the store; an offline preview, and a
+    // missing profile, show the built-in color.
+    const ChosenCameraProfile profile =
+        takesCameraProfile(photo.path) ? chosenCameraProfile(photo.edits.cameraProfile) : ChosenCameraProfile{};
+    const QImage image = readPhoto(photo.path, photo.oriented, false, ExportProfile::SRgb, profile.get());
     const bool matches = sourceMatches(catalog, photo.id, cached, source);
     const QImage preview = image.size() == photo.size && matches && sameFileVersion(source, QFileInfo(photo.path))
                                ? resizedPreview(image, previewBounds)

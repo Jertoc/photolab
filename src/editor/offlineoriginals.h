@@ -27,7 +27,19 @@ public:
     // The picker shared with the rest of the editor; it asks for replacement photos.
     void setPicker(FilePicker *picker) { m_picker = picker; }
 
+    // The selected photo's preview in the built-in camera color, as Original, Before, and thumbnails
+    // show it.
     QImage originalPreview() const { return m_originalPreview; }
+    // The preview the edit develops from: the selected RAW's through its camera profile once read
+    // (issue #144), else originalPreview().
+    QImage developedPreview() const;
+    // The selected RAW's camera profile isn't in the store, or the photo couldn't be developed
+    // through it; the edit shows in the built-in color meanwhile.
+    bool cameraProfileMissing() const;
+    bool cameraProfileFailed() const;
+    // Reads the selected RAW's preview through its chosen profile, unless it is read or being read
+    // for this preview and profile, or the photo has none; sourceUpdated follows when it's done.
+    void loadProfilePreview();
     // Whether a preview worker is running.
     bool loading() const { return m_loadingPreview; }
     bool sourceReady() const;
@@ -68,6 +80,21 @@ private:
     FilePicker *m_picker = nullptr;
     QImage m_originalPreview;
     bool m_loadingPreview = false;
+    // The profiled preview, and the photo, original preview, and profile it was read for.
+    struct ProfilePreview {
+        QString photo;
+        qint64 original = 0;
+        QString profile;
+        QImage image;
+        bool missing = false;
+        bool failed = false;
+    };
+    ProfilePreview m_profilePreview;
+    bool m_loadingProfile = false;
+    // The selected photo, its preview, and the profile it develops through, as ProfilePreview names
+    // them; an empty profile for none.
+    ProfilePreview wantedProfilePreview() const;
+    bool profilePreviewCurrent() const;
     int m_sourceGeneration = 0;
     QString m_relinkSelection;
     QFileSystemWatcher m_sourceWatcher;

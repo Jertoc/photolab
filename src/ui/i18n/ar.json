@@ -568,5 +568,10 @@
   "Guided": "موجَّه",
   "Draw along two lines that should be upright, and two that should be level if you like.": "ارسم على امتداد خطين يجب أن يكونا رأسيين، وخطين يجب أن يكونا أفقيين إن شئت.",
   "Those lines are too close together to set the perspective. Draw along edges further apart.": "الخطان متقاربان جدًا لضبط المنظور. ارسم على امتداد حواف أبعد عن بعضها.",
-  "More": "المزيد"
+  "More": "المزيد",
+  "A DNG keeps the camera RAW data, so it can't use a camera profile. Choose the built-in camera color, or JPEG, PNG, TIFF, AVIF, or JPEG XL.": "يحتفظ ملف DNG ببيانات RAW الخاصة بالكاميرا، لذا لا يمكنه استخدام ملف تعريف للكاميرا. اختر ألوان الكاميرا المدمجة، أو JPEG أو PNG أو TIFF أو AVIF أو JPEG XL.",
+  "Export failed: this photo's camera profile is missing. Add the profile again, or choose another.": "فشل التصدير: ملف تعريف الكاميرا لهذه الصورة مفقود. أضف ملف التعريف مرة أخرى، أو اختر غيره.",
+  "Its camera profile is missing. Add the profile again.": "ملف تعريف الكاميرا الخاص بها مفقود. أضف ملف التعريف مرة أخرى.",
+  "The camera profile “%1” is missing, so this photo shows in the built-in camera color and can't be exported. Add the profile again, or choose another.": "ملف تعريف الكاميرا “%1” مفقود، لذا تظهر هذه الصورة بألوان الكاميرا المدمجة ولا يمكن تصديرها. أضف ملف التعريف مرة أخرى، أو اختر غيره.",
+  "Photo Lab couldn't develop this photo through the camera profile “%1”, so it shows in the built-in camera color.": "تعذّر على Photo Lab تحميض هذه الصورة عبر ملف تعريف الكاميرا “%1”، لذا تظهر بألوان الكاميرا المدمجة."
 }

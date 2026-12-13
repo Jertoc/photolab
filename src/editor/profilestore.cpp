@@ -1,13 +1,18 @@
 #include "profilestore.h"
 
 #include <QCryptographicHash>
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QHash>
+#include <QMutex>
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QStandardPaths>
 #include <algorithm>
+
+#include "imaging/photo_io.h"
 
 namespace {
 
@@ -117,6 +122,48 @@ QList<StoredCameraProfile> storedCameraProfiles(const QString &store) {
         return order != 0 ? order < 0 : a.id < b.id;
     });
     return profiles;
+}
+
+std::optional<StoredCameraProfile> storedCameraProfile(const QString &id, const QString &store) {
+    const ProfileRead read = loadCameraProfile(id, store);
+    if (read.status != ProfileStatus::Read)
+        return std::nullopt;
+    return describe(read, id, addedName(store, id));
+}
+
+ChosenCameraProfile chosenCameraProfile(const Adjustments::CameraProfileChoice &choice, const QString &store) {
+    if (choice.isEmpty())
+        return {};
+    struct Cached {
+        qint64 size = -1;
+        QDateTime modified;
+        std::shared_ptr<const ProfileRead> profile;
+    };
+    static QMutex mutex;
+    static QHash<QString, Cached> cache;
+    const QString path = QDir(store).filePath(choice.id);
+    QFileInfo info(path);
+    if (!isCameraProfileId(choice.id) || !info.isFile())
+        return {nullptr, true};
+    {
+        QMutexLocker lock(&mutex);
+        const auto found = cache.constFind(path);
+        if (found != cache.cend() && found->size == info.size() && found->modified == info.lastModified())
+            return {found->profile, false};
+    }
+    auto read = std::make_shared<const ProfileRead>(loadCameraProfile(choice.id, store));
+    if (read->status != ProfileStatus::Read)
+        return {nullptr, true};
+    QMutexLocker lock(&mutex);
+    // A profile with large maps holds a few MiB; a handful covers a session's cameras.
+    if (cache.size() >= 8)
+        cache.clear();
+    cache.insert(path, {info.size(), info.lastModified(), read});
+    return {read, false};
+}
+
+bool takesCameraProfile(const QString &path) {
+    return rawPhotoExtensions().contains(QFileInfo(path).suffix().toLower());
 }
 
 ProfileRead loadCameraProfile(const QString &id, const QString &store) {

@@ -61,6 +61,8 @@ Backend::Backend(QObject *parent, qsizetype thumbnailCacheKiB)
     connect(&m_import, &ImportController::firstPhotoReady, this,
             [this](int row, const QImage &preview) { activatePhoto(row, preview); });
     connect(&m_originals, &OfflineOriginals::sourceUpdated, this, [this] { m_edit.refresh(); });
+    // A RAW's camera profile, once chosen, pasted, or undone, is read for the preview after each refresh.
+    connect(&m_edit, &EditSession::changed, &m_originals, &OfflineOriginals::loadProfilePreview);
     connect(&m_originals, &OfflineOriginals::originalLoaded, &m_metadata, &MetadataController::originalLoaded);
     connect(&m_metadata, &MetadataController::metadataChanged, this, &Backend::metadataChanged);
     connect(&m_metadata, &MetadataController::sidecarWriteFinished, this, &Backend::sidecarWriteFinished);
@@ -616,6 +618,10 @@ QVariantList Backend::pasteGroups() {
 
 bool Backend::copySettings() {
     return m_edit.copySettings();
+}
+
+bool Backend::setCameraProfile(const QString &id) {
+    return m_edit.setCameraProfile(id);
 }
 
 int Backend::pasteSettings(const QStringList &keys, const QStringList &groups) {
