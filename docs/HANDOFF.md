@@ -421,10 +421,10 @@ Follow-ups from review (the shared preview bound, the shared catalog enqueue, `P
   - **Width:** the row's full width sums each action's implicit width rounded up to a whole pixel, plus the spacer's spacing, so the switch doesn't depend on the current state.
   - **Test:** `toolbarFitsSmallWindows` checks en, da, and ar at five sizes in both views, opens More, and sweeps every width from 680 to 1000 px (en and da, detail view, 700 px high) against the side margins. It takes about 10 s.
 - **Reviews:**
-  - **Review 1** found `8dc2948` Ready, with one fix made before the merge: summing fractional widths let the row run up to 4 px into the side margin just above each switch point. Fixed in `f32852f` with the pixel sweep.
+  - **Review 1** found `8dc2948` Ready, with two fixes made before the merge in `f32852f`: summing fractional widths let the row run up to 4 px into the side margin just above each switch point (fixed, with the pixel sweep), and the architecture note was spliced into the #173 crop bullet (now a bullet of its own).
   - **Review 2** found `f32852f` Ready: a probe of every width from 680 to 1400 px, at 700 and 540 px high, in three languages, both views, the catalog on and off, and both fonts, found no overflow. `bin/test` passed 9/9 and CI passed on `f32852f`.
 - **CI flake:** the first CI run failed in `BackendSignalTests::keepsSignalOrderAcrossASession`, unrelated to the PR; filed as [issue #180](https://github.com/Jertoc/photolab/issues/180). The rerun passed.
-- **Follow-ups:** the More and Catalog menus aren't mirrored in Arabic; with a photo loaded, Space doesn't press a focused toolbar button, because Space is compare (both older than this PR).
+- **Follow-ups:** the More menu isn't mirrored in Arabic, like the older Catalog menu; with a photo loaded, Space doesn't press a focused toolbar button, because Space is compare (older than this PR).
 - **Still to check by hand:** the More menu on the desktop, with a real mouse and HiDPI.
 
 ## Unfinished work and known issues
