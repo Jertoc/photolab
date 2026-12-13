@@ -37,6 +37,7 @@
 #include "editor/filepicker.h"
 #include "editor/importcopy.h"
 #include "editor/offlinepreview.h"
+#include "editor/profilestore.h"
 #include "imaging/editfields.h"
 #include "imaging/curves.h"
 #include "imaging/develop.h"
@@ -529,6 +530,7 @@ private slots:
         full.edits.perspectiveVertical = 12;
         full.edits.perspectiveHorizontal = -7;
         full.edits.flipVertical = true;
+        full.edits.cameraProfile = {QString(64, 'a') + ".dcp", "Neutral"};
         full.pngExifOrientation = true;
         QVERIFY(loadCatalog(catalog).error.isEmpty());
         QVERIFY(saveCatalog(catalog, {full}, "full").isEmpty());
@@ -546,6 +548,48 @@ private slots:
             grouped << group.fields;
         grouped.sort();
         QCOMPARE(grouped, fields);
+    }
+
+    // Issue #144: a camera profile is stored by its id and name only when one is chosen, read back
+    // exactly, and a malformed one is an invalid record. A recipe without one reads as none.
+    void storesTheCameraProfile() {
+        QTemporaryDir dir;
+        const auto catalog = dir.filePath("catalog.sqlite3");
+        CatalogPhoto plain{"plain", dir.filePath("plain.png"), QSize(40, 24), {}, dir.path()};
+        CatalogPhoto chosen{"chosen", dir.filePath("chosen.png"), QSize(40, 24), {}, dir.path()};
+        const QString id = QString(64, 'f') + ".icc";
+        chosen.edits.cameraProfile = {id, "Studio – Ünïcode"};
+        QVERIFY(loadCatalog(catalog).error.isEmpty());
+        QVERIFY(saveCatalog(catalog, {plain, chosen}, "plain").isEmpty());
+        QVERIFY(!sqlValue(catalog, "SELECT recipe FROM photos WHERE id = 'plain'").toString().contains("cameraProfile"));
+        {
+        const auto loaded = loadCatalog(catalog);
+        QVERIFY(loaded.error.isEmpty());
+        QCOMPARE(loaded.photos.size(), 2);
+        for (const auto &photo : loaded.photos) {
+            if (photo.id == "chosen") {
+                QCOMPARE(photo.edits.cameraProfile.id, id);
+                QCOMPARE(photo.edits.cameraProfile.name, QString("Studio – Ünïcode"));
+                QVERIFY(photo.edits == chosen.edits);
+                QVERIFY(!(photo.edits == plain.edits));
+            } else {
+                QVERIFY(photo.edits.cameraProfile.isEmpty());
+            }
+        }
+        }
+        const QString longName(maximumCameraProfileName + 1, 'n');
+        for (const QString &bad : {QString("\"x\""), QString("{\"id\":\"%1\"}").arg(id),
+                                   QString("{\"id\":\"%1\",\"name\":3}").arg(id),
+                                   QString("{\"id\":\"%1\",\"name\":\"a\",\"x\":1}").arg(id),
+                                   QString("{\"id\":\"%1.dcp\",\"name\":\"a\"}").arg(QString(64, 'F')),
+                                   QString("{\"id\":\"%1.icm\",\"name\":\"a\"}").arg(QString(64, 'a')),
+                                   QString("{\"id\":\"../%1.dcp\",\"name\":\"a\"}").arg(QString(61, 'a')),
+                                   QString("{\"id\":\"%1\",\"name\":\"%2\"}").arg(id, longName)}) {
+            QVERIFY(runSql(catalog, {QString("UPDATE photos SET recipe = '{\"rotation\":0,\"cameraProfile\":%1}' "
+                                             "WHERE id = 'chosen'").arg(bad)}).isEmpty());
+            QVERIFY2(loadCatalog(catalog).error == QString("The catalog contains an invalid photo record."),
+                     qPrintable(bad));
+        }
     }
 
     // Issue #17: a locked crop aspect is stored in lowest terms only when there is one, read back

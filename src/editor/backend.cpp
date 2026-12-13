@@ -609,7 +609,8 @@ bool Backend::removeSampledColor(int index) {
 QVariantList Backend::pasteGroups() {
     QVariantList list;
     for (const auto &group : editfields::groups())
-        list.append(QVariantMap{{"key", QLatin1String(group.key)}, {"label", QLatin1String(group.label)}});
+        list.append(QVariantMap{{"key", QLatin1String(group.key)}, {"label", QLatin1String(group.label)},
+                                {"inPresets", group.inPresets}});
     return list;
 }
 

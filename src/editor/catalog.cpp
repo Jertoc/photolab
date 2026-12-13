@@ -1,4 +1,5 @@
 #include "catalog.h"
+#include "profilestore.h"
 #include "imaging/curves.h"
 #include "imaging/develop.h"
 #include "imaging/photo_io.h"
@@ -235,6 +236,9 @@ QString encodeRecipe(const Adjustments &edits, bool pngExifOrientation) {
         recipe.insert("crop", QJsonObject{{"x", edits.crop.x()}, {"y", edits.crop.y()},
                                          {"width", edits.crop.width()}, {"height", edits.crop.height()}});
     }
+    // A camera profile (issue #144), only when one is chosen.
+    if (!edits.cameraProfile.isEmpty())
+        recipe.insert("cameraProfile", QJsonObject{{"id", edits.cameraProfile.id}, {"name", edits.cameraProfile.name}});
     return QString::fromUtf8(QJsonDocument(recipe).toJson(QJsonDocument::Compact));
 }
 
@@ -267,6 +271,18 @@ bool decodeRecipe(const QString &stored, const QSize &size, Adjustments &edits, 
         *tilt = stored.isUndefined() ? 0 : stored.toInt(Adjustments::MaxPerspective + 1);
         if (std::abs(*tilt) > Adjustments::MaxPerspective)
             return false;
+    }
+
+    // A camera profile (issue #144): a store id and a name. The file itself may be missing.
+    const auto profile = recipe.value("cameraProfile");
+    edits.cameraProfile = {};
+    if (!profile.isUndefined()) {
+        const auto object = profile.toObject();
+        const auto id = object.value("id"), name = object.value("name");
+        if (!profile.isObject() || object.size() != 2 || !id.isString() || !isCameraProfileId(id.toString())
+            || !name.isString() || name.toString().size() > maximumCameraProfileName)
+            return false;
+        edits.cameraProfile = {id.toString(), name.toString()};
     }
 
     for (const auto &row : adjustmentTable) {

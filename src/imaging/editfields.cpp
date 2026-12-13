@@ -65,7 +65,7 @@ QStringList all() {
     QStringList fields = keysWhere([](const AdjustmentDescriptor &) { return true; });
     fields << "curves" << "sampledColors" << "rotation" << "straighten" << "flipHorizontal" << "flipVertical"
            << "perspectiveVertical" << "perspectiveHorizontal" << "crop"
-           << "cropAspect";
+           << "cropAspect" << "cameraProfile";
     return fields;
 }
 
@@ -87,6 +87,7 @@ const QList<Group> &groups() {
         {"rotation", QT_TR_NOOP("Rotation"), {"rotation"}},
         {"geometry", QT_TR_NOOP("Geometry"), {"straighten", "flipHorizontal", "flipVertical", "perspectiveVertical", "perspectiveHorizontal"}},
         {"crop", QT_TR_NOOP("Crop"), {"crop", "cropAspect"}},
+        {"cameraProfile", QT_TR_NOOP("Camera profile"), {"cameraProfile"}, false},
     };
     return list;
 }
@@ -110,6 +111,8 @@ Adjustments apply(const Adjustments &target, QSize targetSize, const Adjustments
         result.curves = source.curves;
     if (fields.contains("sampledColors"))
         result.sampledColors = source.sampledColors;
+    if (fields.contains("cameraProfile"))
+        result.cameraProfile = source.cameraProfile;
     if (fields.contains("rotation") && result.rotation != source.rotation) {
         // The target's own crop and its locked aspect turn with it, a quarter turn clockwise at a time
         // (three land where one counterclockwise would), unless the crop is copied too.
