@@ -206,12 +206,12 @@ QString encodeRecipe(const Adjustments &edits, bool pngExifOrientation) {
     if (edits.perspectiveHorizontal)
         recipe.insert("perspectiveHorizontal", edits.perspectiveHorizontal);
     for (const auto &row : adjustmentTable) {
-        // Glow's style, spread, and warmth (issue #21) only when set, like the geometry above: a
-        // recipe or edit preset without them is one a build from before them reads (it refuses a
-        // preset holding a key it doesn't know), and they read as 0 when missing.
-        const bool glowShape = row.control == Adjustments::GlowStyle || row.control == Adjustments::GlowSpread ||
-                               row.control == Adjustments::GlowWarmth;
-        if (!glowShape || edits.values[row.control])
+        // Issue #21's refinements of Glow, Grain, and Vignette (the effects after Glow's style) only
+        // when set, like the geometry above: a recipe or edit preset without them is one a build from
+        // before them reads (it refuses a preset holding a key it doesn't know), and they read as 0
+        // when missing.
+        const bool refinement = row.control >= Adjustments::GlowStyle && row.control < firstDetailControl();
+        if (!refinement || edits.values[row.control])
             recipe.insert(QLatin1String(row.key), edits.values[row.control]);
     }
     // Point curves (issue #13): only the channels that aren't the identity, and no key without any,
