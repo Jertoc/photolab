@@ -574,9 +574,13 @@ QImage EditSession::shownOriginal() const {
         return {};
     const auto &photo = m_library.selectedPhoto();
     const auto edits = photo.edits();
-    // The original as the editor shows it: its lens corrected (issue #18), so a point picked on screen
-    // is the photo's point there, turned, flipped, straightened, then cropped, before any adjustment.
+    // The original as the editor shows it before any adjustment: through its look, then its lens
+    // corrected (issue #18), in the order developing applies them, so a point picked on screen is the
+    // photo's point there; then turned, flipped, straightened, and cropped. Callers develop it with
+    // the look and lens cleared.
     QImage corrected = original.convertToFormat(QImage::Format_ARGB32);
+    if (const auto look = chosenLook(edits.look); look.lut)
+        applyLook(corrected, *look.lut, look.amount);
     lens::apply(corrected, edits);
     return cropPhoto(orientPhoto(corrected, edits), edits.crop, rotatedSize(photo.size, edits.rotation));
 }
@@ -584,9 +588,14 @@ QImage EditSession::shownOriginal() const {
 bool EditSession::autoTone() {
     if (m_catalog.transfer() || !m_originals.sourceReady())
         return false;
-    const auto toned = ::autoTone(shownOriginal(), m_library.selectedPhoto().edits());
+    // The shown original has the look already (see shownOriginal).
+    const Adjustments edits = m_library.selectedPhoto().edits();
+    Adjustments unlooked = edits;
+    unlooked.look = {};
+    auto toned = ::autoTone(shownOriginal(), unlooked);
     if (!toned)
         return false;
+    toned->look = edits.look;
     // A slider being dragged ends first, so Auto tone is its own undo step.
     finishAdjustment();
     push(*toned, true);
@@ -631,11 +640,8 @@ EditSession::NeutralPick EditSession::sampleWhiteBalance(double x, double y) {
         return NeutralPick::Unavailable;
     auto &photo = m_library.selectedPhoto();
     auto edits = photo.edits();
-    // White balance follows the look, so it is judged on the original through it.
-    QImage looked = shown;
-    if (const auto look = chosenLook(edits.look); look.lut)
-        applyLook(looked, *look.lut, look.amount);
-    const auto average = averageAround(looked, x, y);
+    // White balance follows the look, so it is judged on the original through it, as shown.
+    const auto average = averageAround(shown, x, y);
     const auto balance = average ? neutralWhiteBalance((*average)[0], (*average)[1], (*average)[2]) : std::nullopt;
     if (!balance)
         return NeutralPick::TooDark;
@@ -659,8 +665,11 @@ EditSession::ColorPick EditSession::sampleColor(double x, double y) {
     auto edits = photo.edits();
     if (edits.sampledColors.size() >= std::size_t(Adjustments::MaxSampledColors))
         return ColorPick::Full;
-    // The color as the mixer sees it: the shown original through the tone the photo has.
-    const auto average = averageAround(mixerInput(shown, edits), x, y);
+    // The color as the mixer sees it: the shown original, which has the look, through the tone the
+    // photo has.
+    Adjustments unlooked = edits;
+    unlooked.look = {};
+    const auto average = averageAround(mixerInput(shown, unlooked), x, y);
     const auto color = average ? sampledColor((*average)[0], (*average)[1], (*average)[2]) : std::nullopt;
     if (!color)
         return ColorPick::TooGray;
