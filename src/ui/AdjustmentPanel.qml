@@ -3,7 +3,7 @@ import QtQuick.Controls
 import QtQuick.Controls.Material
 import QtQuick.Layouts
 
-// The detail view's side panel: Develop, Color, Effects, and Detail tabs, with the histogram,
+// The detail view's side panel: Develop, Color, and Effects tabs (Effects with Detail below), with the histogram,
 // the adjustment sliders, and the crop, reset, and rotate actions; the Info tab
 // with the photo's metadata; and the History tab with snapshots and undo history.
 Rectangle {
@@ -18,14 +18,14 @@ Rectangle {
     // Sampling a color (issue #14), and why the last sample added nothing: 1 too gray, 2 already four.
     property bool pickingColor: false
     property int colorRefused: 0
-    readonly property bool showingInfo: effectTabs.currentIndex === 4
+    readonly property bool showingInfo: effectTabs.currentIndex === 3
     // The History tab: snapshots and undo history (issue #16).
-    readonly property bool showingHistory: effectTabs.currentIndex === 5
-    readonly property bool showingAdjustments: effectTabs.currentIndex < 4
-    // Sharpening and noise reduction (issue #19).
-    readonly property bool showingDetail: effectTabs.currentIndex === 3
+    readonly property bool showingHistory: effectTabs.currentIndex === 4
+    readonly property bool showingAdjustments: effectTabs.currentIndex < 3
     // The color mixer's tab (issue #14).
     readonly property bool showingColor: effectTabs.currentIndex === 1
+    // The Effects tab, with sharpening and noise reduction (issue #19) under their own heading.
+    readonly property bool showingEffects: effectTabs.currentIndex === 2
     // The color mixer's ranges, in the table's order, with a swatch for each.
     readonly property var mixerColors: [
         {name: QT_TR_NOOP("Red"), swatch: "#e0403a"},
@@ -55,8 +55,8 @@ Rectangle {
     // Chooses the newest sampled color, as Sample color adds it.
     function chooseLastSample() { sampled.chosen = backend.sampledColors.length - 1 }
 
-    // Develop, Color, Effects, Detail, and around again; from Info or History, back to Develop.
-    function switchTab() { effectTabs.currentIndex = effectTabs.currentIndex >= 3 ? 0 : effectTabs.currentIndex + 1 }
+    // Develop, Color, Effects, and around again; from Info or History, back to Develop.
+    function switchTab() { effectTabs.currentIndex = effectTabs.currentIndex >= 2 ? 0 : effectTabs.currentIndex + 1 }
 
     // One control's label, value, and slider; the label shown may be shorter than the accessible name.
     component AdjustmentSlider: ColumnLayout {
@@ -153,7 +153,6 @@ Rectangle {
                 AdjustmentTab { text: qsTr("Develop") }
                 AdjustmentTab { objectName: "colorTab"; text: qsTr("Color") }
                 AdjustmentTab { text: qsTr("Effects") }
-                AdjustmentTab { objectName: "detailTab"; text: qsTr("Detail") }
                 AdjustmentTab { objectName: "infoTab"; text: qsTr("Info") }
                 AdjustmentTab { objectName: "historyTab"; text: qsTr("History") }
             }
@@ -344,26 +343,44 @@ Rectangle {
                     ? backend.controlLabels.slice(0, backend.firstColorControl)
                     : effectTabs.currentIndex === 2
                     ? backend.controlLabels.slice(backend.firstEffectControl, backend.firstDetailControl)
-                    : effectTabs.currentIndex === 3
-                    ? backend.controlLabels.slice(backend.firstDetailControl)
                     : []
                 delegate: AdjustmentSlider {
                     required property int index
                     required property string modelData
-                    control: index + (effectTabs.currentIndex === 0 ? 0
-                                      : effectTabs.currentIndex === 2 ? backend.firstEffectControl
-                                      : backend.firstDetailControl)
+                    control: index + (effectTabs.currentIndex === 0 ? 0 : backend.firstEffectControl)
                     label: {
                         const language = translator.language
                         return qsTranslate("Adjustments", modelData)
                     }
                 }
             }
-            // Detail is measured in the original's pixels, so the fitted photo shows it only faintly.
+            // Detail (issue #19): sharpening and noise reduction, under the effects on their tab, since six
+            // tabs don't fit the panel. Measured in the original's pixels, so the fitted photo shows them
+            // only faintly.
+            Label {
+                objectName: "detailHeading"
+                Layout.topMargin: panel.compact ? 4 : 8
+                visible: panel.showingEffects
+                text: qsTr("Detail")
+                opacity: 0.8
+                Accessible.role: Accessible.Heading
+            }
+            Repeater {
+                model: panel.showingEffects ? backend.controlLabels.slice(backend.firstDetailControl) : []
+                delegate: AdjustmentSlider {
+                    required property int index
+                    required property string modelData
+                    control: backend.firstDetailControl + index
+                    label: {
+                        const language = translator.language
+                        return qsTranslate("Adjustments", modelData)
+                    }
+                }
+            }
             Label {
                 objectName: "detailHint"
                 Layout.fillWidth: true
-                visible: panel.showingDetail
+                visible: panel.showingEffects
                 text: qsTr("Sharpening and noise reduction work on the full-size photo. Choose 1:1 to judge them.")
                 wrapMode: Text.Wrap
                 opacity: 0.8
