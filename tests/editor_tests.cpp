@@ -3703,6 +3703,66 @@ private slots:
         QCOMPARE(toneOnly->edits.values[Adjustments::GlowStyle], 0);
     }
 
+    // Issue #21 slice 2: Grain's size and roughness and Vignette's midpoint, roundness, and feather go
+    // with their controls in edit presets and the Effects paste group, and a preset that doesn't use
+    // them holds none of their keys.
+    void grainAndVignetteRefinementsTravelWithTheEffects() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const std::array refinements{Adjustments::GrainSize, Adjustments::GrainRoughness, Adjustments::VignetteMidpoint,
+                                     Adjustments::VignetteRoundness, Adjustments::VignetteFeather};
+        const std::array keys{"grainSize", "grainRoughness", "vignetteMidpoint", "vignetteRoundness", "vignetteFeather"};
+        Adjustments edits;
+        edits.values[Adjustments::Exposure] = 20;
+        edits.values[Adjustments::Grain] = 35;
+        edits.values[Adjustments::Vignette] = -45;
+        for (std::size_t i = 0; i < refinements.size(); ++i)
+            edits.values[refinements[i]] = int(i) * 30 - 60;
+        edits.values[Adjustments::VignetteMidpoint] = 15;  // Not 0.
+        const auto effects = editfields::fieldsOf({"effects"});
+        for (const char *key : keys)
+            QVERIFY2(effects.contains(key), key);
+        const Adjustments pasted = editfields::apply({}, QSize(40, 30), edits, QSize(40, 30), effects);
+        for (const auto control : refinements)
+            QCOMPARE(pasted.values[control], edits.values[control]);
+        QCOMPARE(pasted.values[Adjustments::Exposure], 0);
+        const Adjustments toned = editfields::apply({}, QSize(40, 30), edits, QSize(40, 30), editfields::fieldsOf({"tone"}));
+        for (const auto control : refinements)
+            QCOMPARE(toned.values[control], 0);
+
+        const auto preset = makeEditPreset("Film", {"effects"}, QSize(40, 30), edits);
+        QVERIFY(preset);
+        const QString path = dir.filePath("edit-presets.json");
+        QVERIFY(saveEditPresets(path, {*preset}).isEmpty());
+        const auto loaded = loadEditPresets(path);
+        QVERIFY2(loaded.error.isEmpty(), qPrintable(loaded.error));
+        QCOMPARE(loaded.presets.size(), 1);
+        for (const auto control : refinements)
+            QCOMPARE(loaded.presets[0].edits.values[control], edits.values[control]);
+        const auto shared = dir.filePath("film.json");
+        QVERIFY(writeEditPresetFile(shared, *preset).isEmpty());
+        const auto read = readEditPresetFile(shared);
+        QVERIFY(read.preset && read.preset->edits.values == preset->edits.values);
+        const auto presetFile = [&] {
+            QFile file(path);
+            return file.open(QIODevice::ReadOnly) ? QString::fromUtf8(file.readAll()) : QString();
+        };
+        for (const char *key : keys)
+            QVERIFY2(presetFile().contains(QString("\"%1\"").arg(QLatin1String(key))), key);
+        Adjustments plain;
+        plain.values[Adjustments::Grain] = 35;
+        plain.values[Adjustments::Vignette] = -45;
+        const auto plainPreset = makeEditPreset("Plain", {"effects"}, QSize(40, 30), plain);
+        QVERIFY(plainPreset && saveEditPresets(path, {*plainPreset}).isEmpty());
+        const QString plainFile = presetFile();
+        QVERIFY(plainFile.contains("\"grain\"") && plainFile.contains("\"vignette\""));
+        for (const char *key : keys)
+            QVERIFY2(!plainFile.contains(QString("\"%1\"").arg(QLatin1String(key))), key);
+        const auto plainLoaded = loadEditPresets(path);
+        QVERIFY(plainLoaded.error.isEmpty() && plainLoaded.presets.size() == 1);
+        QVERIFY(plainLoaded.presets[0].edits.values == plain.values);
+    }
+
     void editPresetsAreStoredPerUserAndRefuseMalformedFiles() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
