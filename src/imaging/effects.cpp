@@ -132,7 +132,9 @@ QImage effectPixels(QImage image, const Adjustments &edits) {
     const QImage fine = v[Adjustments::Texture] ? blurredLuminance<P>(luma, std::max(2.0, 4 * scale)) : QImage();
     const QImage broad = v[Adjustments::Clarity] ? blurredLuminance<P>(luma, std::max(4.0, 28 * scale)) : QImage();
     // Glow's style (issue #21), its radius times 2^(spread / 50), exactly 1 at 0, and its tint. The
-    // light is in 8-bit units from 0 to 127; Diffusion blurs the whole photo instead.
+    // light is in 8-bit units from 0 to 127; Diffusion blurs the whole photo instead. Each radius's
+    // floor holds after the spread, so a small photo's halo never shrinks below it; at spread 0 the
+    // factor is exactly 1, so Glow's radius is what it always was.
     const int style = v[Adjustments::Glow] ? v[Adjustments::GlowStyle] : Adjustments::GlowStyleGlow;
     const double spread = std::exp2(v[Adjustments::GlowSpread] / 50.0);
     QImage light, diffused;
@@ -140,17 +142,17 @@ QImage effectPixels(QImage image, const Adjustments &edits) {
         switch (style) {
         case Adjustments::GlowStyleBloom:
             // A lower threshold than Glow's, so more of the bright areas bloom.
-            light = bloomLight<P>(brightPass<P>(image, 80), std::max(5.0, 42 * scale) * spread);
+            light = bloomLight<P>(brightPass<P>(image, 80), std::max(5.0, 42 * scale * spread));
             break;
         case Adjustments::GlowStyleHalation:
             // Only strong highlights, in a narrow fringe.
-            light = blurredLuminance<P>(brightPass<P>(image, 190), std::max(2.0, 14 * scale) * spread);
+            light = blurredLuminance<P>(brightPass<P>(image, 190), std::max(2.0, 14 * scale * spread));
             break;
         case Adjustments::GlowStyleDiffusion:
-            diffused = blurredColor<P>(image, std::max(3.0, 20 * scale) * spread);
+            diffused = blurredColor<P>(image, std::max(3.0, 20 * scale * spread));
             break;
         default:
-            light = blurredLuminance<P>(luminanceMap<P>(image, true), std::max(5.0, 42 * scale) * spread);
+            light = blurredLuminance<P>(luminanceMap<P>(image, true), std::max(5.0, 42 * scale * spread));
         }
     }
     // Warmth turns the glow's light warmer (red up, blue down) or cooler, keeping about its luma;
