@@ -251,7 +251,7 @@ struct Adjustments {
     // perspective, and crop, as fractions of its width and height, so a mask turns, flips, and crops
     // with the pixels and fits a photo of any size. See masks.h.
     struct Mask {
-        enum Kind { Linear, Radial, Brush };
+        enum Kind { Linear, Radial, Brush, Luminance, Color };
         // The local controls, each -100 to 100, added to the photo's own control (see masks.h).
         enum Local { LocalExposure, LocalContrast, LocalHighlights, LocalShadows, LocalTemperature, LocalTint,
                      LocalSaturation, LocalCount };
@@ -288,6 +288,23 @@ struct Adjustments {
         // tiny brush, or of thousands of points under a huge one, is refused.
         static constexpr double MaxBrushPieces = 200000;
         static constexpr double MaxBrushCoverage = 300;
+        // Range masks (slice 3) weigh each pixel by its own value in the photo developed without
+        // masks (masks.h): Luminance by its CIE lightness L* (0 to 100), Color by its distance in
+        // CIE Lab from the nearest sample. Smoothness and amount are 0 to 100.
+        static constexpr int MaxRange = 100;
+        static constexpr int MaxColorSamples = 5;
+        // Lab bounds a sample may have: sRGB's colors lie well within them.
+        static constexpr double MaxLabLightness = 100;
+        static constexpr double MaxLabChroma = 128;
+        struct LabColor {
+            double l = 50, a = 0, b = 0;
+            bool valid() const {
+                return l >= 0 && l <= MaxLabLightness && a >= -MaxLabChroma && a <= MaxLabChroma &&
+                       b >= -MaxLabChroma && b <= MaxLabChroma;
+            }
+            bool operator==(const LabColor &other) const { return l == other.l && a == other.a && b == other.b; }
+            bool operator!=(const LabColor &other) const { return !(*this == other); }
+        };
         // A brush stroke: a path through points (as fractions of the photo, as the gradients'), the
         // brush's radius in half diagonals, its feather (0 a hard edge, 100 fading from the path), its
         // flow, and whether it paints or erases. Painting raises the weight toward 1 by the flow where
@@ -346,6 +363,15 @@ struct Adjustments {
         int feather = 50;
         // Brush: its strokes in the order painted; none paints nothing.
         std::vector<Stroke> strokes;
+        // Luminance: full weight for L* from low to high, falling smoothly to 0 over lowSmoothness
+        // below low and highSmoothness above high (0 a hard edge).
+        int low = 50;
+        int high = 100;
+        int lowSmoothness = 25;
+        int highSmoothness = 25;
+        // Color: the sampled colors (none selects nothing), and how far around them it reaches.
+        std::vector<LabColor> samples;
+        int amount = 50;
         int brushPoints() const {
             int count = 0;
             for (const auto &stroke : strokes)
@@ -386,7 +412,7 @@ struct Adjustments {
             return true;
         }
         bool valid() const {
-            const auto within = [](double v, double low, double high) { return v >= low && v <= high; };
+            const auto within = [](double v, double from, double to) { return v >= from && v <= to; };
             const auto point = [&](QPointF p) {
                 return within(p.x(), MinCoordinate, MaxCoordinate) && within(p.y(), MinCoordinate, MaxCoordinate);
             };
@@ -397,6 +423,14 @@ struct Adjustments {
                 return false;
             if (kind == Linear)
                 return point(start) && point(end) && std::hypot(end.x() - start.x(), end.y() - start.y()) >= 1e-4;
+            if (kind == Luminance)
+                return within(low, 0, MaxRange) && within(high, low, MaxRange) &&
+                       within(lowSmoothness, 0, MaxRange) && within(highSmoothness, 0, MaxRange);
+            if (kind == Color) {
+                if (samples.size() > std::size_t(MaxColorSamples) || !within(amount, 0, MaxRange))
+                    return false;
+                return std::all_of(samples.begin(), samples.end(), [](const LabColor &c) { return c.valid(); });
+            }
             if (kind == Brush) {
                 for (const auto &stroke : strokes)
                     if (!stroke.valid())
@@ -415,6 +449,11 @@ struct Adjustments {
                 return false;
             if (kind == Brush)
                 return strokes == other.strokes;
+            if (kind == Luminance)
+                return low == other.low && high == other.high && lowSmoothness == other.lowSmoothness &&
+                       highSmoothness == other.highSmoothness;
+            if (kind == Color)
+                return samples == other.samples && amount == other.amount;
             return kind == Linear ? start == other.start && end == other.end
                                   : center == other.center && radiusX == other.radiusX && radiusY == other.radiusY &&
                                         angle == other.angle && feather == other.feather;
