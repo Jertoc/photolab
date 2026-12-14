@@ -25,6 +25,7 @@ add_compile_options(-Wall -Wextra)
 add_library(photolab_imaging STATIC
   src/imaging/watermark.cpp
   src/imaging/develop.cpp
+  src/imaging/masks.cpp
   src/imaging/curves.cpp
   src/imaging/autotone.cpp
   src/imaging/editfields.cpp

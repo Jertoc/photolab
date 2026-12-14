@@ -2,6 +2,7 @@
 
 #include "curves.h"
 #include "lens.h"
+#include "masks.h"
 #include "pixels.h"
 
 #include "editfields.h"
@@ -618,6 +619,8 @@ QImage mixerInput(const QImage &image, Adjustments edits) {
     edits.rotation = 0;
     edits.clearGeometry();
     edits.clearLens();
+    // The shown photo has no masks (issue #22): the mixer reads the photo's own color.
+    edits.masks.clear();
     return developBasePhoto(image, edits);
 }
 
@@ -670,6 +673,13 @@ QImage developInput(const QImage &source, bool highBitDepth, const CubeLut *look
     return image;
 }
 
+namespace {
+// Whether two edits develop the same pixels before the geometry.
+bool developKeyEqual(const Adjustments &a, const Adjustments &b) {
+    return masks::developKey(a) == masks::developKey(b);
+}
+}  // namespace
+
 QImage developBasePhoto(const QImage &source, const Adjustments &edits, bool highBitDepth) {
     std::shared_ptr<const CubeLut> look;
     if (!edits.look.isEmpty())
@@ -680,10 +690,43 @@ QImage developBasePhoto(const QImage &source, const Adjustments &edits, bool hig
         return {};
     // Lens corrections (issue #18) on the whole unturned photo, before the tone and the geometry.
     lens::apply(image, edits);
-    if (highBitDepth)
-        developPixels<Pixels16>(image, edits);
-    else
-        developPixels<Pixels8>(image, edits);
+    const auto develop = [highBitDepth](QImage &pixels, const Adjustments &with) {
+        if (highBitDepth)
+            developPixels<Pixels16>(pixels, with);
+        else
+            developPixels<Pixels8>(pixels, with);
+    };
+    // Masks (issue #22) develop the corrected photo again with their local adjustments, and add the
+    // change through their weight, before the geometry, so they turn and crop with the photo.
+    const QImage corrected = edits.masks.empty() ? QImage() : image;
+    develop(image, edits);
+    const QImage base = image;
+    for (const auto &mask : edits.masks) {
+        const QRect bounds = masks::reach(mask, corrected.size());
+        if (bounds.isEmpty() || !mask.hasLocal())
+            continue;
+        const Adjustments local = masks::localEdits(edits, mask);
+        if (developKeyEqual(local, edits))
+            continue;
+        // A preview-sized layer is developed whole and cached, so moving the mask reuses it; an
+        // export develops only the mask's reach.
+        const bool cacheable = qint64(corrected.width()) * corrected.height() <= masks::maxCachedPixels;
+        if (cacheable) {
+            const Adjustments key = masks::developKey(local);
+            auto layer = masks::cachedLayer(source.cacheKey(), corrected.size(), highBitDepth, key);
+            if (!layer) {
+                QImage developed = corrected.copy();
+                develop(developed, local);
+                masks::storeLayer(source.cacheKey(), corrected.size(), highBitDepth, key, developed);
+                layer = developed;
+            }
+            masks::blend(image, base, *layer, QPoint(0, 0), bounds, mask);
+        } else {
+            QImage layer = corrected.copy(bounds);
+            develop(layer, local);
+            masks::blend(image, base, layer, bounds.topLeft(), bounds, mask);
+        }
+    }
     return orientPhoto(image, edits);
 }
 

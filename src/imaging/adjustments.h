@@ -1,9 +1,11 @@
 #pragma once
 
+#include <QPointF>
 #include <QRect>
 #include <QString>
 #include <QtGlobal>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <vector>
 
@@ -242,6 +244,95 @@ struct Adjustments {
         }
     };
     LookChoice look;
+    // Masks (issue #22): local adjustments through a gradient's weight, applied in order. Their
+    // geometry is in the lens-corrected photo before its quarter turns, flips, straighten,
+    // perspective, and crop, as fractions of its width and height, so a mask turns, flips, and crops
+    // with the pixels and fits a photo of any size. See masks.h.
+    struct Mask {
+        enum Kind { Linear, Radial };
+        // The local controls, each -100 to 100, added to the photo's own control (see masks.h).
+        enum Local { LocalExposure, LocalContrast, LocalHighlights, LocalShadows, LocalTemperature, LocalTint,
+                     LocalSaturation, LocalCount };
+        static constexpr std::array<Control, LocalCount> localControls{Exposure, Contrast, Highlights, Shadows,
+                                                                      Temperature, Tint, Saturation};
+        static constexpr int MinLocal = -100;
+        static constexpr int MaxLocal = 100;
+        static constexpr int MaxName = 64;
+        static constexpr int MaxId = 64;
+        // Points may lie off the photo, up to a photo's width or height beyond each edge.
+        static constexpr double MinCoordinate = -1;
+        static constexpr double MaxCoordinate = 2;
+        // Radii in half diagonals.
+        static constexpr double MinRadius = 0.001;
+        static constexpr double MaxRadius = 4;
+        static constexpr int MaxFeather = 100;
+        QString id;    // Unique within the photo's masks: letters, digits, '-' and '_'.
+        QString name;  // Shown in the list: trimmed, 1 to MaxName characters, no control characters.
+        bool invert = false;
+        Kind kind = Linear;
+        // Linear: full effect up to the line through start, none past the line through end, both
+        // across the direction from start to end, with a smooth fade between.
+        QPointF start{0.5, 0.25};
+        QPointF end{0.5, 0.75};
+        // Radial: an ellipse about center, its radii in half diagonals of the photo, turned clockwise
+        // by angle degrees (-180 to 180). Feather 0 is a hard edge; 100 fades from the center.
+        QPointF center{0.5, 0.5};
+        double radiusX = 0.4;
+        double radiusY = 0.3;
+        double angle = 0;
+        int feather = 50;
+        std::array<int, LocalCount> local{};
+        bool hasLocal() const {
+            for (const int v : local)
+                if (v)
+                    return true;
+            return false;
+        }
+        static bool validId(const QString &id) {
+            if (id.isEmpty() || id.size() > MaxId)
+                return false;
+            for (const QChar c : id)
+                if (!(c.isLetterOrNumber() && c.unicode() < 128) && c != '-' && c != '_')
+                    return false;
+            return true;
+        }
+        static bool validName(const QString &name) {
+            if (name.isEmpty() || name.size() > MaxName || name != name.trimmed())
+                return false;
+            for (const QChar c : name)
+                if (c.category() == QChar::Other_Control)
+                    return false;
+            return true;
+        }
+        bool valid() const {
+            const auto within = [](double v, double low, double high) { return v >= low && v <= high; };
+            const auto point = [&](QPointF p) {
+                return within(p.x(), MinCoordinate, MaxCoordinate) && within(p.y(), MinCoordinate, MaxCoordinate);
+            };
+            for (const int v : local)
+                if (v < MinLocal || v > MaxLocal)
+                    return false;
+            if (!validId(id) || !validName(name))
+                return false;
+            if (kind == Linear)
+                return point(start) && point(end) && std::hypot(end.x() - start.x(), end.y() - start.y()) >= 1e-4;
+            return kind == Radial && point(center) && within(radiusX, MinRadius, MaxRadius) &&
+                   within(radiusY, MinRadius, MaxRadius) && within(angle, -180, 180) && feather >= 0 &&
+                   feather <= MaxFeather;
+        }
+        // Only the kind's own geometry counts.
+        bool operator==(const Mask &other) const {
+            if (id != other.id || name != other.name || invert != other.invert || kind != other.kind ||
+                local != other.local)
+                return false;
+            return kind == Linear ? start == other.start && end == other.end
+                                  : center == other.center && radiusX == other.radiusX && radiusY == other.radiusY &&
+                                        angle == other.angle && feather == other.feather;
+        }
+        bool operator!=(const Mask &other) const { return !(*this == other); }
+    };
+    static constexpr int MaxMasks = 16;
+    std::vector<Mask> masks;
     static constexpr int MaxAspectTerm = 100000;
     static bool validAspect(QSize aspect) {
         return aspect.isEmpty() ? aspect == QSize() || aspect == QSize(0, 0)
@@ -280,7 +371,8 @@ struct Adjustments {
                flipVertical == other.flipVertical && perspectiveVertical == other.perspectiveVertical &&
                perspectiveHorizontal == other.perspectiveHorizontal &&
                crop == other.crop && (cropAspect.isEmpty() ? other.cropAspect.isEmpty() : cropAspect == other.cropAspect) &&
-               cameraProfile == other.cameraProfile && look == other.look && lensProfile == other.lensProfile;
+               cameraProfile == other.cameraProfile && look == other.look && lensProfile == other.lensProfile &&
+               masks == other.masks;
     }
 };
 
