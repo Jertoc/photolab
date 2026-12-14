@@ -1257,6 +1257,7 @@ void EditSession::exportPhoto(const QUrl &url, const ExportOptions &chosen) {
                            : result == ExportResult::ProfileFailed ? 25
                            : result == ExportResult::LookMissing ? 26
                            : result == ExportResult::DngMasked ? 27
+                           : result == ExportResult::MasksUnknown ? 28
                            : dng                                    ? 20
                                                                     : 5);
         m_catalog.setBusy(false);
@@ -1271,6 +1272,10 @@ void EditSession::exportPhoto(const QUrl &url, const ExportOptions &chosen) {
         sourceInfo.stat();
         if (!sourceMatches(catalog, id, readOfflinePreview(catalog, id), sourceInfo))
             return ExportResult::WriteFailed;
+        // Masks from a newer Photo Lab (issue #22) can't be applied, so the photo isn't exported
+        // without them, in any format.
+        if (edits.hasUnknownMasks())
+            return ExportResult::MasksUnknown;
         const auto embedding = [&]() -> std::optional<ExportMetadata> {
             if (!metadata)
                 return std::nullopt;
