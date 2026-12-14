@@ -2388,6 +2388,33 @@ private slots:
             backend.undo();
             backend.undo();
             QCOMPARE(backend.masks(), kept);
+            // Review of #215: removing the first part carries the next one's invert over; a mask
+            // left with one inverted part takes the invert as its own, rendering the same, as the
+            // part not inverted with the mask inverted; undo brings the parts back.
+            QVERIFY(backend.setMaskPartInvert(0, 1, true));
+            QVERIFY(backend.removeMaskPart(0, 0));
+            QVERIFY(partOf(backend, 0).value("invert").toBool());
+            QCOMPARE(partOf(backend, 0).value("kind").toString(), QString("color"));
+            QVERIFY(backend.removeMaskPart(0, 1));
+            QCOMPARE(parts(backend).size(), 1);
+            QVERIFY(!partOf(backend, 0).value("invert").toBool());
+            QVERIFY(backend.masks()[0].toMap().value("invert").toBool());
+            const QImage folded = backend.preview();
+            const QVariantList foldedMasks = backend.masks();
+            QVERIFY(folded != left);
+            backend.undo();
+            backend.undo();
+            backend.undo();
+            QCOMPARE(backend.masks(), kept);
+            QVERIFY(backend.removeMaskPart(0, 0));
+            QVERIFY(backend.removeMaskPart(0, 1));
+            QVERIFY(backend.setMaskInvert(0, true));
+            QCOMPARE(backend.masks(), foldedMasks);
+            QCOMPARE(backend.preview(), folded);
+            backend.undo();
+            backend.undo();
+            backend.undo();
+            QCOMPARE(backend.masks(), kept);
             // Up to Mask::MaxParts parts.
             for (int p = 3; p < Adjustments::Mask::MaxParts; ++p)
                 QCOMPARE(backend.addMaskPart(0, p % 5, p % 3), p);

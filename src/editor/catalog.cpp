@@ -322,6 +322,8 @@ QJsonObject encodeMasks(const std::vector<Adjustments::Mask> &masks) {
     // The masks written, for the brush's limits across them.
     Adjustments written;
     for (auto mask : masks) {
+        // One part inverted alone is the mask inverted: version 1 can store it.
+        mask.foldSinglePart();
         // Checked on the points as stored, on the grid, so the reader's limits see exactly what the
         // writer checked: a mask that passes here can't make the catalog unreadable once saved.
         for (int p = 0; p < mask.partCount(); ++p)
@@ -544,6 +546,8 @@ MasksRead decodeMasks(const QJsonValue &stored, std::vector<Adjustments::Mask> &
             return MasksRead::Invalid;
         ids.insert(mask.id);
         if (known) {
+            // As the writer stores it: a version 2 mask of one inverted part reads as the mask inverted.
+            mask.foldSinglePart();
             if (!mask.valid())
                 return MasksRead::Invalid;
             masks.push_back(mask);
