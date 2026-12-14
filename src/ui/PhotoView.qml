@@ -19,6 +19,8 @@ Rectangle {
     // Picking a neutral point (issue #13): a click on the fitted photo reports where, as fractions.
     // Picking a point of the photo: a neutral for white balance, or a color to sample.
     property bool picking: false
+    // Lays the clipping overlay (issue #20) over the edited photo; never over Original, crop, or 1:1.
+    property bool showClipping: false
     property alias cropSelection: cropOverlay.selection
     // The crop's locked aspect, width to height after rotation; zero for a free crop (issue #17).
     property alias cropAspectWidth: cropOverlay.aspectWidth
@@ -384,6 +386,23 @@ Rectangle {
                         ? "image://photos/" + (view.hasPhoto && view.original ? "original/" + backend.selected + "/" + backend.revision
                         : view.hasPhoto && view.cropping ? "crop/" + backend.revision + "-" + backend.cropRevision
                         : "edit/" + backend.revision) : ""
+                }
+
+                Image {
+                    id: clippingOverlay
+                    objectName: "clippingOverlay"
+                    x: preview.x
+                    y: preview.y
+                    width: preview.width
+                    height: preview.height
+                    fillMode: Image.PreserveAspectFit
+                    // Each pixel of the overlay is a pixel of the preview, so it stays crisp.
+                    smooth: false
+                    cache: false
+                    // Hidden while picking a point, so the marks don't cover what is picked.
+                    visible: view.showClipping && view.hasPhoto && !view.original && !view.cropping && !view.picking
+                             && preview.visible
+                    source: visible ? "image://photos/clipping/" + backend.revision : ""
                 }
 
                 MouseArea {
