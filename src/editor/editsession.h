@@ -201,6 +201,8 @@ public:
     // False, changing nothing, during a transfer, before the source is ready, or for an id the store
     // doesn't hold.
     bool setLook(const QString &id, const QString &name);
+    // Applies a lens profile to the selected photo, or none for an empty one (issue #18, slice 3).
+    bool setLensProfile(const Adjustments::LensProfileChoice &choice);
     // Sets the look's amount, 1 to 100; consecutive calls are one gesture, like a slider drag, until
     // finishAdjustment. False, changing nothing, with no look or an amount out of range.
     bool setLookAmount(int amount);

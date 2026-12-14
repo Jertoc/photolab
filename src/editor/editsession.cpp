@@ -800,6 +800,21 @@ bool EditSession::setLook(const QString &id, const QString &name) {
     return true;
 }
 
+bool EditSession::setLensProfile(const Adjustments::LensProfileChoice &choice) {
+    if (m_catalog.transfer() || !m_originals.sourceReady() || m_library.selected() < 0)
+        return false;
+    // Only a profile the recipe keeps, so it always saves.
+    if (!choice.isEmpty() && !choice.valid())
+        return false;
+    auto edits = m_library.selectedPhoto().edits();
+    if (edits.lensProfile == choice)
+        return false;
+    finishAdjustment();
+    edits.lensProfile = choice;
+    push(edits, true);
+    return true;
+}
+
 bool EditSession::setLookAmount(int amount) {
     if (m_catalog.transfer() || !m_originals.sourceReady() || m_library.selected() < 0)
         return false;
