@@ -532,6 +532,7 @@ private slots:
         full.edits.flipVertical = true;
         full.edits.cameraProfile = {QString(64, 'a') + ".dcp", "Neutral"};
         full.edits.look = {QString(64, 'c') + ".cube", "Teal", 40};
+        full.edits.lensProfile = {"Canon", "Canon EF 24-105mm f/4L IS USM", 1, 1, 24, 4};
         full.pngExifOrientation = true;
         QVERIFY(loadCatalog(catalog).error.isEmpty());
         QVERIFY(saveCatalog(catalog, {full}, "full").isEmpty());
@@ -549,6 +550,59 @@ private slots:
             grouped << group.fields;
         grouped.sort();
         QCOMPARE(grouped, fields);
+    }
+
+    // Issue #18, slice 3: a lens profile is stored as an object only when applied, read back exactly
+    // (fractional values included), and a malformed one is an invalid record. A recipe without one,
+    // as every recipe before this slice, reads as none.
+    void storesTheLensProfile() {
+        QTemporaryDir dir;
+        const auto catalog = dir.filePath("catalog.sqlite3");
+        CatalogPhoto plain{"plain", dir.filePath("plain.png"), QSize(40, 24), {}, dir.path()};
+        CatalogPhoto profiled{"profiled", dir.filePath("profiled.png"), QSize(40, 24), {}, dir.path()};
+        profiled.edits.lensProfile = {"Canon", "Canon EF-S 18-55mm f/3.5-5.6 IS STM", 1.611, 1.613, 18.3, 3.5};
+        profiled.edits.values[Adjustments::LensDistortion] = 12;
+        QVERIFY(loadCatalog(catalog).error.isEmpty());
+        QVERIFY(saveCatalog(catalog, {plain, profiled}, "plain").isEmpty());
+        QVERIFY(!sqlValue(catalog, "SELECT recipe FROM photos WHERE id = 'plain'").toString().contains("lensProfile"));
+        const auto stored = QJsonDocument::fromJson(
+            sqlValue(catalog, "SELECT recipe FROM photos WHERE id = 'profiled'").toString().toUtf8()).object();
+        QCOMPARE(stored.value("lensProfile").toObject().value("model").toString(), QString("Canon EF-S 18-55mm f/3.5-5.6 IS STM"));
+        {
+            const auto loaded = loadCatalog(catalog);
+            QVERIFY(loaded.error.isEmpty());
+            for (const auto &photo : loaded.photos) {
+                if (photo.id == "profiled") {
+                    QVERIFY(photo.edits == profiled.edits);
+                    QCOMPARE(photo.edits.lensProfile.focalLength, 18.3);
+                    QCOMPARE(photo.edits.lensProfile.cameraCropFactor, 1.613);
+                } else {
+                    QVERIFY(photo.edits.lensProfile.isEmpty());
+                }
+            }
+        }
+        const QString good = R"("maker":"Canon","model":"M","cropFactor":1,"cameraCropFactor":1,"focalLength":24)";
+        for (const QString &bad : {QString("\"x\""), QString("{%1}").arg(good),
+                                   QString("{%1,\"aperture\":4,\"x\":1}").arg(good),
+                                   QString("{%1,\"aperture\":\"4\"}").arg(good),
+                                   QString("{%1,\"aperture\":-1}").arg(good),
+                                   QString(R"({"maker":"Canon","model":"","cropFactor":1,"cameraCropFactor":1,"focalLength":24,"aperture":4})"),
+                                   QString(R"({"maker":"Canon","model":"M","cropFactor":0,"cameraCropFactor":1,"focalLength":24,"aperture":4})"),
+                                   QString(R"({"maker":"Canon","model":"M","cropFactor":1,"cameraCropFactor":1,"focalLength":0,"aperture":4})"),
+                                   QString(R"({"maker":3,"model":"M","cropFactor":1,"cameraCropFactor":1,"focalLength":24,"aperture":4})")}) {
+            QVERIFY(runSql(catalog, {QString("UPDATE photos SET recipe = '{\"rotation\":0,\"lensProfile\":%1}' "
+                                             "WHERE id = 'profiled'").arg(bad)}).isEmpty());
+            QVERIFY2(loadCatalog(catalog).error == QString("The catalog contains an invalid photo record."),
+                     qPrintable(bad));
+        }
+        // No aperture recorded is 0, and valid.
+        QVERIFY(runSql(catalog, {QString("UPDATE photos SET recipe = '{\"lensProfile\":{%1,\"aperture\":0}}' "
+                                         "WHERE id = 'profiled'").arg(good)}).isEmpty());
+        const auto loaded = loadCatalog(catalog);
+        QVERIFY(loaded.error.isEmpty());
+        for (const auto &photo : loaded.photos)
+            if (photo.id == "profiled")
+                QCOMPARE(photo.edits.lensProfile.model, QString("M"));
     }
 
     // Issue #144: a camera profile is stored by its id and name only when one is chosen, read back

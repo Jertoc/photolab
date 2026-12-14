@@ -43,7 +43,7 @@ PhotoWarp warpOf(const Adjustments &edits) {
 }
 
 bool dngKeepsGeometry(const Adjustments &edits) {
-    return warpOf(edits).isIdentity() && !lens::movesPixels(edits);
+    return warpOf(edits).isIdentity() && !lens::movesPixels(edits) && edits.lensProfile.isEmpty();
 }
 
 namespace {

@@ -9,11 +9,11 @@
 
 // Fields of a recipe that copy and paste and presets choose between (issue #15). A field is a
 // recipe key: each adjustment table key, then "curves", "sampledColors", "rotation", the geometry
-// keys, "crop", and "cropAspect", which the Crop group copies with the crop, and "cameraProfile"
-// (issue #144).
+// keys, "crop", and "cropAspect", which the Crop group copies with the crop, "cameraProfile" and
+// "look" (issue #144), and "lensProfile" (issue #18), which the Lens corrections group copies.
 namespace editfields {
 
-// Every field, in table order and then the four above.
+// Every field, in table order and then the others above.
 QStringList all();
 
 // The groups the paste dialog offers, in order. Each field is in exactly one group.
