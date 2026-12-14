@@ -205,8 +205,15 @@ QString encodeRecipe(const Adjustments &edits, bool pngExifOrientation) {
         recipe.insert("perspectiveVertical", edits.perspectiveVertical);
     if (edits.perspectiveHorizontal)
         recipe.insert("perspectiveHorizontal", edits.perspectiveHorizontal);
-    for (const auto &row : adjustmentTable)
-        recipe.insert(QLatin1String(row.key), edits.values[row.control]);
+    for (const auto &row : adjustmentTable) {
+        // Glow's style, spread, and warmth (issue #21) only when set, like the geometry above: a
+        // recipe or edit preset without them is one a build from before them reads (it refuses a
+        // preset holding a key it doesn't know), and they read as 0 when missing.
+        const bool glowShape = row.control == Adjustments::GlowStyle || row.control == Adjustments::GlowSpread ||
+                               row.control == Adjustments::GlowWarmth;
+        if (!glowShape || edits.values[row.control])
+            recipe.insert(QLatin1String(row.key), edits.values[row.control]);
+    }
     // Point curves (issue #13): only the channels that aren't the identity, and no key without any,
     // so an edit without curves stores exactly what it did before.
     QJsonObject curves;
