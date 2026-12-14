@@ -249,6 +249,14 @@ QString encodeRecipe(const Adjustments &edits, bool pngExifOrientation) {
                                           {"name", edits.look.name.left(maximumLookName)},
                                           {"amount", std::clamp(edits.look.amount, Adjustments::LookChoice::MinAmount,
                                                                 Adjustments::LookChoice::MaxAmount)}});
+    // A lens profile (issue #18, slice 3), only when applied, and only as decodeRecipe accepts it.
+    if (edits.lensProfile.valid())
+        recipe.insert("lensProfile", QJsonObject{{"maker", edits.lensProfile.maker},
+                                                 {"model", edits.lensProfile.model},
+                                                 {"cropFactor", edits.lensProfile.cropFactor},
+                                                 {"cameraCropFactor", edits.lensProfile.cameraCropFactor},
+                                                 {"focalLength", edits.lensProfile.focalLength},
+                                                 {"aperture", edits.lensProfile.aperture}});
     return QString::fromUtf8(QJsonDocument(recipe).toJson(QJsonDocument::Compact));
 }
 
@@ -306,6 +314,30 @@ bool decodeRecipe(const QString &stored, const QSize &size, Adjustments &edits, 
             value > Adjustments::LookChoice::MaxAmount)
             return false;
         edits.look = {id.toString(), name.toString(), value};
+    }
+    // A lens profile: the database entry's name and what it is evaluated at. The database may no
+    // longer hold it.
+    const auto lensProfile = recipe.value("lensProfile");
+    edits.lensProfile = {};
+    if (!lensProfile.isUndefined()) {
+        const auto object = lensProfile.toObject();
+        static const QStringList strings{"maker", "model"};
+        static const QStringList numbers{"cropFactor", "cameraCropFactor", "focalLength", "aperture"};
+        if (!lensProfile.isObject() || object.size() != strings.size() + numbers.size())
+            return false;
+        for (const auto &key : strings)
+            if (!object.value(key).isString())
+                return false;
+        for (const auto &key : numbers)
+            if (!object.value(key).isDouble())
+                return false;
+        Adjustments::LensProfileChoice choice{object.value("maker").toString(), object.value("model").toString(),
+                                              object.value("cropFactor").toDouble(),
+                                              object.value("cameraCropFactor").toDouble(),
+                                              object.value("focalLength").toDouble(), object.value("aperture").toDouble()};
+        if (!choice.valid())
+            return false;
+        edits.lensProfile = choice;
     }
 
     for (const auto &row : adjustmentTable) {

@@ -97,11 +97,40 @@ struct Adjustments {
     bool hasGeometry() const {
         return straighten || flipHorizontal || flipVertical || perspectiveVertical || perspectiveHorizontal;
     }
-    // No lens corrections (issue #18): for work on a photo already shown with them. Defringe isn't one:
-    // it runs with the effects, which the shown photo never has.
+    // The Lensfun lens profile (issue #18, slice 3), corrected before the manual lens controls: the
+    // database entry's maker, model, and calibration crop factor, which name it, then what the
+    // correction is evaluated at, taken from the photo's EXIF when the profile was applied: the
+    // camera's crop factor, the focal length in mm, and the f-number (0 when the photo doesn't record
+    // it, which leaves out the vignetting). Rendering needs nothing else. An empty model is no profile.
+    struct LensProfileChoice {
+        QString maker;
+        QString model;
+        double cropFactor = 0;
+        double cameraCropFactor = 0;
+        double focalLength = 0;
+        double aperture = 0;
+        static constexpr int MaxName = 200;
+        bool isEmpty() const { return model.isEmpty(); }
+        // Every field is checked as decodeRecipe checks it, so a recipe holding it always reads back.
+        bool valid() const {
+            const auto within = [](double v, double low, double high) { return v >= low && v <= high; };
+            return !model.isEmpty() && model.size() <= MaxName && maker.size() <= MaxName &&
+                   within(cropFactor, 0.01, 100) && within(cameraCropFactor, 0.01, 100) &&
+                   within(focalLength, 0.01, 10000) && (aperture == 0 || within(aperture, 0.1, 1000));
+        }
+        bool operator==(const LensProfileChoice &other) const {
+            return maker == other.maker && model == other.model && cropFactor == other.cropFactor &&
+                   cameraCropFactor == other.cameraCropFactor && focalLength == other.focalLength &&
+                   aperture == other.aperture;
+        }
+    };
+    LensProfileChoice lensProfile;
+    // No lens corrections (issue #18), the profile's or the sliders': for work on a photo already
+    // shown with them. Defringe isn't one: it runs with the effects, which the shown photo never has.
     void clearLens() {
         for (const Control c : {LensDistortion, LensVignetting, LensVignettingMidpoint, FringeRedCyan, FringeBlueYellow})
             values[c] = 0;
+        lensProfile = {};
     }
     // No straighten, flip, or perspective: for work on a photo already shown with them.
     void clearGeometry() {
@@ -178,7 +207,7 @@ struct Adjustments {
                flipVertical == other.flipVertical && perspectiveVertical == other.perspectiveVertical &&
                perspectiveHorizontal == other.perspectiveHorizontal &&
                crop == other.crop && (cropAspect.isEmpty() ? other.cropAspect.isEmpty() : cropAspect == other.cropAspect) &&
-               cameraProfile == other.cameraProfile && look == other.look;
+               cameraProfile == other.cameraProfile && look == other.look && lensProfile == other.lensProfile;
     }
 };
 
