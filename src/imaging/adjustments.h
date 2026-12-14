@@ -22,7 +22,9 @@ struct Adjustments {
         HighlightHue, HighlightSaturation, HighlightLuminance, GradingBlending, GradingBalance,
         Texture, Clarity, Dehaze, Vignette, Grain, Glow,
         // Detail (issue #19), in full-resolution pixels, before the effects: see detail.cpp.
-        SharpenAmount, SharpenRadius, SharpenMasking, NoiseReduction, ColorNoiseReduction, Count
+        SharpenAmount, SharpenRadius, SharpenMasking, NoiseReduction, ColorNoiseReduction,
+        // Lens corrections (issue #18), on the whole unturned photo before the tone: see lens.h.
+        LensDistortion, LensVignetting, LensVignettingMidpoint, FringeRedCyan, FringeBlueYellow, Count
     };
     // Sharpening's radius in full-resolution pixels. It is stored in tenths of a pixel from 1.0 px, so
     // 0, the neutral value every control has, is the usual 1.0 px.
@@ -92,6 +94,11 @@ struct Adjustments {
     int perspectiveHorizontal = 0;
     bool hasGeometry() const {
         return straighten || flipHorizontal || flipVertical || perspectiveVertical || perspectiveHorizontal;
+    }
+    // No lens corrections (issue #18): for work on a photo already shown with them.
+    void clearLens() {
+        for (const Control c : {LensDistortion, LensVignetting, LensVignettingMidpoint, FringeRedCyan, FringeBlueYellow})
+            values[c] = 0;
     }
     // No straighten, flip, or perspective: for work on a photo already shown with them.
     void clearGeometry() {
@@ -174,7 +181,11 @@ struct Adjustments {
 
 // Develop and Color controls rebuild the base image; effects and detail run on the developed, cropped
 // image. Color holds the color mixer (issue #14), on its own tab; Detail (issue #19) is on its own too.
-enum class AdjustmentGroup { Develop, Color, Effects, Detail };
+// Lens (issue #18) is last in the table but rebuilds the base like Develop, under whose tab it shows.
+enum class AdjustmentGroup { Develop, Color, Effects, Detail, Lens };
+constexpr bool rebuildsBase(AdjustmentGroup group) {
+    return group < AdjustmentGroup::Effects || group == AdjustmentGroup::Lens;
+}
 
 struct AdjustmentDescriptor {
     Adjustments::Control control;
@@ -309,6 +320,16 @@ inline constexpr std::array<AdjustmentDescriptor, Adjustments::Count> adjustment
      AdjustmentGroup::Detail},
     {Adjustments::ColorNoiseReduction, "colorNoiseReduction", "--color-noise-reduction",
      QT_TR_NOOP("Color noise reduction"), 0, 100, 1, "N", AdjustmentGroup::Detail},
+    {Adjustments::LensDistortion, "lensDistortion", "--lens-distortion", QT_TR_NOOP("Distortion"), -100, 100, 1, "N",
+     AdjustmentGroup::Lens},
+    {Adjustments::LensVignetting, "lensVignetting", "--lens-vignetting", QT_TR_NOOP("Lens vignetting"), -100, 100, 1,
+     "N", AdjustmentGroup::Lens},
+    {Adjustments::LensVignettingMidpoint, "lensVignettingMidpoint", "--lens-vignetting-midpoint",
+     QT_TR_NOOP("Vignetting midpoint"), 0, 100, 1, "N", AdjustmentGroup::Lens},
+    {Adjustments::FringeRedCyan, "fringeRedCyan", "--fringe-red-cyan", QT_TR_NOOP("Red/cyan fringe"), -100, 100, 1,
+     "N", AdjustmentGroup::Lens},
+    {Adjustments::FringeBlueYellow, "fringeBlueYellow", "--fringe-blue-yellow", QT_TR_NOOP("Blue/yellow fringe"), -100,
+     100, 1, "N", AdjustmentGroup::Lens},
 }};
 
 // The first control of a group: each of the editor's tabs is one run of the table.
@@ -321,6 +342,7 @@ constexpr int firstControl(AdjustmentGroup group) {
 constexpr int firstColorControl() { return firstControl(AdjustmentGroup::Color); }
 constexpr int firstEffectControl() { return firstControl(AdjustmentGroup::Effects); }
 constexpr int firstDetailControl() { return firstControl(AdjustmentGroup::Detail); }
+constexpr int firstLensControl() { return firstControl(AdjustmentGroup::Lens); }
 
 namespace adjustment_detail {
 constexpr bool tableMatchesEnum() {
@@ -329,7 +351,7 @@ constexpr bool tableMatchesEnum() {
         if (row.control != Adjustments::Control(i) || row.minimum > 0 || row.maximum <= 0 ||
             row.minimum >= row.maximum || row.cliScale <= 0)
             return false;
-        // Develop controls come first, then Color, the effects, and Detail, so each tab is one run.
+        // Develop controls come first, then Color, the effects, Detail, and Lens, so each group is one run.
         if (i > 0 && row.group < adjustmentTable[i - 1].group)
             return false;
     }

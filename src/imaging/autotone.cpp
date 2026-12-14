@@ -121,11 +121,12 @@ std::optional<Adjustments> autoTone(const QImage &shown, const Adjustments &edit
     // and saturated edges, so the clipping and percentiles measured would understate the full size.
     const QImage small = longEdge > 256 ? shown.scaled(QSize(256, 256), Qt::KeepAspectRatio, Qt::FastTransformation)
                                         : shown;
-    // The analysis develops the shown photo as is: no rotation or crop again, no curves, and each
+    // The analysis develops the shown photo as is: no lens correction, rotation, or crop again, no curves, and each
     // tone control it sets from 0 (a fixed one as given).
     Adjustments trial = edits;
     trial.rotation = 0;
     trial.clearGeometry();
+    trial.clearLens();
     trial.crop = {};
     trial.curves = {};
     for (const auto control : autoToneControls)

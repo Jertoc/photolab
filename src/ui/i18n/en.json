@@ -560,7 +560,7 @@
   "Draw along a line that should be level or upright.": "Draw along a line that should be level or upright.",
   "Flip horizontal": "Flip horizontal",
   "Flip vertical": "Flip vertical",
-  "A DNG can't keep straighten or perspective. Set them to 0 or choose JPEG, PNG, TIFF, AVIF, or JPEG XL.": "A DNG can't keep straighten or perspective. Set them to 0 or choose JPEG, PNG, TIFF, AVIF, or JPEG XL.",
+  "A DNG can't keep straighten, perspective, distortion, or fringe corrections. Set them to 0 or choose JPEG, PNG, TIFF, AVIF, or JPEG XL.": "A DNG can't keep straighten, perspective, distortion, or fringe corrections. Set them to 0 or choose JPEG, PNG, TIFF, AVIF, or JPEG XL.",
   "Vertical": "Vertical",
   "Horizontal": "Horizontal",
   "Vertical perspective": "Vertical perspective",
@@ -627,5 +627,11 @@
   "<0.1%": "<0.1%",
   "%1%": "%1%",
   "Shadows %1": "Shadows %1",
-  "Highlights %1": "Highlights %1"
+  "Highlights %1": "Highlights %1",
+  "Distortion": "Distortion",
+  "Lens vignetting": "Lens vignetting",
+  "Vignetting midpoint": "Vignetting midpoint",
+  "Red/cyan fringe": "Red/cyan fringe",
+  "Blue/yellow fringe": "Blue/yellow fringe",
+  "Lens corrections": "Lens corrections"
 }
