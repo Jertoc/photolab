@@ -249,7 +249,7 @@ struct Adjustments {
     // perspective, and crop, as fractions of its width and height, so a mask turns, flips, and crops
     // with the pixels and fits a photo of any size. See masks.h.
     struct Mask {
-        enum Kind { Linear, Radial };
+        enum Kind { Linear, Radial, Brush };
         // The local controls, each -100 to 100, added to the photo's own control (see masks.h).
         enum Local { LocalExposure, LocalContrast, LocalHighlights, LocalShadows, LocalTemperature, LocalTint,
                      LocalSaturation, LocalCount };
@@ -266,6 +266,41 @@ struct Adjustments {
         static constexpr double MinRadius = 0.001;
         static constexpr double MaxRadius = 4;
         static constexpr int MaxFeather = 100;
+        // Brush (slice 2): a stroke's radius in half diagonals, its flow, and the most points a
+        // photo's strokes hold together, across all its masks, since every history step and snapshot
+        // stores them all.
+        static constexpr double MinBrushSize = 0.001;
+        static constexpr double MaxBrushSize = 1;
+        static constexpr int MinFlow = 1;
+        static constexpr int MaxFlow = 100;
+        static constexpr int MaxBrushPoints = 20000;
+        // A brush stroke: a path through points (as fractions of the photo, as the gradients'), the
+        // brush's radius in half diagonals, its feather (0 a hard edge, 100 fading from the path), its
+        // flow, and whether it paints or erases. Painting raises the weight toward 1 by the flow where
+        // the brush covers; erasing lowers it toward 0.
+        struct Stroke {
+            std::vector<QPointF> points;
+            double size = 0.05;
+            int feather = 50;
+            int flow = 100;
+            bool erase = false;
+            bool valid() const {
+                if (points.empty() || points.size() > std::size_t(MaxBrushPoints) || !(size >= MinBrushSize) ||
+                    !(size <= MaxBrushSize) || feather < 0 || feather > MaxFeather || flow < MinFlow ||
+                    flow > MaxFlow)
+                    return false;
+                for (const QPointF p : points)
+                    if (!(p.x() >= MinCoordinate && p.x() <= MaxCoordinate && p.y() >= MinCoordinate &&
+                          p.y() <= MaxCoordinate))
+                        return false;
+                return true;
+            }
+            bool operator==(const Stroke &other) const {
+                return points == other.points && size == other.size && feather == other.feather &&
+                       flow == other.flow && erase == other.erase;
+            }
+            bool operator!=(const Stroke &other) const { return !(*this == other); }
+        };
         QString id;    // Unique within the photo's masks: letters, digits, '-' and '_'.
         QString name;  // Shown in the list: trimmed, 1 to MaxName characters, no control characters.
         bool invert = false;
@@ -281,6 +316,14 @@ struct Adjustments {
         double radiusY = 0.3;
         double angle = 0;
         int feather = 50;
+        // Brush: its strokes in the order painted; none paints nothing.
+        std::vector<Stroke> strokes;
+        int brushPoints() const {
+            int count = 0;
+            for (const auto &stroke : strokes)
+                count += int(stroke.points.size());
+            return count;
+        }
         std::array<int, LocalCount> local{};
         bool hasLocal() const {
             for (const int v : local)
@@ -316,6 +359,12 @@ struct Adjustments {
                 return false;
             if (kind == Linear)
                 return point(start) && point(end) && std::hypot(end.x() - start.x(), end.y() - start.y()) >= 1e-4;
+            if (kind == Brush) {
+                for (const auto &stroke : strokes)
+                    if (!stroke.valid())
+                        return false;
+                return brushPoints() <= MaxBrushPoints;
+            }
             return kind == Radial && point(center) && within(radiusX, MinRadius, MaxRadius) &&
                    within(radiusY, MinRadius, MaxRadius) && within(angle, -180, 180) && feather >= 0 &&
                    feather <= MaxFeather;
@@ -325,6 +374,8 @@ struct Adjustments {
             if (id != other.id || name != other.name || invert != other.invert || kind != other.kind ||
                 local != other.local)
                 return false;
+            if (kind == Brush)
+                return strokes == other.strokes;
             return kind == Linear ? start == other.start && end == other.end
                                   : center == other.center && radiusX == other.radiusX && radiusY == other.radiusY &&
                                         angle == other.angle && feather == other.feather;
@@ -333,6 +384,13 @@ struct Adjustments {
     };
     static constexpr int MaxMasks = 16;
     std::vector<Mask> masks;
+    // The brush points of every mask together, at most Mask::MaxBrushPoints.
+    int brushPoints() const {
+        int count = 0;
+        for (const auto &mask : masks)
+            count += mask.brushPoints();
+        return count;
+    }
     // Masks from a newer Photo Lab (a newer version or an unknown component): the recipe's "masks"
     // value as compact JSON, kept and written back as it was, never rendered or edited; masks is
     // then empty. Empty when the recipe has none or this build reads them.

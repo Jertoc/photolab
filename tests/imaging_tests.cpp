@@ -6182,7 +6182,7 @@ private slots:
         QVERIFY(qint64(size.width()) * size.height() > masks::maxCachedPixels);
         const QImage photo = maskFixture(size);
         for (const bool deep : {false, true})
-            for (int variant = 0; variant < 5; ++variant) {
+            for (int variant = 0; variant < 7; ++variant) {
                 Adjustments plain;
                 plain.values[Adjustments::Contrast] = 10;
                 Adjustments::Mask m;
@@ -6196,6 +6196,12 @@ private slots:
                     m = linearMask({0.2, 0.1}, {0.5, 0.7}, 40);
                 if (variant == 4)
                     m = linearMask({0.2, 0.1}, {0.5, 0.7}, 40), m.invert = true;
+                // Brushes (slice 2): the reach holds every paint stroke, an erase stroke past it too.
+                if (variant >= 5)
+                    m = brushMask({brushStroke({{0.1, 0.8}, {0.3, 0.6}, {0.35, 0.65}}, 0.05, 60, 80),
+                                   brushStroke({{0.7, 0.2}}, 0.02, 0, 100), brushStroke({{0.3, 0.6}, {0.9, 0.9}}, 0.04, 30, 60, true)},
+                                  40),
+                    m.invert = variant == 6;
                 m.local[Adjustments::Mask::LocalSaturation] = 30;
                 Adjustments masked = plain;
                 masked.masks = {m};
@@ -6207,6 +6213,184 @@ private slots:
                 const int diff = maxDifference(got, expected, [](int, int) { return true; });
                 QVERIFY2(diff == 0, qPrintable(QString("deep %1 variant %2 diff %3").arg(deep).arg(variant).arg(diff)));
             }
+    }
+
+    static Adjustments::Mask::Stroke brushStroke(std::vector<QPointF> points, double size, int feather = 50,
+                                                 int flow = 100, bool erase = false) {
+        Adjustments::Mask::Stroke stroke;
+        stroke.points = std::move(points);
+        stroke.size = size;
+        stroke.feather = feather;
+        stroke.flow = flow;
+        stroke.erase = erase;
+        return stroke;
+    }
+
+    static Adjustments::Mask brushMask(std::vector<Adjustments::Mask::Stroke> strokes, int exposure) {
+        Adjustments::Mask mask;
+        mask.id = "1";
+        mask.name = "Brush 1";
+        mask.kind = Adjustments::Mask::Brush;
+        mask.strokes = std::move(strokes);
+        mask.local[Adjustments::Mask::LocalExposure] = exposure;
+        return mask;
+    }
+
+    void brushLeavesOutsidePixelsAlone() {
+        // Slice 2: a brush stroke changes the pixels it covers, and every pixel it doesn't cover is
+        // exactly the photo without it, in a preview and in a large export (which develops only the
+        // strokes' reach).
+        for (const QSize size : {QSize(600, 400), QSize(2600, 1700)}) {
+            const QImage photo = maskFixture(size);
+            Adjustments plain;
+            plain.values[Adjustments::Contrast] = 20;
+            Adjustments masked = plain;
+            masked.masks = {brushMask({brushStroke({{0.2, 0.3}, {0.3, 0.35}, {0.45, 0.3}}, 0.04, 40)}, 60)};
+            masked.masks[0].local[Adjustments::Mask::LocalSaturation] = 40;
+            const QImage without = developPhoto(photo, plain), with = developPhoto(photo, masked);
+            const QRect reach = masks::reach(masked.masks[0], size);
+            QVERIFY(!reach.isEmpty() && reach.width() < size.width() / 2);
+            const auto &mask = masked.masks[0];
+            QCOMPARE(maxDifference(without, with, [&](int x, int y) {
+                         return !reach.contains(x, y) || masks::weightAt(mask, size, QPointF(x + 0.5, y + 0.5)) <= 0;
+                     }),
+                     0);
+            // On the path, at full weight, it is brighter.
+            const QPoint on(int(0.3 * size.width()), int(0.35 * size.height()));
+            QCOMPARE(masks::weightAt(mask, size, QPointF(on) + QPointF(0.5, 0.5)), 1.0);
+            QVERIFY(qGreen(with.pixel(on)) > qGreen(without.pixel(on)) + 20);
+            // Every pixel the brush weighs is within its reach.
+            for (int y = 0; y < size.height(); y += size.height() > 1000 ? 7 : 1)
+                for (int x = 0; x < size.width(); x += size.width() > 1000 ? 7 : 1)
+                    if (!reach.contains(x, y))
+                        QVERIFY2(masks::weightAt(mask, size, QPointF(x + 0.5, y + 0.5)) <= 0,
+                                 qPrintable(QString("%1,%2").arg(x).arg(y)));
+        }
+    }
+
+    void brushFlowBuildsUpAndEraseSubtracts() {
+        const QSize size(400, 300);
+        const QPointF at(200.5, 150.5);
+        const auto weight = [&](std::vector<Adjustments::Mask::Stroke> strokes, bool invert = false) {
+            auto mask = brushMask(std::move(strokes), 50);
+            mask.invert = invert;
+            return masks::weightAt(mask, size, at);
+        };
+        const auto dot = [](int flow, bool erase = false) {
+            return brushStroke({{0.5, 0.5}}, 0.1, 0, flow, erase);
+        };
+        QCOMPARE(weight({dot(100)}), 1.0);
+        QVERIFY(std::abs(weight({dot(50)}) - 0.5) < 1e-6);
+        // Strokes build up on each other...
+        QVERIFY(std::abs(weight({dot(50), dot(50)}) - 0.75) < 1e-6);
+        QVERIFY(std::abs(weight({dot(50), dot(50), dot(50)}) - 0.875) < 1e-6);
+        // ...but a stroke going over itself doesn't.
+        QVERIFY(std::abs(weight({brushStroke({{0.4, 0.5}, {0.6, 0.5}, {0.4, 0.5}, {0.6, 0.5}}, 0.1, 0, 50)}) - 0.5) < 1e-6);
+        // Erase takes it away by its flow, and erasing nothing leaves nothing.
+        QCOMPARE(weight({dot(100), dot(100, true)}), 0.0);
+        QVERIFY(std::abs(weight({dot(100), dot(50, true)}) - 0.5) < 1e-6);
+        QVERIFY(std::abs(weight({dot(50), dot(50, true)}) - 0.25) < 1e-6);
+        QCOMPARE(weight({dot(100, true)}), 0.0);
+        QCOMPARE(weight({dot(100, true), dot(50)}), 0.5);
+        // Inverted, the weight is the rest.
+        QVERIFY(std::abs(weight({dot(50), dot(50)}, true) - 0.25) < 1e-6);
+        // The feather fades from the path to the radius smoothly; feather 0 is a hard edge.
+        const double radius = 0.1 * 0.5 * std::hypot(400.0, 300.0);  // 25 px
+        const auto across = [&](int feather, double dx) {
+            return masks::weightAt(brushMask({brushStroke({{0.5, 0.5}}, 0.1, feather)}, 50), size,
+                                   QPointF(200 + dx, 150));
+        };
+        QCOMPARE(across(0, radius - 1), 1.0);
+        QCOMPARE(across(0, radius + 1), 0.0);
+        double previous = 1.0;
+        for (int dx = 0; dx <= 26; ++dx) {
+            const double w = across(100, dx);
+            QVERIFY2(w <= previous + 1e-9, qPrintable(QString("%1: %2 after %3").arg(dx).arg(w).arg(previous)));
+            previous = w;
+        }
+        QCOMPARE(across(100, 26), 0.0);
+        QVERIFY(across(100, 12) > 0.4 && across(100, 12) < 0.6);
+        // The develop path weighs as weightAt says: the overlay's alpha follows it.
+        const auto mask = brushMask({brushStroke({{0.3, 0.3}, {0.7, 0.6}}, 0.08, 60, 70), dot(40, true)}, 50);
+        const QImage overlay = masks::overlay(mask, size);
+        for (int y = 0; y < size.height(); y += 3)
+            for (int x = 0; x < size.width(); x += 3)
+                QCOMPARE(qAlpha(overlay.pixel(x, y)),
+                         int(std::lround(masks::weightAt(mask, size, QPointF(x + 0.5, y + 0.5)) * 127.5)));
+    }
+
+    void brushMapsCachedAsTheyArePainted() {
+        // The preview keeps each brush mask's painted weight, and paints only the newest stroke when
+        // one is added or grows: the result is exactly what painting them all again gives.
+        const QImage photo = maskFixture(QSize(400, 300));
+        Adjustments edits;
+        auto mask = brushMask({brushStroke({{0.2, 0.2}, {0.5, 0.4}}, 0.06, 50, 60)}, 50);
+        edits.masks = {mask};
+        const masks::CacheLayers caching;
+        const auto restore = qScopeGuard([] { masks::clearCache(); });
+        masks::clearCache();
+        developBasePhoto(photo, edits);
+        QCOMPARE(masks::cachedBrushMapCount(), 1);
+        // A second stroke, growing as it is painted.
+        std::vector<QPointF> path{{0.6, 0.6}};
+        for (int i = 0; i < 6; ++i) {
+            path.push_back({0.6 - 0.05 * i, 0.6 - 0.04 * i});
+            edits.masks[0].strokes = {mask.strokes[0], brushStroke(path, 0.05, 30, 80, i % 2)};
+            const QImage cached = developBasePhoto(photo, edits);
+            masks::clearCache();
+            const QImage fresh = developBasePhoto(photo, edits);
+            QCOMPARE(maxDifference(cached, fresh, [](int, int) { return true; }), 0);
+        }
+        // Another mask's settings, or its local adjustments, don't paint it again.
+        const int maps = masks::cachedBrushMapCount();
+        edits.masks[0].local[Adjustments::Mask::LocalSaturation] = 30;
+        edits.masks[0].invert = true;
+        developBasePhoto(photo, edits);
+        QCOMPARE(masks::cachedBrushMapCount(), maps);
+    }
+
+    void brushExportsWithoutTheCacheAgree() {
+        // Outside the preview nothing is cached, and the strokes' reach gives what the whole image does.
+        const QImage photo = maskFixture(QSize(400, 300));
+        Adjustments edits;
+        edits.masks = {brushMask({brushStroke({{0.2, 0.2}, {0.5, 0.4}}, 0.06, 50, 60),
+                                  brushStroke({{0.4, 0.3}}, 0.05, 20, 100, true)}, 50)};
+        masks::clearCache();
+        const QImage uncached = developBasePhoto(photo, edits);
+        QCOMPARE(masks::cachedBrushMapCount(), 0);
+        QImage cached;
+        {
+            const masks::CacheLayers caching;
+            cached = developBasePhoto(photo, edits);
+        }
+        QVERIFY(masks::cachedBrushMapCount() > 0);
+        masks::clearCache();
+        QCOMPARE(maxDifference(cached, uncached, [](int, int) { return true; }), 0);
+    }
+
+    void brushStrokeValidation() {
+        const auto good = brushStroke({{0.5, 0.5}}, 0.05);
+        QVERIFY(good.valid());
+        for (const auto &broken : std::vector<std::function<void(Adjustments::Mask::Stroke &)>>{
+                 [](auto &s) { s.points.clear(); }, [](auto &s) { s.points = {{2.5, 0.5}}; },
+                 [](auto &s) { s.points = {{0.5, -1.5}}; }, [](auto &s) { s.points = {{std::nan(""), 0.5}}; },
+                 [](auto &s) { s.size = 0; }, [](auto &s) { s.size = 1.5; }, [](auto &s) { s.size = std::nan(""); },
+                 [](auto &s) { s.feather = -1; }, [](auto &s) { s.feather = 101; }, [](auto &s) { s.flow = 0; },
+                 [](auto &s) { s.flow = 101; }}) {
+            auto stroke = good;
+            broken(stroke);
+            QVERIFY(!stroke.valid());
+            QVERIFY(!brushMask({stroke}, 10).valid());
+        }
+        // A brush with no strokes yet is a mask, and the points cap holds across a mask's strokes.
+        QVERIFY(brushMask({}, 10).valid());
+        auto many = brushStroke(std::vector<QPointF>(Adjustments::Mask::MaxBrushPoints / 2, QPointF(0.5, 0.5)), 0.05);
+        QVERIFY(brushMask({many, many}, 10).valid());
+        many.points.push_back({0.5, 0.5});
+        QVERIFY(!brushMask({many, many}, 10).valid());
+        // Equality looks at the strokes.
+        QVERIFY(!(brushMask({good}, 10) == brushMask({}, 10)));
+        QVERIFY(brushMask({good}, 10) == brushMask({good}, 10));
     }
 
     void maskRenderTimes() {
@@ -6249,6 +6433,51 @@ private slots:
             report << QString("export 6000x4000, %1 masks: %2 ms").arg(count).arg(ms, 0, 'f', 0);
             QVERIFY(ms < 60000);
         }
+        // Brushes (slice 2): strokes spaced as painting keeps them (half the radius), back and forth
+        // over the photo, 2,000 points and the cap of 20,000, at a small and a large brush.
+        const auto scribble = [](int points, double size, QSize photoSize) {
+            const double half = 0.5 * std::hypot(double(photoSize.width()), double(photoSize.height()));
+            const double step = size * half / 2;
+            Adjustments edits;
+            edits.values[Adjustments::Contrast] = 15;
+            Adjustments::Mask mask = brushMask({}, 40);
+            Adjustments::Mask::Stroke stroke = brushStroke({}, size, 50, 70);
+            double x = 0.05 * photoSize.width(), y = 0.1 * photoSize.height(), direction = 1;
+            for (int i = 0; i < points; ++i) {
+                stroke.points.push_back({x / photoSize.width(), y / photoSize.height()});
+                x += direction * step;
+                if (x > 0.95 * photoSize.width() || x < 0.05 * photoSize.width()) {
+                    direction = -direction;
+                    y += 3 * step;
+                    if (y > 0.9 * photoSize.height())
+                        y = 0.1 * photoSize.height();
+                }
+                // A stroke every 500 points.
+                if (stroke.points.size() == 500) {
+                    mask.strokes.push_back(stroke);
+                    stroke.points.clear();
+                }
+            }
+            if (!stroke.points.empty())
+                mask.strokes.push_back(stroke);
+            edits.masks = {mask};
+            return edits;
+        };
+        for (const int points : {2000, Adjustments::Mask::MaxBrushPoints})
+            for (const double size : {0.02, 0.1}) {
+                masks::clearCache();
+                auto edits = scribble(points, size, preview.size());
+                const double first = timed(preview, edits, 1);
+                // Painting: the last stroke grows by a point.
+                auto &last = edits.masks[0].strokes.back().points;
+                last.back() += QPointF(0.001, 0.001);
+                const double grown = timed(preview, edits, 1);
+                const double ms = timed(large, scribble(points, size, large.size()), 1);
+                report << QString("brush %1 points, size %2: preview %3 ms first, %4 ms as a stroke grows; export 6000x4000 %5 ms")
+                              .arg(points).arg(size).arg(first, 0, 'f', 1).arg(grown, 0, 'f', 1).arg(ms, 0, 'f', 0);
+                QVERIFY(ms < 120000);
+            }
+        masks::clearCache();
         qInfo().noquote() << report.join("\n");
     }
 
