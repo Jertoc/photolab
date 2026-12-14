@@ -35,6 +35,7 @@
 #include "editor/importcopy.h"
 #include "editor/offlinepreview.h"
 #include "imaging/develop.h"
+#include "imaging/lensprofile.h"
 #include "imaging/photo_io.h"
 #include "metadata/metadata.h"
 #include "platform/theme.h"
@@ -212,6 +213,95 @@ private slots:
         QCOMPARE(run({"--sharpen-amount", "151"}), 1);
         QCOMPARE(run({"--noise-reduction", "-1"}), 1);
         QCOMPARE(run({"--color-noise-reduction", "101"}), 1);
+    }
+
+    // Issue #18 slice 3: --lens-profile auto develops through the profile matching INPUT's EXIF, as
+    // the editor's Apply profile does, and reports it; an unknown lens gets the manual corrections
+    // only, with a note; a DNG refuses a profile.
+    void cliExportAppliesTheLensProfile() {
+        const QString executable = QDir(QCoreApplication::applicationDirPath()).filePath("photolab");
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QImage scene(300, 200, QImage::Format_RGB32);
+        for (int y = 0; y < scene.height(); ++y)
+            for (int x = 0; x < scene.width(); ++x)
+                scene.setPixel(x, y, (x / 12 + y / 12) % 2 ? qRgb(200, 180, 160) : qRgb(40, 60, 80));
+        const QList<photolab_test::MetadataValue> camera{{"Exif.Image.Make", "Canon"},
+                                                         {"Exif.Image.Model", "Canon EOS 5D Mark II"},
+                                                         {"Exif.Photo.FocalLength", "50/1"},
+                                                         {"Exif.Photo.FNumber", "28/10"}};
+        const QString known = dir.filePath("known.png"), unknown = dir.filePath("unknown.png"), out = dir.filePath("out.png");
+        QVERIFY(scene.save(known) && scene.save(unknown));
+        QCOMPARE(photolab_test::stampPhoto(known, camera + QList<photolab_test::MetadataValue>{{"Exif.Photo.LensModel", "EF50mm f/1.8 II"}}),
+                 QString());
+        QCOMPARE(photolab_test::stampPhoto(unknown, camera + QList<photolab_test::MetadataValue>{{"Exif.Photo.LensModel", "Some Unknown 50mm f/1.8"}}),
+                 QString());
+        const auto run = [&](const QString &from, const QString &to, const QStringList &extra) {
+            QProcess process;
+            process.start(executable, QStringList{"export", from, to, "--overwrite", "--json"} + extra);
+            process.waitForFinished(30000);
+            return std::pair{process.exitCode(),
+                             QJsonDocument::fromJson(process.readAllStandardOutput() + process.readAllStandardError()).object()};
+        };
+        const auto applied = run(known, out, {"--lens-profile", "auto", "--lens-distortion", "10"});
+        QCOMPARE(applied.first, 0);
+        const auto report = applied.second.value("lensProfile").toObject();
+        QCOMPARE(report.value("model").toString(), QString("Canon EF 50mm f/1.8 MkII"));
+        QCOMPARE(report.value("match").toString(), QString("exact"));
+        QCOMPARE(report.value("focalLength").toDouble(), 50.0);
+        QCOMPARE(report.value("aperture").toDouble(), 2.8);
+        QVERIFY(!applied.second.contains("lensProfileNote"));
+        Adjustments edits;
+        edits.values[Adjustments::LensDistortion] = 10;
+        edits.lensProfile = lensprofile::match("Canon", "Canon EOS 5D Mark II", "EF50mm f/1.8 II", 50.0, 2.8).choice;
+        QVERIFY(!edits.lensProfile.isEmpty());
+        const QImage expected = developPhoto(readPhoto(known), edits).convertToFormat(QImage::Format_RGB888);
+        QCOMPARE(QImage(out).convertToFormat(QImage::Format_RGB888), expected);
+        Adjustments manual;
+        manual.values[Adjustments::LensDistortion] = 10;
+        const QImage manualOnly = developPhoto(readPhoto(known), manual).convertToFormat(QImage::Format_RGB888);
+        QVERIFY(expected != manualOnly);
+        // none, given or not, applies no profile; given, the report says so.
+        const auto none = run(known, out, {"--lens-profile", "none", "--lens-distortion", "10"});
+        QCOMPARE(none.first, 0);
+        QVERIFY(none.second.contains("lensProfile") && none.second.value("lensProfile").isNull());
+        QCOMPARE(QImage(out).convertToFormat(QImage::Format_RGB888), manualOnly);
+        QVERIFY(!run(known, out, {"--lens-distortion", "10"}).second.contains("lensProfile"));
+        // An unknown lens: the manual corrections alone, and a note.
+        const auto unmatched = run(unknown, out, {"--lens-profile", "auto", "--lens-distortion", "10"});
+        QCOMPARE(unmatched.first, 0);
+        QVERIFY(unmatched.second.value("lensProfile").isNull());
+        QCOMPARE(unmatched.second.value("lensProfileNote").toString(),
+                 QString("No lens profile was applied: none matches Some Unknown 50mm f/1.8."));
+        QCOMPARE(QImage(out).convertToFormat(QImage::Format_RGB888), manualOnly);
+        // A profile with nothing to correct at the photo's setting (only vignetting, no f-number).
+        const QString flat = dir.filePath("flat.png");
+        QVERIFY(scene.save(flat));
+        QCOMPARE(photolab_test::stampPhoto(flat, {{"Exif.Photo.LensModel", "Canon Lens FL 135mm F3.5"}, {"Exif.Photo.FocalLength", "135/1"}}),
+                 QString());
+        const auto nothing = run(flat, out, {"--lens-profile", "auto"});
+        QCOMPARE(nothing.first, 0);
+        QVERIFY(nothing.second.value("lensProfile").isNull());
+        QCOMPARE(nothing.second.value("lensProfileNote").toString(),
+                 QString("No lens profile was applied: Canon Lens FL 135mm F3.5 has nothing to correct at the photo's focal "
+                         "length and aperture."));
+        // The text report names the profile.
+        QProcess text;
+        text.start(executable, {"export", known, out, "--overwrite", "--lens-profile", "auto"});
+        QVERIFY(text.waitForFinished(30000));
+        QCOMPARE(QString::fromUtf8(text.readAllStandardOutput()),
+                 QString("300 × 200\nLens profile: Canon EF 50mm f/1.8 MkII (exact match, 50 mm, f/2.8)\n"));
+        QCOMPARE(run(known, out, {"--lens-profile", "on"}).first, 1);
+        // A DNG keeps the sensor data, which a profile would warp.
+        const QString raw = dir.filePath("camera.dng"), dng = dir.filePath("out.dng");
+        QVERIFY(writeSyntheticDng(raw));
+        QCOMPARE(photolab_test::stampPhoto(raw, camera + QList<photolab_test::MetadataValue>{{"Exif.Photo.LensModel", "EF50mm f/1.8 II"}}),
+                 QString());
+        const auto refused = run(raw, dng, {"--lens-profile", "auto"});
+        QCOMPARE(refused.first, 1);
+        QVERIFY2(refused.second.value("error").toString().startsWith("A DNG can't keep a lens profile."),
+                 qPrintable(refused.second.value("error").toString()));
+        QVERIFY(!QFile::exists(dng));
     }
 
     // Issue #18 slice 1: the lens options develop exactly as the editor does, refuse values out of

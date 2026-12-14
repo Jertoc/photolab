@@ -17,6 +17,10 @@ QString writeStampedPhoto(const QString &path, const QList<MetadataValue> &value
     pixels.fill(QColor(90, 140, 200));
     if (!pixels.save(path))
         return "Qt could not write " + path;
+    return stampPhoto(path, values);
+}
+
+QString stampPhoto(const QString &path, const QList<MetadataValue> &values) {
     try {
         ensureExiv2Initialized();
         auto image = Exiv2::ImageFactory::open(std::string(QFile::encodeName(path).constData()));
@@ -438,6 +442,7 @@ QList<MetadataValue> completeMetadata() {
         {"Exif.Photo.DateTimeOriginal", "2024:06:15 14:30:45"},
         {"Exif.Photo.OffsetTimeOriginal", "-03:00"},
         {"Exif.Photo.FocalLength", "35/1"},
+        {"Exif.Photo.FocalLengthIn35mmFilm", "56"},
         {"Exif.Photo.FNumber", "14/10"},
         {"Exif.Photo.ExposureTime", "1/250"},
         {"Exif.Photo.ISOSpeedRatings", "400"},

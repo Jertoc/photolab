@@ -32,7 +32,8 @@ struct PhotoWarp {
 PhotoWarp warpOf(const Adjustments &edits);
 // Whether a RAW-preserving DNG can hold the photo's geometry: its orientation holds the quarter turns
 // and flips, but nothing straightens, tilts, or undistorts its sensor data, or moves a fringe (issue
-// #18). Lens vignetting is only recorded in its XMP, like the other adjustments.
+// #18), or applies a lens profile (slice 3). Lens vignetting is only recorded in its XMP, like the
+// other adjustments.
 bool dngKeepsGeometry(const Adjustments &edits);
 // A point of the canvas, after any flip, where the warp shows it; and back. Back is nothing for a
 // point no point of the plane is shown at.

@@ -910,6 +910,11 @@ void readFields(const Exiv2::ExifData &exif, const Exiv2::XmpData &xmp, SourceMe
     });
     attempt([&] { result.iso = isoValue(exif); });
     attempt([&] {
+        const auto focal = positiveInteger(exif, "Exif.Photo.FocalLengthIn35mmFilm");
+        if (focal && *focal <= MetadataLimits::maxFocalLengthMm)
+            result.focalLength35mm = focal;
+    });
+    attempt([&] {
         const auto latitude = coordinate(exif, "Exif.GPSInfo.GPSLatitude", "Exif.GPSInfo.GPSLatitudeRef", QLatin1Char('N'),
                                          QLatin1Char('S'), MetadataLimits::maxLatitude);
         const auto longitude = coordinate(exif, "Exif.GPSInfo.GPSLongitude", "Exif.GPSInfo.GPSLongitudeRef",

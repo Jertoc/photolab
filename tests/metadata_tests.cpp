@@ -90,6 +90,7 @@ private slots:
         QVERIFY2(near(metadata.fNumber, 1.4), qPrintable(describe(metadata)));
         QVERIFY2(near(metadata.exposureSeconds, 0.004), qPrintable(describe(metadata)));
         QCOMPARE(text(metadata.iso), QString::number(400));
+        QCOMPARE(text(metadata.focalLength35mm), QString::number(56));
         // South and west are negative.
         QVERIFY2(near(metadata.gpsLatitude, -33.88), qPrintable(describe(metadata)));
         QVERIFY2(near(metadata.gpsLongitude, -151.21), qPrintable(describe(metadata)));
@@ -106,7 +107,12 @@ private slots:
         QVERIFY2(!metadata.utcOffsetMinutes, qPrintable(describe(metadata)));
         QVERIFY(metadata.make.isEmpty() && metadata.model.isEmpty() && metadata.lens.isEmpty());
         QVERIFY(!metadata.focalLengthMm && !metadata.fNumber && !metadata.exposureSeconds && !metadata.iso);
+        QVERIFY(!metadata.focalLength35mm);
         QVERIFY(!metadata.gpsLatitude && !metadata.gpsLongitude);
+        // EXIF's 0 for an unknown 35 mm equivalent is unknown.
+        const QString unknown = dir.filePath("unknown-35mm.jpg");
+        STAMP(unknown, (QList<MetadataValue>{{"Exif.Photo.FocalLengthIn35mmFilm", "0"}}));
+        QVERIFY(!readSourceMetadata(unknown).focalLength35mm);
     }
 
     void addsSubsecondsToTheCaptureTime() {

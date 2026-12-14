@@ -3,6 +3,7 @@
 #include "batchexport.h"
 #include "cameraprofiles.h"
 #include "looks.h"
+#include "imaging/lensprofile.h"
 #include "catalog.h"
 #include "catalogsession.h"
 #include "collections.h"
@@ -133,6 +134,16 @@ class Backend : public QObject {
     Q_PROPERTY(QString lookName READ lookName NOTIFY changed)
     Q_PROPERTY(int lookAmount READ lookAmount NOTIFY changed)
     Q_PROPERTY(bool lookMissing READ lookMissing NOTIFY changed)
+    // The selected photo's lens profile (issue #18, slice 3), for the Lens section: state is "none"
+    // (no profile for its lens, no lens recorded, or no database), "match" (one can be applied),
+    // "noFocal" (one matches, but the photo doesn't record its focal length), "unusable" (one
+    // matches, but the photo's numbers are out of range), "nothing" (one matches but corrects
+    // nothing at the photo's setting), "applied" (rendered from its stored numbers, with a note when
+    // the database no longer lists it), or "inert" (applied, but correcting nothing, so the photo
+    // renders without it); name is the profile's; exact whether the match was exact;
+    // text is the status line. Empty without a photo, or before its lens has been read. It depends on
+    // the source metadata too, so QML reads sourceMetadata with it.
+    Q_PROPERTY(QVariantMap lensProfile READ lensProfile NOTIFY changed)
     // The looks in the store, by name: {id, name, size}.
     Q_PROPERTY(QVariantList looks READ looks NOTIFY looksChanged)
     Q_PROPERTY(bool addingLook READ addingLook NOTIFY looksChanged)
@@ -236,6 +247,7 @@ public:
     }
     bool lookMissing() const;
     QVariantList looks() const;
+    QVariantMap lensProfile() const;
     bool addingLook() const { return m_looks.adding(); }
     bool cameraProfileFailed() const { return m_originals.cameraProfileFailed(); }
     QString cameraProfileName() const {
@@ -423,6 +435,11 @@ public:
     Q_INVOKABLE bool setLook(const QString &id);
     // Sets its amount, 1 to 100, as a gesture until finishAdjustment; false when refused.
     Q_INVOKABLE bool setLookAmount(int amount);
+    // Applies the profile matching the selected photo's lens, at its focal length and aperture, or
+    // removes the one applied; undoable steps. False when there is none to apply or remove, or the
+    // photo can't be edited now.
+    Q_INVOKABLE bool applyLensProfile();
+    Q_INVOKABLE bool removeLensProfile();
     // Asks the picker for a look to add; addLookFrom adds it to the store and, when the photo it was
     // added for is still open, chooses it.
     Q_INVOKABLE void addLook();
@@ -437,6 +454,8 @@ public:
     Q_INVOKABLE bool sameCamera(const QString &a, const QString &b) const;
     // The photos the last paste or preset left with their own camera profile.
     Q_INVOKABLE int lastPasteProfileSkipped() const { return m_edit.lastPasteProfileSkipped(); }
+    // The photos the last paste left without the copied lens profile, their lens not matching it.
+    Q_INVOKABLE int lastPasteLensProfileSkipped() const { return m_edit.lastPasteLensProfileSkipped(); }
     Q_INVOKABLE int pasteToCurrent(const QStringList &groups);
     Q_INVOKABLE QVariantMap undoPaste();
 
@@ -665,6 +684,11 @@ private:
     // the open photo too when openPhoto.
     void redevelopAfterStoreChange(const QString &id, bool openPhoto);
     QString m_readingCamera;
+    // The selected photo's lens profile match, from its cached source metadata; none before that is
+    // read. The last match is kept with its inputs.
+    std::optional<lensprofile::Match> lensMatch() const;
+    mutable QString m_lensMatchKey;
+    mutable std::optional<lensprofile::Match> m_lensMatch;
     // Exports several photos into a folder; the photos and choices wait in m_batch* for the folder.
     BatchExport m_batchExport;
     QList<int> m_batchRows;
