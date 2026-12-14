@@ -24,6 +24,12 @@ Rectangle {
     // The chosen mask's handles (issue #22), while the Masks tab shows one, or -1; and its overlay.
     property int maskIndex: -1
     property bool showMaskOverlay: false
+    // A brush mask is chosen (issue #22, slice 2): dragging on the photo paints with these.
+    property bool painting: false
+    property real brushRadius: 0.05
+    property int brushFeather: 50
+    property int brushFlow: 100
+    property bool brushErase: false
     signal adjusting()
     property alias cropSelection: cropOverlay.selection
     // The crop's locked aspect, width to height after rotation; zero for a free crop (issue #17).
@@ -426,6 +432,11 @@ Rectangle {
                     z: 1
                     visible: photoArea.showsMask
                     maskIndex: visible ? view.maskIndex : -1
+                    painting: view.painting
+                    brushRadius: view.brushRadius
+                    brushFeather: view.brushFeather
+                    brushFlow: view.brushFlow
+                    brushErase: view.brushErase
                     onAdjusting: view.adjusting()
                 }
 
