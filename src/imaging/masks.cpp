@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cmath>
 #include <deque>
+#include <utility>
 
 namespace masks {
 
@@ -108,12 +109,10 @@ void blendPixels(QImage &image, const QImage &base, const QImage &layer, QPoint 
 }
 
 struct CachedLayer {
-    qint64 source;
-    QSize size;
-    bool deep;
-    Adjustments key;
+    LayerKey key;
     QImage layer;
 };
+thread_local bool cachingLayers = false;
 QMutex cacheLock;
 std::deque<CachedLayer> cache;
 constexpr qint64 cacheBytes = 64ll * 1024 * 1024;
@@ -241,10 +240,10 @@ Adjustments developKey(Adjustments edits) {
     return edits;
 }
 
-std::optional<QImage> cachedLayer(qint64 sourceKey, QSize size, bool deep, const Adjustments &key) {
+std::optional<QImage> cachedLayer(const LayerKey &key) {
     QMutexLocker locker(&cacheLock);
     for (auto entry = cache.begin(); entry != cache.end(); ++entry)
-        if (entry->source == sourceKey && entry->size == size && entry->deep == deep && entry->key == key) {
+        if (entry->key == key) {
             // The most recent last, so the oldest goes first.
             CachedLayer found = *entry;
             cache.erase(entry);
@@ -254,11 +253,11 @@ std::optional<QImage> cachedLayer(qint64 sourceKey, QSize size, bool deep, const
     return std::nullopt;
 }
 
-void storeLayer(qint64 sourceKey, QSize size, bool deep, const Adjustments &key, const QImage &layer) {
-    if (qint64(size.width()) * size.height() > maxCachedPixels)
+void storeLayer(const LayerKey &key, const QImage &layer) {
+    if (qint64(key.size.width()) * key.size.height() > maxCachedPixels)
         return;
     QMutexLocker locker(&cacheLock);
-    cache.push_back({sourceKey, size, deep, key, layer});
+    cache.push_back({key, layer});
     qint64 bytes = 0;
     for (const auto &entry : cache)
         bytes += entry.layer.sizeInBytes();
@@ -266,6 +265,21 @@ void storeLayer(qint64 sourceKey, QSize size, bool deep, const Adjustments &key,
         bytes -= cache.front().layer.sizeInBytes();
         cache.pop_front();
     }
+}
+
+int cachedLayerCount() {
+    QMutexLocker locker(&cacheLock);
+    return int(cache.size());
+}
+
+CacheLayers::CacheLayers() : m_previous(std::exchange(cachingLayers, true)) {}
+
+CacheLayers::~CacheLayers() {
+    cachingLayers = m_previous;
+}
+
+bool CacheLayers::active() {
+    return cachingLayers;
 }
 
 void clearCache() {

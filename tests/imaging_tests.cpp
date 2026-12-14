@@ -1,4 +1,5 @@
 // Decoding, developing, effects, and writing image files.
+#include <QScopeGuard>
 #include <QRandomGenerator>
 #include <QColorSpace>
 #include <QDir>
@@ -6046,6 +6047,157 @@ private slots:
         QVERIFY(moved == linear);
     }
 
+    static std::shared_ptr<const CubeLut> &testLut() {
+        static std::shared_ptr<const CubeLut> lut;
+        return lut;
+    }
+    static std::shared_ptr<const CubeLut> resolveTestLut(const Adjustments::LookChoice &) { return testLut(); }
+
+    void deferredLookDoesNotPoisonTheLayerCache() {
+        // A look the preview hasn't read yet develops a layer without it; once read, the layer must
+        // develop again with it, or the mask would take the look off under it (review of #211).
+        auto lut = std::make_shared<CubeLut>();
+        lut->size = 2;
+        for (int b = 0; b < 2; ++b)
+            for (int g = 0; g < 2; ++g)
+                for (int r = 0; r < 2; ++r)
+                    lut->values << float(1 - r) << float(1 - g) << float(1 - b);
+        const QImage photo = maskFixture(QSize(300, 200));
+        Adjustments edits;
+        edits.look = {"abc.cube", "Invert", 100};
+        edits.masks = {radialMask({0.5, 0.5}, 0.4, 50, 20)};
+        setLookResolver(&resolveTestLut);
+        const auto restore = qScopeGuard([] {
+            setLookResolver(nullptr);
+            testLut() = nullptr;
+            masks::clearCache();
+        });
+        const masks::CacheLayers caching;
+        masks::clearCache();
+        testLut() = nullptr;  // not read yet, or missing
+        developBasePhoto(photo, edits);
+        testLut() = lut;      // read now
+        const QImage cached = developBasePhoto(photo, edits);
+        masks::clearCache();
+        const QImage fresh = developBasePhoto(photo, edits);
+        QCOMPARE(maxDifference(cached, fresh, [](int, int) { return true; }), 0);
+        // A changed look file (another table under the same choice) develops again too.
+        auto changed = std::make_shared<CubeLut>(*lut);
+        for (auto &value : changed->values)
+            value = value * 0.5f + 0.25f;
+        testLut() = changed;
+        const QImage again = developBasePhoto(photo, edits);
+        masks::clearCache();
+        QCOMPARE(maxDifference(again, developBasePhoto(photo, edits), [](int, int) { return true; }), 0);
+    }
+
+    void layerCacheKeysOnEverythingTheLayerDevelopsWith() {
+        // Each change to what a layer develops from develops it again: a cached layer from before
+        // the change gives exactly what an empty cache does.
+        QImage photo = maskFixture(QSize(300, 200));
+        // A blue band under the mask, for the sampled color.
+        for (int y = 80; y < 120; ++y)
+            for (int x = 60; x < 240; ++x)
+                photo.setPixel(x, y, qRgb(60, 120, 200));
+        Adjustments base;
+        base.values[Adjustments::Contrast] = 10;
+        auto mask = radialMask({0.45, 0.5}, 0.35, 40, 30);
+        mask.local[Adjustments::Mask::LocalSaturation] = 40;
+        base.masks = {mask};
+        const auto lens = canonZoomAt(24);
+        std::vector<std::pair<QString, std::function<void(Adjustments &)>>> changes{
+            {"exposure", [](Adjustments &e) { e.values[Adjustments::Exposure] = 80; }},
+            {"temperature", [](Adjustments &e) { e.values[Adjustments::Temperature] = 30; }},
+            {"distortion", [](Adjustments &e) { e.values[Adjustments::LensDistortion] = 40; }},
+            {"curves", [](Adjustments &e) { e.curves[0] = {QPoint(0, 0), QPoint(128, 170), QPoint(255, 255)}; }},
+            {"sampled colors", [](Adjustments &e) {
+                 Adjustments::SampledColor color;
+                 color.hue = 213, color.saturation = 70, color.value = 78, color.width = 30, color.luminanceShift = 40, color.saturationShift = -60;
+                 e.sampledColors = {color};
+             }},
+            {"mask local", [](Adjustments &e) { e.masks[0].local[Adjustments::Mask::LocalExposure] = 60; }},
+        };
+        if (lens.valid())
+            changes.push_back({"lens profile", [lens](Adjustments &e) { e.lensProfile = lens; }});
+        const masks::CacheLayers caching;
+        const auto restore = qScopeGuard([] { masks::clearCache(); });
+        for (const auto &[name, change] : changes) {
+            masks::clearCache();
+            developBasePhoto(photo, base);
+            Adjustments changed = base;
+            change(changed);
+            QVERIFY2(!(changed == base), qPrintable(name));
+            const QImage cached = developBasePhoto(photo, changed);
+            masks::clearCache();
+            const QImage fresh = developBasePhoto(photo, changed);
+            QVERIFY2(maxDifference(cached, fresh, [](int, int) { return true; }) == 0, qPrintable(name));
+        }
+        // Moving the mask, turning, or cropping reuses the layer.
+        masks::clearCache();
+        developBasePhoto(photo, base);
+        QCOMPARE(masks::cachedLayerCount(), 1);
+        Adjustments moved = base;
+        moved.masks[0].center = {0.4, 0.45};
+        moved.rotation = 1;
+        moved.values[Adjustments::Vignette] = -30;
+        developBasePhoto(photo, moved);
+        QCOMPARE(masks::cachedLayerCount(), 1);
+    }
+
+    void onlyThePreviewCachesLayers() {
+        // Exports, thumbnails, and stored previews develop without caching, so they can't push the
+        // preview's layers out.
+        const QImage photo = maskFixture(QSize(300, 200));
+        Adjustments edits;
+        edits.masks = {radialMask({0.5, 0.5}, 0.3, 40)};
+        masks::clearCache();
+        developBasePhoto(photo, edits);
+        developPhoto(photo, edits, true);
+        QCOMPARE(masks::cachedLayerCount(), 0);
+        {
+            const masks::CacheLayers caching;
+            developBasePhoto(photo, edits);
+        }
+        QCOMPARE(masks::cachedLayerCount(), 1);
+        developBasePhoto(maskFixture(QSize(200, 300)), edits);
+        QCOMPARE(masks::cachedLayerCount(), 1);
+        masks::clearCache();
+    }
+
+    void partialAreaMatchesWholeLayer() {
+        // Above maxCachedPixels, or outside the preview, a mask develops only its reach: the same
+        // pixels as blending a whole developed layer, at 8 and 16 bits, for each kind and inverted.
+        const QSize size(2400, 1800);
+        QVERIFY(qint64(size.width()) * size.height() > masks::maxCachedPixels);
+        const QImage photo = maskFixture(size);
+        for (const bool deep : {false, true})
+            for (int variant = 0; variant < 5; ++variant) {
+                Adjustments plain;
+                plain.values[Adjustments::Contrast] = 10;
+                Adjustments::Mask m;
+                if (variant == 0)
+                    m = radialMask({0.3, 0.4}, 0.2, 60, 70);
+                if (variant == 1)
+                    m = radialMask({0.3, 0.4}, 0.2, 60, 70), m.invert = true;
+                if (variant == 2)
+                    m = radialMask({0.6, 0.5}, 0.3, -50, 30), m.radiusY = 0.08, m.angle = 37;
+                if (variant == 3)
+                    m = linearMask({0.2, 0.1}, {0.5, 0.7}, 40);
+                if (variant == 4)
+                    m = linearMask({0.2, 0.1}, {0.5, 0.7}, 40), m.invert = true;
+                m.local[Adjustments::Mask::LocalSaturation] = 30;
+                Adjustments masked = plain;
+                masked.masks = {m};
+                const QImage got = developBasePhoto(photo, masked, deep);
+                const QImage base = developBasePhoto(photo, plain, deep);
+                const QImage layer = developBasePhoto(photo, masks::localEdits(plain, m), deep);
+                QImage expected = base;
+                masks::blend(expected, base, layer, QPoint(0, 0), expected.rect(), m);
+                const int diff = maxDifference(got, expected, [](int, int) { return true; });
+                QVERIFY2(diff == 0, qPrintable(QString("deep %1 variant %2 diff %3").arg(deep).arg(variant).arg(diff)));
+            }
+    }
+
     void maskRenderTimes() {
         // Performance (issue #22): a preview's develop with 0, 1, and 3 masks, and a 24 MP export.
         // Reported, not judged, beyond a generous bound, since machines differ.
@@ -6069,6 +6221,7 @@ private slots:
         };
         const QImage preview = maskFixture(QSize(1280, 853));
         QStringList report;
+        const masks::CacheLayers caching;  // as the editor's preview does
         for (const int count : {0, 1, 3}) {
             masks::clearCache();
             const double first = timed(preview, withMasks(count), 1);
