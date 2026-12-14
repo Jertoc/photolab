@@ -413,10 +413,14 @@ QString encodeRecipe(const Adjustments &edits, bool pngExifOrientation) {
     // Masks (issue #22), only when there are any, so an edit without them stores what it did.
     if (const QJsonObject masks = encodeMasks(edits.masks); !masks.isEmpty())
         recipe.insert("masks", masks);
+    // A newer Photo Lab's masks go back as they came, so this build never loses them.
+    else if (edits.hasUnknownMasks())
+        recipe.insert("masks", QJsonDocument::fromJson(edits.unknownMasks.toUtf8()).object());
     return QString::fromUtf8(QJsonDocument(recipe).toJson(QJsonDocument::Compact));
 }
 
-// masksUnknown, when given, is set when the recipe's masks are from a newer Photo Lab and read as none.
+// masksUnknown, when given, is set when the recipe's masks are from a newer Photo Lab: they render as
+// none, and edits.unknownMasks keeps them to be written back unchanged.
 bool decodeRecipe(const QString &stored, const QSize &size, Adjustments &edits, bool &pngExifOrientation,
                   bool *masksUnknown = nullptr) {
     const auto document = QJsonDocument::fromJson(stored.toUtf8());
@@ -426,6 +430,7 @@ bool decodeRecipe(const QString &stored, const QSize &size, Adjustments &edits, 
     if (masksUnknown)
         *masksUnknown = false;
     edits.masks.clear();
+    edits.unknownMasks.clear();
     if (recipe.contains("masks")) {
         switch (decodeMasks(recipe.value("masks"), edits.masks)) {
         case MasksRead::Invalid:
@@ -433,6 +438,8 @@ bool decodeRecipe(const QString &stored, const QSize &size, Adjustments &edits, 
         case MasksRead::Unknown:
             if (masksUnknown)
                 *masksUnknown = true;
+            edits.unknownMasks = QString::fromUtf8(
+                QJsonDocument(recipe.value("masks").toObject()).toJson(QJsonDocument::Compact));
             break;
         case MasksRead::Read:
             break;

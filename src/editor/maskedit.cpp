@@ -98,6 +98,9 @@ int EditSession::maskGesture(int index, int field) {
 bool EditSession::changeMasks(const std::vector<Adjustments::Mask> &masks, int gesture) {
     auto &photo = m_library.selectedPhoto();
     auto edits = photo.edits();
+    // A newer Photo Lab's masks are kept as they are: this build can't edit them, nor add beside them.
+    if (edits.hasUnknownMasks())
+        return false;
     if (edits.masks == masks)
         return true;
     edits.masks = masks;
@@ -134,7 +137,7 @@ QVariantList EditSession::masks() const {
 }
 
 bool EditSession::masksUnknown() const {
-    return m_library.selected() >= 0 && m_library.selectedPhoto().masksUnknown;
+    return m_library.selected() >= 0 && m_library.selectedPhoto().edits().hasUnknownMasks();
 }
 
 int EditSession::addMask(int kind) {
@@ -142,7 +145,7 @@ int EditSession::addMask(int kind) {
         return -1;
     const auto &photo = m_library.selectedPhoto();
     auto masks = photo.edits().masks;
-    if (masks.size() >= std::size_t(Adjustments::MaxMasks))
+    if (masks.size() >= std::size_t(Adjustments::MaxMasks) || photo.edits().hasUnknownMasks())
         return -1;
     Mask mask;
     mask.kind = Mask::Kind(kind);

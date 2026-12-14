@@ -4234,6 +4234,64 @@ private slots:
         QTRY_VERIFY(!backend.catalogSaving());
     }
 
+    void masksTabKeepsNewerMasks() {
+        // Masks from a newer Photo Lab (review of #211): the tab says they're kept, and nothing on it
+        // can add to or change them.
+        QTemporaryDir dir;
+        Theme theme(dir.path());
+        const QString catalog = dir.filePath("catalog.sqlite3");
+        QImage photo(60, 40, QImage::Format_RGB32);
+        photo.fill(qRgb(90, 100, 110));
+        const auto path = dir.filePath("photo.png");
+        QVERIFY(photo.save(path));
+        {
+            Backend backend;
+            backend.openCatalog(catalog, {QUrl::fromLocalFile(path)});
+            QTRY_VERIFY(backend.sourceReady() && !backend.catalogSaving());
+        }
+        {
+            auto database = QSqlDatabase::addDatabase("QSQLITE", "newer-masks-ui");
+            database.setDatabaseName(catalog);
+            QVERIFY(database.open());
+            QSqlQuery query(database);
+            QVERIFY(query.exec(R"(UPDATE photos SET recipe = '{"masks":{"version":2,"list":[]}}')"));
+            query.finish();
+            database.close();
+        }
+        QSqlDatabase::removeDatabase("newer-masks-ui");
+        Backend backend;
+        CatalogTestPicker picker;
+        backend.setPicker(&picker);
+        QQmlApplicationEngine engine;
+        engine.addImageProvider("photos", new PhotoProvider(backend));
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window && QTest::qWaitForWindowExposed(window));
+        backend.openCatalog(catalog, {});
+        QTRY_VERIFY(backend.sourceReady() && !backend.catalogSaving());
+        QVERIFY(backend.masksUnknown());
+        auto *tabs = item(window->contentItem(), "adjustmentTabs");
+        QVERIFY(tabs);
+        tabs->setProperty("currentIndex", 3);
+        QQuickItem *note = nullptr;
+        QTRY_VERIFY((note = item(window->contentItem(), "masksUnknown")) && note->isVisible());
+        QVERIFY(note->property("text").toString().contains("keeps them as they are"));
+        QVERIFY(!item(window->contentItem(), "addLinearMask")->isEnabled());
+        QVERIFY(!item(window->contentItem(), "addRadialMask")->isEnabled());
+        QVERIFY(QMetaObject::invokeMethod(item(window->contentItem(), "addRadialMask"), "clicked"));
+        QVERIFY(backend.masks().isEmpty() && backend.masksUnknown());
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join("\n")));
+        QTRY_VERIFY(!backend.catalogSaving());
+    }
+
     void scopesAndClippingOverlay() {
         // Issue #20: the histogram's modes, the clipped fractions, and J showing the clipping overlay
         // over the edited photo only.

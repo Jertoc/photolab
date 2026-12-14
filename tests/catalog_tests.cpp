@@ -772,6 +772,14 @@ private slots:
             QVERIFY2(photo.masksUnknown && photo.edits.masks.empty(), qPrintable(newer));
             QCOMPARE(photo.edits.rotation, 1);
             QCOMPARE(photo.edits.values[Adjustments::Exposure], 30);
+            // Kept as they came, and written back so on any save (review of #211).
+            const auto stored = QJsonDocument::fromJson(newer.toUtf8()).object();
+            QCOMPARE(QJsonDocument::fromJson(photo.edits.unknownMasks.toUtf8()).object(), stored);
+            const auto recipe = QJsonDocument::fromJson(catalogRecipe(photo.edits).toUtf8()).object();
+            QCOMPARE(recipe.value("masks").toObject(), stored);
+            Adjustments read;
+            QVERIFY(readCatalogRecipe(catalogRecipe(photo.edits), photo.size, read));
+            QVERIFY(read == photo.edits);
         }
         // Malformed: an invalid record, as for any key.
         const QStringList malformed{

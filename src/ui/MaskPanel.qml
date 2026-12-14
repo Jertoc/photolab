@@ -50,7 +50,7 @@ ColumnLayout {
         Layout.fillWidth: true
         wrapMode: Text.Wrap
         opacity: 0.8
-        text: qsTr("This photo had masks from a newer Photo Lab, which this version can't show. Editing the photo removes them.")
+        text: qsTr("This photo has masks from a newer Photo Lab. This version can't show or change them, and keeps them as they are.")
     }
     RowLayout {
         Layout.fillWidth: true
@@ -61,7 +61,7 @@ ColumnLayout {
             Layout.preferredWidth: 1
             horizontalPadding: 3
             text: qsTr("Add linear")
-            enabled: maskPanel.canEdit && maskPanel.masks.length < backend.maxMasks
+            enabled: maskPanel.canEdit && !backend.masksUnknown && maskPanel.masks.length < backend.maxMasks
             onClicked: maskPanel.add(0)
         }
         ActionButton {
@@ -70,12 +70,12 @@ ColumnLayout {
             Layout.preferredWidth: 1
             horizontalPadding: 3
             text: qsTr("Add radial")
-            enabled: maskPanel.canEdit && maskPanel.masks.length < backend.maxMasks
+            enabled: maskPanel.canEdit && !backend.masksUnknown && maskPanel.masks.length < backend.maxMasks
             onClicked: maskPanel.add(1)
         }
     }
     Label {
-        visible: maskPanel.masks.length === 0
+        visible: maskPanel.masks.length === 0 && !backend.masksUnknown
         Layout.fillWidth: true
         wrapMode: Text.Wrap
         opacity: 0.8

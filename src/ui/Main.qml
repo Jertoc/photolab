@@ -536,9 +536,12 @@ ApplicationWindow {
             const skipped = backend.lastPasteProfileSkipped()
             // A lens profile goes only onto photos whose own lens matches it (issue #18).
             const lensSkipped = backend.lastPasteLensProfileSkipped()
+            // Masks from a newer Photo Lab are neither copied nor replaced (issue #22).
+            const masksSkipped = backend.lastPasteMasksSkipped()
             win.pasteMessage = pasted
                 + (skipped > 0 ? " " + qsTr("The camera profile wasn't pasted onto photos from another camera or that aren't camera RAW (%1).").arg(skipped) : "")
                 + (lensSkipped > 0 ? " " + qsTr("The lens profile wasn't pasted onto photos it can't be applied to, for another lens or without a focal length (%1); they keep their own.").arg(lensSkipped) : "")
+                + (masksSkipped > 0 ? " " + qsTr("The masks weren't pasted where the copied photo or the photo has masks from a newer Photo Lab, which are kept as they are (%1).").arg(masksSkipped) : "")
         }
     }
 

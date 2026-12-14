@@ -221,6 +221,9 @@ public:
     // pasted only onto photos whose own lens matches the same profile, evaluated at their own focal
     // length and aperture, and these didn't (another lens, no focal length, or EXIF not read yet).
     int lastPasteLensProfileSkipped() const { return m_lastPasteLensProfileSkipped; }
+    // Photos the masks weren't pasted onto because the copied photo, or the photo itself, has masks
+    // from a newer Photo Lab (issue #22), which stay where they are.
+    int lastPasteMasksSkipped() const { return m_lastPasteMasksSkipped; }
     // The lens profile as evaluated for a photo, from its cached EXIF, when its lens matches the same
     // profile (maker, model, and calibration crop factor), with that photo's own setting and the
     // profile's numbers there; nullopt otherwise.
@@ -341,6 +344,7 @@ private:
     QList<Pasted> m_lastPaste;
     int m_lastPasteProfileSkipped = 0;
     int m_lastPasteLensProfileSkipped = 0;
+    int m_lastPasteMasksSkipped = 0;
     // The camera of the photo the settings were copied from, for pasting its camera profile.
     QString m_copiedCamera;
     // Masks: the gesture id of a mask's field, and a change to the open photo's masks as one step or
