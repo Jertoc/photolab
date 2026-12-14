@@ -32,6 +32,7 @@ Item {
     signal cancelPickNeutral()
     signal switchAdjustmentTab()
     signal toggleClipping()
+    signal toggleMaskOverlay()
     signal showHelp()
     signal copySettings()
     signal pasteSettings()
@@ -58,6 +59,8 @@ Item {
     Shortcut { sequence: "O"; enabled: shortcuts.cropping && !shortcuts.dialogOpen; onActivated: shortcuts.cycleCropGuide() }
     Shortcut { sequence: "Escape"; enabled: shortcuts.pickingNeutral && !shortcuts.cropping && !shortcuts.dialogOpen && !shortcuts.editingSearch; onActivated: shortcuts.cancelPickNeutral() }
     Shortcut { sequence: "Escape"; enabled: (shortcuts.showLibrary || shortcuts.openedFromLibrary) && !shortcuts.pickingNeutral && !shortcuts.editingSearch && shortcuts.canSwitchView && !shortcuts.dialogOpen; onActivated: shortcuts.toggleLibrary() }
+    // O is the crop guide while cropping, the mask overlay (issue #22) otherwise.
+    Shortcut { sequence: "O"; autoRepeat: false; enabled: shortcuts.canEdit && !shortcuts.cropping && !shortcuts.dialogOpen && !shortcuts.editingSearch; onActivated: shortcuts.toggleMaskOverlay() }
     Shortcut { sequence: "J"; autoRepeat: false; enabled: shortcuts.canEdit && !shortcuts.cropping && !shortcuts.dialogOpen && !shortcuts.editingSearch; onActivated: shortcuts.toggleClipping() }
     Shortcut { sequence: "E"; autoRepeat: false; enabled: !shortcuts.showLibrary && !shortcuts.cropping && !shortcuts.dialogOpen && !shortcuts.editingSearch; onActivated: shortcuts.switchAdjustmentTab() }
     Shortcut { sequence: "?"; enabled: !shortcuts.albumDialogOpen && !shortcuts.editingSearch; onActivated: shortcuts.showHelp() }
