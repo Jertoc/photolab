@@ -4868,6 +4868,8 @@ private slots:
             if (QByteArray((*l)->Model) == choice.model.toUtf8() && std::abs((*l)->CropFactor - choice.cropFactor) < 0.001)
                 lens = *l;
         QVERIFY(lens);
+        // The entry's crop factor exactly, not rounded: it sets Lensfun's scale.
+        QCOMPARE(choice.cropFactor, double(lens->CropFactor));
         lfLensCalibDistortion distortion{};
         QVERIFY(lens->InterpolateDistortion(50, distortion));
         QCOMPARE(stored.distortionModel, QString(distortion.Model == LF_DIST_MODEL_PTLENS ? "ptlens" : distortion.Model == LF_DIST_MODEL_POLY3 ? "poly3" : "poly5"));
@@ -4912,6 +4914,26 @@ private slots:
         const auto known = lensprofile::match("Canon", "Canon EOS 5D Mark II", lens, 24.0, 4.0, 38.0);
         QCOMPARE(known.choice.cameraCropFactor, 1.0);
         QCOMPARE(known.choice.cropFactor, 1.0);
+        // A measured crop factor no calibration fits, by Lensfun's rule (none on a sensor more than 4%
+        // larger than the camera's), is ignored: the guess, loose. A full-frame body with a lens
+        // calibrated only on APS-C, and bad EXIF (a 4 mm equivalent of 18 mm).
+        const QString apscOnly = "EF-S18-55mm f/3.5-5.6 IS STM";
+        for (const double equivalent : {18.0, 4.0}) {
+            const auto ignored = lensprofile::match("Nobody", camera, apscOnly, 18.0, 3.5, equivalent);
+            QCOMPARE(int(ignored.quality), int(lensprofile::MatchQuality::Loose));
+            QVERIFY(!ignored.choice.isEmpty());
+            QVERIFY2(ignored.choice.cropFactor > 1.6, qPrintable(QString::number(ignored.choice.cropFactor)));
+            QCOMPARE(ignored.choice.cameraCropFactor, std::round(ignored.choice.cropFactor * 1000) / 1000);
+            const auto without = lensprofile::match("Nobody", camera, apscOnly, 18.0, 3.5);
+            QVERIFY(ignored.choice == without.choice);
+            Adjustments edits;
+            edits.lensProfile = ignored.choice;
+            QVERIFY(lens::Geometry(edits, QSize(600, 400)).scale() > 0.9);
+        }
+        // Below every calibration of a lens with several: likewise.
+        const auto below = lensprofile::match("Nobody", camera, lens, 24.0, 4.0, 12.0);
+        QCOMPARE(int(below.quality), int(lensprofile::MatchQuality::Loose));
+        QVERIFY(below.choice == guess.choice);
         // Bad EXIF: a matching lens, but numbers out of range.
         const auto bad = lensprofile::match("Canon", "Canon EOS 5D Mark II", lens, 24.0, 2000.0);
         QVERIFY(bad.unusableSetting && bad.choice.isEmpty() && !bad.correctsNothing);

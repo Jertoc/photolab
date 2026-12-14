@@ -59,8 +59,15 @@ double rounded(double value, double step) {
     return std::round(value / step) * step;
 }
 
+}  // namespace
+
+bool sameCropFactor(double a, double b) {
+    return std::abs(a - b) < 0.0006;
+}
+
+namespace {
 bool sameCrop(double stored, float crop) {
-    return std::abs(stored - double(crop)) < 0.0006;
+    return sameCropFactor(stored, double(crop));
 }
 
 // Letters and digits only, lowercase: "EF24-105mm f/4L IS USM" and "EF 24-105mm F4L IS USM" agree.
@@ -237,6 +244,16 @@ Match match(const QString &make, const QString &model, const QString &lens, std:
         if (fits ? !currentFits || crop > current : !currentFits && crop < current)
             chosen = *other;
     }
+    // Lensfun's own rule (its search drops a calibration on a sensor more than 4% larger than the
+    // camera's): a calibration can't be stretched over a larger sensor. When even the chosen one is,
+    // the measurement (a full-frame body with an APS-C-only lens, or bad EXIF) is ignored, as if the
+    // photo didn't record it, and the match is loose: the photo says the profile doesn't fit.
+    bool contradicted = false;
+    if (measuredCrop && *measuredCrop < 0.96 * double(chosen->CropFactor)) {
+        measuredCrop.reset();
+        chosen = best;
+        contradicted = true;
+    }
     // Exact: the only lens of that name, or the best's name is the photo's, with or without its maker
     // in front. Without the camera or its measured crop factor, which calibration fits is a guess
     // when there are several, so that is loose.
@@ -244,13 +261,15 @@ Match match(const QString &make, const QString &model, const QString &lens, std:
     const QByteArray maker = normalized(QString::fromUtf8(best->Maker ? best->Maker : ""));
     const bool named = bestName == photoName || bestName == maker + photoName;
     result.quality =
-        (unique || named) && (camera || measuredCrop || oneCrop) ? MatchQuality::Exact : MatchQuality::Loose;
+        (unique || named) && (camera || measuredCrop || oneCrop) && !contradicted ? MatchQuality::Exact : MatchQuality::Loose;
     result.name = QString::fromUtf8(best->Model);
     if (!focal)
         return result;
     choice.maker = QString::fromUtf8(chosen->Maker ? chosen->Maker : "").left(Adjustments::LensProfileChoice::MaxName);
     choice.model = result.name;
-    choice.cropFactor = rounded(chosen->CropFactor, 0.001);
+    // Exactly the entry's (a float, so a double holds it): it names the entry and sets Lensfun's
+    // scale, which a rounded value would shift for the few entries with more decimals.
+    choice.cropFactor = double(chosen->CropFactor);
     // Without the camera in the database or a measured crop factor, the photo is taken to fill the
     // sensor the profile was measured on.
     choice.cameraCropFactor = rounded(camera && camera->CropFactor > 0 ? camera->CropFactor
