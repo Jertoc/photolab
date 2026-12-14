@@ -3,9 +3,9 @@
 //
 // Every Backend signal is recorded with its arguments, step by step, and compared with
 // fixtures/backend_signals.txt, which was captured from the code before the split. Each step waits until
-// the backend is idle. A catalog save finishes on a worker, so its closing `catalogChanged` and
-// `catalogAvailabilityChanged` are moved to the end of the step as `saved:`; each step queues at most one
-// save, so that is the only interleaving left to chance.
+// the backend is idle. Catalog saves are held on their worker until the step's other signals are recorded,
+// then released; what the saves emit from then on is recorded after `saved:`. A save finishing mid-step
+// would otherwise start the next queued save early and reorder the step's signals (issue #180).
 //
 // To update the fixture after an intended change: PHOTOLAB_UPDATE_SIGNAL_FIXTURE=1 build/photolab_backend_signal_tests
 #include <QDir>
@@ -15,20 +15,25 @@
 #include <QQuickStyle>
 #include <QScopeGuard>
 #include <QSignalSpy>
+#include <QThreadPool>
 #include <QUuid>
 #include <QTemporaryDir>
 #include <QtTest>
+#include <condition_variable>
 #include <memory>
+#include <mutex>
+#include <utility>
 #include <vector>
 
 #include "editor/backend.h"
+#include "editor/catalogsession.h"
 #include "editor/fingerprintcache.h"
 #include "test_helpers.h"
 
 class SignalRecorder : public QObject {
     Q_OBJECT
 public:
-    explicit SignalRecorder(Backend &backend) : m_backend(backend) {
+    explicit SignalRecorder(Backend &backend) {
         const QMetaObject &meta = Backend::staticMetaObject;
         const QMetaMethod record = metaObject()->method(metaObject()->indexOfSlot("record()"));
         for (int i = meta.methodOffset(); i < meta.methodCount(); ++i) {
@@ -44,15 +49,8 @@ public:
 
     QStringList signalNames() const { return m_signals; }
 
-    // The step's signals in order, with save completions moved to the end.
-    QString take() {
-        QString line = m_events.join(' ');
-        if (!m_saved.isEmpty())
-            line += (line.isEmpty() ? "" : " ") + QStringLiteral("| saved: ") + m_saved.join(' ');
-        m_events.clear();
-        m_saved.clear();
-        return line;
-    }
+    // The signals since the last call, in order.
+    QString take() { return std::exchange(m_events, {}).join(' '); }
 
 public slots:
     void record() {
@@ -65,13 +63,7 @@ public slots:
             arguments.append(describe(argument));
         if (!arguments.isEmpty())
             event += '(' + arguments.join(',') + ')';
-        const bool saving = m_backend.catalogSaving();
-        // Only a finished save turns catalogSaving off; it then emits catalogAvailabilityChanged next.
-        const bool saveDone = (event == "catalogChanged" && m_wasSaving && !saving) ||
-                              (event == "catalogAvailabilityChanged" && m_afterSaveDone);
-        m_afterSaveDone = event == "catalogChanged" && saveDone;
-        m_wasSaving = saving;
-        (saveDone ? m_saved : m_events).append(event);
+        m_events.append(event);
     }
 
 private:
@@ -90,13 +82,30 @@ private:
         return value.toString();
     }
 
-    Backend &m_backend;
     QHash<int, std::shared_ptr<QSignalSpy>> m_spies;
     QStringList m_signals;
     QStringList m_events;
-    QStringList m_saved;
-    bool m_wasSaving = false;
-    bool m_afterSaveDone = false;
+};
+
+// Holds catalog save workers while closed.
+class SaveGate {
+public:
+    void pass() {
+        std::unique_lock lock(m_mutex);
+        m_changed.wait(lock, [this] { return m_open; });
+    }
+    void setOpen(bool open) {
+        {
+            std::lock_guard lock(m_mutex);
+            m_open = open;
+        }
+        m_changed.notify_all();
+    }
+
+private:
+    std::mutex m_mutex;
+    std::condition_variable m_changed;
+    bool m_open = false;
 };
 
 class BackendSignalTests : public QObject {
@@ -150,15 +159,32 @@ private slots:
         photolab_test::CatalogTestPicker picker;
         backend.setPicker(&picker);
         QStringList actual;
-        const auto idle = [&] { return !backend.busy() && !backend.catalogSaving() && !backend.catalogTransfer(); };
-        // Waits for the step's condition, lets late events arrive, and records the step.
+        // A held save occupies a pool thread, so keep one spare for the work the step waits on.
+        QThreadPool::globalInstance()->setMaxThreadCount(QThreadPool::globalInstance()->maxThreadCount() + 1);
+        auto gate = std::make_shared<SaveGate>();
+        catalog_session_testing::setSaveHook([gate] { gate->pass(); });
+        const auto releaseSaves = qScopeGuard([gate] {
+            gate->setOpen(true);
+            catalog_session_testing::setSaveHook({});
+        });
+        const auto idle = [&] { return !backend.busy() && !backend.catalogTransfer(); };
+        // Waits for the step's condition, lets late events arrive, and records the step; then lets its
+        // saves finish and records what they emit.
         const auto step = [&](const QString &name, const std::function<bool()> &done) {
             if (!QTest::qWaitFor([&] { return done() && idle(); }, 10000))
                 return false;
             QTest::qWait(30);
             if (!done() || !idle())
                 return false;
-            actual.append(name + ": " + recorder.take());
+            QString line = recorder.take();
+            gate->setOpen(true);
+            const bool saved = QTest::qWaitFor([&] { return !backend.catalogSaving(); }, 10000);
+            gate->setOpen(false);
+            if (!saved || !done() || !idle())
+                return false;
+            if (const QString afterSaves = recorder.take(); !afterSaves.isEmpty())
+                line += (line.isEmpty() ? "" : " ") + QStringLiteral("| saved: ") + afterSaves;
+            actual.append(name + ": " + line);
             return true;
         };
         const auto always = [] { return true; };
