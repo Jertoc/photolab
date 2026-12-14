@@ -24,14 +24,16 @@ photolab export INPUT OUTPUT [--exposure EV] [--contrast N] [--highlights N]
     [--straighten DEGREES] [--flip horizontal|vertical|both]
     [--perspective-vertical -100..100] [--perspective-horizontal -100..100]
     [--crop X,Y,WIDTH,HEIGHT] [--texture N] [--clarity N] [--dehaze N]
-    [--vignette N] [--grain N] [--glow N] [--sharpen-amount N]
-    [--sharpen-radius PIXELS] [--sharpen-masking N] [--noise-reduction N]
-    [--color-noise-reduction N] [--lens-distortion N] [--lens-vignetting N]
-    [--lens-vignetting-midpoint N] [--fringe-red-cyan N]
-    [--fringe-blue-yellow N] [--defringe-purple N] [--defringe-purple-hue N]
-    [--defringe-green N] [--defringe-green-hue N] [--lens-profile auto|none]
-    [--preset NAME] [--name-template TEMPLATE] [--format jpg|png|tif|avif|jxl]
-    [--quality 1-100] [--sharpen off|low|standard|high] [--watermark TEXT]
+    [--vignette N] [--grain N] [--glow N]
+    [--glow-style glow|bloom|halation|diffusion] [--glow-spread N]
+    [--glow-warmth N] [--sharpen-amount N] [--sharpen-radius PIXELS]
+    [--sharpen-masking N] [--noise-reduction N] [--color-noise-reduction N]
+    [--lens-distortion N] [--lens-vignetting N] [--lens-vignetting-midpoint N]
+    [--fringe-red-cyan N] [--fringe-blue-yellow N] [--defringe-purple N]
+    [--defringe-purple-hue N] [--defringe-green N] [--defringe-green-hue N]
+    [--lens-profile auto|none] [--preset NAME] [--name-template TEMPLATE]
+    [--format jpg|png|tif|avif|jxl] [--quality 1-100]
+    [--sharpen off|low|standard|high] [--watermark TEXT]
     [--watermark-position bottom-right|bottom-left|top-right|top-left|center]
     [--watermark-size 1-20] [--watermark-opacity 10-100]
     [--profile srgb|display-p3|adobe-rgb] [--camera-profile FILE] [--look FILE]
@@ -56,6 +58,13 @@ and never replaces INPUT.
 Exposure is -3 to 3 EV, other adjustments are -100 to 100 (grain, glow, and the
 grading saturations and --lens-vignetting-midpoint are 0 to 100, the grading
 hues 0 to 359, --monochrome is 0 or 1, and the detail options are as below).
+--glow-style shapes the glow: glow (the default) blurs the highlights into
+their surroundings; bloom spreads a broad, soft halo from the bright areas;
+halation puts a narrow red-orange fringe around strong highlights, as on film;
+diffusion blends in a blur of the whole photo, softening contrast and lifting
+the shadows. --glow-spread widens (positive) or narrows the halo, up to 4 times
+either way, and --glow-warmth tints it warmer (positive) or cooler. All three
+need --glow, which sets how strong the style is.
 --lens-distortion corrects barrel (positive) or pincushion (negative)
 distortion, scaling the photo up to keep it filled; --fringe-red-cyan and
 --fringe-blue-yellow move the red or blue light toward or away from the center
