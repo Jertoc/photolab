@@ -2119,6 +2119,109 @@ private slots:
         QTRY_VERIFY(!reopened.catalogSaving());
     }
 
+    // A photo with masks from a newer Photo Lab isn't exported without them (maintainer decision,
+    // December 14, 2026): single export to any format, a DNG of the RAW, and batch export refuse it
+    // with the reason, writing nothing.
+    void newerMasksRefuseExport() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString raw = dir.filePath("camera.dng"), png = dir.filePath("photo.png");
+        QVERIFY(writeSyntheticDng(raw));
+        QImage image(64, 48, QImage::Format_RGB32);
+        image.fill(qRgb(90, 100, 110));
+        QVERIFY(image.save(png));
+        const QString catalog = dir.filePath("catalog.sqlite3");
+        {
+            Backend backend;
+            backend.openCatalog(catalog, {QUrl::fromLocalFile(raw), QUrl::fromLocalFile(png)});
+            QTRY_VERIFY(backend.photoModel()->rowCount() == 2 && !backend.busy());
+            QTRY_VERIFY(!backend.catalogSaving());
+        }
+        {
+            auto database = QSqlDatabase::addDatabase("QSQLITE", "newer-masks-export");
+            database.setDatabaseName(catalog);
+            QVERIFY(database.open());
+            QSqlQuery query(database);
+            QVERIFY(query.exec(R"(UPDATE photos SET recipe = '{"masks":{"version":2,"list":[{"id":"x"}]}}')"));
+            query.finish();
+            database.close();
+        }
+        QSqlDatabase::removeDatabase("newer-masks-export");
+        Backend backend;
+        CatalogTestPicker picker;
+        backend.setPicker(&picker);
+        backend.openCatalog(catalog, {});
+        QTRY_VERIFY(backend.photoModel()->rowCount() == 2 && !backend.busy());
+        QSignalSpy status(&backend, &Backend::statusChanged);
+        const auto exportTo = [&](const QString &name) {
+            status.clear();
+            backend.exportPhoto(QUrl::fromLocalFile(dir.filePath(name)), false);
+            [&] { QTRY_VERIFY(!backend.busy() && !status.isEmpty()); }();
+            return status.last().first().toInt();
+        };
+        backend.select(backend.photoModel()->rowForPath(png));
+        QTRY_VERIFY(backend.sourceReady() && !backend.busy());
+        QVERIFY(backend.masksUnknown());
+        QCOMPARE(exportTo("out.png"), 28);
+        QCOMPARE(exportTo("out.jpg"), 28);
+        QVERIFY(!QFileInfo::exists(dir.filePath("out.png")) && !QFileInfo::exists(dir.filePath("out.jpg")));
+        backend.select(backend.photoModel()->rowForPath(raw));
+        QTRY_VERIFY(backend.sourceReady() && !backend.busy());
+        QVERIFY(backend.masksUnknown());
+        QCOMPARE(exportTo("raw.dng"), 28);
+        QCOMPARE(exportTo("raw.tif"), 28);
+        QVERIFY(!QFileInfo::exists(dir.filePath("raw.dng")) && !QFileInfo::exists(dir.filePath("raw.tif")));
+
+        // Batch export: each fails with its reason.
+        QVERIFY(QDir(dir.path()).mkpath("batch"));
+        QSignalSpy finished(&backend, &Backend::batchExportFinished);
+        backend.chooseBatchExportFolder(false, false, 95, 0, "{name}", 0, {}, 0, "png", false);
+        backend.exportToFolder(QUrl::fromLocalFile(dir.filePath("batch")));
+        QTRY_VERIFY(!backend.busy() && !finished.isEmpty());
+        QCOMPARE(finished.last().at(0).toInt(), 0);
+        QCOMPARE(finished.last().at(2).toInt(), 2);
+        QAbstractItemModel *queue = backend.batchQueue();
+        QCOMPARE(queue->rowCount(), 2);
+        for (int row = 0; row < queue->rowCount(); ++row) {
+            const QModelIndex index = queue->index(row, 0);
+            QCOMPARE(index.data(BatchQueueModel::StateRole).toInt(), int(BatchExport::JobState::Failed));
+            QCOMPARE(index.data(BatchQueueModel::ReasonRole).toInt(), int(BatchExport::JobReason::MasksUnknown));
+        }
+        QVERIFY(QDir(dir.filePath("batch")).entryList(QDir::Files).isEmpty());
+
+        // The writer refuses too, whoever calls it.
+        Adjustments edits;
+        edits.unknownMasks = R"({"list":[],"version":2})";
+        QCOMPARE(int(writeRawDngExport(raw, dir.filePath("direct.dng"), edits, QSize(64, 48), false, std::nullopt,
+                                       nullptr, nullptr)),
+                 int(ExportResult::MasksUnknown));
+        QVERIFY(!QFileInfo::exists(dir.filePath("direct.dng")));
+        QTRY_VERIFY(!backend.catalogSaving());
+    }
+
+    // The editor's preview caches mask layers, so moving a mask doesn't develop them again; nothing
+    // else does (review of #211).
+    void previewCachesMaskLayers() {
+        QTemporaryDir dir;
+        QImage image(120, 80, QImage::Format_RGB32);
+        image.fill(qRgb(90, 100, 110));
+        const QString png = dir.filePath("photo.png");
+        QVERIFY(image.save(png));
+        Backend backend;
+        backend.openCatalog(dir.filePath("catalog.sqlite3"), {QUrl::fromLocalFile(png)});
+        QTRY_VERIFY(backend.sourceReady() && !backend.busy());
+        masks::clearCache();
+        QCOMPARE(backend.addMask(1), 0);
+        QVERIFY(backend.setMaskLocal(0, 0, 40));
+        backend.finishAdjustment();
+        QCOMPARE(masks::cachedLayerCount(), 1);
+        QVERIFY(backend.moveMaskHandle(0, 0, 0.3, 0.4));
+        backend.finishAdjustment();
+        QCOMPARE(masks::cachedLayerCount(), 1);
+        masks::clearCache();
+        QTRY_VERIFY(!backend.catalogSaving());
+    }
+
     // Issue #14's acceptance: a grade saved and reopened gives the same preview, and the export
     // matches it, after Exposure changes. The comparison is the documented one: every channel within 3
     // levels and on average within 1, after scaling the export to the preview's size.

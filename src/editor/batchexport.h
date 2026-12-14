@@ -44,6 +44,7 @@ public:
         ProfileMissing,  // The camera profile the RAW develops through isn't in the store (issue #144).
         ProfileFailed,   // The RAW couldn't be developed through its camera profile.
         LookMissing,     // The photo's look isn't in the store (issue #144, slice 4).
+        MasksUnknown,    // The photo has masks from a newer Photo Lab, which can't be applied (issue #22).
     };
     struct Job {
         QString name;    // The original's file name
