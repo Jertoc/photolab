@@ -619,5 +619,13 @@
   "Noise reduction": "تقليل التشويش",
   "Color noise reduction": "تقليل تشويش الألوان",
   "%1 px": "%1 بكسل",
-  "Sharpening and noise reduction work on the full-size photo. Choose 1:1 to judge them.": "تعمل الحدّة وتقليل التشويش على الصورة بحجمها الكامل. اختر 1:1 لتقييمهما."
+  "Sharpening and noise reduction work on the full-size photo. Choose 1:1 to judge them.": "تعمل الحدّة وتقليل التشويش على الصورة بحجمها الكامل. اختر 1:1 لتقييمهما.",
+  "Vectorscope": "المرسمة المتجهية",
+  "Clipping": "القص اللوني",
+  "Show clipping": "أظهر القص اللوني",
+  "Marks clipped highlights in red and clipped shadows in blue on the photo. Shortcut: J.": "يميّز الإضاءات المقصوصة بالأحمر والظلال المقصوصة بالأزرق على الصورة. الاختصار: J.",
+  "<0.1%": "<0.1٪",
+  "%1%": "%1٪",
+  "Shadows %1": "الظلال %1",
+  "Highlights %1": "المناطق الساطعة %1"
 }

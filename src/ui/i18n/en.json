@@ -619,5 +619,13 @@
   "Noise reduction": "Noise reduction",
   "Color noise reduction": "Color noise reduction",
   "%1 px": "%1 px",
-  "Sharpening and noise reduction work on the full-size photo. Choose 1:1 to judge them.": "Sharpening and noise reduction work on the full-size photo. Choose 1:1 to judge them."
+  "Sharpening and noise reduction work on the full-size photo. Choose 1:1 to judge them.": "Sharpening and noise reduction work on the full-size photo. Choose 1:1 to judge them.",
+  "Vectorscope": "Vectorscope",
+  "Clipping": "Clipping",
+  "Show clipping": "Show clipping",
+  "Marks clipped highlights in red and clipped shadows in blue on the photo. Shortcut: J.": "Marks clipped highlights in red and clipped shadows in blue on the photo. Shortcut: J.",
+  "<0.1%": "<0.1%",
+  "%1%": "%1%",
+  "Shadows %1": "Shadows %1",
+  "Highlights %1": "Highlights %1"
 }
