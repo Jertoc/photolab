@@ -761,7 +761,7 @@ private slots:
         }
         // A newer version, or a component this build doesn't know: no masks, the rest kept, reported.
         for (const QString &newer :
-             {QString(R"({"version":2,"list":[{"anything":true}]})"),
+             {QString(R"({"version":3,"list":[{"anything":true}]})"),
               QString(R"({"version":1,"list":[%1,%2]})")
                   .arg(entry(line), entry(R"({"type":"depth","range":[]})").replace("\"a\"", "\"b\"")),
               QString(R"({"version":1,"list":[%1]})").arg(entry(R"({"type":"range","luminance":[0,1]})"))}) {
@@ -1209,6 +1209,242 @@ private slots:
         QVERIFY(readCatalogRecipe(catalogRecipe(over), QSize(40, 24), reread));
         QCOMPARE(reread.masks.size(), std::size_t(1));
         QCOMPARE(reread.masks[0].id, QString("1"));
+    }
+
+    // One mask of each kind (slice 4's version 1 golden and its version 2 parts).
+    static std::vector<Adjustments::Mask> everyKind() {
+        Adjustments::Mask linear;
+        linear.id = "1";
+        linear.name = "Sky";
+        linear.start = {0.1, -0.25};
+        linear.end = {0.5, 0.675};
+        linear.local[Adjustments::Mask::LocalExposure] = -40;
+        Adjustments::Mask radial;
+        radial.id = "2";
+        radial.name = "Face";
+        radial.kind = Adjustments::Mask::Radial;
+        radial.invert = true;
+        radial.center = {0.3, 0.7};
+        radial.radiusX = 0.21;
+        radial.radiusY = 0.1;
+        radial.angle = -33.5;
+        radial.feather = 80;
+        radial.local[Adjustments::Mask::LocalSaturation] = 100;
+        Adjustments::Mask brush;
+        brush.id = "3";
+        brush.name = "Brush 1";
+        brush.kind = Adjustments::Mask::Brush;
+        Adjustments::Mask::Stroke stroke;
+        stroke.points = {{0.25, 0.5}, {0.30001, 0.49999}, {0.4, 0.6}};
+        stroke.size = 0.05;
+        stroke.feather = 30;
+        stroke.flow = 70;
+        brush.strokes = {stroke};
+        stroke.erase = true;
+        stroke.points = {{0.3, 0.5}};
+        brush.strokes.push_back(stroke);
+        brush.local[Adjustments::Mask::LocalShadows] = 25;
+        Adjustments::Mask luminance;
+        luminance.id = "4";
+        luminance.name = "Luminance 1";
+        luminance.kind = Adjustments::Mask::Luminance;
+        luminance.low = 12;
+        luminance.high = 80;
+        luminance.local[Adjustments::Mask::LocalContrast] = 10;
+        Adjustments::Mask color;
+        color.id = "5";
+        color.name = "Color 1";
+        color.kind = Adjustments::Mask::Color;
+        color.samples = {{53.24, 80.09, 67.2}};
+        color.amount = 30;
+        color.local[Adjustments::Mask::LocalTint] = -5;
+        return {linear, radial, brush, luminance, color};
+    }
+
+    void storesCombinedMasks() {
+        // Issue #22 slice 4 (maintainer decision): masks with one part, none inverted on its own, are
+        // written as mask version 1, byte for byte as before combining; a photo with any mask of more
+        // parts, or a part inverted, is written as version 2, each mask's "parts" in place of its
+        // "component". Both read back; malformed parts make the record invalid, and a part of a type
+        // this build doesn't know reads as masks from a newer Photo Lab, kept as they are.
+        using M = Adjustments::Mask;
+        Adjustments plain;
+        plain.masks = everyKind();
+        // Written by the build before slice 4 (d81d9d5) for these masks.
+        const QString golden = QStringLiteral(
+            R"({"list":[{"component":{"end":[0.5,0.675],"start":[0.1,-0.25],"type":"linear"},"id":"1","invert":false,"local":{"exposure":-40},"name":"Sky"},)"
+            R"({"component":{"angle":-33.5,"center":[0.3,0.7],"feather":80,"radiusX":0.21,"radiusY":0.1,"type":"radial"},"id":"2","invert":true,"local":{"saturation":100},"name":"Face"},)"
+            R"({"component":{"strokes":[{"feather":30,"flow":70,"mode":"paint","points":"A9CGA6CNBpJOAZ6cAaKcAQ==","size":0.05},{"feather":30,"flow":70,"mode":"erase","points":"AeDUA6CNBg==","size":0.05}],"type":"brush"},"id":"3","invert":false,"local":{"shadows":25},"name":"Brush 1"},)"
+            R"({"component":{"high":80,"highSmoothness":25,"low":12,"lowSmoothness":25,"type":"luminance"},"id":"4","invert":false,"local":{"contrast":10},"name":"Luminance 1"},)"
+            R"({"component":{"amount":30,"samples":[[53.24,80.09,67.2]],"type":"color"},"id":"5","invert":false,"local":{"tint":-5},"name":"Color 1"}],"version":1})");
+        const QString written = catalogRecipe(plain);
+        QCOMPARE(QJsonDocument::fromJson(written.toUtf8()).object().value("masks").toObject(),
+                 QJsonDocument::fromJson(golden.toUtf8()).object());
+        QVERIFY2(written.contains("\"masks\":" + golden + ","), qPrintable(written));
+        Adjustments read;
+        QVERIFY(readCatalogRecipe(written, QSize(40, 24), read));
+        QVERIFY(read == plain);
+
+        // A part inverted alone is version 2, every mask with its parts.
+        Adjustments inverted = plain;
+        inverted.masks[3].partInvert = true;
+        const auto masksOf = [](const QString &recipe) {
+            return QJsonDocument::fromJson(recipe.toUtf8()).object().value("masks").toObject();
+        };
+        const auto stored = masksOf(catalogRecipe(inverted));
+        QCOMPARE(stored.value("version").toInt(), 2);
+        const auto list = stored.value("list").toArray();
+        QCOMPARE(list.size(), 5);
+        for (const auto &entry : list) {
+            QCOMPARE(entry.toObject().keys(), (QStringList{"id", "invert", "local", "name", "parts"}));
+            QCOMPARE(entry.toObject().value("parts").toArray().size(), 1);
+        }
+        const auto golden1 = QJsonDocument::fromJson(golden.toUtf8()).object().value("list").toArray();
+        QCOMPARE(list[0].toObject().value("parts").toArray()[0].toObject(),
+                 QJsonObject({{"mode", "add"}, {"invert", false}, {"component", golden1[0].toObject().value("component")}}));
+        QCOMPARE(list[3].toObject().value("parts").toArray()[0].toObject().value("invert"), QJsonValue(true));
+        QVERIFY(readCatalogRecipe(catalogRecipe(inverted), QSize(40, 24), read));
+        QVERIFY(read == inverted);
+
+        // Three parts of every kind, through the record, history, and snapshots.
+        QTemporaryDir dir;
+        const auto catalog = dir.filePath("catalog.sqlite3");
+        CatalogPhoto photo{"combined", dir.filePath("combined.png"), QSize(40, 24), {}, dir.path()};
+        auto masks = everyKind();
+        auto mask = masks[2];
+        for (const int k : {3, 4, 0, 1}) {
+            M::Part part;
+            part.mode = k == 3 ? M::Intersect : k == 4 ? M::Subtract : M::Add;
+            part.invert = k == 1;
+            part.component = masks[k];
+            mask.moreParts.push_back(part);
+        }
+        mask.invert = true;
+        photo.edits.masks = {mask, masks[1]};
+        Adjustments before = plain;
+        photo.history = CatalogHistory{{Adjustments{}, before, photo.edits}, 2};
+        photo.snapshots = QList<CatalogSnapshot>{{"s1", "Combined", photo.edits, "2026-12-14T10:00:00Z"}};
+        QVERIFY(loadCatalog(catalog).error.isEmpty());
+        QVERIFY(saveCatalog(catalog, {photo}, "combined").isEmpty());
+        const auto record = QJsonDocument::fromJson(
+            sqlValue(catalog, "SELECT recipe FROM photos WHERE id = 'combined'").toString().toUtf8()).object();
+        const auto parts = record.value("masks").toObject().value("list").toArray()[0].toObject().value("parts").toArray();
+        QCOMPARE(parts.size(), 5);
+        QStringList modes;
+        for (const auto &part : parts)
+            modes << part.toObject().value("mode").toString() + (part.toObject().value("invert").toBool() ? "!" : "") + " " +
+                         part.toObject().value("component").toObject().value("type").toString();
+        QCOMPARE(modes, (QStringList{"add brush", "intersect luminance", "subtract color", "add linear", "add! radial"}));
+        {
+            const auto loaded = loadCatalog(catalog);
+            QVERIFY2(loaded.error.isEmpty(), qPrintable(loaded.error));
+            const auto &got = loaded.photos.value(0);
+            QVERIFY(!got.masksUnknown);
+            QVERIFY(got.edits == photo.edits);
+            QVERIFY(got.history && got.history->steps == photo.history->steps);
+            QVERIFY(got.snapshots && got.snapshots->value(0).edits == photo.edits);
+        }
+
+        // Malformed: a version 2 mask's parts, each part, or its component.
+        const QString radial = R"({"type":"radial","center":[0.5,0.5],"radiusX":0.2,"radiusY":0.2,"angle":0,"feather":50})";
+        const auto setParts = [&](const QString &parts, const QString &key = "parts") {
+            return runSql(catalog, {QString(R"(UPDATE photos SET recipe = '{"rotation":0,"masks":{"version":2,"list":[)"
+                                            R"({"id":"a","name":"Parts","invert":false,"%2":%1,"local":{"exposure":20}}]}}' WHERE id = 'combined')")
+                                        .arg(parts, key)}).isEmpty();
+        };
+        const auto partOf = [&](const QString &mode, const QString &invert = "false", const QString &component = {}) {
+            return QString(R"({"mode":%1,"invert":%2,"component":%3})").arg(mode, invert, component.isEmpty() ? radial : component);
+        };
+        for (const QString &good : {QString("[%1]").arg(partOf("\"add\"")),
+                                    QString("[%1,%2,%3]").arg(partOf("\"add\"", "true"), partOf("\"subtract\""), partOf("\"intersect\"", "true")),
+                                    QString("[%1,%2]").arg(partOf("\"add\""), partOf("\"add\""))}) {
+            QVERIFY(setParts(good));
+            const auto loaded = loadCatalog(catalog);
+            QVERIFY2(loaded.error.isEmpty() && !loaded.photos.value(0).masksUnknown, qPrintable(good));
+        }
+        QStringList eight, nine;
+        for (int i = 0; i < 9; ++i)
+            (i < 8 ? eight : nine) << partOf(i ? "\"intersect\"" : "\"add\"");
+        nine = eight + nine;
+        QVERIFY(setParts("[" + eight.join(",") + "]"));
+        QVERIFY(loadCatalog(catalog).error.isEmpty());
+        const QString invalid("The catalog contains an invalid photo record.");
+        const QStringList malformed{
+            // No parts, more than 8, not a list, a part not an object.
+            "[]", "[" + nine.join(",") + "]", "{}", partOf("\"add\""), "[1]",
+            // The first part not added; a mode not known or not a string.
+            QString("[%1]").arg(partOf("\"subtract\"")), QString("[%1]").arg(partOf("\"intersect\"")),
+            QString("[%1,%2]").arg(partOf("\"add\""), partOf("\"xor\"")), QString("[%1]").arg(partOf("1")),
+            QString("[%1]").arg(partOf("\"Add\"")),
+            // Invert not a boolean; a key missing or extra; a malformed component.
+            QString("[%1]").arg(partOf("\"add\"", "1")),
+            QString(R"([{"mode":"add","component":%1}])").arg(radial),
+            QString(R"([{"mode":"add","invert":false}])"),
+            QString(R"([{"mode":"add","invert":false,"component":%1,"x":1}])").arg(radial),
+            QString("[%1]").arg(partOf("\"add\"", "false", R"({"type":"radial","center":[0.5,0.5]})")),
+            QString("[%1]").arg(partOf("\"add\"", "false", "[]"))};
+        for (const QString &bad : malformed) {
+            QVERIFY(setParts(bad));
+            QVERIFY2(loadCatalog(catalog).error == invalid, qPrintable(bad));
+        }
+        // A version 2 mask with a "component", or a version 1 mask with "parts".
+        QVERIFY(setParts(radial, "component"));
+        QCOMPARE(loadCatalog(catalog).error, invalid);
+        QVERIFY(runSql(catalog, {QString(R"(UPDATE photos SET recipe = '{"rotation":0,"masks":{"version":1,"list":[)"
+                                         R"({"id":"a","name":"Parts","invert":false,"parts":[%1],"local":{}}]}}' WHERE id = 'combined')")
+                                     .arg(partOf("\"add\""))}).isEmpty());
+        QCOMPARE(loadCatalog(catalog).error, invalid);
+        // A part of a type this build doesn't know: kept, as a newer Photo Lab's masks; a malformed
+        // part beside it still makes the record invalid.
+        const QString depth = QString("[%1,%2]").arg(partOf("\"add\""), partOf("\"intersect\"", "false", R"({"type":"depth","near":1})"));
+        QVERIFY(setParts(depth));
+        {
+            const auto loaded = loadCatalog(catalog);
+            QVERIFY(loaded.error.isEmpty());
+            QVERIFY(loaded.photos.value(0).masksUnknown && loaded.photos.value(0).edits.masks.empty());
+            QVERIFY(loaded.photos.value(0).edits.unknownMasks.contains("depth"));
+        }
+        QVERIFY(setParts(QString("[%1,%2]").arg(partOf("\"add\"", "false", R"({"type":"depth","near":1})"), partOf("\"xor\""))));
+        QCOMPARE(loadCatalog(catalog).error, invalid);
+
+        // The brush limits count every part of every mask: two parts each with over half the points
+        // are refused by the reader, and the writer leaves out the mask that would pass them.
+        Adjustments::Mask::Stroke many;
+        many.size = 0.001;
+        for (int i = 0; i < M::MaxBrushPoints / 2 + 1; ++i)
+            many.points.push_back({0.1 + i * 1e-5, 0.5});
+        auto half = masks[2];
+        half.strokes = {many};
+        QVERIFY(half.valid());
+        auto twice = half;
+        twice.moreParts.push_back({M::Intersect, false, half});
+        QVERIFY(!twice.valid());
+        Adjustments over;
+        over.masks = {twice};
+        QVERIFY(!catalogRecipe(over).contains("\"masks\""));
+        auto withRadial = masks[1];
+        withRadial.moreParts.push_back({M::Add, false, half});
+        over.masks = {withRadial, half};
+        over.masks[1].id = "9";
+        Adjustments kept;
+        QVERIFY(readCatalogRecipe(catalogRecipe(over), QSize(40, 24), kept));
+        QCOMPARE(kept.masks.size(), std::size_t(1));
+        QVERIFY(kept.masks[0] == withRadial);
+        // Written by hand past the writer, the reader refuses them.
+        Adjustments a, b;
+        a.masks = {withRadial};
+        b.masks = {half};
+        b.masks[0].id = "9";
+        const auto first = masksOf(catalogRecipe(a)).value("list").toArray();
+        const auto second = masksOf(catalogRecipe(b)).value("list").toArray()[0].toObject();
+        QJsonObject secondParts = second;
+        secondParts.remove("component");
+        secondParts.insert("parts", QJsonArray{QJsonObject{{"mode", "add"}, {"invert", false}, {"component", second.value("component")}}});
+        QJsonArray both = first;
+        both.append(secondParts);
+        const QString handMade = QString::fromUtf8(QJsonDocument(QJsonObject{{"version", 2}, {"list", both}}).toJson(QJsonDocument::Compact));
+        QVERIFY(runSql(catalog, {QString("UPDATE photos SET recipe = '{\"rotation\":0,\"masks\":%1}' WHERE id = 'combined'").arg(handMade)}).isEmpty());
+        QCOMPARE(loadCatalog(catalog).error, invalid);
     }
 
     void storesTheLensProfile() {
