@@ -526,6 +526,54 @@ private slots:
         QVERIFY(run({"--glow-warmth", "-101"}).isNull());
     }
 
+    // Issue #21 slice 2: the grain's and vignette's refinement flags change the export, do nothing
+    // without --grain or --vignette, render the same twice, and refuse values out of range.
+    void cliExportTakesGrainAndVignetteRefinements() {
+        const QString executable = QDir(QCoreApplication::applicationDirPath()).filePath("photolab");
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QImage gray(300, 200, QImage::Format_RGB32);
+        gray.fill(qRgb(140, 140, 140));
+        const QString input = dir.filePath("gray.png"), out = dir.filePath("out.png");
+        QVERIFY(gray.save(input));
+        QString error;
+        const auto run = [&](const QStringList &extra) {
+            QProcess process;
+            process.start(executable, QStringList{"export", input, out, "--overwrite"} + extra);
+            process.waitForFinished(10000);
+            error = QString::fromUtf8(process.readAllStandardError()).trimmed();
+            return process.exitCode() == 0 ? QImage(out).convertToFormat(QImage::Format_RGB32) : QImage();
+        };
+        const QImage plain = run({});
+        QVERIFY(!plain.isNull());
+        const QImage vignette = run({"--vignette", "-80"});
+        QVERIFY(vignette != plain);
+        // A later midpoint leaves more of the frame alone; a circle darkens the wide frame's left and
+        // right edges more than its top and bottom.
+        const QImage later = run({"--vignette", "-80", "--vignette-midpoint", "100"});
+        QVERIFY(qGreen(later.pixel(60, 40)) > qGreen(vignette.pixel(60, 40)));
+        const QImage round = run({"--vignette", "-80", "--vignette-roundness", "100"});
+        QVERIFY(qGreen(round.pixel(0, 100)) + 10 < qGreen(round.pixel(150, 0)));
+        const QImage soft = run({"--vignette", "-80", "--vignette-feather", "100"});
+        QVERIFY(!soft.isNull() && soft != vignette);
+        const QImage grain = run({"--grain", "50"});
+        QVERIFY(grain != plain);
+        for (const auto &extra : {QStringList{"--grain-size", "80"}, QStringList{"--grain-roughness", "-100"}}) {
+            const QImage refined = run(QStringList{"--grain", "50"} + extra);
+            QVERIFY2(!refined.isNull() && refined != grain, qPrintable(extra.join(' ')));
+            QCOMPARE(run(QStringList{"--grain", "50"} + extra), refined);
+        }
+        QCOMPARE(run({"--grain-size", "50", "--grain-roughness", "50", "--vignette-midpoint", "-50",
+                      "--vignette-roundness", "-50", "--vignette-feather", "50"}),
+                 plain);
+        for (const char *flag : {"--grain-size", "--grain-roughness", "--vignette-midpoint", "--vignette-roundness",
+                                 "--vignette-feather"}) {
+            QVERIFY2(run({flag, "101"}).isNull(), flag);
+            QVERIFY2(run({flag, "-101"}).isNull(), flag);
+            QVERIFY2(!run({flag, "-100"}).isNull(), flag);
+        }
+    }
+
     // Issue #14: the color mixer's flags change one range, and --auto-tone leaves them as given.
     void cliExportMixesColors() {
         const QString executable = QDir(QCoreApplication::applicationDirPath()).filePath("photolab");
