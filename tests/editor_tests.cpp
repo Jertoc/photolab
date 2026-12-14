@@ -72,6 +72,7 @@
 #include "ui/photoprovider.h"
 
 #include "imaging/lensprofile.h"
+#include "imaging/masks.h"
 #include "metadata_fixtures.h"
 #include "test_helpers.h"
 
@@ -1746,6 +1747,191 @@ private slots:
         QCOMPARE(value(reopened, Adjustments::Contrast), 15);
         // Nothing of the last session's paste is left to undo.
         QCOMPARE(reopened.pastedCount(), 0);
+    }
+
+    // Issue #22's acceptance in the editor: a mask added, moved by its handle, and given a local
+    // exposure; undo, redo, and reset; the preview, 1:1 view, and export agree; the photo turned,
+    // flipped, straightened, and cropped keeps the mask and its handle on the landmark it was put on,
+    // also after the catalog is reopened; paste carries masks and presets don't.
+    void masksEditAlignAndReopen() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        // A ramp with a red landmark at a quarter of each side.
+        QImage source(480, 320, QImage::Format_RGB32);
+        for (int y = 0; y < source.height(); ++y)
+            for (int x = 0; x < source.width(); ++x) {
+                const int tone = 70 + 60 * x / source.width() + 30 * y / source.height();
+                source.setPixel(x, y, qRgb(tone, tone, tone));
+            }
+        for (int y = 72; y < 88; ++y)
+            for (int x = 112; x < 128; ++x)
+                source.setPixel(x, y, qRgb(230, 20, 20));
+        const QString input = dir.filePath("masked.png"), other = dir.filePath("other.png");
+        QVERIFY(source.save(input));
+        QVERIFY(source.mirrored(true, false).save(other));
+        const QString catalog = dir.filePath("catalog.sqlite3");
+        const auto near = [](const QVariant &point, QPointF expected, double tolerance) {
+            const QPointF p = point.toPointF();
+            return std::hypot(p.x() - expected.x(), p.y() - expected.y()) < tolerance;
+        };
+        // The red landmark's center in an image, as fractions of it.
+        const auto landmark = [](const QImage &image) {
+            const QImage rgb = image.convertToFormat(QImage::Format_RGB32);
+            double sx = 0, sy = 0, n = 0;
+            for (int y = 0; y < rgb.height(); ++y)
+                for (int x = 0; x < rgb.width(); ++x) {
+                    const QRgb p = rgb.pixel(x, y);
+                    if (qRed(p) > 150 && qGreen(p) < 90) {
+                        sx += x + 0.5;
+                        sy += y + 0.5;
+                        ++n;
+                    }
+                }
+            return n ? QPointF(sx / n / rgb.width(), sy / n / rgb.height()) : QPointF(-1, -1);
+        };
+        {
+            Backend backend;
+            backend.openCatalog(catalog, {QUrl::fromLocalFile(input), QUrl::fromLocalFile(other)});
+            QTRY_VERIFY(backend.photoModel()->rowCount() == 2 && !backend.busy());
+            backend.select(backend.photoModel()->rowForPath(input));
+            QTRY_VERIFY(backend.sourceReady());
+            const QImage unedited = backend.preview();
+            QVERIFY(backend.masks().isEmpty() && !backend.masksUnknown());
+            QCOMPARE(backend.addMask(1), 0);
+            QCOMPARE(backend.masks().size(), 1);
+            QCOMPARE(backend.masks()[0].toMap().value("name").toString(), QString("Radial 1"));
+            QCOMPARE(backend.masks()[0].toMap().value("kind").toString(), QString("radial"));
+            // Placed in the middle of the photo as shown.
+            auto shape = backend.maskShape(0);
+            QVERIFY(near(shape.value("handles").toList()[0], {0.5, 0.5}, 1e-4));
+            QVERIFY(near(shape.value("handles").toList()[1], {0.75, 0.5}, 1e-3));
+            QCOMPARE(shape.value("outlines").toList().size(), 2);
+            QCOMPARE(backend.historySteps().size(), 2);
+            // A drag of the center onto the landmark is one step.
+            for (const double t : {0.4, 0.3, 0.25})
+                QVERIFY(backend.moveMaskHandle(0, 0, t, t));
+            backend.finishAdjustment();
+            QCOMPARE(backend.historySteps().size(), 3);
+            QVERIFY(near(backend.maskShape(0).value("handles").toList()[0], {0.25, 0.25}, 1e-4));
+            QVERIFY(near(backend.maskShape(0).value("handles").toList()[0], landmark(unedited), 0.01));
+            // Its radius, shortened by its handle, and a local exposure dragged: one step each.
+            QVERIFY(backend.moveMaskHandle(0, 1, 0.35, 0.25));
+            backend.finishAdjustment();
+            for (const int v : {10, 30, 50})
+                QVERIFY(backend.setMaskLocal(0, Adjustments::Mask::LocalExposure, v));
+            backend.finishAdjustment();
+            QCOMPARE(backend.historySteps().size(), 5);
+            QCOMPARE(backend.masks()[0].toMap().value("local").toList()[0].toInt(), 50);
+            QVERIFY(!backend.setMaskLocal(0, Adjustments::Mask::LocalExposure, 101));
+            QVERIFY(!backend.setMaskLocal(1, Adjustments::Mask::LocalExposure, 10));
+            QVERIFY(!backend.moveMaskHandle(0, 3, 0.5, 0.5));
+            QVERIFY(backend.renameMask(0, "  Landmark "));
+            QCOMPARE(backend.masks()[0].toMap().value("name").toString(), QString("Landmark"));
+            QVERIFY(!backend.renameMask(0, "   "));
+            QCOMPARE(backend.historySteps().size(), 6);
+            QCOMPARE(backend.historySteps().last().toMap().value("groups").toStringList(), QStringList{"Masks"});
+            // The preview changed around the landmark only.
+            QVERIFY(backend.preview() != unedited);
+            QCOMPARE(qGreen(backend.preview().pixel(backend.preview().width() - 2, backend.preview().height() - 2)),
+                     qGreen(unedited.pixel(unedited.width() - 2, unedited.height() - 2)));
+            // Undo, redo, and reset.
+            backend.undo();
+            QCOMPARE(backend.masks()[0].toMap().value("name").toString(), QString("Radial 1"));
+            backend.redo();
+            QCOMPARE(backend.masks()[0].toMap().value("name").toString(), QString("Landmark"));
+            QVERIFY(backend.setMaskInvert(0, true));
+            QVERIFY(backend.masks()[0].toMap().value("invert").toBool());
+            backend.undo();
+            QVERIFY(backend.resetMask(0));
+            QCOMPARE(backend.masks()[0].toMap().value("local").toList()[0].toInt(), 0);
+            QCOMPARE(backend.preview(), unedited);
+            backend.undo();
+            QCOMPARE(backend.masks()[0].toMap().value("local").toList()[0].toInt(), 50);
+            backend.reset();
+            QVERIFY(backend.masks().isEmpty());
+            backend.undo();
+            QCOMPARE(backend.masks().size(), 1);
+            // A second mask, and removing it.
+            QCOMPARE(backend.addMask(0), 1);
+            QCOMPARE(backend.masks()[1].toMap().value("name").toString(), QString("Linear 1"));
+            QVERIFY(backend.removeMask(1));
+            QCOMPARE(backend.masks().size(), 1);
+            QVERIFY(!backend.removeMask(1));
+
+            // Turned, flipped, straightened, and cropped: the handle and the overlay stay on the
+            // landmark, wherever it is shown.
+            backend.rotate(true);
+            backend.applyCropGeometry(QRectF(0.05, 0.05, 0.85, 0.9), 0, 0,
+                                      {{"straighten", 60}, {"flipHorizontal", true}, {"vertical", 15}});
+            QTRY_VERIFY(!backend.busy());
+            const QPointF shown = landmark(backend.preview());
+            QVERIFY(shown.x() > 0);
+            QVERIFY2(near(backend.maskShape(0).value("handles").toList()[0], shown, 0.02),
+                     qPrintable(QString("%1,%2 not %3,%4")
+                                    .arg(backend.maskShape(0).value("handles").toList()[0].toPointF().x())
+                                    .arg(backend.maskShape(0).value("handles").toList()[0].toPointF().y())
+                                    .arg(shown.x()).arg(shown.y())));
+            const QImage overlay = backend.maskOverlay(0);
+            QCOMPARE(overlay.size(), backend.preview().size());
+            QVERIFY(qAlpha(overlay.pixel(int(shown.x() * overlay.width()), int(shown.y() * overlay.height()))) > 100);
+            QCOMPARE(qAlpha(overlay.pixel(overlay.width() - 2, overlay.height() - 2)), 0);
+            // Moving the handle on the turned photo still lands where it is put.
+            QVERIFY(backend.moveMaskHandle(0, 0, shown.x(), shown.y()));
+            backend.finishAdjustment();
+            QVERIFY(near(backend.maskShape(0).value("handles").toList()[0], shown, 1e-4));
+
+            // The 1:1 view and export develop what the preview shows.
+            backend.setDetailZoom(true, false);
+            QTRY_VERIFY(backend.detailReady());
+            const auto output = dir.filePath("masked-export.png");
+            backend.exportPhoto(QUrl::fromLocalFile(output));
+            QTRY_VERIFY(!backend.busy());
+            const QImage exported = QImage(output).convertToFormat(QImage::Format_RGB888);
+            QCOMPARE(exported, backend.detailImage().convertToFormat(QImage::Format_RGB888));
+            QVERIFY(near(landmark(exported), shown, 0.02));
+
+            // Paste: the Masks group carries them; presets leave them out.
+            QVERIFY(backend.copySettings());
+            QCOMPARE(backend.pasteSettings({photoKey(backend.photoModel(), other)}, {"tone"}), 0);
+            QCOMPARE(backend.pasteSettings({photoKey(backend.photoModel(), other)}, {"masks"}), 1);
+            QVERIFY(makeEditPreset("Toned", {"tone"}, QSize(480, 320), Adjustments{}));
+            QVERIFY(!makeEditPreset("Masked", {"tone", "masks"}, QSize(480, 320), Adjustments{}));
+            QTRY_VERIFY(!backend.catalogSaving());
+        }
+        // Reopened: the mask, its handle, and the edited region are where they were.
+        {
+            Backend reopened;
+            reopened.openCatalog(catalog, {});
+            QTRY_VERIFY(reopened.photoModel()->rowCount() == 2 && !reopened.busy());
+            reopened.select(reopened.photoModel()->rowForPath(input));
+            QTRY_VERIFY(reopened.sourceReady());
+            QCOMPARE(reopened.masks().size(), 1);
+            QCOMPARE(reopened.masks()[0].toMap().value("name").toString(), QString("Landmark"));
+            const QPointF shown = landmark(reopened.preview());
+            QVERIFY(near(reopened.maskShape(0).value("handles").toList()[0], shown, 0.02));
+            reopened.select(reopened.photoModel()->rowForPath(other));
+            QTRY_VERIFY(reopened.sourceReady());
+            QCOMPARE(reopened.masks().size(), 1);
+            QTRY_VERIFY(!reopened.catalogSaving());
+        }
+        // Masks from a newer Photo Lab read as none, and the photo says so.
+        {
+            auto database = QSqlDatabase::addDatabase("QSQLITE", "masks-test");
+            database.setDatabaseName(catalog);
+            QVERIFY(database.open());
+            QSqlQuery query(database);
+            QVERIFY(query.exec("UPDATE photos SET recipe = '{\"rotation\":0,\"masks\":{\"version\":2,\"list\":[]}}' "
+                               "WHERE copy_of IS NULL"));
+            query.finish();
+            database.close();
+        }
+        QSqlDatabase::removeDatabase("masks-test");
+        Backend newer;
+        newer.openCatalog(catalog, {});
+        QTRY_VERIFY(newer.photoModel()->rowCount() == 2 && !newer.busy());
+        newer.select(newer.photoModel()->rowForPath(input));
+        QTRY_VERIFY(newer.sourceReady());
+        QVERIFY(newer.masks().isEmpty() && newer.masksUnknown());
     }
 
     // Issue #14's acceptance: a grade saved and reopened gives the same preview, and the export
