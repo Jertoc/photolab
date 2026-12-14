@@ -163,8 +163,5 @@ QString photoKey(const PhotoListModel *model, const QString &path);
 // Model entries for photos without a catalog, whose keys are their paths.
 QList<PhotoListModel::Entry> entries(const QStringList &paths);
 QString fakeHyprctl(const QString &directory);
-QJsonObject readCatalog(const QString &path);
-QStringList placeholders(const QString &text);
-QMap<QString, bool> translatables(const QString &folder, QStringList *problems);
 
 } // namespace photolab_test

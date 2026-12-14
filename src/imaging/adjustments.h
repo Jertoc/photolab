@@ -192,7 +192,7 @@ struct AdjustmentDescriptor {
     Adjustments::Control control;
     const char *key;      // Stored in catalogs. Never change an existing key.
     const char *flag;     // Command line option.
-    const char *label;    // English slider label, translated through src/ui/i18n/.
+    const char *label;    // English slider label, shown as is.
     int minimum;          // Slider units.
     int maximum;
     int cliScale;         // Slider units per command line unit (100 turns EV into hundredths).

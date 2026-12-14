@@ -24,7 +24,6 @@ ApplicationWindow {
     readonly property bool hasPhoto: backend.sourceReady
     readonly property bool canEdit: !win.showLibrary && win.hasPhoto && !backend.catalogTransfer && !restoreDialog.opened
     readonly property bool canImport: !backend.busy && !backend.catalogLoadError && !win.cropping && !restoreDialog.opened && !importDialog.opened && !library.albumDialogOpen
-    readonly property bool rightToLeft: Qt.application.layoutDirection === Qt.RightToLeft
     readonly property bool canSwitchView: !win.cropping && !backend.catalogTransfer && !backend.catalogLoadError && !restoreDialog.opened && !importDialog.opened && !library.albumDialogOpen
     readonly property bool compact: height < 660
     property bool showLibrary: false
@@ -316,8 +315,6 @@ ApplicationWindow {
 
     Item {
         anchors.fill: parent
-        LayoutMirroring.enabled: win.rightToLeft
-        LayoutMirroring.childrenInherit: true
 
         ColumnLayout {
             id: content

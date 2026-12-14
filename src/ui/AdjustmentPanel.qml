@@ -20,8 +20,7 @@ Rectangle {
     property int colorRefused: 0
     // The clipping overlay on the photo (issue #20), kept by the window.
     property bool showClipping: false
-    // The histogram's mode: 0 luminance, 1 RGB, 2 vectorscope. Kept here, since the mode box's model
-    // is rebuilt when the language changes.
+    // The histogram's mode: 0 luminance, 1 RGB, 2 vectorscope.
     property int scopeChoice: 0
     // The scopes, read from the backend once a burst of edits pauses (a slider drag refreshes the
     // preview many times a second), since each read builds the whole map.
@@ -98,7 +97,6 @@ Rectangle {
                 objectName: "adjustmentValue" + adjustment.control
                 opacity: 0.8
                 text: {
-                    const language = translator.language
                     const value = backend.values[adjustment.control]
                     const locale = Qt.locale()
                     // The sharpening radius is stored in tenths of a pixel from 1.0 px.
@@ -196,10 +194,7 @@ Rectangle {
                 visible: panel.showingAdjustments
                 Layout.fillWidth: true
                 Layout.preferredHeight: panel.compact ? 30 : 34
-                model: {
-                    const language = translator.language
-                    return [qsTr("Luminance"), qsTr("RGB"), qsTr("Vectorscope")]
-                }
+                model: [qsTr("Luminance"), qsTr("RGB"), qsTr("Vectorscope")]
                 Accessible.name: qsTr("Histogram")
                 currentIndex: panel.scopeChoice
                 onActivated: function(index) { panel.scopeChoice = index }
@@ -326,20 +321,14 @@ Rectangle {
                         Layout.fillWidth: true
                         wrapMode: Text.Wrap
                         opacity: 0.85
-                        text: {
-                            const language = translator.language
-                            return qsTr("Shadows %1").arg(clippingReadout.percent(clippingReadout.shadows))
-                        }
+                        text: qsTr("Shadows %1").arg(clippingReadout.percent(clippingReadout.shadows))
                     }
                     Label {
                         id: highlightsReadout
                         Layout.fillWidth: true
                         wrapMode: Text.Wrap
                         opacity: 0.85
-                        text: {
-                            const language = translator.language
-                            return qsTr("Highlights %1").arg(clippingReadout.percent(clippingReadout.highlights))
-                        }
+                        text: qsTr("Highlights %1").arg(clippingReadout.percent(clippingReadout.highlights))
                     }
                 }
             }
@@ -378,7 +367,6 @@ Rectangle {
                         // DCPs for other cameras, named with theirs, since LibRaw and Adobe sometimes
                         // name a camera differently; and a chosen profile no longer in the store.
                         model: {
-                            const language = translator.language
                             const camera = forCamera
                             const list = [{id: "", name: qsTr("Built-in camera color")}]
                             const others = []
@@ -492,10 +480,7 @@ Rectangle {
                     required property int index
                     required property string modelData
                     control: index + (effectTabs.currentIndex === 0 ? 0 : backend.firstEffectControl)
-                    label: {
-                        const language = translator.language
-                        return qsTranslate("Adjustments", modelData)
-                    }
+                    label: qsTranslate("Adjustments", modelData)
                 }
             }
             // Lens corrections (issue #18), under the Develop sliders, since six tabs don't fit the panel.
@@ -513,10 +498,7 @@ Rectangle {
                     required property int index
                     required property string modelData
                     control: backend.firstLensControl + index
-                    label: {
-                        const language = translator.language
-                        return qsTranslate("Adjustments", modelData)
-                    }
+                    label: qsTranslate("Adjustments", modelData)
                 }
             }
             // Detail (issue #19): sharpening and noise reduction, under the effects on their tab, since six
@@ -536,10 +518,7 @@ Rectangle {
                     required property int index
                     required property string modelData
                     control: backend.firstDetailControl + index
-                    label: {
-                        const language = translator.language
-                        return qsTranslate("Adjustments", modelData)
-                    }
+                    label: qsTranslate("Adjustments", modelData)
                 }
             }
             Label {
@@ -579,7 +558,6 @@ Rectangle {
                         readonly property string chosenId: backend.lookId
                         readonly property string chosenName: backend.lookName
                         model: {
-                            const language = translator.language
                             const list = [{id: "", name: qsTr("None")}]
                             for (const look of backend.looks)
                                 list.push({id: look.id, name: look.name, stored: look.name})
@@ -656,10 +634,7 @@ Rectangle {
                     Label { Layout.fillWidth: true; text: qsTr("Amount") }
                     Label {
                         opacity: 0.8
-                        text: {
-                            const language = translator.language
-                            return backend.lookAmount.toLocaleString(Qt.locale(), 'f', 0)
-                        }
+                        text: backend.lookAmount.toLocaleString(Qt.locale(), 'f', 0)
                     }
                 }
                 Slider {
@@ -722,10 +697,7 @@ Rectangle {
                         Layout.preferredWidth: 1
                         Layout.preferredHeight: 34
                         horizontalPadding: 3
-                        text: {
-                            const language = translator.language
-                            return qsTranslate("AdjustmentPanel", modelData)
-                        }
+                        text: qsTranslate("AdjustmentPanel", modelData)
                         checkable: true
                         checked: mixer.property === index
                         onClicked: mixer.property = index
@@ -739,15 +711,9 @@ Rectangle {
                     required property var modelData
                     control: backend.firstColorControl + mixer.property * backend.mixerRanges + index
                     swatch: modelData.swatch
-                    label: {
-                        const language = translator.language
-                        return qsTranslate("AdjustmentPanel", modelData.name)
-                    }
+                    label: qsTranslate("AdjustmentPanel", modelData.name)
                     // The full name from the table, such as "Red saturation".
-                    accessibleName: {
-                        const language = translator.language
-                        return qsTranslate("Adjustments", backend.controlLabels[control])
-                    }
+                    accessibleName: qsTranslate("Adjustments", backend.controlLabels[control])
                 }
             }
             // Sampled colors (issue #14): chips for the ranges picked in the photo, Sample color to pick
@@ -828,10 +794,7 @@ Rectangle {
                 delegate: ColumnLayout {
                     id: sampledField
                     required property var modelData
-                    readonly property string label: {
-                        const language = translator.language
-                        return qsTranslate("AdjustmentPanel", modelData.name)
-                    }
+                    readonly property string label: qsTranslate("AdjustmentPanel", modelData.name)
                     readonly property int value: sampled.current ? sampled.current[modelData.key] : 0
                     Layout.fillWidth: true
                     spacing: 0
@@ -840,10 +803,7 @@ Rectangle {
                         Label { Layout.fillWidth: true; text: sampledField.label }
                         Label {
                             opacity: 0.8
-                            text: {
-                                const language = translator.language
-                                return sampledField.value.toLocaleString(Qt.locale(), 'f', 0)
-                            }
+                            text: sampledField.value.toLocaleString(Qt.locale(), 'f', 0)
                         }
                     }
                     Slider {
@@ -855,10 +815,7 @@ Rectangle {
                         stepSize: 1
                         value: sampledField.value
                         enabled: panel.canEdit && !panel.cropping
-                        Accessible.name: {
-                            const language = translator.language
-                            return qsTr("Sampled color %1 %2").arg(sampled.currentIndex + 1).arg(sampledField.label)
-                        }
+                        Accessible.name: qsTr("Sampled color %1 %2").arg(sampled.currentIndex + 1).arg(sampledField.label)
                         onMoved: {
                             panel.adjusting()
                             backend.setSampledColor(sampled.currentIndex, sampledField.modelData.field, value)
@@ -905,14 +862,8 @@ Rectangle {
                     // The gray levels are the rows just before Black and white.
                     control: backend.monochromeControl - backend.mixerRanges + index
                     swatch: modelData.swatch
-                    label: {
-                        const language = translator.language
-                        return qsTranslate("AdjustmentPanel", modelData.name)
-                    }
-                    accessibleName: {
-                        const language = translator.language
-                        return qsTranslate("Adjustments", backend.controlLabels[control])
-                    }
+                    label: qsTranslate("AdjustmentPanel", modelData.name)
+                    accessibleName: qsTranslate("Adjustments", backend.controlLabels[control])
                 }
             }
             // Color grading (issue #14): one zone's Hue, Saturation, and Luminance at a time, then how
@@ -940,10 +891,7 @@ Rectangle {
                         Layout.preferredWidth: 1
                         Layout.preferredHeight: 34
                         horizontalPadding: 3
-                        text: {
-                            const language = translator.language
-                            return qsTranslate("AdjustmentPanel", modelData)
-                        }
+                        text: qsTranslate("AdjustmentPanel", modelData)
                         checkable: true
                         checked: grading.zone === index
                         onClicked: grading.zone = index
@@ -958,15 +906,9 @@ Rectangle {
                     control: backend.firstGradingControl + grading.zone * 3 + index
                     // The hue's swatch shows the zone's tint.
                     swatch: index === 0 ? Qt.hsva(backend.values[control] / 360, 1, 1, 1) : "transparent"
-                    label: {
-                        const language = translator.language
-                        return qsTranslate("AdjustmentPanel", modelData)
-                    }
+                    label: qsTranslate("AdjustmentPanel", modelData)
                     // The full name from the table, such as "Shadows hue".
-                    accessibleName: {
-                        const language = translator.language
-                        return qsTranslate("Adjustments", backend.controlLabels[control])
-                    }
+                    accessibleName: qsTranslate("Adjustments", backend.controlLabels[control])
                 }
             }
             Repeater {
@@ -975,10 +917,7 @@ Rectangle {
                 delegate: AdjustmentSlider {
                     required property int index
                     control: backend.firstGradingControl + 9 + index
-                    label: {
-                        const language = translator.language
-                        return qsTranslate("Adjustments", backend.controlLabels[control])
-                    }
+                    label: qsTranslate("Adjustments", backend.controlLabels[control])
                 }
             }
             // Auto tone, and white balance from a point that should be neutral (issue #13), on the

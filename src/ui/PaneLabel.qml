@@ -5,8 +5,8 @@ import QtQuick.Controls
 Rectangle {
     id: label
     property alias text: caption.text
-    // The leading corner: top right in Arabic.
-    x: Qt.application.layoutDirection === Qt.RightToLeft && parent ? parent.width - width - 6 : 6
+    // The top left corner.
+    x: 6
     y: 6
     z: 2
     // At most the width of the pane it captions.
