@@ -857,6 +857,9 @@ private slots:
         QRandomGenerator random(213);
         for (int trial = 0; trial < 40; ++trial) {
             const bool asPart = trial >= 20;
+            // The same strokes again, as a part.
+            if (trial == 20)
+                random.seed(213);
             Adjustments edits;
             Adjustments::Mask mask;
             mask.kind = Adjustments::Mask::Brush;
@@ -896,6 +899,35 @@ private slots:
             QVERIFY2(readCatalogRecipe(catalogRecipe(edits), QSize(100, 100), read), qPrintable(QString::number(trial)));
             // The writer kept the mask: it didn't drop it to stay readable.
             QCOMPARE(read.masks.size(), std::size_t(1));
+        }
+        // The limits measure points on the grid themselves (8c138bc), so what putting them on the
+        // grid still changes is a point within half a step past the photo's bounds: stored on the
+        // bound, so the writer keeps it, in any part (review of #215).
+        for (const bool asPart : {false, true}) {
+            Adjustments edits;
+            Adjustments::Mask mask;
+            mask.kind = Adjustments::Mask::Brush;
+            mask.id = "b";
+            mask.name = "Brush";
+            Adjustments::Mask::Stroke stroke;
+            stroke.size = 0.01;
+            stroke.points = {{0.5, 0.5}, {Adjustments::Mask::MaxCoordinate + 3e-6, Adjustments::Mask::MinCoordinate - 3e-6}};
+            mask.strokes = {stroke};
+            if (asPart) {
+                Adjustments::Mask::Part part;
+                part.mode = Adjustments::Mask::Subtract;
+                part.component = mask;
+                mask.kind = Adjustments::Mask::Linear;
+                mask.strokes.clear();
+                mask.moreParts = {part};
+            }
+            QVERIFY(!mask.valid());
+            edits.masks = {mask};
+            Adjustments read;
+            QVERIFY(readCatalogRecipe(catalogRecipe(edits), QSize(100, 100), read));
+            QCOMPARE(read.masks.size(), std::size_t(1));
+            const auto &points = read.masks[0].component(asPart ? 1 : 0).strokes[0].points;
+            QCOMPARE(points[1], QPointF(Adjustments::Mask::MaxCoordinate, Adjustments::Mask::MinCoordinate));
         }
     }
 
