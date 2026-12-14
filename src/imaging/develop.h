@@ -58,6 +58,9 @@ QRect constrainCrop(const QRect &crop, QSize canvas, PhotoWarp warp, QSize aspec
 // With highBitDepth the result is 16-bit RGBA64 (issue #12), for a 16-bit export; else 8-bit ARGB32,
 // as the editor's preview and an 8-bit export use. Effects keep the depth they're given.
 QImage developBasePhoto(const QImage &source, const Adjustments &edits, bool highBitDepth = false);
+// developBasePhoto before orientPhoto: the unturned photo, the masks applied. With the masks cleared,
+// the photo a range mask (issue #22) weighs.
+QImage developUnturnedPhoto(const QImage &source, const Adjustments &edits, bool highBitDepth = false);
 
 // source in the format developing works in, through look by amount (1 to 100) when there is one:
 // where developBasePhoto starts. A caller holding the table already (an export that checked it, the

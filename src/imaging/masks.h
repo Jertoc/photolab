@@ -3,6 +3,7 @@
 #include "adjustments.h"
 #include "cubelut.h"
 
+#include <QColor>
 #include <QImage>
 #include <QPointF>
 #include <QRect>
@@ -28,21 +29,31 @@ int localScale(Adjustments::Mask::Local local);
 // the control's range.
 Adjustments localEdits(const Adjustments &edits, const Adjustments::Mask &mask);
 
-// The weight at a point given in pixels of an image of size (pixel centers at +0.5).
-double weightAt(const Adjustments::Mask &mask, QSize size, QPointF pixel);
+// The weight at a point given in pixels of an image of size (pixel centers at +0.5). A range mask
+// (slice 3) weighs the pixel's color in base, the photo developed without masks at that size
+// (developUnturnedPhoto with the masks cleared), and nothing without it.
+double weightAt(const Adjustments::Mask &mask, QSize size, QPointF pixel, const QImage &base = {});
+// Range masks' color space: CIE Lab (D65) of an sRGB color, its channels from 0 to 1 as encoded;
+// and back, to sRGB clipped to its gamut, for showing a sample.
+Adjustments::Mask::LabColor labOf(double red, double green, double blue);
+QColor colorOf(const Adjustments::Mask::LabColor &lab);
+// The Lab of the pixels of base within radius of pixel (a square), averaged in linear light; none
+// for a pixel off base.
+std::optional<Adjustments::Mask::LabColor> sampleColor(const QImage &base, QPointF pixel, int radius);
 // The pixels of an image of size whose weight can be above 0, possibly more; empty for none.
 QRect reach(const Adjustments::Mask &mask, QSize size);
 
 // Adds the mask's change through its weight to image, over bounds: the difference between layer,
 // the photo developed with the mask's local edits (its top left at image's pixel origin), and base,
-// the photo developed without masks, image's size. Several masks add up, in order, each clamped.
+// the photo developed without masks, image's size, which a range mask weighs. Several masks add up,
+// in order, each clamped.
 // All have developing's format. Where the weight is 1 and no other mask reaches, image is layer.
 void blend(QImage &image, const QImage &base, const QImage &layer, QPoint origin, QRect bounds,
            const Adjustments::Mask &mask);
 
 // The overlay QML lays over the photo: red, at up to half opacity by the mask's weight, for an
-// unturned image of size.
-QImage overlay(const Adjustments::Mask &mask, QSize size);
+// unturned image of size; a range mask's from base, as for weightAt.
+QImage overlay(const Adjustments::Mask &mask, QSize size, const QImage &base = {});
 
 // Where a point of the unturned photo, in its own pixels for a photo of size, is shown after the
 // quarter turns and geometry (in the canvas's pixels, before the crop); and back, nothing for a

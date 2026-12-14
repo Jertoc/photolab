@@ -681,6 +681,11 @@ bool developKeyEqual(const Adjustments &a, const Adjustments &b) {
 }  // namespace
 
 QImage developBasePhoto(const QImage &source, const Adjustments &edits, bool highBitDepth) {
+    const QImage image = developUnturnedPhoto(source, edits, highBitDepth);
+    return image.isNull() ? image : orientPhoto(image, edits);
+}
+
+QImage developUnturnedPhoto(const QImage &source, const Adjustments &edits, bool highBitDepth) {
     std::shared_ptr<const CubeLut> look;
     if (!edits.look.isEmpty())
         if (const LookResolver resolve = lookResolver.load())
@@ -731,7 +736,7 @@ QImage developBasePhoto(const QImage &source, const Adjustments &edits, bool hig
             masks::blend(image, base, layer, bounds.topLeft(), bounds, mask);
         }
     }
-    return orientPhoto(image, edits);
+    return image;
 }
 
 QImage developPhoto(const QImage &source, const Adjustments &edits, bool highBitDepth) {
