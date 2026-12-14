@@ -26,6 +26,7 @@
 #include <QtTest>
 #include <cstdint>
 #include <functional>
+#include <numeric>
 #include <limits>
 #include <libraw/libraw.h>
 #include <fcntl.h>
@@ -40,6 +41,7 @@
 #include "imaging/autotone.h"
 #include "imaging/cameraprofile.h"
 #include "imaging/cubelut.h"
+#include "imaging/scopes.h"
 #include "imaging/curves.h"
 #include "architecturefixture.h"
 #include "imaging/develop.h"
@@ -2343,6 +2345,96 @@ private slots:
                 QCOMPARE(applyEffects(held, each), alone);
             }
         }
+    }
+
+    void readsScopesAndClipping() {
+        // Issue #20. 100 by 50: 30 white columns, 20 black, 40 mid gray, and 10 transparent.
+        QImage image(100, 50, QImage::Format_ARGB32);
+        for (int y = 0; y < 50; ++y)
+            for (int x = 0; x < 100; ++x)
+                image.setPixel(x, y, x < 30 ? qRgb(255, 255, 255) : x < 50 ? qRgb(0, 0, 0)
+                                     : x < 90 ? qRgb(128, 128, 128) : qRgba(255, 255, 255, 0));
+        const ScopeReading reading = readScopes(image);
+        QCOMPARE(reading.pixels, qint64(90 * 50));
+        QCOMPARE(reading.clippedHighlights, qint64(30 * 50));
+        QCOMPARE(reading.clippedShadows, qint64(20 * 50));
+        // Every visible pixel is neutral, so the vectorscope holds them all in its middle cell.
+        constexpr int middle = ScopeReading::ScopeSide / 2;
+        const auto total = [](const auto &counts) { return std::accumulate(counts.begin(), counts.end(), 0); };
+        QCOMPARE(reading.vectorscope[middle * ScopeReading::ScopeSide + middle], total(reading.vectorscope));
+        QCOMPARE(total(reading.vectorscope), 90 * 50);
+        QCOMPARE(reading.luminance[ScopeReading::Bins - 1], 30 * 50);
+        QCOMPARE(reading.red[0], 20 * 50);
+        QCOMPARE(reading.green[128 * ScopeReading::Bins / 256], 40 * 50);
+
+        // A gray a little off neutral lands in the middle cell too. Each pure color lands at its hue's
+        // angle (atan2 of Cr over Cb) and near the scope's edge (full primaries reach about 5% past
+        // it), not piled into a corner.
+        const auto cellOf = [](QRgb color) {
+            QImage one(1, 1, QImage::Format_RGB32);
+            one.setPixel(0, 0, color);
+            const ScopeReading r = readScopes(one);
+            const auto at = std::find(r.vectorscope.begin(), r.vectorscope.end(), 1);
+            const int i = int(at - r.vectorscope.begin());
+            return QPoint(i % ScopeReading::ScopeSide, i / ScopeReading::ScopeSide);
+        };
+        QCOMPARE(cellOf(qRgb(130, 128, 126)), QPoint(middle, middle));
+        const struct { QRgb color; double degrees; } hues[] = {
+            {qRgb(255, 0, 0), 108.6}, {qRgb(255, 255, 0), 170.8}, {qRgb(0, 255, 0), 231.7},
+            {qRgb(0, 255, 255), 288.6}, {qRgb(0, 0, 255), 350.8}, {qRgb(255, 0, 255), 51.7}};
+        for (const auto &hue : hues) {
+            const QPoint cell = cellOf(hue.color) - QPoint(middle, middle);
+            // Rows count down, so Cr is up.
+            const double angle = std::fmod(qRadiansToDegrees(std::atan2(-cell.y(), cell.x())) + 360.0, 360.0);
+            QVERIFY2(std::abs(angle - hue.degrees) < 3.0, qPrintable(QString("%1 at %2°").arg(hue.color, 0, 16).arg(angle)));
+            const double radius = std::hypot(cell.x(), cell.y());
+            QVERIFY2(radius > middle * 0.9 && radius < middle * 1.1, qPrintable(QString::number(radius)));
+        }
+        QImage colors(2, 1, QImage::Format_RGB32);
+        colors.setPixel(0, 0, qRgb(255, 20, 20));
+        colors.setPixel(1, 0, qRgb(30, 60, 200));
+        const ScopeReading colored = readScopes(colors);
+        QCOMPARE(colored.clippedHighlights, qint64(1));
+        QCOMPARE(colored.clippedShadows, qint64(0));
+
+        // 16 bits clip at their own maximum and minimum, in color and in gray.
+        QImage deep(4, 1, QImage::Format_RGBA64);
+        deep.setPixelColor(0, 0, QColor::fromRgba64(65535, 65535, 65535));
+        deep.setPixelColor(1, 0, QColor::fromRgba64(65534, 65534, 65534));
+        deep.setPixelColor(2, 0, QColor::fromRgba64(1, 1, 1));
+        deep.setPixelColor(3, 0, QColor::fromRgba64(0, 300, 300));
+        const ScopeReading deepReading = readScopes(deep);
+        QCOMPARE(deepReading.clippedHighlights, qint64(1));
+        QCOMPARE(deepReading.clippedShadows, qint64(1));
+        QCOMPARE(deepReading.luminance[ScopeReading::Bins - 1], 2);
+        QImage gray16(2, 1, QImage::Format_Grayscale16);
+        reinterpret_cast<quint16 *>(gray16.scanLine(0))[0] = 65500;
+        reinterpret_cast<quint16 *>(gray16.scanLine(0))[1] = 65535;
+        QCOMPARE(readScopes(gray16).clippedHighlights, qint64(1));
+        // Premultiplied pixels are read unpremultiplied: half-transparent gray isn't a shadow.
+        QImage premultiplied(1, 1, QImage::Format_ARGB32_Premultiplied);
+        premultiplied.setPixel(0, 0, qPremultiply(qRgba(128, 128, 128, 10)));
+        QCOMPARE(readScopes(premultiplied).clippedShadows, qint64(0));
+
+        // The overlay marks what clips, and only that.
+        QImage mixed(4, 1, QImage::Format_RGB32);
+        mixed.setPixel(0, 0, qRgb(255, 255, 255));
+        mixed.setPixel(1, 0, qRgb(0, 0, 0));
+        mixed.setPixel(2, 0, qRgb(255, 0, 40));
+        mixed.setPixel(3, 0, qRgb(128, 128, 128));
+        const QImage overlay = clippingOverlay(mixed).convertToFormat(QImage::Format_ARGB32);
+        QCOMPARE(overlay.size(), mixed.size());
+        QCOMPARE(overlay.pixel(0, 0), qRgb(255, 40, 40));
+        QCOMPARE(overlay.pixel(1, 0), qRgb(40, 110, 255));
+        QCOMPARE(overlay.pixel(2, 0), qRgb(170, 60, 220));
+        QCOMPARE(qAlpha(overlay.pixel(3, 0)), 0);
+
+        // A large image samples about maxSamples pixels, but counts clipping over all of them.
+        QImage large(2000, 1500, QImage::Format_RGB32);
+        large.fill(qRgb(255, 255, 255));
+        const ScopeReading bounded = readScopes(large);
+        QVERIFY(total(bounded.luminance) <= 250000 && total(bounded.luminance) > 150000);
+        QCOMPARE(bounded.clippedHighlights, qint64(2000) * 1500);
     }
 
     void appliesEachEffectWithoutChangingAlpha() {
