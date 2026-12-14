@@ -64,6 +64,7 @@
 #include "metadata/metadata.h"
 #include <unistd.h>
 #include "imaging/develop.h"
+#include "editor/storedpreview.h"
 #include "metadata/limits.h"
 #include "imaging/photo_io.h"
 #include "platform/theme.h"
@@ -563,6 +564,52 @@ private slots:
         QTRY_VERIFY(!backend.busy());
         QCOMPARE(QImage(output).pixelColor(0, 0), edited);
         QCOMPARE(QImage(input).pixelColor(0, 0), before);
+    }
+
+    void detailViewAndExportShareDetail() {
+        // Issue #19: sharpening and noise reduction are measured in the original's pixels, so the 1:1
+        // view shows exactly what export writes, and the half-size preview shows them at its scale.
+        QTemporaryDir dir;
+        QImage source(2560, 1600, QImage::Format_RGB32);
+        for (int y = 0; y < source.height(); ++y)
+            for (int x = 0; x < source.width(); ++x) {
+                const int level = ((x / 40 + y / 40) % 2 ? 170 : 80) + int((x * 7 + y * 13) % 11) - 5;
+                source.setPixel(x, y, qRgb(level + (x % 3) * 4, level, level - (y % 3) * 4));
+            }
+        const auto input = dir.filePath("source.png");
+        QVERIFY(source.save(input));
+        Backend backend;
+        backend.importPhotos({QUrl::fromLocalFile(input)});
+        QTRY_VERIFY(backend.sourceReady() && !backend.busy());
+        const QImage unedited = backend.preview();
+        QCOMPARE(unedited.size(), QSize(1280, 800));
+        Adjustments edits;
+        edits.values[Adjustments::SharpenAmount] = 120;
+        edits.values[Adjustments::SharpenRadius] = 5;
+        edits.values[Adjustments::NoiseReduction] = 40;
+        edits.values[Adjustments::ColorNoiseReduction] = 30;
+        for (const auto control : {Adjustments::SharpenAmount, Adjustments::SharpenRadius, Adjustments::NoiseReduction,
+                                   Adjustments::ColorNoiseReduction})
+            backend.adjust(control, edits.values[control]);
+        backend.finishAdjustment();
+        QTRY_VERIFY(!backend.busy());
+        // The preview is half the original's size, so the radii are halved; the base isn't rebuilt.
+        QCOMPARE(backend.preview(), applyEffects(unedited, edits, 0.5));
+        QVERIFY(backend.preview() != applyEffects(unedited, edits, 1.0));
+        // A stored preview (the side view, Compare) is scaled the same way.
+        const QImage half = source.scaled(1280, 800, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+        QCOMPARE(developPreview(half, source.size(), edits), applyEffects(developBasePhoto(half, edits), edits, 0.5));
+
+        backend.setDetailZoom(true, false);
+        QTRY_VERIFY(backend.detailReady());
+        const QImage detail = backend.detailImage().convertToFormat(QImage::Format_RGB888);
+        // The photo as read from its file, which also carries its color space.
+        QCOMPARE(detail, developPhoto(readPhoto(input), edits).convertToFormat(QImage::Format_RGB888));
+        QVERIFY(detail != source.convertToFormat(QImage::Format_RGB888));
+        const auto output = dir.filePath("detail.png");
+        backend.exportPhoto(QUrl::fromLocalFile(output));
+        QTRY_VERIFY(!backend.busy());
+        QCOMPARE(QImage(output).convertToFormat(QImage::Format_RGB888), detail);
     }
 
     void exportsAtAChosenQualityAndSize() {
