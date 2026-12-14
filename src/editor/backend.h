@@ -53,6 +53,7 @@ class Backend : public QObject {
     Q_PROPERTY(int firstColorControl READ firstColorControl CONSTANT)
     Q_PROPERTY(int mixerRanges READ mixerRanges CONSTANT)
     Q_PROPERTY(int monochromeControl READ monochromeControl CONSTANT)
+    Q_PROPERTY(int sharpenRadiusControl READ sharpenRadiusControl CONSTANT)
     Q_PROPERTY(int firstGradingControl READ firstGradingControl CONSTANT)
     Q_PROPERTY(int maxSampledColors READ maxSampledColors CONSTANT)
     Q_PROPERTY(int firstEffectControl READ firstEffectControl CONSTANT)
@@ -177,6 +178,7 @@ public:
     int firstColorControl() const { return ::firstColorControl(); }
     int mixerRanges() const { return Adjustments::MixerRanges; }
     int monochromeControl() const { return Adjustments::Monochrome; }
+    int sharpenRadiusControl() const { return Adjustments::SharpenRadius; }
     // Color grading (issue #14): three per zone (hue, saturation, luminance), then Blending, Balance.
     int firstGradingControl() const { return Adjustments::ShadowHue; }
     int maxSampledColors() const { return Adjustments::MaxSampledColors; }
