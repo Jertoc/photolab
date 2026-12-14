@@ -14,24 +14,32 @@
 #include <utility>
 
 namespace {
-QMutex transferHookMutex;
+QMutex hookMutex;
 std::function<void()> transferHook;
+std::function<void()> saveHook;
 
-void transferStarted() {
+void runHook(const std::function<void()> &stored) {
     std::function<void()> hook;
     {
-        QMutexLocker lock(&transferHookMutex);
-        hook = transferHook;
+        QMutexLocker lock(&hookMutex);
+        hook = stored;
     }
     if (hook)
         hook();
 }
+
+void transferStarted() { runHook(transferHook); }
 } // namespace
 
 namespace catalog_session_testing {
 void setTransferHook(std::function<void()> hook) {
-    QMutexLocker lock(&transferHookMutex);
+    QMutexLocker lock(&hookMutex);
     transferHook = std::move(hook);
+}
+
+void setSaveHook(std::function<void()> hook) {
+    QMutexLocker lock(&hookMutex);
+    saveHook = std::move(hook);
 }
 }
 
@@ -121,6 +129,7 @@ void CatalogSession::startSave() {
     watcher->setFuture(QtConcurrent::run([path = m_path, changes, selection, albums, catalogLock = m_lock] {
         // Keep the process lock until the worker has closed its database connection.
         Q_UNUSED(catalogLock);
+        runHook(saveHook);
         return saveCatalog(path, changes, selection, albums);
     }));
 }
