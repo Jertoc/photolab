@@ -4,8 +4,10 @@
 #include <QtConcurrentRun>
 
 #include <QFutureWatcher>
+#include <QThreadPool>
 
 #include "imaging/editfields.h"
+#include "imaging/lensprofile.h"
 #include <QDate>
 #include <QDir>
 #include <QFileInfo>
@@ -138,6 +140,9 @@ Backend::Backend(QObject *parent, qsizetype thumbnailCacheKiB)
     connect(&m_edit, &EditSession::compareChanged, this, &Backend::compareChanged);
     connect(&m_edit, &EditSession::activeControlChanged, this, &Backend::catalogAvailabilityChanged);
     connect(&m_edit, &EditSession::statusChanged, this, &Backend::statusChanged);
+    // Lensfun's database loads once per process, on first use: on a worker, rather than on the GUI
+    // thread when the first photo's lens is matched.
+    QThreadPool::globalInstance()->start([] { lensprofile::databaseLoaded(); });
 }
 
 void Backend::openCatalog(const QString &path, const QList<QUrl> &initialPhotos) {
@@ -705,6 +710,60 @@ void Backend::redevelopAfterStoreChange(const QString &id, bool openPhoto) {
         m_side.rerender();
     if (m_edit.compareUses(id))
         m_edit.reloadCompare();
+}
+
+std::optional<lensprofile::Match> Backend::lensMatch() const {
+    if (m_library.selected() < 0 || !m_library.selectedPhoto().source)
+        return std::nullopt;
+    const auto &source = *m_library.selectedPhoto().source;
+    // The panel reads the match on every change, slider drags included, so the last one is kept.
+    const auto number = [](const std::optional<double> &value) { return value ? QString::number(*value, 'g', 17) : QString(); };
+    const QString key = QStringList{source.make, source.model, source.lens, number(source.focalLengthMm),
+                                    number(source.fNumber)}.join(QChar(0));
+    if (!m_lensMatch || key != m_lensMatchKey) {
+        m_lensMatch = lensprofile::match(source.make, source.model, source.lens, source.focalLengthMm, source.fNumber);
+        m_lensMatchKey = key;
+    }
+    return m_lensMatch;
+}
+
+QVariantMap Backend::lensProfile() const {
+    if (m_library.selected() < 0)
+        return {};
+    const auto &applied = m_library.selectedPhoto().edits().lensProfile;
+    if (!applied.isEmpty()) {
+        const bool found = lensprofile::available(applied);
+        return {{"state", found ? "applied" : "missing"},
+                {"name", applied.model},
+                {"text", found ? tr("Profile: %1, at %2 mm%3")
+                                     .arg(applied.model, QString::number(applied.focalLength, 'g', 4),
+                                          applied.aperture > 0 ? ", f/" + QString::number(applied.aperture, 'g', 3)
+                                                               : QString())
+                               : tr("Profile not found: %1. The photo is shown without it.").arg(applied.model)}};
+    }
+    const auto match = lensMatch();
+    if (!match)
+        return {};
+    if (match->quality == lensprofile::MatchQuality::None)
+        return {{"state", "none"}, {"text", tr("No profile for this lens: manual corrections only")}};
+    const bool exact = match->quality == lensprofile::MatchQuality::Exact;
+    if (match->choice.isEmpty())
+        return {{"state", "noFocal"}, {"name", match->name}, {"exact", exact},
+                {"text", tr("%1 matches, but the photo doesn't record its focal length.").arg(match->name)}};
+    return {{"state", "match"}, {"name", match->name}, {"exact", exact},
+            {"text", exact ? tr("Profile for this lens: %1").arg(match->name)
+                           : tr("Closest profile (loose match): %1").arg(match->name)}};
+}
+
+bool Backend::applyLensProfile() {
+    const auto match = lensMatch();
+    if (!match || match->choice.isEmpty())
+        return false;
+    return m_edit.setLensProfile(match->choice);
+}
+
+bool Backend::removeLensProfile() {
+    return m_edit.setLensProfile({});
 }
 
 bool Backend::lookMissing() const {

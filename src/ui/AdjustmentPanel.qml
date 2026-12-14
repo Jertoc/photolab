@@ -54,6 +54,12 @@ Rectangle {
     ]
     // Whether the Develop tab, where Pick neutral lives, is showing.
     readonly property bool showingDevelop: effectTabs.currentIndex === 0
+    // The open photo's lens profile (issue #18, slice 3). Backend.lensProfile notifies with changed;
+    // the match also changes when the photo's source metadata arrives, so that is read too.
+    readonly property var lensProfile: {
+        void backend.sourceMetadata
+        return backend.lensProfile
+    }
     readonly property bool editingText: metadataPanel.editingText || historyPanel.editingText
 
     // Emitted before an adjustment changes, so the window shows the edit.
@@ -491,6 +497,43 @@ Rectangle {
                 text: qsTr("Lens")
                 opacity: 0.8
                 Accessible.role: Accessible.Heading
+            }
+            // The Lensfun profile for the photo's lens, applied only when asked; the sliders below
+            // then adjust on top of it.
+            RowLayout {
+                objectName: "lensProfileRow"
+                Layout.fillWidth: true
+                visible: panel.showingDevelop && (panel.lensProfile.state ?? "") !== ""
+                spacing: 8
+                Label {
+                    objectName: "lensProfileStatus"
+                    Layout.fillWidth: true
+                    text: panel.lensProfile.text ?? ""
+                    wrapMode: Text.Wrap
+                    textFormat: Text.PlainText
+                    opacity: 0.8
+                }
+                ActionButton {
+                    id: lensProfileButton
+                    objectName: "lensProfileButton"
+                    readonly property bool removes: panel.lensProfile.state === "applied" || panel.lensProfile.state === "missing"
+                    Layout.preferredHeight: panel.compact ? 34 : 40
+                    horizontalPadding: 8
+                    visible: removes || panel.lensProfile.state === "match"
+                    text: removes ? qsTr("Remove profile") : qsTr("Apply profile")
+                    enabled: panel.canEdit && !panel.cropping
+                    Accessible.name: removes ? qsTr("Remove lens profile") : qsTr("Apply lens profile")
+                    Accessible.description: removes
+                        ? qsTr("Stops correcting the photo through its lens profile.")
+                        : qsTr("Corrects the lens's distortion, color fringes, and vignetting through its profile.")
+                    onClicked: {
+                        panel.adjusting()
+                        if (removes)
+                            backend.removeLensProfile()
+                        else
+                            backend.applyLensProfile()
+                    }
+                }
             }
             Repeater {
                 model: panel.showingDevelop ? backend.controlLabels.slice(backend.firstLensControl) : []

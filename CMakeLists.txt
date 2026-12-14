@@ -125,6 +125,7 @@ endforeach()
 target_link_libraries(photolab_cli_tests PRIVATE photolab_metadata_fixtures)
 target_link_libraries(photolab_catalog_tests PRIVATE photolab_metadata_fixtures)
 target_link_libraries(photolab_editor_tests PRIVATE photolab_metadata_fixtures)
+target_link_libraries(photolab_ui_tests PRIVATE photolab_metadata_fixtures)
 # The metadata library needs neither the editor nor the UI.
 add_executable(photolab_metadata_tests tests/metadata_tests.cpp)
 target_link_libraries(photolab_metadata_tests PRIVATE photolab_metadata photolab_metadata_fixtures Qt6::Concurrent Qt6::Test)
