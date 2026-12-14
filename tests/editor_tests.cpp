@@ -2341,6 +2341,19 @@ private slots:
             QVERIFY(!backend.setMaskAmount(0, 10, 2));
             QVERIFY(backend.setMaskAmount(0, 60, 1));
             backend.finishAdjustment();
+            // A slider drag on one part, then on another, is two steps, not one.
+            QCOMPARE(backend.addMaskPart(0, 1, 0), 3);
+            const int beforeFeathers = backend.historySteps().size();
+            QVERIFY(backend.setMaskFeather(0, 20, 2));
+            QVERIFY(backend.setMaskFeather(0, 30, 3));
+            backend.finishAdjustment();
+            QCOMPARE(backend.historySteps().size(), beforeFeathers + 2);
+            backend.undo();
+            QCOMPARE(partOf(backend, 2).value("feather").toInt(), 20);
+            QCOMPARE(partOf(backend, 3).value("feather").toInt(), 50);
+            backend.redo();
+            QVERIFY(backend.removeMaskPart(0, 3));
+            QCOMPARE(parts(backend).size(), 3);
             // Refused: no such part, a mode or kind off the list.
             QCOMPARE(backend.addMaskPart(0, 5, 0), -1);
             QCOMPARE(backend.addMaskPart(0, 0, 3), -1);
