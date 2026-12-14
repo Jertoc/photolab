@@ -44,6 +44,9 @@ public:
         ProfileMissing,  // The camera profile the RAW develops through isn't in the store (issue #144).
         ProfileFailed,   // The RAW couldn't be developed through its camera profile.
         LookMissing,     // The photo's look isn't in the store (issue #144, slice 4).
+        // Written, but without its lens profile, which Lensfun's database doesn't hold (issue #18,
+        // slice 3): a warning, on a Written job.
+        LensProfileMissing,
     };
     struct Job {
         QString name;    // The original's file name

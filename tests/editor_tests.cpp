@@ -540,6 +540,77 @@ class EditorTests : public QObject {
 private slots:
     void initTestCase() { QQuickStyle::setStyle("Material"); }
 
+    // Issue #18, slice 3: a pasted lens profile is evaluated at each photo's own focal length and
+    // aperture, and goes only onto photos whose own lens matches the same profile; the others keep
+    // theirs and are counted. Exporting a photo whose profile left the database warns.
+    void pastesTheLensProfileForEachPhotosLens() {
+        QTemporaryDir dir;
+        QImage photo(120, 80, QImage::Format_RGB32);
+        photo.fill(qRgb(120, 130, 140));
+        const QList<MetadataValue> camera{{"Exif.Image.Make", "Canon"}, {"Exif.Image.Model", "Canon EOS 5D Mark II"}};
+        const QList<QPair<QString, QList<MetadataValue>>> files{
+            {"wide.png", {{"Exif.Photo.LensModel", "EF24-105mm f/4L IS USM"}, {"Exif.Photo.FocalLength", "24/1"}, {"Exif.Photo.FNumber", "4/1"}}},
+            {"long.png", {{"Exif.Photo.LensModel", "EF24-105mm f/4L IS USM"}, {"Exif.Photo.FocalLength", "105/1"}, {"Exif.Photo.FNumber", "56/10"}}},
+            {"other.png", {{"Exif.Photo.LensModel", "EF50mm f/1.8 II"}, {"Exif.Photo.FocalLength", "50/1"}, {"Exif.Photo.FNumber", "2/1"}}},
+            {"bare.png", {}}};
+        QList<QUrl> urls;
+        for (const auto &[name, values] : files) {
+            QVERIFY(photo.save(dir.filePath(name)));
+            if (!values.isEmpty())
+                QCOMPARE(stampPhoto(dir.filePath(name), camera + values), QString());
+            urls << QUrl::fromLocalFile(dir.filePath(name));
+        }
+        Backend backend;
+        CatalogTestPicker picker;
+        backend.setPicker(&picker);
+        backend.openCatalog(dir.filePath("catalog.sqlite3"), urls);
+        QTRY_VERIFY(!backend.busy() && backend.shownPhotoCount() == 4);
+        QHash<QString, QString> keys;
+        QHash<QString, int> rows;
+        for (int row = 0; row < 4; ++row) {
+            backend.select(row);
+            QTRY_VERIFY(backend.sourceReady() && !backend.busy());
+            keys.insert(backend.name(), backend.photoKey());
+            rows.insert(backend.name(), row);
+        }
+        const auto open = [&](const QString &name) {
+            backend.select(rows.value(name));
+            [&] { QTRY_VERIFY(backend.sourceReady() && !backend.busy()); }();
+        };
+        open("wide.png");
+        QVERIFY(backend.applyLensProfile());
+        QCOMPARE(backend.lensProfile().value("text").toString(),
+                 QString("Profile: Canon EF 24-105mm f/4L IS USM, at 24 mm, f/4"));
+        QVERIFY(backend.copySettings());
+        QCOMPARE(backend.pasteSettings({keys.value("long.png"), keys.value("other.png"), keys.value("bare.png")}, {"lens"}), 1);
+        QCOMPARE(backend.lastPasteLensProfileSkipped(), 2);
+        open("long.png");
+        QCOMPARE(backend.lensProfile().value("text").toString(),
+                 QString("Profile: Canon EF 24-105mm f/4L IS USM, at 105 mm, f/5.6"));
+        open("other.png");
+        QCOMPARE(backend.lensProfile().value("state").toString(), QString("match"));
+        QCOMPARE(backend.lensProfile().value("name").toString(), QString("Canon EF 50mm f/1.8 MkII"));
+        // A photo keeps its own profile when the copied one isn't for its lens, but other groups
+        // still reach it.
+        QVERIFY(backend.applyLensProfile());
+        open("wide.png");
+        backend.adjust(Adjustments::LensDistortion, 20);
+        backend.finishAdjustment();
+        QVERIFY(backend.copySettings());
+        QCOMPARE(backend.pasteSettings({keys.value("other.png")}, {"lens"}), 1);
+        QCOMPARE(backend.lastPasteLensProfileSkipped(), 1);
+        open("other.png");
+        QCOMPARE(backend.lensProfile().value("text").toString(), QString("Profile: Canon EF 50mm f/1.8 MkII, at 50 mm, f/2"));
+        QCOMPARE(backend.values().at(Adjustments::LensDistortion).toInt(), 20);
+        // Pasting no profile removes it, as pasting the sliders at 0 does.
+        open("bare.png");
+        QVERIFY(backend.copySettings());
+        QCOMPARE(backend.pasteSettings({keys.value("long.png")}, {"lens"}), 1);
+        QCOMPARE(backend.lastPasteLensProfileSkipped(), 0);
+        open("long.png");
+        QCOMPARE(backend.lensProfile().value("state").toString(), QString("match"));
+    }
+
     void exportsEffectsWithUndoAndRedo() {
         QTemporaryDir dir;
         QImage source(150, 120, QImage::Format_ARGB32);

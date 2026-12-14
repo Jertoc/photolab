@@ -526,9 +526,11 @@ ApplicationWindow {
                                        : qsTr("Nothing to change: the photos already have these settings.")
             // A camera profile goes only onto RAWs from its camera (issue #144).
             const skipped = backend.lastPasteProfileSkipped()
-            win.pasteMessage = skipped > 0
-                ? pasted + " " + qsTr("The camera profile wasn't pasted onto photos from another camera or that aren't camera RAW (%1).").arg(skipped)
-                : pasted
+            // A lens profile goes only onto photos whose own lens matches it (issue #18).
+            const lensSkipped = backend.lastPasteLensProfileSkipped()
+            win.pasteMessage = pasted
+                + (skipped > 0 ? " " + qsTr("The camera profile wasn't pasted onto photos from another camera or that aren't camera RAW (%1).").arg(skipped) : "")
+                + (lensSkipped > 0 ? " " + qsTr("The lens profile wasn't pasted onto photos whose lens it doesn't match (%1).").arg(lensSkipped) : "")
         }
     }
 

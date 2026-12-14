@@ -136,7 +136,8 @@ class Backend : public QObject {
     Q_PROPERTY(bool lookMissing READ lookMissing NOTIFY changed)
     // The selected photo's lens profile (issue #18, slice 3), for the Lens section: state is "none"
     // (no profile for its lens), "match" (one can be applied), "noFocal" (one matches, but the photo
-    // doesn't record its focal length), "applied", or "missing" (applied, but not in the database,
+    // doesn't record its focal length), "nothing" (one matches but corrects nothing at the photo's
+    // setting), "applied", or "missing" (applied, but not in the database,
     // so the photo renders without it); name is the profile's; exact whether the match was exact;
     // text is the status line. Empty without a photo, or before its lens has been read. It depends on
     // the source metadata too, so QML reads sourceMetadata with it.
@@ -451,6 +452,8 @@ public:
     Q_INVOKABLE bool sameCamera(const QString &a, const QString &b) const;
     // The photos the last paste or preset left with their own camera profile.
     Q_INVOKABLE int lastPasteProfileSkipped() const { return m_edit.lastPasteProfileSkipped(); }
+    // The photos the last paste left without the copied lens profile, their lens not matching it.
+    Q_INVOKABLE int lastPasteLensProfileSkipped() const { return m_edit.lastPasteLensProfileSkipped(); }
     Q_INVOKABLE int pasteToCurrent(const QStringList &groups);
     Q_INVOKABLE QVariantMap undoPaste();
 
