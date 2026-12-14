@@ -87,8 +87,8 @@ apply as for other formats, and it takes no --long-edge, --sharpen, --watermark,
 --profile, or --bit-depth 16. Export refuses an existing OUTPUT unless
 --overwrite is given, and never replaces INPUT.
 Exposure is -3 to 3 EV, other adjustments are -100 to 100 (grain, glow, and the
-grading saturations are 0 to 100, the grading hues 0 to 359, and --monochrome is
-0 or 1).
+grading saturations are 0 to 100, the grading hues 0 to 359, --monochrome is 0
+or 1, and the detail options are as below).
 --sharpen-amount (0 to 150), --sharpen-radius (0.5 to 3 pixels of INPUT, 1 when
 not given), --sharpen-masking, --noise-reduction, and --color-noise-reduction
 (0 to 100) sharpen and reduce noise before the effects, at INPUT's full size;
