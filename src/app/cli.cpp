@@ -101,6 +101,13 @@ diffusion blends in a blur of the whole photo, softening contrast and lifting
 the shadows. --glow-spread widens (positive) or narrows the halo, up to 4 times
 either way, and --glow-warmth tints it warmer (positive) or cooler. All three
 need --glow, which sets how strong the style is.
+--grain-size makes the grain coarser (positive, up to 4 times) or finer;
+--grain-roughness makes it rougher, with finer specks mixed in (positive), or
+smoother and softly clumped. --vignette-midpoint starts the vignette further out
+(positive) or nearer the center, --vignette-feather widens (positive) or
+narrows its fall-off, and --vignette-roundness takes its shape from the frame's
+ellipse toward a circle (positive) or the frame's rectangle. They need --grain
+or --vignette, and like them follow the cropped frame.
 --lens-distortion corrects barrel (positive) or pincushion (negative)
 distortion, scaling the photo up to keep it filled; --fringe-red-cyan and
 --fringe-blue-yellow move the red or blue light toward or away from the center

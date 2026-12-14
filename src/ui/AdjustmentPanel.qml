@@ -476,18 +476,25 @@ Rectangle {
                 }
             }
             Repeater {
-                // English labels from the adjustment table, in control order, up to Glow on the
-                // Effects tab: its style is a menu, below.
-                model: effectTabs.currentIndex === 0
-                    ? backend.controlLabels.slice(0, backend.firstColorControl)
-                    : effectTabs.currentIndex === 2
-                    ? backend.controlLabels.slice(backend.firstEffectControl, backend.glowStyleControl)
-                    : []
+                // English labels from the adjustment table, in control order.
+                model: panel.showingDevelop ? backend.controlLabels.slice(0, backend.firstColorControl) : []
                 delegate: AdjustmentSlider {
                     required property int index
                     required property string modelData
-                    control: index + (effectTabs.currentIndex === 0 ? 0 : backend.firstEffectControl)
+                    control: index
                     label: qsTranslate("Adjustments", modelData)
+                }
+            }
+            Repeater {
+                // The Effects tab in the panel's order, each refinement under the control it refines
+                // (issue #21), up to Glow: its style is a menu, below.
+                model: panel.showingEffects
+                    ? backend.effectPanelControls.slice(0, backend.effectPanelControls.indexOf(backend.glowStyleControl))
+                    : []
+                delegate: AdjustmentSlider {
+                    required property int modelData
+                    control: modelData
+                    label: qsTranslate("Adjustments", backend.controlLabels[modelData])
                 }
             }
             // Glow's style (issue #21): how the glow looks, while Glow sets how much of it.
@@ -527,12 +534,12 @@ Rectangle {
             }
             Repeater {
                 model: panel.showingEffects
-                    ? backend.controlLabels.slice(backend.glowStyleControl + 1, backend.firstDetailControl) : []
+                    ? backend.effectPanelControls.slice(backend.effectPanelControls.indexOf(backend.glowStyleControl) + 1)
+                    : []
                 delegate: AdjustmentSlider {
-                    required property int index
-                    required property string modelData
-                    control: backend.glowStyleControl + 1 + index
-                    label: qsTranslate("Adjustments", modelData)
+                    required property int modelData
+                    control: modelData
+                    label: qsTranslate("Adjustments", backend.controlLabels[modelData])
                 }
             }
             // Lens corrections (issue #18), under the Develop sliders, since six tabs don't fit the panel.

@@ -568,6 +568,60 @@ private slots:
         }
     }
 
+    // Issue #21 slice 2: Grain's size and roughness and Vignette's midpoint, roundness, and feather are
+    // stored under their keys only when set, a recipe from before them reads them as 0, and one out of
+    // range is an invalid record.
+    void storesGrainAndVignetteRefinements() {
+        QTemporaryDir dir;
+        const auto catalog = dir.filePath("catalog.sqlite3");
+        CatalogPhoto refined{"refined", dir.filePath("refined.png"), QSize(24, 40), {}, dir.path()};
+        refined.edits.values[Adjustments::Grain] = 30;
+        refined.edits.values[Adjustments::GrainSize] = 55;
+        refined.edits.values[Adjustments::GrainRoughness] = -70;
+        refined.edits.values[Adjustments::Vignette] = -40;
+        refined.edits.values[Adjustments::VignetteMidpoint] = 25;
+        refined.edits.values[Adjustments::VignetteRoundness] = -100;
+        refined.edits.values[Adjustments::VignetteFeather] = 100;
+        CatalogPhoto plain{"plain", dir.filePath("plain.png"), QSize(24, 40), {}, dir.path()};
+        plain.edits.values[Adjustments::Grain] = 30;
+        plain.edits.values[Adjustments::Vignette] = -40;
+        QVERIFY(loadCatalog(catalog).error.isEmpty());
+        QVERIFY(saveCatalog(catalog, {refined, plain}, "refined").isEmpty());
+        {
+            const auto loaded = loadCatalog(catalog);
+            QVERIFY2(loaded.error.isEmpty(), qPrintable(loaded.error));
+            QCOMPARE(loaded.photos[0].edits.values, refined.edits.values);
+            QCOMPARE(loaded.photos[1].edits.values, plain.edits.values);
+        }
+        const QString recipe = sqlValue(catalog, "SELECT recipe FROM photos WHERE id = 'refined'").toString();
+        for (const char *stored : {"\"grainSize\":55", "\"grainRoughness\":-70", "\"vignetteMidpoint\":25",
+                                   "\"vignetteRoundness\":-100", "\"vignetteFeather\":100"})
+            QVERIFY2(recipe.contains(QLatin1String(stored)), qPrintable(recipe));
+        // At 0 they aren't stored, so a build from before them reads the recipe as it was written.
+        const auto plainRecipe = QJsonDocument::fromJson(
+            sqlValue(catalog, "SELECT recipe FROM photos WHERE id = 'plain'").toString().toUtf8()).object();
+        for (const char *key : {"grainSize", "grainRoughness", "vignetteMidpoint", "vignetteRoundness", "vignetteFeather"})
+            QVERIFY2(!plainRecipe.contains(QLatin1String(key)) && !catalogRecipe(plain.edits).contains(key), key);
+        QCOMPARE(plainRecipe.value("grain").toInt(), 30);
+        QCOMPARE(plainRecipe.value("vignette").toInt(), -40);
+        QVERIFY(runSql(catalog, {"DELETE FROM photos WHERE id = 'plain'"}).isEmpty());
+        QVERIFY(runSql(catalog, {"UPDATE photos SET recipe = '{\"rotation\":0,\"grain\":20,\"vignette\":15}'"}).isEmpty());
+        {
+            const auto loaded = loadCatalog(catalog);
+            QVERIFY2(loaded.error.isEmpty(), qPrintable(loaded.error));
+            Adjustments expected;
+            expected.values[Adjustments::Grain] = 20;
+            expected.values[Adjustments::Vignette] = 15;
+            QCOMPARE(loaded.photos[0].edits.values, expected.values);
+        }
+        for (const char *bad : {"\"grainSize\":101", "\"grainRoughness\":-101", "\"vignetteMidpoint\":-101",
+                                "\"vignetteRoundness\":101", "\"vignetteFeather\":200"}) {
+            QVERIFY(runSql(catalog, {QString("UPDATE photos SET recipe = '{\"rotation\":0,%1}'").arg(QLatin1String(bad))})
+                        .isEmpty());
+            QVERIFY2(loadCatalog(catalog).error == QString("The catalog contains an invalid photo record."), bad);
+        }
+    }
+
     // Issue #15: copy and paste choose between the recipe's fields, so every key a full recipe stores
     // is a field, in exactly one of the paste dialog's groups.
     void pasteFieldsCoverTheRecipe() {
@@ -575,10 +629,9 @@ private slots:
         const auto catalog = dir.filePath("catalog.sqlite3");
         CatalogPhoto full{"full", dir.filePath("full.png"), QSize(40, 24), {}, dir.path()};
         full.edits.values[Adjustments::Exposure] = 10;
-        // Glow's style, spread, and warmth are stored only when set (issue #21).
-        full.edits.values[Adjustments::GlowStyle] = 1;
-        full.edits.values[Adjustments::GlowSpread] = 1;
-        full.edits.values[Adjustments::GlowWarmth] = 1;
+        // Issue #21's refinements of Glow, Grain, and Vignette are stored only when set.
+        for (int control = Adjustments::GlowStyle; control < firstDetailControl(); ++control)
+            full.edits.values[control] = 1;
         full.edits.curves[0] = {{0, 0}, {128, 150}, {255, 255}};
         full.edits.sampledColors = {{29, 79, 84, 10, 0, -100, 0}};
         full.edits.crop = QRect(2, 2, 20, 10);
