@@ -488,6 +488,7 @@ public:
     Q_INVOKABLE int lastPasteProfileSkipped() const { return m_edit.lastPasteProfileSkipped(); }
     // The photos the last paste left without the copied lens profile, their lens not matching it.
     Q_INVOKABLE int lastPasteLensProfileSkipped() const { return m_edit.lastPasteLensProfileSkipped(); }
+    Q_INVOKABLE int lastPasteMasksSkipped() const { return m_edit.lastPasteMasksSkipped(); }
     Q_INVOKABLE int pasteToCurrent(const QStringList &groups);
     Q_INVOKABLE QVariantMap undoPaste();
 

@@ -136,7 +136,7 @@ Adjustments apply(const Adjustments &target, QSize targetSize, const Adjustments
     if (fields.contains("lensProfile"))
         result.lensProfile = source.lensProfile;
     if (fields.contains("masks"))
-        result.masks = source.masks;
+        result.masks = source.masks, result.unknownMasks = source.unknownMasks;
     if (fields.contains("rotation") && result.rotation != source.rotation) {
         // The target's own crop and its locked aspect turn with it, a quarter turn clockwise at a time
         // (three land where one counterclockwise would), unless the crop is copied too.

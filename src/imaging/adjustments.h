@@ -333,6 +333,11 @@ struct Adjustments {
     };
     static constexpr int MaxMasks = 16;
     std::vector<Mask> masks;
+    // Masks from a newer Photo Lab (a newer version or an unknown component): the recipe's "masks"
+    // value as compact JSON, kept and written back as it was, never rendered or edited; masks is
+    // then empty. Empty when the recipe has none or this build reads them.
+    QString unknownMasks;
+    bool hasUnknownMasks() const { return !unknownMasks.isEmpty(); }
     static constexpr int MaxAspectTerm = 100000;
     static bool validAspect(QSize aspect) {
         return aspect.isEmpty() ? aspect == QSize() || aspect == QSize(0, 0)
@@ -372,7 +377,7 @@ struct Adjustments {
                perspectiveHorizontal == other.perspectiveHorizontal &&
                crop == other.crop && (cropAspect.isEmpty() ? other.cropAspect.isEmpty() : cropAspect == other.cropAspect) &&
                cameraProfile == other.cameraProfile && look == other.look && lensProfile == other.lensProfile &&
-               masks == other.masks;
+               masks == other.masks && unknownMasks == other.unknownMasks;
     }
 };
 

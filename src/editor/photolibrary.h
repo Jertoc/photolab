@@ -48,8 +48,8 @@ public:
         // A virtual copy (issue #16): its original's id and its version name; empty for an original.
         QString copyOf;
         QString versionName;
-        // The catalog held masks from a newer Photo Lab for the photo (issue #22), read as none; the
-        // Masks tab says so. For this session.
+        // The catalog held masks from a newer Photo Lab for the photo (issue #22), logged on load. The
+        // edits keep them (Adjustments::unknownMasks); the Masks tab reads that. For this session.
         bool masksUnknown = false;
         const Adjustments &edits() const { return history[step]; }
         // What identifies the photo in the library and the UI: its catalog id, or its path when there

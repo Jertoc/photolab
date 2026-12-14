@@ -1934,6 +1934,146 @@ private slots:
         QVERIFY(newer.masks().isEmpty() && newer.masksUnknown());
     }
 
+    // Masks from a newer Photo Lab (review of #211) are kept as they came through every save: a rating
+    // and a label, an edit, undo and redo, a snapshot saved and restored, Reset, paste of other groups,
+    // and reopening. This build can't edit them, and paste neither copies them nor replaces them.
+    void newerMasksAreKeptThroughEverySave() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QImage source(64, 48, QImage::Format_RGB32);
+        source.fill(qRgb(90, 100, 110));
+        const QString input = dir.filePath("newer.png"), other = dir.filePath("other.png");
+        QVERIFY(source.save(input));
+        source.fill(qRgb(110, 100, 90));
+        QVERIFY(source.save(other));
+        const QString catalog = dir.filePath("catalog.sqlite3");
+        {
+            Backend backend;
+            backend.openCatalog(catalog, {QUrl::fromLocalFile(input), QUrl::fromLocalFile(other)});
+            QTRY_VERIFY(backend.photoModel()->rowCount() == 2 && !backend.busy());
+            backend.select(backend.photoModel()->rowForPath(other));
+            QTRY_VERIFY(backend.sourceReady());
+            QCOMPARE(backend.addMask(1), 0);
+            QVERIFY(backend.setMaskLocal(0, 0, 40));
+            backend.finishAdjustment();
+            QTRY_VERIFY(!backend.catalogSaving());
+        }
+        const auto sql = [&](const QString &statement) {
+            QStringList rows;
+            {
+                auto database = QSqlDatabase::addDatabase("QSQLITE", "newer-masks");
+                database.setDatabaseName(catalog);
+                if (!database.open())
+                    return QStringList{"not opened"};
+                QSqlQuery query(database);
+                if (!query.exec(statement))
+                    rows << "failed: " + query.lastError().text();
+                while (query.next())
+                    rows << query.value(0).toString();
+                query.finish();
+                database.close();
+            }
+            QSqlDatabase::removeDatabase("newer-masks");
+            return rows;
+        };
+        const QString newer = R"({"version":2,"list":[{"id":"x","future":true}]})";
+        QVERIFY(sql(QString("UPDATE photos SET recipe = '{\"rotation\":0,\"masks\":%1}' WHERE path = '%2'")
+                        .arg(newer, input)).isEmpty());
+        // Every recipe of the photo, and that it still holds the newer masks.
+        const auto kept = [](const QStringList &recipes) {
+            return !recipes.isEmpty() && std::all_of(recipes.cbegin(), recipes.cend(), [](const QString &recipe) {
+                return recipe.contains(R"("masks":{"list":[{"future":true,"id":"x"}],"version":2})");
+            });
+        };
+        const QString id = QString("(SELECT id FROM photos WHERE path = '%1')").arg(input);
+        {
+            Backend backend;
+            backend.openCatalog(catalog, {});
+            QTRY_VERIFY(backend.photoModel()->rowCount() == 2 && !backend.busy());
+            const int row = backend.photoModel()->rowForPath(input);
+            backend.select(row);
+            QTRY_VERIFY(backend.sourceReady());
+            QVERIFY(backend.masks().isEmpty() && backend.masksUnknown());
+            const QImage plain = backend.preview();
+
+            // A rating and a label save the record.
+            backend.setPhotoCulling(row, 3, 0, 0);
+            QTRY_VERIFY(!backend.catalogSaving());
+            backend.setPhotoCulling(row, 3, 0, 2);
+            QTRY_VERIFY(!backend.catalogSaving());
+            QVERIFY2(kept(sql("SELECT recipe FROM photos WHERE path = '" + input + "'")),
+                     qPrintable(sql("SELECT recipe FROM photos").join("\n")));
+
+            // Editing them, or adding beside them, is refused.
+            QCOMPARE(backend.addMask(0), -1);
+            QVERIFY(!backend.setMaskLocal(0, 0, 10));
+            QVERIFY(backend.masks().isEmpty() && backend.masksUnknown());
+
+            // A global edit, undo, and redo keep them; they don't render.
+            backend.adjust(Adjustments::Exposure, 50);
+            backend.finishAdjustment();
+            QVERIFY(backend.masksUnknown());
+            backend.undo();
+            QVERIFY(backend.masksUnknown());
+            QCOMPARE(backend.preview(), plain);
+            backend.redo();
+            QVERIFY(backend.masksUnknown());
+
+            // A snapshot, restored after another edit.
+            QVERIFY(!backend.saveSnapshot("Kept").isEmpty());
+            backend.adjust(Adjustments::Contrast, 30);
+            backend.finishAdjustment();
+            QVERIFY(backend.restoreSnapshot(0));
+            QVERIFY(backend.masksUnknown());
+            QCOMPARE(backend.values()[Adjustments::Contrast].toInt(), 0);
+
+            // Reset takes every edit this build knows, and keeps the masks.
+            backend.reset();
+            QVERIFY(backend.masksUnknown());
+            QCOMPARE(backend.values()[Adjustments::Exposure].toInt(), 0);
+            backend.undo();
+            QCOMPARE(backend.values()[Adjustments::Exposure].toInt(), 50);
+
+            // Paste: the masks aren't copied onto another photo, which keeps its own, nor replaced by
+            // another's; the other groups paste as usual.
+            const QString otherKey = photoKey(backend.photoModel(), other), ownKey = photoKey(backend.photoModel(), input);
+            QVERIFY(backend.copySettings());
+            QCOMPARE(backend.pasteSettings({otherKey}, {"masks"}), 0);
+            QCOMPARE(backend.lastPasteMasksSkipped(), 1);
+            QCOMPARE(backend.pasteSettings({otherKey}, {"tone", "masks"}), 1);
+            QCOMPARE(backend.lastPasteMasksSkipped(), 1);
+            backend.select(backend.photoModel()->rowForPath(other));
+            QTRY_VERIFY(backend.sourceReady());
+            QCOMPARE(backend.masks().size(), 1);
+            QVERIFY(!backend.masksUnknown());
+            QCOMPARE(backend.values()[Adjustments::Exposure].toInt(), 50);
+            backend.adjust(Adjustments::Saturation, 20);
+            backend.finishAdjustment();
+            QVERIFY(backend.copySettings());
+            QCOMPARE(backend.pasteSettings({ownKey}, {"color", "masks"}), 1);
+            QCOMPARE(backend.lastPasteMasksSkipped(), 1);
+            backend.select(row);
+            QTRY_VERIFY(backend.sourceReady());
+            QVERIFY(backend.masks().isEmpty() && backend.masksUnknown());
+            QCOMPARE(backend.values()[Adjustments::Saturation].toInt(), 20);
+            QTRY_VERIFY(!backend.catalogSaving());
+        }
+        // The record, every history step, and the snapshot hold them as they came.
+        QVERIFY2(kept(sql("SELECT recipe FROM photos WHERE path = '" + input + "'")),
+                 qPrintable(sql("SELECT recipe FROM photos").join("\n")));
+        QVERIFY2(kept(sql("SELECT recipe FROM photo_history WHERE photo_id = " + id)),
+                 qPrintable(sql("SELECT recipe FROM photo_history WHERE photo_id = " + id).join("\n")));
+        QVERIFY(kept(sql("SELECT recipe FROM snapshots WHERE photo_id = " + id)));
+        QCOMPARE(sql("SELECT rating FROM photos WHERE path = '" + input + "'"), QStringList{"3"});
+        Backend reopened;
+        reopened.openCatalog(catalog, {});
+        QTRY_VERIFY(reopened.photoModel()->rowCount() == 2 && !reopened.busy());
+        reopened.select(reopened.photoModel()->rowForPath(input));
+        QTRY_VERIFY(reopened.sourceReady());
+        QVERIFY(reopened.masks().isEmpty() && reopened.masksUnknown());
+        QTRY_VERIFY(!reopened.catalogSaving());
+    }
+
     // Issue #14's acceptance: a grade saved and reopened gives the same preview, and the export
     // matches it, after Exposure changes. The comparison is the documented one: every channel within 3
     // levels and on average within 1, after scaling the export to the preview's size.
