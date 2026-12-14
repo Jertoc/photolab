@@ -24,6 +24,7 @@
 #include <QUuid>
 #include <QTemporaryDir>
 #include <QtTest>
+#include <cstdint>
 #include <functional>
 #include <limits>
 #include <libraw/libraw.h>
@@ -90,13 +91,21 @@ private slots:
             QVERIFY(row.cliScale > 0 && QString(row.cliUnit).size() > 0);
             QCOMPARE(row.group, i < firstColorControl()    ? AdjustmentGroup::Develop
                                 : i < firstEffectControl() ? AdjustmentGroup::Color
-                                                           : AdjustmentGroup::Effects);
+                                : i < firstDetailControl() ? AdjustmentGroup::Effects
+                                                           : AdjustmentGroup::Detail);
         }
         QCOMPARE(keys.size(), int(Adjustments::Count));
         QCOMPARE(flags.size(), int(Adjustments::Count));
         QCOMPARE(labels.size(), int(Adjustments::Count));
         QCOMPARE(firstColorControl(), int(Adjustments::RedHue));
         QCOMPARE(firstEffectControl(), int(Adjustments::Texture));
+        QCOMPARE(firstDetailControl(), int(Adjustments::SharpenAmount));
+        // The radius is stored in tenths from 1.0 px, so its neutral 0 is the usual radius, and the
+        // command line takes pixels.
+        QCOMPARE(Adjustments::sharpenRadiusPixels(0), 1.0);
+        QCOMPARE(Adjustments::sharpenRadiusPixels(adjustmentTable[Adjustments::SharpenRadius].minimum), 0.5);
+        QCOMPARE(Adjustments::sharpenRadiusPixels(adjustmentTable[Adjustments::SharpenRadius].maximum), 3.0);
+        QCOMPARE(adjustmentTable[Adjustments::SharpenRadius].cliOffset, 1.0);
 
         // Catalogs store these keys: they never change.
         QStringList stored;
@@ -113,7 +122,9 @@ private slots:
         mixer << "gradingBlending" << "gradingBalance";
         QCOMPARE(stored, QStringList({"exposure", "contrast", "highlights", "shadows", "whites", "blacks", "saturation",
                                       "vibrance", "warmth", "temperature", "tint"})
-                             + mixer + QStringList({"texture", "clarity", "dehaze", "vignette", "grain", "glow"}));
+                             + mixer + QStringList({"texture", "clarity", "dehaze", "vignette", "grain", "glow",
+                                                    "sharpenAmount", "sharpenRadius", "sharpenMasking",
+                                                    "noiseReduction", "colorNoiseReduction"}));
         // The ranges the controls always had: exposure in hundredths of an EV.
         QCOMPARE(adjustmentTable[Adjustments::Exposure].minimum, -300);
         QCOMPARE(adjustmentTable[Adjustments::Exposure].maximum, 300);
@@ -2151,6 +2162,186 @@ private slots:
         QCOMPARE(QImage(input).size(), QSize(1600, 1200));
     }
 
+    // Detail (issue #19) on synthetic targets: a soft edge between two flat fields, with luminance
+    // noise, and a gray field with color noise. The measures are in 8-bit gray levels.
+    static int hashedNoise(int x, int y, int salt, int amplitude) {
+        uint32_t bits = uint32_t(x) * 0x9e3779b1u ^ uint32_t(y) * 0x85ebca77u ^ uint32_t(salt) * 0xc2b2ae3du;
+        bits ^= bits >> 15;
+        bits *= 0x2c1b3c6du;
+        bits ^= bits >> 12;
+        return int(bits % uint32_t(2 * amplitude + 1)) - amplitude;
+    }
+    // 240 by 120: 70 left of x = 120 and 180 right, rising over 6 px, with luminance noise of ±6.
+    static QImage edgeTarget() {
+        QImage image(240, 120, QImage::Format_ARGB32);
+        for (int y = 0; y < image.height(); ++y)
+            for (int x = 0; x < image.width(); ++x) {
+                const double t = std::clamp((x - 117) / 6.0, 0.0, 1.0);
+                const int level = qRound(70 + 110 * t * t * (3 - 2 * t)) + hashedNoise(x, y, 1, 6);
+                image.setPixel(x, y, qRgb(level, level, level));
+            }
+        return image;
+    }
+    // The steepest rise across the edge, averaged over the middle rows.
+    static double edgeRise(const QImage &image) {
+        double sum = 0;
+        for (int y = 20; y < 100; ++y) {
+            int steepest = 0;
+            for (int x = 108; x < 132; ++x)
+                steepest = std::max(steepest, qGray(image.pixel(x + 1, y)) - qGray(image.pixel(x, y)));
+            sum += steepest;
+        }
+        return sum / 80;
+    }
+    // The standard deviation of f over a rectangle.
+    static double deviation(const QImage &image, const QRect &area, const std::function<double(QRgb)> &f) {
+        double sum = 0, squares = 0;
+        for (int y = area.top(); y <= area.bottom(); ++y)
+            for (int x = area.left(); x <= area.right(); ++x) {
+                const double value = f(image.pixel(x, y));
+                sum += value;
+                squares += value * value;
+            }
+        const double n = double(area.width()) * area.height();
+        return std::sqrt(std::max(0.0, squares / n - (sum / n) * (sum / n)));
+    }
+    static double flatNoise(const QImage &image) {
+        return deviation(image, QRect(20, 20, 70, 80), [](QRgb p) { return qGray(p); });
+    }
+    // How far the bright side overshoots its own level next to the edge.
+    static double halo(const QImage &image) {
+        double sum = 0;
+        for (int y = 20; y < 100; ++y) {
+            int brightest = 0;
+            for (int x = 120; x < 132; ++x)
+                brightest = std::max(brightest, qGray(image.pixel(x, y)));
+            sum += brightest;
+        }
+        double plateau = 0;
+        for (int y = 20; y < 100; ++y)
+            for (int x = 170; x < 230; ++x)
+                plateau += qGray(image.pixel(x, y));
+        return sum / 80 - plateau / (80 * 60);
+    }
+    static Adjustments detail(int amount, int radius, int masking, int noise, int colorNoise) {
+        Adjustments edits;
+        edits.values[Adjustments::SharpenAmount] = amount;
+        edits.values[Adjustments::SharpenRadius] = radius;
+        edits.values[Adjustments::SharpenMasking] = masking;
+        edits.values[Adjustments::NoiseReduction] = noise;
+        edits.values[Adjustments::ColorNoiseReduction] = colorNoise;
+        return edits;
+    }
+    static int largestChannelDifference(const QImage &a, const QImage &b) {
+        int largest = 0;
+        for (int y = 0; y < a.height(); ++y)
+            for (int x = 0; x < a.width(); ++x) {
+                const QRgb p = a.pixel(x, y), q = b.pixel(x, y);
+                largest = std::max({largest, std::abs(qRed(p) - qRed(q)), std::abs(qGreen(p) - qGreen(q)),
+                                    std::abs(qBlue(p) - qBlue(q))});
+            }
+        return largest;
+    }
+
+    void sharpensEdgesWithoutRaisingFlatNoise() {
+        const QImage target = edgeTarget();
+        const QImage plain = applyEffects(target, {});
+        QCOMPARE(plain, target);
+        // The radius and masking alone change nothing.
+        QCOMPARE(applyEffects(target, detail(0, 20, 100, 0, 0)), target);
+        const QImage unmasked = applyEffects(target, detail(100, 0, 0, 0, 0));
+        const QImage masked = applyEffects(target, detail(100, 0, 70, 0, 0));
+        const double rise = edgeRise(target), noise = flatNoise(target);
+        qInfo("edge rise %.1f → %.1f unmasked, %.1f masked; flat noise %.2f → %.2f, %.2f; halo %.1f → %.1f, %.1f", rise,
+              edgeRise(unmasked), edgeRise(masked), noise, flatNoise(unmasked), flatNoise(masked), halo(target),
+              halo(unmasked), halo(masked));
+        // Sharper edges either way; without masking the noise is sharpened too, with it the flat field
+        // is left nearly alone.
+        QVERIFY(edgeRise(unmasked) > 1.3 * rise);
+        QVERIFY(edgeRise(masked) > 1.3 * rise);
+        QVERIFY(flatNoise(unmasked) > 1.3 * noise);
+        QVERIFY(flatNoise(masked) < 1.05 * noise);
+        // A wider radius reaches further from the edge: 3 px brightens the bright side 2 px past the
+        // edge more than 1 px does.
+        const auto column = [](const QImage &image, int x) {
+            double sum = 0;
+            for (int y = 20; y < 100; ++y)
+                sum += qGray(image.pixel(x, y));
+            return sum / 80;
+        };
+        const QImage wide = applyEffects(target, detail(100, 20, 0, 0, 0));
+        QVERIFY2(column(wide, 125) > column(unmasked, 125) + 5,
+                 qPrintable(QString("%1 %2").arg(column(wide, 125)).arg(column(unmasked, 125))));
+        // Alpha is kept, and 16 bits give the same picture, within the rounding 8 bits does between
+        // the steps, which sharpening doubles.
+        QImage translucent = target;
+        translucent.setPixel(3, 3, qRgba(90, 90, 90, 128));
+        QCOMPARE(qAlpha(applyEffects(translucent, detail(100, 0, 0, 100, 100)).pixel(3, 3)), 128);
+        const QImage deep = applyEffects(target.convertToFormat(QImage::Format_RGBA64), detail(100, 0, 70, 50, 50));
+        QCOMPARE(deep.format(), QImage::Format_RGBA64);
+        const int depthDifference = largestChannelDifference(deep.convertToFormat(QImage::Format_ARGB32), applyEffects(target, detail(100, 0, 70, 50, 50)));
+        QVERIFY2(depthDifference <= 2, qPrintable(QString::number(depthDifference)));
+    }
+
+    void reducesLuminanceAndColorNoiseSeparately() {
+        // Gray 128 with color noise that leaves luminance alone, and luminance noise of ±5.
+        QImage target(160, 120, QImage::Format_ARGB32);
+        for (int y = 0; y < target.height(); ++y)
+            for (int x = 0; x < target.width(); ++x) {
+                const int red = hashedNoise(x, y, 2, 16), blue = hashedNoise(x, y, 3, 16);
+                const int green = -qRound((11 * red + 5 * blue) / 16.0);
+                const int level = 128 + hashedNoise(x, y, 4, 5);
+                target.setPixel(x, y, qRgb(level + red, level + green, level + blue));
+            }
+        const QRect middle(10, 10, 140, 100);
+        const auto chroma = [&](const QImage &image) {
+            return deviation(image, middle, [](QRgb p) { return qBlue(p) - qGray(p); }) +
+                   deviation(image, middle, [](QRgb p) { return qRed(p) - qGray(p); });
+        };
+        const auto luminance = [&](const QImage &image) {
+            return deviation(image, middle, [](QRgb p) { return qGray(p); });
+        };
+        const QImage color = applyEffects(target, detail(0, 0, 0, 0, 100));
+        const QImage noise = applyEffects(target, detail(0, 0, 0, 100, 0));
+        qInfo("color noise %.2f → %.2f (color), %.2f (luminance); luminance noise %.2f → %.2f, %.2f", chroma(target),
+              chroma(color), chroma(noise), luminance(target), luminance(color), luminance(noise));
+        // Each acts on its own kind of noise and leaves the other.
+        QVERIFY(chroma(color) < 0.4 * chroma(target));
+        QVERIFY(std::abs(luminance(color) - luminance(target)) < 0.1 * luminance(target));
+        QVERIFY(luminance(noise) < 0.5 * luminance(target));
+        QVERIFY(chroma(noise) > 0.85 * chroma(target));
+        // Smoothing luminance keeps an edge much stronger than the noise.
+        const QImage edge = edgeTarget();
+        const QImage smoothed = applyEffects(edge, detail(0, 0, 0, 100, 0));
+        QVERIFY(flatNoise(smoothed) < 0.5 * flatNoise(edge));
+        QVERIFY(edgeRise(smoothed) > 0.85 * edgeRise(edge));
+        // A color edge keeps its colors: the blue side next to it stays blue.
+        QImage colors(120, 60, QImage::Format_ARGB32);
+        for (int y = 0; y < colors.height(); ++y)
+            for (int x = 0; x < colors.width(); ++x)
+                colors.setPixel(x, y, x < 60 ? qRgb(200, 60, 40) : qRgb(40, 70, 200));
+        const QImage kept = applyEffects(colors, detail(0, 0, 0, 0, 100));
+        QVERIFY(qBlue(kept.pixel(61, 30)) > 150 && qRed(kept.pixel(58, 30)) > 150);
+    }
+
+    void detailIsMeasuredAtFullResolution() {
+        const QImage target = edgeTarget();
+        const Adjustments edits = detail(150, 0, 0, 100, 100);
+        // At full resolution the change is large; on a preview a tenth of the size, the same radii are
+        // under a pixel, so the change is faint.
+        QVERIFY(largestChannelDifference(applyEffects(target, edits), target) > 20);
+        QVERIFY(largestChannelDifference(applyEffects(target, edits, 0.1), target) <= 3);
+        // The same edits give the same pixels each time, however the work is split, and whether the
+        // image is shared or not: bands writing to a shared image would each detach it.
+        for (const Adjustments &each : {edits, detail(100, 0, 0, 0, 0), detail(0, 0, 0, 0, 100)}) {
+            const QImage alone = applyEffects(target.copy(), each);
+            for (int i = 0; i < 20; ++i) {
+                const QImage held = target;
+                QCOMPARE(applyEffects(held, each), alone);
+            }
+        }
+    }
+
     void appliesEachEffectWithoutChangingAlpha() {
         QImage source(96, 72, QImage::Format_ARGB32);
         for (int y = 0; y < source.height(); ++y) {
@@ -2160,7 +2351,7 @@ private slots:
             }
         }
         const QImage base = developPhoto(source, {});
-        for (int control = Adjustments::Texture; control < Adjustments::Count; ++control) {
+        for (int control = Adjustments::Texture; control < firstDetailControl(); ++control) {
             Adjustments edits;
             edits.values[control] = 100;
             const QImage effect = developPhoto(source, edits);

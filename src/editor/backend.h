@@ -56,6 +56,7 @@ class Backend : public QObject {
     Q_PROPERTY(int firstGradingControl READ firstGradingControl CONSTANT)
     Q_PROPERTY(int maxSampledColors READ maxSampledColors CONSTANT)
     Q_PROPERTY(int firstEffectControl READ firstEffectControl CONSTANT)
+    Q_PROPERTY(int firstDetailControl READ firstDetailControl CONSTANT)
     Q_PROPERTY(QStringList controlLabels READ controlLabels CONSTANT)
     Q_PROPERTY(QVariantList histogram READ histogram NOTIFY changed)
     Q_PROPERTY(QString name READ name NOTIFY changed)
@@ -180,6 +181,7 @@ public:
     int firstGradingControl() const { return Adjustments::ShadowHue; }
     int maxSampledColors() const { return Adjustments::MaxSampledColors; }
     int firstEffectControl() const { return ::firstEffectControl(); }
+    int firstDetailControl() const { return ::firstDetailControl(); }
     // English source text, one per control in enum order; QML translates it.
     QStringList controlLabels() const { return EditSession::controlLabels(); }
     QVariantList histogram() const { return m_edit.histogram(); }

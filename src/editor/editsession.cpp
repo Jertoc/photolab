@@ -442,7 +442,10 @@ void EditSession::refresh(bool rebuildBase) {
     }
     if (m_pendingGeometry)
         updatePendingPreview();
-    m_preview = applyEffects(cropPhoto(m_fullPreview, edits.crop, rotatedSize(photo.size, edits.rotation)), edits);
+    // Detail is measured in the original's pixels, which the preview has fewer of.
+    const QSize turned = rotatedSize(photo.size, edits.rotation);
+    const double scale = turned.width() > 0 ? double(m_fullPreview.width()) / turned.width() : 1.0;
+    m_preview = applyEffects(cropPhoto(m_fullPreview, edits.crop, turned), edits, scale);
     std::array<int, 64> bins{};
     for (int y = 0; y < m_preview.height(); y += 3) {
         const auto *line = reinterpret_cast<const QRgb *>(m_preview.constScanLine(y));
@@ -487,7 +490,7 @@ void EditSession::adjust(int control, int value) {
     if (m_activeControl != control)
         finishAdjustment();
     edits.values[control] = value;
-    const bool rebuildBase = adjustmentTable[kind].group != AdjustmentGroup::Effects;
+    const bool rebuildBase = adjustmentTable[kind].group < AdjustmentGroup::Effects;
     if (m_activeControl == control) {
         photo.history[photo.step] = edits;
         refresh(rebuildBase);

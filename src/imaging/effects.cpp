@@ -1,3 +1,4 @@
+#include "detail.h"
 #include "develop.h"
 #include "pixels.h"
 
@@ -111,9 +112,12 @@ QImage effectPixels(QImage image, const Adjustments &edits) {
 }
 }
 
-QImage applyEffects(QImage image, const Adjustments &edits) {
+QImage applyEffects(QImage image, const Adjustments &edits, double scale) {
     const auto &v = edits.values;
-    if (image.isNull() || std::all_of(v.begin() + firstEffectControl(), v.end(), [](int value) { return value == 0; }))
+    // Detail first, so grain isn't smoothed or sharpened.
+    image = applyDetail(std::move(image), edits, scale);
+    if (image.isNull() || std::all_of(v.begin() + firstEffectControl(), v.begin() + firstDetailControl(),
+                                      [](int value) { return value == 0; }))
         return image;
     return isHighBitDepth(image) ? effectPixels<Pixels16>(std::move(image), edits)
                                  : effectPixels<Pixels8>(std::move(image), edits);

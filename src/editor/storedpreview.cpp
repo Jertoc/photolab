@@ -12,8 +12,10 @@
 QImage developPreview(const QImage &decoded, const QSize &size, const Adjustments &edits) {
     if (decoded.isNull())
         return {};
+    // Detail is measured in the original's pixels, which the decoded preview has fewer of.
+    const double scale = size.width() > 0 ? double(decoded.width()) / size.width() : 1.0;
     return applyEffects(cropPhoto(developBasePhoto(decoded, edits), edits.crop, rotatedSize(size, edits.rotation)),
-                        edits);
+                        edits, scale);
 }
 
 QImage renderStoredPreview(const QString &catalog, const StoredPreviewSource &photo) {

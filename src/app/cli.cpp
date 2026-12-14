@@ -29,7 +29,7 @@
 
 namespace {
 // The export options, wrapped as `photolab --help` has always shown them:
-// develop controls, auto tone, the color mixer, rotation and crop, then the effects.
+// develop controls, auto tone, the color mixer, rotation and crop, the effects, then detail.
 QString exportUsage() {
     QStringList options;
     const auto add = [&](AdjustmentGroup group) {
@@ -47,6 +47,7 @@ QString exportUsage() {
             << "[--perspective-vertical -100..100]" << "[--perspective-horizontal -100..100]"
             << "[--crop X,Y,WIDTH,HEIGHT]";
     add(AdjustmentGroup::Effects);
+    add(AdjustmentGroup::Detail);
     options << "[--preset NAME]" << "[--name-template TEMPLATE]" << "[--format jpg|png|tif|avif|jxl]"
             << "[--quality 1-100]" << "[--sharpen off|low|standard|high]" << "[--watermark TEXT]"
             << "[--watermark-position bottom-right|bottom-left|top-right|top-left|center]"
@@ -558,7 +559,7 @@ int runCommand(QStringList args) {
                 edits.straighten = int(std::lround(tenths));
             }
             else if (row != adjustmentTable.cend()) {
-                const double sliderValue = value * row->cliScale;
+                const double sliderValue = (value - row->cliOffset) * row->cliScale;
                 if (sliderValue < row->minimum || sliderValue > row->maximum)
                     return fail("Invalid option or value: " + option, json);
                 edits.values[row->control] = qRound(sliderValue);
