@@ -686,6 +686,10 @@ int runCommand(QStringList args) {
                                        p.aperture > 0 ? ", f/" + QString::number(p.aperture, 'g', 3) : QString());
         } else if (!lensprofile::databaseLoaded()) {
             lensProfileNote = "No lens profile was applied: Lensfun's database wasn't found.";
+        } else if (found.correctsNothing) {
+            lensProfileNote = QString("No lens profile was applied: %1 has nothing to correct at the photo's focal "
+                                      "length and aperture.")
+                                  .arg(found.name);
         } else if (found.quality != lensprofile::MatchQuality::None) {
             lensProfileNote = QString("No lens profile was applied: %1 matches, but the photo doesn't record its focal "
                                       "length.")

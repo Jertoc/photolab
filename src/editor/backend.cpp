@@ -745,8 +745,15 @@ QVariantMap Backend::lensProfile() const {
     if (!match)
         return {};
     if (match->quality == lensprofile::MatchQuality::None)
-        return {{"state", "none"}, {"text", tr("No profile for this lens: manual corrections only")}};
+        return {{"state", "none"},
+                {"text", m_library.selectedPhoto().source->lens.trimmed().isEmpty()
+                             ? tr("The photo doesn't record its lens: manual corrections only")
+                             : tr("No profile for this lens: manual corrections only")}};
     const bool exact = match->quality == lensprofile::MatchQuality::Exact;
+    if (match->correctsNothing)
+        return {{"state", "nothing"}, {"name", match->name}, {"exact", exact},
+                {"text", tr("%1 has nothing to correct at this photo's focal length and aperture: manual corrections only")
+                             .arg(match->name)}};
     if (match->choice.isEmpty())
         return {{"state", "noFocal"}, {"name", match->name}, {"exact", exact},
                 {"text", tr("%1 matches, but the photo doesn't record its focal length.").arg(match->name)}};
