@@ -852,8 +852,11 @@ private slots:
         // so points off the grid that pass in memory can't round over a limit and make the catalog
         // unreadable once saved. Each step is a hair under a whole number of pieces, off the grid, and
         // the stroke grows to the pieces limit, where rounding a step up would tip the photo over it.
+        // A combined mask's later part too (review of #215): the writer puts every part's points on
+        // the grid, not only the first's.
         QRandomGenerator random(213);
-        for (int trial = 0; trial < 20; ++trial) {
+        for (int trial = 0; trial < 40; ++trial) {
+            const bool asPart = trial >= 20;
             Adjustments edits;
             Adjustments::Mask mask;
             mask.kind = Adjustments::Mask::Brush;
@@ -863,8 +866,16 @@ private slots:
             stroke.size = 0.001;
             stroke.points.push_back(QPointF(0.2 + random.bounded(1e-5), 0.5 + random.bounded(1e-5)));
             mask.strokes.push_back(stroke);
+            if (asPart) {
+                Adjustments::Mask::Part part;
+                part.mode = Adjustments::Mask::Intersect;
+                part.component = mask;
+                mask.kind = Adjustments::Mask::Radial;
+                mask.strokes.clear();
+                mask.moreParts = {part};
+            }
             edits.masks.push_back(mask);
-            auto &points = edits.masks[0].strokes[0].points;
+            auto &points = asPart ? edits.masks[0].moreParts[0].component.strokes[0].points : edits.masks[0].strokes[0].points;
             double direction = 1;
             bool limited = false;
             while (points.size() < std::size_t(Adjustments::Mask::MaxBrushPoints)) {
@@ -1285,26 +1296,52 @@ private slots:
         QVERIFY(readCatalogRecipe(written, QSize(40, 24), read));
         QVERIFY(read == plain);
 
-        // A part inverted alone is version 2, every mask with its parts.
-        Adjustments inverted = plain;
-        inverted.masks[3].partInvert = true;
+        // A mask of one part inverted alone is the mask inverted (review of #215): written as
+        // version 1, the mask's invert flipped, and read back so.
         const auto masksOf = [](const QString &recipe) {
             return QJsonDocument::fromJson(recipe.toUtf8()).object().value("masks").toObject();
         };
+        Adjustments alone = plain;
+        alone.masks[3].partInvert = true;
+        Adjustments folded = plain;
+        folded.masks[3].invert = true;
+        QCOMPARE(catalogRecipe(alone), catalogRecipe(folded));
+        QCOMPARE(masksOf(catalogRecipe(alone)).value("version").toInt(), 1);
+        // A part inverted in a mask of more parts is version 2, every mask with its parts.
+        Adjustments inverted = plain;
+        M::Part intersected;
+        intersected.mode = M::Intersect;
+        intersected.invert = true;
+        intersected.component = plain.masks[0];
+        inverted.masks[3].moreParts = {intersected};
         const auto stored = masksOf(catalogRecipe(inverted));
         QCOMPARE(stored.value("version").toInt(), 2);
         const auto list = stored.value("list").toArray();
         QCOMPARE(list.size(), 5);
-        for (const auto &entry : list) {
-            QCOMPARE(entry.toObject().keys(), (QStringList{"id", "invert", "local", "name", "parts"}));
-            QCOMPARE(entry.toObject().value("parts").toArray().size(), 1);
+        for (int i = 0; i < list.size(); ++i) {
+            QCOMPARE(list[i].toObject().keys(), (QStringList{"id", "invert", "local", "name", "parts"}));
+            QCOMPARE(list[i].toObject().value("parts").toArray().size(), i == 3 ? 2 : 1);
         }
         const auto golden1 = QJsonDocument::fromJson(golden.toUtf8()).object().value("list").toArray();
         QCOMPARE(list[0].toObject().value("parts").toArray()[0].toObject(),
                  QJsonObject({{"mode", "add"}, {"invert", false}, {"component", golden1[0].toObject().value("component")}}));
-        QCOMPARE(list[3].toObject().value("parts").toArray()[0].toObject().value("invert"), QJsonValue(true));
+        QCOMPARE(list[3].toObject().value("parts").toArray()[1].toObject().value("invert"), QJsonValue(true));
         QVERIFY(readCatalogRecipe(catalogRecipe(inverted), QSize(40, 24), read));
         QVERIFY(read == inverted);
+        // A hand-made version 2 mask of one inverted part reads as the mask inverted.
+        QJsonObject oneInverted = stored;
+        QJsonArray handList = oneInverted.value("list").toArray();
+        QJsonObject fourth = handList[3].toObject();
+        QJsonArray fourthParts = fourth.value("parts").toArray();
+        QJsonObject onlyPart = fourthParts[0].toObject();
+        onlyPart.insert("invert", true);
+        fourth.insert("parts", QJsonArray{onlyPart});
+        handList[3] = fourth;
+        oneInverted.insert("list", handList);
+        QJsonObject recipe = QJsonDocument::fromJson(catalogRecipe(plain).toUtf8()).object();
+        recipe.insert("masks", oneInverted);
+        QVERIFY(readCatalogRecipe(QString::fromUtf8(QJsonDocument(recipe).toJson(QJsonDocument::Compact)), QSize(40, 24), read));
+        QVERIFY(read == folded);
 
         // Three parts of every kind, through the record, history, and snapshots.
         QTemporaryDir dir;

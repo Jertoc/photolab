@@ -153,12 +153,15 @@ int EditSession::maskGesture(int index, int field, int part) {
            (index * Mask::MaxParts + part) * 16 + field;
 }
 
-bool EditSession::changeMasks(const std::vector<Adjustments::Mask> &masks, int gesture) {
+bool EditSession::changeMasks(std::vector<Adjustments::Mask> masks, int gesture) {
     auto &photo = m_library.selectedPhoto();
     auto edits = photo.edits();
     // A newer Photo Lab's masks are kept as they are: this build can't edit them, nor add beside them.
     if (edits.hasUnknownMasks())
         return false;
+    // Whatever left a mask one part, its invert is the mask's.
+    for (auto &mask : masks)
+        mask.foldSinglePart();
     if (edits.masks == masks)
         return true;
     edits.masks = masks;

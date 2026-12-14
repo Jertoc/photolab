@@ -390,7 +390,8 @@ private:
     int m_brushPart = 0;
     // A new part of a kind, a gradient placed on the photo as shown.
     Adjustments::MaskComponent newComponent(int kind) const;
-    bool changeMasks(const std::vector<Adjustments::Mask> &masks, int gesture = -1);
+    // A mask left with one part takes its invert (Mask::foldSinglePart).
+    bool changeMasks(std::vector<Adjustments::Mask> masks, int gesture = -1);
     // The open photo developed without masks at the preview's size, unturned: what range masks weigh.
     QImage maskBase() const;
     mutable QImage m_maskOverlay;

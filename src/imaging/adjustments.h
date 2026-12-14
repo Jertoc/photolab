@@ -464,6 +464,14 @@ struct Adjustments {
         Mode partMode(int part) const { return part == 0 ? Add : moreParts[std::size_t(part - 1)].mode; }
         // Whether it needs mask version 2 to store: more than one part, or a part inverted.
         bool combined() const { return !moreParts.empty() || partInvert; }
+        // A mask down to one part takes that part's invert as its own (review of #215): the same
+        // weight, and nothing left that only version 2 can store or the Masks tab can't show.
+        void foldSinglePart() {
+            if (moreParts.empty() && partInvert) {
+                invert = !invert;
+                partInvert = false;
+            }
+        }
         // Every part's brush points and work together.
         int brushPoints() const {
             int count = 0;
