@@ -376,6 +376,18 @@ Issue #19 ([plan and decisions](https://github.com/Jertoc/photolab/issues/19#iss
 - **Cost.** On a 24 MP PNG exported through the command line on 20 cores, every control at its maximum took 1.94 s against 1.29 s without, and peak memory rose from 541 MB to 734 MB (three float planes).
 - **Tests.** Synthetic targets measure the steepest step across a soft edge, flat-field noise beside it, the overshoot, and the color and luminance noise of a gray field (`tests/imaging_tests.cpp`); the editor test compares the 1:1 view with an export and checks the preview's scale.
 
+## Histogram, clipping, and scopes
+
+Issue #20 ([plan](https://github.com/Jertoc/photolab/issues/20)) reads scopes from the edited, cropped preview, the image the fitted view shows. Nothing here is stored or exported, and there is no catalog or recipe change.
+
+- **Readings.** `readScopes` in `src/imaging/scopes.{h,cpp}`, called by `EditSession::refresh` after every edit, crop, grade, undo, and photo change, so the readings always match the preview:
+  - luminance, red, green, and blue histograms of 64 bins;
+  - a 65 by 65 vectorscope of blue minus luma (columns) and red minus luma (rows, upward), each scaled so ±128 reaches the edge, with neutral pixels in the middle cell;
+  - the counts of clipped pixels: a highlight when any channel is at its maximum (255, or 65535 at 16 bits), a shadow when any channel is 0.
+  - Clipping is counted over every visible pixel. The histograms and the vectorscope take every pixel up to about 250,000 and evenly spaced ones beyond, so the cost is bounded. Transparent pixels are left out.
+- **Backend.** `histogram` stays the luminance histogram. `scopes` is a map of the RGB histograms (scaled together), the vectorscope (scaled to its highest cell), and the clipped fractions `highlights` and `shadows`, built when QML reads it.
+- **Overlay.** `clippingOverlay` makes a transparent image of the preview's size with clipped highlights red, shadows blue, and both purple. The photo provider serves it as `clipping/<revision>` for QML to lay over the fitted photo. It is never drawn into the preview or an export.
+
 ## Copy and paste settings
 
 Issue #15's first slice ([plan](https://github.com/Jertoc/photolab/issues/15#issuecomment-7653507477)) copies one photo's edits onto others. There is no catalog or file format change.
