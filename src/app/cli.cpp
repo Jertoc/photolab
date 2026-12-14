@@ -89,6 +89,10 @@ apply as for other formats, and it takes no --long-edge, --sharpen, --watermark,
 Exposure is -3 to 3 EV, other adjustments are -100 to 100 (grain, glow, and the
 grading saturations are 0 to 100, the grading hues 0 to 359, and --monochrome is
 0 or 1).
+--sharpen-amount (0 to 150), --sharpen-radius (0.5 to 3 pixels of INPUT, 1 when
+not given), --sharpen-masking, --noise-reduction, and --color-noise-reduction
+(0 to 100) sharpen and reduce noise before the effects, at INPUT's full size;
+--sharpen sharpens the output for its medium, after --long-edge.
 --rotate turns by quarter turns (0, 90, 180, 270); --flip mirrors across the
 turned photo's axes; --straighten turns it by up to 45 degrees either way
 (clockwise positive, steps of 0.1); --perspective-vertical tilts it so the top
