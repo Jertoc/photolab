@@ -617,5 +617,7 @@
   "Radius": "Radius",
   "Masking": "Maskering",
   "Noise reduction": "Støjreduktion",
-  "Color noise reduction": "Farvestøjreduktion"
+  "Color noise reduction": "Farvestøjreduktion",
+  "%1 px": "%1 px",
+  "Sharpening and noise reduction work on the full-size photo. Choose 1:1 to judge them.": "Skarphed og støjreduktion virker på fotoet i fuld størrelse. Vælg 1:1 for at bedømme dem."
 }
