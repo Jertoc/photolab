@@ -47,6 +47,10 @@ class Backend : public QObject {
     Q_PROPERTY(QVariantList values READ values NOTIFY changed)
     Q_PROPERTY(QVariantList curves READ curves NOTIFY changed)
     Q_PROPERTY(QVariantList sampledColors READ sampledColors NOTIFY changed)
+    // Masks (issue #22): see EditSession::masks.
+    Q_PROPERTY(QVariantList masks READ masks NOTIFY changed)
+    Q_PROPERTY(bool masksUnknown READ masksUnknown NOTIFY changed)
+    Q_PROPERTY(int maxMasks READ maxMasks CONSTANT)
     // Copy and paste settings (issue #15).
     Q_PROPERTY(bool hasCopiedSettings READ hasCopiedSettings NOTIFY changed)
     Q_PROPERTY(int pastedCount READ pastedCount NOTIFY changed)
@@ -187,6 +191,11 @@ public:
     QVariantList values() const { return m_edit.values(); }
     QVariantList curves() const { return m_edit.curves(); }
     QVariantList sampledColors() const { return m_edit.sampledColors(); }
+    QVariantList masks() const { return m_edit.masks(); }
+    bool masksUnknown() const { return m_edit.masksUnknown(); }
+    int maxMasks() const { return Adjustments::MaxMasks; }
+    // The mask's overlay for the photo provider.
+    QImage maskOverlay(int index) const { return m_edit.maskOverlay(index); }
     bool hasCopiedSettings() const { return m_edit.hasCopiedSettings(); }
     int pastedCount() const { return m_edit.pastedCount(); }
     // The groups of fields a paste chooses between, as {key, label} with English labels.
@@ -430,6 +439,18 @@ public:
     // Width (field 3) or Hue, Saturation, Luminance shift (4, 5, 6): a gesture until finishAdjustment.
     Q_INVOKABLE bool setSampledColor(int index, int field, int value);
     Q_INVOKABLE bool removeSampledColor(int index);
+    // Masks (issue #22), forwarded to EditSession.
+    Q_INVOKABLE int addMask(int kind) { return m_edit.addMask(kind); }
+    Q_INVOKABLE bool removeMask(int index) { return m_edit.removeMask(index); }
+    Q_INVOKABLE bool renameMask(int index, const QString &name) { return m_edit.renameMask(index, name); }
+    Q_INVOKABLE bool setMaskInvert(int index, bool invert) { return m_edit.setMaskInvert(index, invert); }
+    Q_INVOKABLE bool resetMask(int index) { return m_edit.resetMask(index); }
+    Q_INVOKABLE bool setMaskLocal(int index, int local, int value) { return m_edit.setMaskLocal(index, local, value); }
+    Q_INVOKABLE bool setMaskFeather(int index, int feather) { return m_edit.setMaskFeather(index, feather); }
+    Q_INVOKABLE QVariantMap maskShape(int index) const { return m_edit.maskShape(index); }
+    Q_INVOKABLE bool moveMaskHandle(int index, int handle, double x, double y) {
+        return m_edit.moveMaskHandle(index, handle, x, y);
+    }
     // Copy and paste settings (issue #15): copy the open photo's edits; paste the fields of these
     // group keys onto the photos with these photo keys, or the open photo, returning how many changed (-1 when it
     // can't paste, as during a catalog transfer); undo the

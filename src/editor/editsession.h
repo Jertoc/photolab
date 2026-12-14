@@ -235,6 +235,34 @@ public:
     // the paste left; the others are skipped. Returns {reverted, skipped}.
     QPair<int, int> undoPaste();
 
+    // Masks (issue #22) on the open photo. Adding, removing, renaming, inverting, and resetting one are
+    // undo steps; consecutive changes to one mask's local control, feather, or handle are one gesture,
+    // like a slider drag, until finishAdjustment. Each is false (or -1), changing nothing, without an
+    // editable photo or for a bad index or value.
+    // One map per mask: id, name, kind ("linear" or "radial"), invert, feather, and local (the local
+    // controls in Mask::Local order).
+    QVariantList masks() const;
+    // Whether the open photo's catalog record held masks from a newer Photo Lab, read as none.
+    bool masksUnknown() const;
+    // Adds a linear (0) or radial (1) mask, placed on the photo as shown; returns its index.
+    int addMask(int kind);
+    bool removeMask(int index);
+    bool renameMask(int index, const QString &name);
+    bool setMaskInvert(int index, bool invert);
+    bool resetMask(int index);
+    bool setMaskLocal(int index, int local, int value);
+    bool setMaskFeather(int index, int feather);
+    // The mask's handles and outlines on the photo as shown (turned, flipped, straightened, tilted,
+    // and cropped), as fractions of it: {"handles": [points], "outlines": [[points], ...]}. A linear
+    // mask's handles are its start, end, and middle; a radial mask's its center, the end of its first
+    // radius, and the end of its second. A point no point of the photo is shown at is left out.
+    QVariantMap maskShape(int index) const;
+    // Moves a handle to (x, y), as fractions of the photo as shown.
+    bool moveMaskHandle(int index, int handle, double x, double y);
+    // The mask's weight over the preview, turned and cropped as it is: red, up to half opacity. GUI
+    // thread only, like clippingImage: it fills a cache.
+    QImage maskOverlay(int index) const;
+
     // Exports the selected photo to url, embedding its metadata as options ask.
     void exportPhoto(const QUrl &url, const ExportOptions &options = {});
     // Asks the picker for a destination, then exports with options.
@@ -315,6 +343,13 @@ private:
     int m_lastPasteLensProfileSkipped = 0;
     // The camera of the photo the settings were copied from, for pasting its camera profile.
     QString m_copiedCamera;
+    // Masks: the gesture id of a mask's field, and a change to the open photo's masks as one step or
+    // gesture.
+    static int maskGesture(int index, int field);
+    bool changeMasks(const std::vector<Adjustments::Mask> &masks, int gesture = -1);
+    mutable QImage m_maskOverlay;
+    mutable int m_maskOverlayRevision = -1;
+    mutable int m_maskOverlayIndex = -1;
     // Reads choice's table on a worker, then develops the open photo again if it still has it.
     void readLook(const Adjustments::LookChoice &choice);
     QString m_readingLook;
