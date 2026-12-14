@@ -29,8 +29,8 @@ photolab export INPUT OUTPUT [--exposure EV] [--contrast N] [--highlights N]
     [--color-noise-reduction N] [--lens-distortion N] [--lens-vignetting N]
     [--lens-vignetting-midpoint N] [--fringe-red-cyan N]
     [--fringe-blue-yellow N] [--defringe-purple N] [--defringe-purple-hue N]
-    [--defringe-green N] [--defringe-green-hue N] [--preset NAME]
-    [--name-template TEMPLATE] [--format jpg|png|tif|avif|jxl]
+    [--defringe-green N] [--defringe-green-hue N] [--lens-profile auto|none]
+    [--preset NAME] [--name-template TEMPLATE] [--format jpg|png|tif|avif|jxl]
     [--quality 1-100] [--sharpen off|low|standard|high] [--watermark TEXT]
     [--watermark-position bottom-right|bottom-left|top-right|top-left|center]
     [--watermark-size 1-20] [--watermark-opacity 10-100]
@@ -47,12 +47,12 @@ transparency onto white; PNG, AVIF, and JPEG XL keep it. Export writes 8 bits a
 channel; --bit-depth 16 reads, edits, and writes at 16 bits (AVIF holds 10),
 for a PNG, TIFF, AVIF, or JPEG XL OUTPUT. A .dng OUTPUT keeps a Bayer camera RAW
 INPUT's sensor data: the rotation, flips, and crop are stored as its orientation
-and default crop (a photo straightened, tilted, or corrected for distortion or
-fringes can't be), the other adjustments are recorded in its XMP but not
-applied, the metadata flags apply as for other formats, and it takes no
---long-edge, --sharpen, --watermark, --profile, or --bit-depth 16. Export
-refuses an existing OUTPUT unless --overwrite is given, and never replaces
-INPUT.
+and default crop (a photo straightened, tilted, corrected for distortion or
+fringes, or through a lens profile can't be), the other adjustments are
+recorded in its XMP but not applied, the metadata flags apply as for other
+formats, and it takes no --long-edge, --sharpen, --watermark, --profile, or
+--bit-depth 16. Export refuses an existing OUTPUT unless --overwrite is given,
+and never replaces INPUT.
 Exposure is -3 to 3 EV, other adjustments are -100 to 100 (grain, glow, and the
 grading saturations and --lens-vignetting-midpoint are 0 to 100, the grading
 hues 0 to 359, --monochrome is 0 or 1, and the detail options are as below).
@@ -62,6 +62,10 @@ distortion, scaling the photo up to keep it filled; --fringe-red-cyan and
 to remove color fringes; --lens-vignetting brightens (positive) or darkens the
 corners, starting further out as --lens-vignetting-midpoint rises. They correct
 the whole of INPUT about its center, before the tone, rotation, and crop.
+--lens-profile auto corrects INPUT's distortion, color fringes, and vignetting
+first, through the Lensfun profile that matches the camera and lens in its
+EXIF, at its focal length and aperture; the flags above then adjust on top. It
+reports the profile, or that none matched, and is "none" when not given.
 --defringe-purple and --defringe-green (0 to 100) remove purple or green
 fringes along high-contrast edges, with the effects; --defringe-purple-hue and
 --defringe-green-hue move the hues they take.

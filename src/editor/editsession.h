@@ -201,6 +201,8 @@ public:
     // False, changing nothing, during a transfer, before the source is ready, or for an id the store
     // doesn't hold.
     bool setLook(const QString &id, const QString &name);
+    // Applies a lens profile to the selected photo, or none for an empty one (issue #18, slice 3).
+    bool setLensProfile(const Adjustments::LensProfileChoice &choice);
     // Sets the look's amount, 1 to 100; consecutive calls are one gesture, like a slider drag, until
     // finishAdjustment. False, changing nothing, with no look or an amount out of range.
     bool setLookAmount(int amount);
@@ -215,6 +217,15 @@ public:
     // The photos the last paste or preset left with their own camera profile, being from another
     // camera, not a RAW, or offline.
     int lastPasteProfileSkipped() const { return m_lastPasteProfileSkipped; }
+    // The photos the last paste left without the copied lens profile (issue #18, slice 3): it is
+    // pasted only onto photos whose own lens matches the same profile, evaluated at their own focal
+    // length and aperture, and these didn't (another lens, no focal length, or EXIF not read yet).
+    int lastPasteLensProfileSkipped() const { return m_lastPasteLensProfileSkipped; }
+    // The lens profile as evaluated for a photo, from its cached EXIF, when its lens matches the same
+    // profile (maker, model, and calibration crop factor), with that photo's own setting and the
+    // profile's numbers there; nullopt otherwise.
+    static std::optional<Adjustments::LensProfileChoice> lensProfileFor(const std::optional<SourceMetadataRecord> &exif,
+                                                                     const Adjustments::LensProfileChoice &profile);
     // The open photo's edits and full size, for saving a preset; nullopt without one.
     std::optional<std::pair<Adjustments, QSize>> currentSettings() const;
     // How many photos the last paste changed, whatever happened to them since, or 0 when there's no
@@ -301,6 +312,7 @@ private:
     };
     QList<Pasted> m_lastPaste;
     int m_lastPasteProfileSkipped = 0;
+    int m_lastPasteLensProfileSkipped = 0;
     // The camera of the photo the settings were copied from, for pasting its camera profile.
     QString m_copiedCamera;
     // Reads choice's table on a worker, then develops the open photo again if it still has it.

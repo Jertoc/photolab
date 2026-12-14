@@ -17,6 +17,8 @@ pkg_check_modules(LibJxl REQUIRED IMPORTED_TARGET libjxl>=0.10 libjxl_threads>=0
 pkg_check_modules(Exiv2 REQUIRED IMPORTED_TARGET exiv2>=0.28)
 # DNG export writes the RAW data with libtiff (issue #131); tests also decode TIFF exports with it.
 pkg_check_modules(LibTiff REQUIRED IMPORTED_TARGET libtiff-4)
+# Lens profiles (issue #18): Lensfun's library and the system's copy of its database.
+pkg_check_modules(Lensfun REQUIRED IMPORTED_TARGET lensfun)
 
 add_compile_options(-Wall -Wextra)
 
@@ -30,6 +32,7 @@ add_library(photolab_imaging STATIC
   src/imaging/effects.cpp
   src/imaging/detail.cpp
   src/imaging/lens.cpp
+  src/imaging/lensprofile.cpp
   src/imaging/defringe.cpp
   src/imaging/scopes.cpp
   src/imaging/bands.cpp
@@ -39,7 +42,7 @@ add_library(photolab_imaging STATIC
   src/imaging/cubelut.cpp)
 target_include_directories(photolab_imaging PUBLIC src)
 target_link_libraries(photolab_imaging PUBLIC Qt6::Gui
-  PRIVATE PkgConfig::LibRaw PkgConfig::LibAvif PkgConfig::LibJxl PkgConfig::LibTiff)
+  PRIVATE PkgConfig::LibRaw PkgConfig::LibAvif PkgConfig::LibJxl PkgConfig::LibTiff PkgConfig::Lensfun)
 
 # Exiv2 stays private: the metadata interface uses Qt types only.
 add_library(photolab_metadata STATIC src/metadata/metadata.cpp)
@@ -110,7 +113,7 @@ target_include_directories(photolab_metadata_fixtures PUBLIC tests)
 target_link_libraries(photolab_metadata_fixtures PUBLIC photolab_metadata Qt6::Core PRIVATE Qt6::Gui PkgConfig::Exiv2)
 add_library(photolab_test_support OBJECT tests/test_helpers.cpp src/resources.qrc)
 target_link_libraries(photolab_test_support PUBLIC photolab_editor photolab_platform Qt6::QuickControls2 Qt6::Sql Qt6::Test
-                      PkgConfig::LibTiff PkgConfig::LibAvif PkgConfig::LibJxl PkgConfig::LibRaw)
+                      PkgConfig::LibTiff PkgConfig::LibAvif PkgConfig::LibJxl PkgConfig::LibRaw PkgConfig::Lensfun)
 foreach(area imaging catalog editor backend_signal cli ui)
   set(name photolab_${area}_tests)
   add_executable(${name} tests/${area}_tests.cpp)
@@ -122,6 +125,7 @@ endforeach()
 target_link_libraries(photolab_cli_tests PRIVATE photolab_metadata_fixtures)
 target_link_libraries(photolab_catalog_tests PRIVATE photolab_metadata_fixtures)
 target_link_libraries(photolab_editor_tests PRIVATE photolab_metadata_fixtures)
+target_link_libraries(photolab_ui_tests PRIVATE photolab_metadata_fixtures)
 # The metadata library needs neither the editor nor the UI.
 add_executable(photolab_metadata_tests tests/metadata_tests.cpp)
 target_link_libraries(photolab_metadata_tests PRIVATE photolab_metadata photolab_metadata_fixtures Qt6::Concurrent Qt6::Test)

@@ -10,6 +10,7 @@
 #include "imaging/curves.h"
 #include "imaging/develop.h"
 #include "imaging/lens.h"
+#include "imaging/lensprofile.h"
 #include "imaging/photo_io.h"
 #include "metadata/metadata.h"
 
@@ -50,6 +51,7 @@ QString exportUsage() {
     add(AdjustmentGroup::Effects);
     add(AdjustmentGroup::Detail);
     add(AdjustmentGroup::Lens);
+    options << "[--lens-profile auto|none]";
     options << "[--preset NAME]" << "[--name-template TEMPLATE]" << "[--format jpg|png|tif|avif|jxl]"
             << "[--quality 1-100]" << "[--sharpen off|low|standard|high]" << "[--watermark TEXT]"
             << "[--watermark-position bottom-right|bottom-left|top-right|top-left|center]"
@@ -83,12 +85,12 @@ transparency onto white; PNG, AVIF, and JPEG XL keep it. Export writes 8 bits a
 channel; --bit-depth 16 reads, edits, and writes at 16 bits (AVIF holds 10),
 for a PNG, TIFF, AVIF, or JPEG XL OUTPUT. A .dng OUTPUT keeps a Bayer camera RAW
 INPUT's sensor data: the rotation, flips, and crop are stored as its orientation
-and default crop (a photo straightened, tilted, or corrected for distortion or
-fringes can't be), the other adjustments are recorded in its XMP but not
-applied, the metadata flags apply as for other formats, and it takes no
---long-edge, --sharpen, --watermark, --profile, or --bit-depth 16. Export
-refuses an existing OUTPUT unless --overwrite is given, and never replaces
-INPUT.
+and default crop (a photo straightened, tilted, corrected for distortion or
+fringes, or through a lens profile can't be), the other adjustments are
+recorded in its XMP but not applied, the metadata flags apply as for other
+formats, and it takes no --long-edge, --sharpen, --watermark, --profile, or
+--bit-depth 16. Export refuses an existing OUTPUT unless --overwrite is given,
+and never replaces INPUT.
 Exposure is -3 to 3 EV, other adjustments are -100 to 100 (grain, glow, and the
 grading saturations and --lens-vignetting-midpoint are 0 to 100, the grading
 hues 0 to 359, --monochrome is 0 or 1, and the detail options are as below).
@@ -98,6 +100,10 @@ distortion, scaling the photo up to keep it filled; --fringe-red-cyan and
 to remove color fringes; --lens-vignetting brightens (positive) or darkens the
 corners, starting further out as --lens-vignetting-midpoint rises. They correct
 the whole of INPUT about its center, before the tone, rotation, and crop.
+--lens-profile auto corrects INPUT's distortion, color fringes, and vignetting
+first, through the Lensfun profile that matches the camera and lens in its
+EXIF, at its focal length and aperture; the flags above then adjust on top. It
+reports the profile, or that none matched, and is "none" when not given.
 --defringe-purple and --defringe-green (0 to 100) remove purple or green
 fringes along high-contrast edges, with the effects; --defringe-purple-hue and
 --defringe-green-hue move the hues they take.
@@ -362,6 +368,8 @@ int runCommand(QStringList args) {
     // A look to develop through, and how much of it (issue #144, slice 5).
     std::optional<CubeLut> look;
     std::optional<int> lookAmount;
+    // --lens-profile auto (issue #18, slice 3): match INPUT's lens in Lensfun's database.
+    bool autoLensProfile = false, lensProfileGiven = false;
     // What export embeds: the flags, plus a preset's choices.
     bool embedMetadata = includeMetadata, embedLocation = includeLocation;
     if (exporting) {
@@ -523,6 +531,13 @@ int runCommand(QStringList args) {
                 lookAmount = value;
                 continue;
             }
+            if (option == "--lens-profile") {
+                if (argument != "auto" && argument != "none")
+                    return fail("--lens-profile must be auto or none.", json);
+                autoLensProfile = argument == "auto";
+                lensProfileGiven = true;
+                continue;
+            }
             if (option == "--sharpen") {
                 static const QStringList levels{"off", "low", "standard", "high"};
                 if (!levels.contains(argument))
@@ -652,6 +667,48 @@ int runCommand(QStringList args) {
         }
     }
     const bool dngOutput = exporting && !folderOutput && isDngExport(output);
+    // The lens profile, from INPUT's EXIF, as the editor's Apply profile chooses it.
+    QJsonValue lensProfileReport;
+    QString lensProfileNote;
+    if (autoLensProfile) {
+        const SourceMetadata exif = readSourceMetadata(input);
+        const auto found = lensprofile::match(exif.make, exif.model, exif.lens, exif.focalLengthMm, exif.fNumber,
+                                              exif.focalLength35mm ? std::optional<double>(*exif.focalLength35mm) : std::nullopt);
+        if (!found.choice.isEmpty()) {
+            edits.lensProfile = found.choice;
+            const auto &p = found.choice;
+            lensProfileReport = QJsonObject{{"maker", p.maker}, {"model", p.model}, {"cropFactor", p.cropFactor},
+                                            {"cameraCropFactor", p.cameraCropFactor}, {"focalLength", p.focalLength},
+                                            {"aperture", p.aperture},
+                                            {"match", found.quality == lensprofile::MatchQuality::Exact ? "exact" : "loose"}};
+            lensProfileNote = QString("Lens profile: %1 (%2 match, %3 mm%4)")
+                                  .arg(p.model, found.quality == lensprofile::MatchQuality::Exact ? "exact" : "loose",
+                                       QString::number(p.focalLength, 'g', 4),
+                                       p.aperture > 0 ? ", f/" + QString::number(p.aperture, 'g', 3) : QString());
+        } else if (!lensprofile::databaseLoaded()) {
+            lensProfileNote = "No lens profile was applied: Lensfun's database wasn't found.";
+        } else if (found.unusableSetting) {
+            lensProfileNote = QString("No lens profile was applied: %1 matches, but the photo's focal length or "
+                                      "f-number is out of range.")
+                                  .arg(found.name);
+        } else if (found.correctsNothing) {
+            lensProfileNote = QString("No lens profile was applied: %1 has nothing to correct at the photo's focal "
+                                      "length and aperture.")
+                                  .arg(found.name);
+        } else if (found.quality != lensprofile::MatchQuality::None) {
+            lensProfileNote = QString("No lens profile was applied: %1 matches, but the photo doesn't record its focal "
+                                      "length.")
+                                  .arg(found.name);
+        } else {
+            lensProfileNote = exif.lens.trimmed().isEmpty()
+                                  ? QString("No lens profile was applied: the photo doesn't record its lens.")
+                                  : QString("No lens profile was applied: none matches %1.").arg(exif.lens.trimmed());
+        }
+        if (dngOutput && !edits.lensProfile.isEmpty())
+            return fail("A DNG can't keep a lens profile. Leave out --lens-profile auto, or choose JPEG, PNG, TIFF, "
+                        "AVIF, or JPEG XL.",
+                        json);
+    }
     // Read in the export's profile (issue #12), so a wider one keeps the original's colors.
     QImage source = readPhoto(input, true, highBitDepth,
                                     exporting && !dngOutput ? ExportProfile(exportOptions.colorProfile)
@@ -813,13 +870,20 @@ int runCommand(QStringList args) {
                         json);
         }
         QJsonObject exported{{"path", output}, {"width", size.width()}, {"height", size.height()}};
+        // The profile used, or null when --lens-profile found none; absent without the flag.
+        if (lensProfileGiven)
+            exported.insert("lensProfile", lensProfileReport);
+        if (!lensProfileNote.isEmpty() && edits.lensProfile.isEmpty() && autoLensProfile)
+            exported.insert("lensProfileNote", lensProfileNote);
         if (!warning.isEmpty()) {
             exported.insert("warning", warning);
             QTextStream(stderr) << "Warning: " << warning << '\n';
         }
         // A name Photo Lab chose is printed, so the user can find the file.
         const QString dimensions = QString("%1 × %2").arg(size.width()).arg(size.height());
-        report(exported, folderOutput ? output + '\n' + dimensions : dimensions, json);
+        const QString lines = (folderOutput ? output + '\n' + dimensions : dimensions) +
+                              (lensProfileNote.isEmpty() ? QString() : '\n' + lensProfileNote);
+        report(exported, lines, json);
         return 0;
     }
     const SourceMetadata metadata = readSourceMetadata(input);

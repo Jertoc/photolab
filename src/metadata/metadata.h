@@ -35,6 +35,9 @@ struct SourceMetadata {
     std::optional<int> iso;
     // Decimal degrees, negative for south and west. Set only as a pair.
     std::optional<double> gpsLatitude, gpsLongitude;
+    // EXIF's FocalLengthIn35mmFilm: the focal length on a full-frame camera with the same view, which
+    // with focalLengthMm gives the camera's crop factor (issue #18).
+    std::optional<int> focalLength35mm;
 };
 
 // Reads the EXIF and XMP embedded in the file at path. Never throws, and is

@@ -97,11 +97,104 @@ struct Adjustments {
     bool hasGeometry() const {
         return straighten || flipHorizontal || flipVertical || perspectiveVertical || perspectiveHorizontal;
     }
-    // No lens corrections (issue #18): for work on a photo already shown with them. Defringe isn't one:
-    // it runs with the effects, which the shown photo never has.
+    // The Lensfun lens profile (issue #18, slice 3), corrected before the manual lens controls: the
+    // database entry's maker, model, and calibration crop factor, which name it, then what the
+    // correction is evaluated at, taken from the photo's EXIF when the profile was applied: the
+    // camera's crop factor, the focal length in mm, and the f-number (0 when the photo doesn't record
+    // it, which leaves out the vignetting). An empty model is no profile.
+    //
+    // The profile's numbers at that setting are stored too (maintainer decision, December 14, 2026),
+    // so rendering never reads the database and an update to it never changes an existing edit:
+    // re-applying the profile takes the database's current numbers.
+    struct LensCalibration {
+        // Lensfun's projection for the lens: rectilinear, fisheye, panoramic, equirectangular,
+        // orthographic, stereographic, equisolid, thoby, or unknown.
+        QString lensType;
+        // The calibration sensor's aspect ratio, which with its crop factor sets Lensfun's scale.
+        double aspectRatio = 0;
+        // Each model with its terms, as Lensfun interpolates them at the focal length (and, for the
+        // vignetting, the f-number at a far focus): an empty model is none, with no terms.
+        // Distortion poly3 (k1), poly5 (k1, k2), or ptlens (a, b, c); TCA linear (kr, kb) or poly3
+        // (vr, vb, cr, cb, br, bb); vignetting pa (k1, k2, k3).
+        QString distortionModel;
+        std::vector<double> distortion;
+        QString tcaModel;
+        std::vector<double> tca;
+        QString vignettingModel;
+        std::vector<double> vignetting;
+        static constexpr double MaxTerm = 1e6;
+        static int termCount(const QString &kind, const QString &model) {
+            if (model.isEmpty())
+                return 0;
+            if (kind == "distortion")
+                return model == "poly3" ? 1 : model == "poly5" ? 2 : model == "ptlens" ? 3 : -1;
+            if (kind == "tca")
+                return model == "linear" ? 2 : model == "poly3" ? 6 : -1;
+            if (kind == "vignetting")
+                return model == "pa" ? 3 : -1;
+            return -1;
+        }
+        static bool knownLensType(const QString &type) {
+            for (const char *known : {"unknown", "rectilinear", "fisheye", "panoramic", "equirectangular", "orthographic",
+                                      "stereographic", "equisolid", "thoby"})
+                if (type == QLatin1String(known))
+                    return true;
+            return false;
+        }
+        // At least one model, each with its terms, all finite and bounded.
+        bool valid() const {
+            const auto terms = [](const QString &kind, const QString &model, const std::vector<double> &values) {
+                if (termCount(kind, model) != int(values.size()))
+                    return false;
+                for (const double v : values)
+                    if (!(v >= -MaxTerm && v <= MaxTerm))
+                        return false;
+                return true;
+            };
+            return knownLensType(lensType) && aspectRatio >= 0.1 && aspectRatio <= 10 &&
+                   terms("distortion", distortionModel, distortion) && terms("tca", tcaModel, tca) &&
+                   terms("vignetting", vignettingModel, vignetting) &&
+                   !(distortionModel.isEmpty() && tcaModel.isEmpty() && vignettingModel.isEmpty());
+        }
+        bool operator==(const LensCalibration &other) const {
+            return lensType == other.lensType && aspectRatio == other.aspectRatio &&
+                   distortionModel == other.distortionModel && distortion == other.distortion &&
+                   tcaModel == other.tcaModel && tca == other.tca && vignettingModel == other.vignettingModel &&
+                   vignetting == other.vignetting;
+        }
+    };
+    struct LensProfileChoice {
+        QString maker;
+        QString model;
+        double cropFactor = 0;
+        double cameraCropFactor = 0;
+        double focalLength = 0;
+        double aperture = 0;
+        LensCalibration calibration;
+        static constexpr int MaxName = 200;
+        bool isEmpty() const { return model.isEmpty(); }
+        // Every field is checked as decodeRecipe checks it, so a recipe holding it always reads back.
+        // Vignetting needs the f-number it was evaluated at.
+        bool valid() const {
+            const auto within = [](double v, double low, double high) { return v >= low && v <= high; };
+            return !model.isEmpty() && model.size() <= MaxName && maker.size() <= MaxName &&
+                   within(cropFactor, 0.01, 100) && within(cameraCropFactor, 0.01, 100) &&
+                   within(focalLength, 0.01, 10000) && (aperture == 0 || within(aperture, 0.1, 1000)) &&
+                   calibration.valid() && (aperture > 0 || calibration.vignettingModel.isEmpty());
+        }
+        bool operator==(const LensProfileChoice &other) const {
+            return maker == other.maker && model == other.model && cropFactor == other.cropFactor &&
+                   cameraCropFactor == other.cameraCropFactor && focalLength == other.focalLength &&
+                   aperture == other.aperture && calibration == other.calibration;
+        }
+    };
+    LensProfileChoice lensProfile;
+    // No lens corrections (issue #18), the profile's or the sliders': for work on a photo already
+    // shown with them. Defringe isn't one: it runs with the effects, which the shown photo never has.
     void clearLens() {
         for (const Control c : {LensDistortion, LensVignetting, LensVignettingMidpoint, FringeRedCyan, FringeBlueYellow})
             values[c] = 0;
+        lensProfile = {};
     }
     // No straighten, flip, or perspective: for work on a photo already shown with them.
     void clearGeometry() {
@@ -178,7 +271,7 @@ struct Adjustments {
                flipVertical == other.flipVertical && perspectiveVertical == other.perspectiveVertical &&
                perspectiveHorizontal == other.perspectiveHorizontal &&
                crop == other.crop && (cropAspect.isEmpty() ? other.cropAspect.isEmpty() : cropAspect == other.cropAspect) &&
-               cameraProfile == other.cameraProfile && look == other.look;
+               cameraProfile == other.cameraProfile && look == other.look && lensProfile == other.lensProfile;
     }
 };
 
