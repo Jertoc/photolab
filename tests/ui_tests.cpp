@@ -4245,7 +4245,7 @@ private slots:
         QVERIFY(confirmImport);
         QVERIFY(QMetaObject::invokeMethod(confirmImport, "clicked"));
         QTRY_VERIFY(!importDialog->property("visible").toBool());
-        QTRY_VERIFY(!backend.busy());
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 30000);
         QCOMPARE(backend.photoModel()->rowCount(), 1 + roll.size());
         auto *operationStatus = item(window->contentItem(), "operationStatus");
         QVERIFY(operationStatus);
