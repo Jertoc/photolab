@@ -201,6 +201,9 @@ void BatchExport::next() {
             return {JobState::Skipped, JobReason::Offline, {}};
         if (!sourceMatches(catalog, item.id, readOfflinePreview(catalog, item.id), sourceInfo))
             return {JobState::Skipped, JobReason::Changed, {}};
+        // Nor a photo whose masks, from a newer Photo Lab, this build can't apply (issue #22).
+        if (item.edits.hasUnknownMasks())
+            return {JobState::Failed, JobReason::MasksUnknown, {}};
         // A RAW whose profile is gone isn't exported in the built-in color instead.
         const ChosenCameraProfile profile = takesCameraProfile(item.path)
                                                 ? chosenCameraProfile(item.edits.cameraProfile)
