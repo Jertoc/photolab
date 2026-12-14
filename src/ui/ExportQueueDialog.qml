@@ -27,8 +27,6 @@ AppDialog {
 
     footer: DialogButtonBox {
         alignment: Qt.AlignRight
-        LayoutMirroring.enabled: queue.rightToLeft
-        LayoutMirroring.childrenInherit: true
         ActionButton {
             objectName: "exportQueueCancel"
             text: qsTr("Cancel export")
@@ -62,8 +60,6 @@ AppDialog {
         implicitHeight: Math.min(contentHeight, 360)
         clip: true
         model: backend.batchQueue
-        LayoutMirroring.enabled: queue.rightToLeft
-        LayoutMirroring.childrenInherit: true
         ScrollBar.vertical: ScrollBar {}
         delegate: ColumnLayout {
             id: row

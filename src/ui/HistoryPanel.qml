@@ -74,7 +74,6 @@ ColumnLayout {
 
     // The text for a history step: what it changed, from the editfields group labels.
     function stepText(index, groups) {
-        const language = translator.language
         if (index === 0)
             return qsTr("Start")
         const names = groups.map(label => qsTranslate("editfields", label))

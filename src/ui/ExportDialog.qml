@@ -131,8 +131,6 @@ AppDialog {
 
     footer: DialogButtonBox {
         alignment: Qt.AlignRight
-        LayoutMirroring.enabled: exportDialog.rightToLeft
-        LayoutMirroring.childrenInherit: true
         ActionButton { text: qsTr("Cancel"); onClicked: exportDialog.reject() }
         ActionButton {
             objectName: "chooseExportDestination"
@@ -154,8 +152,6 @@ AppDialog {
                                   sharpening.currentIndex, watermark(), colorProfile.currentIndex, highBitDepth.checked)
     }
     contentItem: ColumnLayout {
-        LayoutMirroring.enabled: exportDialog.rightToLeft
-        LayoutMirroring.childrenInherit: true
 
         CheckBox {
             id: includeMetadata

@@ -53,7 +53,6 @@
 #include "imaging/rawdng.h"
 #include "imaging/watermark.h"
 #include "platform/theme.h"
-#include "platform/translator.h"
 #include "ui/photoprovider.h"
 
 #include "test_helpers.h"

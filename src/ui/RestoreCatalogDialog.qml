@@ -12,8 +12,6 @@ AppDialog {
     closePolicy: Popup.CloseOnEscape
     footer: DialogButtonBox {
         alignment: Qt.AlignRight
-        LayoutMirroring.enabled: restoreDialog.rightToLeft
-        LayoutMirroring.childrenInherit: true
         ActionButton {
             text: qsTr("Restore")
             enabled: backend.canRestoreCatalog
@@ -26,7 +24,6 @@ AppDialog {
     }
     contentItem: Label {
         wrapMode: Text.Wrap
-        LayoutMirroring.enabled: restoreDialog.rightToLeft
         text: qsTr("This replaces the active library and saved edits. Photo Lab keeps a copy of the previous catalog. Original photos stay in their folders.")
     }
 }
