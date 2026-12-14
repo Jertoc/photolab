@@ -479,6 +479,53 @@ private slots:
         QVERIFY(!QFile::exists(dng));
     }
 
+    // Issue #21: --glow-style takes a style's name, and with --glow-spread and --glow-warmth shapes the
+    // glow; none of them does anything without --glow.
+    void cliExportTakesGlowStyles() {
+        const QString executable = QDir(QCoreApplication::applicationDirPath()).filePath("photolab");
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QImage scene(120, 80, QImage::Format_RGB32);
+        for (int y = 0; y < 80; ++y)
+            for (int x = 0; x < 120; ++x)
+                scene.setPixel(x, y, x >= 50 && x < 70 && y >= 30 && y < 50 ? qRgb(255, 255, 255) : qRgb(30, 30, 30));
+        const QString input = dir.filePath("scene.png"), out = dir.filePath("out.png");
+        QVERIFY(scene.save(input));
+        QString error;
+        const auto run = [&](const QStringList &extra) {
+            QProcess process;
+            process.start(executable, QStringList{"export", input, out, "--overwrite"} + extra);
+            process.waitForFinished(10000);
+            error = QString::fromUtf8(process.readAllStandardError()).trimmed();
+            return process.exitCode() == 0 ? QImage(out).convertToFormat(QImage::Format_RGB32) : QImage();
+        };
+        const QImage plain = run({});
+        const QImage glow = run({"--glow", "80"});
+        QVERIFY(!plain.isNull() && glow != plain);
+        QCOMPARE(run({"--glow", "80", "--glow-style", "glow"}), glow);
+        QList<QImage> styled{glow};
+        for (const char *style : {"bloom", "halation", "diffusion"}) {
+            const QImage image = run({"--glow", "80", "--glow-style", style});
+            QVERIFY2(!image.isNull() && !styled.contains(image), style);
+            styled << image;
+        }
+        // Halation's fringe is red.
+        const QRgb fringe = run({"--glow", "80", "--glow-style", "halation"}).pixel(70, 40);
+        QVERIFY(qRed(fringe) > qBlue(fringe) + 10);
+        const QImage spread = run({"--glow", "80", "--glow-spread", "100"});
+        QVERIFY(!spread.isNull() && spread != glow);
+        QVERIFY(qRed(spread.pixel(82, 40)) > qRed(glow.pixel(82, 40)));
+        const QImage warm = run({"--glow", "80", "--glow-warmth", "100"});
+        QVERIFY(qRed(warm.pixel(70, 40)) > qBlue(warm.pixel(70, 40)) + 10);
+        QCOMPARE(run({"--glow-style", "diffusion", "--glow-spread", "50", "--glow-warmth", "-50"}), plain);
+        for (const char *bad : {"Bloom", "1", "0", "mist", ""}) {
+            QVERIFY2(run({"--glow", "80", "--glow-style", bad}).isNull(), bad);
+            QCOMPARE(error, QString("The glow style must be glow, bloom, halation, or diffusion."));
+        }
+        QVERIFY(run({"--glow-spread", "101"}).isNull());
+        QVERIFY(run({"--glow-warmth", "-101"}).isNull());
+    }
+
     // Issue #14: the color mixer's flags change one range, and --auto-tone leaves them as given.
     void cliExportMixesColors() {
         const QString executable = QDir(QCoreApplication::applicationDirPath()).filePath("photolab");

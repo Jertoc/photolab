@@ -21,6 +21,8 @@ struct Adjustments {
         ShadowHue, ShadowSaturation, ShadowLuminance, MidtoneHue, MidtoneSaturation, MidtoneLuminance,
         HighlightHue, HighlightSaturation, HighlightLuminance, GradingBlending, GradingBalance,
         Texture, Clarity, Dehaze, Vignette, Grain, Glow,
+        // Glow's style, spread, and warmth (issue #21), which do nothing while Glow is 0: see effects.cpp.
+        GlowStyle, GlowSpread, GlowWarmth,
         // Detail (issue #19), in full-resolution pixels, before the effects: see detail.cpp.
         SharpenAmount, SharpenRadius, SharpenMasking, NoiseReduction, ColorNoiseReduction,
         // Lens corrections (issue #18), on the whole unturned photo before the tone: see lens.h.
@@ -31,6 +33,10 @@ struct Adjustments {
     // Sharpening's radius in full-resolution pixels. It is stored in tenths of a pixel from 1.0 px, so
     // 0, the neutral value every control has, is the usual 1.0 px.
     static constexpr double sharpenRadiusPixels(int stored) { return 1.0 + stored / 10.0; }
+    // Glow's styles (issue #21), the GlowStyle values: Glow, as it always was, is 0.
+    enum GlowStyleValue { GlowStyleGlow, GlowStyleBloom, GlowStyleHalation, GlowStyleDiffusion, GlowStyles };
+    // The command line's names for them, in that order.
+    static constexpr std::array<const char *, GlowStyles> glowStyleNames{"glow", "bloom", "halation", "diffusion"};
     // The color mixer's ranges and properties, in enum order: control = first + property * ranges + range.
     static constexpr int MixerRanges = 8;
     enum MixerProperty { MixerHue, MixerSaturation, MixerLuminance, MixerGray, MixerProperties };
@@ -403,6 +409,13 @@ inline constexpr std::array<AdjustmentDescriptor, Adjustments::Count> adjustment
     {Adjustments::Vignette, "vignette", "--vignette", QT_TR_NOOP("Vignette"), -100, 100, 1, "N", AdjustmentGroup::Effects},
     {Adjustments::Grain, "grain", "--grain", QT_TR_NOOP("Grain"), 0, 100, 1, "N", AdjustmentGroup::Effects},
     {Adjustments::Glow, "glow", "--glow", QT_TR_NOOP("Glow"), 0, 100, 1, "N", AdjustmentGroup::Effects},
+    // A menu, not a slider; the command line takes the style's name (see glowStyleNames).
+    {Adjustments::GlowStyle, "glowStyle", "--glow-style", QT_TR_NOOP("Glow style"), 0, Adjustments::GlowStyles - 1, 1,
+     "glow|bloom|halation|diffusion", AdjustmentGroup::Effects},
+    {Adjustments::GlowSpread, "glowSpread", "--glow-spread", QT_TR_NOOP("Glow spread"), -100, 100, 1, "N",
+     AdjustmentGroup::Effects},
+    {Adjustments::GlowWarmth, "glowWarmth", "--glow-warmth", QT_TR_NOOP("Glow warmth"), -100, 100, 1, "N",
+     AdjustmentGroup::Effects},
     {Adjustments::SharpenAmount, "sharpenAmount", "--sharpen-amount", QT_TR_NOOP("Sharpening"), 0, 150, 1, "N",
      AdjustmentGroup::Detail},
     // 0.5 to 3.0 px, stored as tenths from 1.0 px (see sharpenRadiusPixels).
@@ -467,6 +480,8 @@ static_assert(Adjustments::mixerControl(Adjustments::MixerGray, Adjustments::Mix
 static_assert(Adjustments::gradingControl(Adjustments::HighlightZone, 2) == Adjustments::HighlightLuminance,
               "The grading controls run zone by zone");
 static_assert(Adjustments::Monochrome == Adjustments::MagentaGray + 1, "The editor finds the gray levels before Black and white");
+static_assert(Adjustments::GlowStyle == Adjustments::Glow + 1 && Adjustments::GlowWarmth + 1 == firstDetailControl(),
+              "Glow's style, spread, and warmth follow Glow, last of the effects");
 static_assert(adjustment_detail::tableMatchesEnum(),
               "adjustmentTable rows must follow Adjustments::Control, with valid ranges, develop, color, then effects");
 

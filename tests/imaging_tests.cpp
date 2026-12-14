@@ -66,6 +66,75 @@ QByteArray readAll(const QString &path) {
     QFile file(path);
     return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
 }
+
+// Glow styles (issue #21): a bright patch on a dark, slightly textured ground, with a midtone ramp
+// along the bottom so a whole-image blend shows on midtones too.
+QImage glowScene(int width = 240, int height = 160) {
+    QImage image(width, height, QImage::Format_ARGB32);
+    for (int y = 0; y < height; ++y)
+        for (int x = 0; x < width; ++x) {
+            int tone = 24 + (x * 7 + y * 3) % 9;
+            if (y >= height * 7 / 8)
+                tone = 40 + 180 * x / width;
+            image.setPixel(x, y, qRgb(tone, tone, tone + 4));
+        }
+    // On multiples of 8, so a copy a quarter or an eighth the size has the patch's edges sharp too.
+    const int side = std::max(8, width / 12 / 8 * 8), left = (width - side) / 2 / 8 * 8, top = (height - side) / 2 / 8 * 8;
+    for (int y = top; y < top + side; ++y)
+        for (int x = left; x < left + side; ++x)
+            image.setPixel(x, y, qRgb(255, 252, 245));
+    return image;
+}
+
+// Photo Lab's Glow before its styles (issue #21), at 4782d5e: effectPixels with only Glow set.
+template <typename P>
+QImage oldGlow(QImage image, int amount) {
+    image.convertTo(P::max == 255 || image.hasAlphaChannel() ? P::format : P::opaqueFormat);
+    const double scale = std::max(image.width(), image.height()) / 1000.0;
+    QImage map(image.size(), P::grayFormat);
+    for (int y = 0; y < image.height(); ++y) {
+        const auto *input = reinterpret_cast<const typename P::Pixel *>(image.constScanLine(y));
+        auto *output = reinterpret_cast<typename P::Gray *>(map.scanLine(y));
+        for (int x = 0; x < image.width(); ++x) {
+            const int gray = P::gray(input[x]);
+            if constexpr (P::max == 255)
+                output[x] = (std::max(0, gray - 128) * P::alpha(input[x])) / 255;
+            else
+                output[x] = typename P::Gray(qRound(std::max(0.0, gray - 128 * P::unit) * P::alpha(input[x]) / P::max));
+        }
+    }
+    const double radius = std::max(5.0, 42 * scale);
+    const QSize reduced(std::max(1, qRound(map.width() / radius)), std::max(1, qRound(map.height() / radius)));
+    const QImage light = map.scaled(reduced, Qt::IgnoreAspectRatio, Qt::SmoothTransformation)
+                             .scaled(map.size(), Qt::IgnoreAspectRatio, Qt::SmoothTransformation)
+                             .convertToFormat(P::grayFormat);
+    const double glow = amount * 0.009;
+    for (int y = 0; y < image.height(); ++y) {
+        auto *pixels = reinterpret_cast<typename P::Pixel *>(image.scanLine(y));
+        const auto *lightRow = reinterpret_cast<const typename P::Gray *>(light.constScanLine(y));
+        for (int x = 0; x < image.width(); ++x) {
+            const auto pixel = pixels[x];
+            const double halo = glow * (lightRow[x] / P::unit) / 127.0;
+            auto channel = [&](int stored) {
+                double value = stored / P::unit;
+                value += (255 - value) * halo;
+                return std::clamp(qRound(value * P::unit), 0, P::max);
+            };
+            pixels[x] = P::make(channel(P::red(pixel)), channel(P::green(pixel)), channel(P::blue(pixel)), P::alpha(pixel));
+        }
+    }
+    return image;
+}
+
+// The SHA-256 of an image's pixels, row by row without the padding, with its format.
+QByteArray pixelHash(const QImage &image) {
+    QCryptographicHash hash(QCryptographicHash::Sha256);
+    hash.addData(QByteArray::number(int(image.format())));
+    const qsizetype rowBytes = qsizetype(image.width()) * image.depth() / 8;
+    for (int y = 0; y < image.height(); ++y)
+        hash.addData(QByteArrayView(reinterpret_cast<const char *>(image.constScanLine(y)), rowBytes));
+    return hash.result().toHex();
+}
 }  // namespace
 
 // A lensfun modifier of the profile, built in the test as Lensfun's documentation shows, to
@@ -159,6 +228,7 @@ private slots:
         QCOMPARE(stored, QStringList({"exposure", "contrast", "highlights", "shadows", "whites", "blacks", "saturation",
                                       "vibrance", "warmth", "temperature", "tint"})
                              + mixer + QStringList({"texture", "clarity", "dehaze", "vignette", "grain", "glow",
+                                                    "glowStyle", "glowSpread", "glowWarmth",
                                                     "sharpenAmount", "sharpenRadius", "sharpenMasking",
                                                     "noiseReduction", "colorNoiseReduction", "lensDistortion",
                                                     "lensVignetting", "lensVignettingMidpoint", "fringeRedCyan",
@@ -170,6 +240,12 @@ private slots:
         QCOMPARE(adjustmentTable[Adjustments::Exposure].cliScale, 100);
         for (const auto control : {Adjustments::Grain, Adjustments::Glow})
             QCOMPARE(adjustmentTable[control].minimum, 0);
+        // Glow's styles (issue #21) are a menu of four, named on the command line.
+        QCOMPARE(adjustmentTable[Adjustments::GlowStyle].minimum, 0);
+        QCOMPARE(adjustmentTable[Adjustments::GlowStyle].maximum, 3);
+        QCOMPARE(QString(adjustmentTable[Adjustments::GlowStyle].cliUnit), QString("glow|bloom|halation|diffusion"));
+        for (const auto control : {Adjustments::GlowSpread, Adjustments::GlowWarmth})
+            QVERIFY(adjustmentTable[control].minimum == -100 && adjustmentTable[control].maximum == 100);
     }
 
     void appliesAPngsExifOrientation() {
@@ -2487,11 +2563,16 @@ private slots:
             }
         }
         const QImage base = developPhoto(source, {});
+        Adjustments glow;
+        glow.values[Adjustments::Glow] = 100;
+        const QImage glowing = developPhoto(source, glow);
         for (int control = Adjustments::Texture; control < firstDetailControl(); ++control) {
-            Adjustments edits;
-            edits.values[control] = 100;
+            // Glow's style, spread, and warmth (issue #21) change Glow, so they're set with it.
+            const bool ofGlow = control > Adjustments::Glow;
+            Adjustments edits = ofGlow ? glow : Adjustments{};
+            edits.values[control] = control == Adjustments::GlowStyle ? Adjustments::GlowStyles - 1 : 100;
             const QImage effect = developPhoto(source, edits);
-            QVERIFY2(effect != base, qPrintable(QString("Control %1 did not affect pixels").arg(control)));
+            QVERIFY2(effect != (ofGlow ? glowing : base), qPrintable(QString("Control %1 did not affect pixels").arg(control)));
             QCOMPARE(effect, developPhoto(source, edits));
             QCOMPARE(effect.pixelColor(0, 0).alpha(), 128);
         }
@@ -5073,6 +5154,179 @@ private slots:
         // Through developPhoto, so an export defringes.
         QVERIFY(developPhoto(image, edits) != developPhoto(image, Adjustments{}));
     }
+    // Issue #21: with Glow style, Spread, and Warmth at 0, Glow renders exactly as it did before them:
+    // byte for byte as Photo Lab 4782d5e's code, copied in oldGlow, at both depths.
+    void glowStylesAtZeroRenderAsBefore() {
+        const QImage scene = glowScene();
+        for (const int amount : {1, 60, 100}) {
+            Adjustments glow;
+            glow.values[Adjustments::Glow] = amount;
+            QCOMPARE(pixelHash(applyEffects(scene, glow)), pixelHash(oldGlow<Pixels8>(scene, amount)));
+            const QImage deep = scene.convertToFormat(QImage::Format_RGBA64);
+            QCOMPARE(pixelHash(applyEffects(deep, glow)), pixelHash(oldGlow<Pixels16>(deep, amount)));
+            const QImage opaque = scene.convertToFormat(QImage::Format_RGBX64);
+            QCOMPARE(pixelHash(applyEffects(opaque, glow)), pixelHash(oldGlow<Pixels16>(opaque, amount)));
+        }
+        // Without Glow, the style, spread, and warmth do nothing: the image comes back as it was.
+        const QImage opaque = scene.convertToFormat(QImage::Format_RGB32);
+        for (const auto &[style, spread, warmth] : {std::tuple{3, 0, 0}, {1, 100, -100}, {2, -40, 70}}) {
+            Adjustments edits;
+            edits.values[Adjustments::GlowStyle] = style;
+            edits.values[Adjustments::GlowSpread] = spread;
+            edits.values[Adjustments::GlowWarmth] = warmth;
+            QCOMPARE(pixelHash(applyEffects(opaque, edits)), pixelHash(opaque));
+            QCOMPARE(pixelHash(developPhoto(scene, edits)), pixelHash(developPhoto(scene, Adjustments{})));
+        }
+    }
+
+    // Issue #21: each style's halo around a bright patch on dark has its own profile.
+    void glowStylesHaveDistinctProfiles() {
+        const QImage scene = glowScene(600, 400);
+        // The patch is 48 pixels square, x and y from 272 and 176; d counts pixels right of its right edge.
+        const auto render = [&](int style, int spread = 0, int warmth = 0, int amount = 60) {
+            Adjustments edits;
+            edits.values[Adjustments::Glow] = amount;
+            edits.values[Adjustments::GlowStyle] = style;
+            edits.values[Adjustments::GlowSpread] = spread;
+            edits.values[Adjustments::GlowWarmth] = warmth;
+            return applyEffects(scene, edits);
+        };
+        const auto lift = [&](const QImage &out, int d, int channel = -1) {
+            const QRgb before = scene.pixel(320 + d, 200), after = out.pixel(320 + d, 200);
+            return channel == 0 ? qRed(after) - qRed(before)
+                 : channel == 2 ? qBlue(after) - qBlue(before)
+                                : qGray(after) - qGray(before);
+        };
+        // How far the halo reaches: the last distance it lifts the ground by 2 or more.
+        const auto reach = [&](const QImage &out) {
+            int last = -1;
+            for (int d = 0; d < 270; ++d)
+                if (lift(out, d) >= 2)
+                    last = d;
+            return last;
+        };
+        const QImage glow = render(Adjustments::GlowStyleGlow), bloom = render(Adjustments::GlowStyleBloom),
+                     halation = render(Adjustments::GlowStyleHalation),
+                     diffusion = render(Adjustments::GlowStyleDiffusion);
+        // Glow: a neutral halo some 15 pixels wide.
+        QVERIFY(lift(glow, 2) > 30);
+        QVERIFY(std::abs(lift(glow, 2, 0) - lift(glow, 2, 2)) <= 2);
+        QVERIFY(reach(glow) > 8 && reach(glow) < 30);
+        // Bloom reaches much further, with a softer start.
+        QVERIFY2(reach(bloom) > 2 * reach(glow), qPrintable(QString("%1 %2").arg(reach(bloom)).arg(reach(glow))));
+        QVERIFY(lift(bloom, 40) > lift(glow, 40));
+        QVERIFY(lift(bloom, 2) < lift(glow, 2));
+        // Halation is a narrower red-orange fringe.
+        QVERIFY(reach(halation) > 0 && reach(halation) < reach(glow));
+        QVERIFY(lift(halation, 2, 0) > 30);
+        QVERIFY(lift(halation, 2, 0) > 4 * lift(halation, 2, 2));
+        // Diffusion softens: the patch's edge darkens as the ground beside it lifts, the ground far
+        // away lifts too, and the photo loses contrast, where Glow adds it.
+        QVERIFY(lift(diffusion, -5) < -4);
+        QVERIFY(lift(diffusion, 2) > 10);
+        QVERIFY(qGray(diffusion.pixel(10, 10)) >= qGray(scene.pixel(10, 10)) + 2);
+        QCOMPARE(glow.pixel(10, 10), scene.pixel(10, 10));
+        const auto deviation = [](const QImage &image) {
+            double sum = 0, squares = 0;
+            const int count = image.width() * image.height();
+            for (int y = 0; y < image.height(); ++y)
+                for (int x = 0; x < image.width(); ++x) {
+                    const int g = qGray(image.pixel(x, y));
+                    sum += g;
+                    squares += double(g) * g;
+                }
+            return std::sqrt(squares / count - (sum / count) * (sum / count));
+        };
+        QVERIFY(deviation(diffusion) < 0.98 * deviation(scene));
+        QVERIFY(deviation(glow) > deviation(scene));
+        // Along the ramp, the dark end lifts more than the light end.
+        QVERIFY(qGray(diffusion.pixel(5, 395)) - qGray(scene.pixel(5, 395)) >
+                qGray(diffusion.pixel(594, 395)) - qGray(scene.pixel(594, 395)) + 3);
+
+        // Spread widens the falloff (and Diffusion's softening of the patch) and narrows it below 0.
+        for (const int style : {Adjustments::GlowStyleGlow, Adjustments::GlowStyleBloom, Adjustments::GlowStyleHalation}) {
+            const int narrow = reach(render(style, -60)), usual = reach(render(style)), wide = reach(render(style, 60));
+            QVERIFY2(narrow < usual && usual < wide,
+                     qPrintable(QString("style %1: %2 %3 %4").arg(style).arg(narrow).arg(usual).arg(wide)));
+        }
+        QVERIFY(lift(render(Adjustments::GlowStyleDiffusion, 60), -20) < lift(diffusion, -20));
+        QVERIFY(lift(render(Adjustments::GlowStyleDiffusion, -60), 6) < lift(diffusion, 6));
+
+        // Warmth tints the halo: warm is redder than blue, cool bluer than red.
+        for (const int style : {Adjustments::GlowStyleGlow, Adjustments::GlowStyleBloom, Adjustments::GlowStyleDiffusion}) {
+            const QImage warm = render(style, 0, 100), cool = render(style, 0, -100);
+            QVERIFY2(lift(warm, 3, 0) > lift(warm, 3, 2) + 3, qPrintable(QString::number(style)));
+            QVERIFY2(lift(cool, 3, 2) > lift(cool, 3, 0) + 3, qPrintable(QString::number(style)));
+        }
+        QVERIFY(lift(render(Adjustments::GlowStyleHalation, 0, -100), 2, 2) > lift(halation, 2, 2));
+        // Every style grows with Glow.
+        for (int style = 0; style < Adjustments::GlowStyles; ++style)
+            QVERIFY(std::abs(lift(render(style, 0, 0, 100), 3)) > std::abs(lift(render(style, 0, 0, 30), 3)));
+    }
+
+    // Halation lands mostly on the dark side of an edge; Glow's screen alone favors it far less.
+    void halationFavorsTheDarkSide() {
+        // Dark ground, a white bar, then a light gray below Halation's threshold.
+        QImage scene(240, 60, QImage::Format_ARGB32);
+        for (int y = 0; y < scene.height(); ++y)
+            for (int x = 0; x < scene.width(); ++x) {
+                const int tone = x < 100 ? 30 : x < 140 ? 255 : 170;
+                scene.setPixel(x, y, qRgb(tone, tone, tone));
+            }
+        const auto ratio = [&](int style) {
+            Adjustments edits;
+            edits.values[Adjustments::Glow] = 80;
+            edits.values[Adjustments::GlowStyle] = style;
+            const QImage out = applyEffects(scene, edits);
+            const int dark = qRed(out.pixel(97, 30)) - 30, light = qRed(out.pixel(142, 30)) - 170;
+            return std::pair{dark, std::max(light, 1)};
+        };
+        const auto [halationDark, halationLight] = ratio(Adjustments::GlowStyleHalation);
+        const auto [glowDark, glowLight] = ratio(Adjustments::GlowStyleGlow);
+        QVERIFY(halationDark > 15);
+        QVERIFY2(double(halationDark) / halationLight > 2.0 * glowDark / glowLight,
+                 qPrintable(QString("%1/%2 %3/%4").arg(halationDark).arg(halationLight).arg(glowDark).arg(glowLight)));
+    }
+
+    // Each style's radii follow the frame's size, so a preview of a smaller copy looks like the export
+    // made smaller; and 16 bits look like 8.
+    void glowStylesAgreeAtEveryScaleAndDepth() {
+        const QImage full = glowScene(1200, 800);
+        const QImage small = full.scaled(300, 200, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+        for (int style = 0; style < Adjustments::GlowStyles; ++style)
+            for (const int spread : {-50, 0, 50}) {
+                Adjustments edits;
+                edits.values[Adjustments::Glow] = 70;
+                edits.values[Adjustments::GlowStyle] = style;
+                edits.values[Adjustments::GlowSpread] = spread;
+                edits.values[Adjustments::GlowWarmth] = 40;
+                const QString name = QString("style %1 spread %2").arg(style).arg(spread);
+                const QImage exported = applyEffects(full, edits, 1.0)
+                                            .scaled(300, 200, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+                const QImage preview = applyEffects(small, edits, 0.25);
+                // Pixel by pixel they differ by under a tenth of what the effect changes, and the
+                // light each adds is the same within 5%.
+                double difference = 0, change = 0, added = 0, addedInPreview = 0;
+                for (int y = 0; y < 200; ++y)
+                    for (int x = 0; x < 300; ++x) {
+                        const int before = qGray(small.pixel(x, y)), after = qGray(exported.pixel(x, y));
+                        difference += std::abs(after - qGray(preview.pixel(x, y)));
+                        change += std::abs(after - before);
+                        added += after - before;
+                        addedInPreview += qGray(preview.pixel(x, y)) - before;
+                    }
+                QVERIFY2(change > 1000 && difference < 0.1 * change,
+                         qPrintable(name + QString(": %1 of %2").arg(difference).arg(change)));
+                QVERIFY2(std::abs(added - addedInPreview) < 0.05 * std::abs(added),
+                         qPrintable(name + QString(": %1 and %2").arg(added).arg(addedInPreview)));
+                // The 8-bit light maps round to whole levels; Glow itself differs by up to 4.
+                const QImage deep = applyEffects(small.convertToFormat(QImage::Format_RGBA64), edits, 0.25)
+                                        .convertToFormat(QImage::Format_ARGB32);
+                QVERIFY2(largestChannelDifference(deep, preview) <= 6,
+                         qPrintable(name + QString(": %1").arg(largestChannelDifference(deep, preview))));
+            }
+    }
+
 };
 
 QTEST_MAIN(ImagingTests)
