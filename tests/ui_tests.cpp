@@ -4746,6 +4746,68 @@ private slots:
         QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier);
         QTRY_COMPARE(parts().size(), 2);
         QTRY_COMPARE(backend.preview(), limited);
+        QTRY_COMPARE(panel->property("chosenPart").toInt(), 0);
+
+        // Review of #215: the chosen part stays the same part as parts before it come and go, by
+        // Remove, undo, and redo; removing the chosen part chooses the one before.
+        QCOMPARE(backend.addMaskPart(0, 1, 1), 2);
+        QCOMPARE(backend.addMaskPart(0, 0, 0), 3);
+        QTRY_COMPARE(panel->property("chosenPart").toInt(), 0);
+        const auto chosenKind = [&] { return panel->property("part").toMap().value("kind").toString(); };
+        QVERIFY(click("maskPart2"));
+        QTRY_COMPARE(chosenKind(), QString("radial"));
+        QVERIFY(click("removePart0"));
+        QTRY_COMPARE(parts().size(), 3);
+        QTRY_COMPARE(panel->property("chosenPart").toInt(), 1);
+        QCOMPARE(chosenKind(), QString("radial"));
+        QTRY_COMPARE(handles->property("handles").toList().size(), 3);
+        QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier);
+        QTRY_COMPARE(parts().size(), 4);
+        QTRY_COMPARE(panel->property("chosenPart").toInt(), 2);
+        QCOMPARE(chosenKind(), QString("radial"));
+        QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier | Qt::ShiftModifier);
+        QTRY_COMPARE(parts().size(), 3);
+        QTRY_COMPARE(panel->property("chosenPart").toInt(), 1);
+        QVERIFY(click("removePart1"));
+        QTRY_COMPARE(parts().size(), 2);
+        QTRY_COMPARE(panel->property("chosenPart").toInt(), 0);
+        QCOMPARE(chosenKind(), QString("color"));
+        QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier);
+        QTRY_COMPARE(parts().size(), 3);
+        QTRY_COMPARE(panel->property("chosenPart").toInt(), 0);
+        QCOMPARE(chosenKind(), QString("color"));
+
+        // A part's invert left alone in the mask becomes the mask's: its Invert checked, the
+        // recipe version 1; undo brings the parts back.
+        QVERIFY(click("partInvert1"));
+        QTRY_VERIFY(partOf(1).value("invert").toBool());
+        QVERIFY(click("removePart2"));
+        QTRY_COMPARE(parts().size(), 2);
+        QVERIFY(click("removePart0"));
+        QTRY_COMPARE(parts().size(), 1);
+        QCOMPARE(partOf(0).value("kind").toString(), QString("radial"));
+        QVERIFY(!partOf(0).value("invert").toBool());
+        QVERIFY(backend.masks()[0].toMap().value("invert").toBool());
+        QTRY_VERIFY(item(window->contentItem(), "maskInvert")->property("checked").toBool());
+        QTRY_VERIFY(!backend.catalogSaving());
+        {
+            auto database = QSqlDatabase::addDatabase("QSQLITE", "folded-invert");
+            database.setDatabaseName(dir.filePath("catalog.sqlite3"));
+            QVERIFY(database.open());
+            QSqlQuery query(database);
+            QVERIFY(query.exec("SELECT recipe FROM photos"));
+            QVERIFY(query.next());
+            const auto masks = QJsonDocument::fromJson(query.value(0).toString().toUtf8()).object().value("masks").toObject();
+            QCOMPARE(masks.value("version").toInt(), 1);
+            QVERIFY(!query.value(0).toString().contains("\"parts\""));
+            query.finish();
+            database.close();
+        }
+        QSqlDatabase::removeDatabase("folded-invert");
+        QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier);
+        QTRY_COMPARE(parts().size(), 2);
+        QVERIFY(partOf(1).value("invert").toBool());
+        QTRY_VERIFY(!item(window->contentItem(), "maskInvert")->property("checked").toBool());
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join("\n")));
         QTRY_VERIFY(!backend.catalogSaving());
     }
