@@ -28,6 +28,8 @@ add_library(photolab_imaging STATIC
   src/imaging/editfields.cpp
   src/imaging/perspective.cpp
   src/imaging/effects.cpp
+  src/imaging/detail.cpp
+  src/imaging/bands.cpp
   src/imaging/photo_io.cpp
   src/imaging/rawdng.cpp
   src/imaging/cameraprofile.cpp

@@ -612,5 +612,10 @@
   "Removed “%1”.": "تمت إزالة “%1”.",
   "“%1” couldn't be removed right now.": "تعذّرت إزالة “%1” الآن.",
   "In the open list, press Delete to remove the highlighted profile from Photo Lab.": "في القائمة المفتوحة، اضغط Delete لإزالة ملف التعريف المحدد من Photo Lab.",
-  "In the open list, press Delete to remove the highlighted look from Photo Lab.": "في القائمة المفتوحة، اضغط Delete لإزالة المظهر المحدد من Photo Lab."
+  "In the open list, press Delete to remove the highlighted look from Photo Lab.": "في القائمة المفتوحة، اضغط Delete لإزالة المظهر المحدد من Photo Lab.",
+  "Sharpening": "الحدّة",
+  "Radius": "نصف القطر",
+  "Masking": "التقنيع",
+  "Noise reduction": "تقليل التشويش",
+  "Color noise reduction": "تقليل تشويش الألوان"
 }
