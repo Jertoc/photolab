@@ -23,6 +23,9 @@ struct Adjustments {
         Texture, Clarity, Dehaze, Vignette, Grain, Glow,
         // Glow's style, spread, and warmth (issue #21), which do nothing while Glow is 0: see effects.cpp.
         GlowStyle, GlowSpread, GlowWarmth,
+        // Grain's size and roughness and Vignette's midpoint, roundness, and feather (issue #21 slice 2),
+        // which do nothing while Grain or Vignette is 0. The panel shows them under Grain and Vignette.
+        GrainSize, GrainRoughness, VignetteMidpoint, VignetteRoundness, VignetteFeather,
         // Detail (issue #19), in full-resolution pixels, before the effects: see detail.cpp.
         SharpenAmount, SharpenRadius, SharpenMasking, NoiseReduction, ColorNoiseReduction,
         // Lens corrections (issue #18), on the whole unturned photo before the tone: see lens.h.
@@ -416,6 +419,16 @@ inline constexpr std::array<AdjustmentDescriptor, Adjustments::Count> adjustment
      AdjustmentGroup::Effects},
     {Adjustments::GlowWarmth, "glowWarmth", "--glow-warmth", QT_TR_NOOP("Glow warmth"), -100, 100, 1, "N",
      AdjustmentGroup::Effects},
+    {Adjustments::GrainSize, "grainSize", "--grain-size", QT_TR_NOOP("Grain size"), -100, 100, 1, "N",
+     AdjustmentGroup::Effects},
+    {Adjustments::GrainRoughness, "grainRoughness", "--grain-roughness", QT_TR_NOOP("Grain roughness"), -100, 100, 1, "N",
+     AdjustmentGroup::Effects},
+    {Adjustments::VignetteMidpoint, "vignetteMidpoint", "--vignette-midpoint", QT_TR_NOOP("Vignette midpoint"), -100, 100,
+     1, "N", AdjustmentGroup::Effects},
+    {Adjustments::VignetteRoundness, "vignetteRoundness", "--vignette-roundness", QT_TR_NOOP("Vignette roundness"), -100,
+     100, 1, "N", AdjustmentGroup::Effects},
+    {Adjustments::VignetteFeather, "vignetteFeather", "--vignette-feather", QT_TR_NOOP("Vignette feather"), -100, 100, 1,
+     "N", AdjustmentGroup::Effects},
     {Adjustments::SharpenAmount, "sharpenAmount", "--sharpen-amount", QT_TR_NOOP("Sharpening"), 0, 150, 1, "N",
      AdjustmentGroup::Detail},
     // 0.5 to 3.0 px, stored as tenths from 1.0 px (see sharpenRadiusPixels).
@@ -480,8 +493,29 @@ static_assert(Adjustments::mixerControl(Adjustments::MixerGray, Adjustments::Mix
 static_assert(Adjustments::gradingControl(Adjustments::HighlightZone, 2) == Adjustments::HighlightLuminance,
               "The grading controls run zone by zone");
 static_assert(Adjustments::Monochrome == Adjustments::MagentaGray + 1, "The editor finds the gray levels before Black and white");
-static_assert(Adjustments::GlowStyle == Adjustments::Glow + 1 && Adjustments::GlowWarmth + 1 == firstDetailControl(),
-              "Glow's style, spread, and warmth follow Glow, last of the effects");
+static_assert(Adjustments::GlowStyle == Adjustments::Glow + 1 && Adjustments::GrainSize == Adjustments::GlowWarmth + 1,
+              "Glow's style, spread, and warmth follow Glow, then the grain's and vignette's refinements");
+static_assert(Adjustments::VignetteFeather + 1 == firstDetailControl(), "The vignette's refinements are the last effects");
+// The Effects tab's controls in the panel's order: each refinement right under the control it refines
+// (issue #21). The command line, catalog, and paste keep the table's order.
+inline constexpr std::array<Adjustments::Control, Adjustments::VignetteFeather + 1 - Adjustments::Texture> effectPanelOrder{
+    Adjustments::Texture, Adjustments::Clarity, Adjustments::Dehaze,
+    Adjustments::Vignette, Adjustments::VignetteMidpoint, Adjustments::VignetteRoundness, Adjustments::VignetteFeather,
+    Adjustments::Grain, Adjustments::GrainSize, Adjustments::GrainRoughness,
+    Adjustments::Glow, Adjustments::GlowStyle, Adjustments::GlowSpread, Adjustments::GlowWarmth};
+namespace adjustment_detail {
+constexpr bool panelOrderHasEachEffectOnce() {
+    for (int control = firstEffectControl(); control < firstDetailControl(); ++control) {
+        int found = 0;
+        for (const auto listed : effectPanelOrder)
+            found += listed == control;
+        if (found != 1)
+            return false;
+    }
+    return int(effectPanelOrder.size()) == firstDetailControl() - firstEffectControl();
+}
+}  // namespace adjustment_detail
+static_assert(adjustment_detail::panelOrderHasEachEffectOnce(), "effectPanelOrder lists every effect once");
 static_assert(adjustment_detail::tableMatchesEnum(),
               "adjustmentTable rows must follow Adjustments::Control, with valid ranges, develop, color, then effects");
 

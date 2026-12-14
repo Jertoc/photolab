@@ -167,6 +167,64 @@ QImage oldVignetteGrain(QImage image, int vignetteAmount, int grainAmount) {
     return image;
 }
 
+// Grain on a flat midtone gray (where it is strongest), and measures of the noise it adds.
+struct GrainField {
+    std::vector<double> noise;
+    int width = 0, height = 0;
+    double at(int x, int y) const { return noise[size_t(y) * width + x]; }
+    double deviation() const {
+        double sum = 0, squares = 0;
+        for (const double n : noise) {
+            sum += n;
+            squares += n * n;
+        }
+        return std::sqrt(squares / noise.size() - (sum / noise.size()) * (sum / noise.size()));
+    }
+    // The correlation of horizontally neighboring pixels: near 1 for grain much coarser than a pixel.
+    double neighborCorrelation(int lag = 1) const {
+        double product = 0, squares = 0, mean = 0;
+        for (const double n : noise)
+            mean += n;
+        mean /= noise.size();
+        for (int y = 0; y < height; ++y)
+            for (int x = 0; x + lag < width; ++x) {
+                product += (at(x, y) - mean) * (at(x + lag, y) - mean);
+                squares += (at(x, y) - mean) * (at(x, y) - mean);
+            }
+        return product / squares;
+    }
+};
+GrainField grainField(QSize size, int grainSize, int roughness) {
+    QImage gray(size, QImage::Format_RGB32);
+    gray.fill(qRgb(128, 128, 128));
+    Adjustments edits;
+    edits.values[Adjustments::Grain] = 40;
+    edits.values[Adjustments::GrainSize] = grainSize;
+    edits.values[Adjustments::GrainRoughness] = roughness;
+    const QImage out = applyEffects(gray, edits);
+    GrainField field{{}, size.width(), size.height()};
+    field.noise.reserve(size_t(size.width()) * size.height());
+    for (int y = 0; y < size.height(); ++y)
+        for (int x = 0; x < size.width(); ++x)
+            field.noise.push_back(qGreen(out.pixel(x, y)) - 128);
+    return field;
+}
+
+// A vignette's darkening of a flat gray frame, 0 to 1 (1 is black).
+std::function<double(int, int)> vignetteDarkening(const QImage &out, int gray = 160) {
+    return [out, gray](int x, int y) { return (gray - qGreen(out.pixel(x, y))) / double(gray); };
+}
+QImage vignetted(QSize size, int midpoint = 0, int roundness = 0, int feather = 0, int amount = -100) {
+    QImage gray(size, QImage::Format_RGB32);
+    gray.fill(qRgb(160, 160, 160));
+    Adjustments edits;
+    edits.values[Adjustments::Vignette] = amount;
+    edits.values[Adjustments::VignetteMidpoint] = midpoint;
+    edits.values[Adjustments::VignetteRoundness] = roundness;
+    edits.values[Adjustments::VignetteFeather] = feather;
+    return applyEffects(gray, edits);
+}
+
 // The SHA-256 of an image's pixels, row by row without the padding, with its format.
 QByteArray pixelHash(const QImage &image) {
     QCryptographicHash hash(QCryptographicHash::Sha256);
@@ -269,7 +327,9 @@ private slots:
         QCOMPARE(stored, QStringList({"exposure", "contrast", "highlights", "shadows", "whites", "blacks", "saturation",
                                       "vibrance", "warmth", "temperature", "tint"})
                              + mixer + QStringList({"texture", "clarity", "dehaze", "vignette", "grain", "glow",
-                                                    "glowStyle", "glowSpread", "glowWarmth",
+                                                    "glowStyle", "glowSpread", "glowWarmth", "grainSize",
+                                                    "grainRoughness", "vignetteMidpoint", "vignetteRoundness",
+                                                    "vignetteFeather",
                                                     "sharpenAmount", "sharpenRadius", "sharpenMasking",
                                                     "noiseReduction", "colorNoiseReduction", "lensDistortion",
                                                     "lensVignetting", "lensVignettingMidpoint", "fringeRedCyan",
@@ -285,8 +345,17 @@ private slots:
         QCOMPARE(adjustmentTable[Adjustments::GlowStyle].minimum, 0);
         QCOMPARE(adjustmentTable[Adjustments::GlowStyle].maximum, 3);
         QCOMPARE(QString(adjustmentTable[Adjustments::GlowStyle].cliUnit), QString("glow|bloom|halation|diffusion"));
-        for (const auto control : {Adjustments::GlowSpread, Adjustments::GlowWarmth})
+        for (const auto control : {Adjustments::GlowSpread, Adjustments::GlowWarmth, Adjustments::GrainSize,
+                                   Adjustments::GrainRoughness, Adjustments::VignetteMidpoint,
+                                   Adjustments::VignetteRoundness, Adjustments::VignetteFeather})
             QVERIFY(adjustmentTable[control].minimum == -100 && adjustmentTable[control].maximum == 100);
+        // The Effects tab shows each refinement under the control it refines (issue #21).
+        QCOMPARE(std::vector<Adjustments::Control>(effectPanelOrder.begin(), effectPanelOrder.end()),
+                 (std::vector<Adjustments::Control>{
+                     Adjustments::Texture, Adjustments::Clarity, Adjustments::Dehaze, Adjustments::Vignette,
+                     Adjustments::VignetteMidpoint, Adjustments::VignetteRoundness, Adjustments::VignetteFeather,
+                     Adjustments::Grain, Adjustments::GrainSize, Adjustments::GrainRoughness, Adjustments::Glow,
+                     Adjustments::GlowStyle, Adjustments::GlowSpread, Adjustments::GlowWarmth}));
     }
 
     void appliesAPngsExifOrientation() {
@@ -2604,16 +2673,20 @@ private slots:
             }
         }
         const QImage base = developPhoto(source, {});
-        Adjustments glow;
-        glow.values[Adjustments::Glow] = 100;
-        const QImage glowing = developPhoto(source, glow);
         for (int control = Adjustments::Texture; control < firstDetailControl(); ++control) {
-            // Glow's style, spread, and warmth (issue #21) change Glow, so they're set with it.
-            const bool ofGlow = control > Adjustments::Glow;
-            Adjustments edits = ofGlow ? glow : Adjustments{};
+            // Issue #21's refinements change Glow, Grain, or Vignette, so they're set with it.
+            const int parent = control >= Adjustments::VignetteMidpoint ? Adjustments::Vignette
+                             : control >= Adjustments::GrainSize        ? Adjustments::Grain
+                             : control > Adjustments::Glow              ? Adjustments::Glow
+                                                                        : -1;
+            Adjustments refined;
+            if (parent >= 0)
+                refined.values[parent] = parent == Adjustments::Vignette ? -100 : 100;
+            const QImage unrefined = parent >= 0 ? developPhoto(source, refined) : base;
+            Adjustments edits = refined;
             edits.values[control] = control == Adjustments::GlowStyle ? Adjustments::GlowStyles - 1 : 100;
             const QImage effect = developPhoto(source, edits);
-            QVERIFY2(effect != (ofGlow ? glowing : base), qPrintable(QString("Control %1 did not affect pixels").arg(control)));
+            QVERIFY2(effect != unrefined, qPrintable(QString("Control %1 did not affect pixels").arg(control)));
             QCOMPARE(effect, developPhoto(source, edits));
             QCOMPARE(effect.pixelColor(0, 0).alpha(), 128);
         }
@@ -5405,6 +5478,216 @@ private slots:
                 QVERIFY2(largestChannelDifference(deep, preview) <= 6,
                          qPrintable(name + QString(": %1").arg(largestChannelDifference(deep, preview))));
             }
+    }
+
+    // Issue #21 slice 2: Grain's size and roughness and Vignette's midpoint, roundness, and feather do
+    // nothing without Grain or Vignette.
+    void grainAndVignetteRefinementsNeedTheirControl() {
+        const QImage scene = glowScene().convertToFormat(QImage::Format_RGB32);
+        for (const auto &[size, roughness, midpoint, roundness, feather] :
+             {std::tuple{100, 0, 0, 0, 0}, {0, -100, 0, 0, 0}, {-50, 70, -100, 100, -100}, {0, 0, 40, -60, 80}}) {
+            Adjustments edits;
+            edits.values[Adjustments::GrainSize] = size;
+            edits.values[Adjustments::GrainRoughness] = roughness;
+            edits.values[Adjustments::VignetteMidpoint] = midpoint;
+            edits.values[Adjustments::VignetteRoundness] = roundness;
+            edits.values[Adjustments::VignetteFeather] = feather;
+            QCOMPARE(pixelHash(applyEffects(scene, edits)), pixelHash(scene));
+            // Each refines only its own control: the vignette's leave Grain alone, and the grain's Vignette.
+            Adjustments grain = edits;
+            grain.values[Adjustments::Grain] = 50;
+            Adjustments plainGrain;
+            plainGrain.values[Adjustments::Grain] = 50;
+            plainGrain.values[Adjustments::GrainSize] = size;
+            plainGrain.values[Adjustments::GrainRoughness] = roughness;
+            QCOMPARE(pixelHash(applyEffects(scene, grain)), pixelHash(applyEffects(scene, plainGrain)));
+            Adjustments vignette = edits;
+            vignette.values[Adjustments::Vignette] = -50;
+            Adjustments plainVignette = vignette;
+            plainVignette.values[Adjustments::GrainSize] = plainVignette.values[Adjustments::GrainRoughness] = 0;
+            QCOMPARE(pixelHash(applyEffects(scene, vignette)), pixelHash(applyEffects(scene, plainVignette)));
+        }
+    }
+
+    // Issue #21 slice 2: grain is the same every time it renders, whatever its size and roughness, through
+    // the effects and through a cropped develop, as refreshes and repeated exports need.
+    void grainRendersTheSameEachTime() {
+        const QImage scene = glowScene(900, 600);
+        for (const auto &[size, roughness] : {std::pair{0, 0}, {-100, -100}, {100, 100}, {37, -63}, {-71, 29}}) {
+            Adjustments edits;
+            edits.values[Adjustments::Grain] = 60;
+            edits.values[Adjustments::GrainSize] = size;
+            edits.values[Adjustments::GrainRoughness] = roughness;
+            const QByteArray first = pixelHash(applyEffects(scene, edits));
+            QVERIFY(first != pixelHash(scene));
+            for (int i = 0; i < 3; ++i)
+                QCOMPARE(pixelHash(applyEffects(scene.copy(), edits)), first);
+            edits.crop = QRect(100, 50, 640, 420);
+            const QByteArray cropped = pixelHash(developPhoto(scene, edits));
+            QCOMPARE(pixelHash(developPhoto(scene, edits)), cropped);
+            const QImage deep = scene.convertToFormat(QImage::Format_RGBX64);
+            QCOMPARE(pixelHash(developPhoto(deep, edits, true)), pixelHash(developPhoto(deep, edits, true)));
+        }
+    }
+
+    // Issue #21 slice 2: Size scales the grain's cells, measured by how alike neighboring pixels are,
+    // keeping its strength; Roughness changes its character the same way: a finer layer makes neighbors
+    // less alike, smoothing more alike, also keeping about the same strength.
+    void grainSizeAndRoughnessChangeItsCharacter() {
+        // 2,500 pixels across: a cell is two pixels at size 0.
+        const QSize frame(2500, 1000);
+        const GrainField fine = grainField(frame, -50, 0), usual = grainField(frame, 0, 0), coarse = grainField(frame, 50, 0),
+                         coarsest = grainField(frame, 100, 0);
+        const auto report = [](const GrainField &a, const GrainField &b) {
+            return qPrintable(QString("%1 %2 / %3 %4").arg(a.neighborCorrelation()).arg(a.deviation())
+                                  .arg(b.neighborCorrelation()).arg(b.deviation()));
+        };
+        // One-pixel cells are independent; two-pixel cells about half alike, four about three quarters.
+        QVERIFY2(std::abs(fine.neighborCorrelation()) < 0.05, report(fine, usual));
+        QVERIFY2(std::abs(usual.neighborCorrelation() - 0.5) < 0.05, report(usual, fine));
+        QVERIFY2(std::abs(coarse.neighborCorrelation() - 0.75) < 0.05, report(coarse, usual));
+        QVERIFY2(coarsest.neighborCorrelation() > coarse.neighborCorrelation() + 0.08, report(coarsest, coarse));
+        // How far the grain reaches: alike at 4 pixels only when coarse.
+        QVERIFY(std::abs(usual.neighborCorrelation(4)) < 0.05 && coarsest.neighborCorrelation(4) > 0.4);
+        for (const GrainField *field : {&fine, &coarse, &coarsest})
+            QVERIFY2(std::abs(field->deviation() / usual.deviation() - 1) < 0.05, report(*field, usual));
+
+        const GrainField rough = grainField(frame, 100, 100), smooth = grainField(frame, 100, -100),
+                         halfSmooth = grainField(frame, 100, -50);
+        QVERIFY2(rough.neighborCorrelation() < coarsest.neighborCorrelation() - 0.08, report(rough, coarsest));
+        QVERIFY2(smooth.neighborCorrelation() > coarsest.neighborCorrelation() + 0.08, report(smooth, coarsest));
+        QVERIFY2(halfSmooth.neighborCorrelation() > coarsest.neighborCorrelation() &&
+                     halfSmooth.neighborCorrelation() < smooth.neighborCorrelation(), report(halfSmooth, smooth));
+        // Smoothing leaves no steps at the cells' edges: neighbors differ far less often by a lot.
+        const auto jumps = [](const GrainField &field) {
+            int count = 0;
+            for (int y = 0; y < field.height; ++y)
+                for (int x = 0; x + 1 < field.width; ++x)
+                    count += std::abs(field.at(x + 1, y) - field.at(x, y)) > 4;
+            return count;
+        };
+        QVERIFY2(jumps(smooth) < jumps(coarsest) / 4, qPrintable(QString("%1 %2").arg(jumps(smooth)).arg(jumps(coarsest))));
+        QVERIFY2(std::abs(rough.deviation() / coarsest.deviation() - 1) < 0.05, report(rough, coarsest));
+        QVERIFY2(std::abs(smooth.deviation() / coarsest.deviation() - 1) < 0.15, report(smooth, coarsest));
+    }
+
+    // Issue #21 slice 2: the grain's cells are a fixed share of the frame, so a preview half the export's
+    // size samples exactly the export's pattern at every other pixel, whatever the size and roughness;
+    // at a size between, the grain is as strong in a preview as in the export.
+    void grainPreviewSamplesTheExportsPattern() {
+        for (const auto &[size, roughness] : {std::pair{0, 0}, {-60, 0}, {80, 0}, {40, 100}, {100, -100}, {-30, -40}}) {
+            const QString name = QString("size %1 roughness %2").arg(size).arg(roughness);
+            const GrainField exported = grainField(QSize(2400, 1600), size, roughness);
+            const GrainField preview = grainField(QSize(1200, 800), size, roughness);
+            for (int y = 0; y < 800; y += 7)
+                for (int x = 0; x < 1200; ++x)
+                    QVERIFY2(preview.at(x, y) == exported.at(2 * x, 2 * y),
+                             qPrintable(name + QString(" at %1,%2").arg(x).arg(y)));
+            const GrainField odd = grainField(QSize(1000, 667), size, roughness);
+            QVERIFY2(std::abs(odd.deviation() / exported.deviation() - 1) < 0.1,
+                     qPrintable(name + QString(": %1 %2").arg(odd.deviation()).arg(exported.deviation())));
+        }
+    }
+
+    // Issue #21 slice 2: the vignette follows the cropped frame, its refinements too: a crop's vignette is
+    // the vignette of a frame that size, centered on the crop, and a crop of the frame's shape at half its
+    // size has the frame's profile at half the scale.
+    void vignetteFollowsTheCrop() {
+        QImage photo(600, 400, QImage::Format_RGB32);
+        photo.fill(qRgb(160, 160, 160));
+        for (const auto &[midpoint, roundness, feather] :
+             {std::tuple{0, 0, 0}, {-60, 0, 0}, {50, 100, -40}, {0, -100, 70}, {30, -40, -100}}) {
+            const QString name = QString("midpoint %1 roundness %2 feather %3").arg(midpoint).arg(roundness).arg(feather);
+            Adjustments edits;
+            edits.values[Adjustments::Vignette] = -100;
+            edits.values[Adjustments::VignetteMidpoint] = midpoint;
+            edits.values[Adjustments::VignetteRoundness] = roundness;
+            edits.values[Adjustments::VignetteFeather] = feather;
+            edits.crop = QRect(90, 40, 360, 300);
+            const QImage cropped = developPhoto(photo, edits);
+            QCOMPARE(cropped.size(), QSize(360, 300));
+            const QImage alone = vignetted(QSize(360, 300), midpoint, roundness, feather);
+            QVERIFY2(largestChannelDifference(cropped, alone) == 0, qPrintable(name));
+            // Lightest at the crop's center, darkest at its corners, the same at each.
+            const auto dark = vignetteDarkening(cropped);
+            QVERIFY2(dark(180, 150) < 0.05 && dark(0, 0) > 0.5, qPrintable(name));
+            for (const auto &[x, y] : {std::pair{359, 0}, {0, 299}, {359, 299}})
+                QVERIFY2(std::abs(dark(x, y) - dark(0, 0)) < 0.01, qPrintable(name));
+            QVERIFY2(std::abs(dark(0, 150) - dark(359, 150)) < 0.01 && std::abs(dark(180, 0) - dark(180, 299)) < 0.01,
+                     qPrintable(name));
+
+            edits.crop = QRect(150, 100, 300, 200);
+            const auto half = vignetteDarkening(developPhoto(photo, edits));
+            edits.crop = {};
+            const auto whole = vignetteDarkening(developPhoto(photo, edits));
+            double worst = 0;
+            for (int y = 0; y < 200; y += 3)
+                for (int x = 0; x < 300; x += 3)
+                    worst = std::max(worst, std::abs(half(x, y) - whole(2 * x, 2 * y)));
+            QVERIFY2(worst < 0.04, qPrintable(name + QString(": %1").arg(worst)));
+        }
+    }
+
+    // Issue #21 slice 2: Midpoint moves where the darkening starts, Feather widens or narrows it, and
+    // Roundness takes the frame's ellipse toward a circle or the frame's own rectangle.
+    void vignetteRefinementsShapeItsProfile() {
+        const QSize frame(600, 400);
+        const auto usual = vignetteDarkening(vignetted(frame));
+        // Along the diagonal from the center (0) to the top-left corner (1).
+        const auto diagonal = [](const std::function<double(int, int)> &dark, double t) {
+            return dark(int(std::lround(299.5 - t * 299.5)), int(std::lround(199.5 - t * 199.5)));
+        };
+        // Where it first darkens by 5% along the diagonal.
+        const auto start = [&](const std::function<double(int, int)> &dark) {
+            for (int i = 0; i <= 200; ++i)
+                if (diagonal(dark, i / 200.0) >= 0.05)
+                    return i / 200.0;
+            return 2.0;
+        };
+        // How long it takes, along the diagonal, to go from 10% to 60% darker.
+        const auto rise = [&](const std::function<double(int, int)> &dark) {
+            double from = -1, to = -1;
+            for (int i = 0; i <= 400; ++i) {
+                const double t = i / 400.0, d = diagonal(dark, t);
+                if (from < 0 && d >= 0.1)
+                    from = t;
+                if (to < 0 && d >= 0.6)
+                    to = t;
+            }
+            return to < 0 ? 2.0 : to - from;
+        };
+        QVERIFY(usual(300, 200) == 0 && usual(0, 0) > 0.7);
+
+        const auto later = vignetteDarkening(vignetted(frame, 100)), earlier = vignetteDarkening(vignetted(frame, -100));
+        QVERIFY2(start(later) > start(usual) + 0.1 && start(earlier) < start(usual) - 0.1,
+                 qPrintable(QString("%1 %2 %3").arg(start(earlier)).arg(start(usual)).arg(start(later))));
+        QVERIFY(diagonal(later, 0.7) < diagonal(usual, 0.7) && diagonal(earlier, 0.7) > diagonal(usual, 0.7));
+        QVERIFY(later(300, 200) == 0 && later(0, 0) > 0.6);
+
+        const auto soft = vignetteDarkening(vignetted(frame, 0, 0, 100)), hard = vignetteDarkening(vignetted(frame, 0, 0, -100));
+        QVERIFY2(rise(soft) > 1.4 * rise(usual) && rise(hard) < 0.6 * rise(usual),
+                 qPrintable(QString("%1 %2 %3").arg(rise(hard)).arg(rise(usual)).arg(rise(soft))));
+        QVERIFY(hard(0, 0) > 0.7 && hard(300, 200) == 0);
+
+        // The frame is wider than tall. Its ellipse darkens the middles of the four edges alike; a circle
+        // darkens the left and right ones more, nearer the corners' darkness; a rectangle all four as
+        // much as the corners. The corners keep their darkness.
+        const auto round = vignetteDarkening(vignetted(frame, 0, 100)), square = vignetteDarkening(vignetted(frame, 0, -100));
+        QVERIFY(std::abs(usual(0, 200) - usual(300, 0)) < 0.02);
+        QVERIFY2(round(0, 200) > round(300, 0) + 0.1,
+                 qPrintable(QString("%1 %2").arg(round(0, 200)).arg(round(300, 0))));
+        QVERIFY(round(300, 0) < usual(300, 0) && round(0, 200) > usual(0, 200));
+        QVERIFY2(square(0, 200) > usual(0, 200) + 0.2 && square(300, 0) > usual(300, 0) + 0.2 &&
+                     std::abs(square(0, 200) - square(0, 0)) < 0.03,
+                 qPrintable(QString("%1 %2 %3").arg(square(0, 200)).arg(square(300, 0)).arg(square(0, 0))));
+        for (const auto *shape : {&round, &square})
+            QVERIFY(std::abs((*shape)(0, 0) - usual(0, 0)) < 0.02 && (*shape)(300, 200) == 0);
+        // A lightening vignette follows the same shapes.
+        const auto light = [&](int roundness) {
+            const QImage out = vignetted(frame, 0, roundness, 0, 100);
+            return qGreen(out.pixel(0, 200)) - qGreen(out.pixel(300, 0));
+        };
+        QVERIFY(light(100) > 10 && std::abs(light(0)) <= 1);
     }
 
 };
