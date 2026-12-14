@@ -12,7 +12,7 @@
 namespace lens {
 namespace {
 // At +-100: the distortion's cubic coefficient over the half diagonal (a corner moves 15% of the way
-// to the center), a fringe channel's scale (0.4%, about 7 px at a 24 MP corner), and the falloff
+// to the center), a fringe channel's scale (0.4%, about 14 px at a 24 MP corner), and the falloff
 // correction's gain at a corner, in stops.
 constexpr double maxDistortion = 0.15;
 constexpr double maxFringe = 0.004;

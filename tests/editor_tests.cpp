@@ -659,6 +659,55 @@ private slots:
         QCOMPARE(QImage(output).convertToFormat(QImage::Format_RGB888), detail);
     }
 
+    void pickersSeeTheLookBeforeTheLens() {
+        // Issue #18 review: developing applies a look, then the lens correction. Vignetting is a gain
+        // in linear light and a look isn't linear, so the pickers must see them in that order: a
+        // neutral picked in a corner comes out neutral there.
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QByteArray previous = qgetenv("XDG_DATA_HOME");
+        const bool hadPrevious = qEnvironmentVariableIsSet("XDG_DATA_HOME");
+        const auto restore = qScopeGuard([&] {
+            hadPrevious ? qputenv("XDG_DATA_HOME", previous) : qunsetenv("XDG_DATA_HOME");
+        });
+        qputenv("XDG_DATA_HOME", dir.filePath("data").toUtf8());
+        QImage gray(64, 48, QImage::Format_RGB32);
+        gray.fill(qRgb(128, 128, 128));
+        QVERIFY(gray.save(dir.filePath("gray.png")));
+        // Red set to a quarter whatever it was: far from linear.
+        QByteArray quarter = "LUT_3D_SIZE 2\n";
+        for (int i = 0; i < 8; ++i)
+            quarter += "0.25 " + QByteArray::number(i >> 1 & 1) + ' ' + QByteArray::number(i >> 2 & 1) + '\n';
+        QVERIFY(write(dir.filePath("quarter.cube"), quarter));
+        Backend backend;
+        CatalogTestPicker picker;
+        backend.setPicker(&picker);
+        backend.openCatalog(dir.filePath("catalog.sqlite3"), {QUrl::fromLocalFile(dir.filePath("gray.png"))});
+        QTRY_VERIFY(backend.sourceReady() && !backend.busy());
+        backend.addLookFrom(QUrl::fromLocalFile(dir.filePath("quarter.cube")));
+        QTRY_VERIFY(!backend.lookId().isEmpty());
+        QVERIFY(backend.setLookAmount(50));
+        backend.adjust(Adjustments::LensVignetting, 60);
+        backend.finishAdjustment();
+        QTRY_VERIFY(!backend.busy());
+        // Wait for the look to be read and shown.
+        QTRY_VERIFY(qRed(backend.preview().pixel(32, 24)) < qGreen(backend.preview().pixel(32, 24)) - 10);
+        QCOMPARE(backend.sampleWhiteBalance(0.05, 0.06), 0);
+        QTRY_VERIFY(!backend.busy());
+        const QImage shown = backend.preview().convertToFormat(QImage::Format_ARGB32);
+        double sums[3] = {0, 0, 0};
+        const int cx = int(0.05 * shown.width()), cy = int(0.06 * shown.height());
+        for (int y = cy - 2; y <= cy + 2; ++y)
+            for (int x = cx - 2; x <= cx + 2; ++x) {
+                sums[0] += qRed(shown.pixel(x, y));
+                sums[1] += qGreen(shown.pixel(x, y));
+                sums[2] += qBlue(shown.pixel(x, y));
+            }
+        const double r = sums[0] / 25, g = sums[1] / 25, b = sums[2] / 25;
+        QVERIFY2(std::abs(r - g) <= 3 && std::abs(b - g) <= 3,
+                 qPrintable(QString("%1 %2 %3").arg(r).arg(g).arg(b)));
+    }
+
     void scopesFollowCropGradingAndUndo() {
         // Issue #20: the scopes read the edited, cropped preview, follow crop, grading, and undo, and
         // the clipping overlay never reaches an export.
