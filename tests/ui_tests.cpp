@@ -4421,6 +4421,140 @@ private slots:
         QTRY_VERIFY(!backend.catalogSaving());
     }
 
+    void masksTabPicksColorsAndRanges() {
+        // Issue #22, slice 3: Add luminance and its sliders, Low held below High; Add color, a click
+        // on the photo picking a color, Shift-click adding one, a sample removed, and Amount.
+        QTemporaryDir dir;
+        Theme theme(dir.path());
+        Backend backend;
+        CatalogTestPicker picker;
+        backend.setPicker(&picker);
+        QQmlApplicationEngine engine;
+        engine.addImageProvider("photos", new PhotoProvider(backend));
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window && QTest::qWaitForWindowExposed(window));
+        window->resize(1160, 1400);
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+
+        // Red on the left half, blue on the right, a gray band below.
+        QImage photo(300, 200, QImage::Format_RGB32);
+        for (int y = 0; y < 200; ++y)
+            for (int x = 0; x < 300; ++x)
+                photo.setPixel(x, y, y >= 150 ? qRgb(120, 120, 120) : x < 150 ? qRgb(210, 40, 40) : qRgb(40, 60, 210));
+        const auto path = dir.filePath("photo.png");
+        QVERIFY(photo.save(path));
+        backend.openCatalog(dir.filePath("catalog.sqlite3"), {QUrl::fromLocalFile(path)});
+        QTRY_VERIFY(backend.sourceReady() && !backend.catalogSaving());
+
+        auto *tabs = item(window->contentItem(), "adjustmentTabs");
+        auto *panel = item(window->contentItem(), "maskPanel");
+        auto *handles = item(window->contentItem(), "maskHandles");
+        QVERIFY(tabs && panel && handles);
+        tabs->setProperty("currentIndex", 3);
+        QTRY_VERIFY(panel->isVisible());
+
+        // Luminance: Low and High, each end's smoothness.
+        auto *addLuminance = item(window->contentItem(), "addLuminanceMask");
+        QVERIFY(addLuminance && addLuminance->isVisible() && addLuminance->isEnabled());
+        QVERIFY(QMetaObject::invokeMethod(addLuminance, "clicked"));
+        QCOMPARE(backend.masks().size(), 1);
+        QCOMPARE(backend.masks()[0].toMap().value("kind").toString(), QString("luminance"));
+        QTRY_VERIFY(panel->property("luminanceChosen").toBool());
+        QTRY_VERIFY(item(window->contentItem(), "maskLow") && item(window->contentItem(), "maskLow")->isVisible());
+        QVERIFY(!item(window->contentItem(), "maskFeather")->isVisible());
+        QVERIFY(!item(window->contentItem(), "brushArea")->isVisible());
+        QVERIFY(!item(window->contentItem(), "sampleArea")->isVisible());
+        auto *low = item(window->contentItem(), "maskLow");
+        auto *high = item(window->contentItem(), "maskHigh");
+        QCOMPARE(low->property("value").toInt(), 50);
+        low->setProperty("value", 70);
+        QVERIFY(QMetaObject::invokeMethod(low, "moved"));
+        QCOMPARE(backend.masks()[0].toMap().value("low").toInt(), 70);
+        QTRY_COMPARE(item(window->contentItem(), "maskLowValue")->property("text").toString(), QString("70"));
+        // High can't go below Low, nor Low above High.
+        QTRY_COMPARE(high->property("from").toInt(), 70);
+        QCOMPARE(low->property("to").toInt(), 100);
+        high->setProperty("value", 90);
+        QVERIFY(QMetaObject::invokeMethod(high, "moved"));
+        QTRY_COMPARE(low->property("to").toInt(), 90);
+        auto *smoothness = item(window->contentItem(), "maskHighSmoothness");
+        smoothness->setProperty("value", 5);
+        QVERIFY(QMetaObject::invokeMethod(smoothness, "moved"));
+        const auto range = backend.masks()[0].toMap();
+        QCOMPARE(range.value("high").toInt(), 90);
+        QCOMPARE(range.value("highSmoothness").toInt(), 5);
+        QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier);
+        QTRY_COMPARE(backend.masks()[0].toMap().value("highSmoothness").toInt(), 25);
+        QTRY_COMPARE(smoothness->property("value").toInt(), 25);
+
+        // Color: picked by clicking the photo.
+        auto *addColor = item(window->contentItem(), "addColorMask");
+        QVERIFY(QMetaObject::invokeMethod(addColor, "clicked"));
+        QCOMPARE(backend.masks().size(), 2);
+        QTRY_VERIFY(panel->property("colorChosen").toBool());
+        auto *sampling = item(window->contentItem(), "sampleArea");
+        QTRY_VERIFY(sampling->isVisible());
+        QTRY_VERIFY(!item(window->contentItem(), "maskLow") || !item(window->contentItem(), "maskLow")->isVisible());
+        QTRY_COMPARE(item(window->contentItem(), "maskSampleCount")->property("text").toString(), QString("No color picked yet."));
+        const auto at = [&](double x, double y) {
+            return handles->mapToScene(QPointF(x * handles->width(), y * handles->height())).toPoint();
+        };
+        const auto samples = [&] { return backend.masks()[1].toMap().value("samples").toList(); };
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, at(0.25, 0.3));
+        QTRY_COMPARE(samples().size(), 1);
+        QVERIFY(samples()[0].toMap().value("a").toDouble() > 40);
+        QTRY_VERIFY(item(window->contentItem(), "maskSample0"));
+        QCOMPARE(item(window->contentItem(), "maskSample0")->property("color").value<QColor>(),
+                 samples()[0].toMap().value("color").value<QColor>());
+        QTest::mouseClick(window, Qt::LeftButton, Qt::ShiftModifier, at(0.75, 0.3));
+        QTRY_COMPARE(samples().size(), 2);
+        QVERIFY(samples()[1].toMap().value("b").toDouble() < -40);
+        QTRY_COMPARE(item(window->contentItem(), "maskSampleCount")->property("text").toString(), QString("2 of 5 colors"));
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, at(0.75, 0.3));
+        QTRY_COMPARE(samples().size(), 1);
+        QVERIFY(samples()[0].toMap().value("b").toDouble() < -40);
+        // Undo brings both back; Remove takes one.
+        QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier);
+        QTRY_COMPARE(samples().size(), 2);
+        auto *remove = item(window->contentItem(), "removeSample0");
+        QTRY_VERIFY(remove && remove->isVisible());
+        QVERIFY(QMetaObject::invokeMethod(remove, "clicked"));
+        QTRY_COMPARE(samples().size(), 1);
+        QVERIFY(samples()[0].toMap().value("b").toDouble() < -40);
+        // Amount.
+        auto *amount = item(window->contentItem(), "maskAmount");
+        QVERIFY(amount && amount->isVisible());
+        amount->setProperty("value", 75);
+        QVERIFY(QMetaObject::invokeMethod(amount, "moved"));
+        QCOMPARE(backend.masks()[1].toMap().value("amount").toInt(), 75);
+        // With a local adjustment the blue side changes and the red doesn't.
+        const QImage before = backend.preview();
+        auto *local = item(window->contentItem(), "maskLocal0");
+        local->setProperty("value", 60);
+        QVERIFY(QMetaObject::invokeMethod(local, "moved"));
+        const QImage after = backend.preview();
+        QVERIFY(qBlue(after.pixel(after.width() * 3 / 4, after.height() / 3)) >
+                qBlue(before.pixel(before.width() * 3 / 4, before.height() / 3)) + 10);
+        QCOMPARE(after.pixel(after.width() / 4, after.height() / 3), before.pixel(before.width() / 4, before.height() / 3));
+        // Off the Masks tab, a click on the photo picks nothing.
+        tabs->setProperty("currentIndex", 0);
+        QTRY_VERIFY(!sampling->isVisible());
+        QTest::mouseClick(window, Qt::LeftButton, Qt::ShiftModifier, at(0.25, 0.3));
+        QCOMPARE(samples().size(), 1);
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join("\n")));
+        QTRY_VERIFY(!backend.catalogSaving());
+    }
+
     void masksTabKeepsNewerMasks() {
         // Masks from a newer Photo Lab (review of #211): the tab says they're kept, and nothing on it
         // can add to or change them.

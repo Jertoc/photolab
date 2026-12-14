@@ -2225,6 +2225,163 @@ private slots:
     // Slice 2 of issue #22: brush strokes painted on the photo as shown, each one undo step, kept a
     // quarter of the brush's width apart, aligned with the photo through its turns, geometry, crop,
     // and reopening, and the points cap stopping a stroke.
+    void rangeMasksSampleAndFollowTheContent() {
+        // Issue #22 slice 3: a color range sampled where a red patch is shown, on a turned,
+        // straightened, flipped, and cropped photo, adjusts that patch and not the blue one or the
+        // grays, in the preview and its overlay, and again after reopening; a luminance range's
+        // sliders; each change one undo step.
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QImage source(480, 320, QImage::Format_RGB32);
+        for (int y = 0; y < source.height(); ++y)
+            for (int x = 0; x < source.width(); ++x) {
+                const int tone = 70 + 60 * x / source.width() + 30 * y / source.height();
+                source.setPixel(x, y, qRgb(tone, tone, tone));
+            }
+        // Off the diagonal, so turning and flipping moves them away from where they were.
+        for (int y = 220; y < 260; ++y)
+            for (int x = 66; x < 126; ++x)
+                source.setPixel(x, y, qRgb(220, 30, 30));
+        for (int y = 160; y < 192; ++y)
+            for (int x = 330; x < 390; ++x)
+                source.setPixel(x, y, qRgb(30, 50, 210));
+        const QString input = dir.filePath("ranged.png");
+        QVERIFY(source.save(input));
+        const QString catalog = dir.filePath("catalog.sqlite3");
+        // The center of an image's pixels matching, as fractions of it.
+        const auto centerOf = [](const QImage &image, const std::function<bool(QRgb)> &matches) {
+            const QImage rgb = image.convertToFormat(QImage::Format_RGB32);
+            double sx = 0, sy = 0, n = 0;
+            for (int y = 0; y < rgb.height(); ++y)
+                for (int x = 0; x < rgb.width(); ++x)
+                    if (matches(rgb.pixel(x, y)))
+                        sx += x + 0.5, sy += y + 0.5, ++n;
+            return n > 20 ? QPointF(sx / n / rgb.width(), sy / n / rgb.height()) : QPointF(-1, -1);
+        };
+        const auto red = [](QRgb p) { return qRed(p) > 150 && qGreen(p) < 90 && qBlue(p) < 90; };
+        const auto blue = [](QRgb p) { return qBlue(p) > 150 && qRed(p) < 90; };
+        const auto at = [](const QImage &image, QPointF f) {
+            return image.pixel(std::clamp(int(f.x() * image.width()), 0, image.width() - 1),
+                               std::clamp(int(f.y() * image.height()), 0, image.height() - 1));
+        };
+        QVariantList samples;
+        QPointF redShown;
+        {
+            Backend backend;
+            backend.openCatalog(catalog, {QUrl::fromLocalFile(input)});
+            QTRY_VERIFY(backend.sourceReady() && !backend.busy());
+            backend.rotate(true);
+            backend.applyCropGeometry(QRectF(0.05, 0.05, 0.85, 0.9), 0, 0,
+                                      {{"straighten", 40}, {"flipHorizontal", true}, {"vertical", 10}});
+            QTRY_VERIFY(!backend.busy());
+            const QImage unedited = backend.preview();
+            redShown = centerOf(unedited, red);
+            const QPointF blueShown = centerOf(unedited, blue);
+            QVERIFY(redShown.x() > 0 && blueShown.x() > 0);
+            const QPointF gray(0.5, 0.9);
+            QVERIFY(!red(at(unedited, gray)) && !blue(at(unedited, gray)));
+
+            QCOMPARE(backend.addMask(4), 0);
+            QCOMPARE(backend.masks()[0].toMap().value("kind").toString(), QString("color"));
+            QCOMPARE(backend.masks()[0].toMap().value("name").toString(), QString("Color 1"));
+            QVERIFY(backend.masks()[0].toMap().value("samples").toList().isEmpty());
+            QVERIFY(backend.maskShape(0).value("handles").toList().isEmpty());
+            QVERIFY(!backend.moveMaskHandle(0, 0, 0.5, 0.5));
+            QVERIFY(backend.setMaskLocal(0, 0, 80));
+            backend.finishAdjustment();
+            // No samples: nothing selected.
+            QCOMPARE(backend.preview(), unedited);
+            const int steps = backend.historySteps().size();
+            QCOMPARE(backend.sampleMaskColor(0, redShown.x(), redShown.y(), false), 0);
+            QCOMPARE(backend.historySteps().size(), steps + 1);
+            samples = backend.masks()[0].toMap().value("samples").toList();
+            QCOMPARE(samples.size(), 1);
+            const auto sample = samples[0].toMap();
+            QVERIFY2(sample.value("a").toDouble() > 40 && sample.value("b").toDouble() > 20,
+                     qPrintable(QString("%1 %2").arg(sample.value("a").toDouble()).arg(sample.value("b").toDouble())));
+            QVERIFY(red(sample.value("color").value<QColor>().rgb()));
+            // The red patch brighter; the blue one and the grays as they were.
+            const QImage picked = backend.preview();
+            QVERIFY(qGreen(at(picked, redShown)) > qGreen(at(unedited, redShown)) + 20);
+            QCOMPARE(at(picked, blueShown), at(unedited, blueShown));
+            QCOMPARE(at(picked, gray), at(unedited, gray));
+            const QImage overlay = backend.maskOverlay(0);
+            QCOMPARE(overlay.size(), picked.size());
+            QVERIFY(qAlpha(at(overlay, redShown)) > 120);
+            QCOMPARE(qAlpha(at(overlay, blueShown)), 0);
+            QCOMPARE(qAlpha(at(overlay, gray)), 0);
+            // Shift-click adds the blue; a click picks the red alone again; each one step.
+            QCOMPARE(backend.sampleMaskColor(0, blueShown.x(), blueShown.y(), true), 0);
+            QCOMPARE(backend.masks()[0].toMap().value("samples").toList().size(), 2);
+            QVERIFY(qAlpha(at(backend.maskOverlay(0), blueShown)) > 120);
+            QCOMPARE(backend.sampleMaskColor(0, redShown.x(), redShown.y(), false), 0);
+            QCOMPARE(backend.masks()[0].toMap().value("samples").toList().size(), 1);
+            QCOMPARE(backend.historySteps().size(), steps + 3);
+            backend.undo();
+            QCOMPARE(backend.masks()[0].toMap().value("samples").toList().size(), 2);
+            QVERIFY(backend.removeMaskSample(0, 1));
+            QCOMPARE(backend.masks()[0].toMap().value("samples").toList(), samples);
+            QCOMPARE(backend.preview(), picked);
+            QVERIFY(!backend.removeMaskSample(0, 1));
+            // Refused: off the photo, a sixth sample, a mask that isn't a color range.
+            QCOMPARE(backend.sampleMaskColor(0, -3, -3, true), -1);
+            for (int i = 0; i < 4; ++i)
+                QCOMPARE(backend.sampleMaskColor(0, gray.x(), gray.y(), true), 0);
+            QCOMPARE(backend.sampleMaskColor(0, gray.x(), gray.y(), true), 1);
+            QCOMPARE(backend.masks()[0].toMap().value("samples").toList().size(), 5);
+            for (int i = 0; i < 4; ++i)
+                backend.undo();
+            QCOMPARE(backend.masks()[0].toMap().value("samples").toList(), samples);
+            // Amount: one step a drag.
+            QVERIFY(backend.setMaskAmount(0, 70));
+            QVERIFY(backend.setMaskAmount(0, 80));
+            backend.finishAdjustment();
+            QCOMPARE(backend.masks()[0].toMap().value("amount").toInt(), 80);
+            QVERIFY(!backend.setMaskAmount(0, 101));
+            backend.undo();
+            QCOMPARE(backend.masks()[0].toMap().value("amount").toInt(), 50);
+            QCOMPARE(backend.masks()[0].toMap().value("samples").toList(), samples);
+
+            // A luminance range: its sliders, Low never above High, one step a drag.
+            QCOMPARE(backend.addMask(3), 1);
+            QCOMPARE(backend.masks()[1].toMap().value("name").toString(), QString("Luminance 1"));
+            QCOMPARE(backend.sampleMaskColor(1, redShown.x(), redShown.y(), false), -1);
+            QVERIFY(!backend.setMaskAmount(1, 20));
+            QVERIFY(!backend.setMaskRange(0, 0, 20));
+            QVERIFY(backend.setMaskRange(1, 0, 60));
+            QVERIFY(backend.setMaskRange(1, 0, 70));
+            backend.finishAdjustment();
+            QVERIFY(backend.setMaskRange(1, 3, 0));
+            backend.finishAdjustment();
+            backend.undo();
+            QCOMPARE(backend.masks()[1].toMap().value("highSmoothness").toInt(), 25);
+            QCOMPARE(backend.masks()[1].toMap().value("low").toInt(), 70);
+            backend.undo();
+            QCOMPARE(backend.masks()[1].toMap().value("low").toInt(), 50);
+            backend.redo();
+            backend.redo();
+            QVERIFY(!backend.setMaskRange(1, 1, 69));
+            QVERIFY(!backend.setMaskRange(1, 0, 101));
+            QVERIFY(!backend.setMaskRange(1, 2, -1));
+            QVERIFY(!backend.setMaskRange(1, 4, 10));
+            const auto range = backend.masks()[1].toMap();
+            QCOMPARE(range.value("low").toInt(), 70);
+            QCOMPARE(range.value("high").toInt(), 100);
+            QCOMPARE(range.value("highSmoothness").toInt(), 0);
+            QTRY_VERIFY(!backend.catalogSaving());
+        }
+        // Reopened: the same sample, and the same patch selected.
+        Backend reopened;
+        reopened.openCatalog(catalog, {});
+        QTRY_VERIFY(reopened.sourceReady() && !reopened.busy());
+        QCOMPARE(reopened.masks().size(), 2);
+        QCOMPARE(reopened.masks()[0].toMap().value("samples").toList(), samples);
+        const QImage overlay = reopened.maskOverlay(0);
+        QVERIFY(qAlpha(at(overlay, redShown)) > 120);
+        QCOMPARE(qAlpha(at(overlay, QPointF(0.5, 0.9))), 0);
+        QTRY_VERIFY(!reopened.catalogSaving());
+    }
+
     void brushStrokesPaintAlignAndReopen() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());

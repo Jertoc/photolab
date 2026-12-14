@@ -93,6 +93,24 @@ Item {
         onCanceled: backend.finishAdjustment()
     }
 
+    // A color range mask (slice 3): a click picks the color there as its only sample, a Shift-click
+    // adds one.
+    MouseArea {
+        objectName: "sampleArea"
+        anchors.fill: parent
+        readonly property bool sampling: overlay.maskIndex >= 0 && overlay.shape.kind === "color"
+        enabled: sampling
+        visible: sampling
+        cursorShape: Qt.CrossCursor
+        onClicked: function(mouse) {
+            if (width <= 0 || height <= 0)
+                return
+            overlay.adjusting()
+            backend.sampleMaskColor(overlay.maskIndex, mouse.x / width, mouse.y / height,
+                                    (mouse.modifiers & Qt.ShiftModifier) !== 0)
+        }
+    }
+
     Repeater {
         model: overlay.handles.length
         delegate: Rectangle {

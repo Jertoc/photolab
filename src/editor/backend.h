@@ -455,6 +455,12 @@ public:
         return m_edit.beginBrushStroke(index, x, y, size, feather, flow, erase);
     }
     Q_INVOKABLE int extendBrushStroke(double x, double y) { return m_edit.extendBrushStroke(x, y); }
+    Q_INVOKABLE bool setMaskRange(int index, int field, int value) { return m_edit.setMaskRange(index, field, value); }
+    Q_INVOKABLE bool setMaskAmount(int index, int amount) { return m_edit.setMaskAmount(index, amount); }
+    Q_INVOKABLE int sampleMaskColor(int index, double x, double y, bool add) {
+        return m_edit.sampleMaskColor(index, x, y, add);
+    }
+    Q_INVOKABLE bool removeMaskSample(int index, int sample) { return m_edit.removeMaskSample(index, sample); }
     Q_INVOKABLE QVariantList brushOutline(double x, double y, double size) const {
         return m_edit.brushOutline(x, y, size);
     }
