@@ -226,11 +226,32 @@ struct CachedMap {
     std::shared_ptr<const BrushMap> map;
 };
 QMutex mapLock;
+// Least recently used first.
 std::deque<CachedMap> mapCache;
 constexpr qint64 mapCacheBytes = 48ll * 1024 * 1024;
+// Maps painted from no cached map, for the tests.
+int fullPaints = 0;
 
+// Whether a stroke is another as it grew: the same brush, and its points and more.
+bool grewFrom(const Stroke &stroke, const Stroke &before) {
+    return stroke.size == before.size && stroke.feather == before.feather && stroke.flow == before.flow &&
+           stroke.erase == before.erase && stroke.points.size() >= before.points.size() &&
+           std::equal(before.points.begin(), before.points.end(), stroke.points.begin());
+}
+
+// Keeps a map, in place of the same strokes as they were before the last one grew: while a stroke is
+// painted, it is not needed again (review of #213: each update added a map, so the one of the
+// strokes before, which every update starts from, soon fell out).
 void storeMap(QSize size, std::vector<Stroke> strokes, std::shared_ptr<const BrushMap> map) {
     QMutexLocker locker(&mapLock);
+    mapCache.erase(std::remove_if(mapCache.begin(), mapCache.end(),
+                                  [&](const CachedMap &entry) {
+                                      return entry.size == size && entry.strokes.size() == strokes.size() &&
+                                             !strokes.empty() &&
+                                             std::equal(strokes.begin(), strokes.end() - 1, entry.strokes.begin()) &&
+                                             grewFrom(strokes.back(), entry.strokes.back());
+                                  }),
+                   mapCache.end());
     mapCache.push_back({size, std::move(strokes), std::move(map)});
     qint64 bytes = 0;
     for (const auto &entry : mapCache)
@@ -251,22 +272,30 @@ std::shared_ptr<const BrushMap> brushMap(const Adjustments::Mask &mask, QSize si
     std::size_t done = 0;
     if (cached) {
         QMutexLocker locker(&mapLock);
-        const CachedMap *best = nullptr;
-        for (const auto &entry : mapCache) {
-            if (entry.size != size || entry.strokes.size() > mask.strokes.size() ||
-                (best && entry.strokes.size() <= best->strokes.size()))
+        auto best = mapCache.end();
+        for (auto entry = mapCache.begin(); entry != mapCache.end(); ++entry) {
+            if (entry->size != size || entry->strokes.size() > mask.strokes.size() ||
+                (best != mapCache.end() && entry->strokes.size() <= best->strokes.size()))
                 continue;
-            if (std::equal(entry.strokes.begin(), entry.strokes.end(), mask.strokes.begin()))
-                best = &entry;
+            if (std::equal(entry->strokes.begin(), entry->strokes.end(), mask.strokes.begin()))
+                best = entry;
         }
-        if (best && best->strokes.size() == mask.strokes.size())
-            return best->map;
-        if (best) {
-            *map = *best->map;
-            done = best->strokes.size();
+        if (best != mapCache.end()) {
+            // Used last, so kept longest.
+            CachedMap used = std::move(*best);
+            mapCache.erase(best);
+            mapCache.push_back(std::move(used));
+            if (mapCache.back().strokes.size() == mask.strokes.size())
+                return mapCache.back().map;
+            *map = *mapCache.back().map;
+            done = mapCache.back().strokes.size();
         }
     }
     if (!done) {
+        if (cached && !mask.strokes.empty()) {
+            QMutexLocker locker(&mapLock);
+            ++fullPaints;
+        }
         map->rect = cached ? QRect(QPoint(0, 0), size) : brushReach(mask, size);
         map->weight.assign(std::size_t(std::max(0, map->rect.width())) * std::max(0, map->rect.height()), 0.0f);
     }
@@ -550,6 +579,12 @@ void clearCache() {
     }
     QMutexLocker locker(&mapLock);
     mapCache.clear();
+    fullPaints = 0;
+}
+
+int fullBrushPaints() {
+    QMutexLocker locker(&mapLock);
+    return fullPaints;
 }
 
 int cachedBrushMapCount() {
