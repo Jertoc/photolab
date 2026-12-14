@@ -477,7 +477,7 @@ Plan and maintainer decisions (December 13, 2026): [issuecomment-7684451029](htt
   - Both were fixed and re-reviewed Ready.
   - While writing #197's tests, a race appeared: bands called `scanLine()` on a shared image. It is fixed by detaching first, and the shared-image loop caught a mutant that reverted the fix in 2 of 3 runs.
 - **Plan change.** Detail is a section under the effects, not its own tab, because of the overlap. The maintainer was told on the issue.
-- **Measurements** (synthetic): sharpening at 100 raised the steepest edge step from 30.0 to 45.6. With masking 70 it reached 41.3 and left flat-field noise at 3.74. Color NR cut chroma deviation from 19.1 to 3.1 without changing luminance noise. 1:1 equals an 8-bit export exactly. At 24 MP every control at maximum added 0.65 s (20 cores) and about 190 MB.
+- **Measurements** (synthetic): sharpening at 100 raised the steepest edge step from 30.0 to 45.6. With masking 70 it reached 41.3 and left flat-field noise at 3.74. Color NR cut chroma deviation from 19.1 to 3.1 without changing luminance noise. 1:1 equals an 8-bit export exactly. Unmasked, sharpening also raised flat-field noise from 3.74 to 10.16 and overshoot from 4.9 to 16.9. At 24 MP every control at maximum added 0.65 s (20 cores) and about 190 MB of peak memory to a CLI export; the reviewer measured peaks of about 1.0 GB (8-bit) and 1.4 GB (16-bit) at 48 MP.
 - **Still open** (non-blocking, from the reviews):
   - transparent pixels' hidden RGB tints an opaque edge;
   - masking and the color-NR edge term use slopes in preview pixels;
@@ -485,13 +485,14 @@ Plan and maintainer decisions (December 13, 2026): [issuecomment-7684451029](htt
   - the radius's accessible value is the raw −5..20;
   - "Detail" shares its translation with the toolbar (Danish "Detalje");
   - the README doesn't mention that Detail stays out of presets;
-  - no preview-scale test with rotation, crop or RAW, and no catalog or XMP round trip for the new keys.
+  - no preview-scale test with rotation, crop or RAW, no catalog or XMP round trip for the new keys, and no alpha-edge or 16-bit export test;
+  - at 800 px the action buttons sit further down the Effects tab's scroll.
 - **Already there before #19:** at 800×620 in Danish and Arabic the five tab labels touch or clip.
 - **Unverified:** a manual Wayland run, and the sliders on a real noisy photo at 1:1.
 
 ## Issue #20 histogram, clipping, and scopes
 
-Plan (December 13, 2026): [issue #20's plan comment](https://github.com/Jertoc/photolab/issues/20). There is no catalog, recipe, or export change, so nothing needed a maintainer decision. Details are in [architecture.md](architecture.md#histogram-clipping-and-scopes).
+Plan (December 13, 2026, local time): [issuecomment-7685740638](https://github.com/Jertoc/photolab/issues/20#issuecomment-7685740638). There is no catalog, recipe, or export change, so nothing needed a maintainer decision. Details are in [architecture.md](architecture.md#histogram-clipping-and-scopes).
 
 | PR | Reviewed head | Merged | What |
 | --- | --- | --- | --- |
@@ -501,7 +502,7 @@ Plan (December 13, 2026): [issue #20's plan comment](https://github.com/Jertoc/p
 - **Reviews.**
   - #200's first review was Ready but found that the vectorscope clamped unscaled differences to a square, which piled saturated colors into corners at the wrong angle, and that the export test could not fail. Both were fixed before merge: Cb/Cr with a per-primary angle test, and the overlay requested through the provider with black, not blue, exported shadows.
   - #201's first review found that the mode reset when the language changed, and that a text replacement had changed the camera profile and Look rows from eliding to wrapping. Both were fixed and re-reviewed Ready.
-  - Offscreen screenshots at 800×620 found "Vectorscope" clipped in its box and the Arabic readout wrapping to four lines. The box now takes its own row and the readout is two wrapping lines.
+- **Manual checks.** My offscreen screenshots in English, Danish, and Arabic at 1280×800 and 800×620 found "Vectorscope" and the Arabic readout clipped in the first layout. The box now takes its own row and the readout is two wrapping lines.
 - **Measurements:** `readScopes` takes about 5 to 11 ms at 1280×1280 on the GUI thread in every refresh, and the overlay about 3 ms, only while shown. The panel copies the scopes map 80 ms after the last revision.
 - **Still open** (non-blocking):
   - The overlay is also hidden while picking a point; the comment at the top of `PhotoView.qml` and the architecture Panel bullet don't say so yet.
@@ -510,6 +511,8 @@ Plan (December 13, 2026): [issue #20's plan comment](https://github.com/Jertoc/p
   - The Arabic word for Clipping (القص اللوني) shares a root with Crop and needs a native speaker's check.
   - The README screenshot doesn't show the new row.
   - The Canvas still repaints on each refresh, from the luminance histogram.
+  - In Arabic the combo boxes' text touches their right border (predates #20).
+  - The overlay `Image` must stay synchronous (the provider isn't asynchronous, and `clippingImage` fills a GUI-thread cache).
 - **Unverified:** a manual Wayland run, a screen reader's output for the graph, and the readings on real photos.
 
 ## Unfinished work and known issues
