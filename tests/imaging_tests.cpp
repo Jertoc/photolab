@@ -2261,6 +2261,9 @@ private slots:
         QVERIFY(edgeRise(masked) > 1.3 * rise);
         QVERIFY(flatNoise(unmasked) > 1.3 * noise);
         QVERIFY(flatNoise(masked) < 1.05 * noise);
+        // The overshoot beside the edge grows without masking, and masking keeps it near the target's.
+        QVERIFY(halo(unmasked) > halo(target) + 5);
+        QVERIFY(halo(masked) < halo(target) + 1);
         // A wider radius reaches further from the edge: 3 px brightens the bright side 2 px past the
         // edge more than 1 px does.
         const auto column = [](const QImage &image, int x) {
