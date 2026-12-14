@@ -59,8 +59,8 @@ compare-stale: compareChanged compareChanged compareChanged
 compare-clear: compareChanged
 metadata-select: detailChanged changed catalogAvailabilityChanged catalogChanged detailChanged changed | saved: catalogChanged catalogAvailabilityChanged
 metadata-edit: catalogAvailabilityChanged catalogChanged metadataChanged | saved: catalogChanged catalogAvailabilityChanged
-keyword-edit: catalogAvailabilityChanged catalogChanged metadataChanged metadataChanged catalogAvailabilityChanged catalogChanged | saved: catalogChanged catalogAvailabilityChanged
-sidecar-import: busyChanged catalogAvailabilityChanged detailChanged changed catalogAvailabilityChanged catalogChanged statusChanged(0) importDuplicatesSkipped(0) importSidecarNotes(1,1) busyChanged catalogAvailabilityChanged catalogAvailabilityChanged catalogChanged | saved: catalogChanged catalogAvailabilityChanged
+keyword-edit: catalogAvailabilityChanged catalogChanged metadataChanged metadataChanged | saved: catalogAvailabilityChanged catalogChanged catalogChanged catalogAvailabilityChanged
+sidecar-import: busyChanged catalogAvailabilityChanged detailChanged changed catalogAvailabilityChanged catalogChanged statusChanged(0) importDuplicatesSkipped(0) importSidecarNotes(1,1) busyChanged catalogAvailabilityChanged | saved: catalogAvailabilityChanged catalogChanged catalogChanged catalogAvailabilityChanged
 sidecar-select: detailChanged changed catalogAvailabilityChanged catalogChanged detailChanged changed | saved: catalogChanged catalogAvailabilityChanged
 sidecar-write: sidecarWritingChanged catalogAvailabilityChanged catalogAvailabilityChanged catalogChanged metadataChanged sidecarWritingChanged catalogAvailabilityChanged sidecarWriteFinished(<id>,) | saved: catalogChanged catalogAvailabilityChanged
 sidecar-conflict: sidecarWritingChanged catalogAvailabilityChanged metadataChanged sidecarWritingChanged catalogAvailabilityChanged sidecarWriteFinished(<id>,conflict)
