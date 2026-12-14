@@ -4555,6 +4555,174 @@ private slots:
         QTRY_VERIFY(!backend.catalogSaving());
     }
 
+    void masksTabCombinesParts() {
+        // Issue #22, slice 4: a brush limited to a color range. Intersect offers every kind; the
+        // parts list chooses a part, whose controls show, and painting, [ and ], and picking go to
+        // it; a part's Invert and Remove; each change one undo step.
+        QTemporaryDir dir;
+        Theme theme(dir.path());
+        Backend backend;
+        CatalogTestPicker picker;
+        backend.setPicker(&picker);
+        QQmlApplicationEngine engine;
+        engine.addImageProvider("photos", new PhotoProvider(backend));
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window && QTest::qWaitForWindowExposed(window));
+        window->resize(1160, 1400);
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+
+        // Red on the left half, blue on the right, a gray band below.
+        QImage photo(300, 200, QImage::Format_RGB32);
+        for (int y = 0; y < 200; ++y)
+            for (int x = 0; x < 300; ++x)
+                photo.setPixel(x, y, y >= 150 ? qRgb(120, 120, 120) : x < 150 ? qRgb(210, 40, 40) : qRgb(40, 60, 210));
+        const auto path = dir.filePath("photo.png");
+        QVERIFY(photo.save(path));
+        backend.openCatalog(dir.filePath("catalog.sqlite3"), {QUrl::fromLocalFile(path)});
+        QTRY_VERIFY(backend.sourceReady() && !backend.catalogSaving());
+
+        auto *tabs = item(window->contentItem(), "adjustmentTabs");
+        auto *panel = item(window->contentItem(), "maskPanel");
+        auto *handles = item(window->contentItem(), "maskHandles");
+        QVERIFY(tabs && panel && handles);
+        tabs->setProperty("currentIndex", 3);
+        QTRY_VERIFY(panel->isVisible());
+        const auto at = [&](double x, double y) {
+            return handles->mapToScene(QPointF(x * handles->width(), y * handles->height())).toPoint();
+        };
+        const auto click = [&](const QString &name) {
+            QQuickItem *button = nullptr;
+            const auto center = [&] { return button->mapToScene(QPointF(button->width() / 2, button->height() / 2)).toPoint(); };
+            [&] {
+                QTRY_VERIFY((button = item(window->contentItem(), name)) && button->isVisible() && button->isEnabled() &&
+                            QRect(QPoint(0, 0), window->size()).contains(center()));
+            }();
+            if (button)
+                QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, center());
+            return button != nullptr;
+        };
+        const auto parts = [&] { return backend.masks()[0].toMap().value("parts").toList(); };
+        const auto partOf = [&](int p) { return parts()[p].toMap(); };
+
+        // No mask: nothing to combine.
+        QVERIFY(!item(window->contentItem(), "combineAdd")->isVisible());
+        QVERIFY(click("addBrushMask"));
+        QTRY_VERIFY(panel->property("brushChosen").toBool());
+        auto *local = item(window->contentItem(), "maskLocal0");
+        local->setProperty("value", 60);
+        QVERIFY(QMetaObject::invokeMethod(local, "moved"));
+        backend.finishAdjustment();
+        const QImage before = backend.preview();
+        // One part: no parts list.
+        QVERIFY(!item(window->contentItem(), "maskPart0"));
+        // A stroke across red and blue.
+        QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, at(0.1, 0.4));
+        for (int i = 1; i <= 16; ++i)
+            QTest::mouseMove(window, at(0.1 + 0.05 * i, 0.4));
+        QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, at(0.9, 0.4));
+        QTRY_COMPARE(partOf(0).value("strokes").toInt(), 1);
+        QTRY_VERIFY(backend.preview() != before);
+        const QImage painted = backend.preview();
+        const QPoint red(painted.width() / 4, painted.height() * 2 / 5), blue(painted.width() * 3 / 4, painted.height() * 2 / 5);
+        QVERIFY(qGreen(painted.pixel(blue)) > qGreen(before.pixel(blue)) + 10);
+
+        // Intersect with a color range, from the menu of every kind.
+        const int steps = backend.historySteps().size();
+        QVERIFY(click("combineIntersect"));
+        for (int k = 0; k < 5; ++k)
+            QTRY_VERIFY(item(window->contentItem(), "combineKind" + QString::number(k)));
+        QCOMPARE(item(window->contentItem(), "combineKind3")->property("text").toString(), QString("Luminance range"));
+        auto *menu = window->findChild<QObject *>("combineKinds");
+        QVERIFY(menu);
+        QTRY_VERIFY(menu->property("opened").toBool());
+        QVERIFY(click("combineKind4"));
+        QTRY_COMPARE(parts().size(), 2);
+        QTRY_VERIFY(!menu->property("visible").toBool());
+        QCOMPARE(backend.historySteps().size(), steps + 1);
+        QCOMPARE(partOf(1).value("mode").toString(), QString("intersect"));
+        QCOMPARE(partOf(1).value("kind").toString(), QString("color"));
+        QTRY_COMPARE(panel->property("chosenPart").toInt(), 1);
+        QTRY_VERIFY(panel->property("colorChosen").toBool());
+        QVERIFY(!panel->property("brushChosen").toBool());
+        QTRY_VERIFY(item(window->contentItem(), "sampleArea")->isVisible());
+        QVERIFY(!item(window->contentItem(), "brushArea")->isVisible());
+        QTRY_VERIFY(item(window->contentItem(), "maskPart1"));
+        QCOMPARE(item(window->contentItem(), "maskPart0")->property("text").toString(), QString("Add Brush"));
+        QCOMPARE(item(window->contentItem(), "maskPart1")->property("text").toString(), QString("Intersect Color range"));
+        QVERIFY(item(window->contentItem(), "maskPart1")->property("checked").toBool());
+        // Nothing picked: nothing in the intersection.
+        QTRY_COMPARE(backend.preview(), before);
+        // A click picks into the color part: the painted red brightens, the painted blue doesn't.
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, at(0.25, 0.4));
+        QTRY_COMPARE(partOf(1).value("samples").toList().size(), 1);
+        QCOMPARE(partOf(0).value("strokes").toInt(), 1);
+        QTRY_VERIFY(qGreen(backend.preview().pixel(red)) > qGreen(before.pixel(red)) + 10);
+        QCOMPARE(backend.preview().pixel(blue), before.pixel(blue));
+        QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier);
+        QTRY_COMPARE(partOf(1).value("samples").toList().size(), 0);
+        QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier | Qt::ShiftModifier);
+        QTRY_COMPARE(partOf(1).value("samples").toList().size(), 1);
+        const QImage limited = backend.preview();
+
+        // The brush part chosen: its controls, painting, and [ and ] go to it.
+        QVERIFY(click("maskPart0"));
+        QTRY_VERIFY(panel->property("brushChosen").toBool());
+        QTRY_VERIFY(item(window->contentItem(), "brushArea")->isVisible());
+        QVERIFY(!item(window->contentItem(), "sampleArea")->isVisible());
+        QVERIFY(item(window->contentItem(), "brushFlow")->isVisible());
+        const int size = panel->property("brushSize").toInt();
+        QTest::keyClick(window, Qt::Key_BracketRight);
+        QTRY_VERIFY(panel->property("brushSize").toInt() > size);
+        QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, at(0.1, 0.1));
+        for (int i = 1; i <= 8; ++i)
+            QTest::mouseMove(window, at(0.1 + 0.05 * i, 0.1));
+        QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, at(0.5, 0.1));
+        QTRY_COMPARE(partOf(0).value("strokes").toInt(), 2);
+        QCOMPARE(partOf(1).value("samples").toList().size(), 1);
+        QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier);
+        QTRY_COMPARE(partOf(0).value("strokes").toInt(), 1);
+        QTRY_COMPARE(backend.preview(), limited);
+
+        // The color part inverted: the painted blue, not the red; one step.
+        QVERIFY(click("partInvert1"));
+        QTRY_VERIFY(partOf(1).value("invert").toBool());
+        QTRY_VERIFY(qGreen(backend.preview().pixel(blue)) > qGreen(before.pixel(blue)) + 10);
+        QCOMPARE(backend.preview().pixel(red), before.pixel(red));
+        QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier);
+        QTRY_VERIFY(!partOf(1).value("invert").toBool());
+        // The list's rows are made again as the masks change: looked up afresh.
+        QTRY_VERIFY(item(window->contentItem(), "partInvert1") &&
+                    !item(window->contentItem(), "partInvert1")->property("checked").toBool());
+        QTRY_COMPARE(backend.preview(), limited);
+
+        // The overlay is the combined weight.
+        const QImage overlay = backend.maskOverlay(0);
+        QVERIFY(qAlpha(overlay.pixel(red)) > 120);
+        QCOMPARE(qAlpha(overlay.pixel(blue)), 0);
+
+        // Remove the color part: the brush alone again, the list gone.
+        QVERIFY(click("removePart1"));
+        QTRY_COMPARE(parts().size(), 1);
+        QTRY_VERIFY(!item(window->contentItem(), "maskPart0") || !item(window->contentItem(), "maskPart0")->isVisible());
+        QTRY_COMPARE(panel->property("chosenPart").toInt(), 0);
+        QTRY_COMPARE(backend.preview(), painted);
+        QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier);
+        QTRY_COMPARE(parts().size(), 2);
+        QTRY_COMPARE(backend.preview(), limited);
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join("\n")));
+        QTRY_VERIFY(!backend.catalogSaving());
+    }
+
     void masksTabKeepsNewerMasks() {
         // Masks from a newer Photo Lab (review of #211): the tab says they're kept, and nothing on it
         // can add to or change them.

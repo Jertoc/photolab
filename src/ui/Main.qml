@@ -395,6 +395,7 @@ ApplicationWindow {
                     picking: win.picking
                     showClipping: win.showClipping
                     maskIndex: adjustmentPanel.showingMasks ? adjustmentPanel.chosenMask : -1
+                    maskPart: adjustmentPanel.chosenMaskPart
                     painting: adjustmentPanel.showingMasks && adjustmentPanel.brushChosen
                     brushRadius: adjustmentPanel.brushRadius
                     brushFeather: adjustmentPanel.brushFeather

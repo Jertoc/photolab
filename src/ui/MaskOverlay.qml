@@ -2,13 +2,15 @@ import QtQuick
 
 // The chosen mask's outlines and handles over the photo as shown (issue #22), laid over the photo as
 // painted. The backend maps them through the photo's turns, geometry, and crop, and a dragged
-// handle back, so they stay on the part of the photo the mask was put on.
+// handle back, so they stay on the part of the photo the mask was put on. Of a combined mask (slice
+// 4), the chosen part's: its handles move, strokes paint, and clicks pick colors for it.
 Item {
     id: overlay
     property int maskIndex: -1
+    property int maskPart: 0
     readonly property var shape: {
         void backend.revision
-        return maskIndex >= 0 ? backend.maskShape(maskIndex) : ({})
+        return maskIndex >= 0 ? backend.maskShape(maskIndex, maskPart) : ({})
     }
     readonly property var handles: shape.handles || []
     signal adjusting()
@@ -87,7 +89,7 @@ Item {
             overlay.adjusting()
             const p = at(mouse)
             backend.beginBrushStroke(overlay.maskIndex, p.x, p.y, overlay.brushRadius, overlay.brushFeather,
-                                     overlay.brushFlow, overlay.brushErase)
+                                     overlay.brushFlow, overlay.brushErase, overlay.maskPart)
         }
         onReleased: backend.finishAdjustment()
         onCanceled: backend.finishAdjustment()
@@ -107,7 +109,7 @@ Item {
                 return
             overlay.adjusting()
             backend.sampleMaskColor(overlay.maskIndex, mouse.x / width, mouse.y / height,
-                                    (mouse.modifiers & Qt.ShiftModifier) !== 0)
+                                    (mouse.modifiers & Qt.ShiftModifier) !== 0, overlay.maskPart)
         }
     }
 
@@ -156,7 +158,7 @@ Item {
                         return
                     const at = mapToItem(overlay, mouse.x, mouse.y)
                     backend.moveMaskHandle(overlay.maskIndex, handle.index, (at.x + offset.x) / overlay.width,
-                                           (at.y + offset.y) / overlay.height)
+                                           (at.y + offset.y) / overlay.height, overlay.maskPart)
                 }
                 onReleased: backend.finishAdjustment()
                 onCanceled: backend.finishAdjustment()

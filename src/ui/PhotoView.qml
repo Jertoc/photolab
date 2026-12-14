@@ -23,6 +23,8 @@ Rectangle {
     property bool showClipping: false
     // The chosen mask's handles (issue #22), while the Masks tab shows one, or -1; and its overlay.
     property int maskIndex: -1
+    // The mask's part whose handles show (slice 4); the overlay is the whole mask's.
+    property int maskPart: 0
     property bool showMaskOverlay: false
     // A brush mask is chosen (issue #22, slice 2): dragging on the photo paints with these.
     property bool painting: false
@@ -432,6 +434,7 @@ Rectangle {
                     z: 1
                     visible: photoArea.showsMask
                     maskIndex: visible ? view.maskIndex : -1
+                    maskPart: view.maskPart
                     painting: view.painting
                     brushRadius: view.brushRadius
                     brushFeather: view.brushFeather
