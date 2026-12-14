@@ -70,6 +70,7 @@
 #include "platform/theme.h"
 #include "ui/photoprovider.h"
 
+#include "imaging/lensprofile.h"
 #include "metadata_fixtures.h"
 #include "test_helpers.h"
 
@@ -587,6 +588,19 @@ private slots:
         open("long.png");
         QCOMPARE(backend.lensProfile().value("text").toString(),
                  QString("Profile: Canon EF 24-105mm f/4L IS USM, at 105 mm, f/5.6"));
+        // The long photo's own numbers, not the wide one's.
+        SourceMetadataRecord longExif;
+        longExif.readOk = true;
+        longExif.make = "Canon";
+        longExif.model = "Canon EOS 5D Mark II";
+        longExif.lens = "EF24-105mm f/4L IS USM";
+        longExif.focalLengthMm = 105;
+        longExif.fNumber = 5.6;
+        const auto wide = lensprofile::match("Canon", "Canon EOS 5D Mark II", "EF24-105mm f/4L IS USM", 24.0, 4.0).choice;
+        const auto own = EditSession::lensProfileFor(longExif, wide);
+        QVERIFY(own);
+        QVERIFY(*own == lensprofile::match("Canon", "Canon EOS 5D Mark II", "EF24-105mm f/4L IS USM", 105.0, 5.6).choice);
+        QVERIFY(!(own->calibration == wide.calibration));
         open("other.png");
         QCOMPARE(backend.lensProfile().value("state").toString(), QString("match"));
         QCOMPARE(backend.lensProfile().value("name").toString(), QString("Canon EF 50mm f/1.8 MkII"));
@@ -609,6 +623,36 @@ private slots:
         QCOMPARE(backend.lastPasteLensProfileSkipped(), 0);
         open("long.png");
         QCOMPARE(backend.lensProfile().value("state").toString(), QString("match"));
+    }
+
+    // Issue #18: a camera Lensfun doesn't know, read with its 35 mm equivalent focal length, matches
+    // exactly, the calibration for its crop factor; without the tag it stays a loose guess.
+    void matchesAnUnknownCameraByIts35mmFocalLength() {
+        QTemporaryDir dir;
+        QImage photo(60, 40, QImage::Format_RGB32);
+        photo.fill(qRgb(120, 130, 140));
+        const QList<MetadataValue> exif{{"Exif.Image.Make", "Nobody"}, {"Exif.Image.Model", "Unknown Camera 1"},
+                                        {"Exif.Photo.LensModel", "EF24-105mm f/4L IS USM"}, {"Exif.Photo.FocalLength", "24/1"},
+                                        {"Exif.Photo.FNumber", "4/1"}};
+        QVERIFY(photo.save(dir.filePath("tagged.png")) && photo.save(dir.filePath("untagged.png")));
+        QCOMPARE(stampPhoto(dir.filePath("tagged.png"), exif + QList<MetadataValue>{{"Exif.Photo.FocalLengthIn35mmFilm", "38"}}),
+                 QString());
+        QCOMPARE(stampPhoto(dir.filePath("untagged.png"), exif), QString());
+        Backend backend;
+        CatalogTestPicker picker;
+        backend.setPicker(&picker);
+        backend.openCatalog(dir.filePath("catalog.sqlite3"),
+                            {QUrl::fromLocalFile(dir.filePath("tagged.png")), QUrl::fromLocalFile(dir.filePath("untagged.png"))});
+        QTRY_VERIFY(!backend.busy() && backend.shownPhotoCount() == 2);
+        QHash<QString, QVariantMap> seen;
+        for (int row = 0; row < 2; ++row) {
+            backend.select(row);
+            QTRY_VERIFY(backend.sourceReady() && !backend.busy() && !backend.lensProfile().isEmpty());
+            seen.insert(backend.name(), backend.lensProfile());
+        }
+        QCOMPARE(seen.value("tagged.png").value("text").toString(), QString("Profile for this lens: Canon EF 24-105mm f/4L IS USM"));
+        QCOMPARE(seen.value("untagged.png").value("text").toString(),
+                 QString("Closest profile (loose match): Canon EF 24-105mm f/4L IS USM"));
     }
 
     void exportsEffectsWithUndoAndRedo() {

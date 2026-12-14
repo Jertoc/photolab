@@ -852,7 +852,9 @@ std::optional<Adjustments::LensProfileChoice> EditSession::lensProfileFor(const 
                                                                          const Adjustments::LensProfileChoice &profile) {
     if (!exif)
         return std::nullopt;
-    const auto own = lensprofile::match(exif->make, exif->model, exif->lens, exif->focalLengthMm, exif->fNumber).choice;
+    const auto own = lensprofile::match(exif->make, exif->model, exif->lens, exif->focalLengthMm, exif->fNumber,
+                                        exif->focalLength35mm ? std::optional<double>(*exif->focalLength35mm) : std::nullopt)
+                         .choice;
     if (own.isEmpty() || own.maker != profile.maker || own.model != profile.model || own.cropFactor != profile.cropFactor)
         return std::nullopt;
     return own;
@@ -1232,9 +1234,7 @@ void EditSession::exportPhoto(const QUrl &url, const ExportOptions &chosen) {
         watcher->deleteLater();
         if (result == ExportResult::Written)
             m_library.photo(index).exported = edits;
-        // Written without a lens profile the database no longer has (issue #18): a warning.
-        const bool lensProfileMissing = !edits.lensProfile.isEmpty() && !lensprofile::available(edits.lensProfile);
-        emit statusChanged(result == ExportResult::Written          ? (lensProfileMissing ? 27 : 4)
+        emit statusChanged(result == ExportResult::Written          ? 4
                            : result == ExportResult::MetadataFailed ? 14
                            : result == ExportResult::TooLarge       ? 17
                            : result == ExportResult::NotBayerRaw    ? 19

@@ -128,6 +128,7 @@ SourceMetadataRecord sampleSource() {
     source.fNumber = 1.4;
     source.exposureSeconds = 0.004;
     source.iso = 400;
+    source.focalLength35mm = 56;
     source.gpsLatitude = -33.88;
     source.gpsLongitude = -151.21;
     return source;
@@ -532,7 +533,8 @@ private slots:
         full.edits.flipVertical = true;
         full.edits.cameraProfile = {QString(64, 'a') + ".dcp", "Neutral"};
         full.edits.look = {QString(64, 'c') + ".cube", "Teal", 40};
-        full.edits.lensProfile = {"Canon", "Canon EF 24-105mm f/4L IS USM", 1, 1, 24, 4};
+        full.edits.lensProfile = {"Canon", "Canon EF 24-105mm f/4L IS USM", 1, 1, 24, 4,
+                                  {"rectilinear", 1.5, "ptlens", {0.01, -0.03, 0.02}, "linear", {1.0002, 0.9998}, "pa", {-0.5, 0.2, -0.1}}};
         full.pngExifOrientation = true;
         QVERIFY(loadCatalog(catalog).error.isEmpty());
         QVERIFY(saveCatalog(catalog, {full}, "full").isEmpty());
@@ -552,16 +554,21 @@ private slots:
         QCOMPARE(grouped, fields);
     }
 
-    // Issue #18, slice 3: a lens profile is stored as an object only when applied, read back exactly
-    // (fractional values included), and a malformed one is an invalid record. A recipe without one,
-    // as every recipe before this slice, reads as none.
+    // Issue #18, slice 3: a lens profile is stored as an object only when applied, with its numbers
+    // (maintainer decision, December 14, 2026), read back exactly (every digit of a double), and a
+    // malformed one is an invalid record. A recipe without one, as every recipe before this slice,
+    // reads as none, and so does one from before its numbers were stored.
     void storesTheLensProfile() {
         QTemporaryDir dir;
         const auto catalog = dir.filePath("catalog.sqlite3");
         CatalogPhoto plain{"plain", dir.filePath("plain.png"), QSize(40, 24), {}, dir.path()};
         CatalogPhoto profiled{"profiled", dir.filePath("profiled.png"), QSize(40, 24), {}, dir.path()};
-        profiled.edits.lensProfile = {"Canon", "Canon EF-S 18-55mm f/3.5-5.6 IS STM", 1.611, 1.613, 18.3, 3.5};
+        profiled.edits.lensProfile = {"Canon", "Canon EF-S 18-55mm f/3.5-5.6 IS STM", 1.611, 1.613, 18.3, 3.5,
+                                      {"rectilinear", 1.5, "poly5", {-0.0712345678901234, 0.00123456789012345},
+                                       "poly3", {1.00012345678901, 0.999876543210987, 0, 1.2e-7, -3.4e-5, 5.6e-6},
+                                       "pa", {-0.912345678901234, 0.6543210987654, -0.123456789012345}}};
         profiled.edits.values[Adjustments::LensDistortion] = 12;
+        QVERIFY(profiled.edits.lensProfile.valid());
         QVERIFY(loadCatalog(catalog).error.isEmpty());
         QVERIFY(saveCatalog(catalog, {plain, profiled}, "plain").isEmpty());
         QVERIFY(!sqlValue(catalog, "SELECT recipe FROM photos WHERE id = 'plain'").toString().contains("lensProfile"));
@@ -576,33 +583,59 @@ private slots:
                     QVERIFY(photo.edits == profiled.edits);
                     QCOMPARE(photo.edits.lensProfile.focalLength, 18.3);
                     QCOMPARE(photo.edits.lensProfile.cameraCropFactor, 1.613);
+                    QCOMPARE(photo.edits.lensProfile.calibration.distortion, profiled.edits.lensProfile.calibration.distortion);
                 } else {
                     QVERIFY(photo.edits.lensProfile.isEmpty());
                 }
             }
         }
-        const QString good = R"("maker":"Canon","model":"M","cropFactor":1,"cameraCropFactor":1,"focalLength":24)";
-        for (const QString &bad : {QString("\"x\""), QString("{%1}").arg(good),
-                                   QString("{%1,\"aperture\":4,\"x\":1}").arg(good),
-                                   QString("{%1,\"aperture\":\"4\"}").arg(good),
-                                   QString("{%1,\"aperture\":-1}").arg(good),
-                                   QString(R"({"maker":"Canon","model":"","cropFactor":1,"cameraCropFactor":1,"focalLength":24,"aperture":4})"),
-                                   QString(R"({"maker":"Canon","model":"M","cropFactor":0,"cameraCropFactor":1,"focalLength":24,"aperture":4})"),
-                                   QString(R"({"maker":"Canon","model":"M","cropFactor":1,"cameraCropFactor":1,"focalLength":0,"aperture":4})"),
-                                   QString(R"({"maker":3,"model":"M","cropFactor":1,"cameraCropFactor":1,"focalLength":24,"aperture":4})")}) {
+        const QString named = R"("maker":"Canon","model":"M","cropFactor":1,"cameraCropFactor":1,"focalLength":24)";
+        const QString good = named + R"(,"aperture":4,"lensType":"rectilinear","aspectRatio":1.5)";
+        const QString poly3 = R"("distortion":{"model":"poly3","terms":[0.01]})";
+        for (const QString &bad : {QString("\"x\""), QString("{%1}").arg(named), QString("{%1}").arg(good),
+                                   QString("{%1,%2,\"x\":1}").arg(good, poly3),
+                                   QString("{%1,\"aperture\":\"4\"}").arg(named),
+                                   QString("{%1,\"aperture\":-1,\"lensType\":\"rectilinear\",\"aspectRatio\":1.5,%2}").arg(named, poly3),
+                                   QString(R"({"maker":"Canon","model":"","cropFactor":1,"cameraCropFactor":1,"focalLength":24,"aperture":4,"lensType":"rectilinear","aspectRatio":1.5,%1})").arg(poly3),
+                                   QString(R"({"maker":3,"model":"M","cropFactor":1,"cameraCropFactor":1,"focalLength":24,"aperture":4,"lensType":"rectilinear","aspectRatio":1.5,%1})").arg(poly3),
+                                   // Malformed numbers: an unknown model or lens type, the wrong
+                                   // number of terms, a term that isn't a number or is too large, an
+                                   // empty model, an extra key, a bad aspect ratio, vignetting
+                                   // without an f-number.
+                                   QString(R"({%1,"distortion":{"model":"poly9","terms":[0.01]}})").arg(good),
+                                   QString(R"({%1,"distortion":{"model":"poly3","terms":[0.01,0.02]}})").arg(good),
+                                   QString(R"({%1,"distortion":{"model":"poly3","terms":["0.01"]}})").arg(good),
+                                   QString(R"({%1,"distortion":{"model":"poly3","terms":[1e9]}})").arg(good),
+                                   QString(R"({%1,"distortion":{"model":"","terms":[]}})").arg(good),
+                                   QString(R"({%1,"distortion":{"model":"poly3","terms":[0.01],"x":1}})").arg(good),
+                                   QString(R"({%1,"distortion":{"model":"poly3"}})").arg(good),
+                                   QString(R"({%1,"tca":{"model":"linear","terms":[1]}})").arg(good),
+                                   QString(R"({%1,"aperture":4,"lensType":"pinhole","aspectRatio":1.5,%2})").arg(named, poly3),
+                                   QString(R"({%1,"aperture":4,"lensType":"rectilinear","aspectRatio":0,%2})").arg(named, poly3),
+                                   QString(R"({%1,"aperture":4,"lensType":"rectilinear",%2})").arg(named, poly3),
+                                   QString(R"({%1,"aperture":0,"lensType":"rectilinear","aspectRatio":1.5,"vignetting":{"model":"pa","terms":[-0.5,0.2,-0.1]}})").arg(named)}) {
             QVERIFY(runSql(catalog, {QString("UPDATE photos SET recipe = '{\"rotation\":0,\"lensProfile\":%1}' "
                                              "WHERE id = 'profiled'").arg(bad)}).isEmpty());
             QVERIFY2(loadCatalog(catalog).error == QString("The catalog contains an invalid photo record."),
                      qPrintable(bad));
         }
-        // No aperture recorded is 0, and valid.
-        QVERIFY(runSql(catalog, {QString("UPDATE photos SET recipe = '{\"lensProfile\":{%1,\"aperture\":0}}' "
-                                         "WHERE id = 'profiled'").arg(good)}).isEmpty());
-        const auto loaded = loadCatalog(catalog);
-        QVERIFY(loaded.error.isEmpty());
-        for (const auto &photo : loaded.photos)
-            if (photo.id == "profiled")
-                QCOMPARE(photo.edits.lensProfile.model, QString("M"));
+        const auto profileOf = [&] {
+            const auto loaded = loadCatalog(catalog);
+            [&] { QVERIFY2(loaded.error.isEmpty(), qPrintable(loaded.error)); }();
+            for (const auto &photo : loaded.photos)
+                if (photo.id == "profiled")
+                    return photo.edits.lensProfile;
+            return Adjustments::LensProfileChoice{};
+        };
+        // No aperture recorded is 0, and valid without vignetting.
+        QVERIFY(runSql(catalog, {QString("UPDATE photos SET recipe = '{\"lensProfile\":{%1,\"aperture\":0,"
+                                         "\"lensType\":\"rectilinear\",\"aspectRatio\":1.5,%2}}' "
+                                         "WHERE id = 'profiled'").arg(named, poly3)}).isEmpty());
+        QCOMPARE(profileOf().model, QString("M"));
+        // Written before the numbers were stored: read as no profile, and the rest of the edit kept.
+        QVERIFY(runSql(catalog, {QString("UPDATE photos SET recipe = '{\"rotation\":1,\"lensProfile\":{%1,\"aperture\":4}}' "
+                                         "WHERE id = 'profiled'").arg(named)}).isEmpty());
+        QVERIFY(profileOf().isEmpty());
     }
 
     // Issue #144: a camera profile is stored by its id and name only when one is chosen, read back
@@ -1552,6 +1585,7 @@ private slots:
         QTest::newRow("version-6") << 6;
         QTest::newRow("version-7") << 7;
         QTest::newRow("version-8") << 8;
+        QTest::newRow("version-9") << 9;
     }
 
     void migratesAnOlderCatalogAndRollsBackFailedWrites() {
@@ -1640,6 +1674,32 @@ private slots:
                 QVERIFY(query.exec(R"(INSERT INTO snapshots VALUES ('s', 'id', 'Before', '{"rotation":1}', )"
                                    R"('2026-12-12T10:00:00Z', 0))"));
             }
+            if (version >= 9) {
+                // v9's photos table, as its migration rebuilds it, and a cached source row, which
+                // v10 keeps without a 35 mm equivalent focal length.
+                QVERIFY(query.exec("PRAGMA foreign_keys = OFF"));
+                QVERIFY(query.exec("CREATE TABLE photos_v9 (id TEXT NOT NULL PRIMARY KEY, path TEXT NOT NULL, "
+                                   "width INTEGER NOT NULL, height INTEGER NOT NULL, recipe TEXT NOT NULL, "
+                                   "import_order INTEGER NOT NULL DEFAULT 0, folder TEXT NOT NULL DEFAULT '', "
+                                   "rating INTEGER NOT NULL DEFAULT 0 CHECK(rating BETWEEN 0 AND 5), "
+                                   "flag INTEGER NOT NULL DEFAULT 0 CHECK(flag BETWEEN -1 AND 1), "
+                                   "color_label INTEGER NOT NULL DEFAULT 0 CHECK(color_label BETWEEN 0 AND 5), "
+                                   "history_step INTEGER NOT NULL DEFAULT 0 CHECK(history_step >= 0), "
+                                   "copy_of TEXT NULL REFERENCES photos(id) ON DELETE CASCADE, "
+                                   "version_name TEXT NOT NULL DEFAULT '', "
+                                   "CHECK(copy_of IS NULL OR copy_of <> id), CHECK((copy_of IS NULL) = (version_name = '')))"));
+                QVERIFY(query.exec("INSERT INTO photos_v9 (id, path, width, height, recipe, import_order, folder, rating, "
+                                   "flag, color_label, history_step) SELECT id, path, width, height, recipe, import_order, "
+                                   "folder, rating, flag, color_label, history_step FROM photos"));
+                QVERIFY(query.exec("DROP TABLE photos"));
+                QVERIFY(query.exec("ALTER TABLE photos_v9 RENAME TO photos"));
+                QVERIFY(query.exec("CREATE UNIQUE INDEX photos_import_order ON photos(import_order)"));
+                QVERIFY(query.exec("CREATE INDEX photos_folder ON photos(folder)"));
+                QVERIFY(query.exec("CREATE UNIQUE INDEX photos_original_path ON photos(path) WHERE copy_of IS NULL"));
+                QVERIFY(query.exec("CREATE INDEX photos_copy_of ON photos(copy_of)"));
+                QVERIFY(query.exec("INSERT INTO source_metadata (photo_id, read_ok, make, model, lens, focal_mm, f_number) "
+                                   "VALUES ('id', 1, 'Canon', 'Canon EOS 80D', 'EF-S18-55mm f/3.5-5.6 IS STM', 18, 3.5)"));
+            }
         }
         QSqlDatabase::removeDatabase(connection);
 
@@ -1674,7 +1734,7 @@ private slots:
         // The v7 and v8 tables exist and start empty: no metadata, history, or snapshots are invented
         // for existing photos, whose edits alone are their history. A v8 catalog keeps its history
         // and snapshots through v9's rebuild of the photos table.
-        QCOMPARE(sqlValue(path, "PRAGMA user_version").toInt(), 9);
+        QCOMPARE(sqlValue(path, "PRAGMA user_version").toInt(), 10);
         for (const QString table : {"photo_history", "snapshots"}) {
             const auto count = sqlValue(path, "SELECT count(*) FROM " + table);
             QVERIFY2(count.isValid() && count.toInt() == (version >= 8 ? (table == "snapshots" ? 1 : 2) : 0), qPrintable(table));
@@ -1696,9 +1756,20 @@ private slots:
         QVERIFY(sqlValue(path, "SELECT count(*) FROM sqlite_schema WHERE name = 'photos_v9'").toInt() == 0);
         for (const QString table : {"photo_metadata", "keywords", "photo_keywords", "source_metadata"}) {
             const auto count = sqlValue(path, "SELECT count(*) FROM " + table);
-            QVERIFY2(count.isValid() && count.toInt() == 0, qPrintable(table));
+            QVERIFY2(count.isValid() && count.toInt() == (table == "source_metadata" && version >= 9 ? 1 : 0),
+                     qPrintable(table));
         }
-        QVERIFY(!migrated.photos[0].metadata && !migrated.photos[0].source);
+        QVERIFY(!migrated.photos[0].metadata);
+        // v10: the cached source row keeps its values, its 35 mm equivalent focal length unknown.
+        QCOMPARE(sqlValue(path, "SELECT count(*) FROM pragma_table_info('source_metadata') WHERE name = 'focal_35mm'").toInt(), 1);
+        if (version >= 9) {
+            QVERIFY(migrated.photos[0].source);
+            QCOMPARE(migrated.photos[0].source->model, QString("Canon EOS 80D"));
+            QCOMPARE(migrated.photos[0].source->focalLengthMm, std::optional<double>(18));
+            QVERIFY(!migrated.photos[0].source->focalLength35mm);
+        } else {
+            QVERIFY(!migrated.photos[0].source);
+        }
         auto update = migrated.photos[0];
         update.culling = {5, -1, 3};
         update.edits.values[Adjustments::Exposure] = 60;
@@ -1721,7 +1792,7 @@ private slots:
         QCOMPARE(reopened.photos[0].culling.rating, 5);
         QCOMPARE(reopened.photos[0].culling.flag, -1);
         QCOMPARE(reopened.photos[0].culling.label, 3);
-        QVERIFY(!reopened.photos[0].metadata && !reopened.photos[0].source);
+        QVERIFY(!reopened.photos[0].metadata && bool(reopened.photos[0].source) == (version >= 9));
 
         // The migrated catalog takes metadata, and keeps everything else beside it.
         update.metadata = sampleMetadata();
@@ -2169,6 +2240,8 @@ private slots:
         QTest::newRow("negative exposure") << source("exposure_s", "-0.5") << true;
         QTest::newRow("f-number as text") << source("f_number", "'f/2.8'") << true;
         QTest::newRow("zero iso") << source("iso", "0") << true;
+        QTest::newRow("zero 35 mm focal length") << source("focal_35mm", "0") << true;
+        QTest::newRow("35 mm focal length as real") << source("focal_35mm", "50.5") << true;
         QTest::newRow("latitude past the pole") << source("gps_lat, gps_lon", "91, 0") << true;
         QTest::newRow("longitude alone") << source("gps_lon", "10") << true;
         QTest::newRow("read flag out of range") << QStringList{"INSERT INTO source_metadata(photo_id, read_ok) VALUES ('p1', 2)"} << true;
@@ -2314,12 +2387,14 @@ private slots:
         highest.fNumber = MetadataLimits::maxFNumber;
         highest.exposureSeconds = MetadataLimits::maxExposureSeconds;
         highest.iso = MetadataLimits::maxIso;
+        highest.focalLength35mm = int(MetadataLimits::maxFocalLengthMm);
         highest.gpsLatitude = MetadataLimits::maxLatitude;
         highest.gpsLongitude = MetadataLimits::maxLongitude;
         auto lowest = highest;
         lowest.utcOffsetMinutes = -MetadataLimits::maxUtcOffsetMinutes;
         lowest.focalLengthMm = lowest.fNumber = lowest.exposureSeconds = std::numeric_limits<double>::min();
         lowest.iso = 1;
+        lowest.focalLength35mm = 1;
         lowest.gpsLatitude = -MetadataLimits::maxLatitude;
         lowest.gpsLongitude = -MetadataLimits::maxLongitude;
         for (const auto &source : {highest, lowest}) {
@@ -2334,6 +2409,7 @@ private slots:
             [](SourceMetadataRecord &s) { s.fNumber = std::nextafter(MetadataLimits::maxFNumber, 1e300); },
             [](SourceMetadataRecord &s) { s.exposureSeconds = std::nextafter(MetadataLimits::maxExposureSeconds, 1e300); },
             [](SourceMetadataRecord &s) { s.iso = MetadataLimits::maxIso + 1; },
+            [](SourceMetadataRecord &s) { s.focalLength35mm = int(MetadataLimits::maxFocalLengthMm) + 1; },
             [](SourceMetadataRecord &s) { s.gpsLatitude = std::nextafter(MetadataLimits::maxLatitude, 1e300); },
             [](SourceMetadataRecord &s) { s.fNumber = 0.0; }};
         for (const auto &change : beyond) {
@@ -2382,7 +2458,8 @@ private slots:
             const auto read = readSourceMetadata(photo.path);
             photo.source = SourceMetadataRecord{read.readOk, read.capturedAt, read.utcOffsetMinutes, read.make,
                                                 read.model, read.lens, read.focalLengthMm, read.fNumber,
-                                                read.exposureSeconds, read.iso, read.gpsLatitude, read.gpsLongitude};
+                                                read.exposureSeconds, read.iso, read.gpsLatitude, read.gpsLongitude,
+                                                read.focalLength35mm};
         }
         // The out-of-range file reads as missing values, not as values the catalog would refuse.
         const auto &odd = *photos[1].source;
@@ -2414,17 +2491,17 @@ private slots:
             photo.metadata = sampleMetadata();
             QVERIFY(saveCatalog(path, {photo}, "p1").isEmpty());
         }
-        QCOMPARE(catalogSchemaVersion(), 9);
-        QVERIFY(runSql(path, {"PRAGMA user_version = 10"}).isEmpty());
+        QCOMPARE(catalogSchemaVersion(), 10);
+        QVERIFY(runSql(path, {"PRAGMA user_version = 11"}).isEmpty());
 
         const auto loaded = loadCatalog(path);
-        QCOMPARE(loaded.error, QString("Unsupported catalog version 10."));
+        QCOMPARE(loaded.error, QString("Unsupported catalog version 11."));
         QVERIFY(!backupCatalog(path, dir.filePath("backup.sqlite3")).isEmpty());
         const QString target = dir.filePath("target.sqlite3");
         QVERIFY(loadCatalog(target).error.isEmpty());
-        QCOMPARE(restoreCatalog(target, path, true).error, QString("Unsupported catalog version 10."));
+        QCOMPARE(restoreCatalog(target, path, true).error, QString("Unsupported catalog version 11."));
         // The newer catalog is left exactly as it was.
-        QCOMPARE(sqlValue(path, "PRAGMA user_version").toInt(), 10);
+        QCOMPARE(sqlValue(path, "PRAGMA user_version").toInt(), 11);
         QCOMPARE(sqlValue(path, "SELECT count(*) FROM photo_keywords").toInt(), 4);
     }
 };

@@ -1725,8 +1725,8 @@ private slots:
     }
 
     // The Lens section's other states: a match without a focal length, a photo without EXIF, and a
-    // profile the database no longer has (here renamed in the catalog), which keeps Remove and warns
-    // when the photo is exported, alone or in a batch, without refusing.
+    // profile the database no longer lists (here renamed in the catalog), which renders from its
+    // stored numbers as before, with a note.
     void windowShowsTheLensProfileStates() {
         QTemporaryDir dir;
         QImage photo(120, 80, QImage::Format_RGB32);
@@ -1747,6 +1747,9 @@ private slots:
             backend.select(2);
             QTRY_VERIFY(backend.sourceReady() && !backend.busy());
             QVERIFY(backend.applyLensProfile());
+            QTRY_VERIFY(backend.sourceReady() && !backend.busy());
+            backend.exportPhoto(QUrl::fromLocalFile(dir.filePath("listed.png")));
+            QTRY_VERIFY(!backend.busy());
             QTRY_VERIFY(!backend.catalogSaving());
         }
         {
@@ -1795,32 +1798,21 @@ private slots:
         QTRY_COMPARE(status->property("text").toString(), QString("The photo doesn't record its lens: manual corrections only"));
         QVERIFY(row->isVisible() && !button->isVisible());
         backend.select(2);
-        QTRY_COMPARE(status->property("text").toString(), QString("Profile not found: Gone Lens 50mm. The photo is shown without it."));
+        // Still applied from its stored numbers, with a note: it renders and exports exactly as when
+        // the database listed it.
+        QTRY_COMPARE(status->property("text").toString(),
+                     QString("Profile: Gone Lens 50mm, at 50 mm, f/2 (as stored: the lens database no longer lists it)"));
         QVERIFY(button->isVisible());
         QCOMPARE(button->property("text").toString(), QString("Remove profile"));
-
-        // Exported anyway, with a warning.
         QTRY_VERIFY(backend.sourceReady() && !backend.busy());
-        const QString output = dir.filePath("gone-out.png");
+        const QString output = dir.filePath("unlisted.png");
         backend.exportPhoto(QUrl::fromLocalFile(output));
         QTRY_VERIFY(!backend.busy());
-        QVERIFY(QFileInfo::exists(output));
-        QTRY_COMPARE(item(window->contentItem(), "operationStatus")->property("text").toString(),
-                     QString("Photo exported without its lens profile, which the lens database no longer has."));
-        QVERIFY(QDir(dir.path()).mkpath("batch"));
-        backend.chooseBatchExportFolder(false, false, 95, 0, "{name}", 0, {}, 0, "png");
-        backend.exportToFolder(QUrl::fromLocalFile(dir.filePath("batch")));
-        QTRY_VERIFY(!backend.busy() && !backend.batchExportActive());
-        QAbstractItemModel *queue = backend.batchQueue();
-        int warned = 0, written = 0;
-        for (int r = 0; r < queue->rowCount(); ++r) {
-            const QModelIndex index = queue->index(r, 0);
-            written += index.data(BatchQueueModel::StateRole).toInt() == int(BatchExport::JobState::Written);
-            if (index.data(BatchQueueModel::NameRole).toString() == "gone.png")
-                warned += index.data(BatchQueueModel::ReasonRole).toInt() == int(BatchExport::JobReason::LensProfileMissing);
-        }
-        QCOMPARE(written, 3);
-        QCOMPARE(warned, 1);
+        QTRY_COMPARE(item(window->contentItem(), "operationStatus")->property("text").toString(), QString("Photo exported."));
+        const QImage listed(dir.filePath("listed.png")), unlisted(output);
+        QVERIFY(!listed.isNull());
+        QCOMPARE(unlisted, listed);
+        QVERIFY(listed != photo.convertToFormat(listed.format()));
 
         QVERIFY(QMetaObject::invokeMethod(button, "clicked"));
         QTRY_COMPARE(status->property("text").toString(), QString("Profile for this lens: Canon EF 50mm f/1.8 MkII"));

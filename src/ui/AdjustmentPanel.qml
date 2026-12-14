@@ -516,7 +516,7 @@ Rectangle {
                 ActionButton {
                     id: lensProfileButton
                     objectName: "lensProfileButton"
-                    readonly property bool removes: panel.lensProfile.state === "applied" || panel.lensProfile.state === "missing"
+                    readonly property bool removes: panel.lensProfile.state === "applied" || panel.lensProfile.state === "inert"
                     Layout.preferredHeight: panel.compact ? 34 : 40
                     horizontalPadding: 8
                     visible: removes || panel.lensProfile.state === "match"

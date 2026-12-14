@@ -98,6 +98,7 @@ SourceMetadataRecord readSourceRecord(const QString &path) {
     record.fNumber = metadata.fNumber;
     record.exposureSeconds = metadata.exposureSeconds;
     record.iso = metadata.iso;
+    record.focalLength35mm = metadata.focalLength35mm;
     record.gpsLatitude = metadata.gpsLatitude;
     record.gpsLongitude = metadata.gpsLongitude;
     return record;

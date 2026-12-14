@@ -221,6 +221,11 @@ public:
     // pasted only onto photos whose own lens matches the same profile, evaluated at their own focal
     // length and aperture, and these didn't (another lens, no focal length, or EXIF not read yet).
     int lastPasteLensProfileSkipped() const { return m_lastPasteLensProfileSkipped; }
+    // The lens profile as evaluated for a photo, from its cached EXIF, when its lens matches the same
+    // profile (maker, model, and calibration crop factor), with that photo's own setting and the
+    // profile's numbers there; nullopt otherwise.
+    static std::optional<Adjustments::LensProfileChoice> lensProfileFor(const std::optional<SourceMetadataRecord> &exif,
+                                                                     const Adjustments::LensProfileChoice &profile);
     // The open photo's edits and full size, for saving a preset; nullopt without one.
     std::optional<std::pair<Adjustments, QSize>> currentSettings() const;
     // How many photos the last paste changed, whatever happened to them since, or 0 when there's no
@@ -308,10 +313,6 @@ private:
     QList<Pasted> m_lastPaste;
     int m_lastPasteProfileSkipped = 0;
     int m_lastPasteLensProfileSkipped = 0;
-    // The lens profile as evaluated for a photo, from its cached EXIF, when its lens matches the same
-    // profile (maker, model, and calibration); nullopt otherwise.
-    static std::optional<Adjustments::LensProfileChoice> lensProfileFor(const std::optional<SourceMetadataRecord> &exif,
-                                                                     const Adjustments::LensProfileChoice &profile);
     // The camera of the photo the settings were copied from, for pasting its camera profile.
     QString m_copiedCamera;
     // Reads choice's table on a worker, then develops the open photo again if it still has it.

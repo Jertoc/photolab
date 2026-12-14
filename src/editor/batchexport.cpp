@@ -5,7 +5,6 @@
 #include "catalogsession.h"
 #include "exportname.h"
 #include "imaging/develop.h"
-#include "imaging/lensprofile.h"
 #include "imaging/photo_io.h"
 #include "importcopy.h"
 #include "metadatacontroller.h"
@@ -241,11 +240,7 @@ void BatchExport::next() {
                 return {JobState::Failed, JobReason::NoFreeName, {}};
             const ExportResult result = writeExport(rendered, path, false, embedded, options);
             if (result == ExportResult::Written)
-                return {JobState::Written,
-                        item.edits.lensProfile.isEmpty() || lensprofile::available(item.edits.lensProfile)
-                            ? JobReason::None
-                            : JobReason::LensProfileMissing,
-                        QFileInfo(path).fileName()};
+                return {JobState::Written, JobReason::None, QFileInfo(path).fileName()};
             if (result == ExportResult::MetadataFailed)
                 return {JobState::Failed, JobReason::MetadataFailed, {}};
             if (result == ExportResult::TooLarge)
