@@ -123,9 +123,25 @@ public:
     GrainPattern(QSize frame, int size, int roughness)
         : m_cell(1250.0 / std::max(frame.width(), frame.height()) / std::exp2(size / 50.0)),
           m_roughness(roughness / 100.0),
-          m_fine(std::sin(m_roughness * M_PI / 3)), m_base(std::cos(m_roughness * M_PI / 3)) {}
+          m_fine(std::sin(m_roughness * M_PI / 3)), m_base(std::cos(m_roughness * M_PI / 3)) {
+        if (m_roughness >= 0)
+            return;
+        // Smoother: each column's and row's cell between centers and eased position, computed once.
+        const auto between = [&](int count, std::vector<uint32_t> &cells, std::vector<double> &eased) {
+            cells.resize(count);
+            eased.resize(count);
+            for (int i = 0; i < count; ++i) {
+                const double centered = i * m_cell - 0.5, first = std::floor(centered), t = centered - first;
+                cells[i] = uint32_t(int64_t(first));
+                eased[i] = t * t * (3 - 2 * t);
+            }
+        };
+        between(frame.width(), m_columnCells, m_columnEased);
+        between(frame.height(), m_rowCells, m_rowEased);
+    }
 
-    double at(int x, int y) const {
+    // Called along each row in turn: the four cells around a pixel are kept for its neighbors.
+    double at(int x, int y) {
         const double u = x * m_cell, v = y * m_cell;
         const double cell = grainNoise(uint32_t(u), uint32_t(v));
         if (m_roughness == 0)
@@ -133,13 +149,16 @@ public:
         if (m_roughness > 0)
             return m_base * cell + m_fine * grainNoise(uint32_t(4 * u), uint32_t(4 * v), 0x1b873593u);
         // Between the four nearest cells' centers, eased so the cells don't show as a grid.
-        const double cu = u - 0.5, cv = v - 0.5;
-        const double left = std::floor(cu), top = std::floor(cv);
-        const auto ease = [](double t) { return t * t * (3 - 2 * t); };
-        const double tx = ease(cu - left), ty = ease(cv - top);
-        const auto i = uint32_t(int64_t(left)), j = uint32_t(int64_t(top));
-        const double upper = grainNoise(i, j) + (grainNoise(i + 1, j) - grainNoise(i, j)) * tx;
-        const double lower = grainNoise(i, j + 1) + (grainNoise(i + 1, j + 1) - grainNoise(i, j + 1)) * tx;
+        const uint32_t i = m_columnCells[x], j = m_rowCells[y];
+        if (!m_cached || i != m_i || j != m_j) {
+            m_corners = {grainNoise(i, j), grainNoise(i + 1, j), grainNoise(i, j + 1), grainNoise(i + 1, j + 1)};
+            m_i = i;
+            m_j = j;
+            m_cached = true;
+        }
+        const double tx = m_columnEased[x], ty = m_rowEased[y];
+        const double upper = m_corners[0] + (m_corners[1] - m_corners[0]) * tx;
+        const double lower = m_corners[2] + (m_corners[3] - m_corners[2]) * tx;
         // Interpolating keeps on average 0.552 of the variance (0.743 per axis with this easing).
         const double smooth = (upper + (lower - upper) * ty) * 1.346;
         return cell + (smooth - cell) * -m_roughness;
@@ -148,6 +167,11 @@ public:
 private:
     double m_cell;  // Cells per pixel.
     double m_roughness, m_fine, m_base;
+    std::vector<uint32_t> m_columnCells, m_rowCells;
+    std::vector<double> m_columnEased, m_rowEased;
+    bool m_cached = false;
+    uint32_t m_i = 0, m_j = 0;
+    std::array<double, 4> m_corners{};
 };
 
 // Vignette's weight, 0 to 1: a smoothstep across the frame's ellipse, so it follows the cropped frame
@@ -248,7 +272,7 @@ QImage effectPixels(QImage image, const Adjustments &edits) {
     const double vignette = v[Adjustments::Vignette] * 0.008;
     const double grain = v[Adjustments::Grain] * 0.52;
     const double glow = v[Adjustments::Glow] * 0.009;
-    const GrainPattern grainPattern(image.size(), v[Adjustments::GrainSize], v[Adjustments::GrainRoughness]);
+    GrainPattern grainPattern(image.size(), v[Adjustments::GrainSize], v[Adjustments::GrainRoughness]);
     const VignetteShape vignetteShape(vignette ? image.size() : QSize(0, 0), v[Adjustments::VignetteMidpoint],
                                       v[Adjustments::VignetteRoundness], v[Adjustments::VignetteFeather]);
     using Gray = typename P::Gray;
