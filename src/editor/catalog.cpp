@@ -203,7 +203,7 @@ QJsonArray pointValue(QPointF p) {
 // and snapshot holds them all: on a grid of 1e-5 of the photo, as base64 of an unsigned varint count
 // and then, for each point, its x and y as zigzag varints of the difference from the point before
 // (the first from 0). Varints are little-endian groups of 7 bits, the high bit set on all but the last.
-constexpr double brushGrid = 1e5;
+constexpr double brushGrid = Adjustments::Mask::PointGrid;
 constexpr qint64 brushGridMin = qint64(Adjustments::Mask::MinCoordinate * brushGrid);
 constexpr qint64 brushGridMax = qint64(Adjustments::Mask::MaxCoordinate * brushGrid);
 
@@ -215,6 +215,12 @@ void appendVarint(QByteArray &bytes, quint64 value) {
     } while (value);
 }
 
+// A brush point as the reader will see it: on the stored 1e-5 grid.
+QPointF onBrushGrid(QPointF p) {
+    return QPointF(double(std::llround(p.x() * brushGrid)) / brushGrid,
+                   double(std::llround(p.y() * brushGrid)) / brushGrid);
+}
+
 QString encodePoints(const std::vector<QPointF> &points) {
     QByteArray bytes;
     appendVarint(bytes, points.size());
@@ -222,7 +228,8 @@ QString encodePoints(const std::vector<QPointF> &points) {
     for (const QPointF p : points) {
         const qint64 gx = std::llround(p.x() * brushGrid), gy = std::llround(p.y() * brushGrid);
         for (const qint64 delta : {gx - x, gy - y})
-            appendVarint(bytes, quint64(delta < 0 ? ~(delta << 1) : delta << 1));
+            // Zigzag without shifting a negative value, which C++17 leaves undefined.
+            appendVarint(bytes, (quint64(delta) << 1) ^ quint64(delta >> 63));
         x = gx;
         y = gy;
     }
@@ -278,7 +285,12 @@ QJsonObject encodeMasks(const std::vector<Adjustments::Mask> &masks) {
     QSet<QString> ids;
     // The masks written, for the brush's limits across them.
     Adjustments written;
-    for (const auto &mask : masks) {
+    for (auto mask : masks) {
+        // Checked on the points as stored, on the grid, so the reader's limits see exactly what the
+        // writer checked: a mask that passes here can't make the catalog unreadable once saved.
+        for (auto &stroke : mask.strokes)
+            for (auto &point : stroke.points)
+                point = onBrushGrid(point);
         // Only what decodeMasks accepts, so a bad mask can't make the catalog unreadable once saved.
         if (!mask.valid() || ids.contains(mask.id) || list.size() >= Adjustments::MaxMasks)
             continue;

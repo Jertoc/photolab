@@ -847,6 +847,47 @@ private slots:
     // (maintainer decision, December 14, 2026), read back exactly (every digit of a double), and a
     // malformed one is an invalid record. A recipe without one, as every recipe before this slice,
     // reads as none, and so does one from before its numbers were stored.
+    void brushMasksSavedAreAlwaysReadable() {
+        // Review of #213: the writer checks the brush limits on the points as stored, on the 1e-5 grid,
+        // so points off the grid that pass in memory can't round over a limit and make the catalog
+        // unreadable once saved. Each step is a hair under a whole number of pieces, off the grid, and
+        // the stroke grows to the pieces limit, where rounding a step up would tip the photo over it.
+        QRandomGenerator random(213);
+        for (int trial = 0; trial < 20; ++trial) {
+            Adjustments edits;
+            Adjustments::Mask mask;
+            mask.kind = Adjustments::Mask::Brush;
+            mask.id = "b";
+            mask.name = "Brush";
+            Adjustments::Mask::Stroke stroke;
+            stroke.size = 0.001;
+            stroke.points.push_back(QPointF(0.2 + random.bounded(1e-5), 0.5 + random.bounded(1e-5)));
+            mask.strokes.push_back(stroke);
+            edits.masks.push_back(mask);
+            auto &points = edits.masks[0].strokes[0].points;
+            double direction = 1;
+            bool limited = false;
+            while (points.size() < std::size_t(Adjustments::Mask::MaxBrushPoints)) {
+                const QPointF last = points.back();
+                // 2·step/size just under 100 pieces, so the stored step may round to just over it.
+                const double step = stroke.size * 50 * (1 - random.bounded(2e-6));
+                if (last.x() + direction * step > 0.8 || last.x() + direction * step < 0.2)
+                    direction = -direction;
+                points.push_back(QPointF(last.x() + direction * step, last.y() + random.bounded(4e-6)));
+                if (!edits.masks[0].valid() || !edits.brushWithinLimits()) {
+                    points.pop_back();
+                    limited = true;
+                    break;
+                }
+            }
+            QVERIFY(limited);
+            Adjustments read;
+            QVERIFY2(readCatalogRecipe(catalogRecipe(edits), QSize(100, 100), read), qPrintable(QString::number(trial)));
+            // The writer kept the mask: it didn't drop it to stay readable.
+            QCOMPARE(read.masks.size(), std::size_t(1));
+        }
+    }
+
     void storesBrushMasks() {
         // Slice 2: a brush's strokes round trip exactly, through the record, history, and snapshots;
         // malformed strokes, and more than the points cap across the photo's masks, are an invalid
