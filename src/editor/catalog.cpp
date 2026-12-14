@@ -186,6 +186,136 @@ void dropUndersizedStacks(QList<CatalogAlbum> &albums, const QList<CatalogPhoto>
     }
 }
 
+// Masks (issue #22): {"version": 1, "list": [...]}, each mask {"id", "name", "invert", "component",
+// "local"}. The component is {"type": "linear", "start": [x, y], "end": [x, y]} or {"type": "radial",
+// "center": [x, y], "radiusX", "radiusY", "angle", "feather"}; "local" holds the local controls that
+// aren't 0, by the photo's control keys. A new field or control needs a new version.
+constexpr int masksVersion = 1;
+
+QJsonArray pointValue(QPointF p) {
+    return QJsonArray{p.x(), p.y()};
+}
+
+QJsonObject encodeMasks(const std::vector<Adjustments::Mask> &masks) {
+    QJsonArray list;
+    QSet<QString> ids;
+    for (const auto &mask : masks) {
+        // Only what decodeMasks accepts, so a bad mask can't make the catalog unreadable once saved.
+        if (!mask.valid() || ids.contains(mask.id) || list.size() >= Adjustments::MaxMasks)
+            continue;
+        ids.insert(mask.id);
+        QJsonObject component;
+        if (mask.kind == Adjustments::Mask::Linear) {
+            component = {{"type", "linear"}, {"start", pointValue(mask.start)}, {"end", pointValue(mask.end)}};
+        } else {
+            component = {{"type", "radial"}, {"center", pointValue(mask.center)}, {"radiusX", mask.radiusX},
+                         {"radiusY", mask.radiusY}, {"angle", mask.angle}, {"feather", mask.feather}};
+        }
+        QJsonObject local;
+        for (int l = 0; l < Adjustments::Mask::LocalCount; ++l)
+            if (mask.local[l])
+                local.insert(QLatin1String(adjustmentTable[Adjustments::Mask::localControls[l]].key), mask.local[l]);
+        list.append(QJsonObject{{"id", mask.id}, {"name", mask.name}, {"invert", mask.invert},
+                                {"component", component}, {"local", local}});
+    }
+    return list.isEmpty() ? QJsonObject() : QJsonObject{{"version", masksVersion}, {"list", list}};
+}
+
+enum class MasksRead { Read, Unknown, Invalid };
+
+bool readPoint(const QJsonValue &value, QPointF &point) {
+    const auto xy = value.toArray();
+    if (!value.isArray() || xy.size() != 2 || !xy[0].isDouble() || !xy[1].isDouble())
+        return false;
+    point = QPointF(xy[0].toDouble(), xy[1].toDouble());
+    return true;
+}
+
+bool wholeNumber(const QJsonValue &value) {
+    return value.isDouble() && value.toDouble() == std::floor(value.toDouble()) && std::abs(value.toDouble()) <= 1e6;
+}
+
+// Unknown is a version or component this build doesn't know, from a newer Photo Lab: the recipe's
+// masks read as none, the rest kept. Anything else malformed is an invalid record, as for any key.
+MasksRead decodeMasks(const QJsonValue &stored, std::vector<Adjustments::Mask> &masks) {
+    masks.clear();
+    const auto object = stored.toObject();
+    const auto version = object.value("version");
+    if (!stored.isObject() || !wholeNumber(version))
+        return MasksRead::Invalid;
+    if (version.toInt() != masksVersion)
+        return version.toInt() > masksVersion ? MasksRead::Unknown : MasksRead::Invalid;
+    const auto list = object.value("list");
+    if (object.size() != 2 || !list.isArray() || list.toArray().isEmpty() ||
+        list.toArray().size() > Adjustments::MaxMasks)
+        return MasksRead::Invalid;
+    QSet<QString> ids;
+    bool unknown = false;
+    for (const auto &entry : list.toArray()) {
+        const auto fields = entry.toObject();
+        const auto id = fields.value("id"), name = fields.value("name"), invert = fields.value("invert"),
+                   component = fields.value("component"), local = fields.value("local");
+        if (!entry.isObject() || fields.size() != 5 || !id.isString() || !name.isString() || !invert.isBool() ||
+            !component.isObject() || !local.isObject())
+            return MasksRead::Invalid;
+        Adjustments::Mask mask;
+        mask.id = id.toString();
+        mask.name = name.toString();
+        mask.invert = invert.toBool();
+        const auto parts = component.toObject();
+        const auto type = parts.value("type");
+        if (!type.isString())
+            return MasksRead::Invalid;
+        if (type.toString() == "linear") {
+            mask.kind = Adjustments::Mask::Linear;
+            if (parts.size() != 3 || !readPoint(parts.value("start"), mask.start) ||
+                !readPoint(parts.value("end"), mask.end))
+                return MasksRead::Invalid;
+        } else if (type.toString() == "radial") {
+            mask.kind = Adjustments::Mask::Radial;
+            const auto radiusX = parts.value("radiusX"), radiusY = parts.value("radiusY"),
+                       angle = parts.value("angle"), feather = parts.value("feather");
+            if (parts.size() != 6 || !readPoint(parts.value("center"), mask.center) || !radiusX.isDouble() ||
+                !radiusY.isDouble() || !angle.isDouble() || !wholeNumber(feather))
+                return MasksRead::Invalid;
+            mask.radiusX = radiusX.toDouble();
+            mask.radiusY = radiusY.toDouble();
+            mask.angle = angle.toDouble();
+            mask.feather = feather.toInt();
+        } else {
+            // Checked to the end, so a malformed mask after it is still invalid.
+            unknown = true;
+        }
+        const auto controls = local.toObject();
+        int known = 0;
+        for (int l = 0; l < Adjustments::Mask::LocalCount; ++l) {
+            const auto value = controls.value(QLatin1String(adjustmentTable[Adjustments::Mask::localControls[l]].key));
+            if (value.isUndefined())
+                continue;
+            // A control at 0 isn't written.
+            if (!wholeNumber(value) || value.toInt() == 0)
+                return MasksRead::Invalid;
+            mask.local[l] = value.toInt();
+            ++known;
+        }
+        if (known != controls.size() || ids.contains(mask.id))
+            return MasksRead::Invalid;
+        ids.insert(mask.id);
+        if (type.toString() == "linear" || type.toString() == "radial") {
+            if (!mask.valid())
+                return MasksRead::Invalid;
+            masks.push_back(mask);
+        } else if (!Adjustments::Mask::validId(mask.id) || !Adjustments::Mask::validName(mask.name)) {
+            return MasksRead::Invalid;
+        }
+    }
+    if (unknown) {
+        masks.clear();
+        return MasksRead::Unknown;
+    }
+    return MasksRead::Read;
+}
+
 // The photo's recipe: its edits and, for a photo cataloged once Photo Lab applied a PNG's eXIf
 // orientation, "pngExifOrientation": true. Photos cataloged before have no such key and keep
 // decoding without it, so their size and crop stay as they were edited (maintainer decision, #114).
@@ -280,14 +410,41 @@ QString encodeRecipe(const Adjustments &edits, bool pngExifOrientation) {
         model("vignetting", profile.calibration.vignettingModel, profile.calibration.vignetting);
         recipe.insert("lensProfile", object);
     }
+    // Masks (issue #22), only when there are any, so an edit without them stores what it did.
+    if (const QJsonObject masks = encodeMasks(edits.masks); !masks.isEmpty())
+        recipe.insert("masks", masks);
+    // A newer Photo Lab's masks go back as they came, so this build never loses them.
+    else if (edits.hasUnknownMasks())
+        recipe.insert("masks", QJsonDocument::fromJson(edits.unknownMasks.toUtf8()).object());
     return QString::fromUtf8(QJsonDocument(recipe).toJson(QJsonDocument::Compact));
 }
 
-bool decodeRecipe(const QString &stored, const QSize &size, Adjustments &edits, bool &pngExifOrientation) {
+// masksUnknown, when given, is set when the recipe's masks are from a newer Photo Lab: they render as
+// none, and edits.unknownMasks keeps them to be written back unchanged.
+bool decodeRecipe(const QString &stored, const QSize &size, Adjustments &edits, bool &pngExifOrientation,
+                  bool *masksUnknown = nullptr) {
     const auto document = QJsonDocument::fromJson(stored.toUtf8());
     if (!document.isObject())
         return false;
     const auto recipe = document.object();
+    if (masksUnknown)
+        *masksUnknown = false;
+    edits.masks.clear();
+    edits.unknownMasks.clear();
+    if (recipe.contains("masks")) {
+        switch (decodeMasks(recipe.value("masks"), edits.masks)) {
+        case MasksRead::Invalid:
+            return false;
+        case MasksRead::Unknown:
+            if (masksUnknown)
+                *masksUnknown = true;
+            edits.unknownMasks = QString::fromUtf8(
+                QJsonDocument(recipe.value("masks").toObject()).toJson(QJsonDocument::Compact));
+            break;
+        case MasksRead::Read:
+            break;
+        }
+    }
     const auto orientation = recipe.value("pngExifOrientation");
     if (!orientation.isUndefined() && !orientation.isBool())
         return false;
@@ -868,12 +1025,13 @@ QString readHistory(QSqlDatabase &database, QList<CatalogPhoto> &photos, const Q
             continue;
         auto &steps = histories[id];
         Adjustments edits;
-        bool orientation = false;
+        bool orientation = false, masksUnknown = false;
         if (query.value(1).toInt() != steps.size() ||
-            !decodeRecipe(query.value(2).toString(), photos[row].size, edits, orientation)) {
+            !decodeRecipe(query.value(2).toString(), photos[row].size, edits, orientation, &masksUnknown)) {
             broken.insert(id);
             continue;
         }
+        photos[row].masksUnknown |= masksUnknown;
         steps.append(edits);
     }
     if (query.lastError().isValid())
@@ -895,8 +1053,10 @@ QString readHistory(QSqlDatabase &database, QList<CatalogPhoto> &photos, const Q
             return QStringLiteral("The catalog contains an invalid snapshot.");
         CatalogSnapshot snapshot{query.value(1).toString(), query.value(2).toString(), {}, query.value(4).toString()};
         bool orientation = false;
-        if (!decodeRecipe(query.value(3).toString(), photos[row].size, snapshot.edits, orientation))
+        bool masksUnknown = false;
+        if (!decodeRecipe(query.value(3).toString(), photos[row].size, snapshot.edits, orientation, &masksUnknown))
             return QStringLiteral("The catalog contains an invalid snapshot.");
+        photos[row].masksUnknown |= masksUnknown;
         photos[row].snapshots->append(snapshot);
     }
     if (query.lastError().isValid())
@@ -1116,7 +1276,8 @@ CatalogContents loadCatalog(const QString &path) {
                            query.value(5).toString(),
                            {query.value(6).toInt(), query.value(7).toInt(), query.value(8).toInt()}};
         if (photo.id.isEmpty() || !QFileInfo(photo.path).isAbsolute() || photo.size.isEmpty() ||
-            !decodeRecipe(query.value(4).toString(), photo.size, photo.edits, photo.pngExifOrientation)) {
+            !decodeRecipe(query.value(4).toString(), photo.size, photo.edits, photo.pngExifOrientation,
+                          &photo.masksUnknown)) {
             result.error = QStringLiteral("The catalog contains an invalid photo record.");
             return result;
         }

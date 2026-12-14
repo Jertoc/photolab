@@ -1,4 +1,5 @@
 // Decoding, developing, effects, and writing image files.
+#include <QScopeGuard>
 #include <QRandomGenerator>
 #include <QColorSpace>
 #include <QDir>
@@ -50,6 +51,7 @@
 #include "imaging/editfields.h"
 #include "imaging/lens.h"
 #include "imaging/lensprofile.h"
+#include "imaging/masks.h"
 #include "imaging/photo_io.h"
 #include "imaging/pixels.h"
 #include "imaging/rawdng.h"
@@ -5688,6 +5690,555 @@ private slots:
             return qGreen(out.pixel(0, 200)) - qGreen(out.pixel(300, 0));
         };
         QVERIFY(light(100) > 10 && std::abs(light(0)) <= 1);
+    }
+
+
+    // Masks (issue #22). The marked fixture: a mid-gray ramp with a white square landmark at the
+    // photo's upper left quarter, so a mask placed over it in the unturned photo can be followed.
+    static QImage maskFixture(QSize size) {
+        QImage image(size, QImage::Format_ARGB32);
+        for (int y = 0; y < size.height(); ++y)
+            for (int x = 0; x < size.width(); ++x) {
+                const int tone = 70 + 60 * x / size.width() + 30 * y / size.height();
+                image.setPixel(x, y, qRgb(tone, tone, tone + 6));
+            }
+        const int side = size.width() / 10;
+        for (int y = size.height() / 4 - side / 2; y < size.height() / 4 + side / 2; ++y)
+            for (int x = size.width() / 4 - side / 2; x < size.width() / 4 + side / 2; ++x)
+                image.setPixel(x, y, qRgb(240, 240, 240));
+        return image;
+    }
+
+    static Adjustments::Mask radialMask(QPointF center, double radius, int exposure, int feather = 50) {
+        Adjustments::Mask mask;
+        mask.id = "1";
+        mask.name = "Radial 1";
+        mask.kind = Adjustments::Mask::Radial;
+        mask.center = center;
+        mask.radiusX = mask.radiusY = radius;
+        mask.feather = feather;
+        mask.local[Adjustments::Mask::LocalExposure] = exposure;
+        return mask;
+    }
+
+    static Adjustments::Mask linearMask(QPointF start, QPointF end, int exposure) {
+        Adjustments::Mask mask;
+        mask.id = "1";
+        mask.name = "Linear 1";
+        mask.start = start;
+        mask.end = end;
+        mask.local[Adjustments::Mask::LocalExposure] = exposure;
+        return mask;
+    }
+
+    static int maxDifference(const QImage &a, const QImage &b, const std::function<bool(int, int)> &where) {
+        const QImage x = a.convertToFormat(QImage::Format_ARGB32), y = b.convertToFormat(QImage::Format_ARGB32);
+        int worst = 0;
+        for (int row = 0; row < x.height(); ++row)
+            for (int col = 0; col < x.width(); ++col)
+                if (where(col, row)) {
+                    const QRgb p = x.pixel(col, row), q = y.pixel(col, row);
+                    worst = std::max({worst, std::abs(qRed(p) - qRed(q)), std::abs(qGreen(p) - qGreen(q)),
+                                      std::abs(qBlue(p) - qBlue(q))});
+                }
+        return worst;
+    }
+
+    void masksLeaveOutsidePixelsAlone() {
+        // Acceptance (issue #22): a mask over one part changes it, and pixels outside stay as they were,
+        // in the export and in a preview.
+        const QSize full(600, 400);
+        const QImage photo = maskFixture(full);
+        Adjustments plain;
+        plain.values[Adjustments::Contrast] = 20;
+        plain.values[Adjustments::Grain] = 0;
+        Adjustments masked = plain;
+        masked.masks = {radialMask({0.25, 0.25}, 0.25, 60)};
+        masked.masks[0].local[Adjustments::Mask::LocalSaturation] = 40;
+        masked.masks[0].local[Adjustments::Mask::LocalTemperature] = 30;
+        const QImage without = developPhoto(photo, plain), with = developPhoto(photo, masked);
+        const QRect reach = masks::reach(masked.masks[0], full);
+        QVERIFY(!reach.isEmpty() && reach.width() < full.width() / 2);
+        // Outside the mask's weight: exactly the photo without it.
+        QCOMPARE(maxDifference(without, with, [&](int x, int y) {
+                     return masks::weightAt(masked.masks[0], full, QPointF(x + 0.5, y + 0.5)) <= 0;
+                 }),
+                 0);
+        // Inside, at full weight, the local exposure brightens it.
+        // Beside the landmark, which is white already, within the fade's inner half.
+        const QPoint middle(int(0.25 * full.width()), int(0.25 * full.height()) + 40);
+        QVERIFY(qGreen(with.pixel(middle)) > qGreen(without.pixel(middle)) + 20);
+        // A quarter-size preview agrees with the export scaled down, away from the mask's edge, and
+        // outside it is the preview without the mask.
+        const QSize small(150, 100);
+        const QImage preview = developPhoto(photo.scaled(small, Qt::IgnoreAspectRatio, Qt::SmoothTransformation), masked);
+        const QImage previewWithout =
+            developPhoto(photo.scaled(small, Qt::IgnoreAspectRatio, Qt::SmoothTransformation), plain);
+        QCOMPARE(maxDifference(preview, previewWithout, [&](int x, int y) {
+                     return masks::weightAt(masked.masks[0], small, QPointF(x + 0.5, y + 0.5)) <= 0;
+                 }),
+                 0);
+        const QImage scaledExport = with.scaled(small, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+        const QImage scaledWithout = without.scaled(small, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+        const auto changeAt = [](const QImage &a, const QImage &b, QPoint p) { return qGreen(a.pixel(p)) - qGreen(b.pixel(p)); };
+        const QPoint smallMiddle(middle.x() / 4, middle.y() / 4);
+        QVERIFY2(std::abs(changeAt(preview, previewWithout, smallMiddle) - changeAt(scaledExport, scaledWithout, smallMiddle)) <= 3,
+                 qPrintable(QString("%1 %2").arg(changeAt(preview, previewWithout, smallMiddle))
+                                .arg(changeAt(scaledExport, scaledWithout, smallMiddle))));
+        // At 16 bits the masked area develops as at 8.
+        const QImage deep = developPhoto(photo, masked, true).convertToFormat(QImage::Format_ARGB32);
+        QVERIFY(maxDifference(deep, with, [](int, int) { return true; }) <= 2);
+        // A mask without local adjustments, or one whose weight misses the photo, changes nothing.
+        Adjustments idle = plain;
+        idle.masks = {radialMask({0.25, 0.25}, 0.25, 0)};
+        QCOMPARE(developPhoto(photo, idle), without);
+        Adjustments away = plain;
+        away.masks = {radialMask({1.9, 1.9}, 0.05, 80)};
+        QVERIFY(masks::reach(away.masks[0], full).isEmpty());
+        QCOMPARE(developPhoto(photo, away), without);
+    }
+
+    void maskFeatherFadesSteadily() {
+        // A linear mask on a flat field: full effect before start, none past end, and the change never
+        // grows from start to end; a radial feather likewise from its center out.
+        const QSize size(400, 100);
+        QImage flat(size, QImage::Format_ARGB32);
+        flat.fill(qRgb(110, 110, 110));
+        Adjustments edits;
+        edits.masks = {linearMask({0.2, 0.5}, {0.8, 0.5}, 50)};
+        const QImage out = developPhoto(flat, edits), plain = developPhoto(flat, {});
+        const int y = 50;
+        int previous = 256;
+        for (int x = 0; x < size.width(); ++x) {
+            const int change = qGreen(out.pixel(x, y)) - qGreen(plain.pixel(x, y));
+            QVERIFY2(change <= previous, qPrintable(QString("x %1: %2 after %3").arg(x).arg(change).arg(previous)));
+            previous = change;
+            if (x < 0.2 * size.width() - 1)
+                QVERIFY(change > 20);
+            if (x > 0.8 * size.width() + 1)
+                QCOMPARE(change, 0);
+        }
+        // The weights themselves.
+        const auto &mask = edits.masks[0];
+        QCOMPARE(masks::weightAt(mask, size, {10, 50}), 1.0);
+        QCOMPARE(masks::weightAt(mask, size, {200, 50}), 0.5);
+        QCOMPARE(masks::weightAt(mask, size, {390, 50}), 0.0);
+        const auto radial = radialMask({0.5, 0.5}, 0.4, 50, 60);
+        double last = 1.0;
+        for (int x = 200; x < 400; ++x) {
+            const double w = masks::weightAt(radial, size, {x + 0.5, 50.5});
+            QVERIFY(w <= last);
+            last = w;
+        }
+        QCOMPARE(masks::weightAt(radial, size, {200.5, 50.5}), 1.0);
+        // A hard edge at feather 0.
+        const auto hard = radialMask({0.5, 0.5}, 0.4, 50, 0);
+        const double edge = 0.4 * 0.5 * std::hypot(400.0, 100.0);
+        QCOMPARE(masks::weightAt(hard, size, {200 + edge - 0.5, 50}), 1.0);
+        QCOMPARE(masks::weightAt(hard, size, {200 + edge + 0.5, 50}), 0.0);
+    }
+
+    void invertedMaskSwapsInsideAndOutside() {
+        const QSize size(300, 200);
+        const QImage photo = maskFixture(size);
+        Adjustments edits;
+        edits.masks = {radialMask({0.5, 0.5}, 0.2, 60, 30)};
+        auto inverted = edits;
+        inverted.masks[0].invert = true;
+        for (const QPointF p : {QPointF(150, 100), QPointF(10, 10), QPointF(200, 120), QPointF(150, 150)})
+            QCOMPARE(masks::weightAt(inverted.masks[0], size, p), 1 - masks::weightAt(edits.masks[0], size, p));
+        const QImage plain = developPhoto(photo, {}), in = developPhoto(photo, edits), out = developPhoto(photo, inverted);
+        QCOMPARE(in.pixel(150, 100) == plain.pixel(150, 100), false);
+        QCOMPARE(out.pixel(150, 100), plain.pixel(150, 100));
+        QCOMPARE(in.pixel(5, 5), plain.pixel(5, 5));
+        QVERIFY(qGreen(out.pixel(5, 5)) > qGreen(plain.pixel(5, 5)) + 20);
+        // Inverted, a linear mask reaches the other side.
+        const auto linear = linearMask({0.2, 0.5}, {0.8, 0.5}, 50);
+        auto other = linear;
+        other.invert = true;
+        QVERIFY(masks::reach(linear, size).right() < 250 && masks::reach(other, size).left() > 50);
+    }
+
+    void severalMasksAddUpInOrder() {
+        const QSize size(300, 200);
+        QImage flat(size, QImage::Format_ARGB32);
+        flat.fill(qRgb(100, 100, 100));
+        Adjustments edits;
+        auto left = linearMask({0.3, 0.5}, {0.4, 0.5}, 30);
+        auto right = linearMask({0.7, 0.5}, {0.6, 0.5}, -30);
+        right.id = "2";
+        edits.masks = {left, right};
+        const QImage out = developPhoto(flat, edits), plain = developPhoto(flat, {});
+        Adjustments brighter;
+        brighter.values[Adjustments::Exposure] = 90;
+        Adjustments darker;
+        darker.values[Adjustments::Exposure] = -90;
+        QCOMPARE(out.pixel(10, 100), developPhoto(flat, brighter).pixel(10, 100));
+        QCOMPARE(out.pixel(290, 100), developPhoto(flat, darker).pixel(290, 100));
+        QCOMPARE(out.pixel(150, 100), plain.pixel(150, 100));
+        // Overlapping, the changes add up.
+        auto both = right;
+        both.start = {0.3, 0.5};
+        both.end = {0.4, 0.5};
+        both.local[Adjustments::Mask::LocalExposure] = 30;
+        edits.masks = {left, both};
+        QVERIFY(qGreen(developPhoto(flat, edits).pixel(10, 100)) > qGreen(developPhoto(flat, brighter).pixel(10, 100)) + 5);
+    }
+
+    void maskLocalControlsAddToThePhotos() {
+        Adjustments edits;
+        edits.values[Adjustments::Exposure] = 250;
+        edits.values[Adjustments::Contrast] = -20;
+        edits.values[Adjustments::Tint] = 90;
+        Adjustments::Mask mask;
+        mask.local[Adjustments::Mask::LocalExposure] = 50;
+        mask.local[Adjustments::Mask::LocalContrast] = 30;
+        mask.local[Adjustments::Mask::LocalTint] = 40;
+        mask.local[Adjustments::Mask::LocalShadows] = -10;
+        const auto local = masks::localEdits(edits, mask);
+        // Exposure is 3 EV at 100, clamped to the control's range like the others.
+        QCOMPARE(local.values[Adjustments::Exposure], 300);
+        QCOMPARE(local.values[Adjustments::Contrast], 10);
+        QCOMPARE(local.values[Adjustments::Tint], 100);
+        QCOMPARE(local.values[Adjustments::Shadows], -10);
+        mask.local[Adjustments::Mask::LocalExposure] = -100;
+        QCOMPARE(masks::localEdits(edits, mask).values[Adjustments::Exposure], -50);
+        // The local controls are the photo's Develop controls, which rebuild the base.
+        for (const auto control : Adjustments::Mask::localControls)
+            QVERIFY(rebuildsBase(control));
+    }
+
+    void masksTurnFlipStraightenAndCropWithThePhoto() {
+        // Acceptance (issue #22): rotate, flip, straighten, and crop a masked photo; the edited region
+        // stays on the landmark it was put on, and the transform the overlay's handles use agrees.
+        const QSize size(480, 320);
+        const QImage photo = maskFixture(size);
+        // The mask is put toward the middle, so no crop cuts into it; the white landmark at a quarter
+        // of each side shows where the photo's own content goes.
+        const QPointF landmark(0.4, 0.45);
+        for (int rotation = 0; rotation < 4; ++rotation)
+            for (const bool flip : {false, true})
+                for (const int straighten : {0, 85})
+                    for (const int perspective : {0, 30}) {
+                        Adjustments plain;
+                        plain.rotation = rotation;
+                        plain.flipHorizontal = flip;
+                        plain.straighten = straighten;
+                        plain.perspectiveVertical = perspective;
+                        const QSize canvas = rotatedSize(size, rotation);
+                        plain.crop = constrainCrop(QRect(QPoint(canvas.width() / 20, canvas.height() / 20),
+                                                         canvas * 0.9),
+                                                   canvas, warpOf(plain));
+                        Adjustments masked = plain;
+                        masked.masks = {radialMask(landmark, 0.1, 100, 20)};
+                        const QImage without = developPhoto(photo, plain), with = developPhoto(photo, masked);
+                        QCOMPARE(with.size(), without.size());
+                        // Where the change is, weighted by how much.
+                        double sx = 0, sy = 0, total = 0;
+                        for (int y = 0; y < with.height(); ++y)
+                            for (int x = 0; x < with.width(); ++x) {
+                                const int change = qGreen(with.pixel(x, y)) - qGreen(without.pixel(x, y));
+                                if (change > 3) {
+                                    sx += change * (x + 0.5);
+                                    sy += change * (y + 0.5);
+                                    total += change;
+                                }
+                            }
+                        QVERIFY(total > 0);
+                        // The content: the landmark is where the same transform puts it (unless a
+                        // straightened crop cuts into it).
+                        double lx = 0, ly = 0, count = 0;
+                        for (int y = 0; y < without.height(); ++y)
+                            for (int x = 0; x < without.width(); ++x)
+                                if (qGreen(without.pixel(x, y)) > 230) {
+                                    lx += x + 0.5;
+                                    ly += y + 0.5;
+                                    ++count;
+                                }
+                        const QPointF square = masks::orientTransform(QSizeF(size), plain).map(
+                                                   QPointF(size.width() / 4.0, size.height() / 4.0)) -
+                                               QPointF(plain.crop.topLeft());
+                        QVERIFY(count > 0);
+                        QVERIFY2((straighten || perspective) || std::hypot(lx / count - square.x(), ly / count - square.y()) < 2.5,
+                                 qPrintable(QString("landmark %1,%2 not %3,%4").arg(lx / count).arg(ly / count)
+                                                .arg(square.x()).arg(square.y())));
+                        const QPointF expected =
+                            masks::orientTransform(QSizeF(size), plain)
+                                .map(QPointF(landmark.x() * size.width(), landmark.y() * size.height())) -
+                            QPointF(plain.crop.topLeft());
+                        const QPointF found(sx / total, sy / total);
+                        QVERIFY2(std::hypot(found.x() - expected.x(), found.y() - expected.y()) < 2.5,
+                                 qPrintable(QString("rotation %1 flip %2 straighten %3 tilt %4: %5,%6 not %7,%8")
+                                                .arg(rotation).arg(flip).arg(straighten).arg(perspective)
+                                                .arg(found.x()).arg(found.y()).arg(expected.x()).arg(expected.y())));
+                        // The landmark itself is there, and the way back finds the mask's center.
+                        const QPointF back = *masks::unorientPoint(expected + QPointF(plain.crop.topLeft()), QSizeF(size), plain);
+                        QVERIFY(std::hypot(back.x() - landmark.x() * size.width(), back.y() - landmark.y() * size.height()) < 1e-6);
+                        // The overlay, turned and cropped as the photo is, lies over the change.
+                        const QImage overlay = cropPhoto(orientPhoto(masks::overlay(masked.masks[0], size), plain),
+                                                         plain.crop, canvas);
+                        QVERIFY(qAlpha(overlay.pixel(qBound(0, int(expected.x()), overlay.width() - 1),
+                                                     qBound(0, int(expected.y()), overlay.height() - 1))) > 100);
+                    }
+    }
+
+    void masksPasteAndStayOutOfPresets() {
+        const auto &groups = editfields::groups();
+        const auto group = std::find_if(groups.begin(), groups.end(), [](const auto &g) { return QByteArray(g.key) == "masks"; });
+        QVERIFY(group != groups.end());
+        QCOMPARE(group->fields, QStringList{"masks"});
+        QVERIFY(!group->inPresets);
+        QVERIFY(editfields::all().contains("masks"));
+        Adjustments source, target;
+        source.masks = {radialMask({0.3, 0.6}, 0.2, 40)};
+        source.values[Adjustments::Exposure] = 50;
+        target.rotation = 1;
+        const auto pasted = editfields::apply(target, QSize(60, 40), source, QSize(90, 40), editfields::fieldsOf({"masks"}));
+        QCOMPARE(pasted.masks, source.masks);
+        QCOMPARE(pasted.values[Adjustments::Exposure], 0);
+        QCOMPARE(pasted.rotation, 1);
+        QVERIFY(editfields::apply(source, QSize(60, 40), target, QSize(60, 40), editfields::fieldsOf({"tone"})).masks ==
+                source.masks);
+    }
+
+    void autoToneMixerAndDngIgnoreOrRefuseMasks() {
+        QImage shown(120, 80, QImage::Format_ARGB32);
+        for (int y = 0; y < 80; ++y)
+            for (int x = 0; x < 120; ++x)
+                shown.setPixel(x, y, qRgb(30 + x, 40 + y, 90));
+        Adjustments plain, masked;
+        masked.masks = {radialMask({0.5, 0.5}, 0.3, -80)};
+        const auto a = autoTone(shown, plain), b = autoTone(shown, masked);
+        QVERIFY(a && b);
+        QCOMPARE(b->values, a->values);
+        QCOMPARE(b->masks, masked.masks);
+        QCOMPARE(mixerInput(shown, masked), mixerInput(shown, plain));
+        QTemporaryDir dir;
+        QVERIFY(writeSyntheticDng(dir.filePath("camera.dng")));
+        QCOMPARE(int(writeRawDng(dir.filePath("camera.dng"), dir.filePath("out.dng"), masked, QSize(64, 48), false).status),
+                 int(RawDngStatus::Failed));
+        QCOMPARE(int(writeRawDngExport(dir.filePath("camera.dng"), dir.filePath("out.dng"), masked, QSize(64, 48), false,
+                                       std::nullopt, nullptr, nullptr)),
+                 int(ExportResult::DngMasked));
+        QVERIFY(!QFileInfo::exists(dir.filePath("out.dng")));
+    }
+
+    void maskValidation() {
+        auto mask = radialMask({0.5, 0.5}, 0.2, 10);
+        QVERIFY(mask.valid());
+        for (const auto &broken : std::vector<std::function<void(Adjustments::Mask &)>>{
+                 [](auto &m) { m.id = ""; }, [](auto &m) { m.id = "a b"; }, [](auto &m) { m.name = ""; },
+                 [](auto &m) { m.name = " padded"; }, [](auto &m) { m.name = QString(65, 'x'); },
+                 [](auto &m) { m.name = "tab\there"; }, [](auto &m) { m.radiusX = 0; },
+                 [](auto &m) { m.radiusY = 5; }, [](auto &m) { m.angle = 181; }, [](auto &m) { m.feather = 101; },
+                 [](auto &m) { m.center = {3, 0}; }, [](auto &m) { m.local[3] = 101; },
+                 [](auto &m) { m.center = {qQNaN(), 0.5}; }}) {
+            auto bad = mask;
+            broken(bad);
+            QVERIFY(!bad.valid());
+        }
+        auto linear = linearMask({0.5, 0.5}, {0.5, 0.5}, 10);
+        QVERIFY(!linear.valid());
+        linear.end = {0.5, 0.6};
+        QVERIFY(linear.valid());
+        // Only the kind's own geometry counts.
+        auto moved = linear;
+        moved.center = {0.1, 0.1};
+        QVERIFY(moved == linear);
+    }
+
+    static std::shared_ptr<const CubeLut> &testLut() {
+        static std::shared_ptr<const CubeLut> lut;
+        return lut;
+    }
+    static std::shared_ptr<const CubeLut> resolveTestLut(const Adjustments::LookChoice &) { return testLut(); }
+
+    void deferredLookDoesNotPoisonTheLayerCache() {
+        // A look the preview hasn't read yet develops a layer without it; once read, the layer must
+        // develop again with it, or the mask would take the look off under it (review of #211).
+        auto lut = std::make_shared<CubeLut>();
+        lut->size = 2;
+        for (int b = 0; b < 2; ++b)
+            for (int g = 0; g < 2; ++g)
+                for (int r = 0; r < 2; ++r)
+                    lut->values << float(1 - r) << float(1 - g) << float(1 - b);
+        const QImage photo = maskFixture(QSize(300, 200));
+        Adjustments edits;
+        edits.look = {"abc.cube", "Invert", 100};
+        edits.masks = {radialMask({0.5, 0.5}, 0.4, 50, 20)};
+        setLookResolver(&resolveTestLut);
+        const auto restore = qScopeGuard([] {
+            setLookResolver(nullptr);
+            testLut() = nullptr;
+            masks::clearCache();
+        });
+        const masks::CacheLayers caching;
+        masks::clearCache();
+        testLut() = nullptr;  // not read yet, or missing
+        developBasePhoto(photo, edits);
+        testLut() = lut;      // read now
+        const QImage cached = developBasePhoto(photo, edits);
+        masks::clearCache();
+        const QImage fresh = developBasePhoto(photo, edits);
+        QCOMPARE(maxDifference(cached, fresh, [](int, int) { return true; }), 0);
+        // A changed look file (another table under the same choice) develops again too.
+        auto changed = std::make_shared<CubeLut>(*lut);
+        for (auto &value : changed->values)
+            value = value * 0.5f + 0.25f;
+        testLut() = changed;
+        const QImage again = developBasePhoto(photo, edits);
+        masks::clearCache();
+        QCOMPARE(maxDifference(again, developBasePhoto(photo, edits), [](int, int) { return true; }), 0);
+    }
+
+    void layerCacheKeysOnEverythingTheLayerDevelopsWith() {
+        // Each change to what a layer develops from develops it again: a cached layer from before
+        // the change gives exactly what an empty cache does.
+        QImage photo = maskFixture(QSize(300, 200));
+        // A blue band under the mask, for the sampled color.
+        for (int y = 80; y < 120; ++y)
+            for (int x = 60; x < 240; ++x)
+                photo.setPixel(x, y, qRgb(60, 120, 200));
+        Adjustments base;
+        base.values[Adjustments::Contrast] = 10;
+        auto mask = radialMask({0.45, 0.5}, 0.35, 40, 30);
+        mask.local[Adjustments::Mask::LocalSaturation] = 40;
+        base.masks = {mask};
+        const auto lens = canonZoomAt(24);
+        std::vector<std::pair<QString, std::function<void(Adjustments &)>>> changes{
+            {"exposure", [](Adjustments &e) { e.values[Adjustments::Exposure] = 80; }},
+            {"temperature", [](Adjustments &e) { e.values[Adjustments::Temperature] = 30; }},
+            {"distortion", [](Adjustments &e) { e.values[Adjustments::LensDistortion] = 40; }},
+            {"curves", [](Adjustments &e) { e.curves[0] = {QPoint(0, 0), QPoint(128, 170), QPoint(255, 255)}; }},
+            {"sampled colors", [](Adjustments &e) {
+                 Adjustments::SampledColor color;
+                 color.hue = 213, color.saturation = 70, color.value = 78, color.width = 30, color.luminanceShift = 40, color.saturationShift = -60;
+                 e.sampledColors = {color};
+             }},
+            {"mask local", [](Adjustments &e) { e.masks[0].local[Adjustments::Mask::LocalExposure] = 60; }},
+        };
+        if (lens.valid())
+            changes.push_back({"lens profile", [lens](Adjustments &e) { e.lensProfile = lens; }});
+        const masks::CacheLayers caching;
+        const auto restore = qScopeGuard([] { masks::clearCache(); });
+        for (const auto &[name, change] : changes) {
+            masks::clearCache();
+            developBasePhoto(photo, base);
+            Adjustments changed = base;
+            change(changed);
+            QVERIFY2(!(changed == base), qPrintable(name));
+            const QImage cached = developBasePhoto(photo, changed);
+            masks::clearCache();
+            const QImage fresh = developBasePhoto(photo, changed);
+            QVERIFY2(maxDifference(cached, fresh, [](int, int) { return true; }) == 0, qPrintable(name));
+        }
+        // Moving the mask, turning, or cropping reuses the layer.
+        masks::clearCache();
+        developBasePhoto(photo, base);
+        QCOMPARE(masks::cachedLayerCount(), 1);
+        Adjustments moved = base;
+        moved.masks[0].center = {0.4, 0.45};
+        moved.rotation = 1;
+        moved.values[Adjustments::Vignette] = -30;
+        developBasePhoto(photo, moved);
+        QCOMPARE(masks::cachedLayerCount(), 1);
+    }
+
+    void onlyThePreviewCachesLayers() {
+        // Exports, thumbnails, and stored previews develop without caching, so they can't push the
+        // preview's layers out.
+        const QImage photo = maskFixture(QSize(300, 200));
+        Adjustments edits;
+        edits.masks = {radialMask({0.5, 0.5}, 0.3, 40)};
+        masks::clearCache();
+        developBasePhoto(photo, edits);
+        developPhoto(photo, edits, true);
+        QCOMPARE(masks::cachedLayerCount(), 0);
+        {
+            const masks::CacheLayers caching;
+            developBasePhoto(photo, edits);
+        }
+        QCOMPARE(masks::cachedLayerCount(), 1);
+        developBasePhoto(maskFixture(QSize(200, 300)), edits);
+        QCOMPARE(masks::cachedLayerCount(), 1);
+        masks::clearCache();
+    }
+
+    void partialAreaMatchesWholeLayer() {
+        // Above maxCachedPixels, or outside the preview, a mask develops only its reach: the same
+        // pixels as blending a whole developed layer, at 8 and 16 bits, for each kind and inverted.
+        const QSize size(2400, 1800);
+        QVERIFY(qint64(size.width()) * size.height() > masks::maxCachedPixels);
+        const QImage photo = maskFixture(size);
+        for (const bool deep : {false, true})
+            for (int variant = 0; variant < 5; ++variant) {
+                Adjustments plain;
+                plain.values[Adjustments::Contrast] = 10;
+                Adjustments::Mask m;
+                if (variant == 0)
+                    m = radialMask({0.3, 0.4}, 0.2, 60, 70);
+                if (variant == 1)
+                    m = radialMask({0.3, 0.4}, 0.2, 60, 70), m.invert = true;
+                if (variant == 2)
+                    m = radialMask({0.6, 0.5}, 0.3, -50, 30), m.radiusY = 0.08, m.angle = 37;
+                if (variant == 3)
+                    m = linearMask({0.2, 0.1}, {0.5, 0.7}, 40);
+                if (variant == 4)
+                    m = linearMask({0.2, 0.1}, {0.5, 0.7}, 40), m.invert = true;
+                m.local[Adjustments::Mask::LocalSaturation] = 30;
+                Adjustments masked = plain;
+                masked.masks = {m};
+                const QImage got = developBasePhoto(photo, masked, deep);
+                const QImage base = developBasePhoto(photo, plain, deep);
+                const QImage layer = developBasePhoto(photo, masks::localEdits(plain, m), deep);
+                QImage expected = base;
+                masks::blend(expected, base, layer, QPoint(0, 0), expected.rect(), m);
+                const int diff = maxDifference(got, expected, [](int, int) { return true; });
+                QVERIFY2(diff == 0, qPrintable(QString("deep %1 variant %2 diff %3").arg(deep).arg(variant).arg(diff)));
+            }
+    }
+
+    void maskRenderTimes() {
+        // Performance (issue #22): a preview's develop with 0, 1, and 3 masks, and a 24 MP export.
+        // Reported, not judged, beyond a generous bound, since machines differ.
+        const auto timed = [](const QImage &photo, const Adjustments &edits, int repeats) {
+            QElapsedTimer timer;
+            timer.start();
+            for (int i = 0; i < repeats; ++i)
+                developBasePhoto(photo, edits);
+            return double(timer.nsecsElapsed()) / 1e6 / repeats;
+        };
+        const auto withMasks = [](int count) {
+            Adjustments edits;
+            edits.values[Adjustments::Contrast] = 15;
+            for (int i = 0; i < count; ++i) {
+                auto mask = i % 2 ? radialMask({0.3 + 0.2 * i, 0.5}, 0.3, 40) : linearMask({0.5, 0.0}, {0.5, 0.6}, -40);
+                mask.id = QString::number(i + 1);
+                mask.local[Adjustments::Mask::LocalSaturation] = 10 * (i + 1);
+                edits.masks.push_back(mask);
+            }
+            return edits;
+        };
+        const QImage preview = maskFixture(QSize(1280, 853));
+        QStringList report;
+        const masks::CacheLayers caching;  // as the editor's preview does
+        for (const int count : {0, 1, 3}) {
+            masks::clearCache();
+            const double first = timed(preview, withMasks(count), 1);
+            // Moving a mask reuses the cached layers.
+            auto moved = withMasks(count);
+            for (auto &mask : moved.masks)
+                mask.center += QPointF(0.01, 0), mask.end += QPointF(0, 0.01);
+            const double cached = timed(preview, moved, 3);
+            report << QString("preview 1280x853, %1 masks: %2 ms first, %3 ms moved").arg(count).arg(first, 0, 'f', 1).arg(cached, 0, 'f', 1);
+        }
+        const QImage large = maskFixture(QSize(6000, 4000));
+        for (const int count : {0, 1, 3}) {
+            const double ms = timed(large, withMasks(count), 1);
+            report << QString("export 6000x4000, %1 masks: %2 ms").arg(count).arg(ms, 0, 'f', 0);
+            QVERIFY(ms < 60000);
+        }
+        qInfo().noquote() << report.join("\n");
     }
 
 };

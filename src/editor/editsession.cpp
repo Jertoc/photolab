@@ -23,6 +23,7 @@
 #include "imaging/autotone.h"
 #include "imaging/curves.h"
 #include "imaging/develop.h"
+#include "imaging/masks.h"
 #include "imaging/lens.h"
 #include "imaging/lensprofile.h"
 #include "imaging/photo_io.h"
@@ -438,6 +439,8 @@ void EditSession::refresh(bool rebuildBase) {
         unturned.clearGeometry();
         // A look not read yet is read on a worker, and the photo developed again with it then.
         const DeferLookReads deferred;
+        // Only the preview keeps mask layers (issue #22), so moving a mask reuses them.
+        const masks::CacheLayers cacheLayers;
         m_basePreview = developBasePhoto(m_originals.developedPreview(), unturned);
         if (deferred.skipped())
             readLook(edits.look);
@@ -880,6 +883,9 @@ int EditSession::applySettings(const QStringList &keys, const Adjustments &sourc
     // A lens profile (issue #18, slice 3) is evaluated at each photo's own focal length and aperture,
     // and goes only onto photos whose own lens matches the same profile.
     m_lastPasteLensProfileSkipped = 0;
+    // Masks from a newer Photo Lab (issue #22) are neither pasted onto other photos nor replaced.
+    m_lastPasteMasksSkipped = 0;
+    const bool pastesMasks = fields.contains("masks");
     const bool pastesLensProfile = fields.contains("lensProfile") && !source.lensProfile.isEmpty();
     QList<Pasted> pasted;
     bool selectedChanged = false;
@@ -895,6 +901,10 @@ int EditSession::applySettings(const QStringList &keys, const Adjustments &sourc
             !sameCameraModel(profileCamera, cachedCameraModel(photo.path))) {
             targetFields.remove("cameraProfile");
             ++m_lastPasteProfileSkipped;
+        }
+        if (pastesMasks && (source.hasUnknownMasks() || photo.edits().hasUnknownMasks())) {
+            targetFields.remove("masks");
+            ++m_lastPasteMasksSkipped;
         }
         std::optional<Adjustments::LensProfileChoice> ownLensProfile;
         if (pastesLensProfile) {
@@ -1123,7 +1133,10 @@ void EditSession::reset() {
     if (m_catalog.transfer() || !m_originals.sourceReady())
         return;
     auto &photo = m_library.selectedPhoto();
-    if (photo.edits() == Adjustments{}) {
+    // A newer Photo Lab's masks (issue #22) stay: this build can't show them, so can't reset them.
+    Adjustments reset;
+    reset.unknownMasks = photo.edits().unknownMasks;
+    if (photo.edits() == reset) {
         // Nothing to undo, but points left on straight curves still go: in place, as they came.
         if (photo.edits().curves != Adjustments{}.curves) {
             photo.history[photo.step].curves = {};
@@ -1131,7 +1144,7 @@ void EditSession::reset() {
         }
         return;
     }
-    push({});
+    push(reset);
 }
 
 void EditSession::rotate(bool clockwise) {
@@ -1243,6 +1256,7 @@ void EditSession::exportPhoto(const QUrl &url, const ExportOptions &chosen) {
                            : result == ExportResult::ProfileMissing ? 24
                            : result == ExportResult::ProfileFailed ? 25
                            : result == ExportResult::LookMissing ? 26
+                           : result == ExportResult::DngMasked ? 27
                            : dng                                    ? 20
                                                                     : 5);
         m_catalog.setBusy(false);

@@ -647,6 +647,10 @@ private slots:
         full.edits.lensProfile = {"Canon", "Canon EF 24-105mm f/4L IS USM", 1, 1, 24, 4,
                                   {"rectilinear", 1.5, "ptlens", {0.01, -0.03, 0.02}, "linear", {1.0002, 0.9998}, "pa", {-0.5, 0.2, -0.1}}};
         full.pngExifOrientation = true;
+        Adjustments::Mask mask;
+        mask.id = "1";
+        mask.name = "Linear 1";
+        full.edits.masks = {mask};
         QVERIFY(loadCatalog(catalog).error.isEmpty());
         QVERIFY(saveCatalog(catalog, {full}, "full").isEmpty());
         const auto recipe = QJsonDocument::fromJson(
@@ -663,6 +667,180 @@ private slots:
             grouped << group.fields;
         grouped.sort();
         QCOMPARE(grouped, fields);
+    }
+
+    // Issue #22: masks are stored as {"version": 1, "list": [...]} only when there are any, read back
+    // exactly, through history and snapshots too. A recipe without them (every recipe before) stores
+    // no key and reads as none; a newer version or component reads as none and is reported, keeping
+    // the rest; anything else malformed is an invalid record.
+    void storesMasks() {
+        QTemporaryDir dir;
+        const auto catalog = dir.filePath("catalog.sqlite3");
+        CatalogPhoto plain{"plain", dir.filePath("plain.png"), QSize(40, 24), {}, dir.path()};
+        plain.edits.values[Adjustments::Exposure] = 25;
+        CatalogPhoto masked{"masked", dir.filePath("masked.png"), QSize(40, 24), {}, dir.path()};
+        Adjustments::Mask linear;
+        linear.id = "1";
+        linear.name = "Sky – darker";
+        linear.start = {0.123456789012345, -0.25};
+        linear.end = {0.5, 0.6789};
+        linear.local[Adjustments::Mask::LocalExposure] = -40;
+        linear.local[Adjustments::Mask::LocalTint] = 7;
+        Adjustments::Mask radial;
+        radial.id = "2";
+        radial.name = "Face";
+        radial.kind = Adjustments::Mask::Radial;
+        radial.invert = true;
+        radial.center = {0.3, 0.7};
+        radial.radiusX = 0.21;
+        radial.radiusY = 0.1;
+        radial.angle = -33.5;
+        radial.feather = 80;
+        radial.local[Adjustments::Mask::LocalSaturation] = 100;
+        masked.edits.masks = {linear, radial};
+        masked.edits.values[Adjustments::Contrast] = 10;
+        Adjustments before = masked.edits;
+        before.masks = {linear};
+        masked.history = CatalogHistory{{Adjustments{}, before, masked.edits}, 2};
+        masked.snapshots = QList<CatalogSnapshot>{{"s1", "One mask", before, "2026-12-14T10:00:00Z"}};
+        QVERIFY(loadCatalog(catalog).error.isEmpty());
+        QVERIFY(saveCatalog(catalog, {plain, masked}, "plain").isEmpty());
+        // Without masks: no key, so the recipe is exactly what it was before masks.
+        QCOMPARE(sqlValue(catalog, "SELECT recipe FROM photos WHERE id = 'plain'").toString(), catalogRecipe(plain.edits));
+        QVERIFY(!catalogRecipe(plain.edits).contains("masks"));
+        Adjustments unmasked = masked.edits;
+        unmasked.masks.clear();
+        QVERIFY(!catalogRecipe(unmasked).contains("masks"));
+        const auto stored = QJsonDocument::fromJson(
+            sqlValue(catalog, "SELECT recipe FROM photos WHERE id = 'masked'").toString().toUtf8()).object();
+        const auto masks = stored.value("masks").toObject();
+        QCOMPARE(masks.value("version").toInt(), 1);
+        QCOMPARE(masks.value("list").toArray().size(), 2);
+        const auto first = masks.value("list").toArray()[0].toObject();
+        QCOMPARE(first.value("component").toObject().value("type").toString(), QString("linear"));
+        QCOMPARE(first.value("local").toObject().keys(), (QStringList{"exposure", "tint"}));
+        {
+            const auto loaded = loadCatalog(catalog);
+            QVERIFY2(loaded.error.isEmpty(), qPrintable(loaded.error));
+            for (const auto &photo : loaded.photos) {
+                QVERIFY(!photo.masksUnknown);
+                if (photo.id != "masked") {
+                    QVERIFY(photo.edits.masks.empty());
+                    continue;
+                }
+                QVERIFY(photo.edits == masked.edits);
+                QCOMPARE(photo.edits.masks[0].start.x(), 0.123456789012345);
+                QVERIFY(photo.history && photo.history->steps == masked.history->steps);
+                QVERIFY(photo.snapshots && photo.snapshots->value(0).edits == before);
+            }
+        }
+        // An old recipe, written before masks, reads as none.
+        QVERIFY(runSql(catalog, {"UPDATE photos SET recipe = '{\"rotation\":0,\"exposure\":30}' WHERE id = 'plain'"}).isEmpty());
+        QVERIFY(loadCatalog(catalog).error.isEmpty());
+        const auto setMasks = [&](const QString &value) {
+            return runSql(catalog, {QString("UPDATE photos SET recipe = '{\"rotation\":1,\"exposure\":30,\"masks\":%1}' "
+                                            "WHERE id = 'plain'").arg(value)}).isEmpty();
+        };
+        const auto plainOf = [&](const CatalogContents &loaded) {
+            for (const auto &photo : loaded.photos)
+                if (photo.id == "plain")
+                    return photo;
+            return CatalogPhoto{};
+        };
+        const QString line = R"({"type":"linear","start":[0.1,0.2],"end":[0.1,0.8]})";
+        const auto entry = [&](const QString &component, const QString &rest = R"("local":{"exposure":20})") {
+            return QString(R"({"id":"a","name":"Mask","invert":false,"component":%1,%2})").arg(component, rest);
+        };
+        // Well formed.
+        QVERIFY(setMasks(QString(R"({"version":1,"list":[%1]})").arg(entry(line))));
+        {
+            const auto loaded = loadCatalog(catalog);
+            QVERIFY2(loaded.error.isEmpty(), qPrintable(loaded.error));
+            QCOMPARE(plainOf(loaded).edits.masks.size(), std::size_t(1));
+            QCOMPARE(plainOf(loaded).edits.masks[0].local[Adjustments::Mask::LocalExposure], 20);
+        }
+        // A newer version, or a component this build doesn't know: no masks, the rest kept, reported.
+        for (const QString &newer :
+             {QString(R"({"version":2,"list":[{"anything":true}]})"),
+              QString(R"({"version":1,"list":[%1,%2]})")
+                  .arg(entry(line), entry(R"({"type":"brush","strokes":[]})").replace("\"a\"", "\"b\"")),
+              QString(R"({"version":1,"list":[%1]})").arg(entry(R"({"type":"range","luminance":[0,1]})"))}) {
+            QVERIFY(setMasks(newer));
+            const auto loaded = loadCatalog(catalog);
+            QVERIFY2(loaded.error.isEmpty(), qPrintable(newer));
+            const auto photo = plainOf(loaded);
+            QVERIFY2(photo.masksUnknown && photo.edits.masks.empty(), qPrintable(newer));
+            QCOMPARE(photo.edits.rotation, 1);
+            QCOMPARE(photo.edits.values[Adjustments::Exposure], 30);
+            // Kept as they came, and written back so on any save (review of #211).
+            const auto stored = QJsonDocument::fromJson(newer.toUtf8()).object();
+            QCOMPARE(QJsonDocument::fromJson(photo.edits.unknownMasks.toUtf8()).object(), stored);
+            const auto recipe = QJsonDocument::fromJson(catalogRecipe(photo.edits).toUtf8()).object();
+            QCOMPARE(recipe.value("masks").toObject(), stored);
+            Adjustments read;
+            QVERIFY(readCatalogRecipe(catalogRecipe(photo.edits), photo.size, read));
+            QVERIFY(read == photo.edits);
+        }
+        // Malformed: an invalid record, as for any key.
+        const QStringList malformed{
+            "1", "[]", R"({"list":[]})", R"({"version":"1","list":[]})", R"({"version":0,"list":[]})",
+            R"({"version":1.5,"list":[]})", R"({"version":1})", R"({"version":1,"list":[]})",
+            R"({"version":1,"list":{}})", QString(R"({"version":1,"list":[%1],"x":1})").arg(entry(line)),
+            R"({"version":1,"list":[1]})",
+            // Fields: missing, extra, of the wrong kind.
+            QString(R"({"version":1,"list":[%1]})").arg(entry(line, R"("local":{"exposure":20},"x":1)")),
+            QString(R"({"version":1,"list":[{"id":"a","name":"Mask","invert":false,"component":%1}]})").arg(line),
+            QString(R"({"version":1,"list":[{"id":"a","name":"Mask","invert":0,"component":%1,"local":{}}]})").arg(line),
+            QString(R"({"version":1,"list":[{"id":7,"name":"Mask","invert":false,"component":%1,"local":{}}]})").arg(line),
+            QString(R"({"version":1,"list":[{"id":"a b","name":"Mask","invert":false,"component":%1,"local":{}}]})").arg(line),
+            QString(R"({"version":1,"list":[{"id":"a","name":"","invert":false,"component":%1,"local":{}}]})").arg(line),
+            QString(R"({"version":1,"list":[{"id":"a","name":" Mask","invert":false,"component":%1,"local":{}}]})").arg(line),
+            QString(R"({"version":1,"list":[%1,%1]})").arg(entry(line)),
+            // Local controls: unknown, out of range, fractional, zero (never written), not a number.
+            QString(R"({"version":1,"list":[%1]})").arg(entry(line, R"("local":{"clarity":20})")),
+            QString(R"({"version":1,"list":[%1]})").arg(entry(line, R"("local":{"exposure":101})")),
+            QString(R"({"version":1,"list":[%1]})").arg(entry(line, R"("local":{"exposure":2.5})")),
+            QString(R"({"version":1,"list":[%1]})").arg(entry(line, R"("local":{"exposure":0})")),
+            QString(R"({"version":1,"list":[%1]})").arg(entry(line, R"("local":{"exposure":"5"})")),
+            QString(R"({"version":1,"list":[%1]})").arg(entry(line, R"("local":[])")),
+            // Components: no type, extra or missing geometry, out of range.
+            QString(R"({"version":1,"list":[%1]})").arg(entry(R"({"start":[0.1,0.2],"end":[0.1,0.8]})")),
+            QString(R"({"version":1,"list":[%1]})").arg(entry(R"({"type":"linear","start":[0.1,0.2]})")),
+            QString(R"({"version":1,"list":[%1]})").arg(entry(R"({"type":"linear","start":[0.1,0.2],"end":[0.1,0.8],"feather":3})")),
+            QString(R"({"version":1,"list":[%1]})").arg(entry(R"({"type":"linear","start":[0.1,0.2],"end":[0.1]})")),
+            QString(R"({"version":1,"list":[%1]})").arg(entry(R"({"type":"linear","start":[0.1,0.2],"end":[0.1,0.2]})")),
+            QString(R"({"version":1,"list":[%1]})").arg(entry(R"({"type":"linear","start":[5,0.2],"end":[0.1,0.8]})")),
+            QString(R"({"version":1,"list":[%1]})").arg(entry(R"({"type":"radial","center":[0.5,0.5],"radiusX":0.2,"radiusY":0.2,"angle":0})")),
+            QString(R"({"version":1,"list":[%1]})").arg(entry(R"({"type":"radial","center":[0.5,0.5],"radiusX":0,"radiusY":0.2,"angle":0,"feather":50})")),
+            QString(R"({"version":1,"list":[%1]})").arg(entry(R"({"type":"radial","center":[0.5,0.5],"radiusX":0.2,"radiusY":0.2,"angle":200,"feather":50})")),
+            QString(R"({"version":1,"list":[%1]})").arg(entry(R"({"type":"radial","center":[0.5,0.5],"radiusX":0.2,"radiusY":0.2,"angle":0,"feather":50.5})")),
+            QString(R"({"version":1,"list":[%1]})").arg(entry(R"({"type":"radial","center":[0.5,0.5],"radiusX":0.2,"radiusY":0.2,"angle":0,"feather":101})")),
+            // A malformed mask beside an unknown component is still malformed.
+            QString(R"({"version":1,"list":[%1,%2]})")
+                .arg(entry(R"({"type":"brush"})"), entry(line, R"("local":{"exposure":500})").replace("\"a\"", "\"b\""))};
+        for (const QString &bad : malformed) {
+            QVERIFY(setMasks(bad));
+            QVERIFY2(loadCatalog(catalog).error == QString("The catalog contains an invalid photo record."), qPrintable(bad));
+        }
+        // More than the most masks a photo holds.
+        QStringList many;
+        for (int i = 0; i <= Adjustments::MaxMasks; ++i)
+            many << entry(line).replace("\"a\"", QString("\"m%1\"").arg(i));
+        QVERIFY(setMasks(QString(R"({"version":1,"list":[%1]})").arg(many.join(','))));
+        QCOMPARE(loadCatalog(catalog).error, QString("The catalog contains an invalid photo record."));
+        many.removeLast();
+        QVERIFY(setMasks(QString(R"({"version":1,"list":[%1]})").arg(many.join(','))));
+        QVERIFY(loadCatalog(catalog).error.isEmpty());
+        // A newer version in a history step or snapshot is reported too, keeping the step.
+        QVERIFY(setMasks(QString(R"({"version":1,"list":[%1]})").arg(entry(line))));
+        QVERIFY(runSql(catalog, {"UPDATE snapshots SET recipe = '{\"rotation\":0,\"masks\":{\"version\":3,\"list\":[]}}'"}).isEmpty());
+        {
+            const auto loaded = loadCatalog(catalog);
+            QVERIFY(loaded.error.isEmpty());
+            for (const auto &photo : loaded.photos)
+                if (photo.id == "masked")
+                    QVERIFY(photo.masksUnknown && photo.snapshots->value(0).edits.masks.empty());
+        }
     }
 
     // Issue #18, slice 3: a lens profile is stored as an object only when applied, with its numbers

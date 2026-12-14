@@ -65,7 +65,7 @@ QStringList all() {
     QStringList fields = keysWhere([](const AdjustmentDescriptor &) { return true; });
     fields << "curves" << "sampledColors" << "rotation" << "straighten" << "flipHorizontal" << "flipVertical"
            << "perspectiveVertical" << "perspectiveHorizontal" << "crop"
-           << "cropAspect" << "cameraProfile" << "look" << "lensProfile";
+           << "cropAspect" << "cameraProfile" << "look" << "lensProfile" << "masks";
     return fields;
 }
 
@@ -102,6 +102,10 @@ const QList<Group> &groups() {
         // Out of presets for the same reason as the camera profile: an older Photo Lab refuses a
         // presets file naming a group it doesn't know.
         {"look", QT_TR_NOOP("Look"), {"look"}, false},
+        // Masks (issue #22): out of presets, since a mask's place belongs to one photo. Pasted as
+        // fractions of the photo before its turns, so they land on the same part of a photo framed
+        // the same way.
+        {"masks", QT_TR_NOOP("Masks"), {"masks"}, false},
     };
     return list;
 }
@@ -131,6 +135,8 @@ Adjustments apply(const Adjustments &target, QSize targetSize, const Adjustments
         result.look = source.look;
     if (fields.contains("lensProfile"))
         result.lensProfile = source.lensProfile;
+    if (fields.contains("masks"))
+        result.masks = source.masks, result.unknownMasks = source.unknownMasks;
     if (fields.contains("rotation") && result.rotation != source.rotation) {
         // The target's own crop and its locked aspect turn with it, a quarter turn clockwise at a time
         // (three land where one counterclockwise would), unless the crop is copied too.

@@ -13,6 +13,7 @@
 #include <QProcess>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
+#include <QAccessible>
 #include <QQmlExpression>
 #include <QQuickItem>
 #include <QQuickStyle>
@@ -217,7 +218,7 @@ private slots:
         backend.finishAdjustment();
         QCOMPARE(backend.saveSnapshot("Bright"), QString("saved"));
         auto *tabs = item(window->contentItem(), "adjustmentTabs");
-        tabs->setProperty("currentIndex", 4);
+        tabs->setProperty("currentIndex", 5);
         QQuickItem *compareSnapshot = nullptr;
         QTRY_VERIFY((compareSnapshot = item(window->contentItem(), "compareSnapshot_0")));
         QVERIFY(QMetaObject::invokeMethod(compareSnapshot, "clicked"));
@@ -288,7 +289,7 @@ private slots:
 
         auto *tabs = item(window->contentItem(), "adjustmentTabs");
         QVERIFY(tabs);
-        tabs->setProperty("currentIndex", 4);
+        tabs->setProperty("currentIndex", 5);
         QTRY_VERIFY(item(window->contentItem(), "historyPanel")->isVisible());
         auto *version = item(window->contentItem(), "versionStatus");
         auto *create = item(window->contentItem(), "createVirtualCopy");
@@ -318,10 +319,10 @@ private slots:
         QTRY_VERIFY(remove->isVisible());
 
         // The Info tab keeps the sidecar to the original.
-        tabs->setProperty("currentIndex", 3);
+        tabs->setProperty("currentIndex", 4);
         QTRY_VERIFY(item(window->contentItem(), "virtualCopySidecarNote")->isVisible());
         QVERIFY(!item(window->contentItem(), "writeSidecar")->isEnabled());
-        tabs->setProperty("currentIndex", 4);
+        tabs->setProperty("currentIndex", 5);
         QTRY_VERIFY(remove->isVisible());
 
         // Removing asks first, naming the copy; Cancel keeps it.
@@ -391,7 +392,7 @@ private slots:
         auto *panel = item(window->contentItem(), "historyPanel");
         QVERIFY(tabs && panel && item(window->contentItem(), "historyTab"));
         QVERIFY(!panel->isVisible());
-        tabs->setProperty("currentIndex", 4);
+        tabs->setProperty("currentIndex", 5);
         QTRY_VERIFY(panel->isVisible());
         QVERIFY(!item(window->contentItem(), QString("adjustmentSlider%1").arg(Adjustments::Exposure)));
         auto *name = item(window->contentItem(), "snapshotName");
@@ -448,7 +449,7 @@ private slots:
         tabs->setProperty("currentIndex", 0);
         QTRY_VERIFY(!panel->property("editingText").toBool());
         QVERIFY(!item(window->contentItem(), "renameSnapshotField_0"));
-        tabs->setProperty("currentIndex", 4);
+        tabs->setProperty("currentIndex", 5);
         QTRY_VERIFY(panel->isVisible());
         QVERIFY(!item(window->contentItem(), "renameSnapshotField_0"));
         QCOMPARE(backend.snapshots()[0].toMap()["name"].toString(), QString("Plain"));
@@ -2513,7 +2514,7 @@ private slots:
         auto *panel = item(window->contentItem(), "metadataPanel");
         QVERIFY(tabs && panel && item(window->contentItem(), "infoTab"));
         QVERIFY(!panel->isVisible());
-        tabs->setProperty("currentIndex", 3);
+        tabs->setProperty("currentIndex", 4);
         QTRY_VERIFY(panel->isVisible());
         QVERIFY(!item(window->contentItem(), QString("adjustmentSlider%1").arg(Adjustments::Exposure)));
 
@@ -2580,7 +2581,7 @@ private slots:
         QTRY_COMPARE(backend.metadata().value("title").toString(), QString("Quay E"));
         QCOMPARE(title->property("text").toString(), QString("Quay E"));
         QVERIFY(window->isVisible());
-        QCOMPARE(tabs->property("currentIndex").toInt(), 3);
+        QCOMPARE(tabs->property("currentIndex").toInt(), 4);
         QTRY_VERIFY(!backend.catalogSaving());
         QVERIFY(backend.catalogSaveError().isEmpty());
         // A change from the backend reaches the field.
@@ -2676,7 +2677,7 @@ private slots:
         QTRY_COMPARE(backend.keywords(), QStringList({"Beach", "Quay"}));
         QCOMPARE(keywordInput->property("text").toString(), QString());
         QVERIFY(window->isVisible());
-        QCOMPARE(tabs->property("currentIndex").toInt(), 3);
+        QCOMPARE(tabs->property("currentIndex").toInt(), 4);
         QQuickItem *beachChip = nullptr;
         QTRY_VERIFY((beachChip = item(window->contentItem(), "keywordChip-Beach")) && beachChip->isVisible());
         auto *quayChip = item(window->contentItem(), "keywordChip-Quay");
@@ -4082,6 +4083,240 @@ private slots:
         QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier);
         QCOMPARE(backend.perspectiveVertical(), 0);
         QCOMPARE(backend.dimensions(), size);
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join("\n")));
+        QTRY_VERIFY(!backend.catalogSaving());
+    }
+
+    void masksTab() {
+        // Issue #22: the Masks tab adds a mask, its handle drags on the photo as one step, a local
+        // slider changes the photo, undo, redo, and reset work, and O shows the overlay.
+        QTemporaryDir dir;
+        Theme theme(dir.path());
+        Backend backend;
+        CatalogTestPicker picker;
+        backend.setPicker(&picker);
+        QQmlApplicationEngine engine;
+        engine.addImageProvider("photos", new PhotoProvider(backend));
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window && QTest::qWaitForWindowExposed(window));
+        window->resize(1160, 1200);
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+
+        QImage photo(300, 200, QImage::Format_RGB32);
+        for (int y = 0; y < 200; ++y)
+            for (int x = 0; x < 300; ++x)
+                photo.setPixel(x, y, qRgb(80 + x / 5, 90, 100));
+        const auto path = dir.filePath("photo.png");
+        QVERIFY(photo.save(path));
+        backend.openCatalog(dir.filePath("catalog.sqlite3"), {QUrl::fromLocalFile(path)});
+        QTRY_VERIFY(backend.sourceReady() && !backend.catalogSaving());
+
+        auto *tabs = item(window->contentItem(), "adjustmentTabs");
+        auto *panel = item(window->contentItem(), "maskPanel");
+        auto *handles = item(window->contentItem(), "maskHandles");
+        auto *overlay = item(window->contentItem(), "maskOverlayImage");
+        QVERIFY(tabs && panel && handles && overlay && item(window->contentItem(), "masksTab"));
+        QVERIFY(!panel->isVisible() && !handles->isVisible());
+        tabs->setProperty("currentIndex", 3);
+        QTRY_VERIFY(panel->isVisible());
+        auto *addRadial = item(window->contentItem(), "addRadialMask");
+        QVERIFY(addRadial && addRadial->isEnabled());
+        QVERIFY(QMetaObject::invokeMethod(addRadial, "clicked"));
+        QCOMPARE(backend.masks().size(), 1);
+        QTRY_VERIFY(item(window->contentItem(), "mask0") && item(window->contentItem(), "mask0")->isVisible());
+        QCOMPARE(panel->property("chosen").toInt(), 0);
+        QTRY_VERIFY(handles->isVisible());
+        QQuickItem *center = nullptr;
+        QTRY_VERIFY((center = item(window->contentItem(), "maskHandle0")) && center->isVisible());
+        // In the middle of the photo as painted.
+        const QPointF middle = center->mapToScene(QPointF(center->width() / 2, center->height() / 2));
+        const QPointF photoMiddle = handles->mapToScene(QPointF(handles->width() / 2, handles->height() / 2));
+        QVERIFY(std::hypot(middle.x() - photoMiddle.x(), middle.y() - photoMiddle.y()) < 1.5);
+
+        // A drag of the center is one undo step, and moves the mask where it is dropped.
+        const int steps = backend.historySteps().size();
+        const QPoint from = middle.toPoint(), to = (middle + QPointF(-handles->width() / 4, -handles->height() / 4)).toPoint();
+        QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, from);
+        QTest::mouseMove(window, (from + to) / 2);
+        QTest::mouseMove(window, to);
+        QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, to);
+        QTRY_COMPARE(backend.historySteps().size(), steps + 1);
+        const QPointF moved = backend.maskShape(0).value("handles").toList()[0].toPointF();
+        QVERIFY2(std::hypot(moved.x() - 0.25, moved.y() - 0.25) < 0.02,
+                 qPrintable(QString("%1,%2").arg(moved.x()).arg(moved.y())));
+        QTRY_VERIFY(std::hypot(center->mapToScene(QPointF(center->width() / 2, center->height() / 2)).x() - to.x(),
+                               center->mapToScene(QPointF(center->width() / 2, center->height() / 2)).y() - to.y()) < 2);
+
+        // A local slider brightens the photo under the mask.
+        auto *exposure = item(window->contentItem(), "maskLocal0");
+        auto *value = item(window->contentItem(), "maskLocalValue0");
+        QVERIFY(exposure && value && exposure->isVisible());
+        const QImage before = backend.preview();
+        exposure->setProperty("value", 50);
+        QVERIFY(QMetaObject::invokeMethod(exposure, "moved"));
+        QTRY_COMPARE(backend.masks()[0].toMap().value("local").toList()[0].toInt(), 50);
+        QCOMPARE(value->property("text").toString(), QString("1.50 EV"));
+        QVERIFY(backend.preview() != before);
+        QCOMPARE(backend.historySteps().size(), steps + 2);
+
+        // Undo and redo through the keyboard, and Reset mask.
+        QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier);
+        QTRY_COMPARE(backend.masks()[0].toMap().value("local").toList()[0].toInt(), 0);
+        QTRY_COMPARE(exposure->property("value").toInt(), 0);
+        QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier | Qt::ShiftModifier);
+        QTRY_COMPARE(exposure->property("value").toInt(), 50);
+        QVERIFY(QMetaObject::invokeMethod(item(window->contentItem(), "resetMask"), "clicked"));
+        QTRY_COMPARE(exposure->property("value").toInt(), 0);
+        QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier);
+        QTRY_COMPARE(exposure->property("value").toInt(), 50);
+
+        // Invert follows undo too.
+        auto *invert = item(window->contentItem(), "maskInvert");
+        QVERIFY(invert);
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier,
+                          invert->mapToScene(QPointF(invert->width() / 2, invert->height() / 2)).toPoint());
+        QTRY_VERIFY(backend.masks()[0].toMap().value("invert").toBool());
+        QVERIFY(invert->property("checked").toBool());
+        QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier);
+        QTRY_VERIFY(!invert->property("checked").toBool());
+
+        // O shows the overlay over the edited photo; Space (Original) hides it, as does leaving the tab.
+        QVERIFY(!overlay->isVisible());
+        QTest::keyClick(window, Qt::Key_O);
+        QTRY_VERIFY(overlay->isVisible());
+        QVERIFY(item(window->contentItem(), "maskOverlay")->property("checked").toBool());
+        QTRY_COMPARE(overlay->property("status").toInt(), 1);  // Image.Ready
+        QCOMPARE(overlay->property("sourceSize").toSize(), backend.preview().size());
+        QTest::keyClick(window, Qt::Key_Space);
+        QTRY_VERIFY(!overlay->isVisible() && !handles->isVisible());
+        QTest::keyClick(window, Qt::Key_Space);
+        QTRY_VERIFY(overlay->isVisible() && handles->isVisible());
+        tabs->setProperty("currentIndex", 0);
+        QTRY_VERIFY(!overlay->isVisible() && !handles->isVisible());
+        // O works only on the Masks tab, where its effect shows.
+        QTest::keyClick(window, Qt::Key_O);
+        QVERIFY(panel->property("showOverlay").toBool());
+        tabs->setProperty("currentIndex", 3);
+        QTRY_VERIFY(overlay->isVisible());
+        QTest::keyClick(window, Qt::Key_O);
+        QTRY_VERIFY(!overlay->isVisible());
+
+        // Renaming from the field; a second mask; delete; and Reset (all edits) takes every mask away.
+        auto *name = item(window->contentItem(), "maskName");
+        QVERIFY(name);
+        QCOMPARE(name->property("text").toString(), QString("Radial 1"));
+        name->forceActiveFocus();
+        QVERIFY(panel->property("editingText").toBool());
+        name->setProperty("text", "Sky");
+        QVERIFY(QMetaObject::invokeMethod(name, "editingFinished"));
+        QTRY_COMPARE(backend.masks()[0].toMap().value("name").toString(), QString("Sky"));
+        window->contentItem()->forceActiveFocus();
+        QVERIFY(QMetaObject::invokeMethod(item(window->contentItem(), "addLinearMask"), "clicked"));
+        QTRY_COMPARE(panel->property("chosen").toInt(), 1);
+        QTRY_VERIFY(!item(window->contentItem(), "maskFeather")->isVisible());
+        QTRY_VERIFY(item(window->contentItem(), "maskHandle2"));
+        QVERIFY(QMetaObject::invokeMethod(item(window->contentItem(), "deleteMask"), "clicked"));
+        QCOMPARE(backend.masks().size(), 1);
+        QTRY_COMPARE(panel->property("chosen").toInt(), 0);
+        backend.reset();
+        QTRY_COMPARE(backend.masks().size(), 0);
+        QTRY_COMPARE(panel->property("chosen").toInt(), -1);
+        QTRY_VERIFY(!handles->isVisible());
+        backend.undo();
+        QTRY_COMPARE(panel->property("chosen").toInt(), 0);
+
+        // The tabs are a page tab list, as TabBar's were, and Left and Right move between them.
+        const auto evaluate = [](QQuickItem *on, const QString &expression) {
+            QQmlExpression read(qmlContext(on), on, expression);
+            return read.evaluate();
+        };
+        QCOMPARE(evaluate(tabs, "Accessible.role").toInt(), int(QAccessible::PageTabList));
+        auto *masksTab = item(window->contentItem(), "masksTab");
+        QCOMPARE(evaluate(masksTab, "Accessible.role").toInt(), int(QAccessible::PageTab));
+        QVERIFY(masksTab->property("checked").toBool());
+        masksTab->forceActiveFocus();
+        QTest::keyClick(window, Qt::Key_Right);
+        QTRY_COMPARE(tabs->property("currentIndex").toInt(), 4);
+        QVERIFY(item(window->contentItem(), "infoTab")->hasActiveFocus());
+        QTest::keyClick(window, Qt::Key_Left);
+        QTest::keyClick(window, Qt::Key_Left);
+        QTRY_COMPARE(tabs->property("currentIndex").toInt(), 2);
+        QTest::keyClick(window, Qt::Key_Left);
+        QTest::keyClick(window, Qt::Key_Left);
+        QTest::keyClick(window, Qt::Key_Left);
+        QTRY_COMPARE(tabs->property("currentIndex").toInt(), 0);
+        QTest::keyClick(window, Qt::Key_Space);
+        QCOMPARE(tabs->property("currentIndex").toInt(), 0);
+        tabs->setProperty("currentIndex", 3);
+        window->contentItem()->forceActiveFocus();
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join("\n")));
+        QTRY_VERIFY(!backend.catalogSaving());
+    }
+
+    void masksTabKeepsNewerMasks() {
+        // Masks from a newer Photo Lab (review of #211): the tab says they're kept, and nothing on it
+        // can add to or change them.
+        QTemporaryDir dir;
+        Theme theme(dir.path());
+        const QString catalog = dir.filePath("catalog.sqlite3");
+        QImage photo(60, 40, QImage::Format_RGB32);
+        photo.fill(qRgb(90, 100, 110));
+        const auto path = dir.filePath("photo.png");
+        QVERIFY(photo.save(path));
+        {
+            Backend backend;
+            backend.openCatalog(catalog, {QUrl::fromLocalFile(path)});
+            QTRY_VERIFY(backend.sourceReady() && !backend.catalogSaving());
+        }
+        {
+            auto database = QSqlDatabase::addDatabase("QSQLITE", "newer-masks-ui");
+            database.setDatabaseName(catalog);
+            QVERIFY(database.open());
+            QSqlQuery query(database);
+            QVERIFY(query.exec(R"(UPDATE photos SET recipe = '{"masks":{"version":2,"list":[]}}')"));
+            query.finish();
+            database.close();
+        }
+        QSqlDatabase::removeDatabase("newer-masks-ui");
+        Backend backend;
+        CatalogTestPicker picker;
+        backend.setPicker(&picker);
+        QQmlApplicationEngine engine;
+        engine.addImageProvider("photos", new PhotoProvider(backend));
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window && QTest::qWaitForWindowExposed(window));
+        backend.openCatalog(catalog, {});
+        QTRY_VERIFY(backend.sourceReady() && !backend.catalogSaving());
+        QVERIFY(backend.masksUnknown());
+        auto *tabs = item(window->contentItem(), "adjustmentTabs");
+        QVERIFY(tabs);
+        tabs->setProperty("currentIndex", 3);
+        QQuickItem *note = nullptr;
+        QTRY_VERIFY((note = item(window->contentItem(), "masksUnknown")) && note->isVisible());
+        QVERIFY(note->property("text").toString().contains("keeps them as they are"));
+        QVERIFY(!item(window->contentItem(), "addLinearMask")->isEnabled());
+        QVERIFY(!item(window->contentItem(), "addRadialMask")->isEnabled());
+        QVERIFY(QMetaObject::invokeMethod(item(window->contentItem(), "addRadialMask"), "clicked"));
+        QVERIFY(backend.masks().isEmpty() && backend.masksUnknown());
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join("\n")));
         QTRY_VERIFY(!backend.catalogSaving());
     }
