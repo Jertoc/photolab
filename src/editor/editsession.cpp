@@ -424,6 +424,7 @@ void EditSession::refresh(bool rebuildBase) {
         m_pendingPreview = {};
         m_preview = {};
         m_histogram.clear();
+        m_scopes = {};
         ++m_revision;
         emit changed();
         return;
@@ -446,12 +447,8 @@ void EditSession::refresh(bool rebuildBase) {
     const QSize turned = rotatedSize(photo.size, edits.rotation);
     const double scale = turned.width() > 0 ? double(m_fullPreview.width()) / turned.width() : 1.0;
     m_preview = applyEffects(cropPhoto(m_fullPreview, edits.crop, turned), edits, scale);
-    std::array<int, 64> bins{};
-    for (int y = 0; y < m_preview.height(); y += 3) {
-        const auto *line = reinterpret_cast<const QRgb *>(m_preview.constScanLine(y));
-        for (int x = 0; x < m_preview.width(); x += 3)
-            ++bins[qGray(line[x]) / 4];
-    }
+    m_scopes = readScopes(m_preview);
+    const auto &bins = m_scopes.luminance;
     const int peak = *std::max_element(bins.begin(), bins.end());
     m_histogram.clear();
     for (int bin : bins)
