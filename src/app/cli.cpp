@@ -9,6 +9,7 @@
 #include "imaging/autotone.h"
 #include "imaging/curves.h"
 #include "imaging/develop.h"
+#include "imaging/lens.h"
 #include "imaging/photo_io.h"
 #include "metadata/metadata.h"
 
@@ -29,7 +30,7 @@
 
 namespace {
 // The export options, wrapped as `photolab --help` has always shown them:
-// develop controls, auto tone, the color mixer, rotation and crop, the effects, then detail.
+// develop controls, auto tone, the color mixer, rotation and crop, the effects, detail, then the lens.
 QString exportUsage() {
     QStringList options;
     const auto add = [&](AdjustmentGroup group) {
@@ -48,6 +49,7 @@ QString exportUsage() {
             << "[--crop X,Y,WIDTH,HEIGHT]";
     add(AdjustmentGroup::Effects);
     add(AdjustmentGroup::Detail);
+    add(AdjustmentGroup::Lens);
     options << "[--preset NAME]" << "[--name-template TEMPLATE]" << "[--format jpg|png|tif|avif|jxl]"
             << "[--quality 1-100]" << "[--sharpen off|low|standard|high]" << "[--watermark TEXT]"
             << "[--watermark-position bottom-right|bottom-left|top-right|top-left|center]"
@@ -81,14 +83,21 @@ transparency onto white; PNG, AVIF, and JPEG XL keep it. Export writes 8 bits a
 channel; --bit-depth 16 reads, edits, and writes at 16 bits (AVIF holds 10),
 for a PNG, TIFF, AVIF, or JPEG XL OUTPUT. A .dng OUTPUT keeps a Bayer camera RAW
 INPUT's sensor data: the rotation, flips, and crop are stored as its orientation
-and default crop (a straightened or perspective-corrected photo can't be), the
-other adjustments are recorded in its XMP but not applied, the metadata flags
-apply as for other formats, and it takes no --long-edge, --sharpen, --watermark,
---profile, or --bit-depth 16. Export refuses an existing OUTPUT unless
---overwrite is given, and never replaces INPUT.
+and default crop (a photo straightened, tilted, or corrected for distortion or
+fringes can't be), the other adjustments are recorded in its XMP but not
+applied, the metadata flags apply as for other formats, and it takes no
+--long-edge, --sharpen, --watermark, --profile, or --bit-depth 16. Export
+refuses an existing OUTPUT unless --overwrite is given, and never replaces
+INPUT.
 Exposure is -3 to 3 EV, other adjustments are -100 to 100 (grain, glow, and the
-grading saturations are 0 to 100, the grading hues 0 to 359, --monochrome is 0
-or 1, and the detail options are as below).
+grading saturations and --lens-vignetting-midpoint are 0 to 100, the grading
+hues 0 to 359, --monochrome is 0 or 1, and the detail options are as below).
+--lens-distortion corrects barrel (positive) or pincushion (negative)
+distortion, scaling the photo up to keep it filled; --fringe-red-cyan and
+--fringe-blue-yellow move the red or blue light toward or away from the center
+to remove color fringes; --lens-vignetting brightens (positive) or darkens the
+corners, starting further out as --lens-vignetting-midpoint rises. They correct
+the whole of INPUT about its center, before the tone, rotation, and crop.
 --sharpen-amount (0 to 150), --sharpen-radius (0.5 to 3 pixels of INPUT, 1 when
 not given), --sharpen-masking, --noise-reduction, and --color-noise-reduction
 (0 to 100) sharpen and reduce noise before the effects, at INPUT's full size;
@@ -657,6 +666,10 @@ int runCommand(QStringList args) {
     const QRect bounds(QPoint(), rotatedSize(source.size(), edits.rotation));
     if (!edits.crop.isEmpty() && !bounds.contains(edits.crop))
         return fail("Crop exceeds the photo bounds.", json);
+    if (dngOutput && !dngKeepsGeometry(edits) && warpOf(edits).isIdentity())
+        return fail("A DNG can't keep distortion or fringe corrections. Leave out --lens-distortion, "
+                    "--fringe-red-cyan, and --fringe-blue-yellow, or choose JPEG, PNG, TIFF, AVIF, or JPEG XL.",
+                    json);
     if (!warpOf(edits).isIdentity()) {
         if (dngOutput)
             return fail("A DNG can't keep straighten or perspective. Leave out --straighten and "
@@ -672,7 +685,10 @@ int runCommand(QStringList args) {
     // profile, with the other settings; the tone flags given keep their values, and the rest is found
     // around them.
     if (autoToneRequested) {
-        const QImage rotated = orientPhoto(source, edits);
+        // The lens corrected first (issue #18), as the photo is shown; auto tone doesn't correct it again.
+        QImage corrected = source;
+        lens::apply(corrected, edits);
+        const QImage rotated = orientPhoto(corrected, edits);
         std::vector<Adjustments::Control> fixed;
         for (const auto control : autoToneControls)
             if (givenControls.contains(control))

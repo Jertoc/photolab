@@ -30,6 +30,10 @@ struct PhotoWarp {
     }
 };
 PhotoWarp warpOf(const Adjustments &edits);
+// Whether a RAW-preserving DNG can hold the photo's geometry: its orientation holds the quarter turns
+// and flips, but nothing straightens, tilts, or undistorts its sensor data, or moves a fringe (issue
+// #18). Lens vignetting is only recorded in its XMP, like the other adjustments.
+bool dngKeepsGeometry(const Adjustments &edits);
 // A point of the canvas, after any flip, where the warp shows it; and back. Back is nothing for a
 // point no point of the plane is shown at.
 QPointF warpPoint(QPointF point, QSizeF canvas, PhotoWarp warp);
@@ -87,5 +91,6 @@ std::optional<WhiteBalance> neutralWhiteBalance(double red, double green, double
 std::optional<Adjustments::SampledColor> sampledColor(double red, double green, double blue);
 // The image as the color mixer sees it: developed through the tone tables (white balance, exposure,
 // contrast, endpoints, curves), before the mixer, sampled colors, black and white, Saturation,
-// Vibrance, Shadows, Highlights, Warmth, and color grading, and unrotated.
+// Vibrance, Shadows, Highlights, Warmth, and color grading, and without the lens corrections and the
+// geometry, since image is the photo as shown, which has them.
 QImage mixerInput(const QImage &image, Adjustments edits);

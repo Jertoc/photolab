@@ -46,6 +46,7 @@
 #include "architecturefixture.h"
 #include "imaging/develop.h"
 #include "imaging/editfields.h"
+#include "imaging/lens.h"
 #include "imaging/photo_io.h"
 #include "imaging/pixels.h"
 #include "imaging/rawdng.h"
@@ -94,7 +95,8 @@ private slots:
             QCOMPARE(row.group, i < firstColorControl()    ? AdjustmentGroup::Develop
                                 : i < firstEffectControl() ? AdjustmentGroup::Color
                                 : i < firstDetailControl() ? AdjustmentGroup::Effects
-                                                           : AdjustmentGroup::Detail);
+                                : i < firstLensControl()   ? AdjustmentGroup::Detail
+                                                           : AdjustmentGroup::Lens);
         }
         QCOMPARE(keys.size(), int(Adjustments::Count));
         QCOMPARE(flags.size(), int(Adjustments::Count));
@@ -102,6 +104,7 @@ private slots:
         QCOMPARE(firstColorControl(), int(Adjustments::RedHue));
         QCOMPARE(firstEffectControl(), int(Adjustments::Texture));
         QCOMPARE(firstDetailControl(), int(Adjustments::SharpenAmount));
+        QCOMPARE(firstLensControl(), int(Adjustments::LensDistortion));
         // The radius is stored in tenths from 1.0 px, so its neutral 0 is the usual radius, and the
         // command line takes pixels.
         QCOMPARE(Adjustments::sharpenRadiusPixels(0), 1.0);
@@ -126,7 +129,9 @@ private slots:
                                       "vibrance", "warmth", "temperature", "tint"})
                              + mixer + QStringList({"texture", "clarity", "dehaze", "vignette", "grain", "glow",
                                                     "sharpenAmount", "sharpenRadius", "sharpenMasking",
-                                                    "noiseReduction", "colorNoiseReduction"}));
+                                                    "noiseReduction", "colorNoiseReduction", "lensDistortion",
+                                                    "lensVignetting", "lensVignettingMidpoint", "fringeRedCyan",
+                                                    "fringeBlueYellow"}));
         // The ranges the controls always had: exposure in hundredths of an EV.
         QCOMPARE(adjustmentTable[Adjustments::Exposure].minimum, -300);
         QCOMPARE(adjustmentTable[Adjustments::Exposure].maximum, 300);
@@ -4168,6 +4173,300 @@ private slots:
                 QVERIFY2(qAbs(before - after) < 1e-12, qPrintable(QString::number(middle)));
             }
         }
+    }
+    // Issue #18, slice 1: manual lens corrections.
+    // A grid of dark lines 60 px apart on white, centered, as a lens without distortion would draw it.
+    static double gridScene(double x, double y) {
+        const auto line = [](double v) {
+            const double d = std::remainder(v, 60.0);
+            return std::exp(-d * d / (2 * 1.2 * 1.2));
+        };
+        return 1 - 0.8 * std::max(line(x), line(y));
+    }
+
+    // The grid as a lens with distortion a draws it: the scene point at radius r (in half diagonals)
+    // lands at scale * r * (1 - a r^2), the model the correction inverts, with the scale that keeps a
+    // pincushion-corrected frame filled.
+    static QImage distortedGrid(QSize size, double a) {
+        QImage image(size, QImage::Format_ARGB32);
+        const double cx = size.width() / 2.0, cy = size.height() / 2.0, half = 0.5 * std::hypot(size.width(), size.height());
+        const double scale = 1 / std::max(1.0, 1 - a);
+        for (int y = 0; y < size.height(); ++y)
+            for (int x = 0; x < size.width(); ++x) {
+                const double dx = x + 0.5 - cx, dy = y + 0.5 - cy, rd = std::hypot(dx, dy) / half;
+                // Newton's method for the scene radius r with scale * r * (1 - a r^2) = rd.
+                double r = rd;
+                for (int i = 0; i < 20; ++i)
+                    r -= (scale * r * (1 - a * r * r) - rd) / (scale * (1 - 3 * a * r * r));
+                const double k = rd > 0 ? r / rd : 1;
+                const int v = qRound(255 * gridScene(dx * k, dy * k));
+                image.setPixel(x, y, qRgb(v, v, v));
+            }
+        return image;
+    }
+
+    // How far a vertical grid line, near x = cx + offset, strays from a straight line over the middle
+    // 80% of the rows: the darkness-weighted center of each row's run of the line, then the largest
+    // distance from their least-squares line.
+    static double lineStraying(const QImage &image, int offset, int channel = 1) {
+        const double cx = image.width() / 2.0;
+        std::vector<double> ys, xs;
+        for (int y = image.height() / 10; y < image.height() * 9 / 10; ++y) {
+            const auto value = [&](int x) {
+                const QRgb p = image.pixel(x, y);
+                return (channel == 0 ? qRed(p) : channel == 1 ? qGreen(p) : qBlue(p)) / 255.0;
+            };
+            int darkest = int(cx + offset);
+            for (int x = int(cx + offset) - 25; x <= int(cx + offset) + 25; ++x)
+                if (value(x) < value(darkest))
+                    darkest = x;
+            // Rows crossing a horizontal line are dark across the window, and say nothing.
+            if (value(darkest - 10) < 0.9 || value(darkest + 10) < 0.9)
+                continue;
+            double weight = 0, sum = 0;
+            for (int x = darkest - 4; x <= darkest + 4; ++x) {
+                const double w = std::max(0.0, 1 - value(x) - 0.2);
+                weight += w;
+                sum += w * (x + 0.5);
+            }
+            if (weight > 0) {
+                ys.push_back(y);
+                xs.push_back(sum / weight);
+            }
+        }
+        const double n = double(ys.size());
+        const double my = std::accumulate(ys.begin(), ys.end(), 0.0) / n, mx = std::accumulate(xs.begin(), xs.end(), 0.0) / n;
+        double syy = 0, sxy = 0;
+        for (std::size_t i = 0; i < ys.size(); ++i) {
+            syy += (ys[i] - my) * (ys[i] - my);
+            sxy += (ys[i] - my) * (xs[i] - mx);
+        }
+        const double slope = sxy / syy;
+        double worst = 0;
+        for (std::size_t i = 0; i < ys.size(); ++i)
+            worst = std::max(worst, std::abs(xs[i] - (mx + slope * (ys[i] - my))));
+        return worst;
+    }
+
+    void lensDistortionStraightensAGrid() {
+        const QSize size(600, 400);
+        for (const int amount : {60, -60}) {
+            const double a = amount / 100.0 * 0.15;
+            QImage image = distortedGrid(size, a);
+            const double before = lineStraying(image, 240);
+            Adjustments edits;
+            edits.values[Adjustments::LensDistortion] = amount;
+            lens::apply(image, edits);
+            const double after = lineStraying(image, 240);
+            QVERIFY2(before > 2.5, qPrintable(QString("%1: %2 px before").arg(amount).arg(before)));
+            QVERIFY2(after < 0.35, qPrintable(QString("%1: %2 px after").arg(amount).arg(after)));
+            // The corrected grid is the scene's: its lines are where the undistorted lens draws them.
+            double worst = 0;
+            for (int y = 40; y < 360; y += 7)
+                for (int x = 40; x < 560; x += 7)
+                    worst = std::max(worst, std::abs(qGreen(image.pixel(x, y)) - 255 * gridScene(x + 0.5 - 300, y + 0.5 - 200)));
+            QVERIFY2(worst < 40, qPrintable(QString("%1: %2 levels off the scene").arg(amount).arg(worst)));
+            // A pincushion correction is scaled up so the frame stays filled: a white photo has no
+            // dark edge.
+            QImage white(size, QImage::Format_ARGB32);
+            white.fill(Qt::white);
+            lens::apply(white, edits);
+            for (int x = 0; x < 600; ++x)
+                for (const int y : {0, 399})
+                    QCOMPARE(white.pixel(x, y), qRgb(255, 255, 255));
+        }
+    }
+
+    void lensFringeCorrectionRegistersTheChannels() {
+        // A grid whose red is drawn 0.3% larger than its green and blue, as lateral chromatic aberration
+        // draws it: red fringes on the outer side of every line, growing toward the corners.
+        const QSize size(1200, 800);
+        const double cx = 600, cy = 400, s = 1.003;
+        QImage image(size, QImage::Format_ARGB32);
+        for (int y = 0; y < size.height(); ++y)
+            for (int x = 0; x < size.width(); ++x) {
+                const double dx = x + 0.5 - cx, dy = y + 0.5 - cy;
+                const int green = qRound(255 * gridScene(dx, dy)), red = qRound(255 * gridScene(dx / s, dy / s));
+                image.setPixel(x, y, qRgb(red, green, green));
+            }
+        // The separation of red and green along the line nearest the right edge, between the middle
+        // row's horizontal lines.
+        const auto separation = [](const QImage &photo) {
+            const auto center = [&](int channel) {
+                double weight = 0, sum = 0;
+                for (int x = 1140 - 20; x <= 1140 + 20; ++x) {
+                    const QRgb p = photo.pixel(x, 430);
+                    const double w = std::max(0.0, 1 - (channel == 0 ? qRed(p) : qGreen(p)) / 255.0 - 0.2);
+                    weight += w;
+                    sum += w * (x + 0.5);
+                }
+                return sum / weight;
+            };
+            return std::abs(center(0) - center(1));
+        };
+        const double before = separation(image);
+        Adjustments edits;
+        edits.values[Adjustments::FringeRedCyan] = 75;  // A 0.3% scale of red.
+        lens::apply(image, edits);
+        const double after = separation(image);
+        QVERIFY2(before > 1.4, qPrintable(QString("%1 px apart before").arg(before)));
+        QVERIFY2(after < 0.15, qPrintable(QString("%1 px apart after").arg(after)));
+        // Blue/yellow moves blue alone.
+        QImage blue(size, QImage::Format_ARGB32);
+        blue.fill(qRgb(200, 200, 200));
+        for (int x = 1100; x < 1110; ++x)
+            for (int y = 0; y < 800; ++y)
+                blue.setPixel(x, y, qRgb(40, 40, 40));
+        Adjustments blueEdits;
+        blueEdits.values[Adjustments::FringeBlueYellow] = -100;
+        QImage moved = blue;
+        lens::apply(moved, blueEdits);
+        int differentRed = 0, differentBlue = 0;
+        for (int x = 1090; x < 1120; ++x) {
+            differentRed += qRed(moved.pixel(x, 400)) != qRed(blue.pixel(x, 400));
+            differentBlue += qBlue(moved.pixel(x, 400)) != qBlue(blue.pixel(x, 400));
+        }
+        QCOMPARE(differentRed, 0);
+        QVERIFY(differentBlue > 0);
+    }
+
+    void lensVignettingEvensAFlatField() {
+        // A gray field a stop darker at the corners, falling off with the square of the radius.
+        const QSize size(300, 200);
+        const double half = 0.5 * std::hypot(300.0, 200.0);
+        const auto encode = [](double lit) { return lit <= 0.0031308 ? lit * 12.92 : 1.055 * std::pow(lit, 1 / 2.4) - 0.055; };
+        QImage image(size, QImage::Format_ARGB32);
+        for (int y = 0; y < 200; ++y)
+            for (int x = 0; x < 300; ++x) {
+                const double r = std::hypot(x + 0.5 - 150, y + 0.5 - 100) / half;
+                const int v = qRound(255 * encode(0.4 * std::exp2(-r * r)));
+                image.setPixel(x, y, qRgb(v, v, v));
+            }
+        const auto spread = [](const QImage &photo) {
+            int low = 255, high = 0;
+            for (int y = 0; y < photo.height(); ++y)
+                for (int x = 0; x < photo.width(); ++x) {
+                    low = std::min(low, qGreen(photo.pixel(x, y)));
+                    high = std::max(high, qGreen(photo.pixel(x, y)));
+                }
+            return high - low;
+        };
+        QVERIFY(spread(image) > 40);
+        Adjustments edits;
+        edits.values[Adjustments::LensVignetting] = 50;  // A stop at the corners.
+        QImage corrected = image;
+        lens::apply(corrected, edits);
+        QVERIFY2(spread(corrected) <= 2, qPrintable(QString::number(spread(corrected))));
+        // The center keeps its light; a later midpoint leaves more of the middle alone.
+        QCOMPARE(corrected.pixel(150, 100), image.pixel(150, 100));
+        edits.values[Adjustments::LensVignettingMidpoint] = 100;
+        QImage later = image;
+        lens::apply(later, edits);
+        QCOMPARE(later.pixel(150 + 80, 100), image.pixel(150 + 80, 100));
+        QVERIFY(qGreen(later.pixel(0, 0)) > qGreen(image.pixel(0, 0)));
+        // Nothing set, or only the midpoint, changes nothing.
+        Adjustments midpointOnly;
+        midpointOnly.values[Adjustments::LensVignettingMidpoint] = 40;
+        QImage untouched = image;
+        lens::apply(untouched, midpointOnly);
+        QCOMPARE(untouched, image);
+    }
+
+    void lensCorrectionsAgreeAtEveryScale() {
+        // A smooth photo developed at full size and at a quarter of it: the preview is the export,
+        // smaller, since every correction is measured in half diagonals.
+        QImage source(800, 600, QImage::Format_ARGB32);
+        for (int y = 0; y < 600; ++y)
+            for (int x = 0; x < 800; ++x)
+                source.setPixel(x, y, qRgb(128 + int(100 * std::sin(x / 40.0)), 128 + int(100 * std::cos(y / 35.0)),
+                                           128 + int(80 * std::sin((x + y) / 50.0))));
+        Adjustments edits;
+        edits.values[Adjustments::LensDistortion] = -70;
+        edits.values[Adjustments::LensVignetting] = 60;
+        edits.values[Adjustments::LensVignettingMidpoint] = 30;
+        edits.values[Adjustments::FringeRedCyan] = 40;
+        edits.values[Adjustments::FringeBlueYellow] = -40;
+        edits.rotation = 1;
+        const QImage full = developBasePhoto(source, edits)
+                                .scaled(150, 200, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+        const QImage preview = developBasePhoto(source.scaled(200, 150, Qt::IgnoreAspectRatio, Qt::SmoothTransformation), edits);
+        QCOMPARE(preview.size(), QSize(150, 200));
+        double total = 0;
+        for (int y = 0; y < 200; ++y)
+            for (int x = 0; x < 150; ++x) {
+                const QRgb a = full.pixel(x, y), b = preview.pixel(x, y);
+                total += std::abs(qRed(a) - qRed(b)) + std::abs(qGreen(a) - qGreen(b)) + std::abs(qBlue(a) - qBlue(b));
+            }
+        const double mean = total / (150 * 200 * 3);
+        QVERIFY2(mean < 1.5, qPrintable(QString::number(mean)));
+        // The 16-bit develop matches the 8-bit one.
+        const QImage deep = developBasePhoto(source, edits, true).convertToFormat(QImage::Format_ARGB32);
+        const QImage shallow = developBasePhoto(source, edits);
+        int worst = 0;
+        for (int y = 0; y < shallow.height(); y += 3)
+            for (int x = 0; x < shallow.width(); x += 3)
+                worst = std::max({worst, std::abs(qRed(deep.pixel(x, y)) - qRed(shallow.pixel(x, y))),
+                                  std::abs(qGreen(deep.pixel(x, y)) - qGreen(shallow.pixel(x, y)))});
+        QVERIFY2(worst <= 3, qPrintable(QString::number(worst)));
+    }
+
+    void autoToneAndMixerDontCorrectTheLensTwice() {
+        // They're given the photo as shown, already corrected, so the lens settings change nothing.
+        QImage shown(120, 80, QImage::Format_ARGB32);
+        for (int y = 0; y < 80; ++y)
+            for (int x = 0; x < 120; ++x)
+                shown.setPixel(x, y, qRgb(30 + x, 40 + y, 90));
+        Adjustments plain, lensed;
+        lensed.values[Adjustments::LensVignetting] = 80;
+        lensed.values[Adjustments::LensDistortion] = -60;
+        lensed.values[Adjustments::FringeRedCyan] = 50;
+        const auto a = autoTone(shown, plain), b = autoTone(shown, lensed);
+        QVERIFY(a && b);
+        for (const auto control : {Adjustments::Exposure, Adjustments::Highlights, Adjustments::Shadows,
+                                   Adjustments::Whites, Adjustments::Blacks})
+            QCOMPARE(b->values[control], a->values[control]);
+        QCOMPARE(b->values[Adjustments::LensVignetting], 80);
+        QCOMPARE(mixerInput(shown, lensed), mixerInput(shown, plain));
+    }
+
+    void lensGroupPastesAndStaysOutOfPresets() {
+        const auto &groups = editfields::groups();
+        const auto lensGroup = std::find_if(groups.begin(), groups.end(), [](const auto &g) { return QByteArray(g.key) == "lens"; });
+        QVERIFY(lensGroup != groups.end());
+        QCOMPARE(lensGroup->fields, (QStringList{"lensDistortion", "lensVignetting", "lensVignettingMidpoint",
+                                                 "fringeRedCyan", "fringeBlueYellow"}));
+        QVERIFY(!lensGroup->inPresets);
+        Adjustments source, target;
+        source.values[Adjustments::LensDistortion] = 30;
+        source.values[Adjustments::FringeBlueYellow] = -12;
+        source.values[Adjustments::Exposure] = 50;
+        const auto pasted = editfields::apply(target, QSize(60, 40), source, QSize(60, 40), editfields::fieldsOf({"lens"}));
+        QCOMPARE(pasted.values[Adjustments::LensDistortion], 30);
+        QCOMPARE(pasted.values[Adjustments::FringeBlueYellow], -12);
+        QCOMPARE(pasted.values[Adjustments::Exposure], 0);
+    }
+
+    void rawDngRefusesLensWarps() {
+        QTemporaryDir dir;
+        QVERIFY(writeSyntheticDng(dir.filePath("camera.dng")));
+        for (const auto control : {Adjustments::LensDistortion, Adjustments::FringeRedCyan, Adjustments::FringeBlueYellow}) {
+            Adjustments edits;
+            edits.values[control] = 20;
+            QVERIFY(!dngKeepsGeometry(edits));
+            QCOMPARE(int(writeRawDng(dir.filePath("camera.dng"), dir.filePath("out.dng"), edits, QSize(64, 48), false).status),
+                     int(RawDngStatus::Failed));
+            QCOMPARE(int(writeRawDngExport(dir.filePath("camera.dng"), dir.filePath("out.dng"), edits, QSize(64, 48), false,
+                                           std::nullopt, nullptr, nullptr)),
+                     int(ExportResult::DngWarped));
+            QVERIFY(!QFileInfo::exists(dir.filePath("out.dng")));
+        }
+        // Lens vignetting is only recorded in the XMP, like the other adjustments.
+        Adjustments vignetting;
+        vignetting.values[Adjustments::LensVignetting] = 40;
+        QVERIFY(dngKeepsGeometry(vignetting));
+        QCOMPARE(int(writeRawDng(dir.filePath("camera.dng"), dir.filePath("out.dng"), vignetting, QSize(64, 48), false).status),
+                 int(RawDngStatus::Written));
+        QVERIFY(readAll(dir.filePath("out.dng")).contains("photolab:lensVignetting=\"40\""));
     }
 };
 

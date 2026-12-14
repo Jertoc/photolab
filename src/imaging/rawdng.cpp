@@ -141,11 +141,11 @@ RawDngResult encodeRawDng(const QString &source, const Adjustments &edits, QSize
     const QSize developed = sourceTurn.mapRect(QRect(QPoint(), stored)).size();
     if (developed != photoSize)
         return {RawDngStatus::NotBayer, {}, {}};
-    // Then the flips (issue #17), across the shown photo's axes; straighten and perspective have no
-    // DNG orientation.
+    // Then the flips (issue #17), across the shown photo's axes; straighten, perspective, and the lens's
+    // distortion and fringes (issue #18) have no DNG form.
     const QTransform turn = sourceTurn * QTransform().rotate(90 * edits.rotation) *
                             QTransform::fromScale(edits.flipHorizontal ? -1 : 1, edits.flipVertical ? -1 : 1);
-    if (!warpOf(edits).isIdentity())
+    if (!dngKeepsGeometry(edits))
         return {RawDngStatus::Failed, {}, {}};
     const int orientation = orientationOf(turn);
     if (!orientation)

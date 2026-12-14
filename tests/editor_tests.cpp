@@ -612,6 +612,53 @@ private slots:
         QCOMPARE(QImage(output).convertToFormat(QImage::Format_RGB888), detail);
     }
 
+    void lensCorrectionsReachPreviewDetailAndExport() {
+        // Issue #18: a lens slider rebuilds the base preview, the 1:1 view and export develop the same
+        // correction, and a color is sampled where the corrected photo shows it.
+        QTemporaryDir dir;
+        QImage source(400, 300, QImage::Format_RGB32);
+        source.fill(qRgb(128, 128, 128));
+        // Full Distortion (barrel) takes the point shown at (360, 150) from about (350, 150): a red
+        // patch there is shown, corrected, under the sample.
+        for (int y = 145; y < 156; ++y)
+            for (int x = 345; x < 356; ++x)
+                source.setPixel(x, y, qRgb(220, 40, 40));
+        const auto input = dir.filePath("source.png");
+        QVERIFY(source.save(input));
+        Backend backend;
+        backend.importPhotos({QUrl::fromLocalFile(input)});
+        QTRY_VERIFY(backend.sourceReady() && !backend.busy());
+        const QImage unedited = backend.preview();
+        Adjustments edits;
+        edits.values[Adjustments::LensDistortion] = 100;
+        backend.adjust(Adjustments::LensDistortion, 100);
+        backend.finishAdjustment();
+        QTRY_VERIFY(!backend.busy());
+        QVERIFY(backend.preview() != unedited);
+        QCOMPARE(backend.preview(), developPhoto(unedited, edits));
+        QCOMPARE(backend.sampleColor(0.9, 0.5), int(EditSession::ColorPick::Added));
+        // Without the correction the sample there is the gray around the patch.
+        backend.adjust(Adjustments::LensDistortion, 0);
+        backend.finishAdjustment();
+        QTRY_VERIFY(!backend.busy());
+        QCOMPARE(backend.sampleColor(0.9, 0.5), int(EditSession::ColorPick::TooGray));
+        backend.adjust(Adjustments::LensDistortion, 100);
+        backend.adjust(Adjustments::LensVignetting, 40);
+        backend.adjust(Adjustments::FringeRedCyan, 30);
+        backend.finishAdjustment();
+        QTRY_VERIFY(!backend.busy());
+        edits.values[Adjustments::LensVignetting] = 40;
+        edits.values[Adjustments::FringeRedCyan] = 30;
+        backend.setDetailZoom(true, false);
+        QTRY_VERIFY(backend.detailReady());
+        const QImage detail = backend.detailImage().convertToFormat(QImage::Format_RGB888);
+        QCOMPARE(detail, developPhoto(readPhoto(input), edits).convertToFormat(QImage::Format_RGB888));
+        const auto output = dir.filePath("lens.png");
+        backend.exportPhoto(QUrl::fromLocalFile(output));
+        QTRY_VERIFY(!backend.busy());
+        QCOMPARE(QImage(output).convertToFormat(QImage::Format_RGB888), detail);
+    }
+
     void scopesFollowCropGradingAndUndo() {
         // Issue #20: the scopes read the edited, cropped preview, follow crop, grading, and undo, and
         // the clipping overlay never reaches an export.

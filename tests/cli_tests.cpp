@@ -215,6 +215,55 @@ private slots:
         QCOMPARE(run({"--color-noise-reduction", "101"}), 1);
     }
 
+    // Issue #18 slice 1: the lens options develop exactly as the editor does, refuse values out of
+    // range, auto tone judges the corrected photo, and a DNG refuses distortion and fringes but
+    // records vignetting.
+    void cliExportCorrectsTheLens() {
+        const QString executable = QDir(QCoreApplication::applicationDirPath()).filePath("photolab");
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QImage scene(160, 100, QImage::Format_RGB32);
+        for (int y = 0; y < scene.height(); ++y)
+            for (int x = 0; x < scene.width(); ++x)
+                scene.setPixel(x, y, (x / 10 + y / 10) % 2 ? qRgb(200, 180, 160) : qRgb(40, 60, 80));
+        const QString input = dir.filePath("scene.png"), out = dir.filePath("out.png");
+        QVERIFY(scene.save(input));
+        const auto run = [&](const QString &from, const QString &to, const QStringList &extra) {
+            QProcess process;
+            process.start(executable, QStringList{"export", from, to, "--overwrite", "--json"} + extra);
+            process.waitForFinished(30000);
+            return std::pair{process.exitCode(),
+                             QJsonDocument::fromJson(process.readAllStandardOutput() + process.readAllStandardError()).object()};
+        };
+        QCOMPARE(run(input, out, {"--lens-distortion", "-40", "--lens-vignetting", "30", "--lens-vignetting-midpoint", "20",
+                                  "--fringe-red-cyan", "50", "--fringe-blue-yellow", "-50", "--rotate", "90"}).first, 0);
+        Adjustments edits;
+        edits.values[Adjustments::LensDistortion] = -40;
+        edits.values[Adjustments::LensVignetting] = 30;
+        edits.values[Adjustments::LensVignettingMidpoint] = 20;
+        edits.values[Adjustments::FringeRedCyan] = 50;
+        edits.values[Adjustments::FringeBlueYellow] = -50;
+        edits.rotation = 1;
+        const QImage expected = developPhoto(readPhoto(input), edits).convertToFormat(QImage::Format_RGB888);
+        QCOMPARE(QImage(out).convertToFormat(QImage::Format_RGB888), expected);
+        QVERIFY(expected != scene.transformed(QTransform().rotate(90)).convertToFormat(QImage::Format_RGB888));
+        for (const auto &bad : {QStringList{"--lens-distortion", "101"}, QStringList{"--lens-vignetting", "-101"},
+                                QStringList{"--lens-vignetting-midpoint", "-1"}, QStringList{"--fringe-red-cyan", "x"}})
+            QCOMPARE(run(input, out, bad).first, 1);
+        QCOMPARE(run(input, out, {"--lens-distortion", "30", "--auto-tone"}).first, 0);
+
+        const QString raw = dir.filePath("camera.dng"), dng = dir.filePath("out.dng");
+        QVERIFY(writeSyntheticDng(raw));
+        for (const char *flag : {"--lens-distortion", "--fringe-red-cyan", "--fringe-blue-yellow"}) {
+            const auto refused = run(raw, dng, {flag, "10"});
+            QCOMPARE(refused.first, 1);
+            QVERIFY(refused.second.value("error").toString().startsWith("A DNG can't keep distortion or fringe corrections."));
+            QVERIFY(!QFile::exists(dng));
+        }
+        QCOMPARE(run(raw, dng, {"--lens-vignetting", "25"}).first, 0);
+        QVERIFY(readDng(dng).xmp.contains("photolab:lensVignetting=\"25\""));
+    }
+
     // Issue #17 slice 2: --flip mirrors exactly, --straighten crops to the largest of the photo's
     // aspect inside it, a crop past the straightened photo is refused, and a DNG refuses straighten
     // but keeps a flip.
