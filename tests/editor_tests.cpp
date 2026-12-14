@@ -2283,11 +2283,29 @@ private slots:
             QSqlDatabase::removeDatabase("brush-test");
             return value;
         };
+        // A mask's strokes as stored, read back by the catalog's reader (their points are base64).
         const auto storedStrokes = [&](int mask) {
-            const auto recipe = QJsonDocument::fromJson(
-                sql({ QString("SELECT recipe FROM photos WHERE path = '%1'").arg(input)}).toString().toUtf8());
-            return recipe.object().value("masks").toObject().value("list").toArray()[mask].toObject()
-                .value("component").toObject().value("strokes").toArray();
+            Adjustments stored;
+            const QString recipe = sql({QString("SELECT recipe FROM photos WHERE path = '%1'").arg(input)}).toString();
+            if (!readCatalogRecipe(recipe, source.size(), stored) || int(stored.masks.size()) <= mask)
+                return std::vector<Adjustments::Mask::Stroke>{};
+            return stored.masks[std::size_t(mask)].strokes;
+        };
+        // A photo's recipe with one brush mask of a stroke, in place of its history.
+        const auto storeBrush = [&](const std::vector<QPointF> &points, double size) {
+            Adjustments edits;
+            Adjustments::Mask mask;
+            mask.id = "1";
+            mask.name = "Brush 1";
+            mask.kind = Adjustments::Mask::Brush;
+            mask.local[Adjustments::Mask::LocalExposure] = 20;
+            Adjustments::Mask::Stroke stroke;
+            stroke.points = points;
+            stroke.size = size;
+            mask.strokes = {stroke};
+            edits.masks = {mask};
+            return sql({"DELETE FROM photo_history", "DELETE FROM snapshots",
+                        QString("UPDATE photos SET recipe = '%1', history_step = 0").arg(catalogRecipe(edits))}).isNull();
         };
         QPointF shownLandmark;
         {
@@ -2321,15 +2339,13 @@ private slots:
             QTRY_VERIFY(!backend.catalogSaving());
             auto strokes = storedStrokes(0);
             QCOMPARE(strokes.size(), 1);
-            const auto points = strokes[0].toObject().value("points").toArray();
+            const auto &points = strokes[0].points;
             const double spacing = size * 0.5 * std::hypot(480.0, 320.0) / 2;
             QVERIFY2(points.size() > 10 && points.size() < 40, qPrintable(QString::number(points.size())));
-            for (int i = 1; i < points.size(); ++i) {
-                const QPointF a(points[i - 1].toArray()[0].toDouble(), points[i - 1].toArray()[1].toDouble());
-                const QPointF b(points[i].toArray()[0].toDouble(), points[i].toArray()[1].toDouble());
-                QVERIFY2(apart(a, b, QSize(480, 320)) >= spacing - 0.01, qPrintable(QString::number(apart(a, b, QSize(480, 320)))));
-            }
-            QCOMPARE(strokes[0].toObject().value("feather").toInt(), 40);
+            for (std::size_t i = 1; i < points.size(); ++i)
+                QVERIFY2(apart(points[i - 1], points[i], QSize(480, 320)) >= spacing - 0.01,
+                         qPrintable(QString::number(apart(points[i - 1], points[i], QSize(480, 320)))));
+            QCOMPARE(strokes[0].feather, 40);
             const QImage painted = backend.preview();
             const QSize shownSize = painted.size();
             // Brighter on the stroke, the same far from it.
@@ -2427,14 +2443,10 @@ private slots:
         }
         // The cap: a photo one point short of it takes one more stroke's first point, and no more.
         {
-            QStringList points;
+            std::vector<QPointF> points;
             for (int i = 0; i < Adjustments::Mask::MaxBrushPoints - 1; ++i)
-                points << QString("[%1,0.5]").arg((i % 100) / 100.0);
-            const QString recipe = QString(R"({"rotation":0,"masks":{"version":1,"list":[{"id":"1","name":"Brush 1","invert":false,)"
-                                           R"("component":{"type":"brush","strokes":[{"points":[%1],"size":0.01,"feather":50,"flow":100,"mode":"paint"}]},)"
-                                           R"("local":{"exposure":20}}]}})").arg(points.join(','));
-            QVERIFY(sql({"DELETE FROM photo_history", "DELETE FROM snapshots",
-                         QString("UPDATE photos SET recipe = '%1', history_step = 0").arg(recipe)}).isNull());
+                points.push_back({(i % 100) / 100.0, 0.5});
+            QVERIFY(storeBrush(points, 0.01));
         }
         Backend full;
         full.openCatalog(catalog, {});
