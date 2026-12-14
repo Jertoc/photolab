@@ -27,6 +27,10 @@ struct MetadataValue {
 // Returns an empty string on success, otherwise what went wrong.
 QString writeStampedPhoto(const QString &path, const QList<MetadataValue> &values);
 
+// Stamps the photo already at path with values, as writeStampedPhoto does. Returns an empty string
+// on success, otherwise what went wrong.
+QString stampPhoto(const QString &path, const QList<MetadataValue> &values);
+
 // Every EXIF, IPTC, and XMP value Exiv2 reads from the photo at path, by key ("Exif.Image.Orientation",
 // "Xmp.dc.title"), in Exiv2's text form, plus "comment" for a JPEG comment. On failure, only "error".
 QMap<QString, QString> embeddedMetadata(const QString &path);
