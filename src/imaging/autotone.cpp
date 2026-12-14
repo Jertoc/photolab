@@ -127,6 +127,8 @@ std::optional<Adjustments> autoTone(const QImage &shown, const Adjustments &edit
     trial.rotation = 0;
     trial.clearGeometry();
     trial.clearLens();
+    // Masks (issue #22) are local: Auto tone judges the photo as a whole.
+    trial.masks.clear();
     trial.crop = {};
     trial.curves = {};
     for (const auto control : autoToneControls)

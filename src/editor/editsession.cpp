@@ -1243,6 +1243,7 @@ void EditSession::exportPhoto(const QUrl &url, const ExportOptions &chosen) {
                            : result == ExportResult::ProfileMissing ? 24
                            : result == ExportResult::ProfileFailed ? 25
                            : result == ExportResult::LookMissing ? 26
+                           : result == ExportResult::DngMasked ? 27
                            : dng                                    ? 20
                                                                     : 5);
         m_catalog.setBusy(false);

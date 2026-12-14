@@ -10,7 +10,8 @@
 // Fields of a recipe that copy and paste and presets choose between (issue #15). A field is a
 // recipe key: each adjustment table key, then "curves", "sampledColors", "rotation", the geometry
 // keys, "crop", and "cropAspect", which the Crop group copies with the crop, "cameraProfile" and
-// "look" (issue #144), and "lensProfile" (issue #18), which the Lens corrections group copies.
+// "look" (issue #144), "lensProfile" (issue #18), which the Lens corrections group copies, and
+// "masks" (issue #22), the Masks group.
 namespace editfields {
 
 // Every field, in table order and then the others above.

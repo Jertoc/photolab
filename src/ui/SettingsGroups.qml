@@ -10,9 +10,10 @@ ColumnLayout {
     readonly property var offered: backend.pasteGroups.filter(group => !forPresets || group.inPresets)
     // The chosen group keys: at first all but Rotation, Geometry, and Crop, so each photo keeps its
     // framing, the camera profile, which belongs to one camera, and the lens corrections (issue #18),
-    // which belong to one lens.
+    // which belong to one lens, and the masks (issue #22), placed on one photo's subject.
     property var chosen: offered.map(group => group.key).filter(key => key !== "rotation" && key !== "geometry" && key !== "crop"
-                                                                     && key !== "cameraProfile" && key !== "lens")
+                                                                     && key !== "cameraProfile" && key !== "lens"
+                                                                     && key !== "masks")
     // Prefixes the checkboxes' object names, for tests.
     property string namePrefix: "pasteGroup_"
 
