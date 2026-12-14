@@ -22,7 +22,8 @@ AppDialog {
                 qsTr("The folder couldn't be written."), qsTr("The metadata couldn't be added."),
                 qsTr("Too large for AVIF."), qsTr("Its camera profile is missing. Add the profile again."),
                 qsTr("It couldn't be developed through its camera profile."),
-                qsTr("Its look is missing. Add the look again.")][reason] || ""
+                qsTr("Its look is missing. Add the look again."),
+                qsTr("It has masks from a newer Photo Lab, which this version can't apply. Open it in that version to export it.")][reason] || ""
     }
 
     footer: DialogButtonBox {

@@ -85,6 +85,8 @@ bool dngKeepsOptions(const ExportOptions &options) {
 ExportResult writeRawDngExport(const QString &source, const QString &path, const Adjustments &edits,
                                QSize photoSize, bool replace, const std::optional<ExportMetadata> &metadata,
                                const QFileInfo *sourceBefore, QSize *written) {
+    if (edits.hasUnknownMasks())
+        return ExportResult::MasksUnknown;
     if (!dngKeepsGeometry(edits))
         return ExportResult::DngWarped;
     if (!edits.masks.empty())

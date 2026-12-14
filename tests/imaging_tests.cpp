@@ -6021,6 +6021,17 @@ private slots:
                                        std::nullopt, nullptr, nullptr)),
                  int(ExportResult::DngMasked));
         QVERIFY(!QFileInfo::exists(dir.filePath("out.dng")));
+        // Masks from a newer Photo Lab are refused too (maintainer decision, December 14, 2026).
+        Adjustments newer;
+        newer.unknownMasks = R"({"list":[],"version":2})";
+        QCOMPARE(int(writeRawDng(dir.filePath("camera.dng"), dir.filePath("out.dng"), newer, QSize(64, 48), false).status),
+                 int(RawDngStatus::Failed));
+        QCOMPARE(int(writeRawDngExport(dir.filePath("camera.dng"), dir.filePath("out.dng"), newer, QSize(64, 48), false,
+                                       std::nullopt, nullptr, nullptr)),
+                 int(ExportResult::MasksUnknown));
+        QVERIFY(!QFileInfo::exists(dir.filePath("out.dng")));
+        QCOMPARE(int(writeRawDng(dir.filePath("camera.dng"), dir.filePath("out.dng"), Adjustments{}, QSize(64, 48), false).status),
+                 int(RawDngStatus::Written));
     }
 
     void maskValidation() {
