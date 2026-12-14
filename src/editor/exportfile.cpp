@@ -87,6 +87,8 @@ ExportResult writeRawDngExport(const QString &source, const QString &path, const
                                const QFileInfo *sourceBefore, QSize *written) {
     if (!dngKeepsGeometry(edits))
         return ExportResult::DngWarped;
+    if (!edits.masks.empty())
+        return ExportResult::DngMasked;
     RawDngResult result = encodeRawDng(source, edits, photoSize);
     if (result.status == RawDngStatus::NotRaw || result.status == RawDngStatus::NotBayer)
         return ExportResult::NotBayerRaw;

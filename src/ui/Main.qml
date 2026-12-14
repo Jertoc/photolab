@@ -62,6 +62,8 @@ ApplicationWindow {
     property bool cropping: false
     // The clipping overlay on the fitted photo (issue #20); preview only.
     property bool showClipping: false
+    // The chosen mask's red overlay (issue #22), toggled with O.
+    property bool showMaskOverlay: false
     property int statusCode: 0
     property int skippedDuplicates: 0
     property int unreadableSidecars: 0
@@ -292,6 +294,7 @@ ApplicationWindow {
         dialogOpen: help.opened || discard.opened || pasteDialog.opened || presetsDialog.opened
         editingSearch: library.editingSearch || adjustmentPanel.editingText
         albumDialogOpen: library.albumDialogOpen
+        showingMasks: !win.showLibrary && adjustmentPanel.showingMasks
         onToggleLibrary: win.toggleLibrary()
         onImportPhotos: win.importPhotos()
         onExportPhoto: win.exportPhoto()
@@ -309,6 +312,7 @@ ApplicationWindow {
         onCycleCropGuide: photoView.cycleCropGuide()
         onSwitchAdjustmentTab: adjustmentPanel.switchTab()
         onToggleClipping: win.showClipping = !win.showClipping
+        onToggleMaskOverlay: win.showMaskOverlay = !win.showMaskOverlay
         onShowHelp: help.open()
         onQuit: win.close()
     }
@@ -388,6 +392,9 @@ ApplicationWindow {
                     wantsDetail: win.wantsDetail
                     picking: win.picking
                     showClipping: win.showClipping
+                    maskIndex: adjustmentPanel.showingMasks ? adjustmentPanel.chosenMask : -1
+                    showMaskOverlay: win.showMaskOverlay
+                    onAdjusting: win.original = false
                     // Qt 6.11 exposes the window ratio, including fractional Wayland scaling.
                     pixelRatio: win["devicePixelRatio"] ?? Screen.devicePixelRatio
                     onImportPhotos: win.importPhotos()
@@ -429,6 +436,8 @@ ApplicationWindow {
                     onShowPresets: win.showPresets()
                     showClipping: win.showClipping
                     onToggleClipping: win.showClipping = !win.showClipping
+                    showMaskOverlay: win.showMaskOverlay
+                    onToggleMaskOverlay: win.showMaskOverlay = !win.showMaskOverlay
                     onRotate: function(clockwise) { win.rotatePhoto(clockwise) }
                     pickingNeutral: win.pickingNeutral
                     neutralTooDark: win.neutralTooDark
@@ -528,9 +537,12 @@ ApplicationWindow {
             const skipped = backend.lastPasteProfileSkipped()
             // A lens profile goes only onto photos whose own lens matches it (issue #18).
             const lensSkipped = backend.lastPasteLensProfileSkipped()
+            // Masks from a newer Photo Lab are neither copied nor replaced (issue #22).
+            const masksSkipped = backend.lastPasteMasksSkipped()
             win.pasteMessage = pasted
                 + (skipped > 0 ? " " + qsTr("The camera profile wasn't pasted onto photos from another camera or that aren't camera RAW (%1).").arg(skipped) : "")
                 + (lensSkipped > 0 ? " " + qsTr("The lens profile wasn't pasted onto photos it can't be applied to, for another lens or without a focal length (%1); they keep their own.").arg(lensSkipped) : "")
+                + (masksSkipped > 0 ? " " + qsTr("The masks weren't pasted where the copied photo or the photo has masks from a newer Photo Lab, which are kept as they are (%1).").arg(masksSkipped) : "")
         }
     }
 

@@ -4,7 +4,7 @@ import QtQuick.Controls.Material
 import QtQuick.Layouts
 
 // The detail view's side panel: Develop, Color, and Effects tabs (Effects with Detail below), with the histogram,
-// the adjustment sliders, and the crop, reset, and rotate actions; the Info tab
+// the adjustment sliders, and the crop, reset, and rotate actions; the Masks tab; the Info tab
 // with the photo's metadata; and the History tab with snapshots and undo history.
 Rectangle {
     id: panel
@@ -33,9 +33,16 @@ Rectangle {
         interval: 80
         onTriggered: panel.scopeReading = backend.scopes
     }
-    readonly property bool showingInfo: effectTabs.currentIndex === 3
+    // The Masks tab (issue #22), after Effects.
+    readonly property bool showingMasks: effectTabs.currentIndex === 3
+    // The chosen mask, whose handles the photo shows while the Masks tab does, and its overlay (O),
+    // kept by the window.
+    readonly property alias chosenMask: maskPanel.chosen
+    property bool showMaskOverlay: false
+    signal toggleMaskOverlay()
+    readonly property bool showingInfo: effectTabs.currentIndex === 4
     // The History tab: snapshots and undo history (issue #16).
-    readonly property bool showingHistory: effectTabs.currentIndex === 4
+    readonly property bool showingHistory: effectTabs.currentIndex === 5
     readonly property bool showingAdjustments: effectTabs.currentIndex < 3
     // The color mixer's tab (issue #14).
     readonly property bool showingColor: effectTabs.currentIndex === 1
@@ -60,7 +67,7 @@ Rectangle {
         void backend.sourceMetadata
         return backend.lensProfile
     }
-    readonly property bool editingText: metadataPanel.editingText || historyPanel.editingText
+    readonly property bool editingText: metadataPanel.editingText || historyPanel.editingText || maskPanel.editingText
 
     // Emitted before an adjustment changes, so the window shows the edit.
     signal adjusting()
@@ -136,7 +143,17 @@ Rectangle {
 
     component AdjustmentTab: TabButton {
         id: tab
-        height: effectTabs.height
+        property int tabIndex
+        checkable: false
+        checked: effectTabs.currentIndex === tabIndex
+        onClicked: effectTabs.currentIndex = tabIndex
+        Keys.onLeftPressed: effectTabs.moveTo(tabIndex - 1)
+        Keys.onRightPressed: effectTabs.moveTo(tabIndex + 1)
+        Accessible.role: Accessible.PageTab
+        // Two rows of three (the Masks tab made six, issue #22), each the same width.
+        Layout.fillWidth: true
+        Layout.preferredWidth: 1
+        Layout.preferredHeight: panel.compact ? 30 : 36
         padding: 0
         Material.roundedScale: theme.radius
         contentItem: Label {
@@ -164,18 +181,44 @@ Rectangle {
         ColumnLayout {
             width: parent.width
             spacing: panel.compact ? 2 : 4
-            TabBar {
+            // The tabs, in two rows of three since the Masks tab (issue #22) made six, too many for one
+            // row of the panel's width.
+            GridLayout {
                 id: effectTabs
                 objectName: "adjustmentTabs"
+                property int currentIndex: 0
+                // As TabBar was: a page tab list, whose Left and Right keys move to the tab before or
+                // after, showing it.
+                function moveTo(index) {
+                    if (index < 0 || index >= children.length)
+                        return
+                    currentIndex = index
+                    children[index].forceActiveFocus(Qt.TabFocusReason)
+                }
+                Accessible.role: Accessible.PageTabList
+                Accessible.name: qsTr("Adjustment tabs")
                 Layout.fillWidth: true
-                Layout.preferredHeight: panel.compact ? 30 : 36
-                background: Rectangle { color: panel.panelColor; radius: theme.radius }
+                columns: 3
+                rowSpacing: 0
+                columnSpacing: 0
 
-                AdjustmentTab { text: qsTr("Develop") }
-                AdjustmentTab { objectName: "colorTab"; text: qsTr("Color") }
-                AdjustmentTab { text: qsTr("Effects") }
-                AdjustmentTab { objectName: "infoTab"; text: qsTr("Info") }
-                AdjustmentTab { objectName: "historyTab"; text: qsTr("History") }
+                AdjustmentTab { tabIndex: 0; text: qsTr("Develop") }
+                AdjustmentTab { tabIndex: 1; objectName: "colorTab"; text: qsTr("Color") }
+                AdjustmentTab { tabIndex: 2; text: qsTr("Effects") }
+                AdjustmentTab { tabIndex: 3; objectName: "masksTab"; text: qsTr("Masks") }
+                AdjustmentTab { tabIndex: 4; objectName: "infoTab"; text: qsTr("Info") }
+                AdjustmentTab { tabIndex: 5; objectName: "historyTab"; text: qsTr("History") }
+            }
+            MaskPanel {
+                id: maskPanel
+                objectName: "maskPanel"
+                Layout.fillWidth: true
+                visible: panel.showingMasks
+                canEdit: panel.canEdit && !panel.cropping
+                compact: panel.compact
+                showOverlay: panel.showMaskOverlay
+                onAdjusting: panel.adjusting()
+                onToggleOverlay: panel.toggleMaskOverlay()
             }
             HistoryPanel {
                 id: historyPanel

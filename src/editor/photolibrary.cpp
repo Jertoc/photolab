@@ -32,6 +32,10 @@ void PhotoLibrary::replaceFromCatalog(const CatalogContents &catalog) {
         photo.versionName = record.versionName;
         photo.metadata = record.metadata.value_or(PhotoMetadata{});
         photo.source = record.source;
+        photo.masksUnknown = record.masksUnknown;
+        if (record.masksUnknown)
+            qWarning("Photo %s has masks from a newer Photo Lab, which this build keeps as they are but can't show or edit.",
+                     qPrintable(record.id));
         if (record.id == catalog.selection)
             selected = int(photos.size());
         photos.append(std::move(photo));

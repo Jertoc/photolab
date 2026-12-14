@@ -122,6 +122,10 @@ struct CatalogPhoto {
     // the original.
     QString copyOf = {};
     QString versionName = {};
+    // On load, set when the photo's edits, a history step, or a snapshot held masks from a newer Photo
+    // Lab (an unknown version or component, issue #22), which render as none and are kept in
+    // Adjustments::unknownMasks to be written back unchanged. Not saved.
+    bool masksUnknown = false;
     // On save, removes this virtual copy, with everything keyed to it, instead of writing it; any
     // other change to it in the same save is dropped. An original is never removed.
     bool remove = false;
