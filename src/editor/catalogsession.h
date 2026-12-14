@@ -139,4 +139,7 @@ namespace catalog_session_testing {
 // Runs at the start of each backup and restore worker, so a test can hold a transfer while other
 // work finishes. Empty removes it.
 void setTransferHook(std::function<void()> hook);
+// Runs at the start of each catalog save worker, so a test can hold a save until it chooses. Empty
+// removes it.
+void setSaveHook(std::function<void()> hook);
 }
