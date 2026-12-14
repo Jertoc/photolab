@@ -332,7 +332,7 @@ private slots:
         backend.finishAdjustment();
         QCOMPARE(backend.saveSnapshot("Bright"), QString("saved"));
         auto *tabs = item(window->contentItem(), "adjustmentTabs");
-        tabs->setProperty("currentIndex", 5);
+        tabs->setProperty("currentIndex", 4);
         QQuickItem *compareSnapshot = nullptr;
         QTRY_VERIFY((compareSnapshot = item(window->contentItem(), "compareSnapshot_0")));
         QVERIFY(QMetaObject::invokeMethod(compareSnapshot, "clicked"));
@@ -413,7 +413,7 @@ private slots:
 
         auto *tabs = item(window->contentItem(), "adjustmentTabs");
         QVERIFY(tabs);
-        tabs->setProperty("currentIndex", 5);
+        tabs->setProperty("currentIndex", 4);
         QTRY_VERIFY(item(window->contentItem(), "historyPanel")->isVisible());
         auto *version = item(window->contentItem(), "versionStatus");
         auto *create = item(window->contentItem(), "createVirtualCopy");
@@ -443,10 +443,10 @@ private slots:
         QTRY_VERIFY(remove->isVisible());
 
         // The Info tab keeps the sidecar to the original.
-        tabs->setProperty("currentIndex", 4);
+        tabs->setProperty("currentIndex", 3);
         QTRY_VERIFY(item(window->contentItem(), "virtualCopySidecarNote")->isVisible());
         QVERIFY(!item(window->contentItem(), "writeSidecar")->isEnabled());
-        tabs->setProperty("currentIndex", 5);
+        tabs->setProperty("currentIndex", 4);
         QTRY_VERIFY(remove->isVisible());
 
         // Removing asks first, naming the copy; Cancel keeps it.
@@ -521,7 +521,7 @@ private slots:
         auto *panel = item(window->contentItem(), "historyPanel");
         QVERIFY(tabs && panel && item(window->contentItem(), "historyTab"));
         QVERIFY(!panel->isVisible());
-        tabs->setProperty("currentIndex", 5);
+        tabs->setProperty("currentIndex", 4);
         QTRY_VERIFY(panel->isVisible());
         QVERIFY(!item(window->contentItem(), QString("adjustmentSlider%1").arg(Adjustments::Exposure)));
         auto *name = item(window->contentItem(), "snapshotName");
@@ -578,7 +578,7 @@ private slots:
         tabs->setProperty("currentIndex", 0);
         QTRY_VERIFY(!panel->property("editingText").toBool());
         QVERIFY(!item(window->contentItem(), "renameSnapshotField_0"));
-        tabs->setProperty("currentIndex", 5);
+        tabs->setProperty("currentIndex", 4);
         QTRY_VERIFY(panel->isVisible());
         QVERIFY(!item(window->contentItem(), "renameSnapshotField_0"));
         QCOMPARE(backend.snapshots()[0].toMap()["name"].toString(), QString("Plain"));
@@ -1851,7 +1851,7 @@ private slots:
         QVERIFY(tabs);
         const auto shown = [&] {
             QStringList labels;
-            for (int tab : {0, 2, 3}) {
+            for (int tab : {0, 2}) {
                 tabs->setProperty("currentIndex", tab);
                 for (int control = 0; control < Adjustments::Count; ++control) {
                     auto *slider = item(window->contentItem(), QString("adjustmentSlider%1").arg(control));
@@ -2063,8 +2063,7 @@ private slots:
         QVERIFY(QMetaObject::invokeMethod(panel, "switchTab"));
         QTRY_VERIFY(!window->property("pickingNeutral").toBool());
         QVERIFY(!neutralPicker->isVisible());
-        // Through Effects and Detail and back to Develop.
-        QVERIFY(QMetaObject::invokeMethod(panel, "switchTab"));
+        // Through Effects and back to Develop.
         QVERIFY(QMetaObject::invokeMethod(panel, "switchTab"));
         QVERIFY(QMetaObject::invokeMethod(panel, "switchTab"));
         arm();
@@ -2292,7 +2291,7 @@ private slots:
         auto *panel = item(window->contentItem(), "metadataPanel");
         QVERIFY(tabs && panel && item(window->contentItem(), "infoTab"));
         QVERIFY(!panel->isVisible());
-        tabs->setProperty("currentIndex", 4);
+        tabs->setProperty("currentIndex", 3);
         QTRY_VERIFY(panel->isVisible());
         QVERIFY(!item(window->contentItem(), QString("adjustmentSlider%1").arg(Adjustments::Exposure)));
 
@@ -2359,7 +2358,7 @@ private slots:
         QTRY_COMPARE(backend.metadata().value("title").toString(), QString("Quay E"));
         QCOMPARE(title->property("text").toString(), QString("Quay E"));
         QVERIFY(window->isVisible());
-        QCOMPARE(tabs->property("currentIndex").toInt(), 4);
+        QCOMPARE(tabs->property("currentIndex").toInt(), 3);
         QTRY_VERIFY(!backend.catalogSaving());
         QVERIFY(backend.catalogSaveError().isEmpty());
         // A change from the backend reaches the field.
@@ -2455,7 +2454,7 @@ private slots:
         QTRY_COMPARE(backend.keywords(), QStringList({"Beach", "Quay"}));
         QCOMPARE(keywordInput->property("text").toString(), QString());
         QVERIFY(window->isVisible());
-        QCOMPARE(tabs->property("currentIndex").toInt(), 4);
+        QCOMPARE(tabs->property("currentIndex").toInt(), 3);
         QQuickItem *beachChip = nullptr;
         QTRY_VERIFY((beachChip = item(window->contentItem(), "keywordChip-Beach")) && beachChip->isVisible());
         auto *quayChip = item(window->contentItem(), "keywordChip-Quay");
@@ -4039,14 +4038,15 @@ private slots:
         auto *tabs = item(window->contentItem(), "adjustmentTabs");
         QVERIFY(tabs);
         QCOMPARE(tabs->property("currentIndex").toInt(), 0);
-        // E cycles Develop, Color, Effects (issue #14), and Detail (issue #19).
+        // E cycles Develop, Color, and Effects (issue #14).
         QTest::keyClick(window, Qt::Key_E);
         QTRY_COMPARE(tabs->property("currentIndex").toInt(), 1);
+        QVERIFY(!item(window->contentItem(), "detailHeading")->isVisible());
         QTest::keyClick(window, Qt::Key_E);
         QTRY_COMPARE(tabs->property("currentIndex").toInt(), 2);
-        QTest::keyClick(window, Qt::Key_E);
-        QTRY_COMPARE(tabs->property("currentIndex").toInt(), 3);
-        // Detail's radius reads in pixels, from 1.0 px at its neutral 0, and the tab says to look at 1:1.
+        // Detail (issue #19) is under the effects, with a heading: its radius reads in pixels, from
+        // 1.0 px at its neutral 0, and a note says to look at 1:1.
+        QVERIFY(item(window->contentItem(), "detailHeading")->isVisible());
         QVERIFY(item(window->contentItem(), "detailHint")->isVisible());
         auto *radius = item(window->contentItem(), QString("adjustmentSlider%1").arg(Adjustments::SharpenRadius));
         auto *radiusValue = item(window->contentItem(), QString("adjustmentValue%1").arg(Adjustments::SharpenRadius));
@@ -4060,12 +4060,6 @@ private slots:
         QCOMPARE(radiusValue->property("text").toString(), QString("1.1 px"));
         QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier);
         QCOMPARE(backend.values()[Adjustments::SharpenRadius].toInt(), 0);
-        QTest::keyClick(window, Qt::Key_E);
-        QTRY_COMPARE(tabs->property("currentIndex").toInt(), 0);
-        QVERIFY(!item(window->contentItem(), "detailHint")->isVisible());
-        QTest::keyClick(window, Qt::Key_E);
-        QTest::keyClick(window, Qt::Key_E);
-        QTRY_COMPARE(tabs->property("currentIndex").toInt(), 2);
         auto *grain = item(window->contentItem(), QString("adjustmentSlider%1").arg(Adjustments::Grain));
         QVERIFY(grain && grain->isVisible());
         grain->forceActiveFocus();
