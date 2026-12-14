@@ -82,7 +82,7 @@ target_link_libraries(photolab_editor PUBLIC photolab_imaging photolab_metadata 
 add_library(photolab_platform STATIC
   src/platform/portalfilepicker.cpp
   src/platform/theme.cpp
-  src/platform/translator.cpp)
+)
 target_include_directories(photolab_platform PUBLIC src)
 target_link_libraries(photolab_platform PUBLIC photolab_editor Qt6::Gui Qt6::Network PRIVATE Qt6::DBus)
 

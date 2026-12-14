@@ -24,8 +24,6 @@ AppDialog {
     title: keys.length > 0 ? qsTr("Paste settings (%1)").arg(keys.length) : qsTr("Paste settings")
     footer: DialogButtonBox {
         alignment: Qt.AlignRight
-        LayoutMirroring.enabled: paste.rightToLeft
-        LayoutMirroring.childrenInherit: true
         ActionButton {
             objectName: "confirmPaste"
             text: qsTr("Paste")
@@ -42,7 +40,5 @@ AppDialog {
     }
     contentItem: SettingsGroups {
         id: groupChoice
-        LayoutMirroring.enabled: paste.rightToLeft
-        LayoutMirroring.childrenInherit: true
     }
 }

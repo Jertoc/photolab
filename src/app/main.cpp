@@ -2,6 +2,7 @@
 
 #include <QDir>
 #include <QGuiApplication>
+#include <QLocale>
 #include <QIcon>
 #include <QKeySequence>
 #include <QQmlApplicationEngine>
@@ -18,7 +19,6 @@
 #include "editor/backend.h"
 #include "platform/portalfilepicker.h"
 #include "platform/theme.h"
-#include "platform/translator.h"
 #include "ui/photoprovider.h"
 
 int main(int argc, char *argv[]) {
@@ -52,10 +52,8 @@ int main(int argc, char *argv[]) {
 
     QQuickStyle::setStyle("Material");
 
-    // Installed before anything is translated, and every qsTr() binding is
-    // re-evaluated when the Omarchy language changes.
-    Translator translator;
-    app.installTranslator(&translator);
+    // English only: dates and numbers are formatted in US English whatever the system's locale.
+    QLocale::setDefault(QLocale(QLocale::English, QLocale::UnitedStates));
 
     const QString shot = qEnvironmentVariable("OMARCHY_LOOK_SCREENSHOT");
     std::optional<QTemporaryDir> screenshotCatalog;
@@ -74,8 +72,6 @@ int main(int argc, char *argv[]) {
 
     QQmlApplicationEngine engine;
     engine.addImageProvider("photos", new PhotoProvider(backend));
-    QObject::connect(&translator, &Translator::changed, &engine, &QQmlEngine::retranslate);
-    engine.rootContext()->setContextProperty("translator", &translator);
     engine.rootContext()->setContextProperty("theme", &theme);
     engine.rootContext()->setContextProperty("backend", &backend);
     engine.load(QUrl("qrc:/Main.qml"));

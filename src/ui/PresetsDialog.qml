@@ -79,8 +79,6 @@ AppDialog {
     title: forCurrent ? qsTr("Edit presets") : qsTr("Apply a preset (%1)").arg(keys.length)
     footer: DialogButtonBox {
         alignment: Qt.AlignRight
-        LayoutMirroring.enabled: presets.rightToLeft
-        LayoutMirroring.childrenInherit: true
         ActionButton {
             objectName: "importEditPreset"
             text: qsTr("Import…")
@@ -89,8 +87,6 @@ AppDialog {
         ActionButton { text: qsTr("Close"); onClicked: presets.close() }
     }
     contentItem: ColumnLayout {
-        LayoutMirroring.enabled: presets.rightToLeft
-        LayoutMirroring.childrenInherit: true
         spacing: 8
 
         Label {

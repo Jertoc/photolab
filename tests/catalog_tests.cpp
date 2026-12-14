@@ -47,7 +47,6 @@
 #include "metadata/metadata.h"
 #include "metadata_fixtures.h"
 #include "platform/theme.h"
-#include "platform/translator.h"
 #include "ui/photoprovider.h"
 
 #include "test_helpers.h"

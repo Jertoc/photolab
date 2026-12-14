@@ -6,7 +6,6 @@ import QtQuick.Controls.Material
 Dialog {
     id: dialog
     property color lineColor: Qt.tint(theme.background, Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.18))
-    property bool rightToLeft: Qt.application.layoutDirection === Qt.RightToLeft
     anchors.centerIn: Overlay.overlay
     modal: true
     focus: true
