@@ -34,6 +34,7 @@
 #include <tuple>
 #include <atomic>
 #include <QThread>
+#include <QThreadPool>
 #include <memory>
 #include <algorithm>
 #include <sys/stat.h>
@@ -7453,6 +7454,12 @@ private slots:
             transfer->release.release(10);
             catalog_session_testing::setTransferHook({});
         });
+        // The held read occupies a pool thread until the transfer has started on another. With one
+        // CPU the pool has one thread, and the transfer would wait for the read forever.
+        QThreadPool *pool = QThreadPool::globalInstance();
+        const int poolThreads = pool->maxThreadCount();
+        pool->setMaxThreadCount(poolThreads + 1);
+        const auto restorePool = qScopeGuard([pool, poolThreads] { pool->setMaxThreadCount(poolThreads); });
 
         Backend backend;
         backend.openCatalog(catalog);
