@@ -3,7 +3,8 @@ import QtQuick.Controls
 import QtQuick.Layouts
 
 // Chooses which settings a paste copies (issue #15): a checkbox per group of fields. The choice
-// lasts for the session; rotation, geometry, and crop start unchecked, so each photo keeps its own framing.
+// lasts for the session; rotation, geometry, crop, and lens corrections start unchecked, so each photo keeps
+// its own framing and lens.
 AppDialog {
     id: paste
 

@@ -560,7 +560,7 @@
   "Draw along a line that should be level or upright.": "ارسم على امتداد خط يجب أن يكون أفقيًا أو رأسيًا.",
   "Flip horizontal": "اقلب أفقيًا",
   "Flip vertical": "اقلب رأسيًا",
-  "A DNG can't keep straighten or perspective. Set them to 0 or choose JPEG, PNG, TIFF, AVIF, or JPEG XL.": "لا يمكن لملف DNG الاحتفاظ بالتقويم أو المنظور. اضبطهما على 0 أو اختر JPEG أو PNG أو TIFF أو AVIF أو JPEG XL.",
+  "A DNG can't keep straighten, perspective, distortion, or fringe corrections. Set them to 0 or choose JPEG, PNG, TIFF, AVIF, or JPEG XL.": "لا يمكن لملف DNG الاحتفاظ بالتقويم أو المنظور أو تصحيح التشوه أو الحواف الملونة. اضبطها على 0 أو اختر JPEG أو PNG أو TIFF أو AVIF أو JPEG XL.",
   "Vertical": "رأسي",
   "Horizontal": "أفقي",
   "Vertical perspective": "المنظور الرأسي",
@@ -627,5 +627,11 @@
   "<0.1%": "<0.1٪",
   "%1%": "%1٪",
   "Shadows %1": "الظلال %1",
-  "Highlights %1": "المناطق الساطعة %1"
+  "Highlights %1": "المناطق الساطعة %1",
+  "Distortion": "التشوه",
+  "Lens vignetting": "تعتيم أطراف العدسة",
+  "Vignetting midpoint": "نقطة منتصف التعتيم",
+  "Red/cyan fringe": "الحافة الحمراء/السماوية",
+  "Blue/yellow fringe": "الحافة الزرقاء/الصفراء",
+  "Lens corrections": "تصحيحات العدسة"
 }

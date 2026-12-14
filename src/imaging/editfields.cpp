@@ -89,6 +89,10 @@ const QList<Group> &groups() {
         {"detail", QT_TR_NOOP("Detail"), keysWhere([](const AdjustmentDescriptor &row) {
              return row.group == AdjustmentGroup::Detail;
          }), false},
+        // Out of presets for the same reason as Detail (issue #18).
+        {"lens", QT_TR_NOOP("Lens corrections"), keysWhere([](const AdjustmentDescriptor &row) {
+             return row.group == AdjustmentGroup::Lens;
+         }), false},
         {"rotation", QT_TR_NOOP("Rotation"), {"rotation"}},
         {"geometry", QT_TR_NOOP("Geometry"), {"straighten", "flipHorizontal", "flipVertical", "perspectiveVertical", "perspectiveHorizontal"}},
         {"crop", QT_TR_NOOP("Crop"), {"crop", "cropAspect"}},

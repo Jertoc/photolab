@@ -498,6 +498,27 @@ Rectangle {
                     }
                 }
             }
+            // Lens corrections (issue #18), under the Develop sliders, since six tabs don't fit the panel.
+            Label {
+                objectName: "lensHeading"
+                Layout.topMargin: panel.compact ? 4 : 8
+                visible: panel.showingDevelop
+                text: qsTr("Lens")
+                opacity: 0.8
+                Accessible.role: Accessible.Heading
+            }
+            Repeater {
+                model: panel.showingDevelop ? backend.controlLabels.slice(backend.firstLensControl) : []
+                delegate: AdjustmentSlider {
+                    required property int index
+                    required property string modelData
+                    control: backend.firstLensControl + index
+                    label: {
+                        const language = translator.language
+                        return qsTranslate("Adjustments", modelData)
+                    }
+                }
+            }
             // Detail (issue #19): sharpening and noise reduction, under the effects on their tab, since six
             // tabs don't fit the panel. Measured in the original's pixels, so the fitted photo shows them
             // only faintly.
@@ -510,7 +531,7 @@ Rectangle {
                 Accessible.role: Accessible.Heading
             }
             Repeater {
-                model: panel.showingEffects ? backend.controlLabels.slice(backend.firstDetailControl) : []
+                model: panel.showingEffects ? backend.controlLabels.slice(backend.firstDetailControl, backend.firstLensControl) : []
                 delegate: AdjustmentSlider {
                     required property int index
                     required property string modelData

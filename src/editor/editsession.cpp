@@ -23,6 +23,7 @@
 #include "imaging/autotone.h"
 #include "imaging/curves.h"
 #include "imaging/develop.h"
+#include "imaging/lens.h"
 #include "imaging/photo_io.h"
 #include "importcopy.h"
 #include "metadatacontroller.h"
@@ -487,7 +488,7 @@ void EditSession::adjust(int control, int value) {
     if (m_activeControl != control)
         finishAdjustment();
     edits.values[control] = value;
-    const bool rebuildBase = adjustmentTable[kind].group < AdjustmentGroup::Effects;
+    const bool rebuildBase = rebuildsBase(adjustmentTable[kind].group);
     if (m_activeControl == control) {
         photo.history[photo.step] = edits;
         refresh(rebuildBase);
@@ -573,9 +574,11 @@ QImage EditSession::shownOriginal() const {
         return {};
     const auto &photo = m_library.selectedPhoto();
     const auto edits = photo.edits();
-    // The original as the editor shows it: turned, flipped, straightened, then cropped, before any
-    // adjustment.
-    return cropPhoto(orientPhoto(original, edits), edits.crop, rotatedSize(photo.size, edits.rotation)).convertToFormat(QImage::Format_ARGB32);
+    // The original as the editor shows it: its lens corrected (issue #18), so a point picked on screen
+    // is the photo's point there, turned, flipped, straightened, then cropped, before any adjustment.
+    QImage corrected = original.convertToFormat(QImage::Format_ARGB32);
+    lens::apply(corrected, edits);
+    return cropPhoto(orientPhoto(corrected, edits), edits.crop, rotatedSize(photo.size, edits.rotation));
 }
 
 bool EditSession::autoTone() {

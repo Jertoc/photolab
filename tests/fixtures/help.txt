@@ -26,7 +26,9 @@ photolab export INPUT OUTPUT [--exposure EV] [--contrast N] [--highlights N]
     [--crop X,Y,WIDTH,HEIGHT] [--texture N] [--clarity N] [--dehaze N]
     [--vignette N] [--grain N] [--glow N] [--sharpen-amount N]
     [--sharpen-radius PIXELS] [--sharpen-masking N] [--noise-reduction N]
-    [--color-noise-reduction N] [--preset NAME] [--name-template TEMPLATE]
+    [--color-noise-reduction N] [--lens-distortion N] [--lens-vignetting N]
+    [--lens-vignetting-midpoint N] [--fringe-red-cyan N]
+    [--fringe-blue-yellow N] [--preset NAME] [--name-template TEMPLATE]
     [--format jpg|png|tif|avif|jxl] [--quality 1-100]
     [--sharpen off|low|standard|high] [--watermark TEXT]
     [--watermark-position bottom-right|bottom-left|top-right|top-left|center]
@@ -44,14 +46,21 @@ transparency onto white; PNG, AVIF, and JPEG XL keep it. Export writes 8 bits a
 channel; --bit-depth 16 reads, edits, and writes at 16 bits (AVIF holds 10),
 for a PNG, TIFF, AVIF, or JPEG XL OUTPUT. A .dng OUTPUT keeps a Bayer camera RAW
 INPUT's sensor data: the rotation, flips, and crop are stored as its orientation
-and default crop (a straightened or perspective-corrected photo can't be), the
-other adjustments are recorded in its XMP but not applied, the metadata flags
-apply as for other formats, and it takes no --long-edge, --sharpen, --watermark,
---profile, or --bit-depth 16. Export refuses an existing OUTPUT unless
---overwrite is given, and never replaces INPUT.
+and default crop (a photo straightened, tilted, or corrected for distortion or
+fringes can't be), the other adjustments are recorded in its XMP but not
+applied, the metadata flags apply as for other formats, and it takes no
+--long-edge, --sharpen, --watermark, --profile, or --bit-depth 16. Export
+refuses an existing OUTPUT unless --overwrite is given, and never replaces
+INPUT.
 Exposure is -3 to 3 EV, other adjustments are -100 to 100 (grain, glow, and the
-grading saturations are 0 to 100, the grading hues 0 to 359, --monochrome is 0
-or 1, and the detail options are as below).
+grading saturations and --lens-vignetting-midpoint are 0 to 100, the grading
+hues 0 to 359, --monochrome is 0 or 1, and the detail options are as below).
+--lens-distortion corrects barrel (positive) or pincushion (negative)
+distortion, scaling the photo up to keep it filled; --fringe-red-cyan and
+--fringe-blue-yellow move the red or blue light toward or away from the center
+to remove color fringes; --lens-vignetting brightens (positive) or darkens the
+corners, starting further out as --lens-vignetting-midpoint rises. They correct
+the whole of INPUT about its center, before the tone, rotation, and crop.
 --sharpen-amount (0 to 150), --sharpen-radius (0.5 to 3 pixels of INPUT, 1 when
 not given), --sharpen-masking, --noise-reduction, and --color-noise-reduction
 (0 to 100) sharpen and reduce noise before the effects, at INPUT's full size;
