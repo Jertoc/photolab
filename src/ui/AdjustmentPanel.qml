@@ -495,7 +495,7 @@ Rectangle {
                 visible: panel.showingEffects
                 Layout.fillWidth: true
                 spacing: 2
-                Label { text: qsTranslate("Adjustments", backend.controlLabels[backend.glowStyleControl]) }
+                Label { text: qsTranslate("Adjustments", backend.controlLabels[backend.glowStyleControl]); opacity: 0.8 }
                 ComboBox {
                     id: glowStyle
                     objectName: "glowStyle"
@@ -513,7 +513,9 @@ Rectangle {
                         qsTr("Blends in a blur of the whole photo, softening contrast and lifting the shadows.")
                     ][currentIndex] ?? ""
                     onActivated: function(index) {
-                        // Keep the menu bound to the edit, so undo and reset move it too.
+                        // Keep the menu bound to the edit, so undo and reset move it too. Qt's own
+                        // change on activation keeps the binding (the UI test drives it by key and
+                        // click); binding again guards against anything that assigned it.
                         currentIndex = Qt.binding(() => backend.values[backend.glowStyleControl])
                         if (index === backend.values[backend.glowStyleControl])
                             return

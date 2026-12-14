@@ -26,6 +26,7 @@
 #include <QTemporaryDir>
 #include <QtTest>
 #include <fcntl.h>
+#include <functional>
 #include <tuple>
 #include <algorithm>
 #include <sys/stat.h>
@@ -2292,21 +2293,64 @@ private slots:
         backend.adjust(Adjustments::Glow, 60);
         backend.finishAdjustment();
         const QImage glowing = backend.preview();
-        QVERIFY(QMetaObject::invokeMethod(menu, "activated", Q_ARG(int, 2)));
+        // Real input: the keyboard on the focused menu, then a click in its open list, so a menu that
+        // lost its binding to the edit would show the wrong style after undo, redo, and reset.
+        menu->forceActiveFocus();
+        QTRY_VERIFY(menu->hasActiveFocus());
+        QTest::keyClick(window, Qt::Key_Down);
+        QTest::keyClick(window, Qt::Key_Down);
         QTRY_COMPARE(backend.values()[Adjustments::GlowStyle].toInt(), 2);
-        QTRY_VERIFY(backend.preview() != glowing);
         QCOMPARE(menu->property("currentIndex").toInt(), 2);
-        // Choosing the style it has is no step.
-        QVERIFY(QMetaObject::invokeMethod(menu, "activated", Q_ARG(int, 2)));
+        QTRY_VERIFY(backend.preview() != glowing);
+        backend.undo();
+        QTRY_COMPARE(backend.values()[Adjustments::GlowStyle].toInt(), 1);
+        QTRY_COMPARE(menu->property("currentIndex").toInt(), 1);
         backend.undo();
         QTRY_COMPARE(backend.values()[Adjustments::GlowStyle].toInt(), 0);
         QTRY_COMPARE(menu->property("currentIndex").toInt(), 0);
         QCOMPARE(backend.values()[Adjustments::Glow].toInt(), 60);
         QTRY_COMPARE(backend.preview(), glowing);
         backend.redo();
+        backend.redo();
         QTRY_COMPARE(menu->property("currentIndex").toInt(), 2);
-        QVERIFY(QMetaObject::invokeMethod(menu, "activated", Q_ARG(int, 3)));
+        // Up from the first style changes nothing and adds no step.
+        backend.undo();
+        backend.undo();
+        QTRY_COMPARE(menu->property("currentIndex").toInt(), 0);
+        QTest::keyClick(window, Qt::Key_Up);
+        QCOMPARE(backend.values()[Adjustments::GlowStyle].toInt(), 0);
+        QVERIFY(backend.canRedo());
+
+        // A click on Diffusion in the open list.
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier,
+                          menu->mapToScene(QPointF(menu->width() / 2, menu->height() / 2)).toPoint());
+        auto *popup = menu->property("popup").value<QObject *>();
+        QVERIFY(popup);
+        QTRY_VERIFY(popup->property("opened").toBool());
+        auto *list = popup->property("contentItem").value<QQuickItem *>();
+        QVERIFY(list);
+        QQuickItem *diffusion = nullptr;
+        // The list's delegates are its visual children, not its QObject children.
+        const std::function<QQuickItem *(QQuickItem *)> find = [&](QQuickItem *parent) -> QQuickItem * {
+            for (auto *child : parent->childItems()) {
+                if (child->property("text").toString() == "Diffusion" && child->isVisible() && child->width() > 0)
+                    return child;
+                if (auto *found = find(child))
+                    return found;
+            }
+            return nullptr;
+        };
+        QTRY_VERIFY((diffusion = find(list)));
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier,
+                          diffusion->mapToScene(QPointF(diffusion->width() / 2, diffusion->height() / 2)).toPoint());
         QTRY_COMPARE(backend.values()[Adjustments::GlowStyle].toInt(), 3);
+        QCOMPARE(menu->property("currentIndex").toInt(), 3);
+        QTRY_VERIFY(!popup->property("visible").toBool());
+        QVERIFY(!backend.canRedo());
+        backend.undo();
+        QTRY_COMPARE(menu->property("currentIndex").toInt(), 0);
+        backend.redo();
+        QTRY_COMPARE(menu->property("currentIndex").toInt(), 3);
         backend.reset();
         QTRY_COMPARE(backend.values()[Adjustments::GlowStyle].toInt(), 0);
         QTRY_COMPARE(menu->property("currentIndex").toInt(), 0);
