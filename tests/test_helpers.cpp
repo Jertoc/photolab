@@ -11,6 +11,8 @@
 #include <QtEndian>
 #include <QJsonDocument>
 #include <QQuickItem>
+#include <QQuickWindow>
+#include <QtQuickTest/quicktest.h>
 #include <QRegularExpression>
 
 #include <avif/avif.h>
@@ -107,8 +109,11 @@ bool cropLaidOut(QQuickItem *root) {
     auto *crop = item(root, "cropOverlay");
     auto *panel = item(root, "cropPanel");
     auto *adjustments = item(root, "adjustmentPanel");
-    return crop && panel && crop->isVisible() && panel->isVisible() && crop->width() > 0 && panel->width() > 0 &&
-           (!adjustments || !adjustments->isVisible()) && !sceneRect(crop).intersects(sceneRect(panel));
+    // A layout still to be polished leaves the geometry of the last crop: the tools where they were
+    // then, beside a photo still sized for the adjustments and the filmstrip.
+    return crop && panel && root->window() && !QQuickTest::qIsPolishScheduled(root->window()) && crop->isVisible() &&
+           panel->isVisible() && crop->width() > 0 && panel->width() > 0 && (!adjustments || !adjustments->isVisible()) &&
+           !sceneRect(crop).intersects(sceneRect(panel));
 }
 
 // A hyprctl that answers with response.json beside it and counts its calls.
