@@ -89,6 +89,12 @@ QPointF brushPoint(QPointF p) {
     return {std::round(p.x() * 1e5) / 1e5, std::round(p.y() * 1e5) / 1e5};
 }
 
+bool withinBrushLimits(const std::vector<Mask> &masks) {
+    Adjustments edits;
+    edits.masks = masks;
+    return edits.brushWithinLimits();
+}
+
 QVariantList pointList(const std::vector<std::optional<QPointF>> &points) {
     QVariantList list;
     for (const auto &p : points)
@@ -392,10 +398,6 @@ int EditSession::beginBrushStroke(int index, double x, double y, double size, in
     const auto point = shown.unturned(x, y);
     if (!point)
         return -1;
-    if (photo.edits().brushPoints() >= Mask::MaxBrushPoints) {
-        emit statusChanged(29);
-        return 1;
-    }
     Mask::Stroke stroke;
     stroke.points = {brushPoint(clampedFraction(shown.fraction(*point)))};
     stroke.size = rounded(size);
@@ -403,6 +405,11 @@ int EditSession::beginBrushStroke(int index, double x, double y, double size, in
     stroke.flow = flow;
     stroke.erase = erase;
     masks[index].strokes.push_back(stroke);
+    // A photo's strokes hold at most Mask::MaxBrushPoints points, and only so much rendering work.
+    if (!withinBrushLimits(masks)) {
+        emit statusChanged(29);
+        return 1;
+    }
     if (!masks[index].valid() || !changeMasks(masks, maskGesture(index, Mask::LocalCount + 4)))
         return -1;
     m_brushMask = index;
@@ -428,13 +435,13 @@ int EditSession::extendBrushStroke(double x, double y) {
     const QPointF step = shown.pixels(at) - shown.pixels(stroke.points.back());
     if (std::hypot(step.x(), step.y()) < stroke.size * shown.halfDiagonal() / 2)
         return 0;
-    if (photo.edits().brushPoints() >= Mask::MaxBrushPoints) {
+    stroke.points.push_back(at);
+    if (!withinBrushLimits(masks)) {
         // The stroke ends here: the rest of the drag adds nothing.
         m_brushMask = -1;
         emit statusChanged(29);
         return 1;
     }
-    stroke.points.push_back(at);
     if (!masks[index].valid() || !changeMasks(masks, maskGesture(index, Mask::LocalCount + 4)))
         return -1;
     return 0;

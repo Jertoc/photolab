@@ -6349,6 +6349,40 @@ private slots:
         QCOMPARE(masks::cachedBrushMapCount(), maps);
     }
 
+    void brushOverTheWorkLimitPaintsNothing() {
+        // Review of #213: a hand-made recipe of 20,000 points jumping corner to corner under the
+        // smallest brush is no mask (the catalog refuses it), and if one reaches the renderer anyway
+        // it paints nothing at once, rather than taking seconds and gigabytes.
+        std::vector<QPointF> jumps;
+        for (int i = 0; i < Adjustments::Mask::MaxBrushPoints; ++i)
+            jumps.push_back(i % 2 ? QPointF(1, 1) : QPointF(0, 0));
+        Adjustments edits;
+        edits.masks = {brushMask({brushStroke(jumps, Adjustments::Mask::MinBrushSize)}, 40)};
+        QVERIFY(!edits.masks[0].valid());
+        QVERIFY(!edits.brushWithinLimits());
+        const QImage photo = maskFixture(QSize(1280, 853));
+        QElapsedTimer timer;
+        timer.start();
+        QImage developed;
+        {
+            const masks::CacheLayers caching;
+            developed = developBasePhoto(photo, edits);
+        }
+        masks::clearCache();
+        QVERIFY2(timer.elapsed() < 2000, qPrintable(QString::number(timer.elapsed())));
+        QCOMPARE(maxDifference(developed, developBasePhoto(photo, {}), [](int, int) { return true; }), 0);
+        QCOMPARE(masks::weightAt(edits.masks[0], photo.size(), {1.5, 1.5}), 0.0);
+        QVERIFY(masks::reach(edits.masks[0], photo.size()).isEmpty());
+        // Painting's worst within the limits: points half a radius apart, and the largest brush at
+        // the coverage limit.
+        auto painted = brushStroke({}, 0.0025);
+        for (int i = 0; i < Adjustments::Mask::MaxBrushPoints; ++i)
+            painted.points.push_back({0.1 + 0.8 * std::abs(std::fmod(i * 0.00125 / 0.8, 2.0) - 1), 0.5});
+        QVERIFY(brushMask({painted}, 10).valid());
+        QVERIFY(brushMask({brushStroke(std::vector<QPointF>(4800, QPointF(0.5, 0.5)), 0.25)}, 10).valid());
+        QVERIFY(!brushMask({brushStroke(std::vector<QPointF>(4900, QPointF(0.5, 0.5)), 0.25)}, 10).valid());
+    }
+
     void brushExportsWithoutTheCacheAgree() {
         // Outside the preview nothing is cached, and the strokes' reach gives what the whole image does.
         const QImage photo = maskFixture(QSize(400, 300));

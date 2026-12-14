@@ -183,9 +183,19 @@ void applyStroke(BrushMap &map, const Stroke &stroke, QSize size) {
     });
 }
 
+// Whether a brush mask's strokes are within the rendering work a mask may take, so a hand-made
+// recipe that skipped the catalog's and the editor's checks still paints nothing rather than
+// taking seconds and gigabytes (review of #213).
+bool renderable(const Adjustments::Mask &mask) {
+    const auto [pieces, coverage] = mask.brushWork();
+    return pieces <= Adjustments::Mask::MaxBrushPieces && coverage <= Adjustments::Mask::MaxBrushCoverage;
+}
+
 // The same weight at one pixel center, worked out alone.
 float brushWeightAt(const Adjustments::Mask &mask, QSize size, double x, double y) {
     float weight = 0;
+    if (!renderable(mask))
+        return weight;
     for (const Stroke &stroke : mask.strokes) {
         const StrokeShape shape(stroke, size);
         double nearest = std::numeric_limits<double>::infinity();
@@ -200,6 +210,8 @@ float brushWeightAt(const Adjustments::Mask &mask, QSize size, double x, double 
 
 QRect brushReach(const Adjustments::Mask &mask, QSize size) {
     QRect reach;
+    if (!renderable(mask))
+        return reach;
     for (const Stroke &stroke : mask.strokes)
         if (!stroke.erase)
             reach = reach.united(pixelsOf(StrokeShape(stroke, size).bounds(), size));
@@ -232,8 +244,10 @@ void storeMap(QSize size, std::vector<Stroke> strokes, std::shared_ptr<const Bru
 // The mask's map for an image of size: the editor's preview keeps whole-image maps, and reuses the
 // longest run of first strokes it has; anything else paints the strokes' reach.
 std::shared_ptr<const BrushMap> brushMap(const Adjustments::Mask &mask, QSize size) {
-    const bool cached = cachingLayers && qint64(size.width()) * size.height() <= maxCachedPixels;
     auto map = std::make_shared<BrushMap>();
+    if (!renderable(mask))
+        return map;
+    const bool cached = cachingLayers && qint64(size.width()) * size.height() <= maxCachedPixels;
     std::size_t done = 0;
     if (cached) {
         QMutexLocker locker(&mapLock);
