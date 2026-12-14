@@ -272,6 +272,8 @@ struct Adjustments {
         // photo's strokes hold together, across all its masks, since every history step and snapshot
         // stores them all.
         static constexpr double MinBrushSize = 0.001;
+        // Brush points are stored on this grid (fractions of the photo), see catalog.cpp.
+        static constexpr double PointGrid = 1e5;
         static constexpr double MaxBrushSize = 1;
         static constexpr int MinFlow = 1;
         static constexpr int MaxFlow = 100;
@@ -309,11 +311,14 @@ struct Adjustments {
             }
             // The pieces rendering splits the path into, at most, for a photo of any shape: a step
             // of dx and dy (fractions of the photo) is at most 2 max(|dx|, |dy|) half diagonals.
+            // Measured on the grid the catalog stores points on, so a photo within the limits in
+            // memory is within them as stored and read back (review of #213).
+            static double onGrid(double v) { return double(std::llround(v * PointGrid)) / PointGrid; }
             double pieces() const {
                 double count = points.size() == 1 ? 1 : 0;
                 for (std::size_t i = 1; i < points.size(); ++i) {
-                    const double step = 2 * std::max(std::abs(points[i].x() - points[i - 1].x()),
-                                                     std::abs(points[i].y() - points[i - 1].y()));
+                    const double step = 2 * std::max(std::abs(onGrid(points[i].x()) - onGrid(points[i - 1].x())),
+                                                     std::abs(onGrid(points[i].y()) - onGrid(points[i - 1].y())));
                     count += std::max(1.0, std::ceil(step / size));
                 }
                 return count;
