@@ -1862,7 +1862,8 @@ private slots:
                                        "Saturation", "Vibrance", "Warmth", "Temperature", "Tint", "Distortion", "Lens vignetting",
                                        "Vignetting midpoint", "Red/cyan fringe", "Blue/yellow fringe", "Defringe purple",
                                        "Purple fringe hue", "Defringe green", "Green fringe hue", "Texture", "Clarity", "Dehaze", "Vignette", "Grain", "Glow",
-                                       "Glow spread", "Glow warmth", "Sharpening", "Radius", "Masking", "Noise reduction", "Color noise reduction"}));
+                                       "Glow spread", "Glow warmth", "Grain size", "Grain roughness", "Vignette midpoint",
+                                       "Vignette roundness", "Vignette feather", "Sharpening", "Radius", "Masking", "Noise reduction", "Color noise reduction"}));
         // Lens corrections (issue #18) are under a Lens heading on the Develop tab only.
         auto *lensHeading = item(window->contentItem(), "lensHeading");
         QVERIFY(lensHeading);
@@ -2321,7 +2322,15 @@ private slots:
         QCOMPARE(backend.values()[Adjustments::GlowStyle].toInt(), 0);
         QVERIFY(backend.canRedo());
 
-        // A click on Diffusion in the open list.
+        // A click on Diffusion in the open list, with the panel scrolled to show the menu (the grain's
+        // and vignette's refinements, issue #21 slice 2, push it below the window's bottom).
+        QQuickItem *panelView = menu->parentItem();
+        while (panelView && !panelView->inherits("QQuickFlickable"))
+            panelView = panelView->parentItem();
+        QVERIFY(panelView);
+        panelView->setProperty("contentY", std::max(0.0, menu->mapToItem(panelView->property("contentItem").value<QQuickItem *>(),
+                                                                         QPointF(0, 0)).y() - 100));
+        QTRY_VERIFY(menu->mapToScene(QPointF(0, menu->height())).y() < window->height());
         QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier,
                           menu->mapToScene(QPointF(menu->width() / 2, menu->height() / 2)).toPoint());
         auto *popup = menu->property("popup").value<QObject *>();
@@ -2357,6 +2366,108 @@ private slots:
         QCOMPARE(backend.values()[Adjustments::Glow].toInt(), 0);
         backend.undo();
         QTRY_COMPARE(menu->property("currentIndex").toInt(), 3);
+        QTRY_VERIFY(!backend.catalogSaving());
+    }
+
+    // Issue #21 slice 2: Vignette's midpoint, roundness, and feather show under Vignette, and Grain's size
+    // and roughness under Grain; each changes the edit by keyboard, and undo, redo, and reset move it.
+    void windowRefinesGrainAndVignette() {
+        QTemporaryDir dir;
+        Theme theme(dir.path());
+        Backend backend;
+        CatalogTestPicker picker;
+        backend.setPicker(&picker);
+        QQmlApplicationEngine engine;
+        engine.addImageProvider("photos", new PhotoProvider(backend));
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        QImage photo(96, 64, QImage::Format_RGB32);
+        photo.fill(qRgb(128, 128, 128));
+        const auto path = dir.filePath("photo.png");
+        QVERIFY(photo.save(path));
+        backend.openCatalog(dir.filePath("catalog.sqlite3"), {QUrl::fromLocalFile(path)});
+        QTRY_VERIFY(backend.sourceReady() && !backend.catalogSaving());
+
+        auto *tabs = item(window->contentItem(), "adjustmentTabs");
+        QVERIFY(tabs);
+        const auto slider = [&](int control) {
+            return item(window->contentItem(), QString("adjustmentSlider%1").arg(control));
+        };
+        QVERIFY(!slider(Adjustments::GrainSize));
+        tabs->setProperty("currentIndex", 2);
+        const std::array order{Adjustments::Dehaze, Adjustments::Vignette, Adjustments::VignetteMidpoint,
+                               Adjustments::VignetteRoundness, Adjustments::VignetteFeather, Adjustments::Grain,
+                               Adjustments::GrainSize, Adjustments::GrainRoughness, Adjustments::Glow};
+        QTRY_VERIFY(slider(Adjustments::VignetteFeather) && slider(Adjustments::VignetteFeather)->isVisible());
+        const auto top = [&](QQuickItem *control) { return control->mapToScene(QPointF(0, 0)).y(); };
+        for (std::size_t i = 0; i + 1 < order.size(); ++i) {
+            auto *above = slider(order[i]), *below = slider(order[i + 1]);
+            QVERIFY(above && below && above->isVisible() && below->isVisible());
+            QTRY_VERIFY2(top(above) < top(below), qPrintable(QString::number(order[i])));
+        }
+        auto *menu = item(window->contentItem(), "glowStyle");
+        QVERIFY(menu && top(slider(Adjustments::Glow)) < top(menu));
+        QStringList labels;
+        for (const auto control : {Adjustments::VignetteMidpoint, Adjustments::VignetteRoundness,
+                                   Adjustments::VignetteFeather, Adjustments::GrainSize, Adjustments::GrainRoughness}) {
+            labels << slider(control)->parentItem()->property("label").toString();
+            QCOMPARE(slider(control)->property("from").toInt(), -100);
+            QCOMPARE(slider(control)->property("to").toInt(), 100);
+            QQmlExpression name(qmlContext(slider(control)), slider(control), "Accessible.name");
+            QCOMPARE(name.evaluate().toString(), labels.last());
+        }
+        QCOMPARE(labels, (QStringList{"Vignette midpoint", "Vignette roundness", "Vignette feather", "Grain size",
+                                      "Grain roughness"}));
+
+        backend.adjust(Adjustments::Vignette, -80);
+        backend.finishAdjustment();
+        backend.adjust(Adjustments::Grain, 60);
+        backend.finishAdjustment();
+        QTRY_VERIFY(!backend.catalogSaving());
+        for (const auto control : {Adjustments::VignetteMidpoint, Adjustments::VignetteRoundness,
+                                   Adjustments::VignetteFeather, Adjustments::GrainSize, Adjustments::GrainRoughness}) {
+            const QString name = QString::number(control);
+            const QImage before = backend.preview();
+            auto *refinement = slider(control);
+            refinement->forceActiveFocus();
+            QTRY_VERIFY(refinement->hasActiveFocus());
+            for (int i = 0; i < 30; ++i)
+                QTest::keyClick(window, Qt::Key_Left);
+            QTRY_COMPARE(backend.values()[control].toInt(), -30);
+            QCOMPARE(refinement->property("value").toInt(), -30);
+            QTRY_VERIFY2(backend.preview() != before, qPrintable(name));
+            QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier);
+            QTRY_VERIFY2(backend.values()[control].toInt() > -30, qPrintable(name));
+            // Each key press is its own step; undo them all, back to 0 and the earlier preview.
+            while (backend.values()[control].toInt() != 0 && backend.canUndo())
+                backend.undo();
+            QCOMPARE(backend.values()[control].toInt(), 0);
+            QTRY_COMPARE(refinement->property("value").toInt(), 0);
+            QTRY_COMPARE(backend.preview(), before);
+            QCOMPARE(backend.values()[Adjustments::Grain].toInt(), 60);
+            QCOMPARE(backend.values()[Adjustments::Vignette].toInt(), -80);
+            backend.redo();
+            QTRY_COMPARE(refinement->property("value").toInt(), -1);
+            backend.undo();
+            QTRY_COMPARE(refinement->property("value").toInt(), 0);
+        }
+        backend.adjust(Adjustments::VignetteFeather, 45);
+        backend.finishAdjustment();
+        backend.adjust(Adjustments::GrainSize, -70);
+        backend.finishAdjustment();
+        QTRY_COMPARE(slider(Adjustments::GrainSize)->property("value").toInt(), -70);
+        backend.reset();
+        QTRY_COMPARE(slider(Adjustments::GrainSize)->property("value").toInt(), 0);
+        QCOMPARE(slider(Adjustments::VignetteFeather)->property("value").toInt(), 0);
+        QCOMPARE(backend.values()[Adjustments::Grain].toInt(), 0);
+        backend.undo();
+        QTRY_COMPARE(slider(Adjustments::GrainSize)->property("value").toInt(), -70);
+        QCOMPARE(slider(Adjustments::VignetteFeather)->property("value").toInt(), 45);
         QTRY_VERIFY(!backend.catalogSaving());
     }
 
