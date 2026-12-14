@@ -6,9 +6,9 @@ Read this when joining the project, resuming work, or switching agents. [AGENTS.
 
 | Item | Verified state |
 | --- | --- |
-| Snapshot | GitHub `main` was verified at `b89a6a7` on December 13, 2026, after [PR #198](https://github.com/Jertoc/photolab/pull/198) merged (issue #19 slice 2). Issues #4 through #17, #19, #129, #130, #144, #173, #177, and #180 are closed, among others. The local app runs `6b15746` (catalog schema 9), deployed at the maintainer's request after [PR #179](https://github.com/Jertoc/photolab/pull/179); the #144 work isn't deployed. |
+| Snapshot | GitHub `main` was verified at `1644ac6` on December 13, 2026, after [PR #201](https://github.com/Jertoc/photolab/pull/201) merged (issue #20 slice 2). Issues #4 through #17, #19, #20, #129, #130, #144, #173, #177, and #180 are closed, among others. The local app runs `6b15746` (catalog schema 9), deployed at the maintainer's request after [PR #179](https://github.com/Jertoc/photolab/pull/179); the #144, #19, and #20 work isn't deployed. |
 | Merge gate | `bin/finish-pr` requires a head that contains the reviewed `main` and counts only the Test workflow's Build and test job ([PR #66](https://github.com/Jertoc/photolab/pull/66)). Because the gate needs the reviewed `main`, the practice is that after each merge every other open PR merges the new `main`, passes CI again, and gets a quick re-review before its own merge. |
-| Current issue | None in progress. [Issue #19](https://github.com/Jertoc/photolab/issues/19) (sharpening and noise reduction) closed with #197 and #198; see its section. Before it, the maintainer closed [issue #144](https://github.com/Jertoc/photolab/issues/144) (camera and creative profiles); real camera RAWs, vendor DCPs, and vendor `.cube` files remain untried. [Issue #180](https://github.com/Jertoc/photolab/issues/180), the flaky signal-order test, is fixed by PR #195. Nothing since `6b15746` has been deployed. |
+| Current issue | None in progress. [Issue #20](https://github.com/Jertoc/photolab/issues/20) (histogram, clipping, and scopes) closed with #200 and #201, and [issue #19](https://github.com/Jertoc/photolab/issues/19) (sharpening and noise reduction) with #197 and #198; see their sections. Before them, the maintainer closed [issue #144](https://github.com/Jertoc/photolab/issues/144) (camera and creative profiles); real camera RAWs, vendor DCPs, and vendor `.cube` files remain untried. [Issue #180](https://github.com/Jertoc/photolab/issues/180), the flaky signal-order test, is fixed by PR #195. Nothing since `6b15746` has been deployed. |
 | Local environment | Exiv2 0.28 (`exiv2` on Arch) is a build dependency since #9; a machine without it fails at CMake. Since #10 slice 5, TIFF export needs qt6-imageformats at run time, and configuring the build needs libtiff, which the imaging library links since #131 to write DNG exports (the tests also decode TIFF with it). |
 | Local work not on GitHub | `chore/delivery-tools` at `403d402` in the `photolab-delivery` worktree adds `bin/deploy-local`, `bin/pr-status`, `bin/test-ui`, and catalog and test changes. It is unpushed and its owner is unrecorded; the maintainer asked to leave it untouched. `docs/architecture-audit` at `3766400` holds an earlier audit; review it as a separate docs change if bringing it forward. |
 | Stale install incident | The installed app was a 403d402 build (schema v4) while the live catalog was already v6, so it failed with "Unsupported catalog version 6". [Issue #99](https://github.com/Jertoc/photolab/issues/99) ports the delivery tools to main, embeds the commit in `photolab --version`, and makes `bin/deploy-local` refuse an older, diverged, or off-main build unless `--allow-older` is passed. |
@@ -475,9 +475,9 @@ Plan and maintainer decisions (December 13, 2026): [issuecomment-7684451029](htt
   - #197's first review found the CLI help's ranges wrong for the new flags.
   - #198's first review found, from offscreen screenshots, that a sixth tab made every tab label overlap. The tests can't see this.
   - Both were fixed and re-reviewed Ready.
-  - While writing #197's tests, a race appeared: bands called `scanLine()` on a shared image. It is fixed by detaching first, and the shared-image loop catches it.
+  - While writing #197's tests, a race appeared: bands called `scanLine()` on a shared image. It is fixed by detaching first, and the shared-image loop caught a mutant that reverted the fix in 2 of 3 runs.
 - **Plan change.** Detail is a section under the effects, not its own tab, because of the overlap. The maintainer was told on the issue.
-- **Measurements** (synthetic): sharpening at 100 raised the steepest edge step from 30.0 to 45.6. With masking 70 it reached 41.3 and left flat-field noise at 3.74. Color NR cut chroma deviation from 19.1 to 3.1 without changing luminance noise. 1:1 equals an 8-bit export exactly. At 24 MP every control at maximum added 0.65 s (20 cores) and about 190 MB.
+- **Measurements** (synthetic): sharpening at 100 raised the steepest edge step from 30.0 to 45.6. With masking 70 it reached 41.3 and left flat-field noise at 3.74. Color NR cut chroma deviation from 19.1 to 3.1 without changing luminance noise. 1:1 equals an 8-bit export exactly. Unmasked, sharpening also raised flat-field noise from 3.74 to 10.16 and overshoot from 4.9 to 16.9. At 24 MP every control at maximum added 0.65 s (20 cores) and about 190 MB of peak memory to a CLI export; the reviewer measured peaks of about 1.0 GB (8-bit) and 1.4 GB (16-bit) at 48 MP.
 - **Still open** (non-blocking, from the reviews):
   - transparent pixels' hidden RGB tints an opaque edge;
   - masking and the color-NR edge term use slopes in preview pixels;
@@ -485,13 +485,39 @@ Plan and maintainer decisions (December 13, 2026): [issuecomment-7684451029](htt
   - the radius's accessible value is the raw −5..20;
   - "Detail" shares its translation with the toolbar (Danish "Detalje");
   - the README doesn't mention that Detail stays out of presets;
-  - no preview-scale test with rotation, crop or RAW, and no catalog or XMP round trip for the new keys.
-- **Already there before #19:** at 800×620 in Danish and Arabic (and slightly in English), the five tab labels touch or clip.
+  - no preview-scale test with rotation, crop or RAW, no catalog or XMP round trip for the new keys, and no alpha-edge or 16-bit export test;
+  - at 800 px the action buttons sit further down the Effects tab's scroll.
+- **Already there before #19:** at 800×620 in Danish and Arabic the five tab labels touch or clip.
 - **Unverified:** a manual Wayland run, and the sliders on a real noisy photo at 1:1.
+
+## Issue #20 histogram, clipping, and scopes
+
+Plan (December 13, 2026, local time): [issuecomment-7685740638](https://github.com/Jertoc/photolab/issues/20#issuecomment-7685740638). There is no catalog, recipe, or export change, so nothing needed a maintainer decision. Details are in [architecture.md](architecture.md#histogram-clipping-and-scopes).
+
+| PR | Reviewed head | Merged | What |
+| --- | --- | --- | --- |
+| [#200](https://github.com/Jertoc/photolab/pull/200) | `729216d` | `c1774b3` | 1: `scopes.cpp` (RGB histograms, BT.601 Cb/Cr vectorscope, clipping counts, clipping overlay), `Backend::scopes`, provider `clipping/` |
+| [#201](https://github.com/Jertoc/photolab/pull/201) | `8f886f2` | `1644ac6` | 2: the mode box (Luminance, RGB, Vectorscope), Clipping toggle with J, the readout, en/da/ar, README |
+
+- **Reviews.**
+  - #200's first review was Ready but found that the vectorscope clamped unscaled differences to a square, which piled saturated colors into corners at the wrong angle, and that the export test could not fail. Both were fixed before merge: Cb/Cr with a per-primary angle test, and the overlay requested through the provider with black, not blue, exported shadows.
+  - #201's first review found that the mode reset when the language changed, and that a text replacement had changed the camera profile and Look rows from eliding to wrapping. Both were fixed and re-reviewed Ready.
+- **Manual checks.** My offscreen screenshots in English, Danish, and Arabic at 1280×800 and 800×620 found "Vectorscope" and the Arabic readout clipped in the first layout. The box now takes its own row and the readout is two wrapping lines.
+- **Measurements:** `readScopes` takes about 5 to 11 ms at 1280×1280 on the GUI thread in every refresh, and the overlay about 3 ms, only while shown. The panel copies the scopes map 80 ms after the last revision.
+- **Still open** (non-blocking):
+  - The overlay is also hidden while picking a point; the comment at the top of `PhotoView.qml` and the architecture Panel bullet don't say so yet.
+  - No test covers hiding while picking.
+  - The Arabic "<0.1٪" assumes Latin digits.
+  - The Arabic word for Clipping (القص اللوني) shares a root with Crop and needs a native speaker's check.
+  - The README screenshot doesn't show the new row.
+  - The Canvas still repaints on each refresh, from the luminance histogram.
+  - In Arabic the combo boxes' text touches their right border (predates #20).
+  - The overlay `Image` must stay synchronous (the provider isn't asynchronous, and `clippingImage` fills a GUI-thread cache).
+- **Unverified:** a manual Wayland run, a screen reader's output for the graph, and the readings on real photos.
 
 ## Unfinished work and known issues
 
-- **Next task:** the maintainer picks the next issue; #19 is done. No open issue has implementation work waiting: #131's DNG export is merged and the issue waits only on the maintainer's check of a real-camera DNG in darktable or Lightroom, #132 (export provenance) is parked by maintainer decision because no C2PA library is packaged for Arch. A new feature would come from a roadmap issue (#18 and #20 to #43). Issue #144 is closed; trying real camera RAWs and vendor files is still worth doing (see above). The local app at `~/.local/bin/photolab` runs `6b15746` (catalog schema v9); `main` is ahead with the #144 work, which hasn't been deployed. Issue #114 waits on the maintainer's manual checks. Optional follow-ups from the #128 review: draw the watermark on a layer the size of the text box rather than the whole image (about 192 MB less at 48 MP), and include `<cmath>` in `backend.cpp` explicitly. Manual Wayland checks pending for the maintainer: the export dialog (presets, file name, Export shown, sharpening, watermark) in English and Arabic, the sharpening and watermark on real photos, and an exported TIFF in another app.
+- **Next task:** the maintainer picks the next issue; #19 and #20 are done. No open issue has implementation work waiting: #131's DNG export is merged and the issue waits only on the maintainer's check of a real-camera DNG in darktable or Lightroom, #132 (export provenance) is parked by maintainer decision because no C2PA library is packaged for Arch. A new feature would come from a roadmap issue (#18 and #21 to #43). Issue #144 is closed; trying real camera RAWs and vendor files is still worth doing (see above). The local app at `~/.local/bin/photolab` runs `6b15746` (catalog schema v9); `main` is ahead with the #144, #19, and #20 work, none of it deployed. Issue #114 waits on the maintainer's manual checks. Optional follow-ups from the #128 review: draw the watermark on a layer the size of the text box rather than the whole image (about 192 MB less at 48 MP), and include `<cmath>` in `backend.cpp` explicitly. Manual Wayland checks pending for the maintainer: the export dialog (presets, file name, Export shown, sharpening, watermark) in English and Arabic, the sharpening and watermark on real photos, and an exported TIFF in another app.
 - **Remaining review findings.** None has an issue yet; each needs one, or a fix PR, before it is fixed.
   - Merge gate: GitHub cannot pin a merge's base, so a `main` that moves between the final check and the merge is only detected afterwards. Branch protection's "require branches to be up to date" setting would close that window. Changing it is a maintainer decision.
   - Catalog: the `folder` column is empty for migrated photos.
