@@ -56,6 +56,7 @@ class Backend : public QObject {
     Q_PROPERTY(int monochromeControl READ monochromeControl CONSTANT)
     Q_PROPERTY(int sharpenRadiusControl READ sharpenRadiusControl CONSTANT)
     Q_PROPERTY(int glowStyleControl READ glowStyleControl CONSTANT)
+    Q_PROPERTY(QVariantList effectPanelControls READ effectPanelControls CONSTANT)
     Q_PROPERTY(int firstGradingControl READ firstGradingControl CONSTANT)
     Q_PROPERTY(int maxSampledColors READ maxSampledColors CONSTANT)
     Q_PROPERTY(int firstEffectControl READ firstEffectControl CONSTANT)
@@ -196,6 +197,13 @@ public:
     int sharpenRadiusControl() const { return Adjustments::SharpenRadius; }
     // Glow's style (issue #21), a menu among the Effects sliders, before its spread and warmth.
     int glowStyleControl() const { return Adjustments::GlowStyle; }
+    // The Effects tab's controls in the panel's order, each refinement under its control (issue #21).
+    QVariantList effectPanelControls() const {
+        QVariantList controls;
+        for (const auto control : effectPanelOrder)
+            controls << int(control);
+        return controls;
+    }
     // Color grading (issue #14): three per zone (hue, saturation, luminance), then Blending, Balance.
     int firstGradingControl() const { return Adjustments::ShadowHue; }
     int maxSampledColors() const { return Adjustments::MaxSampledColors; }
