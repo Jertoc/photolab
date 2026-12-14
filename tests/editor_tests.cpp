@@ -645,29 +645,52 @@ private slots:
         QTRY_COMPARE(scopes().value("highlights").toDouble(), 0.0);
         backend.undo();
         QTRY_COMPARE(scopes().value("highlights").toDouble(), 0.25);
-        // Grading the midtones toward a hue moves the grays off the middle of the vectorscope.
+        // Grading the midtones toward blue moves the grays right of the middle (Cb up), and undo
+        // brings them back.
+        const auto meanColumn = [&] {
+            const QVariantList cells = scopes().value("vectorscope").toList();
+            double weight = 0, sum = 0;
+            for (int i = 0; i < cells.size(); ++i) {
+                weight += cells[i].toDouble();
+                sum += cells[i].toDouble() * (i % ScopeReading::ScopeSide);
+            }
+            return weight ? sum / weight : -1.0;
+        };
+        constexpr int middle = ScopeReading::ScopeSide / 2;
         backend.adjust(Adjustments::MidtoneHue, 220);
         backend.adjust(Adjustments::MidtoneSaturation, 80);
         backend.finishAdjustment();
-        QVERIFY2(middleCell() < 0.5, qPrintable(QString::number(middleCell())));
+        QVERIFY2(meanColumn() > middle + 2, qPrintable(QString::number(meanColumn())));
+        QVERIFY(middleCell() < 0.5);
         backend.undo();
         QCOMPARE(middleCell(), 1.0);
+        QCOMPARE(meanColumn(), double(middle));
 
-        // A curve that sends the darker grays to black clips shadows; the export is the same with or
-        // without the overlay drawn.
+        // A curve that sends the darker grays to black clips shadows. The overlay, asked for through
+        // the photo provider as the view does, changes neither the preview nor the export: the
+        // exported shadows are black, not the overlay's blue, and match an export made before.
         QVERIFY(backend.setCurve(Adjustments::RgbCurve, {QVariantList{0, 0}, QVariantList{170, 0}, QVariantList{255, 255}}));
         QVERIFY2(scopes().value("shadows").toDouble() > 0.4, qPrintable(QString::number(scopes().value("shadows").toDouble())));
         const auto exported = [&](const QString &name) {
             const auto path = dir.filePath(name);
             backend.exportPhoto(QUrl::fromLocalFile(path));
             [&] { QTRY_VERIFY(!backend.busy()); }();
-            QFile file(path);
-            return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+            return QImage(path).convertToFormat(QImage::Format_RGB32);
         };
-        const QByteArray plain = exported("plain.png");
-        QVERIFY(!backend.clippingImage().isNull());
-        QCOMPARE(exported("with-overlay.png"), plain);
-        QVERIFY(!plain.isEmpty());
+        const QImage before = exported("before.png");
+        const QImage preview = backend.preview();
+        PhotoProvider provider(backend);
+        QSize size;
+        const QImage served = provider.requestImage(QString("clipping/%1").arg(backend.revision()), &size, {});
+        QCOMPARE(size, preview.size());
+        QCOMPARE(served.convertToFormat(QImage::Format_ARGB32).pixel(150 * preview.width() / 200, 50 * preview.height() / 100),
+                 qRgb(40, 110, 255));
+        QCOMPARE(backend.preview(), preview);
+        const QImage after = exported("after.png");
+        QVERIFY(!after.isNull());
+        QCOMPARE(after, before);
+        QCOMPARE(after.pixel(100, 50), qRgb(0, 0, 0));
+        QCOMPARE(after.pixel(10, 50), qRgb(255, 255, 255));
     }
 
     void exportsAtAChosenQualityAndSize() {

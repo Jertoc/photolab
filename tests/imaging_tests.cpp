@@ -2367,39 +2367,54 @@ private slots:
         QCOMPARE(reading.red[0], 20 * 50);
         QCOMPARE(reading.green[128 * ScopeReading::Bins / 256], 40 * 50);
 
-        // A gray a little off neutral lands next to the middle; a red far up and to the left (red above
-        // luma, blue below); a blue far right. One channel at 255 clips a highlight, one at 0 a shadow.
-        QImage colors(3, 1, QImage::Format_RGB32);
-        colors.setPixel(0, 0, qRgb(130, 128, 126));
-        colors.setPixel(1, 0, qRgb(255, 20, 20));
-        colors.setPixel(2, 0, qRgb(30, 60, 200));
+        // A gray a little off neutral lands in the middle cell too. Each pure color lands at its hue's
+        // angle (atan2 of Cr over Cb) and near the scope's edge (full primaries reach about 5% past
+        // it), not piled into a corner.
+        const auto cellOf = [](QRgb color) {
+            QImage one(1, 1, QImage::Format_RGB32);
+            one.setPixel(0, 0, color);
+            const ScopeReading r = readScopes(one);
+            const auto at = std::find(r.vectorscope.begin(), r.vectorscope.end(), 1);
+            const int i = int(at - r.vectorscope.begin());
+            return QPoint(i % ScopeReading::ScopeSide, i / ScopeReading::ScopeSide);
+        };
+        QCOMPARE(cellOf(qRgb(130, 128, 126)), QPoint(middle, middle));
+        const struct { QRgb color; double degrees; } hues[] = {
+            {qRgb(255, 0, 0), 108.6}, {qRgb(255, 255, 0), 170.8}, {qRgb(0, 255, 0), 231.7},
+            {qRgb(0, 255, 255), 288.6}, {qRgb(0, 0, 255), 350.8}, {qRgb(255, 0, 255), 51.7}};
+        for (const auto &hue : hues) {
+            const QPoint cell = cellOf(hue.color) - QPoint(middle, middle);
+            // Rows count down, so Cr is up.
+            const double angle = std::fmod(qRadiansToDegrees(std::atan2(-cell.y(), cell.x())) + 360.0, 360.0);
+            QVERIFY2(std::abs(angle - hue.degrees) < 3.0, qPrintable(QString("%1 at %2°").arg(hue.color, 0, 16).arg(angle)));
+            const double radius = std::hypot(cell.x(), cell.y());
+            QVERIFY2(radius > middle * 0.9 && radius < middle * 1.1, qPrintable(QString::number(radius)));
+        }
+        QImage colors(2, 1, QImage::Format_RGB32);
+        colors.setPixel(0, 0, qRgb(255, 20, 20));
+        colors.setPixel(1, 0, qRgb(30, 60, 200));
         const ScopeReading colored = readScopes(colors);
-        const auto cellOf = [&](int sample) {
-            int seen = 0;
-            for (int i = 0; i < int(colored.vectorscope.size()); ++i)
-                for (int n = 0; n < colored.vectorscope[i]; ++n)
-                    if (seen++ == sample)
-                        return QPoint(i % ScopeReading::ScopeSide, i / ScopeReading::ScopeSide);
-            return QPoint(-1, -1);
-        };
-        QSet<QPoint> cells;
-        for (int i = 0; i < 3; ++i)
-            cells.insert(cellOf(i));
-        QVERIFY(cells.contains(QPoint(middle - 1, middle - 1)) || cells.contains(QPoint(middle, middle - 1)) ||
-                cells.contains(QPoint(middle - 1, middle)));
-        const auto far = [&](bool keep(QPoint)) {
-            return std::any_of(cells.begin(), cells.end(), keep);
-        };
-        QVERIFY(far([](QPoint c) { return c.x() < middle - 10 && c.y() < middle - 20; }));
-        QVERIFY(far([](QPoint c) { return c.x() > middle + 20; }));
         QCOMPARE(colored.clippedHighlights, qint64(1));
         QCOMPARE(colored.clippedShadows, qint64(0));
 
-        // 16 bits clip at their own maximum.
-        QImage deep(2, 1, QImage::Format_RGBA64);
-        deep.setPixel(0, 0, qRgb(255, 255, 255));
+        // 16 bits clip at their own maximum and minimum, in color and in gray.
+        QImage deep(4, 1, QImage::Format_RGBA64);
+        deep.setPixelColor(0, 0, QColor::fromRgba64(65535, 65535, 65535));
         deep.setPixelColor(1, 0, QColor::fromRgba64(65534, 65534, 65534));
-        QCOMPARE(readScopes(deep).clippedHighlights, qint64(1));
+        deep.setPixelColor(2, 0, QColor::fromRgba64(1, 1, 1));
+        deep.setPixelColor(3, 0, QColor::fromRgba64(0, 300, 300));
+        const ScopeReading deepReading = readScopes(deep);
+        QCOMPARE(deepReading.clippedHighlights, qint64(1));
+        QCOMPARE(deepReading.clippedShadows, qint64(1));
+        QCOMPARE(deepReading.luminance[ScopeReading::Bins - 1], 2);
+        QImage gray16(2, 1, QImage::Format_Grayscale16);
+        reinterpret_cast<quint16 *>(gray16.scanLine(0))[0] = 65500;
+        reinterpret_cast<quint16 *>(gray16.scanLine(0))[1] = 65535;
+        QCOMPARE(readScopes(gray16).clippedHighlights, qint64(1));
+        // Premultiplied pixels are read unpremultiplied: half-transparent gray isn't a shadow.
+        QImage premultiplied(1, 1, QImage::Format_ARGB32_Premultiplied);
+        premultiplied.setPixel(0, 0, qPremultiply(qRgba(128, 128, 128, 10)));
+        QCOMPARE(readScopes(premultiplied).clippedShadows, qint64(0));
 
         // The overlay marks what clips, and only that.
         QImage mixed(4, 1, QImage::Format_RGB32);
@@ -2414,7 +2429,7 @@ private slots:
         QCOMPARE(overlay.pixel(2, 0), qRgb(170, 60, 220));
         QCOMPARE(qAlpha(overlay.pixel(3, 0)), 0);
 
-        // A large image samples a bounded number of pixels, but counts clipping over all of them.
+        // A large image samples about maxSamples pixels, but counts clipping over all of them.
         QImage large(2000, 1500, QImage::Format_RGB32);
         large.fill(qRgb(255, 255, 255));
         const ScopeReading bounded = readScopes(large);
