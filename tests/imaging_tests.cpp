@@ -5259,6 +5259,20 @@ private slots:
             QVERIFY2(lift(cool, 3, 2) > lift(cool, 3, 0) + 3, qPrintable(QString::number(style)));
         }
         QVERIFY(lift(render(Adjustments::GlowStyleHalation, 0, -100), 2, 2) > lift(halation, 2, 2));
+        // A radius's floor holds after the spread: on a photo 100 pixels wide Glow's 5-pixel floor
+        // already applies at spread -60, so -100 is no narrower.
+        {
+            const QImage tiny = glowScene(100, 64);
+            const auto tinyGlow = [&](int style, int spread) {
+                Adjustments edits;
+                edits.values[Adjustments::Glow] = 60;
+                edits.values[Adjustments::GlowStyle] = style;
+                edits.values[Adjustments::GlowSpread] = spread;
+                return applyEffects(tiny, edits);
+            };
+            for (int style = 0; style < Adjustments::GlowStyles; ++style)
+                QVERIFY2(tinyGlow(style, -100) == tinyGlow(style, -60), qPrintable(QString::number(style)));
+        }
         // Every style grows with Glow.
         for (int style = 0; style < Adjustments::GlowStyles; ++style)
             QVERIFY(std::abs(lift(render(style, 0, 0, 100), 3)) > std::abs(lift(render(style, 0, 0, 30), 3)));
