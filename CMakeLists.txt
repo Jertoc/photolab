@@ -9,7 +9,7 @@ if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Release)
 endif()
 
-find_package(Qt6 REQUIRED COMPONENTS Core Concurrent Gui Network Qml Quick QuickControls2 DBus Sql Test)
+find_package(Qt6 REQUIRED COMPONENTS Core Concurrent Gui Network Qml Quick QuickControls2 QuickTest DBus Sql Test)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(LibRaw REQUIRED IMPORTED_TARGET libraw)
 pkg_check_modules(LibAvif REQUIRED IMPORTED_TARGET libavif>=1.3)
@@ -112,7 +112,7 @@ add_library(photolab_metadata_fixtures STATIC tests/metadata_fixtures.cpp)
 target_include_directories(photolab_metadata_fixtures PUBLIC tests)
 target_link_libraries(photolab_metadata_fixtures PUBLIC photolab_metadata Qt6::Core PRIVATE Qt6::Gui PkgConfig::Exiv2)
 add_library(photolab_test_support OBJECT tests/test_helpers.cpp src/resources.qrc)
-target_link_libraries(photolab_test_support PUBLIC photolab_editor photolab_platform Qt6::QuickControls2 Qt6::Sql Qt6::Test
+target_link_libraries(photolab_test_support PUBLIC photolab_editor photolab_platform Qt6::QuickControls2 Qt6::QuickTest Qt6::Sql Qt6::Test
                       PkgConfig::LibTiff PkgConfig::LibAvif PkgConfig::LibJxl PkgConfig::LibRaw PkgConfig::Lensfun)
 foreach(area imaging catalog editor backend_signal cli ui)
   set(name photolab_${area}_tests)
