@@ -274,6 +274,17 @@ private slots:
         QCOMPARE(unmatched.second.value("lensProfileNote").toString(),
                  QString("No lens profile was applied: none matches Some Unknown 50mm f/1.8."));
         QCOMPARE(QImage(out).convertToFormat(QImage::Format_RGB888), manualOnly);
+        // A profile with nothing to correct at the photo's setting (only vignetting, no f-number).
+        const QString flat = dir.filePath("flat.png");
+        QVERIFY(scene.save(flat));
+        QCOMPARE(photolab_test::stampPhoto(flat, {{"Exif.Photo.LensModel", "Canon Lens FL 135mm F3.5"}, {"Exif.Photo.FocalLength", "135/1"}}),
+                 QString());
+        const auto nothing = run(flat, out, {"--lens-profile", "auto"});
+        QCOMPARE(nothing.first, 0);
+        QVERIFY(nothing.second.value("lensProfile").isNull());
+        QCOMPARE(nothing.second.value("lensProfileNote").toString(),
+                 QString("No lens profile was applied: Canon Lens FL 135mm F3.5 has nothing to correct at the photo's focal "
+                         "length and aperture."));
         // The text report names the profile.
         QProcess text;
         text.start(executable, {"export", known, out, "--overwrite", "--lens-profile", "auto"});

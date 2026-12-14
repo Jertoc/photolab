@@ -68,6 +68,35 @@ QByteArray readAll(const QString &path) {
 }
 }  // namespace
 
+// A lensfun modifier of the profile, built in the test as Lensfun's documentation shows, to
+// check Photo Lab's use of it independently.
+struct TestModifier {
+    lfDatabase db;
+    std::unique_ptr<lfModifier> modifier;
+    TestModifier(const Adjustments::LensProfileChoice &choice, QSize size, int flags) {
+        db.Load();
+        const lfLens *lens = nullptr;
+        for (const lfLens *const *l = db.GetLenses(); l && *l && !lens; ++l)
+            if (QByteArray((*l)->Model) == choice.model.toUtf8() && std::abs((*l)->CropFactor - choice.cropFactor) < 0.001)
+                lens = *l;
+        if (!lens)
+            return;
+        modifier = std::make_unique<lfModifier>(lens, float(choice.cameraCropFactor), size.width(), size.height());
+        modifier->Initialize(lens, LF_PF_F32, float(choice.focalLength), float(choice.aperture), 1000, 1, lens->Type,
+                             flags, false);
+    }
+    std::array<float, 6> sources(double x, double y) const {
+        alignas(16) float out[6];
+        modifier->ApplySubpixelGeometryDistortion(float(x), float(y), 1, 1, out);
+        return {out[0], out[1], out[2], out[3], out[4], out[5]};
+    }
+    double gain(double x, double y) const {
+        alignas(16) float value[4] = {1, 0, 0, 0};
+        modifier->ApplyColorModification(value, float(x), float(y), 1, 1, LF_CR_1(INTENSITY), 16);
+        return value[0];
+    }
+};
+
 class ImagingTests : public QObject {
     Q_OBJECT
 
@@ -4658,8 +4687,8 @@ private slots:
     }
 
     void lensProfileMatchesThePhotosLens() {
-        // One lens by that name: exact. Several (the IS and IS II zooms both hold every word of the
-        // first's name): loose, best first.
+        // One lens by that name: exact. Several, when the best scoring one's name is the photo's lens
+        // name with its maker in front (the IS II zoom holds every word of the IS's name too): exact.
         const auto exact = lensprofile::match("Canon", "Canon EOS 5D Mark II", "EF50mm f/1.8 II", 50.0, 2.8);
         QCOMPARE(int(exact.quality), int(lensprofile::MatchQuality::Exact));
         QCOMPARE(exact.name, QString("Canon EF 50mm f/1.8 MkII"));
@@ -4667,9 +4696,26 @@ private slots:
         QCOMPARE(exact.choice.aperture, 2.8);
         QCOMPARE(exact.choice.cameraCropFactor, 1.0);
         QVERIFY(lensprofile::available(exact.choice));
-        const auto loose = lensprofile::match("Canon", "Canon EOS 5D Mark II", "EF24-105mm f/4L IS USM", 24.0, 4.0);
+        const auto named = lensprofile::match("Canon", "Canon EOS 5D Mark II", "EF24-105mm f/4L IS USM", 24.0, 4.0);
+        QCOMPARE(int(named.quality), int(lensprofile::MatchQuality::Exact));
+        QCOMPARE(named.name, QString("Canon EF 24-105mm f/4L IS USM"));
+        // Several names, none the photo's: loose, the best scoring offered.
+        const auto loose = lensprofile::match("Canon", "Canon EOS 5D Mark II", "EF50mm f/1.8", 50.0, 1.8);
         QCOMPARE(int(loose.quality), int(lensprofile::MatchQuality::Loose));
-        QCOMPARE(loose.name, QString("Canon EF 24-105mm f/4L IS USM"));
+        QCOMPARE(loose.name, QString("Canon EF 50mm f/1.8 MkII"));
+        QVERIFY(!loose.choice.isEmpty());
+        // Without the camera in the database, a lens calibrated on two sensor sizes is a guess: loose.
+        const auto noCamera = lensprofile::match("Nobody", "Unknown Camera 1", "EF24-105mm f/4L IS USM", 24.0, 4.0);
+        QCOMPARE(int(noCamera.quality), int(lensprofile::MatchQuality::Loose));
+        // A profile with nothing to correct at the photo's setting isn't offered: this one has only
+        // vignetting, which needs the f-number.
+        const auto vignettingOnly = lensprofile::match("", "", "Canon Lens FL 135mm F3.5", 135.0, std::nullopt);
+        QVERIFY(vignettingOnly.quality != lensprofile::MatchQuality::None);
+        QVERIFY(vignettingOnly.correctsNothing);
+        QVERIFY(vignettingOnly.choice.isEmpty());
+        const auto withAperture = lensprofile::match("", "", "Canon Lens FL 135mm F3.5", 135.0, 5.6);
+        QVERIFY(!withAperture.correctsNothing);
+        QVERIFY(lensprofile::correctsSomething(withAperture.choice));
         // A crop camera's profile is evaluated at its crop factor.
         const auto crop = lensprofile::match("Canon", "Canon EOS 80D", "EF-S18-55mm f/3.5-5.6 IS STM", 18.0, 3.5);
         QCOMPARE(int(crop.quality), int(lensprofile::MatchQuality::Exact));
@@ -4690,6 +4736,89 @@ private slots:
         Adjustments noVignetting;
         noVignetting.lensProfile = dark.choice;
         QVERIFY(!lens::Geometry(noVignetting, QSize(60, 40)).correctsVignetting());
+    }
+
+    void lensProfileUsesTheCamerasCropFactor() {
+        // A full-frame lens on a camera with a 1.6 crop sees only the middle of its image circle,
+        // where it distorts less: the correction must be the camera's, not the calibration sensor's.
+        auto choice = canonZoomAt(24);
+        choice.cameraCropFactor = 1.6;
+        QVERIFY(choice.cropFactor == 1.0 && choice.valid());
+        const QSize size(1800, 1200);
+        const QImage drawn = lensDrawnGrid(size, choice);
+        QVERIFY(!drawn.isNull());
+        Adjustments edits;
+        edits.lensProfile = choice;
+        QImage corrected = drawn;
+        lens::apply(corrected, edits);
+        Adjustments fullFrame = edits;
+        fullFrame.lensProfile.cameraCropFactor = choice.cropFactor;
+        QImage wrong = drawn;
+        lens::apply(wrong, fullFrame);
+        const double before = lineStraying(drawn, 720 - 4), after = lineStraying(corrected, 720),
+                     mistaken = lineStraying(wrong, 720 + 4);
+        QVERIFY2(after < 0.2, qPrintable(QString("%1 px after (%2 before)").arg(after).arg(before)));
+        QVERIFY2(mistaken > 4 * after + 0.5, qPrintable(QString("%1 px at the sensor's crop, %2 at the camera's").arg(mistaken).arg(after)));
+    }
+
+    void lensProfileVignettingIsWhereTheLensDrewThePoint() {
+        // A flat gray photo through the profile's distortion and vignetting: each pixel is brightened
+        // by the falloff where its green came from in the photo, not where it lands.
+        const QSize size(1200, 800);
+        Adjustments edits;
+        edits.lensProfile = canonZoomAt(24);
+        QImage gray(size, QImage::Format_ARGB32);
+        gray.fill(qRgb(100, 100, 100));
+        QImage corrected = gray;
+        lens::apply(corrected, edits);
+        const TestModifier reference(edits.lensProfile, size, LF_MODIFY_DISTORTION | LF_MODIFY_TCA | LF_MODIFY_VIGNETTING);
+        QVERIFY(reference.modifier);
+        const double scale = lens::Geometry(edits, size).scale();
+        const auto linear = [](double v) { return v <= 0.04045 ? v / 12.92 : std::pow((v + 0.055) / 1.055, 2.4); };
+        const auto encoded = [](double v) { return 255 * (v <= 0.0031308 ? v * 12.92 : 1.055 * std::pow(v, 1 / 2.4) - 0.055); };
+        int checked = 0;
+        for (const QPoint p : {QPoint(3, 3), QPoint(1196, 4), QPoint(6, 795), QPoint(600, 2), QPoint(2, 400)}) {
+            const double cx = 600, cy = 400;
+            const double qx = cx + (p.x() + 0.5 - cx) * scale - 0.5, qy = cy + (p.y() + 0.5 - cy) * scale - 0.5;
+            const auto from = reference.sources(qx, qy);
+            const double expected = encoded(std::min(1.0, linear(100 / 255.0) * reference.gain(from[2], from[3])));
+            const double atOutput = encoded(std::min(1.0, linear(100 / 255.0) * reference.gain(p.x(), p.y())));
+            QVERIFY2(std::abs(qGreen(corrected.pixel(p)) - expected) <= 1.0,
+                     qPrintable(QString("(%1, %2): %3, expected %4").arg(p.x()).arg(p.y()).arg(qGreen(corrected.pixel(p))).arg(expected)));
+            if (std::abs(expected - atOutput) > 3)
+                ++checked;
+        }
+        // The check can tell the two places apart at the corners.
+        QVERIFY2(checked >= 3, qPrintable(QString::number(checked)));
+    }
+
+    void lensProfileTakesEachManualFringeThroughIt() {
+        // With manual fringes, each channel starts from its own place, and the profile moves that
+        // channel from there: red from red's place, not green's.
+        const QSize size(1200, 800);
+        Adjustments edits;
+        edits.lensProfile = canonZoomAt(24);
+        edits.values[Adjustments::FringeRedCyan] = 100;
+        edits.values[Adjustments::FringeBlueYellow] = -100;
+        const lens::Geometry geometry(edits, size);
+        const TestModifier reference(edits.lensProfile, size, LF_MODIFY_DISTORTION | LF_MODIFY_TCA);
+        QVERIFY(reference.modifier);
+        const double cx = 600, cy = 400, s = geometry.scale();
+        const std::array<double, 3> fringe{1 + 0.004, 1, 1 - 0.004};
+        for (const QPoint p : {QPoint(5, 5), QPoint(1190, 790), QPoint(1100, 60)}) {
+            const auto got = geometry.sources(p.x(), p.y());
+            const auto place = [&](int c) {
+                return reference.sources(cx + (p.x() + 0.5 - cx) * s * fringe[c] - 0.5, cy + (p.y() + 0.5 - cy) * s * fringe[c] - 0.5);
+            };
+            for (int c = 0; c < 3; ++c) {
+                const auto own = place(c);
+                QVERIFY2(std::abs(got[2 * c] - own[2 * c]) < 0.01 && std::abs(got[2 * c + 1] - own[2 * c + 1]) < 0.01,
+                         qPrintable(QString("channel %1 at (%2, %3)").arg(c).arg(p.x()).arg(p.y())));
+            }
+            // Green's place would put red over a pixel away.
+            const auto green = place(1);
+            QVERIFY(std::hypot(got[0] - green[0], got[1] - green[1]) > 1);
+        }
     }
 
     void missingLensProfileRendersWithoutIt() {
@@ -4732,7 +4861,8 @@ private slots:
         QVERIFY(toned && plain);
         QCOMPARE(toned->values[Adjustments::Exposure], plain->values[Adjustments::Exposure]);
         QVERIFY(toned->lensProfile == edits.lensProfile);
-        // Pasted with the Lens corrections group, which presets leave out.
+        // In the Lens corrections group, which presets leave out. editfields copies it as is; the
+        // editor's paste evaluates it for each photo's own lens (EditorTests).
         Adjustments target;
         const auto pasted = editfields::apply(target, QSize(60, 40), edits, QSize(60, 40), editfields::fieldsOf({"lens"}));
         QVERIFY(pasted.lensProfile == edits.lensProfile);
