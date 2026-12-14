@@ -488,7 +488,7 @@ void EditSession::adjust(int control, int value) {
     if (m_activeControl != control)
         finishAdjustment();
     edits.values[control] = value;
-    const bool rebuildBase = rebuildsBase(adjustmentTable[kind].group);
+    const bool rebuildBase = rebuildsBase(kind);
     if (m_activeControl == control) {
         photo.history[photo.step] = edits;
         refresh(rebuildBase);

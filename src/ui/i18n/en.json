@@ -633,5 +633,9 @@
   "Vignetting midpoint": "Vignetting midpoint",
   "Red/cyan fringe": "Red/cyan fringe",
   "Blue/yellow fringe": "Blue/yellow fringe",
-  "Lens corrections": "Lens corrections"
+  "Lens corrections": "Lens corrections",
+  "Defringe purple": "Defringe purple",
+  "Purple fringe hue": "Purple fringe hue",
+  "Defringe green": "Defringe green",
+  "Green fringe hue": "Green fringe hue"
 }

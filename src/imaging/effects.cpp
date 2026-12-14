@@ -1,3 +1,4 @@
+#include "defringe.h"
 #include "detail.h"
 #include "develop.h"
 #include "pixels.h"
@@ -114,7 +115,9 @@ QImage effectPixels(QImage image, const Adjustments &edits) {
 
 QImage applyEffects(QImage image, const Adjustments &edits, double scale) {
     const auto &v = edits.values;
-    // Detail first, so grain isn't smoothed or sharpened.
+    // Defringe first (issue #18), before noise reduction smooths fringes into their surroundings; then
+    // detail, so grain isn't smoothed or sharpened.
+    image = defringe::apply(std::move(image), edits, scale);
     image = applyDetail(std::move(image), edits, scale);
     if (image.isNull() || std::all_of(v.begin() + firstEffectControl(), v.begin() + firstDetailControl(),
                                       [](int value) { return value == 0; }))

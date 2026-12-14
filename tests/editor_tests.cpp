@@ -659,6 +659,40 @@ private slots:
         QCOMPARE(QImage(output).convertToFormat(QImage::Format_RGB888), detail);
     }
 
+    void defringeRunsWithTheEffects() {
+        // Issue #18 slice 2: a defringe slider changes the preview without developing the base again,
+        // and the 1:1 view shows what export writes.
+        QTemporaryDir dir;
+        QImage source(400, 200, QImage::Format_RGB32);
+        for (int y = 0; y < 200; ++y)
+            for (int x = 0; x < 400; ++x)
+                source.setPixel(x, y, x < 198 ? qRgb(20, 20, 20) : x < 202 ? QColor::fromHsv(285, 180, 170).rgb()
+                                                                           : qRgb(235, 235, 235));
+        const auto input = dir.filePath("fringed.png");
+        QVERIFY(source.save(input));
+        Backend backend;
+        backend.importPhotos({QUrl::fromLocalFile(input)});
+        QTRY_VERIFY(backend.sourceReady() && !backend.busy());
+        const QImage unedited = backend.preview();
+        Adjustments edits;
+        edits.values[Adjustments::DefringePurple] = 100;
+        backend.adjust(Adjustments::DefringePurple, 100);
+        backend.finishAdjustment();
+        QTRY_VERIFY(!backend.busy());
+        QVERIFY(backend.preview() != unedited);
+        QCOMPARE(backend.preview(), applyEffects(unedited, edits, 1.0));
+        QVERIFY(!rebuildsBase(Adjustments::DefringePurple) && !rebuildsBase(Adjustments::DefringeGreenHue));
+        QVERIFY(rebuildsBase(Adjustments::LensDistortion) && rebuildsBase(Adjustments::FringeBlueYellow));
+        backend.setDetailZoom(true, false);
+        QTRY_VERIFY(backend.detailReady());
+        const QImage detail = backend.detailImage().convertToFormat(QImage::Format_RGB888);
+        QCOMPARE(detail, developPhoto(readPhoto(input), edits).convertToFormat(QImage::Format_RGB888));
+        const auto output = dir.filePath("defringed.png");
+        backend.exportPhoto(QUrl::fromLocalFile(output));
+        QTRY_VERIFY(!backend.busy());
+        QCOMPARE(QImage(output).convertToFormat(QImage::Format_RGB888), detail);
+    }
+
     void pickersSeeTheLookBeforeTheLens() {
         // Issue #18 review: developing applies a look, then the lens correction. Vignetting is a gain
         // in linear light and a look isn't linear, so the pickers must see them in that order: a

@@ -262,6 +262,28 @@ private slots:
         }
         QCOMPARE(run(raw, dng, {"--lens-vignetting", "25"}).first, 0);
         QVERIFY(readDng(dng).xmp.contains("photolab:lensVignetting=\"25\""));
+        // Defringe (slice 2) develops as the editor does, and a DNG only records it.
+        QImage fringed(80, 40, QImage::Format_RGB32);
+        for (int y = 0; y < 40; ++y)
+            for (int x = 0; x < 80; ++x)
+                fringed.setPixel(x, y, x < 38 ? qRgb(20, 20, 20) : x < 41 ? QColor::fromHsv(285, 180, 170).rgb() : qRgb(235, 235, 235));
+        const QString fringedInput = dir.filePath("fringed.png");
+        QVERIFY(fringed.save(fringedInput));
+        QCOMPARE(run(fringedInput, out, {"--defringe-purple", "80", "--defringe-purple-hue", "-10", "--defringe-green", "30",
+                                         "--defringe-green-hue", "20"}).first, 0);
+        Adjustments defringed;
+        defringed.values[Adjustments::DefringePurple] = 80;
+        defringed.values[Adjustments::DefringePurpleHue] = -10;
+        defringed.values[Adjustments::DefringeGreen] = 30;
+        defringed.values[Adjustments::DefringeGreenHue] = 20;
+        const QImage expectedDefringe = developPhoto(readPhoto(fringedInput), defringed).convertToFormat(QImage::Format_RGB888);
+        QCOMPARE(QImage(out).convertToFormat(QImage::Format_RGB888), expectedDefringe);
+        QVERIFY(expectedDefringe != fringed.convertToFormat(QImage::Format_RGB888));
+        for (const auto &bad : {QStringList{"--defringe-purple", "-1"}, QStringList{"--defringe-green", "101"},
+                                QStringList{"--defringe-green-hue", "-101"}})
+            QCOMPARE(run(fringedInput, out, bad).first, 1);
+        QCOMPARE(run(raw, dng, {"--defringe-purple", "40"}).first, 0);
+        QVERIFY(readDng(dng).xmp.contains("photolab:defringePurple=\"40\""));
     }
 
     // Issue #17 slice 2: --flip mirrors exactly, --straighten crops to the largest of the photo's
