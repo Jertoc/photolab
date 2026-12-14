@@ -4366,6 +4366,29 @@ private slots:
         QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier | Qt::ShiftModifier);
         QTRY_COMPARE(backend.preview(), painted);
 
+        // A drag taken away mid-stroke (review of #213), as when another window or a popup takes the
+        // mouse: the stroke ends there, one undo step, and the rest of the drag paints nothing.
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier,
+                          item(window->contentItem(), "brushPaint")->mapToScene(QPointF(10, 10)).toPoint());
+        QTRY_VERIFY(!panel->property("brushErase").toBool());
+        QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, at(0.3, 0.2));
+        for (int i = 1; i <= 4; ++i)
+            QTest::mouseMove(window, at(0.3 + 0.05 * i, 0.2));
+        QVERIFY(area->property("pressed").toBool());
+        area->ungrabMouse();
+        QTRY_VERIFY(!area->property("pressed").toBool());
+        QCOMPARE(backend.masks()[0].toMap().value("strokes").toInt(), 2);
+        QCOMPARE(backend.extendBrushStroke(0.9, 0.9), -1);
+        const QImage canceled = backend.preview();
+        for (int i = 5; i <= 8; ++i)
+            QTest::mouseMove(window, at(0.3 + 0.05 * i, 0.2));
+        QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, at(0.7, 0.2));
+        QCOMPARE(backend.preview(), canceled);
+        QCOMPARE(backend.masks()[0].toMap().value("strokes").toInt(), 2);
+        QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier);
+        QTRY_COMPARE(backend.masks()[0].toMap().value("strokes").toInt(), 1);
+        QTRY_COMPARE(backend.preview(), painted);
+
         // Size: the slider, and [ and ] on the Masks tab with a brush chosen.
         auto *size = item(window->contentItem(), "brushSize");
         QVERIFY(size);
