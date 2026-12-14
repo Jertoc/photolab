@@ -7,7 +7,9 @@ import QtQuick.Layouts
 // (MaskOverlay) and its overlay (O). A brush mask (slice 2) has the brush's settings instead of a
 // feather: Paint or Erase, Size, Feather, and Flow, for the next strokes painted on the photo. Range
 // masks (slice 3): a luminance mask's Low, High, and each end's smoothness; a color mask's samples,
-// picked by clicking the photo (MaskOverlay), and Amount.
+// picked by clicking the photo (MaskOverlay), and Amount. Combining (slice 4): Add, Subtract, and
+// Intersect each put a part of any kind on the chosen mask; its parts list then shows each part's
+// mode, an Invert for it, and Remove, and the chosen part's handles, brush, or settings show.
 ColumnLayout {
     id: maskPanel
     property bool canEdit: false
@@ -17,6 +19,14 @@ ColumnLayout {
     property int chosen: -1
     readonly property var masks: backend.masks
     readonly property var current: chosen >= 0 && chosen < masks.length ? masks[chosen] : null
+    // The chosen mask's chosen part (slice 4): its kind's settings show, and go to it.
+    property int chosenPart: 0
+    readonly property var part: current !== null ? current.parts[Math.min(chosenPart, current.parts.length - 1)] : null
+    readonly property var kindLabels: [QT_TR_NOOP("Linear"), QT_TR_NOOP("Radial"), QT_TR_NOOP("Brush"),
+                                       QT_TR_NOOP("Luminance range"), QT_TR_NOOP("Color range")]
+    readonly property var kindKeys: ["linear", "radial", "brush", "luminance", "color"]
+    readonly property var modeLabels: ({add: QT_TR_NOOP("Add"), subtract: QT_TR_NOOP("Subtract"),
+                                        intersect: QT_TR_NOOP("Intersect")})
     readonly property bool editingText: nameField.activeFocus
     // The local controls in Mask::Local order.
     readonly property var localLabels: [QT_TR_NOOP("Exposure"), QT_TR_NOOP("Contrast"), QT_TR_NOOP("Highlights"),
@@ -26,9 +36,9 @@ ColumnLayout {
     signal toggleOverlay()
 
     // The brush, for strokes still to paint: Size 1 to 100 is a radius of size / 400 half diagonals.
-    readonly property bool brushChosen: current !== null && current.kind === "brush"
-    readonly property bool luminanceChosen: current !== null && current.kind === "luminance"
-    readonly property bool colorChosen: current !== null && current.kind === "color"
+    readonly property bool brushChosen: part !== null && part.kind === "brush"
+    readonly property bool luminanceChosen: part !== null && part.kind === "luminance"
+    readonly property bool colorChosen: part !== null && part.kind === "color"
     property int brushSize: 20
     property int brushFeather: 50
     property int brushFlow: 100
@@ -43,16 +53,24 @@ ColumnLayout {
     spacing: compact ? 2 : 4
     // Another photo starts on its first mask; a deleted mask moves the choice to the one before.
     readonly property int photo: backend.selected
-    onPhotoChanged: chosen = backend.masks.length > 0 ? 0 : -1
+    onPhotoChanged: {
+        chosen = backend.masks.length > 0 ? 0 : -1
+        chosenPart = 0
+    }
     onMasksChanged: {
         if (chosen >= masks.length)
             chosen = masks.length - 1
         else if (chosen < 0 && masks.length > 0)
             chosen = 0
+        if (current !== null && chosenPart >= current.parts.length)
+            chosenPart = current.parts.length - 1
     }
     // The field follows the chosen mask, and its name as undo and redo change it, except while typed in.
     function nameOf(index) { return index >= 0 && index < masks.length ? masks[index].name : "" }
-    onChosenChanged: nameField.text = nameOf(chosen)
+    onChosenChanged: {
+        nameField.text = nameOf(chosen)
+        chosenPart = 0
+    }
     onCurrentChanged: if (!nameField.activeFocus) nameField.text = nameOf(chosen)
 
     function add(kind) {
@@ -60,6 +78,17 @@ ColumnLayout {
         const index = backend.addMask(kind)
         if (index >= 0)
             chosen = index
+    }
+    // A part of kind (0 linear to 4 color) on the chosen mask, added (0), subtracted (1), or
+    // intersected (2); it becomes the chosen part.
+    function addPart(kind, mode) {
+        adjusting()
+        const index = backend.addMaskPart(chosen, kind, mode)
+        if (index >= 0)
+            chosenPart = index
+    }
+    function partName(part) {
+        return qsTranslate("MaskPanel", kindLabels[Math.max(0, kindKeys.indexOf(part.kind))])
     }
 
     Label {
@@ -201,6 +230,104 @@ ColumnLayout {
                 onClicked: maskPanel.toggleOverlay()
             }
         }
+        // Combining (slice 4): a part of any kind, added to the mask, taken from it, or keeping only
+        // where both are.
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 4
+            Repeater {
+                model: [{name: "combineAdd", label: QT_TR_NOOP("Add"), help: QT_TR_NOOP("Add to the mask")},
+                        {name: "combineSubtract", label: QT_TR_NOOP("Subtract"), help: QT_TR_NOOP("Subtract from the mask")},
+                        {name: "combineIntersect", label: QT_TR_NOOP("Intersect"), help: QT_TR_NOOP("Intersect with the mask")}]
+                delegate: ActionButton {
+                    id: combine
+                    required property int index
+                    required property var modelData
+                    objectName: modelData.name
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: 1
+                    horizontalPadding: 3
+                    text: qsTranslate("MaskPanel", modelData.label) + " \u25BE"
+                    Accessible.name: qsTranslate("MaskPanel", modelData.help)
+                    Accessible.role: Accessible.ButtonMenu
+                    enabled: maskPanel.canEdit && maskPanel.current !== null
+                             && maskPanel.current.parts.length < backend.maxMaskParts
+                    onClicked: {
+                        kindMenu.mode = index
+                        kindMenu.popup(combine, 0, combine.height)
+                    }
+                }
+            }
+        }
+        Menu {
+            id: kindMenu
+            objectName: "combineKinds"
+            property int mode: 0
+            Repeater {
+                model: maskPanel.kindLabels
+                delegate: MenuItem {
+                    required property int index
+                    required property string modelData
+                    objectName: "combineKind" + index
+                    text: qsTranslate("MaskPanel", modelData)
+                    onTriggered: maskPanel.addPart(index, kindMenu.mode)
+                }
+            }
+        }
+        // The parts, in the order they combine: each one's mode and kind, chosen to edit, its own
+        // Invert, and Remove (not the last: delete the mask instead).
+        ColumnLayout {
+            visible: maskPanel.current !== null && maskPanel.current.parts.length > 1
+            Layout.fillWidth: true
+            spacing: 2
+            Label { Layout.fillWidth: true; opacity: 0.8; text: qsTr("Parts") }
+            Repeater {
+                model: maskPanel.current !== null && maskPanel.current.parts.length > 1 ? maskPanel.current.parts : []
+                delegate: RowLayout {
+                    id: partRow
+                    required property int index
+                    required property var modelData
+                    readonly property string label: qsTr("%1 %2").arg(qsTranslate("MaskPanel", maskPanel.modeLabels[modelData.mode]))
+                                                                 .arg(maskPanel.partName(modelData))
+                    Layout.fillWidth: true
+                    spacing: 4
+                    ActionButton {
+                        objectName: "maskPart" + partRow.index
+                        Layout.fillWidth: true
+                        horizontalPadding: 6
+                        checkable: true
+                        checked: maskPanel.chosenPart === partRow.index
+                        highlighted: checked
+                        text: partRow.label
+                        Accessible.name: qsTr("Part %1: %2").arg(partRow.index + 1).arg(partRow.label)
+                        onClicked: maskPanel.chosenPart = partRow.index
+                    }
+                    CheckBox {
+                        objectName: "partInvert" + partRow.index
+                        text: qsTr("Invert")
+                        Accessible.name: qsTr("Invert part %1").arg(partRow.index + 1)
+                        enabled: maskPanel.canEdit
+                        // Kept to the part's invert as undo and redo change it, after a click too.
+                        Binding on checked { value: partRow.modelData.invert }
+                        onToggled: {
+                            maskPanel.adjusting()
+                            backend.setMaskPartInvert(maskPanel.chosen, partRow.index, checked)
+                        }
+                    }
+                    ActionButton {
+                        objectName: "removePart" + partRow.index
+                        horizontalPadding: 6
+                        text: qsTr("Remove")
+                        Accessible.name: qsTr("Remove part %1").arg(partRow.index + 1)
+                        enabled: maskPanel.canEdit
+                        onClicked: {
+                            maskPanel.adjusting()
+                            backend.removeMaskPart(maskPanel.chosen, partRow.index)
+                        }
+                    }
+                }
+            }
+        }
         // The brush's settings, for the strokes still to paint.
         ColumnLayout {
             visible: maskPanel.brushChosen
@@ -274,7 +401,7 @@ ColumnLayout {
                 id: range
                 required property int index
                 required property var modelData
-                readonly property int amount: maskPanel.current ? maskPanel.current[modelData.key] : 0
+                readonly property int amount: maskPanel.part ? maskPanel.part[modelData.key] : 0
                 Layout.fillWidth: true
                 spacing: 0
                 RowLayout {
@@ -287,15 +414,15 @@ ColumnLayout {
                     Layout.fillWidth: true
                     Layout.preferredHeight: maskPanel.compact ? 18 : 26
                     // Low can't pass High, nor High Low.
-                    from: range.index === 1 && maskPanel.current ? maskPanel.current.low : 0
-                    to: range.index === 0 && maskPanel.current ? maskPanel.current.high : 100
+                    from: range.index === 1 && maskPanel.part ? maskPanel.part.low : 0
+                    to: range.index === 0 && maskPanel.part ? maskPanel.part.high : 100
                     stepSize: 1
                     value: range.amount
                     enabled: maskPanel.canEdit
                     Accessible.name: qsTr("Luminance %1").arg(qsTranslate("MaskPanel", range.modelData.label))
                     onMoved: {
                         maskPanel.adjusting()
-                        backend.setMaskRange(maskPanel.chosen, range.index, value)
+                        backend.setMaskRange(maskPanel.chosen, range.index, value, maskPanel.chosenPart)
                         if (!pressed)
                             backend.finishAdjustment()
                     }
@@ -312,13 +439,13 @@ ColumnLayout {
                 objectName: "maskSampleCount"
                 Layout.fillWidth: true
                 opacity: 0.8
-                text: maskPanel.current && maskPanel.colorChosen
-                    ? (maskPanel.current.samples.length === 0 ? qsTr("No color picked yet.")
-                                                              : qsTr("%1 of 5 colors").arg(maskPanel.current.samples.length))
+                text: maskPanel.part && maskPanel.colorChosen
+                    ? (maskPanel.part.samples.length === 0 ? qsTr("No color picked yet.")
+                                                           : qsTr("%1 of 5 colors").arg(maskPanel.part.samples.length))
                     : ""
             }
             Repeater {
-                model: maskPanel.colorChosen && maskPanel.current ? maskPanel.current.samples : []
+                model: maskPanel.colorChosen && maskPanel.part ? maskPanel.part.samples : []
                 delegate: RowLayout {
                     id: sample
                     required property int index
@@ -350,7 +477,7 @@ ColumnLayout {
                         enabled: maskPanel.canEdit
                         onClicked: {
                             maskPanel.adjusting()
-                            backend.removeMaskSample(maskPanel.chosen, sample.index)
+                            backend.removeMaskSample(maskPanel.chosen, sample.index, maskPanel.chosenPart)
                         }
                     }
                 }
@@ -361,7 +488,7 @@ ColumnLayout {
                 Label {
                     objectName: "maskAmountValue"
                     opacity: 0.8
-                    text: maskPanel.current ? maskPanel.current.amount : 0
+                    text: maskPanel.part ? maskPanel.part.amount : 0
                 }
             }
             Slider {
@@ -371,12 +498,12 @@ ColumnLayout {
                 from: 0
                 to: 100
                 stepSize: 1
-                value: maskPanel.current ? maskPanel.current.amount : 0
+                value: maskPanel.part ? maskPanel.part.amount : 0
                 enabled: maskPanel.canEdit
                 Accessible.name: qsTr("Color range amount")
                 onMoved: {
                     maskPanel.adjusting()
-                    backend.setMaskAmount(maskPanel.chosen, value)
+                    backend.setMaskAmount(maskPanel.chosen, value, maskPanel.chosenPart)
                     if (!pressed)
                         backend.finishAdjustment()
                 }
@@ -384,13 +511,13 @@ ColumnLayout {
             }
         }
         ColumnLayout {
-            visible: maskPanel.current !== null && maskPanel.current.kind === "radial"
+            visible: maskPanel.part !== null && maskPanel.part.kind === "radial"
             Layout.fillWidth: true
             spacing: 0
             RowLayout {
                 Layout.fillWidth: true
                 Label { Layout.fillWidth: true; text: qsTr("Feather") }
-                Label { opacity: 0.8; text: maskPanel.current ? maskPanel.current.feather : 0 }
+                Label { opacity: 0.8; text: maskPanel.part ? maskPanel.part.feather : 0 }
             }
             Slider {
                 objectName: "maskFeather"
@@ -399,12 +526,12 @@ ColumnLayout {
                 from: 0
                 to: 100
                 stepSize: 1
-                value: maskPanel.current ? maskPanel.current.feather : 0
+                value: maskPanel.part ? maskPanel.part.feather : 0
                 enabled: maskPanel.canEdit
                 Accessible.name: qsTr("Feather")
                 onMoved: {
                     maskPanel.adjusting()
-                    backend.setMaskFeather(maskPanel.chosen, value)
+                    backend.setMaskFeather(maskPanel.chosen, value, maskPanel.chosenPart)
                     if (!pressed)
                         backend.finishAdjustment()
                 }

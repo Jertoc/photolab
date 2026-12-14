@@ -2225,6 +2225,164 @@ private slots:
     // Slice 2 of issue #22: brush strokes painted on the photo as shown, each one undo step, kept a
     // quarter of the brush's width apart, aligned with the photo through its turns, geometry, crop,
     // and reopening, and the points cap stopping a stroke.
+    void combinedMasksEditPaintAndUndo() {
+        // Issue #22 slice 4: a brush limited to a color range, on a turned photo. Painting goes to the
+        // brush part, picking to the color part, handles to a radial part; each change is one undo
+        // step; the preview and overlay show the combined weight; it reopens as it was left.
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QImage source(480, 320, QImage::Format_RGB32);
+        source.fill(qRgb(110, 110, 110));
+        for (int y = 220; y < 260; ++y)
+            for (int x = 66; x < 126; ++x)
+                source.setPixel(x, y, qRgb(220, 30, 30));
+        for (int y = 40; y < 80; ++y)
+            for (int x = 330; x < 390; ++x)
+                source.setPixel(x, y, qRgb(220, 30, 30));
+        for (int y = 160; y < 192; ++y)
+            for (int x = 330; x < 390; ++x)
+                source.setPixel(x, y, qRgb(30, 50, 210));
+        const QString input = dir.filePath("combined.png");
+        QVERIFY(source.save(input));
+        const QString catalog = dir.filePath("catalog.sqlite3");
+        const auto at = [](const QImage &image, QPointF f) {
+            return image.pixel(std::clamp(int(f.x() * image.width()), 0, image.width() - 1),
+                               std::clamp(int(f.y() * image.height()), 0, image.height() - 1));
+        };
+        // Where the source's points show once turned a quarter clockwise.
+        const auto shown = [&](double x, double y) { return QPointF(1 - (y + 0.5) / 320, (x + 0.5) / 480); };
+        const QPointF redLow = shown(96, 240), redHigh = shown(360, 60), blue = shown(360, 176), gray = shown(120, 128);
+        const auto parts = [](Backend &backend) { return backend.masks()[0].toMap().value("parts").toList(); };
+        const auto partOf = [&](Backend &backend, int p) { return parts(backend)[p].toMap(); };
+        QImage left;
+        QVariantList kept;
+        {
+            Backend backend;
+            backend.openCatalog(catalog, {QUrl::fromLocalFile(input)});
+            QTRY_VERIFY(backend.sourceReady() && !backend.busy());
+            backend.rotate(true);
+            QTRY_VERIFY(!backend.busy());
+            const QImage unedited = backend.preview();
+            QVERIFY(qRed(at(unedited, redLow)) > 180 && qBlue(at(unedited, blue)) > 180);
+
+            QCOMPARE(backend.addMask(2), 0);
+            QVERIFY(backend.setMaskLocal(0, 0, 80));
+            backend.finishAdjustment();
+            QCOMPARE(parts(backend).size(), 1);
+            QCOMPARE(partOf(backend, 0).value("mode").toString(), QString("add"));
+            // Paint across the top quarter of the shown photo: the gray and the low red there, not
+            // the high red nor the blue.
+            QCOMPARE(backend.beginBrushStroke(0, 0.05, 0.25, 0.2, 0, 100, false), 0);
+            for (double x = 0.1; x <= 0.95; x += 0.05)
+                QCOMPARE(backend.extendBrushStroke(x, 0.25), 0);
+            backend.finishAdjustment();
+            const int painted = backend.historySteps().size();
+            QVERIFY(qGreen(at(backend.preview(), gray)) > qGreen(at(unedited, gray)) + 20);
+            QCOMPARE(at(backend.preview(), redHigh), at(unedited, redHigh));
+
+            // Intersect with a color range: one step, the new part chosen; picking goes to it.
+            QCOMPARE(backend.addMaskPart(0, 4, 2), 1);
+            QCOMPARE(backend.historySteps().size(), painted + 1);
+            QCOMPARE(partOf(backend, 1).value("mode").toString(), QString("intersect"));
+            QCOMPARE(partOf(backend, 1).value("kind").toString(), QString("color"));
+            // Nothing picked yet: the intersection is empty.
+            QCOMPARE(backend.preview(), unedited);
+            QCOMPARE(backend.sampleMaskColor(0, redLow.x(), redLow.y(), false, 0), -1);
+            QCOMPARE(backend.beginBrushStroke(0, 0.5, 0.5, 0.2, 0, 100, false, 1), -1);
+            QCOMPARE(backend.sampleMaskColor(0, redLow.x(), redLow.y(), false, 1), 0);
+            QCOMPARE(backend.historySteps().size(), painted + 2);
+            QCOMPARE(partOf(backend, 1).value("samples").toList().size(), 1);
+            QCOMPARE(partOf(backend, 0).value("strokes").toInt(), 1);
+            // Only the red the brush covered is brighter.
+            const QImage limited = backend.preview();
+            QVERIFY(qGreen(at(limited, redLow)) > qGreen(at(unedited, redLow)) + 20);
+            QCOMPARE(at(limited, redHigh), at(unedited, redHigh));
+            QCOMPARE(at(limited, gray), at(unedited, gray));
+            QCOMPARE(at(limited, blue), at(unedited, blue));
+            const QImage overlay = backend.maskOverlay(0);
+            QVERIFY(qAlpha(at(overlay, redLow)) > 120);
+            QCOMPARE(qAlpha(at(overlay, redHigh)), 0);
+            QCOMPARE(qAlpha(at(overlay, gray)), 0);
+            // Painting goes on into the brush part; the color part's handles are none.
+            QCOMPARE(backend.beginBrushStroke(0, 0.05, 0.75, 0.2, 0, 100, false, 0), 0);
+            QCOMPARE(backend.extendBrushStroke(0.95, 0.75), 0);
+            backend.finishAdjustment();
+            QCOMPARE(partOf(backend, 0).value("strokes").toInt(), 2);
+            QVERIFY(qGreen(at(backend.preview(), redHigh)) > qGreen(at(unedited, redHigh)) + 20);
+            backend.undo();
+            QCOMPARE(partOf(backend, 0).value("strokes").toInt(), 1);
+            QVERIFY(backend.maskShape(0, 1).value("handles").toList().isEmpty());
+            QCOMPARE(backend.maskShape(0, 1).value("kind").toString(), QString("color"));
+
+            // The color part inverted: the painted grays and blue, not the red.
+            QVERIFY(backend.setMaskPartInvert(0, 1, true));
+            QVERIFY(partOf(backend, 1).value("invert").toBool());
+            QVERIFY(!backend.masks()[0].toMap().value("invert").toBool());
+            QCOMPARE(at(backend.preview(), redLow), at(unedited, redLow));
+            QVERIFY(qGreen(at(backend.preview(), gray)) > qGreen(at(unedited, gray)) + 20);
+            backend.undo();
+            QVERIFY(!partOf(backend, 1).value("invert").toBool());
+            QCOMPARE(backend.preview(), limited);
+
+            // A radial part subtracted, its handles its own; moving its center onto the low red
+            // takes the red out.
+            QCOMPARE(backend.addMaskPart(0, 1, 1), 2);
+            QCOMPARE(partOf(backend, 2).value("mode").toString(), QString("subtract"));
+            QCOMPARE(backend.maskShape(0, 2).value("handles").toList().size(), 3);
+            QCOMPARE(backend.maskShape(0, 2).value("kind").toString(), QString("radial"));
+            QVERIFY(backend.setMaskFeather(0, 0, 2));
+            backend.finishAdjustment();
+            QVERIFY(backend.moveMaskHandle(0, 0, redLow.x(), redLow.y(), 2));
+            QVERIFY(backend.moveMaskHandle(0, 1, redLow.x() + 0.1, redLow.y(), 2));
+            backend.finishAdjustment();
+            QCOMPARE(at(backend.preview(), redLow), at(unedited, redLow));
+            QVERIFY(!backend.moveMaskHandle(0, 0, 0.5, 0.5, 1));
+            QVERIFY(!backend.setMaskFeather(0, 10, 1));
+            QVERIFY(!backend.setMaskAmount(0, 10, 2));
+            QVERIFY(backend.setMaskAmount(0, 60, 1));
+            backend.finishAdjustment();
+            // Refused: no such part, a mode or kind off the list.
+            QCOMPARE(backend.addMaskPart(0, 5, 0), -1);
+            QCOMPARE(backend.addMaskPart(0, 0, 3), -1);
+            QCOMPARE(backend.addMaskPart(1, 0, 0), -1);
+            QVERIFY(!backend.setMaskPartInvert(0, 3, true));
+            QVERIFY(!backend.removeMaskPart(0, 3));
+            left = backend.preview();
+            kept = backend.masks();
+            QCOMPARE(kept[0].toMap().value("parts").toList().size(), 3);
+            QTRY_VERIFY(!backend.catalogSaving());
+        }
+        {
+            // Reopened as left.
+            Backend backend;
+            backend.openCatalog(catalog, {});
+            QTRY_VERIFY(backend.photoModel()->rowCount() == 1 && !backend.busy());
+            backend.select(0);
+            QTRY_VERIFY(backend.sourceReady() && !backend.busy());
+            QCOMPARE(backend.masks(), kept);
+            QCOMPARE(backend.preview(), left);
+            // Removing the first part makes the next the first, added; the last part stays.
+            const int steps = backend.historySteps().size();
+            QVERIFY(backend.removeMaskPart(0, 0));
+            QCOMPARE(parts(backend).size(), 2);
+            QCOMPARE(partOf(backend, 0).value("kind").toString(), QString("color"));
+            QCOMPARE(partOf(backend, 0).value("mode").toString(), QString("add"));
+            QCOMPARE(partOf(backend, 1).value("mode").toString(), QString("subtract"));
+            QVERIFY(backend.removeMaskPart(0, 1));
+            QVERIFY(!backend.removeMaskPart(0, 0));
+            QCOMPARE(parts(backend).size(), 1);
+            QCOMPARE(backend.historySteps().size(), steps + 2);
+            backend.undo();
+            backend.undo();
+            QCOMPARE(backend.masks(), kept);
+            // Up to Mask::MaxParts parts.
+            for (int p = 3; p < Adjustments::Mask::MaxParts; ++p)
+                QCOMPARE(backend.addMaskPart(0, p % 5, p % 3), p);
+            QCOMPARE(backend.addMaskPart(0, 0, 0), -1);
+            QTRY_VERIFY(!backend.catalogSaving());
+        }
+    }
+
     void rangeMasksSampleAndFollowTheContent() {
         // Issue #22 slice 3: a color range sampled where a red patch is shown, on a turned,
         // straightened, flipped, and cropped photo, adjusts that patch and not the blue one or the
