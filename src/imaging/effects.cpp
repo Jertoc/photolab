@@ -161,6 +161,7 @@ QImage effectPixels(QImage image, const Adjustments &edits) {
         tint = {1.6 * tint[0], 0.6 * tint[1], 0.18 * tint[2]};
     else if (style == Adjustments::GlowStyleBloom)
         tint = {1.2 * tint[0], 1.2 * tint[1], 1.2 * tint[2]};
+    const bool tinted = tint != std::array<double, 3>{1, 1, 1};
 
     const double texture = v[Adjustments::Texture] * 0.009;
     const double clarity = v[Adjustments::Clarity] * 0.012;
@@ -189,6 +190,10 @@ QImage effectPixels(QImage image, const Adjustments &edits) {
             // Halation shows mostly on the dark side of an edge: a bright pixel takes little of it.
             if (style == Adjustments::GlowStyleHalation)
                 halo *= 1 - gray / 255;
+            std::array<double, 3> halos{halo, halo, halo};
+            if (tinted)
+                for (int c = 0; c < 3; ++c)
+                    halos[c] = std::clamp(halo * tint[c], 0.0, 1.0);
             const double edge = vignette ? vignette * vignetteWeight(x, y, image.width(), image.height()) : 0;
             const double noise = grain ? grain * grainNoise(uint32_t(x * grainScale), uint32_t(y * grainScale))
                 * (0.35 + 0.65 * midtones) : 0;
@@ -203,7 +208,7 @@ QImage effectPixels(QImage image, const Adjustments &edits) {
                     const double b = (c == 0 ? P::red(blurred) : c == 1 ? P::green(blurred) : P::blue(blurred)) / P::unit;
                     value += glow * 0.85 * ((b - value) * 0.45 + (255 - value) * (b / 255 * 0.3 + 0.06) * tint[c]);
                 } else {
-                    value += (255 - value) * std::clamp(halo * tint[c], 0.0, 1.0);
+                    value += (255 - value) * halos[c];
                 }
                 value += edge < 0 ? value * edge : (255 - value) * edge;
                 return std::clamp(qRound((value + noise) * P::unit), 0, P::max);
