@@ -18,6 +18,19 @@ Rectangle {
     // Sampling a color (issue #14), and why the last sample added nothing: 1 too gray, 2 already four.
     property bool pickingColor: false
     property int colorRefused: 0
+    // The clipping overlay on the photo (issue #20), kept by the window.
+    property bool showClipping: false
+    // The scopes, read from the backend once a burst of edits pauses (a slider drag refreshes the
+    // preview many times a second), since each read builds the whole map.
+    property var scopeReading: ({})
+    Component.onCompleted: scopeReading = backend.scopes
+    readonly property int scopeRevision: backend.revision
+    onScopeRevisionChanged: scopeDelay.restart()
+    Timer {
+        id: scopeDelay
+        interval: 80
+        onTriggered: panel.scopeReading = backend.scopes
+    }
     readonly property bool showingInfo: effectTabs.currentIndex === 3
     // The History tab: snapshots and undo history (issue #16).
     readonly property bool showingHistory: effectTabs.currentIndex === 4
@@ -51,6 +64,7 @@ Rectangle {
     signal copySettings()
     signal pasteSettings()
     signal showPresets()
+    signal toggleClipping()
 
     // Chooses the newest sampled color, as Sample color adds it.
     function chooseLastSample() { sampled.chosen = backend.sampledColors.length - 1 }
@@ -170,31 +184,152 @@ Rectangle {
                 visible: panel.showingInfo
                 compact: panel.compact
             }
-            Label { text: qsTr("Histogram"); opacity: 0.8; visible: panel.showingAdjustments }
+            // The histogram, by luminance or RGB, or the vectorscope (issue #20), with the clipped
+            // fractions and the overlay's toggle. All read from the preview; nothing here is exported.
+            // The chosen mode names the graph, so it takes the whole row and the longest name fits.
+            ComboBox {
+                id: scopeMode
+                objectName: "scopeMode"
+                visible: panel.showingAdjustments
+                Layout.fillWidth: true
+                Layout.preferredHeight: panel.compact ? 30 : 34
+                model: {
+                    const language = translator.language
+                    return [qsTr("Luminance"), qsTr("RGB"), qsTr("Vectorscope")]
+                }
+                Accessible.name: qsTr("Histogram")
+            }
             Rectangle {
                 visible: panel.showingAdjustments
                 Layout.fillWidth: true
-                Layout.preferredHeight: panel.compact ? 40 : 58
+                // The vectorscope is a square, up to the panel's width.
+                Layout.preferredHeight: scopeMode.currentIndex === 2 ? Math.min(width, panel.compact ? 120 : 160)
+                                                                    : panel.compact ? 40 : 58
                 color: theme.background
                 radius: theme.radius
                 Canvas {
                     id: graph
+                    objectName: "scopeGraph"
                     anchors.fill: parent
                     anchors.margins: 5
+                    property int mode: scopeMode.currentIndex
                     property var bins: backend.histogram
+                    property var scopes: panel.scopeReading
                     property color ink: theme.accent
+                    property color line: theme.foreground
+                    onModeChanged: requestPaint()
                     onBinsChanged: requestPaint()
+                    onScopesChanged: requestPaint()
                     onInkChanged: requestPaint()
                     onWidthChanged: requestPaint()
                     onHeightChanged: requestPaint()
                     onPaint: {
                         const ctx = getContext("2d")
                         ctx.clearRect(0, 0, width, height)
-                        ctx.fillStyle = ink
-                        const barWidth = width / bins.length
-                        for (let i = 0; i < bins.length; ++i) {
-                            const barHeight = Math.sqrt(bins[i]) * height
-                            ctx.fillRect(i * barWidth, height - barHeight, Math.max(1, barWidth - 1), barHeight)
+                        ctx.globalCompositeOperation = "source-over"
+                        ctx.globalAlpha = 1
+                        if (mode === 0) {
+                            ctx.fillStyle = ink
+                            const barWidth = width / bins.length
+                            for (let i = 0; i < bins.length; ++i) {
+                                const barHeight = Math.sqrt(bins[i]) * height
+                                ctx.fillRect(i * barWidth, height - barHeight, Math.max(1, barWidth - 1), barHeight)
+                            }
+                        } else if (mode === 1) {
+                            // The three channels drawn lighter over each other, so overlaps read white.
+                            ctx.globalCompositeOperation = "lighter"
+                            const channels = [["red", "#e04040"], ["green", "#40c050"], ["blue", "#4070f0"]]
+                            for (const [key, color] of channels) {
+                                const values = scopes[key] || []
+                                if (!values.length)
+                                    continue
+                                ctx.fillStyle = color
+                                ctx.beginPath()
+                                ctx.moveTo(0, height)
+                                for (let i = 0; i < values.length; ++i)
+                                    ctx.lineTo((i + 0.5) * width / values.length, height - Math.sqrt(values[i]) * height)
+                                ctx.lineTo(width, height)
+                                ctx.closePath()
+                                ctx.fill()
+                            }
+                        } else {
+                            // A square in the middle, with its center and axes; each cell's brightness
+                            // follows how many pixels share its color.
+                            const cells = scopes.vectorscope || []
+                            const side = Math.round(Math.sqrt(cells.length))
+                            const size = Math.min(width, height)
+                            const left = (width - size) / 2, top = (height - size) / 2
+                            ctx.strokeStyle = line
+                            ctx.globalAlpha = 0.25
+                            ctx.beginPath()
+                            ctx.arc(left + size / 2, top + size / 2, size / 2, 0, 2 * Math.PI)
+                            ctx.moveTo(left + size / 2, top)
+                            ctx.lineTo(left + size / 2, top + size)
+                            ctx.moveTo(left, top + size / 2)
+                            ctx.lineTo(left + size, top + size / 2)
+                            ctx.stroke()
+                            ctx.fillStyle = ink
+                            const cell = size / Math.max(1, side)
+                            for (let i = 0; i < cells.length; ++i) {
+                                if (cells[i] <= 0)
+                                    continue
+                                ctx.globalAlpha = Math.min(1, 0.25 + Math.sqrt(cells[i]))
+                                ctx.fillRect(left + (i % side) * cell, top + Math.floor(i / side) * cell,
+                                             Math.max(1, cell), Math.max(1, cell))
+                            }
+                            ctx.globalAlpha = 1
+                        }
+                    }
+                }
+            }
+            RowLayout {
+                visible: panel.showingAdjustments
+                Layout.fillWidth: true
+                spacing: 6
+                ActionButton {
+                    objectName: "showClipping"
+                    Layout.preferredHeight: panel.compact ? 32 : 38
+                    horizontalPadding: 8
+                    checkable: true
+                    checked: panel.showClipping
+                    highlighted: checked
+                    enabled: panel.canEdit && !panel.cropping
+                    text: qsTr("Clipping")
+                    Accessible.name: qsTr("Show clipping")
+                    Accessible.description: qsTr("Marks clipped highlights in red and clipped shadows in blue on the photo. Shortcut: J.")
+                    onClicked: panel.toggleClipping()
+                }
+                // The clipped fractions, a line each; under 0.1% that isn't none still shows as such.
+                ColumnLayout {
+                    id: clippingReadout
+                    objectName: "clippingReadout"
+                    Layout.fillWidth: true
+                    spacing: 0
+                    readonly property real shadows: panel.scopeReading.shadows || 0
+                    readonly property real highlights: panel.scopeReading.highlights || 0
+                    function percent(fraction) {
+                        return fraction > 0 && fraction < 0.001 ? qsTr("<0.1%")
+                            : qsTr("%1%").arg((fraction * 100).toLocaleString(Qt.locale(), 'f', 1))
+                    }
+                    readonly property string text: shadowsReadout.text + "\n" + highlightsReadout.text
+                    Label {
+                        id: shadowsReadout
+                        Layout.fillWidth: true
+                        wrapMode: Text.Wrap
+                        opacity: 0.85
+                        text: {
+                            const language = translator.language
+                            return qsTr("Shadows %1").arg(clippingReadout.percent(clippingReadout.shadows))
+                        }
+                    }
+                    Label {
+                        id: highlightsReadout
+                        Layout.fillWidth: true
+                        wrapMode: Text.Wrap
+                        opacity: 0.85
+                        text: {
+                            const language = translator.language
+                            return qsTr("Highlights %1").arg(clippingReadout.percent(clippingReadout.highlights))
                         }
                     }
                 }
@@ -262,7 +397,7 @@ Rectangle {
                                     Layout.fillWidth: true
                                     text: modelData.name
                                     textFormat: Text.PlainText
-                                    elide: Text.ElideRight
+                                    wrapMode: Text.Wrap
                                     verticalAlignment: Text.AlignVCenter
                                 }
                                 // Stored entries can be taken out of the store, after asking.
@@ -434,7 +569,7 @@ Rectangle {
                                     Layout.fillWidth: true
                                     text: modelData.name
                                     textFormat: Text.PlainText
-                                    elide: Text.ElideRight
+                                    wrapMode: Text.Wrap
                                     verticalAlignment: Text.AlignVCenter
                                 }
                                 // Stored entries can be taken out of the store, after asking.

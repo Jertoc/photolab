@@ -3969,6 +3969,94 @@ private slots:
         QTRY_VERIFY(!backend.catalogSaving());
     }
 
+    void scopesAndClippingOverlay() {
+        // Issue #20: the histogram's modes, the clipped fractions, and J showing the clipping overlay
+        // over the edited photo only.
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        Backend backend;
+        CatalogTestPicker picker;
+        backend.setPicker(&picker);
+        QQmlApplicationEngine engine;
+        engine.addImageProvider("photos", new PhotoProvider(backend));
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window && QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+
+        // A quarter white, the rest mid gray.
+        QImage photo(40, 20, QImage::Format_RGB32);
+        photo.fill(qRgb(128, 128, 128));
+        for (int y = 0; y < 20; ++y)
+            for (int x = 0; x < 10; ++x)
+                photo.setPixel(x, y, qRgb(255, 255, 255));
+        const auto path = dir.filePath("photo.png");
+        QVERIFY(photo.save(path));
+        backend.openCatalog(dir.filePath("catalog.sqlite3"), {QUrl::fromLocalFile(path)});
+        QTRY_VERIFY(backend.sourceReady() && !backend.catalogSaving());
+
+        auto *readout = item(window->contentItem(), "clippingReadout");
+        auto *mode = item(window->contentItem(), "scopeMode");
+        auto *graph = item(window->contentItem(), "scopeGraph");
+        auto *toggle = item(window->contentItem(), "showClipping");
+        auto *overlay = item(window->contentItem(), "clippingOverlay");
+        QVERIFY(readout && mode && graph && toggle && overlay);
+        QVERIFY(readout->isVisible() && graph->isVisible() && toggle->isVisible());
+        QTRY_COMPARE(readout->property("text").toString(), QString("Shadows 0.0%\nHighlights 25.0%"));
+        QVERIFY(!overlay->isVisible());
+
+        // J shows the overlay; Original hides it; J again turns it off, as does the button.
+        QTest::keyClick(window, Qt::Key_J);
+        QTRY_VERIFY(overlay->isVisible());
+        QVERIFY(toggle->property("checked").toBool());
+        QTRY_COMPARE(overlay->property("status").toInt(), 1);  // Image.Ready
+        QCOMPARE(overlay->property("sourceSize").toSize(), backend.preview().size());
+        QTest::keyClick(window, Qt::Key_Space);
+        QTRY_VERIFY(!overlay->isVisible());
+        QTest::keyClick(window, Qt::Key_Space);
+        QTRY_VERIFY(overlay->isVisible());
+        QTest::keyClick(window, Qt::Key_J);
+        QTRY_VERIFY(!overlay->isVisible());
+        QVERIFY(!toggle->property("checked").toBool());
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier,
+                          toggle->mapToScene(QPointF(toggle->width() / 2, toggle->height() / 2)).toPoint());
+        QTRY_VERIFY(overlay->isVisible());
+
+        // Darkening the photo moves the readout; undo brings it back.
+        backend.adjust(Adjustments::Exposure, -100);
+        backend.finishAdjustment();
+        QTRY_VERIFY(readout->property("text").toString() != QString("Shadows 0.0%\nHighlights 25.0%"));
+        QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier);
+        QTRY_COMPARE(readout->property("text").toString(), QString("Shadows 0.0%\nHighlights 25.0%"));
+
+        // The vectorscope is square; RGB and luminance are a strip.
+        const double strip = graph->height();
+        mode->setProperty("currentIndex", 2);
+        QTRY_VERIFY(graph->height() > strip * 1.5);
+        QVERIFY(qAbs(graph->height() - graph->width()) < 2 || graph->height() < graph->width());
+        mode->setProperty("currentIndex", 1);
+        QTRY_COMPARE(graph->height(), strip);
+
+        // Danish shows its own words and decimal comma.
+        QVERIFY(write(dir.filePath("language"), "da\n"));
+        QTRY_COMPARE(translator.language(), QString("da"));
+        QTRY_COMPARE(readout->property("text").toString(), QString("Skygger 0,0 %\nHøjlys 25,0 %"));
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+        QCoreApplication::removeTranslator(&translator);
+    }
+
     void windowLoadsAndAnswersTheKeyboard() {
         // A temp language and theme, so the test never depends on the desktop's.
         QTemporaryDir dir;

@@ -2411,6 +2411,10 @@ private slots:
         reinterpret_cast<quint16 *>(gray16.scanLine(0))[0] = 65500;
         reinterpret_cast<quint16 *>(gray16.scanLine(0))[1] = 65535;
         QCOMPARE(readScopes(gray16).clippedHighlights, qint64(1));
+        // RGB32 is opaque even when its unused byte is 0.
+        QImage unusedByte(1, 1, QImage::Format_RGB32);
+        reinterpret_cast<QRgb *>(unusedByte.scanLine(0))[0] = 0x00ffffff;
+        QCOMPARE(readScopes(unusedByte).clippedHighlights, qint64(1));
         // Premultiplied pixels are read unpremultiplied: half-transparent gray isn't a shadow.
         QImage premultiplied(1, 1, QImage::Format_ARGB32_Premultiplied);
         premultiplied.setPixel(0, 0, qPremultiply(qRgba(128, 128, 128, 10)));
