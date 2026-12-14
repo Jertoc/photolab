@@ -26,14 +26,15 @@ photolab export INPUT OUTPUT [--exposure EV] [--contrast N] [--highlights N]
     [--crop X,Y,WIDTH,HEIGHT] [--texture N] [--clarity N] [--dehaze N]
     [--vignette N] [--grain N] [--glow N]
     [--glow-style glow|bloom|halation|diffusion] [--glow-spread N]
-    [--glow-warmth N] [--sharpen-amount N] [--sharpen-radius PIXELS]
-    [--sharpen-masking N] [--noise-reduction N] [--color-noise-reduction N]
-    [--lens-distortion N] [--lens-vignetting N] [--lens-vignetting-midpoint N]
-    [--fringe-red-cyan N] [--fringe-blue-yellow N] [--defringe-purple N]
-    [--defringe-purple-hue N] [--defringe-green N] [--defringe-green-hue N]
-    [--lens-profile auto|none] [--preset NAME] [--name-template TEMPLATE]
-    [--format jpg|png|tif|avif|jxl] [--quality 1-100]
-    [--sharpen off|low|standard|high] [--watermark TEXT]
+    [--glow-warmth N] [--grain-size N] [--grain-roughness N]
+    [--vignette-midpoint N] [--vignette-roundness N] [--vignette-feather N]
+    [--sharpen-amount N] [--sharpen-radius PIXELS] [--sharpen-masking N]
+    [--noise-reduction N] [--color-noise-reduction N] [--lens-distortion N]
+    [--lens-vignetting N] [--lens-vignetting-midpoint N] [--fringe-red-cyan N]
+    [--fringe-blue-yellow N] [--defringe-purple N] [--defringe-purple-hue N]
+    [--defringe-green N] [--defringe-green-hue N] [--lens-profile auto|none]
+    [--preset NAME] [--name-template TEMPLATE] [--format jpg|png|tif|avif|jxl]
+    [--quality 1-100] [--sharpen off|low|standard|high] [--watermark TEXT]
     [--watermark-position bottom-right|bottom-left|top-right|top-left|center]
     [--watermark-size 1-20] [--watermark-opacity 10-100]
     [--profile srgb|display-p3|adobe-rgb] [--camera-profile FILE] [--look FILE]
@@ -65,6 +66,13 @@ diffusion blends in a blur of the whole photo, softening contrast and lifting
 the shadows. --glow-spread widens (positive) or narrows the halo, up to 4 times
 either way, and --glow-warmth tints it warmer (positive) or cooler. All three
 need --glow, which sets how strong the style is.
+--grain-size makes the grain coarser (positive, up to 4 times) or finer;
+--grain-roughness makes it rougher, with finer specks mixed in (positive), or
+smoother and softly clumped. --vignette-midpoint starts the vignette further out
+(positive) or nearer the center, --vignette-feather widens (positive) or
+narrows its fall-off, and --vignette-roundness takes its shape from the frame's
+ellipse toward a circle (positive) or the frame's rectangle. They need --grain
+or --vignette, and like them follow the cropped frame.
 --lens-distortion corrects barrel (positive) or pincushion (negative)
 distortion, scaling the photo up to keep it filled; --fringe-red-cyan and
 --fringe-blue-yellow move the red or blue light toward or away from the center
