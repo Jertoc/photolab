@@ -5,7 +5,9 @@ import QtQuick.Layouts
 // The Masks tab (issue #22): the open photo's masks, Add linear, Add radial, and Add brush, and the
 // chosen mask's name, Invert, feather, and local adjustments, with its handles on the photo
 // (MaskOverlay) and its overlay (O). A brush mask (slice 2) has the brush's settings instead of a
-// feather: Paint or Erase, Size, Feather, and Flow, for the next strokes painted on the photo.
+// feather: Paint or Erase, Size, Feather, and Flow, for the next strokes painted on the photo. Range
+// masks (slice 3): a luminance mask's Low, High, and each end's smoothness; a color mask's samples,
+// picked by clicking the photo (MaskOverlay), and Amount.
 ColumnLayout {
     id: maskPanel
     property bool canEdit: false
@@ -25,6 +27,8 @@ ColumnLayout {
 
     // The brush, for strokes still to paint: Size 1 to 100 is a radius of size / 400 half diagonals.
     readonly property bool brushChosen: current !== null && current.kind === "brush"
+    readonly property bool luminanceChosen: current !== null && current.kind === "luminance"
+    readonly property bool colorChosen: current !== null && current.kind === "color"
     property int brushSize: 20
     property int brushFeather: 50
     property int brushFlow: 100
@@ -96,12 +100,36 @@ ColumnLayout {
         enabled: maskPanel.canEdit && !backend.masksUnknown && maskPanel.masks.length < backend.maxMasks
         onClicked: maskPanel.add(2)
     }
+    RowLayout {
+        Layout.fillWidth: true
+        spacing: 4
+        ActionButton {
+            objectName: "addLuminanceMask"
+            Layout.fillWidth: true
+            Layout.preferredWidth: 1
+            horizontalPadding: 3
+            text: qsTr("Add luminance")
+            Accessible.name: qsTr("Add luminance range")
+            enabled: maskPanel.canEdit && !backend.masksUnknown && maskPanel.masks.length < backend.maxMasks
+            onClicked: maskPanel.add(3)
+        }
+        ActionButton {
+            objectName: "addColorMask"
+            Layout.fillWidth: true
+            Layout.preferredWidth: 1
+            horizontalPadding: 3
+            text: qsTr("Add color")
+            Accessible.name: qsTr("Add color range")
+            enabled: maskPanel.canEdit && !backend.masksUnknown && maskPanel.masks.length < backend.maxMasks
+            onClicked: maskPanel.add(4)
+        }
+    }
     Label {
         visible: maskPanel.masks.length === 0 && !backend.masksUnknown
         Layout.fillWidth: true
         wrapMode: Text.Wrap
         opacity: 0.8
-        text: qsTr("A mask adjusts part of the photo: a linear one fades across it, a radial one inside or outside an ellipse, a brush where you paint.")
+        text: qsTr("A mask adjusts part of the photo: a linear one fades across it, a radial one inside or outside an ellipse, a brush where you paint, a luminance or color range where the photo has those tones or colors.")
     }
     Repeater {
         model: maskPanel.masks
@@ -130,7 +158,9 @@ ColumnLayout {
             wrapMode: Text.Wrap
             opacity: 0.8
             text: maskPanel.brushChosen ? qsTr("Paint on the photo to add to the mask, or erase to take it away. [ and ] change the size.")
-                                        : qsTr("Drag the handles on the photo to place the mask.")
+                : maskPanel.luminanceChosen ? qsTr("The mask covers the photo's tones from Low to High, fading out over each end's smoothness.")
+                : maskPanel.colorChosen ? qsTr("Click the photo to pick the color to adjust; Shift-click to add another, up to 5. Amount widens the range around them.")
+                : qsTr("Drag the handles on the photo to place the mask.")
         }
         TextField {
             id: nameField
@@ -230,6 +260,127 @@ ColumnLayout {
                         onMoved: maskPanel[setting.modelData.key] = value
                     }
                 }
+            }
+        }
+        // A luminance range: L* from Low to High, each end fading over its smoothness.
+        Repeater {
+            model: maskPanel.luminanceChosen
+                ? [{key: "low", label: QT_TR_NOOP("Low"), name: "maskLow"},
+                   {key: "high", label: QT_TR_NOOP("High"), name: "maskHigh"},
+                   {key: "lowSmoothness", label: QT_TR_NOOP("Low smoothness"), name: "maskLowSmoothness"},
+                   {key: "highSmoothness", label: QT_TR_NOOP("High smoothness"), name: "maskHighSmoothness"}]
+                : []
+            delegate: ColumnLayout {
+                id: range
+                required property int index
+                required property var modelData
+                readonly property int amount: maskPanel.current ? maskPanel.current[modelData.key] : 0
+                Layout.fillWidth: true
+                spacing: 0
+                RowLayout {
+                    Layout.fillWidth: true
+                    Label { Layout.fillWidth: true; text: qsTranslate("MaskPanel", range.modelData.label) }
+                    Label { objectName: range.modelData.name + "Value"; opacity: 0.8; text: range.amount }
+                }
+                Slider {
+                    objectName: range.modelData.name
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: maskPanel.compact ? 18 : 26
+                    // Low can't pass High, nor High Low.
+                    from: range.index === 1 && maskPanel.current ? maskPanel.current.low : 0
+                    to: range.index === 0 && maskPanel.current ? maskPanel.current.high : 100
+                    stepSize: 1
+                    value: range.amount
+                    enabled: maskPanel.canEdit
+                    Accessible.name: qsTr("Luminance %1").arg(qsTranslate("MaskPanel", range.modelData.label))
+                    onMoved: {
+                        maskPanel.adjusting()
+                        backend.setMaskRange(maskPanel.chosen, range.index, value)
+                        if (!pressed)
+                            backend.finishAdjustment()
+                    }
+                    onPressedChanged: if (!pressed) backend.finishAdjustment()
+                }
+            }
+        }
+        // A color range: its samples, each removable, and how far around them it reaches.
+        ColumnLayout {
+            visible: maskPanel.colorChosen
+            Layout.fillWidth: true
+            spacing: 2
+            Label {
+                objectName: "maskSampleCount"
+                Layout.fillWidth: true
+                opacity: 0.8
+                text: maskPanel.current && maskPanel.colorChosen
+                    ? (maskPanel.current.samples.length === 0 ? qsTr("No color picked yet.")
+                                                              : qsTr("%1 of 5 colors").arg(maskPanel.current.samples.length))
+                    : ""
+            }
+            Repeater {
+                model: maskPanel.colorChosen && maskPanel.current ? maskPanel.current.samples : []
+                delegate: RowLayout {
+                    id: sample
+                    required property int index
+                    required property var modelData
+                    Layout.fillWidth: true
+                    spacing: 6
+                    Rectangle {
+                        objectName: "maskSample" + sample.index
+                        width: 22
+                        height: 22
+                        radius: 3
+                        color: sample.modelData.color
+                        border.color: Qt.rgba(0.5, 0.5, 0.5, 0.8)
+                        Accessible.role: Accessible.Graphic
+                        Accessible.name: qsTr("Color %1").arg(sample.index + 1)
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        opacity: 0.8
+                        elide: Text.ElideRight
+                        text: qsTr("L %1  a %2  b %3").arg(Math.round(sample.modelData.l))
+                                  .arg(Math.round(sample.modelData.a)).arg(Math.round(sample.modelData.b))
+                    }
+                    ActionButton {
+                        objectName: "removeSample" + sample.index
+                        horizontalPadding: 6
+                        text: qsTr("Remove")
+                        Accessible.name: qsTr("Remove color %1").arg(sample.index + 1)
+                        enabled: maskPanel.canEdit
+                        onClicked: {
+                            maskPanel.adjusting()
+                            backend.removeMaskSample(maskPanel.chosen, sample.index)
+                        }
+                    }
+                }
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                Label { Layout.fillWidth: true; text: qsTr("Amount") }
+                Label {
+                    objectName: "maskAmountValue"
+                    opacity: 0.8
+                    text: maskPanel.current ? maskPanel.current.amount : 0
+                }
+            }
+            Slider {
+                objectName: "maskAmount"
+                Layout.fillWidth: true
+                Layout.preferredHeight: maskPanel.compact ? 18 : 26
+                from: 0
+                to: 100
+                stepSize: 1
+                value: maskPanel.current ? maskPanel.current.amount : 0
+                enabled: maskPanel.canEdit
+                Accessible.name: qsTr("Color range amount")
+                onMoved: {
+                    maskPanel.adjusting()
+                    backend.setMaskAmount(maskPanel.chosen, value)
+                    if (!pressed)
+                        backend.finishAdjustment()
+                }
+                onPressedChanged: if (!pressed) backend.finishAdjustment()
             }
         }
         ColumnLayout {

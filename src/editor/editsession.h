@@ -242,13 +242,16 @@ public:
     // undo steps; consecutive changes to one mask's local control, feather, or handle are one gesture,
     // like a slider drag, until finishAdjustment. Each is false (or -1), changing nothing, without an
     // editable photo or for a bad index or value.
-    // One map per mask: id, name, kind ("linear", "radial", or "brush"), invert, feather, strokes (a
-    // brush's count), and local (the local controls in Mask::Local order).
+    // One map per mask: id, name, kind ("linear", "radial", "brush", "luminance", or "color"), invert,
+    // feather, strokes (a brush's count), low, high, lowSmoothness, highSmoothness, amount, samples (a
+    // color mask's, each with l, a, b, and the color it shows as), and local (the local controls in
+    // Mask::Local order).
     QVariantList masks() const;
     // Whether the open photo's catalog record held masks from a newer Photo Lab, read as none.
     bool masksUnknown() const;
-    // Adds a linear (0), radial (1), or brush (2) mask, a gradient placed on the photo as shown, a
-    // brush with no strokes yet; returns its index.
+    // Adds a linear (0), radial (1), brush (2), luminance (3), or color (4) mask, a gradient placed on
+    // the photo as shown, a brush with no strokes yet, a color range with no samples yet; returns its
+    // index.
     int addMask(int kind);
     bool removeMask(int index);
     bool renameMask(int index, const QString &name);
@@ -273,6 +276,16 @@ public:
     // photo's strokes hold Mask::MaxBrushPoints, which ends the stroke and reports status 29, or -1
     // when refused.
     int beginBrushStroke(int index, double x, double y, double size, int feather, int flow, bool erase);
+    // Range masks (slice 3). A luminance mask's low (0), high (1), low smoothness (2), or high
+    // smoothness (3), 0 to 100 with low at most high, and a color mask's amount, each a gesture.
+    bool setMaskRange(int index, int field, int value);
+    bool setMaskAmount(int index, int amount);
+    // Samples the photo as develop weighs it (without masks) at (x, y), as fractions of the photo as
+    // shown, averaged over a few preview pixels: the color mask's only sample, or with add one more.
+    // One undo step. 0 sampled, 1 the mask holds Mask::MaxColorSamples already, -1 refused (no such
+    // color mask, or no point of the photo there).
+    int sampleMaskColor(int index, double x, double y, bool add);
+    bool removeMaskSample(int index, int sample);
     int extendBrushStroke(double x, double y);
     // The brush's outline at (x, y) on the photo as shown, through its turns, geometry, and crop, as
     // fractions of it; empty where no point of the photo is shown.
@@ -365,6 +378,8 @@ private:
     // The brush mask whose stroke is being painted, or -1.
     int m_brushMask = -1;
     bool changeMasks(const std::vector<Adjustments::Mask> &masks, int gesture = -1);
+    // The open photo developed without masks at the preview's size, unturned: what range masks weigh.
+    QImage maskBase() const;
     mutable QImage m_maskOverlay;
     mutable int m_maskOverlayRevision = -1;
     mutable int m_maskOverlayIndex = -1;
