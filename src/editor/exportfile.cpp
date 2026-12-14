@@ -85,7 +85,7 @@ bool dngKeepsOptions(const ExportOptions &options) {
 ExportResult writeRawDngExport(const QString &source, const QString &path, const Adjustments &edits,
                                QSize photoSize, bool replace, const std::optional<ExportMetadata> &metadata,
                                const QFileInfo *sourceBefore, QSize *written) {
-    if (!warpOf(edits).isIdentity())
+    if (!dngKeepsGeometry(edits))
         return ExportResult::DngWarped;
     RawDngResult result = encodeRawDng(source, edits, photoSize);
     if (result.status == RawDngStatus::NotRaw || result.status == RawDngStatus::NotBayer)

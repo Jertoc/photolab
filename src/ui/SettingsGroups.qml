@@ -8,10 +8,11 @@ ColumnLayout {
     // For an edit preset: only the groups a preset can hold (no camera profile, issue #144).
     property bool forPresets: false
     readonly property var offered: backend.pasteGroups.filter(group => !forPresets || group.inPresets)
-    // The chosen group keys: at first all but Rotation and Crop, so each photo keeps its framing, and
-    // the camera profile, which belongs to one camera.
+    // The chosen group keys: at first all but Rotation, Geometry, and Crop, so each photo keeps its
+    // framing, the camera profile, which belongs to one camera, and the lens corrections (issue #18),
+    // which belong to one lens.
     property var chosen: offered.map(group => group.key).filter(key => key !== "rotation" && key !== "geometry" && key !== "crop"
-                                                                     && key !== "cameraProfile")
+                                                                     && key !== "cameraProfile" && key !== "lens")
     // Prefixes the checkboxes' object names, for tests.
     property string namePrefix: "pasteGroup_"
 

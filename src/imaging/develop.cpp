@@ -1,6 +1,7 @@
 #include "develop.h"
 
 #include "curves.h"
+#include "lens.h"
 #include "pixels.h"
 
 #include "editfields.h"
@@ -39,6 +40,10 @@ QImage cropPhoto(const QImage &image, const QRect &crop, QSize fullSize) {
 
 PhotoWarp warpOf(const Adjustments &edits) {
     return {edits.straighten, edits.perspectiveVertical, edits.perspectiveHorizontal};
+}
+
+bool dngKeepsGeometry(const Adjustments &edits) {
+    return warpOf(edits).isIdentity() && !lens::movesPixels(edits);
 }
 
 namespace {
@@ -612,6 +617,7 @@ QImage mixerInput(const QImage &image, Adjustments edits) {
     edits.sampledColors.clear();
     edits.rotation = 0;
     edits.clearGeometry();
+    edits.clearLens();
     return developBasePhoto(image, edits);
 }
 
@@ -672,6 +678,8 @@ QImage developBasePhoto(const QImage &source, const Adjustments &edits, bool hig
     QImage image = developInput(source, highBitDepth, look.get(), edits.look.amount);
     if (image.isNull())
         return {};
+    // Lens corrections (issue #18) on the whole unturned photo, before the tone and the geometry.
+    lens::apply(image, edits);
     if (highBitDepth)
         developPixels<Pixels16>(image, edits);
     else

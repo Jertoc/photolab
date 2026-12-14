@@ -54,8 +54,9 @@ ExportMetadata exportMetadataFor(const PhotoMetadata &edited, const std::optiona
 
 // TooLarge: the image is larger than the format holds (AVIF, see fitsExportFormat); nothing is written.
 // NotBayerRaw: a DNG export of a photo that isn't a Bayer camera RAW (see rawdng.h). DngWarped: a DNG
-// export of a straightened or perspective-corrected photo (issue #17): a DNG's orientation holds the
-// quarter turns and flips, but nothing turns or tilts its sensor data.
+// export of a straightened or perspective-corrected photo (issue #17), or one with distortion or fringe
+// corrections (issue #18): a DNG's orientation holds the quarter turns and flips, but nothing turns,
+// tilts, or undistorts its sensor data.
 // ProfileMissing: the camera profile the RAW develops through isn't in the store (issue #144);
 // LookMissing: the photo's look isn't in the store (issue #144, slice 4);
 // ProfileFailed: the RAW couldn't be developed through it.
