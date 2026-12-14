@@ -61,6 +61,8 @@ ApplicationWindow {
     onColorRefusedChanged: colorRefusedValues = colorRefused ? win.editState() : null
     function editState() { return JSON.stringify([backend.values, backend.curves, backend.sampledColors]) }
     property bool cropping: false
+    // The clipping overlay on the fitted photo (issue #20); preview only.
+    property bool showClipping: false
     property int statusCode: 0
     property int skippedDuplicates: 0
     property int unreadableSidecars: 0
@@ -307,6 +309,7 @@ ApplicationWindow {
         onSwapCropAspect: photoView.swapCropAspect()
         onCycleCropGuide: photoView.cycleCropGuide()
         onSwitchAdjustmentTab: adjustmentPanel.switchTab()
+        onToggleClipping: win.showClipping = !win.showClipping
         onShowHelp: help.open()
         onQuit: win.close()
     }
@@ -387,6 +390,7 @@ ApplicationWindow {
                     actualPixels: win.actualPixels
                     wantsDetail: win.wantsDetail
                     picking: win.picking
+                    showClipping: win.showClipping
                     // Qt 6.11 exposes the window ratio, including fractional Wayland scaling.
                     pixelRatio: win["devicePixelRatio"] ?? Screen.devicePixelRatio
                     onImportPhotos: win.importPhotos()
@@ -426,6 +430,8 @@ ApplicationWindow {
                     onCopySettings: win.copySettings()
                     onPasteSettings: win.pasteSettings()
                     onShowPresets: win.showPresets()
+                    showClipping: win.showClipping
+                    onToggleClipping: win.showClipping = !win.showClipping
                     onRotate: function(clockwise) { win.rotatePhoto(clockwise) }
                     pickingNeutral: win.pickingNeutral
                     neutralTooDark: win.neutralTooDark

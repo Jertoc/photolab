@@ -619,5 +619,13 @@
   "Noise reduction": "Støjreduktion",
   "Color noise reduction": "Farvestøjreduktion",
   "%1 px": "%1 px",
-  "Sharpening and noise reduction work on the full-size photo. Choose 1:1 to judge them.": "Skarphed og støjreduktion virker på fotoet i fuld størrelse. Vælg 1:1 for at bedømme dem."
+  "Sharpening and noise reduction work on the full-size photo. Choose 1:1 to judge them.": "Skarphed og støjreduktion virker på fotoet i fuld størrelse. Vælg 1:1 for at bedømme dem.",
+  "Vectorscope": "Vektorskop",
+  "Clipping": "Klipning",
+  "Show clipping": "Vis klipning",
+  "Marks clipped highlights in red and clipped shadows in blue on the photo. Shortcut: J.": "Markerer klippede højlys med rødt og klippede skygger med blåt på fotoet. Genvej: J.",
+  "<0.1%": "<0,1 %",
+  "%1%": "%1 %",
+  "Shadows %1": "Skygger %1",
+  "Highlights %1": "Højlys %1"
 }
