@@ -530,7 +530,7 @@ ApplicationWindow {
             const lensSkipped = backend.lastPasteLensProfileSkipped()
             win.pasteMessage = pasted
                 + (skipped > 0 ? " " + qsTr("The camera profile wasn't pasted onto photos from another camera or that aren't camera RAW (%1).").arg(skipped) : "")
-                + (lensSkipped > 0 ? " " + qsTr("The lens profile wasn't pasted onto photos whose lens it doesn't match (%1).").arg(lensSkipped) : "")
+                + (lensSkipped > 0 ? " " + qsTr("The lens profile wasn't pasted onto photos it can't be applied to, for another lens or without a focal length (%1); they keep their own.").arg(lensSkipped) : "")
         }
     }
 

@@ -56,12 +56,15 @@ struct SourceMetadataRecord {
     std::optional<int> iso;
     // Decimal degrees, set only as a pair.
     std::optional<double> gpsLatitude, gpsLongitude;
+    // EXIF's 35 mm equivalent focal length (catalog version 10); unknown for a row cached before.
+    std::optional<int> focalLength35mm;
 
     bool operator==(const SourceMetadataRecord &other) const {
         return readOk == other.readOk && capturedAt == other.capturedAt &&
                utcOffsetMinutes == other.utcOffsetMinutes && make == other.make && model == other.model &&
                lens == other.lens && focalLengthMm == other.focalLengthMm && fNumber == other.fNumber &&
                exposureSeconds == other.exposureSeconds && iso == other.iso &&
+               focalLength35mm == other.focalLength35mm &&
                gpsLatitude == other.gpsLatitude && gpsLongitude == other.gpsLongitude;
     }
     bool operator!=(const SourceMetadataRecord &other) const { return !(*this == other); }

@@ -52,7 +52,7 @@ bool isValidKeyword(const QString &keyword) {
 }
 
 namespace {
-constexpr int schemaVersion = 9;
+constexpr int schemaVersion = 10;
 constexpr int applicationId = 0x50484c42;  // PHLB
 
 enum class OpenMode { Create, Existing, ReadOnly };
@@ -250,13 +250,29 @@ QString encodeRecipe(const Adjustments &edits, bool pngExifOrientation) {
                                           {"amount", std::clamp(edits.look.amount, Adjustments::LookChoice::MinAmount,
                                                                 Adjustments::LookChoice::MaxAmount)}});
     // A lens profile (issue #18, slice 3), only when applied, and only as decodeRecipe accepts it.
-    if (edits.lensProfile.valid())
-        recipe.insert("lensProfile", QJsonObject{{"maker", edits.lensProfile.maker},
-                                                 {"model", edits.lensProfile.model},
-                                                 {"cropFactor", edits.lensProfile.cropFactor},
-                                                 {"cameraCropFactor", edits.lensProfile.cameraCropFactor},
-                                                 {"focalLength", edits.lensProfile.focalLength},
-                                                 {"aperture", edits.lensProfile.aperture}});
+    // Its numbers are written as doubles, which JSON keeps exactly, so they read back equal.
+    if (const auto &profile = edits.lensProfile; profile.valid()) {
+        QJsonObject object{{"maker", profile.maker},
+                           {"model", profile.model},
+                           {"cropFactor", profile.cropFactor},
+                           {"cameraCropFactor", profile.cameraCropFactor},
+                           {"focalLength", profile.focalLength},
+                           {"aperture", profile.aperture},
+                           {"lensType", profile.calibration.lensType},
+                           {"aspectRatio", profile.calibration.aspectRatio}};
+        const auto model = [&](const char *key, const QString &name, const std::vector<double> &terms) {
+            if (name.isEmpty())
+                return;
+            QJsonArray values;
+            for (const double term : terms)
+                values.append(term);
+            object.insert(QLatin1String(key), QJsonObject{{"model", name}, {"terms", values}});
+        };
+        model("distortion", profile.calibration.distortionModel, profile.calibration.distortion);
+        model("tca", profile.calibration.tcaModel, profile.calibration.tca);
+        model("vignetting", profile.calibration.vignettingModel, profile.calibration.vignetting);
+        recipe.insert("lensProfile", object);
+    }
     return QString::fromUtf8(QJsonDocument(recipe).toJson(QJsonDocument::Compact));
 }
 
@@ -315,15 +331,16 @@ bool decodeRecipe(const QString &stored, const QSize &size, Adjustments &edits, 
             return false;
         edits.look = {id.toString(), name.toString(), value};
     }
-    // A lens profile: the database entry's name and what it is evaluated at. The database may no
-    // longer hold it.
+    // A lens profile: the database entry's name, what it is evaluated at, and its numbers there. A
+    // profile written before its numbers were stored (only ever by this feature's unmerged branch)
+    // reads as none.
     const auto lensProfile = recipe.value("lensProfile");
     edits.lensProfile = {};
     if (!lensProfile.isUndefined()) {
         const auto object = lensProfile.toObject();
         static const QStringList strings{"maker", "model"};
         static const QStringList numbers{"cropFactor", "cameraCropFactor", "focalLength", "aperture"};
-        if (!lensProfile.isObject() || object.size() != strings.size() + numbers.size())
+        if (!lensProfile.isObject())
             return false;
         for (const auto &key : strings)
             if (!object.value(key).isString())
@@ -331,13 +348,45 @@ bool decodeRecipe(const QString &stored, const QSize &size, Adjustments &edits, 
         for (const auto &key : numbers)
             if (!object.value(key).isDouble())
                 return false;
+        const bool withoutNumbers = object.size() == strings.size() + numbers.size();
         Adjustments::LensProfileChoice choice{object.value("maker").toString(), object.value("model").toString(),
                                               object.value("cropFactor").toDouble(),
                                               object.value("cameraCropFactor").toDouble(),
-                                              object.value("focalLength").toDouble(), object.value("aperture").toDouble()};
-        if (!choice.valid())
-            return false;
-        edits.lensProfile = choice;
+                                              object.value("focalLength").toDouble(), object.value("aperture").toDouble(),
+                                              {}};
+        if (!withoutNumbers) {
+            auto &calibration = choice.calibration;
+            const auto type = object.value("lensType"), aspect = object.value("aspectRatio");
+            if (!type.isString() || !aspect.isDouble())
+                return false;
+            calibration.lensType = type.toString();
+            calibration.aspectRatio = aspect.toDouble();
+            int keys = strings.size() + numbers.size() + 2;
+            const auto model = [&](const char *key, QString &name, std::vector<double> &terms) {
+                const auto value = object.value(QLatin1String(key));
+                if (value.isUndefined())
+                    return true;
+                ++keys;
+                const auto entry = value.toObject();
+                const auto modelName = entry.value("model"), values = entry.value("terms");
+                if (!value.isObject() || entry.size() != 2 || !modelName.isString() || !values.isArray())
+                    return false;
+                name = modelName.toString();
+                for (const auto &term : values.toArray()) {
+                    if (!term.isDouble())
+                        return false;
+                    terms.push_back(term.toDouble());
+                }
+                // A model named is one with its terms: never empty.
+                return !name.isEmpty();
+            };
+            if (!model("distortion", calibration.distortionModel, calibration.distortion) ||
+                !model("tca", calibration.tcaModel, calibration.tca) ||
+                !model("vignetting", calibration.vignettingModel, calibration.vignetting) || keys != object.size() ||
+                !choice.valid())
+                return false;
+            edits.lensProfile = choice;
+        }
     }
 
     for (const auto &row : adjustmentTable) {
@@ -462,6 +511,8 @@ bool validMetadata(const CatalogPhoto &photo) {
             !inRange(source->fNumber, 0, MetadataLimits::maxFNumber, true) ||
             !inRange(source->exposureSeconds, 0, MetadataLimits::maxExposureSeconds, true) ||
             (source->iso && (*source->iso < 1 || *source->iso > MetadataLimits::maxIso)) ||
+            (source->focalLength35mm &&
+             (*source->focalLength35mm < 1 || *source->focalLength35mm > MetadataLimits::maxFocalLengthMm)) ||
             !inRange(source->gpsLatitude, -MetadataLimits::maxLatitude, MetadataLimits::maxLatitude) ||
             !inRange(source->gpsLongitude, -MetadataLimits::maxLongitude, MetadataLimits::maxLongitude) ||
             source->gpsLatitude.has_value() != source->gpsLongitude.has_value())
@@ -567,14 +618,14 @@ QString writeMetadata(QSqlDatabase &database, const QList<CatalogPhoto> &photos)
     }
     if (anySource)
         prepare(source, "INSERT INTO source_metadata(photo_id, read_ok, captured_at, utc_offset_min, make, model, lens, "
-                        "focal_mm, f_number, exposure_s, iso, gps_lat, gps_lon) "
-                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                        "focal_mm, f_number, exposure_s, iso, gps_lat, gps_lon, focal_35mm) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
                         "ON CONFLICT(photo_id) DO UPDATE SET read_ok = excluded.read_ok, "
                         "captured_at = excluded.captured_at, utc_offset_min = excluded.utc_offset_min, "
                         "make = excluded.make, model = excluded.model, lens = excluded.lens, "
                         "focal_mm = excluded.focal_mm, f_number = excluded.f_number, "
                         "exposure_s = excluded.exposure_s, iso = excluded.iso, gps_lat = excluded.gps_lat, "
-                        "gps_lon = excluded.gps_lon");
+                        "gps_lon = excluded.gps_lon, focal_35mm = excluded.focal_35mm");
     if (!error.isEmpty())
         return error;
 
@@ -626,6 +677,7 @@ QString writeMetadata(QSqlDatabase &database, const QList<CatalogPhoto> &photos)
             source.bindValue(10, nullable(record->iso));
             source.bindValue(11, nullable(record->gpsLatitude));
             source.bindValue(12, nullable(record->gpsLongitude));
+            source.bindValue(13, nullable(record->focalLength35mm));
             if (!source.exec())
                 return source.lastError().text();
         }
@@ -691,7 +743,7 @@ QString readMetadata(QSqlDatabase &database, QList<CatalogPhoto> &photos) {
         return query.lastError().text();
 
     if (!query.exec("SELECT photo_id, read_ok, captured_at, utc_offset_min, make, model, lens, focal_mm, f_number, "
-                    "exposure_s, iso, gps_lat, gps_lon FROM source_metadata"))
+                    "exposure_s, iso, gps_lat, gps_lon, focal_35mm FROM source_metadata"))
         return query.lastError().text();
     while (query.next()) {
         const auto row = rows.constFind(query.value(0).toString());
@@ -707,7 +759,7 @@ QString readMetadata(QSqlDatabase &database, QList<CatalogPhoto> &photos) {
         if (!readInteger(query.value(3), record.utcOffsetMinutes) || !readReal(query.value(7), record.focalLengthMm) ||
             !readReal(query.value(8), record.fNumber) || !readReal(query.value(9), record.exposureSeconds) ||
             !readInteger(query.value(10), record.iso) || !readReal(query.value(11), record.gpsLatitude) ||
-            !readReal(query.value(12), record.gpsLongitude))
+            !readReal(query.value(12), record.gpsLongitude) || !readInteger(query.value(13), record.focalLength35mm))
             return invalidMetadataError();
         photos[*row].source = std::move(record);
     }
@@ -986,6 +1038,14 @@ QString migrate(QSqlDatabase &database) {
                 return QStringLiteral("The catalog contains an invalid reference to a photo.");
             }
         }
+    }
+    if (ok && version < 10) {
+        // The 35 mm equivalent focal length (issue #18), for a lens profile on a camera Lensfun
+        // doesn't know. Rows cached before keep their other values and leave it unknown (NULL):
+        // a cached row isn't read again from its original, and dropping the rows to force that
+        // would lose the capture details of offline originals.
+        ok = query.exec("ALTER TABLE source_metadata ADD COLUMN focal_35mm INTEGER")
+          && query.exec("PRAGMA user_version = 10");
     }
     if (ok && database.commit())
         return {};

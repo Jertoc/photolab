@@ -135,10 +135,12 @@ class Backend : public QObject {
     Q_PROPERTY(int lookAmount READ lookAmount NOTIFY changed)
     Q_PROPERTY(bool lookMissing READ lookMissing NOTIFY changed)
     // The selected photo's lens profile (issue #18, slice 3), for the Lens section: state is "none"
-    // (no profile for its lens), "match" (one can be applied), "noFocal" (one matches, but the photo
-    // doesn't record its focal length), "nothing" (one matches but corrects nothing at the photo's
-    // setting), "applied", or "missing" (applied, but not in the database,
-    // so the photo renders without it); name is the profile's; exact whether the match was exact;
+    // (no profile for its lens, no lens recorded, or no database), "match" (one can be applied),
+    // "noFocal" (one matches, but the photo doesn't record its focal length), "unusable" (one
+    // matches, but the photo's numbers are out of range), "nothing" (one matches but corrects
+    // nothing at the photo's setting), "applied" (rendered from its stored numbers, with a note when
+    // the database no longer lists it), or "inert" (applied, but correcting nothing, so the photo
+    // renders without it); name is the profile's; exact whether the match was exact;
     // text is the status line. Empty without a photo, or before its lens has been read. It depends on
     // the source metadata too, so QML reads sourceMetadata with it.
     Q_PROPERTY(QVariantMap lensProfile READ lensProfile NOTIFY changed)

@@ -442,6 +442,7 @@ QList<MetadataValue> completeMetadata() {
         {"Exif.Photo.DateTimeOriginal", "2024:06:15 14:30:45"},
         {"Exif.Photo.OffsetTimeOriginal", "-03:00"},
         {"Exif.Photo.FocalLength", "35/1"},
+        {"Exif.Photo.FocalLengthIn35mmFilm", "56"},
         {"Exif.Photo.FNumber", "14/10"},
         {"Exif.Photo.ExposureTime", "1/250"},
         {"Exif.Photo.ISOSpeedRatings", "400"},

@@ -672,7 +672,8 @@ int runCommand(QStringList args) {
     QString lensProfileNote;
     if (autoLensProfile) {
         const SourceMetadata exif = readSourceMetadata(input);
-        const auto found = lensprofile::match(exif.make, exif.model, exif.lens, exif.focalLengthMm, exif.fNumber);
+        const auto found = lensprofile::match(exif.make, exif.model, exif.lens, exif.focalLengthMm, exif.fNumber,
+                                              exif.focalLength35mm ? std::optional<double>(*exif.focalLength35mm) : std::nullopt);
         if (!found.choice.isEmpty()) {
             edits.lensProfile = found.choice;
             const auto &p = found.choice;
@@ -686,6 +687,10 @@ int runCommand(QStringList args) {
                                        p.aperture > 0 ? ", f/" + QString::number(p.aperture, 'g', 3) : QString());
         } else if (!lensprofile::databaseLoaded()) {
             lensProfileNote = "No lens profile was applied: Lensfun's database wasn't found.";
+        } else if (found.unusableSetting) {
+            lensProfileNote = QString("No lens profile was applied: %1 matches, but the photo's focal length or "
+                                      "f-number is out of range.")
+                                  .arg(found.name);
         } else if (found.correctsNothing) {
             lensProfileNote = QString("No lens profile was applied: %1 has nothing to correct at the photo's focal "
                                       "length and aperture.")

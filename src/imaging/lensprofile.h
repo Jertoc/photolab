@@ -27,24 +27,29 @@ struct Match {
     MatchQuality quality = MatchQuality::None;
     // The matched profile's name, as the database names it, whenever there is a match.
     QString name;
-    // The profile evaluated at the photo's focal length and aperture, ready to store; empty when
-    // there is no match, the photo doesn't record its focal length, or it corrects nothing then.
+    // The profile evaluated at the photo's focal length and aperture, with its numbers there, ready
+    // to store; empty when there is no match, the photo doesn't record its focal length, its numbers
+    // are out of range, or it corrects nothing then.
     Adjustments::LensProfileChoice choice;
     // The match corrects nothing at the photo's setting: say, a profile with only vignetting, and no
     // f-number recorded.
     bool correctsNothing = false;
+    // The photo's focal length, f-number, or crop factor is out of any lens's range: bad EXIF.
+    bool unusableSetting = false;
 };
 
-// The profile for a photo from its EXIF camera make and model, lens model, focal length in mm, and
-// f-number. Without a lens model there is no match. Safe on any thread.
+// The profile for a photo from its EXIF camera make and model, lens model, focal length in mm,
+// f-number, and 35 mm equivalent focal length. Without a lens model there is no match. When the
+// camera isn't in the database, the 35 mm equivalent gives its crop factor, which picks among the
+// lens's calibrations; without it, the best scoring calibration is taken to fill the sensor.
 Match match(const QString &make, const QString &model, const QString &lens, std::optional<double> focalLength,
-            std::optional<double> aperture);
+            std::optional<double> aperture, std::optional<double> focalLength35mm = std::nullopt);
 
-// Whether the database holds the stored profile: the entry with its maker, model, and calibration
-// crop factor. An empty choice isn't.
+// Whether the database still holds the stored profile's entry: its maker, model, and calibration
+// crop factor. Only informational: a stored profile renders from its own numbers.
 bool available(const Adjustments::LensProfileChoice &choice);
 
-// Whether the profile is in the database and corrects something at its setting.
+// Whether the stored profile corrects something at its setting.
 bool correctsSomething(const Adjustments::LensProfileChoice &choice);
 
 // Whether a database was found at all.
@@ -56,7 +61,8 @@ bool databaseLoaded();
 // from several threads at once (Lensfun documents its modifier's Apply* methods so).
 class Correction {
 public:
-    // Null when the choice is empty, isn't in the database, or corrects nothing at that setting.
+    // Built from the choice's stored numbers alone, without the database. Null when the choice is
+    // empty or invalid, or corrects nothing at that setting.
     static std::unique_ptr<Correction> make(const Adjustments::LensProfileChoice &choice, QSize size);
     ~Correction();
     Correction(const Correction &) = delete;

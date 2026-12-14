@@ -22,8 +22,7 @@ AppDialog {
                 qsTr("The folder couldn't be written."), qsTr("The metadata couldn't be added."),
                 qsTr("Too large for AVIF."), qsTr("Its camera profile is missing. Add the profile again."),
                 qsTr("It couldn't be developed through its camera profile."),
-                qsTr("Its look is missing. Add the look again."),
-                qsTr("Exported without its lens profile, which the lens database no longer has.")][reason] || ""
+                qsTr("Its look is missing. Add the look again.")][reason] || ""
     }
 
     footer: DialogButtonBox {
@@ -69,9 +68,8 @@ AppDialog {
             required property int reason
             required property string output
             readonly property string stateLabel: queue.stateText(jobState)
-            // The written file's name, with a warning when it has one, else why it wasn't written.
-            readonly property string detail: jobState === 2 ? [output, queue.reasonText(reason)].filter(part => part.length > 0).join(" ")
-                                                            : queue.reasonText(reason)
+            // The written file's name, else why it wasn't written.
+            readonly property string detail: jobState === 2 ? output : queue.reasonText(reason)
             width: ListView.view.width
             spacing: 0
             Accessible.role: Accessible.ListItem

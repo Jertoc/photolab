@@ -4821,26 +4821,100 @@ private slots:
         }
     }
 
-    void missingLensProfileRendersWithoutIt() {
-        // A stored profile the database no longer holds is left out: the manual controls alone.
-        Adjustments manual;
-        manual.values[Adjustments::LensDistortion] = 40;
-        manual.values[Adjustments::LensVignetting] = 30;
-        Adjustments missing = manual;
-        missing.lensProfile = canonZoomAt(24);
-        missing.lensProfile.model = "Photo Lab Test Lens That Doesn't Exist";
-        QVERIFY(missing.lensProfile.valid());
-        QVERIFY(!lensprofile::available(missing.lensProfile));
-        QVERIFY(!lens::Geometry(missing, QSize(60, 40)).hasProfile());
-        QImage source(120, 80, QImage::Format_ARGB32);
-        for (int y = 0; y < 80; ++y)
-            for (int x = 0; x < 120; ++x)
-                source.setPixel(x, y, qRgb(2 * x, 3 * y, 90));
-        QCOMPARE(developPhoto(source, missing), developPhoto(source, manual));
-        // And nothing at all for a profile alone.
-        Adjustments only;
-        only.lensProfile = missing.lensProfile;
-        QCOMPARE(developPhoto(source, only), developPhoto(source, Adjustments()));
+    void storedLensProfileRendersWithoutTheDatabase() {
+        // The edit holds the profile's numbers (maintainer decision, December 14, 2026): an entry the
+        // database no longer lists renders exactly as before, and the numbers, not the name, decide.
+        Adjustments listed;
+        listed.lensProfile = canonZoomAt(24);
+        listed.values[Adjustments::LensDistortion] = 20;
+        listed.values[Adjustments::FringeRedCyan] = 30;
+        QVERIFY(lensprofile::available(listed.lensProfile));
+        Adjustments unlisted = listed;
+        unlisted.lensProfile.maker = "Nobody";
+        unlisted.lensProfile.model = "Photo Lab Test Lens That Doesn't Exist";
+        QVERIFY(unlisted.lensProfile.valid());
+        QVERIFY(!lensprofile::available(unlisted.lensProfile));
+        QVERIFY(lensprofile::correctsSomething(unlisted.lensProfile));
+        QVERIFY(lens::Geometry(unlisted, QSize(60, 40)).hasProfile());
+        QImage source(240, 160, QImage::Format_ARGB32);
+        for (int y = 0; y < source.height(); ++y)
+            for (int x = 0; x < source.width(); ++x)
+                source.setPixel(x, y, qRgb((7 * x) % 256, (5 * y) % 256, (x * y) % 256));
+        const QImage rendered = developPhoto(source, listed);
+        QCOMPARE(developPhoto(source, unlisted), rendered);
+        QVERIFY(rendered != developPhoto(source, Adjustments()));
+        // Other numbers render otherwise.
+        Adjustments other = unlisted;
+        other.lensProfile.calibration.distortion[0] += 0.01;
+        QVERIFY(other.lensProfile.valid());
+        QVERIFY(developPhoto(source, other) != rendered);
+        // A profile without numbers is no profile.
+        Adjustments bare = listed;
+        bare.lensProfile.calibration = {};
+        QVERIFY(!bare.lensProfile.valid());
+        QVERIFY(!lens::Geometry(bare, QSize(60, 40)).hasProfile());
+    }
+
+    void lensProfileStoresTheDatabasesNumbers() {
+        // What match stores is what Lensfun interpolates for the entry at the photo's setting.
+        const auto choice = canonZoomAt(50);
+        const auto &stored = choice.calibration;
+        QCOMPARE(stored.lensType, QString("rectilinear"));
+        QCOMPARE(stored.aspectRatio, 1.5);
+        lfDatabase db;
+        QCOMPARE(int(db.Load()), int(LF_NO_ERROR));
+        const lfLens *lens = nullptr;
+        for (const lfLens *const *l = db.GetLenses(); l && *l && !lens; ++l)
+            if (QByteArray((*l)->Model) == choice.model.toUtf8() && std::abs((*l)->CropFactor - choice.cropFactor) < 0.001)
+                lens = *l;
+        QVERIFY(lens);
+        lfLensCalibDistortion distortion{};
+        QVERIFY(lens->InterpolateDistortion(50, distortion));
+        QCOMPARE(stored.distortionModel, QString(distortion.Model == LF_DIST_MODEL_PTLENS ? "ptlens" : distortion.Model == LF_DIST_MODEL_POLY3 ? "poly3" : "poly5"));
+        for (std::size_t i = 0; i < stored.distortion.size(); ++i)
+            QCOMPARE(stored.distortion[i], double(distortion.Terms[i]));
+        lfLensCalibVignetting vignetting{};
+        QVERIFY(lens->InterpolateVignetting(50, 4, 1000, vignetting));
+        QCOMPARE(stored.vignettingModel, QString("pa"));
+        QCOMPARE(stored.vignetting.size(), std::size_t(3));
+        for (std::size_t i = 0; i < 3; ++i)
+            QCOMPARE(stored.vignetting[i], double(vignetting.Terms[i]));
+        QVERIFY(!stored.tcaModel.isEmpty());
+        // Without an f-number, no vignetting is stored.
+        const auto dark = lensprofile::match("Canon", "Canon EOS 5D Mark II", "EF24-105mm f/4L IS USM", 50.0, std::nullopt).choice;
+        QVERIFY(dark.calibration.vignettingModel.isEmpty() && dark.calibration.vignetting.empty());
+    }
+
+    void lensProfileTakesTheCropFromThe35mmFocalLength() {
+        // A camera Lensfun doesn't know: the 35 mm equivalent focal length gives its crop factor,
+        // which picks the calibration (the largest crop factor no larger than the camera's) and
+        // makes the match exact again. The EF 24-105mm is calibrated full frame and at 1.611.
+        const QString camera = "Unknown Camera 1", lens = "EF24-105mm f/4L IS USM";
+        const auto apsc = lensprofile::match("Nobody", camera, lens, 24.0, 4.0, 38.0);
+        QCOMPARE(int(apsc.quality), int(lensprofile::MatchQuality::Exact));
+        QVERIFY2(std::abs(apsc.choice.cropFactor - 1.611) < 0.002, qPrintable(QString::number(apsc.choice.cropFactor)));
+        QCOMPARE(apsc.choice.cameraCropFactor, 1.583);
+        const auto fullFrame = lensprofile::match("Nobody", camera, lens, 24.0, 4.0, 24.0);
+        QCOMPARE(int(fullFrame.quality), int(lensprofile::MatchQuality::Exact));
+        QCOMPARE(fullFrame.choice.cropFactor, 1.0);
+        QCOMPARE(fullFrame.choice.cameraCropFactor, 1.0);
+        // A smaller sensor still takes the largest calibration no larger than it.
+        const auto small = lensprofile::match("Nobody", camera, lens, 24.0, 4.0, 65.0);
+        QVERIFY(std::abs(small.choice.cropFactor - 1.611) < 0.002);
+        QVERIFY(std::abs(small.choice.cameraCropFactor - 65.0 / 24.0) < 0.001);
+        // EXIF rounds the 35 mm focal length to a whole mm: 1.6 still takes the 1.611 calibration.
+        QVERIFY(std::abs(lensprofile::match("Nobody", camera, lens, 50.0, 4.0, 80.0).choice.cropFactor - 1.611) < 0.002);
+        // Without it, as before: a guess, loose.
+        const auto guess = lensprofile::match("Nobody", camera, lens, 24.0, 4.0);
+        QCOMPARE(int(guess.quality), int(lensprofile::MatchQuality::Loose));
+        QCOMPARE(guess.choice.cameraCropFactor, guess.choice.cropFactor);
+        // A known camera's own crop factor wins over the 35 mm focal length.
+        const auto known = lensprofile::match("Canon", "Canon EOS 5D Mark II", lens, 24.0, 4.0, 38.0);
+        QCOMPARE(known.choice.cameraCropFactor, 1.0);
+        QCOMPARE(known.choice.cropFactor, 1.0);
+        // Bad EXIF: a matching lens, but numbers out of range.
+        const auto bad = lensprofile::match("Canon", "Canon EOS 5D Mark II", lens, 24.0, 2000.0);
+        QVERIFY(bad.unusableSetting && bad.choice.isEmpty() && !bad.correctsNothing);
     }
 
     void lensProfileIsALensCorrection() {

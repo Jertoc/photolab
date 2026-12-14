@@ -197,10 +197,10 @@ class PreUpgradeSnapshotTests(unittest.TestCase):
         executable = os.environ.get("PHOTOLAB_EXECUTABLE")
         if not executable:
             self.skipTest("PHOTOLAB_EXECUTABLE is not set")
-        self.assertEqual(deploy.catalog_version(executable), 9)
-        make_catalog(self.catalog, 8)
+        self.assertEqual(deploy.catalog_version(executable), 10)
+        make_catalog(self.catalog, 9)
         snapshot = deploy.backup_catalog(self.catalog, deploy.catalog_version(executable))
-        self.assertTrue(snapshot.name.startswith("pre-v9-"))
+        self.assertTrue(snapshot.name.startswith("pre-v10-"))
 
 
 if __name__ == "__main__":
