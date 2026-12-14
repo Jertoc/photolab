@@ -1,4 +1,5 @@
 // The real window offscreen, its shortcuts, the Info tab, and the theme.
+#include <QtQuickTest/quicktest.h>
 #include <QColorSpace>
 #include <QDir>
 #include <QDirIterator>
@@ -4604,7 +4605,10 @@ private slots:
             QQuickItem *button = nullptr;
             const auto center = [&] { return button->mapToScene(QPointF(button->width() / 2, button->height() / 2)).toPoint(); };
             [&] {
-                QTRY_VERIFY((button = item(window->contentItem(), name)) && button->isVisible() && button->isEnabled() &&
+                // Laid out first (no polish pending), so the button's position is where it is drawn: the
+                // parts list moves the panel's rows as it appears and changes.
+                QTRY_VERIFY(!QQuickTest::qIsPolishScheduled(window) && (button = item(window->contentItem(), name)) &&
+                            button->isVisible() && button->isEnabled() &&
                             QRect(QPoint(0, 0), window->size()).contains(center()));
             }();
             if (button)
