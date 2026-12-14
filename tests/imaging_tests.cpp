@@ -6349,6 +6349,71 @@ private slots:
         QCOMPARE(masks::cachedBrushMapCount(), maps);
     }
 
+    void brushLongStrokeReusesEarlierStrokes() {
+        // Review of #213: while a stroke grows over many updates, every update starts from the map of
+        // the strokes before it, which stays cached however long the stroke, even as other photos'
+        // maps fill the cache; painting from nothing happens once.
+        const QImage photo = maskFixture(QSize(1280, 853));
+        Adjustments edits;
+        std::vector<Adjustments::Mask::Stroke> earlier;
+        for (int i = 0; i < 5; ++i)
+            earlier.push_back(brushStroke({{0.1, 0.1 + 0.15 * i}, {0.9, 0.15 + 0.15 * i}}, 0.1, 50, 70));
+        edits.masks = {brushMask(earlier, 40)};
+        const masks::CacheLayers caching;
+        const auto restore = qScopeGuard([] { masks::clearCache(); });
+        masks::clearCache();
+        developBasePhoto(photo, edits);
+        QCOMPARE(masks::fullBrushPaints(), 1);
+        const QImage other = maskFixture(QSize(2000, 1500));
+        std::vector<QPointF> path{{0.5, 0.5}};
+        for (int update = 0; update < 40; ++update) {
+            path.push_back({0.5 + 0.01 * std::sin(update), 0.5 + 0.01 * update});
+            edits.masks[0].strokes = earlier;
+            edits.masks[0].strokes.push_back(brushStroke(path, 0.1, 50, 70));
+            developBasePhoto(photo, edits);
+            // Only the strokes before, and before the last of them (kept when they were first
+            // painted), and the growing stroke as it is now: none of it as it was.
+            if (update == 3)
+                QCOMPARE(masks::cachedBrushMapCount(), 3);
+            // Now and then another photo's brush, 12 MB of map each, as when moving between photos.
+            if (update % 5 == 4) {
+                Adjustments brushed;
+                brushed.masks = {brushMask({brushStroke({{0.3, 0.3 + 0.05 * (update / 5)}}, 0.2)}, 20)};
+                developBasePhoto(other, brushed);
+            }
+        }
+        QCOMPARE(masks::fullBrushPaints(), 1 + 8);
+        // Only a stroke's own earlier map gives way: two masks of a stroke each keep theirs.
+        masks::clearCache();
+        Adjustments two;
+        two.masks = {brushMask({brushStroke({{0.2, 0.2}}, 0.1)}, 20), brushMask({brushStroke({{0.7, 0.7}}, 0.1)}, -20)};
+        two.masks[1].id = "2";
+        developBasePhoto(photo, two);
+        developBasePhoto(photo, two);
+        QCOMPARE(masks::fullBrushPaints(), 2);
+    }
+
+    void brushMapsCachedBySize() {
+        // The same strokes at another size are painted for it, not taken from the first size's map.
+        Adjustments edits;
+        edits.masks = {brushMask({brushStroke({{0.2, 0.2}, {0.7, 0.6}}, 0.08, 40, 80)}, 50)};
+        const auto restore = qScopeGuard([] { masks::clearCache(); });
+        masks::clearCache();
+        for (const QSize size : {QSize(400, 300), QSize(200, 150), QSize(400, 300)}) {
+            const QImage photo = maskFixture(size);
+            QImage cached;
+            {
+                const masks::CacheLayers caching;
+                cached = developBasePhoto(photo, edits);
+            }
+            // Painted alone, outside the preview's cache.
+            const QImage fresh = developBasePhoto(photo, edits);
+            QCOMPARE(cached.size(), size);
+            QCOMPARE(maxDifference(cached, fresh, [](int, int) { return true; }), 0);
+        }
+        QCOMPARE(masks::cachedBrushMapCount(), 2);
+    }
+
     void brushOverTheWorkLimitPaintsNothing() {
         // Review of #213: a hand-made recipe of 20,000 points jumping corner to corner under the
         // smallest brush is no mask (the catalog refuses it), and if one reaches the renderer anyway
