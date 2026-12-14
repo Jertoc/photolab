@@ -6182,7 +6182,7 @@ private slots:
         QVERIFY(qint64(size.width()) * size.height() > masks::maxCachedPixels);
         const QImage photo = maskFixture(size);
         for (const bool deep : {false, true})
-            for (int variant = 0; variant < 15; ++variant) {
+            for (int variant = 0; variant < 16; ++variant) {
                 Adjustments plain;
                 plain.values[Adjustments::Contrast] = 10;
                 Adjustments::Mask m;
@@ -6228,7 +6228,10 @@ private slots:
                     m = combined(radialMask({0.3, 0.4}, 0.15, 60, 70),
                                  {part(Adjustments::Mask::Intersect, radialMask({0.35, 0.4}, 0.15, 0, 70))}),
                     m.invert = true;
-                if (variant >= 9 && variant != 13 && variant != 14)
+                // One part inverted alone: the mask's reach is its part's inverted.
+                if (variant == 15)
+                    m = radialMask({0.3, 0.4}, 0.2, 60, 70), m.partInvert = true;
+                if (variant >= 9 && variant != 13 && variant != 14 && variant != 15)
                     QVERIFY2(masks::reach(m, size).width() < size.width() * 3 / 4, qPrintable(QString::number(variant)));
                 m.local[Adjustments::Mask::LocalSaturation] = 30;
                 Adjustments masked = plain;
@@ -6523,6 +6526,19 @@ private slots:
             }
         // The fixture has pixels where both fade.
         QVERIFY(partial > 5);
+        // Rendering weighs each pixel as weightAt does: the overlay is the weight at half opacity.
+        auto inverted = combined(a, {part(M::Subtract, b), part(M::Intersect, c, true), part(M::Add, b, true)});
+        inverted.invert = true;
+        for (const auto &mask : {combined(a, {part(M::Add, c), part(M::Subtract, b)}),
+                                 combined(a, {part(M::Subtract, b), part(M::Add, c)}), inverted}) {
+            const QImage overlay = masks::overlay(mask, size);
+            int worst = 0;
+            for (int y = 0; y < size.height(); y += 7)
+                for (int x = 0; x < size.width(); x += 7)
+                    worst = std::max(worst, std::abs(qAlpha(overlay.pixel(x, y)) -
+                                                     int(std::lround(w(mask, x + 0.5, y + 0.5) * 127.5))));
+            QVERIFY2(worst <= 1, qPrintable(QString::number(worst)));
+        }
         // The subtracted order matters: a minus b is not b minus a.
         QVERIFY(std::abs(w(combined(a, {part(M::Subtract, b)}), 160, 150) - w(combined(b, {part(M::Subtract, a)}), 160, 150)) > 0.1);
         // Range and brush parts combine too, weighing the photo given.
@@ -6600,6 +6616,22 @@ private slots:
         edits.masks[1].id = "2";
         QVERIFY(edits.masks[0].valid() && edits.masks[1].valid());
         QVERIFY(!edits.brushWithinLimits());
+        // Two brush parts each within the work limits but not together paint nothing, as one
+        // mask beyond them does (a hand-made recipe past the reader's checks).
+        std::vector<QPointF> jumps;
+        for (int i = 0; i < 1000; ++i)
+            jumps.push_back({i % 2 ? 0.1 : 0.16, 20.5 / 40});
+        const auto busy = brushMask({brushStroke(jumps, 0.001, 0)}, 10);
+        QVERIFY(busy.brushWork().first > M::MaxBrushPieces / 2 && busy.brushWork().first < M::MaxBrushPieces);
+        const QSize small(60, 40);
+        QVERIFY(qAlpha(masks::overlay(busy, small).pixel(7, 20)) > 0);
+        const auto overWork = combined(busy, {part(M::Add, busy)});
+        QVERIFY(!overWork.valid());
+        QCOMPARE(masks::weightAt(overWork, small, {7.5, 20.5}), 0.0);
+        const QImage none = masks::overlay(overWork, small);
+        for (int y = 0; y < small.height(); ++y)
+            for (int x = 0; x < small.width(); ++x)
+                QCOMPARE(qAlpha(none.pixel(x, y)), 0);
         // Comparing: a part's mode, invert, or settings count.
         const auto one = combined(radialMask({0.5, 0.5}, 0.2, 20), {part(M::Add, half)});
         auto other = one;
