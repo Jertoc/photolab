@@ -451,6 +451,13 @@ public:
     Q_INVOKABLE bool moveMaskHandle(int index, int handle, double x, double y) {
         return m_edit.moveMaskHandle(index, handle, x, y);
     }
+    Q_INVOKABLE int beginBrushStroke(int index, double x, double y, double size, int feather, int flow, bool erase) {
+        return m_edit.beginBrushStroke(index, x, y, size, feather, flow, erase);
+    }
+    Q_INVOKABLE int extendBrushStroke(double x, double y) { return m_edit.extendBrushStroke(x, y); }
+    Q_INVOKABLE QVariantList brushOutline(double x, double y, double size) const {
+        return m_edit.brushOutline(x, y, size);
+    }
     // Copy and paste settings (issue #15): copy the open photo's edits; paste the fields of these
     // group keys onto the photos with these photo keys, or the open photo, returning how many changed (-1 when it
     // can't paste, as during a catalog transfer); undo the
