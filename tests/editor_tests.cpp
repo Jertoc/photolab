@@ -1965,7 +1965,7 @@ private slots:
             database.setDatabaseName(catalog);
             QVERIFY(database.open());
             QSqlQuery query(database);
-            QVERIFY(query.exec("UPDATE photos SET recipe = '{\"rotation\":0,\"masks\":{\"version\":2,\"list\":[]}}' "
+            QVERIFY(query.exec("UPDATE photos SET recipe = '{\"rotation\":0,\"masks\":{\"version\":3,\"list\":[]}}' "
                                "WHERE copy_of IS NULL"));
             query.finish();
             database.close();
@@ -2021,13 +2021,13 @@ private slots:
             QSqlDatabase::removeDatabase("newer-masks");
             return rows;
         };
-        const QString newer = R"({"version":2,"list":[{"id":"x","future":true}]})";
+        const QString newer = R"({"version":3,"list":[{"id":"x","future":true}]})";
         QVERIFY(sql(QString("UPDATE photos SET recipe = '{\"rotation\":0,\"masks\":%1}' WHERE path = '%2'")
                         .arg(newer, input)).isEmpty());
         // Every recipe of the photo, and that it still holds the newer masks.
         const auto kept = [](const QStringList &recipes) {
             return !recipes.isEmpty() && std::all_of(recipes.cbegin(), recipes.cend(), [](const QString &recipe) {
-                return recipe.contains(R"("masks":{"list":[{"future":true,"id":"x"}],"version":2})");
+                return recipe.contains(R"("masks":{"list":[{"future":true,"id":"x"}],"version":3})");
             });
         };
         const QString id = QString("(SELECT id FROM photos WHERE path = '%1')").arg(input);
@@ -2142,7 +2142,7 @@ private slots:
             database.setDatabaseName(catalog);
             QVERIFY(database.open());
             QSqlQuery query(database);
-            QVERIFY(query.exec(R"(UPDATE photos SET recipe = '{"masks":{"version":2,"list":[{"id":"x"}]}}')"));
+            QVERIFY(query.exec(R"(UPDATE photos SET recipe = '{"masks":{"version":3,"list":[{"id":"x"}]}}')"));
             query.finish();
             database.close();
         }
@@ -2191,7 +2191,7 @@ private slots:
 
         // The writer refuses too, whoever calls it.
         Adjustments edits;
-        edits.unknownMasks = R"({"list":[],"version":2})";
+        edits.unknownMasks = R"({"list":[],"version":3})";
         QCOMPARE(int(writeRawDngExport(raw, dir.filePath("direct.dng"), edits, QSize(64, 48), false, std::nullopt,
                                        nullptr, nullptr)),
                  int(ExportResult::MasksUnknown));

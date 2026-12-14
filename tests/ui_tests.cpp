@@ -4575,7 +4575,7 @@ private slots:
             database.setDatabaseName(catalog);
             QVERIFY(database.open());
             QSqlQuery query(database);
-            QVERIFY(query.exec(R"(UPDATE photos SET recipe = '{"masks":{"version":2,"list":[]}}')"));
+            QVERIFY(query.exec(R"(UPDATE photos SET recipe = '{"masks":{"version":3,"list":[]}}')"));
             query.finish();
             database.close();
         }
