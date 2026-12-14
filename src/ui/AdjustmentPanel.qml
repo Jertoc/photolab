@@ -336,7 +336,7 @@ Rectangle {
                 model: effectTabs.currentIndex === 0
                     ? backend.controlLabels.slice(0, backend.firstColorControl)
                     : effectTabs.currentIndex === 2
-                    ? backend.controlLabels.slice(backend.firstEffectControl)
+                    ? backend.controlLabels.slice(backend.firstEffectControl, backend.firstDetailControl)
                     : []
                 delegate: AdjustmentSlider {
                     required property int index

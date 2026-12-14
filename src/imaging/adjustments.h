@@ -20,8 +20,13 @@ struct Adjustments {
         // Color grading (issue #14): each zone's hue, saturation, and luminance, then how the zones blend.
         ShadowHue, ShadowSaturation, ShadowLuminance, MidtoneHue, MidtoneSaturation, MidtoneLuminance,
         HighlightHue, HighlightSaturation, HighlightLuminance, GradingBlending, GradingBalance,
-        Texture, Clarity, Dehaze, Vignette, Grain, Glow, Count
+        Texture, Clarity, Dehaze, Vignette, Grain, Glow,
+        // Detail (issue #19), in full-resolution pixels, before the effects: see detail.cpp.
+        SharpenAmount, SharpenRadius, SharpenMasking, NoiseReduction, ColorNoiseReduction, Count
     };
+    // Sharpening's radius in full-resolution pixels. It is stored in tenths of a pixel from 1.0 px, so
+    // 0, the neutral value every control has, is the usual 1.0 px.
+    static constexpr double sharpenRadiusPixels(int stored) { return 1.0 + stored / 10.0; }
     // The color mixer's ranges and properties, in enum order: control = first + property * ranges + range.
     static constexpr int MixerRanges = 8;
     enum MixerProperty { MixerHue, MixerSaturation, MixerLuminance, MixerGray, MixerProperties };
@@ -167,9 +172,9 @@ struct Adjustments {
     }
 };
 
-// Develop and Color controls rebuild the base image; effects run on the developed, cropped image.
-// Color holds the color mixer (issue #14), on its own tab.
-enum class AdjustmentGroup { Develop, Color, Effects };
+// Develop and Color controls rebuild the base image; effects and detail run on the developed, cropped
+// image. Color holds the color mixer (issue #14), on its own tab; Detail (issue #19) is on its own too.
+enum class AdjustmentGroup { Develop, Color, Effects, Detail };
 
 struct AdjustmentDescriptor {
     Adjustments::Control control;
@@ -181,6 +186,7 @@ struct AdjustmentDescriptor {
     int cliScale;         // Slider units per command line unit (100 turns EV into hundredths).
     const char *cliUnit;  // Placeholder shown in `photolab --help`.
     AdjustmentGroup group;
+    double cliOffset = 0;  // The command line value at slider 0: slider = (value - cliOffset) * cliScale.
 };
 
 // The one place that lists the adjustments. Add a row here, in enum order,
@@ -292,6 +298,17 @@ inline constexpr std::array<AdjustmentDescriptor, Adjustments::Count> adjustment
     {Adjustments::Vignette, "vignette", "--vignette", QT_TR_NOOP("Vignette"), -100, 100, 1, "N", AdjustmentGroup::Effects},
     {Adjustments::Grain, "grain", "--grain", QT_TR_NOOP("Grain"), 0, 100, 1, "N", AdjustmentGroup::Effects},
     {Adjustments::Glow, "glow", "--glow", QT_TR_NOOP("Glow"), 0, 100, 1, "N", AdjustmentGroup::Effects},
+    {Adjustments::SharpenAmount, "sharpenAmount", "--sharpen-amount", QT_TR_NOOP("Sharpening"), 0, 150, 1, "N",
+     AdjustmentGroup::Detail},
+    // 0.5 to 3.0 px, stored as tenths from 1.0 px (see sharpenRadiusPixels).
+    {Adjustments::SharpenRadius, "sharpenRadius", "--sharpen-radius", QT_TR_NOOP("Radius"), -5, 20, 10, "PIXELS",
+     AdjustmentGroup::Detail, 1.0},
+    {Adjustments::SharpenMasking, "sharpenMasking", "--sharpen-masking", QT_TR_NOOP("Masking"), 0, 100, 1, "N",
+     AdjustmentGroup::Detail},
+    {Adjustments::NoiseReduction, "noiseReduction", "--noise-reduction", QT_TR_NOOP("Noise reduction"), 0, 100, 1, "N",
+     AdjustmentGroup::Detail},
+    {Adjustments::ColorNoiseReduction, "colorNoiseReduction", "--color-noise-reduction",
+     QT_TR_NOOP("Color noise reduction"), 0, 100, 1, "N", AdjustmentGroup::Detail},
 }};
 
 // The first control of a group: each of the editor's tabs is one run of the table.
@@ -303,6 +320,7 @@ constexpr int firstControl(AdjustmentGroup group) {
 }
 constexpr int firstColorControl() { return firstControl(AdjustmentGroup::Color); }
 constexpr int firstEffectControl() { return firstControl(AdjustmentGroup::Effects); }
+constexpr int firstDetailControl() { return firstControl(AdjustmentGroup::Detail); }
 
 namespace adjustment_detail {
 constexpr bool tableMatchesEnum() {
@@ -311,7 +329,7 @@ constexpr bool tableMatchesEnum() {
         if (row.control != Adjustments::Control(i) || row.minimum > 0 || row.maximum <= 0 ||
             row.minimum >= row.maximum || row.cliScale <= 0)
             return false;
-        // Develop controls come first, then Color, then the effects, so each tab is one run.
+        // Develop controls come first, then Color, the effects, and Detail, so each tab is one run.
         if (i > 0 && row.group < adjustmentTable[i - 1].group)
             return false;
     }

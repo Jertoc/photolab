@@ -177,6 +177,44 @@ private slots:
         QCOMPARE(check.exitCode(), 1);
     }
 
+    // Issue #19: the detail options, with the radius in pixels, develop exactly as the editor does.
+    void cliExportSharpensAndReducesNoise() {
+        const QString executable = QDir(QCoreApplication::applicationDirPath()).filePath("photolab");
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QImage scene(160, 100, QImage::Format_RGB32);
+        for (int y = 0; y < scene.height(); ++y)
+            for (int x = 0; x < scene.width(); ++x) {
+                const int level = (x < 80 ? 70 : 180) + (x * 7 + y * 13) % 9 - 4;
+                scene.setPixel(x, y, qRgb(level + (x % 3) * 5, level, level - (y % 3) * 5));
+            }
+        const QString input = dir.filePath("scene.png"), out = dir.filePath("out.png");
+        QVERIFY(scene.save(input));
+        const auto run = [&](const QStringList &extra) {
+            QProcess process;
+            process.start(executable, QStringList{"export", input, out, "--overwrite"} + extra);
+            process.waitForFinished(10000);
+            return process.exitCode();
+        };
+        QCOMPARE(run({"--sharpen-amount", "80", "--sharpen-radius", "0.5", "--sharpen-masking", "30",
+                      "--noise-reduction", "40", "--color-noise-reduction", "60"}), 0);
+        Adjustments edits;
+        edits.values[Adjustments::SharpenAmount] = 80;
+        edits.values[Adjustments::SharpenRadius] = -5;
+        edits.values[Adjustments::SharpenMasking] = 30;
+        edits.values[Adjustments::NoiseReduction] = 40;
+        edits.values[Adjustments::ColorNoiseReduction] = 60;
+        const QImage expected = developPhoto(readPhoto(input), edits).convertToFormat(QImage::Format_RGB888);
+        QCOMPARE(QImage(out).convertToFormat(QImage::Format_RGB888), expected);
+        QVERIFY(expected != scene.convertToFormat(QImage::Format_RGB888));
+        QCOMPARE(run({"--sharpen-radius", "3"}), 0);
+        for (const char *bad : {"0.4", "3.1"})
+            QCOMPARE(run({"--sharpen-radius", bad}), 1);
+        QCOMPARE(run({"--sharpen-amount", "151"}), 1);
+        QCOMPARE(run({"--noise-reduction", "-1"}), 1);
+        QCOMPARE(run({"--color-noise-reduction", "101"}), 1);
+    }
+
     // Issue #17 slice 2: --flip mirrors exactly, --straighten crops to the largest of the photo's
     // aspect inside it, a crop past the straightened photo is refused, and a DNG refuses straighten
     // but keeps a flip.

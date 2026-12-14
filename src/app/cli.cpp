@@ -29,7 +29,7 @@
 
 namespace {
 // The export options, wrapped as `photolab --help` has always shown them:
-// develop controls, auto tone, the color mixer, rotation and crop, then the effects.
+// develop controls, auto tone, the color mixer, rotation and crop, the effects, then detail.
 QString exportUsage() {
     QStringList options;
     const auto add = [&](AdjustmentGroup group) {
@@ -47,6 +47,7 @@ QString exportUsage() {
             << "[--perspective-vertical -100..100]" << "[--perspective-horizontal -100..100]"
             << "[--crop X,Y,WIDTH,HEIGHT]";
     add(AdjustmentGroup::Effects);
+    add(AdjustmentGroup::Detail);
     options << "[--preset NAME]" << "[--name-template TEMPLATE]" << "[--format jpg|png|tif|avif|jxl]"
             << "[--quality 1-100]" << "[--sharpen off|low|standard|high]" << "[--watermark TEXT]"
             << "[--watermark-position bottom-right|bottom-left|top-right|top-left|center]"
@@ -88,6 +89,10 @@ apply as for other formats, and it takes no --long-edge, --sharpen, --watermark,
 Exposure is -3 to 3 EV, other adjustments are -100 to 100 (grain, glow, and the
 grading saturations are 0 to 100, the grading hues 0 to 359, and --monochrome is
 0 or 1).
+--sharpen-amount (0 to 150), --sharpen-radius (0.5 to 3 pixels of INPUT, 1 when
+not given), --sharpen-masking, --noise-reduction, and --color-noise-reduction
+(0 to 100) sharpen and reduce noise before the effects, at INPUT's full size;
+--sharpen sharpens the output for its medium, after --long-edge.
 --rotate turns by quarter turns (0, 90, 180, 270); --flip mirrors across the
 turned photo's axes; --straighten turns it by up to 45 degrees either way
 (clockwise positive, steps of 0.1); --perspective-vertical tilts it so the top
@@ -558,7 +563,7 @@ int runCommand(QStringList args) {
                 edits.straighten = int(std::lround(tenths));
             }
             else if (row != adjustmentTable.cend()) {
-                const double sliderValue = value * row->cliScale;
+                const double sliderValue = (value - row->cliOffset) * row->cliScale;
                 if (sliderValue < row->minimum || sliderValue > row->maximum)
                     return fail("Invalid option or value: " + option, json);
                 edits.values[row->control] = qRound(sliderValue);

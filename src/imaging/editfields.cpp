@@ -84,6 +84,11 @@ const QList<Group> &groups() {
         {"effects", QT_TR_NOOP("Effects"), keysWhere([](const AdjustmentDescriptor &row) {
              return row.group == AdjustmentGroup::Effects;
          })},
+        // Out of presets for now (issue #19): an older Photo Lab refuses a preset with a key outside
+        // its groups, or a group it doesn't know.
+        {"detail", QT_TR_NOOP("Detail"), keysWhere([](const AdjustmentDescriptor &row) {
+             return row.group == AdjustmentGroup::Detail;
+         }), false},
         {"rotation", QT_TR_NOOP("Rotation"), {"rotation"}},
         {"geometry", QT_TR_NOOP("Geometry"), {"straighten", "flipHorizontal", "flipVertical", "perspectiveVertical", "perspectiveHorizontal"}},
         {"crop", QT_TR_NOOP("Crop"), {"crop", "cropAspect"}},
