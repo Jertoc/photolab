@@ -26,6 +26,7 @@
 #include <QTemporaryDir>
 #include <QtTest>
 #include <fcntl.h>
+#include <functional>
 #include <tuple>
 #include <algorithm>
 #include <sys/stat.h>
@@ -1861,7 +1862,7 @@ private slots:
                                        "Saturation", "Vibrance", "Warmth", "Temperature", "Tint", "Distortion", "Lens vignetting",
                                        "Vignetting midpoint", "Red/cyan fringe", "Blue/yellow fringe", "Defringe purple",
                                        "Purple fringe hue", "Defringe green", "Green fringe hue", "Texture", "Clarity", "Dehaze", "Vignette", "Grain", "Glow",
-                                       "Sharpening", "Radius", "Masking", "Noise reduction", "Color noise reduction"}));
+                                       "Glow spread", "Glow warmth", "Sharpening", "Radius", "Masking", "Noise reduction", "Color noise reduction"}));
         // Lens corrections (issue #18) are under a Lens heading on the Develop tab only.
         auto *lensHeading = item(window->contentItem(), "lensHeading");
         QVERIFY(lensHeading);
@@ -2233,6 +2234,130 @@ private slots:
         QVERIFY(backend.setCurve(0, {QVariant(QVariantList{0, 10}), QVariant(QVariantList{255, 255})}));
         backend.finishAdjustment();
         QTRY_VERIFY(!window->property("neutralTooDark").toBool());
+    }
+
+    // Issue #21: Glow's style is a menu on the Effects tab, between Glow and its spread and warmth; it
+    // changes the edit, and undo and reset move it back.
+    void windowChoosesAGlowStyle() {
+        QTemporaryDir dir;
+        Theme theme(dir.path());
+        Backend backend;
+        CatalogTestPicker picker;
+        backend.setPicker(&picker);
+        QQmlApplicationEngine engine;
+        engine.addImageProvider("photos", new PhotoProvider(backend));
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        QImage photo(64, 40, QImage::Format_RGB32);
+        photo.fill(qRgb(30, 30, 30));
+        for (int y = 15; y < 25; ++y)
+            for (int x = 27; x < 37; ++x)
+                photo.setPixel(x, y, qRgb(255, 255, 255));
+        const auto path = dir.filePath("photo.png");
+        QVERIFY(photo.save(path));
+        backend.openCatalog(dir.filePath("catalog.sqlite3"), {QUrl::fromLocalFile(path)});
+        QTRY_VERIFY(backend.sourceReady() && !backend.catalogSaving());
+
+        auto *tabs = item(window->contentItem(), "adjustmentTabs");
+        auto *menu = item(window->contentItem(), "glowStyle");
+        QVERIFY(tabs && menu);
+        QVERIFY(!menu->isVisible());
+        tabs->setProperty("currentIndex", 2);
+        QTRY_VERIFY(menu->isVisible() && menu->isEnabled());
+        QCOMPARE(menu->property("count").toInt(), 4);
+        QStringList names;
+        for (int i = 0; i < 4; ++i) {
+            QString text;
+            QVERIFY(QMetaObject::invokeMethod(menu, "textAt", Q_RETURN_ARG(QString, text), Q_ARG(int, i)));
+            names << text;
+        }
+        QCOMPARE(names, (QStringList{"Glow", "Bloom", "Halation", "Diffusion"}));
+        QCOMPARE(menu->property("currentIndex").toInt(), 0);
+        QQmlExpression menuName(qmlContext(menu), menu, "Accessible.name");
+        QCOMPARE(menuName.evaluate().toString(), QString("Glow style"));
+        // Below Glow, above Spread and Warmth.
+        auto *glow = item(window->contentItem(), QString("adjustmentSlider%1").arg(Adjustments::Glow));
+        auto *spread = item(window->contentItem(), QString("adjustmentSlider%1").arg(Adjustments::GlowSpread));
+        auto *warmth = item(window->contentItem(), QString("adjustmentSlider%1").arg(Adjustments::GlowWarmth));
+        QVERIFY(glow && spread && warmth && spread->isVisible() && warmth->isVisible());
+        QVERIFY(!item(window->contentItem(), QString("adjustmentSlider%1").arg(Adjustments::GlowStyle)));
+        const auto top = [&](QQuickItem *control) { return control->mapToScene(QPointF(0, 0)).y(); };
+        QTRY_VERIFY(top(glow) < top(menu) && top(menu) < top(spread) && top(spread) < top(warmth));
+        QCOMPARE(spread->parentItem()->property("label").toString(), QString("Glow spread"));
+
+        backend.adjust(Adjustments::Glow, 60);
+        backend.finishAdjustment();
+        const QImage glowing = backend.preview();
+        // Real input: the keyboard on the focused menu, then a click in its open list, so a menu that
+        // lost its binding to the edit would show the wrong style after undo, redo, and reset.
+        menu->forceActiveFocus();
+        QTRY_VERIFY(menu->hasActiveFocus());
+        QTest::keyClick(window, Qt::Key_Down);
+        QTest::keyClick(window, Qt::Key_Down);
+        QTRY_COMPARE(backend.values()[Adjustments::GlowStyle].toInt(), 2);
+        QCOMPARE(menu->property("currentIndex").toInt(), 2);
+        QTRY_VERIFY(backend.preview() != glowing);
+        backend.undo();
+        QTRY_COMPARE(backend.values()[Adjustments::GlowStyle].toInt(), 1);
+        QTRY_COMPARE(menu->property("currentIndex").toInt(), 1);
+        backend.undo();
+        QTRY_COMPARE(backend.values()[Adjustments::GlowStyle].toInt(), 0);
+        QTRY_COMPARE(menu->property("currentIndex").toInt(), 0);
+        QCOMPARE(backend.values()[Adjustments::Glow].toInt(), 60);
+        QTRY_COMPARE(backend.preview(), glowing);
+        backend.redo();
+        backend.redo();
+        QTRY_COMPARE(menu->property("currentIndex").toInt(), 2);
+        // Up from the first style changes nothing and adds no step.
+        backend.undo();
+        backend.undo();
+        QTRY_COMPARE(menu->property("currentIndex").toInt(), 0);
+        QTest::keyClick(window, Qt::Key_Up);
+        QCOMPARE(backend.values()[Adjustments::GlowStyle].toInt(), 0);
+        QVERIFY(backend.canRedo());
+
+        // A click on Diffusion in the open list.
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier,
+                          menu->mapToScene(QPointF(menu->width() / 2, menu->height() / 2)).toPoint());
+        auto *popup = menu->property("popup").value<QObject *>();
+        QVERIFY(popup);
+        QTRY_VERIFY(popup->property("opened").toBool());
+        auto *list = popup->property("contentItem").value<QQuickItem *>();
+        QVERIFY(list);
+        QQuickItem *diffusion = nullptr;
+        // The list's delegates are its visual children, not its QObject children.
+        const std::function<QQuickItem *(QQuickItem *)> find = [&](QQuickItem *parent) -> QQuickItem * {
+            for (auto *child : parent->childItems()) {
+                if (child->property("text").toString() == "Diffusion" && child->isVisible() && child->width() > 0)
+                    return child;
+                if (auto *found = find(child))
+                    return found;
+            }
+            return nullptr;
+        };
+        QTRY_VERIFY((diffusion = find(list)));
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier,
+                          diffusion->mapToScene(QPointF(diffusion->width() / 2, diffusion->height() / 2)).toPoint());
+        QTRY_COMPARE(backend.values()[Adjustments::GlowStyle].toInt(), 3);
+        QCOMPARE(menu->property("currentIndex").toInt(), 3);
+        QTRY_VERIFY(!popup->property("visible").toBool());
+        QVERIFY(!backend.canRedo());
+        backend.undo();
+        QTRY_COMPARE(menu->property("currentIndex").toInt(), 0);
+        backend.redo();
+        QTRY_COMPARE(menu->property("currentIndex").toInt(), 3);
+        backend.reset();
+        QTRY_COMPARE(backend.values()[Adjustments::GlowStyle].toInt(), 0);
+        QTRY_COMPARE(menu->property("currentIndex").toInt(), 0);
+        QCOMPARE(backend.values()[Adjustments::Glow].toInt(), 0);
+        backend.undo();
+        QTRY_COMPARE(menu->property("currentIndex").toInt(), 3);
+        QTRY_VERIFY(!backend.catalogSaving());
     }
 
     void windowShowsTheInfoTab() {

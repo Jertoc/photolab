@@ -94,6 +94,13 @@ and never replaces INPUT.
 Exposure is -3 to 3 EV, other adjustments are -100 to 100 (grain, glow, and the
 grading saturations and --lens-vignetting-midpoint are 0 to 100, the grading
 hues 0 to 359, --monochrome is 0 or 1, and the detail options are as below).
+--glow-style shapes the glow: glow (the default) blurs the highlights into
+their surroundings; bloom spreads a broad, soft halo from the bright areas;
+halation puts a narrow red-orange fringe around strong highlights, as on film;
+diffusion blends in a blur of the whole photo, softening contrast and lifting
+the shadows. --glow-spread widens (positive) or narrows the halo, up to 4 times
+either way, and --glow-warmth tints it warmer (positive) or cooler. All three
+need --glow, which sets how strong the style is.
 --lens-distortion corrects barrel (positive) or pincushion (negative)
 distortion, scaling the photo up to keep it filled; --fringe-red-cyan and
 --fringe-blue-yellow move the red or blue light toward or away from the center
@@ -536,6 +543,16 @@ int runCommand(QStringList args) {
                     return fail("--lens-profile must be auto or none.", json);
                 autoLensProfile = argument == "auto";
                 lensProfileGiven = true;
+                continue;
+            }
+            if (option == "--glow-style") {
+                // The table's only control named rather than numbered (issue #21).
+                const auto &names = Adjustments::glowStyleNames;
+                const auto named = std::find(names.cbegin(), names.cend(), argument);
+                if (named == names.cend())
+                    return fail("The glow style must be glow, bloom, halation, or diffusion.", json);
+                edits.values[Adjustments::GlowStyle] = int(named - names.cbegin());
+                givenControls.insert(Adjustments::GlowStyle);
                 continue;
             }
             if (option == "--sharpen") {
