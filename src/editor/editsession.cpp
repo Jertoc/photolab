@@ -24,6 +24,7 @@
 #include "imaging/curves.h"
 #include "imaging/develop.h"
 #include "imaging/lens.h"
+#include "imaging/lensprofile.h"
 #include "imaging/photo_io.h"
 #include "importcopy.h"
 #include "metadatacontroller.h"
@@ -847,6 +848,16 @@ int EditSession::pasteSettings(const QStringList &keys, const QStringList &group
     return applySettings(keys, m_copied->first, m_copied->second, groups, m_copiedCamera);
 }
 
+std::optional<Adjustments::LensProfileChoice> EditSession::lensProfileFor(const std::optional<SourceMetadataRecord> &exif,
+                                                                         const Adjustments::LensProfileChoice &profile) {
+    if (!exif)
+        return std::nullopt;
+    const auto own = lensprofile::match(exif->make, exif->model, exif->lens, exif->focalLengthMm, exif->fNumber).choice;
+    if (own.isEmpty() || own.maker != profile.maker || own.model != profile.model || own.cropFactor != profile.cropFactor)
+        return std::nullopt;
+    return own;
+}
+
 int EditSession::applySettings(const QStringList &keys, const Adjustments &source, QSize sourceSize,
                                const QStringList &groups, const QString &sourceCamera) {
     if (m_catalog.transfer())
@@ -863,6 +874,10 @@ int EditSession::applySettings(const QStringList &keys, const Adjustments &sourc
     if (pastesProfile && source.cameraProfile.id.endsWith(".dcp"))
         if (const auto stored = storedCameraProfile(source.cameraProfile.id); stored && !stored->cameraModel.isEmpty())
             profileCamera = stored->cameraModel;
+    // A lens profile (issue #18, slice 3) is evaluated at each photo's own focal length and aperture,
+    // and goes only onto photos whose own lens matches the same profile.
+    m_lastPasteLensProfileSkipped = 0;
+    const bool pastesLensProfile = fields.contains("lensProfile") && !source.lensProfile.isEmpty();
     QList<Pasted> pasted;
     bool selectedChanged = false;
     for (const QString &key : keys) {
@@ -878,7 +893,17 @@ int EditSession::applySettings(const QStringList &keys, const Adjustments &sourc
             targetFields.remove("cameraProfile");
             ++m_lastPasteProfileSkipped;
         }
-        const auto edits = editfields::apply(photo.edits(), photo.size, source, sourceSize, targetFields);
+        std::optional<Adjustments::LensProfileChoice> ownLensProfile;
+        if (pastesLensProfile) {
+            ownLensProfile = lensProfileFor(photo.source, source.lensProfile);
+            if (!ownLensProfile) {
+                targetFields.remove("lensProfile");
+                ++m_lastPasteLensProfileSkipped;
+            }
+        }
+        auto edits = editfields::apply(photo.edits(), photo.size, source, sourceSize, targetFields);
+        if (ownLensProfile)
+            edits.lensProfile = *ownLensProfile;
         if (edits == photo.edits())
             continue;
         photo.pushEdits(edits);
@@ -1207,7 +1232,9 @@ void EditSession::exportPhoto(const QUrl &url, const ExportOptions &chosen) {
         watcher->deleteLater();
         if (result == ExportResult::Written)
             m_library.photo(index).exported = edits;
-        emit statusChanged(result == ExportResult::Written          ? 4
+        // Written without a lens profile the database no longer has (issue #18): a warning.
+        const bool lensProfileMissing = !edits.lensProfile.isEmpty() && !lensprofile::available(edits.lensProfile);
+        emit statusChanged(result == ExportResult::Written          ? (lensProfileMissing ? 27 : 4)
                            : result == ExportResult::MetadataFailed ? 14
                            : result == ExportResult::TooLarge       ? 17
                            : result == ExportResult::NotBayerRaw    ? 19

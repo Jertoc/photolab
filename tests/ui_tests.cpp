@@ -1724,6 +1724,108 @@ private slots:
         QVERIFY(!backend.applyLensProfile());
     }
 
+    // The Lens section's other states: a match without a focal length, a photo without EXIF, and a
+    // profile the database no longer has (here renamed in the catalog), which keeps Remove and warns
+    // when the photo is exported, alone or in a batch, without refusing.
+    void windowShowsTheLensProfileStates() {
+        QTemporaryDir dir;
+        QImage photo(120, 80, QImage::Format_RGB32);
+        photo.fill(qRgb(120, 130, 140));
+        const auto unfocused = dir.filePath("unfocused.png"), bare = dir.filePath("bare.png"), gone = dir.filePath("gone.png");
+        QVERIFY(photo.save(unfocused) && photo.save(bare) && photo.save(gone));
+        const QList<MetadataValue> camera{{"Exif.Image.Make", "Canon"}, {"Exif.Image.Model", "Canon EOS 5D Mark II"},
+                                          {"Exif.Photo.LensModel", "EF50mm f/1.8 II"}};
+        QCOMPARE(stampPhoto(unfocused, camera), QString());
+        QCOMPARE(stampPhoto(gone, camera + QList<MetadataValue>{{"Exif.Photo.FocalLength", "50/1"}, {"Exif.Photo.FNumber", "2/1"}}),
+                 QString());
+        const QString catalog = dir.filePath("catalog.sqlite3");
+        {
+            // A first session applies the profile and saves it.
+            Backend backend;
+            backend.openCatalog(catalog, {QUrl::fromLocalFile(unfocused), QUrl::fromLocalFile(bare), QUrl::fromLocalFile(gone)});
+            QTRY_VERIFY(!backend.busy() && backend.shownPhotoCount() == 3);
+            backend.select(2);
+            QTRY_VERIFY(backend.sourceReady() && !backend.busy());
+            QVERIFY(backend.applyLensProfile());
+            QTRY_VERIFY(!backend.catalogSaving());
+        }
+        {
+            // The database's entry "goes away": the stored name no longer matches one.
+            auto db = QSqlDatabase::addDatabase("QSQLITE", "lensProfileStates");
+            db.setDatabaseName(catalog);
+            QVERIFY(db.open());
+            QSqlQuery query(db);
+            const auto saved = [&] {
+                return query.exec("SELECT COUNT(*) FROM photos WHERE recipe LIKE '%Canon EF 50mm f/1.8 MkII%'") &&
+                       query.next() && query.value(0).toInt() == 1;
+            };
+            QTRY_VERIFY(saved());
+            for (const char *table : {"photos", "photo_history"})
+                QVERIFY(query.exec(QString("UPDATE %1 SET recipe = replace(recipe, 'Canon EF 50mm f/1.8 MkII', 'Gone Lens 50mm')")
+                                       .arg(table)));
+            query.finish();
+            db.close();
+        }
+        QSqlDatabase::removeDatabase("lensProfileStates");
+
+        Theme theme(dir.path());
+        Backend backend;
+        CatalogTestPicker picker;
+        backend.setPicker(&picker);
+        QQmlApplicationEngine engine;
+        engine.addImageProvider("photos", new PhotoProvider(backend));
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window && QTest::qWaitForWindowExposed(window));
+        backend.openCatalog(catalog, {});
+        QTRY_VERIFY(!backend.busy() && backend.shownPhotoCount() == 3);
+        auto *row = item(window->contentItem(), "lensProfileRow");
+        auto *status = item(window->contentItem(), "lensProfileStatus");
+        auto *button = item(window->contentItem(), "lensProfileButton");
+        QVERIFY(row && status && button);
+        backend.select(0);
+        QTRY_COMPARE(status->property("text").toString(),
+                     QString("Canon EF 50mm f/1.8 MkII matches, but the photo doesn't record its focal length."));
+        QVERIFY(row->isVisible() && !button->isVisible());
+        backend.select(1);
+        QTRY_VERIFY(backend.sourceReady() && !backend.busy());
+        QTRY_COMPARE(status->property("text").toString(), QString("The photo doesn't record its lens: manual corrections only"));
+        QVERIFY(row->isVisible() && !button->isVisible());
+        backend.select(2);
+        QTRY_COMPARE(status->property("text").toString(), QString("Profile not found: Gone Lens 50mm. The photo is shown without it."));
+        QVERIFY(button->isVisible());
+        QCOMPARE(button->property("text").toString(), QString("Remove profile"));
+
+        // Exported anyway, with a warning.
+        QTRY_VERIFY(backend.sourceReady() && !backend.busy());
+        const QString output = dir.filePath("gone-out.png");
+        backend.exportPhoto(QUrl::fromLocalFile(output));
+        QTRY_VERIFY(!backend.busy());
+        QVERIFY(QFileInfo::exists(output));
+        QTRY_COMPARE(item(window->contentItem(), "operationStatus")->property("text").toString(),
+                     QString("Photo exported without its lens profile, which the lens database no longer has."));
+        QVERIFY(QDir(dir.path()).mkpath("batch"));
+        backend.chooseBatchExportFolder(false, false, 95, 0, "{name}", 0, {}, 0, "png");
+        backend.exportToFolder(QUrl::fromLocalFile(dir.filePath("batch")));
+        QTRY_VERIFY(!backend.busy() && !backend.batchExportActive());
+        QAbstractItemModel *queue = backend.batchQueue();
+        int warned = 0, written = 0;
+        for (int r = 0; r < queue->rowCount(); ++r) {
+            const QModelIndex index = queue->index(r, 0);
+            written += index.data(BatchQueueModel::StateRole).toInt() == int(BatchExport::JobState::Written);
+            if (index.data(BatchQueueModel::NameRole).toString() == "gone.png")
+                warned += index.data(BatchQueueModel::ReasonRole).toInt() == int(BatchExport::JobReason::LensProfileMissing);
+        }
+        QCOMPARE(written, 3);
+        QCOMPARE(warned, 1);
+
+        QVERIFY(QMetaObject::invokeMethod(button, "clicked"));
+        QTRY_COMPARE(status->property("text").toString(), QString("Profile for this lens: Canon EF 50mm f/1.8 MkII"));
+    }
+
     void windowShowsTheAdjustmentLabels() {
         // The slider labels come from the adjustment table and still read as
         // the list Main.qml used to spell out.

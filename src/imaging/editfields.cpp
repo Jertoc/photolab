@@ -90,7 +90,8 @@ const QList<Group> &groups() {
              return row.group == AdjustmentGroup::Detail;
          }), false},
         // Out of presets for the same reason as Detail (issue #18). The lens profile (slice 3) is
-        // pasted with the sliders, as applied to the source photo.
+        // copied as is here; the editor's paste evaluates it for each photo's own lens instead (see
+        // EditSession::applySettings).
         {"lens", QT_TR_NOOP("Lens corrections"), keysWhere([](const AdjustmentDescriptor &row) {
              return row.group == AdjustmentGroup::Lens;
          }) << "lensProfile", false},

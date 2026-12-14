@@ -58,11 +58,12 @@ RowLayout {
             qsTr("Only a camera RAW photo from a supported Bayer sensor can be exported as DNG. Choose JPEG, PNG, TIFF, AVIF, or JPEG XL."),
             qsTr("Export failed. Choose a writable DNG destination, or export as JPEG, PNG, TIFF, AVIF, or JPEG XL."),
             qsTr("The export folder is gone or can't be written. Export the photos again."),
-            qsTr("A DNG can't keep straighten, perspective, distortion, or fringe corrections. Set them to 0 or choose JPEG, PNG, TIFF, AVIF, or JPEG XL."),
+            qsTr("A DNG can't keep straighten, perspective, distortion or fringe corrections, or a lens profile. Set them to 0 and remove the profile, or choose JPEG, PNG, TIFF, AVIF, or JPEG XL."),
             qsTr("A DNG keeps the camera RAW data, so it can't use a camera profile. Choose the built-in camera color, or JPEG, PNG, TIFF, AVIF, or JPEG XL."),
             qsTr("Export failed: this photo's camera profile is missing. Add the profile again, or choose another."),
             qsTr("Export failed: Photo Lab couldn't develop this photo through its camera profile. Choose the built-in camera color or another profile."),
-            qsTr("Export failed: this photo's look is missing. Add the look again, or choose another.")
+            qsTr("Export failed: this photo's look is missing. Add the look again, or choose another."),
+            qsTr("Photo exported without its lens profile, which the lens database no longer has.")
         ][messages.statusCode]
         readonly property string batchStatus: messages.batchResult.written < 0 ? ""
             : [messages.batchResult.cancelled ? qsTr("Export cancelled. Photos exported (%1).").arg(messages.batchResult.written)
