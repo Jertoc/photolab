@@ -3680,6 +3680,24 @@ private slots:
         QVERIFY(writeEditPresetFile(shared, *preset).isEmpty());
         const auto read = readEditPresetFile(shared);
         QVERIFY(read.preset && read.preset->edits.values == preset->edits.values);
+        // A preset whose glow has no style, spread, or warmth holds none of their keys, so a build
+        // from before them, which refuses a preset with a key it doesn't know, still reads the file.
+        const auto presetFile = [&] {
+            QFile file(path);
+            return file.open(QIODevice::ReadOnly) ? QString::fromUtf8(file.readAll()) : QString();
+        };
+        QVERIFY(presetFile().contains("\"glowStyle\"") && presetFile().contains("\"glowWarmth\""));
+        Adjustments plainGlow;
+        plainGlow.values[Adjustments::Glow] = 50;
+        const auto plainPreset = makeEditPreset("Plain", {"effects"}, QSize(40, 30), plainGlow);
+        QVERIFY(plainPreset && saveEditPresets(path, {*plainPreset}).isEmpty());
+        const QString plainFile = presetFile();
+        QVERIFY(plainFile.contains("\"glow\"") && plainFile.contains("\"grain\""));
+        for (const char *key : {"glowStyle", "glowSpread", "glowWarmth"})
+            QVERIFY2(!plainFile.contains(QLatin1String(key)), key);
+        const auto plainLoaded = loadEditPresets(path);
+        QVERIFY(plainLoaded.error.isEmpty() && plainLoaded.presets.size() == 1);
+        QVERIFY(plainLoaded.presets[0].edits.values == plainGlow.values);
         const auto toneOnly = makeEditPreset("Tone", {"tone"}, QSize(40, 30), edits);
         QVERIFY(toneOnly);
         QCOMPARE(toneOnly->edits.values[Adjustments::GlowStyle], 0);
