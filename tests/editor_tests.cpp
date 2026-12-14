@@ -2448,22 +2448,38 @@ private slots:
                 points.push_back({(i % 100) / 100.0, 0.5});
             QVERIFY(storeBrush(points, 0.01));
         }
-        Backend full;
-        full.openCatalog(catalog, {});
-        QTRY_VERIFY(full.sourceReady() && !full.busy());
-        QCOMPARE(full.masks().size(), 1);
-        QSignalSpy status(&full, &Backend::statusChanged);
-        QCOMPARE(full.beginBrushStroke(0, 0.3, 0.3, 0.05, 50, 100, false), 0);
-        QCOMPARE(full.extendBrushStroke(0.6, 0.6), 1);
-        QCOMPARE(status.size(), 1);
-        QCOMPARE(status.first().first().toInt(), 29);
-        // The stroke has ended: the rest of the drag adds nothing, and the next stroke is refused too.
-        QCOMPARE(full.extendBrushStroke(0.7, 0.7), -1);
-        full.finishAdjustment();
-        QCOMPARE(full.masks()[0].toMap().value("strokes").toInt(), 2);
-        QCOMPARE(full.beginBrushStroke(0, 0.3, 0.3, 0.05, 50, 100, false), 1);
-        QCOMPARE(full.masks()[0].toMap().value("strokes").toInt(), 2);
-        QTRY_VERIFY(!full.catalogSaving());
+        {
+            Backend full;
+            full.openCatalog(catalog, {});
+            QTRY_VERIFY(full.sourceReady() && !full.busy());
+            QCOMPARE(full.masks().size(), 1);
+            QSignalSpy status(&full, &Backend::statusChanged);
+            QCOMPARE(full.beginBrushStroke(0, 0.3, 0.3, 0.05, 50, 100, false), 0);
+            QCOMPARE(full.extendBrushStroke(0.6, 0.6), 1);
+            QCOMPARE(status.size(), 1);
+            QCOMPARE(status.first().first().toInt(), 29);
+            // The stroke has ended: the rest of the drag adds nothing, and the next stroke is refused too.
+            QCOMPARE(full.extendBrushStroke(0.7, 0.7), -1);
+            full.finishAdjustment();
+            QCOMPARE(full.masks()[0].toMap().value("strokes").toInt(), 2);
+            QCOMPARE(full.beginBrushStroke(0, 0.3, 0.3, 0.05, 50, 100, false), 1);
+            QCOMPARE(full.masks()[0].toMap().value("strokes").toInt(), 2);
+            QTRY_VERIFY(!full.catalogSaving());
+        }
+        // The rendering work's limit the same way (review of #213): a photo of 4,797 dabs of the
+        // largest brush, just under it, takes a dab more but not a long jump.
+        QVERIFY(storeBrush(std::vector<QPointF>(4797, QPointF(0.5, 0.5)), 0.25));
+        Backend heavy;
+        heavy.openCatalog(catalog, {});
+        QTRY_VERIFY(heavy.sourceReady() && !heavy.busy());
+        QCOMPARE(heavy.masks().size(), 1);
+        QSignalSpy heavyStatus(&heavy, &Backend::statusChanged);
+        QCOMPARE(heavy.beginBrushStroke(0, 0.3, 0.3, 0.25, 50, 100, false), 0);
+        QCOMPARE(heavy.extendBrushStroke(0.9, 0.9), 1);
+        QCOMPARE(heavyStatus.size(), 1);
+        QCOMPARE(heavyStatus.first().first().toInt(), 29);
+        heavy.finishAdjustment();
+        QTRY_VERIFY(!heavy.catalogSaving());
     }
 
     // Issue #14's acceptance: a grade saved and reopened gives the same preview, and the export

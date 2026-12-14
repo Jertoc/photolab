@@ -4,9 +4,11 @@
 #include <QRect>
 #include <QString>
 #include <QtGlobal>
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <utility>
 #include <vector>
 
 struct Adjustments {
@@ -274,6 +276,16 @@ struct Adjustments {
         static constexpr int MinFlow = 1;
         static constexpr int MaxFlow = 100;
         static constexpr int MaxBrushPoints = 20000;
+        // Rendering splits a stroke's path into pieces no longer than its radius, each costing about
+        // (3 radii)² pixels, so a photo's strokes are held to at most MaxBrushPieces pieces and
+        // MaxBrushCoverage pieces times the size squared, whatever their points (review of #213).
+        // Painting keeps points half a radius apart, about a piece each: the pieces limit leaves
+        // 20,000 points of any brush ten times over for fast drags, and the coverage limit lets the
+        // largest brush (0.25) paint 4,800 pieces, some 600 half diagonals of path, while holding
+        // the work to about that of 20,000 points at 0.12. A hand-made recipe of long jumps at a
+        // tiny brush, or of thousands of points under a huge one, is refused.
+        static constexpr double MaxBrushPieces = 200000;
+        static constexpr double MaxBrushCoverage = 300;
         // A brush stroke: a path through points (as fractions of the photo, as the gradients'), the
         // brush's radius in half diagonals, its feather (0 a hard edge, 100 fading from the path), its
         // flow, and whether it paints or erases. Painting raises the weight toward 1 by the flow where
@@ -294,6 +306,17 @@ struct Adjustments {
                           p.y() <= MaxCoordinate))
                         return false;
                 return true;
+            }
+            // The pieces rendering splits the path into, at most, for a photo of any shape: a step
+            // of dx and dy (fractions of the photo) is at most 2 max(|dx|, |dy|) half diagonals.
+            double pieces() const {
+                double count = points.size() == 1 ? 1 : 0;
+                for (std::size_t i = 1; i < points.size(); ++i) {
+                    const double step = 2 * std::max(std::abs(points[i].x() - points[i - 1].x()),
+                                                     std::abs(points[i].y() - points[i - 1].y()));
+                    count += std::max(1.0, std::ceil(step / size));
+                }
+                return count;
             }
             bool operator==(const Stroke &other) const {
                 return points == other.points && size == other.size && feather == other.feather &&
@@ -323,6 +346,16 @@ struct Adjustments {
             for (const auto &stroke : strokes)
                 count += int(stroke.points.size());
             return count;
+        }
+        // The rendering work its strokes take: pieces, and pieces times the radius squared.
+        std::pair<double, double> brushWork() const {
+            double pieces = 0, coverage = 0;
+            for (const auto &stroke : strokes) {
+                const double n = stroke.pieces();
+                pieces += n;
+                coverage += n * stroke.size * stroke.size;
+            }
+            return {pieces, coverage};
         }
         std::array<int, LocalCount> local{};
         bool hasLocal() const {
@@ -363,7 +396,8 @@ struct Adjustments {
                 for (const auto &stroke : strokes)
                     if (!stroke.valid())
                         return false;
-                return brushPoints() <= MaxBrushPoints;
+                const auto [pieces, coverage] = brushWork();
+                return brushPoints() <= MaxBrushPoints && pieces <= MaxBrushPieces && coverage <= MaxBrushCoverage;
             }
             return kind == Radial && point(center) && within(radiusX, MinRadius, MaxRadius) &&
                    within(radiusY, MinRadius, MaxRadius) && within(angle, -180, 180) && feather >= 0 &&
@@ -384,12 +418,23 @@ struct Adjustments {
     };
     static constexpr int MaxMasks = 16;
     std::vector<Mask> masks;
-    // The brush points of every mask together, at most Mask::MaxBrushPoints.
+    // The brush points of every mask together, at most Mask::MaxBrushPoints, and their work, within
+    // Mask::MaxBrushPieces and Mask::MaxBrushCoverage.
     int brushPoints() const {
         int count = 0;
         for (const auto &mask : masks)
             count += mask.brushPoints();
         return count;
+    }
+    bool brushWithinLimits() const {
+        double pieces = 0, coverage = 0;
+        for (const auto &mask : masks) {
+            const auto [p, c] = mask.brushWork();
+            pieces += p;
+            coverage += c;
+        }
+        return brushPoints() <= Mask::MaxBrushPoints && pieces <= Mask::MaxBrushPieces &&
+               coverage <= Mask::MaxBrushCoverage;
     }
     // Masks from a newer Photo Lab (a newer version or an unknown component): the recipe's "masks"
     // value as compact JSON, kept and written back as it was, never rendered or edited; masks is

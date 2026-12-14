@@ -1020,6 +1020,49 @@ private slots:
         Adjustments reread;
         QVERIFY(readCatalogRecipe(catalogRecipe(over), QSize(40, 24), reread));
         QCOMPARE(reread.masks.size(), std::size_t(2));
+
+        // The rendering work too (review of #213): long jumps at a tiny brush, too many pieces, and
+        // thousands of points under the largest brush, too much coverage, are refused within the
+        // points cap, by the reader and the writer alike; painting's share of each reads.
+        const auto strokeAt = [&](const std::vector<QPointF> &points, double size) {
+            return strokeOf(quoted(encoded(points)),
+                            QString(R"("size":%1,"feather":50,"flow":100,"mode":"paint")").arg(size));
+        };
+        std::vector<QPointF> jumps, spot(5000, QPointF(0.5, 0.5)), painted;
+        for (int i = 0; i < Adjustments::Mask::MaxBrushPoints; ++i) {
+            jumps.push_back(i % 2 ? QPointF(1, 1) : QPointF(0, 0));
+            // Half a radius apart, back and forth across the photo.
+            painted.push_back({0.1 + 0.8 * std::abs(std::fmod(i * 0.0025 * 0.5 / 0.8, 2.0) - 1), 0.5});
+        }
+        for (const auto &[points, size, reads] : std::vector<std::tuple<std::vector<QPointF>, double, bool>>{
+                 {jumps, 0.001, false}, {spot, 1, false}, {painted, 0.0025, true},
+                 {std::vector<QPointF>(4800, QPointF(0.5, 0.5)), 0.25, true}}) {
+            QVERIFY(setMasks(QString(R"({"version":1,"list":[%1]})").arg(brushOf(strokeAt(points, size)))));
+            QCOMPARE(loadCatalog(catalog).error.isEmpty(), reads);
+            Adjustments edits;
+            edits.masks = {brush};
+            edits.masks[0].strokes = {paint};
+            edits.masks[0].strokes[0].points = points;
+            edits.masks[0].strokes[0].size = size;
+            QCOMPARE(edits.masks[0].valid(), reads);
+            QVERIFY(readCatalogRecipe(catalogRecipe(edits), QSize(40, 24), reread));
+            QCOMPARE(reread.masks.size(), std::size_t(reads ? 1 : 0));
+        }
+        // Across a photo's masks: two of 2,500 dabs of the largest brush each, together too many.
+        const QString dabs = strokeAt(std::vector<QPointF>(2500, QPointF(0.5, 0.5)), 0.25);
+        QVERIFY(setMasks(QString(R"({"version":1,"list":[%1,%2]})").arg(brushOf(dabs), brushOf(dabs, "b"))));
+        QCOMPARE(loadCatalog(catalog).error, QString("The catalog contains an invalid photo record."));
+        Adjustments heavy;
+        heavy.masks = {brush, brush};
+        heavy.masks[1].id = "5";
+        for (auto &mask : heavy.masks) {
+            mask.strokes = {paint};
+            mask.strokes[0].points.assign(2500, QPointF(0.5, 0.5));
+            mask.strokes[0].size = 0.25;
+            QVERIFY(mask.valid());
+        }
+        QVERIFY(readCatalogRecipe(catalogRecipe(heavy), QSize(40, 24), reread));
+        QCOMPARE(reread.masks.size(), std::size_t(1));
     }
 
     void storesTheLensProfile() {

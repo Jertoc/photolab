@@ -276,13 +276,17 @@ bool decodePoints(const QJsonValue &value, int most, std::vector<QPointF> &point
 QJsonObject encodeMasks(const std::vector<Adjustments::Mask> &masks) {
     QJsonArray list;
     QSet<QString> ids;
-    int brushPoints = 0;
+    // The masks written, for the brush's limits across them.
+    Adjustments written;
     for (const auto &mask : masks) {
         // Only what decodeMasks accepts, so a bad mask can't make the catalog unreadable once saved.
-        if (!mask.valid() || ids.contains(mask.id) || list.size() >= Adjustments::MaxMasks ||
-            brushPoints + mask.brushPoints() > Adjustments::Mask::MaxBrushPoints)
+        if (!mask.valid() || ids.contains(mask.id) || list.size() >= Adjustments::MaxMasks)
             continue;
-        brushPoints += mask.brushPoints();
+        written.masks.push_back(mask);
+        if (!written.brushWithinLimits()) {
+            written.masks.pop_back();
+            continue;
+        }
         ids.insert(mask.id);
         QJsonObject component;
         if (mask.kind == Adjustments::Mask::Linear) {
@@ -427,6 +431,12 @@ MasksRead decodeMasks(const QJsonValue &stored, std::vector<Adjustments::Mask> &
     if (unknown) {
         masks.clear();
         return MasksRead::Unknown;
+    }
+    Adjustments read;
+    read.masks = masks;
+    if (!read.brushWithinLimits()) {
+        masks.clear();
+        return MasksRead::Invalid;
     }
     return MasksRead::Read;
 }
