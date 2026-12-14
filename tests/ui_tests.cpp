@@ -50,7 +50,12 @@ class UiTests : public QObject {
     Q_OBJECT
 
 private slots:
-    void initTestCase() { QQuickStyle::setStyle("Material"); }
+    void initTestCase() {
+        QQuickStyle::setStyle("Material");
+        // The app formats numbers and dates in US English whatever the system locale (main.cpp), so
+        // the English checks hold on a machine set to another one.
+        QLocale::setDefault(QLocale(QLocale::English, QLocale::UnitedStates));
+    }
 
     void themeFallsBack() {
         QTemporaryDir dir;
