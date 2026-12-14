@@ -4228,20 +4228,23 @@ private slots:
         auto *crop = item(window->contentItem(), "cropOverlay");
         QVERIFY(crop);
         QTRY_VERIFY(crop->isVisible() && crop->width() > 100 && cropLaidOut(window->contentItem()));
-        const auto start = crop->mapToScene(QPointF(crop->width() / 4, crop->height() / 4)).toPoint();
-        const auto end = crop->mapToScene(QPointF(crop->width() * 3 / 4, crop->height() * 3 / 4)).toPoint();
-        QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, start);
-        QTest::mouseMove(window, end);
-        QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, end);
+        // Taken again each time crop opens: a frame between Escape and C lays the photo out for editing.
+        const auto start = [crop] { return crop->mapToScene(QPointF(crop->width() / 4, crop->height() / 4)).toPoint(); };
+        const auto end = [crop] {
+            return crop->mapToScene(QPointF(crop->width() * 3 / 4, crop->height() * 3 / 4)).toPoint();
+        };
+        QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, start());
+        QTest::mouseMove(window, end());
+        QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, end());
         QTest::keyClick(window, Qt::Key_Escape);
         QVERIFY(!crop->isVisible());
         QCOMPARE(backend.dimensions(), QSize(20, 32));
 
         QTest::keyClick(window, Qt::Key_C);
         QTRY_VERIFY(crop->isVisible() && cropLaidOut(window->contentItem()));
-        QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, start);
-        QTest::mouseMove(window, end);
-        QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, end);
+        QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, start());
+        QTest::mouseMove(window, end());
+        QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, end());
         QTest::keyClick(window, Qt::Key_Return);
         QVERIFY(!crop->isVisible());
         QCOMPARE(backend.dimensions(), QSize(10, 16));

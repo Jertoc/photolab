@@ -156,7 +156,9 @@ QQuickItem *item(QQuickItem *from, const QString &name);
 QRectF sceneRect(const QQuickItem *item);
 // Whether crop mode has been laid out: the photo beside the crop tools, which took the adjustments'
 // place (issue #173). Until the next polish after they show they can sit over the photo and take a
-// press meant for it; a frame always comes first for a person.
+// press meant for it; a frame always comes first for a person. Nothing may wait to be polished: a
+// crop opened again, before that polish, shows the tools where the last crop laid them out, clear
+// of a photo still laid out for editing, and a drag there misses.
 bool cropLaidOut(QQuickItem *root);
 // The key (photoKey) of the first library photo of this file, or empty.
 QString photoKey(const PhotoListModel *model, const QString &path);
