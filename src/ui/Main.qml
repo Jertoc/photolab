@@ -62,6 +62,8 @@ ApplicationWindow {
     property bool cropping: false
     // The clipping overlay on the fitted photo (issue #20); preview only.
     property bool showClipping: false
+    // The chosen mask's red overlay (issue #22), toggled with O.
+    property bool showMaskOverlay: false
     property int statusCode: 0
     property int skippedDuplicates: 0
     property int unreadableSidecars: 0
@@ -309,6 +311,7 @@ ApplicationWindow {
         onCycleCropGuide: photoView.cycleCropGuide()
         onSwitchAdjustmentTab: adjustmentPanel.switchTab()
         onToggleClipping: win.showClipping = !win.showClipping
+        onToggleMaskOverlay: win.showMaskOverlay = !win.showMaskOverlay
         onShowHelp: help.open()
         onQuit: win.close()
     }
@@ -388,6 +391,9 @@ ApplicationWindow {
                     wantsDetail: win.wantsDetail
                     picking: win.picking
                     showClipping: win.showClipping
+                    maskIndex: adjustmentPanel.showingMasks ? adjustmentPanel.chosenMask : -1
+                    showMaskOverlay: win.showMaskOverlay
+                    onAdjusting: win.original = false
                     // Qt 6.11 exposes the window ratio, including fractional Wayland scaling.
                     pixelRatio: win["devicePixelRatio"] ?? Screen.devicePixelRatio
                     onImportPhotos: win.importPhotos()
@@ -429,6 +435,8 @@ ApplicationWindow {
                     onShowPresets: win.showPresets()
                     showClipping: win.showClipping
                     onToggleClipping: win.showClipping = !win.showClipping
+                    showMaskOverlay: win.showMaskOverlay
+                    onToggleMaskOverlay: win.showMaskOverlay = !win.showMaskOverlay
                     onRotate: function(clockwise) { win.rotatePhoto(clockwise) }
                     pickingNeutral: win.pickingNeutral
                     neutralTooDark: win.neutralTooDark

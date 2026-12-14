@@ -21,6 +21,10 @@ Rectangle {
     property bool picking: false
     // Lays the clipping overlay (issue #20) over the edited photo; never over Original, crop, or 1:1.
     property bool showClipping: false
+    // The chosen mask's handles (issue #22), while the Masks tab shows one, or -1; and its overlay.
+    property int maskIndex: -1
+    property bool showMaskOverlay: false
+    signal adjusting()
     property alias cropSelection: cropOverlay.selection
     // The crop's locked aspect, width to height after rotation; zero for a free crop (issue #17).
     property alias cropAspectWidth: cropOverlay.aspectWidth
@@ -393,6 +397,36 @@ Rectangle {
                     visible: view.showClipping && view.hasPhoto && !view.original && !view.cropping && !view.picking
                              && preview.visible
                     source: visible ? "image://photos/clipping/" + backend.revision : ""
+                }
+
+                // The chosen mask's weight in red (issue #22), and its handles: over the edited photo
+                // as painted, never over Original, crop, 1:1, or while picking a point.
+                readonly property bool showsMask: view.maskIndex >= 0 && view.hasPhoto && !view.original && !view.cropping
+                                                  && !view.picking && preview.visible
+                                                  && preview.status === Image.Ready
+                Image {
+                    id: maskOverlayImage
+                    objectName: "maskOverlayImage"
+                    x: preview.x
+                    y: preview.y
+                    width: preview.width
+                    height: preview.height
+                    fillMode: Image.PreserveAspectFit
+                    cache: false
+                    visible: photoArea.showsMask && view.showMaskOverlay
+                    source: visible ? "image://photos/mask/" + view.maskIndex + "/" + backend.revision : ""
+                }
+                MaskOverlay {
+                    id: maskHandles
+                    objectName: "maskHandles"
+                    x: preview.x + (preview.width - preview.paintedWidth) / 2
+                    y: preview.y + (preview.height - preview.paintedHeight) / 2
+                    width: preview.paintedWidth
+                    height: preview.paintedHeight
+                    z: 1
+                    visible: photoArea.showsMask
+                    maskIndex: visible ? view.maskIndex : -1
+                    onAdjusting: view.adjusting()
                 }
 
                 MouseArea {

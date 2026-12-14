@@ -1,0 +1,100 @@
+import QtQuick
+
+// The chosen mask's outlines and handles over the photo as shown (issue #22), laid over the photo as
+// painted. The backend maps them through the photo's turns, geometry, and crop, and a dragged
+// handle back, so they stay on the part of the photo the mask was put on.
+Item {
+    id: overlay
+    property int maskIndex: -1
+    readonly property var shape: {
+        void backend.revision
+        return maskIndex >= 0 ? backend.maskShape(maskIndex) : ({})
+    }
+    readonly property var handles: shape.handles || []
+    signal adjusting()
+
+    onShapeChanged: outlines.requestPaint()
+    onWidthChanged: outlines.requestPaint()
+    onHeightChanged: outlines.requestPaint()
+
+    Canvas {
+        id: outlines
+        objectName: "maskOutlines"
+        anchors.fill: parent
+        onPaint: {
+            const ctx = getContext("2d")
+            ctx.reset()
+            const lines = overlay.shape.outlines || []
+            // A dark line under a light one, so the outline shows on any photo; later lines (the
+            // linear mask's end, the radial mask's feather) dashed.
+            for (const pass of [{color: "rgba(0, 0, 0, 0.6)", width: 3}, {color: "white", width: 1.5}]) {
+                for (let l = 0; l < lines.length; ++l) {
+                    const points = lines[l]
+                    if (points.length < 2)
+                        continue
+                    ctx.strokeStyle = pass.color
+                    ctx.lineWidth = pass.width
+                    ctx.setLineDash(l > 0 ? [6, 4] : [])
+                    ctx.beginPath()
+                    ctx.moveTo(points[0].x * width, points[0].y * height)
+                    for (let i = 1; i < points.length; ++i)
+                        ctx.lineTo(points[i].x * width, points[i].y * height)
+                    ctx.stroke()
+                }
+            }
+        }
+    }
+
+    Repeater {
+        model: overlay.handles.length
+        delegate: Rectangle {
+            id: handle
+            required property int index
+            readonly property var point: overlay.handles[index]
+            readonly property real size: index === 0 ? 16 : 13
+            objectName: "maskHandle" + index
+            visible: point !== undefined && point !== null
+            x: (visible ? point.x * overlay.width : 0) - size / 2
+            y: (visible ? point.y * overlay.height : 0) - size / 2
+            width: size
+            height: size
+            radius: size / 2
+            color: index === 0 ? "white" : "transparent"
+            border.color: index === 0 ? "black" : "white"
+            border.width: 2
+            Rectangle {
+                anchors.centerIn: parent
+                width: parent.width + 2
+                height: parent.height + 2
+                radius: width / 2
+                color: "transparent"
+                border.color: Qt.rgba(0, 0, 0, 0.5)
+                visible: handle.index !== 0
+            }
+            MouseArea {
+                // A larger target than the dot.
+                anchors.centerIn: parent
+                width: 28
+                height: 28
+                preventStealing: true
+                cursorShape: Qt.SizeAllCursor
+                // Where in the handle it was pressed, so the handle doesn't jump to the pointer.
+                property point offset
+                onPressed: function(mouse) {
+                    const at = mapToItem(overlay, mouse.x, mouse.y)
+                    offset = Qt.point(handle.x + handle.width / 2 - at.x, handle.y + handle.height / 2 - at.y)
+                    overlay.adjusting()
+                }
+                onPositionChanged: function(mouse) {
+                    if (!pressed || overlay.width <= 0 || overlay.height <= 0)
+                        return
+                    const at = mapToItem(overlay, mouse.x, mouse.y)
+                    backend.moveMaskHandle(overlay.maskIndex, handle.index, (at.x + offset.x) / overlay.width,
+                                           (at.y + offset.y) / overlay.height)
+                }
+                onReleased: backend.finishAdjustment()
+                onCanceled: backend.finishAdjustment()
+            }
+        }
+    }
+}
