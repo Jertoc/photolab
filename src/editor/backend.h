@@ -60,6 +60,8 @@ class Backend : public QObject {
     Q_PROPERTY(int firstDetailControl READ firstDetailControl CONSTANT)
     Q_PROPERTY(QStringList controlLabels READ controlLabels CONSTANT)
     Q_PROPERTY(QVariantList histogram READ histogram NOTIFY changed)
+    // The scopes (issue #20): see scopes().
+    Q_PROPERTY(QVariantMap scopes READ scopes NOTIFY changed)
     Q_PROPERTY(QString name READ name NOTIFY changed)
     Q_PROPERTY(QRectF cropRect READ cropRect NOTIFY changed)
     Q_PROPERTY(QSize uncroppedSize READ uncroppedSize NOTIFY changed)
@@ -187,6 +189,12 @@ public:
     // English source text, one per control in enum order; QML translates it.
     QStringList controlLabels() const { return EditSession::controlLabels(); }
     QVariantList histogram() const { return m_edit.histogram(); }
+    // The edited preview's scopes: "red", "green", and "blue" histograms (64 bins each, scaled together
+    // to their highest), "vectorscope" (65 by 65 cells, row by row, scaled to its highest), and the
+    // fractions of pixels with a clipped highlight or shadow, "highlights" and "shadows".
+    QVariantMap scopes() const;
+    // The preview's clipped pixels as a transparent overlay, for the photo provider.
+    QImage clippingImage() const { return m_edit.clippingImage(); }
     QString name() const;
     QSize dimensions() const { return m_edit.dimensions(); }
     QRectF cropRect() const { return m_edit.cropRect(); }

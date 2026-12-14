@@ -3,6 +3,7 @@
 #include <optional>
 
 #include "imaging/perspective.h"
+#include "imaging/scopes.h"
 
 #include <QImage>
 #include <QObject>
@@ -70,6 +71,10 @@ public:
     PhotoWarp solveGuides(const QList<GuideLine> &lines, PhotoWarp start, WarpAxes axes,
                           WarpAxes *solved = nullptr) const;
     QVariantList histogram() const { return m_histogram; }
+    // The scopes (issue #20) of the edited, cropped preview, as refresh last read them.
+    const ScopeReading &scopes() const { return m_scopes; }
+    // The preview's clipped pixels as a transparent overlay (see clippingOverlay); never exported.
+    QImage clippingImage() const { return clippingOverlay(m_preview); }
     int revision() const { return m_revision; }
     // The control a drag is moving, or -1.
     int activeControl() const { return m_activeControl; }
@@ -268,6 +273,7 @@ private:
     int m_cropRevision = 0;
     void updatePendingPreview();
     QVariantList m_histogram;
+    ScopeReading m_scopes;
     int m_revision = 0;
     int m_exportSelection = -1;
     ExportOptions m_exportOptions;

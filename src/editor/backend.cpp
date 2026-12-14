@@ -12,6 +12,7 @@
 #include <QSet>
 #include <QStandardPaths>
 #include <QUuid>
+#include <algorithm>
 #include <utility>
 
 #include "filepicker.h"
@@ -1222,4 +1223,26 @@ QVariantMap Backend::solveGuides(const QVariantList &lines, const QVariantMap &g
 
 void Backend::applyCrop(const QRectF &rect, int aspectWidth, int aspectHeight) {
     m_edit.applyCrop(rect, QSize(aspectWidth, aspectHeight));
+}
+
+QVariantMap Backend::scopes() const {
+    const ScopeReading &reading = m_edit.scopes();
+    const auto scaled = [](const auto &counts, int peak) {
+        QVariantList list;
+        list.reserve(int(counts.size()));
+        for (const int count : counts)
+            list.append(peak ? double(count) / peak : 0.0);
+        return list;
+    };
+    const int rgbPeak = std::max({*std::max_element(reading.red.begin(), reading.red.end()),
+                                  *std::max_element(reading.green.begin(), reading.green.end()),
+                                  *std::max_element(reading.blue.begin(), reading.blue.end())});
+    const int scopePeak = *std::max_element(reading.vectorscope.begin(), reading.vectorscope.end());
+    const double pixels = std::max<qint64>(1, reading.pixels);
+    return {{"red", scaled(reading.red, rgbPeak)},
+            {"green", scaled(reading.green, rgbPeak)},
+            {"blue", scaled(reading.blue, rgbPeak)},
+            {"vectorscope", scaled(reading.vectorscope, scopePeak)},
+            {"highlights", reading.clippedHighlights / pixels},
+            {"shadows", reading.clippedShadows / pixels}};
 }

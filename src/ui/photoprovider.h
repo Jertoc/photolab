@@ -38,6 +38,12 @@ public:
             image = m_backend.detailImage();
         } else if (id.startsWith("original/")) {
             image = m_backend.originalPreview();
+        } else if (id.startsWith("clipping/")) {
+            image = m_backend.clippingImage();
+            if (image.isNull()) {
+                image = QImage(1, 1, QImage::Format_ARGB32);
+                image.fill(Qt::transparent);
+            }
         } else if (id.startsWith("crop/")) {
             image = m_backend.cropPreview();
         } else {

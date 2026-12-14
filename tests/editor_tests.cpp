@@ -612,6 +612,64 @@ private slots:
         QCOMPARE(QImage(output).convertToFormat(QImage::Format_RGB888), detail);
     }
 
+    void scopesFollowCropGradingAndUndo() {
+        // Issue #20: the scopes read the edited, cropped preview, follow crop, grading, and undo, and
+        // the clipping overlay never reaches an export.
+        QTemporaryDir dir;
+        QImage source(200, 100, QImage::Format_RGB32);
+        for (int y = 0; y < 100; ++y)
+            for (int x = 0; x < 200; ++x)
+                source.setPixel(x, y, x < 50 ? qRgb(255, 255, 255) : qRgb(110 + x / 4, 110 + x / 4, 110 + x / 4));
+        const auto input = dir.filePath("source.png");
+        QVERIFY(source.save(input));
+        Backend backend;
+        backend.importPhotos({QUrl::fromLocalFile(input)});
+        QTRY_VERIFY(backend.sourceReady() && !backend.busy());
+        const auto scopes = [&] { return backend.scopes(); };
+        const auto middleCell = [&] {
+            constexpr int middle = ScopeReading::ScopeSide / 2;
+            return scopes().value("vectorscope").toList().value(middle * ScopeReading::ScopeSide + middle).toDouble();
+        };
+        QCOMPARE(scopes().value("highlights").toDouble(), 0.25);
+        QCOMPARE(scopes().value("shadows").toDouble(), 0.0);
+        QCOMPARE(middleCell(), 1.0);
+        QCOMPARE(scopes().value("red").toList().size(), ScopeReading::Bins);
+        QCOMPARE(scopes().value("vectorscope").toList().size(), ScopeReading::ScopeSide * ScopeReading::ScopeSide);
+        // The overlay is the preview's size and marks the white quarter.
+        const QImage overlay = backend.clippingImage().convertToFormat(QImage::Format_ARGB32);
+        QCOMPARE(overlay.size(), backend.preview().size());
+        QVERIFY(qAlpha(overlay.pixel(5, 50)) == 255 && qAlpha(overlay.pixel(150, 50)) == 0);
+
+        // Cropping the white quarter away clears the warning; undo brings it back.
+        backend.applyCrop(QRectF(0.5, 0, 0.5, 1));
+        QTRY_COMPARE(scopes().value("highlights").toDouble(), 0.0);
+        backend.undo();
+        QTRY_COMPARE(scopes().value("highlights").toDouble(), 0.25);
+        // Grading the midtones toward a hue moves the grays off the middle of the vectorscope.
+        backend.adjust(Adjustments::MidtoneHue, 220);
+        backend.adjust(Adjustments::MidtoneSaturation, 80);
+        backend.finishAdjustment();
+        QVERIFY2(middleCell() < 0.5, qPrintable(QString::number(middleCell())));
+        backend.undo();
+        QCOMPARE(middleCell(), 1.0);
+
+        // A curve that sends the darker grays to black clips shadows; the export is the same with or
+        // without the overlay drawn.
+        QVERIFY(backend.setCurve(Adjustments::RgbCurve, {QVariantList{0, 0}, QVariantList{170, 0}, QVariantList{255, 255}}));
+        QVERIFY2(scopes().value("shadows").toDouble() > 0.4, qPrintable(QString::number(scopes().value("shadows").toDouble())));
+        const auto exported = [&](const QString &name) {
+            const auto path = dir.filePath(name);
+            backend.exportPhoto(QUrl::fromLocalFile(path));
+            [&] { QTRY_VERIFY(!backend.busy()); }();
+            QFile file(path);
+            return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+        };
+        const QByteArray plain = exported("plain.png");
+        QVERIFY(!backend.clippingImage().isNull());
+        QCOMPARE(exported("with-overlay.png"), plain);
+        QVERIFY(!plain.isEmpty());
+    }
+
     void exportsAtAChosenQualityAndSize() {
         QTemporaryDir dir;
         QImage source(150, 120, QImage::Format_RGB32);
