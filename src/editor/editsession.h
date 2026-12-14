@@ -242,12 +242,13 @@ public:
     // undo steps; consecutive changes to one mask's local control, feather, or handle are one gesture,
     // like a slider drag, until finishAdjustment. Each is false (or -1), changing nothing, without an
     // editable photo or for a bad index or value.
-    // One map per mask: id, name, kind ("linear" or "radial"), invert, feather, and local (the local
-    // controls in Mask::Local order).
+    // One map per mask: id, name, kind ("linear", "radial", or "brush"), invert, feather, strokes (a
+    // brush's count), and local (the local controls in Mask::Local order).
     QVariantList masks() const;
     // Whether the open photo's catalog record held masks from a newer Photo Lab, read as none.
     bool masksUnknown() const;
-    // Adds a linear (0) or radial (1) mask, placed on the photo as shown; returns its index.
+    // Adds a linear (0), radial (1), or brush (2) mask, a gradient placed on the photo as shown, a
+    // brush with no strokes yet; returns its index.
     int addMask(int kind);
     bool removeMask(int index);
     bool renameMask(int index, const QString &name);
@@ -265,6 +266,17 @@ public:
     // The mask's weight over the preview, turned and cropped as it is: red, up to half opacity. GUI
     // thread only, like clippingImage: it fills a cache.
     QImage maskOverlay(int index) const;
+    // Brush strokes (slice 2), at (x, y) as fractions of the photo as shown, the brush's size its
+    // radius in half diagonals of the photo. A stroke is one undo step, shown as it is painted:
+    // beginBrushStroke starts it and extendBrushStroke takes it on, keeping a point only a quarter of
+    // the brush's width from the last, until finishAdjustment ends it. Each returns 0, or 1 when the
+    // photo's strokes hold Mask::MaxBrushPoints, which ends the stroke and reports status 29, or -1
+    // when refused.
+    int beginBrushStroke(int index, double x, double y, double size, int feather, int flow, bool erase);
+    int extendBrushStroke(double x, double y);
+    // The brush's outline at (x, y) on the photo as shown, through its turns, geometry, and crop, as
+    // fractions of it; empty where no point of the photo is shown.
+    QVariantList brushOutline(double x, double y, double size) const;
 
     // Exports the selected photo to url, embedding its metadata as options ask.
     void exportPhoto(const QUrl &url, const ExportOptions &options = {});
@@ -350,6 +362,8 @@ private:
     // Masks: the gesture id of a mask's field, and a change to the open photo's masks as one step or
     // gesture.
     static int maskGesture(int index, int field);
+    // The brush mask whose stroke is being painted, or -1.
+    int m_brushMask = -1;
     bool changeMasks(const std::vector<Adjustments::Mask> &masks, int gesture = -1);
     mutable QImage m_maskOverlay;
     mutable int m_maskOverlayRevision = -1;

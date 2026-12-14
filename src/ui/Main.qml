@@ -313,6 +313,8 @@ ApplicationWindow {
         onSwitchAdjustmentTab: adjustmentPanel.switchTab()
         onToggleClipping: win.showClipping = !win.showClipping
         onToggleMaskOverlay: win.showMaskOverlay = !win.showMaskOverlay
+        painting: !win.showLibrary && adjustmentPanel.showingMasks && adjustmentPanel.brushChosen
+        onResizeBrush: function(larger) { adjustmentPanel.resizeBrush(larger) }
         onShowHelp: help.open()
         onQuit: win.close()
     }
@@ -393,6 +395,11 @@ ApplicationWindow {
                     picking: win.picking
                     showClipping: win.showClipping
                     maskIndex: adjustmentPanel.showingMasks ? adjustmentPanel.chosenMask : -1
+                    painting: adjustmentPanel.showingMasks && adjustmentPanel.brushChosen
+                    brushRadius: adjustmentPanel.brushRadius
+                    brushFeather: adjustmentPanel.brushFeather
+                    brushFlow: adjustmentPanel.brushFlow
+                    brushErase: adjustmentPanel.brushErase
                     showMaskOverlay: win.showMaskOverlay
                     onAdjusting: win.original = false
                     // Qt 6.11 exposes the window ratio, including fractional Wayland scaling.

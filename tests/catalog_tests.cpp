@@ -763,7 +763,7 @@ private slots:
         for (const QString &newer :
              {QString(R"({"version":2,"list":[{"anything":true}]})"),
               QString(R"({"version":1,"list":[%1,%2]})")
-                  .arg(entry(line), entry(R"({"type":"brush","strokes":[]})").replace("\"a\"", "\"b\"")),
+                  .arg(entry(line), entry(R"({"type":"color","range":[]})").replace("\"a\"", "\"b\"")),
               QString(R"({"version":1,"list":[%1]})").arg(entry(R"({"type":"range","luminance":[0,1]})"))}) {
             QVERIFY(setMasks(newer));
             const auto loaded = loadCatalog(catalog);
@@ -817,7 +817,7 @@ private slots:
             QString(R"({"version":1,"list":[%1]})").arg(entry(R"({"type":"radial","center":[0.5,0.5],"radiusX":0.2,"radiusY":0.2,"angle":0,"feather":101})")),
             // A malformed mask beside an unknown component is still malformed.
             QString(R"({"version":1,"list":[%1,%2]})")
-                .arg(entry(R"({"type":"brush"})"), entry(line, R"("local":{"exposure":500})").replace("\"a\"", "\"b\""))};
+                .arg(entry(R"({"type":"color"})"), entry(line, R"("local":{"exposure":500})").replace("\"a\"", "\"b\""))};
         for (const QString &bad : malformed) {
             QVERIFY(setMasks(bad));
             QVERIFY2(loadCatalog(catalog).error == QString("The catalog contains an invalid photo record."), qPrintable(bad));
@@ -847,6 +847,265 @@ private slots:
     // (maintainer decision, December 14, 2026), read back exactly (every digit of a double), and a
     // malformed one is an invalid record. A recipe without one, as every recipe before this slice,
     // reads as none, and so does one from before its numbers were stored.
+    void brushMasksSavedAreAlwaysReadable() {
+        // Review of #213: the writer checks the brush limits on the points as stored, on the 1e-5 grid,
+        // so points off the grid that pass in memory can't round over a limit and make the catalog
+        // unreadable once saved. Each step is a hair under a whole number of pieces, off the grid, and
+        // the stroke grows to the pieces limit, where rounding a step up would tip the photo over it.
+        QRandomGenerator random(213);
+        for (int trial = 0; trial < 20; ++trial) {
+            Adjustments edits;
+            Adjustments::Mask mask;
+            mask.kind = Adjustments::Mask::Brush;
+            mask.id = "b";
+            mask.name = "Brush";
+            Adjustments::Mask::Stroke stroke;
+            stroke.size = 0.001;
+            stroke.points.push_back(QPointF(0.2 + random.bounded(1e-5), 0.5 + random.bounded(1e-5)));
+            mask.strokes.push_back(stroke);
+            edits.masks.push_back(mask);
+            auto &points = edits.masks[0].strokes[0].points;
+            double direction = 1;
+            bool limited = false;
+            while (points.size() < std::size_t(Adjustments::Mask::MaxBrushPoints)) {
+                const QPointF last = points.back();
+                // 2·step/size just under 100 pieces, so the stored step may round to just over it.
+                const double step = stroke.size * 50 * (1 - random.bounded(2e-6));
+                if (last.x() + direction * step > 0.8 || last.x() + direction * step < 0.2)
+                    direction = -direction;
+                points.push_back(QPointF(last.x() + direction * step, last.y() + random.bounded(4e-6)));
+                if (!edits.masks[0].valid() || !edits.brushWithinLimits()) {
+                    points.pop_back();
+                    limited = true;
+                    break;
+                }
+            }
+            QVERIFY(limited);
+            Adjustments read;
+            QVERIFY2(readCatalogRecipe(catalogRecipe(edits), QSize(100, 100), read), qPrintable(QString::number(trial)));
+            // The writer kept the mask: it didn't drop it to stay readable.
+            QCOMPARE(read.masks.size(), std::size_t(1));
+        }
+    }
+
+    void storesBrushMasks() {
+        // Slice 2: a brush's strokes round trip exactly, through the record, history, and snapshots;
+        // malformed strokes, and more than the points cap across the photo's masks, are an invalid
+        // record. It stays mask version 1.
+        // The points' format, written out here as the decision describes it: base64 of a varint count,
+        // then each point's x and y on a 1e-5 grid as zigzag varint differences from the point before.
+        const auto varints = [](const std::vector<qint64> &values) {
+            QByteArray bytes;
+            for (quint64 v : values)
+                do {
+                    bytes.append(char((v & 0x7f) | (v >> 7 ? 0x80 : 0)));
+                    v >>= 7;
+                } while (v);
+            return bytes;
+        };
+        const auto zigzag = [](qint64 v) { return v < 0 ? -2 * v - 1 : 2 * v; };
+        const auto encoded = [&](const std::vector<QPointF> &points) {
+            std::vector<qint64> values{qint64(points.size())};
+            qint64 x = 0, y = 0;
+            for (const QPointF p : points) {
+                const qint64 gx = std::llround(p.x() * 1e5), gy = std::llround(p.y() * 1e5);
+                values.push_back(zigzag(gx - x));
+                values.push_back(zigzag(gy - y));
+                x = gx, y = gy;
+            }
+            return QString::fromLatin1(varints(values).toBase64());
+        };
+        QTemporaryDir dir;
+        const auto catalog = dir.filePath("catalog.sqlite3");
+        CatalogPhoto photo{"brushed", dir.filePath("brushed.png"), QSize(40, 24), {}, dir.path()};
+        Adjustments::Mask brush;
+        brush.id = "3";
+        brush.name = "Brush 1";
+        brush.kind = Adjustments::Mask::Brush;
+        Adjustments::Mask::Stroke paint;
+        paint.points = {{0.12345, 0.5}, {0.2, 0.54321}, {-0.5, 1.75}};
+        paint.size = 0.0375;
+        paint.feather = 0;
+        paint.flow = 35;
+        Adjustments::Mask::Stroke erase;
+        erase.points = {{0.3, 0.3}};
+        erase.size = 1;
+        erase.feather = 100;
+        erase.flow = 1;
+        erase.erase = true;
+        brush.strokes = {paint, erase};
+        brush.local[Adjustments::Mask::LocalShadows] = 30;
+        Adjustments::Mask empty = brush;
+        empty.id = "4";
+        empty.name = "Brush 2";
+        empty.strokes.clear();
+        empty.invert = true;
+        photo.edits.masks = {brush, empty};
+        Adjustments before = photo.edits;
+        before.masks[0].strokes = {paint};
+        photo.history = CatalogHistory{{Adjustments{}, before, photo.edits}, 2};
+        photo.snapshots = QList<CatalogSnapshot>{{"s1", "Painted once", before, "2026-12-14T10:00:00Z"}};
+        QVERIFY(loadCatalog(catalog).error.isEmpty());
+        QVERIFY(saveCatalog(catalog, {photo}, "brushed").isEmpty());
+        const auto stored = QJsonDocument::fromJson(
+            sqlValue(catalog, "SELECT recipe FROM photos WHERE id = 'brushed'").toString().toUtf8()).object();
+        QCOMPARE(stored.value("masks").toObject().value("version").toInt(), 1);
+        const auto component = stored.value("masks").toObject().value("list").toArray()[0].toObject().value("component").toObject();
+        QCOMPARE(component.keys(), (QStringList{"strokes", "type"}));
+        QCOMPARE(component.value("type").toString(), QString("brush"));
+        const auto firstStroke = component.value("strokes").toArray()[0].toObject();
+        QCOMPARE(firstStroke.keys(), (QStringList{"feather", "flow", "mode", "points", "size"}));
+        QCOMPARE(firstStroke.value("points").toString(), encoded(paint.points));
+        QCOMPARE(firstStroke.value("mode").toString(), QString("paint"));
+        QCOMPARE(component.value("strokes").toArray()[1].toObject().value("mode").toString(), QString("erase"));
+        {
+            const auto loaded = loadCatalog(catalog);
+            QVERIFY2(loaded.error.isEmpty(), qPrintable(loaded.error));
+            const auto &read = loaded.photos.value(0);
+            QVERIFY(!read.masksUnknown);
+            QVERIFY(read.edits == photo.edits);
+            QCOMPARE(read.edits.masks[0].strokes[0].points[0].x(), 0.12345);
+            QVERIFY(read.history && read.history->steps == photo.history->steps);
+            QVERIFY(read.snapshots && read.snapshots->value(0).edits == before);
+        }
+        const auto setMasks = [&](const QString &value) {
+            return runSql(catalog, {QString("UPDATE photos SET recipe = '{\"rotation\":0,\"masks\":%1}' WHERE id = 'brushed'")
+                                        .arg(value)}).isEmpty();
+        };
+        const auto brushOf = [](const QString &strokes, const QString &id = "a") {
+            return QString(R"({"id":"%1","name":"Brush","invert":false,"component":{"type":"brush","strokes":[%2]},"local":{"exposure":20}})")
+                .arg(id, strokes);
+        };
+        const auto strokeOf = [](const QString &points, const QString &rest = R"("size":0.05,"feather":50,"flow":100,"mode":"paint")") {
+            return QString(R"({"points":%1,%2})").arg(points, rest);
+        };
+        const auto quoted = [](const QString &text) { return "\"" + text + "\""; };
+        const auto base64 = [&](const QByteArray &bytes) { return quoted(QString::fromLatin1(bytes.toBase64())); };
+        const QString twoPoints = quoted(encoded({{0.1, 0.2}, {0.3, 0.4}}));
+        const QString good = strokeOf(twoPoints);
+        QVERIFY(setMasks(QString(R"({"version":1,"list":[%1]})").arg(brushOf(good))));
+        QVERIFY(loadCatalog(catalog).error.isEmpty());
+        QVERIFY(setMasks(QString(R"({"version":1,"list":[%1]})").arg(brushOf(""))));
+        QVERIFY(loadCatalog(catalog).error.isEmpty());
+        const QStringList malformed{
+            R"({"type":"brush"})", R"({"type":"brush","strokes":{}})", R"({"type":"brush","strokes":[],"x":1})",
+            R"({"type":"brush","strokes":[1]})"};
+        const QStringList badStrokes{
+            // Points: not a string, not base64, not canonical base64, no points, more than the cap
+            // allows, a varint cut short, one too long, one with a needless last group, a coordinate
+            // past 2 or below -1, and a byte after the last point.
+            strokeOf(R"([[0.1,0.2]])"), strokeOf(quoted("!!!!")),
+            strokeOf(quoted(QString::fromLatin1(varints({2, 2, 2, 4, 4}).toBase64()).remove('='))),
+            strokeOf(quoted(QString::fromLatin1(varints({1, 2, 2}).toBase64()) + "\\n")),
+            strokeOf(base64(varints({0}))), strokeOf(base64(varints({20001, 2, 2}))),
+            strokeOf(base64(varints({1, 2}) + QByteArray("\x82", 1))),
+            strokeOf(base64(varints({1}) + QByteArray("\x82\x80\x80\x80\x80\x00", 6) + varints({2}))),
+            strokeOf(base64(varints({1}) + QByteArray("\x82\x00", 2) + varints({2}))),
+            strokeOf(base64(varints({1, zigzag(200001), 2}))), strokeOf(base64(varints({1, zigzag(-100001), 2}))),
+            strokeOf(base64(varints({2, 2, 2, zigzag(300000), 0}))),
+            strokeOf(base64(varints({1, 2, 2, 0}))),
+            // The other fields.
+            strokeOf(twoPoints, R"("size":0,"feather":50,"flow":100,"mode":"paint")"),
+            strokeOf(twoPoints, R"("size":2,"feather":50,"flow":100,"mode":"paint")"),
+            strokeOf(twoPoints, R"("size":"0.1","feather":50,"flow":100,"mode":"paint")"),
+            strokeOf(twoPoints, R"("size":0.05,"feather":50.5,"flow":100,"mode":"paint")"),
+            strokeOf(twoPoints, R"("size":0.05,"feather":101,"flow":100,"mode":"paint")"),
+            strokeOf(twoPoints, R"("size":0.05,"feather":50,"flow":0,"mode":"paint")"),
+            strokeOf(twoPoints, R"("size":0.05,"feather":50,"flow":101,"mode":"paint")"),
+            strokeOf(twoPoints, R"("size":0.05,"feather":50,"flow":100,"mode":"smudge")"),
+            strokeOf(twoPoints, R"("size":0.05,"feather":50,"flow":100)"),
+            strokeOf(twoPoints, R"("size":0.05,"feather":50,"flow":100,"mode":"paint","x":1)")};
+        // The edges of what is allowed read: -1 and 2, and differences the whole range across.
+        QVERIFY(setMasks(QString(R"({"version":1,"list":[%1]})")
+                             .arg(brushOf(strokeOf(quoted(encoded({{-1, 2}, {2, -1}, {0.5, 0.5}})))))));
+        {
+            const auto loaded = loadCatalog(catalog);
+            QVERIFY2(loaded.error.isEmpty(), qPrintable(loaded.error));
+            QCOMPARE(loaded.photos.value(0).edits.masks[0].strokes[0].points,
+                     (std::vector<QPointF>{{-1, 2}, {2, -1}, {0.5, 0.5}}));
+        }
+        QStringList cases;
+        for (const QString &component : malformed)
+            cases << QString(R"({"version":1,"list":[{"id":"a","name":"Brush","invert":false,"component":%1,"local":{}}]})").arg(component);
+        for (const QString &stroke : badStrokes)
+            cases << QString(R"({"version":1,"list":[%1]})").arg(brushOf(QString(good) + "," + stroke));
+        for (const QString &bad : cases) {
+            QVERIFY(setMasks(bad));
+            QVERIFY2(loadCatalog(catalog).error == QString("The catalog contains an invalid photo record."), qPrintable(bad));
+        }
+        // The cap: every brush point of the photo together.
+        const auto pointsOf = [&](int count) {
+            std::vector<QPointF> points;
+            for (int i = 0; i < count; ++i)
+                points.push_back({i % 1000 / 1000.0, 0.5});
+            return strokeOf(quoted(encoded(points)), R"("size":0.01,"feather":50,"flow":100,"mode":"paint")");
+        };
+        const int half = Adjustments::Mask::MaxBrushPoints / 2;
+        QVERIFY(setMasks(QString(R"({"version":1,"list":[%1,%2]})").arg(brushOf(pointsOf(half)), brushOf(pointsOf(half), "b"))));
+        {
+            const auto loaded = loadCatalog(catalog);
+            QVERIFY2(loaded.error.isEmpty(), qPrintable(loaded.error));
+            QCOMPARE(loaded.photos.value(0).edits.brushPoints(), Adjustments::Mask::MaxBrushPoints);
+        }
+        QVERIFY(setMasks(QString(R"({"version":1,"list":[%1,%2]})")
+                             .arg(brushOf(pointsOf(half)), brushOf(pointsOf(half) + "," + pointsOf(1), "b"))));
+        QCOMPARE(loadCatalog(catalog).error, QString("The catalog contains an invalid photo record."));
+        // And the writer never stores past it.
+        Adjustments over;
+        Adjustments::Mask full = brush;
+        full.strokes = {paint};
+        full.strokes[0].points.assign(half, QPointF(0.5, 0.5));
+        over.masks = {full, full, full};
+        over.masks[1].id = "5";
+        over.masks[2].id = "6";
+        Adjustments reread;
+        QVERIFY(readCatalogRecipe(catalogRecipe(over), QSize(40, 24), reread));
+        QCOMPARE(reread.masks.size(), std::size_t(2));
+
+        // The rendering work too (review of #213): long jumps at a tiny brush, too many pieces, and
+        // thousands of points under the largest brush, too much coverage, are refused within the
+        // points cap, by the reader and the writer alike; painting's share of each reads.
+        const auto strokeAt = [&](const std::vector<QPointF> &points, double size) {
+            return strokeOf(quoted(encoded(points)),
+                            QString(R"("size":%1,"feather":50,"flow":100,"mode":"paint")").arg(size));
+        };
+        std::vector<QPointF> jumps, spot(5000, QPointF(0.5, 0.5)), painted;
+        for (int i = 0; i < Adjustments::Mask::MaxBrushPoints; ++i) {
+            jumps.push_back(i % 2 ? QPointF(1, 1) : QPointF(0, 0));
+            // Half a radius apart, back and forth across the photo.
+            painted.push_back({0.1 + 0.8 * std::abs(std::fmod(i * 0.0025 * 0.5 / 0.8, 2.0) - 1), 0.5});
+        }
+        for (const auto &[points, size, reads] : std::vector<std::tuple<std::vector<QPointF>, double, bool>>{
+                 {jumps, 0.001, false}, {spot, 1, false}, {painted, 0.0025, true},
+                 {std::vector<QPointF>(4800, QPointF(0.5, 0.5)), 0.25, true}}) {
+            QVERIFY(setMasks(QString(R"({"version":1,"list":[%1]})").arg(brushOf(strokeAt(points, size)))));
+            QCOMPARE(loadCatalog(catalog).error.isEmpty(), reads);
+            Adjustments edits;
+            edits.masks = {brush};
+            edits.masks[0].strokes = {paint};
+            edits.masks[0].strokes[0].points = points;
+            edits.masks[0].strokes[0].size = size;
+            QCOMPARE(edits.masks[0].valid(), reads);
+            QVERIFY(readCatalogRecipe(catalogRecipe(edits), QSize(40, 24), reread));
+            QCOMPARE(reread.masks.size(), std::size_t(reads ? 1 : 0));
+        }
+        // Across a photo's masks: two of 2,500 dabs of the largest brush each, together too many.
+        const QString dabs = strokeAt(std::vector<QPointF>(2500, QPointF(0.5, 0.5)), 0.25);
+        QVERIFY(setMasks(QString(R"({"version":1,"list":[%1,%2]})").arg(brushOf(dabs), brushOf(dabs, "b"))));
+        QCOMPARE(loadCatalog(catalog).error, QString("The catalog contains an invalid photo record."));
+        Adjustments heavy;
+        heavy.masks = {brush, brush};
+        heavy.masks[1].id = "5";
+        for (auto &mask : heavy.masks) {
+            mask.strokes = {paint};
+            mask.strokes[0].points.assign(2500, QPointF(0.5, 0.5));
+            mask.strokes[0].size = 0.25;
+            QVERIFY(mask.valid());
+        }
+        QVERIFY(readCatalogRecipe(catalogRecipe(heavy), QSize(40, 24), reread));
+        QCOMPARE(reread.masks.size(), std::size_t(1));
+    }
+
     void storesTheLensProfile() {
         QTemporaryDir dir;
         const auto catalog = dir.filePath("catalog.sqlite3");

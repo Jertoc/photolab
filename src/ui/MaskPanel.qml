@@ -2,9 +2,10 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 
-// The Masks tab (issue #22): the open photo's masks, Add linear and Add radial, and the chosen mask's
-// name, Invert, feather, and local adjustments, with its handles on the photo (MaskOverlay) and its
-// overlay (O).
+// The Masks tab (issue #22): the open photo's masks, Add linear, Add radial, and Add brush, and the
+// chosen mask's name, Invert, feather, and local adjustments, with its handles on the photo
+// (MaskOverlay) and its overlay (O). A brush mask (slice 2) has the brush's settings instead of a
+// feather: Paint or Erase, Size, Feather, and Flow, for the next strokes painted on the photo.
 ColumnLayout {
     id: maskPanel
     property bool canEdit: false
@@ -21,6 +22,19 @@ ColumnLayout {
                                         QT_TR_NOOP("Saturation")]
     signal adjusting()
     signal toggleOverlay()
+
+    // The brush, for strokes still to paint: Size 1 to 100 is a radius of size / 400 half diagonals.
+    readonly property bool brushChosen: current !== null && current.kind === "brush"
+    property int brushSize: 20
+    property int brushFeather: 50
+    property int brushFlow: 100
+    property bool brushErase: false
+    readonly property real brushRadius: brushSize / 400
+    // [ and ] (WindowShortcuts, only while a brush mask is chosen): a quarter smaller or larger.
+    function resizeBrush(larger) {
+        brushSize = Math.max(1, Math.min(100, larger ? Math.max(brushSize + 1, Math.round(brushSize * 1.25))
+                                                    : Math.min(brushSize - 1, Math.round(brushSize / 1.25))))
+    }
 
     spacing: compact ? 2 : 4
     // Another photo starts on its first mask; a deleted mask moves the choice to the one before.
@@ -74,12 +88,20 @@ ColumnLayout {
             onClicked: maskPanel.add(1)
         }
     }
+    ActionButton {
+        objectName: "addBrushMask"
+        Layout.fillWidth: true
+        horizontalPadding: 3
+        text: qsTr("Add brush")
+        enabled: maskPanel.canEdit && !backend.masksUnknown && maskPanel.masks.length < backend.maxMasks
+        onClicked: maskPanel.add(2)
+    }
     Label {
         visible: maskPanel.masks.length === 0 && !backend.masksUnknown
         Layout.fillWidth: true
         wrapMode: Text.Wrap
         opacity: 0.8
-        text: qsTr("A mask adjusts part of the photo: a linear one fades across it, a radial one inside or outside an ellipse.")
+        text: qsTr("A mask adjusts part of the photo: a linear one fades across it, a radial one inside or outside an ellipse, a brush where you paint.")
     }
     Repeater {
         model: maskPanel.masks
@@ -107,7 +129,8 @@ ColumnLayout {
             Layout.fillWidth: true
             wrapMode: Text.Wrap
             opacity: 0.8
-            text: qsTr("Drag the handles on the photo to place the mask.")
+            text: maskPanel.brushChosen ? qsTr("Paint on the photo to add to the mask, or erase to take it away. [ and ] change the size.")
+                                        : qsTr("Drag the handles on the photo to place the mask.")
         }
         TextField {
             id: nameField
@@ -146,6 +169,67 @@ ColumnLayout {
                 text: qsTr("Overlay")
                 checked: maskPanel.showOverlay
                 onClicked: maskPanel.toggleOverlay()
+            }
+        }
+        // The brush's settings, for the strokes still to paint.
+        ColumnLayout {
+            visible: maskPanel.brushChosen
+            Layout.fillWidth: true
+            spacing: 0
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 4
+                ActionButton {
+                    objectName: "brushPaint"
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: 1
+                    horizontalPadding: 3
+                    text: qsTr("Paint")
+                    highlighted: !maskPanel.brushErase
+                    Accessible.checked: !maskPanel.brushErase
+                    onClicked: maskPanel.brushErase = false
+                }
+                ActionButton {
+                    objectName: "brushErase"
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: 1
+                    horizontalPadding: 3
+                    text: qsTr("Erase")
+                    highlighted: maskPanel.brushErase
+                    Accessible.checked: maskPanel.brushErase
+                    onClicked: maskPanel.brushErase = true
+                }
+            }
+            Repeater {
+                model: [{key: "brushSize", label: QT_TR_NOOP("Size"), from: 1},
+                        {key: "brushFeather", label: QT_TR_NOOP("Feather"), from: 0},
+                        {key: "brushFlow", label: QT_TR_NOOP("Flow"), from: 1}]
+                delegate: ColumnLayout {
+                    id: setting
+                    required property var modelData
+                    Layout.fillWidth: true
+                    spacing: 0
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Label { Layout.fillWidth: true; text: qsTranslate("MaskPanel", setting.modelData.label) }
+                        Label {
+                            objectName: setting.modelData.key + "Value"
+                            opacity: 0.8
+                            text: maskPanel[setting.modelData.key]
+                        }
+                    }
+                    Slider {
+                        objectName: setting.modelData.key
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: maskPanel.compact ? 18 : 26
+                        from: setting.modelData.from
+                        to: 100
+                        stepSize: 1
+                        value: maskPanel[setting.modelData.key]
+                        Accessible.name: qsTr("Brush %1").arg(qsTranslate("MaskPanel", setting.modelData.label))
+                        onMoved: maskPanel[setting.modelData.key] = value
+                    }
+                }
             }
         }
         ColumnLayout {
