@@ -17,6 +17,10 @@ QString writeStampedPhoto(const QString &path, const QList<MetadataValue> &value
     pixels.fill(QColor(90, 140, 200));
     if (!pixels.save(path))
         return "Qt could not write " + path;
+    return stampPhoto(path, values);
+}
+
+QString stampPhoto(const QString &path, const QList<MetadataValue> &values) {
     try {
         ensureExiv2Initialized();
         auto image = Exiv2::ImageFactory::open(std::string(QFile::encodeName(path).constData()));
