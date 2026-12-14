@@ -190,7 +190,9 @@ void dropUndersizedStacks(QList<CatalogAlbum> &albums, const QList<CatalogPhoto>
 // "local"}. The component is {"type": "linear", "start": [x, y], "end": [x, y]} or {"type": "radial",
 // "center": [x, y], "radiusX", "radiusY", "angle", "feather"} or {"type": "brush", "strokes": [{"points":
 // "<base64>", "size", "feather", "flow", "mode": "paint" | "erase"}, ...]} (slice 2, still version 1:
-// an older build reads the brush as an unknown component, keeps it, and won't export the photo);
+// an older build reads the brush as an unknown component, keeps it, and won't export the photo) or
+// {"type": "luminance", "low", "high", "lowSmoothness", "highSmoothness"} or {"type": "color",
+// "samples": [[L, a, b], ...], "amount"} (slice 3, still version 1, likewise unknown to older builds);
 // "local" holds the local controls that aren't 0, by the photo's control keys. A new field or
 // control needs a new version.
 constexpr int masksVersion = 1;
@@ -303,6 +305,14 @@ QJsonObject encodeMasks(const std::vector<Adjustments::Mask> &masks) {
         QJsonObject component;
         if (mask.kind == Adjustments::Mask::Linear) {
             component = {{"type", "linear"}, {"start", pointValue(mask.start)}, {"end", pointValue(mask.end)}};
+        } else if (mask.kind == Adjustments::Mask::Luminance) {
+            component = {{"type", "luminance"}, {"low", mask.low}, {"high", mask.high},
+                         {"lowSmoothness", mask.lowSmoothness}, {"highSmoothness", mask.highSmoothness}};
+        } else if (mask.kind == Adjustments::Mask::Color) {
+            QJsonArray samples;
+            for (const auto &sample : mask.samples)
+                samples.append(QJsonArray{sample.l, sample.a, sample.b});
+            component = {{"type", "color"}, {"samples", samples}, {"amount", mask.amount}};
         } else if (mask.kind == Adjustments::Mask::Brush) {
             QJsonArray strokes;
             for (const auto &stroke : mask.strokes) {
@@ -325,6 +335,10 @@ QJsonObject encodeMasks(const std::vector<Adjustments::Mask> &masks) {
 }
 
 enum class MasksRead { Read, Unknown, Invalid };
+
+bool unknownType(const QString &type) {
+    return type != "linear" && type != "radial" && type != "brush" && type != "luminance" && type != "color";
+}
 
 bool readPoint(const QJsonValue &value, QPointF &point) {
     const auto xy = value.toArray();
@@ -413,6 +427,30 @@ MasksRead decodeMasks(const QJsonValue &stored, std::vector<Adjustments::Mask> &
                     return MasksRead::Invalid;
                 mask.strokes.push_back(std::move(read));
             }
+        } else if (type.toString() == "luminance") {
+            mask.kind = Adjustments::Mask::Luminance;
+            const auto low = parts.value("low"), high = parts.value("high"), lowSmoothness = parts.value("lowSmoothness"),
+                       highSmoothness = parts.value("highSmoothness");
+            if (parts.size() != 5 || !wholeNumber(low) || !wholeNumber(high) || !wholeNumber(lowSmoothness) ||
+                !wholeNumber(highSmoothness))
+                return MasksRead::Invalid;
+            mask.low = low.toInt();
+            mask.high = high.toInt();
+            mask.lowSmoothness = lowSmoothness.toInt();
+            mask.highSmoothness = highSmoothness.toInt();
+        } else if (type.toString() == "color") {
+            mask.kind = Adjustments::Mask::Color;
+            const auto samples = parts.value("samples"), amount = parts.value("amount");
+            if (parts.size() != 3 || !samples.isArray() || !wholeNumber(amount) ||
+                samples.toArray().size() > Adjustments::Mask::MaxColorSamples)
+                return MasksRead::Invalid;
+            for (const auto &item : samples.toArray()) {
+                const auto lab = item.toArray();
+                if (!item.isArray() || lab.size() != 3 || !lab[0].isDouble() || !lab[1].isDouble() || !lab[2].isDouble())
+                    return MasksRead::Invalid;
+                mask.samples.push_back({lab[0].toDouble(), lab[1].toDouble(), lab[2].toDouble()});
+            }
+            mask.amount = amount.toInt();
         } else {
             // Checked to the end, so a malformed mask after it is still invalid.
             unknown = true;
@@ -432,7 +470,7 @@ MasksRead decodeMasks(const QJsonValue &stored, std::vector<Adjustments::Mask> &
         if (known != controls.size() || ids.contains(mask.id))
             return MasksRead::Invalid;
         ids.insert(mask.id);
-        if (type.toString() == "linear" || type.toString() == "radial" || type.toString() == "brush") {
+        if (!unknownType(type.toString())) {
             if (!mask.valid())
                 return MasksRead::Invalid;
             masks.push_back(mask);

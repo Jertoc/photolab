@@ -4,6 +4,7 @@
 #include "catalogsession.h"
 #include "imaging/develop.h"
 #include "imaging/masks.h"
+#include "lookstore.h"
 #include "offlineoriginals.h"
 #include "photolibrary.h"
 
@@ -81,7 +82,19 @@ QPointF axis(const Mask &mask, double half, bool second) {
 }
 
 QString kindName(Mask::Kind kind) {
-    return kind == Mask::Linear ? "linear" : kind == Mask::Radial ? "radial" : "brush";
+    switch (kind) {
+    case Mask::Linear:
+        return "linear";
+    case Mask::Radial:
+        return "radial";
+    case Mask::Brush:
+        return "brush";
+    case Mask::Luminance:
+        return "luminance";
+    case Mask::Color:
+        return "color";
+    }
+    return {};
 }
 
 // Brush points are kept to a hundred thousandth of the photo, so a long stroke stays short to store.
@@ -141,12 +154,23 @@ QVariantList EditSession::masks() const {
         QVariantList local;
         for (const int v : mask.local)
             local.append(v);
+        // A color mask's samples, with the sRGB color each shows as.
+        QVariantList samples;
+        for (const auto &sample : mask.samples)
+            samples.append(QVariantMap{{"l", sample.l}, {"a", sample.a}, {"b", sample.b},
+                                       {"color", masks::colorOf(sample)}});
         list.append(QVariantMap{{"id", mask.id},
                                 {"name", mask.name},
                                 {"kind", kindName(mask.kind)},
                                 {"invert", mask.invert},
                                 {"feather", mask.feather},
                                 {"strokes", int(mask.strokes.size())},
+                                {"low", mask.low},
+                                {"high", mask.high},
+                                {"lowSmoothness", mask.lowSmoothness},
+                                {"highSmoothness", mask.highSmoothness},
+                                {"amount", mask.amount},
+                                {"samples", samples},
                                 {"local", local}});
     }
     return list;
@@ -157,7 +181,7 @@ bool EditSession::masksUnknown() const {
 }
 
 int EditSession::addMask(int kind) {
-    if (!editable() || (kind != Mask::Linear && kind != Mask::Radial && kind != Mask::Brush))
+    if (!editable() || kind < Mask::Linear || kind > Mask::Color)
         return -1;
     const auto &photo = m_library.selectedPhoto();
     auto masks = photo.edits().masks;
@@ -170,7 +194,11 @@ int EditSession::addMask(int kind) {
     for (const auto &other : masks)
         next = std::max(next, other.id.toInt() + 1);
     mask.id = QString::number(next);
-    const QString stem = kind == Mask::Linear ? tr("Linear %1") : kind == Mask::Radial ? tr("Radial %1") : tr("Brush %1");
+    const QString stem = kind == Mask::Linear      ? tr("Linear %1")
+                         : kind == Mask::Radial    ? tr("Radial %1")
+                         : kind == Mask::Brush     ? tr("Brush %1")
+                         : kind == Mask::Luminance ? tr("Luminance %1")
+                                                   : tr("Color %1");
     for (int n = 1;; ++n) {
         const QString name = stem.arg(n);
         if (std::none_of(masks.begin(), masks.end(), [&](const Mask &m) { return m.name == name; })) {
@@ -319,7 +347,8 @@ bool EditSession::moveMaskHandle(int index, int handle, double x, double y) {
         return false;
     const auto &photo = m_library.selectedPhoto();
     auto masks = photo.edits().masks;
-    if (index < 0 || std::size_t(index) >= masks.size() || masks[index].kind == Mask::Brush)
+    if (index < 0 || std::size_t(index) >= masks.size() ||
+        (masks[index].kind != Mask::Linear && masks[index].kind != Mask::Radial))
         return false;
     const ShownPhoto shown(photo);
     const auto point = shown.unturned(x, y);
@@ -378,11 +407,94 @@ QImage EditSession::maskOverlay(int index) const {
     if (index < 0 || std::size_t(index) >= edits.masks.size() || developed.isNull())
         return m_maskOverlay;
     // Made at the preview's own size, as develop weighs the mask there, then turned and cropped as it is;
-    // a brush's map is the preview's own.
+    // a brush's map is the preview's own, and a range mask weighs the photo developed without masks.
     const masks::CacheLayers caching;
-    m_maskOverlay = cropPhoto(orientPhoto(masks::overlay(edits.masks[index], developed.size()), edits), edits.crop,
+    const auto &mask = edits.masks[index];
+    const QImage base = mask.kind == Mask::Luminance || mask.kind == Mask::Color ? maskBase() : QImage();
+    m_maskOverlay = cropPhoto(orientPhoto(masks::overlay(mask, developed.size(), base), edits), edits.crop,
                               rotatedSize(photo.size, edits.rotation));
     return m_maskOverlay;
+}
+
+QImage EditSession::maskBase() const {
+    if (m_library.selected() < 0)
+        return {};
+    Adjustments without = m_library.selectedPhoto().edits();
+    without.masks.clear();
+    without.clearGeometry();
+    // As the preview develops it: a look not read yet is left out there too.
+    const DeferLookReads deferred;
+    return developUnturnedPhoto(m_originals.developedPreview(), without);
+}
+
+bool EditSession::setMaskRange(int index, int field, int value) {
+    if (!editable() || field < 0 || field > 3)
+        return false;
+    auto masks = m_library.selectedPhoto().edits().masks;
+    if (index < 0 || std::size_t(index) >= masks.size() || masks[index].kind != Mask::Luminance)
+        return false;
+    Mask &mask = masks[index];
+    (field == 0 ? mask.low : field == 1 ? mask.high : field == 2 ? mask.lowSmoothness : mask.highSmoothness) = value;
+    // Low above high, or a value off 0 to 100, is refused.
+    if (!mask.valid())
+        return false;
+    return changeMasks(masks, maskGesture(index, Mask::LocalCount + 5 + field));
+}
+
+bool EditSession::setMaskAmount(int index, int amount) {
+    if (!editable())
+        return false;
+    auto masks = m_library.selectedPhoto().edits().masks;
+    if (index < 0 || std::size_t(index) >= masks.size() || masks[index].kind != Mask::Color)
+        return false;
+    masks[index].amount = amount;
+    if (!masks[index].valid())
+        return false;
+    return changeMasks(masks, maskGesture(index, Mask::LocalCount + 5));
+}
+
+int EditSession::sampleMaskColor(int index, double x, double y, bool add) {
+    finishAdjustment();
+    if (!editable())
+        return -1;
+    const auto &photo = m_library.selectedPhoto();
+    auto masks = photo.edits().masks;
+    if (index < 0 || std::size_t(index) >= masks.size() || masks[index].kind != Mask::Color || photo.size.isEmpty())
+        return -1;
+    if (add && masks[index].samples.size() >= std::size_t(Mask::MaxColorSamples))
+        return 1;
+    const ShownPhoto shown(photo);
+    const auto point = shown.unturned(x, y);
+    const QImage base = maskBase();
+    if (!point || base.isNull())
+        return -1;
+    // The photo as develop weighs it, at the preview's size: a 5-pixel square there.
+    const QPointF at = shown.fraction(*point);
+    const auto lab = masks::sampleColor(base, QPointF(at.x() * base.width(), at.y() * base.height()), 2);
+    if (!lab)
+        return -1;
+    // To a hundredth, so a recipe stays short and reads back exactly.
+    const auto hundredth = [](double v) { return std::round(v * 100) / 100; };
+    const Mask::LabColor sample{std::clamp(hundredth(lab->l), 0.0, Mask::MaxLabLightness),
+                                std::clamp(hundredth(lab->a), -Mask::MaxLabChroma, Mask::MaxLabChroma),
+                                std::clamp(hundredth(lab->b), -Mask::MaxLabChroma, Mask::MaxLabChroma)};
+    if (!add)
+        masks[index].samples.clear();
+    masks[index].samples.push_back(sample);
+    if (!masks[index].valid() || !changeMasks(masks))
+        return -1;
+    return 0;
+}
+
+bool EditSession::removeMaskSample(int index, int sample) {
+    if (!editable())
+        return false;
+    auto masks = m_library.selectedPhoto().edits().masks;
+    if (index < 0 || std::size_t(index) >= masks.size() || masks[index].kind != Mask::Color || sample < 0 ||
+        std::size_t(sample) >= masks[index].samples.size())
+        return false;
+    masks[index].samples.erase(masks[index].samples.begin() + sample);
+    return changeMasks(masks);
 }
 
 int EditSession::beginBrushStroke(int index, double x, double y, double size, int feather, int flow, bool erase) {

@@ -6182,7 +6182,7 @@ private slots:
         QVERIFY(qint64(size.width()) * size.height() > masks::maxCachedPixels);
         const QImage photo = maskFixture(size);
         for (const bool deep : {false, true})
-            for (int variant = 0; variant < 7; ++variant) {
+            for (int variant = 0; variant < 9; ++variant) {
                 Adjustments plain;
                 plain.values[Adjustments::Contrast] = 10;
                 Adjustments::Mask m;
@@ -6202,6 +6202,11 @@ private slots:
                                    brushStroke({{0.7, 0.2}}, 0.02, 0, 100), brushStroke({{0.3, 0.6}, {0.9, 0.9}}, 0.04, 30, 60, true)},
                                   40),
                     m.invert = variant == 6;
+                // Range masks (slice 3) reach the whole photo.
+                if (variant == 7)
+                    m = luminanceMask(55, 75, 10, 20, 40);
+                if (variant == 8)
+                    m = colorMask({masks::labOf(0.3, 0.3, 0.33)}, 30, 40), m.invert = true;
                 m.local[Adjustments::Mask::LocalSaturation] = 30;
                 Adjustments masked = plain;
                 masked.masks = {m};
@@ -6213,6 +6218,239 @@ private slots:
                 const int diff = maxDifference(got, expected, [](int, int) { return true; });
                 QVERIFY2(diff == 0, qPrintable(QString("deep %1 variant %2 diff %3").arg(deep).arg(variant).arg(diff)));
             }
+    }
+
+    static Adjustments::Mask luminanceMask(int low, int high, int lowSmoothness, int highSmoothness, int exposure) {
+        Adjustments::Mask mask;
+        mask.id = "1";
+        mask.name = "Luminance 1";
+        mask.kind = Adjustments::Mask::Luminance;
+        mask.low = low;
+        mask.high = high;
+        mask.lowSmoothness = lowSmoothness;
+        mask.highSmoothness = highSmoothness;
+        mask.local[Adjustments::Mask::LocalExposure] = exposure;
+        return mask;
+    }
+
+    static Adjustments::Mask colorMask(std::vector<Adjustments::Mask::LabColor> samples, int amount, int exposure) {
+        Adjustments::Mask mask;
+        mask.id = "1";
+        mask.name = "Color 1";
+        mask.kind = Adjustments::Mask::Color;
+        mask.samples = std::move(samples);
+        mask.amount = amount;
+        mask.local[Adjustments::Mask::LocalExposure] = exposure;
+        return mask;
+    }
+
+    // L* of an 8-bit sRGB gray.
+    static double grayLightness(int level) { return masks::labOf(level / 255.0, level / 255.0, level / 255.0).l; }
+
+    void labOfKnownColors() {
+        // Range masks' color space (slice 3): CIE Lab, D65, of sRGB as encoded.
+        const auto near = [](Adjustments::Mask::LabColor got, double l, double a, double b) {
+            return std::abs(got.l - l) < 0.05 && std::abs(got.a - a) < 0.05 && std::abs(got.b - b) < 0.05;
+        };
+        QVERIFY(near(masks::labOf(1, 1, 1), 100, 0, 0));
+        QVERIFY(near(masks::labOf(0, 0, 0), 0, 0, 0));
+        QVERIFY(near(masks::labOf(1, 0, 0), 53.24, 80.09, 67.20));
+        QVERIFY(near(masks::labOf(0, 1, 0), 87.73, -86.18, 83.18));
+        QVERIFY(near(masks::labOf(0, 0, 1), 32.30, 79.19, -107.86));
+        QVERIFY(near(masks::labOf(0.5, 0.5, 0.5), 53.39, 0, 0));
+        // And back, within a level.
+        for (const QColor c : {QColor(200, 30, 40), QColor(20, 140, 220), QColor(128, 128, 128), QColor(250, 240, 10)}) {
+            const QColor back = masks::colorOf(masks::labOf(c.redF(), c.greenF(), c.blueF()));
+            QVERIFY2(std::abs(back.red() - c.red()) <= 1 && std::abs(back.green() - c.green()) <= 1 &&
+                         std::abs(back.blue() - c.blue()) <= 1,
+                     qPrintable(back.name()));
+        }
+    }
+
+    void rangeMasksLeaveOutsidePixelsAlone() {
+        // Acceptance (slice 3): pixels outside the selected range stay as they were, in a preview
+        // and in an export, 8 and 16 bits, at a preview size and past the cached size.
+        for (const QSize size : {QSize(600, 400), QSize(2400, 1800)})
+            for (const bool deep : {false, true}) {
+                QImage photo = maskFixture(size);
+                // A red and a blue patch beside the grays.
+                for (int y = size.height() / 2; y < size.height() * 3 / 4; ++y)
+                    for (int x = 0; x < size.width() / 2; ++x)
+                        photo.setPixel(x, y, x < size.width() / 4 ? qRgb(200, 40, 40) : qRgb(40, 60, 200));
+                Adjustments plain;
+                plain.values[Adjustments::Contrast] = 15;
+                const QImage without = developBasePhoto(photo, plain, deep);
+                const QImage base8 = developBasePhoto(photo, plain, false);
+                const auto lightness = [&](int x, int y) {
+                    const QColor c = base8.pixelColor(x, y);
+                    return masks::labOf(c.redF(), c.greenF(), c.blueF()).l;
+                };
+                for (int kind = 0; kind < 2; ++kind) {
+                    Adjustments masked = plain;
+                    masked.masks = {kind == 0 ? luminanceMask(65, 100, 5, 0, 60)
+                                              : colorMask({masks::labOf(200 / 255.0, 40 / 255.0, 40 / 255.0)}, 20, 60)};
+                    masked.masks[0].local[Adjustments::Mask::LocalSaturation] = 30;
+                    QImage preview, exported = developBasePhoto(photo, masked, deep);
+                    {
+                        const masks::CacheLayers caching;
+                        preview = developBasePhoto(photo, masked, deep);
+                    }
+                    masks::clearCache();
+                    // Outside: L* below 60 (5 below Low, past its smoothness), or not red.
+                    const auto outside = [&](int x, int y) {
+                        if (kind == 0)
+                            return lightness(x, y) < 59.5;
+                        const QRgb p = photo.pixel(x, y);
+                        return !(qRed(p) == 200 && qGreen(p) == 40);
+                    };
+                    const auto inside = [&](int x, int y) {
+                        if (kind == 0)
+                            return lightness(x, y) > 66;
+                        const QRgb p = photo.pixel(x, y);
+                        return qRed(p) == 200 && qGreen(p) == 40;
+                    };
+                    for (const QImage &got : {preview, exported}) {
+                        QCOMPARE(maxDifference(got, without, outside), 0);
+                        QVERIFY2(maxDifference(got, without, inside) > 20,
+                                 qPrintable(QString("kind %1 deep %2").arg(kind).arg(deep)));
+                    }
+                    QCOMPARE(maxDifference(preview, exported, [](int, int) { return true; }), 0);
+                }
+            }
+    }
+
+    void luminanceSmoothnessFallsOffMonotonically() {
+        // Full weight from Low to High, falling smoothly and monotonically to 0 over each end's
+        // smoothness; a wider smoothness never weighs a pixel less.
+        QImage ramp(256, 1, QImage::Format_ARGB32);
+        for (int x = 0; x < 256; ++x)
+            ramp.setPixel(x, 0, qRgb(x, x, x));
+        const auto weights = [&](const Adjustments::Mask &mask) {
+            std::vector<double> w;
+            for (int x = 0; x < 256; ++x)
+                w.push_back(masks::weightAt(mask, ramp.size(), {x + 0.5, 0.5}, ramp));
+            return w;
+        };
+        std::vector<double> previous(256, 0.0);
+        for (const int smoothness : {0, 10, 25, 50, 100}) {
+            const auto mask = luminanceMask(40, 60, smoothness, smoothness, 10);
+            const auto w = weights(mask);
+            for (int x = 0; x < 256; ++x) {
+                const double l = grayLightness(x);
+                if (l >= 40 && l <= 60)
+                    QCOMPARE(w[x], 1.0);
+                if (l < 40 - smoothness || l > 60 + smoothness)
+                    QCOMPARE(w[x], 0.0);
+                QVERIFY(w[x] >= previous[x]);
+                // Rising to Low, falling past High.
+                if (x > 0 && l < 40)
+                    QVERIFY(w[x] >= w[x - 1]);
+                if (x > 0 && l > 60)
+                    QVERIFY(w[x] <= w[x - 1]);
+            }
+            if (smoothness > 0 && smoothness <= 50) {
+                // Halfway down the fade, about half.
+                const auto half = std::find_if(w.begin(), w.end(), [](double v) { return v >= 0.5; });
+                QVERIFY(std::abs(grayLightness(int(half - w.begin())) - (40 - smoothness / 2.0)) < 1.5);
+            }
+            previous = w;
+        }
+        // Each end on its own.
+        const auto w = weights(luminanceMask(40, 60, 0, 30, 10));
+        for (int x = 0; x < 256; ++x) {
+            const double l = grayLightness(x);
+            if (l < 40)
+                QCOMPARE(w[x], 0.0);
+            if (l > 61 && l < 89)
+                QVERIFY(w[x] > 0 && w[x] < 1);
+        }
+        // Inverted, the rest.
+        auto inverted = luminanceMask(40, 60, 0, 0, 10);
+        inverted.invert = true;
+        QCOMPARE(masks::weightAt(inverted, ramp.size(), {128.5, 0.5}, ramp), 0.0);
+        QCOMPARE(masks::weightAt(inverted, ramp.size(), {250.5, 0.5}, ramp), 1.0);
+        // No photo to weigh, no weight.
+        QCOMPARE(masks::weightAt(luminanceMask(0, 100, 0, 0, 10), ramp.size(), {128.5, 0.5}), 0.0);
+    }
+
+    void colorRangeSelectsMatchingHues() {
+        // A sample selects its own color and those near it, not other hues, nor grays of its lightness.
+        const std::vector<QRgb> colors{qRgb(200, 40, 40),  qRgb(190, 50, 45),  qRgb(40, 160, 60), qRgb(40, 60, 200),
+                                       qRgb(120, 120, 120), qRgb(200, 200, 40), qRgb(230, 120, 30), qRgb(100, 20, 20)};
+        QImage swatches(int(colors.size()), 1, QImage::Format_ARGB32);
+        for (int i = 0; i < int(colors.size()); ++i)
+            swatches.setPixel(i, 0, colors[i]);
+        const auto weight = [&](const Adjustments::Mask &mask, int i) {
+            return masks::weightAt(mask, swatches.size(), {i + 0.5, 0.5}, swatches);
+        };
+        const auto red = masks::labOf(200 / 255.0, 40 / 255.0, 40 / 255.0);
+        const auto mask = colorMask({red}, 30, 20);
+        QCOMPARE(weight(mask, 0), 1.0);
+        QCOMPARE(weight(mask, 1), 1.0);
+        for (int i : {2, 3, 4, 5, 6})
+            QVERIFY2(weight(mask, i) == 0, qPrintable(QString::number(i)));
+        // A darker red is partly in at this amount, more in a wider one, and orange joins only then.
+        QVERIFY(weight(mask, 7) < 0.5);
+        const auto wide = colorMask({red}, 100, 20);
+        QVERIFY(weight(wide, 7) > 0.5);
+        QVERIFY(weight(wide, 6) > 0);
+        QCOMPARE(weight(wide, 3), 0.0);
+        // The weight falls with distance from the sample, and more samples add their own.
+        for (int amount = 0; amount <= 100; amount += 10)
+            QVERIFY(weight(colorMask({red}, amount, 20), 7) <= weight(colorMask({red}, amount + 10, 20), 7) + 1e-12);
+        const auto two = colorMask({red, masks::labOf(40 / 255.0, 60 / 255.0, 200 / 255.0)}, 30, 20);
+        QCOMPARE(weight(two, 3), 1.0);
+        QCOMPARE(weight(two, 2), 0.0);
+        // None, nothing.
+        QCOMPARE(weight(colorMask({}, 50, 20), 0), 0.0);
+        // The distance: in Lab with L* counted at half, full weight within half the reach and none
+        // past it, the reach 2 + amount / 2.
+        auto pixel = masks::labOf(200 / 255.0, 40 / 255.0, 40 / 255.0);
+        QImage one(1, 1, QImage::Format_ARGB32);
+        one.setPixel(0, 0, qRgb(200, 40, 40));
+        const auto at = [&](Adjustments::Mask::LabColor sample, int amount) {
+            return masks::weightAt(colorMask({sample}, amount, 20), one.size(), {0.5, 0.5}, one);
+        };
+        for (const int amount : {0, 30, 100}) {
+            const double reach = 2 + amount / 2.0;
+            auto shifted = pixel;
+            shifted.a += reach / 2 - 0.05;
+            QVERIFY(at(shifted, amount) > 0.999);
+            shifted.a = pixel.a + reach + 0.05;
+            QCOMPARE(at(shifted, amount), 0.0);
+            shifted.a = pixel.a + reach * 0.75;
+            const double middle = at(shifted, amount);
+            QVERIFY2(std::abs(middle - 0.5) < 0.01, qPrintable(QString::number(middle)));
+            shifted = pixel;
+            shifted.l += reach * 1.5;
+            QVERIFY(std::abs(at(shifted, amount) - middle) < 0.01);
+            shifted = pixel;
+            shifted.b -= reach * 0.75;
+            QVERIFY(std::abs(at(shifted, amount) - middle) < 0.01);
+        }
+    }
+
+    void rangeMasksWeighThePhotoNotOtherMasks() {
+        // A range mask weighs the photo developed without masks: an earlier mask that brightens the
+        // shadows doesn't bring them into a later highlights range.
+        const QImage photo = maskFixture(QSize(400, 300));
+        Adjustments plain;
+        auto shadows = luminanceMask(0, 45, 0, 0, 100);
+        auto highlights = luminanceMask(70, 100, 0, 0, 0);
+        highlights.id = "2";
+        highlights.local[Adjustments::Mask::LocalSaturation] = -100;
+        highlights.local[Adjustments::Mask::LocalTemperature] = 80;
+        Adjustments both = plain, first = plain;
+        both.masks = {shadows, highlights};
+        first.masks = {shadows};
+        const QImage base = developBasePhoto(photo, plain);
+        const auto dark = [&](int x, int y) {
+            const QColor c = base.pixelColor(x, y);
+            return masks::labOf(c.redF(), c.greenF(), c.blueF()).l < 44;
+        };
+        const QImage a = developBasePhoto(photo, both), b = developBasePhoto(photo, first);
+        QVERIFY(maxDifference(b, base, dark) > 30);
+        QCOMPARE(maxDifference(a, b, dark), 0);
     }
 
     static Adjustments::Mask::Stroke brushStroke(std::vector<QPointF> points, double size, int feather = 50,
@@ -6576,6 +6814,32 @@ private slots:
                               .arg(points).arg(size).arg(first, 0, 'f', 1).arg(grown, 0, 'f', 1).arg(ms, 0, 'f', 0);
                 QVERIFY(ms < 120000);
             }
+        // Range masks (slice 3): 1 to 3, alternating luminance and color, each weighing every pixel
+        // by its color; a slider moved reuses the cached layers.
+        const auto withRanges = [](int count) {
+            Adjustments edits;
+            edits.values[Adjustments::Contrast] = 15;
+            for (int i = 0; i < count; ++i) {
+                auto mask = i % 2 ? colorMask({masks::labOf(0.4, 0.4, 0.45), masks::labOf(0.9, 0.9, 0.9)}, 40, 30)
+                                  : luminanceMask(20 + 20 * i, 70 + 10 * i, 15, 15, -30);
+                mask.id = QString::number(i + 1);
+                mask.local[Adjustments::Mask::LocalSaturation] = 10 * (i + 1);
+                edits.masks.push_back(mask);
+            }
+            return edits;
+        };
+        for (const int count : {1, 2, 3}) {
+            masks::clearCache();
+            const double first = timed(preview, withRanges(count), 1);
+            auto moved = withRanges(count);
+            for (auto &mask : moved.masks)
+                mask.low += 1, mask.amount += 1;
+            const double cached = timed(preview, moved, 3);
+            const double ms = timed(large, withRanges(count), 1);
+            report << QString("range %1 masks: preview %2 ms first, %3 ms a slider moved; export 6000x4000 %4 ms")
+                          .arg(count).arg(first, 0, 'f', 1).arg(cached, 0, 'f', 1).arg(ms, 0, 'f', 0);
+            QVERIFY(ms < 60000);
+        }
         masks::clearCache();
         qInfo().noquote() << report.join("\n");
     }
