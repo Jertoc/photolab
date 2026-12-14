@@ -74,7 +74,14 @@ public:
     // The scopes (issue #20) of the edited, cropped preview, as refresh last read them.
     const ScopeReading &scopes() const { return m_scopes; }
     // The preview's clipped pixels as a transparent overlay (see clippingOverlay); never exported.
-    QImage clippingImage() const { return clippingOverlay(m_preview); }
+    // Made when first asked for after each refresh.
+    QImage clippingImage() const {
+        if (m_clippingRevision != m_revision) {
+            m_clipping = clippingOverlay(m_preview);
+            m_clippingRevision = m_revision;
+        }
+        return m_clipping;
+    }
     int revision() const { return m_revision; }
     // The control a drag is moving, or -1.
     int activeControl() const { return m_activeControl; }
@@ -274,6 +281,8 @@ private:
     void updatePendingPreview();
     QVariantList m_histogram;
     ScopeReading m_scopes;
+    mutable QImage m_clipping;
+    mutable int m_clippingRevision = -1;
     int m_revision = 0;
     int m_exportSelection = -1;
     ExportOptions m_exportOptions;
