@@ -2222,6 +2222,238 @@ private slots:
         QTRY_VERIFY(!backend.catalogSaving());
     }
 
+    // Slice 2 of issue #22: brush strokes painted on the photo as shown, each one undo step, kept a
+    // quarter of the brush's width apart, aligned with the photo through its turns, geometry, crop,
+    // and reopening, and the points cap stopping a stroke.
+    void brushStrokesPaintAlignAndReopen() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QImage source(480, 320, QImage::Format_RGB32);
+        for (int y = 0; y < source.height(); ++y)
+            for (int x = 0; x < source.width(); ++x) {
+                const int tone = 70 + 60 * x / source.width() + 30 * y / source.height();
+                source.setPixel(x, y, qRgb(tone, tone, tone));
+            }
+        for (int y = 72; y < 88; ++y)
+            for (int x = 112; x < 128; ++x)
+                source.setPixel(x, y, qRgb(230, 20, 20));
+        const QString input = dir.filePath("brushed.png");
+        QVERIFY(source.save(input));
+        const QString catalog = dir.filePath("catalog.sqlite3");
+        const auto landmark = [](const QImage &image) {
+            const QImage rgb = image.convertToFormat(QImage::Format_RGB32);
+            double sx = 0, sy = 0, n = 0;
+            for (int y = 0; y < rgb.height(); ++y)
+                for (int x = 0; x < rgb.width(); ++x) {
+                    const QRgb p = rgb.pixel(x, y);
+                    if (qRed(p) > 150 && qGreen(p) < 90)
+                        sx += x + 0.5, sy += y + 0.5, ++n;
+                }
+            return n ? QPointF(sx / n / rgb.width(), sy / n / rgb.height()) : QPointF(-1, -1);
+        };
+        // The overlay's full-weight pixels' center, as fractions of it.
+        const auto core = [](const QImage &overlay) {
+            double sx = 0, sy = 0, n = 0;
+            for (int y = 0; y < overlay.height(); ++y)
+                for (int x = 0; x < overlay.width(); ++x)
+                    if (qAlpha(overlay.pixel(x, y)) >= 126)
+                        sx += x + 0.5, sy += y + 0.5, ++n;
+            return n ? QPointF(sx / n / overlay.width(), sy / n / overlay.height()) : QPointF(-1, -1);
+        };
+        const auto apart = [](QPointF a, QPointF b, QSize size) {
+            return std::hypot((a.x() - b.x()) * size.width(), (a.y() - b.y()) * size.height());
+        };
+        // Runs statements on the catalog, returning the last one's first value.
+        const auto sql = [&](const QStringList &statements) {
+            QVariant value;
+            {
+                auto database = QSqlDatabase::addDatabase("QSQLITE", "brush-test");
+                database.setDatabaseName(catalog);
+                if (database.open()) {
+                    QSqlQuery query(database);
+                    for (const auto &statement : statements)
+                        if (!query.exec(statement))
+                            value = "failed: " + query.lastError().text();
+                    if (query.next())
+                        value = query.value(0);
+                    query.finish();
+                    database.close();
+                }
+            }
+            QSqlDatabase::removeDatabase("brush-test");
+            return value;
+        };
+        const auto storedStrokes = [&](int mask) {
+            const auto recipe = QJsonDocument::fromJson(
+                sql({ QString("SELECT recipe FROM photos WHERE path = '%1'").arg(input)}).toString().toUtf8());
+            return recipe.object().value("masks").toObject().value("list").toArray()[mask].toObject()
+                .value("component").toObject().value("strokes").toArray();
+        };
+        QPointF shownLandmark;
+        {
+            Backend backend;
+            backend.openCatalog(catalog, {QUrl::fromLocalFile(input)});
+            QTRY_VERIFY(backend.sourceReady() && !backend.busy());
+            const QImage unedited = backend.preview();
+            QCOMPARE(backend.addMask(2), 0);
+            QCOMPARE(backend.masks()[0].toMap().value("name").toString(), QString("Brush 1"));
+            QCOMPARE(backend.masks()[0].toMap().value("kind").toString(), QString("brush"));
+            QCOMPARE(backend.masks()[0].toMap().value("strokes").toInt(), 0);
+            QVERIFY(backend.maskShape(0).value("handles").toList().isEmpty());
+            QVERIFY(!backend.moveMaskHandle(0, 0, 0.5, 0.5));
+            QVERIFY(backend.setMaskLocal(0, 0, 60));
+            backend.finishAdjustment();
+            // No strokes: nothing painted.
+            QCOMPARE(backend.preview(), unedited);
+
+            // One stroke from the landmark to the right: one step, however many points it takes.
+            const int steps = backend.historySteps().size();
+            const double size = 0.04;  // 11.5 px of 288 px's half diagonal
+            QCOMPARE(backend.beginBrushStroke(0, 0.25, 0.25, size, 40, 100, false), 0);
+            for (double x = 0.25; x <= 0.6; x += 0.002)
+                QCOMPARE(backend.extendBrushStroke(x, 0.25 + (x - 0.25) / 4), 0);
+            backend.finishAdjustment();
+            QCOMPARE(backend.historySteps().size(), steps + 1);
+            QCOMPARE(backend.masks()[0].toMap().value("strokes").toInt(), 1);
+            QCOMPARE(backend.historySteps().last().toMap().value("groups").toStringList(), QStringList{"Masks"});
+            // Extending after the stroke ended adds nothing.
+            QCOMPARE(backend.extendBrushStroke(0.7, 0.7), -1);
+            QTRY_VERIFY(!backend.catalogSaving());
+            auto strokes = storedStrokes(0);
+            QCOMPARE(strokes.size(), 1);
+            const auto points = strokes[0].toObject().value("points").toArray();
+            const double spacing = size * 0.5 * std::hypot(480.0, 320.0) / 2;
+            QVERIFY2(points.size() > 10 && points.size() < 40, qPrintable(QString::number(points.size())));
+            for (int i = 1; i < points.size(); ++i) {
+                const QPointF a(points[i - 1].toArray()[0].toDouble(), points[i - 1].toArray()[1].toDouble());
+                const QPointF b(points[i].toArray()[0].toDouble(), points[i].toArray()[1].toDouble());
+                QVERIFY2(apart(a, b, QSize(480, 320)) >= spacing - 0.01, qPrintable(QString::number(apart(a, b, QSize(480, 320)))));
+            }
+            QCOMPARE(strokes[0].toObject().value("feather").toInt(), 40);
+            const QImage painted = backend.preview();
+            const QSize shownSize = painted.size();
+            // Brighter on the stroke, the same far from it.
+            const QPoint on(int(0.4 * shownSize.width()), int((0.25 + 0.15 / 4) * shownSize.height()));
+            QVERIFY(qGreen(painted.pixel(on)) > qGreen(unedited.pixel(on)) + 20);
+            const QPoint away(int(0.8 * shownSize.width()), int(0.8 * shownSize.height()));
+            QCOMPARE(painted.pixel(away), unedited.pixel(away));
+
+            // Erase over the middle of it: one more step, and that part is as it was.
+            QCOMPARE(backend.beginBrushStroke(0, 0.4, 0.2, 0.05, 0, 100, true), 0);
+            QCOMPARE(backend.extendBrushStroke(0.4, 0.35), 0);
+            backend.finishAdjustment();
+            QCOMPARE(backend.historySteps().size(), steps + 2);
+            QCOMPARE(qAlpha(backend.maskOverlay(0).pixel(on)), 0);
+            QCOMPARE(backend.preview().pixel(on), unedited.pixel(on));
+            backend.undo();
+            QVERIFY(qAlpha(backend.maskOverlay(0).pixel(on)) > 100);
+            QCOMPARE(backend.preview(), painted);
+            backend.redo();
+            QCOMPARE(backend.preview().pixel(on), unedited.pixel(on));
+            backend.undo();
+            // Reset mask keeps the strokes and takes the local adjustments; global Reset takes the mask.
+            QVERIFY(backend.resetMask(0));
+            QCOMPARE(backend.masks()[0].toMap().value("strokes").toInt(), 1);
+            QCOMPARE(backend.preview(), unedited);
+            backend.undo();
+            QCOMPARE(backend.preview(), painted);
+            backend.reset();
+            QVERIFY(backend.masks().isEmpty());
+            backend.undo();
+            QCOMPARE(backend.preview(), painted);
+            // Refused: a gradient, a bad size or flow, a photo with no such mask.
+            QCOMPARE(backend.addMask(1), 1);
+            QCOMPARE(backend.beginBrushStroke(1, 0.5, 0.5, 0.05, 50, 100, false), -1);
+            QCOMPARE(backend.beginBrushStroke(0, 0.5, 0.5, 0, 50, 100, false), -1);
+            QCOMPARE(backend.beginBrushStroke(0, 0.5, 0.5, 0.05, 50, 0, false), -1);
+            QCOMPARE(backend.beginBrushStroke(5, 0.5, 0.5, 0.05, 50, 100, false), -1);
+            QVERIFY(backend.removeMask(1));
+
+            // Turned, flipped, straightened, tilted, and cropped: a dot painted where the landmark is
+            // shown lands on it, and its outline is round it.
+            backend.rotate(true);
+            backend.applyCropGeometry(QRectF(0.05, 0.05, 0.85, 0.9), 0, 0,
+                                      {{"straighten", 60}, {"flipHorizontal", true}, {"vertical", 15}});
+            QTRY_VERIFY(!backend.busy());
+            shownLandmark = landmark(backend.preview());
+            QVERIFY(shownLandmark.x() > 0);
+            QCOMPARE(backend.addMask(2), 1);
+            QVERIFY(backend.setMaskLocal(1, 0, -50));
+            QCOMPARE(backend.beginBrushStroke(1, shownLandmark.x(), shownLandmark.y(), 0.03, 20, 100, false), 0);
+            backend.finishAdjustment();
+            const QImage overlay = backend.maskOverlay(1);
+            QCOMPARE(overlay.size(), backend.preview().size());
+            const QPointF dot = core(overlay);
+            QVERIFY2(apart(dot, shownLandmark, overlay.size()) < 1.5,
+                     qPrintable(QString("%1,%2 not %3,%4").arg(dot.x()).arg(dot.y()).arg(shownLandmark.x()).arg(shownLandmark.y())));
+            const auto outline = backend.brushOutline(shownLandmark.x(), shownLandmark.y(), 0.03);
+            QCOMPARE(outline.size(), 49);
+            QPointF middle;
+            for (const auto &p : outline.mid(1))
+                middle += p.toPointF() / 48;
+            QVERIFY(apart(middle, shownLandmark, overlay.size()) < 1.5);
+            // The outline's radius matches the dot's painted edge.
+            double radius = 0;
+            for (const auto &p : outline.mid(1))
+                radius += apart(p.toPointF(), shownLandmark, overlay.size()) / 48;
+            int edge = 0;
+            for (int y = 0; y < overlay.height(); ++y)
+                for (int x = 0; x < overlay.width(); ++x)
+                    if (qAlpha(overlay.pixel(x, y)) > 0)
+                        ++edge;
+            QVERIFY2(std::abs(std::sqrt(edge / M_PI) - radius) < 2.5,
+                     qPrintable(QString("%1 %2").arg(std::sqrt(edge / M_PI)).arg(radius)));
+            // The 1:1 view and the export develop what the preview shows.
+            backend.setDetailZoom(true, false);
+            QTRY_VERIFY(backend.detailReady());
+            const auto output = dir.filePath("brushed-export.png");
+            backend.exportPhoto(QUrl::fromLocalFile(output));
+            QTRY_VERIFY(!backend.busy());
+            const QImage exported = QImage(output).convertToFormat(QImage::Format_RGB888);
+            QCOMPARE(exported, backend.detailImage().convertToFormat(QImage::Format_RGB888));
+            backend.setDetailZoom(false, false);
+            QTRY_VERIFY(!backend.catalogSaving());
+        }
+        // Reopened: the strokes, and the dot on the landmark.
+        {
+            Backend reopened;
+            reopened.openCatalog(catalog, {});
+            QTRY_VERIFY(reopened.sourceReady() && !reopened.busy());
+            QCOMPARE(reopened.masks().size(), 2);
+            QCOMPARE(reopened.masks()[0].toMap().value("strokes").toInt(), 1);
+            const QImage overlay = reopened.maskOverlay(1);
+            QVERIFY(apart(core(overlay), shownLandmark, overlay.size()) < 1.5);
+            QTRY_VERIFY(!reopened.catalogSaving());
+        }
+        // The cap: a photo one point short of it takes one more stroke's first point, and no more.
+        {
+            QStringList points;
+            for (int i = 0; i < Adjustments::Mask::MaxBrushPoints - 1; ++i)
+                points << QString("[%1,0.5]").arg((i % 100) / 100.0);
+            const QString recipe = QString(R"({"rotation":0,"masks":{"version":1,"list":[{"id":"1","name":"Brush 1","invert":false,)"
+                                           R"("component":{"type":"brush","strokes":[{"points":[%1],"size":0.01,"feather":50,"flow":100,"mode":"paint"}]},)"
+                                           R"("local":{"exposure":20}}]}})").arg(points.join(','));
+            QVERIFY(sql({"DELETE FROM photo_history", "DELETE FROM snapshots",
+                         QString("UPDATE photos SET recipe = '%1', history_step = 0").arg(recipe)}).isNull());
+        }
+        Backend full;
+        full.openCatalog(catalog, {});
+        QTRY_VERIFY(full.sourceReady() && !full.busy());
+        QCOMPARE(full.masks().size(), 1);
+        QSignalSpy status(&full, &Backend::statusChanged);
+        QCOMPARE(full.beginBrushStroke(0, 0.3, 0.3, 0.05, 50, 100, false), 0);
+        QCOMPARE(full.extendBrushStroke(0.6, 0.6), 1);
+        QCOMPARE(status.size(), 1);
+        QCOMPARE(status.first().first().toInt(), 29);
+        // The stroke has ended: the rest of the drag adds nothing, and the next stroke is refused too.
+        QCOMPARE(full.extendBrushStroke(0.7, 0.7), -1);
+        full.finishAdjustment();
+        QCOMPARE(full.masks()[0].toMap().value("strokes").toInt(), 2);
+        QCOMPARE(full.beginBrushStroke(0, 0.3, 0.3, 0.05, 50, 100, false), 1);
+        QCOMPARE(full.masks()[0].toMap().value("strokes").toInt(), 2);
+        QTRY_VERIFY(!full.catalogSaving());
+    }
+
     // Issue #14's acceptance: a grade saved and reopened gives the same preview, and the export
     // matches it, after Exposure changes. The comparison is the documented one: every channel within 3
     // levels and on average within 1, after scaling the export to the preview's size.
