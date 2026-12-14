@@ -617,5 +617,7 @@
   "Radius": "نصف القطر",
   "Masking": "التقنيع",
   "Noise reduction": "تقليل التشويش",
-  "Color noise reduction": "تقليل تشويش الألوان"
+  "Color noise reduction": "تقليل تشويش الألوان",
+  "%1 px": "%1 بكسل",
+  "Sharpening and noise reduction work on the full-size photo. Choose 1:1 to judge them.": "تعمل الحدّة وتقليل التشويش على الصورة بحجمها الكامل. اختر 1:1 لتقييمهما."
 }

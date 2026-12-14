@@ -1863,15 +1863,18 @@ private slots:
             return labels;
         };
         QCOMPARE(shown(), (QStringList{"Exposure", "Contrast", "Highlights", "Shadows", "Whites", "Blacks",
-                                       "Saturation", "Vibrance", "Warmth", "Temperature", "Tint", "Texture", "Clarity", "Dehaze", "Vignette", "Grain", "Glow"}));
+                                       "Saturation", "Vibrance", "Warmth", "Temperature", "Tint", "Texture", "Clarity", "Dehaze", "Vignette", "Grain", "Glow",
+                                       "Sharpening", "Radius", "Masking", "Noise reduction", "Color noise reduction"}));
         QVERIFY(write(dir.filePath("language"), "da\n"));
         QTRY_COMPARE(translator.language(), QString("da"));
         QCOMPARE(shown(), (QStringList{"Eksponering", "Kontrast", "Højlys", "Skygger", "Hvide", "Sorte", "Mætning",
-                                       "Livlighed", "Varme", "Temperatur", "Nuance", "Tekstur", "Klarhed", "Fjern dis", "Vignettering", "Korn", "Glød"}));
+                                       "Livlighed", "Varme", "Temperatur", "Nuance", "Tekstur", "Klarhed", "Fjern dis", "Vignettering", "Korn", "Glød",
+                                       "Skarphed", "Radius", "Maskering", "Støjreduktion", "Farvestøjreduktion"}));
         QVERIFY(write(dir.filePath("language"), "ar\n"));
         QTRY_COMPARE(translator.language(), QString("ar"));
         QCOMPARE(shown(), (QStringList{"التعريض", "التباين", "المناطق الساطعة", "الظلال", "البياض", "السواد",
-                                       "التشبّع", "الحيوية", "الدفء", "درجة الحرارة", "الصبغة", "الملمس", "الوضوح", "إزالة الضباب", "تظليل الحواف", "التحبّب", "التوهّج"}));
+                                       "التشبّع", "الحيوية", "الدفء", "درجة الحرارة", "الصبغة", "الملمس", "الوضوح", "إزالة الضباب", "تظليل الحواف", "التحبّب", "التوهّج",
+                                       "الحدّة", "نصف القطر", "التقنيع", "تقليل التشويش", "تقليل تشويش الألوان"}));
         // Back to English, which also restores the locale and left-to-right layout.
         QVERIFY(write(dir.filePath("language"), "en\n"));
         QTRY_COMPARE(translator.language(), QString("en"));
@@ -4038,8 +4041,25 @@ private slots:
         // E cycles Develop, Color, and Effects (issue #14).
         QTest::keyClick(window, Qt::Key_E);
         QTRY_COMPARE(tabs->property("currentIndex").toInt(), 1);
+        QVERIFY(!item(window->contentItem(), "detailHeading")->isVisible());
         QTest::keyClick(window, Qt::Key_E);
         QTRY_COMPARE(tabs->property("currentIndex").toInt(), 2);
+        // Detail (issue #19) is under the effects, with a heading: its radius reads in pixels, from
+        // 1.0 px at its neutral 0, and a note says to look at 1:1.
+        QVERIFY(item(window->contentItem(), "detailHeading")->isVisible());
+        QVERIFY(item(window->contentItem(), "detailHint")->isVisible());
+        auto *radius = item(window->contentItem(), QString("adjustmentSlider%1").arg(Adjustments::SharpenRadius));
+        auto *radiusValue = item(window->contentItem(), QString("adjustmentValue%1").arg(Adjustments::SharpenRadius));
+        QVERIFY(radius && radius->isVisible() && radiusValue);
+        QCOMPARE(radius->property("from").toInt(), -5);
+        QCOMPARE(radius->property("to").toInt(), 20);
+        QCOMPARE(radiusValue->property("text").toString(), QString("1.0 px"));
+        radius->forceActiveFocus();
+        QTest::keyClick(window, Qt::Key_Right);
+        QCOMPARE(backend.values()[Adjustments::SharpenRadius].toInt(), 1);
+        QCOMPARE(radiusValue->property("text").toString(), QString("1.1 px"));
+        QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier);
+        QCOMPARE(backend.values()[Adjustments::SharpenRadius].toInt(), 0);
         auto *grain = item(window->contentItem(), QString("adjustmentSlider%1").arg(Adjustments::Grain));
         QVERIFY(grain && grain->isVisible());
         grain->forceActiveFocus();
