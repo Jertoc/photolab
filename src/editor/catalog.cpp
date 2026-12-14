@@ -189,7 +189,7 @@ void dropUndersizedStacks(QList<CatalogAlbum> &albums, const QList<CatalogPhoto>
 // Masks (issue #22): {"version": 1, "list": [...]}, each mask {"id", "name", "invert", "component",
 // "local"}. The component is {"type": "linear", "start": [x, y], "end": [x, y]} or {"type": "radial",
 // "center": [x, y], "radiusX", "radiusY", "angle", "feather"} or {"type": "brush", "strokes": [{"points":
-// [[x, y], ...], "size", "feather", "flow", "mode": "paint" | "erase"}, ...]} (slice 2, still version 1:
+// "<base64>", "size", "feather", "flow", "mode": "paint" | "erase"}, ...]} (slice 2, still version 1:
 // an older build reads the brush as an unknown component, keeps it, and won't export the photo);
 // "local" holds the local controls that aren't 0, by the photo's control keys. A new field or
 // control needs a new version.
@@ -197,6 +197,80 @@ constexpr int masksVersion = 1;
 
 QJsonArray pointValue(QPointF p) {
     return QJsonArray{p.x(), p.y()};
+}
+
+// A brush stroke's points (maintainer decision, December 14, 2026), compact since every history step
+// and snapshot holds them all: on a grid of 1e-5 of the photo, as base64 of an unsigned varint count
+// and then, for each point, its x and y as zigzag varints of the difference from the point before
+// (the first from 0). Varints are little-endian groups of 7 bits, the high bit set on all but the last.
+constexpr double brushGrid = 1e5;
+constexpr qint64 brushGridMin = qint64(Adjustments::Mask::MinCoordinate * brushGrid);
+constexpr qint64 brushGridMax = qint64(Adjustments::Mask::MaxCoordinate * brushGrid);
+
+void appendVarint(QByteArray &bytes, quint64 value) {
+    do {
+        const char low = char(value & 0x7f);
+        value >>= 7;
+        bytes.append(value ? char(low | 0x80) : low);
+    } while (value);
+}
+
+QString encodePoints(const std::vector<QPointF> &points) {
+    QByteArray bytes;
+    appendVarint(bytes, points.size());
+    qint64 x = 0, y = 0;
+    for (const QPointF p : points) {
+        const qint64 gx = std::llround(p.x() * brushGrid), gy = std::llround(p.y() * brushGrid);
+        for (const qint64 delta : {gx - x, gy - y})
+            appendVarint(bytes, quint64(delta < 0 ? ~(delta << 1) : delta << 1));
+        x = gx;
+        y = gy;
+    }
+    return QString::fromLatin1(bytes.toBase64());
+}
+
+// Strict: canonical base64, at most `most` points, each varint at most 5 bytes with no needless
+// trailing group, every coordinate on the photo's allowed range, and nothing after the last point.
+bool decodePoints(const QJsonValue &value, int most, std::vector<QPointF> &points) {
+    if (!value.isString())
+        return false;
+    const QByteArray text = value.toString().toLatin1();
+    const auto decoded = QByteArray::fromBase64Encoding(text, QByteArray::AbortOnBase64DecodingErrors);
+    if (!decoded || decoded.decoded.toBase64() != text)
+        return false;
+    const QByteArray &bytes = decoded.decoded;
+    qsizetype at = 0;
+    const auto varint = [&](quint64 &value) {
+        value = 0;
+        for (int shift = 0; shift < 35; shift += 7) {
+            if (at >= bytes.size())
+                return false;
+            const quint8 byte = quint8(bytes[at++]);
+            value |= quint64(byte & 0x7f) << shift;
+            if (!(byte & 0x80))
+                return byte != 0 || shift == 0;
+        }
+        return false;
+    };
+    quint64 count = 0;
+    // Each point takes two bytes at least.
+    if (!varint(count) || count < 1 || count > quint64(std::max(0, most)) || qint64(count) * 2 > bytes.size() - at)
+        return false;
+    points.clear();
+    points.reserve(count);
+    qint64 x = 0, y = 0;
+    for (quint64 i = 0; i < count; ++i) {
+        for (qint64 *coordinate : {&x, &y}) {
+            quint64 zigzag = 0;
+            if (!varint(zigzag))
+                return false;
+            *coordinate += (zigzag & 1) ? -qint64(zigzag >> 1) - 1 : qint64(zigzag >> 1);
+            if (*coordinate < brushGridMin || *coordinate > brushGridMax)
+                return false;
+        }
+        points.push_back(QPointF(x / brushGrid, y / brushGrid));
+    }
+    return at == bytes.size();
 }
 
 QJsonObject encodeMasks(const std::vector<Adjustments::Mask> &masks) {
@@ -216,10 +290,7 @@ QJsonObject encodeMasks(const std::vector<Adjustments::Mask> &masks) {
         } else if (mask.kind == Adjustments::Mask::Brush) {
             QJsonArray strokes;
             for (const auto &stroke : mask.strokes) {
-                QJsonArray points;
-                for (const QPointF p : stroke.points)
-                    points.append(pointValue(p));
-                strokes.append(QJsonObject{{"points", points}, {"size", stroke.size}, {"feather", stroke.feather},
+                strokes.append(QJsonObject{{"points", encodePoints(stroke.points)}, {"size", stroke.size}, {"feather", stroke.feather},
                                            {"flow", stroke.flow}, {"mode", stroke.erase ? "erase" : "paint"}});
             }
             component = {{"type", "brush"}, {"strokes", strokes}};
@@ -309,21 +380,15 @@ MasksRead decodeMasks(const QJsonValue &stored, std::vector<Adjustments::Mask> &
                 const auto stroke = item.toObject();
                 const auto points = stroke.value("points"), size = stroke.value("size"),
                            feather = stroke.value("feather"), flow = stroke.value("flow"), mode = stroke.value("mode");
-                if (!item.isObject() || stroke.size() != 5 || !points.isArray() || !size.isDouble() ||
+                if (!item.isObject() || stroke.size() != 5 || !size.isDouble() ||
                     !wholeNumber(feather) || !wholeNumber(flow) || !mode.isString() ||
                     (mode.toString() != "paint" && mode.toString() != "erase"))
                     return MasksRead::Invalid;
-                // Counted before reading, so a huge list is refused without holding it.
-                brushPoints += int(std::min<qsizetype>(points.toArray().size(), Adjustments::Mask::MaxBrushPoints + 1));
-                if (brushPoints > Adjustments::Mask::MaxBrushPoints)
-                    return MasksRead::Invalid;
+                // At most the points the photo has left, so a huge list is refused without holding it.
                 Adjustments::Mask::Stroke read;
-                for (const auto &point : points.toArray()) {
-                    QPointF p;
-                    if (!readPoint(point, p))
-                        return MasksRead::Invalid;
-                    read.points.push_back(p);
-                }
+                if (!decodePoints(points, Adjustments::Mask::MaxBrushPoints - brushPoints, read.points))
+                    return MasksRead::Invalid;
+                brushPoints += int(read.points.size());
                 read.size = size.toDouble();
                 read.feather = feather.toInt();
                 read.flow = flow.toInt();

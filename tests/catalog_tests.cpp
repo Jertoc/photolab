@@ -851,6 +851,29 @@ private slots:
         // Slice 2: a brush's strokes round trip exactly, through the record, history, and snapshots;
         // malformed strokes, and more than the points cap across the photo's masks, are an invalid
         // record. It stays mask version 1.
+        // The points' format, written out here as the decision describes it: base64 of a varint count,
+        // then each point's x and y on a 1e-5 grid as zigzag varint differences from the point before.
+        const auto varints = [](const std::vector<qint64> &values) {
+            QByteArray bytes;
+            for (quint64 v : values)
+                do {
+                    bytes.append(char((v & 0x7f) | (v >> 7 ? 0x80 : 0)));
+                    v >>= 7;
+                } while (v);
+            return bytes;
+        };
+        const auto zigzag = [](qint64 v) { return v < 0 ? -2 * v - 1 : 2 * v; };
+        const auto encoded = [&](const std::vector<QPointF> &points) {
+            std::vector<qint64> values{qint64(points.size())};
+            qint64 x = 0, y = 0;
+            for (const QPointF p : points) {
+                const qint64 gx = std::llround(p.x() * 1e5), gy = std::llround(p.y() * 1e5);
+                values.push_back(zigzag(gx - x));
+                values.push_back(zigzag(gy - y));
+                x = gx, y = gy;
+            }
+            return QString::fromLatin1(varints(values).toBase64());
+        };
         QTemporaryDir dir;
         const auto catalog = dir.filePath("catalog.sqlite3");
         CatalogPhoto photo{"brushed", dir.filePath("brushed.png"), QSize(40, 24), {}, dir.path()};
@@ -891,6 +914,7 @@ private slots:
         QCOMPARE(component.value("type").toString(), QString("brush"));
         const auto firstStroke = component.value("strokes").toArray()[0].toObject();
         QCOMPARE(firstStroke.keys(), (QStringList{"feather", "flow", "mode", "points", "size"}));
+        QCOMPARE(firstStroke.value("points").toString(), encoded(paint.points));
         QCOMPARE(firstStroke.value("mode").toString(), QString("paint"));
         QCOMPARE(component.value("strokes").toArray()[1].toObject().value("mode").toString(), QString("erase"));
         {
@@ -911,7 +935,13 @@ private slots:
             return QString(R"({"id":"%1","name":"Brush","invert":false,"component":{"type":"brush","strokes":[%2]},"local":{"exposure":20}})")
                 .arg(id, strokes);
         };
-        const QString good = R"({"points":[[0.1,0.2],[0.3,0.4]],"size":0.05,"feather":50,"flow":100,"mode":"paint"})";
+        const auto strokeOf = [](const QString &points, const QString &rest = R"("size":0.05,"feather":50,"flow":100,"mode":"paint")") {
+            return QString(R"({"points":%1,%2})").arg(points, rest);
+        };
+        const auto quoted = [](const QString &text) { return "\"" + text + "\""; };
+        const auto base64 = [&](const QByteArray &bytes) { return quoted(QString::fromLatin1(bytes.toBase64())); };
+        const QString twoPoints = quoted(encoded({{0.1, 0.2}, {0.3, 0.4}}));
+        const QString good = strokeOf(twoPoints);
         QVERIFY(setMasks(QString(R"({"version":1,"list":[%1]})").arg(brushOf(good))));
         QVERIFY(loadCatalog(catalog).error.isEmpty());
         QVERIFY(setMasks(QString(R"({"version":1,"list":[%1]})").arg(brushOf(""))));
@@ -920,22 +950,39 @@ private slots:
             R"({"type":"brush"})", R"({"type":"brush","strokes":{}})", R"({"type":"brush","strokes":[],"x":1})",
             R"({"type":"brush","strokes":[1]})"};
         const QStringList badStrokes{
-            R"({"points":[],"size":0.05,"feather":50,"flow":100,"mode":"paint"})",
-            R"({"points":[[0.1]],"size":0.05,"feather":50,"flow":100,"mode":"paint"})",
-            R"({"points":[[0.1,"0.2"]],"size":0.05,"feather":50,"flow":100,"mode":"paint"})",
-            R"({"points":[[0.1,0.2,0.3]],"size":0.05,"feather":50,"flow":100,"mode":"paint"})",
-            R"({"points":[[3,0.2]],"size":0.05,"feather":50,"flow":100,"mode":"paint"})",
-            R"({"points":[[0.1,1e999]],"size":0.05,"feather":50,"flow":100,"mode":"paint"})",
-            R"({"points":[[0.1,0.2]],"size":0,"feather":50,"flow":100,"mode":"paint"})",
-            R"({"points":[[0.1,0.2]],"size":2,"feather":50,"flow":100,"mode":"paint"})",
-            R"({"points":[[0.1,0.2]],"size":"0.1","feather":50,"flow":100,"mode":"paint"})",
-            R"({"points":[[0.1,0.2]],"size":0.05,"feather":50.5,"flow":100,"mode":"paint"})",
-            R"({"points":[[0.1,0.2]],"size":0.05,"feather":101,"flow":100,"mode":"paint"})",
-            R"({"points":[[0.1,0.2]],"size":0.05,"feather":50,"flow":0,"mode":"paint"})",
-            R"({"points":[[0.1,0.2]],"size":0.05,"feather":50,"flow":101,"mode":"paint"})",
-            R"({"points":[[0.1,0.2]],"size":0.05,"feather":50,"flow":100,"mode":"smudge"})",
-            R"({"points":[[0.1,0.2]],"size":0.05,"feather":50,"flow":100})",
-            R"({"points":[[0.1,0.2]],"size":0.05,"feather":50,"flow":100,"mode":"paint","x":1})"};
+            // Points: not a string, not base64, not canonical base64, no points, more than the cap
+            // allows, a varint cut short, one too long, one with a needless last group, a coordinate
+            // past 2 or below -1, and a byte after the last point.
+            strokeOf(R"([[0.1,0.2]])"), strokeOf(quoted("!!!!")),
+            strokeOf(quoted(QString::fromLatin1(varints({2, 2, 2, 4, 4}).toBase64()).remove('='))),
+            strokeOf(quoted(QString::fromLatin1(varints({1, 2, 2}).toBase64()) + "\\n")),
+            strokeOf(base64(varints({0}))), strokeOf(base64(varints({20001, 2, 2}))),
+            strokeOf(base64(varints({1, 2}) + QByteArray("\x82", 1))),
+            strokeOf(base64(varints({1}) + QByteArray("\x82\x80\x80\x80\x80\x00", 6) + varints({2}))),
+            strokeOf(base64(varints({1}) + QByteArray("\x82\x00", 2) + varints({2}))),
+            strokeOf(base64(varints({1, zigzag(200001), 2}))), strokeOf(base64(varints({1, zigzag(-100001), 2}))),
+            strokeOf(base64(varints({2, 2, 2, zigzag(300000), 0}))),
+            strokeOf(base64(varints({1, 2, 2, 0}))),
+            // The other fields.
+            strokeOf(twoPoints, R"("size":0,"feather":50,"flow":100,"mode":"paint")"),
+            strokeOf(twoPoints, R"("size":2,"feather":50,"flow":100,"mode":"paint")"),
+            strokeOf(twoPoints, R"("size":"0.1","feather":50,"flow":100,"mode":"paint")"),
+            strokeOf(twoPoints, R"("size":0.05,"feather":50.5,"flow":100,"mode":"paint")"),
+            strokeOf(twoPoints, R"("size":0.05,"feather":101,"flow":100,"mode":"paint")"),
+            strokeOf(twoPoints, R"("size":0.05,"feather":50,"flow":0,"mode":"paint")"),
+            strokeOf(twoPoints, R"("size":0.05,"feather":50,"flow":101,"mode":"paint")"),
+            strokeOf(twoPoints, R"("size":0.05,"feather":50,"flow":100,"mode":"smudge")"),
+            strokeOf(twoPoints, R"("size":0.05,"feather":50,"flow":100)"),
+            strokeOf(twoPoints, R"("size":0.05,"feather":50,"flow":100,"mode":"paint","x":1)")};
+        // The edges of what is allowed read: -1 and 2, and differences the whole range across.
+        QVERIFY(setMasks(QString(R"({"version":1,"list":[%1]})")
+                             .arg(brushOf(strokeOf(quoted(encoded({{-1, 2}, {2, -1}, {0.5, 0.5}})))))));
+        {
+            const auto loaded = loadCatalog(catalog);
+            QVERIFY2(loaded.error.isEmpty(), qPrintable(loaded.error));
+            QCOMPARE(loaded.photos.value(0).edits.masks[0].strokes[0].points,
+                     (std::vector<QPointF>{{-1, 2}, {2, -1}, {0.5, 0.5}}));
+        }
         QStringList cases;
         for (const QString &component : malformed)
             cases << QString(R"({"version":1,"list":[{"id":"a","name":"Brush","invert":false,"component":%1,"local":{}}]})").arg(component);
@@ -946,11 +993,11 @@ private slots:
             QVERIFY2(loadCatalog(catalog).error == QString("The catalog contains an invalid photo record."), qPrintable(bad));
         }
         // The cap: every brush point of the photo together.
-        const auto pointsOf = [](int count) {
-            QStringList points;
+        const auto pointsOf = [&](int count) {
+            std::vector<QPointF> points;
             for (int i = 0; i < count; ++i)
-                points << QString("[%1,0.5]").arg(i % 1000 / 1000.0);
-            return QString(R"({"points":[%1],"size":0.01,"feather":50,"flow":100,"mode":"paint"})").arg(points.join(','));
+                points.push_back({i % 1000 / 1000.0, 0.5});
+            return strokeOf(quoted(encoded(points)), R"("size":0.01,"feather":50,"flow":100,"mode":"paint")");
         };
         const int half = Adjustments::Mask::MaxBrushPoints / 2;
         QVERIFY(setMasks(QString(R"({"version":1,"list":[%1,%2]})").arg(brushOf(pointsOf(half)), brushOf(pointsOf(half), "b"))));
