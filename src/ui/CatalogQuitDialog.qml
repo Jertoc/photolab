@@ -14,8 +14,6 @@ AppDialog {
     title: qsTr("Quit without saving catalog changes?")
     footer: DialogButtonBox {
         alignment: Qt.AlignRight
-        LayoutMirroring.enabled: catalogQuit.rightToLeft
-        LayoutMirroring.childrenInherit: true
         ActionButton {
             text: qsTr("Discard")
             onClicked: {

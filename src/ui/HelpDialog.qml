@@ -10,14 +10,10 @@ AppDialog {
     implicitWidth: 370
     footer: DialogButtonBox {
         alignment: Qt.AlignRight
-        LayoutMirroring.enabled: help.rightToLeft
-        LayoutMirroring.childrenInherit: true
         ActionButton { text: qsTr("Close"); onClicked: help.close() }
     }
     contentItem: ColumnLayout {
         implicitWidth: 330
-        LayoutMirroring.enabled: help.rightToLeft
-        LayoutMirroring.childrenInherit: true
         Repeater {
             model: [
                 [qsTr("Library"), "Ctrl+L"],

@@ -4,7 +4,7 @@ Read this before planning a change. Keep durable decisions here and use GitHub I
 
 ## Current decisions
 
-- Photo Lab is a Qt Quick desktop app for Omarchy. It follows the active Omarchy theme and language and uses the native file chooser.
+- Photo Lab is a Qt Quick desktop app for Omarchy. It follows the active Omarchy theme and uses the native file chooser. It is English only (maintainer decision, December 13, 2026): the Danish and Arabic translations, the English catalog, the translator that followed Omarchy's language, and the right-to-left layout were removed because keeping them up was extra work for every change. Strings stay in `qsTr()`, which returns the English text, so translations could come back; dates and numbers use US English whatever the system locale.
 - The SQLite catalog persists photo references, import order, selected photo, and each photo’s current edit recipe. Each photo's undo history (last 100 steps) and named snapshots are stored too (schema v8, issue #16), and virtual copies are records sharing their original's file (schema v9). Export creates a JPEG or PNG copy, at full resolution unless a long edge is chosen, and protects imported originals.
 - The desktop app and CLI share the image renderer. Lens corrections run first on the whole unturned photo, then tone and rotation; crop uses rotated coordinates, and effects apply to the cropped frame.
 - The [architecture guide](architecture.md) defines where editor state, imaging logic, platform integration, and Qt Quick UI belong.

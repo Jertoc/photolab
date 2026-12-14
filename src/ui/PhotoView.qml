@@ -316,14 +316,12 @@ Rectangle {
                 id: photoArea
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                // Side by side, stacked when the area is taller than wide; the side pane comes first in
-                // reading order, so it's on the right in Arabic.
+                // Side by side, stacked when the area is taller than wide; the side pane comes first.
                 readonly property bool stacked: height > width
                 readonly property real gap: 8
                 readonly property real paneWidth: view.split && !stacked ? (width - gap) / 2 : width
                 readonly property real paneHeight: view.split && stacked ? (height - gap) / 2 : height
                 readonly property bool sideFirst: view.split
-                    && (stacked || Qt.application.layoutDirection !== Qt.RightToLeft)
 
                 Item {
                     id: sidePane
@@ -338,10 +336,7 @@ Rectangle {
                         objectName: "sidePhoto"
                         anchors.fill: parent
                         Accessible.role: Accessible.Graphic
-                        Accessible.name: {
-                            const language = translator.language
-                            return backend.sideLabel
-                        }
+                        Accessible.name: backend.sideLabel
                         fillMode: Image.PreserveAspectFit
                         cache: false
                         source: view.split ? "image://photos/side/" + backend.sideRevision : ""
@@ -353,11 +348,7 @@ Rectangle {
                     }
                     PaneLabel {
                         objectName: "sideLabel"
-                        // Translated in C++: read again when the language changes.
-                        text: {
-                            const language = translator.language
-                            return backend.sideLabel
-                        }
+                        text: backend.sideLabel
                     }
                 }
 
@@ -365,8 +356,7 @@ Rectangle {
                     objectName: "editLabel"
                     visible: view.split
                     maximumWidth: preview.width - 12
-                    x: Qt.application.layoutDirection === Qt.RightToLeft ? preview.x + preview.width - width - 6
-                                                                          : preview.x + 6
+                    x: preview.x + 6
                     y: preview.y + 6
                     z: 2
                     text: view.original ? qsTr("Original") : qsTr("Edit")
@@ -564,7 +554,7 @@ Rectangle {
                     ScrollBar.vertical: ScrollBar {
                         objectName: "cropScrollBar"
                         parent: cropScroll
-                        x: cropScroll.mirrored ? 0 : cropScroll.width - width
+                        x: cropScroll.width - width
                         y: cropScroll.topPadding
                         height: cropScroll.availableHeight
                         policy: cropScroll.contentHeight > cropScroll.availableHeight ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
@@ -599,7 +589,7 @@ Rectangle {
                     ColumnLayout {
                         id: cropTools
                         objectName: "cropTools"
-                        x: cropScroll.mirrored ? cropScroll.barWidth : 0
+                        x: 0
                         width: cropScroll.availableWidth - cropScroll.barWidth
                         spacing: 6
 
@@ -610,7 +600,7 @@ Rectangle {
                             Label { Layout.fillWidth: true; text: qsTr("Straighten"); elide: Text.ElideRight }
                             Label {
                                 objectName: "straightenValue"
-                                text: qsTr("%1°").arg((view.straighten / 10).toLocaleString(Qt.locale(translator.language), "f", 1))
+                                text: qsTr("%1°").arg((view.straighten / 10).toLocaleString(Qt.locale(), "f", 1))
                             }
                         }
                         Slider {
@@ -632,7 +622,7 @@ Rectangle {
                             Label { Layout.fillWidth: true; text: qsTr("Vertical"); elide: Text.ElideRight }
                             Label {
                                 objectName: "perspectiveVerticalValue"
-                                text: view.perspectiveVertical.toLocaleString(Qt.locale(translator.language), "f", 0)
+                                text: view.perspectiveVertical.toLocaleString(Qt.locale(), "f", 0)
                             }
                         }
                         Slider {
@@ -654,7 +644,7 @@ Rectangle {
                             Label { Layout.fillWidth: true; text: qsTr("Horizontal"); elide: Text.ElideRight }
                             Label {
                                 objectName: "perspectiveHorizontalValue"
-                                text: view.perspectiveHorizontal.toLocaleString(Qt.locale(translator.language), "f", 0)
+                                text: view.perspectiveHorizontal.toLocaleString(Qt.locale(), "f", 0)
                             }
                         }
                         Slider {
@@ -781,7 +771,7 @@ Rectangle {
                     }
                 }
 
-                // Wrapping where the words are long, as in Danish, rather than widening the column.
+                // Wrapping where the words are long rather than widening the column.
                 Flow {
                     objectName: "cropActions"
                     Layout.fillWidth: true
@@ -853,7 +843,6 @@ Rectangle {
                 opacity: 0.75
                 visible: parent.width > 365
                 text: {
-                    const language = translator.language
                     return qsTr("%1 × %2").arg(backend.dimensions.width.toLocaleString(Qt.locale(), 'f', 0))
                                            .arg(backend.dimensions.height.toLocaleString(Qt.locale(), 'f', 0))
                 }

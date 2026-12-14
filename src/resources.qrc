@@ -31,8 +31,5 @@
         <file alias="PresetsDialog.qml">ui/PresetsDialog.qml</file>
         <file alias="agent-skill.md">app/agent-skill.md</file>
         <file alias="photolab.svg">../share/photolab.svg</file>
-        <file alias="i18n/en.json">ui/i18n/en.json</file>
-        <file alias="i18n/da.json">ui/i18n/da.json</file>
-        <file alias="i18n/ar.json">ui/i18n/ar.json</file>
     </qresource>
 </RCC>

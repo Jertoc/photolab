@@ -41,8 +41,6 @@ AppDialog {
     }
     footer: DialogButtonBox {
         alignment: Qt.AlignRight
-        LayoutMirroring.enabled: importDialog.rightToLeft
-        LayoutMirroring.childrenInherit: true
         ActionButton { text: qsTr("Cancel"); onClicked: importDialog.reject() }
         ActionButton {
             objectName: "confirmImport"
@@ -81,8 +79,6 @@ AppDialog {
         }
     }
     contentItem: ColumnLayout {
-        LayoutMirroring.enabled: importDialog.rightToLeft
-        LayoutMirroring.childrenInherit: true
 
         ComboBox {
             id: importMode

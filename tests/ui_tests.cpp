@@ -1,4 +1,4 @@
-// The real window offscreen, its shortcuts, the Info tab, the theme, and translations.
+// The real window offscreen, its shortcuts, the Info tab, and the theme.
 #include <QColorSpace>
 #include <QDir>
 #include <QDirIterator>
@@ -40,7 +40,6 @@
 #include "imaging/develop.h"
 #include "imaging/photo_io.h"
 #include "platform/theme.h"
-#include "platform/translator.h"
 #include "ui/photoprovider.h"
 
 #include "test_helpers.h"
@@ -124,138 +123,17 @@ private slots:
         QTRY_COMPARE(theme.radius(), 8);
     }
 
-    void translatorFallsBackToEnglish() {
-        QTemporaryDir dir;
-        Translator translator(dir.path() + "/language", dir.path());
-        QCOMPARE(translator.language(), QString("en"));
-        QVERIFY(translator.translate("Main", "Save").isNull());
-    }
-
-    void translatorFollowsTheLanguageFile() {
-        QTemporaryDir dir;
-        QVERIFY(write(dir.path() + "/language", "pt-BR\n"));
-        QVERIFY(write(dir.path() + "/pt.json", R"({"Save": "Guardar", "Open": "Abrir"})"));
-        QVERIFY(write(dir.path() + "/pt-BR.json", R"({"Save": "Salvar"})"));
-
-        Translator translator(dir.path() + "/language", dir.path());
-        QCOMPARE(translator.language(), QString("pt-BR"));
-        QCOMPARE(translator.translate("Main", "Save"), QString("Salvar"));
-        QCOMPARE(translator.translate("Main", "Open"), QString("Abrir"));
-        QVERIFY(translator.translate("Main", "Quit").isNull());
-    }
-
-    void translatorSeesAFirstPick() {
-        // Before the first pick there is no ~/.config/omarchy to watch.
-        QTemporaryDir dir;
-        QVERIFY(write(dir.path() + "/da.json", R"({"Save": "Gem"})"));
-        Translator translator(dir.path() + "/omarchy/language", dir.path());
-        QVERIFY(QDir(dir.path()).mkpath("omarchy"));
-        QVERIFY(write(dir.path() + "/omarchy/language", "da\n"));
-        QTRY_COMPARE(translator.translate("Main", "Save"), QString("Gem"));
-    }
-
-    void translatorPicksPluralForms() {
-        QTemporaryDir dir;
-        QVERIFY(write(dir.path() + "/language", "ru\n"));
-        QVERIFY(write(dir.path() + "/en.json", R"({"%n clips": {"one": "%n clip", "other": "%n clips"},
-                                                   "%n files": {"one": "%n file", "other": "%n files"}})"));
-        QVERIFY(write(dir.path() + "/ru.json", R"({"%n clips": {"one": "%n клип", "few": "%n клипа", "many": "%n клипов", "other": "%n клипа"}})"));
-
-        Translator translator(dir.path() + "/language", dir.path());
-        QCOMPARE(translator.translate("Main", "%n clips", nullptr, 21), QString("%n клип"));
-        QCOMPARE(translator.translate("Main", "%n clips", nullptr, 22), QString("%n клипа"));
-        QCOMPARE(translator.translate("Main", "%n clips", nullptr, 25), QString("%n клипов"));
-        // An untranslated counted string falls back to English, with English rules.
-        QCOMPARE(translator.translate("Main", "%n files", nullptr, 21), QString("%n files"));
-    }
-
-    void englishCatalogListsEveryString() {
-        // en.json is what translators work from: every text the sources
-        // translate is in it, as itself or, when counted, as its English
-        // plural forms, and nothing else is.
-        const QString sources = QFileInfo(QFINDTESTDATA("../src/resources.qrc")).absolutePath();
-        QStringList problems;
-        const QMap<QString, bool> used = translatables(sources, &problems);
-        const QJsonObject english = readCatalog(sources + "/ui/i18n/en.json");
-        for (auto it = used.begin(); it != used.end(); ++it) {
-            const QJsonValue value = english.value(it.key());
-            if (value.isUndefined())
-                problems << "missing from en.json: " + it.key();
-            else if (it.value() && (value.toObject().keys() != QStringList{"one", "other"}
-                                    || value.toObject().value("other").toString() != it.key()))
-                problems << "counted, so needs its one and other forms: " + it.key();
-            else if (!it.value() && value.toString() != it.key())
-                problems << "should be itself: " + it.key();
-        }
-        for (const QString &key : english.keys())
-            if (!used.contains(key))
-                problems << "in en.json but no source translates it: " + key;
-        QVERIFY2(problems.isEmpty(), qPrintable(problems.join('\n')));
-    }
-
-    void catalogsMatchTheEnglishOne() {
-        // A catalog may lack a string (it shows in English meanwhile), but what
-        // it has translates something in en.json, with the same placeholders,
-        // and a counted string has every form its language uses.
-        const QString folder = QFileInfo(QFINDTESTDATA("../src/ui/i18n/en.json")).absolutePath();
-        const QJsonObject english = readCatalog(folder + "/en.json");
-        QStringList problems;
-        for (const QFileInfo &file : QDir(folder).entryInfoList({"*.json"}, QDir::Files)) {
-            const QString code = file.completeBaseName();
-            const QJsonObject catalog = readCatalog(file.filePath());
-            if (catalog.isEmpty())
-                problems << code + ": not a JSON object, or empty";
-            // Some languages reach a form only at a million ("many" in French).
-            QSet<QString> categories{"other", Translator::pluralCategory(code, 1000000)};
-            for (long long n = 0; n <= 1000; ++n)
-                categories << Translator::pluralCategory(code, n);
-            for (auto it = catalog.begin(); it != catalog.end(); ++it) {
-                const QString where = code + ": " + it.key() + ": ";
-                const QJsonValue source = english.value(it.key());
-                if (source.isUndefined()) {
-                    problems << where + "not in en.json";
-                } else if (source.isString()) {
-                    if (!it.value().isString() || it.value().toString().isEmpty())
-                        problems << where + "needs a translation";
-                    else if (placeholders(it.value().toString()) != placeholders(it.key()))
-                        problems << where + "has other placeholders than the English";
-                } else {
-                    const QJsonObject forms = it.value().toObject();
-                    const QStringList wanted = placeholders(source.toObject().value("other").toString());
-                    for (const QString &category : categories)
-                        if (forms.value(category).toString().isEmpty())
-                            problems << where + "needs its " + category + " form";
-                    // A form other than "other" may say its number in words.
-                    for (auto form = forms.begin(); form != forms.end(); ++form) {
-                        const QStringList has = placeholders(form.value().toString());
-                        QStringList needed = wanted;
-                        if (form.key() != "other")
-                            needed.removeIf([&](const QString &p) { return p.endsWith('n') && !has.contains(p); });
-                        if (has != needed)
-                            problems << where + form.key() + " has other placeholders than the English";
-                    }
-                }
-            }
-        }
-        QVERIFY2(problems.isEmpty(), qPrintable(problems.join('\n')));
-    }
-
     // Issue #16 slice 3: before/after and the reference pane beside the edit, from the buttons, the
-    // shortcuts, and the History tab, laid out in English and Arabic.
+    // shortcuts, and the History tab.
     void sidePaneShowsBeforeAfterAndReference() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
-        Translator translator(dir.filePath("language"));
-        QCoreApplication::installTranslator(&translator);
-        const auto uninstall = qScopeGuard([&] { QCoreApplication::removeTranslator(&translator); });
         Theme theme(dir.path());
         Backend backend;
         CatalogTestPicker picker;
         backend.setPicker(&picker);
         QQmlApplicationEngine engine;
         engine.addImageProvider("photos", new PhotoProvider(backend));
-        connect(&translator, &Translator::changed, &engine, &QQmlEngine::retranslate);
-        engine.rootContext()->setContextProperty("translator", &translator);
         engine.rootContext()->setContextProperty("theme", &theme);
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.load(QUrl("qrc:/Main.qml"));
@@ -358,12 +236,7 @@ private slots:
                      QString("Reference: photo.png"));
         QCOMPARE(pin->property("text").toString(), QString("Pin as reference"));
 
-        // In Arabic, the pane is on the right and its label is translated.
-        QVERIFY(write(dir.filePath("language"), "ar\n"));
-        QTRY_COMPARE(translator.language(), QString("ar"));
-        QTRY_VERIFY(pane->x() >= edit->x() + edit->width());
-        QTRY_COMPARE(item(window->contentItem(), "sideLabel")->property("text").toString(),
-                     QString("المرجع: photo.png"));
+        // Shift+Y turns the reference off again.
         QTest::keyClick(window, Qt::Key_Y, Qt::ShiftModifier);
         QTRY_VERIFY(!pane->isVisible());
 
@@ -387,17 +260,12 @@ private slots:
     void historyTabMakesAndRemovesVirtualCopies() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
-        Translator translator(dir.filePath("language"));
-        QCoreApplication::installTranslator(&translator);
-        const auto uninstall = qScopeGuard([&] { QCoreApplication::removeTranslator(&translator); });
         Theme theme(dir.path());
         Backend backend;
         CatalogTestPicker picker;
         backend.setPicker(&picker);
         QQmlApplicationEngine engine;
         engine.addImageProvider("photos", new PhotoProvider(backend));
-        connect(&translator, &Translator::changed, &engine, &QQmlEngine::retranslate);
-        engine.rootContext()->setContextProperty("translator", &translator);
         engine.rootContext()->setContextProperty("theme", &theme);
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.load(QUrl("qrc:/Main.qml"));
@@ -489,21 +357,16 @@ private slots:
     }
 
     // Issue #16: the History tab saves, restores, renames, and deletes snapshots, and goes back to a
-    // history step, in English and Arabic.
+    // history step.
     void historyTabKeepsSnapshotsAndSteps() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
-        Translator translator(dir.filePath("language"));
-        QCoreApplication::installTranslator(&translator);
-        const auto uninstall = qScopeGuard([&] { QCoreApplication::removeTranslator(&translator); });
         Theme theme(dir.path());
         Backend backend;
         CatalogTestPicker picker;
         backend.setPicker(&picker);
         QQmlApplicationEngine engine;
         engine.addImageProvider("photos", new PhotoProvider(backend));
-        connect(&translator, &Translator::changed, &engine, &QQmlEngine::retranslate);
-        engine.rootContext()->setContextProperty("translator", &translator);
         engine.rootContext()->setContextProperty("theme", &theme);
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.load(QUrl("qrc:/Main.qml"));
@@ -600,15 +463,6 @@ private slots:
         QCOMPARE(backend.snapshots().size(), 1);
         QCOMPARE(status->property("text").toString(), QString("Deleted the snapshot “Bright”."));
 
-        // In Arabic, the tab, the steps, and the status are translated.
-        QVERIFY(write(dir.filePath("language"), "ar\n"));
-        QTRY_COMPARE(translator.language(), QString("ar"));
-        QTRY_COMPARE(item(window->contentItem(), "historyTab")->property("text").toString(), QString("السجل"));
-        QTRY_COMPARE(item(window->contentItem(), "historyStep_0")->property("text").toString(), QString("البداية"));
-        QVERIFY(QMetaObject::invokeMethod(save, "clicked")); // with no name: the button is off, but say why
-        name->setProperty("text", "Untouched");
-        QVERIFY(QMetaObject::invokeMethod(save, "clicked"));
-        QCOMPARE(status->property("text").toString(), QString("لهذه الصورة لقطة بهذا الاسم بالفعل."));
         QTRY_VERIFY(!backend.catalogSaving());
     }
 
@@ -628,14 +482,12 @@ private slots:
         const auto preset = makeEditPreset("Bright", {"tone"}, QSize(10, 10), look);
         QVERIFY(preset && saveEditPresets(editPresetsPath(), {*preset}).isEmpty());
 
-        Translator translator(dir.filePath("language"));
         Theme theme(dir.path());
         Backend backend;
         CatalogTestPicker picker;
         backend.setPicker(&picker);
         QQmlApplicationEngine engine;
         engine.addImageProvider("photos", new PhotoProvider(backend));
-        engine.rootContext()->setContextProperty("translator", &translator);
         engine.rootContext()->setContextProperty("theme", &theme);
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.load(QUrl("qrc:/Main.qml"));
@@ -708,7 +560,6 @@ private slots:
     void windowImportsAndRelinksFolderSelection() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
-        Translator translator(dir.filePath("language"));
         Theme theme(dir.path());
         Backend backend;
         CatalogTestPicker picker;
@@ -716,7 +567,6 @@ private slots:
 
         QQmlApplicationEngine engine;
         engine.addImageProvider("photos", new PhotoProvider(backend));
-        engine.rootContext()->setContextProperty("translator", &translator);
         engine.rootContext()->setContextProperty("theme", &theme);
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.load(QUrl("qrc:/Main.qml"));
@@ -785,14 +635,12 @@ private slots:
             hadPrevious ? qputenv("XDG_CONFIG_HOME", previous) : qunsetenv("XDG_CONFIG_HOME");
         });
         qputenv("XDG_CONFIG_HOME", dir.filePath("config").toUtf8());
-        Translator translator(dir.filePath("language"));
         Theme theme(dir.path());
         Backend backend;
         CatalogTestPicker picker;
         backend.setPicker(&picker);
         QQmlApplicationEngine engine;
         engine.addImageProvider("photos", new PhotoProvider(backend));
-        engine.rootContext()->setContextProperty("translator", &translator);
         engine.rootContext()->setContextProperty("theme", &theme);
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.load(QUrl("qrc:/Main.qml"));
@@ -925,14 +773,12 @@ private slots:
             hadPrevious ? qputenv("XDG_CONFIG_HOME", previous) : qunsetenv("XDG_CONFIG_HOME");
         });
         qputenv("XDG_CONFIG_HOME", dir.filePath("config").toUtf8());
-        Translator translator(dir.filePath("language"));
         Theme theme(dir.path());
         Backend backend;
         CatalogTestPicker picker;
         backend.setPicker(&picker);
         QQmlApplicationEngine engine;
         engine.addImageProvider("photos", new PhotoProvider(backend));
-        engine.rootContext()->setContextProperty("translator", &translator);
         engine.rootContext()->setContextProperty("theme", &theme);
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.load(QUrl("qrc:/Main.qml"));
@@ -1148,14 +994,12 @@ private slots:
     void exportAsksWhatToEmbedFromTheKeyboard() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
-        Translator translator(dir.filePath("language"));
         Theme theme(dir.path());
         Backend backend;
         CatalogTestPicker picker;
         backend.setPicker(&picker);
         QQmlApplicationEngine engine;
         engine.addImageProvider("photos", new PhotoProvider(backend));
-        engine.rootContext()->setContextProperty("translator", &translator);
         engine.rootContext()->setContextProperty("theme", &theme);
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.load(QUrl("qrc:/Main.qml"));
@@ -1276,12 +1120,10 @@ private slots:
     void libraryCreatesAndBrowsesAlbums() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
-        Translator translator(dir.filePath("language"));
         Theme theme(dir.path());
         Backend backend;
         QQmlApplicationEngine engine;
         engine.addImageProvider("photos", new PhotoProvider(backend));
-        engine.rootContext()->setContextProperty("translator", &translator);
         engine.rootContext()->setContextProperty("theme", &theme);
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.load(QUrl("qrc:/Main.qml"));
@@ -1470,15 +1312,12 @@ private slots:
         QVERIFY(write(dir.filePath("bad.cube"), "LUT_3D_SIZE 2\n0 0 0\n"));
         const QString warm = importLook(dir.filePath("warm.cube")).look.id;
         QVERIFY(!warm.isEmpty());
-        QVERIFY(write(dir.filePath("language"), "en\n"));
-        Translator translator(dir.filePath("language"));
         Theme theme(dir.path());
         Backend backend;
         CatalogTestPicker picker;
         backend.setPicker(&picker);
         QQmlApplicationEngine engine;
         engine.addImageProvider("photos", new PhotoProvider(backend));
-        engine.rootContext()->setContextProperty("translator", &translator);
         engine.rootContext()->setContextProperty("theme", &theme);
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.load(QUrl("qrc:/Main.qml"));
@@ -1579,15 +1418,12 @@ private slots:
         const QString warm = importLook(dir.filePath("warm.cube")).look.id;
         const QString cool = importLook(dir.filePath("cool.cube")).look.id;
         QVERIFY(!warm.isEmpty() && !cool.isEmpty());
-        QVERIFY(write(dir.filePath("language"), "en\n"));
-        Translator translator(dir.filePath("language"));
         Theme theme(dir.path());
         Backend backend;
         CatalogTestPicker picker;
         backend.setPicker(&picker);
         QQmlApplicationEngine engine;
         engine.addImageProvider("photos", new PhotoProvider(backend));
-        engine.rootContext()->setContextProperty("translator", &translator);
         engine.rootContext()->setContextProperty("theme", &theme);
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.load(QUrl("qrc:/Main.qml"));
@@ -1707,15 +1543,12 @@ private slots:
         QVERIFY(write(dir.filePath("wide.icc"), QColorSpace(QColorSpace::DisplayP3).iccProfile()));
         const QString mine = importCameraProfile(dir.filePath("mine.dcp")).profile.id;
         QVERIFY(!mine.isEmpty() && !importCameraProfile(dir.filePath("theirs.dcp")).profile.id.isEmpty());
-        QVERIFY(write(dir.filePath("language"), "en\n"));
-        Translator translator(dir.filePath("language"));
         Theme theme(dir.path());
         Backend backend;
         CatalogTestPicker picker;
         backend.setPicker(&picker);
         QQmlApplicationEngine engine;
         engine.addImageProvider("photos", new PhotoProvider(backend));
-        engine.rootContext()->setContextProperty("translator", &translator);
         engine.rootContext()->setContextProperty("theme", &theme);
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.load(QUrl("qrc:/Main.qml"));
@@ -1819,20 +1652,15 @@ private slots:
     }
 
     void windowShowsTheAdjustmentLabels() {
-        // The slider labels come from the adjustment table and still read, and
-        // translate, as the list Main.qml used to spell out.
+        // The slider labels come from the adjustment table and still read as
+        // the list Main.qml used to spell out.
         QTemporaryDir dir;
-        QVERIFY(write(dir.filePath("language"), "en\n"));
-        Translator translator(dir.filePath("language"));
-        QCoreApplication::installTranslator(&translator);
         Theme theme(dir.path());
         Backend backend;
         CatalogTestPicker picker;
         backend.setPicker(&picker);
         QQmlApplicationEngine engine;
         engine.addImageProvider("photos", new PhotoProvider(backend));
-        connect(&translator, &Translator::changed, &engine, &QQmlEngine::retranslate);
-        engine.rootContext()->setContextProperty("translator", &translator);
         engine.rootContext()->setContextProperty("theme", &theme);
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.load(QUrl("qrc:/Main.qml"));
@@ -1867,23 +1695,6 @@ private slots:
                                        "Vignetting midpoint", "Red/cyan fringe", "Blue/yellow fringe", "Defringe purple",
                                        "Purple fringe hue", "Defringe green", "Green fringe hue", "Texture", "Clarity", "Dehaze", "Vignette", "Grain", "Glow",
                                        "Sharpening", "Radius", "Masking", "Noise reduction", "Color noise reduction"}));
-        QVERIFY(write(dir.filePath("language"), "da\n"));
-        QTRY_COMPARE(translator.language(), QString("da"));
-        QCOMPARE(shown(), (QStringList{"Eksponering", "Kontrast", "Højlys", "Skygger", "Hvide", "Sorte", "Mætning",
-                                       "Livlighed", "Varme", "Temperatur", "Nuance", "Forvrængning", "Objektivvignettering",
-                                       "Vignetteringens midtpunkt", "Rød/cyan farvekant", "Blå/gul farvekant", "Fjern lilla farvekant",
-                                       "Lilla farvekants nuance", "Fjern grøn farvekant", "Grøn farvekants nuance", "Tekstur", "Klarhed", "Fjern dis", "Vignettering", "Korn", "Glød",
-                                       "Skarphed", "Radius", "Maskering", "Støjreduktion", "Farvestøjreduktion"}));
-        QVERIFY(write(dir.filePath("language"), "ar\n"));
-        QTRY_COMPARE(translator.language(), QString("ar"));
-        QCOMPARE(shown(), (QStringList{"التعريض", "التباين", "المناطق الساطعة", "الظلال", "البياض", "السواد",
-                                       "التشبّع", "الحيوية", "الدفء", "درجة الحرارة", "الصبغة", "التشوه", "تعتيم أطراف العدسة",
-                                       "نقطة منتصف التعتيم", "الحافة الحمراء/السماوية", "الحافة الزرقاء/الصفراء", "إزالة الحافة البنفسجية",
-                                       "تدرج الحافة البنفسجية", "إزالة الحافة الخضراء", "تدرج الحافة الخضراء", "الملمس", "الوضوح", "إزالة الضباب", "تظليل الحواف", "التحبّب", "التوهّج",
-                                       "الحدّة", "نصف القطر", "التقنيع", "تقليل التشويش", "تقليل تشويش الألوان"}));
-        // Back to English, which also restores the locale and left-to-right layout.
-        QVERIFY(write(dir.filePath("language"), "en\n"));
-        QTRY_COMPARE(translator.language(), QString("en"));
         // Lens corrections (issue #18) are under a Lens heading on the Develop tab only.
         auto *lensHeading = item(window->contentItem(), "lensHeading");
         QVERIFY(lensHeading);
@@ -2255,17 +2066,12 @@ private slots:
         QVERIFY(backend.setCurve(0, {QVariant(QVariantList{0, 10}), QVariant(QVariantList{255, 255})}));
         backend.finishAdjustment();
         QTRY_VERIFY(!window->property("neutralTooDark").toBool());
-        QCoreApplication::removeTranslator(&translator);
     }
 
     void windowShowsTheInfoTab() {
         // The Info tab: the source details with the location hidden until asked for, editable fields with
-        // accessible names that save on Return, and its strings in English, Danish, and Arabic.
+        // accessible names that save on Return, and its strings.
         QTemporaryDir dir;
-        QVERIFY(write(dir.filePath("language"), "en\n"));
-        Translator translator(dir.filePath("language"));
-        QCoreApplication::installTranslator(&translator);
-        const auto uninstall = qScopeGuard([&] { QCoreApplication::removeTranslator(&translator); });
         metadata_controller_testing::setSourceReader([](const QString &) {
             SourceMetadataRecord record;
             record.readOk = true;
@@ -2286,8 +2092,6 @@ private slots:
         backend.setPicker(&picker);
         QQmlApplicationEngine engine;
         engine.addImageProvider("photos", new PhotoProvider(backend));
-        connect(&translator, &Translator::changed, &engine, &QQmlEngine::retranslate);
-        engine.rootContext()->setContextProperty("translator", &translator);
         engine.rootContext()->setContextProperty("theme", &theme);
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.load(QUrl("qrc:/Main.qml"));
@@ -2706,71 +2510,11 @@ private slots:
         QTRY_COMPARE(sidecarStatus->property("text").toString(), QString("Written to sidecar photo.xmp"));
         QTRY_VERIFY(!backend.catalogSaving());
 
-        // Every string the tab shows is in all three catalogs.
-        const QStringList strings{"Info", "Camera details", "Captured", "%1 (UTC%2)", "%1 (time zone unknown)",
-                                  "Camera", "Lens", "Focal length", "Aperture", "Shutter", "ISO",
-                                  "Location recorded", "Show location", "Hide location", "Hide", "Description",
-                                  "Title", "Caption", "Creator", "Copyright", "Capture time override",
-                                  "Keywords", "The file's metadata could not be read.", "Keyword %1",
-                                  "Remove keyword %1", "Press Delete to remove it.", "Add keywords",
-                                  "Separate several keywords with commas.", "Add keyword %1",
-                                  "Not saved: a keyword can be at most 256 characters, on one line.",
-                                  "Keywords (all must match)", "Filter by keywords", "Read from sidecar %1",
-                                  "Read from sidecar", "Sidecar unreadable", "No sidecar",
-                                  "Imported without unreadable sidecars (%1).",
-                                  "Two different sidecars found; used the one without the file extension (%1).",
-                                  "Written to sidecar %1", "Written to sidecar",
-                                  "Replace the title, caption, creator, copyright, keywords, and any capture time override in %1 with Photo Lab's? Removed keywords also leave Lightroom's keyword hierarchy. Its other fields are kept.",
-                                  "%1 has changed since Photo Lab last read or wrote it. Nothing was written.",
-                                  "Load from sidecar", "Overwrite sidecar", "Overwrite", "Cancel",
-                                  "Confirm overwriting the sidecar", "Cancel overwriting the sidecar",
-                                  "Write metadata to sidecar",
-                                  "Writes the title, caption, creator, copyright, capture time, and keywords to an XMP file beside the original",
-                                  "Not loaded: there is no sidecar.", "Not loaded: the sidecar can't be read.",
-                                  "Not loaded: the catalog can't be changed right now.",
-                                  "Not written: the catalog can't be changed right now.",
-                                  "Not written: the photo is no longer in the library.",
-                                  "Not written: the original isn't at its saved location.",
-                                  "Not written: the sidecar is a symbolic link.",
-                                  "Not written: the sidecar isn't a regular file.",
-                                  "Not written: the sidecar's name refers to the original photo.",
-                                  "Not written: the sidecar isn't valid XMP, so Photo Lab won't replace it.",
-                                  "Not written: the sidecar holds content Photo Lab can't keep safely.",
-                                  "Not written: the sidecar is larger than 8 MiB.", "The sidecar couldn't be written.",
-                                  "Not written: the sidecar is read-only."};
-        const QString folder = QFileInfo(QFINDTESTDATA("../src/ui/i18n/en.json")).absolutePath();
-        for (const auto &language : {"en", "da", "ar"}) {
-            const QJsonObject catalog = readCatalog(folder + "/" + language + ".json");
-            for (const auto &text : strings)
-                QVERIFY2(!catalog.value(text).toString().isEmpty(), qPrintable(QString(language) + ": " + text));
-        }
-
-        // In Arabic the tab is translated and its text runs right to left.
+        // Its text and keyword chips run left to right.
         QCOMPARE(title->property("effectiveHorizontalAlignment").toInt(), int(Qt::AlignLeft));
-        QVERIFY(write(dir.filePath("language"), "ar\n"));
-        QTRY_COMPARE(translator.language(), QString("ar"));
-        QTRY_COMPARE(item(window->contentItem(), "infoTab")->property("text").toString(), QString("معلومات"));
-        QVERIFY(shownTexts().contains("الموقع مسجّل"));
-        QCOMPARE(accessibleName(title), QString("العنوان"));
-        QCOMPARE(accessibleName(writeButton), QString("كتابة البيانات الوصفية إلى ملف جانبي"));
-        QTRY_COMPARE(sidecarStatus->property("text").toString(), QString("كُتبت إلى الملف الجانبي photo.xmp"));
-        QTRY_COMPARE(sidecarStatus->property("effectiveHorizontalAlignment").toInt(), int(Qt::AlignRight));
-        QTRY_COMPARE(title->property("effectiveHorizontalAlignment").toInt(), int(Qt::AlignRight));
-        // The chips flow from the right, and keep their names.
         auto *chips = item(window->contentItem(), "keywordChips");
         QVERIFY(chips);
-        QTRY_COMPARE(chips->property("effectiveLayoutDirection").toInt(), int(Qt::RightToLeft));
-        QCOMPARE(accessibleName(item(window->contentItem(), "keywordChip-Beach")), QString("الكلمة المفتاحية Beach"));
-        QCOMPARE(keywordInput->property("effectiveHorizontalAlignment").toInt(), int(Qt::AlignRight));
-        QVERIFY(write(dir.filePath("language"), "da\n"));
-        QTRY_COMPARE(translator.language(), QString("da"));
-        QTRY_COMPARE(item(window->contentItem(), "infoTab")->property("text").toString(), QString("Info"));
-        QCOMPARE(accessibleName(title), QString("Titel"));
-        QCOMPARE(accessibleName(keywordInput), QString("Tilføj nøgleord"));
-        QTRY_COMPARE(chips->property("effectiveLayoutDirection").toInt(), int(Qt::LeftToRight));
-        QTRY_COMPARE(title->property("effectiveHorizontalAlignment").toInt(), int(Qt::AlignLeft));
-        QVERIFY(write(dir.filePath("language"), "en\n"));
-        QTRY_COMPARE(translator.language(), QString("en"));
+        QCOMPARE(chips->property("effectiveLayoutDirection").toInt(), int(Qt::LeftToRight));
     }
 
     void libraryReview_data() {
@@ -2793,12 +2537,10 @@ private slots:
             hadPreviousConfig ? qputenv("XDG_CONFIG_HOME", previousConfig) : qunsetenv("XDG_CONFIG_HOME");
         });
         qputenv("XDG_CONFIG_HOME", dir.filePath("config").toUtf8());
-        Translator translator(dir.filePath("language"));
         Theme theme(dir.path());
         Backend backend;
         QQmlApplicationEngine engine;
         engine.addImageProvider("photos", new PhotoProvider(backend));
-        engine.rootContext()->setContextProperty("translator", &translator);
         engine.rootContext()->setContextProperty("theme", &theme);
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.load(QUrl("qrc:/Main.qml"));
@@ -3084,8 +2826,6 @@ private slots:
     // after undo and redo.
     void cropToolResizesMovesAndLocksTheAspect() {
         QTemporaryDir dir;
-        Translator translator(dir.path() + "/language");
-        QCoreApplication::installTranslator(&translator);
         Theme theme(dir.path());
         Backend backend;
         CatalogTestPicker picker;
@@ -3097,7 +2837,6 @@ private slots:
             for (const auto &error : errors)
                 warnings << error.toString();
         });
-        engine.rootContext()->setContextProperty("translator", &translator);
         engine.rootContext()->setContextProperty("theme", &theme);
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.load(QUrl("qrc:/Main.qml"));
@@ -3313,8 +3052,6 @@ private slots:
     // the straightened photo, and stores them only on Apply, as one step that undo takes back.
     void cropToolStraightensLevelsAndFlips() {
         QTemporaryDir dir;
-        Translator translator(dir.path() + "/language");
-        QCoreApplication::installTranslator(&translator);
         Theme theme(dir.path());
         Backend backend;
         CatalogTestPicker picker;
@@ -3326,7 +3063,6 @@ private slots:
             for (const auto &error : errors)
                 warnings << error.toString();
         });
-        engine.rootContext()->setContextProperty("translator", &translator);
         engine.rootContext()->setContextProperty("theme", &theme);
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.load(QUrl("qrc:/Main.qml"));
@@ -3474,9 +3210,6 @@ private slots:
     // the toolbar and the content below stay within the window, down to the smallest window.
     void toolbarFitsSmallWindows() {
         QTemporaryDir dir;
-        QVERIFY(write(dir.filePath("language"), "en\n"));
-        Translator translator(dir.path() + "/language");
-        QCoreApplication::installTranslator(&translator);
         Theme theme(dir.path());
         Backend backend;
         CatalogTestPicker picker;
@@ -3488,9 +3221,6 @@ private slots:
             for (const auto &error : errors)
                 warnings << error.toString();
         });
-        // As the app does, so the toolbar shows the language chosen.
-        connect(&translator, &Translator::changed, &engine, &QQmlEngine::retranslate);
-        engine.rootContext()->setContextProperty("translator", &translator);
         engine.rootContext()->setContextProperty("theme", &theme);
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.load(QUrl("qrc:/Main.qml"));
@@ -3515,9 +3245,9 @@ private slots:
         QVERIFY(more && help);
         const QStringList buttons{"libraryToggle", "importButton", "importFolderButton", "catalogButton",
                                   "shortcutsButton", "moreActions", "exportShownPhotos", "exportButton"};
-        const auto check = [&](QSize windowSize, const QString &language, bool library) {
-            const QString where = QString("%1x%2 %3%4").arg(windowSize.width()).arg(windowSize.height())
-                                      .arg(language, library ? " library" : "");
+        const auto check = [&](QSize windowSize, bool library) {
+            const QString where = QString("%1x%2%3").arg(windowSize.width()).arg(windowSize.height())
+                                      .arg(library ? " library" : "");
             window->resize(windowSize);
             QTRY_COMPARE(window->size(), windowSize);
             if (main->property("showLibrary").toBool() != library)
@@ -3540,11 +3270,10 @@ private slots:
                 return {};
             };
             QTRY_VERIFY2(pastTheWindow().isEmpty(), qPrintable(where + ": " + pastTheWindow() + " runs past the window"));
-            // The whole row fits a large window; the smallest needs More, except in Arabic, whose words
-            // are short. Settled before it is read.
+            // The whole row fits a large window; the smallest needs More. Settled before it is read.
             if (windowSize.width() >= 1400)
                 QTRY_VERIFY2(!more->isVisible(), qPrintable(where));
-            if (windowSize.width() <= 720 && language != "ar")
+            if (windowSize.width() <= 720)
                 QTRY_VERIFY2(more->isVisible(), qPrintable(where));
             // More stands in for exactly the actions it holds.
             const bool collapsed = more->isVisible();
@@ -3573,34 +3302,24 @@ private slots:
             QTRY_VERIFY(!menu->property("opened").toBool());
         };
 
-        for (const char *language : {"en", "da", "ar"}) {
-            if (translator.language() != language) {
-                QVERIFY(write(dir.filePath("language"), QByteArray(language) + "\n"));
-                QTRY_COMPARE(translator.language(), QString(language));
+        for (const QSize size : {QSize(680, 540), QSize(720, 700), QSize(800, 600), QSize(900, 700), QSize(1400, 900)})
+            for (const bool library : {false, true}) {
+                check(size, library);
+                if (QTest::currentTestFailed())
+                    return;
             }
-            for (const QSize size : {QSize(680, 540), QSize(720, 700), QSize(800, 600), QSize(900, 700), QSize(1400, 900)})
-                for (const bool library : {false, true}) {
-                    check(size, language, library);
-                    if (QTest::currentTestFailed())
-                        return;
-                }
-        }
         // Every width, pixel by pixel: near where More takes over, a row rounded to whole pixels
         // must still fit the margins (review of PR #179).
-        for (const char *language : {"en", "da"}) {
-            QVERIFY(write(dir.filePath("language"), QByteArray(language) + "\n"));
-            QTRY_COMPARE(translator.language(), QString(language));
-            if (main->property("showLibrary").toBool())
-                QVERIFY(QMetaObject::invokeMethod(main, "toggleLibrary"));
-            for (int width = 680; width <= 1000; ++width) {
-                window->resize(width, 700);
-                QTRY_COMPARE(window->width(), width);
-                QCoreApplication::processEvents();
-                const QRectF inside(QPointF(19.5, 0), QSizeF(width - 39, 700));
-                for (const char *name : {"libraryToggle", "exportButton", "photoView", "adjustmentPanel"})
-                    QTRY_VERIFY2(inside.contains(sceneRect(item(root, name))),
-                                 qPrintable(QString("%1 %2: %3 runs into the margin").arg(width).arg(language, name)));
-            }
+        if (main->property("showLibrary").toBool())
+            QVERIFY(QMetaObject::invokeMethod(main, "toggleLibrary"));
+        for (int width = 680; width <= 1000; ++width) {
+            window->resize(width, 700);
+            QTRY_COMPARE(window->width(), width);
+            QCoreApplication::processEvents();
+            const QRectF inside(QPointF(19.5, 0), QSizeF(width - 39, 700));
+            for (const char *name : {"libraryToggle", "exportButton", "photoView", "adjustmentPanel"})
+                QTRY_VERIFY2(inside.contains(sceneRect(item(root, name))),
+                             qPrintable(QString("%1: %2 runs into the margin").arg(width).arg(name)));
         }
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
     }
@@ -3610,9 +3329,6 @@ private slots:
     // to the smallest window.
     void cropToolsKeepThePhotoTallInSmallWindows() {
         QTemporaryDir dir;
-        QVERIFY(write(dir.filePath("language"), "en\n"));
-        Translator translator(dir.path() + "/language");
-        QCoreApplication::installTranslator(&translator);
         Theme theme(dir.path());
         Backend backend;
         CatalogTestPicker picker;
@@ -3624,9 +3340,6 @@ private slots:
             for (const auto &error : errors)
                 warnings << error.toString();
         });
-        // As the app does, so the crop tools show the language chosen.
-        connect(&translator, &Translator::changed, &engine, &QQmlEngine::retranslate);
-        engine.rootContext()->setContextProperty("translator", &translator);
         engine.rootContext()->setContextProperty("theme", &theme);
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.load(QUrl("qrc:/Main.qml"));
@@ -3665,8 +3378,8 @@ private slots:
             return {};
         };
 
-        const auto check = [&](QSize windowSize, const QString &language) {
-            const QString where = QString("%1x%2 %3").arg(windowSize.width()).arg(windowSize.height()).arg(language);
+        const auto check = [&](QSize windowSize) {
+            const QString where = QString("%1x%2").arg(windowSize.width()).arg(windowSize.height());
             window->resize(windowSize);
             QTRY_COMPARE(window->size(), windowSize);
             QTest::keyClick(window, Qt::Key_C);
@@ -3675,12 +3388,9 @@ private slots:
             if (windowSize.width() >= 900)
                 QVERIFY2(crop->height() >= 300, qPrintable(where + QString(": %1 px").arg(crop->height())));
             QVERIFY(!strip || !strip->isVisible());
-            // The tools sit at the trailing side: the right, or the left in Arabic.
+            // The tools sit to the right of the photo.
             const QRectF photo = sceneRect(crop), column = sceneRect(panel), shown = sceneRect(scroll);
-            if (language == "ar")
-                QVERIFY2(column.right() <= photo.left(), qPrintable(where));
-            else
-                QVERIFY2(column.left() >= photo.right(), qPrintable(where));
+            QVERIFY2(column.left() >= photo.right(), qPrintable(where));
             // Only Shortcuts can act while cropping: the toolbar's other actions step aside.
             auto *libraryToggle = item(root, "libraryToggle");
             QVERIFY2(libraryToggle && !libraryToggle->isVisible(), qPrintable(where));
@@ -3738,8 +3448,7 @@ private slots:
                 }
             }
             QTest::keyClick(window, Qt::Key_O);
-            // The hint is in the language chosen.
-            QCOMPARE(item(root, "cropHint")->property("text").toString().startsWith("Drag on the photo"), language == "en");
+            QVERIFY(item(root, "cropHint")->property("text").toString().startsWith("Drag on the photo"));
             // The keyboard reaches every control, Custom's fields too, and each scrolls into sight as it
             // does.
             auto *photoView = window->findChild<QObject *>("photoView");
@@ -3808,15 +3517,8 @@ private slots:
         };
 
         // A failure inside a check returns from it alone: stop there rather than go on in crop mode.
-        for (const auto &[windowSize, language] : {std::pair{QSize(900, 700), "en"}, {QSize(1160, 760), "en"},
-                                                   {QSize(680, 540), "en"}, {QSize(900, 700), "da"},
-                                                   {QSize(680, 540), "da"}, {QSize(900, 700), "ar"},
-                                                   {QSize(680, 540), "ar"}}) {
-            if (translator.language() != language) {
-                QVERIFY(write(dir.filePath("language"), QByteArray(language) + "\n"));
-                QTRY_COMPARE(translator.language(), QString(language));
-            }
-            check(windowSize, language);
+        for (const QSize windowSize : {QSize(900, 700), QSize(1160, 760), QSize(680, 540)}) {
+            check(windowSize);
             if (QTest::currentTestFailed())
                 return;
         }
@@ -3828,8 +3530,6 @@ private slots:
     // Apply stores it all as one step, and undo takes it back.
     void cropToolCorrectsPerspective() {
         QTemporaryDir dir;
-        Translator translator(dir.path() + "/language");
-        QCoreApplication::installTranslator(&translator);
         Theme theme(dir.path());
         Backend backend;
         CatalogTestPicker picker;
@@ -3841,7 +3541,6 @@ private slots:
             for (const auto &error : errors)
                 warnings << error.toString();
         });
-        engine.rootContext()->setContextProperty("translator", &translator);
         engine.rootContext()->setContextProperty("theme", &theme);
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.load(QUrl("qrc:/Main.qml"));
@@ -3988,8 +3687,6 @@ private slots:
         // Issue #20: the histogram's modes, the clipped fractions, and J showing the clipping overlay
         // over the edited photo only.
         QTemporaryDir dir;
-        Translator translator(dir.path() + "/language");
-        QCoreApplication::installTranslator(&translator);
         Theme theme(dir.path());
         Backend backend;
         CatalogTestPicker picker;
@@ -4001,7 +3698,6 @@ private slots:
             for (const auto &error : errors)
                 warnings << error.toString();
         });
-        engine.rootContext()->setContextProperty("translator", &translator);
         engine.rootContext()->setContextProperty("theme", &theme);
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.load(QUrl("qrc:/Main.qml"));
@@ -4078,23 +3774,15 @@ private slots:
         QVERIFY(qAbs(graph->height() - graph->width()) < 2 || graph->height() < graph->width());
         QCOMPARE(mode->property("currentIndex").toInt(), 2);
 
-        // Danish shows its own words and decimal comma, and keeps the chosen mode.
-        QVERIFY(write(dir.filePath("language"), "da\n"));
-        QTRY_COMPARE(translator.language(), QString("da"));
-        QTRY_COMPARE(readout->property("text").toString(), QString("Skygger 0,0 %\nHøjlys 25,0 %"));
-        QCOMPARE(mode->property("currentIndex").toInt(), 2);
-        QCOMPARE(mode->property("displayText").toString(), QString("Vektorskop"));
+        // RGB is a strip again.
         QMetaObject::invokeMethod(mode, "activated", Q_ARG(int, 1));
         QTRY_COMPARE(graph->height(), strip);
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
-        QCoreApplication::removeTranslator(&translator);
     }
 
     void windowLoadsAndAnswersTheKeyboard() {
-        // A temp language and theme, so the test never depends on the desktop's.
+        // A temp theme, so the test never depends on the desktop's.
         QTemporaryDir dir;
-        Translator translator(dir.path() + "/language");
-        QCoreApplication::installTranslator(&translator);
         Theme theme(dir.path());
         Backend backend;
         CatalogTestPicker picker;
@@ -4107,7 +3795,6 @@ private slots:
             for (const auto &error : errors)
                 warnings << error.toString();
         });
-        engine.rootContext()->setContextProperty("translator", &translator);
         engine.rootContext()->setContextProperty("theme", &theme);
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.load(QUrl("qrc:/Main.qml"));
@@ -4435,7 +4122,6 @@ private slots:
         QVERIFY(!backend.catalogSaving());
         QVERIFY(backend.catalogSaveError().isEmpty());
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
-        QCoreApplication::removeTranslator(&translator);
     }
 };
 

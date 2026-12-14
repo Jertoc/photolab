@@ -38,7 +38,6 @@
 #include "imaging/photo_io.h"
 #include "metadata/metadata.h"
 #include "platform/theme.h"
-#include "platform/translator.h"
 #include "ui/photoprovider.h"
 
 #include "metadata_fixtures.h"

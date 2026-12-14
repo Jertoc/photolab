@@ -12,8 +12,6 @@ AppDialog {
     title: qsTr("Discard unexported edits?")
     footer: DialogButtonBox {
         alignment: Qt.AlignRight
-        LayoutMirroring.enabled: discard.rightToLeft
-        LayoutMirroring.childrenInherit: true
         ActionButton {
             text: qsTr("Discard")
             onClicked: {
@@ -25,7 +23,6 @@ AppDialog {
     }
     contentItem: Label {
         wrapMode: Text.Wrap
-        LayoutMirroring.enabled: discard.rightToLeft
         text: qsTr("Your edits are kept for this session. Export any photos you want to keep before quitting.")
     }
 }
