@@ -24,7 +24,9 @@ struct Adjustments {
         // Detail (issue #19), in full-resolution pixels, before the effects: see detail.cpp.
         SharpenAmount, SharpenRadius, SharpenMasking, NoiseReduction, ColorNoiseReduction,
         // Lens corrections (issue #18), on the whole unturned photo before the tone: see lens.h.
-        LensDistortion, LensVignetting, LensVignettingMidpoint, FringeRedCyan, FringeBlueYellow, Count
+        LensDistortion, LensVignetting, LensVignettingMidpoint, FringeRedCyan, FringeBlueYellow,
+        // Defringe (issue #18, slice 2), with the effects on the cropped frame: see defringe.h.
+        DefringePurple, DefringePurpleHue, DefringeGreen, DefringeGreenHue, Count
     };
     // Sharpening's radius in full-resolution pixels. It is stored in tenths of a pixel from 1.0 px, so
     // 0, the neutral value every control has, is the usual 1.0 px.
@@ -95,7 +97,8 @@ struct Adjustments {
     bool hasGeometry() const {
         return straighten || flipHorizontal || flipVertical || perspectiveVertical || perspectiveHorizontal;
     }
-    // No lens corrections (issue #18): for work on a photo already shown with them.
+    // No lens corrections (issue #18): for work on a photo already shown with them. Defringe isn't one:
+    // it runs with the effects, which the shown photo never has.
     void clearLens() {
         for (const Control c : {LensDistortion, LensVignetting, LensVignettingMidpoint, FringeRedCyan, FringeBlueYellow})
             values[c] = 0;
@@ -181,11 +184,9 @@ struct Adjustments {
 
 // Develop and Color controls rebuild the base image; effects and detail run on the developed, cropped
 // image. Color holds the color mixer (issue #14), on its own tab; Detail (issue #19) is on its own too.
-// Lens (issue #18) is last in the table but rebuilds the base like Develop, under whose tab it shows.
+// Lens (issue #18) is last in the table and shows under the Develop tab. Its corrections rebuild the
+// base like Develop; its defringe controls run with the effects, so they don't.
 enum class AdjustmentGroup { Develop, Color, Effects, Detail, Lens };
-constexpr bool rebuildsBase(AdjustmentGroup group) {
-    return group < AdjustmentGroup::Effects || group == AdjustmentGroup::Lens;
-}
 
 struct AdjustmentDescriptor {
     Adjustments::Control control;
@@ -330,6 +331,14 @@ inline constexpr std::array<AdjustmentDescriptor, Adjustments::Count> adjustment
      "N", AdjustmentGroup::Lens},
     {Adjustments::FringeBlueYellow, "fringeBlueYellow", "--fringe-blue-yellow", QT_TR_NOOP("Blue/yellow fringe"), -100,
      100, 1, "N", AdjustmentGroup::Lens},
+    {Adjustments::DefringePurple, "defringePurple", "--defringe-purple", QT_TR_NOOP("Defringe purple"), 0, 100, 1, "N",
+     AdjustmentGroup::Lens},
+    {Adjustments::DefringePurpleHue, "defringePurpleHue", "--defringe-purple-hue", QT_TR_NOOP("Purple fringe hue"), -100,
+     100, 1, "N", AdjustmentGroup::Lens},
+    {Adjustments::DefringeGreen, "defringeGreen", "--defringe-green", QT_TR_NOOP("Defringe green"), 0, 100, 1, "N",
+     AdjustmentGroup::Lens},
+    {Adjustments::DefringeGreenHue, "defringeGreenHue", "--defringe-green-hue", QT_TR_NOOP("Green fringe hue"), -100, 100,
+     1, "N", AdjustmentGroup::Lens},
 }};
 
 // The first control of a group: each of the editor's tabs is one run of the table.
@@ -369,4 +378,9 @@ static_assert(adjustment_detail::tableMatchesEnum(),
               "adjustmentTable rows must follow Adjustments::Control, with valid ranges, develop, color, then effects");
 
 inline int Adjustments::minimum(Control control) { return adjustmentTable[control].minimum; }
+// Whether a change to the control develops the base image again, or only the effects on it.
+constexpr bool rebuildsBase(Adjustments::Control control) {
+    const auto group = adjustmentTable[control].group;
+    return group < AdjustmentGroup::Effects || (group == AdjustmentGroup::Lens && control < Adjustments::DefringePurple);
+}
 inline int Adjustments::maximum(Control control) { return adjustmentTable[control].maximum; }

@@ -68,7 +68,7 @@ QImage developInput(const QImage &source, bool highBitDepth, const CubeLut *look
 // develops without one. Called from any thread.
 using LookResolver = std::shared_ptr<const CubeLut> (*)(const Adjustments::LookChoice &);
 void setLookResolver(LookResolver resolver);
-// Detail (issue #19, see detail.h), then the effects. scale is the image's pixels per full-resolution
+// Defringe (issue #18, see defringe.h), detail (issue #19, see detail.h), then the effects. scale is the image's pixels per full-resolution
 // pixel: 1 for an export or the 1:1 view, less for a preview.
 QImage applyEffects(QImage image, const Adjustments &edits, double scale = 1.0);
 QImage developPhoto(const QImage &source, const Adjustments &edits, bool highBitDepth = false);
