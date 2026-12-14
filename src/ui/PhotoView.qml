@@ -399,7 +399,9 @@ Rectangle {
                     // Each pixel of the overlay is a pixel of the preview, so it stays crisp.
                     smooth: false
                     cache: false
-                    visible: view.showClipping && view.hasPhoto && !view.original && !view.cropping && preview.visible
+                    // Hidden while picking a point, so the marks don't cover what is picked.
+                    visible: view.showClipping && view.hasPhoto && !view.original && !view.cropping && !view.picking
+                             && preview.visible
                     source: visible ? "image://photos/clipping/" + backend.revision : ""
                 }
 

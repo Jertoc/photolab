@@ -4041,18 +4041,36 @@ private slots:
         QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier);
         QTRY_COMPARE(readout->property("text").toString(), QString("Shadows 0.0%\nHighlights 25.0%"));
 
-        // The vectorscope is square; RGB and luminance are a strip.
+        // C hides the overlay while cropping; Escape brings it back. 1:1 hides it too.
+        QTest::keyClick(window, Qt::Key_C);
+        QTRY_VERIFY(!overlay->isVisible());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(overlay->isVisible());
+        auto *actual = item(window->contentItem(), "detailZoom");
+        QVERIFY(actual);
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier,
+                          actual->mapToScene(QPointF(actual->width() / 2, actual->height() / 2)).toPoint());
+        QTRY_VERIFY(!overlay->isVisible());
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier,
+                          actual->mapToScene(QPointF(actual->width() / 2, actual->height() / 2)).toPoint());
+        QTRY_VERIFY(overlay->isVisible());
+
+        // The vectorscope is square; RGB and luminance are a strip. The mode is chosen from the box's
+        // list, as a click would.
         const double strip = graph->height();
-        mode->setProperty("currentIndex", 2);
+        QMetaObject::invokeMethod(mode, "activated", Q_ARG(int, 2));
         QTRY_VERIFY(graph->height() > strip * 1.5);
         QVERIFY(qAbs(graph->height() - graph->width()) < 2 || graph->height() < graph->width());
-        mode->setProperty("currentIndex", 1);
-        QTRY_COMPARE(graph->height(), strip);
+        QCOMPARE(mode->property("currentIndex").toInt(), 2);
 
-        // Danish shows its own words and decimal comma.
+        // Danish shows its own words and decimal comma, and keeps the chosen mode.
         QVERIFY(write(dir.filePath("language"), "da\n"));
         QTRY_COMPARE(translator.language(), QString("da"));
         QTRY_COMPARE(readout->property("text").toString(), QString("Skygger 0,0 %\nHøjlys 25,0 %"));
+        QCOMPARE(mode->property("currentIndex").toInt(), 2);
+        QCOMPARE(mode->property("displayText").toString(), QString("Vektorskop"));
+        QMetaObject::invokeMethod(mode, "activated", Q_ARG(int, 1));
+        QTRY_COMPARE(graph->height(), strip);
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
         QCoreApplication::removeTranslator(&translator);
     }

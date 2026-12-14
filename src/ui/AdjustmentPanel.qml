@@ -20,6 +20,9 @@ Rectangle {
     property int colorRefused: 0
     // The clipping overlay on the photo (issue #20), kept by the window.
     property bool showClipping: false
+    // The histogram's mode: 0 luminance, 1 RGB, 2 vectorscope. Kept here, since the mode box's model
+    // is rebuilt when the language changes.
+    property int scopeChoice: 0
     // The scopes, read from the backend once a burst of edits pauses (a slider drag refreshes the
     // preview many times a second), since each read builds the whole map.
     property var scopeReading: ({})
@@ -198,12 +201,16 @@ Rectangle {
                     return [qsTr("Luminance"), qsTr("RGB"), qsTr("Vectorscope")]
                 }
                 Accessible.name: qsTr("Histogram")
+                currentIndex: panel.scopeChoice
+                onActivated: function(index) { panel.scopeChoice = index }
+                // A new model resets the index, which drops the binding; bring both back.
+                onModelChanged: currentIndex = Qt.binding(() => panel.scopeChoice)
             }
             Rectangle {
                 visible: panel.showingAdjustments
                 Layout.fillWidth: true
                 // The vectorscope is a square, up to the panel's width.
-                Layout.preferredHeight: scopeMode.currentIndex === 2 ? Math.min(width, panel.compact ? 120 : 160)
+                Layout.preferredHeight: panel.scopeChoice === 2 ? Math.min(width, panel.compact ? 120 : 160)
                                                                     : panel.compact ? 40 : 58
                 color: theme.background
                 radius: theme.radius
@@ -212,7 +219,9 @@ Rectangle {
                     objectName: "scopeGraph"
                     anchors.fill: parent
                     anchors.margins: 5
-                    property int mode: scopeMode.currentIndex
+                    property int mode: panel.scopeChoice
+                    Accessible.role: Accessible.Graphic
+                    Accessible.name: [qsTr("Luminance"), qsTr("RGB"), qsTr("Vectorscope")][mode] ?? ""
                     property var bins: backend.histogram
                     property var scopes: panel.scopeReading
                     property color ink: theme.accent
@@ -397,7 +406,7 @@ Rectangle {
                                     Layout.fillWidth: true
                                     text: modelData.name
                                     textFormat: Text.PlainText
-                                    wrapMode: Text.Wrap
+                                    elide: Text.ElideRight
                                     verticalAlignment: Text.AlignVCenter
                                 }
                                 // Stored entries can be taken out of the store, after asking.
@@ -569,7 +578,7 @@ Rectangle {
                                     Layout.fillWidth: true
                                     text: modelData.name
                                     textFormat: Text.PlainText
-                                    wrapMode: Text.Wrap
+                                    elide: Text.ElideRight
                                     verticalAlignment: Text.AlignVCenter
                                 }
                                 // Stored entries can be taken out of the store, after asking.
