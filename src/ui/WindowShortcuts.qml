@@ -19,6 +19,9 @@ Item {
     property bool albumDialogOpen: false
     // The Masks tab shows (issue #22), where O shows the chosen mask's overlay.
     property bool showingMasks: false
+    // A brush mask is chosen there (slice 2): [ and ] size the brush. The curve editor's [ and ],
+    // which choose its points, are on the Develop tab, never shown at the same time.
+    property bool painting: false
 
     signal toggleLibrary()
     signal importPhotos()
@@ -35,6 +38,7 @@ Item {
     signal switchAdjustmentTab()
     signal toggleClipping()
     signal toggleMaskOverlay()
+    signal resizeBrush(bool larger)
     signal showHelp()
     signal copySettings()
     signal pasteSettings()
@@ -63,6 +67,8 @@ Item {
     Shortcut { sequence: "Escape"; enabled: (shortcuts.showLibrary || shortcuts.openedFromLibrary) && !shortcuts.pickingNeutral && !shortcuts.editingSearch && shortcuts.canSwitchView && !shortcuts.dialogOpen; onActivated: shortcuts.toggleLibrary() }
     // O is the crop guide while cropping, the mask overlay (issue #22) on the Masks tab.
     Shortcut { sequence: "O"; autoRepeat: false; enabled: shortcuts.canEdit && shortcuts.showingMasks && !shortcuts.cropping && !shortcuts.dialogOpen && !shortcuts.editingSearch; onActivated: shortcuts.toggleMaskOverlay() }
+    Shortcut { sequence: "["; enabled: shortcuts.canEdit && shortcuts.painting && !shortcuts.cropping && !shortcuts.dialogOpen && !shortcuts.editingSearch; onActivated: shortcuts.resizeBrush(false) }
+    Shortcut { sequence: "]"; enabled: shortcuts.canEdit && shortcuts.painting && !shortcuts.cropping && !shortcuts.dialogOpen && !shortcuts.editingSearch; onActivated: shortcuts.resizeBrush(true) }
     Shortcut { sequence: "J"; autoRepeat: false; enabled: shortcuts.canEdit && !shortcuts.cropping && !shortcuts.dialogOpen && !shortcuts.editingSearch; onActivated: shortcuts.toggleClipping() }
     Shortcut { sequence: "E"; autoRepeat: false; enabled: !shortcuts.showLibrary && !shortcuts.cropping && !shortcuts.dialogOpen && !shortcuts.editingSearch; onActivated: shortcuts.switchAdjustmentTab() }
     Shortcut { sequence: "?"; enabled: !shortcuts.albumDialogOpen && !shortcuts.editingSearch; onActivated: shortcuts.showHelp() }

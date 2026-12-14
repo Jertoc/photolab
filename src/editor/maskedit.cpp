@@ -80,6 +80,21 @@ QPointF axis(const Mask &mask, double half, bool second) {
     return {r * std::cos(a), r * std::sin(a)};
 }
 
+QString kindName(Mask::Kind kind) {
+    return kind == Mask::Linear ? "linear" : kind == Mask::Radial ? "radial" : "brush";
+}
+
+// Brush points are kept to a hundred thousandth of the photo, so a long stroke stays short to store.
+QPointF brushPoint(QPointF p) {
+    return {std::round(p.x() * 1e5) / 1e5, std::round(p.y() * 1e5) / 1e5};
+}
+
+bool withinBrushLimits(const std::vector<Mask> &masks) {
+    Adjustments edits;
+    edits.masks = masks;
+    return edits.brushWithinLimits();
+}
+
 QVariantList pointList(const std::vector<std::optional<QPointF>> &points) {
     QVariantList list;
     for (const auto &p : points)
@@ -128,9 +143,10 @@ QVariantList EditSession::masks() const {
             local.append(v);
         list.append(QVariantMap{{"id", mask.id},
                                 {"name", mask.name},
-                                {"kind", mask.kind == Mask::Linear ? "linear" : "radial"},
+                                {"kind", kindName(mask.kind)},
                                 {"invert", mask.invert},
                                 {"feather", mask.feather},
+                                {"strokes", int(mask.strokes.size())},
                                 {"local", local}});
     }
     return list;
@@ -141,7 +157,7 @@ bool EditSession::masksUnknown() const {
 }
 
 int EditSession::addMask(int kind) {
-    if (!editable() || (kind != Mask::Linear && kind != Mask::Radial))
+    if (!editable() || (kind != Mask::Linear && kind != Mask::Radial && kind != Mask::Brush))
         return -1;
     const auto &photo = m_library.selectedPhoto();
     auto masks = photo.edits().masks;
@@ -154,7 +170,7 @@ int EditSession::addMask(int kind) {
     for (const auto &other : masks)
         next = std::max(next, other.id.toInt() + 1);
     mask.id = QString::number(next);
-    const QString stem = kind == Mask::Linear ? tr("Linear %1") : tr("Radial %1");
+    const QString stem = kind == Mask::Linear ? tr("Linear %1") : kind == Mask::Radial ? tr("Radial %1") : tr("Brush %1");
     for (int n = 1;; ++n) {
         const QString name = stem.arg(n);
         if (std::none_of(masks.begin(), masks.end(), [&](const Mask &m) { return m.name == name; })) {
@@ -171,7 +187,7 @@ int EditSession::addMask(int kind) {
             mask.start = rounded(clampedFraction(shown.fraction(*start)));
             mask.end = rounded(clampedFraction(shown.fraction(*end)));
         }
-    } else {
+    } else if (kind == Mask::Radial) {
         const auto center = shown.unturned(0.5, 0.5), across = shown.unturned(0.75, 0.5),
                    down = shown.unturned(0.5, 0.75);
         if (center && across && down) {
@@ -274,7 +290,7 @@ QVariantMap EditSession::maskShape(int index) const {
                 line.push_back(shown.shown(through + across * (i / 32.0)));
             outlines.append(QVariant(pointList(line)));
         }
-    } else {
+    } else if (mask.kind == Mask::Radial) {
         const QPointF center = shown.pixels(mask.center);
         handles = {shown.shown(center), shown.shown(center + axis(mask, half, false)),
                    shown.shown(center + axis(mask, half, true))};
@@ -295,7 +311,7 @@ QVariantMap EditSession::maskShape(int index) const {
     QVariantList handleList;
     for (const auto &h : handles)
         handleList.append(h ? QVariant(*h) : QVariant());
-    return {{"handles", handleList}, {"outlines", outlines}, {"kind", mask.kind == Mask::Linear ? "linear" : "radial"}};
+    return {{"handles", handleList}, {"outlines", outlines}, {"kind", kindName(mask.kind)}};
 }
 
 bool EditSession::moveMaskHandle(int index, int handle, double x, double y) {
@@ -303,7 +319,7 @@ bool EditSession::moveMaskHandle(int index, int handle, double x, double y) {
         return false;
     const auto &photo = m_library.selectedPhoto();
     auto masks = photo.edits().masks;
-    if (index < 0 || std::size_t(index) >= masks.size())
+    if (index < 0 || std::size_t(index) >= masks.size() || masks[index].kind == Mask::Brush)
         return false;
     const ShownPhoto shown(photo);
     const auto point = shown.unturned(x, y);
@@ -361,8 +377,91 @@ QImage EditSession::maskOverlay(int index) const {
     const QImage developed = m_originals.developedPreview();
     if (index < 0 || std::size_t(index) >= edits.masks.size() || developed.isNull())
         return m_maskOverlay;
-    // Made at the preview's own size, as develop weighs the mask there, then turned and cropped as it is.
+    // Made at the preview's own size, as develop weighs the mask there, then turned and cropped as it is;
+    // a brush's map is the preview's own.
+    const masks::CacheLayers caching;
     m_maskOverlay = cropPhoto(orientPhoto(masks::overlay(edits.masks[index], developed.size()), edits), edits.crop,
                               rotatedSize(photo.size, edits.rotation));
     return m_maskOverlay;
+}
+
+int EditSession::beginBrushStroke(int index, double x, double y, double size, int feather, int flow, bool erase) {
+    finishAdjustment();
+    if (!editable() || !(size >= Mask::MinBrushSize && size <= Mask::MaxBrushSize) || feather < 0 ||
+        feather > Mask::MaxFeather || flow < Mask::MinFlow || flow > Mask::MaxFlow)
+        return -1;
+    const auto &photo = m_library.selectedPhoto();
+    auto masks = photo.edits().masks;
+    if (index < 0 || std::size_t(index) >= masks.size() || masks[index].kind != Mask::Brush)
+        return -1;
+    const ShownPhoto shown(photo);
+    const auto point = shown.unturned(x, y);
+    if (!point)
+        return -1;
+    Mask::Stroke stroke;
+    stroke.points = {brushPoint(clampedFraction(shown.fraction(*point)))};
+    stroke.size = rounded(size);
+    stroke.feather = feather;
+    stroke.flow = flow;
+    stroke.erase = erase;
+    masks[index].strokes.push_back(stroke);
+    // A photo's strokes hold at most Mask::MaxBrushPoints points, and only so much rendering work.
+    if (!withinBrushLimits(masks)) {
+        emit statusChanged(29);
+        return 1;
+    }
+    if (!masks[index].valid() || !changeMasks(masks, maskGesture(index, Mask::LocalCount + 4)))
+        return -1;
+    m_brushMask = index;
+    return 0;
+}
+
+int EditSession::extendBrushStroke(double x, double y) {
+    const int index = m_brushMask;
+    if (index < 0 || m_activeControl != maskGesture(index, Mask::LocalCount + 4) || !editable())
+        return -1;
+    const auto &photo = m_library.selectedPhoto();
+    auto masks = photo.edits().masks;
+    if (std::size_t(index) >= masks.size() || masks[index].strokes.empty())
+        return -1;
+    const ShownPhoto shown(photo);
+    const auto point = shown.unturned(x, y);
+    // A point no point of the photo is shown at is passed over.
+    if (!point)
+        return 0;
+    auto &stroke = masks[index].strokes.back();
+    const QPointF at = brushPoint(clampedFraction(shown.fraction(*point)));
+    // A point a quarter of the brush's width (half its radius) from the last, at least.
+    const QPointF step = shown.pixels(at) - shown.pixels(stroke.points.back());
+    if (std::hypot(step.x(), step.y()) < stroke.size * shown.halfDiagonal() / 2)
+        return 0;
+    stroke.points.push_back(at);
+    if (!withinBrushLimits(masks)) {
+        // The stroke ends here: the rest of the drag adds nothing.
+        m_brushMask = -1;
+        emit statusChanged(29);
+        return 1;
+    }
+    if (!masks[index].valid() || !changeMasks(masks, maskGesture(index, Mask::LocalCount + 4)))
+        return -1;
+    return 0;
+}
+
+QVariantList EditSession::brushOutline(double x, double y, double size) const {
+    if (m_library.selected() < 0 || !(size > 0) || !(size <= Mask::MaxBrushSize))
+        return {};
+    const auto &photo = m_library.selectedPhoto();
+    if (photo.size.isEmpty())
+        return {};
+    const ShownPhoto shown(photo);
+    const auto center = shown.unturned(x, y);
+    if (!center)
+        return {};
+    const double r = size * shown.halfDiagonal();
+    std::vector<std::optional<QPointF>> points;
+    for (int i = 0; i <= 48; ++i) {
+        const double t = i / 48.0 * 2 * M_PI;
+        points.push_back(shown.shown(*center + QPointF(r * std::cos(t), r * std::sin(t))));
+    }
+    return pointList(points);
 }

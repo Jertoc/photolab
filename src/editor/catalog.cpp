@@ -188,25 +188,128 @@ void dropUndersizedStacks(QList<CatalogAlbum> &albums, const QList<CatalogPhoto>
 
 // Masks (issue #22): {"version": 1, "list": [...]}, each mask {"id", "name", "invert", "component",
 // "local"}. The component is {"type": "linear", "start": [x, y], "end": [x, y]} or {"type": "radial",
-// "center": [x, y], "radiusX", "radiusY", "angle", "feather"}; "local" holds the local controls that
-// aren't 0, by the photo's control keys. A new field or control needs a new version.
+// "center": [x, y], "radiusX", "radiusY", "angle", "feather"} or {"type": "brush", "strokes": [{"points":
+// "<base64>", "size", "feather", "flow", "mode": "paint" | "erase"}, ...]} (slice 2, still version 1:
+// an older build reads the brush as an unknown component, keeps it, and won't export the photo);
+// "local" holds the local controls that aren't 0, by the photo's control keys. A new field or
+// control needs a new version.
 constexpr int masksVersion = 1;
 
 QJsonArray pointValue(QPointF p) {
     return QJsonArray{p.x(), p.y()};
 }
 
+// A brush stroke's points (maintainer decision, December 14, 2026), compact since every history step
+// and snapshot holds them all: on a grid of 1e-5 of the photo, as base64 of an unsigned varint count
+// and then, for each point, its x and y as zigzag varints of the difference from the point before
+// (the first from 0). Varints are little-endian groups of 7 bits, the high bit set on all but the last.
+constexpr double brushGrid = Adjustments::Mask::PointGrid;
+constexpr qint64 brushGridMin = qint64(Adjustments::Mask::MinCoordinate * brushGrid);
+constexpr qint64 brushGridMax = qint64(Adjustments::Mask::MaxCoordinate * brushGrid);
+
+void appendVarint(QByteArray &bytes, quint64 value) {
+    do {
+        const char low = char(value & 0x7f);
+        value >>= 7;
+        bytes.append(value ? char(low | 0x80) : low);
+    } while (value);
+}
+
+// A brush point as the reader will see it: on the stored 1e-5 grid.
+QPointF onBrushGrid(QPointF p) {
+    return QPointF(double(std::llround(p.x() * brushGrid)) / brushGrid,
+                   double(std::llround(p.y() * brushGrid)) / brushGrid);
+}
+
+QString encodePoints(const std::vector<QPointF> &points) {
+    QByteArray bytes;
+    appendVarint(bytes, points.size());
+    qint64 x = 0, y = 0;
+    for (const QPointF p : points) {
+        const qint64 gx = std::llround(p.x() * brushGrid), gy = std::llround(p.y() * brushGrid);
+        for (const qint64 delta : {gx - x, gy - y})
+            // Zigzag without shifting a negative value, which C++17 leaves undefined.
+            appendVarint(bytes, (quint64(delta) << 1) ^ quint64(delta >> 63));
+        x = gx;
+        y = gy;
+    }
+    return QString::fromLatin1(bytes.toBase64());
+}
+
+// Strict: canonical base64, at most `most` points, each varint at most 5 bytes with no needless
+// trailing group, every coordinate on the photo's allowed range, and nothing after the last point.
+bool decodePoints(const QJsonValue &value, int most, std::vector<QPointF> &points) {
+    if (!value.isString())
+        return false;
+    const QByteArray text = value.toString().toLatin1();
+    const auto decoded = QByteArray::fromBase64Encoding(text, QByteArray::AbortOnBase64DecodingErrors);
+    if (!decoded || decoded.decoded.toBase64() != text)
+        return false;
+    const QByteArray &bytes = decoded.decoded;
+    qsizetype at = 0;
+    const auto varint = [&](quint64 &value) {
+        value = 0;
+        for (int shift = 0; shift < 35; shift += 7) {
+            if (at >= bytes.size())
+                return false;
+            const quint8 byte = quint8(bytes[at++]);
+            value |= quint64(byte & 0x7f) << shift;
+            if (!(byte & 0x80))
+                return byte != 0 || shift == 0;
+        }
+        return false;
+    };
+    quint64 count = 0;
+    // Each point takes two bytes at least.
+    if (!varint(count) || count < 1 || count > quint64(std::max(0, most)) || qint64(count) * 2 > bytes.size() - at)
+        return false;
+    points.clear();
+    points.reserve(count);
+    qint64 x = 0, y = 0;
+    for (quint64 i = 0; i < count; ++i) {
+        for (qint64 *coordinate : {&x, &y}) {
+            quint64 zigzag = 0;
+            if (!varint(zigzag))
+                return false;
+            *coordinate += (zigzag & 1) ? -qint64(zigzag >> 1) - 1 : qint64(zigzag >> 1);
+            if (*coordinate < brushGridMin || *coordinate > brushGridMax)
+                return false;
+        }
+        points.push_back(QPointF(x / brushGrid, y / brushGrid));
+    }
+    return at == bytes.size();
+}
+
 QJsonObject encodeMasks(const std::vector<Adjustments::Mask> &masks) {
     QJsonArray list;
     QSet<QString> ids;
-    for (const auto &mask : masks) {
+    // The masks written, for the brush's limits across them.
+    Adjustments written;
+    for (auto mask : masks) {
+        // Checked on the points as stored, on the grid, so the reader's limits see exactly what the
+        // writer checked: a mask that passes here can't make the catalog unreadable once saved.
+        for (auto &stroke : mask.strokes)
+            for (auto &point : stroke.points)
+                point = onBrushGrid(point);
         // Only what decodeMasks accepts, so a bad mask can't make the catalog unreadable once saved.
         if (!mask.valid() || ids.contains(mask.id) || list.size() >= Adjustments::MaxMasks)
             continue;
+        written.masks.push_back(mask);
+        if (!written.brushWithinLimits()) {
+            written.masks.pop_back();
+            continue;
+        }
         ids.insert(mask.id);
         QJsonObject component;
         if (mask.kind == Adjustments::Mask::Linear) {
             component = {{"type", "linear"}, {"start", pointValue(mask.start)}, {"end", pointValue(mask.end)}};
+        } else if (mask.kind == Adjustments::Mask::Brush) {
+            QJsonArray strokes;
+            for (const auto &stroke : mask.strokes) {
+                strokes.append(QJsonObject{{"points", encodePoints(stroke.points)}, {"size", stroke.size}, {"feather", stroke.feather},
+                                           {"flow", stroke.flow}, {"mode", stroke.erase ? "erase" : "paint"}});
+            }
+            component = {{"type", "brush"}, {"strokes", strokes}};
         } else {
             component = {{"type", "radial"}, {"center", pointValue(mask.center)}, {"radiusX", mask.radiusX},
                          {"radiusY", mask.radiusY}, {"angle", mask.angle}, {"feather", mask.feather}};
@@ -251,6 +354,8 @@ MasksRead decodeMasks(const QJsonValue &stored, std::vector<Adjustments::Mask> &
         return MasksRead::Invalid;
     QSet<QString> ids;
     bool unknown = false;
+    // Every brush's points together, at most Mask::MaxBrushPoints.
+    int brushPoints = 0;
     for (const auto &entry : list.toArray()) {
         const auto fields = entry.toObject();
         const auto id = fields.value("id"), name = fields.value("name"), invert = fields.value("invert"),
@@ -282,6 +387,32 @@ MasksRead decodeMasks(const QJsonValue &stored, std::vector<Adjustments::Mask> &
             mask.radiusY = radiusY.toDouble();
             mask.angle = angle.toDouble();
             mask.feather = feather.toInt();
+        } else if (type.toString() == "brush") {
+            mask.kind = Adjustments::Mask::Brush;
+            const auto strokes = parts.value("strokes");
+            if (parts.size() != 2 || !strokes.isArray())
+                return MasksRead::Invalid;
+            for (const auto &item : strokes.toArray()) {
+                const auto stroke = item.toObject();
+                const auto points = stroke.value("points"), size = stroke.value("size"),
+                           feather = stroke.value("feather"), flow = stroke.value("flow"), mode = stroke.value("mode");
+                if (!item.isObject() || stroke.size() != 5 || !size.isDouble() ||
+                    !wholeNumber(feather) || !wholeNumber(flow) || !mode.isString() ||
+                    (mode.toString() != "paint" && mode.toString() != "erase"))
+                    return MasksRead::Invalid;
+                // At most the points the photo has left, so a huge list is refused without holding it.
+                Adjustments::Mask::Stroke read;
+                if (!decodePoints(points, Adjustments::Mask::MaxBrushPoints - brushPoints, read.points))
+                    return MasksRead::Invalid;
+                brushPoints += int(read.points.size());
+                read.size = size.toDouble();
+                read.feather = feather.toInt();
+                read.flow = flow.toInt();
+                read.erase = mode.toString() == "erase";
+                if (!read.valid())
+                    return MasksRead::Invalid;
+                mask.strokes.push_back(std::move(read));
+            }
         } else {
             // Checked to the end, so a malformed mask after it is still invalid.
             unknown = true;
@@ -301,7 +432,7 @@ MasksRead decodeMasks(const QJsonValue &stored, std::vector<Adjustments::Mask> &
         if (known != controls.size() || ids.contains(mask.id))
             return MasksRead::Invalid;
         ids.insert(mask.id);
-        if (type.toString() == "linear" || type.toString() == "radial") {
+        if (type.toString() == "linear" || type.toString() == "radial" || type.toString() == "brush") {
             if (!mask.valid())
                 return MasksRead::Invalid;
             masks.push_back(mask);
@@ -312,6 +443,12 @@ MasksRead decodeMasks(const QJsonValue &stored, std::vector<Adjustments::Mask> &
     if (unknown) {
         masks.clear();
         return MasksRead::Unknown;
+    }
+    Adjustments read;
+    read.masks = masks;
+    if (!read.brushWithinLimits()) {
+        masks.clear();
+        return MasksRead::Invalid;
     }
     return MasksRead::Read;
 }

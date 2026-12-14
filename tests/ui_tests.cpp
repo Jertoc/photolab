@@ -4263,6 +4263,164 @@ private slots:
         QTRY_VERIFY(!backend.catalogSaving());
     }
 
+    void masksTabPaintsWithTheBrush() {
+        // Issue #22, slice 2: Add brush, a stroke painted with the mouse (one undo step), its outline
+        // following the pointer, Erase, Size from the slider and [ and ], undo and reset.
+        QTemporaryDir dir;
+        Theme theme(dir.path());
+        Backend backend;
+        CatalogTestPicker picker;
+        backend.setPicker(&picker);
+        QQmlApplicationEngine engine;
+        engine.addImageProvider("photos", new PhotoProvider(backend));
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window && QTest::qWaitForWindowExposed(window));
+        window->resize(1160, 1400);
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+
+        QImage photo(300, 200, QImage::Format_RGB32);
+        for (int y = 0; y < 200; ++y)
+            for (int x = 0; x < 300; ++x)
+                photo.setPixel(x, y, qRgb(80 + x / 5, 90, 100));
+        const auto path = dir.filePath("photo.png");
+        QVERIFY(photo.save(path));
+        backend.openCatalog(dir.filePath("catalog.sqlite3"), {QUrl::fromLocalFile(path)});
+        QTRY_VERIFY(backend.sourceReady() && !backend.catalogSaving());
+
+        auto *tabs = item(window->contentItem(), "adjustmentTabs");
+        auto *panel = item(window->contentItem(), "maskPanel");
+        auto *handles = item(window->contentItem(), "maskHandles");
+        QVERIFY(tabs && panel && handles);
+        tabs->setProperty("currentIndex", 3);
+        QTRY_VERIFY(panel->isVisible());
+        auto *addBrush = item(window->contentItem(), "addBrushMask");
+        QVERIFY(addBrush && addBrush->isVisible() && addBrush->isEnabled());
+        QVERIFY(QMetaObject::invokeMethod(addBrush, "clicked"));
+        QCOMPARE(backend.masks().size(), 1);
+        QCOMPARE(backend.masks()[0].toMap().value("kind").toString(), QString("brush"));
+        QTRY_VERIFY(panel->property("brushChosen").toBool());
+        auto *area = item(window->contentItem(), "brushArea");
+        QTRY_VERIFY(area && area->isVisible() && handles->isVisible());
+        QVERIFY(!item(window->contentItem(), "maskFeather")->isVisible());
+        QVERIFY(item(window->contentItem(), "brushFlow")->isVisible());
+        auto *local = item(window->contentItem(), "maskLocal0");
+        local->setProperty("value", 60);
+        QVERIFY(QMetaObject::invokeMethod(local, "moved"));
+        backend.finishAdjustment();
+        const QImage before = backend.preview();
+
+        // The outline follows the pointer: round it, the brush's radius across.
+        const auto at = [&](double x, double y) {
+            return handles->mapToScene(QPointF(x * handles->width(), y * handles->height())).toPoint();
+        };
+        QTest::mouseMove(window, at(0.3, 0.5));
+        QTRY_COMPARE(handles->property("brushOutline").toList().size(), 49);
+        const double radius = panel->property("brushRadius").toDouble();
+        QCOMPARE(radius, 0.05);
+        const QPointF first = handles->property("brushOutline").toList()[0].toPointF();
+        const double half = 0.5 * std::hypot(handles->width(), handles->height());
+        QVERIFY2(std::abs(std::hypot((first.x() - 0.3) * handles->width(), (first.y() - 0.5) * handles->height()) -
+                          radius * half) < 1.5,
+                 qPrintable(QString("%1,%2").arg(first.x()).arg(first.y())));
+
+        // A stroke across the middle: one step, painted as it is drawn.
+        const int steps = backend.historySteps().size();
+        QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, at(0.3, 0.5));
+        for (int i = 1; i <= 10; ++i)
+            QTest::mouseMove(window, at(0.3 + 0.04 * i, 0.5));
+        QVERIFY(backend.preview() != before);
+        QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, at(0.7, 0.5));
+        QTRY_COMPARE(backend.historySteps().size(), steps + 1);
+        QCOMPARE(backend.masks()[0].toMap().value("strokes").toInt(), 1);
+        const QImage painted = backend.preview();
+        const QPoint middle(painted.width() / 2, painted.height() / 2);
+        QVERIFY(qGreen(painted.pixel(middle)) > qGreen(before.pixel(middle)) + 20);
+        QCOMPARE(painted.pixel(painted.width() / 2, painted.height() / 10), before.pixel(painted.width() / 2, painted.height() / 10));
+
+        // Erase over its middle.
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier,
+                          item(window->contentItem(), "brushErase")->mapToScene(QPointF(10, 10)).toPoint());
+        QTRY_VERIFY(panel->property("brushErase").toBool());
+        QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, at(0.5, 0.3));
+        for (int i = 1; i <= 8; ++i)
+            QTest::mouseMove(window, at(0.5, 0.3 + 0.05 * i));
+        QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, at(0.5, 0.7));
+        QTRY_COMPARE(backend.historySteps().size(), steps + 2);
+        QTRY_COMPARE(backend.preview().pixel(middle), before.pixel(middle));
+
+        // Undo takes the erase away, then the stroke; redo brings the stroke back.
+        QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier);
+        QTRY_COMPARE(backend.preview(), painted);
+        QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier);
+        QTRY_COMPARE(backend.masks()[0].toMap().value("strokes").toInt(), 0);
+        QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier | Qt::ShiftModifier);
+        QTRY_COMPARE(backend.preview(), painted);
+
+        // A drag taken away mid-stroke (review of #213), as when another window or a popup takes the
+        // mouse: the stroke ends there, one undo step, and the rest of the drag paints nothing.
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier,
+                          item(window->contentItem(), "brushPaint")->mapToScene(QPointF(10, 10)).toPoint());
+        QTRY_VERIFY(!panel->property("brushErase").toBool());
+        QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, at(0.3, 0.2));
+        for (int i = 1; i <= 4; ++i)
+            QTest::mouseMove(window, at(0.3 + 0.05 * i, 0.2));
+        QVERIFY(area->property("pressed").toBool());
+        area->ungrabMouse();
+        QTRY_VERIFY(!area->property("pressed").toBool());
+        QCOMPARE(backend.masks()[0].toMap().value("strokes").toInt(), 2);
+        QCOMPARE(backend.extendBrushStroke(0.9, 0.9), -1);
+        const QImage canceled = backend.preview();
+        for (int i = 5; i <= 8; ++i)
+            QTest::mouseMove(window, at(0.3 + 0.05 * i, 0.2));
+        QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, at(0.7, 0.2));
+        QCOMPARE(backend.preview(), canceled);
+        QCOMPARE(backend.masks()[0].toMap().value("strokes").toInt(), 2);
+        QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier);
+        QTRY_COMPARE(backend.masks()[0].toMap().value("strokes").toInt(), 1);
+        QTRY_COMPARE(backend.preview(), painted);
+
+        // Size: the slider, and [ and ] on the Masks tab with a brush chosen.
+        auto *size = item(window->contentItem(), "brushSize");
+        QVERIFY(size);
+        QCOMPARE(size->property("value").toInt(), 20);
+        QTest::keyClick(window, Qt::Key_BracketRight);
+        QTRY_COMPARE(panel->property("brushSize").toInt(), 25);
+        QTest::keyClick(window, Qt::Key_BracketLeft);
+        QTest::keyClick(window, Qt::Key_BracketLeft);
+        QTRY_COMPARE(panel->property("brushSize").toInt(), 16);
+        QCOMPARE(size->property("value").toInt(), 16);
+        size->setProperty("value", 40);
+        QVERIFY(QMetaObject::invokeMethod(size, "moved"));
+        QCOMPARE(panel->property("brushRadius").toDouble(), 0.1);
+        // Off the Masks tab, [ and ] leave the brush alone.
+        tabs->setProperty("currentIndex", 0);
+        QTRY_VERIFY(!area->isVisible());
+        QTest::keyClick(window, Qt::Key_BracketRight);
+        QCOMPARE(panel->property("brushSize").toInt(), 40);
+        tabs->setProperty("currentIndex", 3);
+        QTRY_VERIFY(area->isVisible());
+
+        // Reset (all edits) takes the mask; undo brings it back with its stroke.
+        backend.reset();
+        QTRY_COMPARE(backend.masks().size(), 0);
+        QTRY_VERIFY(!area->isVisible());
+        QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier);
+        QTRY_COMPARE(backend.masks().size(), 1);
+        QTRY_COMPARE(backend.preview(), painted);
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join("\n")));
+        QTRY_VERIFY(!backend.catalogSaving());
+    }
+
     void masksTabKeepsNewerMasks() {
         // Masks from a newer Photo Lab (review of #211): the tab says they're kept, and nothing on it
         // can add to or change them.

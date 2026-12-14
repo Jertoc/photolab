@@ -64,7 +64,8 @@ RowLayout {
             qsTr("Export failed: Photo Lab couldn't develop this photo through its camera profile. Choose the built-in camera color or another profile."),
             qsTr("Export failed: this photo's look is missing. Add the look again, or choose another."),
             qsTr("A DNG can't keep masks. Delete the masks, or choose JPEG, PNG, TIFF, AVIF, or JPEG XL."),
-            qsTr("Export failed: this photo has masks from a newer Photo Lab, which this version can't apply. Open it in that version to export it.")
+            qsTr("Export failed: this photo has masks from a newer Photo Lab, which this version can't apply. Open it in that version to export it."),
+            qsTr("The stroke stopped: this photo's brush strokes are at the most a photo keeps (20,000 points, or less painted with a large brush). Undo strokes or delete a brush mask to paint more.")
         ][messages.statusCode]
         readonly property string batchStatus: messages.batchResult.written < 0 ? ""
             : [messages.batchResult.cancelled ? qsTr("Export cancelled. Photos exported (%1).").arg(messages.batchResult.written)

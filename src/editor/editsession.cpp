@@ -742,6 +742,7 @@ void EditSession::finishAdjustment() {
     }
     m_curveStepPushed = false;
     m_activeControl = -1;
+    m_brushMask = -1;
     queueCurrentEdit();
     emit activeControlChanged();
 }

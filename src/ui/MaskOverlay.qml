@@ -13,6 +13,21 @@ Item {
     readonly property var handles: shape.handles || []
     signal adjusting()
 
+    // A brush mask (slice 2): a drag paints a stroke with these, and the brush's outline follows the
+    // pointer, as the photo's turns, geometry, and crop shape it.
+    property bool painting: false
+    property real brushRadius: 0.05
+    property int brushFeather: 50
+    property int brushFlow: 100
+    property bool brushErase: false
+    property point pointer: Qt.point(-1, -1)
+    readonly property var brushOutline: {
+        void backend.revision
+        return painting && brush.containsMouse && width > 0 && height > 0
+            ? backend.brushOutline(pointer.x / width, pointer.y / height, brushRadius) : []
+    }
+    onBrushOutlineChanged: outlines.requestPaint()
+
     onShapeChanged: outlines.requestPaint()
     onWidthChanged: outlines.requestPaint()
     onHeightChanged: outlines.requestPaint()
@@ -24,7 +39,9 @@ Item {
         onPaint: {
             const ctx = getContext("2d")
             ctx.reset()
-            const lines = overlay.shape.outlines || []
+            const lines = (overlay.shape.outlines || []).slice()
+            if (overlay.brushOutline.length > 1)
+                lines.push(overlay.brushOutline)
             // A dark line under a light one, so the outline shows on any photo; later lines (the
             // linear mask's end, the radial mask's feather) dashed.
             for (const pass of [{color: "rgba(0, 0, 0, 0.6)", width: 3}, {color: "white", width: 1.5}]) {
@@ -34,7 +51,7 @@ Item {
                         continue
                     ctx.strokeStyle = pass.color
                     ctx.lineWidth = pass.width
-                    ctx.setLineDash(l > 0 ? [6, 4] : [])
+                    ctx.setLineDash(l > 0 && !overlay.painting ? [6, 4] : [])
                     ctx.beginPath()
                     ctx.moveTo(points[0].x * width, points[0].y * height)
                     for (let i = 1; i < points.length; ++i)
@@ -43,6 +60,37 @@ Item {
                 }
             }
         }
+    }
+
+    MouseArea {
+        id: brush
+        objectName: "brushArea"
+        anchors.fill: parent
+        enabled: overlay.painting
+        visible: overlay.painting
+        hoverEnabled: true
+        preventStealing: true
+        cursorShape: Qt.CrossCursor
+        // Off the photo the stroke goes on along its edge, so a stroke can reach the very edge.
+        function at(mouse) {
+            return Qt.point(Math.max(0, Math.min(1, mouse.x / width)), Math.max(0, Math.min(1, mouse.y / height)))
+        }
+        onPositionChanged: function(mouse) {
+            overlay.pointer = Qt.point(mouse.x, mouse.y)
+            if (pressed) {
+                const p = at(mouse)
+                backend.extendBrushStroke(p.x, p.y)
+            }
+        }
+        onPressed: function(mouse) {
+            overlay.pointer = Qt.point(mouse.x, mouse.y)
+            overlay.adjusting()
+            const p = at(mouse)
+            backend.beginBrushStroke(overlay.maskIndex, p.x, p.y, overlay.brushRadius, overlay.brushFeather,
+                                     overlay.brushFlow, overlay.brushErase)
+        }
+        onReleased: backend.finishAdjustment()
+        onCanceled: backend.finishAdjustment()
     }
 
     Repeater {

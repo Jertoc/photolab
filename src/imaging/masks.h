@@ -79,6 +79,10 @@ std::optional<QImage> cachedLayer(const LayerKey &key);
 void storeLayer(const LayerKey &key, const QImage &layer);
 void clearCache();
 int cachedLayerCount();
+// The brush maps the preview keeps (see weightAt): a brush mask's painted weight at one size.
+int cachedBrushMapCount();
+// How many brush maps the preview painted from no cached map since clearCache.
+int fullBrushPaints();
 
 // While one exists, developBasePhoto on its thread caches mask layers.
 class CacheLayers {
