@@ -26,6 +26,7 @@ void forEachPixel(const QImage &image, const Visit &visit) {
     // alpha.
     const bool native = image.format() == QImage::Format_RGB32 || image.format() == QImage::Format_ARGB32;
     const QImage pixels = native ? image : image.convertToFormat(deep ? QImage::Format_RGBA64 : QImage::Format_ARGB32);
+    const bool opaque = pixels.format() == QImage::Format_RGB32;
     for (int y = 0; y < pixels.height(); ++y) {
         if (deep) {
             const auto *row = reinterpret_cast<const QRgba64 *>(pixels.constScanLine(y));
@@ -42,8 +43,10 @@ void forEachPixel(const QImage &image, const Visit &visit) {
             for (int x = 0; x < pixels.width(); ++x) {
                 const QRgb p = row[x];
                 const int r = qRed(p), g = qGreen(p), b = qBlue(p);
+                // RGB32 is opaque whatever its unused byte holds.
+                const bool visible = opaque || qAlpha(p) > 0;
                 Sample s{r, g, b, qGray(p), 0, 0, r == 255 || g == 255 || b == 255, r == 0 || g == 0 || b == 0,
-                         qAlpha(p) > 0};
+                         visible};
                 colorDifferences(r, g, b, s.cb, s.cr);
                 visit(x, y, s);
             }

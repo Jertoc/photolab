@@ -74,7 +74,8 @@ public:
     // The scopes (issue #20) of the edited, cropped preview, as refresh last read them.
     const ScopeReading &scopes() const { return m_scopes; }
     // The preview's clipped pixels as a transparent overlay (see clippingOverlay); never exported.
-    // Made when first asked for after each refresh.
+    // Made when first asked for after each refresh. GUI thread only (the photo provider loads
+    // synchronously): it fills a cache.
     QImage clippingImage() const {
         if (m_clippingRevision != m_revision) {
             m_clipping = clippingOverlay(m_preview);
