@@ -126,6 +126,47 @@ QImage oldGlow(QImage image, int amount) {
     return image;
 }
 
+// Photo Lab's Vignette and Grain before their refinements (issue #21 slice 2), at 4db050f:
+// effectPixels with only Vignette and Grain set.
+template <typename P>
+QImage oldVignetteGrain(QImage image, int vignetteAmount, int grainAmount) {
+    image.convertTo(P::max == 255 || image.hasAlphaChannel() ? P::format : P::opaqueFormat);
+    const auto grainNoise = [](uint32_t x, uint32_t y) {
+        uint32_t bits = (x * 0x9e3779b1u) ^ (y * 0x85ebca77u) ^ 0x632be59bu;
+        bits ^= bits >> 16;
+        bits *= 0x7feb352du;
+        bits ^= bits >> 15;
+        return (bits & 0xffffu) / 65535.0 - 0.5;
+    };
+    const auto vignetteWeight = [](int x, int y, int width, int height) {
+        const double dx = (2.0 * x + 1) / width - 1;
+        const double dy = (2.0 * y + 1) / height - 1;
+        const double edge = std::clamp((dx * dx + dy * dy - 0.20) / 1.55, 0.0, 1.0);
+        return edge * edge * (3 - 2 * edge);
+    };
+    const double vignette = vignetteAmount * 0.008;
+    const double grain = grainAmount * 0.52;
+    const double grainScale = 1250.0 / std::max(image.width(), image.height());
+    for (int y = 0; y < image.height(); ++y) {
+        auto *pixels = reinterpret_cast<typename P::Pixel *>(image.scanLine(y));
+        for (int x = 0; x < image.width(); ++x) {
+            const auto pixel = pixels[x];
+            const double gray = P::gray(pixel) / P::unit;
+            const double midtones = 1 - std::abs(gray - 127.5) / 127.5;
+            const double edge = vignette ? vignette * vignetteWeight(x, y, image.width(), image.height()) : 0;
+            const double noise = grain ? grain * grainNoise(uint32_t(x * grainScale), uint32_t(y * grainScale))
+                * (0.35 + 0.65 * midtones) : 0;
+            auto channel = [&](int stored) {
+                double value = stored / P::unit;
+                value += edge < 0 ? value * edge : (255 - value) * edge;
+                return std::clamp(qRound((value + noise) * P::unit), 0, P::max);
+            };
+            pixels[x] = P::make(channel(P::red(pixel)), channel(P::green(pixel)), channel(P::blue(pixel)), P::alpha(pixel));
+        }
+    }
+    return image;
+}
+
 // The SHA-256 of an image's pixels, row by row without the padding, with its format.
 QByteArray pixelHash(const QImage &image) {
     QCryptographicHash hash(QCryptographicHash::Sha256);
@@ -5176,6 +5217,31 @@ private slots:
             edits.values[Adjustments::GlowWarmth] = warmth;
             QCOMPARE(pixelHash(applyEffects(opaque, edits)), pixelHash(opaque));
             QCOMPARE(pixelHash(developPhoto(scene, edits)), pixelHash(developPhoto(scene, Adjustments{})));
+        }
+    }
+
+    // Issue #21 slice 2: with grain size and roughness and vignette midpoint, roundness, and feather at
+    // 0, Vignette and Grain render byte for byte as Photo Lab 4db050f's code, copied in
+    // oldVignetteGrain, at both depths, on frames wider, taller, larger, and smaller than the grain's grid.
+    void grainAndVignetteRefinementsAtZeroRenderAsBefore() {
+        for (const QSize size : {QSize(240, 160), QSize(97, 203), QSize(2600, 1400)}) {
+            const QImage scene = glowScene(size.width(), size.height());
+            for (const auto &[vignette, grain] : {std::pair{-60, 0}, {0, 35}, {45, 100}, {-100, 1}}) {
+                Adjustments edits;
+                edits.values[Adjustments::Vignette] = vignette;
+                edits.values[Adjustments::Grain] = grain;
+                const QString name = QString("%1×%2 vignette %3 grain %4").arg(size.width()).arg(size.height())
+                                         .arg(vignette).arg(grain);
+                QVERIFY2(pixelHash(applyEffects(scene, edits)) == pixelHash(oldVignetteGrain<Pixels8>(scene, vignette, grain)),
+                         qPrintable(name));
+                const QImage deep = scene.convertToFormat(QImage::Format_RGBA64);
+                QVERIFY2(pixelHash(applyEffects(deep, edits)) == pixelHash(oldVignetteGrain<Pixels16>(deep, vignette, grain)),
+                         qPrintable(name));
+                const QImage opaque = scene.convertToFormat(QImage::Format_RGBX64);
+                QVERIFY2(pixelHash(applyEffects(opaque, edits)) ==
+                             pixelHash(oldVignetteGrain<Pixels16>(opaque, vignette, grain)),
+                         qPrintable(name));
+            }
         }
     }
 
