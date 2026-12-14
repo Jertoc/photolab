@@ -56,21 +56,70 @@ ColumnLayout {
     onPhotoChanged: {
         chosen = backend.masks.length > 0 ? 0 : -1
         chosenPart = 0
+        rememberPart()
     }
     onMasksChanged: {
         if (chosen >= masks.length)
             chosen = masks.length - 1
         else if (chosen < 0 && masks.length > 0)
             chosen = 0
+        followParts()
+    }
+    // The chosen part stays on the same part as parts come and go (review of #215): when the chosen
+    // mask's count of parts changes (a part added or removed, by the panel, undo, or redo), the part
+    // whose settings match the chosen one's, if just one does, becomes the chosen part; otherwise it
+    // is kept within the parts. Settings changing with the count the same keep the choice.
+    property string partsMask: ""
+    property int partsCount: 0
+    property string chosenKey: ""
+    function partKey(part) {
+        // Not its mode: removing the first part makes the next one's add.
+        return JSON.stringify([part.kind, part.invert, part.feather, part.strokes, part.low, part.high,
+                               part.lowSmoothness, part.highSmoothness, part.amount,
+                               part.samples.map(sample => [sample.l, sample.a, sample.b])])
+    }
+    function rememberPart() {
         // The masks as they are now: current may not have followed them yet.
-        if (chosen >= 0 && chosenPart >= masks[chosen].parts.length)
-            chosenPart = masks[chosen].parts.length - 1
+        const mask = chosen >= 0 && chosen < masks.length ? masks[chosen] : null
+        partsMask = mask ? mask.id : ""
+        partsCount = mask ? mask.parts.length : 0
+        chosenKey = mask && chosenPart < mask.parts.length ? partKey(mask.parts[chosenPart]) : ""
+    }
+    function followParts() {
+        const mask = chosen >= 0 && chosen < masks.length ? masks[chosen] : null
+        if (!mask) {
+            rememberPart()
+            return
+        }
+        let next = chosenPart
+        if (mask.id === partsMask && mask.parts.length !== partsCount && chosenKey !== "") {
+            const matches = []
+            for (let p = 0; p < mask.parts.length; ++p)
+                if (partKey(mask.parts[p]) === chosenKey)
+                    matches.push(p)
+            if (matches.length === 1)
+                next = matches[0]
+        }
+        next = Math.max(0, Math.min(next, mask.parts.length - 1))
+        if (next !== chosenPart)
+            chosenPart = next
+        rememberPart()
+    }
+    onChosenPartChanged: rememberPart()
+    // Removes a part from the panel: a part before the chosen one moves the choice with it; the
+    // chosen part itself moves it to the part before, as a deleted mask does.
+    function removePart(index) {
+        adjusting()
+        const target = index < chosenPart || (index === chosenPart && index > 0) ? chosenPart - 1 : chosenPart
+        if (backend.removeMaskPart(chosen, index))
+            chosenPart = Math.max(0, target)
     }
     // The field follows the chosen mask, and its name as undo and redo change it, except while typed in.
     function nameOf(index) { return index >= 0 && index < masks.length ? masks[index].name : "" }
     onChosenChanged: {
         nameField.text = nameOf(chosen)
         chosenPart = 0
+        rememberPart()
     }
     onCurrentChanged: if (!nameField.activeFocus) nameField.text = nameOf(chosen)
 
@@ -321,10 +370,7 @@ ColumnLayout {
                         text: qsTr("Remove")
                         Accessible.name: qsTr("Remove part %1").arg(partRow.index + 1)
                         enabled: maskPanel.canEdit
-                        onClicked: {
-                            maskPanel.adjusting()
-                            backend.removeMaskPart(maskPanel.chosen, partRow.index)
-                        }
+                        onClicked: maskPanel.removePart(partRow.index)
                     }
                 }
             }
