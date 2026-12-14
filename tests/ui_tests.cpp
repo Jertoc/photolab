@@ -1864,19 +1864,22 @@ private slots:
         };
         QCOMPARE(shown(), (QStringList{"Exposure", "Contrast", "Highlights", "Shadows", "Whites", "Blacks",
                                        "Saturation", "Vibrance", "Warmth", "Temperature", "Tint", "Distortion", "Lens vignetting",
-                                       "Vignetting midpoint", "Red/cyan fringe", "Blue/yellow fringe", "Texture", "Clarity", "Dehaze", "Vignette", "Grain", "Glow",
+                                       "Vignetting midpoint", "Red/cyan fringe", "Blue/yellow fringe", "Defringe purple",
+                                       "Purple fringe hue", "Defringe green", "Green fringe hue", "Texture", "Clarity", "Dehaze", "Vignette", "Grain", "Glow",
                                        "Sharpening", "Radius", "Masking", "Noise reduction", "Color noise reduction"}));
         QVERIFY(write(dir.filePath("language"), "da\n"));
         QTRY_COMPARE(translator.language(), QString("da"));
         QCOMPARE(shown(), (QStringList{"Eksponering", "Kontrast", "Højlys", "Skygger", "Hvide", "Sorte", "Mætning",
                                        "Livlighed", "Varme", "Temperatur", "Nuance", "Forvrængning", "Objektivvignettering",
-                                       "Vignetteringens midtpunkt", "Rød/cyan farvekant", "Blå/gul farvekant", "Tekstur", "Klarhed", "Fjern dis", "Vignettering", "Korn", "Glød",
+                                       "Vignetteringens midtpunkt", "Rød/cyan farvekant", "Blå/gul farvekant", "Fjern lilla farvekant",
+                                       "Lilla farvekants nuance", "Fjern grøn farvekant", "Grøn farvekants nuance", "Tekstur", "Klarhed", "Fjern dis", "Vignettering", "Korn", "Glød",
                                        "Skarphed", "Radius", "Maskering", "Støjreduktion", "Farvestøjreduktion"}));
         QVERIFY(write(dir.filePath("language"), "ar\n"));
         QTRY_COMPARE(translator.language(), QString("ar"));
         QCOMPARE(shown(), (QStringList{"التعريض", "التباين", "المناطق الساطعة", "الظلال", "البياض", "السواد",
                                        "التشبّع", "الحيوية", "الدفء", "درجة الحرارة", "الصبغة", "التشوه", "تعتيم أطراف العدسة",
-                                       "نقطة منتصف التعتيم", "الحافة الحمراء/السماوية", "الحافة الزرقاء/الصفراء", "الملمس", "الوضوح", "إزالة الضباب", "تظليل الحواف", "التحبّب", "التوهّج",
+                                       "نقطة منتصف التعتيم", "الحافة الحمراء/السماوية", "الحافة الزرقاء/الصفراء", "إزالة الحافة البنفسجية",
+                                       "تدرج الحافة البنفسجية", "إزالة الحافة الخضراء", "تدرج الحافة الخضراء", "الملمس", "الوضوح", "إزالة الضباب", "تظليل الحواف", "التحبّب", "التوهّج",
                                        "الحدّة", "نصف القطر", "التقنيع", "تقليل التشويش", "تقليل تشويش الألوان"}));
         // Back to English, which also restores the locale and left-to-right layout.
         QVERIFY(write(dir.filePath("language"), "en\n"));

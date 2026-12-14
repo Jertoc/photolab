@@ -98,6 +98,9 @@ distortion, scaling the photo up to keep it filled; --fringe-red-cyan and
 to remove color fringes; --lens-vignetting brightens (positive) or darkens the
 corners, starting further out as --lens-vignetting-midpoint rises. They correct
 the whole of INPUT about its center, before the tone, rotation, and crop.
+--defringe-purple and --defringe-green (0 to 100) remove purple or green
+fringes along high-contrast edges, with the effects; --defringe-purple-hue and
+--defringe-green-hue move the hues they take.
 --sharpen-amount (0 to 150), --sharpen-radius (0.5 to 3 pixels of INPUT, 1 when
 not given), --sharpen-masking, --noise-reduction, and --color-noise-reduction
 (0 to 100) sharpen and reduce noise before the effects, at INPUT's full size;

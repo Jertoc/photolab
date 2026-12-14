@@ -633,5 +633,9 @@
   "Vignetting midpoint": "Vignetteringens midtpunkt",
   "Red/cyan fringe": "Rød/cyan farvekant",
   "Blue/yellow fringe": "Blå/gul farvekant",
-  "Lens corrections": "Objektivkorrektioner"
+  "Lens corrections": "Objektivkorrektioner",
+  "Defringe purple": "Fjern lilla farvekant",
+  "Purple fringe hue": "Lilla farvekants nuance",
+  "Defringe green": "Fjern grøn farvekant",
+  "Green fringe hue": "Grøn farvekants nuance"
 }
