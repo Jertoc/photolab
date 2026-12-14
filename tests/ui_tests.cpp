@@ -4776,6 +4776,16 @@ private slots:
         QTRY_COMPARE(parts().size(), 3);
         QTRY_COMPARE(panel->property("chosenPart").toInt(), 0);
         QCOMPARE(chosenKind(), QString("color"));
+        // The chosen part made the first, its mode now add, and back by undo.
+        QVERIFY(click("maskPart1"));
+        QVERIFY(click("removePart0"));
+        QTRY_COMPARE(parts().size(), 2);
+        QTRY_COMPARE(panel->property("chosenPart").toInt(), 0);
+        QCOMPARE(chosenKind(), QString("radial"));
+        QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier);
+        QTRY_COMPARE(parts().size(), 3);
+        QTRY_COMPARE(panel->property("chosenPart").toInt(), 1);
+        QCOMPARE(chosenKind(), QString("radial"));
 
         // A part's invert left alone in the mask becomes the mask's: its Invert checked, the
         // recipe version 1; undo brings the parts back.
