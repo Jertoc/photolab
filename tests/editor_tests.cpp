@@ -1873,8 +1873,53 @@ private slots:
                                     .arg(shown.x()).arg(shown.y())));
             const QImage overlay = backend.maskOverlay(0);
             QCOMPARE(overlay.size(), backend.preview().size());
-            QVERIFY(qAlpha(overlay.pixel(int(shown.x() * overlay.width()), int(shown.y() * overlay.height()))) > 100);
             QCOMPARE(qAlpha(overlay.pixel(overlay.width() - 2, overlay.height() - 2)), 0);
+            {
+                // The overlay is turned and cropped as the outlines are, which map the mask's points
+                // another way: half way through the fade (between the outer and inner outlines) the
+                // overlay's weight crosses one half within 2 px, all round the mask.
+                const auto shape = backend.maskShape(0);
+                const auto outer = shape.value("outlines").toList()[0].toList();
+                const auto inner = shape.value("outlines").toList()[1].toList();
+                QCOMPARE(outer.size(), inner.size());
+                const QSizeF size = overlay.size();
+                const auto alphaAt = [&](QPointF p) {
+                    const int x = int(std::floor(p.x())), y = int(std::floor(p.y()));
+                    return overlay.rect().contains(x, y) ? qAlpha(overlay.pixel(x, y)) : -1;
+                };
+                int checked = 0;
+                for (int i = 0; i < outer.size(); ++i) {
+                    const QPointF a = outer[i].toPointF(), b = inner[i].toPointF();
+                    const QPointF mid((a.x() + b.x()) / 2 * size.width(), (a.y() + b.y()) / 2 * size.height());
+                    QPointF out(a.x() * size.width() - b.x() * size.width(), a.y() * size.height() - b.y() * size.height());
+                    const double length = std::hypot(out.x(), out.y());
+                    if (length < 4 || !QRectF(QPointF(8, 8), size - QSizeF(16, 16)).contains(mid))
+                        continue;
+                    out /= length;
+                    // Where along the line through mid, outward, the weight drops below a half.
+                    double crossing = 99;
+                    for (double t = -6; t <= 6; t += 0.25) {
+                        const int alpha = alphaAt(mid + out * t);
+                        if (alpha >= 0 && alpha < 64) {
+                            crossing = t;
+                            break;
+                        }
+                    }
+                    QVERIFY2(std::abs(crossing) <= 2, qPrintable(QString("point %1: crossing at %2 px").arg(i).arg(crossing)));
+                    ++checked;
+                }
+                QVERIFY2(checked > 20, qPrintable(QString::number(checked)));
+                // And the full-weight core sits round the landmark, which the render moved.
+                double sx = 0, sy = 0, n = 0;
+                for (int y = 0; y < overlay.height(); ++y)
+                    for (int x = 0; x < overlay.width(); ++x)
+                        if (qAlpha(overlay.pixel(x, y)) >= 126)
+                            sx += x + 0.5, sy += y + 0.5, ++n;
+                QVERIFY(n > 0);
+                QVERIFY2(std::hypot(sx / n - shown.x() * size.width(), sy / n - shown.y() * size.height()) < 2,
+                         qPrintable(QString("core %1,%2 landmark %3,%4").arg(sx / n).arg(sy / n)
+                                        .arg(shown.x() * size.width()).arg(shown.y() * size.height())));
+            }
             // Moving the handle on the turned photo still lands where it is put.
             QVERIFY(backend.moveMaskHandle(0, 0, shown.x(), shown.y()));
             backend.finishAdjustment();
