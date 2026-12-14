@@ -38,6 +38,8 @@ Rectangle {
     // The chosen mask, whose handles the photo shows while the Masks tab does, and its overlay (O),
     // kept by the window.
     readonly property alias chosenMask: maskPanel.chosen
+    // Its chosen part (slice 4), whose handles show, and which painting and picking go to.
+    readonly property alias chosenMaskPart: maskPanel.chosenPart
     // The brush (issue #22, slice 2) while a brush mask is chosen.
     readonly property alias brushChosen: maskPanel.brushChosen
     readonly property alias brushRadius: maskPanel.brushRadius
