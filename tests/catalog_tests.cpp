@@ -763,7 +763,7 @@ private slots:
         for (const QString &newer :
              {QString(R"({"version":2,"list":[{"anything":true}]})"),
               QString(R"({"version":1,"list":[%1,%2]})")
-                  .arg(entry(line), entry(R"({"type":"color","range":[]})").replace("\"a\"", "\"b\"")),
+                  .arg(entry(line), entry(R"({"type":"depth","range":[]})").replace("\"a\"", "\"b\"")),
               QString(R"({"version":1,"list":[%1]})").arg(entry(R"({"type":"range","luminance":[0,1]})"))}) {
             QVERIFY(setMasks(newer));
             const auto loaded = loadCatalog(catalog);
@@ -817,7 +817,7 @@ private slots:
             QString(R"({"version":1,"list":[%1]})").arg(entry(R"({"type":"radial","center":[0.5,0.5],"radiusX":0.2,"radiusY":0.2,"angle":0,"feather":101})")),
             // A malformed mask beside an unknown component is still malformed.
             QString(R"({"version":1,"list":[%1,%2]})")
-                .arg(entry(R"({"type":"color"})"), entry(line, R"("local":{"exposure":500})").replace("\"a\"", "\"b\""))};
+                .arg(entry(R"({"type":"depth"})"), entry(line, R"("local":{"exposure":500})").replace("\"a\"", "\"b\""))};
         for (const QString &bad : malformed) {
             QVERIFY(setMasks(bad));
             QVERIFY2(loadCatalog(catalog).error == QString("The catalog contains an invalid photo record."), qPrintable(bad));
@@ -1104,6 +1104,111 @@ private slots:
         }
         QVERIFY(readCatalogRecipe(catalogRecipe(heavy), QSize(40, 24), reread));
         QCOMPARE(reread.masks.size(), std::size_t(1));
+    }
+
+    void storesRangeMasks() {
+        // Issue #22 slice 3: luminance and color range masks round trip through the record, history,
+        // and snapshots, at mask version 1, and malformed ones make the record invalid.
+        QTemporaryDir dir;
+        const auto catalog = dir.filePath("catalog.sqlite3");
+        CatalogPhoto photo{"ranged", dir.filePath("ranged.png"), QSize(40, 24), {}, dir.path()};
+        Adjustments::Mask luminance;
+        luminance.id = "1";
+        luminance.name = "Luminance 1";
+        luminance.kind = Adjustments::Mask::Luminance;
+        luminance.low = 12;
+        luminance.high = 80;
+        luminance.lowSmoothness = 0;
+        luminance.highSmoothness = 100;
+        luminance.local[Adjustments::Mask::LocalExposure] = -20;
+        Adjustments::Mask color;
+        color.id = "2";
+        color.name = "Color 1";
+        color.kind = Adjustments::Mask::Color;
+        color.invert = true;
+        color.samples = {{53.24, 80.09, 67.2}, {0, -128, 128}, {100, 0.01, -0.5}};
+        color.amount = 0;
+        color.local[Adjustments::Mask::LocalSaturation] = 40;
+        Adjustments::Mask unsampled = color;
+        unsampled.id = "3";
+        unsampled.name = "Color 2";
+        unsampled.samples.clear();
+        unsampled.amount = 100;
+        photo.edits.masks = {luminance, color, unsampled};
+        Adjustments before = photo.edits;
+        before.masks.pop_back();
+        photo.history = CatalogHistory{{Adjustments{}, before, photo.edits}, 2};
+        photo.snapshots = QList<CatalogSnapshot>{{"s1", "Two ranges", before, "2026-12-14T10:00:00Z"}};
+        QVERIFY(loadCatalog(catalog).error.isEmpty());
+        QVERIFY(saveCatalog(catalog, {photo}, "ranged").isEmpty());
+        const auto list = QJsonDocument::fromJson(sqlValue(catalog, "SELECT recipe FROM photos WHERE id = 'ranged'")
+                                                      .toString().toUtf8())
+                              .object().value("masks").toObject().value("list").toArray();
+        QCOMPARE(list[0].toObject().value("component").toObject(),
+                 QJsonObject({{"type", "luminance"}, {"low", 12}, {"high", 80}, {"lowSmoothness", 0}, {"highSmoothness", 100}}));
+        const auto colorComponent = list[1].toObject().value("component").toObject();
+        QCOMPARE(colorComponent.keys(), (QStringList{"amount", "samples", "type"}));
+        QCOMPARE(colorComponent.value("samples").toArray()[0].toArray(), (QJsonArray{53.24, 80.09, 67.2}));
+        QCOMPARE(list[2].toObject().value("component").toObject().value("samples").toArray().size(), 0);
+        {
+            const auto loaded = loadCatalog(catalog);
+            QVERIFY2(loaded.error.isEmpty(), qPrintable(loaded.error));
+            const auto &read = loaded.photos.value(0);
+            QVERIFY(!read.masksUnknown);
+            QVERIFY(read.edits == photo.edits);
+            QVERIFY(read.history && read.history->steps == photo.history->steps);
+            QVERIFY(read.snapshots && read.snapshots->value(0).edits == before);
+        }
+        const auto setMasks = [&](const QString &component) {
+            return runSql(catalog, {QString(R"(UPDATE photos SET recipe = '{"rotation":0,"masks":{"version":1,"list":[)"
+                                            R"({"id":"a","name":"Range","invert":false,"component":%1,"local":{"exposure":20}}]}}' WHERE id = 'ranged')")
+                                        .arg(component)}).isEmpty();
+        };
+        for (const QString good : {R"({"type":"luminance","low":0,"high":0,"lowSmoothness":0,"highSmoothness":0})",
+                                   R"({"type":"luminance","low":100,"high":100,"lowSmoothness":100,"highSmoothness":100})",
+                                   R"({"type":"color","samples":[[0,0,0],[100,-128,128],[1,2,3],[4,5,6],[7,8,9]],"amount":100})"}) {
+            QVERIFY(setMasks(good));
+            QVERIFY2(loadCatalog(catalog).error.isEmpty(), qPrintable(good));
+        }
+        const QStringList malformed{
+            // Luminance: a field missing or extra, not a whole number, off 0 to 100, low above high.
+            R"({"type":"luminance","low":10,"high":90,"lowSmoothness":10})",
+            R"({"type":"luminance","low":10,"high":90,"lowSmoothness":10,"highSmoothness":10,"x":1})",
+            R"({"type":"luminance","low":10.5,"high":90,"lowSmoothness":10,"highSmoothness":10})",
+            R"({"type":"luminance","low":"10","high":90,"lowSmoothness":10,"highSmoothness":10})",
+            R"({"type":"luminance","low":-1,"high":90,"lowSmoothness":10,"highSmoothness":10})",
+            R"({"type":"luminance","low":10,"high":101,"lowSmoothness":10,"highSmoothness":10})",
+            R"({"type":"luminance","low":10,"high":90,"lowSmoothness":101,"highSmoothness":10})",
+            R"({"type":"luminance","low":10,"high":90,"lowSmoothness":10,"highSmoothness":-5})",
+            R"({"type":"luminance","low":60,"high":50,"lowSmoothness":10,"highSmoothness":10})",
+            // Color: no samples key or amount, an extra key, more than 5 samples, a sample not three
+            // numbers, off Lab's bounds, an amount off 0 to 100 or fractional.
+            R"({"type":"color","amount":50})", R"({"type":"color","samples":[]})",
+            R"({"type":"color","samples":[],"amount":50,"x":1})", R"({"type":"color","samples":{},"amount":50})",
+            R"({"type":"color","samples":[[1,2,3],[1,2,3],[1,2,3],[1,2,3],[1,2,3],[1,2,3]],"amount":50})",
+            R"({"type":"color","samples":[[1,2]],"amount":50})", R"({"type":"color","samples":[[1,2,3,4]],"amount":50})",
+            R"({"type":"color","samples":[[1,2,"3"]],"amount":50})", R"({"type":"color","samples":[5],"amount":50})",
+            R"({"type":"color","samples":[[-0.1,0,0]],"amount":50})", R"({"type":"color","samples":[[100.1,0,0]],"amount":50})",
+            R"({"type":"color","samples":[[50,128.5,0]],"amount":50})", R"({"type":"color","samples":[[50,0,-129]],"amount":50})",
+            R"({"type":"color","samples":[[50,0,1e999]],"amount":50})",
+            R"({"type":"color","samples":[[50,0,0]],"amount":101})", R"({"type":"color","samples":[[50,0,0]],"amount":-1})",
+            R"({"type":"color","samples":[[50,0,0]],"amount":50.5})"};
+        for (const QString &bad : malformed) {
+            QVERIFY(setMasks(bad));
+            QVERIFY2(loadCatalog(catalog).error == QString("The catalog contains an invalid photo record."), qPrintable(bad));
+        }
+        // The writer stores only what the reader takes.
+        Adjustments over;
+        auto six = color;
+        six.samples.assign(6, {50, 0, 0});
+        auto crossed = luminance;
+        crossed.id = "9";
+        crossed.low = 90;
+        over.masks = {six, crossed, luminance};
+        Adjustments reread;
+        QVERIFY(readCatalogRecipe(catalogRecipe(over), QSize(40, 24), reread));
+        QCOMPARE(reread.masks.size(), std::size_t(1));
+        QCOMPARE(reread.masks[0].id, QString("1"));
     }
 
     void storesTheLensProfile() {
