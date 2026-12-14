@@ -147,6 +147,8 @@ Rectangle {
         checkable: false
         checked: effectTabs.currentIndex === tabIndex
         onClicked: effectTabs.currentIndex = tabIndex
+        Keys.onLeftPressed: effectTabs.moveTo(tabIndex - 1)
+        Keys.onRightPressed: effectTabs.moveTo(tabIndex + 1)
         Accessible.role: Accessible.PageTab
         // Two rows of three (the Masks tab made six, issue #22), each the same width.
         Layout.fillWidth: true
@@ -185,6 +187,16 @@ Rectangle {
                 id: effectTabs
                 objectName: "adjustmentTabs"
                 property int currentIndex: 0
+                // As TabBar was: a page tab list, whose Left and Right keys move to the tab before or
+                // after, showing it.
+                function moveTo(index) {
+                    if (index < 0 || index >= children.length)
+                        return
+                    currentIndex = index
+                    children[index].forceActiveFocus(Qt.TabFocusReason)
+                }
+                Accessible.role: Accessible.PageTabList
+                Accessible.name: qsTr("Adjustment tabs")
                 Layout.fillWidth: true
                 columns: 3
                 rowSpacing: 0

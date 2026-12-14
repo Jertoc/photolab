@@ -294,6 +294,7 @@ ApplicationWindow {
         dialogOpen: help.opened || discard.opened || pasteDialog.opened || presetsDialog.opened
         editingSearch: library.editingSearch || adjustmentPanel.editingText
         albumDialogOpen: library.albumDialogOpen
+        showingMasks: !win.showLibrary && adjustmentPanel.showingMasks
         onToggleLibrary: win.toggleLibrary()
         onImportPhotos: win.importPhotos()
         onExportPhoto: win.exportPhoto()

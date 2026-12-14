@@ -13,6 +13,7 @@
 #include <QProcess>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
+#include <QAccessible>
 #include <QQmlExpression>
 #include <QQuickItem>
 #include <QQuickStyle>
@@ -4202,6 +4203,9 @@ private slots:
         QTRY_VERIFY(overlay->isVisible() && handles->isVisible());
         tabs->setProperty("currentIndex", 0);
         QTRY_VERIFY(!overlay->isVisible() && !handles->isVisible());
+        // O works only on the Masks tab, where its effect shows.
+        QTest::keyClick(window, Qt::Key_O);
+        QVERIFY(panel->property("showOverlay").toBool());
         tabs->setProperty("currentIndex", 3);
         QTRY_VERIFY(overlay->isVisible());
         QTest::keyClick(window, Qt::Key_O);
@@ -4230,6 +4234,31 @@ private slots:
         QTRY_VERIFY(!handles->isVisible());
         backend.undo();
         QTRY_COMPARE(panel->property("chosen").toInt(), 0);
+
+        // The tabs are a page tab list, as TabBar's were, and Left and Right move between them.
+        const auto evaluate = [](QQuickItem *on, const QString &expression) {
+            QQmlExpression read(qmlContext(on), on, expression);
+            return read.evaluate();
+        };
+        QCOMPARE(evaluate(tabs, "Accessible.role").toInt(), int(QAccessible::PageTabList));
+        auto *masksTab = item(window->contentItem(), "masksTab");
+        QCOMPARE(evaluate(masksTab, "Accessible.role").toInt(), int(QAccessible::PageTab));
+        QVERIFY(masksTab->property("checked").toBool());
+        masksTab->forceActiveFocus();
+        QTest::keyClick(window, Qt::Key_Right);
+        QTRY_COMPARE(tabs->property("currentIndex").toInt(), 4);
+        QVERIFY(item(window->contentItem(), "infoTab")->hasActiveFocus());
+        QTest::keyClick(window, Qt::Key_Left);
+        QTest::keyClick(window, Qt::Key_Left);
+        QTRY_COMPARE(tabs->property("currentIndex").toInt(), 2);
+        QTest::keyClick(window, Qt::Key_Left);
+        QTest::keyClick(window, Qt::Key_Left);
+        QTest::keyClick(window, Qt::Key_Left);
+        QTRY_COMPARE(tabs->property("currentIndex").toInt(), 0);
+        QTest::keyClick(window, Qt::Key_Space);
+        QCOMPARE(tabs->property("currentIndex").toInt(), 0);
+        tabs->setProperty("currentIndex", 3);
+        window->contentItem()->forceActiveFocus();
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join("\n")));
         QTRY_VERIFY(!backend.catalogSaving());
     }
