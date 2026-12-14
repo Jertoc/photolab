@@ -514,6 +514,60 @@ private slots:
         QCOMPARE(loadCatalog(catalog).error, QString("The catalog contains an invalid photo record."));
     }
 
+    // Issue #21: Glow's style, spread, and warmth are stored under their keys, a recipe from before them
+    // reads them as 0 (Glow as it was), and one out of range is an invalid record.
+    void storesGlowStyles() {
+        QTemporaryDir dir;
+        const auto catalog = dir.filePath("catalog.sqlite3");
+        CatalogPhoto styled{"styled", dir.filePath("styled.png"), QSize(24, 40), {}, dir.path()};
+        styled.edits.values[Adjustments::Glow] = 45;
+        styled.edits.values[Adjustments::GlowStyle] = Adjustments::GlowStyleHalation;
+        styled.edits.values[Adjustments::GlowSpread] = -35;
+        styled.edits.values[Adjustments::GlowWarmth] = 80;
+        QVERIFY(loadCatalog(catalog).error.isEmpty());
+        QVERIFY(saveCatalog(catalog, {styled}, "styled").isEmpty());
+        {
+            const auto loaded = loadCatalog(catalog);
+            QVERIFY2(loaded.error.isEmpty(), qPrintable(loaded.error));
+            QCOMPARE(loaded.photos[0].edits.values, styled.edits.values);
+        }
+        const QString recipe = sqlValue(catalog, "SELECT recipe FROM photos").toString();
+        for (const char *stored : {"\"glow\":45", "\"glowStyle\":2", "\"glowSpread\":-35", "\"glowWarmth\":80"})
+            QVERIFY2(recipe.contains(QLatin1String(stored)), qPrintable(recipe));
+        // At 0 they aren't stored, so a build from before them reads the recipe as it was written;
+        // every other control still is, at 0 too.
+        CatalogPhoto plain{"plain", dir.filePath("plain.png"), QSize(24, 40), {}, dir.path()};
+        plain.edits.values[Adjustments::Glow] = 45;
+        QVERIFY(saveCatalog(catalog, {styled, plain}, "plain").isEmpty());
+        {
+            const auto loaded = loadCatalog(catalog);
+            QVERIFY2(loaded.error.isEmpty(), qPrintable(loaded.error));
+            QCOMPARE(loaded.photos[1].edits.values, plain.edits.values);
+        }
+        const auto plainRecipe = QJsonDocument::fromJson(
+            sqlValue(catalog, "SELECT recipe FROM photos WHERE id = 'plain'").toString().toUtf8()).object();
+        for (const char *key : {"glowStyle", "glowSpread", "glowWarmth"})
+            QVERIFY2(!plainRecipe.contains(QLatin1String(key)), key);
+        QCOMPARE(plainRecipe.value("glow").toInt(), 45);
+        QVERIFY(plainRecipe.contains("grain") && plainRecipe.contains("sharpenAmount") && plainRecipe.contains("exposure"));
+        QCOMPARE(catalogRecipe(plain.edits).contains("glowStyle"), false);
+        QVERIFY(catalogRecipe(styled.edits).contains("\"glowStyle\":2"));
+        QVERIFY(runSql(catalog, {"DELETE FROM photos WHERE id = 'plain'"}).isEmpty());
+        QVERIFY(runSql(catalog, {"UPDATE photos SET recipe = '{\"rotation\":0,\"glow\":30}'"}).isEmpty());
+        {
+            const auto loaded = loadCatalog(catalog);
+            QVERIFY2(loaded.error.isEmpty(), qPrintable(loaded.error));
+            Adjustments expected;
+            expected.values[Adjustments::Glow] = 30;
+            QCOMPARE(loaded.photos[0].edits.values, expected.values);
+        }
+        for (const char *bad : {"\"glowStyle\":4", "\"glowStyle\":-1", "\"glowSpread\":101", "\"glowWarmth\":-101"}) {
+            QVERIFY(runSql(catalog, {QString("UPDATE photos SET recipe = '{\"rotation\":0,%1}'").arg(QLatin1String(bad))})
+                        .isEmpty());
+            QVERIFY2(loadCatalog(catalog).error == QString("The catalog contains an invalid photo record."), bad);
+        }
+    }
+
     // Issue #15: copy and paste choose between the recipe's fields, so every key a full recipe stores
     // is a field, in exactly one of the paste dialog's groups.
     void pasteFieldsCoverTheRecipe() {
@@ -521,6 +575,10 @@ private slots:
         const auto catalog = dir.filePath("catalog.sqlite3");
         CatalogPhoto full{"full", dir.filePath("full.png"), QSize(40, 24), {}, dir.path()};
         full.edits.values[Adjustments::Exposure] = 10;
+        // Glow's style, spread, and warmth are stored only when set (issue #21).
+        full.edits.values[Adjustments::GlowStyle] = 1;
+        full.edits.values[Adjustments::GlowSpread] = 1;
+        full.edits.values[Adjustments::GlowWarmth] = 1;
         full.edits.curves[0] = {{0, 0}, {128, 150}, {255, 255}};
         full.edits.sampledColors = {{29, 79, 84, 10, 0, -100, 0}};
         full.edits.crop = QRect(2, 2, 20, 10);

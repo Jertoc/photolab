@@ -476,16 +476,62 @@ Rectangle {
                 }
             }
             Repeater {
-                // English labels from the adjustment table, in control order.
+                // English labels from the adjustment table, in control order, up to Glow on the
+                // Effects tab: its style is a menu, below.
                 model: effectTabs.currentIndex === 0
                     ? backend.controlLabels.slice(0, backend.firstColorControl)
                     : effectTabs.currentIndex === 2
-                    ? backend.controlLabels.slice(backend.firstEffectControl, backend.firstDetailControl)
+                    ? backend.controlLabels.slice(backend.firstEffectControl, backend.glowStyleControl)
                     : []
                 delegate: AdjustmentSlider {
                     required property int index
                     required property string modelData
                     control: index + (effectTabs.currentIndex === 0 ? 0 : backend.firstEffectControl)
+                    label: qsTranslate("Adjustments", modelData)
+                }
+            }
+            // Glow's style (issue #21): how the glow looks, while Glow sets how much of it.
+            ColumnLayout {
+                visible: panel.showingEffects
+                Layout.fillWidth: true
+                spacing: 2
+                Label { text: qsTranslate("Adjustments", backend.controlLabels[backend.glowStyleControl]); opacity: 0.8 }
+                ComboBox {
+                    id: glowStyle
+                    objectName: "glowStyle"
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: panel.compact ? 34 : 40
+                    // In the GlowStyle values' order.
+                    model: [qsTr("Glow"), qsTr("Bloom"), qsTr("Halation"), qsTr("Diffusion")]
+                    currentIndex: backend.values[backend.glowStyleControl]
+                    enabled: panel.canEdit && !panel.cropping
+                    Accessible.name: qsTranslate("Adjustments", backend.controlLabels[backend.glowStyleControl])
+                    Accessible.description: [
+                        qsTr("Blurs the highlights into their surroundings."),
+                        qsTr("Spreads a broad, soft halo from the bright areas."),
+                        qsTr("Puts a narrow red-orange fringe around strong highlights, as on film."),
+                        qsTr("Blends in a blur of the whole photo, softening contrast and lifting the shadows.")
+                    ][currentIndex] ?? ""
+                    onActivated: function(index) {
+                        // Keep the menu bound to the edit, so undo and reset move it too. Qt's own
+                        // change on activation keeps the binding (the UI test drives it by key and
+                        // click); binding again guards against anything that assigned it.
+                        currentIndex = Qt.binding(() => backend.values[backend.glowStyleControl])
+                        if (index === backend.values[backend.glowStyleControl])
+                            return
+                        panel.adjusting()
+                        backend.adjust(backend.glowStyleControl, index)
+                        backend.finishAdjustment()
+                    }
+                }
+            }
+            Repeater {
+                model: panel.showingEffects
+                    ? backend.controlLabels.slice(backend.glowStyleControl + 1, backend.firstDetailControl) : []
+                delegate: AdjustmentSlider {
+                    required property int index
+                    required property string modelData
+                    control: backend.glowStyleControl + 1 + index
                     label: qsTranslate("Adjustments", modelData)
                 }
             }

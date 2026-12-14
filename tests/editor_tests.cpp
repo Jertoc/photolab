@@ -3645,6 +3645,64 @@ private slots:
         QVERIFY(!inPresets);
     }
 
+    // Issue #21: Glow's style, spread, and warmth go with Glow in edit presets and the Effects paste
+    // group, and stay out of the others.
+    void glowStylesTravelWithTheEffects() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        Adjustments edits;
+        edits.values[Adjustments::Exposure] = 20;
+        edits.values[Adjustments::Glow] = 50;
+        edits.values[Adjustments::GlowStyle] = Adjustments::GlowStyleDiffusion;
+        edits.values[Adjustments::GlowSpread] = 40;
+        edits.values[Adjustments::GlowWarmth] = -60;
+        const auto effects = editfields::fieldsOf({"effects"});
+        for (const char *key : {"glow", "glowStyle", "glowSpread", "glowWarmth"})
+            QVERIFY2(effects.contains(key), key);
+        const Adjustments pasted = editfields::apply({}, QSize(40, 30), edits, QSize(40, 30), effects);
+        for (const auto control : {Adjustments::Glow, Adjustments::GlowStyle, Adjustments::GlowSpread, Adjustments::GlowWarmth})
+            QCOMPARE(pasted.values[control], edits.values[control]);
+        QCOMPARE(pasted.values[Adjustments::Exposure], 0);
+        const Adjustments toned = editfields::apply({}, QSize(40, 30), edits, QSize(40, 30), editfields::fieldsOf({"tone"}));
+        QCOMPARE(toned.values[Adjustments::GlowStyle], 0);
+
+        const auto preset = makeEditPreset("Mist", {"effects"}, QSize(40, 30), edits);
+        QVERIFY(preset);
+        const QString path = dir.filePath("edit-presets.json");
+        QVERIFY(saveEditPresets(path, {*preset}).isEmpty());
+        const auto loaded = loadEditPresets(path);
+        QVERIFY2(loaded.error.isEmpty(), qPrintable(loaded.error));
+        QCOMPARE(loaded.presets.size(), 1);
+        for (const auto control : {Adjustments::Glow, Adjustments::GlowStyle, Adjustments::GlowSpread, Adjustments::GlowWarmth})
+            QCOMPARE(loaded.presets[0].edits.values[control], edits.values[control]);
+        QCOMPARE(loaded.presets[0].edits.values[Adjustments::Exposure], 0);
+        const auto shared = dir.filePath("mist.json");
+        QVERIFY(writeEditPresetFile(shared, *preset).isEmpty());
+        const auto read = readEditPresetFile(shared);
+        QVERIFY(read.preset && read.preset->edits.values == preset->edits.values);
+        // A preset whose glow has no style, spread, or warmth holds none of their keys, so a build
+        // from before them, which refuses a preset with a key it doesn't know, still reads the file.
+        const auto presetFile = [&] {
+            QFile file(path);
+            return file.open(QIODevice::ReadOnly) ? QString::fromUtf8(file.readAll()) : QString();
+        };
+        QVERIFY(presetFile().contains("\"glowStyle\"") && presetFile().contains("\"glowWarmth\""));
+        Adjustments plainGlow;
+        plainGlow.values[Adjustments::Glow] = 50;
+        const auto plainPreset = makeEditPreset("Plain", {"effects"}, QSize(40, 30), plainGlow);
+        QVERIFY(plainPreset && saveEditPresets(path, {*plainPreset}).isEmpty());
+        const QString plainFile = presetFile();
+        QVERIFY(plainFile.contains("\"glow\"") && plainFile.contains("\"grain\""));
+        for (const char *key : {"glowStyle", "glowSpread", "glowWarmth"})
+            QVERIFY2(!plainFile.contains(QLatin1String(key)), key);
+        const auto plainLoaded = loadEditPresets(path);
+        QVERIFY(plainLoaded.error.isEmpty() && plainLoaded.presets.size() == 1);
+        QVERIFY(plainLoaded.presets[0].edits.values == plainGlow.values);
+        const auto toneOnly = makeEditPreset("Tone", {"tone"}, QSize(40, 30), edits);
+        QVERIFY(toneOnly);
+        QCOMPARE(toneOnly->edits.values[Adjustments::GlowStyle], 0);
+    }
+
     void editPresetsAreStoredPerUserAndRefuseMalformedFiles() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
