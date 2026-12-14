@@ -855,7 +855,8 @@ std::optional<Adjustments::LensProfileChoice> EditSession::lensProfileFor(const 
     const auto own = lensprofile::match(exif->make, exif->model, exif->lens, exif->focalLengthMm, exif->fNumber,
                                         exif->focalLength35mm ? std::optional<double>(*exif->focalLength35mm) : std::nullopt)
                          .choice;
-    if (own.isEmpty() || own.maker != profile.maker || own.model != profile.model || own.cropFactor != profile.cropFactor)
+    if (own.isEmpty() || own.maker != profile.maker || own.model != profile.model ||
+        !lensprofile::sameCropFactor(own.cropFactor, profile.cropFactor))
         return std::nullopt;
     return own;
 }

@@ -45,6 +45,10 @@ struct Match {
 Match match(const QString &make, const QString &model, const QString &lens, std::optional<double> focalLength,
             std::optional<double> aperture, std::optional<double> focalLength35mm = std::nullopt);
 
+// Whether two calibration crop factors name the same entry: stored exactly, but compared with a
+// little slack, as a recipe may come from elsewhere.
+bool sameCropFactor(double a, double b);
+
 // Whether the database still holds the stored profile's entry: its maker, model, and calibration
 // crop factor. Only informational: a stored profile renders from its own numbers.
 bool available(const Adjustments::LensProfileChoice &choice);
