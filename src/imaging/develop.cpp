@@ -708,16 +708,20 @@ QImage developBasePhoto(const QImage &source, const Adjustments &edits, bool hig
         const Adjustments local = masks::localEdits(edits, mask);
         if (developKeyEqual(local, edits))
             continue;
-        // A preview-sized layer is developed whole and cached, so moving the mask reuses it; an
-        // export develops only the mask's reach.
-        const bool cacheable = qint64(corrected.width()) * corrected.height() <= masks::maxCachedPixels;
+        // The editor's preview develops a layer whole and caches it, so moving the mask reuses it;
+        // anything else develops only the mask's reach.
+        const bool cacheable = masks::CacheLayers::active() &&
+                               qint64(corrected.width()) * corrected.height() <= masks::maxCachedPixels;
         if (cacheable) {
-            const Adjustments key = masks::developKey(local);
-            auto layer = masks::cachedLayer(source.cacheKey(), corrected.size(), highBitDepth, key);
+            // Keyed on the look as applied: one not read yet develops a layer without it.
+            masks::LayerKey key{source.cacheKey(), corrected.size(), highBitDepth, masks::developKey(local), look};
+            if (!look)
+                key.edits.look = {};
+            auto layer = masks::cachedLayer(key);
             if (!layer) {
                 QImage developed = corrected.copy();
                 develop(developed, local);
-                masks::storeLayer(source.cacheKey(), corrected.size(), highBitDepth, key, developed);
+                masks::storeLayer(key, developed);
                 layer = developed;
             }
             masks::blend(image, base, *layer, QPoint(0, 0), bounds, mask);

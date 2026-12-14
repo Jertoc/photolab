@@ -23,6 +23,7 @@
 #include "imaging/autotone.h"
 #include "imaging/curves.h"
 #include "imaging/develop.h"
+#include "imaging/masks.h"
 #include "imaging/lens.h"
 #include "imaging/lensprofile.h"
 #include "imaging/photo_io.h"
@@ -438,6 +439,8 @@ void EditSession::refresh(bool rebuildBase) {
         unturned.clearGeometry();
         // A look not read yet is read on a worker, and the photo developed again with it then.
         const DeferLookReads deferred;
+        // Only the preview keeps mask layers (issue #22), so moving a mask reuses them.
+        const masks::CacheLayers cacheLayers;
         m_basePreview = developBasePhoto(m_originals.developedPreview(), unturned);
         if (deferred.skipped())
             readLook(edits.look);

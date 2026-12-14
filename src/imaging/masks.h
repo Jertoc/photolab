@@ -1,12 +1,14 @@
 #pragma once
 
 #include "adjustments.h"
+#include "cubelut.h"
 
 #include <QImage>
 #include <QPointF>
 #include <QRect>
 #include <QTransform>
 
+#include <memory>
 #include <optional>
 #include <vector>
 
@@ -52,12 +54,43 @@ std::optional<QPointF> unorientPoint(QPointF shown, QSizeF size, const Adjustmen
 // every control that doesn't rebuild the base cleared.
 Adjustments developKey(Adjustments edits);
 
-// A cache of mask layers developed at preview sizes (at most maxCachedPixels), keyed by the source
-// image, depth, and developKey of the local edits, so moving a mask's geometry or another mask's
-// controls doesn't develop the layer again. Thread-safe.
+// What a developed layer was developed from: the source image, its size and depth, developKey of the
+// local edits, and the look as applied. The look is the table the resolver returned, kept alive so
+// its identity can't be reused; a look the recipe names but that wasn't applied (not read yet, or
+// missing) is null, with edits.look cleared, so a layer without it never stands in for one with it.
+struct LayerKey {
+    qint64 source = 0;
+    QSize size;
+    bool deep = false;
+    Adjustments edits;
+    std::shared_ptr<const CubeLut> look;
+    bool operator==(const LayerKey &other) const {
+        return source == other.source && size == other.size && deep == other.deep && look == other.look &&
+               edits == other.edits;
+    }
+};
+
+// A cache of mask layers developed at preview sizes (at most maxCachedPixels), so moving a mask's
+// geometry or another mask's controls doesn't develop the layer again. Thread-safe. Only develops
+// under a CacheLayers on their thread use it (the editor's preview), so exports, thumbnails, and
+// stored previews don't push the preview's layers out.
 inline constexpr qint64 maxCachedPixels = 4'000'000;
-std::optional<QImage> cachedLayer(qint64 sourceKey, QSize size, bool deep, const Adjustments &key);
-void storeLayer(qint64 sourceKey, QSize size, bool deep, const Adjustments &key, const QImage &layer);
+std::optional<QImage> cachedLayer(const LayerKey &key);
+void storeLayer(const LayerKey &key, const QImage &layer);
 void clearCache();
+int cachedLayerCount();
+
+// While one exists, developBasePhoto on its thread caches mask layers.
+class CacheLayers {
+public:
+    CacheLayers();
+    ~CacheLayers();
+    CacheLayers(const CacheLayers &) = delete;
+    CacheLayers &operator=(const CacheLayers &) = delete;
+    static bool active();
+
+private:
+    bool m_previous;
+};
 
 }  // namespace masks
