@@ -38,6 +38,13 @@ Rectangle {
     // The chosen mask, whose handles the photo shows while the Masks tab does, and its overlay (O),
     // kept by the window.
     readonly property alias chosenMask: maskPanel.chosen
+    // The brush (issue #22, slice 2) while a brush mask is chosen.
+    readonly property alias brushChosen: maskPanel.brushChosen
+    readonly property alias brushRadius: maskPanel.brushRadius
+    readonly property alias brushFeather: maskPanel.brushFeather
+    readonly property alias brushFlow: maskPanel.brushFlow
+    readonly property alias brushErase: maskPanel.brushErase
+    function resizeBrush(larger) { maskPanel.resizeBrush(larger) }
     property bool showMaskOverlay: false
     signal toggleMaskOverlay()
     readonly property bool showingInfo: effectTabs.currentIndex === 4

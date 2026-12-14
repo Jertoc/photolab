@@ -35,6 +35,7 @@ AppDialog {
                 [qsTr("Copy settings"), "Ctrl+Shift+C"], [qsTr("Paste settings"), "Ctrl+Shift+V"],
                 [qsTr("Switch adjustment tabs"), "E"], [qsTr("Show clipping"), "J"],
                 [qsTr("Show the mask overlay (Masks tab)"), "O"],
+                [qsTr("Smaller or larger brush (brush mask)"), "[ / ]"],
                 [qsTr("Quit"), "Q"], [qsTr("Keyboard shortcuts"), "?"]
             ]
             delegate: RowLayout {
