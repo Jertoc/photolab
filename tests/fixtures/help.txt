@@ -28,9 +28,10 @@ photolab export INPUT OUTPUT [--exposure EV] [--contrast N] [--highlights N]
     [--sharpen-radius PIXELS] [--sharpen-masking N] [--noise-reduction N]
     [--color-noise-reduction N] [--lens-distortion N] [--lens-vignetting N]
     [--lens-vignetting-midpoint N] [--fringe-red-cyan N]
-    [--fringe-blue-yellow N] [--preset NAME] [--name-template TEMPLATE]
-    [--format jpg|png|tif|avif|jxl] [--quality 1-100]
-    [--sharpen off|low|standard|high] [--watermark TEXT]
+    [--fringe-blue-yellow N] [--defringe-purple N] [--defringe-purple-hue N]
+    [--defringe-green N] [--defringe-green-hue N] [--preset NAME]
+    [--name-template TEMPLATE] [--format jpg|png|tif|avif|jxl]
+    [--quality 1-100] [--sharpen off|low|standard|high] [--watermark TEXT]
     [--watermark-position bottom-right|bottom-left|top-right|top-left|center]
     [--watermark-size 1-20] [--watermark-opacity 10-100]
     [--profile srgb|display-p3|adobe-rgb] [--camera-profile FILE] [--look FILE]
@@ -61,6 +62,9 @@ distortion, scaling the photo up to keep it filled; --fringe-red-cyan and
 to remove color fringes; --lens-vignetting brightens (positive) or darkens the
 corners, starting further out as --lens-vignetting-midpoint rises. They correct
 the whole of INPUT about its center, before the tone, rotation, and crop.
+--defringe-purple and --defringe-green (0 to 100) remove purple or green
+fringes along high-contrast edges, with the effects; --defringe-purple-hue and
+--defringe-green-hue move the hues they take.
 --sharpen-amount (0 to 150), --sharpen-radius (0.5 to 3 pixels of INPUT, 1 when
 not given), --sharpen-masking, --noise-reduction, and --color-noise-reduction
 (0 to 100) sharpen and reduce noise before the effects, at INPUT's full size;

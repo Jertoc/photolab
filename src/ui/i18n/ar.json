@@ -633,5 +633,9 @@
   "Vignetting midpoint": "نقطة منتصف التعتيم",
   "Red/cyan fringe": "الحافة الحمراء/السماوية",
   "Blue/yellow fringe": "الحافة الزرقاء/الصفراء",
-  "Lens corrections": "تصحيحات العدسة"
+  "Lens corrections": "تصحيحات العدسة",
+  "Defringe purple": "إزالة الحافة البنفسجية",
+  "Purple fringe hue": "تدرج الحافة البنفسجية",
+  "Defringe green": "إزالة الحافة الخضراء",
+  "Green fringe hue": "تدرج الحافة الخضراء"
 }

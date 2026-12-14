@@ -45,6 +45,7 @@
 #include "imaging/curves.h"
 #include "architecturefixture.h"
 #include "imaging/develop.h"
+#include "imaging/defringe.h"
 #include "imaging/editfields.h"
 #include "imaging/lens.h"
 #include "imaging/photo_io.h"
@@ -131,7 +132,8 @@ private slots:
                                                     "sharpenAmount", "sharpenRadius", "sharpenMasking",
                                                     "noiseReduction", "colorNoiseReduction", "lensDistortion",
                                                     "lensVignetting", "lensVignettingMidpoint", "fringeRedCyan",
-                                                    "fringeBlueYellow"}));
+                                                    "fringeBlueYellow", "defringePurple", "defringePurpleHue",
+                                                    "defringeGreen", "defringeGreenHue"}));
         // The ranges the controls always had: exposure in hundredths of an EV.
         QCOMPARE(adjustmentTable[Adjustments::Exposure].minimum, -300);
         QCOMPARE(adjustmentTable[Adjustments::Exposure].maximum, 300);
@@ -4434,7 +4436,8 @@ private slots:
         const auto lensGroup = std::find_if(groups.begin(), groups.end(), [](const auto &g) { return QByteArray(g.key) == "lens"; });
         QVERIFY(lensGroup != groups.end());
         QCOMPARE(lensGroup->fields, (QStringList{"lensDistortion", "lensVignetting", "lensVignettingMidpoint",
-                                                 "fringeRedCyan", "fringeBlueYellow"}));
+                                                 "fringeRedCyan", "fringeBlueYellow", "defringePurple",
+                                                 "defringePurpleHue", "defringeGreen", "defringeGreenHue"}));
         QVERIFY(!lensGroup->inPresets);
         Adjustments source, target;
         source.values[Adjustments::LensDistortion] = 30;
@@ -4467,6 +4470,103 @@ private slots:
         QCOMPARE(int(writeRawDng(dir.filePath("camera.dng"), dir.filePath("out.dng"), vignetting, QSize(64, 48), false).status),
                  int(RawDngStatus::Written));
         QVERIFY(readAll(dir.filePath("out.dng")).contains("photolab:lensVignetting=\"40\""));
+    }
+
+    // Issue #18, slice 2: defringe. A dark/bright edge with a fringe band of the given color between
+    // them, 3 px wide, beside a flat patch of the same color away from any edge.
+    static QImage fringedEdge(QRgb fringe, int width = 120) {
+        QImage image(width, 40, QImage::Format_ARGB32);
+        for (int y = 0; y < 40; ++y)
+            for (int x = 0; x < width; ++x)
+                image.setPixel(x, y, x < 30 ? qRgb(20, 20, 20) : x < 33 ? fringe : x < 70 ? qRgb(235, 235, 235) : fringe);
+        return image;
+    }
+
+    static double chroma(QRgb p) {
+        return std::max({qRed(p), qGreen(p), qBlue(p)}) - std::min({qRed(p), qGreen(p), qBlue(p)});
+    }
+
+    void defringeRemovesPurpleAndGreenAtEdges() {
+        // Fringes of the default purple (285 degrees) and green (100 degrees).
+        const QRgb purple = QColor::fromHsv(285, 180, 170).rgb(), green = QColor::fromHsv(100, 180, 170).rgb();
+        for (const auto &[color, amount] : {std::pair{purple, Adjustments::DefringePurple},
+                                            std::pair{green, Adjustments::DefringeGreen}}) {
+            const QImage image = fringedEdge(color);
+            Adjustments edits;
+            edits.values[amount] = 100;
+            QVERIFY(defringe::hasDefringe(edits));
+            const QImage out = defringe::apply(image, edits, 1.0);
+            // The band loses at least 80% of its chroma and keeps its brightness.
+            for (int x = 30; x < 33; ++x) {
+                QVERIFY2(chroma(out.pixel(x, 20)) <= 0.2 * chroma(image.pixel(x, 20)),
+                         qPrintable(QString("%1 at %2: %3").arg(int(amount)).arg(x).arg(chroma(out.pixel(x, 20)))));
+                const auto luma = [](QRgb p) { return 0.2126 * qRed(p) + 0.7152 * qGreen(p) + 0.0722 * qBlue(p); };
+                QVERIFY(std::abs(luma(out.pixel(x, 20)) - luma(image.pixel(x, 20))) <= 1);
+            }
+            // The flat patch, away from any edge, is untouched, and so are the edge's gray sides.
+            for (int x = 80; x < 120; ++x)
+                QCOMPARE(out.pixel(x, 20), image.pixel(x, 20));
+            QCOMPARE(out.pixel(10, 20), image.pixel(10, 20));
+            QCOMPARE(out.pixel(50, 20), image.pixel(50, 20));
+            // The other range leaves it alone.
+            Adjustments other;
+            other.values[amount == Adjustments::DefringePurple ? Adjustments::DefringeGreen : Adjustments::DefringePurple] = 100;
+            QCOMPARE(defringe::apply(image, other, 1.0), image);
+        }
+        // A red edge isn't a fringe of either range.
+        const QImage red = fringedEdge(qRgb(200, 30, 30));
+        Adjustments both;
+        both.values[Adjustments::DefringePurple] = 100;
+        both.values[Adjustments::DefringeGreen] = 100;
+        QCOMPARE(defringe::apply(red, both, 1.0), red);
+        // The hue controls alone do nothing.
+        Adjustments hueOnly;
+        hueOnly.values[Adjustments::DefringePurpleHue] = 50;
+        QVERIFY(!defringe::hasDefringe(hueOnly));
+        QCOMPARE(defringe::apply(red, hueOnly, 1.0), red);
+    }
+
+    void defringeHueMovesTheRange() {
+        // A blue-violet fringe at 245 degrees is outside the default purple range (285 +- 45) and
+        // inside it moved by -40 degrees.
+        const QImage image = fringedEdge(QColor::fromHsv(235, 180, 170).rgb());
+        Adjustments edits;
+        edits.values[Adjustments::DefringePurple] = 100;
+        QCOMPARE(defringe::apply(image, edits, 1.0), image);
+        edits.values[Adjustments::DefringePurpleHue] = -100;
+        const QImage moved = defringe::apply(image, edits, 1.0);
+        QVERIFY(chroma(moved.pixel(31, 20)) < 0.2 * chroma(image.pixel(31, 20)));
+        // Green moved toward yellow catches a yellow-green fringe at 65 degrees.
+        const QImage yellowish = fringedEdge(QColor::fromHsv(55, 180, 170).rgb());
+        Adjustments greenEdits;
+        greenEdits.values[Adjustments::DefringeGreen] = 100;
+        QCOMPARE(defringe::apply(yellowish, greenEdits, 1.0), yellowish);
+        greenEdits.values[Adjustments::DefringeGreenHue] = -100;
+        QVERIFY(chroma(defringe::apply(yellowish, greenEdits, 1.0).pixel(31, 20)) < 0.2 * chroma(yellowish.pixel(31, 20)));
+    }
+
+    void defringeAgreesAtEveryScaleAndDepth() {
+        const QImage image = fringedEdge(QColor::fromHsv(285, 180, 170).rgb(), 240);
+        Adjustments edits;
+        edits.values[Adjustments::DefringePurple] = 70;
+        // 16 bits match 8.
+        const QImage shallow = applyEffects(image, edits, 1.0);
+        const QImage deep = applyEffects(image.convertToFormat(QImage::Format_RGBA64), edits, 1.0)
+                                .convertToFormat(QImage::Format_ARGB32);
+        for (int x = 0; x < 240; ++x)
+            for (const int c : {0, 1, 2}) {
+                const auto at = [&](const QImage &i) {
+                    const QRgb p = i.pixel(x, 20);
+                    return c == 0 ? qRed(p) : c == 1 ? qGreen(p) : qBlue(p);
+                };
+                QVERIFY2(std::abs(at(deep) - at(shallow)) <= 1, qPrintable(QString::number(x)));
+            }
+        // A half-size preview defringes the band at its scale: the band is gone there too.
+        const QImage half = image.scaled(120, 20, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+        const QImage preview = applyEffects(half, edits, 0.5);
+        QVERIFY(chroma(preview.pixel(15, 10)) < 0.5 * chroma(half.pixel(15, 10)));
+        // Through developPhoto, so an export defringes.
+        QVERIFY(developPhoto(image, edits) != developPhoto(image, Adjustments{}));
     }
 };
 
