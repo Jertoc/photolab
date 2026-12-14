@@ -4710,7 +4710,30 @@ private slots:
         QVERIFY(qAlpha(overlay.pixel(red)) > 120);
         QCOMPARE(qAlpha(overlay.pixel(blue)), 0);
 
-        // Remove the color part: the brush alone again, the list gone.
+        // A brush added as a third part: painting goes to it, not to the first brush.
+        QVERIFY(click("combineAdd"));
+        QTRY_VERIFY(menu->property("opened").toBool());
+        QVERIFY(click("combineKind2"));
+        QTRY_COMPARE(parts().size(), 3);
+        QTRY_VERIFY(!menu->property("visible").toBool());
+        QTRY_COMPARE(panel->property("chosenPart").toInt(), 2);
+        QTRY_VERIFY(panel->property("brushChosen").toBool());
+        QTRY_VERIFY(item(window->contentItem(), "brushArea")->isVisible());
+        QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, at(0.1, 0.8));
+        for (int i = 1; i <= 8; ++i)
+            QTest::mouseMove(window, at(0.1 + 0.05 * i, 0.8));
+        QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, at(0.5, 0.8));
+        QTRY_COMPARE(partOf(2).value("strokes").toInt(), 1);
+        QCOMPARE(partOf(0).value("strokes").toInt(), 1);
+        QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier);
+        QTRY_COMPARE(partOf(2).value("strokes").toInt(), 0);
+        QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier);
+        QTRY_COMPARE(parts().size(), 2);
+        QTRY_COMPARE(backend.preview(), limited);
+
+        // Remove the chosen color part: the brush alone again and chosen, the list gone.
+        QVERIFY(click("maskPart1"));
+        QTRY_COMPARE(panel->property("chosenPart").toInt(), 1);
         QVERIFY(click("removePart1"));
         QTRY_COMPARE(parts().size(), 1);
         QTRY_VERIFY(!item(window->contentItem(), "maskPart0") || !item(window->contentItem(), "maskPart0")->isVisible());

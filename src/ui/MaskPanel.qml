@@ -62,8 +62,9 @@ ColumnLayout {
             chosen = masks.length - 1
         else if (chosen < 0 && masks.length > 0)
             chosen = 0
-        if (current !== null && chosenPart >= current.parts.length)
-            chosenPart = current.parts.length - 1
+        // The masks as they are now: current may not have followed them yet.
+        if (chosen >= 0 && chosenPart >= masks[chosen].parts.length)
+            chosenPart = masks[chosen].parts.length - 1
     }
     // The field follows the chosen mask, and its name as undo and redo change it, except while typed in.
     function nameOf(index) { return index >= 0 && index < masks.length ? masks[index].name : "" }
