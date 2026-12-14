@@ -189,13 +189,17 @@ void applyStroke(BrushMap &map, const Stroke &stroke, QSize size) {
 // Whether a brush mask's strokes are within the rendering work a mask may take, so a hand-made
 // recipe that skipped the catalog's and the editor's checks still paints nothing rather than
 // taking seconds and gigabytes (review of #213).
-bool renderable(const Adjustments::Mask &mask) {
+using Component = Adjustments::MaskComponent;
+
+// A mask's parts together (slice 4), so each part's strokes are refused with the rest of the mask's.
+template <typename M>
+bool renderable(const M &mask) {
     const auto [pieces, coverage] = mask.brushWork();
     return pieces <= Adjustments::Mask::MaxBrushPieces && coverage <= Adjustments::Mask::MaxBrushCoverage;
 }
 
 // The same weight at one pixel center, worked out alone.
-float brushWeightAt(const Adjustments::Mask &mask, QSize size, double x, double y) {
+float brushWeightAt(const Component &mask, QSize size, double x, double y) {
     float weight = 0;
     if (!renderable(mask))
         return weight;
@@ -211,7 +215,7 @@ float brushWeightAt(const Adjustments::Mask &mask, QSize size, double x, double 
     return weight;
 }
 
-QRect brushReach(const Adjustments::Mask &mask, QSize size) {
+QRect brushReach(const Component &mask, QSize size) {
     QRect reach;
     if (!renderable(mask))
         return reach;
@@ -267,7 +271,7 @@ void storeMap(QSize size, std::vector<Stroke> strokes, std::shared_ptr<const Bru
 
 // The mask's map for an image of size: the editor's preview keeps whole-image maps, and reuses the
 // longest run of first strokes it has; anything else paints the strokes' reach.
-std::shared_ptr<const BrushMap> brushMap(const Adjustments::Mask &mask, QSize size) {
+std::shared_ptr<const BrushMap> brushMap(const Component &mask, QSize size) {
     auto map = std::make_shared<BrushMap>();
     if (!renderable(mask))
         return map;
@@ -361,7 +365,7 @@ struct RangeWeight {
     // Full weight within inner of a sample, none beyond outer, in Lab with L* counted at half.
     double inner = 0, outer = 0;
 
-    explicit RangeWeight(const Adjustments::Mask &mask) : color(mask.kind == Adjustments::Mask::Color) {
+    explicit RangeWeight(const Component &mask) : color(mask.kind == Adjustments::Mask::Color) {
         low = mask.low;
         high = mask.high;
         lowSmoothness = mask.lowSmoothness;
@@ -408,13 +412,13 @@ struct RangeWeight {
     }
 };
 
-bool isRange(const Adjustments::Mask &mask) {
+bool isRange(const Component &mask) {
     return mask.kind == Adjustments::Mask::Luminance || mask.kind == Adjustments::Mask::Color;
 }
 
-// A mask's weight for an image of one size, with everything per pixel worked out once. A range
-// mask weighs base's pixels, the photo developed without masks at that size; with no such image it
-// weighs nothing.
+// A component's weight for an image of one size, inverted if invert, with everything per pixel
+// worked out once. A range component weighs base's pixels, the photo developed without masks at that
+// size; with no such image it weighs nothing.
 struct Weight {
     bool linear, invert;
     // Range: the weight of the pixel's color in base.
@@ -427,8 +431,8 @@ struct Weight {
     // Radial: the center, the axes' directions over their radii, and where the fade starts.
     double cx = 0, cy = 0, ux = 0, uy = 0, vx = 0, vy = 0, inner = 1;
 
-    Weight(const Adjustments::Mask &mask, QSize size, const QImage *developed = nullptr)
-        : linear(mask.kind == Adjustments::Mask::Linear), invert(mask.invert) {
+    Weight(const Component &mask, bool inverted, QSize size, const QImage *developed = nullptr)
+        : linear(mask.kind == Adjustments::Mask::Linear), invert(inverted) {
         if (isRange(mask)) {
             range.emplace(mask);
             if (developed && developed->size() == size && !developed->isNull())
@@ -480,9 +484,53 @@ struct Weight {
     }
 };
 
+// Soft combining (slice 4, maintainer decision): add a + b - ab, subtract a(1 - b), intersect ab,
+// all within 0 to 1 and as smooth as their parts.
+double combine(Adjustments::Mask::Mode mode, double a, double b) {
+    switch (mode) {
+    case Adjustments::Mask::Add:
+        return a + b - a * b;
+    case Adjustments::Mask::Subtract:
+        return a * (1 - b);
+    case Adjustments::Mask::Intersect:
+        return a * b;
+    }
+    return a;
+}
+
+// A mask's weight: its parts' weights, each inverted on its own, combined in order, then inverted if
+// the mask is.
+struct MaskWeight {
+    std::vector<Weight> parts;
+    std::vector<Adjustments::Mask::Mode> modes;
+    bool invert = false;
+
+    MaskWeight(const Adjustments::Mask &mask, QSize size, const QImage *developed) : invert(mask.invert) {
+        const bool paints = renderable(mask);
+        for (int p = 0; p < mask.partCount(); ++p) {
+            Component unpainted;
+            if (!paints && mask.component(p).kind == Adjustments::Mask::Brush)
+                unpainted.kind = Adjustments::Mask::Brush;
+            parts.emplace_back(unpainted.kind == Adjustments::Mask::Brush ? unpainted : mask.component(p),
+                               mask.partInverted(p), size, developed);
+            modes.push_back(mask.partMode(p));
+        }
+    }
+    double operator()(double x, double y) const {
+        double weight = parts[0](x, y);
+        for (std::size_t p = 1; p < parts.size(); ++p) {
+            // Nothing left to subtract from or intersect with.
+            if (weight <= 0 && modes[p] != Adjustments::Mask::Add)
+                continue;
+            weight = combine(modes[p], weight, parts[p](x, y));
+        }
+        return invert ? 1 - weight : weight;
+    }
+};
+
 template <typename P>
 void blendPixels(QImage &image, const QImage &base, const QImage &layer, QPoint origin, QRect bounds,
-                 const Weight &weight) {
+                 const MaskWeight &weight) {
     inBands(bounds.height(), [&](int first, int last) {
         for (int row = first; row < last; ++row) {
             const int y = bounds.top() + row;
@@ -515,14 +563,34 @@ std::deque<CachedLayer> cache;
 constexpr qint64 cacheBytes = 64ll * 1024 * 1024;
 }  // namespace
 
-double weightAt(const Adjustments::Mask &mask, QSize size, QPointF pixel, const QImage &base) {
-    if (mask.kind == Adjustments::Mask::Brush) {
+namespace {
+double componentWeightAt(const Component &component, bool invert, QSize size, QPointF pixel, const QImage &base) {
+    if (component.kind == Adjustments::Mask::Brush) {
         // A pixel center's, as the map holds it.
         const double weight =
-            brushWeightAt(mask, size, std::floor(pixel.x()) + 0.5, std::floor(pixel.y()) + 0.5);
-        return mask.invert ? 1 - weight : weight;
+            brushWeightAt(component, size, std::floor(pixel.x()) + 0.5, std::floor(pixel.y()) + 0.5);
+        return invert ? 1 - weight : weight;
     }
-    return Weight(mask, size, &base)(pixel.x(), pixel.y());
+    return Weight(component, invert, size, &base)(pixel.x(), pixel.y());
+}
+
+// A component's reach, inverted if invert: the pixels whose weight can be above 0, possibly more.
+QRect componentReach(const Component &mask, bool invert, QSize size);
+}  // namespace
+
+double weightAt(const Adjustments::Mask &mask, QSize size, QPointF pixel, const QImage &base) {
+    const bool paints = renderable(mask);
+    const auto partWeight = [&](int p) {
+        Component unpainted;
+        unpainted.kind = Adjustments::Mask::Brush;
+        const Component &component =
+            !paints && mask.component(p).kind == Adjustments::Mask::Brush ? unpainted : mask.component(p);
+        return componentWeightAt(component, mask.partInverted(p), size, pixel, base);
+    };
+    double weight = partWeight(0);
+    for (int p = 1; p < mask.partCount(); ++p)
+        weight = combine(mask.partMode(p), weight, partWeight(p));
+    return mask.invert ? 1 - weight : weight;
 }
 
 Adjustments::Mask::LabColor labOf(double red, double green, double blue) {
@@ -575,13 +643,36 @@ std::optional<Adjustments::Mask::LabColor> sampleColor(const QImage &base, QPoin
 }
 
 QRect reach(const Adjustments::Mask &mask, QSize size) {
+    if (size.isEmpty())
+        return {};
+    // One part: the mask's invert is the part's.
+    if (mask.partCount() == 1)
+        return componentReach(mask, mask.partInvert != mask.invert, size);
+    // Inverted after combining, anywhere.
+    if (mask.invert)
+        return QRect(QPoint(0, 0), size);
+    // Add takes in its part's reach; subtract only lowers the weight; intersect keeps only where both
+    // reach.
+    QRect bounds = componentReach(mask, mask.partInvert, size);
+    for (int p = 1; p < mask.partCount(); ++p) {
+        const QRect part = componentReach(mask.component(p), mask.partInverted(p), size);
+        if (mask.partMode(p) == Adjustments::Mask::Add)
+            bounds = bounds.united(part);
+        else if (mask.partMode(p) == Adjustments::Mask::Intersect)
+            bounds = bounds.intersected(part);
+    }
+    return bounds;
+}
+
+namespace {
+QRect componentReach(const Component &mask, bool invert, QSize size) {
     const QRect whole(QPoint(0, 0), size);
     if (size.isEmpty())
         return {};
     const double w = size.width(), h = size.height();
     double left, top, right, bottom;
     if (mask.kind == Adjustments::Mask::Brush)
-        return mask.invert ? whole : brushReach(mask, size);
+        return invert ? whole : brushReach(mask, size);
     // A range mask can weigh any pixel, by its color.
     if (isRange(mask))
         return whole;
@@ -593,7 +684,7 @@ QRect reach(const Adjustments::Mask &mask, QSize size) {
         const double length = ex * ex + ey * ey;
         const auto g = [&](QPointF p) {
             const double along = (p.x() - sx) * ex + (p.y() - sy) * ey;
-            return mask.invert ? along : length - along;
+            return invert ? along : length - along;
         };
         const QPointF corners[4] = {{0, 0}, {w, 0}, {w, h}, {0, h}};
         std::vector<QPointF> kept;
@@ -616,7 +707,7 @@ QRect reach(const Adjustments::Mask &mask, QSize size) {
             bottom = std::max(bottom, p.y());
         }
     } else {
-        if (mask.invert)
+        if (invert)
             return whole;
         const double half = 0.5 * std::hypot(w, h);
         const double a = mask.angle * M_PI / 180, c = std::cos(a), s = std::sin(a);
@@ -634,13 +725,14 @@ QRect reach(const Adjustments::Mask &mask, QSize size) {
                     QPoint(clampInt(std::ceil(right)) + 1, clampInt(std::ceil(bottom)) + 1));
     return box.intersected(whole);
 }
+}  // namespace
 
 void blend(QImage &image, const QImage &base, const QImage &layer, QPoint origin, QRect bounds,
            const Adjustments::Mask &mask) {
     bounds = bounds.intersected(image.rect()).intersected(layer.rect().translated(origin));
     if (bounds.isEmpty() || base.size() != image.size())
         return;
-    const Weight weight(mask, image.size(), &base);
+    const MaskWeight weight(mask, image.size(), &base);
     // Detached here, once: scanLine detaches a shared image, which the bands mustn't race to do.
     image.detach();
     if (image.depth() == 64)
@@ -653,7 +745,7 @@ QImage overlay(const Adjustments::Mask &mask, QSize size, const QImage &base) {
     QImage image(size, QImage::Format_ARGB32);
     if (image.isNull())
         return image;
-    const Weight weight(mask, size, &base);
+    const MaskWeight weight(mask, size, &base);
     inBands(size.height(), [&](int first, int last) {
         for (int y = first; y < last; ++y) {
             auto *line = reinterpret_cast<QRgb *>(image.scanLine(y));

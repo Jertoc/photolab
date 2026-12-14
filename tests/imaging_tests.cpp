@@ -6023,7 +6023,7 @@ private slots:
         QVERIFY(!QFileInfo::exists(dir.filePath("out.dng")));
         // Masks from a newer Photo Lab are refused too (maintainer decision, December 14, 2026).
         Adjustments newer;
-        newer.unknownMasks = R"({"list":[],"version":2})";
+        newer.unknownMasks = R"({"list":[],"version":3})";
         QCOMPARE(int(writeRawDng(dir.filePath("camera.dng"), dir.filePath("out.dng"), newer, QSize(64, 48), false).status),
                  int(RawDngStatus::Failed));
         QCOMPARE(int(writeRawDngExport(dir.filePath("camera.dng"), dir.filePath("out.dng"), newer, QSize(64, 48), false,
@@ -6182,7 +6182,7 @@ private slots:
         QVERIFY(qint64(size.width()) * size.height() > masks::maxCachedPixels);
         const QImage photo = maskFixture(size);
         for (const bool deep : {false, true})
-            for (int variant = 0; variant < 9; ++variant) {
+            for (int variant = 0; variant < 16; ++variant) {
                 Adjustments plain;
                 plain.values[Adjustments::Contrast] = 10;
                 Adjustments::Mask m;
@@ -6207,6 +6207,32 @@ private slots:
                     m = luminanceMask(55, 75, 10, 20, 40);
                 if (variant == 8)
                     m = colorMask({masks::labOf(0.3, 0.3, 0.33)}, 30, 40), m.invert = true;
+                // Combined (slice 4): added, a union's reach; subtracted, the first's; intersected,
+                // the first's narrowed; with parts inverted, and the whole mask inverted.
+                if (variant == 9)
+                    m = combined(radialMask({0.3, 0.4}, 0.15, 60, 70), {part(Adjustments::Mask::Add, radialMask({0.7, 0.6}, 0.1, 0))});
+                if (variant == 10)
+                    m = combined(radialMask({0.3, 0.4}, 0.25, 60, 70),
+                                 {part(Adjustments::Mask::Subtract, linearMask({0.3, 0.3}, {0.3, 0.45}, 0))});
+                if (variant == 11)
+                    m = combined(linearMask({0.2, 0.1}, {0.5, 0.7}, 40),
+                                 {part(Adjustments::Mask::Intersect, radialMask({0.3, 0.3}, 0.15, 0, 40))});
+                if (variant == 12)
+                    m = combined(brushMask({brushStroke({{0.1, 0.8}, {0.4, 0.5}}, 0.08, 60, 80)}, 40),
+                                 {part(Adjustments::Mask::Intersect, luminanceMask(55, 75, 10, 20, 0)),
+                                  part(Adjustments::Mask::Subtract, radialMask({0.25, 0.6}, 0.05, 0), true)});
+                if (variant == 13)
+                    m = combined(radialMask({0.3, 0.4}, 0.2, 60, 70), {part(Adjustments::Mask::Add, linearMask({0.2, 0.9}, {0.2, 0.7}, 0))}),
+                    m.partInvert = true;
+                if (variant == 14)
+                    m = combined(radialMask({0.3, 0.4}, 0.15, 60, 70),
+                                 {part(Adjustments::Mask::Intersect, radialMask({0.35, 0.4}, 0.15, 0, 70))}),
+                    m.invert = true;
+                // One part inverted alone: the mask's reach is its part's inverted.
+                if (variant == 15)
+                    m = radialMask({0.3, 0.4}, 0.2, 60, 70), m.partInvert = true;
+                if (variant >= 9 && variant != 13 && variant != 14 && variant != 15)
+                    QVERIFY2(masks::reach(m, size).width() < size.width() * 3 / 4, qPrintable(QString::number(variant)));
                 m.local[Adjustments::Mask::LocalSaturation] = 30;
                 Adjustments masked = plain;
                 masked.masks = {m};
@@ -6218,6 +6244,19 @@ private slots:
                 const int diff = maxDifference(got, expected, [](int, int) { return true; });
                 QVERIFY2(diff == 0, qPrintable(QString("deep %1 variant %2 diff %3").arg(deep).arg(variant).arg(diff)));
             }
+    }
+
+    // A mask's part (slice 4): mask's component, added, subtracted, or intersected.
+    static Adjustments::Mask::Part part(Adjustments::Mask::Mode mode, const Adjustments::Mask &mask, bool invert = false) {
+        Adjustments::Mask::Part p;
+        p.mode = mode;
+        p.invert = invert;
+        p.component = mask;
+        return p;
+    }
+    static Adjustments::Mask combined(Adjustments::Mask first, std::vector<Adjustments::Mask::Part> more) {
+        first.moreParts = std::move(more);
+        return first;
     }
 
     static Adjustments::Mask luminanceMask(int low, int high, int lowSmoothness, int highSmoothness, int exposure) {
@@ -6428,6 +6467,186 @@ private slots:
             shifted.b -= reach * 0.75;
             QVERIFY(std::abs(at(shifted, amount) - middle) < 0.01);
         }
+    }
+
+    void sampledColorsAverageInLinearLight() {
+        // Review of #214: a fine checkerboard of black and white samples as the eye mixes it, the
+        // gray of half the light (sRGB 188, L* 76), not the average of the encoded levels (128, L* 54).
+        for (const bool deep : {false, true}) {
+            QImage board(9, 9, deep ? QImage::Format_RGBA64 : QImage::Format_ARGB32);
+            for (int y = 0; y < 9; ++y)
+                for (int x = 0; x < 9; ++x)
+                    board.setPixelColor(x, y, (x + y) % 2 ? Qt::white : Qt::black);
+            // 13 of 25 pixels black about (4, 4).
+            const auto lab = masks::sampleColor(board, {4.5, 4.5}, 2);
+            QVERIFY(lab.has_value());
+            const double light = 12.0 / 25;
+            const double expected = 116 * std::cbrt(light) - 16;
+            QVERIFY2(std::abs(lab->l - expected) < 0.05, qPrintable(QString("%1 %2").arg(lab->l).arg(expected)));
+            QVERIFY(std::abs(lab->a) < 0.05 && std::abs(lab->b) < 0.05);
+            const double encoded = masks::labOf(12.0 / 25, 12.0 / 25, 12.0 / 25).l;
+            QVERIFY(lab->l > encoded + 20);
+        }
+    }
+
+    void combinedMasksMixSoftlyInOrder() {
+        // Slice 4 (maintainer decision): each part's weight, inverted on its own first, combined in
+        // order, add a + b - ab, subtract a(1 - b), intersect ab, then the mask's invert.
+        const QSize size(400, 300);
+        const auto a = radialMask({0.4, 0.5}, 0.3, 40, 80), b = linearMask({0.2, 0.2}, {0.8, 0.6}, 0),
+                   c = radialMask({0.6, 0.4}, 0.2, 0, 50);
+        const auto w = [&](const Adjustments::Mask &mask, double x, double y) {
+            return masks::weightAt(mask, size, {x, y});
+        };
+        using M = Adjustments::Mask;
+        int partial = 0;
+        for (int y = 5; y < size.height(); y += 17)
+            for (int x = 3; x < size.width(); x += 13) {
+                const double wa = w(a, x, y), wb = w(b, x, y), wc = w(c, x, y);
+                partial += wa > 0.05 && wa < 0.95 && wb > 0.05 && wb < 0.95;
+                const auto near = [](double got, double want) { return std::abs(got - want) < 1e-9; };
+                QVERIFY(near(w(combined(a, {part(M::Add, b)}), x, y), wa + wb - wa * wb));
+                QVERIFY(near(w(combined(a, {part(M::Subtract, b)}), x, y), wa * (1 - wb)));
+                QVERIFY(near(w(combined(a, {part(M::Intersect, b)}), x, y), wa * wb));
+                // In order: a minus b, then with c added, is not c added first.
+                const double ab = wa * (1 - wb);
+                QVERIFY(near(w(combined(a, {part(M::Subtract, b), part(M::Add, c)}), x, y), ab + wc - ab * wc));
+                const double ac = wa + wc - wa * wc;
+                QVERIFY(near(w(combined(a, {part(M::Add, c), part(M::Subtract, b)}), x, y), ac * (1 - wb)));
+                // A part's invert before combining, the mask's after.
+                QVERIFY(near(w(combined(a, {part(M::Intersect, b, true)}), x, y), wa * (1 - wb)));
+                auto first = combined(a, {part(M::Intersect, b)});
+                first.partInvert = true;
+                QVERIFY(near(w(first, x, y), (1 - wa) * wb));
+                first.invert = true;
+                QVERIFY(near(w(first, x, y), 1 - (1 - wa) * wb));
+                // Within 0 to 1.
+                const double all = w(combined(a, {part(M::Add, b), part(M::Intersect, c, true), part(M::Subtract, b)}), x, y);
+                QVERIFY(all >= 0 && all <= 1);
+            }
+        // The fixture has pixels where both fade.
+        QVERIFY(partial > 5);
+        // Rendering weighs each pixel as weightAt does: the overlay is the weight at half opacity.
+        auto inverted = combined(a, {part(M::Subtract, b), part(M::Intersect, c, true), part(M::Add, b, true)});
+        inverted.invert = true;
+        for (const auto &mask : {combined(a, {part(M::Add, c), part(M::Subtract, b)}),
+                                 combined(a, {part(M::Subtract, b), part(M::Add, c)}), inverted}) {
+            const QImage overlay = masks::overlay(mask, size);
+            int worst = 0;
+            for (int y = 0; y < size.height(); y += 7)
+                for (int x = 0; x < size.width(); x += 7)
+                    worst = std::max(worst, std::abs(qAlpha(overlay.pixel(x, y)) -
+                                                     int(std::lround(w(mask, x + 0.5, y + 0.5) * 127.5))));
+            QVERIFY2(worst <= 1, qPrintable(QString::number(worst)));
+        }
+        // The subtracted order matters: a minus b is not b minus a.
+        QVERIFY(std::abs(w(combined(a, {part(M::Subtract, b)}), 160, 150) - w(combined(b, {part(M::Subtract, a)}), 160, 150)) > 0.1);
+        // Range and brush parts combine too, weighing the photo given.
+        QImage photo(2, 1, QImage::Format_ARGB32);
+        photo.setPixel(0, 0, qRgb(250, 250, 250));
+        photo.setPixel(1, 0, qRgb(20, 20, 20));
+        const auto bright = luminanceMask(70, 100, 0, 0, 30);
+        const auto brush = brushMask({brushStroke({{0.0, 0.5}, {1.0, 0.5}}, 0.9, 0)}, 0);
+        const auto only = combined(brush, {part(M::Intersect, bright)});
+        QCOMPARE(masks::weightAt(only, photo.size(), {0.5, 0.5}, photo), 1.0);
+        QCOMPARE(masks::weightAt(only, photo.size(), {1.5, 0.5}, photo), 0.0);
+    }
+
+    void combinedMasksLeaveOutsidePixelsAlone() {
+        // Slice 4: pixels outside a combined mask's weight are the photo without it, in the export
+        // and in a preview; its reach is the union of added parts, narrowed by an intersected one.
+        const QSize full(600, 400);
+        const QImage photo = maskFixture(full);
+        using M = Adjustments::Mask;
+        Adjustments plain;
+        plain.values[Adjustments::Contrast] = 20;
+        const auto mask = combined(radialMask({0.3, 0.3}, 0.2, 60, 60),
+                                   {part(M::Add, radialMask({0.75, 0.7}, 0.1, 0, 30)),
+                                    part(M::Subtract, radialMask({0.3, 0.3}, 0.05, 0, 0)),
+                                    part(M::Intersect, linearMask({0.5, 0.95}, {0.5, 0.5}, 0), true)});
+        Adjustments masked = plain;
+        masked.masks = {mask};
+        QVERIFY(masked.masks[0].valid());
+        for (const QSize size : {full, QSize(150, 100)}) {
+            const QImage source = size == full ? photo : photo.scaled(size, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+            const QImage without = developPhoto(source, plain), with = developPhoto(source, masked);
+            QCOMPARE(maxDifference(without, with, [&](int x, int y) {
+                         return masks::weightAt(mask, size, QPointF(x + 0.5, y + 0.5)) <= 0;
+                     }),
+                     0);
+            // Both added areas brighten; the subtracted middle and the part cut by intersect don't.
+            const auto lift = [&](double fx, double fy) {
+                const QPoint p(int(fx * size.width()), int(fy * size.height()));
+                return qGreen(with.pixel(p)) - qGreen(without.pixel(p));
+            };
+            QVERIFY2(lift(0.3, 0.42) > 15, qPrintable(QString::number(lift(0.3, 0.42))));
+            QVERIFY(lift(0.75, 0.7) > 15);
+            QCOMPARE(lift(0.3, 0.3), 0);
+            QCOMPARE(lift(0.75, 0.97), 0);
+            // The reach: within the union, cut above the intersected gradient's start.
+            const QRect reach = masks::reach(mask, size);
+            QVERIFY(reach.bottom() < size.height() * 0.96 && reach.left() > 0);
+        }
+    }
+
+    void combinedMaskValidation() {
+        // Slice 4: at most Mask::MaxParts parts, each valid, and the brush's limits across them.
+        using M = Adjustments::Mask;
+        auto mask = radialMask({0.5, 0.5}, 0.2, 20);
+        for (int i = 1; i < M::MaxParts; ++i)
+            mask.moreParts.push_back(part(i % 2 ? M::Add : M::Intersect, linearMask({0.1, 0.1}, {0.2, 0.2}, 0)));
+        QVERIFY(mask.valid());
+        QCOMPARE(mask.partCount(), M::MaxParts);
+        mask.moreParts.push_back(part(M::Add, linearMask({0.1, 0.1}, {0.2, 0.2}, 0)));
+        QVERIFY(!mask.valid());
+        mask.moreParts.pop_back();
+        mask.moreParts.back().component.end = mask.moreParts.back().component.start;
+        QVERIFY(!mask.valid());
+        // Two brush parts each within the points' limit, but not together; and two masks so.
+        std::vector<QPointF> points;
+        for (int i = 0; i < M::MaxBrushPoints / 2 + 1; ++i)
+            points.push_back({0.1 + i * 1e-5, 0.5});
+        const auto half = brushMask({brushStroke(points, 0.001)}, 10);
+        QVERIFY(half.valid());
+        const auto both = combined(half, {part(M::Intersect, half)});
+        QVERIFY(!both.valid());
+        QCOMPARE(both.brushPoints(), 2 * half.brushPoints());
+        Adjustments edits;
+        edits.masks = {combined(radialMask({0.5, 0.5}, 0.2, 20), {part(M::Add, half)}), half};
+        edits.masks[1].id = "2";
+        QVERIFY(edits.masks[0].valid() && edits.masks[1].valid());
+        QVERIFY(!edits.brushWithinLimits());
+        // Two brush parts each within the work limits but not together paint nothing, as one
+        // mask beyond them does (a hand-made recipe past the reader's checks).
+        std::vector<QPointF> jumps;
+        for (int i = 0; i < 1000; ++i)
+            jumps.push_back({i % 2 ? 0.1 : 0.16, 20.5 / 40});
+        const auto busy = brushMask({brushStroke(jumps, 0.001, 0)}, 10);
+        QVERIFY(busy.brushWork().first > M::MaxBrushPieces / 2 && busy.brushWork().first < M::MaxBrushPieces);
+        const QSize small(60, 40);
+        QVERIFY(qAlpha(masks::overlay(busy, small).pixel(7, 20)) > 0);
+        const auto overWork = combined(busy, {part(M::Add, busy)});
+        QVERIFY(!overWork.valid());
+        QCOMPARE(masks::weightAt(overWork, small, {7.5, 20.5}), 0.0);
+        const QImage none = masks::overlay(overWork, small);
+        for (int y = 0; y < small.height(); ++y)
+            for (int x = 0; x < small.width(); ++x)
+                QCOMPARE(qAlpha(none.pixel(x, y)), 0);
+        // Comparing: a part's mode, invert, or settings count.
+        const auto one = combined(radialMask({0.5, 0.5}, 0.2, 20), {part(M::Add, half)});
+        auto other = one;
+        QVERIFY(one == other);
+        other.moreParts[0].mode = M::Subtract;
+        QVERIFY(one != other);
+        other = one;
+        other.moreParts[0].invert = true;
+        QVERIFY(one != other);
+        other = one;
+        other.partInvert = true;
+        QVERIFY(one != other);
+        other = one;
+        other.moreParts[0].component.strokes[0].flow = 50;
+        QVERIFY(one != other);
     }
 
     void rangeMasksWeighThePhotoNotOtherMasks() {
@@ -6838,6 +7057,32 @@ private slots:
             const double ms = timed(large, withRanges(count), 1);
             report << QString("range %1 masks: preview %2 ms first, %3 ms a slider moved; export 6000x4000 %4 ms")
                           .arg(count).arg(first, 0, 'f', 1).arg(cached, 0, 'f', 1).arg(ms, 0, 'f', 0);
+            QVERIFY(ms < 60000);
+        }
+        // Combined (slice 4): one mask of 3 parts, a radial with a luminance range intersected and
+        // a brush subtracted, and the same with a gradient added instead.
+        const auto threeParts = [&](QSize photoSize, bool range) {
+            Adjustments edits;
+            edits.values[Adjustments::Contrast] = 15;
+            auto strokes = scribble(2000, 0.05, photoSize).masks[0];
+            auto mask = combined(radialMask({0.4, 0.5}, 0.4, 40, 60),
+                                 {range ? part(Adjustments::Mask::Intersect, luminanceMask(40, 80, 15, 15, 0))
+                                        : part(Adjustments::Mask::Add, linearMask({0.5, 0.0}, {0.5, 0.4}, 0)),
+                                  part(Adjustments::Mask::Subtract, strokes)});
+            mask.local[Adjustments::Mask::LocalSaturation] = 20;
+            edits.masks = {mask};
+            return edits;
+        };
+        for (const bool range : {false, true}) {
+            masks::clearCache();
+            const double first = timed(preview, threeParts(preview.size(), range), 1);
+            auto moved = threeParts(preview.size(), range);
+            moved.masks[0].center += QPointF(0.01, 0);
+            const double cached = timed(preview, moved, 3);
+            const double ms = timed(large, threeParts(large.size(), range), 1);
+            report << QString("3 parts (%1): preview %2 ms first, %3 ms a handle moved; export 6000x4000 %4 ms")
+                          .arg(range ? "radial, luminance, brush" : "radial, linear, brush")
+                          .arg(first, 0, 'f', 1).arg(cached, 0, 'f', 1).arg(ms, 0, 'f', 0);
             QVERIFY(ms < 60000);
         }
         masks::clearCache();

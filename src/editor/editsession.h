@@ -245,7 +245,8 @@ public:
     // One map per mask: id, name, kind ("linear", "radial", "brush", "luminance", or "color"), invert,
     // feather, strokes (a brush's count), low, high, lowSmoothness, highSmoothness, amount, samples (a
     // color mask's, each with l, a, b, and the color it shows as), and local (the local controls in
-    // Mask::Local order).
+    // Mask::Local order); the kind to samples are its first part's. parts lists every part (slice 4)
+    // with its kind to samples, mode ("add", "subtract", or "intersect"), and invert.
     QVariantList masks() const;
     // Whether the open photo's catalog record held masks from a newer Photo Lab, read as none.
     bool masksUnknown() const;
@@ -258,14 +259,15 @@ public:
     bool setMaskInvert(int index, bool invert);
     bool resetMask(int index);
     bool setMaskLocal(int index, int local, int value);
-    bool setMaskFeather(int index, int feather);
+    // A part's settings (slice 4): part is the mask's part, 0 its first, as masks() lists them.
+    bool setMaskFeather(int index, int feather, int part = 0);
     // The mask's handles and outlines on the photo as shown (turned, flipped, straightened, tilted,
     // and cropped), as fractions of it: {"handles": [points], "outlines": [[points], ...]}. A linear
     // mask's handles are its start, end, and middle; a radial mask's its center, the end of its first
     // radius, and the end of its second. A point no point of the photo is shown at is left out.
-    QVariantMap maskShape(int index) const;
+    QVariantMap maskShape(int index, int part = 0) const;
     // Moves a handle to (x, y), as fractions of the photo as shown.
-    bool moveMaskHandle(int index, int handle, double x, double y);
+    bool moveMaskHandle(int index, int handle, double x, double y, int part = 0);
     // The mask's weight over the preview, turned and cropped as it is: red, up to half opacity. GUI
     // thread only, like clippingImage: it fills a cache.
     QImage maskOverlay(int index) const;
@@ -275,17 +277,25 @@ public:
     // the brush's width from the last, until finishAdjustment ends it. Each returns 0, or 1 when the
     // photo's strokes hold Mask::MaxBrushPoints, which ends the stroke and reports status 29, or -1
     // when refused.
-    int beginBrushStroke(int index, double x, double y, double size, int feather, int flow, bool erase);
+    int beginBrushStroke(int index, double x, double y, double size, int feather, int flow, bool erase,
+                         int part = 0);
     // Range masks (slice 3). A luminance mask's low (0), high (1), low smoothness (2), or high
     // smoothness (3), 0 to 100 with low at most high, and a color mask's amount, each a gesture.
-    bool setMaskRange(int index, int field, int value);
-    bool setMaskAmount(int index, int amount);
+    bool setMaskRange(int index, int field, int value, int part = 0);
+    bool setMaskAmount(int index, int amount, int part = 0);
     // Samples the photo as develop weighs it (without masks) at (x, y), as fractions of the photo as
     // shown, averaged over a few preview pixels: the color mask's only sample, or with add one more.
     // One undo step. 0 sampled, 1 the mask holds Mask::MaxColorSamples already, -1 refused (no such
     // color mask, or no point of the photo there).
-    int sampleMaskColor(int index, double x, double y, bool add);
-    bool removeMaskSample(int index, int sample);
+    int sampleMaskColor(int index, double x, double y, bool add, int part = 0);
+    bool removeMaskSample(int index, int sample, int part = 0);
+    // Combining (slice 4): adds a part of a kind, as addMask's, added (0), subtracted (1), or
+    // intersected (2) after the mask's parts; returns its part, or -1 when refused (the mask holds
+    // Mask::MaxParts). Removing a part (not the mask's last; the next becomes the first, added) and
+    // inverting one are undo steps.
+    int addMaskPart(int index, int kind, int mode);
+    bool removeMaskPart(int index, int part);
+    bool setMaskPartInvert(int index, int part, bool invert);
     int extendBrushStroke(double x, double y);
     // The brush's outline at (x, y) on the photo as shown, through its turns, geometry, and crop, as
     // fractions of it; empty where no point of the photo is shown.
@@ -374,10 +384,14 @@ private:
     QString m_copiedCamera;
     // Masks: the gesture id of a mask's field, and a change to the open photo's masks as one step or
     // gesture.
-    static int maskGesture(int index, int field);
-    // The brush mask whose stroke is being painted, or -1.
+    static int maskGesture(int index, int field, int part = 0);
+    // The brush mask whose stroke is being painted, or -1, and its part painted.
     int m_brushMask = -1;
-    bool changeMasks(const std::vector<Adjustments::Mask> &masks, int gesture = -1);
+    int m_brushPart = 0;
+    // A new part of a kind, a gradient placed on the photo as shown.
+    Adjustments::MaskComponent newComponent(int kind) const;
+    // A mask left with one part takes its invert (Mask::foldSinglePart).
+    bool changeMasks(std::vector<Adjustments::Mask> masks, int gesture = -1);
     // The open photo developed without masks at the preview's size, unturned: what range masks weigh.
     QImage maskBase() const;
     mutable QImage m_maskOverlay;

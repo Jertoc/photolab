@@ -250,7 +250,8 @@ struct Adjustments {
     // geometry is in the lens-corrected photo before its quarter turns, flips, straighten,
     // perspective, and crop, as fractions of its width and height, so a mask turns, flips, and crops
     // with the pixels and fits a photo of any size. See masks.h.
-    struct Mask {
+    // A mask's types and limits (issue #22), shared by its components and the mask.
+    struct MaskBasics {
         enum Kind { Linear, Radial, Brush, Luminance, Color };
         // The local controls, each -100 to 100, added to the photo's own control (see masks.h).
         enum Local { LocalExposure, LocalContrast, LocalHighlights, LocalShadows, LocalTemperature, LocalTint,
@@ -346,9 +347,10 @@ struct Adjustments {
             }
             bool operator!=(const Stroke &other) const { return !(*this == other); }
         };
-        QString id;    // Unique within the photo's masks: letters, digits, '-' and '_'.
-        QString name;  // Shown in the list: trimmed, 1 to MaxName characters, no control characters.
-        bool invert = false;
+    };
+    // What a part of a mask selects: a linear or radial gradient, brush strokes, or a luminance or
+    // color range, with its kind's own settings.
+    struct MaskComponent : MaskBasics {
         Kind kind = Linear;
         // Linear: full effect up to the line through start, none past the line through end, both
         // across the direction from start to end, with a smooth fade between.
@@ -388,6 +390,104 @@ struct Adjustments {
             }
             return {pieces, coverage};
         }
+        bool valid() const {
+            const auto within = [](double v, double from, double to) { return v >= from && v <= to; };
+            const auto point = [&](QPointF p) {
+                return within(p.x(), MinCoordinate, MaxCoordinate) && within(p.y(), MinCoordinate, MaxCoordinate);
+            };
+            if (kind == Linear)
+                return point(start) && point(end) && std::hypot(end.x() - start.x(), end.y() - start.y()) >= 1e-4;
+            if (kind == Luminance)
+                return within(low, 0, MaxRange) && within(high, low, MaxRange) &&
+                       within(lowSmoothness, 0, MaxRange) && within(highSmoothness, 0, MaxRange);
+            if (kind == Color) {
+                if (samples.size() > std::size_t(MaxColorSamples) || !within(amount, 0, MaxRange))
+                    return false;
+                return std::all_of(samples.begin(), samples.end(), [](const LabColor &c) { return c.valid(); });
+            }
+            if (kind == Brush) {
+                for (const auto &stroke : strokes)
+                    if (!stroke.valid())
+                        return false;
+                const auto [pieces, coverage] = brushWork();
+                return brushPoints() <= MaxBrushPoints && pieces <= MaxBrushPieces && coverage <= MaxBrushCoverage;
+            }
+            return kind == Radial && point(center) && within(radiusX, MinRadius, MaxRadius) &&
+                   within(radiusY, MinRadius, MaxRadius) && within(angle, -180, 180) && feather >= 0 &&
+                   feather <= MaxFeather;
+        }
+        // Only the kind's own settings count.
+        bool operator==(const MaskComponent &other) const {
+            if (kind != other.kind)
+                return false;
+            if (kind == Brush)
+                return strokes == other.strokes;
+            if (kind == Luminance)
+                return low == other.low && high == other.high && lowSmoothness == other.lowSmoothness &&
+                       highSmoothness == other.highSmoothness;
+            if (kind == Color)
+                return samples == other.samples && amount == other.amount;
+            return kind == Linear ? start == other.start && end == other.end
+                                  : center == other.center && radiusX == other.radiusX && radiusY == other.radiusY &&
+                                        angle == other.angle && feather == other.feather;
+        }
+        bool operator!=(const MaskComponent &other) const { return !(*this == other); }
+    };
+    // A mask: its parts combined in order (slice 4), then inverted if invert, carrying local
+    // adjustments. Its first part is the mask's own component (the fields it inherits), with
+    // partInvert; the rest are moreParts, each added (a + b - ab), subtracted (a(1 - b)), or
+    // intersected (ab), with its own invert before combining.
+    struct Mask : MaskComponent {
+        using Component = MaskComponent;
+        enum Mode { Add, Subtract, Intersect };
+        static constexpr int MaxParts = 8;
+        struct Part {
+            Mode mode = Add;
+            bool invert = false;
+            Component component;
+            bool operator==(const Part &other) const {
+                return mode == other.mode && invert == other.invert && component == other.component;
+            }
+            bool operator!=(const Part &other) const { return !(*this == other); }
+        };
+        QString id;    // Unique within the photo's masks: letters, digits, '-' and '_'.
+        QString name;  // Shown in the list: trimmed, 1 to MaxName characters, no control characters.
+        bool invert = false;
+        // The first part's own invert, before combining; the mask's invert applies after.
+        bool partInvert = false;
+        // The parts after the first, in order.
+        std::vector<Part> moreParts;
+        int partCount() const { return 1 + int(moreParts.size()); }
+        const Component &component(int part) const { return part == 0 ? *this : moreParts[std::size_t(part - 1)].component; }
+        Component &component(int part) { return part == 0 ? *this : moreParts[std::size_t(part - 1)].component; }
+        bool partInverted(int part) const { return part == 0 ? partInvert : moreParts[std::size_t(part - 1)].invert; }
+        Mode partMode(int part) const { return part == 0 ? Add : moreParts[std::size_t(part - 1)].mode; }
+        // Whether it needs mask version 2 to store: more than one part, or a part inverted.
+        bool combined() const { return !moreParts.empty() || partInvert; }
+        // A mask down to one part takes that part's invert as its own (review of #215): the same
+        // weight, and nothing left that only version 2 can store or the Masks tab can't show.
+        void foldSinglePart() {
+            if (moreParts.empty() && partInvert) {
+                invert = !invert;
+                partInvert = false;
+            }
+        }
+        // Every part's brush points and work together.
+        int brushPoints() const {
+            int count = 0;
+            for (int p = 0; p < partCount(); ++p)
+                count += component(p).brushPoints();
+            return count;
+        }
+        std::pair<double, double> brushWork() const {
+            double pieces = 0, coverage = 0;
+            for (int p = 0; p < partCount(); ++p) {
+                const auto [n, c] = component(p).brushWork();
+                pieces += n;
+                coverage += c;
+            }
+            return {pieces, coverage};
+        }
         std::array<int, LocalCount> local{};
         bool hasLocal() const {
             for (const int v : local)
@@ -412,51 +512,21 @@ struct Adjustments {
             return true;
         }
         bool valid() const {
-            const auto within = [](double v, double from, double to) { return v >= from && v <= to; };
-            const auto point = [&](QPointF p) {
-                return within(p.x(), MinCoordinate, MaxCoordinate) && within(p.y(), MinCoordinate, MaxCoordinate);
-            };
             for (const int v : local)
                 if (v < MinLocal || v > MaxLocal)
                     return false;
-            if (!validId(id) || !validName(name))
+            if (!validId(id) || !validName(name) || partCount() > MaxParts)
                 return false;
-            if (kind == Linear)
-                return point(start) && point(end) && std::hypot(end.x() - start.x(), end.y() - start.y()) >= 1e-4;
-            if (kind == Luminance)
-                return within(low, 0, MaxRange) && within(high, low, MaxRange) &&
-                       within(lowSmoothness, 0, MaxRange) && within(highSmoothness, 0, MaxRange);
-            if (kind == Color) {
-                if (samples.size() > std::size_t(MaxColorSamples) || !within(amount, 0, MaxRange))
+            for (int p = 0; p < partCount(); ++p)
+                if (!component(p).valid())
                     return false;
-                return std::all_of(samples.begin(), samples.end(), [](const LabColor &c) { return c.valid(); });
-            }
-            if (kind == Brush) {
-                for (const auto &stroke : strokes)
-                    if (!stroke.valid())
-                        return false;
-                const auto [pieces, coverage] = brushWork();
-                return brushPoints() <= MaxBrushPoints && pieces <= MaxBrushPieces && coverage <= MaxBrushCoverage;
-            }
-            return kind == Radial && point(center) && within(radiusX, MinRadius, MaxRadius) &&
-                   within(radiusY, MinRadius, MaxRadius) && within(angle, -180, 180) && feather >= 0 &&
-                   feather <= MaxFeather;
+            const auto [pieces, coverage] = brushWork();
+            return brushPoints() <= MaxBrushPoints && pieces <= MaxBrushPieces && coverage <= MaxBrushCoverage;
         }
-        // Only the kind's own geometry counts.
         bool operator==(const Mask &other) const {
-            if (id != other.id || name != other.name || invert != other.invert || kind != other.kind ||
-                local != other.local)
-                return false;
-            if (kind == Brush)
-                return strokes == other.strokes;
-            if (kind == Luminance)
-                return low == other.low && high == other.high && lowSmoothness == other.lowSmoothness &&
-                       highSmoothness == other.highSmoothness;
-            if (kind == Color)
-                return samples == other.samples && amount == other.amount;
-            return kind == Linear ? start == other.start && end == other.end
-                                  : center == other.center && radiusX == other.radiusX && radiusY == other.radiusY &&
-                                        angle == other.angle && feather == other.feather;
+            return id == other.id && name == other.name && invert == other.invert && local == other.local &&
+                   partInvert == other.partInvert && moreParts == other.moreParts &&
+                   static_cast<const Component &>(*this) == static_cast<const Component &>(other);
         }
         bool operator!=(const Mask &other) const { return !(*this == other); }
     };

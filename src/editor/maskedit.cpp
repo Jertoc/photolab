@@ -75,7 +75,7 @@ double radiusOf(QPointF v, double half) {
 
 // The radial mask's axes in the unturned photo's pixels: its first radius along angle, the second a
 // quarter turn clockwise from it.
-QPointF axis(const Mask &mask, double half, bool second) {
+QPointF axis(const Mask::Component &mask, double half, bool second) {
     const double a = (mask.angle + (second ? 90 : 0)) * M_PI / 180;
     const double r = (second ? mask.radiusY : mask.radiusX) * half;
     return {r * std::cos(a), r * std::sin(a)};
@@ -108,6 +108,35 @@ bool withinBrushLimits(const std::vector<Mask> &masks) {
     return edits.brushWithinLimits();
 }
 
+QString modeName(Mask::Mode mode) {
+    return mode == Mask::Add ? "add" : mode == Mask::Subtract ? "subtract" : "intersect";
+}
+
+// The part of masks[index], or null when there is no such mask or part.
+Mask::Component *componentOf(std::vector<Mask> &masks, int index, int part) {
+    if (index < 0 || std::size_t(index) >= masks.size() || part < 0 || part >= masks[index].partCount())
+        return nullptr;
+    return &masks[index].component(part);
+}
+
+// A component's own settings, as masks() shows them.
+QVariantMap componentMap(const Mask::Component &component) {
+    // A color range's samples, with the sRGB color each shows as.
+    QVariantList samples;
+    for (const auto &sample : component.samples)
+        samples.append(QVariantMap{{"l", sample.l}, {"a", sample.a}, {"b", sample.b},
+                                   {"color", masks::colorOf(sample)}});
+    return {{"kind", kindName(component.kind)},
+            {"feather", component.feather},
+            {"strokes", int(component.strokes.size())},
+            {"low", component.low},
+            {"high", component.high},
+            {"lowSmoothness", component.lowSmoothness},
+            {"highSmoothness", component.highSmoothness},
+            {"amount", component.amount},
+            {"samples", samples}};
+}
+
 QVariantList pointList(const std::vector<std::optional<QPointF>> &points) {
     QVariantList list;
     for (const auto &p : points)
@@ -117,18 +146,22 @@ QVariantList pointList(const std::vector<std::optional<QPointF>> &points) {
 }
 }  // namespace
 
-int EditSession::maskGesture(int index, int field) {
-    // After the look's amount: sixteen fields a mask.
+int EditSession::maskGesture(int index, int field, int part) {
+    // After the look's amount: sixteen fields a part, the local controls the first part's.
     return Adjustments::Count + Adjustments::CurveCount +
-           Adjustments::MaxSampledColors * Adjustments::SampledColor::FieldCount + 1 + index * 16 + field;
+           Adjustments::MaxSampledColors * Adjustments::SampledColor::FieldCount + 1 +
+           (index * Mask::MaxParts + part) * 16 + field;
 }
 
-bool EditSession::changeMasks(const std::vector<Adjustments::Mask> &masks, int gesture) {
+bool EditSession::changeMasks(std::vector<Adjustments::Mask> masks, int gesture) {
     auto &photo = m_library.selectedPhoto();
     auto edits = photo.edits();
     // A newer Photo Lab's masks are kept as they are: this build can't edit them, nor add beside them.
     if (edits.hasUnknownMasks())
         return false;
+    // Whatever left a mask one part, its invert is the mask's.
+    for (auto &mask : masks)
+        mask.foldSinglePart();
     if (edits.masks == masks)
         return true;
     edits.masks = masks;
@@ -154,24 +187,17 @@ QVariantList EditSession::masks() const {
         QVariantList local;
         for (const int v : mask.local)
             local.append(v);
-        // A color mask's samples, with the sRGB color each shows as.
-        QVariantList samples;
-        for (const auto &sample : mask.samples)
-            samples.append(QVariantMap{{"l", sample.l}, {"a", sample.a}, {"b", sample.b},
-                                       {"color", masks::colorOf(sample)}});
-        list.append(QVariantMap{{"id", mask.id},
-                                {"name", mask.name},
-                                {"kind", kindName(mask.kind)},
-                                {"invert", mask.invert},
-                                {"feather", mask.feather},
-                                {"strokes", int(mask.strokes.size())},
-                                {"low", mask.low},
-                                {"high", mask.high},
-                                {"lowSmoothness", mask.lowSmoothness},
-                                {"highSmoothness", mask.highSmoothness},
-                                {"amount", mask.amount},
-                                {"samples", samples},
-                                {"local", local}});
+        QVariantList parts;
+        for (int p = 0; p < mask.partCount(); ++p) {
+            QVariantMap part = componentMap(mask.component(p));
+            part.insert("mode", modeName(mask.partMode(p)));
+            part.insert("invert", mask.partInverted(p));
+            parts.append(part);
+        }
+        // The first part's settings, as the mask's own.
+        QVariantMap map = componentMap(mask);
+        map.insert({{"id", mask.id}, {"name", mask.name}, {"invert", mask.invert}, {"parts", parts}, {"local", local}});
+        list.append(map);
     }
     return list;
 }
@@ -188,7 +214,7 @@ int EditSession::addMask(int kind) {
     if (masks.size() >= std::size_t(Adjustments::MaxMasks) || photo.edits().hasUnknownMasks())
         return -1;
     Mask mask;
-    mask.kind = Mask::Kind(kind);
+    static_cast<Mask::Component &>(mask) = newComponent(kind);
     // The next id after every numbered one, so an id is never reused while the photo holds it.
     int next = 1;
     for (const auto &other : masks)
@@ -206,30 +232,80 @@ int EditSession::addMask(int kind) {
             break;
         }
     }
-    // Placed on the photo as shown: a linear mask from near the top to the middle, a radial one in the
-    // middle, a quarter of the shown width and height across, level on screen.
-    const ShownPhoto shown(photo);
-    if (kind == Mask::Linear) {
-        const auto start = shown.unturned(0.5, 0.2), end = shown.unturned(0.5, 0.55);
-        if (start && end) {
-            mask.start = rounded(clampedFraction(shown.fraction(*start)));
-            mask.end = rounded(clampedFraction(shown.fraction(*end)));
-        }
-    } else if (kind == Mask::Radial) {
-        const auto center = shown.unturned(0.5, 0.5), across = shown.unturned(0.75, 0.5),
-                   down = shown.unturned(0.5, 0.75);
-        if (center && across && down) {
-            mask.center = rounded(clampedFraction(shown.fraction(*center)));
-            mask.radiusX = radiusOf(*across - *center, shown.halfDiagonal());
-            mask.radiusY = radiusOf(*down - *center, shown.halfDiagonal());
-            mask.angle = angleOf(*across - *center);
-        }
-    }
     if (!mask.valid())
         return -1;
     masks.push_back(mask);
     changeMasks(masks);
     return int(masks.size()) - 1;
+}
+
+Mask::Component EditSession::newComponent(int kind) const {
+    Mask::Component component;
+    component.kind = Mask::Kind(kind);
+    // Placed on the photo as shown: a linear gradient from near the top to the middle, a radial one
+    // in the middle, a quarter of the shown width and height across, level on screen.
+    const ShownPhoto shown(m_library.selectedPhoto());
+    if (kind == Mask::Linear) {
+        const auto start = shown.unturned(0.5, 0.2), end = shown.unturned(0.5, 0.55);
+        if (start && end) {
+            component.start = rounded(clampedFraction(shown.fraction(*start)));
+            component.end = rounded(clampedFraction(shown.fraction(*end)));
+        }
+    } else if (kind == Mask::Radial) {
+        const auto center = shown.unturned(0.5, 0.5), across = shown.unturned(0.75, 0.5),
+                   down = shown.unturned(0.5, 0.75);
+        if (center && across && down) {
+            component.center = rounded(clampedFraction(shown.fraction(*center)));
+            component.radiusX = radiusOf(*across - *center, shown.halfDiagonal());
+            component.radiusY = radiusOf(*down - *center, shown.halfDiagonal());
+            component.angle = angleOf(*across - *center);
+        }
+    }
+    return component;
+}
+
+int EditSession::addMaskPart(int index, int kind, int mode) {
+    if (!editable() || kind < Mask::Linear || kind > Mask::Color || mode < Mask::Add || mode > Mask::Intersect)
+        return -1;
+    auto masks = m_library.selectedPhoto().edits().masks;
+    if (index < 0 || std::size_t(index) >= masks.size() || masks[index].partCount() >= Mask::MaxParts)
+        return -1;
+    Mask::Part part;
+    part.mode = Mask::Mode(mode);
+    part.component = newComponent(kind);
+    masks[index].moreParts.push_back(part);
+    if (!masks[index].valid() || !changeMasks(masks))
+        return -1;
+    return masks[index].partCount() - 1;
+}
+
+bool EditSession::removeMaskPart(int index, int part) {
+    if (!editable())
+        return false;
+    auto masks = m_library.selectedPhoto().edits().masks;
+    // The last part stays: removing it is removing the mask.
+    if (!componentOf(masks, index, part) || masks[index].partCount() < 2)
+        return false;
+    Mask &mask = masks[index];
+    if (part == 0) {
+        // The second part becomes the first, added to nothing, so its mode is add.
+        static_cast<Mask::Component &>(mask) = mask.moreParts.front().component;
+        mask.partInvert = mask.moreParts.front().invert;
+        mask.moreParts.erase(mask.moreParts.begin());
+    } else {
+        mask.moreParts.erase(mask.moreParts.begin() + (part - 1));
+    }
+    return changeMasks(masks);
+}
+
+bool EditSession::setMaskPartInvert(int index, int part, bool invert) {
+    if (!editable())
+        return false;
+    auto masks = m_library.selectedPhoto().edits().masks;
+    if (!componentOf(masks, index, part))
+        return false;
+    (part == 0 ? masks[index].partInvert : masks[index].moreParts[std::size_t(part - 1)].invert) = invert;
+    return changeMasks(masks);
 }
 
 bool EditSession::removeMask(int index) {
@@ -283,24 +359,26 @@ bool EditSession::setMaskLocal(int index, int local, int value) {
     return changeMasks(masks, maskGesture(index, local));
 }
 
-bool EditSession::setMaskFeather(int index, int feather) {
+bool EditSession::setMaskFeather(int index, int feather, int part) {
     if (!editable() || feather < 0 || feather > Mask::MaxFeather)
         return false;
     auto masks = m_library.selectedPhoto().edits().masks;
-    if (index < 0 || std::size_t(index) >= masks.size() || masks[index].kind != Mask::Radial)
+    Mask::Component *component = componentOf(masks, index, part);
+    if (!component || component->kind != Mask::Radial)
         return false;
-    masks[index].feather = feather;
-    return changeMasks(masks, maskGesture(index, Mask::LocalCount));
+    component->feather = feather;
+    return changeMasks(masks, maskGesture(index, Mask::LocalCount, part));
 }
 
-QVariantMap EditSession::maskShape(int index) const {
+QVariantMap EditSession::maskShape(int index, int part) const {
     if (m_library.selected() < 0)
         return {};
     const auto &photo = m_library.selectedPhoto();
-    const auto &masks = photo.edits().masks;
-    if (index < 0 || std::size_t(index) >= masks.size() || photo.size.isEmpty())
+    auto masks = photo.edits().masks;
+    const Mask::Component *component = componentOf(masks, index, part);
+    if (!component || photo.size.isEmpty())
         return {};
-    const Mask &mask = masks[index];
+    const Mask::Component &mask = *component;
     const ShownPhoto shown(photo);
     const double half = shown.halfDiagonal();
     std::vector<std::optional<QPointF>> handles;
@@ -342,19 +420,19 @@ QVariantMap EditSession::maskShape(int index) const {
     return {{"handles", handleList}, {"outlines", outlines}, {"kind", kindName(mask.kind)}};
 }
 
-bool EditSession::moveMaskHandle(int index, int handle, double x, double y) {
+bool EditSession::moveMaskHandle(int index, int handle, double x, double y, int part) {
     if (!editable() || handle < 0 || handle > 2)
         return false;
     const auto &photo = m_library.selectedPhoto();
     auto masks = photo.edits().masks;
-    if (index < 0 || std::size_t(index) >= masks.size() ||
-        (masks[index].kind != Mask::Linear && masks[index].kind != Mask::Radial))
+    Mask::Component *component = componentOf(masks, index, part);
+    if (!component || (component->kind != Mask::Linear && component->kind != Mask::Radial))
         return false;
     const ShownPhoto shown(photo);
     const auto point = shown.unturned(x, y);
     if (!point)
         return false;
-    Mask &mask = masks[index];
+    Mask::Component &mask = *component;
     const QPointF at = rounded(clampedFraction(shown.fraction(*point)));
     if (mask.kind == Mask::Linear) {
         if (handle == 0) {
@@ -388,9 +466,9 @@ bool EditSession::moveMaskHandle(int index, int handle, double x, double y) {
             mask.angle = rounded(degrees);
         }
     }
-    if (!mask.valid())
+    if (!masks[index].valid())
         return false;
-    return changeMasks(masks, maskGesture(index, Mask::LocalCount + 1 + handle));
+    return changeMasks(masks, maskGesture(index, Mask::LocalCount + 1 + handle, part));
 }
 
 QImage EditSession::maskOverlay(int index) const {
@@ -410,7 +488,10 @@ QImage EditSession::maskOverlay(int index) const {
     // a brush's map is the preview's own, and a range mask weighs the photo developed without masks.
     const masks::CacheLayers caching;
     const auto &mask = edits.masks[index];
-    const QImage base = mask.kind == Mask::Luminance || mask.kind == Mask::Color ? maskBase() : QImage();
+    bool range = false;
+    for (int p = 0; p < mask.partCount(); ++p)
+        range = range || mask.component(p).kind == Mask::Luminance || mask.component(p).kind == Mask::Color;
+    const QImage base = range ? maskBase() : QImage();
     m_maskOverlay = cropPhoto(orientPhoto(masks::overlay(mask, developed.size(), base), edits), edits.crop,
                               rotatedSize(photo.size, edits.rotation));
     return m_maskOverlay;
@@ -427,41 +508,44 @@ QImage EditSession::maskBase() const {
     return developUnturnedPhoto(m_originals.developedPreview(), without);
 }
 
-bool EditSession::setMaskRange(int index, int field, int value) {
+bool EditSession::setMaskRange(int index, int field, int value, int part) {
     if (!editable() || field < 0 || field > 3)
         return false;
     auto masks = m_library.selectedPhoto().edits().masks;
-    if (index < 0 || std::size_t(index) >= masks.size() || masks[index].kind != Mask::Luminance)
+    Mask::Component *component = componentOf(masks, index, part);
+    if (!component || component->kind != Mask::Luminance)
         return false;
-    Mask &mask = masks[index];
+    Mask::Component &mask = *component;
     (field == 0 ? mask.low : field == 1 ? mask.high : field == 2 ? mask.lowSmoothness : mask.highSmoothness) = value;
     // Low above high, or a value off 0 to 100, is refused.
     if (!mask.valid())
         return false;
-    return changeMasks(masks, maskGesture(index, Mask::LocalCount + 5 + field));
+    return changeMasks(masks, maskGesture(index, Mask::LocalCount + 5 + field, part));
 }
 
-bool EditSession::setMaskAmount(int index, int amount) {
+bool EditSession::setMaskAmount(int index, int amount, int part) {
     if (!editable())
         return false;
     auto masks = m_library.selectedPhoto().edits().masks;
-    if (index < 0 || std::size_t(index) >= masks.size() || masks[index].kind != Mask::Color)
+    Mask::Component *component = componentOf(masks, index, part);
+    if (!component || component->kind != Mask::Color)
         return false;
-    masks[index].amount = amount;
-    if (!masks[index].valid())
+    component->amount = amount;
+    if (!component->valid())
         return false;
-    return changeMasks(masks, maskGesture(index, Mask::LocalCount + 5));
+    return changeMasks(masks, maskGesture(index, Mask::LocalCount + 5, part));
 }
 
-int EditSession::sampleMaskColor(int index, double x, double y, bool add) {
+int EditSession::sampleMaskColor(int index, double x, double y, bool add, int part) {
     finishAdjustment();
     if (!editable())
         return -1;
     const auto &photo = m_library.selectedPhoto();
     auto masks = photo.edits().masks;
-    if (index < 0 || std::size_t(index) >= masks.size() || masks[index].kind != Mask::Color || photo.size.isEmpty())
+    Mask::Component *component = componentOf(masks, index, part);
+    if (!component || component->kind != Mask::Color || photo.size.isEmpty())
         return -1;
-    if (add && masks[index].samples.size() >= std::size_t(Mask::MaxColorSamples))
+    if (add && component->samples.size() >= std::size_t(Mask::MaxColorSamples))
         return 1;
     const ShownPhoto shown(photo);
     const auto point = shown.unturned(x, y);
@@ -479,32 +563,35 @@ int EditSession::sampleMaskColor(int index, double x, double y, bool add) {
                                 std::clamp(hundredth(lab->a), -Mask::MaxLabChroma, Mask::MaxLabChroma),
                                 std::clamp(hundredth(lab->b), -Mask::MaxLabChroma, Mask::MaxLabChroma)};
     if (!add)
-        masks[index].samples.clear();
-    masks[index].samples.push_back(sample);
+        component->samples.clear();
+    component->samples.push_back(sample);
     if (!masks[index].valid() || !changeMasks(masks))
         return -1;
     return 0;
 }
 
-bool EditSession::removeMaskSample(int index, int sample) {
+bool EditSession::removeMaskSample(int index, int sample, int part) {
     if (!editable())
         return false;
     auto masks = m_library.selectedPhoto().edits().masks;
-    if (index < 0 || std::size_t(index) >= masks.size() || masks[index].kind != Mask::Color || sample < 0 ||
-        std::size_t(sample) >= masks[index].samples.size())
+    Mask::Component *component = componentOf(masks, index, part);
+    if (!component || component->kind != Mask::Color || sample < 0 ||
+        std::size_t(sample) >= component->samples.size())
         return false;
-    masks[index].samples.erase(masks[index].samples.begin() + sample);
+    component->samples.erase(component->samples.begin() + sample);
     return changeMasks(masks);
 }
 
-int EditSession::beginBrushStroke(int index, double x, double y, double size, int feather, int flow, bool erase) {
+int EditSession::beginBrushStroke(int index, double x, double y, double size, int feather, int flow, bool erase,
+                                  int part) {
     finishAdjustment();
     if (!editable() || !(size >= Mask::MinBrushSize && size <= Mask::MaxBrushSize) || feather < 0 ||
         feather > Mask::MaxFeather || flow < Mask::MinFlow || flow > Mask::MaxFlow)
         return -1;
     const auto &photo = m_library.selectedPhoto();
     auto masks = photo.edits().masks;
-    if (index < 0 || std::size_t(index) >= masks.size() || masks[index].kind != Mask::Brush)
+    Mask::Component *component = componentOf(masks, index, part);
+    if (!component || component->kind != Mask::Brush)
         return -1;
     const ShownPhoto shown(photo);
     const auto point = shown.unturned(x, y);
@@ -516,32 +603,35 @@ int EditSession::beginBrushStroke(int index, double x, double y, double size, in
     stroke.feather = feather;
     stroke.flow = flow;
     stroke.erase = erase;
-    masks[index].strokes.push_back(stroke);
-    // A photo's strokes hold at most Mask::MaxBrushPoints points, and only so much rendering work.
+    component->strokes.push_back(stroke);
+    // A photo's strokes, in every part of every mask, hold at most Mask::MaxBrushPoints points, and
+    // only so much rendering work.
     if (!withinBrushLimits(masks)) {
         emit statusChanged(29);
         return 1;
     }
-    if (!masks[index].valid() || !changeMasks(masks, maskGesture(index, Mask::LocalCount + 4)))
+    if (!masks[index].valid() || !changeMasks(masks, maskGesture(index, Mask::LocalCount + 4, part)))
         return -1;
     m_brushMask = index;
+    m_brushPart = part;
     return 0;
 }
 
 int EditSession::extendBrushStroke(double x, double y) {
-    const int index = m_brushMask;
-    if (index < 0 || m_activeControl != maskGesture(index, Mask::LocalCount + 4) || !editable())
+    const int index = m_brushMask, part = m_brushPart;
+    if (index < 0 || m_activeControl != maskGesture(index, Mask::LocalCount + 4, part) || !editable())
         return -1;
     const auto &photo = m_library.selectedPhoto();
     auto masks = photo.edits().masks;
-    if (std::size_t(index) >= masks.size() || masks[index].strokes.empty())
+    Mask::Component *component = componentOf(masks, index, part);
+    if (!component || component->kind != Mask::Brush || component->strokes.empty())
         return -1;
     const ShownPhoto shown(photo);
     const auto point = shown.unturned(x, y);
     // A point no point of the photo is shown at is passed over.
     if (!point)
         return 0;
-    auto &stroke = masks[index].strokes.back();
+    auto &stroke = component->strokes.back();
     const QPointF at = brushPoint(clampedFraction(shown.fraction(*point)));
     // A point a quarter of the brush's width (half its radius) from the last, at least.
     const QPointF step = shown.pixels(at) - shown.pixels(stroke.points.back());
@@ -554,7 +644,7 @@ int EditSession::extendBrushStroke(double x, double y) {
         emit statusChanged(29);
         return 1;
     }
-    if (!masks[index].valid() || !changeMasks(masks, maskGesture(index, Mask::LocalCount + 4)))
+    if (!masks[index].valid() || !changeMasks(masks, maskGesture(index, Mask::LocalCount + 4, part)))
         return -1;
     return 0;
 }

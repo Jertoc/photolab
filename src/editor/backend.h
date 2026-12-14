@@ -51,6 +51,7 @@ class Backend : public QObject {
     Q_PROPERTY(QVariantList masks READ masks NOTIFY changed)
     Q_PROPERTY(bool masksUnknown READ masksUnknown NOTIFY changed)
     Q_PROPERTY(int maxMasks READ maxMasks CONSTANT)
+    Q_PROPERTY(int maxMaskParts READ maxMaskParts CONSTANT)
     // Copy and paste settings (issue #15).
     Q_PROPERTY(bool hasCopiedSettings READ hasCopiedSettings NOTIFY changed)
     Q_PROPERTY(int pastedCount READ pastedCount NOTIFY changed)
@@ -194,6 +195,7 @@ public:
     QVariantList masks() const { return m_edit.masks(); }
     bool masksUnknown() const { return m_edit.masksUnknown(); }
     int maxMasks() const { return Adjustments::MaxMasks; }
+    int maxMaskParts() const { return Adjustments::Mask::MaxParts; }
     // The mask's overlay for the photo provider.
     QImage maskOverlay(int index) const { return m_edit.maskOverlay(index); }
     bool hasCopiedSettings() const { return m_edit.hasCopiedSettings(); }
@@ -446,21 +448,35 @@ public:
     Q_INVOKABLE bool setMaskInvert(int index, bool invert) { return m_edit.setMaskInvert(index, invert); }
     Q_INVOKABLE bool resetMask(int index) { return m_edit.resetMask(index); }
     Q_INVOKABLE bool setMaskLocal(int index, int local, int value) { return m_edit.setMaskLocal(index, local, value); }
-    Q_INVOKABLE bool setMaskFeather(int index, int feather) { return m_edit.setMaskFeather(index, feather); }
-    Q_INVOKABLE QVariantMap maskShape(int index) const { return m_edit.maskShape(index); }
-    Q_INVOKABLE bool moveMaskHandle(int index, int handle, double x, double y) {
-        return m_edit.moveMaskHandle(index, handle, x, y);
+    Q_INVOKABLE bool setMaskFeather(int index, int feather, int part = 0) {
+        return m_edit.setMaskFeather(index, feather, part);
     }
-    Q_INVOKABLE int beginBrushStroke(int index, double x, double y, double size, int feather, int flow, bool erase) {
-        return m_edit.beginBrushStroke(index, x, y, size, feather, flow, erase);
+    Q_INVOKABLE QVariantMap maskShape(int index, int part = 0) const { return m_edit.maskShape(index, part); }
+    Q_INVOKABLE bool moveMaskHandle(int index, int handle, double x, double y, int part = 0) {
+        return m_edit.moveMaskHandle(index, handle, x, y, part);
+    }
+    Q_INVOKABLE int beginBrushStroke(int index, double x, double y, double size, int feather, int flow, bool erase,
+                                     int part = 0) {
+        return m_edit.beginBrushStroke(index, x, y, size, feather, flow, erase, part);
     }
     Q_INVOKABLE int extendBrushStroke(double x, double y) { return m_edit.extendBrushStroke(x, y); }
-    Q_INVOKABLE bool setMaskRange(int index, int field, int value) { return m_edit.setMaskRange(index, field, value); }
-    Q_INVOKABLE bool setMaskAmount(int index, int amount) { return m_edit.setMaskAmount(index, amount); }
-    Q_INVOKABLE int sampleMaskColor(int index, double x, double y, bool add) {
-        return m_edit.sampleMaskColor(index, x, y, add);
+    Q_INVOKABLE bool setMaskRange(int index, int field, int value, int part = 0) {
+        return m_edit.setMaskRange(index, field, value, part);
     }
-    Q_INVOKABLE bool removeMaskSample(int index, int sample) { return m_edit.removeMaskSample(index, sample); }
+    Q_INVOKABLE bool setMaskAmount(int index, int amount, int part = 0) {
+        return m_edit.setMaskAmount(index, amount, part);
+    }
+    Q_INVOKABLE int sampleMaskColor(int index, double x, double y, bool add, int part = 0) {
+        return m_edit.sampleMaskColor(index, x, y, add, part);
+    }
+    Q_INVOKABLE bool removeMaskSample(int index, int sample, int part = 0) {
+        return m_edit.removeMaskSample(index, sample, part);
+    }
+    Q_INVOKABLE int addMaskPart(int index, int kind, int mode) { return m_edit.addMaskPart(index, kind, mode); }
+    Q_INVOKABLE bool removeMaskPart(int index, int part) { return m_edit.removeMaskPart(index, part); }
+    Q_INVOKABLE bool setMaskPartInvert(int index, int part, bool invert) {
+        return m_edit.setMaskPartInvert(index, part, invert);
+    }
     Q_INVOKABLE QVariantList brushOutline(double x, double y, double size) const {
         return m_edit.brushOutline(x, y, size);
     }
