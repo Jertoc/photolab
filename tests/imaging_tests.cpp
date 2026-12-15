@@ -6279,7 +6279,7 @@ private slots:
         // (skyseg's are ImageNet's). The brightness model averages the three: on a red photo, red
         // (1 - 0) / 0.5 = 2, green (0 - 0.5) / 0.5 = -1, blue 0, so a third of 1 (85). The mean
         // not divided by the deviation gives -0.5 for green and 0.5 (128); blue's values on red, 0;
-        // red's for all, 2 + -1 + -1 = 0.
+        // red's for all, 2 + 0 + 0, two thirds (170).
         QTemporaryDir dir;
         auto model = writeTestModel(dir, "bright.onnx", onnxModel(TestModel::Brightness, 16), 16);
         model.mean = {0.0f, 0.5f, 0.0f};

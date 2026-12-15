@@ -368,15 +368,16 @@ ColumnLayout {
         Layout.topMargin: 6
         spacing: maskPanel.compact ? 2 : 4
         Label {
+            objectName: "maskHint"
             Layout.fillWidth: true
             wrapMode: Text.Wrap
             opacity: 0.8
             text: maskPanel.brushChosen ? qsTr("Paint on the photo to add to the mask, or erase to take it away. [ and ] change the size.")
                 : maskPanel.luminanceChosen ? qsTr("The mask covers the photo's tones from Low to High, fading out over each end's smoothness.")
                 : maskPanel.colorChosen ? qsTr("Click the photo to pick the color to adjust; Shift-click to add another, up to 5. Amount widens the range around them.")
-                : maskPanel.autoChosen && maskPanel.current.invert && maskPanel.current.parts.length === 1
+                : maskPanel.part !== null && maskPanel.part.kind === "subject" && maskPanel.current.invert && maskPanel.current.parts.length === 1
                   ? qsTr("The model found the subject, and this mask covers everything else. A brush added below adds to the subject, so it takes away from the background; subtract one to add to the background.")
-                : maskPanel.autoChosen ? (maskPanel.part.kind === "sky"
+                : maskPanel.autoChosen && maskPanel.part !== null ? (maskPanel.part.kind === "sky"
                                           ? qsTr("The model found this sky. To correct it, add or subtract a brush with the menus below.")
                                           : qsTr("The model found this subject. To correct it, add or subtract a brush with the menus below."))
                 : qsTr("Drag the handles on the photo to place the mask.")
