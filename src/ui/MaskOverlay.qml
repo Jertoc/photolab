@@ -3,7 +3,9 @@ import QtQuick
 // The chosen mask's outlines and handles over the photo as shown (issue #22), laid over the photo as
 // painted. The backend maps them through the photo's turns, geometry, and crop, and a dragged
 // handle back, so they stay on the part of the photo the mask was put on. Of a combined mask (slice
-// 4), the chosen part's: its handles move, strokes paint, and clicks pick colors for it.
+// 4), the chosen part's: its handles move, strokes paint, and clicks pick colors for it. The handles
+// have accessible names and take the keyboard focus by Tab; the arrow keys move the focused one by a
+// pixel as shown, ten with Shift, each press one undo step.
 Item {
     id: overlay
     property int maskIndex: -1
@@ -130,6 +132,40 @@ Item {
             color: index === 0 ? "white" : "transparent"
             border.color: index === 0 ? "black" : "white"
             border.width: 2
+            // Tab skips it while hidden.
+            activeFocusOnTab: true
+            Keys.onPressed: function(event) {
+                const step = event.modifiers & Qt.ShiftModifier ? 10 : 1
+                const dx = event.key === Qt.Key_Left ? -step : event.key === Qt.Key_Right ? step : 0
+                const dy = event.key === Qt.Key_Up ? -step : event.key === Qt.Key_Down ? step : 0
+                if ((!dx && !dy) || !point || overlay.width <= 0 || overlay.height <= 0)
+                    return
+                overlay.adjusting()
+                backend.moveMaskHandle(overlay.maskIndex, index, (point.x * overlay.width + dx) / overlay.width,
+                                       (point.y * overlay.height + dy) / overlay.height, overlay.maskPart)
+                backend.finishAdjustment()
+                event.accepted = true
+            }
+            Accessible.role: Accessible.Button
+            // Linear: start, end, and the middle that moves both; radial: the center and the ends of
+            // its two axes.
+            Accessible.name: overlay.shape.kind === "linear"
+                             ? [qsTr("Gradient start"), qsTr("Gradient end"), qsTr("Gradient middle")][index] ?? ""
+                             : overlay.shape.kind === "radial"
+                             ? [qsTr("Mask center"), qsTr("Mask width"), qsTr("Mask height")][index] ?? ""
+                             : ""
+            // The keyboard focus, drawn around the handle.
+            Rectangle {
+                objectName: "focusRing"
+                anchors.centerIn: parent
+                width: parent.width + 8
+                height: parent.height + 8
+                radius: width / 2
+                color: "transparent"
+                border.color: theme.accent
+                border.width: 2
+                visible: handle.activeFocus
+            }
             Rectangle {
                 anchors.centerIn: parent
                 width: parent.width + 2
