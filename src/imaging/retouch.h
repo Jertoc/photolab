@@ -3,7 +3,6 @@
 #include "adjustments.h"
 
 #include <QImage>
-#include <QTransform>
 #include <QPointF>
 #include <QRect>
 #include <QSize>
@@ -41,8 +40,8 @@
 // with a dark neutral (5% of white plus a tenth of the pixel's luminance, so a little texture stays,
 // never above the pixel's own luminance, so an already dark pupil isn't lifted),
 // whatever the eyeshine's color, with an optional catchlight: a soft highlight a fifth of the pupil
-// wide, up and to the left of its middle as the photo is shown (turned, flipped, and straightened;
-// a perspective's tilt is ignored). Feather and opacity are heal and clone's only.
+// wide, up and to the left of its middle in the photo as captured: a reflection in the photo, it turns
+// and flips with it like every other pixel. Feather and opacity are heal and clone's only.
 namespace retouch {
 
 // The spot's circle in an image of size: its center and radius in pixels (pixel centers at +0.5), the
@@ -58,14 +57,9 @@ Placement placement(const Adjustments::Spot &spot, QSize size);
 // The spot's weight at a pixel center at distance from the target's center, before its opacity.
 double weight(const Adjustments::Spot &spot, double radius, double distance);
 
-// The turn of directions from the unturned photo to the photo as shown: the quarter turns, flips,
-// and straighten (the perspective's tilt is left out; it bends a direction little at a pupil's size).
-QTransform shownTurn(const Adjustments &edits);
-// Applies spots in order to image, ARGB32 or RGBA64. Its alpha is left as it is. shown is the turn
-// of the photo as shown (shownTurn), which places pet eye's catchlight up and to the left as seen.
-void apply(QImage &image, const std::vector<Adjustments::Spot> &spots, const QTransform &shown = {});
-// The edits' spots, with the edits' turn.
-void apply(QImage &image, const Adjustments &edits);
+// Applies spots in order to image, ARGB32 or RGBA64. Its alpha is left as it is. It reads no geometry:
+// spots live in the unturned photo and turn, flip, and crop with it.
+void apply(QImage &image, const std::vector<Adjustments::Spot> &spots);
 
 // A source for a spot of radius pixels at target (pixels of image): the center, at least the spot's
 // width from target and within a few widths of it, whose ring of surroundings best matches the

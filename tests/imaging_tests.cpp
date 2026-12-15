@@ -7758,40 +7758,74 @@ private slots:
                          qPrintable(QString::number(out.pixel(x, y), 16)));
     }
 
-    void petEyeCatchlightIsUpAndLeftAsShown() {
-        // PR #218 review: the catchlight is up and to the left of the pupil as the photo shows, turned,
-        // flipped, or straightened, not as it lies unturned.
+    // The middle of the pixels within radius of center whose green is over 200: a pet eye's
+    // catchlight on a dark pupil.
+    static QPointF brightestGreen(const QImage &image, QPointF center, double radius) {
+        QPointF sum;
+        int count = 0;
+        for (int y = int(center.y() - radius); y <= int(center.y() + radius); ++y)
+            for (int x = int(center.x() - radius); x <= int(center.x() + radius); ++x)
+                if (x >= 0 && y >= 0 && x < image.width() && y < image.height() &&
+                    std::hypot(x + 0.5 - center.x(), y + 0.5 - center.y()) < radius && qGreen(image.pixel(x, y)) > 200) {
+                    sum += QPointF(x + 0.5, y + 0.5);
+                    ++count;
+                }
+        return count ? sum / count : QPointF(-1000, -1000);
+    }
+
+    void petEyeCatchlightTurnsWithThePhoto() {
+        // PR #218 re-review (coordinator's decision): the catchlight is a reflection in the photo, up
+        // and to the left of the pupil in the photo as captured; a turn or a flip takes it where it
+        // takes that place, like every other pixel. A pupil off the middle, so a wrong turn shows.
         const QSize size(400, 300);
         const double half = 0.5 * std::hypot(400.0, 300.0);
-        const QImage photo = eyeFixture(size, {200, 150}, 20, qRgb(60, 220, 120));
-        struct Turn { int rotation; bool flipH, flipV; int straighten; };
-        for (const Turn turn : {Turn{0, false, false, 0}, Turn{1, false, false, 0}, Turn{2, false, false, 0},
-                                Turn{3, false, false, 0}, Turn{0, true, false, 0}, Turn{1, false, true, 0},
-                                Turn{1, true, true, 0}, Turn{0, false, false, 300}}) {
+        const QPointF pupil(160, 120);
+        const QImage photo = eyeFixture(size, pupil, 20, qRgb(60, 220, 120));
+        const QPointF unturned = pupil + QPointF(-0.35, -0.35) * 24;
+        struct Turn { int rotation; bool flipH, flipV; };
+        for (const Turn turn : {Turn{0, false, false}, Turn{1, false, false}, Turn{2, false, false},
+                                Turn{3, false, false}, Turn{0, true, false}, Turn{0, false, true},
+                                Turn{1, true, false}}) {
             Adjustments edits;
             edits.rotation = turn.rotation;
             edits.flipHorizontal = turn.flipH;
             edits.flipVertical = turn.flipV;
-            edits.straighten = turn.straighten;
-            edits.spots = {eye(Adjustments::Spot::PetEye, {0.5, 0.5}, 40 / half, 60, 50, true)};
+            edits.spots = {eye(Adjustments::Spot::PetEye, {0.4, 0.4}, 40 / half, 60, 50, true)};
             const QImage shown = developBasePhoto(photo, edits);
-            const QPointF middle(shown.width() / 2.0, shown.height() / 2.0);
-            // The brightest pixel within the pupil (24 pixels) is the catchlight.
-            QPointF lit;
-            int best = -1;
-            for (int y = int(middle.y()) - 20; y < int(middle.y()) + 20; ++y)
-                for (int x = int(middle.x()) - 20; x < int(middle.x()) + 20; ++x)
-                    if (std::hypot(x + 0.5 - middle.x(), y + 0.5 - middle.y()) < 20 && qGreen(shown.pixel(x, y)) > best) {
-                        best = qGreen(shown.pixel(x, y));
-                        lit = QPointF(x + 0.5, y + 0.5);
-                    }
-            const QPointF offset = lit - middle;
-            // 0.35 of the pupil's 24 pixels, about 8.4, both ways.
-            QVERIFY2(best > 200 && std::abs(offset.x() + 8.4) < 2.5 && std::abs(offset.y() + 8.4) < 2.5,
-                     qPrintable(QString("turn %1 flips %2 %3 straighten %4: %5 at %6,%7")
-                                    .arg(turn.rotation).arg(turn.flipH).arg(turn.flipV).arg(turn.straighten)
-                                    .arg(best).arg(offset.x()).arg(offset.y())));
+            const QTransform orient = masks::orientTransform(QSizeF(size), edits);
+            const QPointF expected = orient.map(unturned), middle = orient.map(pupil);
+            const QPointF lit = brightestGreen(shown, middle, 20);
+            QVERIFY2(std::hypot(lit.x() - expected.x(), lit.y() - expected.y()) < 1,
+                     qPrintable(QString("turn %1 flips %2 %3: at %4,%5, expected %6,%7")
+                                    .arg(turn.rotation).arg(turn.flipH).arg(turn.flipV)
+                                    .arg(lit.x()).arg(lit.y()).arg(expected.x()).arg(expected.y())));
         }
+    }
+
+    void catchlightUnderAMaskCachesRight() {
+        // PR #218 re-review: a pet eye with its catchlight under a mask, turned and flipped, develops
+        // under the mask-layer cache as it does fresh, with the catchlight in the same place.
+        const QSize size(600, 400);
+        const double half = 0.5 * std::hypot(600.0, 400.0);
+        const QImage photo = eyeFixture(size, {150, 100}, 20, qRgb(60, 220, 120));
+        Adjustments edits;
+        edits.masks = {radialMask({0.25, 0.25}, 0.2, 50)};
+        edits.spots = {eye(Adjustments::Spot::PetEye, {0.25, 0.25}, 40 / half, 60, 50, true)};
+        masks::clearCache();
+        for (const auto &[rotation, flip] : {std::pair{0, false}, std::pair{1, false}, std::pair{1, true},
+                                             std::pair{2, true}, std::pair{0, false}}) {
+            edits.rotation = rotation;
+            edits.flipHorizontal = flip;
+            QImage cached;
+            {
+                const masks::CacheLayers caching;
+                cached = developBasePhoto(photo, edits);
+            }
+            const QImage fresh = developBasePhoto(photo, edits);
+            QVERIFY2(maxDifference(cached, fresh, [](int, int) { return true; }) == 0,
+                     qPrintable(QString("turn %1 flip %2").arg(rotation).arg(flip)));
+        }
+        masks::clearCache();
     }
 
     void eyesPreviewMatchesExport() {
