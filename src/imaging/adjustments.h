@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QImage>
 #include <QPointF>
 #include <QRect>
 #include <QString>
@@ -252,7 +253,7 @@ struct Adjustments {
     // with the pixels and fits a photo of any size. See masks.h.
     // A mask's types and limits (issue #22), shared by its components and the mask.
     struct MaskBasics {
-        enum Kind { Linear, Radial, Brush, Luminance, Color };
+        enum Kind { Linear, Radial, Brush, Luminance, Color, Auto };
         // The local controls, each -100 to 100, added to the photo's own control (see masks.h).
         enum Local { LocalExposure, LocalContrast, LocalHighlights, LocalShadows, LocalTemperature, LocalTint,
                      LocalSaturation, LocalCount };
@@ -297,6 +298,43 @@ struct Adjustments {
         // Lab bounds a sample may have: sRGB's colors lie well within them.
         static constexpr double MaxLabLightness = 100;
         static constexpr double MaxLabChroma = 128;
+        // Automatic selections (issue #23): what a model found, kept as a coverage map of the
+        // lens-corrected, unturned photo (8-bit, its long edge at most MaxCoverageEdge, the photo's
+        // shape), so the mask renders, turns, and crops without the model, and the model that made it
+        // (its id and the SHA-256 of its file, 64 lowercase hex digits). Every history step and
+        // snapshot holds the maps, so a photo holds at most MaxAutoParts of them across its masks.
+        static constexpr int MaxCoverageEdge = 512;
+        static constexpr int MaxAutoParts = 4;
+        static constexpr int MaxModelId = 64;
+        static bool validSelection(const QString &select) { return select == QLatin1String("subject"); }
+        static bool validModelId(const QString &id) {
+            if (id.isEmpty() || id.size() > MaxModelId)
+                return false;
+            for (const QChar c : id)
+                if (!(c.isLetterOrNumber() && c.unicode() < 128) && c != '-' && c != '_' && c != '.')
+                    return false;
+            return true;
+        }
+        static bool validSha256(const QString &hex) {
+            if (hex.size() != 64)
+                return false;
+            for (const QChar c : hex)
+                if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')))
+                    return false;
+            return true;
+        }
+        // The size of a coverage map for a photo of size: its shape, the long edge at most
+        // MaxCoverageEdge and never more than the photo's, each side at least 1.
+        static QSize coverageSize(QSize photo) {
+            if (photo.isEmpty())
+                return {};
+            const int edge = std::max(photo.width(), photo.height());
+            if (edge <= MaxCoverageEdge)
+                return photo;
+            const double scale = double(MaxCoverageEdge) / edge;
+            return {std::max(1, int(std::lround(photo.width() * scale))),
+                    std::max(1, int(std::lround(photo.height() * scale)))};
+        }
         struct LabColor {
             double l = 50, a = 0, b = 0;
             bool valid() const {
@@ -374,6 +412,12 @@ struct Adjustments {
         // Color: the sampled colors (none selects nothing), and how far around them it reaches.
         std::vector<LabColor> samples;
         int amount = 50;
+        // Auto: what was selected ("subject"), the map, Format_Grayscale8 with 255 full weight, and
+        // the model's id and file hash.
+        QString select = QStringLiteral("subject");
+        QImage coverage;
+        QString model;
+        QString modelSha256;
         int brushPoints() const {
             int count = 0;
             for (const auto &stroke : strokes)
@@ -405,6 +449,10 @@ struct Adjustments {
                     return false;
                 return std::all_of(samples.begin(), samples.end(), [](const LabColor &c) { return c.valid(); });
             }
+            if (kind == Auto)
+                return validSelection(select) && validModelId(model) && validSha256(modelSha256) &&
+                       coverage.format() == QImage::Format_Grayscale8 && !coverage.isNull() &&
+                       std::max(coverage.width(), coverage.height()) <= MaxCoverageEdge;
             if (kind == Brush) {
                 for (const auto &stroke : strokes)
                     if (!stroke.valid())
@@ -427,6 +475,9 @@ struct Adjustments {
                        highSmoothness == other.highSmoothness;
             if (kind == Color)
                 return samples == other.samples && amount == other.amount;
+            if (kind == Auto)
+                return select == other.select && model == other.model && modelSha256 == other.modelSha256 &&
+                       coverage == other.coverage;
             return kind == Linear ? start == other.start && end == other.end
                                   : center == other.center && radiusX == other.radiusX && radiusY == other.radiusY &&
                                         angle == other.angle && feather == other.feather;
@@ -471,6 +522,13 @@ struct Adjustments {
                 invert = !invert;
                 partInvert = false;
             }
+        }
+        // Its parts that are automatic selections (coverage maps).
+        int autoParts() const {
+            int count = 0;
+            for (int p = 0; p < partCount(); ++p)
+                count += component(p).kind == Auto;
+            return count;
         }
         // Every part's brush points and work together.
         int brushPoints() const {
@@ -548,7 +606,15 @@ struct Adjustments {
             coverage += c;
         }
         return brushPoints() <= Mask::MaxBrushPoints && pieces <= Mask::MaxBrushPieces &&
-               coverage <= Mask::MaxBrushCoverage;
+               coverage <= Mask::MaxBrushCoverage && autoParts() <= Mask::MaxAutoParts;
+    }
+    // The coverage maps of every mask together, at most Mask::MaxAutoParts (checked with the brush's
+    // limits, as both bound what every history step stores).
+    int autoParts() const {
+        int count = 0;
+        for (const auto &mask : masks)
+            count += mask.autoParts();
+        return count;
     }
     // Masks from a newer Photo Lab (a newer version or an unknown component): the recipe's "masks"
     // value as compact JSON, kept and written back as it was, never rendered or edited; masks is

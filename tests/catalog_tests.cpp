@@ -1,4 +1,5 @@
 // Catalog loading, saving, migration, backup, restore, albums, and stacks.
+#include <QBuffer>
 #include <QColorSpace>
 #include <QDir>
 #include <QDirIterator>
@@ -1608,6 +1609,177 @@ private slots:
         QVERIFY(readCatalogRecipe(catalogRecipe(over), QSize(40, 24), reread));
         QCOMPARE(reread.masks.size(), std::size_t(1));
         QCOMPARE(reread.masks[0].id, QString("1"));
+    }
+
+    // A coverage map as the recipe stores it: base64 of a PNG of image.
+    static QString pngBase64(const QImage &image) {
+        QByteArray bytes;
+        QBuffer buffer(&bytes);
+        buffer.open(QIODevice::WriteOnly);
+        image.save(&buffer, "PNG");
+        return QString::fromLatin1(bytes.toBase64());
+    }
+
+    void storesAutoMasks() {
+        // Issue #23: a subject mask's coverage map and its model round trip through the record,
+        // history, and snapshots at mask version 1 (version 2 when combined), a later selection reads
+        // as a newer mask, and malformed ones make the record invalid.
+        QTemporaryDir dir;
+        const auto catalog = dir.filePath("catalog.sqlite3");
+        CatalogPhoto photo{"subject", dir.filePath("subject.png"), QSize(40, 24), {}, dir.path()};
+        QImage map(40, 24, QImage::Format_Grayscale8);
+        for (int y = 0; y < map.height(); ++y)
+            for (int x = 0; x < map.width(); ++x)
+                map.scanLine(y)[x] = uchar((x * 7 + y * 13) % 256);
+        const QString sha(64, 'a');
+        Adjustments::Mask subject;
+        subject.id = "1";
+        subject.name = "Subject 1";
+        subject.kind = Adjustments::Mask::Auto;
+        subject.coverage = map;
+        subject.model = "isnet-general-use";
+        subject.modelSha256 = sha;
+        subject.local[Adjustments::Mask::LocalExposure] = 30;
+        QVERIFY(subject.valid());
+        photo.edits.masks = {subject};
+        Adjustments before = photo.edits;
+        before.masks.clear();
+        photo.history = CatalogHistory{{before, photo.edits}, 1};
+        photo.snapshots = QList<CatalogSnapshot>{{"s1", "Subject", photo.edits, "2026-12-15T10:00:00Z"}};
+        QVERIFY(loadCatalog(catalog).error.isEmpty());
+        QVERIFY(saveCatalog(catalog, {photo}, "subject").isEmpty());
+        const auto masksValue = QJsonDocument::fromJson(sqlValue(catalog, "SELECT recipe FROM photos WHERE id = 'subject'")
+                                                            .toString().toUtf8())
+                                    .object().value("masks").toObject();
+        QCOMPARE(masksValue.value("version").toInt(), 1);
+        const auto component = masksValue.value("list").toArray()[0].toObject().value("component").toObject();
+        QCOMPARE(component.keys(), (QStringList{"map", "model", "modelSha256", "select", "type"}));
+        QCOMPARE(component.value("type").toString(), QString("auto"));
+        QCOMPARE(component.value("select").toString(), QString("subject"));
+        QCOMPARE(component.value("model").toString(), QString("isnet-general-use"));
+        QCOMPARE(component.value("modelSha256").toString(), sha);
+        {
+            const auto loaded = loadCatalog(catalog);
+            QVERIFY2(loaded.error.isEmpty(), qPrintable(loaded.error));
+            const auto &read = loaded.photos.value(0);
+            QVERIFY(!read.masksUnknown);
+            QVERIFY(read.edits == photo.edits);
+            QCOMPARE(read.edits.masks[0].coverage, map);
+            QCOMPARE(read.edits.masks[0].coverage.format(), QImage::Format_Grayscale8);
+            QVERIFY(read.history && read.history->steps == photo.history->steps);
+            QVERIFY(read.snapshots && read.snapshots->value(0).edits == photo.edits);
+        }
+        // The same map always writes the same recipe.
+        QCOMPARE(catalogRecipe(photo.edits), catalogRecipe(photo.edits));
+        // Corrected with a brush subtracted: version 2, read back the same.
+        Adjustments corrected = photo.edits;
+        Adjustments::Mask::Part brush;
+        brush.mode = Adjustments::Mask::Subtract;
+        brush.component.kind = Adjustments::Mask::Brush;
+        Adjustments::Mask::Stroke stroke;
+        stroke.points = {{0.2, 0.3}, {0.4, 0.3}};
+        brush.component.strokes = {stroke};
+        corrected.masks[0].moreParts = {brush};
+        Adjustments reread;
+        QVERIFY(readCatalogRecipe(catalogRecipe(corrected), QSize(40, 24), reread));
+        QVERIFY(reread.masks == corrected.masks);
+        QCOMPARE(QJsonDocument::fromJson(catalogRecipe(corrected).toUtf8()).object().value("masks").toObject()
+                     .value("version").toInt(), 2);
+
+        const auto setMasks = [&](const QString &component) {
+            return runSql(catalog, {QString(R"(UPDATE photos SET recipe = '{"rotation":0,"masks":{"version":1,"list":[)"
+                                            R"({"id":"a","name":"Subject","invert":false,"component":%1,"local":{"exposure":20}}]}}' WHERE id = 'subject')")
+                                        .arg(component)}).isEmpty();
+        };
+        // A JSON string's quotes.
+        const QString quote = QStringLiteral("\"");
+        const QString png = pngBase64(map);
+        const auto autoComponent = [&](const QString &select, const QString &model, const QString &hash,
+                                       const QString &mapValue) {
+            return QString(R"({"type":"auto","select":%1,"model":%2,"modelSha256":%3,"map":%4})")
+                .arg(select, model, hash, mapValue);
+        };
+        const QString goodSelect = R"("subject")", goodModel = R"("isnet-general-use")",
+                      goodHash = quote + sha + quote, goodMap = quote + png + quote;
+        // A map of one pixel, and one at the largest size.
+        QImage one(1, 1, QImage::Format_Grayscale8);
+        one.fill(255);
+        QImage largest(512, 300, QImage::Format_Grayscale8);
+        largest.fill(7);
+        for (const QString &mapValue : {goodMap, quote + pngBase64(one) + quote, quote + pngBase64(largest) + quote}) {
+            QVERIFY(setMasks(autoComponent(goodSelect, goodModel, goodHash, mapValue)));
+            const auto loaded = loadCatalog(catalog);
+            QVERIFY2(loaded.error.isEmpty() && !loaded.photos.value(0).masksUnknown, qPrintable(mapValue.left(40)));
+        }
+        // A later Photo Lab's selection: kept as a newer mask, not an invalid record.
+        QVERIFY(setMasks(autoComponent(R"("sky")", goodModel, goodHash, goodMap)));
+        {
+            const auto loaded = loadCatalog(catalog);
+            QVERIFY2(loaded.error.isEmpty(), qPrintable(loaded.error));
+            QVERIFY(loaded.photos.value(0).masksUnknown && loaded.photos.value(0).edits.masks.empty());
+        }
+        QImage rgb(4, 4, QImage::Format_RGB32);
+        rgb.fill(Qt::white);
+        QImage wide(513, 4, QImage::Format_Grayscale8);
+        wide.fill(0);
+        QImage tall(4, 513, QImage::Format_Grayscale8);
+        tall.fill(0);
+        QImage sixteen = map.convertToFormat(QImage::Format_Grayscale16);
+        QByteArray jpeg;
+        {
+            QBuffer buffer(&jpeg);
+            buffer.open(QIODevice::WriteOnly);
+            map.save(&buffer, "JPEG");
+        }
+        const QStringList malformed{
+            // A field missing or extra, or not a string.
+            QString(R"({"type":"auto","select":"subject","model":"m","modelSha256":%1})").arg(goodHash),
+            autoComponent(goodSelect, goodModel, goodHash, goodMap).replace("}", R"(,"x":1})"),
+            autoComponent("1", goodModel, goodHash, goodMap), autoComponent(goodSelect, "1", goodHash, goodMap),
+            autoComponent(goodSelect, goodModel, "1", goodMap), autoComponent(goodSelect, goodModel, goodHash, "1"),
+            // A model id with other characters, empty, or too long; a hash too short, uppercase, or not hex.
+            autoComponent(goodSelect, R"("isnet general")", goodHash, goodMap),
+            autoComponent(goodSelect, R"("")", goodHash, goodMap),
+            autoComponent(goodSelect, quote + QString(65, 'm') + quote, goodHash, goodMap),
+            autoComponent(goodSelect, goodModel, quote + QString(63, 'a') + quote, goodMap),
+            autoComponent(goodSelect, goodModel, quote + QString(64, 'A') + quote, goodMap),
+            autoComponent(goodSelect, goodModel, quote + QString(64, 'g') + quote, goodMap),
+            // The map: not base64, not canonical, not a PNG, a PNG cut short, color, 16-bit, too wide or tall.
+            autoComponent(goodSelect, goodModel, goodHash, R"("not base64!")"),
+            autoComponent(goodSelect, goodModel, goodHash, quote + png + "\\n\""),
+            autoComponent(goodSelect, goodModel, goodHash, quote + QString::fromLatin1(jpeg.toBase64()) + quote),
+            autoComponent(goodSelect, goodModel, goodHash,
+                          quote + QString::fromLatin1(QByteArray::fromBase64(png.toLatin1()).left(60).toBase64()) + quote),
+            autoComponent(goodSelect, goodModel, goodHash, quote + pngBase64(rgb) + quote),
+            autoComponent(goodSelect, goodModel, goodHash, quote + pngBase64(sixteen) + quote),
+            autoComponent(goodSelect, goodModel, goodHash, quote + pngBase64(wide) + quote),
+            autoComponent(goodSelect, goodModel, goodHash, quote + pngBase64(tall) + quote),
+            autoComponent(goodSelect, goodModel, goodHash, R"("")")};
+        for (const QString &bad : malformed) {
+            QVERIFY(setMasks(bad));
+            QVERIFY2(loadCatalog(catalog).error == QString("The catalog contains an invalid photo record."),
+                     qPrintable(bad.left(200)));
+        }
+        // At most four maps a photo: the writer keeps the first four masks, and the reader refuses five.
+        Adjustments five;
+        for (int i = 0; i < 5; ++i) {
+            auto mask = subject;
+            mask.id = QString::number(i + 1);
+            five.masks.push_back(mask);
+        }
+        QVERIFY(!five.brushWithinLimits());
+        QVERIFY(readCatalogRecipe(catalogRecipe(five), QSize(40, 24), reread));
+        QCOMPARE(reread.masks.size(), std::size_t(4));
+        QJsonObject recipe = QJsonDocument::fromJson(catalogRecipe(reread).toUtf8()).object();
+        auto masksObject = recipe.value("masks").toObject();
+        auto list = masksObject.value("list").toArray();
+        auto extra = list[0].toObject();
+        extra.insert("id", "5");
+        list.append(extra);
+        masksObject.insert("list", list);
+        recipe.insert("masks", masksObject);
+        QVERIFY(!readCatalogRecipe(QString::fromUtf8(QJsonDocument(recipe).toJson(QJsonDocument::Compact)),
+                                   QSize(40, 24), reread));
     }
 
     // One mask of each kind (slice 4's version 1 golden and its version 2 parts).

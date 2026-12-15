@@ -1,5 +1,6 @@
 #pragma once
 
+#include "automasks.h"
 #include "batchexport.h"
 #include "cameraprofiles.h"
 #include "looks.h"
@@ -52,6 +53,13 @@ class Backend : public QObject {
     Q_PROPERTY(bool masksUnknown READ masksUnknown NOTIFY changed)
     Q_PROPERTY(int maxMasks READ maxMasks CONSTANT)
     Q_PROPERTY(int maxMaskParts READ maxMaskParts CONSTANT)
+    // Automatic selections (issue #23): see AutoMasks.
+    Q_PROPERTY(bool subjectModelReady READ subjectModelReady NOTIFY autoMasksChanged)
+    Q_PROPERTY(QString subjectModelName READ subjectModelName CONSTANT)
+    Q_PROPERTY(QString subjectModelLicense READ subjectModelLicense CONSTANT)
+    Q_PROPERTY(bool subjectModelChecking READ subjectModelChecking NOTIFY autoMasksChanged)
+    Q_PROPERTY(bool selectingSubject READ selectingSubject NOTIFY autoMasksChanged)
+    Q_PROPERTY(QString autoMaskMessage READ autoMaskMessage NOTIFY autoMasksChanged)
     // Heal, clone, red eye, and pet eye spots (issue #24).
     Q_PROPERTY(QVariantList spots READ spots NOTIFY changed)
     Q_PROPERTY(bool retouchUnknown READ retouchUnknown NOTIFY changed)
@@ -539,6 +547,19 @@ public:
     // Asks the picker for a look to add; addLookFrom adds it to the store and, when the photo it was
     // added for is still open, chooses it.
     Q_INVOKABLE void addLook();
+    // Automatic selections: picks the subject model's file (checked, then kept), and finds the subject
+    // as a new mask (index -1) or a part of mask index added, subtracted, or intersected (mode 0 to 2).
+    Q_INVOKABLE void chooseSubjectModel();
+    Q_INVOKABLE void chooseSubjectModelFrom(const QUrl &url);
+    Q_INVOKABLE bool selectSubject(int index = -1, int mode = 0) { return m_autoMasks.selectSubject(index, mode); }
+    Q_INVOKABLE void cancelSubject() { m_autoMasks.cancel(); }
+    bool subjectModelReady() const { return m_autoMasks.modelReady(); }
+    QString subjectModelName() const { return m_autoMasks.modelName(); }
+    QString subjectModelLicense() const { return m_autoMasks.modelLicense(); }
+    bool subjectModelChecking() const { return m_autoMasks.checking(); }
+    bool selectingSubject() const { return m_autoMasks.running(); }
+    QString autoMaskMessage() const { return m_autoMasks.message(); }
+    AutoMasks &autoMasks() { return m_autoMasks; }
     Q_INVOKABLE void addLookFrom(const QUrl &url);
     // Take the profile or look with id out of its store (issue #144, slice 5c), after the panel has
     // asked: photos with it then show it missing, and develop without it, until the same file is
@@ -722,6 +743,9 @@ signals:
     void sidecarWritingChanged();
     void batchExportChanged();
     void batchExportFinished(int written, int skipped, int failed, bool cancelled);
+    void autoMasksChanged();
+    // A selection ended: the mask it made or changed, or -1 with why.
+    void subjectSelected(int mask, const QString &message);
 
 private:
     static EditSession::Geometry geometryOf(const QVariantMap &geometry);
@@ -789,6 +813,7 @@ private:
     mutable std::optional<lensprofile::Match> m_lensMatch;
     // Exports several photos into a folder; the photos and choices wait in m_batch* for the folder.
     BatchExport m_batchExport;
+    AutoMasks m_autoMasks;
     QList<int> m_batchRows;
     QString m_batchFormat = QStringLiteral("jpg");
     BatchQueueModel *m_batchQueue = nullptr;

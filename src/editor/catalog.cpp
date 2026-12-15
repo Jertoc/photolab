@@ -8,7 +8,10 @@
 
 #include <QDir>
 #include <QFile>
+#include <QBuffer>
 #include <QFileInfo>
+#include <QImageReader>
+#include <QImageWriter>
 #include <QDate>
 #include <QHash>
 #include <QJsonArray>
@@ -196,6 +199,10 @@ void dropUndersizedStacks(QList<CatalogAlbum> &albums, const QList<CatalogPhoto>
 // "local" holds the local controls that aren't 0, by the photo's control keys. A new field or
 // control needs a new version.
 //
+// Automatic selections (issue #23, still version 1, unknown to older builds as the brush was):
+// {"type": "auto", "select": "subject", "model": "<id>", "modelSha256": "<64 hex digits>", "map":
+// "<base64 of an 8-bit grayscale PNG>"}, the map at most Mask::MaxCoverageEdge a side.
+//
 // Version 2 (slice 4, maintainer decision): each mask has "parts", 1 to 8 of {"mode": "add" |
 // "subtract" | "intersect", "invert", "component"}, the first's mode "add", in place of "component".
 // It is written only when some mask of the photo has more than one part or an inverted part; every
@@ -289,7 +296,47 @@ bool decodePoints(const QJsonValue &value, int most, std::vector<QPointF> &point
     return at == bytes.size();
 }
 
+// A coverage map as stored: an 8-bit grayscale PNG, in base64. Empty if it can't be written.
+QString encodeCoverage(const QImage &map) {
+    QByteArray bytes;
+    QBuffer buffer(&bytes);
+    buffer.open(QIODevice::WriteOnly);
+    QImageWriter writer(&buffer, "png");
+    // Fixed, so the same map always writes the same recipe.
+    writer.setCompression(9);
+    if (map.format() != QImage::Format_Grayscale8 || !writer.write(map))
+        return {};
+    return QString::fromLatin1(bytes.toBase64());
+}
+
+// Strict: canonical base64 of a PNG, its size read before its pixels and at most
+// Mask::MaxCoverageEdge a side, and 8-bit grayscale.
+bool decodeCoverage(const QJsonValue &value, QImage &map) {
+    // The largest map's pixels, uncompressed, with room for PNG's framing, in base64.
+    constexpr qsizetype most = qsizetype(Adjustments::Mask::MaxCoverageEdge) * Adjustments::Mask::MaxCoverageEdge * 2;
+    if (!value.isString() || value.toString().size() > most)
+        return false;
+    const QByteArray text = value.toString().toLatin1();
+    const auto decoded = QByteArray::fromBase64Encoding(text, QByteArray::AbortOnBase64DecodingErrors);
+    if (!decoded || decoded.decoded.toBase64() != text || !decoded.decoded.startsWith("\x89PNG\r\n\x1a\n"))
+        return false;
+    QBuffer buffer;
+    buffer.setData(decoded.decoded);
+    buffer.open(QIODevice::ReadOnly);
+    QImageReader reader(&buffer, "png");
+    reader.setAutoTransform(false);
+    const QSize size = reader.size();
+    if (size.isEmpty() || std::max(size.width(), size.height()) > Adjustments::Mask::MaxCoverageEdge ||
+        reader.imageFormat() != QImage::Format_Grayscale8)
+        return false;
+    map = reader.read();
+    return !map.isNull() && map.size() == size && map.format() == QImage::Format_Grayscale8;
+}
+
 QJsonObject componentValue(const Adjustments::MaskComponent &mask) {
+    if (mask.kind == Adjustments::Mask::Auto)
+        return {{"type", "auto"}, {"select", mask.select}, {"model", mask.model},
+                {"modelSha256", mask.modelSha256}, {"map", encodeCoverage(mask.coverage)}};
     if (mask.kind == Adjustments::Mask::Linear)
         return {{"type", "linear"}, {"start", pointValue(mask.start)}, {"end", pointValue(mask.end)}};
     if (mask.kind == Adjustments::Mask::Luminance)
@@ -428,6 +475,19 @@ MasksRead readComponent(const QJsonValue &value, Adjustments::MaskComponent &mas
                 return MasksRead::Invalid;
             mask.strokes.push_back(std::move(read));
         }
+    } else if (type.toString() == "auto") {
+        mask.kind = Adjustments::Mask::Auto;
+        const auto select = parts.value("select"), model = parts.value("model"),
+                   modelSha256 = parts.value("modelSha256");
+        if (parts.size() != 5 || !select.isString() || !model.isString() || !modelSha256.isString() ||
+            !decodeCoverage(parts.value("map"), mask.coverage))
+            return MasksRead::Invalid;
+        // A later Photo Lab's selection (sky, people, ...) is a newer mask, kept as it is.
+        if (!Adjustments::Mask::validSelection(select.toString()))
+            return MasksRead::Unknown;
+        mask.select = select.toString();
+        mask.model = model.toString();
+        mask.modelSha256 = modelSha256.toString();
     } else if (type.toString() == "luminance") {
         mask.kind = Adjustments::Mask::Luminance;
         const auto low = parts.value("low"), high = parts.value("high"), lowSmoothness = parts.value("lowSmoothness"),

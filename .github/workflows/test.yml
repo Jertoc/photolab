@@ -21,7 +21,7 @@ jobs:
         run: |
           pacman -Syu --noconfirm --needed \
             git base-devel cmake pkgconf dbus python jq \
-            qt6-base qt6-declarative qt6-svg qt6-imageformats libtiff libraw libavif libjxl exiv2 lensfun ttf-dejavu
+            qt6-base qt6-declarative qt6-svg qt6-imageformats libtiff libraw libavif libjxl exiv2 lensfun onnxruntime-cpu ttf-dejavu
 
       - uses: actions/checkout@v4
 
