@@ -56,6 +56,7 @@
 #include "imaging/pixels.h"
 #include "imaging/rawdng.h"
 #include "imaging/retouch.h"
+#include "imaging/spotview.h"
 #include "imaging/watermark.h"
 #include "platform/theme.h"
 #include "ui/photoprovider.h"
@@ -7490,6 +7491,121 @@ private slots:
         check(edits, "none again");
         QCOMPARE(masks::fullBrushPaints(), brushPaints);
         masks::clearCache();
+    }
+
+    // The view's gray over the pixels within radius of center, as the mean and the most.
+    static std::pair<double, int> spotViewAround(const QImage &view, QPointF center, double radius) {
+        double sum = 0, n = 0;
+        int most = 0;
+        for (int y = int(center.y() - radius) - 1; y <= int(center.y() + radius) + 1; ++y)
+            for (int x = int(center.x() - radius) - 1; x <= int(center.x() + radius) + 1; ++x)
+                if (x >= 0 && y >= 0 && x < view.width() && y < view.height() &&
+                    std::hypot(x + 0.5 - center.x(), y + 0.5 - center.y()) < radius) {
+                    const int gray = qRed(view.pixel(x, y));
+                    sum += gray, ++n, most = std::max(most, gray);
+                }
+        return {sum / n, most};
+    }
+
+    void spotViewShowsDust() {
+        // Visualize spots (issue #24, slice 2): mid-gray where the photo is smooth, a gradient
+        // included; a speck of dust white, on a gradient and on texture; once healed, gone.
+        const QSize size(640, 420);
+        QImage smooth(size, QImage::Format_ARGB32);
+        for (int y = 0; y < size.height(); ++y)
+            for (int x = 0; x < size.width(); ++x) {
+                const int tone = 60 + 150 * x / size.width() + 20 * y / size.height();
+                const bool dust = std::hypot(x + 0.5 - 200, y + 0.5 - 150) < 4;
+                smooth.setPixel(x, y, dust ? qRgb(tone - 50, tone - 50, tone - 50) : qRgb(tone, tone, tone));
+            }
+        const int threshold = spotview::DefaultThreshold;
+        const QImage view = spotview::visualize(smooth, threshold);
+        QCOMPARE(view.size(), size);
+        QCOMPARE(view.format(), QImage::Format_ARGB32);
+        QVERIFY(spotViewAround(view, {200, 150}, 3).second > 220);
+        // Away from the speck, every pixel is mid-gray.
+        for (int y = 0; y < size.height(); y += 7)
+            for (int x = 0; x < size.width(); x += 7)
+                if (std::hypot(x + 0.5 - 200, y + 0.5 - 150) > 30)
+                    QCOMPARE(view.pixel(x, y), qRgb(128, 128, 128));
+
+        // On texture: the grainy ramp, the speck far above the grain.
+        const QPointF center(300, 200);
+        const QImage textured = retouchFixture(QSize(600, 400), {{center, 5}});
+        const QImage clean = retouchFixture(QSize(600, 400));
+        const auto [grainMean, grainMost] = spotViewAround(spotview::visualize(clean, threshold), center, 30);
+        const auto [dustMean, dustMost] = spotViewAround(spotview::visualize(textured, threshold), center, 5);
+        const QString report = QString("grain mean %1 most %2, dust mean %3 most %4")
+                                   .arg(grainMean).arg(grainMost).arg(dustMean).arg(dustMost);
+        QVERIFY2(grainMean < 135 && dustMean > 220 && dustMost == 255, qPrintable(report));
+        // Healed, the speck is gone from the view: no brighter there than the grain is.
+        QImage healed = textured;
+        const double half = 0.5 * std::hypot(600.0, 400.0);
+        retouch::apply(healed, {spot(Adjustments::Spot::Heal, {0.5, 0.5}, {260.0 / 600, 0.5}, 9 / half, 30)});
+        const auto [healedMean, healedMost] = spotViewAround(spotview::visualize(healed, threshold), center, 12);
+        QVERIFY2(healedMean < grainMean + 6 && healedMost < 255,
+                 qPrintable(report + QString(", healed mean %1 most %2").arg(healedMean).arg(healedMost)));
+    }
+
+    void spotViewIsAPureFunctionWithAMonotoneThreshold() {
+        // The view depends only on the image and the threshold, leaves the image as it was, keeps
+        // alpha, and each pixel's gray never rises as the threshold does.
+        QImage photo = retouchFixture(QSize(400, 300), {{{100, 100}, 4}, {{300, 200}, 2}});
+        photo.setPixel(5, 5, qRgba(20, 30, 40, 0));
+        const QImage before = photo.copy();
+        const QImage a = spotview::visualize(photo, 30), b = spotview::visualize(photo, 30);
+        QCOMPARE(a, b);
+        QCOMPARE(photo, before);
+        QCOMPARE(qAlpha(a.pixel(5, 5)), 0);
+        QCOMPARE(qAlpha(a.pixel(6, 6)), 255);
+        QCOMPARE(spotview::visualize(photo.convertToFormat(QImage::Format_RGBA64), 30), a);
+        QCOMPARE(spotview::visualize(photo, -5), spotview::visualize(photo, 0));
+        QCOMPARE(spotview::visualize(photo, 500), spotview::visualize(photo, spotview::MaxThreshold));
+        QImage last;
+        qint64 previousSum = std::numeric_limits<qint64>::max();
+        for (int t = 0; t <= spotview::MaxThreshold; t += 5) {
+            const QImage view = spotview::visualize(photo, t);
+            qint64 sum = 0;
+            for (int y = 0; y < view.height(); ++y)
+                for (int x = 0; x < view.width(); ++x) {
+                    const int gray = qRed(view.pixel(x, y));
+                    QVERIFY(gray >= 128);
+                    if (!last.isNull())
+                        QVERIFY2(gray <= qRed(last.pixel(x, y)), qPrintable(QString("%1 at %2,%3").arg(t).arg(x).arg(y)));
+                    sum += gray;
+                }
+            QVERIFY(sum <= previousSum);
+            previousSum = sum;
+            last = view;
+        }
+        // At 0 the grain shows; at the most it doesn't, but the specks still do.
+        QVERIFY(spotViewAround(spotview::visualize(photo, 0), {200, 150}, 40).first > 140);
+        const QImage strict = spotview::visualize(photo, spotview::MaxThreshold);
+        QCOMPARE(spotViewAround(strict, {200, 150}, 40).second, 128);
+        QCOMPARE(spotViewAround(strict, {100, 100}, 4).second, 255);
+        // The box scales with the photo, so fit and 1:1 show the same features.
+        QCOMPARE(spotview::radius({200, 120}), 2);
+        QCOMPARE(spotview::radius({1280, 853}), 10);
+        QCOMPARE(spotview::radius({6000, 4000}), 47);
+    }
+
+    void spotViewTimes() {
+        // Performance (issue #24, slice 2): the view of a preview and of a 24 MP 1:1 photo. Reported,
+        // not judged, beyond a generous bound.
+        QStringList report;
+        for (const QSize size : {QSize(1280, 853), QSize(2560, 1707), QSize(6000, 4000)}) {
+            const QImage photo = retouchFixture(size);
+            double best = 1e9;
+            for (int i = 0; i < 3; ++i) {
+                QElapsedTimer timer;
+                timer.start();
+                spotview::visualize(photo, spotview::DefaultThreshold);
+                best = std::min(best, double(timer.nsecsElapsed()) / 1e6);
+            }
+            report << QString("spot view %1x%2: %3 ms").arg(size.width()).arg(size.height()).arg(best, 0, 'f', 1);
+            QVERIFY(best < 20000);
+        }
+        qInfo().noquote() << report.join("\n");
     }
 
     void retouchRenderTimes() {
