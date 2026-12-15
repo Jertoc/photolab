@@ -4887,6 +4887,8 @@ private slots:
         QTRY_COMPARE(backend.spots().size(), 2);
         QCOMPARE(backend.spots()[0].toMap().value("type").toString(), QString("redeye"));
         QCOMPARE(backend.spots()[1].toMap().value("type").toString(), QString("peteye"));
+        // Placed with the pupil shown, the last chosen spot's.
+        QCOMPARE(backend.spots()[1].toMap().value("pupil").toInt(), 60);
         QTRY_VERIFY(neutralAt({0.75, 0.75}));
         QVERIFY(click("spotCatchlight"));
         QTRY_VERIFY(backend.spots()[1].toMap().value("catchlight").toBool());
