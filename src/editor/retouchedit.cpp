@@ -146,10 +146,11 @@ QImage EditSession::retouchBase() const {
     return developUnturnedPhoto(m_originals.developedPreview(), without);
 }
 
-int EditSession::addSpot(double x, double y, double size, int type) {
+int EditSession::addSpot(double x, double y, double size, int type, int feather, int opacity) {
     finishAdjustment();
     if (!editable() || (type != Spot::Heal && type != Spot::Clone) || !(size >= Spot::MinSize) ||
-        !(size <= Spot::MaxSize))
+        !(size <= Spot::MaxSize) || feather < 0 || feather > Spot::MaxFeather || opacity < 0 ||
+        opacity > Spot::MaxOpacity)
         return -1;
     const auto &photo = m_library.selectedPhoto();
     if (photo.edits().hasUnknownRetouch() || photo.size.isEmpty())
@@ -167,6 +168,8 @@ int EditSession::addSpot(double x, double y, double size, int type) {
     spot.type = Spot::Type(type);
     spot.target = onPhoto(shown.fraction(*point));
     spot.size = spotSize(size);
+    spot.feather = feather;
+    spot.opacity = opacity;
     // The source: the best match nearby on the photo developed without retouching, at the preview's
     // size, so placing a spot takes the time of a preview, not an export.
     const QImage base = retouchBase();

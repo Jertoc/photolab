@@ -49,9 +49,18 @@ Rectangle {
     function resizeBrush(larger) { maskPanel.resizeBrush(larger) }
     property bool showMaskOverlay: false
     signal toggleMaskOverlay()
-    readonly property bool showingInfo: effectTabs.currentIndex === 4
+    // The Retouch tab (issue #24), after Masks: heal and clone spots, placed and dragged on the photo.
+    readonly property bool showingRetouch: effectTabs.currentIndex === 4
+    readonly property alias chosenSpot: retouchPanel.chosen
+    readonly property alias spotRadius: retouchPanel.spotRadius
+    readonly property bool retouchEditable: retouchPanel.editable
+    function chooseSpot(index) { retouchPanel.chosen = index }
+    function placeSpot(x, y) { retouchPanel.place(x, y) }
+    function resizeSpot(larger) { retouchPanel.resize(larger) }
+    function deleteSpot() { retouchPanel.deleteChosen() }
+    readonly property bool showingInfo: effectTabs.currentIndex === 5
     // The History tab: snapshots and undo history (issue #16).
-    readonly property bool showingHistory: effectTabs.currentIndex === 5
+    readonly property bool showingHistory: effectTabs.currentIndex === 6
     readonly property bool showingAdjustments: effectTabs.currentIndex < 3
     // The color mixer's tab (issue #14).
     readonly property bool showingColor: effectTabs.currentIndex === 1
@@ -159,7 +168,7 @@ Rectangle {
         Keys.onLeftPressed: effectTabs.moveTo(tabIndex - 1)
         Keys.onRightPressed: effectTabs.moveTo(tabIndex + 1)
         Accessible.role: Accessible.PageTab
-        // Two rows of three (the Masks tab made six, issue #22), each the same width.
+        // Two rows (the Retouch tab made seven, issue #24), each tab the same width.
         Layout.fillWidth: true
         Layout.preferredWidth: 1
         Layout.preferredHeight: panel.compact ? 30 : 36
@@ -168,6 +177,8 @@ Rectangle {
         contentItem: Label {
             text: tab.text
             color: tab.checked ? theme.accent : theme.foreground
+            // Four to a row in the narrow panel: every name a little smaller, so the longest fits.
+            font.pixelSize: panel.width < 260 ? 12 : tab.font.pixelSize
             horizontalAlignment: Text.AlignHCenter
             verticalAlignment: Text.AlignVCenter
         }
@@ -190,8 +201,8 @@ Rectangle {
         ColumnLayout {
             width: parent.width
             spacing: panel.compact ? 2 : 4
-            // The tabs, in two rows of three since the Masks tab (issue #22) made six, too many for one
-            // row of the panel's width.
+            // The tabs, in two rows, four and three, since the Masks (issue #22) and Retouch (issue #24)
+            // tabs made seven, too many for one row of the panel's width.
             GridLayout {
                 id: effectTabs
                 objectName: "adjustmentTabs"
@@ -207,7 +218,7 @@ Rectangle {
                 Accessible.role: Accessible.PageTabList
                 Accessible.name: qsTr("Adjustment tabs")
                 Layout.fillWidth: true
-                columns: 3
+                columns: 4
                 rowSpacing: 0
                 columnSpacing: 0
 
@@ -215,8 +226,9 @@ Rectangle {
                 AdjustmentTab { tabIndex: 1; objectName: "colorTab"; text: qsTr("Color") }
                 AdjustmentTab { tabIndex: 2; text: qsTr("Effects") }
                 AdjustmentTab { tabIndex: 3; objectName: "masksTab"; text: qsTr("Masks") }
-                AdjustmentTab { tabIndex: 4; objectName: "infoTab"; text: qsTr("Info") }
-                AdjustmentTab { tabIndex: 5; objectName: "historyTab"; text: qsTr("History") }
+                AdjustmentTab { tabIndex: 4; objectName: "retouchTab"; text: qsTr("Retouch") }
+                AdjustmentTab { tabIndex: 5; objectName: "infoTab"; text: qsTr("Info") }
+                AdjustmentTab { tabIndex: 6; objectName: "historyTab"; text: qsTr("History") }
             }
             MaskPanel {
                 id: maskPanel
@@ -228,6 +240,15 @@ Rectangle {
                 showOverlay: panel.showMaskOverlay
                 onAdjusting: panel.adjusting()
                 onToggleOverlay: panel.toggleMaskOverlay()
+            }
+            RetouchPanel {
+                id: retouchPanel
+                objectName: "retouchPanel"
+                Layout.fillWidth: true
+                visible: panel.showingRetouch
+                canEdit: panel.canEdit && !panel.cropping
+                compact: panel.compact
+                onAdjusting: panel.adjusting()
             }
             HistoryPanel {
                 id: historyPanel

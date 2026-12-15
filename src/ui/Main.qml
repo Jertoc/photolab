@@ -315,6 +315,9 @@ ApplicationWindow {
         onToggleMaskOverlay: win.showMaskOverlay = !win.showMaskOverlay
         painting: !win.showLibrary && adjustmentPanel.showingMasks && adjustmentPanel.brushChosen
         onResizeBrush: function(larger) { adjustmentPanel.resizeBrush(larger) }
+        retouching: !win.showLibrary && adjustmentPanel.showingRetouch
+        onResizeSpot: function(larger) { adjustmentPanel.resizeSpot(larger) }
+        onDeleteSpot: adjustmentPanel.deleteSpot()
         onShowHelp: help.open()
         onQuit: win.close()
     }
@@ -402,6 +405,12 @@ ApplicationWindow {
                     brushFlow: adjustmentPanel.brushFlow
                     brushErase: adjustmentPanel.brushErase
                     showMaskOverlay: win.showMaskOverlay
+                    retouching: adjustmentPanel.showingRetouch
+                    retouchEditable: adjustmentPanel.retouchEditable
+                    spotIndex: adjustmentPanel.chosenSpot
+                    spotRadius: adjustmentPanel.spotRadius
+                    onSpotChosen: function(index) { adjustmentPanel.chooseSpot(index) }
+                    onSpotPlaced: function(x, y) { adjustmentPanel.placeSpot(x, y) }
                     onAdjusting: win.original = false
                     // Qt 6.11 exposes the window ratio, including fractional Wayland scaling.
                     pixelRatio: win["devicePixelRatio"] ?? Screen.devicePixelRatio

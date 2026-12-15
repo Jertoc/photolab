@@ -32,6 +32,14 @@ Rectangle {
     property int brushFeather: 50
     property int brushFlow: 100
     property bool brushErase: false
+    // The Retouch tab shows (issue #24): the spots' circles, the chosen spot's source, and a click
+    // places a spot of spotRadius.
+    property bool retouching: false
+    property bool retouchEditable: false
+    property int spotIndex: -1
+    property real spotRadius: 0.02
+    signal spotChosen(int index)
+    signal spotPlaced(real x, real y)
     signal adjusting()
     property alias cropSelection: cropOverlay.selection
     // The crop's locked aspect, width to height after rotation; zero for a free crop (issue #17).
@@ -441,6 +449,24 @@ Rectangle {
                     brushFlow: view.brushFlow
                     brushErase: view.brushErase
                     onAdjusting: view.adjusting()
+                }
+                // Heal and clone spots (issue #24), over the edited photo as painted, as the mask's handles.
+                RetouchOverlay {
+                    id: retouchOverlay
+                    objectName: "retouchOverlay"
+                    x: preview.x + (preview.width - preview.paintedWidth) / 2
+                    y: preview.y + (preview.height - preview.paintedHeight) / 2
+                    width: preview.paintedWidth
+                    height: preview.paintedHeight
+                    z: 1
+                    visible: view.retouching && view.hasPhoto && !view.original && !view.cropping && !view.picking
+                             && preview.visible && preview.status === Image.Ready
+                    editable: view.retouchEditable
+                    chosen: view.spotIndex
+                    spotRadius: view.spotRadius
+                    onAdjusting: view.adjusting()
+                    onChoose: function(index) { view.spotChosen(index) }
+                    onPlace: function(x, y) { view.spotPlaced(x, y) }
                 }
 
                 MouseArea {
