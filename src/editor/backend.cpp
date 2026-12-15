@@ -38,7 +38,7 @@ Backend::Backend(QObject *parent, qsizetype thumbnailCacheKiB)
       m_edit(m_library, m_catalog, m_originals), m_side(m_library, m_catalog, m_originals), m_metadata(m_library, m_catalog), m_batchExport(m_library, m_catalog),
       m_autoMasks(m_edit, m_library) {
     connect(&m_autoMasks, &AutoMasks::changed, this, &Backend::autoMasksChanged);
-    connect(&m_autoMasks, &AutoMasks::finished, this, &Backend::subjectSelected);
+    connect(&m_autoMasks, &AutoMasks::finished, this, &Backend::autoMaskSelected);
     m_catalog.setAlbumsProvider([this] { return m_collections.albumList(); });
     // No restore or backup while a slider is held or a sidecar write is still to be recorded.
     m_catalog.setTransferGate([this] { return m_edit.activeControl() < 0 && !m_metadata.writing(); });
@@ -370,7 +370,7 @@ void Backend::setPicker(FilePicker *picker) {
     connect(picker, &FilePicker::editPresetSourceSelected, this, &Backend::importEditPresetFrom);
     connect(picker, &FilePicker::cameraProfileSelected, this, &Backend::addCameraProfileFrom);
     connect(picker, &FilePicker::lookSelected, this, &Backend::addLookFrom);
-    connect(picker, &FilePicker::maskModelSelected, this, &Backend::chooseSubjectModelFrom);
+    connect(picker, &FilePicker::maskModelSelected, this, &Backend::chooseAutoModelFrom);
     connect(picker, &FilePicker::failed, this, &Backend::pickerFailed);
 }
 
@@ -841,12 +841,12 @@ void Backend::addLook() {
         m_picker->openLook();
 }
 
-void Backend::chooseSubjectModel() {
+void Backend::chooseAutoModel() {
     if (m_picker && !m_autoMasks.checking())
         m_picker->openMaskModel();
 }
 
-void Backend::chooseSubjectModelFrom(const QUrl &url) {
+void Backend::chooseAutoModelFrom(const QUrl &url) {
     if (url.isLocalFile())
         m_autoMasks.chooseModel(url.toLocalFile());
 }

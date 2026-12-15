@@ -26,8 +26,22 @@ const std::vector<Model> &knownModels() {
         1024,
         QStringLiteral("input_image"),
         QStringLiteral("output_image"),
-        0.5f,
-        1.0f,
+        {0.5f, 0.5f, 0.5f},
+        {1.0f, 1.0f, 1.0f},
+    }, {
+        QStringLiteral("skyseg"),
+        QStringLiteral("skyseg (U²-Net sky segmentation)"),
+        QStringLiteral("MIT"),
+        QStringLiteral("https://huggingface.co/JianyuanWang/skyseg/resolve/main/skyseg.onnx"),
+        QStringLiteral("ab9c34c64c3d821220a2886a4a06da4642ffa14d5b30e8d5339056a089aa1d39"),
+        175997079,
+        QStringLiteral("sky"),
+        320,
+        QStringLiteral("input.1"),
+        QStringLiteral("1959"),
+        // ImageNet's, as it was trained.
+        {0.485f, 0.456f, 0.406f},
+        {0.229f, 0.224f, 0.225f},
     }};
     return models;
 }
@@ -157,12 +171,16 @@ Result select(const QString &path, const std::vector<Model> &models, const QImag
         const QImage input = photo.convertToFormat(QImage::Format_RGB888)
                                  .scaled(side, side, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
         std::vector<float> tensor(std::size_t(3) * side * side);
-        const float scale = 1.0f / (255.0f * model->deviation), offset = model->mean / model->deviation;
+        std::array<float, 3> scale, offset;
+        for (int c = 0; c < 3; ++c) {
+            scale[c] = 1.0f / (255.0f * model->deviation[c]);
+            offset[c] = model->mean[c] / model->deviation[c];
+        }
         for (int y = 0; y < side; ++y) {
             const uchar *line = input.constScanLine(y);
             for (int x = 0; x < side; ++x)
                 for (int c = 0; c < 3; ++c)
-                    tensor[(std::size_t(c) * side + y) * side + x] = line[x * 3 + c] * scale - offset;
+                    tensor[(std::size_t(c) * side + y) * side + x] = line[x * 3 + c] * scale[c] - offset[c];
         }
         Ort::SessionOptions options;
         options.SetIntraOpNumThreads(std::max(1, QThread::idealThreadCount() / 2));

@@ -2,6 +2,7 @@
 #include <QScopeGuard>
 #include <QtConcurrent>
 #include <QPainter>
+#include <QPainterPath>
 #include <QElapsedTimer>
 #include <QRandomGenerator>
 #include <QColorSpace>
@@ -6126,13 +6127,16 @@ private slots:
         bad.modelSha256 = QString(64, 'G');
         QVERIFY(!bad.valid());
         bad = masked.masks[0];
-        bad.select = "sky";
+        bad.select = "people";
         QVERIFY(!bad.valid());
+        // The sky is a known selection (slice 2).
+        bad.select = "sky";
+        QVERIFY(bad.valid());
     }
 
     // A test model written to dir, as automask::Model with its file's hash.
     static automask::Model writeTestModel(const QTemporaryDir &dir, const QString &name, const QByteArray &bytes,
-                                          int side, float mean = 0) {
+                                          int side, float mean = 0, const QString &select = "subject") {
         write(dir.filePath(name), bytes);
         automask::Model model;
         model.id = name;
@@ -6140,12 +6144,11 @@ private slots:
         model.license = "test";
         model.sha256 = QString::fromLatin1(QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex());
         model.bytes = bytes.size();
-        model.select = "subject";
+        model.select = select;
         model.inputSize = side;
         model.input = "input_image";
         model.output = "output_image";
-        model.mean = mean;
-        model.deviation = 1;
+        model.mean = {mean, mean, mean};
         return model;
     }
 
@@ -6269,6 +6272,95 @@ private slots:
             QVERIFY2(timer.elapsed() < whole / 2, qPrintable(QString("stopped after %1 ms of a %2 ms run")
                                                                  .arg(timer.elapsed()).arg(whole)));
         }
+    }
+
+    void autoMaskNormalizesEachChannel() {
+        // Issue #23 slice 2: each channel takes its own mean and deviation, in red, green, blue order
+        // (skyseg's are ImageNet's). The brightness model averages the three: on a red photo, red
+        // (1 - 0) / 0.5 = 2, green (0 - 0.5) / 1 = -0.5, blue 0, so a third of 1.5 is 0.5. Blue's
+        // values on red would give (1 - 0) / 1 = 1 and a sixth; one mean for all, 0.
+        QTemporaryDir dir;
+        auto model = writeTestModel(dir, "bright.onnx", onnxModel(TestModel::Brightness, 16), 16);
+        model.mean = {0.0f, 0.5f, 0.0f};
+        model.deviation = {0.5f, 1.0f, 1.0f};
+        QImage photo(64, 48, QImage::Format_RGB32);
+        photo.fill(qRgb(255, 0, 0));
+        automask::Cancel cancel;
+        const auto result = automask::select(dir.filePath("bright.onnx"), {model}, photo, cancel);
+        QCOMPARE(result.status, automask::Status::Ok);
+        for (const QPoint at : {QPoint(0, 0), QPoint(32, 24), QPoint(63, 47)})
+            QVERIFY2(std::abs(result.coverage.pixelColor(at).red() - 128) <= 1,
+                     qPrintable(QString::number(result.coverage.pixelColor(at).red())));
+        // Blue photo: blue / 1 = 1, green -0.5, red (0 - 0) / 0.5 = 0: a sixth.
+        photo.fill(qRgb(0, 0, 255));
+        const auto blue = automask::select(dir.filePath("bright.onnx"), {model}, photo, cancel);
+        QCOMPARE(blue.status, automask::Status::Ok);
+        QVERIFY2(std::abs(blue.coverage.pixelColor(32, 24).red() - 43) <= 1,
+                 qPrintable(QString::number(blue.coverage.pixelColor(32, 24).red())));
+    }
+
+    void skyModelFindsASyntheticSky() {
+        // Issue #23 slice 2's real model, when its file is given in PHOTOLAB_SKY_MODEL (not part of
+        // the repository or CI): it is the pinned skyseg, and finds the sky of a synthetic landscape
+        // (a graded sky with a cloud over hills and a tree) with an IoU of at least 0.9.
+        const QString path = qEnvironmentVariable("PHOTOLAB_SKY_MODEL");
+        if (path.isEmpty())
+            QSKIP("Set PHOTOLAB_SKY_MODEL to the skyseg model file to run this.");
+        automask::Model found;
+        QCOMPARE(automask::identify(path, automask::knownModels(), &found), automask::Status::Ok);
+        QCOMPARE(found.id, QString("skyseg"));
+        QCOMPARE(found.select, QString("sky"));
+        const QSize size(1200, 800);
+        QImage photo(size, QImage::Format_RGB32);
+        QRandomGenerator noise(11);
+        for (int y = 0; y < size.height(); ++y)
+            for (int x = 0; x < size.width(); ++x) {
+                const double t = double(y) / size.height();
+                const int n = int(noise.bounded(11)) - 5;
+                photo.setPixel(x, y, qRgb(int(70 + 110 * t) + n, int(130 + 80 * t) + n, int(225 - 20 * t) + n));
+            }
+        // The ground: hills from 55% to 70% down, then a tree on the left reaching into the sky.
+        QPainterPath ground;
+        ground.moveTo(0, size.height());
+        for (int x = 0; x <= size.width(); x += 10)
+            ground.lineTo(x, size.height() * (0.62 + 0.07 * std::sin(x / 140.0)));
+        ground.lineTo(size.width(), size.height());
+        ground.closeSubpath();
+        QImage truth(size, QImage::Format_Grayscale8);
+        truth.fill(255);
+        for (QImage *image : {&photo, &truth}) {
+            QPainter painter(image);
+            painter.setRenderHint(QPainter::Antialiasing);
+            painter.setPen(Qt::NoPen);
+            const bool real = image == &photo;
+            if (real) {
+                // A cloud is sky.
+                painter.setBrush(QColor(238, 240, 245));
+                painter.drawEllipse(QRectF(700, 120, 260, 90));
+                painter.drawEllipse(QRectF(780, 80, 160, 110));
+            }
+            painter.setBrush(real ? QColor(70, 105, 45) : QColor(0, 0, 0));
+            painter.drawPath(ground);
+            painter.setBrush(real ? QColor(85, 60, 40) : QColor(0, 0, 0));
+            painter.drawRect(QRectF(230, 300, 40, 260));
+            painter.setBrush(real ? QColor(40, 90, 35) : QColor(0, 0, 0));
+            painter.drawEllipse(QRectF(130, 150, 240, 220));
+        }
+        automask::Cancel cancel;
+        const auto result = automask::select(path, automask::knownModels(), photo, cancel);
+        QCOMPARE(result.status, automask::Status::Ok);
+        QCOMPARE(result.coverage.size(), QSize(512, 341));
+        const QImage scaledTruth = truth.scaled(result.coverage.size(), Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+        int both = 0, either = 0;
+        for (int y = 0; y < scaledTruth.height(); ++y)
+            for (int x = 0; x < scaledTruth.width(); ++x) {
+                const bool sky = result.coverage.constScanLine(y)[x] > 127, real = scaledTruth.constScanLine(y)[x] > 127;
+                both += sky && real;
+                either += sky || real;
+            }
+        const double iou = double(both) / either;
+        qInfo("Sky IoU %.4f", iou);
+        QVERIFY2(iou >= 0.9, qPrintable(QString::number(iou)));
     }
 
     void subjectModelFindsASyntheticSubject() {

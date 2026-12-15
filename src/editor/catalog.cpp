@@ -201,7 +201,7 @@ void dropUndersizedStacks(QList<CatalogAlbum> &albums, const QList<CatalogPhoto>
 // control needs a new version.
 //
 // Automatic selections (issue #23, still version 1, unknown to older builds as the brush was):
-// {"type": "auto", "select": "subject", "model": "<id>", "modelSha256": "<64 hex digits>", "map":
+// {"type": "auto", "select": "subject" | "sky", "model": "<id>", "modelSha256": "<64 hex digits>", "map":
 // "<base64 of an 8-bit grayscale PNG>"}, the map at most Mask::MaxCoverageEdge a side.
 //
 // Version 2 (slice 4, maintainer decision): each mask has "parts", 1 to 8 of {"mode": "add" |
@@ -536,7 +536,7 @@ MasksRead readComponent(const QJsonValue &value, Adjustments::MaskComponent &mas
                    modelSha256 = parts.value("modelSha256");
         if (!select.isString())
             return MasksRead::Invalid;
-        // A later Photo Lab's selection (sky, people, ...) is a newer mask, kept as it is, whatever
+        // A later Photo Lab's selection (people, objects, ...) is a newer mask, kept as it is, whatever
         // else it holds.
         if (!Adjustments::Mask::validSelection(select.toString()))
             return MasksRead::Unknown;

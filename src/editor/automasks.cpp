@@ -19,6 +19,12 @@ const automask::Model *modelFor(const std::vector<automask::Model> &models, cons
             return &model;
     return nullptr;
 }
+
+// The selections, in the order the Masks tab shows them.
+const QStringList &selections() {
+    static const QStringList all{QStringLiteral("subject"), QStringLiteral("sky")};
+    return all;
+}
 }  // namespace
 
 AutoMasks::AutoMasks(EditSession &edit, PhotoLibrary &library, QObject *parent)
@@ -28,17 +34,19 @@ AutoMasks::AutoMasks(EditSession &edit, PhotoLibrary &library, QObject *parent)
     connect(&m_checker, &QFutureWatcher<std::pair<automask::Status, automask::Model>>::finished, this, [this] {
         m_checking = false;
         const auto [status, model] = m_checker.result();
-        if (status == automask::Status::Ok && model.select == QLatin1String("subject")) {
-            m_message = save(m_checkedPath)
+        if (status == automask::Status::Ok && selections().contains(model.select)) {
+            m_message = save(model.select, m_checkedPath)
                             ? tr("%1 is ready. It runs on this computer only.").arg(model.name)
                             : tr("The model is fine, but Photo Lab couldn't save the setting.");
+        } else if (status == automask::Status::NoModel) {
+            m_message = tr("That file can't be read.");
         } else {
-            const automask::Model *wanted = modelFor(m_models, QStringLiteral("subject"));
-            m_message = status == automask::Status::NoModel
-                            ? tr("That file can't be read.")
-                            : tr("That file isn't a model Photo Lab knows. Select subject needs %1 (%2).")
-                                  .arg(wanted ? wanted->name : QString(),
-                                       wanted ? QFileInfo(wanted->source).fileName() : QString());
+            // Each selection's model, by name and file.
+            QStringList wanted;
+            for (const QString &select : selections())
+                if (const automask::Model *model = modelFor(m_models, select))
+                    wanted << tr("%1 (%2)").arg(model->name, QFileInfo(model->source).fileName());
+            m_message = tr("That file isn't a model Photo Lab knows. It knows %1.").arg(wanted.join(tr(" and ")));
         }
         emit changed();
     });
@@ -59,33 +67,39 @@ void AutoMasks::load() {
     QFile file(settingsPath());
     if (!file.open(QIODevice::ReadOnly))
         return;
-    const auto subject = QJsonDocument::fromJson(file.read(64 * 1024)).object().value("subject");
-    if (subject.isString())
-        m_path = subject.toString();
+    const QJsonObject paths = QJsonDocument::fromJson(file.read(64 * 1024)).object();
+    for (const QString &select : selections())
+        if (const auto path = paths.value(select); path.isString())
+            m_paths.insert(select, path.toString());
 }
 
-bool AutoMasks::save(const QString &path) {
+bool AutoMasks::save(const QString &select, const QString &path) {
+    auto paths = m_paths;
+    paths.insert(select, path);
+    QJsonObject object;
+    for (auto it = paths.cbegin(); it != paths.cend(); ++it)
+        object.insert(it.key(), it.value());
     QDir().mkpath(QFileInfo(settingsPath()).absolutePath());
     QSaveFile file(settingsPath());
-    if (!file.open(QIODevice::WriteOnly) ||
-        file.write(QJsonDocument(QJsonObject{{"subject", path}}).toJson()) < 0 || !file.commit())
+    if (!file.open(QIODevice::WriteOnly) || file.write(QJsonDocument(object).toJson()) < 0 || !file.commit())
         return false;
-    m_path = path;
+    m_paths = paths;
     return true;
 }
 
-QString AutoMasks::modelName() const {
-    const automask::Model *model = modelFor(m_models, QStringLiteral("subject"));
+QString AutoMasks::modelName(const QString &select) const {
+    const automask::Model *model = modelFor(m_models, select);
     return model ? model->name : QString();
 }
 
-QString AutoMasks::modelLicense() const {
-    const automask::Model *model = modelFor(m_models, QStringLiteral("subject"));
+QString AutoMasks::modelLicense(const QString &select) const {
+    const automask::Model *model = modelFor(m_models, select);
     return model ? model->license : QString();
 }
 
-bool AutoMasks::modelReady() const {
-    return !m_path.isEmpty() && QFileInfo(m_path).isFile();
+bool AutoMasks::modelReady(const QString &select) const {
+    const QString path = m_paths.value(select);
+    return !path.isEmpty() && QFileInfo(path).isFile();
 }
 
 void AutoMasks::chooseModel(const QString &path) {
@@ -103,10 +117,10 @@ void AutoMasks::chooseModel(const QString &path) {
     }));
 }
 
-bool AutoMasks::selectSubject(int index, int mode) {
-    if (m_running || m_checking || m_library.selected() < 0)
+bool AutoMasks::select(const QString &select, int index, int mode, bool invert) {
+    if (m_running || m_checking || m_library.selected() < 0 || !modelFor(m_models, select))
         return false;
-    if (!modelReady()) {
+    if (!modelReady(select)) {
         m_message = tr("Choose the model file first.");
         emit changed();
         return false;
@@ -124,16 +138,22 @@ bool AutoMasks::selectSubject(int index, int mode) {
     const QImage input = m_edit.autoMaskInput();
     if (input.isNull())
         return false;
+    m_select = select;
     m_photo = photo.key();
     m_mask = index < 0 ? QString() : masks[std::size_t(index)].id;
     m_mode = index < 0 ? 0 : mode;
+    m_invert = invert;
     m_cancel = std::make_shared<automask::Cancel>();
     m_running = true;
-    m_message = tr("Finding the subject…");
+    m_message = select == QLatin1String("sky") ? tr("Finding the sky…") : tr("Finding the subject…");
     emit changed();
     const auto cancel = m_cancel;
-    const auto models = m_models;
-    const QString path = m_path;
+    // Only this selection's models: a file that became the other's model is no longer this one.
+    std::vector<automask::Model> models;
+    for (const auto &model : m_models)
+        if (model.select == select)
+            models.push_back(model);
+    const QString path = m_paths.value(select);
     m_watcher.setFuture(QtConcurrent::run([path, models, input, cancel] {
         return automask::select(path, models, input, *cancel);
     }));
@@ -166,7 +186,8 @@ void AutoMasks::ran() {
     int made = -1;
     using automask::Status;
     if (canceled || result.status == Status::Canceled) {
-        m_message = tr("Select subject canceled. Nothing changed.");
+        m_message = m_select == QLatin1String("sky") ? tr("Select sky canceled. Nothing changed.")
+                                                     : tr("Select subject canceled. Nothing changed.");
     } else if (result.status == Status::NoModel) {
         m_message = tr("The model file is gone. Choose it again.");
     } else if (result.status == Status::Unrecognized) {
@@ -191,7 +212,8 @@ void AutoMasks::ran() {
             // Room taken while it ran, or the photo not editable now.
             const QString why = noRoom(index);
             made = why.isEmpty()
-                       ? m_edit.addAutoMask(index, m_mode, result.coverage, result.model.id, result.model.sha256)
+                       ? m_edit.addAutoMask(index, m_mode, result.coverage, result.model.select, m_invert,
+                                            result.model.id, result.model.sha256)
                        : -1;
             m_message = made >= 0         ? QString()
                         : !why.isEmpty() ? why
