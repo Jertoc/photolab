@@ -8,13 +8,17 @@
 
 #include <QDir>
 #include <QFile>
+#include <QBuffer>
 #include <QFileInfo>
+#include <QImageReader>
+#include <QImageWriter>
 #include <QDate>
 #include <QHash>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLockFile>
+#include <QMutex>
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QScopeGuard>
@@ -196,6 +200,10 @@ void dropUndersizedStacks(QList<CatalogAlbum> &albums, const QList<CatalogPhoto>
 // "local" holds the local controls that aren't 0, by the photo's control keys. A new field or
 // control needs a new version.
 //
+// Automatic selections (issue #23, still version 1, unknown to older builds as the brush was):
+// {"type": "auto", "select": "subject", "model": "<id>", "modelSha256": "<64 hex digits>", "map":
+// "<base64 of an 8-bit grayscale PNG>"}, the map at most Mask::MaxCoverageEdge a side.
+//
 // Version 2 (slice 4, maintainer decision): each mask has "parts", 1 to 8 of {"mode": "add" |
 // "subtract" | "intersect", "invert", "component"}, the first's mode "add", in place of "component".
 // It is written only when some mask of the photo has more than one part or an inverted part; every
@@ -289,7 +297,94 @@ bool decodePoints(const QJsonValue &value, int most, std::vector<QPointF> &point
     return at == bytes.size();
 }
 
+// Coverage maps lately written or read, by image and by stored text (review of #220): every history
+// step and snapshot holds the photo's maps, nearly always the same ones, so a save encodes each map
+// once, and a load decodes it once and the steps share that image instead of a copy each. A
+// QImage's cacheKey is never reused for other pixels.
+struct CoverageCache {
+    QMutex lock;
+    QHash<qint64, QString> encoded;
+    QHash<QString, QImage> decoded;
+    static constexpr int most = 64;
+    void remember(const QImage &map, const QString &text) {
+        if (encoded.size() >= most || decoded.size() >= most) {
+            encoded.clear();
+            decoded.clear();
+        }
+        encoded.insert(map.cacheKey(), text);
+        decoded.insert(text, map);
+    }
+};
+CoverageCache &coverageCache() {
+    static CoverageCache cache;
+    return cache;
+}
+
+// A coverage map as stored: an 8-bit grayscale PNG, in base64. Empty if it can't be written.
+QString encodeCoverage(const QImage &map) {
+    if (map.format() != QImage::Format_Grayscale8 || map.isNull())
+        return {};
+    CoverageCache &cache = coverageCache();
+    {
+        QMutexLocker locked(&cache.lock);
+        if (const auto known = cache.encoded.constFind(map.cacheKey()); known != cache.encoded.cend())
+            return *known;
+    }
+    QByteArray bytes;
+    QBuffer buffer(&bytes);
+    buffer.open(QIODevice::WriteOnly);
+    QImageWriter writer(&buffer, "png");
+    // Qt's scale for PNG is 0 to 100 (100 is zlib's level 9; 9 would be level 0, stored raw). Fixed,
+    // so the same map always writes the same recipe.
+    writer.setCompression(100);
+    if (!writer.write(map))
+        return {};
+    const QString text = QString::fromLatin1(bytes.toBase64());
+    QMutexLocker locked(&cache.lock);
+    cache.remember(map, text);
+    return text;
+}
+
+// Strict: canonical base64 of a PNG, its size read before its pixels and at most
+// Mask::MaxCoverageEdge a side, and 8-bit grayscale.
+bool decodeCoverage(const QJsonValue &value, QImage &map) {
+    // The largest map's pixels, uncompressed, with room for PNG's framing, in base64.
+    constexpr qsizetype most = qsizetype(Adjustments::Mask::MaxCoverageEdge) * Adjustments::Mask::MaxCoverageEdge * 2;
+    if (!value.isString() || value.toString().size() > most)
+        return false;
+    CoverageCache &cache = coverageCache();
+    {
+        QMutexLocker locked(&cache.lock);
+        if (const auto known = cache.decoded.constFind(value.toString()); known != cache.decoded.cend()) {
+            map = *known;
+            return true;
+        }
+    }
+    const QByteArray text = value.toString().toLatin1();
+    const auto decoded = QByteArray::fromBase64Encoding(text, QByteArray::AbortOnBase64DecodingErrors);
+    if (!decoded || decoded.decoded.toBase64() != text || !decoded.decoded.startsWith("\x89PNG\r\n\x1a\n"))
+        return false;
+    QBuffer buffer;
+    buffer.setData(decoded.decoded);
+    buffer.open(QIODevice::ReadOnly);
+    QImageReader reader(&buffer, "png");
+    reader.setAutoTransform(false);
+    const QSize size = reader.size();
+    if (size.isEmpty() || std::max(size.width(), size.height()) > Adjustments::Mask::MaxCoverageEdge ||
+        reader.imageFormat() != QImage::Format_Grayscale8)
+        return false;
+    map = reader.read();
+    if (map.isNull() || map.size() != size || map.format() != QImage::Format_Grayscale8)
+        return false;
+    QMutexLocker locked(&cache.lock);
+    cache.remember(map, value.toString());
+    return true;
+}
+
 QJsonObject componentValue(const Adjustments::MaskComponent &mask) {
+    if (mask.kind == Adjustments::Mask::Auto)
+        return {{"type", "auto"}, {"select", mask.select}, {"model", mask.model},
+                {"modelSha256", mask.modelSha256}, {"map", encodeCoverage(mask.coverage)}};
     if (mask.kind == Adjustments::Mask::Linear)
         return {{"type", "linear"}, {"start", pointValue(mask.start)}, {"end", pointValue(mask.end)}};
     if (mask.kind == Adjustments::Mask::Luminance)
@@ -330,8 +425,15 @@ QJsonObject encodeMasks(const std::vector<Adjustments::Mask> &masks) {
             for (auto &stroke : mask.component(p).strokes)
                 for (auto &point : stroke.points)
                     point = onBrushGrid(point);
-        // Only what decodeMasks accepts, so a bad mask can't make the catalog unreadable once saved.
-        if (!mask.valid() || ids.contains(mask.id) || int(written.masks.size()) >= Adjustments::MaxMasks)
+        // Only what decodeMasks accepts, so a bad mask can't make the catalog unreadable once saved: a
+        // map that can't be written (review of #220) leaves its mask out.
+        bool mapsWritten = true;
+        for (int p = 0; p < mask.partCount(); ++p)
+            if (mask.component(p).kind == Adjustments::Mask::Auto &&
+                encodeCoverage(mask.component(p).coverage).isEmpty())
+                mapsWritten = false;
+        if (!mapsWritten || !mask.valid() || ids.contains(mask.id) ||
+            int(written.masks.size()) >= Adjustments::MaxMasks)
             continue;
         written.masks.push_back(mask);
         if (!written.brushWithinLimits()) {
@@ -428,6 +530,22 @@ MasksRead readComponent(const QJsonValue &value, Adjustments::MaskComponent &mas
                 return MasksRead::Invalid;
             mask.strokes.push_back(std::move(read));
         }
+    } else if (type.toString() == "auto") {
+        mask.kind = Adjustments::Mask::Auto;
+        const auto select = parts.value("select"), model = parts.value("model"),
+                   modelSha256 = parts.value("modelSha256");
+        if (!select.isString())
+            return MasksRead::Invalid;
+        // A later Photo Lab's selection (sky, people, ...) is a newer mask, kept as it is, whatever
+        // else it holds.
+        if (!Adjustments::Mask::validSelection(select.toString()))
+            return MasksRead::Unknown;
+        if (parts.size() != 5 || !model.isString() || !modelSha256.isString() ||
+            !decodeCoverage(parts.value("map"), mask.coverage))
+            return MasksRead::Invalid;
+        mask.select = select.toString();
+        mask.model = model.toString();
+        mask.modelSha256 = modelSha256.toString();
     } else if (type.toString() == "luminance") {
         mask.kind = Adjustments::Mask::Luminance;
         const auto low = parts.value("low"), high = parts.value("high"), lowSmoothness = parts.value("lowSmoothness"),

@@ -1,5 +1,8 @@
 // Decoding, developing, effects, and writing image files.
 #include <QScopeGuard>
+#include <QtConcurrent>
+#include <QPainter>
+#include <QElapsedTimer>
 #include <QRandomGenerator>
 #include <QColorSpace>
 #include <QDir>
@@ -52,6 +55,7 @@
 #include "imaging/lens.h"
 #include "imaging/lensprofile.h"
 #include "imaging/masks.h"
+#include "imaging/automask.h"
 #include "imaging/photo_io.h"
 #include "imaging/pixels.h"
 #include "imaging/rawdng.h"
@@ -6003,6 +6007,317 @@ private slots:
                         QVERIFY(qAlpha(overlay.pixel(qBound(0, int(expected.x()), overlay.width() - 1),
                                                      qBound(0, int(expected.y()), overlay.height() - 1))) > 100);
                     }
+    }
+
+    // Automatic masks (issue #23): a subject mask over the landmark of maskFixture, as a coverage map.
+    static Adjustments::Mask subjectMask(QSize photo, QPointF center, double radius, int exposure) {
+        Adjustments::Mask mask;
+        mask.id = "1";
+        mask.name = "Subject 1";
+        mask.kind = Adjustments::Mask::Auto;
+        mask.model = "test";
+        mask.modelSha256 = QString(64, '0');
+        const QSize size = Adjustments::Mask::coverageSize(photo);
+        mask.coverage = QImage(size, QImage::Format_Grayscale8);
+        for (int y = 0; y < size.height(); ++y)
+            for (int x = 0; x < size.width(); ++x) {
+                const double dx = (x + 0.5) / size.width() - center.x(), dy = ((y + 0.5) / size.height() - center.y()) *
+                                                                              size.height() / size.width();
+                mask.coverage.scanLine(y)[x] = std::hypot(dx, dy) < radius ? 255 : 0;
+            }
+        mask.local[Adjustments::Mask::LocalExposure] = exposure;
+        return mask;
+    }
+
+    void autoMasksFollowTheirMapAndThePhoto() {
+        // Issue #23: a subject mask's map covers the unturned photo, whatever its size, so it weighs
+        // pixels as the map does, leaves the rest exactly alone, and turns, flips, and crops with the
+        // photo; a map of nothing changes nothing.
+        const QSize full(1200, 800);
+        QCOMPARE(Adjustments::Mask::coverageSize(full), QSize(512, 341));
+        QCOMPARE(Adjustments::Mask::coverageSize(QSize(300, 200)), QSize(300, 200));
+        QCOMPARE(Adjustments::Mask::coverageSize(QSize(4000, 3)), QSize(512, 1));
+        QCOMPARE(Adjustments::Mask::coverageSize(QSize(0, 3)), QSize());
+        const QImage photo = maskFixture(full);
+        const QPointF landmark(0.25, 0.25);
+        Adjustments plain;
+        Adjustments masked = plain;
+        masked.masks = {subjectMask(full, landmark, 0.1, 80)};
+        QVERIFY(masked.masks[0].valid());
+        const QImage without = developPhoto(photo, plain), with = developPhoto(photo, masked);
+        const QRect reach = masks::reach(masked.masks[0], full);
+        QVERIFY(!reach.isEmpty() && reach.width() < full.width() / 2 && reach.contains(QPoint(300, 200)));
+        QCOMPARE(maxDifference(without, with, [&](int x, int y) {
+                     return masks::weightAt(masked.masks[0], full, QPointF(x + 0.5, y + 0.5)) <= 0;
+                 }),
+                 0);
+        // Everything outside the reach weighs nothing.
+        for (int y = 0; y < full.height(); y += 7)
+            for (int x = 0; x < full.width(); x += 7)
+                if (!reach.contains(x, y))
+                    QCOMPARE(masks::weightAt(masked.masks[0], full, QPointF(x + 0.5, y + 0.5)), 0.0);
+        // Beside the white landmark, inside the disc, it brightens.
+        const QPoint inside(int(0.25 * full.width()) + 80, int(0.25 * full.height()));
+        QVERIFY(qGreen(with.pixel(inside)) > qGreen(without.pixel(inside)) + 20);
+        // A map the photo's own size weighs each pixel center by its value exactly; between centers of a
+        // smaller map, bilinear.
+        auto own = subjectMask(QSize(300, 200), landmark, 0.1, 80);
+        for (const QPoint p : {QPoint(75, 50), QPoint(10, 10), QPoint(299, 199), QPoint(100, 60)})
+            QCOMPARE(masks::weightAt(own, QSize(300, 200), QPointF(p) + QPointF(0.5, 0.5)),
+                     own.coverage.pixelColor(p).red() / 255.0);
+        QImage ramp(2, 1, QImage::Format_Grayscale8);
+        ramp.scanLine(0)[0] = 0;
+        ramp.scanLine(0)[1] = 255;
+        own.coverage = ramp;
+        QCOMPARE(masks::weightAt(own, QSize(200, 10), QPointF(50, 5)), 0.0);
+        QCOMPARE(masks::weightAt(own, QSize(200, 10), QPointF(100, 5)), 0.5);
+        QCOMPARE(masks::weightAt(own, QSize(200, 10), QPointF(150, 5)), 1.0);
+        QCOMPARE(masks::weightAt(own, QSize(200, 10), QPointF(199.5, 5)), 1.0);
+        // Turned, flipped, and cropped: the change stays on the landmark.
+        for (int rotation = 0; rotation < 4; ++rotation)
+            for (const bool flip : {false, true}) {
+                Adjustments turned;
+                turned.rotation = rotation;
+                turned.flipHorizontal = flip;
+                const QSize canvas = rotatedSize(full, rotation);
+                turned.crop = QRect(QPoint(canvas.width() / 20, canvas.height() / 20), canvas * 0.9);
+                Adjustments turnedMasked = turned;
+                turnedMasked.masks = masked.masks;
+                const QImage a = developPhoto(photo, turned), b = developPhoto(photo, turnedMasked);
+                double sx = 0, sy = 0, total = 0;
+                for (int y = 0; y < b.height(); ++y)
+                    for (int x = 0; x < b.width(); ++x) {
+                        const int change = qGreen(b.pixel(x, y)) - qGreen(a.pixel(x, y));
+                        if (change > 3) {
+                            sx += change * (x + 0.5);
+                            sy += change * (y + 0.5);
+                            total += change;
+                        }
+                    }
+                QVERIFY(total > 0);
+                const QPointF expected =
+                    masks::orientTransform(QSizeF(full), turned)
+                        .map(QPointF(landmark.x() * full.width(), landmark.y() * full.height())) -
+                    QPointF(turned.crop.topLeft());
+                QVERIFY2(std::hypot(sx / total - expected.x(), sy / total - expected.y()) < 3,
+                         qPrintable(QString("rotation %1 flip %2: %3,%4 not %5,%6").arg(rotation).arg(flip)
+                                        .arg(sx / total).arg(sy / total).arg(expected.x()).arg(expected.y())));
+            }
+        // Inverted, it reaches the whole photo; a map of nothing reaches nothing and changes nothing.
+        auto inverted = masked.masks[0];
+        inverted.invert = true;
+        QCOMPARE(masks::reach(inverted, full), QRect(QPoint(0, 0), full));
+        Adjustments empty = plain;
+        empty.masks = {subjectMask(full, {5, 5}, 0.01, 80)};
+        QVERIFY(masks::reach(empty.masks[0], full).isEmpty());
+        QCOMPARE(developPhoto(photo, empty), without);
+        // Validation: a map in another format, too large, or missing; a model or hash out of form.
+        auto bad = masked.masks[0];
+        bad.coverage = bad.coverage.convertToFormat(QImage::Format_RGB32);
+        QVERIFY(!bad.valid());
+        bad.coverage = QImage(513, 10, QImage::Format_Grayscale8);
+        QVERIFY(!bad.valid());
+        bad.coverage = QImage();
+        QVERIFY(!bad.valid());
+        bad = masked.masks[0];
+        bad.model = "";
+        QVERIFY(!bad.valid());
+        bad = masked.masks[0];
+        bad.modelSha256 = QString(64, 'G');
+        QVERIFY(!bad.valid());
+        bad = masked.masks[0];
+        bad.select = "sky";
+        QVERIFY(!bad.valid());
+    }
+
+    // A test model written to dir, as automask::Model with its file's hash.
+    static automask::Model writeTestModel(const QTemporaryDir &dir, const QString &name, const QByteArray &bytes,
+                                          int side, float mean = 0) {
+        write(dir.filePath(name), bytes);
+        automask::Model model;
+        model.id = name;
+        model.name = name;
+        model.license = "test";
+        model.sha256 = QString::fromLatin1(QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex());
+        model.bytes = bytes.size();
+        model.select = "subject";
+        model.inputSize = side;
+        model.input = "input_image";
+        model.output = "output_image";
+        model.mean = mean;
+        model.deviation = 1;
+        return model;
+    }
+
+    // A dark photo with a bright rectangle off center: the test model's subject.
+    static QImage subjectFixture(QSize size, QRect subject) {
+        QImage image(size, QImage::Format_RGB32);
+        image.fill(qRgb(20, 20, 20));
+        for (int y = subject.top(); y <= subject.bottom(); ++y)
+            for (int x = subject.left(); x <= subject.right(); ++x)
+                image.setPixel(x, y, qRgb(235, 235, 235));
+        return image;
+    }
+
+    static double coverageIoU(const QImage &coverage, QSize photo, QRect subject) {
+        int both = 0, either = 0;
+        for (int y = 0; y < coverage.height(); ++y)
+            for (int x = 0; x < coverage.width(); ++x) {
+                const QPoint at(int((x + 0.5) * photo.width() / coverage.width()),
+                                int((y + 0.5) * photo.height() / coverage.height()));
+                const bool found = coverage.constScanLine(y)[x] > 127, truth = subject.contains(at);
+                both += found && truth;
+                either += found || truth;
+            }
+        return either ? double(both) / either : 0;
+    }
+
+    void autoMaskRunsAModelOnThisComputer() {
+        // Issue #23: a model in the list runs on the photo and its map lines up with the photo;
+        // anything else (no file, a file not in the list, bad output, a broken file) is an error
+        // that makes no map, and a cancel stops it.
+        QTemporaryDir dir;
+        const auto bright = writeTestModel(dir, "bright.onnx", onnxModel(TestModel::Brightness, 64), 64);
+        const auto wrong = writeTestModel(dir, "wrong.onnx", onnxModel(TestModel::WrongShape, 64), 64);
+        const auto notANumber = writeTestModel(dir, "nan.onnx", onnxModel(TestModel::NotANumber, 64), 64, 1.0f);
+        QByteArray garbage(4096, '\0');
+        for (int i = 0; i < garbage.size(); ++i)
+            garbage[i] = char((i * 131 + 7) % 251);
+        const auto broken = writeTestModel(dir, "broken.onnx", garbage, 64);
+        const std::vector<automask::Model> models{bright, wrong, notANumber, broken};
+        const QSize size(300, 200);
+        // Off center and off the diagonal (left and low), so a flip or a transpose would show.
+        const QRect subject(30, 100, 90, 80);
+        const QImage photo = subjectFixture(size, subject);
+        automask::Model found;
+        QCOMPARE(automask::identify(dir.filePath("bright.onnx"), models, &found), automask::Status::Ok);
+        QCOMPARE(found.id, QString("bright.onnx"));
+        QCOMPARE(automask::identify(dir.filePath("bright.onnx"), {wrong}, &found), automask::Status::Unrecognized);
+        QCOMPARE(automask::identify(dir.filePath("none.onnx"), models, &found), automask::Status::NoModel);
+        {
+            automask::Cancel cancel;
+            const auto result = automask::select(dir.filePath("bright.onnx"), models, photo, cancel);
+            QCOMPARE(result.status, automask::Status::Ok);
+            QCOMPARE(result.model.id, QString("bright.onnx"));
+            QCOMPARE(result.coverage.size(), size);
+            QCOMPARE(result.coverage.format(), QImage::Format_Grayscale8);
+            QVERIFY(result.coverage.pixelColor(75, 140).red() > 200);
+            QVERIFY(result.coverage.pixelColor(250, 50).red() < 40);
+            QVERIFY(result.coverage.pixelColor(140, 50).red() < 40);
+            const double iou = coverageIoU(result.coverage, size, subject);
+            QVERIFY2(iou > 0.85, qPrintable(QString::number(iou)));
+            // As a mask, it is valid and brightens the subject only.
+            Adjustments::Mask mask;
+            mask.id = "1";
+            mask.name = "Subject 1";
+            mask.kind = Adjustments::Mask::Auto;
+            mask.coverage = result.coverage;
+            mask.model = result.model.id;
+            mask.modelSha256 = result.model.sha256;
+            QVERIFY(mask.valid());
+            // A large photo's map is held to 512 pixels, the photo's shape.
+            const auto large = automask::select(dir.filePath("bright.onnx"), models,
+                                                subjectFixture(QSize(1500, 1000), QRect(150, 500, 450, 400)), cancel);
+            QCOMPARE(large.status, automask::Status::Ok);
+            QCOMPARE(large.coverage.size(), QSize(512, 341));
+            QVERIFY(coverageIoU(large.coverage, QSize(1500, 1000), QRect(150, 500, 450, 400)) > 0.85);
+        }
+        const auto status = [&](const QString &file, const std::vector<automask::Model> &list) {
+            automask::Cancel cancel;
+            const auto result = automask::select(dir.filePath(file), list, photo, cancel);
+            if (result.status != automask::Status::Ok)
+                [&] { QVERIFY(result.coverage.isNull()); }();
+            return result.status;
+        };
+        QCOMPARE(status("none.onnx", models), automask::Status::NoModel);
+        QCOMPARE(status("bright.onnx", {wrong}), automask::Status::Unrecognized);
+        QCOMPARE(status("wrong.onnx", models), automask::Status::InvalidOutput);
+        QCOMPARE(status("nan.onnx", models), automask::Status::InvalidOutput);
+        {
+            automask::Cancel cancel;
+            const auto result = automask::select(dir.filePath("broken.onnx"), models, photo, cancel);
+            QCOMPARE(result.status, automask::Status::Failed);
+            QVERIFY(!result.detail.isEmpty());
+        }
+        // A file changed after it was chosen no longer matches.
+        QVERIFY(write(dir.filePath("bright.onnx"), onnxModel(TestModel::Brightness, 32)));
+        QCOMPARE(status("bright.onnx", models), automask::Status::Unrecognized);
+        // Canceled before it starts, or while the model runs.
+        {
+            const auto again = writeTestModel(dir, "bright.onnx", onnxModel(TestModel::Brightness, 64), 64);
+            automask::Cancel cancel;
+            cancel.cancel();
+            QCOMPARE(automask::select(dir.filePath("bright.onnx"), {again}, photo, cancel).status,
+                     automask::Status::Canceled);
+        }
+        {
+            const auto slow = writeTestModel(dir, "slow.onnx", onnxModel(TestModel::Slow, 512, 400), 512);
+            automask::Cancel cancel;
+            QElapsedTimer timer;
+            timer.start();
+            // The whole run, for how long stopping may take.
+            automask::Cancel none;
+            QCOMPARE(automask::select(dir.filePath("slow.onnx"), {slow}, photo, none).status, automask::Status::Ok);
+            const qint64 whole = timer.elapsed();
+            auto running = QtConcurrent::run([&] { return automask::select(dir.filePath("slow.onnx"), {slow}, photo, cancel); });
+            QTRY_VERIFY(cancel.modelRunning() || running.isFinished());
+            timer.restart();
+            cancel.cancel();
+            const auto result = running.result();
+            QCOMPARE(result.status, automask::Status::Canceled);
+            QVERIFY(result.coverage.isNull());
+            QVERIFY2(timer.elapsed() < whole / 2, qPrintable(QString("stopped after %1 ms of a %2 ms run")
+                                                                 .arg(timer.elapsed()).arg(whole)));
+        }
+    }
+
+    void subjectModelFindsASyntheticSubject() {
+        // Issue #23's real model, when its file is given in PHOTOLAB_SUBJECT_MODEL (it isn't part of
+        // the repository or CI): it is the pinned model, and finds a synthetic figure on a sky and
+        // grass with an IoU of at least 0.9.
+        const QString path = qEnvironmentVariable("PHOTOLAB_SUBJECT_MODEL");
+        if (path.isEmpty())
+            QSKIP("Set PHOTOLAB_SUBJECT_MODEL to the IS-Net model file to run this.");
+        automask::Model found;
+        QCOMPARE(automask::identify(path, automask::knownModels(), &found), automask::Status::Ok);
+        QCOMPARE(found.id, QString("isnet-general-use"));
+        const QSize size(1200, 800);
+        QImage photo(size, QImage::Format_RGB32);
+        QRandomGenerator noise(7);
+        for (int y = 0; y < size.height(); ++y)
+            for (int x = 0; x < size.width(); ++x) {
+                const double t = double(y) / size.height();
+                const int n = int(noise.bounded(15)) - 7;
+                photo.setPixel(x, y, y > size.height() * 0.65
+                                         ? qRgb(64 + n, 115 + n, 51 + n)
+                                         : qRgb(int(115 + 76 * t) + n, int(166 + 51 * t) + n, int(242 - 102 * t) + n));
+            }
+        QImage truth(size, QImage::Format_Grayscale8);
+        truth.fill(0);
+        for (QImage *image : {&photo, &truth}) {
+            QPainter painter(image);
+            painter.setRenderHint(QPainter::Antialiasing);
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(image == &photo ? QColor(200, 60, 40) : QColor(255, 255, 255));
+            painter.drawEllipse(QRectF(470, 150, 180, 180));
+            painter.drawRoundedRect(QRectF(420, 320, 280, 440), 40, 40);
+        }
+        automask::Cancel cancel;
+        const auto result = automask::select(path, automask::knownModels(), photo, cancel);
+        QCOMPARE(result.status, automask::Status::Ok);
+        QCOMPARE(result.coverage.size(), QSize(512, 341));
+        const QImage scaledTruth = truth.scaled(result.coverage.size(), Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+        int both = 0, either = 0;
+        for (int y = 0; y < scaledTruth.height(); ++y)
+            for (int x = 0; x < scaledTruth.width(); ++x) {
+                const bool found = result.coverage.constScanLine(y)[x] > 127,
+                           real = scaledTruth.constScanLine(y)[x] > 127;
+                both += found && real;
+                either += found || real;
+            }
+        const double iou = double(both) / either;
+        qInfo("Subject IoU %.4f", iou);
+        QVERIFY2(iou >= 0.9, qPrintable(QString::number(iou)));
     }
 
     void masksPasteAndStayOutOfPresets() {

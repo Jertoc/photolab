@@ -426,6 +426,10 @@ struct Weight {
     const QImage *base = nullptr;
     // Brush: its painted weight.
     std::shared_ptr<const BrushMap> brush;
+    // Auto (issue #23): its coverage map, and the scale from the image's pixels to the map's.
+    bool automatic = false;
+    QImage coverage;
+    double mx = 0, my = 0;
     // Linear: t = (x - sx) * dx + (y - sy) * dy, scaled so it runs from 0 at start to 1 at end.
     double sx = 0, sy = 0, dx = 0, dy = 0;
     // Radial: the center, the axes' directions over their radii, and where the fade starts.
@@ -444,6 +448,15 @@ struct Weight {
             return;
         }
         const double w = size.width(), h = size.height();
+        if (mask.kind == Adjustments::Mask::Auto) {
+            automatic = true;
+            coverage = mask.coverage;
+            if (coverage.format() != QImage::Format_Grayscale8 || coverage.isNull() || size.isEmpty())
+                coverage = QImage();
+            mx = coverage.width() / w;
+            my = coverage.height() / h;
+            return;
+        }
         if (linear) {
             sx = mask.start.x() * w;
             sy = mask.start.y() * h;
@@ -466,12 +479,29 @@ struct Weight {
         inner = 1 - mask.feather / double(Adjustments::Mask::MaxFeather);
     }
 
+    // The map's weight at a point of the image, bilinear between the map's pixel centers and held at
+    // its edges, so a map of any size covers the photo exactly; none without a map.
+    double coverageAt(double x, double y) const {
+        if (coverage.isNull())
+            return 0;
+        const int cw = coverage.width(), ch = coverage.height();
+        const double u = std::clamp(x * mx - 0.5, 0.0, cw - 1.0), v = std::clamp(y * my - 0.5, 0.0, ch - 1.0);
+        const int x0 = int(u), y0 = int(v), x1 = std::min(x0 + 1, cw - 1), y1 = std::min(y0 + 1, ch - 1);
+        const double fx = u - x0, fy = v - y0;
+        const uchar *top = coverage.constScanLine(y0), *bottom = coverage.constScanLine(y1);
+        const double upper = top[x0] + (top[x1] - top[x0]) * fx;
+        const double lower = bottom[x0] + (bottom[x1] - bottom[x0]) * fx;
+        return (upper + (lower - upper) * fy) / 255;
+    }
+
     double operator()(double x, double y) const {
         double weight;
         if (range) {
             weight = base ? range->at(*base, int(std::floor(x)), int(std::floor(y))) : 0;
         } else if (brush) {
             weight = brush->at(int(std::floor(x)), int(std::floor(y)));
+        } else if (automatic) {
+            weight = coverageAt(x, y);
         } else if (linear) {
             weight = 1 - smooth((x - sx) * dx + (y - sy) * dy);
         } else {
@@ -673,9 +703,32 @@ QRect componentReach(const Component &mask, bool invert, QSize size) {
     double left, top, right, bottom;
     if (mask.kind == Adjustments::Mask::Brush)
         return invert ? whole : brushReach(mask, size);
-    // A range mask can weigh any pixel, by its color.
+    // A range mask can weigh any pixel, by its color; an automatic one, by its map, is held to its map's
+    // pixels above 0 (with a map pixel's worth of slack for the bilinear blend), or anywhere inverted.
     if (isRange(mask))
         return whole;
+    if (mask.kind == Adjustments::Mask::Auto) {
+        const QImage &map = mask.coverage;
+        if (invert || map.isNull() || map.format() != QImage::Format_Grayscale8)
+            return invert ? whole : QRect();
+        int left = map.width(), top = map.height(), right = -1, bottom = -1;
+        for (int y = 0; y < map.height(); ++y) {
+            const uchar *line = map.constScanLine(y);
+            for (int x = 0; x < map.width(); ++x)
+                if (line[x]) {
+                    left = std::min(left, x);
+                    right = std::max(right, x);
+                    top = std::min(top, y);
+                    bottom = std::max(bottom, y);
+                }
+        }
+        if (right < 0)
+            return {};
+        const double sx = w / map.width(), sy = h / map.height();
+        return QRect(QPoint(int(std::floor((left - 1) * sx)) - 1, int(std::floor((top - 1) * sy)) - 1),
+                     QPoint(int(std::ceil((right + 2) * sx)) + 1, int(std::ceil((bottom + 2) * sy)) + 1))
+            .intersected(whole);
+    }
     if (mask.kind == Adjustments::Mask::Linear) {
         // The photo's outline cut by the half-plane where the weight can be above 0: before end, or,
         // inverted, past start. g(p) > 0 there.

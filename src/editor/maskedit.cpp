@@ -93,6 +93,9 @@ QString kindName(Mask::Kind kind) {
         return "luminance";
     case Mask::Color:
         return "color";
+    case Mask::Auto:
+        // The selection names it: "subject" (issue #23).
+        return "subject";
     }
     return {};
 }
@@ -237,6 +240,60 @@ int EditSession::addMask(int kind) {
     masks.push_back(mask);
     changeMasks(masks);
     return int(masks.size()) - 1;
+}
+
+int EditSession::addAutoMask(int index, int mode, const QImage &coverage, const QString &model,
+                             const QString &modelSha256) {
+    if (!editable() || mode < Mask::Add || mode > Mask::Intersect)
+        return -1;
+    const auto &photo = m_library.selectedPhoto();
+    if (photo.edits().hasUnknownMasks())
+        return -1;
+    auto masks = photo.edits().masks;
+    Mask::Component component;
+    component.kind = Mask::Auto;
+    component.select = QStringLiteral("subject");
+    component.coverage = coverage.convertToFormat(QImage::Format_Grayscale8);
+    component.model = model;
+    component.modelSha256 = modelSha256;
+    if (!component.valid())
+        return -1;
+    if (index < 0) {
+        if (masks.size() >= std::size_t(Adjustments::MaxMasks))
+            return -1;
+        Mask mask;
+        static_cast<Mask::Component &>(mask) = component;
+        int next = 1;
+        for (const auto &other : masks)
+            next = std::max(next, other.id.toInt() + 1);
+        mask.id = QString::number(next);
+        for (int n = 1;; ++n) {
+            const QString name = tr("Subject %1").arg(n);
+            if (std::none_of(masks.begin(), masks.end(), [&](const Mask &m) { return m.name == name; })) {
+                mask.name = name;
+                break;
+            }
+        }
+        masks.push_back(mask);
+        index = int(masks.size()) - 1;
+    } else {
+        if (std::size_t(index) >= masks.size() || masks[index].partCount() >= Mask::MaxParts)
+            return -1;
+        Mask::Part part;
+        part.mode = Mask::Mode(mode);
+        part.component = component;
+        masks[index].moreParts.push_back(part);
+    }
+    Adjustments edits;
+    edits.masks = masks;
+    // At most Mask::MaxAutoParts maps on the photo.
+    if (!masks[index].valid() || !edits.brushWithinLimits() || !changeMasks(masks))
+        return -1;
+    return index;
+}
+
+QImage EditSession::autoMaskInput() const {
+    return maskBase();
 }
 
 Mask::Component EditSession::newComponent(int kind) const {
