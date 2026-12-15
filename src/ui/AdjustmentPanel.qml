@@ -58,6 +58,9 @@ Rectangle {
     function placeSpot(x, y) { retouchPanel.place(x, y) }
     function resizeSpot(larger) { retouchPanel.resize(larger) }
     function deleteSpot() { retouchPanel.deleteChosen() }
+    property bool visualizeSpots: false
+    signal toggleVisualizeSpots()
+    readonly property alias spotThreshold: retouchPanel.spotThreshold
     readonly property bool showingInfo: effectTabs.currentIndex === 5
     // The History tab: snapshots and undo history (issue #16).
     readonly property bool showingHistory: effectTabs.currentIndex === 6
@@ -248,7 +251,9 @@ Rectangle {
                 visible: panel.showingRetouch
                 canEdit: panel.canEdit && !panel.cropping
                 compact: panel.compact
+                visualize: panel.visualizeSpots
                 onAdjusting: panel.adjusting()
+                onToggleVisualize: panel.toggleVisualizeSpots()
             }
             HistoryPanel {
                 id: historyPanel

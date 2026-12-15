@@ -7,6 +7,8 @@ import QtQuick.Layouts
 // source, and the line between them show there, and either circle can be dragged. Heal or Clone,
 // Size, Feather, and Opacity show the chosen spot's and change it, and are what the next spot is
 // placed with; [ and ] change the size, and Delete, or the button, deletes the chosen spot.
+// Visualize spots (slice 2; A) shows the photo through the spot view, its Threshold how strong an
+// edge must be to show; both are display only, never in the edit.
 ColumnLayout {
     id: retouchPanel
     property bool canEdit: false
@@ -24,6 +26,10 @@ ColumnLayout {
     readonly property real spotRadius: spotSize / 1000
     readonly property bool editable: canEdit && !backend.retouchUnknown
     signal adjusting()
+    property bool visualize: false
+    signal toggleVisualize()
+    // 0 to 100: higher shows only stronger edges.
+    property int spotThreshold: 50
 
     spacing: compact ? 2 : 4
     readonly property int photo: backend.selected
@@ -157,6 +163,37 @@ ColumnLayout {
                 }
                 onPressedChanged: if (!pressed) backend.finishAdjustment()
             }
+        }
+    }
+    CheckBox {
+        objectName: "visualizeSpots"
+        Layout.fillWidth: true
+        Layout.topMargin: 6
+        text: qsTr("Visualize spots")
+        checked: retouchPanel.visualize
+        enabled: retouchPanel.canEdit
+        Accessible.description: qsTr("Shows edges and specks in white on gray, so dust stands out")
+        onClicked: retouchPanel.toggleVisualize()
+    }
+    ColumnLayout {
+        Layout.fillWidth: true
+        visible: retouchPanel.visualize
+        spacing: 0
+        RowLayout {
+            Layout.fillWidth: true
+            Label { Layout.fillWidth: true; text: qsTr("Threshold") }
+            Label { objectName: "spotThresholdValue"; opacity: 0.8; text: retouchPanel.spotThreshold }
+        }
+        Slider {
+            objectName: "spotThreshold"
+            Layout.fillWidth: true
+            Layout.preferredHeight: retouchPanel.compact ? 18 : 26
+            from: 0
+            to: 100
+            stepSize: 1
+            value: retouchPanel.spotThreshold
+            Accessible.name: qsTr("Visualize spots threshold")
+            onMoved: retouchPanel.spotThreshold = value
         }
     }
     RowLayout {

@@ -4752,6 +4752,292 @@ private slots:
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
     }
 
+    void retouchVisualizesSpots() {
+        // Issue #24, slice 2: Visualize spots, a check box on the Retouch tab and A while the tab
+        // shows, lays the spot view over the photo at the Threshold slider's value; not over the
+        // original; never an edit or a history step.
+        QTemporaryDir dir;
+        Theme theme(dir.path());
+        Backend backend;
+        CatalogTestPicker picker;
+        backend.setPicker(&picker);
+        QQmlApplicationEngine engine;
+        engine.addImageProvider("photos", new PhotoProvider(backend));
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window && QTest::qWaitForWindowExposed(window));
+        window->resize(1160, 1000);
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        const auto center = [&](QQuickItem *on) { return on->mapToScene(QPointF(on->width() / 2, on->height() / 2)).toPoint(); };
+        const auto click = [&](const QString &name) {
+            QQuickItem *button = nullptr;
+            [&] {
+                QTRY_VERIFY(!QQuickTest::qIsPolishScheduled(window) && (button = item(window->contentItem(), name)) &&
+                            button->isVisible() && button->isEnabled() &&
+                            QRect(QPoint(0, 0), window->size()).contains(center(button)));
+            }();
+            if (button)
+                QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, center(button));
+            return button != nullptr;
+        };
+
+        QImage photo(600, 400, QImage::Format_RGB32);
+        for (int y = 0; y < 400; ++y)
+            for (int x = 0; x < 600; ++x) {
+                const int tone = 120 + int((x * 7 + y * 13) % 9) - 4;
+                photo.setPixel(x, y, std::hypot(x + 0.5 - 150, y + 0.5 - 100) < 4 ? qRgb(10, 10, 10) : qRgb(tone, tone, tone));
+            }
+        const auto path = dir.filePath("photo.png");
+        QVERIFY(photo.save(path));
+        backend.openCatalog(dir.filePath("catalog.sqlite3"), {QUrl::fromLocalFile(path)});
+        QTRY_VERIFY(backend.sourceReady() && !backend.catalogSaving());
+        const auto steps = backend.historySteps().size();
+        auto *view = item(window->contentItem(), "spotView");
+        auto *panel = item(window->contentItem(), "retouchPanel");
+        QVERIFY(view && panel && !view->isVisible());
+        // A does nothing off the Retouch tab.
+        QTest::keyClick(window, Qt::Key_A);
+        QVERIFY(!panel->property("visualize").toBool());
+        QVERIFY(click("retouchTab"));
+        QTRY_VERIFY(panel->isVisible());
+        QVERIFY(!view->isVisible());
+        QVERIFY(click("visualizeSpots"));
+        QTRY_VERIFY(view->isVisible());
+        QVERIFY(item(window->contentItem(), "visualizeSpots")->property("checked").toBool());
+        QVERIFY(view->property("source").toString().contains("spots/50/"));
+        QTRY_COMPARE(view->property("status").toInt(), 1);
+        // The view of the photo: a gray image with the speck white.
+        const QImage shown = backend.spotView(50);
+        QCOMPARE(qRed(shown.pixel(shown.width() / 2, shown.height() * 3 / 4)), 128);
+        QCOMPARE(qRed(shown.pixel(shown.width() / 4, shown.height() / 4)), 255);
+        // A turns it off and on.
+        QTest::keyClick(window, Qt::Key_A);
+        QTRY_VERIFY(!view->isVisible());
+        QVERIFY(!item(window->contentItem(), "visualizeSpots")->property("checked").toBool());
+        QTest::keyClick(window, Qt::Key_A);
+        QTRY_VERIFY(view->isVisible());
+        // The threshold.
+        auto *threshold = item(window->contentItem(), "spotThreshold");
+        QTRY_VERIFY(threshold && threshold->isVisible());
+        threshold->setProperty("value", 80);
+        QVERIFY(QMetaObject::invokeMethod(threshold, "moved"));
+        QTRY_VERIFY(view->property("source").toString().contains("spots/80/"));
+        QCOMPARE(item(window->contentItem(), "spotThresholdValue")->property("text").toString(), QString("80"));
+        // Not over the original (Space).
+        QTest::keyClick(window, Qt::Key_Space);
+        QTRY_VERIFY(!view->isVisible());
+        QTest::keyClick(window, Qt::Key_Space);
+        QTRY_VERIFY(view->isVisible());
+        // Another tab hides it and A does nothing there; back on the tab it shows again.
+        QVERIFY(click("colorTab"));
+        QTRY_VERIFY(!view->isVisible());
+        QTest::keyClick(window, Qt::Key_A);
+        QVERIFY(panel->property("visualize").toBool());
+        QVERIFY(click("retouchTab"));
+        QTRY_VERIFY(view->isVisible());
+        // Spots are still placed under it.
+        auto *overlay = item(window->contentItem(), "retouchOverlay");
+        QTRY_VERIFY(overlay->isVisible() && !QQuickTest::qIsPolishScheduled(window));
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier,
+                          overlay->mapToScene(QPointF(0.25 * overlay->width(), 0.25 * overlay->height())).toPoint());
+        QTRY_COMPARE(backend.spots().size(), 1);
+        QTRY_VERIFY(view->property("source").toString().contains("spots/80/" + QString::number(backend.revision())));
+        // Only the spot was a step; the view never was.
+        QCOMPARE(backend.historySteps().size(), steps + 1);
+        QTest::keyClick(window, Qt::Key_A);
+        QTRY_VERIFY(!view->isVisible());
+        QCOMPARE(backend.historySteps().size(), steps + 1);
+        QTRY_VERIFY(!backend.catalogSaving());
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+    }
+
+    void retouchAtActualPixels() {
+        // Issue #24, slice 2: at 1:1 a click places a spot, a drag of its source moves it, and [, ],
+        // and Delete work, at the same photo coordinates as when fitted, on a turned, straightened,
+        // and cropped photo; a drag elsewhere pans; an edit keeps the view where it is.
+        QTemporaryDir dir;
+        Theme theme(dir.path());
+        Backend backend;
+        CatalogTestPicker picker;
+        backend.setPicker(&picker);
+        QQmlApplicationEngine engine;
+        engine.addImageProvider("photos", new PhotoProvider(backend));
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window && QTest::qWaitForWindowExposed(window));
+        window->resize(1160, 1000);
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        const auto center = [&](QQuickItem *on) { return on->mapToScene(QPointF(on->width() / 2, on->height() / 2)).toPoint(); };
+        const auto click = [&](const QString &name) {
+            QQuickItem *button = nullptr;
+            [&] {
+                QTRY_VERIFY(!QQuickTest::qIsPolishScheduled(window) && (button = item(window->contentItem(), name)) &&
+                            button->isVisible() && button->isEnabled() &&
+                            QRect(QPoint(0, 0), window->size()).contains(center(button)));
+            }();
+            if (button)
+                QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, center(button));
+            return button != nullptr;
+        };
+
+        QImage photo(2400, 1600, QImage::Format_RGB32);
+        for (int y = 0; y < 1600; ++y)
+            for (int x = 0; x < 2400; ++x) {
+                const int tone = 90 + 60 * x / 2400 + int((x * 7 + y * 13) % 9) - 4;
+                photo.setPixel(x, y, qRgb(tone, tone, tone));
+            }
+        const auto path = dir.filePath("photo.png");
+        QVERIFY(photo.save(path));
+        backend.openCatalog(dir.filePath("catalog.sqlite3"), {QUrl::fromLocalFile(path)});
+        QTRY_VERIFY(backend.sourceReady() && !backend.catalogSaving());
+        backend.rotate(true);
+        backend.applyCropGeometry(QRectF(0.05, 0.05, 0.85, 0.9), 0, 0, {{"straighten", 60}});
+        QTRY_VERIFY(!backend.busy());
+        const auto shape = [&](int i) { return backend.spotShapes()[i].toMap(); };
+        const auto near = [](QPointF p, QPointF q, double tolerance) {
+            return std::hypot(p.x() - q.x(), p.y() - q.y()) < tolerance;
+        };
+        const auto describe = [](QPointF p) { return QString("%1,%2").arg(p.x()).arg(p.y()); };
+        const auto drag = [&](QPoint from, QPoint to) {
+            QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, from);
+            for (int i = 1; i <= 8; ++i)
+                QTest::mouseMove(window, from + (to - from) * i / 8, 16);
+            QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, to, 16);
+        };
+        QVERIFY(click("retouchTab"));
+        const QPointF target(0.5, 0.45), source(0.53, 0.4);
+
+        // Fitted: place a spot and drag its source.
+        auto *fitted = item(window->contentItem(), "retouchOverlay");
+        QTRY_VERIFY(fitted->isVisible() && !QQuickTest::qIsPolishScheduled(window));
+        const auto fittedAt = [&](QPointF p) {
+            return fitted->mapToScene(QPointF(p.x() * fitted->width(), p.y() * fitted->height())).toPoint();
+        };
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, fittedAt(target));
+        QTRY_COMPARE(backend.spots().size(), 1);
+        QTRY_VERIFY(!QQuickTest::qIsPolishScheduled(window));
+        auto *fittedSource = item(fitted, "spotSource");
+        QTRY_VERIFY(fittedSource && fittedSource->isVisible());
+        drag(center(fittedSource), fittedAt(source));
+        QTRY_VERIFY(near(shape(0).value("source").toPointF(), source, 0.01));
+        const QPointF fitTarget = shape(0).value("target").toPointF(), fitSource = shape(0).value("source").toPointF();
+        QVERIFY2(near(fitTarget, target, 0.01), qPrintable(describe(fitTarget)));
+        QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier);
+        QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier);
+        QTRY_COMPARE(backend.spots().size(), 0);
+
+        // 1:1: the fitted overlay hides, the 1:1 one shows over the viewport.
+        QVERIFY(click("detailZoom"));
+        auto *viewport = item(window->contentItem(), "detailViewport");
+        auto *detail = item(window->contentItem(), "detailRetouchOverlay");
+        QTRY_VERIFY(viewport->isVisible() && detail->isVisible() && !fitted->isVisible());
+        QTRY_VERIFY(!QQuickTest::qIsPolishScheduled(window));
+        QVERIFY(viewport->property("contentWidth").toDouble() > viewport->width());
+        const auto detailAt = [&](QPointF p) {
+            const QRectF photoRect = detail->property("photoRect").toRectF();
+            return detail->mapToScene(QPointF(photoRect.x() + p.x() * photoRect.width(),
+                                              photoRect.y() + p.y() * photoRect.height())).toPoint();
+        };
+        const auto inside = [&](QPoint at) {
+            return sceneRect(detail).contains(QPointF(at));
+        };
+        QVERIFY2(inside(detailAt(target)) && inside(detailAt(source)), qPrintable(describe(detailAt(target))));
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, detailAt(target));
+        QTRY_COMPARE(backend.spots().size(), 1);
+        QVERIFY2(near(shape(0).value("target").toPointF(), fitTarget, 0.004),
+                 qPrintable(describe(shape(0).value("target").toPointF()) + " not " + describe(fitTarget)));
+        QVERIFY(near(shape(0).value("target").toPointF(), target, 0.002));
+        QTRY_VERIFY(!QQuickTest::qIsPolishScheduled(window));
+        auto *detailSource = item(detail, "spotSource");
+        QTRY_VERIFY(detailSource && detailSource->isVisible());
+        const double contentX = viewport->property("contentX").toDouble(), contentY = viewport->property("contentY").toDouble();
+        drag(center(detailSource), detailAt(source));
+        QTRY_VERIFY2(near(shape(0).value("source").toPointF(), fitSource, 0.004),
+                     qPrintable(describe(shape(0).value("source").toPointF()) + " not " + describe(fitSource)));
+        QVERIFY(near(shape(0).value("source").toPointF(), source, 0.002));
+        // Turned, cropped, the spot, and its source.
+        QCOMPARE(backend.historySteps().size(), 5);
+        // The view stays where it was while the edits develop, and after.
+        QTRY_VERIFY(!backend.busy());
+        QTest::qWait(100);
+        QCOMPARE(viewport->property("contentX").toDouble(), contentX);
+        QCOMPARE(viewport->property("contentY").toDouble(), contentY);
+        // [ ] and Delete work at 1:1.
+        QTest::keyClick(window, Qt::Key_BracketRight);
+        QTRY_COMPARE(backend.spots()[0].toMap().value("size").toDouble(), 0.025);
+        QTest::keyClick(window, Qt::Key_Delete);
+        QTRY_COMPARE(backend.spots().size(), 0);
+        QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier);
+        QTRY_COMPARE(backend.spots().size(), 1);
+        // A drag off the handles pans and places nothing.
+        const auto before = backend.historySteps().size();
+        const QPoint from = detailAt(target) + QPoint(-150, 150);
+        QVERIFY(inside(from));
+        drag(from, from - QPoint(120, 90));
+        QTRY_VERIFY(viewport->property("contentX").toDouble() > contentX + 60);
+        QVERIFY(viewport->property("contentY").toDouble() > contentY + 40);
+        QCOMPARE(backend.spots().size(), 1);
+        QCOMPARE(backend.historySteps().size(), before);
+        // Panned, the circles and a click follow.
+        QTRY_VERIFY(!QQuickTest::qIsPolishScheduled(window));
+        const QPointF second(0.62, 0.55);
+        QVERIFY(inside(detailAt(second)));
+        const double pannedX = viewport->property("contentX").toDouble();
+        const double pannedY = viewport->property("contentY").toDouble();
+        const int shownDetail = backend.detailRevision();
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, detailAt(second));
+        QTRY_COMPARE(backend.spots().size(), 2);
+        QVERIFY(near(shape(1).value("target").toPointF(), second, 0.002));
+        // Its 1:1 image develops and shows without moving the view.
+        QVERIFY(viewport->isVisible());
+        QTRY_VERIFY(backend.detailRevision() > shownDetail && !backend.busy());
+        QTRY_VERIFY(item(window->contentItem(), "detailPhoto")->property("source").toString().contains(
+            "detail/" + QString::number(backend.detailRevision()) + "/"));
+        QTest::qWait(100);
+        QCOMPARE(viewport->property("contentX").toDouble(), pannedX);
+        QCOMPARE(viewport->property("contentY").toDouble(), pannedY);
+        auto *secondHandle = item(detail, "spotTarget1");
+        QTRY_VERIFY(secondHandle && secondHandle->isVisible());
+        QVERIFY((QPointF(center(secondHandle)) - QPointF(detailAt(second))).manhattanLength() < 3);
+        // The original at 1:1 hides the spots, and their keys.
+        QTest::keyClick(window, Qt::Key_Space);
+        QTRY_VERIFY(!detail->isVisible());
+        QTest::keyClick(window, Qt::Key_Delete);
+        QCOMPARE(backend.spots().size(), 2);
+        QTest::keyClick(window, Qt::Key_Space);
+        QTRY_VERIFY(detail->isVisible());
+        // Visualize spots at 1:1.
+        auto *detailView = item(window->contentItem(), "detailSpotView");
+        QVERIFY(!detailView->isVisible());
+        QTest::keyClick(window, Qt::Key_A);
+        QTRY_VERIFY(detailView->isVisible());
+        QTRY_COMPARE(detailView->property("status").toInt(), 1);
+        QCOMPARE(detailView->property("width").toDouble(), item(window->contentItem(), "detailPhoto")->width());
+        QVERIFY(!item(window->contentItem(), "spotView")->isVisible());
+        QTest::keyClick(window, Qt::Key_A);
+        QTRY_VERIFY(!detailView->isVisible());
+        QTRY_VERIFY(!backend.catalogSaving());
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+    }
+
     void masksTabCombinesParts() {
         // Issue #22, slice 4: a brush limited to a color range. Intersect offers every kind; the
         // parts list chooses a part, whose controls show, and painting, [ and ], and picking go to
