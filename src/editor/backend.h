@@ -489,7 +489,9 @@ public:
         return m_edit.setMaskPartInvert(index, part, invert);
     }
     Q_INVOKABLE QVariantList spotShapes() const { return m_edit.spotShapes(); }
-    Q_INVOKABLE int addSpot(double x, double y, double size, int type) { return m_edit.addSpot(x, y, size, type); }
+    Q_INVOKABLE int addSpot(double x, double y, double size, int type, int feather = 50, int opacity = 100) {
+        return m_edit.addSpot(x, y, size, type, feather, opacity);
+    }
     Q_INVOKABLE bool removeSpot(int index) { return m_edit.removeSpot(index); }
     Q_INVOKABLE bool moveSpot(int index, bool source, double x, double y) {
         return m_edit.moveSpot(index, source, x, y);

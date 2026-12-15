@@ -316,11 +316,11 @@ public:
     // fractions of it: target and source, its circle's centers (null where nothing of the photo is
     // shown; the source where develop takes it from), and outline and sourceOutline, the circles.
     QVariantList spotShapes() const;
-    // Places a heal (0) or clone (1) spot of size half diagonals at (x, y), as fractions of the photo
-    // as shown, its source the best match nearby (retouch::findSource) on the photo developed without
+    // Places a heal (0) or clone (1) spot of size half diagonals, feather, and opacity at (x, y), as
+    // fractions of the photo as shown, its source the best match nearby (retouch::findSource) on the photo developed without
     // retouching at the preview's size. Returns its index, or -1; at Adjustments::MaxSpots spots, -1
     // and status 32.
-    int addSpot(double x, double y, double size, int type);
+    int addSpot(double x, double y, double size, int type, int feather = 50, int opacity = 100);
     bool removeSpot(int index);
     // Moves the spot's target, or with source its source, to (x, y) as fractions of the photo as shown,
     // kept on the photo.

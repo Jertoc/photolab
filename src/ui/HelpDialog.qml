@@ -36,6 +36,8 @@ AppDialog {
                 [qsTr("Switch adjustment tabs"), "E"], [qsTr("Show clipping"), "J"],
                 [qsTr("Show the mask overlay (Masks tab)"), "O"],
                 [qsTr("Smaller or larger brush (brush mask)"), "[ / ]"],
+                [qsTr("Smaller or larger spot (Retouch tab)"), "[ / ]"],
+                [qsTr("Delete the chosen spot (Retouch tab)"), "Delete"],
                 [qsTr("Quit"), "Q"], [qsTr("Keyboard shortcuts"), "?"]
             ]
             delegate: RowLayout {
