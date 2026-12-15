@@ -3,6 +3,7 @@
 #include "adjustments.h"
 
 #include <QImage>
+#include <QTransform>
 #include <QPointF>
 #include <QRect>
 #include <QSize>
@@ -32,13 +33,16 @@
 //
 // Red eye and pet eye (slice 3) have no source. Within the pupil, a disk of pupil% of the circle's
 // radius at full strength to 80% of it and fading to its edge, red eye corrects only red pixels: a
-// soft test of how far red stands above green and blue (relative to red, times how near green and blue
-// are to each other, so a red or orange-red pupil scores and brown or skin doesn't; from 0.3, where nothing changes,
+// soft test of how far red stands above both green and blue (nothing where it doesn't; relative to
+// red, times how near green and blue are to each other, so a red or orange-red pupil scores and brown,
+// skin, green, blue, purple, or gray doesn't; from 0.3, where nothing changes,
 // to 0.45, fully), replacing the pixel by a neutral of its own green and blue, darkened to
 // 1 - 0.8 * darken / 100 of it, so skin, eyelid, and iris keep their color. Pet eye fills the pupil
-// with a dark neutral (5% of white plus a tenth of the pixel's luminance, so a little texture stays),
+// with a dark neutral (5% of white plus a tenth of the pixel's luminance, so a little texture stays,
+// never above the pixel's own luminance, so an already dark pupil isn't lifted),
 // whatever the eyeshine's color, with an optional catchlight: a soft highlight a fifth of the pupil
-// wide, up and to the left of its middle. Feather and opacity are heal and clone's only.
+// wide, up and to the left of its middle as the photo is shown (turned, flipped, and straightened;
+// a perspective's tilt is ignored). Feather and opacity are heal and clone's only.
 namespace retouch {
 
 // The spot's circle in an image of size: its center and radius in pixels (pixel centers at +0.5), the
@@ -54,8 +58,14 @@ Placement placement(const Adjustments::Spot &spot, QSize size);
 // The spot's weight at a pixel center at distance from the target's center, before its opacity.
 double weight(const Adjustments::Spot &spot, double radius, double distance);
 
-// Applies spots in order to image, ARGB32 or RGBA64. Its alpha is left as it is.
-void apply(QImage &image, const std::vector<Adjustments::Spot> &spots);
+// The turn of directions from the unturned photo to the photo as shown: the quarter turns, flips,
+// and straighten (the perspective's tilt is left out; it bends a direction little at a pupil's size).
+QTransform shownTurn(const Adjustments &edits);
+// Applies spots in order to image, ARGB32 or RGBA64. Its alpha is left as it is. shown is the turn
+// of the photo as shown (shownTurn), which places pet eye's catchlight up and to the left as seen.
+void apply(QImage &image, const std::vector<Adjustments::Spot> &spots, const QTransform &shown = {});
+// The edits' spots, with the edits' turn.
+void apply(QImage &image, const Adjustments &edits);
 
 // A source for a spot of radius pixels at target (pixels of image): the center, at least the spot's
 // width from target and within a few widths of it, whose ring of surroundings best matches the

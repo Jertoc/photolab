@@ -166,7 +166,7 @@ double smoothstep(double from, double to, double v) {
 // Red eye and pet eye (slice 3), within the pupil: its radius pupil% of the circle's, full strength
 // to 80% of it and fading to its edge.
 template <class P>
-void applyEye(QImage &image, const Spot &spot) {
+void applyEye(QImage &image, const Spot &spot, QPointF lightDirection) {
     const Placement place = placement(spot, image.size());
     const double pupil = place.radius * spot.pupil / double(Spot::MaxPupil);
     if (place.bounds.isEmpty() || !(pupil > 0))
@@ -174,8 +174,8 @@ void applyEye(QImage &image, const Spot &spot) {
     const bool red = spot.type == Spot::RedEye;
     // Red eye: the pixel's own green and blue, kept from darken 0 down to a fifth at 100.
     const double keep = 1 - 0.8 * spot.darken / double(Spot::MaxDarken);
-    // Pet eye's catchlight: up and to the left of the middle, a fifth of the pupil wide.
-    const QPointF light = place.target + QPointF(-0.35, -0.35) * pupil;
+    // Pet eye's catchlight: up and to the left of the middle as shown, a fifth of the pupil wide.
+    const QPointF light = place.target + lightDirection * pupil;
     const double lightRadius = std::max(1.0, 0.2 * pupil);
     inBands(place.bounds.height(), [&](int first, int last) {
         for (int row = first; row < last; ++row) {
@@ -190,18 +190,20 @@ void applyEye(QImage &image, const Spot &spot) {
                 const double r = P::red(now), g = P::green(now), b = P::blue(now);
                 double value, w;
                 if (red) {
-                    // How far red stands above green and blue, against red, times how near green and
-                    // blue are to each other: a red hue, not an orange or brown one. Skin, eyelids,
-                    // and brown irises score about 0.15 to 0.25; a red pupil 0.45 and up.
-                    const double spread = r - std::min(g, b);
-                    const double redness = r > 0 && spread > 0
-                                               ? (r - std::max(g, b)) / r * (1 - std::abs(g - b) / spread) : 0;
+                    // Only where red stands above both green and blue: how far, against red, times
+                    // how near green and blue are to each other (r - max over r - min): a red hue, not
+                    // an orange or brown one. Green, blue, purple, hazel, and gray score 0; skin,
+                    // eyelids, and brown irises about 0.15 to 0.25; a red pupil 0.45 and up.
+                    const double above = r - std::max(g, b);
+                    const double redness = above > 0 ? above / r * (above / (r - std::min(g, b))) : 0;
                     w = reach * smoothstep(0.3, 0.45, redness);
                     value = (g + b) / 2 * keep;
                 } else {
-                    // Eyeshine of any color: a dark neutral, a little of the pupil's brightness kept.
+                    // Eyeshine of any color: a dark neutral, a little of the pupil's brightness kept,
+                    // never brighter than the pixel's own luminance, so a dark pupil isn't lifted.
                     w = reach;
-                    value = 0.05 * P::max + 0.1 * (0.3 * r + 0.59 * g + 0.11 * b);
+                    const double luminance = 0.3 * r + 0.59 * g + 0.11 * b;
+                    value = std::min(luminance, 0.05 * P::max + 0.1 * luminance);
                     if (spot.catchlight) {
                         const double lit = 1 - smoothstep(0.5 * lightRadius, lightRadius,
                                                           std::hypot(cx - light.x(), cy - light.y()));
@@ -299,18 +301,31 @@ double weight(const Spot &spot, double radius, double distance) {
     return t * t * (3 - 2 * t);
 }
 
-void apply(QImage &image, const std::vector<Spot> &spots) {
+QTransform shownTurn(const Adjustments &edits) {
+    // As orientPhoto maps the unturned photo: turned, flipped, then straightened.
+    return QTransform().rotate(edits.rotation * 90) *
+           QTransform::fromScale(edits.flipHorizontal ? -1 : 1, edits.flipVertical ? -1 : 1) *
+           QTransform().rotate(edits.straighten / 10.0);
+}
+
+void apply(QImage &image, const Adjustments &edits) {
+    apply(image, edits.spots, shownTurn(edits));
+}
+
+void apply(QImage &image, const std::vector<Spot> &spots, const QTransform &shown) {
     if (spots.empty() || image.isNull())
         return;
     // Detached here, once: scanLine detaches a shared image, which the bands mustn't race to do.
     image.detach();
     const bool deep = image.depth() == 64;
+    // The catchlight's place in the unturned photo for up and to the left as shown.
+    const QPointF light = shown.isInvertible() ? shown.inverted().map(QPointF(-0.35, -0.35)) : QPointF(-0.35, -0.35);
     for (const auto &spot : spots) {
         if (spot.isEye()) {
             if (deep)
-                applyEye<Pixels16>(image, spot);
+                applyEye<Pixels16>(image, spot, light);
             else
-                applyEye<Pixels8>(image, spot);
+                applyEye<Pixels8>(image, spot, light);
         } else if (deep) {
             applySpot<Pixels16>(image, spot);
         } else {

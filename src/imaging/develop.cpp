@@ -701,7 +701,7 @@ QImage developUnturnedPhoto(const QImage &source, const Adjustments &edits, bool
     lens::apply(image, edits);
     // Heal and clone spots (issue #24) on the corrected photo, before the tone, so the tone, effects,
     // and masks all work on the retouched photo.
-    retouch::apply(image, edits.spots);
+    retouch::apply(image, edits);
     const auto develop = [highBitDepth](QImage &pixels, const Adjustments &with) {
         if (highBitDepth)
             developPixels<Pixels16>(pixels, with);
