@@ -33,6 +33,10 @@ ColumnLayout {
     // A selection can start: a model, none running, and room for it.
     readonly property bool canSelect: canEdit && !backend.masksUnknown && backend.subjectModelReady
                                       && !backend.selectingSubject && !backend.subjectModelChecking
+                                      && autoMaskCount < backend.maxAutoMasks
+    // The photo's automatic selections, at most backend.maxAutoMasks.
+    readonly property int autoMaskCount: masks.reduce((count, mask) => count
+                                             + mask.parts.filter(part => part.kind === "subject").length, 0)
     readonly property var modeLabels: ({add: QT_TR_NOOP("Add"), subtract: QT_TR_NOOP("Subtract"),
                                         intersect: QT_TR_NOOP("Intersect")})
     readonly property bool editingText: nameField.activeFocus

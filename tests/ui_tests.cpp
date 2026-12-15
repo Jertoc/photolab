@@ -6006,6 +6006,19 @@ private slots:
             Backend again;
             QCOMPARE(again.autoMasks().modelPath(), dir.filePath("bright.onnx"));
         }
+        // Four selections on the photo: a fifth is refused before the model runs (review of #220).
+        QCOMPARE(panel->property("autoMaskCount").toInt(), 2);
+        for (int n = 0; n < 2; ++n) {
+            selected.clear();
+            QVERIFY(backend.selectSubject());
+            QTRY_COMPARE(selected.size(), 1);
+            QVERIFY(selected[0][0].toInt() >= 0);
+        }
+        QTRY_COMPARE(panel->property("autoMaskCount").toInt(), 4);
+        QTRY_VERIFY(!select->isEnabled());
+        QVERIFY(!backend.selectSubject());
+        QVERIFY(!backend.selectingSubject());
+        QVERIFY(backend.autoMaskMessage().contains("at most 4 automatic selections"));
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
     }
 

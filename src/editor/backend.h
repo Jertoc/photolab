@@ -60,6 +60,7 @@ class Backend : public QObject {
     Q_PROPERTY(bool subjectModelChecking READ subjectModelChecking NOTIFY autoMasksChanged)
     Q_PROPERTY(bool selectingSubject READ selectingSubject NOTIFY autoMasksChanged)
     Q_PROPERTY(QString autoMaskMessage READ autoMaskMessage NOTIFY autoMasksChanged)
+    Q_PROPERTY(int maxAutoMasks READ maxAutoMasks CONSTANT)
     // Heal, clone, red eye, and pet eye spots (issue #24).
     Q_PROPERTY(QVariantList spots READ spots NOTIFY changed)
     Q_PROPERTY(bool retouchUnknown READ retouchUnknown NOTIFY changed)
@@ -559,6 +560,7 @@ public:
     bool subjectModelChecking() const { return m_autoMasks.checking(); }
     bool selectingSubject() const { return m_autoMasks.running(); }
     QString autoMaskMessage() const { return m_autoMasks.message(); }
+    int maxAutoMasks() const { return Adjustments::Mask::MaxAutoParts; }
     AutoMasks &autoMasks() { return m_autoMasks; }
     Q_INVOKABLE void addLookFrom(const QUrl &url);
     // Take the profile or look with id out of its store (issue #144, slice 5c), after the panel has
