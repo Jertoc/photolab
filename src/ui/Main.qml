@@ -315,6 +315,9 @@ ApplicationWindow {
         onToggleMaskOverlay: win.showMaskOverlay = !win.showMaskOverlay
         painting: !win.showLibrary && adjustmentPanel.showingMasks && adjustmentPanel.brushChosen
         onResizeBrush: function(larger) { adjustmentPanel.resizeBrush(larger) }
+        retouching: !win.showLibrary && adjustmentPanel.showingRetouch && photoView.retouchShown
+        onResizeSpot: function(larger) { adjustmentPanel.resizeSpot(larger) }
+        onDeleteSpot: adjustmentPanel.deleteSpot()
         onShowHelp: help.open()
         onQuit: win.close()
     }
@@ -402,6 +405,12 @@ ApplicationWindow {
                     brushFlow: adjustmentPanel.brushFlow
                     brushErase: adjustmentPanel.brushErase
                     showMaskOverlay: win.showMaskOverlay
+                    retouching: adjustmentPanel.showingRetouch
+                    retouchEditable: adjustmentPanel.retouchEditable
+                    spotIndex: adjustmentPanel.chosenSpot
+                    spotRadius: adjustmentPanel.spotRadius
+                    onSpotChosen: function(index) { adjustmentPanel.chooseSpot(index) }
+                    onSpotPlaced: function(x, y) { adjustmentPanel.placeSpot(x, y) }
                     onAdjusting: win.original = false
                     // Qt 6.11 exposes the window ratio, including fractional Wayland scaling.
                     pixelRatio: win["devicePixelRatio"] ?? Screen.devicePixelRatio
@@ -547,10 +556,13 @@ ApplicationWindow {
             const lensSkipped = backend.lastPasteLensProfileSkipped()
             // Masks from a newer Photo Lab are neither copied nor replaced (issue #22).
             const masksSkipped = backend.lastPasteMasksSkipped()
+            // And heal and clone spots from a newer Photo Lab (issue #24).
+            const retouchSkipped = backend.lastPasteRetouchSkipped()
             win.pasteMessage = pasted
                 + (skipped > 0 ? " " + qsTr("The camera profile wasn't pasted onto photos from another camera or that aren't camera RAW (%1).").arg(skipped) : "")
                 + (lensSkipped > 0 ? " " + qsTr("The lens profile wasn't pasted onto photos it can't be applied to, for another lens or without a focal length (%1); they keep their own.").arg(lensSkipped) : "")
                 + (masksSkipped > 0 ? " " + qsTr("The masks weren't pasted where the copied photo or the photo has masks from a newer Photo Lab, which are kept as they are (%1).").arg(masksSkipped) : "")
+                + (retouchSkipped > 0 ? " " + qsTr("The heal and clone spots weren't pasted where the copied photo or the photo has spots from a newer Photo Lab, which are kept as they are (%1).").arg(retouchSkipped) : "")
         }
     }
 

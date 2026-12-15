@@ -219,7 +219,7 @@ private slots:
         backend.finishAdjustment();
         QCOMPARE(backend.saveSnapshot("Bright"), QString("saved"));
         auto *tabs = item(window->contentItem(), "adjustmentTabs");
-        tabs->setProperty("currentIndex", 5);
+        tabs->setProperty("currentIndex", 6);
         QQuickItem *compareSnapshot = nullptr;
         QTRY_VERIFY((compareSnapshot = item(window->contentItem(), "compareSnapshot_0")));
         QVERIFY(QMetaObject::invokeMethod(compareSnapshot, "clicked"));
@@ -290,7 +290,7 @@ private slots:
 
         auto *tabs = item(window->contentItem(), "adjustmentTabs");
         QVERIFY(tabs);
-        tabs->setProperty("currentIndex", 5);
+        tabs->setProperty("currentIndex", 6);
         QTRY_VERIFY(item(window->contentItem(), "historyPanel")->isVisible());
         auto *version = item(window->contentItem(), "versionStatus");
         auto *create = item(window->contentItem(), "createVirtualCopy");
@@ -320,10 +320,10 @@ private slots:
         QTRY_VERIFY(remove->isVisible());
 
         // The Info tab keeps the sidecar to the original.
-        tabs->setProperty("currentIndex", 4);
+        tabs->setProperty("currentIndex", 5);
         QTRY_VERIFY(item(window->contentItem(), "virtualCopySidecarNote")->isVisible());
         QVERIFY(!item(window->contentItem(), "writeSidecar")->isEnabled());
-        tabs->setProperty("currentIndex", 5);
+        tabs->setProperty("currentIndex", 6);
         QTRY_VERIFY(remove->isVisible());
 
         // Removing asks first, naming the copy; Cancel keeps it.
@@ -393,7 +393,7 @@ private slots:
         auto *panel = item(window->contentItem(), "historyPanel");
         QVERIFY(tabs && panel && item(window->contentItem(), "historyTab"));
         QVERIFY(!panel->isVisible());
-        tabs->setProperty("currentIndex", 5);
+        tabs->setProperty("currentIndex", 6);
         QTRY_VERIFY(panel->isVisible());
         QVERIFY(!item(window->contentItem(), QString("adjustmentSlider%1").arg(Adjustments::Exposure)));
         auto *name = item(window->contentItem(), "snapshotName");
@@ -450,7 +450,7 @@ private slots:
         tabs->setProperty("currentIndex", 0);
         QTRY_VERIFY(!panel->property("editingText").toBool());
         QVERIFY(!item(window->contentItem(), "renameSnapshotField_0"));
-        tabs->setProperty("currentIndex", 5);
+        tabs->setProperty("currentIndex", 6);
         QTRY_VERIFY(panel->isVisible());
         QVERIFY(!item(window->contentItem(), "renameSnapshotField_0"));
         QCOMPARE(backend.snapshots()[0].toMap()["name"].toString(), QString("Plain"));
@@ -2515,7 +2515,7 @@ private slots:
         auto *panel = item(window->contentItem(), "metadataPanel");
         QVERIFY(tabs && panel && item(window->contentItem(), "infoTab"));
         QVERIFY(!panel->isVisible());
-        tabs->setProperty("currentIndex", 4);
+        tabs->setProperty("currentIndex", 5);
         QTRY_VERIFY(panel->isVisible());
         QVERIFY(!item(window->contentItem(), QString("adjustmentSlider%1").arg(Adjustments::Exposure)));
 
@@ -2582,7 +2582,7 @@ private slots:
         QTRY_COMPARE(backend.metadata().value("title").toString(), QString("Quay E"));
         QCOMPARE(title->property("text").toString(), QString("Quay E"));
         QVERIFY(window->isVisible());
-        QCOMPARE(tabs->property("currentIndex").toInt(), 4);
+        QCOMPARE(tabs->property("currentIndex").toInt(), 5);
         QTRY_VERIFY(!backend.catalogSaving());
         QVERIFY(backend.catalogSaveError().isEmpty());
         // A change from the backend reaches the field.
@@ -2678,7 +2678,7 @@ private slots:
         QTRY_COMPARE(backend.keywords(), QStringList({"Beach", "Quay"}));
         QCOMPARE(keywordInput->property("text").toString(), QString());
         QVERIFY(window->isVisible());
-        QCOMPARE(tabs->property("currentIndex").toInt(), 4);
+        QCOMPARE(tabs->property("currentIndex").toInt(), 5);
         QQuickItem *beachChip = nullptr;
         QTRY_VERIFY((beachChip = item(window->contentItem(), "keywordChip-Beach")) && beachChip->isVisible());
         auto *quayChip = item(window->contentItem(), "keywordChip-Quay");
@@ -4248,7 +4248,7 @@ private slots:
         masksTab->forceActiveFocus();
         QTest::keyClick(window, Qt::Key_Right);
         QTRY_COMPARE(tabs->property("currentIndex").toInt(), 4);
-        QVERIFY(item(window->contentItem(), "infoTab")->hasActiveFocus());
+        QVERIFY(item(window->contentItem(), "retouchTab")->hasActiveFocus());
         QTest::keyClick(window, Qt::Key_Left);
         QTest::keyClick(window, Qt::Key_Left);
         QTRY_COMPARE(tabs->property("currentIndex").toInt(), 2);
@@ -4554,6 +4554,202 @@ private slots:
         QCOMPARE(samples().size(), 1);
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join("\n")));
         QTRY_VERIFY(!backend.catalogSaving());
+    }
+
+    void retouchTabPlacesAndEditsSpots() {
+        // Issue #24: on the Retouch tab a click on the photo heals the dust there with a source found
+        // nearby; the source and the spot drag, [ and ] size it, Heal or Clone, the sliders, and
+        // Delete change it, each one undo step; the controls have accessible names.
+        QTemporaryDir dir;
+        Theme theme(dir.path());
+        Backend backend;
+        CatalogTestPicker picker;
+        backend.setPicker(&picker);
+        QQmlApplicationEngine engine;
+        engine.addImageProvider("photos", new PhotoProvider(backend));
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window && QTest::qWaitForWindowExposed(window));
+        window->resize(1160, 1400);
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+
+        // A grainy gray with a speck of dust at a quarter of each side.
+        QImage photo(600, 400, QImage::Format_RGB32);
+        for (int y = 0; y < 400; ++y)
+            for (int x = 0; x < 600; ++x) {
+                const int tone = 120 + int((x * 7 + y * 13) % 9) - 4;
+                photo.setPixel(x, y, std::hypot(x + 0.5 - 150, y + 0.5 - 100) < 4 ? qRgb(10, 10, 10) : qRgb(tone, tone, tone));
+            }
+        const auto path = dir.filePath("photo.png");
+        QVERIFY(photo.save(path));
+        backend.openCatalog(dir.filePath("catalog.sqlite3"), {QUrl::fromLocalFile(path)});
+        QTRY_VERIFY(backend.sourceReady() && !backend.catalogSaving());
+        const auto dusty = [](const QImage &image) {
+            const QImage rgb = image.convertToFormat(QImage::Format_RGB32);
+            for (int y = 0; y < rgb.height(); ++y)
+                for (int x = 0; x < rgb.width(); ++x)
+                    if (qRed(rgb.pixel(x, y)) < 60)
+                        return true;
+            return false;
+        };
+        QVERIFY(dusty(backend.preview()));
+
+        auto *panel = item(window->contentItem(), "retouchPanel");
+        auto *overlay = item(window->contentItem(), "retouchOverlay");
+        QVERIFY(panel && overlay && !panel->isVisible() && !overlay->isVisible());
+        const auto center = [&](QQuickItem *on) { return on->mapToScene(QPointF(on->width() / 2, on->height() / 2)).toPoint(); };
+        const auto click = [&](const QString &name) {
+            QQuickItem *button = nullptr;
+            [&] {
+                QTRY_VERIFY(!QQuickTest::qIsPolishScheduled(window) && (button = item(window->contentItem(), name)) &&
+                            button->isVisible() && button->isEnabled() &&
+                            QRect(QPoint(0, 0), window->size()).contains(center(button)));
+            }();
+            if (button)
+                QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, center(button));
+            return button != nullptr;
+        };
+        QVERIFY(click("retouchTab"));
+        QTRY_VERIFY(panel->isVisible() && overlay->isVisible() && overlay->width() > 0);
+        QTRY_VERIFY(!QQuickTest::qIsPolishScheduled(window));
+        const auto at = [&](double x, double y) {
+            return overlay->mapToScene(QPointF(x * overlay->width(), y * overlay->height())).toPoint();
+        };
+        const auto drag = [&](QQuickItem *handle, QPoint to) {
+            const QPoint from = center(handle);
+            QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, from);
+            for (int i = 1; i <= 8; ++i)
+                QTest::mouseMove(window, from + (to - from) * i / 8);
+            QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, to);
+        };
+        const auto spot = [&] { return backend.spots()[0].toMap(); };
+        const auto shape = [&] { return backend.spotShapes()[0].toMap(); };
+        const auto near = [](QPointF p, QPointF q, double tolerance) {
+            return std::hypot(p.x() - q.x(), p.y() - q.y()) < tolerance;
+        };
+        QCOMPARE(item(window->contentItem(), "spotCount")->property("text").toString(), QString("No spots yet."));
+
+        // A click on the dust heals it.
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, at(0.25, 0.25));
+        QTRY_COMPARE(backend.spots().size(), 1);
+        QCOMPARE(backend.historySteps().size(), 2);
+        QCOMPARE(spot().value("type").toString(), QString("heal"));
+        QCOMPARE(spot().value("size").toDouble(), 0.02);
+        QTRY_COMPARE(panel->property("chosen").toInt(), 0);
+        QCOMPARE(item(window->contentItem(), "spotCount")->property("text").toString(), QString("Spot 1 of 1"));
+        QVERIFY(near(shape().value("target").toPointF(), {0.25, 0.25}, 0.01));
+        QTRY_VERIFY(!dusty(backend.preview()));
+
+        // Dragging the source moves it, one step; Ctrl+Z and Ctrl+Shift+Z undo and redo it.
+        auto *source = item(window->contentItem(), "spotSource");
+        QTRY_VERIFY(source && source->isVisible() && !QQuickTest::qIsPolishScheduled(window));
+        const QPointF found = shape().value("source").toPointF();
+        drag(source, at(0.7, 0.7));
+        QTRY_VERIFY(near(shape().value("source").toPointF(), {0.7, 0.7}, 0.02));
+        QCOMPARE(backend.historySteps().size(), 3);
+        QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier);
+        QTRY_VERIFY(near(shape().value("source").toPointF(), found, 1e-6));
+        QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier | Qt::ShiftModifier);
+        QTRY_VERIFY(near(shape().value("source").toPointF(), {0.7, 0.7}, 0.02));
+        // Dragging the spot moves it, and the dust shows again.
+        QTRY_VERIFY(!QQuickTest::qIsPolishScheduled(window));
+        drag(item(window->contentItem(), "spotTarget0"), at(0.5, 0.6));
+        QTRY_VERIFY(near(shape().value("target").toPointF(), {0.5, 0.6}, 0.02));
+        QCOMPARE(backend.historySteps().size(), 4);
+        QTRY_VERIFY(dusty(backend.preview()));
+        QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier);
+        QTRY_VERIFY(!dusty(backend.preview()));
+
+        // ] and [: a quarter larger and smaller, one step each.
+        QTest::keyClick(window, Qt::Key_BracketRight);
+        QTRY_COMPARE(spot().value("size").toDouble(), 0.025);
+        QCOMPARE(item(window->contentItem(), "spotSizeValue")->property("text").toString(), QString("25"));
+        QTest::keyClick(window, Qt::Key_BracketLeft);
+        QTRY_COMPARE(spot().value("size").toDouble(), 0.02);
+        QCOMPARE(backend.historySteps().size(), 5);
+        // Clone, and the opacity and feather sliders.
+        QVERIFY(click("spotClone"));
+        QTRY_COMPARE(spot().value("type").toString(), QString("clone"));
+        QVERIFY(item(window->contentItem(), "spotClone")->property("checked").toBool());
+        QVERIFY(!item(window->contentItem(), "spotHeal")->property("checked").toBool());
+        for (const QString name : {"spotOpacity", "spotFeather"}) {
+            auto *slider = item(window->contentItem(), name);
+            slider->setProperty("value", 40);
+            QVERIFY(QMetaObject::invokeMethod(slider, "moved"));
+        }
+        backend.finishAdjustment();
+        QCOMPARE(spot().value("opacity").toInt(), 40);
+        QCOMPARE(spot().value("feather").toInt(), 40);
+        QCOMPARE(backend.historySteps().size(), 8);
+        // The next spot is placed with them; choosing the first shows its settings again.
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, at(0.8, 0.8));
+        QTRY_COMPARE(backend.spots().size(), 2);
+        QCOMPARE(backend.spots()[1].toMap(), (QVariantMap{{"type", "clone"}, {"size", 0.02}, {"feather", 40}, {"opacity", 40}}));
+        QTRY_COMPARE(panel->property("chosen").toInt(), 1);
+        QCOMPARE(item(window->contentItem(), "spotCount")->property("text").toString(), QString("Spot 2 of 2"));
+        // Delete deletes the chosen spot; undo brings it back.
+        QTest::keyClick(window, Qt::Key_Delete);
+        QTRY_COMPARE(backend.spots().size(), 1);
+        QTRY_COMPARE(panel->property("chosen").toInt(), 0);
+        QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier);
+        QTRY_COMPARE(backend.spots().size(), 2);
+        QVERIFY(click("deleteSpot"));
+        QTRY_COMPARE(backend.spots().size(), 1);
+        // A press dragged on the photo, past the drag distance, places nothing.
+        QTRY_VERIFY(!QQuickTest::qIsPolishScheduled(window));
+        const auto steps = backend.historySteps().size();
+        {
+            const QPoint from = at(0.6, 0.3), to = at(0.68, 0.36);
+            QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, from);
+            for (int i = 1; i <= 8; ++i)
+                QTest::mouseMove(window, from + (to - from) * i / 8);
+            QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, to);
+        }
+        QTest::qWait(50);
+        QCOMPARE(backend.spots().size(), 1);
+        QCOMPARE(backend.historySteps().size(), steps);
+        // The original (Space) hides the spots, and [ ] and Delete don't reach them there.
+        QTest::keyClick(window, Qt::Key_Space);
+        QTRY_VERIFY(!overlay->isVisible());
+        QTest::keyClick(window, Qt::Key_BracketRight);
+        QTest::keyClick(window, Qt::Key_Delete);
+        QCOMPARE(backend.spots().size(), 1);
+        QCOMPARE(spot().value("size").toDouble(), 0.02);
+        QTest::keyClick(window, Qt::Key_Space);
+        QTRY_VERIFY(overlay->isVisible());
+
+        // Accessible names.
+        const auto accessibleName = [](QQuickItem *on) {
+            QQmlExpression read(qmlContext(on), on, "Accessible.name");
+            return read.evaluate().toString();
+        };
+        QCOMPARE(accessibleName(item(window->contentItem(), "spotHeal")), QString("Heal: match the surroundings"));
+        QCOMPARE(accessibleName(item(window->contentItem(), "spotClone")), QString("Clone: copy the source"));
+        QCOMPARE(accessibleName(item(window->contentItem(), "spotSize")), QString("Spot size"));
+        QCOMPARE(accessibleName(item(window->contentItem(), "spotFeather")), QString("Spot feather"));
+        QCOMPARE(accessibleName(item(window->contentItem(), "spotOpacity")), QString("Spot opacity"));
+        QCOMPARE(accessibleName(item(window->contentItem(), "deleteSpot")), QString("Delete spot"));
+        QTRY_VERIFY(item(window->contentItem(), "spotTarget0") && item(window->contentItem(), "spotSource"));
+        QCOMPARE(accessibleName(item(window->contentItem(), "spotTarget0")), QString("Spot 1"));
+        QCOMPARE(accessibleName(item(window->contentItem(), "spotSource")), QString("Source of spot 1"));
+        // Another tab hides the spots; the Masks tab's [ ] don't reach them.
+        QVERIFY(click("masksTab"));
+        QTRY_VERIFY(!overlay->isVisible());
+        QTest::keyClick(window, Qt::Key_BracketRight);
+        QTest::keyClick(window, Qt::Key_Delete);
+        QCOMPARE(backend.spots().size(), 1);
+        QCOMPARE(spot().value("size").toDouble(), 0.02);
+        QTRY_VERIFY(!backend.catalogSaving());
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
     }
 
     void masksTabCombinesParts() {

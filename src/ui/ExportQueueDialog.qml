@@ -23,7 +23,8 @@ AppDialog {
                 qsTr("Too large for AVIF."), qsTr("Its camera profile is missing. Add the profile again."),
                 qsTr("It couldn't be developed through its camera profile."),
                 qsTr("Its look is missing. Add the look again."),
-                qsTr("It has masks from a newer Photo Lab, which this version can't apply. Open it in that version to export it.")][reason] || ""
+                qsTr("It has masks from a newer Photo Lab, which this version can't apply. Open it in that version to export it."),
+                qsTr("It has heal or clone spots from a newer Photo Lab, which this version can't apply. Open it in that version to export it.")][reason] || ""
     }
 
     footer: DialogButtonBox {

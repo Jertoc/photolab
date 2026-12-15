@@ -146,7 +146,9 @@ RawDngResult encodeRawDng(const QString &source, const Adjustments &edits, QSize
     const QTransform turn = sourceTurn * QTransform().rotate(90 * edits.rotation) *
                             QTransform::fromScale(edits.flipHorizontal ? -1 : 1, edits.flipVertical ? -1 : 1);
     // Nor have masks (issue #22): their local adjustments would be lost; a newer Photo Lab's ones too.
-    if (!dngKeepsGeometry(edits) || !edits.masks.empty() || edits.hasUnknownMasks())
+    // Nor have heal and clone spots (issue #24).
+    if (!dngKeepsGeometry(edits) || !edits.masks.empty() || edits.hasUnknownMasks() || !edits.spots.empty() ||
+        edits.hasUnknownRetouch())
         return {RawDngStatus::Failed, {}, {}};
     const int orientation = orientationOf(turn);
     if (!orientation)

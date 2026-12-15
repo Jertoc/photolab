@@ -52,6 +52,12 @@ class Backend : public QObject {
     Q_PROPERTY(bool masksUnknown READ masksUnknown NOTIFY changed)
     Q_PROPERTY(int maxMasks READ maxMasks CONSTANT)
     Q_PROPERTY(int maxMaskParts READ maxMaskParts CONSTANT)
+    // Heal and clone spots (issue #24).
+    Q_PROPERTY(QVariantList spots READ spots NOTIFY changed)
+    Q_PROPERTY(bool retouchUnknown READ retouchUnknown NOTIFY changed)
+    Q_PROPERTY(int maxSpots READ maxSpots CONSTANT)
+    Q_PROPERTY(double minSpotSize READ minSpotSize CONSTANT)
+    Q_PROPERTY(double maxSpotSize READ maxSpotSize CONSTANT)
     // Copy and paste settings (issue #15).
     Q_PROPERTY(bool hasCopiedSettings READ hasCopiedSettings NOTIFY changed)
     Q_PROPERTY(int pastedCount READ pastedCount NOTIFY changed)
@@ -195,6 +201,11 @@ public:
     QVariantList masks() const { return m_edit.masks(); }
     bool masksUnknown() const { return m_edit.masksUnknown(); }
     int maxMasks() const { return Adjustments::MaxMasks; }
+    QVariantList spots() const { return m_edit.spots(); }
+    bool retouchUnknown() const { return m_edit.retouchUnknown(); }
+    int maxSpots() const { return Adjustments::MaxSpots; }
+    double minSpotSize() const { return Adjustments::Spot::MinSize; }
+    double maxSpotSize() const { return Adjustments::Spot::MaxSize; }
     int maxMaskParts() const { return Adjustments::Mask::MaxParts; }
     // The mask's overlay for the photo provider.
     QImage maskOverlay(int index) const { return m_edit.maskOverlay(index); }
@@ -477,6 +488,18 @@ public:
     Q_INVOKABLE bool setMaskPartInvert(int index, int part, bool invert) {
         return m_edit.setMaskPartInvert(index, part, invert);
     }
+    Q_INVOKABLE QVariantList spotShapes() const { return m_edit.spotShapes(); }
+    Q_INVOKABLE int addSpot(double x, double y, double size, int type, int feather = 50, int opacity = 100) {
+        return m_edit.addSpot(x, y, size, type, feather, opacity);
+    }
+    Q_INVOKABLE bool removeSpot(int index) { return m_edit.removeSpot(index); }
+    Q_INVOKABLE bool moveSpot(int index, bool source, double x, double y) {
+        return m_edit.moveSpot(index, source, x, y);
+    }
+    Q_INVOKABLE bool setSpotSize(int index, double size) { return m_edit.setSpotSize(index, size); }
+    Q_INVOKABLE bool setSpotFeather(int index, int feather) { return m_edit.setSpotFeather(index, feather); }
+    Q_INVOKABLE bool setSpotOpacity(int index, int opacity) { return m_edit.setSpotOpacity(index, opacity); }
+    Q_INVOKABLE bool setSpotType(int index, int type) { return m_edit.setSpotType(index, type); }
     Q_INVOKABLE QVariantList brushOutline(double x, double y, double size) const {
         return m_edit.brushOutline(x, y, size);
     }
@@ -518,6 +541,7 @@ public:
     // The photos the last paste left without the copied lens profile, their lens not matching it.
     Q_INVOKABLE int lastPasteLensProfileSkipped() const { return m_edit.lastPasteLensProfileSkipped(); }
     Q_INVOKABLE int lastPasteMasksSkipped() const { return m_edit.lastPasteMasksSkipped(); }
+    Q_INVOKABLE int lastPasteRetouchSkipped() const { return m_edit.lastPasteRetouchSkipped(); }
     Q_INVOKABLE int pasteToCurrent(const QStringList &groups);
     Q_INVOKABLE QVariantMap undoPaste();
 
