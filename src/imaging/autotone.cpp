@@ -127,8 +127,12 @@ std::optional<Adjustments> autoTone(const QImage &shown, const Adjustments &edit
     trial.rotation = 0;
     trial.clearGeometry();
     trial.clearLens();
-    // Masks (issue #22) are local: Auto tone judges the photo as a whole.
+    // Masks (issue #22) are local: Auto tone judges the photo as a whole. Spots (issue #24) are
+    // already in the shown photo (EditSession::shownOriginal), and their places are in the unturned
+    // photo's frame, not this turned and cropped one.
     trial.masks.clear();
+    trial.spots.clear();
+    trial.unknownRetouch.clear();
     trial.crop = {};
     trial.curves = {};
     for (const auto control : autoToneControls)

@@ -4659,6 +4659,27 @@ private slots:
         QCOMPARE(mixerInput(shown, lensed), mixerInput(shown, plain));
     }
 
+    void autoToneAndMixerDontRetouchTwice() {
+        // Spots (issue #24) are in the shown photo already, and their places are fractions of the
+        // unturned photo, not of this turned and cropped one: the spots change nothing here.
+        QImage shown(240, 160, QImage::Format_ARGB32);
+        for (int y = 0; y < 160; ++y)
+            for (int x = 0; x < 240; ++x)
+                shown.setPixel(x, y, qRgb(20 + x / 2, 30 + y, 200 - x / 2));
+        Adjustments plain;
+        plain.rotation = 90;
+        Adjustments spotted = plain;
+        for (int i = 0; i < 30; ++i)
+            spotted.spots.push_back(spot(Adjustments::Spot::Clone, {0.1 + 0.025 * i, 0.2 + 0.02 * i},
+                                         {0.95, 0.95}, 0.1, 0));
+        const auto a = autoTone(shown, plain), b = autoTone(shown, spotted);
+        QVERIFY(a && b);
+        for (const auto control : autoToneControls)
+            QCOMPARE(b->values[control], a->values[control]);
+        QCOMPARE(b->spots, spotted.spots);
+        QCOMPARE(mixerInput(shown, spotted), mixerInput(shown, plain));
+    }
+
     void lensGroupPastesAndStaysOutOfPresets() {
         const auto &groups = editfields::groups();
         const auto lensGroup = std::find_if(groups.begin(), groups.end(), [](const auto &g) { return QByteArray(g.key) == "lens"; });

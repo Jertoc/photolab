@@ -620,8 +620,11 @@ QImage mixerInput(const QImage &image, Adjustments edits) {
     edits.rotation = 0;
     edits.clearGeometry();
     edits.clearLens();
-    // The shown photo has no masks (issue #22): the mixer reads the photo's own color.
+    // The shown photo has no masks (issue #22): the mixer reads the photo's own color. Its spots
+    // (issue #24) are applied already, and their places are in the unturned frame, not the shown one.
     edits.masks.clear();
+    edits.spots.clear();
+    edits.unknownRetouch.clear();
     return developBasePhoto(image, edits);
 }
 
