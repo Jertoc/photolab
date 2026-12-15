@@ -8,8 +8,10 @@ import QtQuick
 // the photo's turns, geometry, and crop, and the dragged points back, so they stay on the part of the
 // photo they were put on. A press dragged further than the system's drag distance places nothing.
 // The handles have accessible names and take the keyboard focus by Tab while the spots are editable:
-// focusing a spot's circle chooses it (so [, ], and Delete act on it), and the arrow keys move the
-// focused circle or source by a pixel as shown, ten with Shift, each press one undo step.
+// Tab goes from each spot's circle to its source and on to the next spot; focusing a circle chooses
+// it (so [, ], and Delete act on it), choosing another spot otherwise takes the focus off the
+// handles, and the arrow keys move the focused circle or source by a pixel as shown, ten with
+// Shift, each press one undo step. At 1:1 the view pans to show the handle the keyboard is on.
 //
 // The photo is photoRect in this item: all of it at Fit; at 1:1 (issue #24, slice 2) the overlay
 // covers the viewport and photoRect follows the photo's pan, and a drag from a press that isn't on a
@@ -48,7 +50,22 @@ Item {
             ? backend.brushOutline(at.x, at.y, spotRadius) : []
     }
     onShapesChanged: outlines.requestPaint()
-    onChosenChanged: outlines.requestPaint()
+    onChosenChanged: {
+        outlines.requestPaint()
+        // Another spot chosen by the mouse or the panel: the keyboard focus leaves the handles, so
+        // its ring never marks a spot other than the one [, ], and Delete act on.
+        const focused = Window.activeFocusItem
+        if (focused && focused.spotHandle && focused.spot !== chosen && focused.parent && focused.parent.parent === overlay)
+            overlay.forceActiveFocus()
+    }
+    // At 1:1, pans the view so that a handle the keyboard reached or moved shows.
+    function showHandle(handle) {
+        if (!handle || !handle.visible)
+            return
+        const cx = handle.x + handle.width / 2, cy = handle.y + handle.height / 2
+        if (cx < 0 || cx > width || cy < 0 || cy > height)
+            overlay.pan(width / 2 - cx, height / 2 - cy)
+    }
     onPointerOutlineChanged: outlines.requestPaint()
     onWidthChanged: outlines.requestPaint()
     onHeightChanged: outlines.requestPaint()
@@ -144,7 +161,9 @@ Item {
         readonly property var point: shape ? (source ? shape.source : shape.target) : null
         // At least a comfortable target.
         readonly property real size: Math.max(20, 2 * overlay.shownRadius(shape))
-        visible: point !== undefined && point !== null
+        // A spot's source shows only while the spot is chosen.
+        visible: point !== undefined && point !== null && (!source || spot === overlay.chosen)
+        readonly property bool spotHandle: true
         x: (visible ? overlay.fromPhoto(point).x : 0) - size / 2
         y: (visible ? overlay.fromPhoto(point).y : 0) - size / 2
         width: size
@@ -153,8 +172,11 @@ Item {
         activeFocusOnTab: true
         enabled: overlay.editable
         onActiveFocusChanged: {
-            if (activeFocus && !source)
+            if (!activeFocus)
+                return
+            if (!source)
                 overlay.choose(spot)
+            overlay.showHandle(handle)
         }
         Keys.onPressed: function(event) {
             const step = event.modifiers & Qt.ShiftModifier ? 10 : 1
@@ -167,6 +189,7 @@ Item {
             overlay.adjusting()
             backend.moveSpot(spot, source, to.x, to.y)
             backend.finishAdjustment()
+            Qt.callLater(overlay.showHandle, handle)
             event.accepted = true
         }
         // The keyboard focus, drawn around the circle.
@@ -209,20 +232,24 @@ Item {
             onCanceled: backend.finishAdjustment()
         }
     }
+    // Each spot's circle and, while it is chosen, its source, so Tab goes from a spot to its source
+    // and on to the next spot. The chosen spot's pair is above the other circles.
     Repeater {
         model: overlay.shapes.length
-        delegate: SpotHandle {
+        delegate: Item {
+            id: pair
             required property int index
-            objectName: "spotTarget" + index
-            spot: index
-            source: false
+            z: index === overlay.chosen ? 1 : 0
+            SpotHandle {
+                objectName: "spotTarget" + pair.index
+                spot: pair.index
+                source: false
+            }
+            SpotHandle {
+                objectName: pair.index === overlay.chosen ? "spotSource" : "spotSourceOf" + pair.index
+                spot: pair.index
+                source: true
+            }
         }
-    }
-    // The chosen spot's source, above the circles.
-    SpotHandle {
-        objectName: "spotSource"
-        spot: overlay.chosen
-        source: true
-        z: 1
     }
 }
