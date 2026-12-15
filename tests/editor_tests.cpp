@@ -2097,7 +2097,7 @@ private slots:
             QVERIFY(!backend.setSpotType(1, 0));
             QVERIFY(!backend.moveSpot(1, false, 0.5, 0.5));
             QCOMPARE(backend.addSpot(0.5, 0.5, 0.2, 0), -1);
-            QCOMPARE(backend.addSpot(0.5, 0.5, size, 2), -1);
+            QCOMPARE(backend.addSpot(0.5, 0.5, size, 4), -1);
             QCOMPARE(backend.historySteps().size(), 6);
             for (int i = 0; i < 4; ++i)
                 backend.undo();
@@ -2202,6 +2202,124 @@ private slots:
         QVERIFY(full.removeSpot(0));
         QCOMPARE(full.addSpot(0.25, 0.25, size, 0), Adjustments::MaxSpots - 1);
         QTRY_VERIFY(!full.catalogSaving());
+    }
+
+    void eyeSpotsEditAndFollowThePhoto() {
+        // Issue #24, slice 3: a red eye and a pet eye placed on the photo neutralize their pupils, have
+        // no source, take their own settings, each change one step; the correction follows the photo
+        // turned, reopened, and exported.
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QImage source(600, 400, QImage::Format_RGB32);
+        source.fill(qRgb(200, 150, 120));
+        const auto drawEye = [&](QPointF center, QRgb pupil) {
+            for (int y = 0; y < 400; ++y)
+                for (int x = 0; x < 600; ++x) {
+                    const double d = std::hypot(x + 0.5 - center.x(), y + 0.5 - center.y());
+                    if (d < 8)
+                        source.setPixel(x, y, pupil);
+                    else if (d < 16)
+                        source.setPixel(x, y, qRgb(110, 70, 40));
+                }
+        };
+        drawEye({150, 100}, qRgb(210, 40, 45));
+        drawEye({450, 300}, qRgb(60, 220, 120));
+        const QString input = dir.filePath("eyes.png"), catalog = dir.filePath("catalog.sqlite3");
+        QVERIFY(source.save(input));
+        // The color at a point of an image, as fractions.
+        const auto at = [](const QImage &image, QPointF p) {
+            return image.pixel(std::clamp(int(p.x() * image.width()), 0, image.width() - 1),
+                               std::clamp(int(p.y() * image.height()), 0, image.height() - 1));
+        };
+        const auto neutral = [](QRgb c, int tolerance = 3) {
+            return std::abs(qRed(c) - qGreen(c)) <= tolerance && std::abs(qRed(c) - qBlue(c)) <= tolerance;
+        };
+        const double size = 22 / (0.5 * std::hypot(600.0, 400.0));
+        {
+            Backend backend;
+            backend.openCatalog(catalog, {QUrl::fromLocalFile(input)});
+            QTRY_VERIFY(backend.photoModel()->rowCount() == 1 && !backend.busy());
+            backend.select(0);
+            QTRY_VERIFY(backend.sourceReady());
+            QVERIFY(!neutral(at(backend.preview(), {0.25, 0.25})));
+            QCOMPARE(backend.addSpot(0.25, 0.25, size, 2, 50, 100, 85, 50), 0);
+            QCOMPARE(backend.addSpot(0.75, 0.75, size, 3, 50, 100, 50, 50, false), 1);
+            QCOMPARE(backend.historySteps().size(), 3);
+            QCOMPARE(backend.spots()[0].toMap(),
+                     (QVariantMap{{"type", "redeye"}, {"size", backend.spots()[0].toMap().value("size")}, {"pupil", 85}, {"darken", 50}}));
+            QCOMPARE(backend.spots()[1].toMap().value("type").toString(), QString("peteye"));
+            QCOMPARE(backend.spots()[1].toMap().value("catchlight").toBool(), false);
+            const auto shape = backend.spotShapes()[0].toMap();
+            QCOMPARE(shape.value("type").toString(), QString("redeye"));
+            QVERIFY(!shape.contains("source") && !shape.contains("sourceOutline"));
+            QCOMPARE(shape.value("pupilOutline").toList().size(), 33);
+            QCOMPARE(backend.spotShapes()[1].toMap().value("type").toString(), QString("peteye"));
+            // The pupils: neutral and dark; the skin around them as it was.
+            QVERIFY(neutral(at(backend.preview(), {0.25, 0.25})));
+            QVERIFY(qRed(at(backend.preview(), {0.25, 0.25})) < 40);
+            QVERIFY(neutral(at(backend.preview(), {0.75, 0.75})));
+            QVERIFY(qGreen(at(backend.preview(), {0.75, 0.75})) < 45);
+            QCOMPARE(at(backend.preview(), {0.25, 0.32}), at(backend.preview(), {0.5, 0.5}));
+            // Their own settings: one step a drag; none of heal's, and no source.
+            QVERIFY(!backend.moveSpot(0, true, 0.3, 0.3));
+            QVERIFY(!backend.setSpotFeather(0, 10));
+            QVERIFY(!backend.setSpotOpacity(1, 10));
+            QVERIFY(!backend.setSpotCatchlight(0, true));
+            QVERIFY(!backend.setSpotDarken(1, 10));
+            QVERIFY(!backend.setSpotPupil(0, Adjustments::Spot::MinPupil - 1));
+            QVERIFY(!backend.setSpotDarken(0, 101));
+            QVERIFY(!backend.setSpotType(0, 0));
+            QVERIFY(!backend.setSpotType(1, 1));
+            QCOMPARE(backend.addSpot(0.5, 0.5, size, 2, 50, 100, 5), -1);
+            QCOMPARE(backend.historySteps().size(), 3);
+            for (const int v : {70, 60})
+                QVERIFY(backend.setSpotPupil(0, v));
+            backend.finishAdjustment();
+            for (const int v : {60, 90})
+                QVERIFY(backend.setSpotDarken(0, v));
+            backend.finishAdjustment();
+            QVERIFY(backend.setSpotCatchlight(1, true));
+            QCOMPARE(backend.historySteps().size(), 6);
+            QCOMPARE(backend.spots()[0].toMap().value("pupil").toInt(), 60);
+            QCOMPARE(backend.spots()[0].toMap().value("darken").toInt(), 90);
+            QVERIFY(backend.setSpotType(1, 2));
+            QCOMPARE(backend.spots()[1].toMap().value("type").toString(), QString("redeye"));
+            backend.undo();
+            QCOMPARE(backend.spots()[1].toMap().value("type").toString(), QString("peteye"));
+            QCOMPARE(backend.spots()[1].toMap().value("catchlight").toBool(), true);
+            // Moving the eye's circle carries the correction.
+            QVERIFY(backend.moveSpot(0, false, 0.5, 0.5));
+            backend.finishAdjustment();
+            QVERIFY(!neutral(at(backend.preview(), {0.25, 0.25})));
+            backend.undo();
+            QVERIFY(neutral(at(backend.preview(), {0.25, 0.25})));
+            // Turned: the circles and the correction follow.
+            backend.rotate(true);
+            QTRY_VERIFY(!backend.busy());
+            const QPointF turned = backend.spotShapes()[0].toMap().value("target").toPointF();
+            QVERIFY2(std::hypot(turned.x() - 0.75, turned.y() - 0.25) < 0.01, qPrintable(QString("%1,%2").arg(turned.x()).arg(turned.y())));
+            QVERIFY(neutral(at(backend.preview(), turned)));
+            QVERIFY(qRed(at(backend.preview(), turned)) < 40);
+            const QString output = dir.filePath("export.png");
+            backend.exportPhoto(QUrl::fromLocalFile(output));
+            QTRY_VERIFY(!backend.busy());
+            const QImage exported(output);
+            QCOMPARE(exported.size(), QSize(400, 600));
+            QVERIFY(neutral(at(exported, turned)) && qRed(at(exported, turned)) < 40);
+            QVERIFY(!neutral(at(exported, {0.5, 0.5}), 20));
+            QTRY_VERIFY(!backend.catalogSaving());
+        }
+        // Reopened: the same spots and the same correction.
+        Backend reopened;
+        reopened.openCatalog(catalog, {});
+        QTRY_VERIFY(reopened.photoModel()->rowCount() == 1 && !reopened.busy());
+        reopened.select(0);
+        QTRY_VERIFY(reopened.sourceReady());
+        QCOMPARE(reopened.spots().size(), 2);
+        QCOMPARE(reopened.spots()[0].toMap().value("darken").toInt(), 90);
+        QCOMPARE(reopened.spots()[1].toMap().value("catchlight").toBool(), true);
+        const QPointF turned = reopened.spotShapes()[0].toMap().value("target").toPointF();
+        QVERIFY(neutral(at(reopened.preview(), turned)) && qRed(at(reopened.preview(), turned)) < 40);
     }
 
     void picksAndTheSourceSearchSeeSpotsRight() {

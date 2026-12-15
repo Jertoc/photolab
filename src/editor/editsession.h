@@ -322,19 +322,23 @@ public:
     // source, and changes to its size, feather, or opacity, are one gesture each, like a slider drag,
     // until finishAdjustment. Each is false (or -1), changing nothing, without an editable photo, for a
     // bad index or value, or when the photo has spots from a newer Photo Lab.
-    // One map per spot: type ("heal" or "clone"), size (half diagonals), feather, and opacity.
+    // One map per spot: type ("heal" or "clone"), size (half diagonals), feather, and opacity; or for
+    // the eye types (slice 3) type ("redeye" or "peteye"), size, pupil, and darken or catchlight.
     QVariantList spots() const;
     // Whether the open photo has spots from a newer Photo Lab, kept as they are and read as none.
     bool retouchUnknown() const;
     // Each spot on the photo as shown (turned, flipped, straightened, tilted, and cropped), as
     // fractions of it: target and source, its circle's centers (null where nothing of the photo is
-    // shown; the source where develop takes it from), and outline and sourceOutline, the circles.
+    // shown; the source where develop takes it from), and outline and sourceOutline, the circles; and
+    // type, as in spots. An eye spot has no source or sourceOutline, and has pupilOutline.
     QVariantList spotShapes() const;
     // Places a heal (0) or clone (1) spot of size half diagonals, feather, and opacity at (x, y), as
     // fractions of the photo as shown, its source the best match nearby (retouch::findSource) on the photo developed without
-    // retouching at the preview's size. Returns its index, or -1; at Adjustments::MaxSpots spots, -1
-    // and status 32.
-    int addSpot(double x, double y, double size, int type, int feather = 50, int opacity = 100);
+    // retouching at the preview's size; or a red eye (2) with pupil and darken, or a pet eye (3) with
+    // pupil and catchlight, which have no source. Returns its index, or -1; at Adjustments::MaxSpots
+    // spots (of every type), -1 and status 32.
+    int addSpot(double x, double y, double size, int type, int feather = 50, int opacity = 100, int pupil = 80,
+                int darken = 50, bool catchlight = false);
     bool removeSpot(int index);
     // Moves the spot's target, or with source its source, to (x, y) as fractions of the photo as shown,
     // kept on the photo.
@@ -342,7 +346,12 @@ public:
     bool setSpotSize(int index, double size);
     bool setSpotFeather(int index, int feather);
     bool setSpotOpacity(int index, int opacity);
+    // Heal and clone become each other, and red eye and pet eye each other; nothing else.
     bool setSpotType(int index, int type);
+    // An eye spot's pupil, a red eye's darken (gestures), and a pet eye's catchlight (a step).
+    bool setSpotPupil(int index, int pupil);
+    bool setSpotDarken(int index, int darken);
+    bool setSpotCatchlight(int index, bool catchlight);
 
     // Exports the selected photo to url, embedding its metadata as options ask.
     void exportPhoto(const QUrl &url, const ExportOptions &options = {});
