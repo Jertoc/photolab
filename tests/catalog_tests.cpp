@@ -1076,6 +1076,14 @@ private slots:
         QCOMPARE(read.spots.size(), std::size_t(1));
         QVERIFY(read.spots[0] == red);
 
+        // The value the probe of 9d9cba2 read as unknown, kept through a save, and refused to export
+        // (docs/HANDOFF.md): this build reads it as three spots and writes it back byte for byte.
+        const QString probed = R"({"spots":[{"darken":50,"pupil":80,"size":0.03,"target":[0.25,0.25],"type":"redeye"},)"
+                               R"({"catchlight":true,"pupil":60,"size":0.03,"target":[0.75,0.75],"type":"peteye"},)"
+                               R"({"feather":50,"opacity":100,"size":0.02,"source":[0.4,0.5],"target":[0.5,0.5],"type":"heal"}],"version":1})";
+        QVERIFY(readRetouch(probed, read));
+        QCOMPARE(read.spots.size(), std::size_t(3));
+        QVERIFY(catalogRecipe(read).contains(QString(R"("retouch":%1)").arg(probed)));
         // At most 500 of every type together.
         QStringList many;
         for (int i = 0; i < Adjustments::MaxSpots; ++i)
