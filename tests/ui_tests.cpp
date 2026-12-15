@@ -1,4 +1,5 @@
 // The real window offscreen, its shortcuts, the Info tab, and the theme.
+#include <QPointer>
 #include <QtQuickTest/quicktest.h>
 #include <QColorSpace>
 #include <QDir>
@@ -4748,6 +4749,264 @@ private slots:
         QTest::keyClick(window, Qt::Key_Delete);
         QCOMPARE(backend.spots().size(), 1);
         QCOMPARE(spot().value("size").toDouble(), 0.02);
+        QTRY_VERIFY(!backend.catalogSaving());
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+    }
+
+    void photoHandlesTakeTheKeyboard() {
+        // Follow-up of issues #22 and #24: the spot and mask handles take the focus by Tab while they
+        // can be edited, show it, and the arrow keys move the focused one a pixel as shown (ten with
+        // Shift), each press one undo step. Focusing a spot chooses it, so Delete acts on it.
+        QTemporaryDir dir;
+        Theme theme(dir.path());
+        Backend backend;
+        CatalogTestPicker picker;
+        backend.setPicker(&picker);
+        QQmlApplicationEngine engine;
+        engine.addImageProvider("photos", new PhotoProvider(backend));
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window && QTest::qWaitForWindowExposed(window));
+        window->resize(1160, 1400);
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+
+        // Larger than the window at 1:1, so the 1:1 view can show only part of it.
+        QImage photo(3000, 2000, QImage::Format_RGB32);
+        for (int y = 0; y < 2000; ++y)
+            for (int x = 0; x < 3000; ++x)
+                photo.setPixel(x, y, qRgb(80 + x / 50, 90 + y / 50, 100));
+        const auto path = dir.filePath("photo.png");
+        QVERIFY(photo.save(path));
+        backend.openCatalog(dir.filePath("catalog.sqlite3"), {QUrl::fromLocalFile(path)});
+        QTRY_VERIFY(backend.sourceReady() && !backend.catalogSaving());
+
+        const auto accessibleName = [](QQuickItem *on) {
+            QQmlExpression read(qmlContext(on), on, "Accessible.name");
+            return read.evaluate().toString();
+        };
+        const auto ringShown = [](QQuickItem *handle) {
+            for (auto *child : handle->childItems())
+                if (child->objectName() == "focusRing")
+                    return child->isVisible();
+            return false;
+        };
+        const auto near = [](QPointF p, QPointF q, double tolerance) {
+            return std::hypot(p.x() - q.x(), p.y() - q.y()) < tolerance;
+        };
+        auto *tabs = item(window->contentItem(), "adjustmentTabs");
+        auto *panel = item(window->contentItem(), "retouchPanel");
+        auto *overlay = item(window->contentItem(), "retouchOverlay");
+        QVERIFY(tabs && panel && overlay);
+        QVERIFY(QMetaObject::invokeMethod(item(window->contentItem(), "retouchTab"), "clicked"));
+        QTRY_VERIFY(panel->isVisible() && overlay->isVisible() && overlay->width() > 0);
+        QTRY_VERIFY(!QQuickTest::qIsPolishScheduled(window));
+        const auto at = [&](double x, double y) {
+            return overlay->mapToScene(QPointF(x * overlay->width(), y * overlay->height())).toPoint();
+        };
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, at(0.25, 0.25));
+        QTRY_COMPARE(backend.spots().size(), 1);
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, at(0.6, 0.6));
+        QTRY_COMPARE(backend.spots().size(), 2);
+        QTRY_COMPARE(panel->property("chosen").toInt(), 1);
+        const auto target = [&](int i) { return backend.spotShapes()[i].toMap().value("target").toPointF(); };
+
+        // Focusing the first spot chooses it and shows the ring; Tab goes to its source, then to the
+        // second spot and its source, and Shift+Tab back.
+        QQuickItem *first = nullptr, *second = nullptr;
+        QTRY_VERIFY((first = item(overlay, "spotTarget0")) && (second = item(overlay, "spotTarget1")));
+        QVERIFY(first->activeFocusOnTab() && second->activeFocusOnTab());
+        first->forceActiveFocus(Qt::TabFocusReason);
+        QTRY_COMPARE(panel->property("chosen").toInt(), 0);
+        QVERIFY(ringShown(first) && !ringShown(second));
+        QTest::keyClick(window, Qt::Key_Tab);
+        QTRY_VERIFY(window->activeFocusItem() && window->activeFocusItem()->objectName() == "spotSource");
+        QCOMPARE(accessibleName(window->activeFocusItem()), QString("Source of spot 1"));
+        QCOMPARE(panel->property("chosen").toInt(), 0);
+        QTest::keyClick(window, Qt::Key_Tab);
+        QCOMPARE(window->activeFocusItem(), second);
+        QTRY_COMPARE(panel->property("chosen").toInt(), 1);
+        QVERIFY(ringShown(second) && !ringShown(first));
+        QTest::keyClick(window, Qt::Key_Tab);
+        QTRY_VERIFY(window->activeFocusItem() && window->activeFocusItem()->objectName() == "spotSource");
+        QCOMPARE(accessibleName(window->activeFocusItem()), QString("Source of spot 2"));
+        QTest::keyClick(window, Qt::Key_Tab, Qt::ShiftModifier);
+        QCOMPARE(window->activeFocusItem(), second);
+        // Shift+Tab is the exact reverse: from the second spot to the first's source, then its circle.
+        QTest::keyClick(window, Qt::Key_Tab, Qt::ShiftModifier);
+        QTRY_VERIFY(window->activeFocusItem() && window->activeFocusItem()->objectName() == "spotSource");
+        QCOMPARE(accessibleName(window->activeFocusItem()), QString("Source of spot 1"));
+        QCOMPARE(panel->property("chosen").toInt(), 0);
+        QTest::keyClick(window, Qt::Key_Backtab, Qt::ShiftModifier);
+        QCOMPARE(window->activeFocusItem(), first);
+        // Past the last source Tab leaves the spots; with the first spot chosen by the mouse,
+        // Shift+Tab from there comes back in at the last spot, not the chosen one's source.
+        second->forceActiveFocus(Qt::TabFocusReason);
+        QTest::keyClick(window, Qt::Key_Tab);
+        QTRY_VERIFY(window->activeFocusItem() && window->activeFocusItem()->objectName() == "spotSource");
+        QTest::keyClick(window, Qt::Key_Tab);
+        QQuickItem *after = window->activeFocusItem();
+        QVERIFY(after && !after->property("spotHandle").toBool());
+        QCOMPARE(after, second->nextItemInFocusChain(true));
+        QTRY_VERIFY(!QQuickTest::qIsPolishScheduled(window));
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier,
+                          first->mapToScene(QPointF(first->width() / 2, first->height() / 2)).toPoint());
+        QTRY_COMPARE(panel->property("chosen").toInt(), 0);
+        QCOMPARE(window->activeFocusItem(), after);
+        QTest::keyClick(window, Qt::Key_Tab, Qt::ShiftModifier);
+        QCOMPARE(window->activeFocusItem(), second);
+        QTRY_COMPARE(panel->property("chosen").toInt(), 1);
+        // Ctrl+Tab is left to the window.
+        QTest::keyClick(window, Qt::Key_Tab, Qt::ControlModifier);
+        QVERIFY(window->activeFocusItem() != item(overlay, "spotSource"));
+        second->forceActiveFocus(Qt::TabFocusReason);
+        QTRY_COMPARE(panel->property("chosen").toInt(), 1);
+        // A spot chosen by the mouse takes the focus off the handles, so no ring marks another spot.
+        QTRY_VERIFY(!QQuickTest::qIsPolishScheduled(window));
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier,
+                          first->mapToScene(QPointF(first->width() / 2, first->height() / 2)).toPoint());
+        QTRY_COMPARE(panel->property("chosen").toInt(), 0);
+        QVERIFY(!second->hasActiveFocus() && !ringShown(second));
+        // Only the chosen spot's source is a handle.
+        QVERIFY(item(overlay, "spotSourceOf1") && !item(overlay, "spotSourceOf1")->isVisible());
+        second->forceActiveFocus(Qt::TabFocusReason);
+        QTRY_COMPARE(panel->property("chosen").toInt(), 1);
+
+        // Right moves it a pixel, Shift+Down ten, each one step; Ctrl+Z undoes one.
+        int steps = backend.historySteps().size();
+        const QPointF was = target(1);
+        QTest::keyClick(window, Qt::Key_Right);
+        QTRY_VERIFY(near(target(1), was + QPointF(1 / overlay->width(), 0), 0.2 / overlay->width()));
+        QCOMPARE(backend.historySteps().size(), steps + 1);
+        QTest::keyClick(window, Qt::Key_Down, Qt::ShiftModifier);
+        QTRY_VERIFY(near(target(1), was + QPointF(1 / overlay->width(), 10 / overlay->height()), 0.2 / overlay->width()));
+        QCOMPARE(backend.historySteps().size(), steps + 2);
+        QCOMPARE(target(0), backend.spotShapes()[0].toMap().value("target").toPointF());
+        QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier);
+        QTRY_VERIFY(near(target(1), was + QPointF(1 / overlay->width(), 0), 0.2 / overlay->width()));
+        // The chosen spot's source moves the same way, not the spot.
+        QQuickItem *source = nullptr;
+        QTRY_VERIFY((source = item(overlay, "spotSource")) && source->isVisible());
+        // Reached only from its circle, not by the window's focus chain.
+        QVERIFY(!source->activeFocusOnTab());
+        source->forceActiveFocus(Qt::TabFocusReason);
+        const QPointF spotAt = target(1), sourceWas = backend.spotShapes()[1].toMap().value("source").toPointF();
+        QTest::keyClick(window, Qt::Key_Left);
+        QTRY_VERIFY(near(backend.spotShapes()[1].toMap().value("source").toPointF(),
+                         sourceWas - QPointF(1 / overlay->width(), 0), 0.2 / overlay->width()));
+        QCOMPARE(target(1), spotAt);
+        QCOMPARE(panel->property("chosen").toInt(), 1);
+        // Delete, from a focused spot, deletes it.
+        second->forceActiveFocus(Qt::TabFocusReason);
+        QTest::keyClick(window, Qt::Key_Delete);
+        QTRY_COMPARE(backend.spots().size(), 1);
+        // On Original the handles are hidden and out of the Tab order, and the arrows move nothing.
+        // (The handles are made again when the count changes.)
+        QTRY_VERIFY((first = item(overlay, "spotTarget0")) && first->isVisible());
+        first->forceActiveFocus(Qt::TabFocusReason);
+        const QPointer<QQuickItem> focused = first;
+        QTest::keyClick(window, Qt::Key_Space);
+        QTRY_VERIFY(!overlay->isVisible());
+        QTRY_VERIFY(!focused || (!focused->hasActiveFocus() && !focused->isVisible()));
+        steps = backend.historySteps().size();
+        QTest::keyClick(window, Qt::Key_Right);
+        QTest::qWait(50);
+        QCOMPARE(backend.historySteps().size(), steps);
+        QTest::keyClick(window, Qt::Key_Space);
+        QTRY_VERIFY(overlay->isVisible());
+
+        // The chosen spot doesn't cover a later one inside it: a click on the later one chooses it.
+        window->contentItem()->forceActiveFocus();
+        QTRY_VERIFY(!QQuickTest::qIsPolishScheduled(window));
+        {
+            const QPointF big = target(0);
+            const QPoint beside = overlay->mapToScene(QPointF(big.x() * overlay->width() + 30, big.y() * overlay->height())).toPoint();
+            QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, beside);
+            QTRY_COMPARE(backend.spots().size(), 2);
+            QTRY_COMPARE(panel->property("chosen").toInt(), 1);
+            // The sources (above every circle) out of the way.
+            backend.moveSpot(0, true, 0.1, 0.9);
+            backend.moveSpot(1, true, 0.9, 0.9);
+            backend.finishAdjustment();
+            QTRY_VERIFY(!QQuickTest::qIsPolishScheduled(window));
+            QQuickItem *bigHandle = nullptr;
+            QTRY_VERIFY((bigHandle = item(overlay, "spotTarget0")) && bigHandle->isVisible());
+            QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier,
+                              bigHandle->mapToScene(QPointF(bigHandle->width() / 2, bigHandle->height() / 2)).toPoint());
+            QTRY_COMPARE(panel->property("chosen").toInt(), 0);
+            for (int i = 0; i < 8; ++i)
+                QTest::keyClick(window, Qt::Key_BracketRight);
+            QTRY_VERIFY(!QQuickTest::qIsPolishScheduled(window));
+            QTRY_VERIFY(QRectF(bigHandle->mapToScene(QPointF(0, 0)), bigHandle->size()).contains(QPointF(beside)));
+            QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, beside);
+            QTRY_COMPARE(panel->property("chosen").toInt(), 1);
+            QTest::keyClick(window, Qt::Key_Delete);
+            QTRY_COMPARE(backend.spots().size(), 1);
+        }
+
+        // At 1:1 the view pans to show a handle the keyboard reaches outside it.
+        auto *viewport = item(window->contentItem(), "detailViewport");
+        auto *detail = item(window->contentItem(), "detailRetouchOverlay");
+        QVERIFY(viewport && detail);
+        QVERIFY(QMetaObject::invokeMethod(item(window->contentItem(), "detailZoom"), "clicked"));
+        QTRY_VERIFY(viewport->isVisible() && detail->isVisible() && !QQuickTest::qIsPolishScheduled(window));
+        QQuickItem *far = nullptr;
+        QTRY_VERIFY((far = item(detail, "spotTarget0")) && far->isVisible());
+        const auto shownInside = [&](QQuickItem *handle) {
+            return QRectF(0, 0, detail->width(), detail->height())
+                .contains(handle->mapToItem(detail, QPointF(handle->width() / 2, handle->height() / 2)));
+        };
+        QVERIFY2(!shownInside(far), "the spot at a quarter shows at 1:1 before it is focused");
+        far->forceActiveFocus(Qt::TabFocusReason);
+        QTRY_VERIFY(shownInside(far));
+        // A move there by the keyboard is a photo pixel at 1:1.
+        const QPointF before = target(0);
+        QTest::keyClick(window, Qt::Key_Right);
+        QTRY_VERIFY(near(target(0), before + QPointF(1.0 / 3000, 0), 0.2 / 3000));
+        QVERIFY(QMetaObject::invokeMethod(item(window->contentItem(), "detailZoom"), "clicked"));
+        QTRY_VERIFY(!viewport->isVisible() && overlay->isVisible());
+
+        // Masks: a radial mask's handles are named, take the focus, and move by the arrows.
+        window->contentItem()->forceActiveFocus();
+        QVERIFY(QMetaObject::invokeMethod(item(window->contentItem(), "masksTab"), "clicked"));
+        auto *handles = item(window->contentItem(), "maskHandles");
+        QTRY_VERIFY(handles && item(window->contentItem(), "maskPanel")->isVisible());
+        QVERIFY(QMetaObject::invokeMethod(item(window->contentItem(), "addRadialMask"), "clicked"));
+        QQuickItem *center = nullptr, *widthHandle = nullptr, *heightHandle = nullptr;
+        QTRY_VERIFY(handles->isVisible() && (center = item(handles, "maskHandle0")) && center->isVisible() &&
+                    (widthHandle = item(handles, "maskHandle1")) && (heightHandle = item(handles, "maskHandle2")));
+        QCOMPARE(accessibleName(center), QString("Mask center"));
+        QCOMPARE(accessibleName(widthHandle), QString("Mask width"));
+        QCOMPARE(accessibleName(heightHandle), QString("Mask height"));
+        QVERIFY(center->activeFocusOnTab());
+        center->forceActiveFocus(Qt::TabFocusReason);
+        QVERIFY(ringShown(center));
+        const auto handle = [&](int i) { return backend.maskShape(0).value("handles").toList()[i].toPointF(); };
+        steps = backend.historySteps().size();
+        const QPointF middle = handle(0);
+        QTest::keyClick(window, Qt::Key_Left, Qt::ShiftModifier);
+        QTRY_VERIFY(near(handle(0), middle - QPointF(10 / handles->width(), 0), 0.2 / handles->width()));
+        QCOMPARE(backend.historySteps().size(), steps + 1);
+        QTest::keyClick(window, Qt::Key_Up);
+        QTRY_VERIFY(near(handle(0), middle - QPointF(10 / handles->width(), 1 / handles->height()), 0.2 / handles->width()));
+        QCOMPARE(backend.historySteps().size(), steps + 2);
+        // Tab reaches the width handle next.
+        QTest::keyClick(window, Qt::Key_Tab);
+        QCOMPARE(window->activeFocusItem(), widthHandle);
+        // A linear mask's handles have their own names.
+        window->contentItem()->forceActiveFocus();
+        QVERIFY(QMetaObject::invokeMethod(item(window->contentItem(), "addLinearMask"), "clicked"));
+        QTRY_COMPARE(accessibleName(item(handles, "maskHandle0")), QString("Gradient start"));
+        QCOMPARE(accessibleName(item(handles, "maskHandle1")), QString("Gradient end"));
+        QCOMPARE(accessibleName(item(handles, "maskHandle2")), QString("Gradient middle"));
         QTRY_VERIFY(!backend.catalogSaving());
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
     }
