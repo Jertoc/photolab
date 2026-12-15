@@ -3,6 +3,7 @@
 #include "curves.h"
 #include "lens.h"
 #include "masks.h"
+#include "retouch.h"
 #include "pixels.h"
 
 #include "editfields.h"
@@ -695,6 +696,9 @@ QImage developUnturnedPhoto(const QImage &source, const Adjustments &edits, bool
         return {};
     // Lens corrections (issue #18) on the whole unturned photo, before the tone and the geometry.
     lens::apply(image, edits);
+    // Heal and clone spots (issue #24) on the corrected photo, before the tone, so the tone, effects,
+    // and masks all work on the retouched photo.
+    retouch::apply(image, edits.spots);
     const auto develop = [highBitDepth](QImage &pixels, const Adjustments &with) {
         if (highBitDepth)
             developPixels<Pixels16>(pixels, with);

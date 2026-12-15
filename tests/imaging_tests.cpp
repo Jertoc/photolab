@@ -55,6 +55,7 @@
 #include "imaging/photo_io.h"
 #include "imaging/pixels.h"
 #include "imaging/rawdng.h"
+#include "imaging/retouch.h"
 #include "imaging/watermark.h"
 #include "platform/theme.h"
 #include "ui/photoprovider.h"
@@ -7086,6 +7087,308 @@ private slots:
             QVERIFY(ms < 60000);
         }
         masks::clearCache();
+        qInfo().noquote() << report.join("\n");
+    }
+
+    // Retouching (issue #24). A textured gray ramp, darker to the left, with grain, so a heal has
+    // texture to copy and a brightness to match; dust, darker disks, where asked.
+    static int grain(int x, int y) {
+        quint32 h = quint32(x) * 73856093u ^ quint32(y) * 19349663u;
+        h ^= h >> 13;
+        h *= 0x5bd1e995u;
+        h ^= h >> 15;
+        return int(h % 25) - 12;
+    }
+    static QImage retouchFixture(QSize size, const std::vector<std::pair<QPointF, double>> &dust = {}) {
+        QImage image(size, QImage::Format_ARGB32);
+        for (int y = 0; y < size.height(); ++y)
+            for (int x = 0; x < size.width(); ++x) {
+                int tone = 60 + 120 * x / size.width() + grain(x, y);
+                for (const auto &[center, radius] : dust)
+                    if (std::hypot(x + 0.5 - center.x(), y + 0.5 - center.y()) < radius)
+                        tone -= 70;
+                tone = std::clamp(tone, 0, 255);
+                image.setPixel(x, y, qRgb(tone, tone, std::min(255, tone + 4)));
+            }
+        return image;
+    }
+    static Adjustments::Spot spot(Adjustments::Spot::Type type, QPointF target, QPointF source, double size,
+                                  int feather = 50, int opacity = 100) {
+        Adjustments::Spot s;
+        s.type = type;
+        s.target = target;
+        s.source = source;
+        s.size = size;
+        s.feather = feather;
+        s.opacity = opacity;
+        return s;
+    }
+
+    void healRemovesDust() {
+        // Acceptance (issue #24): a heal spot over a dust speck takes it out, matching the brightness
+        // around it though its source is darker, and keeping the grain; every pixel outside its circle
+        // stays exactly as it was. A clone from the same source leaves the source's brightness.
+        const QSize size(600, 400);
+        const QPointF center(300, 200);
+        const QImage clean = retouchFixture(size);
+        const QImage dusty = retouchFixture(size, {{center, 6}});
+        const double half = 0.5 * std::hypot(600.0, 400.0);
+        const double radius = 10;
+        // 40 pixels to the left: 8 levels darker on the ramp.
+        const auto healed = [&](Adjustments::Spot::Type type, bool deep) {
+            QImage image = deep ? dusty.convertToFormat(QImage::Format_RGBA64) : dusty;
+            retouch::apply(image, {spot(type, {0.5, 0.5}, {260.0 / 600, 0.5}, radius / half, 30)});
+            return image.convertToFormat(QImage::Format_ARGB32);
+        };
+        for (const bool deep : {false, true}) {
+            const QImage heal = healed(Adjustments::Spot::Heal, deep), clone = healed(Adjustments::Spot::Clone, deep);
+            const auto stats = [&](const QImage &image) {
+                // Over the dust: the mean difference from the clean photo, the mean absolute one, and
+                // the grain's spread, and the clean photo's.
+                double bias = 0, error = 0, n = 0, sum = 0, squares = 0, cleanSum = 0, cleanSquares = 0;
+                for (int y = 190; y < 210; ++y)
+                    for (int x = 290; x < 310; ++x)
+                        if (std::hypot(x + 0.5 - center.x(), y + 0.5 - center.y()) < 6) {
+                            const int got = qRed(image.pixel(x, y)), want = qRed(clean.pixel(x, y));
+                            bias += got - want, error += std::abs(got - want), ++n;
+                            sum += got, squares += got * got, cleanSum += want, cleanSquares += want * want;
+                        }
+                const double spread = std::sqrt(squares / n - (sum / n) * (sum / n));
+                const double cleanSpread = std::sqrt(cleanSquares / n - (cleanSum / n) * (cleanSum / n));
+                return std::tuple{bias / n, error / n, spread / cleanSpread};
+            };
+            const auto [healBias, healError, healGrain] = stats(heal);
+            const auto [cloneBias, cloneError, cloneGrain] = stats(clone);
+            const auto [dustBias, dustError, dustGrain] = stats(dusty);
+            Q_UNUSED(dustError);
+            Q_UNUSED(dustGrain);
+            Q_UNUSED(cloneError);
+            const QString report = QString("deep %1: dust %2, heal %3 (|%4|, grain %5), clone %6 (grain %7)")
+                                       .arg(deep).arg(dustBias).arg(healBias).arg(healError).arg(healGrain)
+                                       .arg(cloneBias).arg(cloneGrain);
+            QVERIFY2(dustBias < -60, qPrintable(report));
+            QVERIFY2(std::abs(healBias) < 2, qPrintable(report));
+            // Grain against grain: about the spread of the difference of two grains.
+            QVERIFY2(healError < 12, qPrintable(report));
+            QVERIFY2(healGrain > 0.6 && healGrain < 1.6, qPrintable(report));
+            QVERIFY2(cloneBias < -5, qPrintable(report));
+            QVERIFY2(cloneGrain > 0.6, qPrintable(report));
+            for (const QImage &image : {heal, clone})
+                QCOMPARE(maxDifference(image, dusty, [&](int x, int y) {
+                             return std::hypot(x + 0.5 - center.x(), y + 0.5 - center.y()) >= radius;
+                         }),
+                         0);
+        }
+    }
+
+    void spotWeightAndOpacity() {
+        // Feather 0 is a hard edge; 100 fades from the center; opacity scales the change.
+        const Adjustments::Spot hard = spot(Adjustments::Spot::Clone, {0.5, 0.5}, {0.2, 0.5}, 0.05, 0);
+        QCOMPARE(retouch::weight(hard, 10, 9.99), 1.0);
+        QCOMPARE(retouch::weight(hard, 10, 10), 0.0);
+        const Adjustments::Spot soft = spot(Adjustments::Spot::Clone, {0.5, 0.5}, {0.2, 0.5}, 0.05, 100);
+        QCOMPARE(retouch::weight(soft, 10, 0), 1.0);
+        QVERIFY(qAbs(retouch::weight(soft, 10, 5) - 0.5) < 1e-9);
+        const Adjustments::Spot half = spot(Adjustments::Spot::Clone, {0.5, 0.5}, {0.2, 0.5}, 0.05, 50);
+        QCOMPARE(retouch::weight(half, 10, 5), 1.0);
+        QVERIFY(retouch::weight(half, 10, 7.5) > 0.4 && retouch::weight(half, 10, 7.5) < 0.6);
+        // Opacity: a flat image, cloned from a brighter flat half.
+        QImage image(200, 100, QImage::Format_ARGB32);
+        image.fill(qRgb(40, 40, 40));
+        for (int y = 0; y < 100; ++y)
+            for (int x = 100; x < 200; ++x)
+                image.setPixel(x, y, qRgb(240, 240, 240));
+        const double halfDiagonal = 0.5 * std::hypot(200.0, 100.0);
+        for (const int opacity : {0, 50, 100}) {
+            QImage out = image;
+            retouch::apply(out, {spot(Adjustments::Spot::Clone, {0.25, 0.5}, {0.75, 0.5}, 10 / halfDiagonal, 0, opacity)});
+            QCOMPARE(qRed(out.pixel(50, 50)), 40 + 200 * opacity / 100);
+        }
+    }
+
+    void spotsApplyInOrder() {
+        // Each spot works on what the ones before it left: a second spot cloning from the first's
+        // target copies the first's result. In the other order it copies the photo as it was.
+        QImage image(300, 100, QImage::Format_ARGB32);
+        image.fill(qRgb(100, 100, 100));
+        for (int y = 0; y < 100; ++y)
+            for (int x = 0; x < 50; ++x)
+                image.setPixel(x, y, qRgb(220, 30, 30));
+        const double half = 0.5 * std::hypot(300.0, 100.0);
+        const double size = 8 / half;
+        const auto first = spot(Adjustments::Spot::Clone, {125 / 300.0, 0.5}, {25 / 300.0, 0.5}, size, 0);
+        const auto second = spot(Adjustments::Spot::Clone, {225 / 300.0, 0.5}, {125 / 300.0, 0.5}, size, 0);
+        QImage inOrder = image;
+        retouch::apply(inOrder, {first, second});
+        QCOMPARE(inOrder.pixel(125, 50), qRgb(220, 30, 30));
+        QCOMPARE(inOrder.pixel(225, 50), qRgb(220, 30, 30));
+        QImage reversed = image;
+        retouch::apply(reversed, {second, first});
+        QCOMPARE(reversed.pixel(125, 50), qRgb(220, 30, 30));
+        QCOMPARE(reversed.pixel(225, 50), qRgb(100, 100, 100));
+        // A spot overlapping its own source reads the source as it was before the spot.
+        QImage overlapping = image;
+        retouch::apply(overlapping, {spot(Adjustments::Spot::Clone, {60 / 300.0, 0.5}, {50 / 300.0, 0.5}, size, 0)});
+        for (int x = 53; x < 68; ++x)
+            QCOMPARE(overlapping.pixel(x, 50), image.pixel(x - 10, 50));
+    }
+
+    void spotSourceKeptInsidePhoto() {
+        // A source at the photo's corner is taken from where its whole circle lies inside the photo;
+        // a target at the edge changes only the photo's own pixels.
+        const QSize size(400, 300);
+        const QImage photo = retouchFixture(size);
+        const double half = 0.5 * std::hypot(400.0, 300.0);
+        const auto corner = spot(Adjustments::Spot::Clone, {0.5, 0.5}, {0, 0}, 20 / half, 0);
+        const auto place = retouch::placement(corner, size);
+        QVERIFY(qAbs(place.source.x() - 20) < 1e-9 && qAbs(place.source.y() - 20) < 1e-9);
+        QImage out = photo;
+        retouch::apply(out, {corner});
+        // The target's center (200, 150) now holds the pixel 180 to the left and 130 up.
+        QCOMPARE(out.pixel(200, 150), photo.pixel(20, 20));
+        QCOMPARE(out.pixel(210, 160), photo.pixel(30, 30));
+        // At the edge, and the largest spot on a small photo: no pixel off the photo is touched.
+        QImage edge = photo;
+        retouch::apply(edge, {spot(Adjustments::Spot::Heal, {1, 0}, {1, 1}, Adjustments::Spot::MaxSize)});
+        QImage tiny(QSize(7, 5), QImage::Format_ARGB32);
+        tiny.fill(qRgb(10, 20, 30));
+        retouch::apply(tiny, {spot(Adjustments::Spot::Heal, {0.5, 0.5}, {0, 1}, Adjustments::Spot::MaxSize)});
+        QCOMPARE(tiny.pixel(3, 2), qRgb(10, 20, 30));
+    }
+
+    void findSourceMatchesSurroundings() {
+        // A bright band across a grainy darker photo: a spot inside the band finds its source in the
+        // band, not in the dark above or below, at least its width away and near; the same each time.
+        QImage image(600, 400, QImage::Format_ARGB32);
+        for (int y = 0; y < 400; ++y)
+            for (int x = 0; x < 600; ++x) {
+                const int tone = (y >= 180 && y < 222 ? 180 : 70) + grain(x, y);
+                image.setPixel(x, y, qRgb(tone, tone, tone));
+            }
+        const QPointF target(300, 200);
+        const double radius = 8;
+        const QPointF found = retouch::findSource(image, target, radius);
+        const QString where = QString("%1, %2").arg(found.x()).arg(found.y());
+        QVERIFY2(found.y() - radius - 2 >= 180 && found.y() + radius + 2 <= 222, qPrintable(where));
+        const double distance = std::hypot(found.x() - target.x(), found.y() - target.y());
+        QVERIFY2(distance >= 2 * radius && distance < 12 * radius, qPrintable(where));
+        QCOMPARE(retouch::findSource(image, target, radius), found);
+        QCOMPARE(retouch::findSource(image.convertToFormat(QImage::Format_RGBA64), target, radius), found);
+        // At a corner, inside the photo.
+        const QPointF cornered = retouch::findSource(image, QPointF(3, 3), radius);
+        QVERIFY(cornered.x() >= radius && cornered.y() >= radius);
+    }
+
+    void retouchPreviewMatchesExport() {
+        // Acceptance (issue #24): spots develop the same in a preview and in an export above
+        // maxCachedPixels, where masks develop only their reach, here with sources far from their
+        // targets; a range mask weighs the healed photo, and the spots go before the tone.
+        const QSize size(3000, 2000);
+        QVERIFY(qint64(size.width()) * size.height() > masks::maxCachedPixels);
+        const QSize small(600, 400);
+        const auto dust = std::vector<std::pair<QPointF, double>>{{{600, 600}, 20}, {{2400, 1500}, 25}, {{1500, 300}, 15}};
+        const QImage photo = retouchFixture(size, dust);
+        Adjustments edits;
+        edits.values[Adjustments::Exposure] = 40;
+        edits.values[Adjustments::Contrast] = 20;
+        edits.spots = {spot(Adjustments::Spot::Heal, {0.2, 0.3}, {0.8, 0.7}, 0.02),
+                       spot(Adjustments::Spot::Clone, {0.8, 0.75}, {0.1, 0.9}, 0.025, 40),
+                       spot(Adjustments::Spot::Heal, {0.5, 0.15}, {0.45, 0.6}, 0.015, 60, 80)};
+        auto mask = luminanceMask(0, 40, 0, 10, 60);
+        edits.masks = {mask, radialMask({0.25, 0.3}, 0.1, -40)};
+        edits.masks[1].id = "2";
+        const QImage exported = developPhoto(photo, edits).scaled(small, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+        const QImage source = photo.scaled(small, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+        masks::clearCache();
+        QImage preview;
+        {
+            const masks::CacheLayers caching;
+            preview = developPhoto(source, edits);
+        }
+        Adjustments without = edits;
+        without.spots.clear();
+        const QImage unretouched = developPhoto(source, without);
+        // Near the targets: the spots changed them, alike in both.
+        double worst = 0, sum = 0, n = 0;
+        for (const auto &s : edits.spots) {
+            const QPoint at(int(s.target.x() * small.width()), int(s.target.y() * small.height()));
+            QVERIFY2(std::abs(qRed(preview.pixel(at)) - qRed(unretouched.pixel(at))) > 10,
+                     qPrintable(QString("%1 %2 %3").arg(s.target.x()).arg(qRed(preview.pixel(at))).arg(qRed(unretouched.pixel(at)))));
+            for (int y = at.y() - 6; y <= at.y() + 6; ++y)
+                for (int x = at.x() - 6; x <= at.x() + 6; ++x) {
+                    const int d = std::abs(qRed(preview.pixel(x, y)) - qRed(exported.pixel(x, y)));
+                    worst = std::max(worst, double(d));
+                    sum += d, ++n;
+                }
+        }
+        const QString report = QString("worst %1 mean %2").arg(worst).arg(sum / n);
+        QVERIFY2(sum / n < 6, qPrintable(report));
+        QVERIFY2(worst < 40, qPrintable(report));
+        // Everywhere: as close as the photo's grain lets a downscale be.
+        double total = 0;
+        for (int y = 0; y < small.height(); ++y)
+            for (int x = 0; x < small.width(); ++x)
+                total += std::abs(qRed(preview.pixel(x, y)) - qRed(exported.pixel(x, y)));
+        QVERIFY2(total / (small.width() * small.height()) < 3, qPrintable(QString::number(total / (small.width() * small.height()))));
+        // The export's partial mask layers match its own whole layers: the masks see the healed photo.
+        Adjustments onlySpots = edits;
+        onlySpots.masks.clear();
+        Adjustments oneMask = onlySpots;
+        oneMask.masks = {mask};
+        const QImage got = developBasePhoto(photo, oneMask);
+        const QImage base = developBasePhoto(photo, onlySpots);
+        const QImage layer = developBasePhoto(photo, masks::localEdits(onlySpots, mask));
+        QImage expected = base;
+        masks::blend(expected, base, layer, QPoint(0, 0), expected.rect(), mask);
+        QCOMPARE(maxDifference(got, expected, [](int, int) { return true; }), 0);
+        masks::clearCache();
+    }
+
+    void retouchRenderTimes() {
+        // Performance (issue #24): a preview's develop and a 24 MP export with 1, 50, and 500 spots.
+        // Reported, not judged, beyond a generous bound, since machines differ.
+        const auto withSpots = [](int count) {
+            Adjustments edits;
+            edits.values[Adjustments::Contrast] = 15;
+            for (int i = 0; i < count; ++i) {
+                const double x = 0.05 + 0.9 * ((i * 37) % 101) / 100.0, y = 0.05 + 0.9 * ((i * 61) % 97) / 96.0;
+                edits.spots.push_back(spot(i % 3 ? Adjustments::Spot::Heal : Adjustments::Spot::Clone, {x, y},
+                                           {std::clamp(x + 0.04, 0.0, 1.0), y}, 0.02));
+            }
+            return edits;
+        };
+        const auto timed = [](const QImage &photo, const Adjustments &edits) {
+            QElapsedTimer timer;
+            timer.start();
+            developBasePhoto(photo, edits);
+            return double(timer.nsecsElapsed()) / 1e6;
+        };
+        const QImage preview = retouchFixture(QSize(1280, 853));
+        const QImage large = retouchFixture(QSize(6000, 4000));
+        QStringList report;
+        report << QString("no spots: preview 1280x853 %1 ms, export 6000x4000 %2 ms")
+                      .arg(timed(preview, withSpots(0)), 0, 'f', 1).arg(timed(large, withSpots(0)), 0, 'f', 0);
+        for (const int count : {1, 50, 500}) {
+            const double small = timed(preview, withSpots(count)), big = timed(large, withSpots(count));
+            report << QString("%1 spots (size 0.02): preview 1280x853 %2 ms, export 6000x4000 %3 ms")
+                          .arg(count).arg(small, 0, 'f', 1).arg(big, 0, 'f', 0);
+            QVERIFY(big < 60000);
+        }
+        // The largest spots, 500 of them: the bound on a photo's work.
+        Adjustments largest = withSpots(500);
+        for (auto &s : largest.spots)
+            s.size = Adjustments::Spot::MaxSize;
+        const double worst = timed(large, largest);
+        report << QString("500 spots (size 0.1, the largest): export 6000x4000 %1 ms").arg(worst, 0, 'f', 0);
+        QVERIFY(worst < 120000);
+        // Placing a spot: the source search at the preview's size.
+        QElapsedTimer timer;
+        timer.start();
+        for (const double size : {0.005, 0.02, 0.1}) {
+            const double half = 0.5 * std::hypot(1280.0, 853.0);
+            retouch::findSource(preview, QPointF(640, 426), size * half);
+        }
+        report << QString("source search at 1280x853, sizes 0.005, 0.02, 0.1: %1 ms in all").arg(double(timer.nsecsElapsed()) / 1e6, 0, 'f', 1);
         qInfo().noquote() << report.join("\n");
     }
 

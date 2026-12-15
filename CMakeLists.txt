@@ -26,6 +26,7 @@ add_library(photolab_imaging STATIC
   src/imaging/watermark.cpp
   src/imaging/develop.cpp
   src/imaging/masks.cpp
+  src/imaging/retouch.cpp
   src/imaging/curves.cpp
   src/imaging/autotone.cpp
   src/imaging/editfields.cpp
