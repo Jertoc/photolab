@@ -4704,6 +4704,28 @@ private slots:
         QTRY_COMPARE(backend.spots().size(), 2);
         QVERIFY(click("deleteSpot"));
         QTRY_COMPARE(backend.spots().size(), 1);
+        // A press dragged on the photo, past the drag distance, places nothing.
+        QTRY_VERIFY(!QQuickTest::qIsPolishScheduled(window));
+        const auto steps = backend.historySteps().size();
+        {
+            const QPoint from = at(0.6, 0.3), to = at(0.68, 0.36);
+            QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, from);
+            for (int i = 1; i <= 8; ++i)
+                QTest::mouseMove(window, from + (to - from) * i / 8);
+            QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, to);
+        }
+        QTest::qWait(50);
+        QCOMPARE(backend.spots().size(), 1);
+        QCOMPARE(backend.historySteps().size(), steps);
+        // The original (Space) hides the spots, and [ ] and Delete don't reach them there.
+        QTest::keyClick(window, Qt::Key_Space);
+        QTRY_VERIFY(!overlay->isVisible());
+        QTest::keyClick(window, Qt::Key_BracketRight);
+        QTest::keyClick(window, Qt::Key_Delete);
+        QCOMPARE(backend.spots().size(), 1);
+        QCOMPARE(spot().value("size").toDouble(), 0.02);
+        QTest::keyClick(window, Qt::Key_Space);
+        QTRY_VERIFY(overlay->isVisible());
 
         // Accessible names.
         const auto accessibleName = [](QQuickItem *on) {
@@ -4716,6 +4738,9 @@ private slots:
         QCOMPARE(accessibleName(item(window->contentItem(), "spotFeather")), QString("Spot feather"));
         QCOMPARE(accessibleName(item(window->contentItem(), "spotOpacity")), QString("Spot opacity"));
         QCOMPARE(accessibleName(item(window->contentItem(), "deleteSpot")), QString("Delete spot"));
+        QTRY_VERIFY(item(window->contentItem(), "spotTarget0") && item(window->contentItem(), "spotSource"));
+        QCOMPARE(accessibleName(item(window->contentItem(), "spotTarget0")), QString("Spot 1"));
+        QCOMPARE(accessibleName(item(window->contentItem(), "spotSource")), QString("Source of spot 1"));
         // Another tab hides the spots; the Masks tab's [ ] don't reach them.
         QVERIFY(click("masksTab"));
         QTRY_VERIFY(!overlay->isVisible());

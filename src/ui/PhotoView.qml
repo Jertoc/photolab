@@ -38,6 +38,9 @@ Rectangle {
     property bool retouchEditable: false
     property int spotIndex: -1
     property real spotRadius: 0.02
+    // The spots show and take the pointer: not in the original, while cropping or picking, or in the
+    // 1:1 view (a follow-up), so the spot keys are off then too.
+    readonly property bool retouchShown: retouchOverlay.visible
     signal spotChosen(int index)
     signal spotPlaced(real x, real y)
     signal adjusting()

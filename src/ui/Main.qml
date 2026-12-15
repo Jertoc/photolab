@@ -315,7 +315,7 @@ ApplicationWindow {
         onToggleMaskOverlay: win.showMaskOverlay = !win.showMaskOverlay
         painting: !win.showLibrary && adjustmentPanel.showingMasks && adjustmentPanel.brushChosen
         onResizeBrush: function(larger) { adjustmentPanel.resizeBrush(larger) }
-        retouching: !win.showLibrary && adjustmentPanel.showingRetouch
+        retouching: !win.showLibrary && adjustmentPanel.showingRetouch && photoView.retouchShown
         onResizeSpot: function(larger) { adjustmentPanel.resizeSpot(larger) }
         onDeleteSpot: adjustmentPanel.deleteSpot()
         onShowHelp: help.open()

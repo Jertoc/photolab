@@ -6,7 +6,8 @@ import QtQuick
 // the circle the next spot covers follows the pointer. Pressing a spot chooses it; dragging moves
 // it, and dragging the chosen spot's source moves the source. The backend maps the circles through
 // the photo's turns, geometry, and crop, and the dragged points back, so they stay on the part of the
-// photo they were put on.
+// photo they were put on. A press dragged further than the system's drag distance places nothing.
+// The handles have accessible names; reaching them by keyboard is a follow-up, as for mask handles.
 Item {
     id: overlay
     property int chosen: -1
@@ -86,8 +87,13 @@ Item {
         enabled: overlay.editable
         hoverEnabled: true
         cursorShape: Qt.CrossCursor
+        // Where the press began: a drag from it is not a click, so it places no spot.
+        property point pressedAt
+        onPressed: function(mouse) { pressedAt = Qt.point(mouse.x, mouse.y) }
         onPositionChanged: function(mouse) { overlay.pointer = Qt.point(mouse.x, mouse.y) }
         onClicked: function(mouse) {
+            if (Math.hypot(mouse.x - pressedAt.x, mouse.y - pressedAt.y) > Qt.styleHints.startDragDistance)
+                return
             if (width > 0 && height > 0)
                 overlay.place(mouse.x / width, mouse.y / height)
         }
@@ -107,6 +113,8 @@ Item {
         y: (visible ? point.y * overlay.height : 0) - size / 2
         width: size
         height: size
+        Accessible.role: Accessible.Button
+        Accessible.name: source ? qsTr("Source of spot %1").arg(spot + 1) : qsTr("Spot %1").arg(spot + 1)
         MouseArea {
             anchors.fill: parent
             enabled: overlay.editable
