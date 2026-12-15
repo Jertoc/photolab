@@ -59,7 +59,8 @@ QRect constrainCrop(const QRect &crop, QSize canvas, PhotoWarp warp, QSize aspec
 // as the editor's preview and an 8-bit export use. Effects keep the depth they're given.
 QImage developBasePhoto(const QImage &source, const Adjustments &edits, bool highBitDepth = false);
 // developBasePhoto before orientPhoto: the unturned photo, the masks applied. With the masks cleared,
-// the photo a range mask (issue #22) weighs.
+// the photo a range mask (issue #22) weighs. Heal and clone spots (issue #24, retouch.h) apply after
+// the lens corrections and before the tone, so that photo is retouched too.
 QImage developUnturnedPhoto(const QImage &source, const Adjustments &edits, bool highBitDepth = false);
 
 // source in the format developing works in, through look by amount (1 to 100) when there is one:

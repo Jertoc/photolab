@@ -555,6 +555,47 @@ struct Adjustments {
     // then empty. Empty when the recipe has none or this build reads them.
     QString unknownMasks;
     bool hasUnknownMasks() const { return !unknownMasks.isEmpty(); }
+
+    // Retouching (issue #24): heal and clone spots, applied in order after the lens corrections and
+    // before the tone (see retouch.h). A spot covers a circle about target and takes its pixels from
+    // the circle as far about source, both fractions of the lens-corrected photo before the quarter
+    // turns and geometry, as the masks' points; its size is the circle's radius in half diagonals, as
+    // the brush's. Clone copies the source with a feathered edge; heal copies its texture and corrects
+    // its color and brightness to the target's surroundings at the edge. Feather 0 is a hard edge,
+    // 100 fading from the center; opacity 0 to 100.
+    struct Spot {
+        enum Type { Heal, Clone };
+        Type type = Heal;
+        QPointF target{0.5, 0.5};
+        QPointF source{0.5, 0.5};
+        double size = 0.02;
+        int feather = 50;
+        int opacity = 100;
+        // Rendering costs a spot's area: the largest spot covers about 1.2% of a 3:2 photo.
+        static constexpr double MinSize = 0.001;
+        static constexpr double MaxSize = 0.1;
+        static constexpr int MaxFeather = 100;
+        static constexpr int MaxOpacity = 100;
+        static bool onPhoto(QPointF p) { return p.x() >= 0 && p.x() <= 1 && p.y() >= 0 && p.y() <= 1; }
+        bool valid() const {
+            return (type == Heal || type == Clone) && onPhoto(target) && onPhoto(source) && size >= MinSize &&
+                   size <= MaxSize && feather >= 0 && feather <= MaxFeather && opacity >= 0 &&
+                   opacity <= MaxOpacity;
+        }
+        bool operator==(const Spot &other) const {
+            return type == other.type && target == other.target && source == other.source && size == other.size &&
+                   feather == other.feather && opacity == other.opacity;
+        }
+        bool operator!=(const Spot &other) const { return !(*this == other); }
+    };
+    // Every history step and snapshot stores them all.
+    static constexpr int MaxSpots = 500;
+    std::vector<Spot> spots;
+    // Retouching from a newer Photo Lab (a newer version or a spot type this build doesn't know): the
+    // recipe's "retouch" value as compact JSON, kept and written back as it was, never rendered or
+    // edited; spots is then empty. As unknownMasks.
+    QString unknownRetouch;
+    bool hasUnknownRetouch() const { return !unknownRetouch.isEmpty(); }
     static constexpr int MaxAspectTerm = 100000;
     static bool validAspect(QSize aspect) {
         return aspect.isEmpty() ? aspect == QSize() || aspect == QSize(0, 0)
@@ -594,7 +635,8 @@ struct Adjustments {
                perspectiveHorizontal == other.perspectiveHorizontal &&
                crop == other.crop && (cropAspect.isEmpty() ? other.cropAspect.isEmpty() : cropAspect == other.cropAspect) &&
                cameraProfile == other.cameraProfile && look == other.look && lensProfile == other.lensProfile &&
-               masks == other.masks && unknownMasks == other.unknownMasks;
+               masks == other.masks && unknownMasks == other.unknownMasks && spots == other.spots &&
+               unknownRetouch == other.unknownRetouch;
     }
 };
 
