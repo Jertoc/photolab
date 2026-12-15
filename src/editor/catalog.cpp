@@ -569,7 +569,9 @@ MasksRead decodeMasks(const QJsonValue &stored, std::vector<Adjustments::Mask> &
 }
 
 // Retouching (issue #24): {"version": 1, "spots": [...]}, each spot {"type": "heal" or "clone",
-// "target": [x, y], "source": [x, y], "size", "feather", "opacity"}. Only spots decodeRetouch
+// "target": [x, y], "source": [x, y], "size", "feather", "opacity"}, or (slice 3) {"type": "redeye",
+// "target", "size", "pupil", "darken"} or {"type": "peteye", "target", "size", "pupil", "catchlight"}
+// (a boolean). Only spots decodeRetouch
 // accepts are written, at most Adjustments::MaxSpots, so a bad spot can't make the catalog
 // unreadable once saved; none, and the recipe has no key.
 constexpr int retouchVersion = 1;
@@ -579,12 +581,27 @@ QJsonObject encodeRetouch(const std::vector<Adjustments::Spot> &spots) {
     for (const auto &spot : spots) {
         if (!spot.valid() || list.size() >= Adjustments::MaxSpots)
             continue;
-        list.append(QJsonObject{{"type", spot.type == Adjustments::Spot::Heal ? "heal" : "clone"},
-                                {"target", QJsonArray{spot.target.x(), spot.target.y()}},
-                                {"source", QJsonArray{spot.source.x(), spot.source.y()}},
-                                {"size", spot.size},
-                                {"feather", spot.feather},
-                                {"opacity", spot.opacity}});
+        QJsonObject entry{{"target", QJsonArray{spot.target.x(), spot.target.y()}}, {"size", spot.size}};
+        switch (spot.type) {
+        case Adjustments::Spot::Heal:
+        case Adjustments::Spot::Clone:
+            entry.insert("type", spot.type == Adjustments::Spot::Heal ? "heal" : "clone");
+            entry.insert("source", QJsonArray{spot.source.x(), spot.source.y()});
+            entry.insert("feather", spot.feather);
+            entry.insert("opacity", spot.opacity);
+            break;
+        case Adjustments::Spot::RedEye:
+            entry.insert("type", "redeye");
+            entry.insert("pupil", spot.pupil);
+            entry.insert("darken", spot.darken);
+            break;
+        case Adjustments::Spot::PetEye:
+            entry.insert("type", "peteye");
+            entry.insert("pupil", spot.pupil);
+            entry.insert("catchlight", spot.catchlight);
+            break;
+        }
+        list.append(entry);
     }
     return list.isEmpty() ? QJsonObject() : QJsonObject{{"version", retouchVersion}, {"spots", list}};
 }
@@ -617,6 +634,28 @@ MasksRead decodeRetouch(const QJsonValue &stored, std::vector<Adjustments::Spot>
         if (!entry.isObject() || !type.isString())
             return MasksRead::Invalid;
         Adjustments::Spot spot;
+        const auto size = fields.value("size");
+        if (type.toString() == "redeye" || type.toString() == "peteye") {
+            const bool red = type.toString() == "redeye";
+            spot.type = red ? Adjustments::Spot::RedEye : Adjustments::Spot::PetEye;
+            const auto pupil = fields.value("pupil"), darken = fields.value("darken"),
+                       catchlight = fields.value("catchlight");
+            if (fields.size() != 5 || !point(fields.value("target"), spot.target) || !size.isDouble() ||
+                !wholeNumber(pupil) || (red ? !wholeNumber(darken) : !catchlight.isBool()))
+                return MasksRead::Invalid;
+            spot.size = size.toDouble();
+            spot.pupil = pupil.toInt();
+            if (red)
+                spot.darken = darken.toInt();
+            else
+                spot.catchlight = catchlight.toBool();
+            // No source: it stays on the target.
+            spot.source = spot.target;
+            if (!spot.valid())
+                return MasksRead::Invalid;
+            spots.push_back(spot);
+            continue;
+        }
         if (type.toString() == "heal") {
             spot.type = Adjustments::Spot::Heal;
         } else if (type.toString() == "clone") {
@@ -627,7 +666,7 @@ MasksRead decodeRetouch(const QJsonValue &stored, std::vector<Adjustments::Spot>
             unknown = true;
             continue;
         }
-        const auto size = fields.value("size"), feather = fields.value("feather"), opacity = fields.value("opacity");
+        const auto feather = fields.value("feather"), opacity = fields.value("opacity");
         if (fields.size() != 6 || !point(fields.value("target"), spot.target) ||
             !point(fields.value("source"), spot.source) || !size.isDouble() || !wholeNumber(feather) ||
             !wholeNumber(opacity))

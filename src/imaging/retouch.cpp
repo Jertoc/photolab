@@ -158,6 +158,67 @@ void applySpot(QImage &image, const Spot &spot) {
     });
 }
 
+double smoothstep(double from, double to, double v) {
+    const double t = std::clamp((v - from) / (to - from), 0.0, 1.0);
+    return t * t * (3 - 2 * t);
+}
+
+// Red eye and pet eye (slice 3), within the pupil: its radius pupil% of the circle's, full strength
+// to 80% of it and fading to its edge.
+template <class P>
+void applyEye(QImage &image, const Spot &spot) {
+    const Placement place = placement(spot, image.size());
+    const double pupil = place.radius * spot.pupil / double(Spot::MaxPupil);
+    if (place.bounds.isEmpty() || !(pupil > 0))
+        return;
+    const bool red = spot.type == Spot::RedEye;
+    // Red eye: the pixel's own green and blue, kept from darken 0 down to a fifth at 100.
+    const double keep = 1 - 0.8 * spot.darken / double(Spot::MaxDarken);
+    // Pet eye's catchlight: up and to the left of the middle, a fifth of the pupil wide.
+    const QPointF light = place.target + QPointF(-0.35, -0.35) * pupil;
+    const double lightRadius = std::max(1.0, 0.2 * pupil);
+    inBands(place.bounds.height(), [&](int first, int last) {
+        for (int row = first; row < last; ++row) {
+            const int y = place.bounds.top() + row;
+            auto *out = reinterpret_cast<typename P::Pixel *>(image.scanLine(y));
+            for (int x = place.bounds.left(); x <= place.bounds.right(); ++x) {
+                const double cx = x + 0.5, cy = y + 0.5;
+                const double reach = 1 - smoothstep(0.8 * pupil, pupil, std::hypot(cx - place.target.x(), cy - place.target.y()));
+                if (reach <= 0)
+                    continue;
+                const auto now = out[x];
+                const double r = P::red(now), g = P::green(now), b = P::blue(now);
+                double value, w;
+                if (red) {
+                    // How far red stands above green and blue, against red, times how near green and
+                    // blue are to each other: a red hue, not an orange or brown one. Skin, eyelids,
+                    // and brown irises score about 0.15 to 0.25; a red pupil 0.45 and up.
+                    const double spread = r - std::min(g, b);
+                    const double redness = r > 0 && spread > 0
+                                               ? (r - std::max(g, b)) / r * (1 - std::abs(g - b) / spread) : 0;
+                    w = reach * smoothstep(0.3, 0.45, redness);
+                    value = (g + b) / 2 * keep;
+                } else {
+                    // Eyeshine of any color: a dark neutral, a little of the pupil's brightness kept.
+                    w = reach;
+                    value = 0.05 * P::max + 0.1 * (0.3 * r + 0.59 * g + 0.11 * b);
+                    if (spot.catchlight) {
+                        const double lit = 1 - smoothstep(0.5 * lightRadius, lightRadius,
+                                                          std::hypot(cx - light.x(), cy - light.y()));
+                        value += (0.92 * P::max - value) * lit;
+                    }
+                }
+                if (w <= 0)
+                    continue;
+                const auto mix = [w](double was, double with) {
+                    return std::clamp(int(std::lround(was + (with - was) * w)), 0, P::max);
+                };
+                out[x] = P::make(mix(r, value), mix(g, value), mix(b, value), P::alpha(now));
+            }
+        }
+    });
+}
+
 template <class P>
 QPointF search(const QImage &image, QPointF target, double radius) {
     const QSizeF size = image.size();
@@ -245,10 +306,16 @@ void apply(QImage &image, const std::vector<Spot> &spots) {
     image.detach();
     const bool deep = image.depth() == 64;
     for (const auto &spot : spots) {
-        if (deep)
+        if (spot.isEye()) {
+            if (deep)
+                applyEye<Pixels16>(image, spot);
+            else
+                applyEye<Pixels8>(image, spot);
+        } else if (deep) {
             applySpot<Pixels16>(image, spot);
-        else
+        } else {
             applySpot<Pixels8>(image, spot);
+        }
     }
 }
 

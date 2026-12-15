@@ -564,27 +564,57 @@ struct Adjustments {
     // its color and brightness to the target's surroundings at the edge. Feather 0 is a hard edge,
     // 100 fading from the center; opacity 0 to 100.
     struct Spot {
-        enum Type { Heal, Clone };
+        // Heal and clone (slice 1) take a source; red eye and pet eye (slice 3) correct the pupil
+        // within their circle and have none.
+        enum Type { Heal, Clone, RedEye, PetEye };
         Type type = Heal;
         QPointF target{0.5, 0.5};
+        // Heal and clone only.
         QPointF source{0.5, 0.5};
         double size = 0.02;
         int feather = 50;
         int opacity = 100;
+        // Red and pet eye: the pupil's radius, a percentage of the circle's.
+        int pupil = 80;
+        // Red eye: how dark the pupil becomes, 0 (its own green and blue) to 100.
+        int darken = 50;
+        // Pet eye: a small highlight added in the pupil.
+        bool catchlight = false;
         // Rendering costs a spot's area: the largest spot covers about 1.2% of a 3:2 photo.
         static constexpr double MinSize = 0.001;
         static constexpr double MaxSize = 0.1;
         static constexpr int MaxFeather = 100;
         static constexpr int MaxOpacity = 100;
+        static constexpr int MinPupil = 10;
+        static constexpr int MaxPupil = 100;
+        static constexpr int MaxDarken = 100;
         static bool onPhoto(QPointF p) { return p.x() >= 0 && p.x() <= 1 && p.y() >= 0 && p.y() <= 1; }
+        bool hasSource() const { return type == Heal || type == Clone; }
+        bool isEye() const { return type == RedEye || type == PetEye; }
         bool valid() const {
-            return (type == Heal || type == Clone) && onPhoto(target) && onPhoto(source) && size >= MinSize &&
-                   size <= MaxSize && feather >= 0 && feather <= MaxFeather && opacity >= 0 &&
-                   opacity <= MaxOpacity;
+            if (!onPhoto(target) || !(size >= MinSize) || !(size <= MaxSize))
+                return false;
+            if (hasSource())
+                return onPhoto(source) && feather >= 0 && feather <= MaxFeather && opacity >= 0 &&
+                       opacity <= MaxOpacity;
+            if (type == RedEye)
+                return pupil >= MinPupil && pupil <= MaxPupil && darken >= 0 && darken <= MaxDarken;
+            return type == PetEye && pupil >= MinPupil && pupil <= MaxPupil;
         }
+        // Only the fields the type uses, which are all a recipe stores of it.
         bool operator==(const Spot &other) const {
-            return type == other.type && target == other.target && source == other.source && size == other.size &&
-                   feather == other.feather && opacity == other.opacity;
+            if (type != other.type || target != other.target || size != other.size)
+                return false;
+            switch (type) {
+            case Heal:
+            case Clone:
+                return source == other.source && feather == other.feather && opacity == other.opacity;
+            case RedEye:
+                return pupil == other.pupil && darken == other.darken;
+            case PetEye:
+                return pupil == other.pupil && catchlight == other.catchlight;
+            }
+            return false;
         }
         bool operator!=(const Spot &other) const { return !(*this == other); }
     };
