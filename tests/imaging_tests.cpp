@@ -7202,6 +7202,58 @@ private slots:
         }
     }
 
+    void healFollowsTheGradientAround() {
+        // A heal spot on a slope, its source on flat ground: the correction keeps the slope across the
+        // spot in its direction, vertical or diagonal, not only the brightness on average. The mean
+        // error over each quarter of the spot stays small (the whole spot's mean can't tell a slope
+        // from its mirror image).
+        const QSize size(600, 400);
+        const QPointF center(450, 200);
+        const double half = 0.5 * std::hypot(600.0, 400.0), radius = 12;
+        for (const QPointF direction : {QPointF(0, 1), QPointF(M_SQRT1_2, M_SQRT1_2), QPointF(M_SQRT1_2, -M_SQRT1_2)}) {
+            const auto photo = [&](bool dust) {
+                QImage image(size, QImage::Format_ARGB32);
+                for (int y = 0; y < size.height(); ++y)
+                    for (int x = 0; x < size.width(); ++x) {
+                        double tone = 128 + grain(x, y) / 2.0;
+                        if (x >= 300)
+                            tone += 3 * ((x + 0.5 - center.x()) * direction.x() + (y + 0.5 - center.y()) * direction.y());
+                        if (dust && std::hypot(x + 0.5 - center.x(), y + 0.5 - center.y()) < 6)
+                            tone -= 70;
+                        const int v = std::clamp(int(std::lround(tone)), 0, 255);
+                        image.setPixel(x, y, qRgb(v, v, v));
+                    }
+                return image;
+            };
+            const QImage clean = photo(false);
+            for (const bool deep : {false, true}) {
+                QImage image = photo(true);
+                if (deep)
+                    image = image.convertToFormat(QImage::Format_RGBA64);
+                retouch::apply(image, {spot(Adjustments::Spot::Heal, {450.0 / 600, 0.5}, {150.0 / 600, 0.5},
+                                            radius / half, 0)});
+                image = image.convertToFormat(QImage::Format_ARGB32);
+                double bias[4] = {0, 0, 0, 0}, count[4] = {0, 0, 0, 0};
+                for (int y = 185; y < 215; ++y)
+                    for (int x = 435; x < 465; ++x) {
+                        const double dx = x + 0.5 - center.x(), dy = y + 0.5 - center.y();
+                        if (std::hypot(dx, dy) >= radius - 1)
+                            continue;
+                        const int quarter = (dx >= 0 ? 1 : 0) + (dy >= 0 ? 2 : 0);
+                        bias[quarter] += qRed(image.pixel(x, y)) - qRed(clean.pixel(x, y));
+                        ++count[quarter];
+                    }
+                QString report = QString("direction %1,%2 deep %3:").arg(direction.x()).arg(direction.y()).arg(deep);
+                double worst = 0;
+                for (int q = 0; q < 4; ++q) {
+                    report += QString(" %1").arg(bias[q] / count[q]);
+                    worst = std::max(worst, std::abs(bias[q] / count[q]));
+                }
+                QVERIFY2(worst < 2.5, qPrintable(report));
+            }
+        }
+    }
+
     void spotWeightAndOpacity() {
         // Feather 0 is a hard edge; 100 fades from the center; opacity scales the change.
         const Adjustments::Spot hard = spot(Adjustments::Spot::Clone, {0.5, 0.5}, {0.2, 0.5}, 0.05, 0);
