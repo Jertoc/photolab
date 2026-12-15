@@ -166,7 +166,7 @@ double smoothstep(double from, double to, double v) {
 // Red eye and pet eye (slice 3), within the pupil: its radius pupil% of the circle's, full strength
 // to 80% of it and fading to its edge.
 template <class P>
-void applyEye(QImage &image, const Spot &spot, QPointF lightDirection) {
+void applyEye(QImage &image, const Spot &spot) {
     const Placement place = placement(spot, image.size());
     const double pupil = place.radius * spot.pupil / double(Spot::MaxPupil);
     if (place.bounds.isEmpty() || !(pupil > 0))
@@ -174,8 +174,9 @@ void applyEye(QImage &image, const Spot &spot, QPointF lightDirection) {
     const bool red = spot.type == Spot::RedEye;
     // Red eye: the pixel's own green and blue, kept from darken 0 down to a fifth at 100.
     const double keep = 1 - 0.8 * spot.darken / double(Spot::MaxDarken);
-    // Pet eye's catchlight: up and to the left of the middle as shown, a fifth of the pupil wide.
-    const QPointF light = place.target + lightDirection * pupil;
+    // Pet eye's catchlight: a reflection in the photo, up and to the left of the middle in the photo
+    // as captured (it turns and flips with the photo), a fifth of the pupil wide.
+    const QPointF light = place.target + QPointF(-0.35, -0.35) * pupil;
     const double lightRadius = std::max(1.0, 0.2 * pupil);
     inBands(place.bounds.height(), [&](int first, int last) {
         for (int row = first; row < last; ++row) {
@@ -301,31 +302,18 @@ double weight(const Spot &spot, double radius, double distance) {
     return t * t * (3 - 2 * t);
 }
 
-QTransform shownTurn(const Adjustments &edits) {
-    // As orientPhoto maps the unturned photo: turned, flipped, then straightened.
-    return QTransform().rotate(edits.rotation * 90) *
-           QTransform::fromScale(edits.flipHorizontal ? -1 : 1, edits.flipVertical ? -1 : 1) *
-           QTransform().rotate(edits.straighten / 10.0);
-}
-
-void apply(QImage &image, const Adjustments &edits) {
-    apply(image, edits.spots, shownTurn(edits));
-}
-
-void apply(QImage &image, const std::vector<Spot> &spots, const QTransform &shown) {
+void apply(QImage &image, const std::vector<Spot> &spots) {
     if (spots.empty() || image.isNull())
         return;
     // Detached here, once: scanLine detaches a shared image, which the bands mustn't race to do.
     image.detach();
     const bool deep = image.depth() == 64;
-    // The catchlight's place in the unturned photo for up and to the left as shown.
-    const QPointF light = shown.isInvertible() ? shown.inverted().map(QPointF(-0.35, -0.35)) : QPointF(-0.35, -0.35);
     for (const auto &spot : spots) {
         if (spot.isEye()) {
             if (deep)
-                applyEye<Pixels16>(image, spot, light);
+                applyEye<Pixels16>(image, spot);
             else
-                applyEye<Pixels8>(image, spot, light);
+                applyEye<Pixels8>(image, spot);
         } else if (deep) {
             applySpot<Pixels16>(image, spot);
         } else {

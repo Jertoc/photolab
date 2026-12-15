@@ -2322,6 +2322,81 @@ private slots:
         QVERIFY(neutral(at(reopened.preview(), turned)) && qRed(at(reopened.preview(), turned)) < 40);
     }
 
+    void catchlightTurnsWithThePhotoInPreviewAndExport() {
+        // PR #218 re-review: a pet eye's catchlight is fixed to the photo, up and to the left of the
+        // pupil as captured. Turned or flipped, the preview (whose base develops without the geometry)
+        // and the export show it where the turn or flip takes that place, alike.
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QImage source(600, 400, QImage::Format_RGB32);
+        source.fill(qRgb(200, 150, 120));
+        const QPointF pupil(240, 160);
+        for (int y = 0; y < 400; ++y)
+            for (int x = 0; x < 600; ++x)
+                if (std::hypot(x + 0.5 - pupil.x(), y + 0.5 - pupil.y()) < 14)
+                    source.setPixel(x, y, qRgb(60, 220, 120));
+        const QString input = dir.filePath("pet.png");
+        QVERIFY(source.save(input));
+        // The middle of the bright pixels near a point given as fractions, as fractions.
+        const auto catchlight = [](const QImage &image, QPointF near) {
+            QPointF sum;
+            int count = 0;
+            const QPointF at(near.x() * image.width(), near.y() * image.height());
+            for (int y = int(at.y()) - 20; y <= int(at.y()) + 20; ++y)
+                for (int x = int(at.x()) - 20; x <= int(at.x()) + 20; ++x)
+                    if (x >= 0 && y >= 0 && x < image.width() && y < image.height() &&
+                        std::hypot(x + 0.5 - at.x(), y + 0.5 - at.y()) < 14 && qGreen(image.pixel(x, y)) > 200) {
+                        sum += QPointF(x + 0.5, y + 0.5);
+                        ++count;
+                    }
+            return count ? QPointF(sum.x() / count / image.width(), sum.y() / count / image.height()) : QPointF(-1, -1);
+        };
+        Backend backend;
+        backend.openCatalog(dir.filePath("catalog.sqlite3"), {QUrl::fromLocalFile(input)});
+        QTRY_VERIFY(backend.photoModel()->rowCount() == 1 && !backend.busy());
+        backend.select(0);
+        QTRY_VERIFY(backend.sourceReady());
+        const double size = 30 / (0.5 * std::hypot(600.0, 400.0));
+        QCOMPARE(backend.addSpot(0.4, 0.4, size, 3, 50, 100, 60, 50, true), 0);
+        // Up and to the left in the photo as captured: 0.35 of the 18-pixel pupil both ways.
+        const QPointF captured = pupil + QPointF(-0.35, -0.35) * 18;
+        struct Step { QString what; int rotation; bool flipH; };
+        int exports = 0;
+        for (const Step &step : {Step{"none", 0, false}, Step{"flipped", 0, true}, Step{"flipped and turned", 1, true},
+                                 Step{"turned", 1, false}}) {
+            if (step.what == "flipped")
+                backend.applyCropGeometry(QRectF(0, 0, 1, 1), 0, 0, {{"flipHorizontal", true}});
+            if (step.what == "flipped and turned")
+                backend.rotate(true);
+            if (step.what == "turned")
+                backend.applyCropGeometry(QRectF(0, 0, 1, 1), 0, 0, {});
+            QTRY_VERIFY(!backend.busy());
+            // The edits' own geometry: a quarter turn of a flipped photo swaps its flips.
+            Adjustments geometry;
+            geometry.rotation = step.rotation;
+            geometry.flipHorizontal = backend.flipHorizontal();
+            geometry.flipVertical = backend.flipVertical();
+            QCOMPARE(geometry.flipHorizontal || geometry.flipVertical, step.flipH);
+            const QSizeF shownSize = step.rotation % 2 ? QSizeF(400, 600) : QSizeF(600, 400);
+            const QPointF expectedPixels = masks::orientTransform(QSizeF(600, 400), geometry).map(captured);
+            const QPointF expected(expectedPixels.x() / shownSize.width(), expectedPixels.y() / shownSize.height());
+            const QPointF middle = backend.spotShapes()[0].toMap().value("target").toPointF();
+            const QPointF inPreview = catchlight(backend.preview(), middle);
+            const QString output = dir.filePath(QString("export%1.png").arg(exports++));
+            backend.exportPhoto(QUrl::fromLocalFile(output));
+            QTRY_VERIFY(!backend.busy());
+            const QImage exported(output);
+            QCOMPARE(QSizeF(exported.size()), shownSize);
+            const QPointF inExport = catchlight(exported, middle);
+            const auto near = [](QPointF a, QPointF b) { return std::hypot(a.x() - b.x(), a.y() - b.y()) < 0.004; };
+            QVERIFY2(near(inPreview, expected) && near(inExport, expected),
+                     qPrintable(QString("%1: preview %2,%3, export %4,%5, expected %6,%7")
+                                    .arg(step.what).arg(inPreview.x()).arg(inPreview.y()).arg(inExport.x())
+                                    .arg(inExport.y()).arg(expected.x()).arg(expected.y())));
+        }
+        QTRY_VERIFY(!backend.catalogSaving());
+    }
+
     void picksAndTheSourceSearchSeeSpotsRight() {
         // Issue #24 review: the white balance and color pickers read the photo as it shows, healed,
         // on a turned photo too; and the search for a new spot's source looks at the photo without

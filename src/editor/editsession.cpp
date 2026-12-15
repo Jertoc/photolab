@@ -647,7 +647,7 @@ QImage EditSession::shownOriginal() const {
     if (const auto look = chosenLook(edits.look); look.lut)
         applyLook(corrected, *look.lut, look.amount);
     lens::apply(corrected, edits);
-    retouch::apply(corrected, edits);
+    retouch::apply(corrected, edits.spots);
     return cropPhoto(orientPhoto(corrected, edits), edits.crop, rotatedSize(photo.size, edits.rotation));
 }
 
