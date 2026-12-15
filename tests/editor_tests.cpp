@@ -74,6 +74,7 @@
 #include "imaging/lensprofile.h"
 #include "imaging/rawdng.h"
 #include "imaging/masks.h"
+#include "imaging/spotview.h"
 #include "metadata_fixtures.h"
 #include "test_helpers.h"
 
@@ -2267,6 +2268,96 @@ private slots:
         const QPointF after = backend.spotShapes()[1].toMap().value("source").toPointF();
         QVERIFY2(std::hypot(after.x() - alone.x(), after.y() - alone.y()) < 1e-9,
                  qPrintable(QString("%1,%2 not %3,%4").arg(after.x()).arg(after.y()).arg(alone.x()).arg(alone.y())));
+    }
+
+    void spotViewIsDisplayOnlyAndSeesTheHealedPhoto() {
+        // Issue #24, slice 2: Visualize spots is the spot view of the preview as shown, or of the 1:1
+        // image, at the threshold asked for; asking for it changes neither the edit, the history, the
+        // preview, nor the export; a healed speck is gone from it. At 1:1 an edit keeps the last image
+        // shown until its own is ready, and another photo or mode doesn't.
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QImage source(960, 640, QImage::Format_RGB32);
+        for (int y = 0; y < source.height(); ++y)
+            for (int x = 0; x < source.width(); ++x) {
+                const int tone = 70 + 110 * x / source.width() + int((x * 7 + y * 13) % 5) - 2;
+                const bool speck = std::hypot(x + 0.5 - 240, y + 0.5 - 160) < 5;
+                source.setPixel(x, y, speck ? qRgb(15, 15, 15) : qRgb(tone, tone, tone));
+            }
+        const QString input = dir.filePath("speck.png"), other = dir.filePath("other.png");
+        QVERIFY(source.save(input));
+        QVERIFY(source.mirrored(true, false).save(other));
+        Backend backend;
+        backend.openCatalog(dir.filePath("catalog.sqlite3"), {QUrl::fromLocalFile(input), QUrl::fromLocalFile(other)});
+        QTRY_VERIFY(backend.photoModel()->rowCount() == 2 && !backend.busy());
+        backend.select(backend.photoModel()->rowForPath(input));
+        QTRY_VERIFY(backend.sourceReady());
+        // Over the speck, as fractions of the shown photo: the view's brightest gray.
+        const auto brightest = [](const QImage &view, QPointF at) {
+            int most = 0;
+            const QPoint c(int(at.x() * view.width()), int(at.y() * view.height()));
+            for (int y = c.y() - 8; y <= c.y() + 8; ++y)
+                for (int x = c.x() - 8; x <= c.x() + 8; ++x)
+                    most = std::max(most, qRed(view.pixel(x, y)));
+            return most;
+        };
+        const auto exported = [&](const QString &name) {
+            const QString path = dir.filePath(name);
+            backend.exportPhoto(QUrl::fromLocalFile(path));
+            [&] { QTRY_VERIFY(!backend.busy()); }();
+            return QImage(path).convertToFormat(QImage::Format_RGB32);
+        };
+        // An effect after the crop: the view is of the photo as shown, with it.
+        backend.adjust(Adjustments::Vignette, -60);
+        backend.finishAdjustment();
+        const QImage before = exported("before.png");
+        const int steps = int(backend.historySteps().size());
+        const int revision = backend.revision();
+        const QImage preview = backend.preview();
+        for (const int threshold : {0, 50, 100}) {
+            const QImage view = backend.spotView(threshold);
+            QCOMPARE(view, spotview::visualize(preview, threshold));
+            QVERIFY(brightest(view, {0.25, 0.25}) > 230);
+        }
+        QCOMPARE(backend.spotView(50), backend.spotView(50));
+        QCOMPARE(int(backend.historySteps().size()), steps);
+        QCOMPARE(backend.revision(), revision);
+        QCOMPARE(backend.preview(), preview);
+        QCOMPARE(exported("after.png"), before);
+
+        // Healed, the speck is gone from the view.
+        QCOMPARE(backend.addSpot(0.25, 0.25, 0.02, 0), 0);
+        QVERIFY2(brightest(backend.spotView(50), {0.25, 0.25}) < 180,
+                 qPrintable(QString::number(brightest(backend.spotView(50), {0.25, 0.25}))));
+        QCOMPARE(backend.spotView(50), spotview::visualize(backend.preview(), 50));
+
+        // At 1:1, of the full-size image.
+        backend.setDetailZoom(true, false);
+        QTRY_VERIFY(backend.detailReady());
+        QCOMPARE(backend.detailSpotView(30), spotview::visualize(backend.detailImage(), 30));
+        QVERIFY(brightest(backend.detailSpotView(30), {0.25, 0.25}) < 180);
+        // An edit keeps the image shown, then shows its own.
+        const QImage healedDetail = backend.detailImage();
+        const int shown = backend.detailRevision();
+        QVERIFY(backend.setSpotOpacity(0, 0));
+        backend.finishAdjustment();
+        QVERIFY(backend.detailReady());
+        QCOMPARE(backend.detailRevision(), shown);
+        QCOMPARE(backend.detailImage(), healedDetail);
+        QTRY_VERIFY(backend.detailRevision() > shown);
+        QVERIFY(backend.detailImage() != healedDetail);
+        QVERIFY(brightest(backend.detailSpotView(30), {0.25, 0.25}) > 230);
+        QCOMPARE(int(backend.historySteps().size()), steps + 2);
+        // Another mode or photo shows nothing until its image is ready.
+        backend.setDetailZoom(true, true);
+        QVERIFY(!backend.detailReady());
+        QTRY_VERIFY(backend.detailReady());
+        backend.setDetailZoom(true, false);
+        QTRY_VERIFY(backend.detailReady());
+        backend.select(backend.photoModel()->rowForPath(other));
+        QVERIFY(!backend.detailReady());
+        QTRY_VERIFY(backend.sourceReady() && backend.detailReady());
+        QTRY_VERIFY(!backend.catalogSaving());
     }
 
     // Spots from a newer Photo Lab (a newer version or spot type) are kept as they came through every

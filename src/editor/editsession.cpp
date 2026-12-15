@@ -28,6 +28,7 @@
 #include "imaging/lensprofile.h"
 #include "imaging/photo_io.h"
 #include "imaging/retouch.h"
+#include "imaging/spotview.h"
 #include "importcopy.h"
 #include "metadatacontroller.h"
 #include "offlineoriginals.h"
@@ -286,12 +287,37 @@ void EditSession::setDetailZoom(bool enabled, bool original) {
     updateDetail();
 }
 
+QString EditSession::detailKey() const {
+    if (m_detailMode == Fit || m_library.selected() < 0)
+        return {};
+    return m_catalog.path() + '\n' + m_library.selectedPhoto().key() + '\n' + QString::number(int(m_detailMode));
+}
+
 void EditSession::updateDetail() {
     ++m_detailGeneration;
-    m_detailImage = {};
+    // The same photo in the same mode keeps its image until the new one is ready.
+    const QString key = detailKey();
+    if (key.isEmpty() || key != m_detailShownKey) {
+        m_detailImage = {};
+        m_detailShownKey.clear();
+        ++m_detailRevision;
+    }
     m_detailFailed = false;
     emit detailChanged();
     loadDetail();
+}
+
+QImage EditSession::spotView(int threshold) const {
+    if (m_spotView.revision != m_revision || m_spotView.threshold != threshold) {
+        m_spotView = {spotview::visualize(m_preview, threshold), m_revision, threshold};
+    }
+    return m_spotView.image;
+}
+
+QImage EditSession::detailSpotView(int threshold) const {
+    if (m_detailSpotView.revision != m_detailRevision || m_detailSpotView.threshold != threshold)
+        m_detailSpotView = {spotview::visualize(m_detailImage, threshold), m_detailRevision, threshold};
+    return m_detailSpotView.image;
 }
 
 void EditSession::loadDetail() {
@@ -302,11 +328,13 @@ void EditSession::loadDetail() {
     const auto &photo = m_library.selectedPhoto();
     auto *watcher = new QFutureWatcher<QImage>(this);
     connect(watcher, &QFutureWatcherBase::finished, this,
-            [this, watcher, generation = m_detailGeneration] {
+            [this, watcher, generation = m_detailGeneration, key = detailKey()] {
         m_loadingDetail = false;
         if (generation == m_detailGeneration) {
             m_detailImage = watcher->result();
             m_detailFailed = m_detailImage.isNull();
+            m_detailShownKey = m_detailFailed ? QString() : key;
+            ++m_detailRevision;
             emit detailChanged();
         } else {
             // Changes made during rendering require only the latest image.

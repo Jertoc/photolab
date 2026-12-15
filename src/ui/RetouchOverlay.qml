@@ -8,8 +8,14 @@ import QtQuick
 // the photo's turns, geometry, and crop, and the dragged points back, so they stay on the part of the
 // photo they were put on. A press dragged further than the system's drag distance places nothing.
 // The handles have accessible names; reaching them by keyboard is a follow-up, as for mask handles.
+//
+// The photo is photoRect in this item: all of it at Fit; at 1:1 (issue #24, slice 2) the overlay
+// covers the viewport and photoRect follows the photo's pan, and a drag from a press that isn't on a
+// handle pans the view (pan) rather than placing a spot.
 Item {
     id: overlay
+    // Where the photo is, in this item's pixels.
+    property rect photoRect: Qt.rect(0, 0, width, height)
     property int chosen: -1
     property bool editable: false
     // The next spot's radius in half diagonals.
@@ -17,6 +23,16 @@ Item {
     signal adjusting()
     signal choose(int index)
     signal place(real x, real y)
+    // A drag on the photo, not on a handle, by (dx, dy) pixels since the last.
+    signal pan(real dx, real dy)
+    // A point of this item as fractions of the photo, and back.
+    function toPhoto(x, y) {
+        return Qt.point((x - photoRect.x) / photoRect.width, (y - photoRect.y) / photoRect.height)
+    }
+    function fromPhoto(p) {
+        return Qt.point(photoRect.x + p.x * photoRect.width, photoRect.y + p.y * photoRect.height)
+    }
+    readonly property bool hasPhoto: photoRect.width > 0 && photoRect.height > 0
 
     readonly property var shapes: {
         void backend.revision
@@ -25,14 +41,16 @@ Item {
     property point pointer: Qt.point(-1, -1)
     readonly property var pointerOutline: {
         void backend.revision
-        return editable && placing.containsMouse && width > 0 && height > 0
-            ? backend.brushOutline(pointer.x / width, pointer.y / height, spotRadius) : []
+        const at = hasPhoto ? toPhoto(pointer.x, pointer.y) : Qt.point(-1, -1)
+        return editable && placing.containsMouse && at.x >= 0 && at.x <= 1 && at.y >= 0 && at.y <= 1
+            ? backend.brushOutline(at.x, at.y, spotRadius) : []
     }
     onShapesChanged: outlines.requestPaint()
     onChosenChanged: outlines.requestPaint()
     onPointerOutlineChanged: outlines.requestPaint()
     onWidthChanged: outlines.requestPaint()
     onHeightChanged: outlines.requestPaint()
+    onPhotoRectChanged: outlines.requestPaint()
 
     // The radius a spot's circle shows at, in this item's pixels: its outline's farthest point.
     function shownRadius(shape) {
@@ -40,7 +58,7 @@ Item {
             return 0
         let r = 0
         for (const p of shape.outline)
-            r = Math.max(r, Math.hypot((p.x - shape.target.x) * width, (p.y - shape.target.y) * height))
+            r = Math.max(r, Math.hypot((p.x - shape.target.x) * photoRect.width, (p.y - shape.target.y) * photoRect.height))
         return r
     }
 
@@ -56,9 +74,10 @@ Item {
                     return
                 ctx.setLineDash(dashed ? [5, 4] : [])
                 ctx.beginPath()
-                ctx.moveTo(points[0].x * width, points[0].y * height)
+                const rect = overlay.photoRect
+                ctx.moveTo(rect.x + points[0].x * rect.width, rect.y + points[0].y * rect.height)
                 for (let i = 1; i < points.length; ++i)
-                    ctx.lineTo(points[i].x * width, points[i].y * height)
+                    ctx.lineTo(rect.x + points[i].x * rect.width, rect.y + points[i].y * rect.height)
                 ctx.stroke()
             }
             // A dark line under a light one, so the circles show on any photo.
@@ -89,13 +108,24 @@ Item {
         cursorShape: Qt.CrossCursor
         // Where the press began: a drag from it is not a click, so it places no spot.
         property point pressedAt
-        onPressed: function(mouse) { pressedAt = Qt.point(mouse.x, mouse.y) }
-        onPositionChanged: function(mouse) { overlay.pointer = Qt.point(mouse.x, mouse.y) }
+        property point last
+        onPressed: function(mouse) {
+            pressedAt = Qt.point(mouse.x, mouse.y)
+            last = pressedAt
+        }
+        onPositionChanged: function(mouse) {
+            overlay.pointer = Qt.point(mouse.x, mouse.y)
+            if (pressed) {
+                overlay.pan(mouse.x - last.x, mouse.y - last.y)
+                last = Qt.point(mouse.x, mouse.y)
+            }
+        }
         onClicked: function(mouse) {
             if (Math.hypot(mouse.x - pressedAt.x, mouse.y - pressedAt.y) > Qt.styleHints.startDragDistance)
                 return
-            if (width > 0 && height > 0)
-                overlay.place(mouse.x / width, mouse.y / height)
+            const at = overlay.toPhoto(mouse.x, mouse.y)
+            if (overlay.hasPhoto && at.x >= 0 && at.x <= 1 && at.y >= 0 && at.y <= 1)
+                overlay.place(at.x, at.y)
         }
     }
 
@@ -109,8 +139,8 @@ Item {
         // At least a comfortable target.
         readonly property real size: Math.max(20, 2 * overlay.shownRadius(shape))
         visible: point !== undefined && point !== null
-        x: (visible ? point.x * overlay.width : 0) - size / 2
-        y: (visible ? point.y * overlay.height : 0) - size / 2
+        x: (visible ? overlay.fromPhoto(point).x : 0) - size / 2
+        y: (visible ? overlay.fromPhoto(point).y : 0) - size / 2
         width: size
         height: size
         Accessible.role: Accessible.Button
@@ -129,11 +159,11 @@ Item {
                 overlay.adjusting()
             }
             onPositionChanged: function(mouse) {
-                if (!pressed || overlay.width <= 0 || overlay.height <= 0)
+                if (!pressed || !overlay.hasPhoto)
                     return
                 const at = mapToItem(overlay, mouse.x, mouse.y)
-                backend.moveSpot(handle.spot, handle.source, (at.x + offset.x) / overlay.width,
-                                 (at.y + offset.y) / overlay.height)
+                const to = overlay.toPhoto(at.x + offset.x, at.y + offset.y)
+                backend.moveSpot(handle.spot, handle.source, to.x, to.y)
             }
             onReleased: backend.finishAdjustment()
             onCanceled: backend.finishAdjustment()

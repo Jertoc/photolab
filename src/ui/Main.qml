@@ -64,6 +64,8 @@ ApplicationWindow {
     property bool showClipping: false
     // The chosen mask's red overlay (issue #22), toggled with O.
     property bool showMaskOverlay: false
+    // Visualize spots (issue #24, slice 2): display only, kept across photos for the session.
+    property bool visualizeSpots: false
     property int statusCode: 0
     property int skippedDuplicates: 0
     property int unreadableSidecars: 0
@@ -318,6 +320,8 @@ ApplicationWindow {
         retouching: !win.showLibrary && adjustmentPanel.showingRetouch && photoView.retouchShown
         onResizeSpot: function(larger) { adjustmentPanel.resizeSpot(larger) }
         onDeleteSpot: adjustmentPanel.deleteSpot()
+        showingRetouch: !win.showLibrary && adjustmentPanel.showingRetouch
+        onToggleVisualizeSpots: win.visualizeSpots = !win.visualizeSpots
         onShowHelp: help.open()
         onQuit: win.close()
     }
@@ -409,6 +413,8 @@ ApplicationWindow {
                     retouchEditable: adjustmentPanel.retouchEditable
                     spotIndex: adjustmentPanel.chosenSpot
                     spotRadius: adjustmentPanel.spotRadius
+                    visualizeSpots: win.visualizeSpots
+                    spotThreshold: adjustmentPanel.spotThreshold
                     onSpotChosen: function(index) { adjustmentPanel.chooseSpot(index) }
                     onSpotPlaced: function(x, y) { adjustmentPanel.placeSpot(x, y) }
                     onAdjusting: win.original = false
@@ -455,6 +461,8 @@ ApplicationWindow {
                     onToggleClipping: win.showClipping = !win.showClipping
                     showMaskOverlay: win.showMaskOverlay
                     onToggleMaskOverlay: win.showMaskOverlay = !win.showMaskOverlay
+                    visualizeSpots: win.visualizeSpots
+                    onToggleVisualizeSpots: win.visualizeSpots = !win.visualizeSpots
                     onRotate: function(clockwise) { win.rotatePhoto(clockwise) }
                     pickingNeutral: win.pickingNeutral
                     neutralTooDark: win.neutralTooDark

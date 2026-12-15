@@ -38,9 +38,16 @@ Rectangle {
     property bool retouchEditable: false
     property int spotIndex: -1
     property real spotRadius: 0.02
-    // The spots show and take the pointer: not in the original, while cropping or picking, or in the
-    // 1:1 view (a follow-up), so the spot keys are off then too.
-    readonly property bool retouchShown: retouchOverlay.visible
+    // The spots show and take the pointer, fitted or at 1:1 (slice 2): not in the original, or while
+    // cropping or picking, so the spot keys are off then too.
+    readonly property bool retouchShown: retouchOverlay.visible || detailRetouchOverlay.visible
+    // Visualize spots (issue #24, slice 2), on the Retouch tab: the photo as shown, fitted or at 1:1,
+    // through the spot view (spotview.h) at spotThreshold, under the spots' circles. Not in the
+    // original, or while cropping or picking; it covers the clipping overlay. Display only.
+    property bool visualizeSpots: false
+    property int spotThreshold: 50
+    readonly property bool showsSpotView: view.retouching && view.visualizeSpots && view.hasPhoto && !view.original
+                                          && !view.cropping && !view.picking
     signal spotChosen(int index)
     signal spotPlaced(real x, real y)
     signal adjusting()
@@ -418,6 +425,20 @@ Rectangle {
                     source: visible ? "image://photos/clipping/" + backend.revision : ""
                 }
 
+                Image {
+                    id: spotView
+                    objectName: "spotView"
+                    x: preview.x
+                    y: preview.y
+                    width: preview.width
+                    height: preview.height
+                    fillMode: Image.PreserveAspectFit
+                    smooth: false
+                    cache: false
+                    visible: view.showsSpotView && preview.visible
+                    source: visible ? "image://photos/spots/" + view.spotThreshold + "/" + backend.revision : ""
+                }
+
                 // The chosen mask's weight in red (issue #22), and its handles: over the edited photo
                 // as painted, never over Original, crop, 1:1, or while picking a point.
                 readonly property bool showsMask: view.maskIndex >= 0 && view.hasPhoto && !view.original && !view.cropping
@@ -499,16 +520,24 @@ Rectangle {
                     boundsBehavior: Flickable.StopAtBounds
                     contentWidth: Math.max(width, detailPhoto.width)
                     contentHeight: Math.max(height, detailPhoto.height)
-                    ScrollBar.horizontal: ScrollBar {}
-                    ScrollBar.vertical: ScrollBar {}
+                    ScrollBar.horizontal: ScrollBar { id: detailHorizontalBar }
+                    ScrollBar.vertical: ScrollBar { id: detailVerticalBar }
 
                     onVisibleChanged: if (visible) Qt.callLater(centerPhoto)
 
+                    // Centered when it shows and when its size changes; an edit that keeps the size
+                    // keeps the place (slice 2 keeps the last image shown while the next develops).
+                    property size centeredSize
                     function centerPhoto() {
                         if (!visible)
                             return
+                        centeredSize = Qt.size(detailPhoto.width, detailPhoto.height)
                         contentX = (contentWidth - width) / 2
                         contentY = (contentHeight - height) / 2
+                    }
+                    function panBy(dx, dy) {
+                        contentX = Math.max(0, Math.min(contentWidth - width, contentX - dx))
+                        contentY = Math.max(0, Math.min(contentHeight - height, contentY - dy))
                     }
 
                     Image {
@@ -520,9 +549,46 @@ Rectangle {
                         height: implicitHeight / view.pixelRatio
                         cache: false
                         source: detailViewport.visible
-                            ? "image://photos/detail/" + backend.revision + "/" + view.original : ""
-                        onStatusChanged: if (status === Image.Ready) Qt.callLater(detailViewport.centerPhoto)
+                            ? "image://photos/detail/" + backend.detailRevision + "/" + view.original : ""
+                        onStatusChanged: if (status === Image.Ready && (width !== detailViewport.centeredSize.width
+                                                                        || height !== detailViewport.centeredSize.height))
+                            Qt.callLater(detailViewport.centerPhoto)
                     }
+                    Image {
+                        id: detailSpotView
+                        objectName: "detailSpotView"
+                        x: detailPhoto.x
+                        y: detailPhoto.y
+                        width: detailPhoto.width
+                        height: detailPhoto.height
+                        smooth: false
+                        cache: false
+                        visible: view.showsSpotView && detailPhoto.status === Image.Ready
+                        source: visible ? "image://photos/detailspots/" + view.spotThreshold + "/" + backend.detailRevision : ""
+                    }
+                }
+                // The spots at 1:1 (slice 2): over the viewport but its scroll bars, the photo where
+                // the pan has it; a drag that isn't on a handle pans.
+                RetouchOverlay {
+                    id: detailRetouchOverlay
+                    objectName: "detailRetouchOverlay"
+                    x: detailViewport.x
+                    y: detailViewport.y
+                    width: detailViewport.width - (detailVerticalBar.visible && detailVerticalBar.size < 1 ? detailVerticalBar.width : 0)
+                    height: detailViewport.height - (detailHorizontalBar.visible && detailHorizontalBar.size < 1 ? detailHorizontalBar.height : 0)
+                    clip: true
+                    z: 1
+                    visible: view.retouching && view.hasPhoto && !view.original && !view.cropping && !view.picking
+                             && detailViewport.visible && detailPhoto.status === Image.Ready
+                    photoRect: Qt.rect(detailPhoto.x - detailViewport.contentX, detailPhoto.y - detailViewport.contentY,
+                                       detailPhoto.width, detailPhoto.height)
+                    editable: view.retouchEditable
+                    chosen: view.spotIndex
+                    spotRadius: view.spotRadius
+                    onAdjusting: view.adjusting()
+                    onChoose: function(index) { view.spotChosen(index) }
+                    onPlace: function(x, y) { view.spotPlaced(x, y) }
+                    onPan: function(dx, dy) { detailViewport.panBy(dx, dy) }
                 }
 
                 ColumnLayout {
