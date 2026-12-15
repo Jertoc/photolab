@@ -27,16 +27,22 @@ ColumnLayout {
     readonly property var part: current !== null ? current.parts[Math.min(chosenPart, current.parts.length - 1)] : null
     readonly property var kindLabels: [QT_TR_NOOP("Linear"), QT_TR_NOOP("Radial"), QT_TR_NOOP("Brush"),
                                        QT_TR_NOOP("Luminance range"), QT_TR_NOOP("Color range"),
-                                       QT_TR_NOOP("Subject")]
-    readonly property var kindKeys: ["linear", "radial", "brush", "luminance", "color", "subject"]
+                                       QT_TR_NOOP("Subject"), QT_TR_NOOP("Sky")]
+    readonly property var kindKeys: ["linear", "radial", "brush", "luminance", "color", "subject", "sky"]
     readonly property int subjectKind: 5
-    // A selection can start: a model, none running, and room for it.
-    readonly property bool canSelect: canEdit && !backend.masksUnknown && backend.subjectModelReady
-                                      && !backend.selectingSubject && !backend.subjectModelChecking
-                                      && autoMaskCount < backend.maxAutoMasks
+    readonly property int skyKind: 6
+    // Only in the combine menu: the subject, inverted.
+    readonly property int backgroundKind: 7
+    readonly property var combineLabels: kindLabels.concat([QT_TR_NOOP("Background")])
+    // A selection can start: none running, and room for it; and its model.
+    readonly property bool canStartSelection: canEdit && !backend.masksUnknown && !backend.autoMaskRunning
+                                              && !backend.autoModelChecking && autoMaskCount < backend.maxAutoMasks
+    readonly property bool canSelectSubject: canStartSelection && backend.subjectModelReady
+    readonly property bool canSelectSky: canStartSelection && backend.skyModelReady
+    function isAutoKind(kind) { return kind === "subject" || kind === "sky" }
     // The photo's automatic selections, at most backend.maxAutoMasks.
     readonly property int autoMaskCount: masks.reduce((count, mask) => count
-                                             + mask.parts.filter(part => part.kind === "subject").length, 0)
+                                             + mask.parts.filter(part => isAutoKind(part.kind)).length, 0)
     readonly property var modeLabels: ({add: QT_TR_NOOP("Add"), subtract: QT_TR_NOOP("Subtract"),
                                         intersect: QT_TR_NOOP("Intersect")})
     readonly property bool editingText: nameField.activeFocus
@@ -51,7 +57,7 @@ ColumnLayout {
     readonly property bool brushChosen: part !== null && part.kind === "brush"
     readonly property bool luminanceChosen: part !== null && part.kind === "luminance"
     readonly property bool colorChosen: part !== null && part.kind === "color"
-    readonly property bool subjectChosen: part !== null && part.kind === "subject"
+    readonly property bool autoChosen: part !== null && isAutoKind(part.kind)
     property int brushSize: 20
     property int brushFeather: 50
     property int brushFlow: 100
@@ -146,8 +152,8 @@ ColumnLayout {
     // intersected (2); it becomes the chosen part.
     function addPart(kind, mode) {
         adjusting()
-        if (kind === subjectKind) {
-            backend.selectSubject(chosen, mode)
+        if (kind >= subjectKind) {
+            backend.selectAuto(kind === skyKind ? "sky" : "subject", chosen, mode, kind === backgroundKind)
             return
         }
         const index = backend.addMaskPart(chosen, kind, mode)
@@ -157,7 +163,7 @@ ColumnLayout {
     // A selection that finished: its mask, and a part it added, become the chosen ones.
     Connections {
         target: backend
-        function onSubjectSelected(mask, message) {
+        function onAutoMaskSelected(mask, message) {
             if (mask < 0)
                 return
             maskPanel.chosen = mask
@@ -232,23 +238,46 @@ ColumnLayout {
         }
     }
     // Automatic selections (issue #23).
-    ActionButton {
-        objectName: "addSubjectMask"
+    Label {
         Layout.fillWidth: true
-        horizontalPadding: 3
-        text: qsTr("Select subject")
-        enabled: maskPanel.canSelect && maskPanel.masks.length < backend.maxMasks
-        onClicked: {
-            maskPanel.adjusting()
-            backend.selectSubject(-1, 0)
+        Layout.topMargin: 4
+        opacity: 0.8
+        text: qsTr("Select automatically")
+    }
+    RowLayout {
+        Layout.fillWidth: true
+        spacing: 4
+        Repeater {
+            // What each button selects: the subject, the sky, or the subject inverted.
+            model: [{name: "addSubjectMask", text: QT_TR_NOOP("Subject"), accessible: QT_TR_NOOP("Select subject"),
+                     select: "subject", invert: false},
+                    {name: "addSkyMask", text: QT_TR_NOOP("Sky"), accessible: QT_TR_NOOP("Select sky"),
+                     select: "sky", invert: false},
+                    {name: "addBackgroundMask", text: QT_TR_NOOP("Background"),
+                     accessible: QT_TR_NOOP("Select background"), select: "subject", invert: true}]
+            delegate: ActionButton {
+                required property var modelData
+                objectName: modelData.name
+                Layout.fillWidth: true
+                Layout.preferredWidth: 1
+                horizontalPadding: 3
+                text: qsTranslate("MaskPanel", modelData.text)
+                Accessible.name: qsTranslate("MaskPanel", modelData.accessible)
+                enabled: (modelData.select === "sky" ? maskPanel.canSelectSky : maskPanel.canSelectSubject)
+                         && maskPanel.masks.length < backend.maxMasks
+                onClicked: {
+                    maskPanel.adjusting()
+                    backend.selectAuto(modelData.select, -1, 0, modelData.invert)
+                }
+            }
         }
     }
     RowLayout {
-        visible: backend.selectingSubject
+        visible: backend.autoMaskRunning
         Layout.fillWidth: true
         spacing: 6
         BusyIndicator {
-            running: backend.selectingSubject
+            running: backend.autoMaskRunning
             Layout.preferredWidth: 24
             Layout.preferredHeight: 24
         }
@@ -258,38 +287,55 @@ ColumnLayout {
             text: backend.autoMaskMessage
         }
         ActionButton {
-            objectName: "cancelSubject"
+            objectName: "cancelAutoMask"
             text: qsTr("Cancel")
-            Accessible.name: qsTr("Cancel Select subject")
-            onClicked: backend.cancelSubject()
+            Accessible.name: qsTr("Cancel the selection")
+            onClicked: backend.cancelAutoMask()
         }
     }
     Label {
         objectName: "autoMaskMessage"
-        visible: !backend.selectingSubject && text !== ""
+        visible: !backend.autoMaskRunning && text !== ""
         Layout.fillWidth: true
         wrapMode: Text.Wrap
         opacity: 0.8
         text: backend.autoMaskMessage
     }
     ColumnLayout {
-        visible: !backend.subjectModelReady
+        visible: !backend.subjectModelReady || !backend.skyModelReady
         Layout.fillWidth: true
         spacing: 4
+        Label {
+            objectName: "subjectModelNeeded"
+            visible: !backend.subjectModelReady
+            Layout.fillWidth: true
+            wrapMode: Text.Wrap
+            opacity: 0.8
+            text: qsTr("Select subject and Select background need the %1 model file (%2 license).")
+                  .arg(backend.subjectModelName).arg(backend.subjectModelLicense)
+        }
+        Label {
+            objectName: "skyModelNeeded"
+            visible: !backend.skyModelReady
+            Layout.fillWidth: true
+            wrapMode: Text.Wrap
+            opacity: 0.8
+            text: qsTr("Select sky needs the %1 model file (%2 license).")
+                  .arg(backend.skyModelName).arg(backend.skyModelLicense)
+        }
         Label {
             Layout.fillWidth: true
             wrapMode: Text.Wrap
             opacity: 0.8
-            text: qsTr("Select subject needs the %1 model file (%2 license), which Photo Lab doesn't include or download. It runs on this computer only.")
-                  .arg(backend.subjectModelName).arg(backend.subjectModelLicense)
+            text: qsTr("Photo Lab doesn't include or download models. They run on this computer only.")
         }
         ActionButton {
-            objectName: "chooseSubjectModel"
+            objectName: "chooseAutoModel"
             Layout.fillWidth: true
             horizontalPadding: 3
             text: qsTr("Choose model file…")
-            enabled: !backend.subjectModelChecking
-            onClicked: backend.chooseSubjectModel()
+            enabled: !backend.autoModelChecking
+            onClicked: backend.chooseAutoModel()
         }
     }
     Label {
@@ -297,7 +343,7 @@ ColumnLayout {
         Layout.fillWidth: true
         wrapMode: Text.Wrap
         opacity: 0.8
-        text: qsTr("A mask adjusts part of the photo: a linear one fades across it, a radial one inside or outside an ellipse, a brush where you paint, a luminance or color range where the photo has those tones or colors, and a subject where the model finds one.")
+        text: qsTr("A mask adjusts part of the photo: a linear one fades across it, a radial one inside or outside an ellipse, a brush where you paint, a luminance or color range where the photo has those tones or colors, and a subject, the sky, or the background where a model finds them.")
     }
     Repeater {
         model: maskPanel.masks
@@ -322,13 +368,18 @@ ColumnLayout {
         Layout.topMargin: 6
         spacing: maskPanel.compact ? 2 : 4
         Label {
+            objectName: "maskHint"
             Layout.fillWidth: true
             wrapMode: Text.Wrap
             opacity: 0.8
             text: maskPanel.brushChosen ? qsTr("Paint on the photo to add to the mask, or erase to take it away. [ and ] change the size.")
                 : maskPanel.luminanceChosen ? qsTr("The mask covers the photo's tones from Low to High, fading out over each end's smoothness.")
                 : maskPanel.colorChosen ? qsTr("Click the photo to pick the color to adjust; Shift-click to add another, up to 5. Amount widens the range around them.")
-                : maskPanel.subjectChosen ? qsTr("The model found this subject. To correct it, add or subtract a brush with the menus below.")
+                : maskPanel.part !== null && maskPanel.part.kind === "subject" && maskPanel.current.invert && maskPanel.current.parts.length === 1
+                  ? qsTr("The model found the subject, and this mask covers everything else. A brush added below adds to the subject, so it takes away from the background; subtract one to add to the background.")
+                : maskPanel.autoChosen && maskPanel.part !== null ? (maskPanel.part.kind === "sky"
+                                          ? qsTr("The model found this sky. To correct it, add or subtract a brush with the menus below.")
+                                          : qsTr("The model found this subject. To correct it, add or subtract a brush with the menus below."))
                 : qsTr("Drag the handles on the photo to place the mask.")
         }
         TextField {
@@ -404,13 +455,14 @@ ColumnLayout {
             objectName: "combineKinds"
             property int mode: 0
             Repeater {
-                model: maskPanel.kindLabels
+                model: maskPanel.combineLabels
                 delegate: MenuItem {
                     required property int index
                     required property string modelData
                     objectName: "combineKind" + index
                     text: qsTranslate("MaskPanel", modelData)
-                    enabled: index !== maskPanel.subjectKind || maskPanel.canSelect
+                    enabled: index < maskPanel.subjectKind
+                             || (index === maskPanel.skyKind ? maskPanel.canSelectSky : maskPanel.canSelectSubject)
                     onTriggered: maskPanel.addPart(index, kindMenu.mode)
                 }
             }
