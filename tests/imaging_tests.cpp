@@ -7608,6 +7608,269 @@ private slots:
         qInfo().noquote() << report.join("\n");
     }
 
+    // An eye (issue #24, slice 3) at center: a pupil of pupilRadius in pupil color, an iris to twice
+    // that, the eye's white, an eyelid ring, and skin, all with a little grain.
+    static QImage eyeFixture(QSize size, QPointF center, double pupilRadius, QRgb pupil,
+                             QRgb irisColor = qRgb(110, 70, 40)) {
+        QImage image(size, QImage::Format_ARGB32);
+        const double iris = 2 * pupilRadius;
+        for (int y = 0; y < size.height(); ++y)
+            for (int x = 0; x < size.width(); ++x) {
+                const double d = std::hypot(x + 0.5 - center.x(), y + 0.5 - center.y());
+                QRgb c = d < pupilRadius ? pupil
+                         : d < iris      ? irisColor
+                         : d < 1.15 * iris ? qRgb(225, 220, 215)
+                         : d < 1.45 * iris ? qRgb(165, 112, 92)
+                                           : qRgb(200, 150, 120);
+                const int g = grain(x, y) / 4;
+                image.setPixel(x, y, qRgb(std::clamp(qRed(c) + g, 0, 255), std::clamp(qGreen(c) + g, 0, 255),
+                                          std::clamp(qBlue(c) + g, 0, 255)));
+            }
+        return image;
+    }
+    static Adjustments::Spot eye(Adjustments::Spot::Type type, QPointF target, double size, int pupil, int darken = 50,
+                                 bool catchlight = false) {
+        Adjustments::Spot s;
+        s.type = type;
+        s.target = target;
+        s.source = target;
+        s.size = size;
+        s.pupil = pupil;
+        s.darken = darken;
+        s.catchlight = catchlight;
+        return s;
+    }
+
+    void redEyeNeutralizesOnlyTheRedPupil() {
+        // Acceptance (issue #24, slice 3): a red eye spot circled around the whole eye neutralizes and
+        // darkens the red pupil, a deep red or an orange one, and leaves the iris, the eye's white,
+        // the eyelid, and the skin within a level or two, though the pupil's reach covers them; every
+        // pixel outside its circle is exactly as it was; 8 and 16 bits agree.
+        const QSize size(400, 300);
+        const QPointF center(200, 150);
+        const double half = 0.5 * std::hypot(400.0, 300.0);
+        // PR #218 review: irises of every color, where red doesn't stand above green and blue, score
+        // nothing (green, hazel, blue, purple, gray; the old formula darkened them to a neutral).
+        const std::vector<std::pair<QRgb, QRgb>> cases{
+            {qRgb(200, 40, 45), qRgb(110, 70, 40)},  {qRgb(200, 90, 70), qRgb(110, 70, 40)},
+            {qRgb(210, 40, 75), qRgb(110, 70, 40)},  {qRgb(200, 40, 45), qRgb(90, 140, 60)},
+            {qRgb(200, 40, 45), qRgb(70, 90, 60)},   {qRgb(200, 40, 45), qRgb(100, 200, 50)},
+            {qRgb(200, 40, 45), qRgb(60, 100, 160)}, {qRgb(200, 40, 45), qRgb(100, 80, 150)},
+            {qRgb(200, 40, 45), qRgb(120, 120, 120)}, {qRgb(200, 90, 70), qRgb(140, 110, 60)}};
+        for (const auto &[red, iris] : cases) {
+            const QImage photo = eyeFixture(size, center, 9, red, iris);
+            const auto corrected = [&](int darken, bool deep) {
+                QImage image = deep ? photo.convertToFormat(QImage::Format_RGBA64) : photo;
+                retouch::apply(image, {eye(Adjustments::Spot::RedEye, {0.5, 0.5}, 32 / half, 85, darken)});
+                return image.convertToFormat(QImage::Format_ARGB32);
+            };
+            const QImage image = corrected(50, false);
+            const QString color = QString::number(red, 16) + " in " + QString::number(iris, 16);
+            double worstOutside = 0;
+            for (int y = 100; y < 200; ++y)
+                for (int x = 150; x < 250; ++x) {
+                    const double d = std::hypot(x + 0.5 - center.x(), y + 0.5 - center.y());
+                    const QRgb was = photo.pixel(x, y), now = image.pixel(x, y);
+                    if (d < 7) {
+                        QVERIFY2(std::abs(qRed(now) - qGreen(now)) <= 3 && std::abs(qRed(now) - qBlue(now)) <= 3,
+                                 qPrintable(color + QString(" pupil %1,%2 %3").arg(x).arg(y).arg(now, 0, 16)));
+                        QVERIFY2(qRed(now) <= (qGreen(was) + qBlue(was)) / 2 * 0.6 + 2, qPrintable(color));
+                    } else if (d > 11) {
+                        worstOutside = std::max({worstOutside, double(std::abs(qRed(now) - qRed(was))),
+                                                 double(std::abs(qGreen(now) - qGreen(was))),
+                                                 double(std::abs(qBlue(now) - qBlue(was)))});
+                    }
+                    if (d >= 32)
+                        QCOMPARE(now, was);
+                }
+            QVERIFY2(worstOutside <= 2, qPrintable(color + QString(" outside the pupil: %1").arg(worstOutside)));
+            QVERIFY(maxDifference(corrected(50, true), image, [](int, int) { return true; }) <= 1);
+            // Darken: from the pixel's own green and blue at 0 to a fifth of them at 100.
+            const QRgb light = corrected(0, false).pixel(200, 150), dark = corrected(100, false).pixel(200, 150);
+            const double own = (qGreen(photo.pixel(200, 150)) + qBlue(photo.pixel(200, 150))) / 2.0;
+            QVERIFY2(std::abs(qRed(light) - own) <= 1 && std::abs(qRed(dark) - own / 5) <= 1,
+                     qPrintable(QString("%1 %2 %3").arg(qRed(light)).arg(qRed(dark)).arg(own)));
+        }
+    }
+
+    void petEyeDarkensEyeshineOfAnyColor() {
+        // Acceptance (issue #24, slice 3): a pet eye spot fills green eyeshine with a dark neutral,
+        // leaving the iris beyond the pupil's reach exactly as it was; the catchlight adds a highlight
+        // up and to the left; 8 and 16 bits agree.
+        const QSize size(400, 300);
+        const QPointF center(200, 150);
+        const double half = 0.5 * std::hypot(400.0, 300.0);
+        for (const QRgb shine : {qRgb(60, 220, 120), qRgb(230, 220, 120), qRgb(240, 240, 240)}) {
+            const QImage photo = eyeFixture(size, center, 10, shine);
+            const auto corrected = [&](bool catchlight, bool deep) {
+                QImage image = deep ? photo.convertToFormat(QImage::Format_RGBA64) : photo;
+                retouch::apply(image, {eye(Adjustments::Spot::PetEye, {0.5, 0.5}, 25 / half, 44, 50, catchlight)});
+                return image.convertToFormat(QImage::Format_ARGB32);
+            };
+            const QImage plain = corrected(false, false);
+            for (int y = 120; y < 180; ++y)
+                for (int x = 170; x < 230; ++x) {
+                    const double d = std::hypot(x + 0.5 - center.x(), y + 0.5 - center.y());
+                    const QRgb now = plain.pixel(x, y);
+                    if (d < 8.5) {
+                        QVERIFY2(qRed(now) == qGreen(now) && qGreen(now) == qBlue(now) && qRed(now) < 45,
+                                 qPrintable(QString("%1 at %2,%3: %4").arg(shine, 0, 16).arg(x).arg(y).arg(now, 0, 16)));
+                    } else if (d > 11.2) {
+                        QCOMPARE(now, photo.pixel(x, y));
+                    }
+                }
+            // The catchlight: 0.35 of the pupil's radius (11) up and to the left.
+            const QPoint light(int(200 - 0.35 * 11), int(150 - 0.35 * 11));
+            QVERIFY(qRed(corrected(true, false).pixel(light)) > 200);
+            QVERIFY(qRed(plain.pixel(light)) < 45);
+            QCOMPARE(corrected(true, false).pixel(200 + 5, 150 + 5), plain.pixel(200 + 5, 150 + 5));
+            QVERIFY(maxDifference(corrected(true, true), corrected(true, false), [](int, int) { return true; }) <= 1);
+        }
+    }
+
+    void petEyeKeepsTextureAndDarkPupils() {
+        // PR #218 review: a little of the pupil's texture stays (a tenth of its luminance), and a pupil
+        // already darker than the fill isn't lifted.
+        const QSize size(200, 200);
+        const double half = 0.5 * std::hypot(200.0, 200.0);
+        QImage photo(size, QImage::Format_ARGB32);
+        for (int y = 0; y < 200; ++y)
+            for (int x = 0; x < 200; ++x)
+                photo.setPixel(x, y, x < 100 ? ((x / 3 + y / 3) % 2 ? qRgb(40, 230, 120) : qRgb(20, 110, 60))
+                                             : qRgb(4, 6, 5));
+        QImage out = photo;
+        retouch::apply(out, {eye(Adjustments::Spot::PetEye, {0.25, 0.5}, 30 / half, 80),
+                             eye(Adjustments::Spot::PetEye, {0.75, 0.5}, 30 / half, 80)});
+        // The texture: bright and dark cells about a tenth of their luminance apart.
+        int bright = 0, dark = 255;
+        for (int y = 90; y < 110; ++y)
+            for (int x = 40; x < 60; ++x) {
+                const QRgb now = out.pixel(x, y);
+                QVERIFY(qRed(now) == qGreen(now) && qGreen(now) == qBlue(now));
+                bright = std::max(bright, qRed(now));
+                dark = std::min(dark, qRed(now));
+            }
+        QVERIFY2(bright - dark >= 8 && bright < 45, qPrintable(QString("%1 %2").arg(bright).arg(dark)));
+        // The dark pupil: never brighter than its own luminance.
+        for (int y = 90; y < 110; ++y)
+            for (int x = 140; x < 160; ++x)
+                QVERIFY2(qRed(out.pixel(x, y)) <= 6 && qGreen(out.pixel(x, y)) <= 6,
+                         qPrintable(QString::number(out.pixel(x, y), 16)));
+    }
+
+    // The middle of the pixels within radius of center whose green is over 200: a pet eye's
+    // catchlight on a dark pupil.
+    static QPointF brightestGreen(const QImage &image, QPointF center, double radius) {
+        QPointF sum;
+        int count = 0;
+        for (int y = int(center.y() - radius); y <= int(center.y() + radius); ++y)
+            for (int x = int(center.x() - radius); x <= int(center.x() + radius); ++x)
+                if (x >= 0 && y >= 0 && x < image.width() && y < image.height() &&
+                    std::hypot(x + 0.5 - center.x(), y + 0.5 - center.y()) < radius && qGreen(image.pixel(x, y)) > 200) {
+                    sum += QPointF(x + 0.5, y + 0.5);
+                    ++count;
+                }
+        return count ? sum / count : QPointF(-1000, -1000);
+    }
+
+    void petEyeCatchlightTurnsWithThePhoto() {
+        // PR #218 re-review (coordinator's decision): the catchlight is a reflection in the photo, up
+        // and to the left of the pupil in the photo as captured; a turn or a flip takes it where it
+        // takes that place, like every other pixel. A pupil off the middle, so a wrong turn shows.
+        const QSize size(400, 300);
+        const double half = 0.5 * std::hypot(400.0, 300.0);
+        const QPointF pupil(160, 120);
+        const QImage photo = eyeFixture(size, pupil, 20, qRgb(60, 220, 120));
+        const QPointF unturned = pupil + QPointF(-0.35, -0.35) * 24;
+        struct Turn { int rotation; bool flipH, flipV; };
+        for (const Turn turn : {Turn{0, false, false}, Turn{1, false, false}, Turn{2, false, false},
+                                Turn{3, false, false}, Turn{0, true, false}, Turn{0, false, true},
+                                Turn{1, true, false}}) {
+            Adjustments edits;
+            edits.rotation = turn.rotation;
+            edits.flipHorizontal = turn.flipH;
+            edits.flipVertical = turn.flipV;
+            edits.spots = {eye(Adjustments::Spot::PetEye, {0.4, 0.4}, 40 / half, 60, 50, true)};
+            const QImage shown = developBasePhoto(photo, edits);
+            const QTransform orient = masks::orientTransform(QSizeF(size), edits);
+            const QPointF expected = orient.map(unturned), middle = orient.map(pupil);
+            const QPointF lit = brightestGreen(shown, middle, 20);
+            QVERIFY2(std::hypot(lit.x() - expected.x(), lit.y() - expected.y()) < 1,
+                     qPrintable(QString("turn %1 flips %2 %3: at %4,%5, expected %6,%7")
+                                    .arg(turn.rotation).arg(turn.flipH).arg(turn.flipV)
+                                    .arg(lit.x()).arg(lit.y()).arg(expected.x()).arg(expected.y())));
+        }
+    }
+
+    void catchlightUnderAMaskCachesRight() {
+        // PR #218 re-review: a pet eye with its catchlight under a mask, turned and flipped, develops
+        // under the mask-layer cache as it does fresh, with the catchlight in the same place.
+        const QSize size(600, 400);
+        const double half = 0.5 * std::hypot(600.0, 400.0);
+        const QImage photo = eyeFixture(size, {150, 100}, 20, qRgb(60, 220, 120));
+        Adjustments edits;
+        edits.masks = {radialMask({0.25, 0.25}, 0.2, 50)};
+        edits.spots = {eye(Adjustments::Spot::PetEye, {0.25, 0.25}, 40 / half, 60, 50, true)};
+        masks::clearCache();
+        for (const auto &[rotation, flip] : {std::pair{0, false}, std::pair{1, false}, std::pair{1, true},
+                                             std::pair{2, true}, std::pair{0, false}}) {
+            edits.rotation = rotation;
+            edits.flipHorizontal = flip;
+            QImage cached;
+            {
+                const masks::CacheLayers caching;
+                cached = developBasePhoto(photo, edits);
+            }
+            const QImage fresh = developBasePhoto(photo, edits);
+            QVERIFY2(maxDifference(cached, fresh, [](int, int) { return true; }) == 0,
+                     qPrintable(QString("turn %1 flip %2").arg(rotation).arg(flip)));
+        }
+        masks::clearCache();
+    }
+
+    void eyesPreviewMatchesExport() {
+        // Issue #24, slice 3: eye spots develop alike in a preview and in an export above
+        // maxCachedPixels, with heal spots in order, before the tone.
+        const QSize size(3000, 2000), small(600, 400);
+        QVERIFY(qint64(size.width()) * size.height() > masks::maxCachedPixels);
+        QImage photo = eyeFixture(size, {900, 1000}, 40, qRgb(210, 40, 45));
+        const QImage pet = eyeFixture(size, {2100, 1000}, 40, qRgb(60, 220, 120));
+        for (int y = 0; y < 2000; ++y)
+            std::memcpy(photo.scanLine(y) + 1500 * 4, pet.constScanLine(y) + 1500 * 4, 1500 * 4);
+        const double half = 0.5 * std::hypot(3000.0, 2000.0);
+        Adjustments edits;
+        edits.values[Adjustments::Exposure] = 30;
+        edits.values[Adjustments::Contrast] = 20;
+        edits.spots = {spot(Adjustments::Spot::Heal, {0.1, 0.1}, {0.2, 0.2}, 0.02),
+                       eye(Adjustments::Spot::RedEye, {0.3, 0.5}, 110 / half, 80, 60),
+                       eye(Adjustments::Spot::PetEye, {0.7, 0.5}, 110 / half, 40, 50, true)};
+        const QImage exported = developPhoto(photo, edits).scaled(small, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+        QImage preview;
+        masks::clearCache();
+        {
+            const masks::CacheLayers caching;
+            preview = developPhoto(photo.scaled(small, Qt::IgnoreAspectRatio, Qt::SmoothTransformation), edits);
+        }
+        Adjustments without = edits;
+        without.spots.clear();
+        const QImage plain = developPhoto(photo.scaled(small, Qt::IgnoreAspectRatio, Qt::SmoothTransformation), without);
+        double sum = 0, n = 0, worst = 0;
+        for (const QPoint at : {QPoint(180, 200), QPoint(420, 200)}) {
+            QVERIFY(std::abs(qRed(preview.pixel(at)) - qRed(plain.pixel(at))) > 40 ||
+                    std::abs(qGreen(preview.pixel(at)) - qGreen(plain.pixel(at))) > 40);
+            for (int y = at.y() - 12; y <= at.y() + 12; ++y)
+                for (int x = at.x() - 12; x <= at.x() + 12; ++x)
+                    for (const auto channel : std::array<int (*)(QRgb), 3>{qRed, qGreen, qBlue}) {
+                        const int d = std::abs(channel(preview.pixel(x, y)) - channel(exported.pixel(x, y)));
+                        worst = std::max(worst, double(d));
+                        sum += d, ++n;
+                    }
+        }
+        const QString report = QString("worst %1 mean %2").arg(worst).arg(sum / n);
+        QVERIFY2(sum / n < 6 && worst < 60, qPrintable(report));
+        masks::clearCache();
+    }
+
     void retouchRenderTimes() {
         // Performance (issue #24): a preview's develop and a 24 MP export with 1, 50, and 500 spots.
         // Reported, not judged, beyond a generous bound, since machines differ.
@@ -7645,6 +7908,27 @@ private slots:
         const double worst = timed(large, largest);
         report << QString("500 spots (size 0.1, the largest): export 6000x4000 %1 ms").arg(worst, 0, 'f', 0);
         QVERIFY(worst < 120000);
+        // Eye spots (slice 3): 50 and 500, half red and half pet eyes, and 500 of the largest.
+        const auto withEyes = [&](int count, double size) {
+            Adjustments edits = withSpots(count);
+            for (int i = 0; i < count; ++i) {
+                auto &s = edits.spots[std::size_t(i)];
+                s.type = i % 2 ? Adjustments::Spot::RedEye : Adjustments::Spot::PetEye;
+                s.source = s.target;
+                s.size = size;
+                s.catchlight = i % 4 == 0;
+            }
+            return edits;
+        };
+        for (const int count : {50, 500}) {
+            const double small = timed(preview, withEyes(count, 0.02)), big = timed(large, withEyes(count, 0.02));
+            report << QString("%1 eye spots (size 0.02): preview 1280x853 %2 ms, export 6000x4000 %3 ms")
+                          .arg(count).arg(small, 0, 'f', 1).arg(big, 0, 'f', 0);
+            QVERIFY(big < 60000);
+        }
+        const double eyesWorst = timed(large, withEyes(500, Adjustments::Spot::MaxSize));
+        report << QString("500 eye spots (size 0.1): export 6000x4000 %1 ms").arg(eyesWorst, 0, 'f', 0);
+        QVERIFY(eyesWorst < 120000);
         // Placing a spot: the source search at the preview's size.
         QElapsedTimer timer;
         timer.start();

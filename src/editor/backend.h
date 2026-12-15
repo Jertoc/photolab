@@ -52,7 +52,7 @@ class Backend : public QObject {
     Q_PROPERTY(bool masksUnknown READ masksUnknown NOTIFY changed)
     Q_PROPERTY(int maxMasks READ maxMasks CONSTANT)
     Q_PROPERTY(int maxMaskParts READ maxMaskParts CONSTANT)
-    // Heal and clone spots (issue #24).
+    // Heal, clone, red eye, and pet eye spots (issue #24).
     Q_PROPERTY(QVariantList spots READ spots NOTIFY changed)
     Q_PROPERTY(bool retouchUnknown READ retouchUnknown NOTIFY changed)
     Q_PROPERTY(int maxSpots READ maxSpots CONSTANT)
@@ -330,6 +330,7 @@ public:
     int detailRevision() const { return m_edit.detailRevision(); }
     bool detailDeveloping() const { return m_edit.detailDeveloping(); }
     Q_INVOKABLE void releaseSpotViews() { m_edit.releaseSpotViews(); }
+    bool spotViewsHeld() const { return m_edit.spotViewsHeld(); }
     QImage spotView(int threshold) const { return m_edit.spotView(threshold); }
     QImage detailSpotView(int threshold) const { return m_edit.detailSpotView(threshold); }
     bool detailFailed() const { return m_edit.detailFailed(); }
@@ -496,8 +497,9 @@ public:
         return m_edit.setMaskPartInvert(index, part, invert);
     }
     Q_INVOKABLE QVariantList spotShapes() const { return m_edit.spotShapes(); }
-    Q_INVOKABLE int addSpot(double x, double y, double size, int type, int feather = 50, int opacity = 100) {
-        return m_edit.addSpot(x, y, size, type, feather, opacity);
+    Q_INVOKABLE int addSpot(double x, double y, double size, int type, int feather = 50, int opacity = 100,
+                            int pupil = 80, int darken = 50, bool catchlight = false) {
+        return m_edit.addSpot(x, y, size, type, feather, opacity, pupil, darken, catchlight);
     }
     Q_INVOKABLE bool removeSpot(int index) { return m_edit.removeSpot(index); }
     Q_INVOKABLE bool moveSpot(int index, bool source, double x, double y) {
@@ -507,6 +509,9 @@ public:
     Q_INVOKABLE bool setSpotFeather(int index, int feather) { return m_edit.setSpotFeather(index, feather); }
     Q_INVOKABLE bool setSpotOpacity(int index, int opacity) { return m_edit.setSpotOpacity(index, opacity); }
     Q_INVOKABLE bool setSpotType(int index, int type) { return m_edit.setSpotType(index, type); }
+    Q_INVOKABLE bool setSpotPupil(int index, int pupil) { return m_edit.setSpotPupil(index, pupil); }
+    Q_INVOKABLE bool setSpotDarken(int index, int darken) { return m_edit.setSpotDarken(index, darken); }
+    Q_INVOKABLE bool setSpotCatchlight(int index, bool catchlight) { return m_edit.setSpotCatchlight(index, catchlight); }
     Q_INVOKABLE QVariantList brushOutline(double x, double y, double size) const {
         return m_edit.brushOutline(x, y, size);
     }

@@ -2097,7 +2097,7 @@ private slots:
             QVERIFY(!backend.setSpotType(1, 0));
             QVERIFY(!backend.moveSpot(1, false, 0.5, 0.5));
             QCOMPARE(backend.addSpot(0.5, 0.5, 0.2, 0), -1);
-            QCOMPARE(backend.addSpot(0.5, 0.5, size, 2), -1);
+            QCOMPARE(backend.addSpot(0.5, 0.5, size, 4), -1);
             QCOMPARE(backend.historySteps().size(), 6);
             for (int i = 0; i < 4; ++i)
                 backend.undo();
@@ -2202,6 +2202,199 @@ private slots:
         QVERIFY(full.removeSpot(0));
         QCOMPARE(full.addSpot(0.25, 0.25, size, 0), Adjustments::MaxSpots - 1);
         QTRY_VERIFY(!full.catalogSaving());
+    }
+
+    void eyeSpotsEditAndFollowThePhoto() {
+        // Issue #24, slice 3: a red eye and a pet eye placed on the photo neutralize their pupils, have
+        // no source, take their own settings, each change one step; the correction follows the photo
+        // turned, reopened, and exported.
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QImage source(600, 400, QImage::Format_RGB32);
+        source.fill(qRgb(200, 150, 120));
+        const auto drawEye = [&](QPointF center, QRgb pupil) {
+            for (int y = 0; y < 400; ++y)
+                for (int x = 0; x < 600; ++x) {
+                    const double d = std::hypot(x + 0.5 - center.x(), y + 0.5 - center.y());
+                    if (d < 8)
+                        source.setPixel(x, y, pupil);
+                    else if (d < 16)
+                        source.setPixel(x, y, qRgb(110, 70, 40));
+                }
+        };
+        drawEye({150, 100}, qRgb(210, 40, 45));
+        drawEye({450, 300}, qRgb(60, 220, 120));
+        const QString input = dir.filePath("eyes.png"), catalog = dir.filePath("catalog.sqlite3");
+        QVERIFY(source.save(input));
+        // The color at a point of an image, as fractions.
+        const auto at = [](const QImage &image, QPointF p) {
+            return image.pixel(std::clamp(int(p.x() * image.width()), 0, image.width() - 1),
+                               std::clamp(int(p.y() * image.height()), 0, image.height() - 1));
+        };
+        const auto neutral = [](QRgb c, int tolerance = 3) {
+            return std::abs(qRed(c) - qGreen(c)) <= tolerance && std::abs(qRed(c) - qBlue(c)) <= tolerance;
+        };
+        const double size = 22 / (0.5 * std::hypot(600.0, 400.0));
+        {
+            Backend backend;
+            backend.openCatalog(catalog, {QUrl::fromLocalFile(input)});
+            QTRY_VERIFY(backend.photoModel()->rowCount() == 1 && !backend.busy());
+            backend.select(0);
+            QTRY_VERIFY(backend.sourceReady());
+            QVERIFY(!neutral(at(backend.preview(), {0.25, 0.25})));
+            QCOMPARE(backend.addSpot(0.25, 0.25, size, 2, 50, 100, 85, 50), 0);
+            QCOMPARE(backend.addSpot(0.75, 0.75, size, 3, 50, 100, 50, 50, false), 1);
+            QCOMPARE(backend.historySteps().size(), 3);
+            QCOMPARE(backend.spots()[0].toMap(),
+                     (QVariantMap{{"type", "redeye"}, {"size", backend.spots()[0].toMap().value("size")}, {"pupil", 85}, {"darken", 50}}));
+            QCOMPARE(backend.spots()[1].toMap().value("type").toString(), QString("peteye"));
+            QCOMPARE(backend.spots()[1].toMap().value("catchlight").toBool(), false);
+            const auto shape = backend.spotShapes()[0].toMap();
+            QCOMPARE(shape.value("type").toString(), QString("redeye"));
+            QVERIFY(!shape.contains("source") && !shape.contains("sourceOutline"));
+            QCOMPARE(shape.value("pupilOutline").toList().size(), 33);
+            QCOMPARE(backend.spotShapes()[1].toMap().value("type").toString(), QString("peteye"));
+            // The pupils: neutral and dark; the skin around them as it was.
+            QVERIFY(neutral(at(backend.preview(), {0.25, 0.25})));
+            QVERIFY(qRed(at(backend.preview(), {0.25, 0.25})) < 40);
+            QVERIFY(neutral(at(backend.preview(), {0.75, 0.75})));
+            QVERIFY(qGreen(at(backend.preview(), {0.75, 0.75})) < 45);
+            QCOMPARE(at(backend.preview(), {0.25, 0.32}), at(backend.preview(), {0.5, 0.5}));
+            // Their own settings: one step a drag; none of heal's, and no source.
+            QVERIFY(!backend.moveSpot(0, true, 0.3, 0.3));
+            QVERIFY(!backend.setSpotFeather(0, 10));
+            QVERIFY(!backend.setSpotOpacity(1, 10));
+            QVERIFY(!backend.setSpotCatchlight(0, true));
+            QVERIFY(!backend.setSpotDarken(1, 10));
+            QVERIFY(!backend.setSpotPupil(0, Adjustments::Spot::MinPupil - 1));
+            QVERIFY(!backend.setSpotDarken(0, 101));
+            QVERIFY(!backend.setSpotType(0, 0));
+            QVERIFY(!backend.setSpotType(1, 1));
+            QCOMPARE(backend.addSpot(0.5, 0.5, size, 2, 50, 100, 5), -1);
+            QCOMPARE(backend.historySteps().size(), 3);
+            for (const int v : {70, 60})
+                QVERIFY(backend.setSpotPupil(0, v));
+            backend.finishAdjustment();
+            for (const int v : {60, 90})
+                QVERIFY(backend.setSpotDarken(0, v));
+            backend.finishAdjustment();
+            QVERIFY(backend.setSpotCatchlight(1, true));
+            QCOMPARE(backend.historySteps().size(), 6);
+            QCOMPARE(backend.spots()[0].toMap().value("pupil").toInt(), 60);
+            QCOMPARE(backend.spots()[0].toMap().value("darken").toInt(), 90);
+            QVERIFY(backend.setSpotType(1, 2));
+            QCOMPARE(backend.spots()[1].toMap().value("type").toString(), QString("redeye"));
+            backend.undo();
+            QCOMPARE(backend.spots()[1].toMap().value("type").toString(), QString("peteye"));
+            QCOMPARE(backend.spots()[1].toMap().value("catchlight").toBool(), true);
+            // Moving the eye's circle carries the correction.
+            QVERIFY(backend.moveSpot(0, false, 0.5, 0.5));
+            backend.finishAdjustment();
+            QVERIFY(!neutral(at(backend.preview(), {0.25, 0.25})));
+            backend.undo();
+            QVERIFY(neutral(at(backend.preview(), {0.25, 0.25})));
+            // Turned: the circles and the correction follow.
+            backend.rotate(true);
+            QTRY_VERIFY(!backend.busy());
+            const QPointF turned = backend.spotShapes()[0].toMap().value("target").toPointF();
+            QVERIFY2(std::hypot(turned.x() - 0.75, turned.y() - 0.25) < 0.01, qPrintable(QString("%1,%2").arg(turned.x()).arg(turned.y())));
+            QVERIFY(neutral(at(backend.preview(), turned)));
+            QVERIFY(qRed(at(backend.preview(), turned)) < 40);
+            const QString output = dir.filePath("export.png");
+            backend.exportPhoto(QUrl::fromLocalFile(output));
+            QTRY_VERIFY(!backend.busy());
+            const QImage exported(output);
+            QCOMPARE(exported.size(), QSize(400, 600));
+            QVERIFY(neutral(at(exported, turned)) && qRed(at(exported, turned)) < 40);
+            QVERIFY(!neutral(at(exported, {0.5, 0.5}), 20));
+            QTRY_VERIFY(!backend.catalogSaving());
+        }
+        // Reopened: the same spots and the same correction.
+        Backend reopened;
+        reopened.openCatalog(catalog, {});
+        QTRY_VERIFY(reopened.photoModel()->rowCount() == 1 && !reopened.busy());
+        reopened.select(0);
+        QTRY_VERIFY(reopened.sourceReady());
+        QCOMPARE(reopened.spots().size(), 2);
+        QCOMPARE(reopened.spots()[0].toMap().value("darken").toInt(), 90);
+        QCOMPARE(reopened.spots()[1].toMap().value("catchlight").toBool(), true);
+        const QPointF turned = reopened.spotShapes()[0].toMap().value("target").toPointF();
+        QVERIFY(neutral(at(reopened.preview(), turned)) && qRed(at(reopened.preview(), turned)) < 40);
+    }
+
+    void catchlightTurnsWithThePhotoInPreviewAndExport() {
+        // PR #218 re-review: a pet eye's catchlight is fixed to the photo, up and to the left of the
+        // pupil as captured. Turned or flipped, the preview (whose base develops without the geometry)
+        // and the export show it where the turn or flip takes that place, alike.
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QImage source(600, 400, QImage::Format_RGB32);
+        source.fill(qRgb(200, 150, 120));
+        const QPointF pupil(240, 160);
+        for (int y = 0; y < 400; ++y)
+            for (int x = 0; x < 600; ++x)
+                if (std::hypot(x + 0.5 - pupil.x(), y + 0.5 - pupil.y()) < 14)
+                    source.setPixel(x, y, qRgb(60, 220, 120));
+        const QString input = dir.filePath("pet.png");
+        QVERIFY(source.save(input));
+        // The middle of the bright pixels near a point given as fractions, as fractions.
+        const auto catchlight = [](const QImage &image, QPointF near) {
+            QPointF sum;
+            int count = 0;
+            const QPointF at(near.x() * image.width(), near.y() * image.height());
+            for (int y = int(at.y()) - 20; y <= int(at.y()) + 20; ++y)
+                for (int x = int(at.x()) - 20; x <= int(at.x()) + 20; ++x)
+                    if (x >= 0 && y >= 0 && x < image.width() && y < image.height() &&
+                        std::hypot(x + 0.5 - at.x(), y + 0.5 - at.y()) < 14 && qGreen(image.pixel(x, y)) > 200) {
+                        sum += QPointF(x + 0.5, y + 0.5);
+                        ++count;
+                    }
+            return count ? QPointF(sum.x() / count / image.width(), sum.y() / count / image.height()) : QPointF(-1, -1);
+        };
+        Backend backend;
+        backend.openCatalog(dir.filePath("catalog.sqlite3"), {QUrl::fromLocalFile(input)});
+        QTRY_VERIFY(backend.photoModel()->rowCount() == 1 && !backend.busy());
+        backend.select(0);
+        QTRY_VERIFY(backend.sourceReady());
+        const double size = 30 / (0.5 * std::hypot(600.0, 400.0));
+        QCOMPARE(backend.addSpot(0.4, 0.4, size, 3, 50, 100, 60, 50, true), 0);
+        // Up and to the left in the photo as captured: 0.35 of the 18-pixel pupil both ways.
+        const QPointF captured = pupil + QPointF(-0.35, -0.35) * 18;
+        struct Step { QString what; int rotation; bool flipH; };
+        int exports = 0;
+        for (const Step &step : {Step{"none", 0, false}, Step{"flipped", 0, true}, Step{"flipped and turned", 1, true},
+                                 Step{"turned", 1, false}}) {
+            if (step.what == "flipped")
+                backend.applyCropGeometry(QRectF(0, 0, 1, 1), 0, 0, {{"flipHorizontal", true}});
+            if (step.what == "flipped and turned")
+                backend.rotate(true);
+            if (step.what == "turned")
+                backend.applyCropGeometry(QRectF(0, 0, 1, 1), 0, 0, {});
+            QTRY_VERIFY(!backend.busy());
+            // The edits' own geometry: a quarter turn of a flipped photo swaps its flips.
+            Adjustments geometry;
+            geometry.rotation = step.rotation;
+            geometry.flipHorizontal = backend.flipHorizontal();
+            geometry.flipVertical = backend.flipVertical();
+            QCOMPARE(geometry.flipHorizontal || geometry.flipVertical, step.flipH);
+            const QSizeF shownSize = step.rotation % 2 ? QSizeF(400, 600) : QSizeF(600, 400);
+            const QPointF expectedPixels = masks::orientTransform(QSizeF(600, 400), geometry).map(captured);
+            const QPointF expected(expectedPixels.x() / shownSize.width(), expectedPixels.y() / shownSize.height());
+            const QPointF middle = backend.spotShapes()[0].toMap().value("target").toPointF();
+            const QPointF inPreview = catchlight(backend.preview(), middle);
+            const QString output = dir.filePath(QString("export%1.png").arg(exports++));
+            backend.exportPhoto(QUrl::fromLocalFile(output));
+            QTRY_VERIFY(!backend.busy());
+            const QImage exported(output);
+            QCOMPARE(QSizeF(exported.size()), shownSize);
+            const QPointF inExport = catchlight(exported, middle);
+            const auto near = [](QPointF a, QPointF b) { return std::hypot(a.x() - b.x(), a.y() - b.y()) < 0.004; };
+            QVERIFY2(near(inPreview, expected) && near(inExport, expected),
+                     qPrintable(QString("%1: preview %2,%3, export %4,%5, expected %6,%7")
+                                    .arg(step.what).arg(inPreview.x()).arg(inPreview.y()).arg(inExport.x())
+                                    .arg(inExport.y()).arg(expected.x()).arg(expected.y())));
+        }
+        QTRY_VERIFY(!backend.catalogSaving());
     }
 
     void picksAndTheSourceSearchSeeSpotsRight() {
@@ -2364,7 +2557,8 @@ private slots:
         // PR #217 review: at 1:1 an edit keeps the last image shown while the next develops only when
         // it keeps the photo's frame. A turn, the crop and straighten, their undo, the lens
         // distortion, a paste of the rotation, or a snapshot clears it at once, so nothing can be
-        // placed on an image of another frame. The 1:1 spot view follows its threshold.
+        // placed on an image of another frame; so do a flip, a perspective, and the lens profile's
+        // removal. The 1:1 spot view follows its threshold, and is let go when not shown.
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
         QImage source(960, 640, QImage::Format_RGB32);
@@ -2376,8 +2570,30 @@ private slots:
         const QString input = dir.filePath("a.png"), other = dir.filePath("b.png");
         QVERIFY(source.save(input));
         QVERIFY(source.mirrored(true, false).save(other));
+        const QString catalog = dir.filePath("catalog.sqlite3");
+        {
+            Backend importer;
+            importer.openCatalog(catalog, {QUrl::fromLocalFile(input), QUrl::fromLocalFile(other)});
+            QTRY_VERIFY(importer.photoModel()->rowCount() == 2 && !importer.busy());
+            QTRY_VERIFY(!importer.catalogSaving());
+        }
+        {
+            // The photo with a lens profile of explicit coefficients, so no Lensfun match is needed.
+            Adjustments profiled;
+            profiled.lensProfile = {"Canon", "Canon EF-S 18-55mm f/3.5-5.6 IS STM", 1.611, 1.613, 18.3, 0,
+                                    {"rectilinear", 1.5, "poly3", {-0.08}, "", {}, "", {}}};
+            QVERIFY(profiled.lensProfile.valid());
+            auto database = QSqlDatabase::addDatabase("QSQLITE", "detail-frame");
+            database.setDatabaseName(catalog);
+            QVERIFY(database.open());
+            QSqlQuery query(database);
+            QVERIFY(query.exec(QString("UPDATE photos SET recipe = '%1' WHERE path = '%2'").arg(catalogRecipe(profiled), input)));
+            query.finish();
+            database.close();
+        }
+        QSqlDatabase::removeDatabase("detail-frame");
         Backend backend;
-        backend.openCatalog(dir.filePath("catalog.sqlite3"), {QUrl::fromLocalFile(input), QUrl::fromLocalFile(other)});
+        backend.openCatalog(catalog, {});
         QTRY_VERIFY(backend.photoModel()->rowCount() == 2 && !backend.busy());
         backend.select(backend.photoModel()->rowForPath(other));
         QTRY_VERIFY(backend.sourceReady());
@@ -2400,7 +2616,8 @@ private slots:
         const auto cleared = [&](const QString &what, QSize size) {
             QVERIFY2(!backend.detailReady() && !backend.detailDeveloping(), qPrintable(what));
             [&] { QTRY_VERIFY(backend.detailReady() && !backend.detailDeveloping()); }();
-            QVERIFY2(backend.detailImage().size() == size, qPrintable(what));
+            // An empty size: any, as a perspective crops in.
+            QVERIFY2(size.isEmpty() || backend.detailImage().size() == size, qPrintable(what));
         };
         backend.rotate(true);
         cleared("turn", {640, 960});
@@ -2437,8 +2654,27 @@ private slots:
         QCOMPARE(backend.detailSpotView(30), spotview::visualize(detail, 30));
         QCOMPARE(backend.detailSpotView(80), spotview::visualize(detail, 80));
         QVERIFY(spotview::visualize(detail, 30) != spotview::visualize(detail, 80));
+        QVERIFY(!backend.spotView(50).isNull());
+        QVERIFY(backend.spotViewsHeld());
         backend.releaseSpotViews();
+        QVERIFY(!backend.spotViewsHeld());
         QCOMPARE(backend.detailSpotView(80), spotview::visualize(detail, 80));
+        backend.applyCropGeometry(QRectF(0, 0, 1, 1), 0, 0, {{"flipHorizontal", true}});
+        cleared("flip", {960, 640});
+        backend.applyCropGeometry(QRectF(0, 0, 1, 1), 0, 0, {{"flipHorizontal", true}, {"flipVertical", true}});
+        cleared("vertical flip", {960, 640});
+        // A crop well inside, so the perspectives below keep it: only they change.
+        backend.applyCropGeometry(QRectF(0.3, 0.3, 0.4, 0.4), 0, 0, {{"flipHorizontal", true}, {"flipVertical", true}});
+        cleared("crop", {});
+        const QSize inside = backend.detailImage().size();
+        backend.applyCropGeometry(QRectF(0.3, 0.3, 0.4, 0.4), 0, 0, {{"flipHorizontal", true}, {"flipVertical", true}, {"vertical", 20}});
+        cleared("vertical perspective", {});
+        backend.applyCropGeometry(QRectF(0.3, 0.3, 0.4, 0.4), 0, 0,
+                                  {{"flipHorizontal", true}, {"flipVertical", true}, {"vertical", 20}, {"horizontal", 20}});
+        cleared("horizontal perspective", {});
+        QCOMPARE(backend.detailImage().size(), inside);
+        QVERIFY(backend.removeLensProfile());
+        cleared("lens profile", {});
         QTRY_VERIFY(!backend.catalogSaving());
     }
 
