@@ -3,6 +3,7 @@
 #include "imaging/automask.h"
 
 #include <QFutureWatcher>
+#include <QHash>
 #include <QObject>
 #include <QString>
 
@@ -16,7 +17,8 @@ class PhotoLibrary;
 // automask::knownModels(), and one selection at a time run off the UI thread on the open photo. A
 // selection that finishes on the same photo becomes a mask (or a part of the mask it was asked for)
 // in one undo step; one canceled, failed, or finished after the photo or mask went away changes
-// nothing. The model's path is kept in ~/.config/photolab/models.json, {"subject": "<path>"}.
+// nothing. Each selection ("subject", "sky") has its own model; their paths are kept in
+// ~/.config/photolab/models.json, {"subject": "<path>", "sky": "<path>"}.
 class AutoMasks : public QObject {
     Q_OBJECT
 
@@ -26,22 +28,24 @@ public:
 
     static QString settingsPath();
 
-    // The chosen model, its name and license for showing, and whether its file is still there.
-    QString modelPath() const { return m_path; }
-    QString modelName() const;
-    QString modelLicense() const;
-    bool modelReady() const;
+    // The model chosen for a selection, its name and license for showing, and whether its file is
+    // still there.
+    QString modelPath(const QString &select) const { return m_paths.value(select); }
+    QString modelName(const QString &select) const;
+    QString modelLicense(const QString &select) const;
+    bool modelReady(const QString &select) const;
     // Checking a file the user picked (it is read whole, off the UI thread), or running a selection.
     bool checking() const { return m_checking; }
     bool running() const { return m_running; }
     // What happened last, for the Masks tab: empty, or a sentence.
     QString message() const { return m_message; }
 
-    // Checks the file and, when it is a known model, keeps it as the subject model.
+    // Checks the file and, when it is a known model, keeps it as the model for what it selects.
     void chooseModel(const QString &path);
-    // Finds the subject: a new mask (index -1), or a part of mask index added (0), subtracted (1), or
-    // intersected (2). False when not started (no model, one running, no photo).
-    bool selectSubject(int index, int mode);
+    // Finds the subject or the sky (select): a new mask (index -1), or a part of mask index added
+    // (0), subtracted (1), or intersected (2), inverted when invert (the background is the subject
+    // inverted). False when not started (no such selection, no model, one running, no photo).
+    bool select(const QString &select, int index, int mode, bool invert = false);
     // Stops the running selection; nothing changes.
     void cancel();
 
@@ -58,19 +62,22 @@ private:
     // Why a selection for mask index (-1 a new one) has no room on the open photo, or empty.
     QString noRoom(int index) const;
     void load();
-    bool save(const QString &path);
+    bool save(const QString &select, const QString &path);
 
     EditSession &m_edit;
     PhotoLibrary &m_library;
     std::vector<automask::Model> m_models;
-    QString m_path;
+    QHash<QString, QString> m_paths;
     QString m_message;
     bool m_checking = false;
     bool m_running = false;
-    // What the running selection was for: the photo's key, the mask's id (empty for a new mask), mode.
+    // What the running selection was for: what it selects, the photo's key, the mask's id (empty for
+    // a new mask), mode, and invert.
+    QString m_select;
     QString m_photo;
     QString m_mask;
     int m_mode = 0;
+    bool m_invert = false;
     std::shared_ptr<automask::Cancel> m_cancel;
     QFutureWatcher<automask::Result> m_watcher;
     QFutureWatcher<std::pair<automask::Status, automask::Model>> m_checker;

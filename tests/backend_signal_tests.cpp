@@ -124,7 +124,7 @@ private slots:
                                    "copyImportFinished", "importSelectionReady", "catalogRestoreSelected",
                                    "catalogRestored", "statusChanged", "pickerFailed", "metadataChanged",
                                    "sidecarWriteFinished", "sidecarWritingChanged", "batchExportChanged",
-                                   "batchExportFinished", "autoMasksChanged", "subjectSelected"};
+                                   "batchExportFinished", "autoMasksChanged", "autoMaskSelected"};
         QCOMPARE(recorder.signalNames(), expected);
     }
 
