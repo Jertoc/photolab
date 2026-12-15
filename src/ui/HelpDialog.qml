@@ -39,6 +39,7 @@ AppDialog {
                 [qsTr("Smaller or larger spot (Retouch tab)"), "[ / ]"],
                 [qsTr("Delete the chosen spot (Retouch tab)"), "Delete"],
                 [qsTr("Visualize spots (Retouch tab)"), "A"],
+                [qsTr("Move the focused mask handle or spot"), qsTr("Arrows, Shift+Arrows")],
                 [qsTr("Quit"), "Q"], [qsTr("Keyboard shortcuts"), "?"]
             ]
             delegate: RowLayout {
