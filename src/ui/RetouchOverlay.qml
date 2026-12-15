@@ -70,9 +70,9 @@ Item {
             const ctx = getContext("2d")
             ctx.reset()
             const line = (points, dashed) => {
-                if (points.length < 2)
+                if (!points || points.length < 2)
                     return
-                ctx.setLineDash(dashed ? [5, 4] : [])
+                ctx.setLineDash(dashed === "dotted" ? [2, 3] : dashed ? [5, 4] : [])
                 ctx.beginPath()
                 const rect = overlay.photoRect
                 ctx.moveTo(rect.x + points[0].x * rect.width, rect.y + points[0].y * rect.height)
@@ -80,19 +80,23 @@ Item {
                     ctx.lineTo(rect.x + points[i].x * rect.width, rect.y + points[i].y * rect.height)
                 ctx.stroke()
             }
-            // A dark line under a light one, so the circles show on any photo.
-            for (const pass of [{color: "rgba(0, 0, 0, 0.6)", width: 3}, {color: "white", width: 1.25}]) {
-                ctx.strokeStyle = pass.color
+            // A dark line under a light one, so the circles show on any photo. Eye spots (slice 3)
+            // are tinted, red eye's red and pet eye's amber, with their pupil dotted inside.
+            const tint = {redeye: "#ff8a80", peteye: "#ffd54f"}
+            for (const pass of [{color: "rgba(0, 0, 0, 0.6)", width: 3, dark: true}, {color: "white", width: 1.25}]) {
                 for (let i = 0; i < overlay.shapes.length; ++i) {
                     const shape = overlay.shapes[i]
+                    ctx.strokeStyle = pass.dark ? pass.color : (tint[shape.type] ?? pass.color)
                     ctx.lineWidth = i === overlay.chosen ? pass.width + 1 : pass.width
                     line(shape.outline, false)
+                    line(shape.pupilOutline, "dotted")
                     if (i !== overlay.chosen)
                         continue
                     line(shape.sourceOutline, true)
                     if (shape.source && shape.target)
                         line([shape.source, shape.target], true)
                 }
+                ctx.strokeStyle = pass.color
                 ctx.lineWidth = pass.width
                 line(overlay.pointerOutline, true)
             }
@@ -144,7 +148,10 @@ Item {
         width: size
         height: size
         Accessible.role: Accessible.Button
-        Accessible.name: source ? qsTr("Source of spot %1").arg(spot + 1) : qsTr("Spot %1").arg(spot + 1)
+        Accessible.name: source ? qsTr("Source of spot %1").arg(spot + 1)
+                         : shape && shape.type === "redeye" ? qsTr("Red eye %1").arg(spot + 1)
+                         : shape && shape.type === "peteye" ? qsTr("Pet eye %1").arg(spot + 1)
+                         : qsTr("Spot %1").arg(spot + 1)
         MouseArea {
             anchors.fill: parent
             enabled: overlay.editable

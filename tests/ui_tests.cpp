@@ -4752,6 +4752,174 @@ private slots:
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
     }
 
+    void retouchTabCorrectsEyes() {
+        // Issue #24, slice 3: Red eye and Pet eye are modes on the Retouch tab; a click places an eye
+        // spot without a source, its own settings show and change it, each one step; the mode of the
+        // other family leaves the chosen spot alone; [ ], Delete, and 1:1 work as for spots.
+        QTemporaryDir dir;
+        Theme theme(dir.path());
+        Backend backend;
+        CatalogTestPicker picker;
+        backend.setPicker(&picker);
+        QQmlApplicationEngine engine;
+        engine.addImageProvider("photos", new PhotoProvider(backend));
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window && QTest::qWaitForWindowExposed(window));
+        window->resize(1160, 1400);
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        const auto center = [&](QQuickItem *on) { return on->mapToScene(QPointF(on->width() / 2, on->height() / 2)).toPoint(); };
+        const auto click = [&](const QString &name) {
+            QQuickItem *button = nullptr;
+            [&] {
+                QTRY_VERIFY(!QQuickTest::qIsPolishScheduled(window) && (button = item(window->contentItem(), name)) &&
+                            button->isVisible() && button->isEnabled() &&
+                            QRect(QPoint(0, 0), window->size()).contains(center(button)));
+            }();
+            if (button)
+                QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, center(button));
+            return button != nullptr;
+        };
+
+        QImage photo(600, 400, QImage::Format_RGB32);
+        photo.fill(qRgb(200, 150, 120));
+        for (const auto &[center, pupil] : {std::pair{QPointF(150, 100), qRgb(210, 40, 45)},
+                                            std::pair{QPointF(450, 300), qRgb(60, 220, 120)}})
+            for (int y = 0; y < 400; ++y)
+                for (int x = 0; x < 600; ++x) {
+                    const double d = std::hypot(x + 0.5 - center.x(), y + 0.5 - center.y());
+                    if (d < 16)
+                        photo.setPixel(x, y, d < 8 ? pupil : qRgb(110, 70, 40));
+                }
+        const auto path = dir.filePath("eyes.png");
+        QVERIFY(photo.save(path));
+        backend.openCatalog(dir.filePath("catalog.sqlite3"), {QUrl::fromLocalFile(path)});
+        QTRY_VERIFY(backend.sourceReady() && !backend.catalogSaving());
+        const auto neutralAt = [&](QPointF p) {
+            const QImage preview = backend.preview();
+            const QRgb c = preview.pixel(int(p.x() * preview.width()), int(p.y() * preview.height()));
+            return std::abs(qRed(c) - qGreen(c)) <= 3 && std::abs(qRed(c) - qBlue(c)) <= 3 && qRed(c) < 60;
+        };
+        const auto shown = [&](const QString &name) {
+            auto *found = item(window->contentItem(), name);
+            return found && found->isVisible();
+        };
+        // The current step: a change after an undo replaces the steps undone.
+        const auto steps = [&] { return backend.historyStep(); };
+        auto *panel = item(window->contentItem(), "retouchPanel");
+        QVERIFY(click("retouchTab"));
+        QTRY_VERIFY(panel->isVisible());
+        QVERIFY(shown("spotFeather") && !shown("spotPupil"));
+        QVERIFY(click("spotRedEye"));
+        QTRY_VERIFY(shown("spotPupil") && shown("spotDarken") && !shown("spotFeather") && !shown("spotOpacity"));
+        QVERIFY(!shown("spotCatchlight"));
+        QVERIFY(item(window->contentItem(), "spotRedEye")->property("checked").toBool());
+        // A circle about the eye: 60 thousandths of a half diagonal is about 22 pixels.
+        auto *sizeSlider = item(window->contentItem(), "spotSize");
+        sizeSlider->setProperty("value", 60);
+        QVERIFY(QMetaObject::invokeMethod(sizeSlider, "moved"));
+        auto *overlay = item(window->contentItem(), "retouchOverlay");
+        QTRY_VERIFY(overlay->isVisible() && !QQuickTest::qIsPolishScheduled(window));
+        const auto at = [&](QPointF p) {
+            return overlay->mapToScene(QPointF(p.x() * overlay->width(), p.y() * overlay->height())).toPoint();
+        };
+        const int start = steps();
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, at({0.25, 0.25}));
+        QTRY_COMPARE(backend.spots().size(), 1);
+        QCOMPARE(steps(), start + 1);
+        QCOMPARE(backend.spots()[0].toMap().value("type").toString(), QString("redeye"));
+        QCOMPARE(backend.spots()[0].toMap().value("size").toDouble(), 0.06);
+        QCOMPARE(backend.spots()[0].toMap().value("pupil").toInt(), 80);
+        QTRY_COMPARE(panel->property("chosen").toInt(), 0);
+        QTRY_VERIFY(neutralAt({0.25, 0.25}));
+        // No source handle; the circle's handle is named for its type.
+        QTRY_VERIFY(!QQuickTest::qIsPolishScheduled(window));
+        QVERIFY(!item(overlay, "spotSource")->isVisible());
+        const auto accessibleName = [](QQuickItem *on) {
+            QQmlExpression read(qmlContext(on), on, "Accessible.name");
+            return read.evaluate().toString();
+        };
+        QTRY_VERIFY(item(overlay, "spotTarget0"));
+        QCOMPARE(accessibleName(item(overlay, "spotTarget0")), QString("Red eye 1"));
+        QCOMPARE(accessibleName(item(window->contentItem(), "spotRedEye")), QString("Red eye: neutralize a red pupil"));
+        QCOMPARE(accessibleName(item(window->contentItem(), "spotPetEye")), QString("Pet eye: darken an animal's eyeshine"));
+        QCOMPARE(accessibleName(item(window->contentItem(), "spotPupil")), QString("Spot pupil"));
+        QCOMPARE(accessibleName(item(window->contentItem(), "spotDarken")), QString("Spot darken"));
+        // Pupil and Darken: one step each; ] one step.
+        for (const auto &[name, value] : {std::pair{QString("spotPupil"), 60}, std::pair{QString("spotDarken"), 90}}) {
+            auto *slider = item(window->contentItem(), name);
+            slider->setProperty("value", value);
+            QVERIFY(QMetaObject::invokeMethod(slider, "moved"));
+        }
+        QCOMPARE(backend.spots()[0].toMap().value("pupil").toInt(), 60);
+        QCOMPARE(backend.spots()[0].toMap().value("darken").toInt(), 90);
+        QCOMPARE(steps(), start + 3);
+        QTest::keyClick(window, Qt::Key_BracketRight);
+        QTRY_COMPARE(backend.spots()[0].toMap().value("size").toDouble(), 0.075);
+        QCOMPARE(steps(), start + 4);
+        // Pet eye, its own family: the chosen red eye becomes a pet eye, one step; undone, the mode
+        // follows it back.
+        QVERIFY(click("spotPetEye"));
+        QTRY_COMPARE(backend.spots()[0].toMap().value("type").toString(), QString("peteye"));
+        QCOMPARE(steps(), start + 5);
+        QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier);
+        QTRY_COMPARE(backend.spots()[0].toMap().value("type").toString(), QString("redeye"));
+        QTRY_VERIFY(item(window->contentItem(), "spotRedEye")->property("checked").toBool());
+        // Heal, another family: the red eye is left alone and unchosen.
+        QVERIFY(click("spotHeal"));
+        QTRY_VERIFY(shown("spotFeather") && !shown("spotPupil"));
+        QCOMPARE(panel->property("chosen").toInt(), -1);
+        QCOMPARE(backend.spots()[0].toMap().value("type").toString(), QString("redeye"));
+        // With none chosen, Pet eye is the mode for the next click.
+        QVERIFY(click("spotPetEye"));
+        QTRY_VERIFY(shown("spotCatchlight") && !shown("spotDarken") && shown("spotPupil"));
+        const int petStart = steps();
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, at({0.75, 0.75}));
+        QTRY_COMPARE(backend.spots().size(), 2);
+        QCOMPARE(backend.spots()[0].toMap().value("type").toString(), QString("redeye"));
+        QCOMPARE(backend.spots()[1].toMap().value("type").toString(), QString("peteye"));
+        // Placed with the pupil shown, the last chosen spot's.
+        QCOMPARE(backend.spots()[1].toMap().value("pupil").toInt(), 60);
+        QTRY_VERIFY(neutralAt({0.75, 0.75}));
+        QVERIFY(click("spotCatchlight"));
+        QTRY_VERIFY(backend.spots()[1].toMap().value("catchlight").toBool());
+        QCOMPARE(steps(), petStart + 2);
+        QTRY_COMPARE(panel->property("chosen").toInt(), 1);
+        // Pressing an eye's circle chooses it, its settings follow, and Delete deletes it.
+        QTRY_VERIFY(!QQuickTest::qIsPolishScheduled(window));
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, center(item(overlay, "spotTarget0")));
+        QTRY_COMPARE(panel->property("chosen").toInt(), 0);
+        QTRY_VERIFY(shown("spotDarken"));
+        QCOMPARE(item(window->contentItem(), "spotDarkenValue")->property("text").toString(), QString("90"));
+        QCOMPARE(backend.spots().size(), 2);
+        QTest::keyClick(window, Qt::Key_Delete);
+        QTRY_COMPARE(backend.spots().size(), 1);
+        QTRY_VERIFY(!neutralAt({0.25, 0.25}));
+        QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier);
+        QTRY_COMPARE(backend.spots().size(), 2);
+        // At 1:1 too.
+        QVERIFY(click("spotPetEye"));
+        QVERIFY(click("detailZoom"));
+        auto *detail = item(window->contentItem(), "detailRetouchOverlay");
+        QTRY_VERIFY(detail->isVisible() && !QQuickTest::qIsPolishScheduled(window));
+        const QRectF photoRect = detail->property("photoRect").toRectF();
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier,
+                          detail->mapToScene(photoRect.topLeft() + QPointF(0.5 * photoRect.width(), 0.5 * photoRect.height())).toPoint());
+        QTRY_COMPARE(backend.spots().size(), 3);
+        QCOMPARE(backend.spots()[2].toMap().value("type").toString(), QString("peteye"));
+        QTRY_VERIFY(!backend.catalogSaving());
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+    }
+
     void retouchVisualizesSpots() {
         // Issue #24, slice 2: Visualize spots, a check box on the Retouch tab and A while the tab
         // shows, lays the spot view over the photo at the Threshold slider's value; not over the
@@ -4819,10 +4987,12 @@ private slots:
         const QImage shown = backend.spotView(50);
         QCOMPARE(qRed(shown.pixel(shown.width() / 2, shown.height() * 3 / 4)), 128);
         QCOMPARE(qRed(shown.pixel(shown.width() / 4, shown.height() / 4)), 255);
-        // A turns it off and on.
+        QVERIFY(backend.spotViewsHeld());
+        // A turns it off, letting the views go, and on.
         QTest::keyClick(window, Qt::Key_A);
         QTRY_VERIFY(!view->isVisible());
         QVERIFY(!item(window->contentItem(), "visualizeSpots")->property("checked").toBool());
+        QVERIFY(!backend.spotViewsHeld());
         QTest::keyClick(window, Qt::Key_A);
         QTRY_VERIFY(view->isVisible());
         // The threshold.
@@ -4856,6 +5026,7 @@ private slots:
         QTest::keyClick(window, Qt::Key_A);
         QTRY_VERIFY(!view->isVisible());
         QCOMPARE(backend.historySteps().size(), steps + 1);
+        QVERIFY(!backend.spotViewsHeld());
         QTRY_VERIFY(!backend.catalogSaving());
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
     }

@@ -991,6 +991,116 @@ private slots:
         }
     }
 
+    void storesEyeSpots() {
+        // Issue #24, slice 3: red eye {"type":"redeye","target","size","pupil","darken"} and pet eye
+        // {"type":"peteye","target","size","pupil","catchlight"} round trip exactly beside heal spots,
+        // with no source, feather, or opacity; anything else in them is an invalid record; the writer
+        // stores only what the reader accepts; the 500 spots count every type.
+        Adjustments edits;
+        Adjustments::Spot heal = storedSpot(Adjustments::Spot::Heal, {0.3, 0.3}, {0.4, 0.3}, 0.02, 50, 100);
+        Adjustments::Spot red, pet;
+        red.type = Adjustments::Spot::RedEye;
+        red.target = {0.25, 0.125};
+        red.size = Adjustments::Spot::MinSize;
+        red.pupil = Adjustments::Spot::MinPupil;
+        red.darken = 0;
+        pet.type = Adjustments::Spot::PetEye;
+        pet.target = {1, 0};
+        pet.size = Adjustments::Spot::MaxSize;
+        pet.pupil = Adjustments::Spot::MaxPupil;
+        pet.catchlight = true;
+        edits.spots = {red, heal, pet};
+        const QString recipe = catalogRecipe(edits);
+        const auto spots = QJsonDocument::fromJson(recipe.toUtf8()).object().value("retouch").toObject().value("spots").toArray();
+        QCOMPARE(spots.size(), 3);
+        QCOMPARE(spots[0].toObject().keys(), (QStringList{"darken", "pupil", "size", "target", "type"}));
+        QCOMPARE(spots[0].toObject().value("type").toString(), QString("redeye"));
+        QCOMPARE(spots[2].toObject().keys(), (QStringList{"catchlight", "pupil", "size", "target", "type"}));
+        QCOMPARE(spots[2].toObject().value("type").toString(), QString("peteye"));
+        QCOMPARE(spots[2].toObject().value("catchlight"), QJsonValue(true));
+        Adjustments read;
+        QVERIFY(readCatalogRecipe(recipe, QSize(40, 24), read));
+        QVERIFY(read == edits);
+        QCOMPARE(read.spots[0].darken, 0);
+        QCOMPARE(read.spots[2].catchlight, true);
+        // Only the type's fields count: a red eye's leftover source or catchlight isn't stored.
+        Adjustments other = edits;
+        other.spots[0].source = {0.9, 0.9};
+        other.spots[0].catchlight = true;
+        other.spots[2].darken = 7;
+        QVERIFY(other == edits);
+        QCOMPARE(catalogRecipe(other), recipe);
+        other.spots[0].darken = 1;
+        QVERIFY(!(other == edits));
+
+        const auto readRetouch = [](const QString &retouch, Adjustments &into) {
+            return readCatalogRecipe(QString(R"({"rotation":0,"retouch":%1})").arg(retouch), QSize(40, 24), into);
+        };
+        const QString redSpot = R"({"type":"redeye","target":[0.5,0.5],"size":0.02,"pupil":80,"darken":50})";
+        const QString petSpot = R"({"type":"peteye","target":[0.5,0.5],"size":0.02,"pupil":80,"catchlight":false})";
+        const auto list = [](const QString &spot) { return QString(R"({"version":1,"spots":[%1]})").arg(spot); };
+        QVERIFY(readRetouch(list(redSpot), read) && read.spots.size() == 1 && read.spots[0].type == Adjustments::Spot::RedEye);
+        QVERIFY(readRetouch(list(petSpot), read) && read.spots.size() == 1 && read.spots[0].type == Adjustments::Spot::PetEye);
+        QVERIFY(!read.hasUnknownRetouch());
+        const auto with = [](QString spot, const QString &from, const QString &to) { return spot.replace(from, to); };
+        const QStringList malformed{
+            with(redSpot, R"(,"darken":50)", ""), with(redSpot, R"("darken":50)", R"("darken":50,"source":[0.5,0.5])"),
+            with(redSpot, R"("darken":50)", R"("darken":50,"feather":50)"),
+            with(redSpot, R"("darken":50)", R"("catchlight":true)"), with(redSpot, R"("darken":50)", R"("darken":101)"),
+            with(redSpot, R"("darken":50)", R"("darken":-1)"), with(redSpot, R"("darken":50)", R"("darken":50.5)"),
+            with(redSpot, R"("darken":50)", R"("darken":true)"), with(redSpot, R"("pupil":80)", R"("pupil":9)"),
+            with(redSpot, R"("pupil":80)", R"("pupil":101)"), with(redSpot, R"("pupil":80)", R"("pupil":"80")"),
+            with(redSpot, R"("size":0.02)", R"("size":0)"), with(redSpot, R"("size":0.02)", R"("size":0.2)"),
+            with(redSpot, "[0.5,0.5]", "[1.5,0.5]"), with(redSpot, "[0.5,0.5]", "[0.5]"),
+            with(petSpot, R"(,"catchlight":false)", ""), with(petSpot, R"("catchlight":false)", R"("catchlight":0)"),
+            with(petSpot, R"("catchlight":false)", R"("darken":50)"),
+            with(petSpot, R"("catchlight":false)", R"("catchlight":false,"opacity":100)"),
+            with(petSpot, R"("pupil":80)", R"("pupil":5)"),
+        };
+        for (const QString &bad : malformed)
+            QVERIFY2(!readRetouch(list(bad), read), qPrintable(bad));
+
+        // The writer leaves out what the reader would refuse.
+        Adjustments filtered;
+        auto smallPupil = red, bigPupil = pet, dark = red, off = red, small = pet;
+        red.pupil = 50;
+        smallPupil.pupil = Adjustments::Spot::MinPupil - 1;
+        bigPupil.pupil = Adjustments::Spot::MaxPupil + 1;
+        dark.darken = Adjustments::Spot::MaxDarken + 1;
+        off.target = {0.5, -0.01};
+        small.size = Adjustments::Spot::MinSize * 0.99;
+        filtered.spots = {smallPupil, bigPupil, dark, off, small};
+        QVERIFY(!catalogRecipe(filtered).contains("retouch"));
+        filtered.spots.push_back(red);
+        QVERIFY(readCatalogRecipe(catalogRecipe(filtered), QSize(40, 24), read));
+        QCOMPARE(read.spots.size(), std::size_t(1));
+        QVERIFY(read.spots[0] == red);
+
+        // The value the probe of 9d9cba2 read as unknown, kept through a save, and refused to export
+        // (docs/HANDOFF.md): this build reads it as three spots and writes it back byte for byte.
+        const QString probed = R"({"spots":[{"darken":50,"pupil":80,"size":0.03,"target":[0.25,0.25],"type":"redeye"},)"
+                               R"({"catchlight":true,"pupil":60,"size":0.03,"target":[0.75,0.75],"type":"peteye"},)"
+                               R"({"feather":50,"opacity":100,"size":0.02,"source":[0.4,0.5],"target":[0.5,0.5],"type":"heal"}],"version":1})";
+        QVERIFY(readRetouch(probed, read));
+        QCOMPARE(read.spots.size(), std::size_t(3));
+        QVERIFY(catalogRecipe(read).contains(QString(R"("retouch":%1)").arg(probed)));
+        // At most 500 of every type together.
+        QStringList many;
+        for (int i = 0; i < Adjustments::MaxSpots; ++i)
+            many << (i % 3 == 0 ? redSpot : i % 3 == 1 ? petSpot
+                                          : R"({"type":"heal","target":[0.5,0.5],"source":[0.2,0.5],"size":0.02,"feather":50,"opacity":100})");
+        QVERIFY(readRetouch(list(many.join(',')), read));
+        QCOMPARE(read.spots.size(), std::size_t(Adjustments::MaxSpots));
+        many << petSpot;
+        QVERIFY(!readRetouch(list(many.join(',')), read));
+        Adjustments lots;
+        lots.spots.assign(300, heal);
+        lots.spots.insert(lots.spots.end(), 300, red);
+        QVERIFY(readCatalogRecipe(catalogRecipe(lots), QSize(40, 24), read));
+        QCOMPARE(read.spots.size(), std::size_t(Adjustments::MaxSpots));
+        QCOMPARE(read.spots.back().type, Adjustments::Spot::RedEye);
+    }
+
     void recipesWithoutSpotsMatchTheGolden() {
         // Issue #24: a recipe without spots is byte for byte what 12b7c09, the build before them,
         // wrote (fixtures/recipes-12b7c09.txt, one recipe a line, written by that build from these
