@@ -25,6 +25,8 @@ Item {
     // The Retouch tab shows (issue #24) with its spots over the photo: [ and ] size the chosen spot,
     // or the next one, and Delete deletes the chosen spot.
     property bool retouching: false
+    // The Retouch tab shows, the spots or not (Original): A turns Visualize spots on or off (slice 2).
+    property bool showingRetouch: false
 
     signal toggleLibrary()
     signal importPhotos()
@@ -44,6 +46,7 @@ Item {
     signal resizeBrush(bool larger)
     signal resizeSpot(bool larger)
     signal deleteSpot()
+    signal toggleVisualizeSpots()
     signal showHelp()
     signal copySettings()
     signal pasteSettings()
@@ -77,6 +80,7 @@ Item {
     Shortcut { sequence: "["; enabled: shortcuts.canEdit && shortcuts.retouching && !shortcuts.cropping && !shortcuts.dialogOpen && !shortcuts.editingSearch; onActivated: shortcuts.resizeSpot(false) }
     Shortcut { sequence: "]"; enabled: shortcuts.canEdit && shortcuts.retouching && !shortcuts.cropping && !shortcuts.dialogOpen && !shortcuts.editingSearch; onActivated: shortcuts.resizeSpot(true) }
     Shortcut { sequence: "Delete"; enabled: shortcuts.canEdit && shortcuts.retouching && !shortcuts.cropping && !shortcuts.dialogOpen && !shortcuts.editingSearch; onActivated: shortcuts.deleteSpot() }
+    Shortcut { sequence: "A"; autoRepeat: false; enabled: shortcuts.canEdit && shortcuts.showingRetouch && !shortcuts.cropping && !shortcuts.dialogOpen && !shortcuts.editingSearch; onActivated: shortcuts.toggleVisualizeSpots() }
     Shortcut { sequence: "J"; autoRepeat: false; enabled: shortcuts.canEdit && !shortcuts.cropping && !shortcuts.dialogOpen && !shortcuts.editingSearch; onActivated: shortcuts.toggleClipping() }
     Shortcut { sequence: "E"; autoRepeat: false; enabled: !shortcuts.showLibrary && !shortcuts.cropping && !shortcuts.dialogOpen && !shortcuts.editingSearch; onActivated: shortcuts.switchAdjustmentTab() }
     Shortcut { sequence: "?"; enabled: !shortcuts.albumDialogOpen && !shortcuts.editingSearch; onActivated: shortcuts.showHelp() }

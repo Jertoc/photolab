@@ -38,6 +38,7 @@ AppDialog {
                 [qsTr("Smaller or larger brush (brush mask)"), "[ / ]"],
                 [qsTr("Smaller or larger spot (Retouch tab)"), "[ / ]"],
                 [qsTr("Delete the chosen spot (Retouch tab)"), "Delete"],
+                [qsTr("Visualize spots (Retouch tab)"), "A"],
                 [qsTr("Quit"), "Q"], [qsTr("Keyboard shortcuts"), "?"]
             ]
             delegate: RowLayout {

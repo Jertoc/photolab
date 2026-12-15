@@ -44,6 +44,14 @@ public:
                 image = QImage(1, 1, QImage::Format_ARGB32);
                 image.fill(Qt::transparent);
             }
+        } else if (id.startsWith("spots/") || id.startsWith("detailspots/")) {
+            // spots/<threshold>/<revision>, detailspots/<threshold>/<detail revision>
+            const int threshold = id.section('/', 1, 1).toInt();
+            image = id.startsWith("spots/") ? m_backend.spotView(threshold) : m_backend.detailSpotView(threshold);
+            if (image.isNull()) {
+                image = QImage(1, 1, QImage::Format_ARGB32);
+                image.fill(Qt::transparent);
+            }
         } else if (id.startsWith("mask/")) {
             // mask/<index>/<revision>
             image = m_backend.maskOverlay(id.section('/', 1, 1).toInt());
