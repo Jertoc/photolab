@@ -887,6 +887,9 @@ int EditSession::applySettings(const QStringList &keys, const Adjustments &sourc
     // Masks from a newer Photo Lab (issue #22) are neither pasted onto other photos nor replaced.
     m_lastPasteMasksSkipped = 0;
     const bool pastesMasks = fields.contains("masks");
+    // Likewise heal and clone spots from a newer Photo Lab (issue #24).
+    m_lastPasteRetouchSkipped = 0;
+    const bool pastesRetouch = fields.contains("retouch");
     const bool pastesLensProfile = fields.contains("lensProfile") && !source.lensProfile.isEmpty();
     QList<Pasted> pasted;
     bool selectedChanged = false;
@@ -906,6 +909,10 @@ int EditSession::applySettings(const QStringList &keys, const Adjustments &sourc
         if (pastesMasks && (source.hasUnknownMasks() || photo.edits().hasUnknownMasks())) {
             targetFields.remove("masks");
             ++m_lastPasteMasksSkipped;
+        }
+        if (pastesRetouch && (source.hasUnknownRetouch() || photo.edits().hasUnknownRetouch())) {
+            targetFields.remove("retouch");
+            ++m_lastPasteRetouchSkipped;
         }
         std::optional<Adjustments::LensProfileChoice> ownLensProfile;
         if (pastesLensProfile) {
@@ -1134,9 +1141,11 @@ void EditSession::reset() {
     if (m_catalog.transfer() || !m_originals.sourceReady())
         return;
     auto &photo = m_library.selectedPhoto();
-    // A newer Photo Lab's masks (issue #22) stay: this build can't show them, so can't reset them.
+    // A newer Photo Lab's masks (issue #22) and spots (issue #24) stay: this build can't show them,
+    // so can't reset them.
     Adjustments reset;
     reset.unknownMasks = photo.edits().unknownMasks;
+    reset.unknownRetouch = photo.edits().unknownRetouch;
     if (photo.edits() == reset) {
         // Nothing to undo, but points left on straight curves still go: in place, as they came.
         if (photo.edits().curves != Adjustments{}.curves) {
@@ -1259,6 +1268,8 @@ void EditSession::exportPhoto(const QUrl &url, const ExportOptions &chosen) {
                            : result == ExportResult::LookMissing ? 26
                            : result == ExportResult::DngMasked ? 27
                            : result == ExportResult::MasksUnknown ? 28
+                           : result == ExportResult::DngRetouched ? 30
+                           : result == ExportResult::RetouchUnknown ? 31
                            : dng                                    ? 20
                                                                     : 5);
         m_catalog.setBusy(false);
@@ -1277,6 +1288,9 @@ void EditSession::exportPhoto(const QUrl &url, const ExportOptions &chosen) {
         // without them, in any format.
         if (edits.hasUnknownMasks())
             return ExportResult::MasksUnknown;
+        // Likewise heal and clone spots from a newer Photo Lab (issue #24).
+        if (edits.hasUnknownRetouch())
+            return ExportResult::RetouchUnknown;
         const auto embedding = [&]() -> std::optional<ExportMetadata> {
             if (!metadata)
                 return std::nullopt;

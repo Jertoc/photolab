@@ -72,6 +72,7 @@
 #include "ui/photoprovider.h"
 
 #include "imaging/lensprofile.h"
+#include "imaging/rawdng.h"
 #include "imaging/masks.h"
 #include "metadata_fixtures.h"
 #include "test_helpers.h"
@@ -1977,6 +1978,385 @@ private slots:
         newer.select(newer.photoModel()->rowForPath(input));
         QTRY_VERIFY(newer.sourceReady());
         QVERIFY(newer.masks().isEmpty() && newer.masksUnknown());
+    }
+
+    // Heal and clone spots (issue #24): placing one takes the dust out with a source found nearby;
+    // moving its source or target, and its other settings, are undo steps; it follows the photo
+    // through turns, flips, straighten, perspective, and crop, into the export and back on reopening.
+    void spotsHealEditAndFollowThePhoto() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        // A grainy ramp with a dark speck of dust at a quarter of each side.
+        QImage source(480, 320, QImage::Format_RGB32);
+        for (int y = 0; y < source.height(); ++y)
+            for (int x = 0; x < source.width(); ++x) {
+                const int tone = 80 + 60 * x / source.width() + 30 * y / source.height() + int((x * 7 + y * 13) % 9) - 4;
+                const bool dust = std::hypot(x + 0.5 - 120, y + 0.5 - 80) < 5;
+                source.setPixel(x, y, dust ? qRgb(10, 10, 10) : qRgb(tone, tone, tone));
+            }
+        const QString input = dir.filePath("dusty.png"), other = dir.filePath("other.png");
+        QVERIFY(source.save(input));
+        QVERIFY(source.mirrored(true, false).save(other));
+        const QString catalog = dir.filePath("catalog.sqlite3");
+        const auto near = [](const QVariant &point, QPointF expected, double tolerance) {
+            const QPointF p = point.toPointF();
+            return std::hypot(p.x() - expected.x(), p.y() - expected.y()) < tolerance;
+        };
+        // The dust's center in an image, as fractions of it; (-1, -1) when there is none.
+        const auto dust = [](const QImage &image) {
+            const QImage rgb = image.convertToFormat(QImage::Format_RGB32);
+            double sx = 0, sy = 0, n = 0;
+            for (int y = 0; y < rgb.height(); ++y)
+                for (int x = 0; x < rgb.width(); ++x)
+                    if (qRed(rgb.pixel(x, y)) < 45)
+                        sx += x + 0.5, sy += y + 0.5, ++n;
+            return n ? QPointF(sx / n / rgb.width(), sy / n / rgb.height()) : QPointF(-1, -1);
+        };
+        const double size = 0.03;
+        {
+            Backend backend;
+            backend.openCatalog(catalog, {QUrl::fromLocalFile(input), QUrl::fromLocalFile(other)});
+            QTRY_VERIFY(backend.photoModel()->rowCount() == 2 && !backend.busy());
+            backend.select(backend.photoModel()->rowForPath(input));
+            QTRY_VERIFY(backend.sourceReady());
+            const QImage unedited = backend.preview();
+            QVERIFY(near(dust(unedited), {0.25, 0.25}, 0.01));
+            QVERIFY(backend.spots().isEmpty() && !backend.retouchUnknown());
+            QCOMPARE(backend.addSpot(0.25, 0.25, size, 0), 0);
+            QCOMPARE(backend.spots().size(), 1);
+            const auto spot = backend.spots()[0].toMap();
+            QCOMPARE(spot.value("type").toString(), QString("heal"));
+            QCOMPARE(spot.value("size").toDouble(), size);
+            QCOMPARE(spot.value("feather").toInt(), 50);
+            QCOMPARE(spot.value("opacity").toInt(), 100);
+            QCOMPARE(backend.historySteps().size(), 2);
+            QCOMPARE(backend.historySteps().last().toMap().value("groups").toStringList(), QStringList{"Retouch"});
+            // The dust is gone; the source is beside it, at least the spot's width away, on the same
+            // part of the ramp (within a few of its levels).
+            QCOMPARE(dust(backend.preview()), QPointF(-1, -1));
+            auto shape = backend.spotShapes()[0].toMap();
+            QVERIFY(near(shape.value("target"), {0.25, 0.25}, 1e-4));
+            const QPointF found = shape.value("source").toPointF();
+            const double radius = size * 0.5 * std::hypot(480.0, 320.0);
+            const double apart = std::hypot((found.x() - 0.25) * 480, (found.y() - 0.25) * 320);
+            QVERIFY2(apart >= 2 * radius && apart < 12 * radius, qPrintable(QString::number(apart)));
+            QVERIFY(shape.value("outline").toList().size() == 33 && shape.value("sourceOutline").toList().size() == 33);
+            // The healed spot matches its surroundings.
+            const QImage healed = backend.preview();
+            const auto meanAround = [](const QImage &image, QPoint at, double from, double to) {
+                double sum = 0, n = 0;
+                for (int y = at.y() - int(to) - 1; y <= at.y() + int(to) + 1; ++y)
+                    for (int x = at.x() - int(to) - 1; x <= at.x() + int(to) + 1; ++x) {
+                        const double d = std::hypot(x + 0.5 - at.x(), y + 0.5 - at.y());
+                        if (d >= from && d < to)
+                            sum += qRed(image.pixel(x, y)), ++n;
+                    }
+                return sum / n;
+            };
+            const QPoint at(healed.width() / 4, healed.height() / 4);
+            QVERIFY2(std::abs(meanAround(healed, at, 0, 5) - meanAround(healed, at, 10, 14)) < 4,
+                     qPrintable(QString("%1 %2").arg(meanAround(healed, at, 0, 5)).arg(meanAround(healed, at, 10, 14))));
+            // Away from the spot, nothing changed.
+            QCOMPARE(healed.pixel(healed.width() - 3, healed.height() - 3), unedited.pixel(unedited.width() - 3, unedited.height() - 3));
+
+            // A drag of the source is one step; undo and redo put it back and forth.
+            for (const double t : {0.5, 0.55, 0.6})
+                QVERIFY(backend.moveSpot(0, true, t, 0.6));
+            backend.finishAdjustment();
+            QCOMPARE(backend.historySteps().size(), 3);
+            QVERIFY(near(backend.spotShapes()[0].toMap().value("source"), {0.6, 0.6}, 1e-4));
+            const QImage moved = backend.preview();
+            QVERIFY(moved != healed);
+            backend.undo();
+            QVERIFY(near(backend.spotShapes()[0].toMap().value("source"), found, 1e-6));
+            QCOMPARE(backend.preview(), healed);
+            backend.redo();
+            QVERIFY(near(backend.spotShapes()[0].toMap().value("source"), {0.6, 0.6}, 1e-4));
+            QCOMPARE(backend.preview(), moved);
+            backend.undo();
+            // Size, feather, and opacity drags, and the type: one step each; bad values refused.
+            for (const double v : {0.02, 0.025, 0.035})
+                QVERIFY(backend.setSpotSize(0, v));
+            backend.finishAdjustment();
+            for (const int v : {10, 20, 30})
+                QVERIFY(backend.setSpotFeather(0, v));
+            backend.finishAdjustment();
+            for (const int v : {90, 60})
+                QVERIFY(backend.setSpotOpacity(0, v));
+            backend.finishAdjustment();
+            QVERIFY(backend.setSpotType(0, 1));
+            QCOMPARE(backend.historySteps().size(), 6);
+            QCOMPARE(backend.spots()[0].toMap(),
+                     (QVariantMap{{"type", "clone"}, {"size", 0.035}, {"feather", 30}, {"opacity", 60}}));
+            QVERIFY(!backend.setSpotSize(0, Adjustments::Spot::MaxSize * 1.01));
+            QVERIFY(!backend.setSpotSize(0, 0));
+            QVERIFY(!backend.setSpotFeather(0, 101));
+            QVERIFY(!backend.setSpotOpacity(0, -1));
+            QVERIFY(!backend.setSpotType(0, 2));
+            QVERIFY(!backend.setSpotType(1, 0));
+            QVERIFY(!backend.moveSpot(1, false, 0.5, 0.5));
+            QCOMPARE(backend.addSpot(0.5, 0.5, 0.2, 0), -1);
+            QCOMPARE(backend.addSpot(0.5, 0.5, size, 2), -1);
+            QCOMPARE(backend.historySteps().size(), 6);
+            for (int i = 0; i < 4; ++i)
+                backend.undo();
+            QCOMPARE(backend.preview(), healed);
+            // A second spot, and deleting it.
+            QCOMPARE(backend.addSpot(0.7, 0.7, size, 1), 1);
+            QCOMPARE(backend.spots()[1].toMap().value("type").toString(), QString("clone"));
+            QVERIFY(backend.removeSpot(1));
+            QVERIFY(!backend.removeSpot(1));
+            QCOMPARE(backend.spots().size(), 1);
+            QCOMPARE(backend.preview(), healed);
+            // Reset takes them; undo brings them back.
+            backend.reset();
+            QVERIFY(backend.spots().isEmpty());
+            backend.undo();
+            QCOMPARE(backend.spots().size(), 1);
+
+            // Turned, flipped, straightened, tilted, and cropped: the spot stays on the dust,
+            // wherever it is shown, and a target moved there lands where it is put.
+            backend.rotate(true);
+            backend.applyCropGeometry(QRectF(0.05, 0.05, 0.85, 0.9), 0, 0,
+                                      {{"straighten", 60}, {"flipHorizontal", true}, {"vertical", 15}});
+            QTRY_VERIFY(!backend.busy());
+            QCOMPARE(dust(backend.preview()), QPointF(-1, -1));
+            QVERIFY(backend.setSpotOpacity(0, 0));
+            backend.finishAdjustment();
+            const QPointF shown = dust(backend.preview());
+            QVERIFY(shown.x() > 0);
+            QVERIFY2(near(backend.spotShapes()[0].toMap().value("target"), shown, 0.02),
+                     qPrintable(QString("%1,%2 not %3,%4")
+                                    .arg(backend.spotShapes()[0].toMap().value("target").toPointF().x())
+                                    .arg(backend.spotShapes()[0].toMap().value("target").toPointF().y())
+                                    .arg(shown.x()).arg(shown.y())));
+            backend.undo();
+            QCOMPARE(dust(backend.preview()), QPointF(-1, -1));
+            QVERIFY(backend.moveSpot(0, false, shown.x() + 0.1, shown.y()));
+            backend.finishAdjustment();
+            QVERIFY(near(backend.spotShapes()[0].toMap().value("target"), {shown.x() + 0.1, shown.y()}, 1e-3));
+            QVERIFY(near(dust(backend.preview()), shown, 0.02));
+            QVERIFY(backend.moveSpot(0, false, shown.x(), shown.y()));
+            backend.finishAdjustment();
+            QCOMPARE(dust(backend.preview()), QPointF(-1, -1));
+
+            // The 1:1 view and the export develop what the preview shows.
+            backend.setDetailZoom(true, false);
+            QTRY_VERIFY(backend.detailReady());
+            const auto output = dir.filePath("healed-export.png");
+            backend.exportPhoto(QUrl::fromLocalFile(output));
+            QTRY_VERIFY(!backend.busy());
+            const QImage exported = QImage(output).convertToFormat(QImage::Format_RGB888);
+            QCOMPARE(exported, backend.detailImage().convertToFormat(QImage::Format_RGB888));
+            QCOMPARE(dust(exported), QPointF(-1, -1));
+
+            // Paste: the Retouch group carries them; presets leave them out.
+            QVERIFY(backend.copySettings());
+            QCOMPARE(backend.pasteSettings({photoKey(backend.photoModel(), other)}, {"tone"}), 0);
+            QCOMPARE(backend.pasteSettings({photoKey(backend.photoModel(), other)}, {"retouch"}), 1);
+            QCOMPARE(backend.lastPasteRetouchSkipped(), 0);
+            QVERIFY(!makeEditPreset("Healed", {"tone", "retouch"}, QSize(480, 320), Adjustments{}));
+            QTRY_VERIFY(!backend.catalogSaving());
+        }
+        // Reopened: the spot is where it was, and the dust stays gone.
+        {
+            Backend reopened;
+            reopened.openCatalog(catalog, {});
+            QTRY_VERIFY(reopened.photoModel()->rowCount() == 2 && !reopened.busy());
+            reopened.select(reopened.photoModel()->rowForPath(input));
+            QTRY_VERIFY(reopened.sourceReady());
+            QCOMPARE(reopened.spots().size(), 1);
+            QCOMPARE(dust(reopened.preview()), QPointF(-1, -1));
+            reopened.select(reopened.photoModel()->rowForPath(other));
+            QTRY_VERIFY(reopened.sourceReady());
+            QCOMPARE(reopened.spots().size(), 1);
+            QTRY_VERIFY(!reopened.catalogSaving());
+        }
+        // At 500 spots, the most a photo keeps, another is refused with status 32.
+        {
+            QStringList many;
+            for (int i = 0; i < Adjustments::MaxSpots; ++i)
+                many << R"({"type":"clone","target":[0.9,0.9],"source":[0.8,0.9],"size":0.01,"feather":50,"opacity":100})";
+            auto database = QSqlDatabase::addDatabase("QSQLITE", "spots-test");
+            database.setDatabaseName(catalog);
+            QVERIFY(database.open());
+            QSqlQuery query(database);
+            QVERIFY(query.exec(QString(R"(UPDATE photos SET recipe = '{"rotation":0,"retouch":{"version":1,"spots":[%1]}}')")
+                                   .arg(many.join(','))));
+            query.finish();
+            database.close();
+        }
+        QSqlDatabase::removeDatabase("spots-test");
+        Backend full;
+        full.openCatalog(catalog, {});
+        QTRY_VERIFY(full.photoModel()->rowCount() == 2 && !full.busy());
+        full.select(full.photoModel()->rowForPath(input));
+        QTRY_VERIFY(full.sourceReady());
+        QCOMPARE(full.spots().size(), Adjustments::MaxSpots);
+        QSignalSpy status(&full, &Backend::statusChanged);
+        QCOMPARE(full.addSpot(0.25, 0.25, size, 0), -1);
+        QCOMPARE(status.size(), 1);
+        QCOMPARE(status.last().first().toInt(), 32);
+        QCOMPARE(full.spots().size(), Adjustments::MaxSpots);
+        QVERIFY(full.removeSpot(0));
+        QCOMPARE(full.addSpot(0.25, 0.25, size, 0), Adjustments::MaxSpots - 1);
+        QTRY_VERIFY(!full.catalogSaving());
+    }
+
+    // Spots from a newer Photo Lab (a newer version or spot type) are kept as they came through every
+    // save, can't be edited or added beside, aren't pasted, and refuse every export: single, DNG, and
+    // batch. A photo with spots can't be exported as a DNG of its RAW.
+    void newerSpotsAreKeptAndRefuseExport() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString raw = dir.filePath("camera.dng"), png = dir.filePath("photo.png"), other = dir.filePath("other.png");
+        QVERIFY(writeSyntheticDng(raw));
+        QImage image(64, 48, QImage::Format_RGB32);
+        image.fill(qRgb(90, 100, 110));
+        QVERIFY(image.save(png));
+        image.fill(qRgb(110, 100, 90));
+        QVERIFY(image.save(other));
+        const QString catalog = dir.filePath("catalog.sqlite3");
+        {
+            Backend backend;
+            backend.openCatalog(catalog, {QUrl::fromLocalFile(raw), QUrl::fromLocalFile(png), QUrl::fromLocalFile(other)});
+            QTRY_VERIFY(backend.photoModel()->rowCount() == 3 && !backend.busy());
+            // The RAW with a spot of this build's: no DNG.
+            backend.select(backend.photoModel()->rowForPath(raw));
+            QTRY_VERIFY(backend.sourceReady() && !backend.busy());
+            QCOMPARE(backend.addSpot(0.3, 0.3, 0.05, 0), 0);
+            QSignalSpy status(&backend, &Backend::statusChanged);
+            backend.exportPhoto(QUrl::fromLocalFile(dir.filePath("spotted.dng")), false);
+            QTRY_VERIFY(!backend.busy() && !status.isEmpty());
+            QCOMPARE(status.last().first().toInt(), 30);
+            QVERIFY(!QFileInfo::exists(dir.filePath("spotted.dng")));
+            backend.select(backend.photoModel()->rowForPath(other));
+            QTRY_VERIFY(backend.sourceReady());
+            QCOMPARE(backend.addSpot(0.5, 0.5, 0.05, 1), 0);
+            QTRY_VERIFY(!backend.catalogSaving());
+        }
+        Adjustments spotted;
+        spotted.spots = {Adjustments::Spot{}};
+        QCOMPARE(int(writeRawDngExport(raw, dir.filePath("direct.dng"), spotted, QSize(64, 48), false, std::nullopt,
+                                       nullptr, nullptr)),
+                 int(ExportResult::DngRetouched));
+        QVERIFY(encodeRawDng(raw, spotted, QSize(64, 48)).status != RawDngStatus::Written);
+        const auto sql = [&](const QString &statement) {
+            QStringList rows;
+            {
+                auto database = QSqlDatabase::addDatabase("QSQLITE", "newer-spots");
+                database.setDatabaseName(catalog);
+                if (!database.open())
+                    return QStringList{"not opened"};
+                QSqlQuery query(database);
+                if (!query.exec(statement))
+                    rows << "failed: " + query.lastError().text();
+                while (query.next())
+                    rows << query.value(0).toString();
+                query.finish();
+                database.close();
+            }
+            QSqlDatabase::removeDatabase("newer-spots");
+            return rows;
+        };
+        const QString newer = R"({"version":2,"spots":[{"type":"heal","future":true}]})";
+        QVERIFY(sql(QString("UPDATE photos SET recipe = '{\"rotation\":0,\"retouch\":%1}' WHERE path != '%2'")
+                        .arg(newer, other)).isEmpty());
+        const auto kept = [](const QStringList &recipes) {
+            return !recipes.isEmpty() && std::all_of(recipes.cbegin(), recipes.cend(), [](const QString &recipe) {
+                return recipe.contains(R"("retouch":{"spots":[{"future":true,"type":"heal"}],"version":2})");
+            });
+        };
+        const QString id = QString("(SELECT id FROM photos WHERE path = '%1')").arg(png);
+        {
+            Backend backend;
+            CatalogTestPicker picker;
+            backend.setPicker(&picker);
+            backend.openCatalog(catalog, {});
+            QTRY_VERIFY(backend.photoModel()->rowCount() == 3 && !backend.busy());
+            const int row = backend.photoModel()->rowForPath(png);
+            backend.select(row);
+            QTRY_VERIFY(backend.sourceReady());
+            QVERIFY(backend.spots().isEmpty() && backend.retouchUnknown());
+            QVERIFY(!backend.masksUnknown());
+            // Editing them, or adding beside them, is refused.
+            QCOMPARE(backend.addSpot(0.5, 0.5, 0.05, 0), -1);
+            QVERIFY(!backend.removeSpot(0));
+            QVERIFY(backend.spots().isEmpty() && backend.retouchUnknown());
+            // A global edit, undo, redo, a snapshot, and reset keep them.
+            backend.adjust(Adjustments::Exposure, 50);
+            backend.finishAdjustment();
+            backend.undo();
+            backend.redo();
+            QVERIFY(backend.retouchUnknown());
+            QVERIFY(!backend.saveSnapshot("Kept").isEmpty());
+            backend.reset();
+            QVERIFY(backend.retouchUnknown());
+            QCOMPARE(backend.values()[Adjustments::Exposure].toInt(), 0);
+            backend.undo();
+            // Paste: not copied onto another photo, nor replaced by another's.
+            const QString otherKey = photoKey(backend.photoModel(), other), ownKey = photoKey(backend.photoModel(), png);
+            QVERIFY(backend.copySettings());
+            QCOMPARE(backend.pasteSettings({otherKey}, {"retouch"}), 0);
+            QCOMPARE(backend.lastPasteRetouchSkipped(), 1);
+            QCOMPARE(backend.pasteSettings({otherKey}, {"tone", "retouch"}), 1);
+            QCOMPARE(backend.lastPasteRetouchSkipped(), 1);
+            backend.select(backend.photoModel()->rowForPath(other));
+            QTRY_VERIFY(backend.sourceReady());
+            QCOMPARE(backend.spots().size(), 1);
+            QVERIFY(!backend.retouchUnknown());
+            QVERIFY(backend.copySettings());
+            QCOMPARE(backend.pasteSettings({ownKey}, {"color", "retouch"}), 0);
+            QCOMPARE(backend.lastPasteRetouchSkipped(), 1);
+
+            // Every export refuses them, writing nothing.
+            QSignalSpy status(&backend, &Backend::statusChanged);
+            const auto exportTo = [&](const QString &name) {
+                status.clear();
+                backend.exportPhoto(QUrl::fromLocalFile(dir.filePath(name)), false);
+                [&] { QTRY_VERIFY(!backend.busy() && !status.isEmpty()); }();
+                return status.last().first().toInt();
+            };
+            backend.select(row);
+            QTRY_VERIFY(backend.sourceReady() && !backend.busy());
+            QCOMPARE(exportTo("out.png"), 31);
+            QCOMPARE(exportTo("out.jpg"), 31);
+            backend.select(backend.photoModel()->rowForPath(raw));
+            QTRY_VERIFY(backend.sourceReady() && !backend.busy());
+            QVERIFY(backend.retouchUnknown());
+            QCOMPARE(exportTo("raw.dng"), 31);
+            QCOMPARE(exportTo("raw.tif"), 31);
+            for (const QString name : {"out.png", "out.jpg", "raw.dng", "raw.tif"})
+                QVERIFY(!QFileInfo::exists(dir.filePath(name)));
+            QVERIFY(QDir(dir.path()).mkpath("batch"));
+            QSignalSpy finished(&backend, &Backend::batchExportFinished);
+            backend.chooseBatchExportFolder(false, false, 95, 0, "{name}", 0, {}, 0, "png", false);
+            backend.exportToFolder(QUrl::fromLocalFile(dir.filePath("batch")));
+            QTRY_VERIFY(!backend.busy() && !finished.isEmpty());
+            QAbstractItemModel *queue = backend.batchQueue();
+            QCOMPARE(queue->rowCount(), 3);
+            int refused = 0;
+            for (int r = 0; r < queue->rowCount(); ++r) {
+                const QModelIndex index = queue->index(r, 0);
+                if (index.data(BatchQueueModel::ReasonRole).toInt() == int(BatchExport::JobReason::RetouchUnknown)) {
+                    QCOMPARE(index.data(BatchQueueModel::StateRole).toInt(), int(BatchExport::JobState::Failed));
+                    ++refused;
+                }
+            }
+            QCOMPARE(refused, 2);
+            QCOMPARE(QDir(dir.filePath("batch")).entryList(QDir::Files).size(), 1);
+            QTRY_VERIFY(!backend.catalogSaving());
+        }
+        QVERIFY2(kept(sql("SELECT recipe FROM photos WHERE path = '" + png + "'")),
+                 qPrintable(sql("SELECT recipe FROM photos").join("\n")));
+        QVERIFY(kept(sql("SELECT recipe FROM photo_history WHERE photo_id = " + id)));
+        QVERIFY(kept(sql("SELECT recipe FROM snapshots WHERE photo_id = " + id)));
+        Adjustments edits;
+        edits.unknownRetouch = newer;
+        QCOMPARE(int(writeRawDngExport(raw, dir.filePath("direct.dng"), edits, QSize(64, 48), false, std::nullopt,
+                                       nullptr, nullptr)),
+                 int(ExportResult::RetouchUnknown));
+        QVERIFY(!QFileInfo::exists(dir.filePath("direct.dng")));
     }
 
     // Masks from a newer Photo Lab (review of #211) are kept as they came through every save: a rating

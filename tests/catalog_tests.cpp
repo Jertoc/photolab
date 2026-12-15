@@ -843,6 +843,184 @@ private slots:
         }
     }
 
+    // Issue #24: heal and clone spots are stored under "retouch" only when there are any, read back
+    // exactly, and strictly; a newer version or spot type is kept as it came; at most 500.
+    static Adjustments::Spot storedSpot(Adjustments::Spot::Type type, QPointF target, QPointF source, double size,
+                                        int feather, int opacity) {
+        Adjustments::Spot spot;
+        spot.type = type;
+        spot.target = target;
+        spot.source = source;
+        spot.size = size;
+        spot.feather = feather;
+        spot.opacity = opacity;
+        return spot;
+    }
+
+    void storesSpots() {
+        QTemporaryDir dir;
+        const auto catalog = dir.filePath("catalog.sqlite3");
+        CatalogPhoto plain{"plain", dir.filePath("plain.png"), QSize(40, 24), {}, dir.path()};
+        plain.edits.values[Adjustments::Exposure] = 25;
+        CatalogPhoto healed{"healed", dir.filePath("healed.png"), QSize(40, 24), {}, dir.path()};
+        const auto heal = storedSpot(Adjustments::Spot::Heal, {0.123456789012345, 0.5}, {0, 1}, 0.0123456789, 0, 100);
+        const auto clone = storedSpot(Adjustments::Spot::Clone, {1, 0}, {0.75, 0.25}, Adjustments::Spot::MaxSize, 100, 0);
+        healed.edits.spots = {heal, clone};
+        healed.edits.values[Adjustments::Contrast] = 10;
+        Adjustments before = healed.edits;
+        before.spots = {heal};
+        healed.history = CatalogHistory{{Adjustments{}, before, healed.edits}, 2};
+        healed.snapshots = QList<CatalogSnapshot>{{"s1", "One spot", before, "2026-12-14T10:00:00Z"}};
+        QVERIFY(loadCatalog(catalog).error.isEmpty());
+        QVERIFY(saveCatalog(catalog, {plain, healed}, "plain").isEmpty());
+        // Without spots: no key, so the recipe is exactly what it was before them.
+        QCOMPARE(sqlValue(catalog, "SELECT recipe FROM photos WHERE id = 'plain'").toString(), catalogRecipe(plain.edits));
+        QVERIFY(!catalogRecipe(plain.edits).contains("retouch"));
+        const auto stored = QJsonDocument::fromJson(
+            sqlValue(catalog, "SELECT recipe FROM photos WHERE id = 'healed'").toString().toUtf8()).object();
+        const auto retouch = stored.value("retouch").toObject();
+        QCOMPARE(retouch.keys(), (QStringList{"spots", "version"}));
+        QCOMPARE(retouch.value("version").toInt(), 1);
+        QCOMPARE(retouch.value("spots").toArray().size(), 2);
+        const auto first = retouch.value("spots").toArray()[0].toObject();
+        QCOMPARE(first.keys(), (QStringList{"feather", "opacity", "size", "source", "target", "type"}));
+        QCOMPARE(first.value("type").toString(), QString("heal"));
+        QCOMPARE(retouch.value("spots").toArray()[1].toObject().value("type").toString(), QString("clone"));
+        {
+            const auto loaded = loadCatalog(catalog);
+            QVERIFY2(loaded.error.isEmpty(), qPrintable(loaded.error));
+            for (const auto &photo : loaded.photos) {
+                QVERIFY(!photo.retouchUnknown);
+                if (photo.id != "healed") {
+                    QVERIFY(photo.edits.spots.empty());
+                    continue;
+                }
+                QVERIFY(photo.edits == healed.edits);
+                QCOMPARE(photo.edits.spots[0].target.x(), 0.123456789012345);
+                QCOMPARE(photo.edits.spots[0].size, 0.0123456789);
+                QVERIFY(photo.history && photo.history->steps == healed.history->steps);
+                QVERIFY(photo.snapshots && photo.snapshots->value(0).edits == before);
+            }
+        }
+        const auto setRetouch = [&](const QString &value) {
+            return runSql(catalog, {QString("UPDATE photos SET recipe = '{\"rotation\":1,\"exposure\":30,\"retouch\":%1}' "
+                                            "WHERE id = 'plain'").arg(value)}).isEmpty();
+        };
+        const auto plainOf = [&](const CatalogContents &loaded) {
+            for (const auto &photo : loaded.photos)
+                if (photo.id == "plain")
+                    return photo;
+            return CatalogPhoto{};
+        };
+        const QString spot = R"({"type":"heal","target":[0.5,0.5],"source":[0.2,0.5],"size":0.02,"feather":50,"opacity":100})";
+        const auto list = [](const QStringList &spots) { return QString(R"({"version":1,"spots":[%1]})").arg(spots.join(',')); };
+        QVERIFY(setRetouch(list({spot})));
+        {
+            const auto loaded = loadCatalog(catalog);
+            QVERIFY2(loaded.error.isEmpty(), qPrintable(loaded.error));
+            QCOMPARE(plainOf(loaded).edits.spots.size(), std::size_t(1));
+            QCOMPARE(plainOf(loaded).edits.spots[0].source, QPointF(0.2, 0.5));
+        }
+        // A newer version, or a spot type this build doesn't know: no spots, the rest kept, reported,
+        // and written back as they came.
+        for (const QString &newer :
+             {QString(R"({"version":2,"spots":[{"anything":true}]})"), QString(R"({"version":2,"other":1})"),
+              list({spot, R"({"type":"redEye","center":[0.4,0.4],"pupil":0.01})"}),
+              list({R"({"type":"petEye"})"})}) {
+            QVERIFY(setRetouch(newer));
+            const auto loaded = loadCatalog(catalog);
+            QVERIFY2(loaded.error.isEmpty(), qPrintable(newer));
+            const auto photo = plainOf(loaded);
+            QVERIFY2(photo.retouchUnknown && photo.edits.spots.empty(), qPrintable(newer));
+            QVERIFY(!photo.masksUnknown);
+            QCOMPARE(photo.edits.rotation, 1);
+            QCOMPARE(photo.edits.values[Adjustments::Exposure], 30);
+            const auto value = QJsonDocument::fromJson(newer.toUtf8()).object();
+            QCOMPARE(QJsonDocument::fromJson(photo.edits.unknownRetouch.toUtf8()).object(), value);
+            QCOMPARE(QJsonDocument::fromJson(catalogRecipe(photo.edits).toUtf8()).object().value("retouch").toObject(), value);
+            Adjustments read;
+            QVERIFY(readCatalogRecipe(catalogRecipe(photo.edits), photo.size, read));
+            QVERIFY(read == photo.edits);
+        }
+        // Malformed: an invalid record, as for any key.
+        const auto with = [&](const QString &from, const QString &to) {
+            QString changed = spot;
+            changed.replace(from, to);
+            return list({changed});
+        };
+        const QStringList malformed{
+            "1", "[]", R"({"spots":[]})", R"({"version":"1","spots":[]})", R"({"version":0,"spots":[]})",
+            R"({"version":1.5,"spots":[]})", R"({"version":1})", R"({"version":1,"spots":[]})",
+            R"({"version":1,"spots":{}})", QString(R"({"version":1,"spots":[%1],"x":1})").arg(spot),
+            R"({"version":1,"spots":[1]})", list({R"({"target":[0.5,0.5]})"}), list({R"({"type":7})"}),
+            // Fields: missing, extra, of the wrong kind, out of range.
+            with(R"(,"opacity":100)", ""), with(R"("opacity":100)", R"("opacity":100,"x":1)"),
+            with("[0.5,0.5]", "[0.5]"), with("[0.5,0.5]", "[0.5,0.5,0.5]"), with("[0.5,0.5]", R"(["0.5",0.5])"),
+            with("[0.5,0.5]", "[1.01,0.5]"), with("[0.5,0.5]", "[0.5,-0.01]"), with("[0.2,0.5]", "[0.2,2]"),
+            with("[0.2,0.5]", R"({"x":0.2,"y":0.5})"),
+            with(R"("size":0.02)", R"("size":0)"), with(R"("size":0.02)", R"("size":0.1001)"),
+            with(R"("size":0.02)", R"("size":"0.02")"),
+            with(R"("feather":50)", R"("feather":50.5)"), with(R"("feather":50)", R"("feather":101)"),
+            with(R"("feather":50)", R"("feather":-1)"), with(R"("opacity":100)", R"("opacity":101)"),
+            with(R"("opacity":100)", R"("opacity":true)"),
+            // A malformed spot beside an unknown type is still malformed.
+            list({R"({"type":"redEye"})", QString(spot).replace("0.02", "5")})};
+        for (const QString &bad : malformed) {
+            QVERIFY(setRetouch(bad));
+            QVERIFY2(loadCatalog(catalog).error == QString("The catalog contains an invalid photo record."), qPrintable(bad));
+        }
+        // At most 500 spots.
+        QStringList many;
+        for (int i = 0; i <= Adjustments::MaxSpots; ++i)
+            many << spot;
+        QVERIFY(setRetouch(list(many)));
+        QCOMPARE(loadCatalog(catalog).error, QString("The catalog contains an invalid photo record."));
+        many.removeLast();
+        QVERIFY(setRetouch(list(many)));
+        QVERIFY(loadCatalog(catalog).error.isEmpty());
+        // A newer version in a snapshot is reported too, keeping the snapshot.
+        QVERIFY(runSql(catalog, {"UPDATE snapshots SET recipe = '{\"rotation\":0,\"retouch\":{\"version\":2,\"spots\":[]}}'"}).isEmpty());
+        {
+            const auto loaded = loadCatalog(catalog);
+            QVERIFY(loaded.error.isEmpty());
+            for (const auto &photo : loaded.photos)
+                if (photo.id == "healed")
+                    QVERIFY(photo.retouchUnknown && photo.snapshots->value(0).edits.spots.empty() &&
+                            photo.snapshots->value(0).edits.hasUnknownRetouch());
+        }
+    }
+
+    void spotsSavedAreAlwaysReadable() {
+        // The writer stores only what the reader accepts: a spot off the photo, too large or small,
+        // or with a feather or opacity out of range is left out, and past 500 the rest are; a photo
+        // left with none has no key.
+        Adjustments edits;
+        const auto good = storedSpot(Adjustments::Spot::Heal, {0.5, 0.5}, {0.2, 0.5}, 0.02, 50, 100);
+        auto offPhoto = good, tooLarge = good, tooSmall = good, feather = good, opacity = good, notANumber = good,
+             sourceOff = good;
+        offPhoto.target = {1.0000001, 0.5};
+        sourceOff.source = {0.5, -1e-9};
+        tooLarge.size = Adjustments::Spot::MaxSize * 1.0001;
+        tooSmall.size = Adjustments::Spot::MinSize * 0.999;
+        notANumber.size = std::nan("");
+        feather.feather = 101;
+        opacity.opacity = -1;
+        edits.spots = {offPhoto, sourceOff, tooLarge, tooSmall, notANumber, feather, opacity};
+        QVERIFY(!catalogRecipe(edits).contains("retouch"));
+        Adjustments read;
+        QVERIFY(readCatalogRecipe(catalogRecipe(edits), QSize(40, 24), read));
+        QVERIFY(read.spots.empty());
+        edits.spots.push_back(good);
+        QVERIFY(readCatalogRecipe(catalogRecipe(edits), QSize(40, 24), read));
+        QCOMPARE(read.spots.size(), std::size_t(1));
+        QVERIFY(read.spots[0] == good);
+        edits.spots.assign(Adjustments::MaxSpots + 20, good);
+        edits.spots[3].opacity = 40;
+        QVERIFY(readCatalogRecipe(catalogRecipe(edits), QSize(40, 24), read));
+        QCOMPARE(read.spots.size(), std::size_t(Adjustments::MaxSpots));
+        QCOMPARE(read.spots[3].opacity, 40);
+    }
+
     // Issue #18, slice 3: a lens profile is stored as an object only when applied, with its numbers
     // (maintainer decision, December 14, 2026), read back exactly (every digit of a double), and a
     // malformed one is an invalid record. A recipe without one, as every recipe before this slice,
