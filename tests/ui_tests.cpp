@@ -4840,6 +4840,11 @@ private slots:
         QCOMPARE(accessibleName(window->activeFocusItem()), QString("Source of spot 2"));
         QTest::keyClick(window, Qt::Key_Tab, Qt::ShiftModifier);
         QCOMPARE(window->activeFocusItem(), second);
+        QTest::keyClick(window, Qt::Key_Tab, Qt::ShiftModifier);
+        QCOMPARE(window->activeFocusItem(), first);
+        QTRY_COMPARE(panel->property("chosen").toInt(), 0);
+        second->forceActiveFocus(Qt::TabFocusReason);
+        QTRY_COMPARE(panel->property("chosen").toInt(), 1);
         // A spot chosen by the mouse takes the focus off the handles, so no ring marks another spot.
         QTRY_VERIFY(!QQuickTest::qIsPolishScheduled(window));
         QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier,
@@ -4892,6 +4897,35 @@ private slots:
         QCOMPARE(backend.historySteps().size(), steps);
         QTest::keyClick(window, Qt::Key_Space);
         QTRY_VERIFY(overlay->isVisible());
+
+        // The chosen spot doesn't cover a later one inside it: a click on the later one chooses it.
+        window->contentItem()->forceActiveFocus();
+        QTRY_VERIFY(!QQuickTest::qIsPolishScheduled(window));
+        {
+            const QPointF big = target(0);
+            const QPoint beside = overlay->mapToScene(QPointF(big.x() * overlay->width() + 30, big.y() * overlay->height())).toPoint();
+            QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, beside);
+            QTRY_COMPARE(backend.spots().size(), 2);
+            QTRY_COMPARE(panel->property("chosen").toInt(), 1);
+            // The sources (above every circle) out of the way.
+            backend.moveSpot(0, true, 0.1, 0.9);
+            backend.moveSpot(1, true, 0.9, 0.9);
+            backend.finishAdjustment();
+            QTRY_VERIFY(!QQuickTest::qIsPolishScheduled(window));
+            QQuickItem *bigHandle = nullptr;
+            QTRY_VERIFY((bigHandle = item(overlay, "spotTarget0")) && bigHandle->isVisible());
+            QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier,
+                              bigHandle->mapToScene(QPointF(bigHandle->width() / 2, bigHandle->height() / 2)).toPoint());
+            QTRY_COMPARE(panel->property("chosen").toInt(), 0);
+            for (int i = 0; i < 8; ++i)
+                QTest::keyClick(window, Qt::Key_BracketRight);
+            QTRY_VERIFY(!QQuickTest::qIsPolishScheduled(window));
+            QTRY_VERIFY(QRectF(bigHandle->mapToScene(QPointF(0, 0)), bigHandle->size()).contains(QPointF(beside)));
+            QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, beside);
+            QTRY_COMPARE(panel->property("chosen").toInt(), 1);
+            QTest::keyClick(window, Qt::Key_Delete);
+            QTRY_COMPARE(backend.spots().size(), 1);
+        }
 
         // At 1:1 the view pans to show a handle the keyboard reaches outside it.
         auto *viewport = item(window->contentItem(), "detailViewport");

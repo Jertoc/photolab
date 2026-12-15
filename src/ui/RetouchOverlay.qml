@@ -55,7 +55,7 @@ Item {
         // Another spot chosen by the mouse or the panel: the keyboard focus leaves the handles, so
         // its ring never marks a spot other than the one [, ], and Delete act on.
         const focused = Window.activeFocusItem
-        if (focused && focused.spotHandle && focused.spot !== chosen && focused.parent && focused.parent.parent === overlay)
+        if (focused && focused.spotHandle && focused.spot !== chosen && focused.parent === overlay)
             overlay.forceActiveFocus()
     }
     // At 1:1, pans the view so that a handle the keyboard reached or moved shows.
@@ -178,6 +178,24 @@ Item {
                 overlay.choose(spot)
             overlay.showHandle(handle)
         }
+        // Tab from a circle to its source, from a source to the next circle; Shift+Tab back. Past the
+        // ends the window's focus chain goes on.
+        function tabTo(next, reason, event) {
+            event.accepted = !!next && next.visible && next.enabled
+            if (event.accepted)
+                next.forceActiveFocus(reason)
+        }
+        function tabBack(event) {
+            tabTo(source ? targets.itemAt(spot) : spot > 0 ? targets.itemAt(spot - 1) : null, Qt.BacktabFocusReason, event)
+        }
+        // Shift+Tab may come as Tab with Shift.
+        Keys.onTabPressed: function(event) {
+            if (event.modifiers & Qt.ShiftModifier)
+                tabBack(event)
+            else
+                tabTo(source ? targets.itemAt(spot + 1) : sources.itemAt(spot), Qt.TabFocusReason, event)
+        }
+        Keys.onBacktabPressed: function(event) { tabBack(event) }
         Keys.onPressed: function(event) {
             const step = event.modifiers & Qt.ShiftModifier ? 10 : 1
             const dx = event.key === Qt.Key_Left ? -step : event.key === Qt.Key_Right ? step : 0
@@ -232,24 +250,28 @@ Item {
             onCanceled: backend.finishAdjustment()
         }
     }
-    // Each spot's circle and, while it is chosen, its source, so Tab goes from a spot to its source
-    // and on to the next spot. The chosen spot's pair is above the other circles.
+    // Each spot's circle, the later above the earlier, and above them every spot's source, shown only
+    // while its spot is chosen. Tab goes from a circle to its source (when it shows; an eye has
+    // none) and on to the next circle, and Shift+Tab back (SpotHandle's Tab keys).
     Repeater {
+        id: targets
         model: overlay.shapes.length
-        delegate: Item {
-            id: pair
+        delegate: SpotHandle {
             required property int index
-            z: index === overlay.chosen ? 1 : 0
-            SpotHandle {
-                objectName: "spotTarget" + pair.index
-                spot: pair.index
-                source: false
-            }
-            SpotHandle {
-                objectName: pair.index === overlay.chosen ? "spotSource" : "spotSourceOf" + pair.index
-                spot: pair.index
-                source: true
-            }
+            objectName: "spotTarget" + index
+            spot: index
+            source: false
+        }
+    }
+    Repeater {
+        id: sources
+        model: overlay.shapes.length
+        delegate: SpotHandle {
+            required property int index
+            objectName: index === overlay.chosen ? "spotSource" : "spotSourceOf" + index
+            spot: index
+            source: true
+            z: 1
         }
     }
 }
