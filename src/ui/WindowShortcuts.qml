@@ -22,8 +22,8 @@ Item {
     // A brush mask is chosen there (slice 2): [ and ] size the brush. The curve editor's [ and ],
     // which choose its points, are on the Develop tab, never shown at the same time.
     property bool painting: false
-    // The Retouch tab shows (issue #24): [ and ] size the chosen spot, or the next one, and Delete
-    // deletes the chosen spot.
+    // The Retouch tab shows (issue #24) with its spots over the photo: [ and ] size the chosen spot,
+    // or the next one, and Delete deletes the chosen spot.
     property bool retouching: false
 
     signal toggleLibrary()
