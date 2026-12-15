@@ -25,6 +25,7 @@ public:
     void saveEditPreset(const QUrl &suggestedUrl) override;
     void openCameraProfile() override;
     void openLook() override;
+    void openMaskModel() override;
     void openEditPreset() override;
 
 private slots:
@@ -44,7 +45,8 @@ private:
         EditPresetExport,
         EditPresetImport,
         CameraProfile,
-        Look
+        Look,
+        MaskModel
     };
 
     void requestFolder(const QString &title, Action action);

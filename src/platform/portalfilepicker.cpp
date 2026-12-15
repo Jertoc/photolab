@@ -98,6 +98,11 @@ PortalFileFilters lookFilters() {
             {PortalFilePicker::tr("All files"), {{0, QStringLiteral("*")}}}};
 }
 
+PortalFileFilters maskModelFilters() {
+    return {{PortalFilePicker::tr("ONNX models"), {{0, QStringLiteral("*.[oO][nN][nN][xX]")}}},
+            {PortalFilePicker::tr("All files"), {{0, QStringLiteral("*")}}}};
+}
+
 PortalFileFilters cameraProfileFilters() {
     return {{PortalFilePicker::tr("Camera profiles"),
              {{0, QStringLiteral("*.[dD][cC][pP]")}, {0, QStringLiteral("*.[iI][cC][cC]")},
@@ -227,6 +232,13 @@ void PortalFilePicker::openLook() {
     options.insert(QStringLiteral("modal"), true);
     options.insert(QStringLiteral("filters"), QVariant::fromValue(lookFilters()));
     requestFile(QStringLiteral("OpenFile"), tr("Add look"), options, Action::Look);
+}
+
+void PortalFilePicker::openMaskModel() {
+    QVariantMap options;
+    options.insert(QStringLiteral("modal"), true);
+    options.insert(QStringLiteral("filters"), QVariant::fromValue(maskModelFilters()));
+    requestFile(QStringLiteral("OpenFile"), tr("Choose the subject model"), options, Action::MaskModel);
 }
 
 bool PortalFilePicker::connectToRequestPath(const QString &path) {
@@ -360,6 +372,8 @@ void PortalFilePicker::handleResponse(uint response, const QVariantMap &results)
         emit cameraProfileSelected(QUrl(uris.first()));
     } else if (action == Action::Look) {
         emit lookSelected(QUrl(uris.first()));
+    } else if (action == Action::MaskModel) {
+        emit maskModelSelected(QUrl(uris.first()));
     }
 }
 

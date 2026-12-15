@@ -437,4 +437,92 @@ ModernRead readJxlWithLibjxl(const QString &path) {
     }
 }
 
-} // namespace photolab_test
+namespace {
+// Protobuf's wire format, enough for an ONNX model: varints, and length-delimited fields.
+void varint(QByteArray &out, quint64 v) {
+    do {
+        const char low = char(v & 0x7f);
+        v >>= 7;
+        out.append(v ? char(low | 0x80) : low);
+    } while (v);
+}
+void numberField(QByteArray &out, int field, quint64 v) {
+    varint(out, quint64(field) << 3);
+    varint(out, v);
+}
+void bytesField(QByteArray &out, int field, const QByteArray &bytes) {
+    varint(out, (quint64(field) << 3) | 2);
+    varint(out, quint64(bytes.size()));
+    out.append(bytes);
+}
+// A float tensor's ValueInfoProto of shape.
+QByteArray valueInfo(const QByteArray &name, const QList<qint64> &shape) {
+    QByteArray dims;
+    for (const qint64 d : shape) {
+        QByteArray dim;
+        numberField(dim, 1, quint64(d));
+        bytesField(dims, 1, dim);
+    }
+    QByteArray tensor;
+    numberField(tensor, 1, 1);  // FLOAT
+    bytesField(tensor, 2, dims);
+    QByteArray type;
+    bytesField(type, 1, tensor);
+    QByteArray info;
+    bytesField(info, 1, name);
+    bytesField(info, 2, type);
+    return info;
+}
+QByteArray node(const QByteArray &op, const QByteArray &input, const QByteArray &output, bool reduce = false) {
+    QByteArray n;
+    bytesField(n, 1, input);
+    bytesField(n, 2, output);
+    bytesField(n, 4, op);
+    if (reduce) {
+        QByteArray axes;
+        bytesField(axes, 1, "axes");
+        numberField(axes, 8, 1);
+        numberField(axes, 20, 7);  // INTS
+        bytesField(n, 5, axes);
+        QByteArray keep;
+        bytesField(keep, 1, "keepdims");
+        numberField(keep, 3, 1);
+        numberField(keep, 20, 2);  // INT
+        bytesField(n, 5, keep);
+    }
+    return n;
+}
+}  // namespace
+
+QByteArray onnxModel(TestModel kind, int side, int steps) {
+    QByteArray graph;
+    if (kind == TestModel::WrongShape) {
+        bytesField(graph, 1, node("Identity", "input_image", "output_image"));
+    } else if (kind == TestModel::NotANumber) {
+        bytesField(graph, 1, node("Sqrt", "input_image", "roots"));
+        bytesField(graph, 1, node("ReduceMean", "roots", "output_image", true));
+    } else {
+        QByteArray from = "input_image";
+        for (int i = 0; kind == TestModel::Slow && i < steps; ++i) {
+            const QByteArray sine = "sine" + QByteArray::number(i), back = "back" + QByteArray::number(i);
+            bytesField(graph, 1, node("Sin", from, sine));
+            bytesField(graph, 1, node("Asin", sine, back));
+            from = back;
+        }
+        bytesField(graph, 1, node("ReduceMean", from, "output_image", true));
+    }
+    bytesField(graph, 2, "test");
+    bytesField(graph, 11, valueInfo("input_image", {1, 3, side, side}));
+    bytesField(graph, 12, valueInfo("output_image", {1, kind == TestModel::WrongShape ? 3 : 1, side, side}));
+    QByteArray opset;
+    bytesField(opset, 1, "");
+    numberField(opset, 2, 13);
+    QByteArray model;
+    numberField(model, 1, 7);
+    bytesField(model, 2, "photolab-tests");
+    bytesField(model, 7, graph);
+    bytesField(model, 8, opset);
+    return model;
+}
+
+}  // namespace photolab_test

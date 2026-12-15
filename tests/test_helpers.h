@@ -63,6 +63,8 @@ public:
     int cameraProfileRequests = 0;
     void openLook() override { ++lookRequests; }
     int lookRequests = 0;
+    void openMaskModel() override { ++maskModelRequests; }
+    int maskModelRequests = 0;
 };
 
 bool write(const QString &path, const QByteArray &contents);
@@ -165,5 +167,13 @@ QString photoKey(const PhotoListModel *model, const QString &path);
 // Model entries for photos without a catalog, whose keys are their paths.
 QList<PhotoListModel::Entry> entries(const QStringList &paths);
 QString fakeHyprctl(const QString &directory);
+
+// A tiny ONNX model (issue #23), written as protobuf here rather than committed: input "input_image"
+// float [1, 3, side, side], output "output_image". Brightness gives [1, 1, side, side], the mean of
+// the three channels; WrongShape gives the input back, [1, 3, side, side]; NotANumber the mean of
+// each channel's square root, NaN for a negative input; Slow brightness after `steps` Sin and Asin
+// pairs, slow enough to cancel midway.
+enum class TestModel { Brightness, WrongShape, NotANumber, Slow };
+QByteArray onnxModel(TestModel kind, int side, int steps = 0);
 
 } // namespace photolab_test

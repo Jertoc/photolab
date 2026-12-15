@@ -35,7 +35,10 @@ Backend::Backend(QObject *parent, qsizetype thumbnailCacheKiB)
                                     m_catalog.queueSave();
                                 }}),
       m_import(m_library, m_catalog), m_originals(m_library, m_catalog, m_thumbnails),
-      m_edit(m_library, m_catalog, m_originals), m_side(m_library, m_catalog, m_originals), m_metadata(m_library, m_catalog), m_batchExport(m_library, m_catalog) {
+      m_edit(m_library, m_catalog, m_originals), m_side(m_library, m_catalog, m_originals), m_metadata(m_library, m_catalog), m_batchExport(m_library, m_catalog),
+      m_autoMasks(m_edit, m_library) {
+    connect(&m_autoMasks, &AutoMasks::changed, this, &Backend::autoMasksChanged);
+    connect(&m_autoMasks, &AutoMasks::finished, this, &Backend::subjectSelected);
     m_catalog.setAlbumsProvider([this] { return m_collections.albumList(); });
     // No restore or backup while a slider is held or a sidecar write is still to be recorded.
     m_catalog.setTransferGate([this] { return m_edit.activeControl() < 0 && !m_metadata.writing(); });
@@ -367,6 +370,7 @@ void Backend::setPicker(FilePicker *picker) {
     connect(picker, &FilePicker::editPresetSourceSelected, this, &Backend::importEditPresetFrom);
     connect(picker, &FilePicker::cameraProfileSelected, this, &Backend::addCameraProfileFrom);
     connect(picker, &FilePicker::lookSelected, this, &Backend::addLookFrom);
+    connect(picker, &FilePicker::maskModelSelected, this, &Backend::chooseSubjectModelFrom);
     connect(picker, &FilePicker::failed, this, &Backend::pickerFailed);
 }
 
@@ -835,6 +839,16 @@ bool Backend::setLookAmount(int amount) {
 void Backend::addLook() {
     if (m_picker && lookAvailable() && !m_looks.adding())
         m_picker->openLook();
+}
+
+void Backend::chooseSubjectModel() {
+    if (m_picker && !m_autoMasks.checking())
+        m_picker->openMaskModel();
+}
+
+void Backend::chooseSubjectModelFrom(const QUrl &url) {
+    if (url.isLocalFile())
+        m_autoMasks.chooseModel(url.toLocalFile());
 }
 
 void Backend::addLookFrom(const QUrl &url) {
