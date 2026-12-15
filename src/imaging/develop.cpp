@@ -3,6 +3,7 @@
 #include "curves.h"
 #include "lens.h"
 #include "masks.h"
+#include "retouch.h"
 #include "pixels.h"
 
 #include "editfields.h"
@@ -619,8 +620,11 @@ QImage mixerInput(const QImage &image, Adjustments edits) {
     edits.rotation = 0;
     edits.clearGeometry();
     edits.clearLens();
-    // The shown photo has no masks (issue #22): the mixer reads the photo's own color.
+    // The shown photo has no masks (issue #22): the mixer reads the photo's own color. Its spots
+    // (issue #24) are applied already, and their places are in the unturned frame, not the shown one.
     edits.masks.clear();
+    edits.spots.clear();
+    edits.unknownRetouch.clear();
     return developBasePhoto(image, edits);
 }
 
@@ -695,6 +699,9 @@ QImage developUnturnedPhoto(const QImage &source, const Adjustments &edits, bool
         return {};
     // Lens corrections (issue #18) on the whole unturned photo, before the tone and the geometry.
     lens::apply(image, edits);
+    // Heal and clone spots (issue #24) on the corrected photo, before the tone, so the tone, effects,
+    // and masks all work on the retouched photo.
+    retouch::apply(image, edits.spots);
     const auto develop = [highBitDepth](QImage &pixels, const Adjustments &with) {
         if (highBitDepth)
             developPixels<Pixels16>(pixels, with);

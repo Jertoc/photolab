@@ -224,6 +224,8 @@ public:
     // Photos the masks weren't pasted onto because the copied photo, or the photo itself, has masks
     // from a newer Photo Lab (issue #22), which stay where they are.
     int lastPasteMasksSkipped() const { return m_lastPasteMasksSkipped; }
+    // Likewise for heal and clone spots from a newer Photo Lab (issue #24).
+    int lastPasteRetouchSkipped() const { return m_lastPasteRetouchSkipped; }
     // The lens profile as evaluated for a photo, from its cached EXIF, when its lens matches the same
     // profile (maker, model, and calibration crop factor), with that photo's own setting and the
     // profile's numbers there; nullopt otherwise.
@@ -300,6 +302,33 @@ public:
     // The brush's outline at (x, y) on the photo as shown, through its turns, geometry, and crop, as
     // fractions of it; empty where no point of the photo is shown.
     QVariantList brushOutline(double x, double y, double size) const;
+
+    // Heal and clone spots (issue #24) on the open photo, in the order develop applies them. Adding,
+    // removing, and changing a spot's type are undo steps; consecutive moves of one spot's target or
+    // source, and changes to its size, feather, or opacity, are one gesture each, like a slider drag,
+    // until finishAdjustment. Each is false (or -1), changing nothing, without an editable photo, for a
+    // bad index or value, or when the photo has spots from a newer Photo Lab.
+    // One map per spot: type ("heal" or "clone"), size (half diagonals), feather, and opacity.
+    QVariantList spots() const;
+    // Whether the open photo has spots from a newer Photo Lab, kept as they are and read as none.
+    bool retouchUnknown() const;
+    // Each spot on the photo as shown (turned, flipped, straightened, tilted, and cropped), as
+    // fractions of it: target and source, its circle's centers (null where nothing of the photo is
+    // shown; the source where develop takes it from), and outline and sourceOutline, the circles.
+    QVariantList spotShapes() const;
+    // Places a heal (0) or clone (1) spot of size half diagonals, feather, and opacity at (x, y), as
+    // fractions of the photo as shown, its source the best match nearby (retouch::findSource) on the photo developed without
+    // retouching at the preview's size. Returns its index, or -1; at Adjustments::MaxSpots spots, -1
+    // and status 32.
+    int addSpot(double x, double y, double size, int type, int feather = 50, int opacity = 100);
+    bool removeSpot(int index);
+    // Moves the spot's target, or with source its source, to (x, y) as fractions of the photo as shown,
+    // kept on the photo.
+    bool moveSpot(int index, bool source, double x, double y);
+    bool setSpotSize(int index, double size);
+    bool setSpotFeather(int index, int feather);
+    bool setSpotOpacity(int index, int opacity);
+    bool setSpotType(int index, int type);
 
     // Exports the selected photo to url, embedding its metadata as options ask.
     void exportPhoto(const QUrl &url, const ExportOptions &options = {});
@@ -380,6 +409,7 @@ private:
     int m_lastPasteProfileSkipped = 0;
     int m_lastPasteLensProfileSkipped = 0;
     int m_lastPasteMasksSkipped = 0;
+    int m_lastPasteRetouchSkipped = 0;
     // The camera of the photo the settings were copied from, for pasting its camera profile.
     QString m_copiedCamera;
     // Masks: the gesture id of a mask's field, and a change to the open photo's masks as one step or
@@ -395,6 +425,13 @@ private:
     // The open photo developed without masks at the preview's size, unturned: what range masks weigh.
     QImage maskBase() const;
     mutable QImage m_maskOverlay;
+    // Retouching: the gesture id of a spot's field, after the masks', and a change to the open
+    // photo's spots as one step or gesture.
+    static int retouchGesture(int index, int field);
+    bool changeSpots(std::vector<Adjustments::Spot> spots, int gesture = -1);
+    // The open photo developed without spots and masks at the preview's size, unturned: where a new
+    // spot's source is looked for.
+    QImage retouchBase() const;
     mutable int m_maskOverlayRevision = -1;
     mutable int m_maskOverlayIndex = -1;
     // Reads choice's table on a worker, then develops the open photo again if it still has it.

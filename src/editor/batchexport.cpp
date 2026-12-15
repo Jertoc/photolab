@@ -204,6 +204,9 @@ void BatchExport::next() {
         // Nor a photo whose masks, from a newer Photo Lab, this build can't apply (issue #22).
         if (item.edits.hasUnknownMasks())
             return {JobState::Failed, JobReason::MasksUnknown, {}};
+        // Nor one whose heal and clone spots are from a newer Photo Lab (issue #24).
+        if (item.edits.hasUnknownRetouch())
+            return {JobState::Failed, JobReason::RetouchUnknown, {}};
         // A RAW whose profile is gone isn't exported in the built-in color instead.
         const ChosenCameraProfile profile = takesCameraProfile(item.path)
                                                 ? chosenCameraProfile(item.edits.cameraProfile)

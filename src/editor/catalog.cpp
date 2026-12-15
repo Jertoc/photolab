@@ -568,6 +568,84 @@ MasksRead decodeMasks(const QJsonValue &stored, std::vector<Adjustments::Mask> &
     return MasksRead::Read;
 }
 
+// Retouching (issue #24): {"version": 1, "spots": [...]}, each spot {"type": "heal" or "clone",
+// "target": [x, y], "source": [x, y], "size", "feather", "opacity"}. Only spots decodeRetouch
+// accepts are written, at most Adjustments::MaxSpots, so a bad spot can't make the catalog
+// unreadable once saved; none, and the recipe has no key.
+constexpr int retouchVersion = 1;
+
+QJsonObject encodeRetouch(const std::vector<Adjustments::Spot> &spots) {
+    QJsonArray list;
+    for (const auto &spot : spots) {
+        if (!spot.valid() || list.size() >= Adjustments::MaxSpots)
+            continue;
+        list.append(QJsonObject{{"type", spot.type == Adjustments::Spot::Heal ? "heal" : "clone"},
+                                {"target", QJsonArray{spot.target.x(), spot.target.y()}},
+                                {"source", QJsonArray{spot.source.x(), spot.source.y()}},
+                                {"size", spot.size},
+                                {"feather", spot.feather},
+                                {"opacity", spot.opacity}});
+    }
+    return list.isEmpty() ? QJsonObject() : QJsonObject{{"version", retouchVersion}, {"spots", list}};
+}
+
+// As MasksRead: Unknown is a newer version or a spot type this build doesn't know, from a newer
+// Photo Lab, read as no spots and kept; anything else malformed is an invalid record.
+MasksRead decodeRetouch(const QJsonValue &stored, std::vector<Adjustments::Spot> &spots) {
+    spots.clear();
+    const auto object = stored.toObject();
+    const auto version = object.value("version");
+    if (!stored.isObject() || !wholeNumber(version))
+        return MasksRead::Invalid;
+    if (version.toInt() != retouchVersion)
+        return version.toInt() > retouchVersion ? MasksRead::Unknown : MasksRead::Invalid;
+    const auto list = object.value("spots");
+    if (object.size() != 2 || !list.isArray() || list.toArray().isEmpty() ||
+        list.toArray().size() > Adjustments::MaxSpots)
+        return MasksRead::Invalid;
+    const auto point = [](const QJsonValue &value, QPointF &into) {
+        const auto pair = value.toArray();
+        if (!value.isArray() || pair.size() != 2 || !pair[0].isDouble() || !pair[1].isDouble())
+            return false;
+        into = QPointF(pair[0].toDouble(), pair[1].toDouble());
+        return true;
+    };
+    bool unknown = false;
+    for (const auto &entry : list.toArray()) {
+        const auto fields = entry.toObject();
+        const auto type = fields.value("type");
+        if (!entry.isObject() || !type.isString())
+            return MasksRead::Invalid;
+        Adjustments::Spot spot;
+        if (type.toString() == "heal") {
+            spot.type = Adjustments::Spot::Heal;
+        } else if (type.toString() == "clone") {
+            spot.type = Adjustments::Spot::Clone;
+        } else {
+            // A newer Photo Lab's kind of spot, whose fields this build can't check. The rest are
+            // still checked, so a malformed spot beside it is invalid.
+            unknown = true;
+            continue;
+        }
+        const auto size = fields.value("size"), feather = fields.value("feather"), opacity = fields.value("opacity");
+        if (fields.size() != 6 || !point(fields.value("target"), spot.target) ||
+            !point(fields.value("source"), spot.source) || !size.isDouble() || !wholeNumber(feather) ||
+            !wholeNumber(opacity))
+            return MasksRead::Invalid;
+        spot.size = size.toDouble();
+        spot.feather = feather.toInt();
+        spot.opacity = opacity.toInt();
+        if (!spot.valid())
+            return MasksRead::Invalid;
+        spots.push_back(spot);
+    }
+    if (unknown) {
+        spots.clear();
+        return MasksRead::Unknown;
+    }
+    return MasksRead::Read;
+}
+
 // The photo's recipe: its edits and, for a photo cataloged once Photo Lab applied a PNG's eXIf
 // orientation, "pngExifOrientation": true. Photos cataloged before have no such key and keep
 // decoding without it, so their size and crop stay as they were edited (maintainer decision, #114).
@@ -668,13 +746,19 @@ QString encodeRecipe(const Adjustments &edits, bool pngExifOrientation) {
     // A newer Photo Lab's masks go back as they came, so this build never loses them.
     else if (edits.hasUnknownMasks())
         recipe.insert("masks", QJsonDocument::fromJson(edits.unknownMasks.toUtf8()).object());
+    // Spots (issue #24), likewise only when there are any, and a newer Photo Lab's as they came.
+    if (const QJsonObject retouch = encodeRetouch(edits.spots); !retouch.isEmpty())
+        recipe.insert("retouch", retouch);
+    else if (edits.hasUnknownRetouch())
+        recipe.insert("retouch", QJsonDocument::fromJson(edits.unknownRetouch.toUtf8()).object());
     return QString::fromUtf8(QJsonDocument(recipe).toJson(QJsonDocument::Compact));
 }
 
 // masksUnknown, when given, is set when the recipe's masks are from a newer Photo Lab: they render as
-// none, and edits.unknownMasks keeps them to be written back unchanged.
+// none, and edits.unknownMasks keeps them to be written back unchanged. retouchUnknown likewise for
+// its spots (issue #24) and edits.unknownRetouch.
 bool decodeRecipe(const QString &stored, const QSize &size, Adjustments &edits, bool &pngExifOrientation,
-                  bool *masksUnknown = nullptr) {
+                  bool *masksUnknown = nullptr, bool *retouchUnknown = nullptr) {
     const auto document = QJsonDocument::fromJson(stored.toUtf8());
     if (!document.isObject())
         return false;
@@ -692,6 +776,24 @@ bool decodeRecipe(const QString &stored, const QSize &size, Adjustments &edits, 
                 *masksUnknown = true;
             edits.unknownMasks = QString::fromUtf8(
                 QJsonDocument(recipe.value("masks").toObject()).toJson(QJsonDocument::Compact));
+            break;
+        case MasksRead::Read:
+            break;
+        }
+    }
+    if (retouchUnknown)
+        *retouchUnknown = false;
+    edits.spots.clear();
+    edits.unknownRetouch.clear();
+    if (recipe.contains("retouch")) {
+        switch (decodeRetouch(recipe.value("retouch"), edits.spots)) {
+        case MasksRead::Invalid:
+            return false;
+        case MasksRead::Unknown:
+            if (retouchUnknown)
+                *retouchUnknown = true;
+            edits.unknownRetouch = QString::fromUtf8(
+                QJsonDocument(recipe.value("retouch").toObject()).toJson(QJsonDocument::Compact));
             break;
         case MasksRead::Read:
             break;
@@ -1277,13 +1379,15 @@ QString readHistory(QSqlDatabase &database, QList<CatalogPhoto> &photos, const Q
             continue;
         auto &steps = histories[id];
         Adjustments edits;
-        bool orientation = false, masksUnknown = false;
+        bool orientation = false, masksUnknown = false, retouchUnknown = false;
         if (query.value(1).toInt() != steps.size() ||
-            !decodeRecipe(query.value(2).toString(), photos[row].size, edits, orientation, &masksUnknown)) {
+            !decodeRecipe(query.value(2).toString(), photos[row].size, edits, orientation, &masksUnknown,
+                          &retouchUnknown)) {
             broken.insert(id);
             continue;
         }
         photos[row].masksUnknown |= masksUnknown;
+        photos[row].retouchUnknown |= retouchUnknown;
         steps.append(edits);
     }
     if (query.lastError().isValid())
@@ -1305,10 +1409,12 @@ QString readHistory(QSqlDatabase &database, QList<CatalogPhoto> &photos, const Q
             return QStringLiteral("The catalog contains an invalid snapshot.");
         CatalogSnapshot snapshot{query.value(1).toString(), query.value(2).toString(), {}, query.value(4).toString()};
         bool orientation = false;
-        bool masksUnknown = false;
-        if (!decodeRecipe(query.value(3).toString(), photos[row].size, snapshot.edits, orientation, &masksUnknown))
+        bool masksUnknown = false, retouchUnknown = false;
+        if (!decodeRecipe(query.value(3).toString(), photos[row].size, snapshot.edits, orientation, &masksUnknown,
+                          &retouchUnknown))
             return QStringLiteral("The catalog contains an invalid snapshot.");
         photos[row].masksUnknown |= masksUnknown;
+        photos[row].retouchUnknown |= retouchUnknown;
         photos[row].snapshots->append(snapshot);
     }
     if (query.lastError().isValid())
@@ -1529,7 +1635,7 @@ CatalogContents loadCatalog(const QString &path) {
                            {query.value(6).toInt(), query.value(7).toInt(), query.value(8).toInt()}};
         if (photo.id.isEmpty() || !QFileInfo(photo.path).isAbsolute() || photo.size.isEmpty() ||
             !decodeRecipe(query.value(4).toString(), photo.size, photo.edits, photo.pngExifOrientation,
-                          &photo.masksUnknown)) {
+                          &photo.masksUnknown, &photo.retouchUnknown)) {
             result.error = QStringLiteral("The catalog contains an invalid photo record.");
             return result;
         }

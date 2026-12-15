@@ -63,9 +63,12 @@ ExportMetadata exportMetadataFor(const PhotoMetadata &edited, const std::optiona
 // ProfileFailed: the RAW couldn't be developed through it.
 // MasksUnknown: the photo has masks from a newer Photo Lab (issue #22), which this build can't apply,
 // so it isn't exported without them (maintainer decision, December 14, 2026).
+// DngRetouched: a DNG export of a photo with heal or clone spots (issue #24), which a DNG's RAW data
+// can't hold. RetouchUnknown: the photo has spots from a newer Photo Lab, which this build can't
+// apply, so it isn't exported without them, as for masks.
 enum class ExportResult {
     Written, WriteFailed, MetadataFailed, TooLarge, NotBayerRaw, DngWarped, ProfileMissing, ProfileFailed,
-    LookMissing, DngMasked, MasksUnknown
+    LookMissing, DngMasked, MasksUnknown, DngRetouched, RetouchUnknown
 };
 
 // Whether path names a DNG, which export writes from the original's RAW data (issue #131), not from the

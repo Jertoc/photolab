@@ -22,6 +22,9 @@ Item {
     // A brush mask is chosen there (slice 2): [ and ] size the brush. The curve editor's [ and ],
     // which choose its points, are on the Develop tab, never shown at the same time.
     property bool painting: false
+    // The Retouch tab shows (issue #24) with its spots over the photo: [ and ] size the chosen spot,
+    // or the next one, and Delete deletes the chosen spot.
+    property bool retouching: false
 
     signal toggleLibrary()
     signal importPhotos()
@@ -39,6 +42,8 @@ Item {
     signal toggleClipping()
     signal toggleMaskOverlay()
     signal resizeBrush(bool larger)
+    signal resizeSpot(bool larger)
+    signal deleteSpot()
     signal showHelp()
     signal copySettings()
     signal pasteSettings()
@@ -69,6 +74,9 @@ Item {
     Shortcut { sequence: "O"; autoRepeat: false; enabled: shortcuts.canEdit && shortcuts.showingMasks && !shortcuts.cropping && !shortcuts.dialogOpen && !shortcuts.editingSearch; onActivated: shortcuts.toggleMaskOverlay() }
     Shortcut { sequence: "["; enabled: shortcuts.canEdit && shortcuts.painting && !shortcuts.cropping && !shortcuts.dialogOpen && !shortcuts.editingSearch; onActivated: shortcuts.resizeBrush(false) }
     Shortcut { sequence: "]"; enabled: shortcuts.canEdit && shortcuts.painting && !shortcuts.cropping && !shortcuts.dialogOpen && !shortcuts.editingSearch; onActivated: shortcuts.resizeBrush(true) }
+    Shortcut { sequence: "["; enabled: shortcuts.canEdit && shortcuts.retouching && !shortcuts.cropping && !shortcuts.dialogOpen && !shortcuts.editingSearch; onActivated: shortcuts.resizeSpot(false) }
+    Shortcut { sequence: "]"; enabled: shortcuts.canEdit && shortcuts.retouching && !shortcuts.cropping && !shortcuts.dialogOpen && !shortcuts.editingSearch; onActivated: shortcuts.resizeSpot(true) }
+    Shortcut { sequence: "Delete"; enabled: shortcuts.canEdit && shortcuts.retouching && !shortcuts.cropping && !shortcuts.dialogOpen && !shortcuts.editingSearch; onActivated: shortcuts.deleteSpot() }
     Shortcut { sequence: "J"; autoRepeat: false; enabled: shortcuts.canEdit && !shortcuts.cropping && !shortcuts.dialogOpen && !shortcuts.editingSearch; onActivated: shortcuts.toggleClipping() }
     Shortcut { sequence: "E"; autoRepeat: false; enabled: !shortcuts.showLibrary && !shortcuts.cropping && !shortcuts.dialogOpen && !shortcuts.editingSearch; onActivated: shortcuts.switchAdjustmentTab() }
     Shortcut { sequence: "?"; enabled: !shortcuts.albumDialogOpen && !shortcuts.editingSearch; onActivated: shortcuts.showHelp() }
