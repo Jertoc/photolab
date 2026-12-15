@@ -76,6 +76,13 @@ public:
     // The preview's clipped pixels as a transparent overlay (see clippingOverlay); never exported.
     // Made when first asked for after each refresh. GUI thread only (the photo provider loads
     // synchronously): it fills a cache.
+    // Visualize spots (issue #24, slice 2; see spotview.h) of the preview as shown, or of the 1:1
+    // image; never stored or exported. Made when first asked for, then kept until the image or the
+    // threshold changes. GUI thread only, like clippingImage.
+    QImage spotView(int threshold) const;
+    QImage detailSpotView(int threshold) const;
+    // Lets the spot views' images go, when Visualize spots is off.
+    void releaseSpotViews();
     QImage clippingImage() const {
         if (m_clippingRevision != m_revision) {
             m_clipping = clippingOverlay(m_preview);
@@ -111,6 +118,13 @@ public:
 
     QImage detailImage() const { return m_detailImage; }
     bool detailReady() const { return !m_detailImage.isNull(); }
+    // Counts the detail images shown: an edit keeps the photo's last one shown until its new one is
+    // ready (issue #24, slice 2), so the 1:1 view stays, at its place, while the edit develops.
+    int detailRevision() const { return m_detailRevision; }
+    // A newer 1:1 image is developing while the last one shows.
+    bool detailDeveloping() const {
+        return !m_detailImage.isNull() && m_detailShownGeneration != m_detailGeneration;
+    }
     bool detailFailed() const { return m_detailFailed; }
     void setDetailZoom(bool enabled, bool original);
 
@@ -359,6 +373,10 @@ private:
     void queueCurrentEdit();
     void updateDetail();
     void loadDetail();
+    // The photo and mode a 1:1 image is for; empty at Fit or with no photo.
+    QString detailKey() const;
+    // The edits that place the pixels of the 1:1 edited image (all default otherwise).
+    Adjustments detailFrame() const;
     void loadCompare();
 
     PhotoLibrary &m_library;
@@ -369,6 +387,10 @@ private:
     DetailMode m_detailMode = Fit;
     QImage m_detailImage;
     int m_detailGeneration = 0;
+    int m_detailRevision = 0;
+    QString m_detailShownKey;
+    Adjustments m_detailShownFrame;
+    int m_detailShownGeneration = -1;
     bool m_loadingDetail = false;
     bool m_detailFailed = false;
     QStringList m_compareKeys;
@@ -390,6 +412,12 @@ private:
     ScopeReading m_scopes;
     mutable QImage m_clipping;
     mutable int m_clippingRevision = -1;
+    struct SpotViewCache {
+        QImage image;
+        int revision = -1;
+        int threshold = -1;
+    };
+    mutable SpotViewCache m_spotView, m_detailSpotView;
     int m_revision = 0;
     int m_exportSelection = -1;
     ExportOptions m_exportOptions;
