@@ -7344,6 +7344,44 @@ private slots:
         masks::clearCache();
     }
 
+    void cachesFollowSpots() {
+        // The preview's caches (issue #24): a mask layer is developed from the retouched photo, so
+        // moving, adding, or removing a spot develops the layers again rather than reusing one with
+        // the old spots; brush maps don't depend on them. Each develop under the cache equals one
+        // without it.
+        const QImage photo = retouchFixture(QSize(600, 400), {{{150, 100}, 6}, {{450, 300}, 6}});
+        Adjustments edits;
+        edits.values[Adjustments::Contrast] = 10;
+        auto radial = radialMask({0.25, 0.25}, 0.2, 50);
+        auto brush = brushMask({brushStroke({{0.2, 0.2}, {0.3, 0.3}}, 0.05, 50, 100)}, 40);
+        brush.id = "2";
+        edits.masks = {radial, brush};
+        masks::clearCache();
+        const auto check = [&](const Adjustments &with, const QString &what) {
+            QImage cached;
+            {
+                const masks::CacheLayers caching;
+                cached = developBasePhoto(photo, with);
+            }
+            const QImage fresh = developBasePhoto(photo, with);
+            QVERIFY2(maxDifference(cached, fresh, [](int, int) { return true; }) == 0, qPrintable(what));
+        };
+        check(edits, "no spots");
+        const int brushPaints = masks::fullBrushPaints();
+        edits.spots = {spot(Adjustments::Spot::Heal, {0.25, 0.25}, {0.4, 0.25}, 0.03)};
+        check(edits, "a spot");
+        edits.spots[0].source = {0.25, 0.45};
+        check(edits, "its source moved");
+        edits.spots[0].target = {0.75, 0.75};
+        check(edits, "its target moved");
+        edits.spots.push_back(spot(Adjustments::Spot::Clone, {0.25, 0.25}, {0.1, 0.1}, 0.02));
+        check(edits, "a second");
+        edits.spots.clear();
+        check(edits, "none again");
+        QCOMPARE(masks::fullBrushPaints(), brushPaints);
+        masks::clearCache();
+    }
+
     void retouchRenderTimes() {
         // Performance (issue #24): a preview's develop and a 24 MP export with 1, 50, and 500 spots.
         // Reported, not judged, beyond a generous bound, since machines differ.

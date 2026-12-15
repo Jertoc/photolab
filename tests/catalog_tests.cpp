@@ -651,6 +651,7 @@ private slots:
         mask.id = "1";
         mask.name = "Linear 1";
         full.edits.masks = {mask};
+        full.edits.spots = {Adjustments::Spot{}};
         QVERIFY(loadCatalog(catalog).error.isEmpty());
         QVERIFY(saveCatalog(catalog, {full}, "full").isEmpty());
         const auto recipe = QJsonDocument::fromJson(
@@ -988,6 +989,73 @@ private slots:
                     QVERIFY(photo.retouchUnknown && photo.snapshots->value(0).edits.spots.empty() &&
                             photo.snapshots->value(0).edits.hasUnknownRetouch());
         }
+    }
+
+    void recipesWithoutSpotsMatchTheGolden() {
+        // Issue #24: a recipe without spots is byte for byte what 12b7c09, the build before them,
+        // wrote (fixtures/recipes-12b7c09.txt, one recipe a line, written by that build from these
+        // edits): defaults, every control, geometry and a curve, masks, a newer Photo Lab's masks,
+        // and a look.
+        QFile file(QFINDTESTDATA("fixtures/recipes-12b7c09.txt"));
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const QStringList golden = QString::fromUtf8(file.readAll()).split('\n', Qt::SkipEmptyParts);
+        QList<Adjustments> list;
+        list.append(Adjustments{});
+        {
+            Adjustments a;
+            for (int c = 0; c < Adjustments::Count; ++c)
+                a.values[c] = (c * 7) % 41 - 20;
+            list.append(a);
+        }
+        {
+            Adjustments a;
+            a.values[Adjustments::Exposure] = 35;
+            a.rotation = 3;
+            a.straighten = -120;
+            a.flipHorizontal = true;
+            a.perspectiveVertical = 22;
+            a.crop = QRect(10, 20, 300, 200);
+            a.cropAspect = QSize(3, 2);
+            a.curves[0] = {QPoint(0, 0), QPoint(64, 80), QPoint(255, 255)};
+            list.append(a);
+        }
+        {
+            Adjustments a;
+            Adjustments::Mask m;
+            m.id = "1";
+            m.name = "Sky";
+            m.kind = Adjustments::Mask::Radial;
+            m.center = {0.3, 0.4};
+            m.radiusX = 0.2;
+            m.radiusY = 0.1;
+            m.angle = 12.5;
+            m.local[Adjustments::Mask::LocalExposure] = 30;
+            a.masks = {m};
+            Adjustments::Mask b;
+            b.id = "2";
+            b.name = "Brush";
+            b.kind = Adjustments::Mask::Brush;
+            Adjustments::Mask::Stroke stroke;
+            stroke.points = {{0.1, 0.2}, {0.15, 0.25}};
+            b.strokes = {stroke};
+            b.local[Adjustments::Mask::LocalSaturation] = -20;
+            a.masks.push_back(b);
+            list.append(a);
+        }
+        {
+            Adjustments a;
+            a.unknownMasks = R"({"list":[],"version":3})";
+            a.values[Adjustments::Contrast] = 5;
+            list.append(a);
+        }
+        {
+            Adjustments a;
+            a.look = {"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", "Film", 70};
+            list.append(a);
+        }
+        QCOMPARE(golden.size(), list.size());
+        for (int i = 0; i < list.size(); ++i)
+            QCOMPARE(catalogRecipe(list[i]), golden[i]);
     }
 
     void spotsSavedAreAlwaysReadable() {
