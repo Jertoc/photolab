@@ -6044,6 +6044,27 @@ private slots:
             QCOMPARE(again.autoMasks().modelPath("subject"), dir.filePath("bright.onnx"));
             QCOMPARE(again.autoMasks().modelPath("sky"), dir.filePath("sky.onnx"));
         }
+        // A later Photo Lab's key in models.json stays when this build saves its own.
+        {
+            QFile file(AutoMasks::settingsPath());
+            QVERIFY(file.open(QIODevice::ReadOnly));
+            QJsonObject settings = QJsonDocument::fromJson(file.readAll()).object();
+            file.close();
+            settings.insert("people", "/later/people.onnx");
+            QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            QVERIFY(file.write(QJsonDocument(settings).toJson()) > 0);
+            file.close();
+            Backend again;
+            again.autoMasks().setModels(models);
+            again.chooseAutoModelFrom(QUrl::fromLocalFile(dir.filePath("bright.onnx")));
+            QTRY_VERIFY(!again.autoModelChecking());
+            QVERIFY(again.subjectModelReady());
+            QVERIFY(file.open(QIODevice::ReadOnly));
+            const QJsonObject saved = QJsonDocument::fromJson(file.readAll()).object();
+            QCOMPARE(saved.value("people").toString(), QString("/later/people.onnx"));
+            QCOMPARE(saved.value("sky").toString(), dir.filePath("sky.onnx"));
+            QCOMPARE(saved.value("subject").toString(), dir.filePath("bright.onnx"));
+        }
         const int skySteps = backend.historySteps().size();
         selected.clear();
         QVERIFY(click("addSkyMask"));

@@ -6277,25 +6277,31 @@ private slots:
     void autoMaskNormalizesEachChannel() {
         // Issue #23 slice 2: each channel takes its own mean and deviation, in red, green, blue order
         // (skyseg's are ImageNet's). The brightness model averages the three: on a red photo, red
-        // (1 - 0) / 0.5 = 2, green (0 - 0.5) / 1 = -0.5, blue 0, so a third of 1.5 is 0.5. Blue's
-        // values on red would give (1 - 0) / 1 = 1 and a sixth; one mean for all, 0.
+        // (1 - 0) / 0.5 = 2, green (0 - 0.5) / 0.5 = -1, blue 0, so a third of 1 (85). The mean
+        // not divided by the deviation gives -0.5 for green and 0.5 (128); blue's values on red, 0;
+        // red's for all, 2 + -1 + -1 = 0.
         QTemporaryDir dir;
         auto model = writeTestModel(dir, "bright.onnx", onnxModel(TestModel::Brightness, 16), 16);
         model.mean = {0.0f, 0.5f, 0.0f};
-        model.deviation = {0.5f, 1.0f, 1.0f};
+        model.deviation = {0.5f, 0.5f, 1.0f};
         QImage photo(64, 48, QImage::Format_RGB32);
         photo.fill(qRgb(255, 0, 0));
         automask::Cancel cancel;
         const auto result = automask::select(dir.filePath("bright.onnx"), {model}, photo, cancel);
         QCOMPARE(result.status, automask::Status::Ok);
         for (const QPoint at : {QPoint(0, 0), QPoint(32, 24), QPoint(63, 47)})
-            QVERIFY2(std::abs(result.coverage.pixelColor(at).red() - 128) <= 1,
+            QVERIFY2(std::abs(result.coverage.pixelColor(at).red() - 85) <= 1,
                      qPrintable(QString::number(result.coverage.pixelColor(at).red())));
-        // Blue photo: blue / 1 = 1, green -0.5, red (0 - 0) / 0.5 = 0: a sixth.
-        photo.fill(qRgb(0, 0, 255));
+        // White: 2 + 1 + 1 = 4, a third of it held at 1.
+        photo.fill(qRgb(255, 255, 255));
+        const auto white = automask::select(dir.filePath("bright.onnx"), {model}, photo, cancel);
+        QCOMPARE(white.status, automask::Status::Ok);
+        QCOMPARE(white.coverage.pixelColor(32, 24).red(), 255);
+        // Cyan: red 0, green (1 - 0.5) / 0.5 = 1, blue 1, so two thirds (170).
+        photo.fill(qRgb(0, 255, 255));
         const auto blue = automask::select(dir.filePath("bright.onnx"), {model}, photo, cancel);
         QCOMPARE(blue.status, automask::Status::Ok);
-        QVERIFY2(std::abs(blue.coverage.pixelColor(32, 24).red() - 43) <= 1,
+        QVERIFY2(std::abs(blue.coverage.pixelColor(32, 24).red() - 170) <= 1,
                  qPrintable(QString::number(blue.coverage.pixelColor(32, 24).red())));
     }
 

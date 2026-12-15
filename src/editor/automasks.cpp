@@ -67,23 +67,22 @@ void AutoMasks::load() {
     QFile file(settingsPath());
     if (!file.open(QIODevice::ReadOnly))
         return;
-    const QJsonObject paths = QJsonDocument::fromJson(file.read(64 * 1024)).object();
+    m_settings = QJsonDocument::fromJson(file.read(64 * 1024)).object();
     for (const QString &select : selections())
-        if (const auto path = paths.value(select); path.isString())
+        if (const auto path = m_settings.value(select); path.isString())
             m_paths.insert(select, path.toString());
 }
 
 bool AutoMasks::save(const QString &select, const QString &path) {
-    auto paths = m_paths;
-    paths.insert(select, path);
-    QJsonObject object;
-    for (auto it = paths.cbegin(); it != paths.cend(); ++it)
-        object.insert(it.key(), it.value());
+    // Keys this build doesn't know (a later Photo Lab's models) are written back as they were.
+    QJsonObject object = m_settings;
+    object.insert(select, path);
     QDir().mkpath(QFileInfo(settingsPath()).absolutePath());
     QSaveFile file(settingsPath());
     if (!file.open(QIODevice::WriteOnly) || file.write(QJsonDocument(object).toJson()) < 0 || !file.commit())
         return false;
-    m_paths = paths;
+    m_settings = object;
+    m_paths.insert(select, path);
     return true;
 }
 
@@ -145,7 +144,9 @@ bool AutoMasks::select(const QString &select, int index, int mode, bool invert) 
     m_invert = invert;
     m_cancel = std::make_shared<automask::Cancel>();
     m_running = true;
-    m_message = select == QLatin1String("sky") ? tr("Finding the sky…") : tr("Finding the subject…");
+    m_message = select == QLatin1String("sky") ? tr("Finding the sky…")
+                : invert                         ? tr("Finding the background…")
+                                                 : tr("Finding the subject…");
     emit changed();
     const auto cancel = m_cancel;
     // Only this selection's models: a file that became the other's model is no longer this one.
@@ -187,6 +188,7 @@ void AutoMasks::ran() {
     using automask::Status;
     if (canceled || result.status == Status::Canceled) {
         m_message = m_select == QLatin1String("sky") ? tr("Select sky canceled. Nothing changed.")
+                    : m_invert                       ? tr("Select background canceled. Nothing changed.")
                                                      : tr("Select subject canceled. Nothing changed.");
     } else if (result.status == Status::NoModel) {
         m_message = tr("The model file is gone. Choose it again.");
