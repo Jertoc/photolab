@@ -27,6 +27,7 @@
 #include "imaging/lens.h"
 #include "imaging/lensprofile.h"
 #include "imaging/photo_io.h"
+#include "imaging/retouch.h"
 #include "importcopy.h"
 #include "metadatacontroller.h"
 #include "offlineoriginals.h"
@@ -579,13 +580,14 @@ QImage EditSession::shownOriginal() const {
     const auto &photo = m_library.selectedPhoto();
     const auto edits = photo.edits();
     // The original as the editor shows it before any adjustment: through its look, then its lens
-    // corrected (issue #18), in the order developing applies them, so a point picked on screen is the
-    // photo's point there; then turned, flipped, straightened, and cropped. Callers develop it with
-    // the look and lens cleared.
+    // corrected (issue #18) and its spots healed or cloned (issue #24), in the order developing
+    // applies them, so a point picked on screen is the photo's point there, as it shows; then turned,
+    // flipped, straightened, and cropped. Callers develop it with the look, lens, and spots cleared.
     QImage corrected = original.convertToFormat(QImage::Format_ARGB32);
     if (const auto look = chosenLook(edits.look); look.lut)
         applyLook(corrected, *look.lut, look.amount);
     lens::apply(corrected, edits);
+    retouch::apply(corrected, edits.spots);
     return cropPhoto(orientPhoto(corrected, edits), edits.crop, rotatedSize(photo.size, edits.rotation));
 }
 

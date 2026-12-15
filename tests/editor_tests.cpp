@@ -2206,6 +2206,72 @@ private slots:
     // Spots from a newer Photo Lab (a newer version or spot type) are kept as they came through every
     // save, can't be edited or added beside, aren't pasted, and refuse every export: single, DNG, and
     // batch. A photo with spots can't be exported as a DNG of its RAW.
+    void picksAndTheSourceSearchSeeSpotsRight() {
+        // Issue #24 review: the white balance and color pickers read the photo as it shows, healed,
+        // on a turned photo too; and the search for a new spot's source looks at the photo without
+        // the spots it has, so an earlier spot doesn't steer it.
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        // A gray ramp with grain and a red speck at a quarter of each side.
+        QImage source(480, 320, QImage::Format_RGB32);
+        for (int y = 0; y < source.height(); ++y)
+            for (int x = 0; x < source.width(); ++x) {
+                const int tone = 70 + 110 * x / source.width() + int((x * 7 + y * 13) % 9) - 4;
+                const bool speck = std::hypot(x + 0.5 - 120, y + 0.5 - 80) < 5;
+                source.setPixel(x, y, speck ? qRgb(220, 30, 30) : qRgb(tone, tone, tone));
+            }
+        const QString input = dir.filePath("speck.png");
+        QVERIFY(source.save(input));
+        // The red speck's center, as fractions of the image; (-1, -1) when there is none.
+        const auto speck = [](const QImage &image) {
+            const QImage rgb = image.convertToFormat(QImage::Format_RGB32);
+            double sx = 0, sy = 0, n = 0;
+            for (int y = 0; y < rgb.height(); ++y)
+                for (int x = 0; x < rgb.width(); ++x)
+                    if (qRed(rgb.pixel(x, y)) - qGreen(rgb.pixel(x, y)) > 60)
+                        sx += x + 0.5, sy += y + 0.5, ++n;
+            return n ? QPointF(sx / n / rgb.width(), sy / n / rgb.height()) : QPointF(-1, -1);
+        };
+        Backend backend;
+        backend.openCatalog(dir.filePath("catalog.sqlite3"), {QUrl::fromLocalFile(input)});
+        QTRY_VERIFY(backend.photoModel()->rowCount() == 1 && !backend.busy());
+        backend.select(0);
+        QTRY_VERIFY(backend.sourceReady());
+        backend.rotate(true);
+        QTRY_VERIFY(!backend.busy());
+        const QPointF at = speck(backend.preview());
+        QVERIFY(at.x() > 0);
+        const int steps = int(backend.historySteps().size());
+        // Unhealed, the speck is a color, and white balance moves to neutralize it.
+        QCOMPARE(backend.sampleColor(at.x(), at.y()), int(EditSession::ColorPick::Added));
+        backend.undo();
+        QCOMPARE(backend.sampleWhiteBalance(at.x(), at.y()), int(EditSession::NeutralPick::Balanced));
+        QCOMPARE(int(backend.historySteps().size()), steps + 1);
+        backend.undo();
+        // Healed, the pick reads the gray there, as the preview shows it.
+        QCOMPARE(backend.addSpot(at.x(), at.y(), 0.03, 0), 0);
+        QCOMPARE(speck(backend.preview()), QPointF(-1, -1));
+        QCOMPARE(int(backend.historySteps().size()), steps + 1);
+        QCOMPARE(backend.sampleColor(at.x(), at.y()), int(EditSession::ColorPick::TooGray));
+        QCOMPARE(backend.sampleWhiteBalance(at.x(), at.y()), int(EditSession::NeutralPick::Balanced));
+        QCOMPARE(int(backend.historySteps().size()), steps + 1);
+        backend.undo();
+
+        // A spot's source found alone, then with a large clone over the same place first: the same.
+        const QPointF target(0.7, 0.5);
+        QCOMPARE(backend.addSpot(target.x(), target.y(), 0.03, 0), 0);
+        const QPointF alone = backend.spotShapes()[0].toMap().value("source").toPointF();
+        backend.undo();
+        QCOMPARE(backend.addSpot(target.x(), target.y(), 0.08, 1), 0);
+        // Turned clockwise, the ramp runs down the shown photo: the clone brings a much darker part.
+        QVERIFY(backend.moveSpot(0, true, 0.5, 0.1));
+        backend.finishAdjustment();
+        QCOMPARE(backend.addSpot(target.x(), target.y(), 0.03, 0), 1);
+        const QPointF after = backend.spotShapes()[1].toMap().value("source").toPointF();
+        QVERIFY2(std::hypot(after.x() - alone.x(), after.y() - alone.y()) < 1e-9,
+                 qPrintable(QString("%1,%2 not %3,%4").arg(after.x()).arg(after.y()).arg(alone.x()).arg(alone.y())));
+    }
+
     void newerSpotsAreKeptAndRefuseExport() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
