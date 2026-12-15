@@ -6096,6 +6096,13 @@ private slots:
         QCOMPARE(weight(0, 250 / 300.0, 0.5), 0);
         QVERIFY(weight(1, 80 / 300.0, 0.5) < 20);
         QCOMPARE(weight(1, 250 / 300.0, 0.5), 128);
+        // The hint: the background's says a brush added takes away from it; an inverted sky's doesn't.
+        const auto hint = [&] { return item(window->contentItem(), "maskHint")->property("text").toString(); };
+        QTRY_VERIFY(hint().contains("everything else"));
+        panel->setProperty("chosen", 0);
+        QVERIFY(backend.setMaskInvert(0, true));
+        QTRY_VERIFY(hint().contains("found this sky"));
+        QVERIFY(backend.setMaskInvert(0, false));
         // The combine menus: Sky added, Background subtracted from the sky mask.
         panel->setProperty("chosen", 0);
         selected.clear();

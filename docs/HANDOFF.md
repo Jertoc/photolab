@@ -628,6 +628,12 @@ Plan (December 13, 2026, local time): [issuecomment-7685740638](https://github.c
   - Background has its own "Finding the background…" and "Select background canceled" messages.
   - `models.json` keeps keys this build doesn't know (a later Photo Lab's models) when it saves. A UI test checks this, and catches the mutation.
 
+- **Re-review of `d1f549b`: ready** (CI passed). Its notes:
+  - The Background hint also showed for an inverted Sky mask. Fixed in the next commit: it now checks the part's kind, and the hint's branches guard against a missing part.
+  - A test comment's arithmetic was wrong. Fixed.
+  - Kept as follow-ups: the hint shows only while the mask has one part, and an inverted subject part never gets it; `models.json` past 64 KiB still reads as empty (this predates the PR).
+  - `UiTests::retouchAtActualPixels` failed once under `-j4` in the reviewer's run (ui_tests.cpp:5523, from #24, untouched here). It passed 3 of 3 runs alone; watch it.
+
   The plan's separate sky alignment test (turned and cropped) was dropped: alignment doesn't depend on the selection, and slice 1's tests cover it.
 - **Slice 2 manual checks needed:** real skies (clouds, trees and wires against the sky, buildings, sunsets, water reflecting the sky), Select background on portraits, the three buttons in the narrowest panel, and choosing the sky file through the portal dialog.
 - **Manual checks needed:** Select subject on real photos (people, animals, objects, busy backgrounds), brush correction of its edges, Cancel on a large RAW, choosing the model through the portal dialog, and offline use.
