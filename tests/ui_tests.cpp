@@ -4985,10 +4985,12 @@ private slots:
         const QImage shown = backend.spotView(50);
         QCOMPARE(qRed(shown.pixel(shown.width() / 2, shown.height() * 3 / 4)), 128);
         QCOMPARE(qRed(shown.pixel(shown.width() / 4, shown.height() / 4)), 255);
-        // A turns it off and on.
+        QVERIFY(backend.spotViewsHeld());
+        // A turns it off, letting the views go, and on.
         QTest::keyClick(window, Qt::Key_A);
         QTRY_VERIFY(!view->isVisible());
         QVERIFY(!item(window->contentItem(), "visualizeSpots")->property("checked").toBool());
+        QVERIFY(!backend.spotViewsHeld());
         QTest::keyClick(window, Qt::Key_A);
         QTRY_VERIFY(view->isVisible());
         // The threshold.
@@ -5022,6 +5024,7 @@ private slots:
         QTest::keyClick(window, Qt::Key_A);
         QTRY_VERIFY(!view->isVisible());
         QCOMPARE(backend.historySteps().size(), steps + 1);
+        QVERIFY(!backend.spotViewsHeld());
         QTRY_VERIFY(!backend.catalogSaving());
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
     }

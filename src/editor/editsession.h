@@ -83,6 +83,8 @@ public:
     QImage detailSpotView(int threshold) const;
     // Lets the spot views' images go, when Visualize spots is off.
     void releaseSpotViews();
+    // For tests: whether either spot view holds an image.
+    bool spotViewsHeld() const { return !m_spotView.image.isNull() || !m_detailSpotView.image.isNull(); }
     QImage clippingImage() const {
         if (m_clippingRevision != m_revision) {
             m_clipping = clippingOverlay(m_preview);

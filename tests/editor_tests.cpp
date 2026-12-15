@@ -2482,7 +2482,8 @@ private slots:
         // PR #217 review: at 1:1 an edit keeps the last image shown while the next develops only when
         // it keeps the photo's frame. A turn, the crop and straighten, their undo, the lens
         // distortion, a paste of the rotation, or a snapshot clears it at once, so nothing can be
-        // placed on an image of another frame. The 1:1 spot view follows its threshold.
+        // placed on an image of another frame; so do a flip, a perspective, and the lens profile's
+        // removal. The 1:1 spot view follows its threshold, and is let go when not shown.
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
         QImage source(960, 640, QImage::Format_RGB32);
@@ -2494,8 +2495,30 @@ private slots:
         const QString input = dir.filePath("a.png"), other = dir.filePath("b.png");
         QVERIFY(source.save(input));
         QVERIFY(source.mirrored(true, false).save(other));
+        const QString catalog = dir.filePath("catalog.sqlite3");
+        {
+            Backend importer;
+            importer.openCatalog(catalog, {QUrl::fromLocalFile(input), QUrl::fromLocalFile(other)});
+            QTRY_VERIFY(importer.photoModel()->rowCount() == 2 && !importer.busy());
+            QTRY_VERIFY(!importer.catalogSaving());
+        }
+        {
+            // The photo with a lens profile of explicit coefficients, so no Lensfun match is needed.
+            Adjustments profiled;
+            profiled.lensProfile = {"Canon", "Canon EF-S 18-55mm f/3.5-5.6 IS STM", 1.611, 1.613, 18.3, 0,
+                                    {"rectilinear", 1.5, "poly3", {-0.08}, "", {}, "", {}}};
+            QVERIFY(profiled.lensProfile.valid());
+            auto database = QSqlDatabase::addDatabase("QSQLITE", "detail-frame");
+            database.setDatabaseName(catalog);
+            QVERIFY(database.open());
+            QSqlQuery query(database);
+            QVERIFY(query.exec(QString("UPDATE photos SET recipe = '%1' WHERE path = '%2'").arg(catalogRecipe(profiled), input)));
+            query.finish();
+            database.close();
+        }
+        QSqlDatabase::removeDatabase("detail-frame");
         Backend backend;
-        backend.openCatalog(dir.filePath("catalog.sqlite3"), {QUrl::fromLocalFile(input), QUrl::fromLocalFile(other)});
+        backend.openCatalog(catalog, {});
         QTRY_VERIFY(backend.photoModel()->rowCount() == 2 && !backend.busy());
         backend.select(backend.photoModel()->rowForPath(other));
         QTRY_VERIFY(backend.sourceReady());
@@ -2518,7 +2541,8 @@ private slots:
         const auto cleared = [&](const QString &what, QSize size) {
             QVERIFY2(!backend.detailReady() && !backend.detailDeveloping(), qPrintable(what));
             [&] { QTRY_VERIFY(backend.detailReady() && !backend.detailDeveloping()); }();
-            QVERIFY2(backend.detailImage().size() == size, qPrintable(what));
+            // An empty size: any, as a perspective crops in.
+            QVERIFY2(size.isEmpty() || backend.detailImage().size() == size, qPrintable(what));
         };
         backend.rotate(true);
         cleared("turn", {640, 960});
@@ -2555,8 +2579,27 @@ private slots:
         QCOMPARE(backend.detailSpotView(30), spotview::visualize(detail, 30));
         QCOMPARE(backend.detailSpotView(80), spotview::visualize(detail, 80));
         QVERIFY(spotview::visualize(detail, 30) != spotview::visualize(detail, 80));
+        QVERIFY(!backend.spotView(50).isNull());
+        QVERIFY(backend.spotViewsHeld());
         backend.releaseSpotViews();
+        QVERIFY(!backend.spotViewsHeld());
         QCOMPARE(backend.detailSpotView(80), spotview::visualize(detail, 80));
+        backend.applyCropGeometry(QRectF(0, 0, 1, 1), 0, 0, {{"flipHorizontal", true}});
+        cleared("flip", {960, 640});
+        backend.applyCropGeometry(QRectF(0, 0, 1, 1), 0, 0, {{"flipHorizontal", true}, {"flipVertical", true}});
+        cleared("vertical flip", {960, 640});
+        // A crop well inside, so the perspectives below keep it: only they change.
+        backend.applyCropGeometry(QRectF(0.3, 0.3, 0.4, 0.4), 0, 0, {{"flipHorizontal", true}, {"flipVertical", true}});
+        cleared("crop", {});
+        const QSize inside = backend.detailImage().size();
+        backend.applyCropGeometry(QRectF(0.3, 0.3, 0.4, 0.4), 0, 0, {{"flipHorizontal", true}, {"flipVertical", true}, {"vertical", 20}});
+        cleared("vertical perspective", {});
+        backend.applyCropGeometry(QRectF(0.3, 0.3, 0.4, 0.4), 0, 0,
+                                  {{"flipHorizontal", true}, {"flipVertical", true}, {"vertical", 20}, {"horizontal", 20}});
+        cleared("horizontal perspective", {});
+        QCOMPARE(backend.detailImage().size(), inside);
+        QVERIFY(backend.removeLensProfile());
+        cleared("lens profile", {});
         QTRY_VERIFY(!backend.catalogSaving());
     }
 
