@@ -2203,9 +2203,6 @@ private slots:
         QTRY_VERIFY(!full.catalogSaving());
     }
 
-    // Spots from a newer Photo Lab (a newer version or spot type) are kept as they came through every
-    // save, can't be edited or added beside, aren't pasted, and refuse every export: single, DNG, and
-    // batch. A photo with spots can't be exported as a DNG of its RAW.
     void picksAndTheSourceSearchSeeSpotsRight() {
         // Issue #24 review: the white balance and color pickers read the photo as it shows, healed,
         // on a turned photo too; and the search for a new spot's source looks at the photo without
@@ -2272,6 +2269,9 @@ private slots:
                  qPrintable(QString("%1,%2 not %3,%4").arg(after.x()).arg(after.y()).arg(alone.x()).arg(alone.y())));
     }
 
+    // Spots from a newer Photo Lab (a newer version or spot type) are kept as they came through every
+    // save, can't be edited or added beside, aren't pasted, and refuse every export: single, DNG, and
+    // batch. A photo with spots can't be exported as a DNG of its RAW.
     void newerSpotsAreKeptAndRefuseExport() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
