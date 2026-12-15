@@ -36,6 +36,10 @@ void PhotoLibrary::replaceFromCatalog(const CatalogContents &catalog) {
         if (record.masksUnknown)
             qWarning("Photo %s has masks from a newer Photo Lab, which this build keeps as they are but can't show or edit.",
                      qPrintable(record.id));
+        if (record.retouchUnknown)
+            qWarning("Photo %s has heal or clone spots from a newer Photo Lab, which this build keeps as they are but "
+                     "can't show or edit.",
+                     qPrintable(record.id));
         if (record.id == catalog.selection)
             selected = int(photos.size());
         photos.append(std::move(photo));
