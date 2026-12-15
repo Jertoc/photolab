@@ -4,6 +4,7 @@
 
 #include <QFutureWatcher>
 #include <QHash>
+#include <QJsonObject>
 #include <QObject>
 #include <QString>
 
@@ -68,6 +69,8 @@ private:
     PhotoLibrary &m_library;
     std::vector<automask::Model> m_models;
     QHash<QString, QString> m_paths;
+    // models.json as read and last written, other keys included.
+    QJsonObject m_settings;
     QString m_message;
     bool m_checking = false;
     bool m_running = false;
