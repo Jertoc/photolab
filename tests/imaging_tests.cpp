@@ -7344,6 +7344,43 @@ private slots:
         masks::clearCache();
     }
 
+    void spotsApplyBeforeTheTone() {
+        // Spots work on the lens-corrected photo before the tone: developing with them is developing
+        // the photo retouched first. Masks, a range mask weighing the photo too, see it healed.
+        const QImage photo = retouchFixture(QSize(600, 400), {{{150, 100}, 6}, {{420, 260}, 8}});
+        Adjustments edits;
+        edits.values[Adjustments::Exposure] = 60;
+        edits.values[Adjustments::Contrast] = 40;
+        edits.values[Adjustments::Shadows] = 30;
+        edits.curves[0] = {{0, 0}, {90, 60}, {255, 255}};
+        auto radial = radialMask({0.25, 0.25}, 0.1, 50);
+        auto dark = luminanceMask(0, 30, 0, 10, 80);
+        dark.id = "2";
+        edits.masks = {radial, dark};
+        edits.spots = {spot(Adjustments::Spot::Heal, {0.25, 0.25}, {0.35, 0.3}, 0.03),
+                       spot(Adjustments::Spot::Clone, {0.7, 0.65}, {0.6, 0.5}, 0.035, 20, 90)};
+        for (const bool cached : {false, true}) {
+            masks::clearCache();
+            QImage got;
+            {
+                std::optional<masks::CacheLayers> caching;
+                if (cached)
+                    caching.emplace();
+                got = developBasePhoto(photo, edits);
+            }
+            QImage retouched = photo.convertToFormat(QImage::Format_ARGB32);
+            retouch::apply(retouched, edits.spots);
+            Adjustments without = edits;
+            without.spots.clear();
+            const QImage expected = developBasePhoto(retouched, without);
+            QCOMPARE(maxDifference(got, expected, [](int, int) { return true; }), 0);
+            // And the dust is gone where the dark range would have brightened it.
+            Adjustments unhealed = without;
+            QVERIFY(maxDifference(got, developBasePhoto(photo, unhealed), [](int, int) { return true; }) > 50);
+        }
+        masks::clearCache();
+    }
+
     void cachesFollowSpots() {
         // The preview's caches (issue #24): a mask layer is developed from the retouched photo, so
         // moving, adding, or removing a spot develops the layers again rather than reusing one with
