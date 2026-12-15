@@ -1668,6 +1668,25 @@ private slots:
             QCOMPARE(read.edits.masks[0].coverage.format(), QImage::Format_Grayscale8);
             QVERIFY(read.history && read.history->steps == photo.history->steps);
             QVERIFY(read.snapshots && read.snapshots->value(0).edits == photo.edits);
+            // The steps and snapshot share one decoded map, not a copy each (review of #220).
+            QCOMPARE(read.history->steps[1].masks[0].coverage.cacheKey(), read.edits.masks[0].coverage.cacheKey());
+            QCOMPARE(read.snapshots->value(0).edits.masks[0].coverage.cacheKey(),
+                     read.edits.masks[0].coverage.cacheKey());
+        }
+        // A subject's map at the largest size is compressed: its recipe stays a few KB (review of #220).
+        {
+            QImage figure(512, 341, QImage::Format_Grayscale8);
+            for (int y = 0; y < figure.height(); ++y)
+                for (int x = 0; x < figure.width(); ++x)
+                    figure.scanLine(y)[x] = std::hypot(x - 256, (y - 170) * 1.5) < 120 ? 255 : 0;
+            Adjustments large;
+            large.masks = {subject};
+            large.masks[0].coverage = figure;
+            const QString recipe = catalogRecipe(large);
+            QVERIFY2(recipe.size() < 4096, qPrintable(QString::number(recipe.size())));
+            Adjustments back;
+            QVERIFY(readCatalogRecipe(recipe, QSize(40, 24), back));
+            QCOMPARE(back.masks[0].coverage, figure);
         }
         // The same map always writes the same recipe.
         QCOMPARE(catalogRecipe(photo.edits), catalogRecipe(photo.edits));
@@ -1711,9 +1730,10 @@ private slots:
             const auto loaded = loadCatalog(catalog);
             QVERIFY2(loaded.error.isEmpty() && !loaded.photos.value(0).masksUnknown, qPrintable(mapValue.left(40)));
         }
-        // A later Photo Lab's selection: kept as a newer mask, not an invalid record.
-        QVERIFY(setMasks(autoComponent(R"("sky")", goodModel, goodHash, goodMap)));
-        {
+        // A later Photo Lab's selection, even with other fields: kept as a newer mask, not an invalid record.
+        for (const QString &newer : {autoComponent(R"("sky")", goodModel, goodHash, goodMap),
+                                     QString(R"({"type":"auto","select":"sky","depth":[1,2],"map":{"tiles":3}})")}) {
+            QVERIFY(setMasks(newer));
             const auto loaded = loadCatalog(catalog);
             QVERIFY2(loaded.error.isEmpty(), qPrintable(loaded.error));
             QVERIFY(loaded.photos.value(0).masksUnknown && loaded.photos.value(0).edits.masks.empty());

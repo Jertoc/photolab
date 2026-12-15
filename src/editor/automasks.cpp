@@ -115,6 +115,12 @@ bool AutoMasks::selectSubject(int index, int mode) {
     const auto &masks = photo.edits().masks;
     if (index >= int(masks.size()) || mode < 0 || mode > 2)
         return false;
+    // Checked before the model runs, not after (review of #220).
+    if (const QString why = noRoom(index); !why.isEmpty()) {
+        m_message = why;
+        emit changed();
+        return false;
+    }
     const QImage input = m_edit.autoMaskInput();
     if (input.isNull())
         return false;
@@ -132,6 +138,19 @@ bool AutoMasks::selectSubject(int index, int mode) {
         return automask::select(path, models, input, *cancel);
     }));
     return true;
+}
+
+QString AutoMasks::noRoom(int index) const {
+    const Adjustments &edits = m_library.selectedPhoto().edits();
+    if (edits.hasUnknownMasks())
+        return tr("This photo has masks from a newer Photo Lab, so it can't take another.");
+    if (edits.autoParts() >= Adjustments::Mask::MaxAutoParts)
+        return tr("A photo holds at most %1 automatic selections.").arg(Adjustments::Mask::MaxAutoParts);
+    if (index < 0 && edits.masks.size() >= std::size_t(Adjustments::MaxMasks))
+        return tr("A photo holds at most %1 masks.").arg(Adjustments::MaxMasks);
+    if (index >= 0 && edits.masks[std::size_t(index)].partCount() >= Adjustments::Mask::MaxParts)
+        return tr("A mask holds at most %1 parts.").arg(Adjustments::Mask::MaxParts);
+    return {};
 }
 
 void AutoMasks::cancel() {
@@ -169,13 +188,14 @@ void AutoMasks::ran() {
         if (!m_mask.isEmpty() && index < 0) {
             m_message = tr("The mask was removed, so the selection was dropped.");
         } else {
-            made = m_edit.addAutoMask(index, m_mode, result.coverage, result.model.id, result.model.sha256);
-            m_message = made >= 0 ? QString()
-                                  : tr("There's no room for this selection: a photo holds %1 masks, a mask %2 "
-                                       "parts, and %3 automatic selections.")
-                                        .arg(Adjustments::MaxMasks)
-                                        .arg(Adjustments::Mask::MaxParts)
-                                        .arg(Adjustments::Mask::MaxAutoParts);
+            // Room taken while it ran, or the photo not editable now.
+            const QString why = noRoom(index);
+            made = why.isEmpty()
+                       ? m_edit.addAutoMask(index, m_mode, result.coverage, result.model.id, result.model.sha256)
+                       : -1;
+            m_message = made >= 0         ? QString()
+                        : !why.isEmpty() ? why
+                                         : tr("Photo Lab couldn't add the selection to this photo. Nothing changed.");
         }
     }
     emit changed();

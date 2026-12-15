@@ -55,6 +55,8 @@ signals:
 
 private:
     void ran();
+    // Why a selection for mask index (-1 a new one) has no room on the open photo, or empty.
+    QString noRoom(int index) const;
     void load();
     bool save(const QString &path);
 
