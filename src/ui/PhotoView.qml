@@ -48,6 +48,18 @@ Rectangle {
     property int spotThreshold: 50
     readonly property bool showsSpotView: view.retouching && view.visualizeSpots && view.hasPhoto && !view.original
                                           && !view.cropping && !view.picking
+    // Off, its images go (a 24 MP one is about 96 MB).
+    onShowsSpotViewChanged: if (!showsSpotView) backend.releaseSpotViews()
+    // At 1:1 the view of a full-size image takes tens of milliseconds on the GUI thread, so the 1:1
+    // view follows the threshold once the slider has rested, not at every step.
+    property int detailSpotThreshold: 50
+    Component.onCompleted: detailSpotThreshold = spotThreshold
+    onSpotThresholdChanged: detailThresholdSettle.restart()
+    Timer {
+        id: detailThresholdSettle
+        interval: 250
+        onTriggered: view.detailSpotThreshold = view.spotThreshold
+    }
     signal spotChosen(int index)
     signal spotPlaced(real x, real y)
     signal adjusting()
@@ -520,8 +532,8 @@ Rectangle {
                     boundsBehavior: Flickable.StopAtBounds
                     contentWidth: Math.max(width, detailPhoto.width)
                     contentHeight: Math.max(height, detailPhoto.height)
-                    ScrollBar.horizontal: ScrollBar { id: detailHorizontalBar }
-                    ScrollBar.vertical: ScrollBar { id: detailVerticalBar }
+                    ScrollBar.horizontal: ScrollBar { id: detailHorizontalBar; objectName: "detailHorizontalBar" }
+                    ScrollBar.vertical: ScrollBar { id: detailVerticalBar; objectName: "detailVerticalBar" }
 
                     onVisibleChanged: if (visible) Qt.callLater(centerPhoto)
 
@@ -564,7 +576,7 @@ Rectangle {
                         smooth: false
                         cache: false
                         visible: view.showsSpotView && detailPhoto.status === Image.Ready
-                        source: visible ? "image://photos/detailspots/" + view.spotThreshold + "/" + backend.detailRevision : ""
+                        source: visible ? "image://photos/detailspots/" + view.detailSpotThreshold + "/" + backend.detailRevision : ""
                     }
                 }
                 // The spots at 1:1 (slice 2): over the viewport but its scroll bars, the photo where
@@ -589,6 +601,19 @@ Rectangle {
                     onChoose: function(index) { view.spotChosen(index) }
                     onPlace: function(x, y) { view.spotPlaced(x, y) }
                     onPan: function(dx, dy) { detailViewport.panBy(dx, dy) }
+                }
+                // A newer 1:1 image is developing while the last one shows (after an edit that keeps
+                // its frame; one that changes it clears the view).
+                BusyIndicator {
+                    objectName: "detailDeveloping"
+                    x: detailViewport.x + 8
+                    y: detailViewport.y + 8
+                    width: 24
+                    height: 24
+                    z: 2
+                    opacity: 0.7
+                    running: detailViewport.visible && backend.detailDeveloping
+                    visible: running
                 }
 
                 ColumnLayout {

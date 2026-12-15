@@ -293,13 +293,37 @@ QString EditSession::detailKey() const {
     return m_catalog.path() + '\n' + m_library.selectedPhoto().key() + '\n' + QString::number(int(m_detailMode));
 }
 
+Adjustments EditSession::detailFrame() const {
+    // What places the photo's pixels in the 1:1 image: its turns, geometry, crop, and lens. Tone,
+    // masks, spots, and effects change pixels in place.
+    Adjustments frame;
+    if (m_detailMode != EditedPixels || m_library.selected() < 0)
+        return frame;
+    const Adjustments &edits = m_library.selectedPhoto().edits();
+    frame.rotation = edits.rotation;
+    frame.straighten = edits.straighten;
+    frame.flipHorizontal = edits.flipHorizontal;
+    frame.flipVertical = edits.flipVertical;
+    frame.perspectiveVertical = edits.perspectiveVertical;
+    frame.perspectiveHorizontal = edits.perspectiveHorizontal;
+    frame.crop = edits.crop;
+    for (const auto c : {Adjustments::LensDistortion, Adjustments::LensVignetting, Adjustments::LensVignettingMidpoint,
+                         Adjustments::FringeRedCyan, Adjustments::FringeBlueYellow})
+        frame.values[c] = edits.values[c];
+    frame.lensProfile = edits.lensProfile;
+    return frame;
+}
+
 void EditSession::updateDetail() {
     ++m_detailGeneration;
-    // The same photo in the same mode keeps its image until the new one is ready.
+    // The same photo in the same mode and frame keeps its image until the new one is ready: an
+    // image of another frame (a turn, the geometry, the crop, or the lens changed, by an edit, undo,
+    // paste, or snapshot) would put the spots, and a click, in the wrong place, so it goes at once.
     const QString key = detailKey();
-    if (key.isEmpty() || key != m_detailShownKey) {
+    if (key.isEmpty() || key != m_detailShownKey || !(detailFrame() == m_detailShownFrame)) {
         m_detailImage = {};
         m_detailShownKey.clear();
+        m_detailSpotView = {};
         ++m_detailRevision;
     }
     m_detailFailed = false;
@@ -312,6 +336,11 @@ QImage EditSession::spotView(int threshold) const {
         m_spotView = {spotview::visualize(m_preview, threshold), m_revision, threshold};
     }
     return m_spotView.image;
+}
+
+void EditSession::releaseSpotViews() {
+    m_spotView = {};
+    m_detailSpotView = {};
 }
 
 QImage EditSession::detailSpotView(int threshold) const {
@@ -328,12 +357,15 @@ void EditSession::loadDetail() {
     const auto &photo = m_library.selectedPhoto();
     auto *watcher = new QFutureWatcher<QImage>(this);
     connect(watcher, &QFutureWatcherBase::finished, this,
-            [this, watcher, generation = m_detailGeneration, key = detailKey()] {
+            [this, watcher, generation = m_detailGeneration, key = detailKey(), frame = detailFrame()] {
         m_loadingDetail = false;
         if (generation == m_detailGeneration) {
             m_detailImage = watcher->result();
             m_detailFailed = m_detailImage.isNull();
             m_detailShownKey = m_detailFailed ? QString() : key;
+            m_detailShownFrame = frame;
+            m_detailShownGeneration = generation;
+            m_detailSpotView = {};
             ++m_detailRevision;
             emit detailChanged();
         } else {

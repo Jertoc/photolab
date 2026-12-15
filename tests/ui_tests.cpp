@@ -5032,8 +5032,74 @@ private slots:
         QTRY_COMPARE(detailView->property("status").toInt(), 1);
         QCOMPARE(detailView->property("width").toDouble(), item(window->contentItem(), "detailPhoto")->width());
         QVERIFY(!item(window->contentItem(), "spotView")->isVisible());
+        // Its threshold follows the slider once it rests: one full-size view, not one a step.
+        const QString firstView = detailView->property("source").toString();
+        QVERIFY(firstView.contains("detailspots/50/"));
+        auto *threshold = item(window->contentItem(), "spotThreshold");
+        for (const int value : {55, 60, 70}) {
+            threshold->setProperty("value", value);
+            QVERIFY(QMetaObject::invokeMethod(threshold, "moved"));
+        }
+        QCOMPARE(detailView->property("source").toString(), firstView);
+        QTRY_VERIFY(detailView->property("source").toString().contains("detailspots/70/"));
         QTest::keyClick(window, Qt::Key_A);
         QTRY_VERIFY(!detailView->isVisible());
+
+        // The spots stay off the scroll bars.
+        auto *verticalBar = item(window->contentItem(), "detailVerticalBar");
+        auto *horizontalBar = item(window->contentItem(), "detailHorizontalBar");
+        QVERIFY(verticalBar && verticalBar->isVisible() && horizontalBar && horizontalBar->isVisible());
+        QVERIFY2(sceneRect(detail).right() <= sceneRect(verticalBar).left() + 0.5,
+                 qPrintable(QString("%1 over %2").arg(sceneRect(detail).right()).arg(sceneRect(verticalBar).left())));
+        QVERIFY(sceneRect(detail).bottom() <= sceneRect(horizontalBar).top() + 0.5);
+        // Panning stops at the photo's edges.
+        for (int i = 0; i < 6; ++i) {
+            QTRY_VERIFY(!QQuickTest::qIsPolishScheduled(window));
+            const QRectF area = sceneRect(detail);
+            drag(area.bottomRight().toPoint() - QPoint(30, 30), area.topLeft().toPoint() + QPoint(30, 30));
+        }
+        QTRY_COMPARE(viewport->property("contentX").toDouble(),
+                     viewport->property("contentWidth").toDouble() - viewport->width());
+        QCOMPARE(viewport->property("contentY").toDouble(), viewport->property("contentHeight").toDouble() - viewport->height());
+        QCOMPARE(backend.spots().size(), 2);
+
+        // An edit that keeps the frame shows a busy cue while the next image develops.
+        auto *developing = item(window->contentItem(), "detailDeveloping");
+        QTRY_VERIFY(!developing->isVisible());
+        QVERIFY(backend.setSpotOpacity(1, 50));
+        backend.finishAdjustment();
+        QVERIFY(developing->isVisible() && detail->isVisible());
+        QTRY_VERIFY(!developing->isVisible());
+
+        // A turn, or its undo, clears the 1:1 image at once: its spots and keys go with it, and the
+        // fitted preview, of the new frame, shows (and takes a click there) until the 1:1 image of
+        // the new frame shows; a click there lands where it shows.
+        for (const bool undo : {false, true}) {
+            QTRY_VERIFY(!QQuickTest::qIsPolishScheduled(window));
+            const auto spots = backend.spots().size();
+            if (undo)
+                QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier);
+            else
+                QTest::keyClick(window, Qt::Key_R, Qt::ControlModifier);
+            QVERIFY(!detail->isVisible());
+            QVERIFY(!backend.detailReady());
+            QTRY_VERIFY(fitted->isVisible() && !QQuickTest::qIsPolishScheduled(window));
+            const QPointF onFitted(0.3, 0.6), onDetail(0.45, 0.5);
+            QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, fittedAt(onFitted));
+            QTRY_COMPARE(backend.spots().size(), spots + 1);
+            QVERIFY(near(shape(int(spots)).value("target").toPointF(), onFitted, 0.01));
+            QTRY_VERIFY(detail->isVisible() && !fitted->isVisible());
+            QTRY_VERIFY(!QQuickTest::qIsPolishScheduled(window));
+            QVERIFY(inside(detailAt(onDetail)));
+            QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, detailAt(onDetail));
+            QTRY_COMPARE(backend.spots().size(), spots + 2);
+            QVERIFY2(near(shape(int(spots) + 1).value("target").toPointF(), onDetail, 0.002),
+                     qPrintable(describe(shape(int(spots) + 1).value("target").toPointF())));
+            // Back to the turn's step, so the next pass undoes it.
+            QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier);
+            QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier);
+            QTRY_COMPARE(backend.spots().size(), spots);
+        }
         QTRY_VERIFY(!backend.catalogSaving());
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
     }
