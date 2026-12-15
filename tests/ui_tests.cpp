@@ -4840,9 +4840,33 @@ private slots:
         QCOMPARE(accessibleName(window->activeFocusItem()), QString("Source of spot 2"));
         QTest::keyClick(window, Qt::Key_Tab, Qt::ShiftModifier);
         QCOMPARE(window->activeFocusItem(), second);
+        // Shift+Tab is the exact reverse: from the second spot to the first's source, then its circle.
         QTest::keyClick(window, Qt::Key_Tab, Qt::ShiftModifier);
+        QTRY_VERIFY(window->activeFocusItem() && window->activeFocusItem()->objectName() == "spotSource");
+        QCOMPARE(accessibleName(window->activeFocusItem()), QString("Source of spot 1"));
+        QCOMPARE(panel->property("chosen").toInt(), 0);
+        QTest::keyClick(window, Qt::Key_Backtab, Qt::ShiftModifier);
         QCOMPARE(window->activeFocusItem(), first);
+        // Past the last source Tab leaves the spots; with the first spot chosen by the mouse,
+        // Shift+Tab from there comes back in at the last spot, not the chosen one's source.
+        second->forceActiveFocus(Qt::TabFocusReason);
+        QTest::keyClick(window, Qt::Key_Tab);
+        QTRY_VERIFY(window->activeFocusItem() && window->activeFocusItem()->objectName() == "spotSource");
+        QTest::keyClick(window, Qt::Key_Tab);
+        QQuickItem *after = window->activeFocusItem();
+        QVERIFY(after && !after->property("spotHandle").toBool());
+        QCOMPARE(after, second->nextItemInFocusChain(true));
+        QTRY_VERIFY(!QQuickTest::qIsPolishScheduled(window));
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier,
+                          first->mapToScene(QPointF(first->width() / 2, first->height() / 2)).toPoint());
         QTRY_COMPARE(panel->property("chosen").toInt(), 0);
+        QCOMPARE(window->activeFocusItem(), after);
+        QTest::keyClick(window, Qt::Key_Tab, Qt::ShiftModifier);
+        QCOMPARE(window->activeFocusItem(), second);
+        QTRY_COMPARE(panel->property("chosen").toInt(), 1);
+        // Ctrl+Tab is left to the window.
+        QTest::keyClick(window, Qt::Key_Tab, Qt::ControlModifier);
+        QVERIFY(window->activeFocusItem() != item(overlay, "spotSource"));
         second->forceActiveFocus(Qt::TabFocusReason);
         QTRY_COMPARE(panel->property("chosen").toInt(), 1);
         // A spot chosen by the mouse takes the focus off the handles, so no ring marks another spot.
@@ -4871,7 +4895,8 @@ private slots:
         // The chosen spot's source moves the same way, not the spot.
         QQuickItem *source = nullptr;
         QTRY_VERIFY((source = item(overlay, "spotSource")) && source->isVisible());
-        QVERIFY(source->activeFocusOnTab());
+        // Reached only from its circle, not by the window's focus chain.
+        QVERIFY(!source->activeFocusOnTab());
         source->forceActiveFocus(Qt::TabFocusReason);
         const QPointF spotAt = target(1), sourceWas = backend.spotShapes()[1].toMap().value("source").toPointF();
         QTest::keyClick(window, Qt::Key_Left);

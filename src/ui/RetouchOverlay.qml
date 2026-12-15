@@ -168,8 +168,8 @@ Item {
         y: (visible ? overlay.fromPhoto(point).y : 0) - size / 2
         width: size
         height: size
-        // Tab skips it while hidden or not editable.
-        activeFocusOnTab: true
+        // Tab skips it while hidden or not editable; a source is reached only from its circle.
+        activeFocusOnTab: !source
         enabled: overlay.editable
         onActiveFocusChanged: {
             if (!activeFocus)
@@ -178,24 +178,49 @@ Item {
                 overlay.choose(spot)
             overlay.showHandle(handle)
         }
-        // Tab from a circle to its source, from a source to the next circle; Shift+Tab back. Past the
-        // ends the window's focus chain goes on.
+        // Tab from a circle to its source (when it shows) and from a source to the next circle;
+        // Shift+Tab the exact reverse, choosing the spot before so that its source shows. Past the
+        // ends the window's focus chain goes on: it holds only the circles (sources aren't in it),
+        // so it comes in at the first circle forward and the last one backward.
         function tabTo(next, reason, event) {
             event.accepted = !!next && next.visible && next.enabled
             if (event.accepted)
                 next.forceActiveFocus(reason)
         }
         function tabBack(event) {
-            tabTo(source ? targets.itemAt(spot) : spot > 0 ? targets.itemAt(spot - 1) : null, Qt.BacktabFocusReason, event)
+            if (source) {
+                tabTo(targets.itemAt(spot), Qt.BacktabFocusReason, event)
+                return
+            }
+            const previous = spot > 0 ? targets.itemAt(spot - 1) : null
+            if (previous && previous.visible && previous.enabled) {
+                overlay.choose(spot - 1)
+                const itsSource = sources.itemAt(spot - 1)
+                tabTo(itsSource && itsSource.visible ? itsSource : previous, Qt.BacktabFocusReason, event)
+            } else {
+                event.accepted = false
+            }
         }
-        // Shift+Tab may come as Tab with Shift.
+        // Shift+Tab may come as Tab with Shift; Ctrl+Tab and Alt+Tab are left to the window.
         Keys.onTabPressed: function(event) {
-            if (event.modifiers & Qt.ShiftModifier)
+            if (event.modifiers & (Qt.ControlModifier | Qt.AltModifier))
+                event.accepted = false
+            else if (event.modifiers & Qt.ShiftModifier)
                 tabBack(event)
+            else if (!source)
+                tabTo(sources.itemAt(spot), Qt.TabFocusReason, event)
+            else if (spot + 1 < targets.count)
+                tabTo(targets.itemAt(spot + 1), Qt.TabFocusReason, event)
             else
-                tabTo(source ? targets.itemAt(spot + 1) : sources.itemAt(spot), Qt.TabFocusReason, event)
+                // Past the last source, where the window's chain goes after the last circle.
+                tabTo(targets.itemAt(spot) ? targets.itemAt(spot).nextItemInFocusChain(true) : null, Qt.TabFocusReason, event)
         }
-        Keys.onBacktabPressed: function(event) { tabBack(event) }
+        Keys.onBacktabPressed: function(event) {
+            if (event.modifiers & (Qt.ControlModifier | Qt.AltModifier))
+                event.accepted = false
+            else
+                tabBack(event)
+        }
         Keys.onPressed: function(event) {
             const step = event.modifiers & Qt.ShiftModifier ? 10 : 1
             const dx = event.key === Qt.Key_Left ? -step : event.key === Qt.Key_Right ? step : 0
@@ -252,7 +277,7 @@ Item {
     }
     // Each spot's circle, the later above the earlier, and above them every spot's source, shown only
     // while its spot is chosen. Tab goes from a circle to its source (when it shows; an eye has
-    // none) and on to the next circle, and Shift+Tab back (SpotHandle's Tab keys).
+    // none) and on to the next circle, and Shift+Tab exactly back (SpotHandle's Tab keys).
     Repeater {
         id: targets
         model: overlay.shapes.length
