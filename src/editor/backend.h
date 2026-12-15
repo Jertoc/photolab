@@ -330,6 +330,7 @@ public:
     int detailRevision() const { return m_edit.detailRevision(); }
     bool detailDeveloping() const { return m_edit.detailDeveloping(); }
     Q_INVOKABLE void releaseSpotViews() { m_edit.releaseSpotViews(); }
+    bool spotViewsHeld() const { return m_edit.spotViewsHeld(); }
     QImage spotView(int threshold) const { return m_edit.spotView(threshold); }
     QImage detailSpotView(int threshold) const { return m_edit.detailSpotView(threshold); }
     bool detailFailed() const { return m_edit.detailFailed(); }
