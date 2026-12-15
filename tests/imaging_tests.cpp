@@ -7799,6 +7799,27 @@ private slots:
         const double worst = timed(large, largest);
         report << QString("500 spots (size 0.1, the largest): export 6000x4000 %1 ms").arg(worst, 0, 'f', 0);
         QVERIFY(worst < 120000);
+        // Eye spots (slice 3): 50 and 500, half red and half pet eyes, and 500 of the largest.
+        const auto withEyes = [&](int count, double size) {
+            Adjustments edits = withSpots(count);
+            for (int i = 0; i < count; ++i) {
+                auto &s = edits.spots[std::size_t(i)];
+                s.type = i % 2 ? Adjustments::Spot::RedEye : Adjustments::Spot::PetEye;
+                s.source = s.target;
+                s.size = size;
+                s.catchlight = i % 4 == 0;
+            }
+            return edits;
+        };
+        for (const int count : {50, 500}) {
+            const double small = timed(preview, withEyes(count, 0.02)), big = timed(large, withEyes(count, 0.02));
+            report << QString("%1 eye spots (size 0.02): preview 1280x853 %2 ms, export 6000x4000 %3 ms")
+                          .arg(count).arg(small, 0, 'f', 1).arg(big, 0, 'f', 0);
+            QVERIFY(big < 60000);
+        }
+        const double eyesWorst = timed(large, withEyes(500, Adjustments::Spot::MaxSize));
+        report << QString("500 eye spots (size 0.1): export 6000x4000 %1 ms").arg(eyesWorst, 0, 'f', 0);
+        QVERIFY(eyesWorst < 120000);
         // Placing a spot: the source search at the preview's size.
         QElapsedTimer timer;
         timer.start();
