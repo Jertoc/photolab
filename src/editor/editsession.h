@@ -81,6 +81,8 @@ public:
     // threshold changes. GUI thread only, like clippingImage.
     QImage spotView(int threshold) const;
     QImage detailSpotView(int threshold) const;
+    // Lets the spot views' images go, when Visualize spots is off.
+    void releaseSpotViews();
     QImage clippingImage() const {
         if (m_clippingRevision != m_revision) {
             m_clipping = clippingOverlay(m_preview);
@@ -119,6 +121,10 @@ public:
     // Counts the detail images shown: an edit keeps the photo's last one shown until its new one is
     // ready (issue #24, slice 2), so the 1:1 view stays, at its place, while the edit develops.
     int detailRevision() const { return m_detailRevision; }
+    // A newer 1:1 image is developing while the last one shows.
+    bool detailDeveloping() const {
+        return !m_detailImage.isNull() && m_detailShownGeneration != m_detailGeneration;
+    }
     bool detailFailed() const { return m_detailFailed; }
     void setDetailZoom(bool enabled, bool original);
 
@@ -369,6 +375,8 @@ private:
     void loadDetail();
     // The photo and mode a 1:1 image is for; empty at Fit or with no photo.
     QString detailKey() const;
+    // The edits that place the pixels of the 1:1 edited image (all default otherwise).
+    Adjustments detailFrame() const;
     void loadCompare();
 
     PhotoLibrary &m_library;
@@ -381,6 +389,8 @@ private:
     int m_detailGeneration = 0;
     int m_detailRevision = 0;
     QString m_detailShownKey;
+    Adjustments m_detailShownFrame;
+    int m_detailShownGeneration = -1;
     bool m_loadingDetail = false;
     bool m_detailFailed = false;
     QStringList m_compareKeys;

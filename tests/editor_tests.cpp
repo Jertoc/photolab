@@ -2360,6 +2360,88 @@ private slots:
         QTRY_VERIFY(!backend.catalogSaving());
     }
 
+    void detailKeepsAnImageOnlyForItsFrame() {
+        // PR #217 review: at 1:1 an edit keeps the last image shown while the next develops only when
+        // it keeps the photo's frame. A turn, the crop and straighten, their undo, the lens
+        // distortion, a paste of the rotation, or a snapshot clears it at once, so nothing can be
+        // placed on an image of another frame. The 1:1 spot view follows its threshold.
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QImage source(960, 640, QImage::Format_RGB32);
+        for (int y = 0; y < source.height(); ++y)
+            for (int x = 0; x < source.width(); ++x)
+                // A checkered corner, with edges between the thresholds below.
+                source.setPixel(x, y, x < 200 && y < 200 && (x / 4 + y / 4) % 2 ? qRgb(90, 110, 150)
+                                                                                  : qRgb(60 + x / 8, 80 + y / 8, 120));
+        const QString input = dir.filePath("a.png"), other = dir.filePath("b.png");
+        QVERIFY(source.save(input));
+        QVERIFY(source.mirrored(true, false).save(other));
+        Backend backend;
+        backend.openCatalog(dir.filePath("catalog.sqlite3"), {QUrl::fromLocalFile(input), QUrl::fromLocalFile(other)});
+        QTRY_VERIFY(backend.photoModel()->rowCount() == 2 && !backend.busy());
+        backend.select(backend.photoModel()->rowForPath(other));
+        QTRY_VERIFY(backend.sourceReady());
+        backend.rotate(true);
+        backend.rotate(true);
+        QVERIFY(backend.copySettings());
+        backend.select(backend.photoModel()->rowForPath(input));
+        QTRY_VERIFY(backend.sourceReady());
+        const QString key = backend.photoKey();
+        backend.setDetailZoom(true, false);
+        QTRY_VERIFY(backend.detailReady() && !backend.detailDeveloping());
+        QCOMPARE(backend.detailImage().size(), QSize(960, 640));
+        // A tone change keeps the image, developing the next.
+        backend.adjust(Adjustments::Exposure, 30);
+        backend.finishAdjustment();
+        QVERIFY(backend.detailReady() && backend.detailDeveloping());
+        QTRY_VERIFY(!backend.detailDeveloping());
+        QVERIFY(backend.detailReady());
+        // Each change of frame clears it until its own image is ready.
+        const auto cleared = [&](const QString &what, QSize size) {
+            QVERIFY2(!backend.detailReady() && !backend.detailDeveloping(), qPrintable(what));
+            [&] { QTRY_VERIFY(backend.detailReady() && !backend.detailDeveloping()); }();
+            QVERIFY2(backend.detailImage().size() == size, qPrintable(what));
+        };
+        backend.rotate(true);
+        cleared("turn", {640, 960});
+        // Turned, a tone change keeps it again.
+        backend.adjust(Adjustments::Exposure, 20);
+        backend.finishAdjustment();
+        QVERIFY(backend.detailReady() && backend.detailDeveloping());
+        QTRY_VERIFY(!backend.detailDeveloping());
+        QCOMPARE(backend.saveSnapshot("turned"), QString("saved"));
+        backend.applyCropGeometry(QRectF(0.1, 0.1, 0.8, 0.8), 0, 0, {{"straighten", 40}});
+        QVERIFY(!backend.detailReady());
+        QTRY_VERIFY(backend.detailReady());
+        const QSize cropped = backend.detailImage().size();
+        QVERIFY(cropped.width() < 640);
+        backend.undo();
+        cleared("undo of the crop and straighten", {640, 960});
+        backend.redo();
+        cleared("redo", cropped);
+        // The crop alone, the same straighten.
+        backend.applyCropGeometry(QRectF(0.2, 0.2, 0.6, 0.6), 0, 0, {{"straighten", 40}});
+        QVERIFY(!backend.detailReady());
+        QTRY_VERIFY(backend.detailReady());
+        QVERIFY(backend.detailImage().size() != cropped);
+        QVERIFY(backend.restoreSnapshot(0));
+        cleared("snapshot", {640, 960});
+        backend.adjust(Adjustments::LensDistortion, 40);
+        backend.finishAdjustment();
+        cleared("lens distortion", {640, 960});
+        QCOMPARE(backend.pasteSettings({key}, {"rotation"}), 1);
+        // The other photo's half turn.
+        cleared("pasted rotation", {960, 640});
+        // The 1:1 spot view follows the threshold and the image.
+        const QImage detail = backend.detailImage();
+        QCOMPARE(backend.detailSpotView(30), spotview::visualize(detail, 30));
+        QCOMPARE(backend.detailSpotView(80), spotview::visualize(detail, 80));
+        QVERIFY(spotview::visualize(detail, 30) != spotview::visualize(detail, 80));
+        backend.releaseSpotViews();
+        QCOMPARE(backend.detailSpotView(80), spotview::visualize(detail, 80));
+        QTRY_VERIFY(!backend.catalogSaving());
+    }
+
     // Spots from a newer Photo Lab (a newer version or spot type) are kept as they came through every
     // save, can't be edited or added beside, aren't pasted, and refuse every export: single, DNG, and
     // batch. A photo with spots can't be exported as a DNG of its RAW.

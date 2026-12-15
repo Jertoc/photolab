@@ -171,6 +171,7 @@ class Backend : public QObject {
     Q_PROPERTY(QString catalogRecoveryPath READ catalogRecoveryPath NOTIFY catalogChanged)
     Q_PROPERTY(bool detailReady READ detailReady NOTIFY detailChanged)
     Q_PROPERTY(int detailRevision READ detailRevision NOTIFY detailChanged)
+    Q_PROPERTY(bool detailDeveloping READ detailDeveloping NOTIFY detailChanged)
     Q_PROPERTY(bool detailFailed READ detailFailed NOTIFY detailChanged)
     // The selected photo's metadata. metadataChanged reports a change in place (an edit, or a lazily
     // read source); selecting a photo, loading a catalog, or accepting a changed original emits
@@ -327,6 +328,8 @@ public:
     QImage detailImage() const { return m_edit.detailImage(); }
     bool detailReady() const { return m_edit.detailReady(); }
     int detailRevision() const { return m_edit.detailRevision(); }
+    bool detailDeveloping() const { return m_edit.detailDeveloping(); }
+    Q_INVOKABLE void releaseSpotViews() { m_edit.releaseSpotViews(); }
     QImage spotView(int threshold) const { return m_edit.spotView(threshold); }
     QImage detailSpotView(int threshold) const { return m_edit.detailSpotView(threshold); }
     bool detailFailed() const { return m_edit.detailFailed(); }
