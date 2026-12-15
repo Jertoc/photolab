@@ -28,6 +28,8 @@ public:
     virtual void openCameraProfile() = 0;
     // A .cube look to add to the look store (issue #144, slice 4).
     virtual void openLook() = 0;
+    // The model file for automatic selections (issue #23).
+    virtual void openMaskModel() = 0;
 
 signals:
     void openSelected(const QList<QUrl> &urls);
@@ -42,5 +44,6 @@ signals:
     void editPresetSourceSelected(const QUrl &url);
     void cameraProfileSelected(const QUrl &url);
     void lookSelected(const QUrl &url);
+    void maskModelSelected(const QUrl &url);
     void failed(const QString &message);
 };

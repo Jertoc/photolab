@@ -19,6 +19,8 @@ pkg_check_modules(Exiv2 REQUIRED IMPORTED_TARGET exiv2>=0.28)
 pkg_check_modules(LibTiff REQUIRED IMPORTED_TARGET libtiff-4)
 # Lens profiles (issue #18): Lensfun's library and the system's copy of its database.
 pkg_check_modules(Lensfun REQUIRED IMPORTED_TARGET lensfun)
+# Automatic masks (issue #23) run models with ONNX Runtime on the CPU (onnxruntime-cpu on Arch).
+pkg_check_modules(OnnxRuntime REQUIRED IMPORTED_TARGET libonnxruntime)
 
 add_compile_options(-Wall -Wextra)
 
@@ -26,6 +28,7 @@ add_library(photolab_imaging STATIC
   src/imaging/watermark.cpp
   src/imaging/develop.cpp
   src/imaging/masks.cpp
+  src/imaging/automask.cpp
   src/imaging/retouch.cpp
   src/imaging/spotview.cpp
   src/imaging/curves.cpp
@@ -45,7 +48,7 @@ add_library(photolab_imaging STATIC
   src/imaging/cubelut.cpp)
 target_include_directories(photolab_imaging PUBLIC src)
 target_link_libraries(photolab_imaging PUBLIC Qt6::Gui
-  PRIVATE PkgConfig::LibRaw PkgConfig::LibAvif PkgConfig::LibJxl PkgConfig::LibTiff PkgConfig::Lensfun)
+  PRIVATE PkgConfig::LibRaw PkgConfig::LibAvif PkgConfig::LibJxl PkgConfig::LibTiff PkgConfig::Lensfun PkgConfig::OnnxRuntime)
 
 # Exiv2 stays private: the metadata interface uses Qt types only.
 add_library(photolab_metadata STATIC src/metadata/metadata.cpp)
@@ -58,6 +61,7 @@ add_library(photolab_editor STATIC
   src/editor/collections.cpp
   src/editor/editsession.cpp
   src/editor/maskedit.cpp
+  src/editor/automasks.cpp
   src/editor/retouchedit.cpp
   src/editor/sideview.cpp
   src/editor/storedpreview.cpp
@@ -117,7 +121,7 @@ add_library(photolab_metadata_fixtures STATIC tests/metadata_fixtures.cpp)
 target_include_directories(photolab_metadata_fixtures PUBLIC tests)
 target_link_libraries(photolab_metadata_fixtures PUBLIC photolab_metadata Qt6::Core PRIVATE Qt6::Gui PkgConfig::Exiv2)
 add_library(photolab_test_support OBJECT tests/test_helpers.cpp src/resources.qrc)
-target_link_libraries(photolab_test_support PUBLIC photolab_editor photolab_platform Qt6::QuickControls2 Qt6::QuickTest Qt6::Sql Qt6::Test
+target_link_libraries(photolab_test_support PUBLIC photolab_editor photolab_platform Qt6::Concurrent Qt6::QuickControls2 Qt6::QuickTest Qt6::Sql Qt6::Test
                       PkgConfig::LibTiff PkgConfig::LibAvif PkgConfig::LibJxl PkgConfig::LibRaw PkgConfig::Lensfun)
 foreach(area imaging catalog editor backend_signal cli ui)
   set(name photolab_${area}_tests)
@@ -125,7 +129,10 @@ foreach(area imaging catalog editor backend_signal cli ui)
   add_dependencies(${name} photolab)
   target_link_libraries(${name} PRIVATE photolab_test_support)
   add_test(NAME ${name} COMMAND ${name})
-  set_tests_properties(${name} PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)
+  # An empty config of the test's own, so the user's settings (such as the subject model chosen,
+  # issue #23) never change what a test sees; tests that need a config set their own.
+  set_tests_properties(${name} PROPERTIES ENVIRONMENT
+                       "QT_QPA_PLATFORM=offscreen;XDG_CONFIG_HOME=${CMAKE_CURRENT_BINARY_DIR}/test-config/${area}")
 endforeach()
 target_link_libraries(photolab_cli_tests PRIVATE photolab_metadata_fixtures)
 target_link_libraries(photolab_catalog_tests PRIVATE photolab_metadata_fixtures)

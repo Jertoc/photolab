@@ -5800,6 +5800,228 @@ private slots:
         QTRY_VERIFY(!backend.catalogSaving());
     }
 
+    void masksTabSelectsSubject() {
+        // Issue #23: without a model, Select subject is off and the tab offers to choose the file,
+        // which is checked (a file not in the list is refused) and kept; Select subject then runs in
+        // the background and adds a Subject mask as one undo step, corrected with a brush subtracted;
+        // a part comes from the combine menus; Cancel, a model gone, and another photo opened
+        // change nothing.
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QByteArray previousConfig = qgetenv("XDG_CONFIG_HOME");
+        const bool hadPreviousConfig = qEnvironmentVariableIsSet("XDG_CONFIG_HOME");
+        const auto restoreConfig = qScopeGuard([&] {
+            hadPreviousConfig ? qputenv("XDG_CONFIG_HOME", previousConfig) : qunsetenv("XDG_CONFIG_HOME");
+        });
+        qputenv("XDG_CONFIG_HOME", dir.filePath("config").toUtf8());
+        bool written = true;
+        const auto modelFor = [&](const QString &name, const QByteArray &bytes, int side) {
+            written = write(dir.filePath(name), bytes) && written;
+            automask::Model model;
+            model.id = "test-" + QFileInfo(name).baseName();
+            model.name = "Test model";
+            model.license = "MIT";
+            model.source = "https://example.invalid/test.onnx";
+            model.sha256 = QString::fromLatin1(QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex());
+            model.bytes = bytes.size();
+            model.select = "subject";
+            model.inputSize = side;
+            model.input = "input_image";
+            model.output = "output_image";
+            return model;
+        };
+        const std::vector<automask::Model> models{modelFor("bright.onnx", onnxModel(TestModel::Brightness, 64), 64),
+                                                  modelFor("slow.onnx", onnxModel(TestModel::Slow, 512, 400), 512)};
+        QVERIFY(written);
+        QVERIFY(write(dir.filePath("other.onnx"), onnxModel(TestModel::Brightness, 32)));
+
+        Theme theme(dir.path());
+        Backend backend;
+        backend.autoMasks().setModels(models);
+        CatalogTestPicker picker;
+        backend.setPicker(&picker);
+        QQmlApplicationEngine engine;
+        engine.addImageProvider("photos", new PhotoProvider(backend));
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window && QTest::qWaitForWindowExposed(window));
+        window->resize(1160, 1400);
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+
+        // A bright subject at the left on a black ground (the test model's coverage is brightness),
+        // and a second photo.
+        QImage photo(300, 200, QImage::Format_RGB32);
+        photo.fill(qRgb(0, 0, 0));
+        for (int y = 40; y < 160; ++y)
+            for (int x = 30; x < 130; ++x)
+                photo.setPixel(x, y, qRgb(225, 225, 225));
+        const auto path = dir.filePath("photo.png"), second = dir.filePath("second.png");
+        QVERIFY(photo.save(path));
+        // Not the same bytes, or import skips it as a duplicate.
+        QImage other = photo;
+        other.setPixel(0, 0, qRgb(1, 0, 0));
+        QVERIFY(other.save(second));
+        backend.openCatalog(dir.filePath("catalog.sqlite3"), {QUrl::fromLocalFile(path), QUrl::fromLocalFile(second)});
+        QTRY_VERIFY(backend.sourceReady() && !backend.catalogSaving());
+        QTRY_COMPARE(backend.photoModel()->rowCount(), 2);
+
+        auto *tabs = item(window->contentItem(), "adjustmentTabs");
+        auto *panel = item(window->contentItem(), "maskPanel");
+        QVERIFY(tabs && panel);
+        tabs->setProperty("currentIndex", 3);
+        QTRY_VERIFY(panel->isVisible());
+        const auto click = [&](const QString &name) {
+            QQuickItem *button = nullptr;
+            const auto center = [&] { return button->mapToScene(QPointF(button->width() / 2, button->height() / 2)).toPoint(); };
+            [&] {
+                QTRY_VERIFY(!QQuickTest::qIsPolishScheduled(window) && (button = item(window->contentItem(), name)) &&
+                            button->isVisible() && button->isEnabled() &&
+                            QRect(QPoint(0, 0), window->size()).contains(center()));
+            }();
+            if (button)
+                QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, center());
+            return button != nullptr;
+        };
+
+        // No model: Select subject is off, and the tab names the model and offers its file.
+        auto *select = item(window->contentItem(), "addSubjectMask");
+        QVERIFY(select && select->isVisible() && !select->isEnabled());
+        QVERIFY(!backend.subjectModelReady());
+        QVERIFY(!backend.selectSubject());
+        QVERIFY(click("chooseSubjectModel"));
+        QCOMPARE(picker.maskModelRequests, 1);
+        // A file not in the list is refused, and nothing is kept.
+        backend.chooseSubjectModelFrom(QUrl::fromLocalFile(dir.filePath("other.onnx")));
+        QTRY_VERIFY(!backend.subjectModelChecking());
+        QVERIFY(!backend.subjectModelReady());
+        QVERIFY(backend.autoMaskMessage().contains("isn't a model Photo Lab knows"));
+        QVERIFY(!QFile::exists(AutoMasks::settingsPath()));
+        // The model: ready, and kept for the next start.
+        backend.chooseSubjectModelFrom(QUrl::fromLocalFile(dir.filePath("bright.onnx")));
+        QTRY_VERIFY(!backend.subjectModelChecking());
+        QVERIFY2(backend.subjectModelReady(), qPrintable(backend.autoMaskMessage()));
+        QVERIFY(QFile::exists(AutoMasks::settingsPath()));
+        QTRY_VERIFY(select->isEnabled());
+        QTRY_VERIFY(!item(window->contentItem(), "chooseSubjectModel")->isVisible());
+
+        // Select subject: one step, a Subject mask over the bright subject.
+        const int steps = backend.historySteps().size();
+        const QImage before = backend.preview();
+        QSignalSpy selected(&backend, &Backend::subjectSelected);
+        QVERIFY(click("addSubjectMask"));
+        QTRY_COMPARE(selected.size(), 1);
+        QCOMPARE(selected[0][0].toInt(), 0);
+        QCOMPARE(backend.masks().size(), 1);
+        const auto mask = backend.masks()[0].toMap();
+        QCOMPARE(mask.value("name").toString(), QString("Subject 1"));
+        QCOMPARE(mask.value("kind").toString(), QString("subject"));
+        QCOMPARE(backend.historySteps().size(), steps + 1);
+        QCOMPARE(panel->property("chosen").toInt(), 0);
+        QTRY_VERIFY(panel->property("subjectChosen").toBool());
+        QVERIFY(!item(window->contentItem(), "maskHandle0") || !item(window->contentItem(), "maskHandle0")->isVisible());
+        // Brightened where the subject is, not elsewhere.
+        auto *local = item(window->contentItem(), "maskLocal0");
+        QVERIFY(local);
+        local->setProperty("value", 60);
+        QVERIFY(QMetaObject::invokeMethod(local, "moved"));
+        backend.finishAdjustment();
+        QTRY_VERIFY(backend.preview() != before);
+        const QImage lit = backend.preview();
+        const QPoint subject(lit.width() * 80 / 300, lit.height() / 2), ground(lit.width() * 250 / 300, lit.height() / 2);
+        QVERIFY(qGreen(lit.pixel(subject)) > qGreen(before.pixel(subject)) + 5);
+        QCOMPARE(lit.pixel(ground), before.pixel(ground));
+        // Undo removes it in one step; redo brings it back.
+        QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier);
+        QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier);
+        QTRY_COMPARE(backend.masks().size(), 0);
+        QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier | Qt::ShiftModifier);
+        QTRY_COMPARE(backend.masks().size(), 1);
+        QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier | Qt::ShiftModifier);
+        QTRY_COMPARE(backend.masks()[0].toMap().value("local").toList()[0].toInt(), 60);
+
+        // Corrected with the brush: Subtract offers it, and the subject's part stays.
+        QVERIFY(click("combineSubtract"));
+        QVERIFY(click("combineKind2"));
+        QTRY_COMPARE(backend.masks()[0].toMap().value("parts").toList().size(), 2);
+        QTRY_VERIFY(panel->property("brushChosen").toBool());
+        // The combine menus offer Subject too: intersected, a third part, chosen.
+        QTRY_VERIFY(!window->findChild<QObject *>("combineKinds")->property("visible").toBool());
+        selected.clear();
+        QVERIFY(click("combineIntersect"));
+        QTRY_VERIFY(item(window->contentItem(), "combineKind5"));
+        QCOMPARE(item(window->contentItem(), "combineKind5")->property("text").toString(), QString("Subject"));
+        QVERIFY(click("combineKind5"));
+        QTRY_COMPARE(selected.size(), 1);
+        const auto parts = backend.masks()[0].toMap().value("parts").toList();
+        QCOMPARE(parts.size(), 3);
+        QCOMPARE(parts[2].toMap().value("kind").toString(), QString("subject"));
+        QCOMPARE(parts[2].toMap().value("mode").toString(), QString("intersect"));
+        QTRY_COMPARE(panel->property("chosenPart").toInt(), 2);
+
+        // Cancel while the slow model runs: nothing changes.
+        const QString slowPath = dir.filePath("slow.onnx");
+        backend.chooseSubjectModelFrom(QUrl::fromLocalFile(slowPath));
+        QTRY_VERIFY(!backend.subjectModelChecking());
+        QVERIFY(backend.subjectModelReady());
+        const auto masksBefore = backend.masks();
+        const int stepsBefore = backend.historySteps().size();
+        selected.clear();
+        QVERIFY(click("addSubjectMask"));
+        QTRY_VERIFY(backend.selectingSubject());
+        QVERIFY(!select->isEnabled());
+        QVERIFY(click("cancelSubject"));
+        QTRY_COMPARE(selected.size(), 1);
+        QCOMPARE(selected[0][0].toInt(), -1);
+        QVERIFY(!backend.selectingSubject());
+        QVERIFY(backend.autoMaskMessage().contains("canceled"));
+        QCOMPARE(backend.masks(), masksBefore);
+        QCOMPARE(backend.historySteps().size(), stepsBefore);
+        // Another photo opened while it runs: dropped, nothing changes on either photo.
+        selected.clear();
+        QVERIFY(backend.selectSubject());
+        backend.select(1);
+        QTRY_COMPARE(selected.size(), 1);
+        QCOMPARE(selected[0][0].toInt(), -1);
+        QVERIFY(backend.masks().isEmpty());
+        backend.select(0);
+        QTRY_COMPARE(backend.masks(), masksBefore);
+        // The model file gone: Select subject is off again, and offers the file.
+        QVERIFY(QFile::remove(slowPath));
+        QVERIFY(!backend.subjectModelReady());
+        QVERIFY(!backend.selectSubject());
+        QCOMPARE(backend.masks(), masksBefore);
+        // A fresh start reads the kept choice.
+        {
+            backend.chooseSubjectModelFrom(QUrl::fromLocalFile(dir.filePath("bright.onnx")));
+            QTRY_VERIFY(backend.subjectModelReady());
+            Backend again;
+            QCOMPARE(again.autoMasks().modelPath(), dir.filePath("bright.onnx"));
+        }
+        // Four selections on the photo: a fifth is refused before the model runs (review of #220).
+        QCOMPARE(panel->property("autoMaskCount").toInt(), 2);
+        for (int n = 0; n < 2; ++n) {
+            selected.clear();
+            QVERIFY(backend.selectSubject());
+            QTRY_COMPARE(selected.size(), 1);
+            QVERIFY(selected[0][0].toInt() >= 0);
+        }
+        QTRY_COMPARE(panel->property("autoMaskCount").toInt(), 4);
+        QTRY_VERIFY(!select->isEnabled());
+        QVERIFY(!backend.selectSubject());
+        QVERIFY(!backend.selectingSubject());
+        QVERIFY(backend.autoMaskMessage().contains("at most 4 automatic selections"));
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+    }
+
     void masksTabKeepsNewerMasks() {
         // Masks from a newer Photo Lab (review of #211): the tab says they're kept, and nothing on it
         // can add to or change them.

@@ -10,6 +10,9 @@ import QtQuick.Layouts
 // picked by clicking the photo (MaskOverlay), and Amount. Combining (slice 4): Add, Subtract, and
 // Intersect each put a part of any kind on the chosen mask; its parts list then shows each part's
 // mode, an Invert for it, and Remove, and the chosen part's handles, brush, or settings show.
+// Select subject (issue #23) runs the model the user chose on this computer, in the background with
+// Cancel, and adds what it found as a mask, or as a part from the combine menus; without a model
+// the tab offers to choose its file.
 ColumnLayout {
     id: maskPanel
     property bool canEdit: false
@@ -23,8 +26,17 @@ ColumnLayout {
     property int chosenPart: 0
     readonly property var part: current !== null ? current.parts[Math.min(chosenPart, current.parts.length - 1)] : null
     readonly property var kindLabels: [QT_TR_NOOP("Linear"), QT_TR_NOOP("Radial"), QT_TR_NOOP("Brush"),
-                                       QT_TR_NOOP("Luminance range"), QT_TR_NOOP("Color range")]
-    readonly property var kindKeys: ["linear", "radial", "brush", "luminance", "color"]
+                                       QT_TR_NOOP("Luminance range"), QT_TR_NOOP("Color range"),
+                                       QT_TR_NOOP("Subject")]
+    readonly property var kindKeys: ["linear", "radial", "brush", "luminance", "color", "subject"]
+    readonly property int subjectKind: 5
+    // A selection can start: a model, none running, and room for it.
+    readonly property bool canSelect: canEdit && !backend.masksUnknown && backend.subjectModelReady
+                                      && !backend.selectingSubject && !backend.subjectModelChecking
+                                      && autoMaskCount < backend.maxAutoMasks
+    // The photo's automatic selections, at most backend.maxAutoMasks.
+    readonly property int autoMaskCount: masks.reduce((count, mask) => count
+                                             + mask.parts.filter(part => part.kind === "subject").length, 0)
     readonly property var modeLabels: ({add: QT_TR_NOOP("Add"), subtract: QT_TR_NOOP("Subtract"),
                                         intersect: QT_TR_NOOP("Intersect")})
     readonly property bool editingText: nameField.activeFocus
@@ -39,6 +51,7 @@ ColumnLayout {
     readonly property bool brushChosen: part !== null && part.kind === "brush"
     readonly property bool luminanceChosen: part !== null && part.kind === "luminance"
     readonly property bool colorChosen: part !== null && part.kind === "color"
+    readonly property bool subjectChosen: part !== null && part.kind === "subject"
     property int brushSize: 20
     property int brushFeather: 50
     property int brushFlow: 100
@@ -133,9 +146,24 @@ ColumnLayout {
     // intersected (2); it becomes the chosen part.
     function addPart(kind, mode) {
         adjusting()
+        if (kind === subjectKind) {
+            backend.selectSubject(chosen, mode)
+            return
+        }
         const index = backend.addMaskPart(chosen, kind, mode)
         if (index >= 0)
             chosenPart = index
+    }
+    // A selection that finished: its mask, and a part it added, become the chosen ones.
+    Connections {
+        target: backend
+        function onSubjectSelected(mask, message) {
+            if (mask < 0)
+                return
+            maskPanel.chosen = mask
+            maskPanel.chosenPart = maskPanel.masks[mask].parts.length - 1
+            maskPanel.rememberPart()
+        }
     }
     function partName(part) {
         return qsTranslate("MaskPanel", kindLabels[Math.max(0, kindKeys.indexOf(part.kind))])
@@ -203,12 +231,73 @@ ColumnLayout {
             onClicked: maskPanel.add(4)
         }
     }
+    // Automatic selections (issue #23).
+    ActionButton {
+        objectName: "addSubjectMask"
+        Layout.fillWidth: true
+        horizontalPadding: 3
+        text: qsTr("Select subject")
+        enabled: maskPanel.canSelect && maskPanel.masks.length < backend.maxMasks
+        onClicked: {
+            maskPanel.adjusting()
+            backend.selectSubject(-1, 0)
+        }
+    }
+    RowLayout {
+        visible: backend.selectingSubject
+        Layout.fillWidth: true
+        spacing: 6
+        BusyIndicator {
+            running: backend.selectingSubject
+            Layout.preferredWidth: 24
+            Layout.preferredHeight: 24
+        }
+        Label {
+            Layout.fillWidth: true
+            wrapMode: Text.Wrap
+            text: backend.autoMaskMessage
+        }
+        ActionButton {
+            objectName: "cancelSubject"
+            text: qsTr("Cancel")
+            Accessible.name: qsTr("Cancel Select subject")
+            onClicked: backend.cancelSubject()
+        }
+    }
+    Label {
+        objectName: "autoMaskMessage"
+        visible: !backend.selectingSubject && text !== ""
+        Layout.fillWidth: true
+        wrapMode: Text.Wrap
+        opacity: 0.8
+        text: backend.autoMaskMessage
+    }
+    ColumnLayout {
+        visible: !backend.subjectModelReady
+        Layout.fillWidth: true
+        spacing: 4
+        Label {
+            Layout.fillWidth: true
+            wrapMode: Text.Wrap
+            opacity: 0.8
+            text: qsTr("Select subject needs the %1 model file (%2 license), which Photo Lab doesn't include or download. It runs on this computer only.")
+                  .arg(backend.subjectModelName).arg(backend.subjectModelLicense)
+        }
+        ActionButton {
+            objectName: "chooseSubjectModel"
+            Layout.fillWidth: true
+            horizontalPadding: 3
+            text: qsTr("Choose model file…")
+            enabled: !backend.subjectModelChecking
+            onClicked: backend.chooseSubjectModel()
+        }
+    }
     Label {
         visible: maskPanel.masks.length === 0 && !backend.masksUnknown
         Layout.fillWidth: true
         wrapMode: Text.Wrap
         opacity: 0.8
-        text: qsTr("A mask adjusts part of the photo: a linear one fades across it, a radial one inside or outside an ellipse, a brush where you paint, a luminance or color range where the photo has those tones or colors.")
+        text: qsTr("A mask adjusts part of the photo: a linear one fades across it, a radial one inside or outside an ellipse, a brush where you paint, a luminance or color range where the photo has those tones or colors, and a subject where the model finds one.")
     }
     Repeater {
         model: maskPanel.masks
@@ -239,6 +328,7 @@ ColumnLayout {
             text: maskPanel.brushChosen ? qsTr("Paint on the photo to add to the mask, or erase to take it away. [ and ] change the size.")
                 : maskPanel.luminanceChosen ? qsTr("The mask covers the photo's tones from Low to High, fading out over each end's smoothness.")
                 : maskPanel.colorChosen ? qsTr("Click the photo to pick the color to adjust; Shift-click to add another, up to 5. Amount widens the range around them.")
+                : maskPanel.subjectChosen ? qsTr("The model found this subject. To correct it, add or subtract a brush with the menus below.")
                 : qsTr("Drag the handles on the photo to place the mask.")
         }
         TextField {
@@ -320,6 +410,7 @@ ColumnLayout {
                     required property string modelData
                     objectName: "combineKind" + index
                     text: qsTranslate("MaskPanel", modelData)
+                    enabled: index !== maskPanel.subjectKind || maskPanel.canSelect
                     onTriggered: maskPanel.addPart(index, kindMenu.mode)
                 }
             }
