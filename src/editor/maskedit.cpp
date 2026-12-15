@@ -81,8 +81,8 @@ QPointF axis(const Mask::Component &mask, double half, bool second) {
     return {r * std::cos(a), r * std::sin(a)};
 }
 
-QString kindName(Mask::Kind kind) {
-    switch (kind) {
+QString kindName(const Mask::Component &component) {
+    switch (component.kind) {
     case Mask::Linear:
         return "linear";
     case Mask::Radial:
@@ -94,8 +94,8 @@ QString kindName(Mask::Kind kind) {
     case Mask::Color:
         return "color";
     case Mask::Auto:
-        // The selection names it: "subject" (issue #23).
-        return "subject";
+        // The selection names it: "subject" or "sky" (issue #23).
+        return component.select;
     }
     return {};
 }
@@ -129,7 +129,7 @@ QVariantMap componentMap(const Mask::Component &component) {
     for (const auto &sample : component.samples)
         samples.append(QVariantMap{{"l", sample.l}, {"a", sample.a}, {"b", sample.b},
                                    {"color", masks::colorOf(sample)}});
-    return {{"kind", kindName(component.kind)},
+    return {{"kind", kindName(component)},
             {"feather", component.feather},
             {"strokes", int(component.strokes.size())},
             {"low", component.low},
@@ -242,8 +242,8 @@ int EditSession::addMask(int kind) {
     return int(masks.size()) - 1;
 }
 
-int EditSession::addAutoMask(int index, int mode, const QImage &coverage, const QString &model,
-                             const QString &modelSha256) {
+int EditSession::addAutoMask(int index, int mode, const QImage &coverage, const QString &select, bool invert,
+                             const QString &model, const QString &modelSha256) {
     if (!editable() || mode < Mask::Add || mode > Mask::Intersect)
         return -1;
     const auto &photo = m_library.selectedPhoto();
@@ -252,7 +252,7 @@ int EditSession::addAutoMask(int index, int mode, const QImage &coverage, const 
     auto masks = photo.edits().masks;
     Mask::Component component;
     component.kind = Mask::Auto;
-    component.select = QStringLiteral("subject");
+    component.select = select;
     component.coverage = coverage.convertToFormat(QImage::Format_Grayscale8);
     component.model = model;
     component.modelSha256 = modelSha256;
@@ -263,12 +263,16 @@ int EditSession::addAutoMask(int index, int mode, const QImage &coverage, const 
             return -1;
         Mask mask;
         static_cast<Mask::Component &>(mask) = component;
+        // A mask of one part keeps its invert as the mask's own (foldSinglePart), so it stays version 1.
+        mask.invert = invert;
         int next = 1;
         for (const auto &other : masks)
             next = std::max(next, other.id.toInt() + 1);
         mask.id = QString::number(next);
         for (int n = 1;; ++n) {
-            const QString name = tr("Subject %1").arg(n);
+            const QString name = select == QLatin1String("sky") ? tr("Sky %1").arg(n)
+                                 : invert                        ? tr("Background %1").arg(n)
+                                                                 : tr("Subject %1").arg(n);
             if (std::none_of(masks.begin(), masks.end(), [&](const Mask &m) { return m.name == name; })) {
                 mask.name = name;
                 break;
@@ -281,6 +285,7 @@ int EditSession::addAutoMask(int index, int mode, const QImage &coverage, const 
             return -1;
         Mask::Part part;
         part.mode = Mask::Mode(mode);
+        part.invert = invert;
         part.component = component;
         masks[index].moreParts.push_back(part);
     }
@@ -474,7 +479,7 @@ QVariantMap EditSession::maskShape(int index, int part) const {
     QVariantList handleList;
     for (const auto &h : handles)
         handleList.append(h ? QVariant(*h) : QVariant());
-    return {{"handles", handleList}, {"outlines", outlines}, {"kind", kindName(mask.kind)}};
+    return {{"handles", handleList}, {"outlines", outlines}, {"kind", kindName(mask)}};
 }
 
 bool EditSession::moveMaskHandle(int index, int handle, double x, double y, int part) {

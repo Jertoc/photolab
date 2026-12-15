@@ -5815,7 +5815,8 @@ private slots:
         });
         qputenv("XDG_CONFIG_HOME", dir.filePath("config").toUtf8());
         bool written = true;
-        const auto modelFor = [&](const QString &name, const QByteArray &bytes, int side) {
+        const auto modelFor = [&](const QString &name, const QByteArray &bytes, int side,
+                                  const QString &selects = "subject") {
             written = write(dir.filePath(name), bytes) && written;
             automask::Model model;
             model.id = "test-" + QFileInfo(name).baseName();
@@ -5824,14 +5825,15 @@ private slots:
             model.source = "https://example.invalid/test.onnx";
             model.sha256 = QString::fromLatin1(QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex());
             model.bytes = bytes.size();
-            model.select = "subject";
+            model.select = selects;
             model.inputSize = side;
             model.input = "input_image";
             model.output = "output_image";
             return model;
         };
         const std::vector<automask::Model> models{modelFor("bright.onnx", onnxModel(TestModel::Brightness, 64), 64),
-                                                  modelFor("slow.onnx", onnxModel(TestModel::Slow, 512, 400), 512)};
+                                                  modelFor("slow.onnx", onnxModel(TestModel::Slow, 512, 400), 512),
+                                                  modelFor("sky.onnx", onnxModel(TestModel::Brightness, 48), 48, "sky")};
         QVERIFY(written);
         QVERIFY(write(dir.filePath("other.onnx"), onnxModel(TestModel::Brightness, 32)));
 
@@ -5896,27 +5898,34 @@ private slots:
         auto *select = item(window->contentItem(), "addSubjectMask");
         QVERIFY(select && select->isVisible() && !select->isEnabled());
         QVERIFY(!backend.subjectModelReady());
-        QVERIFY(!backend.selectSubject());
-        QVERIFY(click("chooseSubjectModel"));
+        QVERIFY(!backend.selectAuto("subject"));
+        QVERIFY(click("chooseAutoModel"));
         QCOMPARE(picker.maskModelRequests, 1);
         // A file not in the list is refused, and nothing is kept.
-        backend.chooseSubjectModelFrom(QUrl::fromLocalFile(dir.filePath("other.onnx")));
-        QTRY_VERIFY(!backend.subjectModelChecking());
+        backend.chooseAutoModelFrom(QUrl::fromLocalFile(dir.filePath("other.onnx")));
+        QTRY_VERIFY(!backend.autoModelChecking());
         QVERIFY(!backend.subjectModelReady());
         QVERIFY(backend.autoMaskMessage().contains("isn't a model Photo Lab knows"));
         QVERIFY(!QFile::exists(AutoMasks::settingsPath()));
         // The model: ready, and kept for the next start.
-        backend.chooseSubjectModelFrom(QUrl::fromLocalFile(dir.filePath("bright.onnx")));
-        QTRY_VERIFY(!backend.subjectModelChecking());
+        backend.chooseAutoModelFrom(QUrl::fromLocalFile(dir.filePath("bright.onnx")));
+        QTRY_VERIFY(!backend.autoModelChecking());
         QVERIFY2(backend.subjectModelReady(), qPrintable(backend.autoMaskMessage()));
         QVERIFY(QFile::exists(AutoMasks::settingsPath()));
         QTRY_VERIFY(select->isEnabled());
-        QTRY_VERIFY(!item(window->contentItem(), "chooseSubjectModel")->isVisible());
+        // The sky's model is still missing, so the button stays for it.
+        QTRY_VERIFY(!item(window->contentItem(), "subjectModelNeeded")->isVisible());
+        QVERIFY(item(window->contentItem(), "skyModelNeeded")->isVisible());
+        QVERIFY(item(window->contentItem(), "chooseAutoModel")->isVisible());
+        QVERIFY(!item(window->contentItem(), "addSkyMask")->isEnabled());
+        QVERIFY(item(window->contentItem(), "addBackgroundMask")->isEnabled());
+        QVERIFY(!backend.selectAuto("sky"));
+        QVERIFY(!backend.selectAuto("people"));
 
         // Select subject: one step, a Subject mask over the bright subject.
         const int steps = backend.historySteps().size();
         const QImage before = backend.preview();
-        QSignalSpy selected(&backend, &Backend::subjectSelected);
+        QSignalSpy selected(&backend, &Backend::autoMaskSelected);
         QVERIFY(click("addSubjectMask"));
         QTRY_COMPARE(selected.size(), 1);
         QCOMPARE(selected[0][0].toInt(), 0);
@@ -5926,7 +5935,7 @@ private slots:
         QCOMPARE(mask.value("kind").toString(), QString("subject"));
         QCOMPARE(backend.historySteps().size(), steps + 1);
         QCOMPARE(panel->property("chosen").toInt(), 0);
-        QTRY_VERIFY(panel->property("subjectChosen").toBool());
+        QTRY_VERIFY(panel->property("autoChosen").toBool());
         QVERIFY(!item(window->contentItem(), "maskHandle0") || !item(window->contentItem(), "maskHandle0")->isVisible());
         // Brightened where the subject is, not elsewhere.
         auto *local = item(window->contentItem(), "maskLocal0");
@@ -5969,25 +5978,25 @@ private slots:
 
         // Cancel while the slow model runs: nothing changes.
         const QString slowPath = dir.filePath("slow.onnx");
-        backend.chooseSubjectModelFrom(QUrl::fromLocalFile(slowPath));
-        QTRY_VERIFY(!backend.subjectModelChecking());
+        backend.chooseAutoModelFrom(QUrl::fromLocalFile(slowPath));
+        QTRY_VERIFY(!backend.autoModelChecking());
         QVERIFY(backend.subjectModelReady());
         const auto masksBefore = backend.masks();
         const int stepsBefore = backend.historySteps().size();
         selected.clear();
         QVERIFY(click("addSubjectMask"));
-        QTRY_VERIFY(backend.selectingSubject());
+        QTRY_VERIFY(backend.autoMaskRunning());
         QVERIFY(!select->isEnabled());
-        QVERIFY(click("cancelSubject"));
+        QVERIFY(click("cancelAutoMask"));
         QTRY_COMPARE(selected.size(), 1);
         QCOMPARE(selected[0][0].toInt(), -1);
-        QVERIFY(!backend.selectingSubject());
+        QVERIFY(!backend.autoMaskRunning());
         QVERIFY(backend.autoMaskMessage().contains("canceled"));
         QCOMPARE(backend.masks(), masksBefore);
         QCOMPARE(backend.historySteps().size(), stepsBefore);
         // Another photo opened while it runs: dropped, nothing changes on either photo.
         selected.clear();
-        QVERIFY(backend.selectSubject());
+        QVERIFY(backend.selectAuto("subject"));
         backend.select(1);
         QTRY_COMPARE(selected.size(), 1);
         QCOMPARE(selected[0][0].toInt(), -1);
@@ -5997,28 +6006,140 @@ private slots:
         // The model file gone: Select subject is off again, and offers the file.
         QVERIFY(QFile::remove(slowPath));
         QVERIFY(!backend.subjectModelReady());
-        QVERIFY(!backend.selectSubject());
+        QVERIFY(!backend.selectAuto("subject"));
         QCOMPARE(backend.masks(), masksBefore);
         // A fresh start reads the kept choice.
         {
-            backend.chooseSubjectModelFrom(QUrl::fromLocalFile(dir.filePath("bright.onnx")));
+            backend.chooseAutoModelFrom(QUrl::fromLocalFile(dir.filePath("bright.onnx")));
             QTRY_VERIFY(backend.subjectModelReady());
             Backend again;
-            QCOMPARE(again.autoMasks().modelPath(), dir.filePath("bright.onnx"));
+            QCOMPARE(again.autoMasks().modelPath("subject"), dir.filePath("bright.onnx"));
         }
         // Four selections on the photo: a fifth is refused before the model runs (review of #220).
         QCOMPARE(panel->property("autoMaskCount").toInt(), 2);
         for (int n = 0; n < 2; ++n) {
             selected.clear();
-            QVERIFY(backend.selectSubject());
+            QVERIFY(backend.selectAuto("subject"));
             QTRY_COMPARE(selected.size(), 1);
             QVERIFY(selected[0][0].toInt() >= 0);
         }
         QTRY_COMPARE(panel->property("autoMaskCount").toInt(), 4);
         QTRY_VERIFY(!select->isEnabled());
-        QVERIFY(!backend.selectSubject());
-        QVERIFY(!backend.selectingSubject());
+        QVERIFY(!backend.selectAuto("subject"));
+        QVERIFY(!backend.autoMaskRunning());
         QVERIFY(backend.autoMaskMessage().contains("at most 4 automatic selections"));
+
+        // Slice 2 on the second photo: the sky's model, chosen with the same button, is kept beside
+        // the subject's; Select sky and Select background each add a mask in one step, and the
+        // combine menus offer both.
+        backend.select(1);
+        QTRY_VERIFY(backend.masks().isEmpty());
+        backend.chooseAutoModelFrom(QUrl::fromLocalFile(dir.filePath("sky.onnx")));
+        QTRY_VERIFY(!backend.autoModelChecking());
+        QVERIFY2(backend.skyModelReady(), qPrintable(backend.autoMaskMessage()));
+        QVERIFY(backend.subjectModelReady());
+        QTRY_VERIFY(!item(window->contentItem(), "chooseAutoModel")->isVisible());
+        {
+            Backend again;
+            QCOMPARE(again.autoMasks().modelPath("subject"), dir.filePath("bright.onnx"));
+            QCOMPARE(again.autoMasks().modelPath("sky"), dir.filePath("sky.onnx"));
+        }
+        // A later Photo Lab's key in models.json stays when this build saves its own.
+        {
+            QFile file(AutoMasks::settingsPath());
+            QVERIFY(file.open(QIODevice::ReadOnly));
+            QJsonObject settings = QJsonDocument::fromJson(file.readAll()).object();
+            file.close();
+            settings.insert("people", "/later/people.onnx");
+            QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            QVERIFY(file.write(QJsonDocument(settings).toJson()) > 0);
+            file.close();
+            Backend again;
+            again.autoMasks().setModels(models);
+            again.chooseAutoModelFrom(QUrl::fromLocalFile(dir.filePath("bright.onnx")));
+            QTRY_VERIFY(!again.autoModelChecking());
+            QVERIFY(again.subjectModelReady());
+            QVERIFY(file.open(QIODevice::ReadOnly));
+            const QJsonObject saved = QJsonDocument::fromJson(file.readAll()).object();
+            QCOMPARE(saved.value("people").toString(), QString("/later/people.onnx"));
+            QCOMPARE(saved.value("sky").toString(), dir.filePath("sky.onnx"));
+            QCOMPARE(saved.value("subject").toString(), dir.filePath("bright.onnx"));
+        }
+        const int skySteps = backend.historySteps().size();
+        selected.clear();
+        QVERIFY(click("addSkyMask"));
+        QTRY_COMPARE(selected.size(), 1);
+        QCOMPARE(selected[0][0].toInt(), 0);
+        QCOMPARE(backend.historySteps().size(), skySteps + 1);
+        auto sky = backend.masks()[0].toMap();
+        QCOMPARE(sky.value("name").toString(), QString("Sky 1"));
+        QCOMPARE(sky.value("kind").toString(), QString("sky"));
+        QTRY_VERIFY(panel->property("autoChosen").toBool());
+        selected.clear();
+        QVERIFY(click("addBackgroundMask"));
+        QTRY_COMPARE(selected.size(), 1);
+        QCOMPARE(selected[0][0].toInt(), 1);
+        const auto background = backend.masks()[1].toMap();
+        QCOMPARE(background.value("name").toString(), QString("Background 1"));
+        QCOMPARE(background.value("kind").toString(), QString("subject"));
+        // One part: inverted as a whole, so it stays a version 1 mask.
+        QVERIFY(background.value("invert").toBool());
+        QVERIFY(!background.value("parts").toList()[0].toMap().value("invert").toBool());
+        // The weights: the sky's map is the test model's (the bright figure), the background's the
+        // rest of the photo.
+        const auto weight = [&](int index, double x, double y) {
+            const QImage overlay = backend.maskOverlay(index);
+            return qAlpha(overlay.pixel(int(x * overlay.width()), int(y * overlay.height())));
+        };
+        // (The overlay is at most half opaque, and the figure's brightness, 225, is 0.88 coverage.)
+        QVERIFY(weight(0, 80 / 300.0, 0.5) > 100);
+        QCOMPARE(weight(0, 250 / 300.0, 0.5), 0);
+        QVERIFY(weight(1, 80 / 300.0, 0.5) < 20);
+        QCOMPARE(weight(1, 250 / 300.0, 0.5), 128);
+        // The hint: the background's says a brush added takes away from it; an inverted sky's doesn't.
+        const auto hint = [&] { return item(window->contentItem(), "maskHint")->property("text").toString(); };
+        QTRY_VERIFY(hint().contains("everything else"));
+        panel->setProperty("chosen", 0);
+        QVERIFY(backend.setMaskInvert(0, true));
+        QTRY_VERIFY(hint().contains("found this sky"));
+        QVERIFY(backend.setMaskInvert(0, false));
+        // The combine menus: Sky added, Background subtracted from the sky mask.
+        panel->setProperty("chosen", 0);
+        selected.clear();
+        QVERIFY(click("combineAdd"));
+        QTRY_VERIFY(item(window->contentItem(), "combineKind6"));
+        QCOMPARE(item(window->contentItem(), "combineKind6")->property("text").toString(), QString("Sky"));
+        QVERIFY(click("combineKind6"));
+        QTRY_COMPARE(selected.size(), 1);
+        QTRY_VERIFY(!window->findChild<QObject *>("combineKinds")->property("visible").toBool());
+        selected.clear();
+        QVERIFY(click("combineSubtract"));
+        QTRY_VERIFY(item(window->contentItem(), "combineKind7"));
+        QCOMPARE(item(window->contentItem(), "combineKind7")->property("text").toString(), QString("Background"));
+        QVERIFY(click("combineKind7"));
+        QTRY_COMPARE(selected.size(), 1);
+        const auto skyParts = backend.masks()[0].toMap().value("parts").toList();
+        QCOMPARE(skyParts.size(), 3);
+        QCOMPARE(skyParts[1].toMap().value("kind").toString(), QString("sky"));
+        QCOMPARE(skyParts[1].toMap().value("mode").toString(), QString("add"));
+        QVERIFY(!skyParts[1].toMap().value("invert").toBool());
+        QCOMPARE(skyParts[2].toMap().value("kind").toString(), QString("subject"));
+        QCOMPARE(skyParts[2].toMap().value("mode").toString(), QString("subtract"));
+        QVERIFY(skyParts[2].toMap().value("invert").toBool());
+        QTRY_COMPARE(panel->property("autoMaskCount").toInt(), 4);
+        QTRY_VERIFY(!item(window->contentItem(), "addSkyMask")->isEnabled());
+        // A selection runs only its own kind's model: the subject's file replaced by the sky's
+        // model is refused, and nothing changes.
+        QVERIFY(backend.removeMask(1));
+        QVERIFY(QFile::remove(dir.filePath("bright.onnx")));
+        QVERIFY(QFile::copy(dir.filePath("sky.onnx"), dir.filePath("bright.onnx")));
+        const auto skyMasks = backend.masks();
+        selected.clear();
+        QVERIFY(backend.selectAuto("subject"));
+        QTRY_COMPARE(selected.size(), 1);
+        QCOMPARE(selected[0][0].toInt(), -1);
+        QVERIFY(backend.autoMaskMessage().contains("changed"));
+        QCOMPARE(backend.masks(), skyMasks);
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
     }
 

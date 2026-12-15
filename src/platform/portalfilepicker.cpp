@@ -238,7 +238,7 @@ void PortalFilePicker::openMaskModel() {
     QVariantMap options;
     options.insert(QStringLiteral("modal"), true);
     options.insert(QStringLiteral("filters"), QVariant::fromValue(maskModelFilters()));
-    requestFile(QStringLiteral("OpenFile"), tr("Choose the subject model"), options, Action::MaskModel);
+    requestFile(QStringLiteral("OpenFile"), tr("Choose a selection model"), options, Action::MaskModel);
 }
 
 bool PortalFilePicker::connectToRequestPath(const QString &path) {

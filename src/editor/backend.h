@@ -57,8 +57,11 @@ class Backend : public QObject {
     Q_PROPERTY(bool subjectModelReady READ subjectModelReady NOTIFY autoMasksChanged)
     Q_PROPERTY(QString subjectModelName READ subjectModelName CONSTANT)
     Q_PROPERTY(QString subjectModelLicense READ subjectModelLicense CONSTANT)
-    Q_PROPERTY(bool subjectModelChecking READ subjectModelChecking NOTIFY autoMasksChanged)
-    Q_PROPERTY(bool selectingSubject READ selectingSubject NOTIFY autoMasksChanged)
+    Q_PROPERTY(bool skyModelReady READ skyModelReady NOTIFY autoMasksChanged)
+    Q_PROPERTY(QString skyModelName READ skyModelName CONSTANT)
+    Q_PROPERTY(QString skyModelLicense READ skyModelLicense CONSTANT)
+    Q_PROPERTY(bool autoModelChecking READ autoModelChecking NOTIFY autoMasksChanged)
+    Q_PROPERTY(bool autoMaskRunning READ autoMaskRunning NOTIFY autoMasksChanged)
     Q_PROPERTY(QString autoMaskMessage READ autoMaskMessage NOTIFY autoMasksChanged)
     Q_PROPERTY(int maxAutoMasks READ maxAutoMasks CONSTANT)
     // Heal, clone, red eye, and pet eye spots (issue #24).
@@ -548,17 +551,23 @@ public:
     // Asks the picker for a look to add; addLookFrom adds it to the store and, when the photo it was
     // added for is still open, chooses it.
     Q_INVOKABLE void addLook();
-    // Automatic selections: picks the subject model's file (checked, then kept), and finds the subject
-    // as a new mask (index -1) or a part of mask index added, subtracted, or intersected (mode 0 to 2).
-    Q_INVOKABLE void chooseSubjectModel();
-    Q_INVOKABLE void chooseSubjectModelFrom(const QUrl &url);
-    Q_INVOKABLE bool selectSubject(int index = -1, int mode = 0) { return m_autoMasks.selectSubject(index, mode); }
-    Q_INVOKABLE void cancelSubject() { m_autoMasks.cancel(); }
-    bool subjectModelReady() const { return m_autoMasks.modelReady(); }
-    QString subjectModelName() const { return m_autoMasks.modelName(); }
-    QString subjectModelLicense() const { return m_autoMasks.modelLicense(); }
-    bool subjectModelChecking() const { return m_autoMasks.checking(); }
-    bool selectingSubject() const { return m_autoMasks.running(); }
+    // Automatic selections: picks a model's file (checked, then kept for what it selects), and finds
+    // the subject or the sky (select) as a new mask (index -1) or a part of mask index added,
+    // subtracted, or intersected (mode 0 to 2), inverted when invert (the background).
+    Q_INVOKABLE void chooseAutoModel();
+    Q_INVOKABLE void chooseAutoModelFrom(const QUrl &url);
+    Q_INVOKABLE bool selectAuto(const QString &select, int index = -1, int mode = 0, bool invert = false) {
+        return m_autoMasks.select(select, index, mode, invert);
+    }
+    Q_INVOKABLE void cancelAutoMask() { m_autoMasks.cancel(); }
+    bool subjectModelReady() const { return m_autoMasks.modelReady(QStringLiteral("subject")); }
+    QString subjectModelName() const { return m_autoMasks.modelName(QStringLiteral("subject")); }
+    QString subjectModelLicense() const { return m_autoMasks.modelLicense(QStringLiteral("subject")); }
+    bool skyModelReady() const { return m_autoMasks.modelReady(QStringLiteral("sky")); }
+    QString skyModelName() const { return m_autoMasks.modelName(QStringLiteral("sky")); }
+    QString skyModelLicense() const { return m_autoMasks.modelLicense(QStringLiteral("sky")); }
+    bool autoModelChecking() const { return m_autoMasks.checking(); }
+    bool autoMaskRunning() const { return m_autoMasks.running(); }
     QString autoMaskMessage() const { return m_autoMasks.message(); }
     int maxAutoMasks() const { return Adjustments::Mask::MaxAutoParts; }
     AutoMasks &autoMasks() { return m_autoMasks; }
@@ -747,7 +756,7 @@ signals:
     void batchExportFinished(int written, int skipped, int failed, bool cancelled);
     void autoMasksChanged();
     // A selection ended: the mask it made or changed, or -1 with why.
-    void subjectSelected(int mask, const QString &message);
+    void autoMaskSelected(int mask, const QString &message);
 
 private:
     static EditSession::Geometry geometryOf(const QVariantMap &geometry);
