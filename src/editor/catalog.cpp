@@ -56,6 +56,8 @@ bool isValidKeyword(const QString &keyword) {
 }
 
 QStringList keywordPathParts(const QString &path) {
+    if (const QString whole = keywordName(path); whole.startsWith(KeywordLiteralMark))
+        return {keywordName(whole.mid(1))};
     QStringList parts;
     for (const auto &part : path.split(KeywordPathSeparator)) {
         const QString name = keywordName(part);
@@ -70,6 +72,9 @@ QString keywordPath(const QStringList &parts) {
     QStringList names;
     for (const auto &part : parts)
         names.append(keywordName(part));
+    if (names.size() == 1 && names.constFirst().contains(KeywordPathSeparator) &&
+        !names.constFirst().startsWith(KeywordLiteralMark))
+        return KeywordLiteralMark + names.constFirst();
     return names.join(KeywordPathSeparator);
 }
 
@@ -90,8 +95,10 @@ QString keywordParent(const QString &path) {
 bool isValidKeywordPath(const QString &path) {
     if (isValidKeyword(path))
         return true;
+    // A marked name is checked without its mark.
     const QStringList parts = keywordPathParts(path);
-    return parts.size() > 1 && std::all_of(parts.cbegin(), parts.cend(), isValidKeyword);
+    return parts.size() > 1 ? std::all_of(parts.cbegin(), parts.cend(), isValidKeyword)
+                            : isValidKeyword(parts.constFirst());
 }
 
 bool isValidKeywordNodeName(const QString &name) {
@@ -1439,8 +1446,9 @@ QVariant keywordParentValue(qint64 parent) {
 
 // The id of the keyword at path (issue #236), adding it and any missing parents when create is set;
 // 0 when it isn't there. A top-level keyword stored before the tree whose name holds the separator
-// is found by its whole name first. error is set when a statement fails. cache, when given, holds the
-// ids found so far by keywordKey of the path, for a save in which the tree doesn't change.
+// is found by its whole name first, marked (KeywordLiteralMark) or not. error is set when a statement
+// fails. cache, when given, holds the ids found so far by keywordKey of the path, for a save in which
+// the tree doesn't change.
 qint64 findKeyword(QSqlDatabase &database, const QString &path, bool create, QString &error,
                    QHash<QString, qint64> *cache = nullptr) {
     const QString pathKey = keywordKey(path);
@@ -1829,7 +1837,8 @@ QString readKeywordTree(QSqlDatabase &database, QHash<qint64, QString> &paths, Q
             parts.prepend(found->name);
             parent = found->parent;
         }
-        paths.insert(it.key(), parts.join(KeywordPathSeparator));
+        // A top-level name holding the separator comes back marked as one name.
+        paths.insert(it.key(), keywordPath(parts));
     }
 
     QHash<qint64, QStringList> synonyms;

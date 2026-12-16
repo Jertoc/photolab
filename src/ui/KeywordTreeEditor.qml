@@ -31,7 +31,8 @@ ColumnLayout {
         const own = selectedPath.toLowerCase()
         for (const keyword of tree) {
             const key = keyword.path.toLowerCase()
-            if (own !== "" && key !== own && !key.startsWith(own + "|"))
+            // A name holding "|" from before the tree, marked with U+001F, can't take children.
+            if (own !== "" && key !== own && !key.startsWith(own + "|") && !key.startsWith("\u001f"))
                 targets.push({ label: keyword.path, path: keyword.path })
         }
         return targets
