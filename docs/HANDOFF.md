@@ -733,9 +733,34 @@ Plan (December 13, 2026, local time): [issuecomment-7685740638](https://github.c
       - A picked point is up to 0.2 of the blur strength off at Range 0 and Transition 0.
       - No test of cancelling a depth run, or of switching photos during one; the code shares the selections' tested path.
 
+- **Slice 2a, the brushes' engine**, branch `feature/25-depth-brush` from `872e56d`. Storage and rendering of the Focus and Blur brushes (architecture, Lens blur, Brushes).
+  - **Tests:**
+    - `ImagingTests::lensBlurBrushesRefineTheMap`:
+      - Focus keeps a far disk byte for byte, and Blur blurs a near area.
+      - Erase undoes a stroke to within 1 gray level, everywhere (in fact exactly).
+      - A Blur stroke thinner than a map pixel still blurs.
+      - A red disk kept sharp doesn't bleed.
+      - It works at 16 bits and at half size.
+    - `lensBlurBrushesTurnWithThePhoto`.
+    - `lensBlurKeepsTheFocusSharp` also runs with a stroke that paints nothing, through the brushed path.
+    - `CatalogTests::storesLensBlurBrushes`: a round trip on the grid, slice 1's reading, eight refusals, and the limits.
+  - **Not yet:** nothing in the editor paints the brushes; that is 2b.
+  - **First review** of `8c72800` (base `872e56d`): not ready, because the plan's tests for a crop, paste and presets, and the DNG refusal were missing.
+    - **Added:** those tests, in `lensBlurBrushesTurnWithThePhoto`, `lensBlurIsNeverPastedOrInPresets`, and the editor's DNG test.
+    - **Fixed:** any stroke moved the blur at depth edges across the photo, by up to 24 gray levels. Cells now gather from the map's own minimum, changed only by brushes nearby, and the test compares every pixel to within 4.
+    - **Documented:** peak memory, the brushes' own limits, and that making the map again keeps the brushes.
+  - **Second review** of `d2a996e`: ready, with notes, all handled.
+    - **Fixed:** the window filter over the brushes wasn't needed for the lower bound, and erased strokes under a map pixel wide; it is gone, so a cell uses its own pixels' weights.
+    - **Corrected in the docs:** the memory (the 16-bit planes stay until the blur is done) and a stale mutation claim.
+    - **Tests:** the erase tolerance is tightened to 1, and a thin-stroke test is added.
+  - **Third review** of `04933a0`: ready. CI failed on that head in `UiTests::masksTabSelectsSubject`, which this PR doesn't touch: `selectAuto` returned false right after the photo was opened again.
+    - The test passed 6 of 6 locally, even on one CPU. The likely cause is a selection starting before the reopened photo's preview is developed, and the test now waits for it; that cause is not confirmed.
+    - **Also fixed:** from that review's notes, the map's bound now holds a focus between two map values (`lensBlurKeepsAFocusBetweenMapValues`, which fails under the old bound), and the docs say that the limit for thin strokes is the cell size.
+
 ## Unfinished work and known issues
 
-- **Next task:** issue #25 slice 1b on `feature/25-lens-blur-ui`: PR, CI, a fresh review, and merge. Then slice 2 (the brush to refine depth edges, its strokes in a top-level key of their own), after its plan is written on the issue.
+- **Next task:** issue #25 slice 2a on `feature/25-depth-brush` (from `872e56d`): PR, CI, a fresh review, and merge. Then 2b, the brush controls. The [plan](https://github.com/Jertoc/photolab/issues/25#issuecomment-7778903406) is on the issue.
+- Issue #25 slice 1b: merged as [PR #228](https://github.com/Jertoc/photolab/pull/228) at `872e56d`, after a ready review of `d029183` (base `a28e4d5`); CI passed on the head and on main.
 - Issue #23: every slice of its plan is merged (4b as [PR #226](https://github.com/Jertoc/photolab/pull/226) at `0f996e0`, after ready reviews of `8acea69` and `c6eb79e`). It stays open for the maintainer's manual checks on real photos, and for the later work the plan left out (landscape, individual people, body parts).
 - **Flaky tests**, fixed in [PR #210](https://github.com/Jertoc/photolab/pull/210), merged at `ab91af7`.
   - `UiTests::windowLoadsAndAnswersTheKeyboard` (both "Compared values are not the same" failures, the 15x20 crop): the test reopens crop after Escape. When a frame was rendered between Escape and C, `cropLaidOut` passed on stale geometry (the crop tools still where the first crop laid them out, the photo still sized for editing), and the drag landed on a smaller overlay, cropping 15x20 or 13x16 instead of 10x16. A 100 ms wait between Escape and C made it fail 5 of 5 times. `cropLaidOut` now also requires that nothing waits to be polished (`QQuickTest::qIsPolishScheduled`, so the tests link Qt6::QuickTest), and the drag's points are taken each time crop opens. Each run pinned to one CPU beside three busy loops: 12 of 140 runs failed before, 0 of 160 after.

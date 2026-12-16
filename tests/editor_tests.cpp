@@ -2727,6 +2727,15 @@ private slots:
                  int(ExportResult::DngBlurred));
         QVERIFY(encodeRawDng(raw, blurred, QSize(64, 48)).status != RawDngStatus::Written);
         QVERIFY(!QFileInfo::exists(dir.filePath("blurred.dng")));
+        // With its brushes (slice 2) too.
+        Adjustments::Mask::Stroke stroke;
+        stroke.points = {{0.5, 0.5}};
+        blurred.lensBlur.focusBrush.strokes = {stroke};
+        QVERIFY(blurred.lensBlur.valid());
+        QCOMPARE(int(writeRawDngExport(raw, dir.filePath("brushed.dng"), blurred, QSize(64, 48), false, std::nullopt,
+                                       nullptr, nullptr)),
+                 int(ExportResult::DngBlurred));
+        QVERIFY(encodeRawDng(raw, blurred, QSize(64, 48)).status != RawDngStatus::Written);
         const auto sql = [&](const QString &statement) {
             QStringList rows;
             {

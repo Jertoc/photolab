@@ -1704,6 +1704,99 @@ private slots:
                                    QSize(40, 24), back));
     }
 
+    void storesLensBlurBrushes() {
+        // Issue #25 slice 2: the brushes' strokes are a top-level key of their own beside lensBlur,
+        // written only with strokes, its points on the brush grid; they round trip, lensBlur reads as
+        // it did, and a malformed key, or one without lensBlur, makes the record invalid.
+        Adjustments edits;
+        QImage map(40, 24, QImage::Format_Grayscale8);
+        map.fill(90);
+        edits.lensBlur.map = map;
+        edits.lensBlur.model = "depth-anything-v2-small";
+        edits.lensBlur.modelSha256 = QString(64, 'c');
+        QVERIFY(!catalogRecipe(edits).contains("lensBlurBrush"));
+        Adjustments::Mask::Stroke stroke;
+        stroke.points = {{0.25, 0.5}, {0.300004, 0.52}};
+        stroke.size = 0.05;
+        stroke.feather = 40;
+        stroke.flow = 80;
+        Adjustments::Mask::Stroke erase = stroke;
+        erase.erase = true;
+        edits.lensBlur.focusBrush.strokes = {stroke, erase};
+        edits.lensBlur.blurBrush.strokes = {stroke};
+        QVERIFY(edits.lensBlur.valid());
+        const QString recipe = catalogRecipe(edits);
+        const QJsonObject object = QJsonDocument::fromJson(recipe.toUtf8()).object();
+        QCOMPARE(object.value("lensBlur").toObject().size(), 7);
+        const QJsonObject brush = object.value("lensBlurBrush").toObject();
+        QCOMPARE(brush.keys(), (QStringList{"blur", "focus"}));
+        QCOMPARE(brush.value("focus").toArray().size(), 2);
+        QCOMPARE(brush.value("focus").toArray()[1].toObject().value("mode").toString(), QString("erase"));
+        Adjustments back;
+        QVERIFY(readCatalogRecipe(recipe, QSize(40, 24), back));
+        QCOMPARE(back.lensBlur.focusBrush.strokes.size(), std::size_t(2));
+        QCOMPARE(back.lensBlur.focusBrush.strokes[0].points[1], QPointF(0.3, 0.52));
+        QCOMPARE(back.lensBlur.blurBrush.strokes[0].flow, 80);
+        QCOMPARE(catalogRecipe(back), recipe);
+        // Slice 1's reading: the same lensBlur, the brushes aside.
+        QJsonObject withoutBrush = object;
+        withoutBrush.remove("lensBlurBrush");
+        Adjustments older;
+        QVERIFY(readCatalogRecipe(QString::fromUtf8(QJsonDocument(withoutBrush).toJson(QJsonDocument::Compact)),
+                                  QSize(40, 24), older));
+        QVERIFY(!older.lensBlur.brushed());
+        QCOMPARE(older.lensBlur.map, map);
+
+        const auto with = [&](const std::function<void(QJsonObject &)> &change) {
+            QJsonObject changed = object;
+            change(changed);
+            return QString::fromUtf8(QJsonDocument(changed).toJson(QJsonDocument::Compact));
+        };
+        const auto inBrush = [&](const std::function<void(QJsonObject &)> &change) {
+            return with([&](QJsonObject &recipe) {
+                QJsonObject value = recipe.value("lensBlurBrush").toObject();
+                change(value);
+                recipe.insert("lensBlurBrush", value);
+            });
+        };
+        const QList<QString> malformed{
+            with([](QJsonObject &r) { r.remove("lensBlur"); }),
+            with([](QJsonObject &r) { r.insert("lensBlurBrush", 3); }),
+            inBrush([](QJsonObject &v) { v.remove("blur"); }),
+            inBrush([](QJsonObject &v) { v.insert("extra", QJsonArray{}); }),
+            inBrush([](QJsonObject &v) { v.insert("focus", QJsonArray{}); v.insert("blur", QJsonArray{}); }),
+            inBrush([](QJsonObject &v) { v.insert("focus", "strokes"); }),
+            inBrush([](QJsonObject &v) {
+                QJsonArray strokes = v.value("blur").toArray();
+                QJsonObject first = strokes[0].toObject();
+                first.insert("mode", "smudge");
+                strokes[0] = first;
+                v.insert("blur", strokes);
+            }),
+            inBrush([](QJsonObject &v) {
+                QJsonArray strokes = v.value("blur").toArray();
+                QJsonObject first = strokes[0].toObject();
+                first.insert("size", 5.0);
+                strokes[0] = first;
+                v.insert("blur", strokes);
+            }),
+        };
+        for (int i = 0; i < malformed.size(); ++i)
+            QVERIFY2(!readCatalogRecipe(malformed[i], QSize(40, 24), back), qPrintable(QString::number(i)));
+        // Past the brush's limits, across both brushes: refused.
+        Adjustments::Mask::Stroke many;
+        many.points.assign(std::size_t(Adjustments::Mask::MaxBrushPoints / 2 + 1), QPointF(0.5, 0.5));
+        Adjustments heavy = edits;
+        heavy.lensBlur.focusBrush.strokes = {many};
+        heavy.lensBlur.blurBrush.strokes = {many};
+        QVERIFY(heavy.lensBlur.focusBrush.valid());
+        QVERIFY(!heavy.lensBlur.valid());
+        // Such a brush isn't written, and the map stays.
+        const QJsonObject heavyRecipe = QJsonDocument::fromJson(catalogRecipe(heavy).toUtf8()).object();
+        QVERIFY(heavyRecipe.contains("lensBlur"));
+        QVERIFY(!heavyRecipe.contains("lensBlurBrush"));
+    }
+
     void storesAutoMasks() {
         // Issue #23: a subject mask's coverage map and its model round trip through the record,
         // history, and snapshots at mask version 1 (version 2 when combined), a later selection reads
