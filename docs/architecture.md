@@ -498,6 +498,13 @@ Depth-based lens blur (issue #25; [plan](https://github.com/Jertoc/photolab/issu
   - **Blending:** each pixel blends, in linear light, between the two levels around its own radius, with level 0 the pixel itself. A pixel in focus is untouched.
   - **Edges:** a sharp region never feeds a level, so a subject in focus doesn't bleed into the blurred background beside it. The soft depth edge itself is what slice 2's brush refines.
   - **Speed:** about 34 ms for a 1280 px preview and 118 ms at 3160 px.
+- **Brushes (slice 2a; [plan](https://github.com/Jertoc/photolab/issues/25#issuecomment-7778903406)).** `LensBlur::focusBrush` and `blurBrush` are brush components in the masks' coordinates. Their points and rendering work together are held to the brush masks' limits.
+  - **Storage:** a top-level key of their own, `"lensBlurBrush": {"focus": [strokes], "blur": [strokes]}`, in the brush masks' stroke format (`encodeStrokes`/`decodeStrokes`, shared with masks). It is present only with strokes, and only beside `lensBlur`; on its own, or malformed, it makes the record invalid. A brush past the limits isn't written, and the map stays. Builds with slice 1 ignore the key: they show the blur without the brushes and drop it when they save the photo (maintainer decision, December 16, 2026).
+  - **Rendering:** with strokes, each pixel's strength is the depth's `s`, raised by Blur's weight B to `s + (1 − s)·B`, then lowered by Focus's weight F to `× (1 − F)`. It is kept as 16 bits a pixel.
+    - A cell gathers by the least strength within one map pixel around it: a separable van Herk/Gil-Werman minimum, so a soft map edge still doesn't bleed.
+    - The weights come from `masks::brushWeights`, the brush masks' map, which the preview caches as a stroke grows.
+    - Without strokes, rendering is unchanged.
+    - About 4 bytes a pixel more while it renders; 132 ms against 123 ms at 3160 px.
 - **Editor (slice 1b).** `AutoMasks::makeDepth` runs the model on `autoMaskInput()`, the same unblurred base the selections see, and `EditSession::setLensBlurMap` keeps the result as one undo step, with the settings as they were (or the defaults).
   - `models.json` keeps the depth model under `depth`. Messages carry the tab that started them (`messageTab`), so `Backend::autoMaskMessage` and `depthMessage` each show only their own. While a depth map is being made, the selections are off.
   - `setLensBlur(field, value)` is one gesture per field, like a slider drag. `focusAt` and `depthAt` take a point on the photo as shown back to the map through the turns and crop. `removeLensBlur` drops the map.

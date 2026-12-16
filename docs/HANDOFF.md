@@ -733,9 +733,22 @@ Plan (December 13, 2026, local time): [issuecomment-7685740638](https://github.c
       - A picked point is up to 0.2 of the blur strength off at Range 0 and Transition 0.
       - No test of cancelling a depth run, or of switching photos during one; the code shares the selections' tested path.
 
+- **Slice 2a, the brushes' engine**, branch `feature/25-depth-brush` from `872e56d`. Storage and rendering of the Focus and Blur brushes (architecture, Lens blur, Brushes).
+  - **Tests:**
+    - `ImagingTests::lensBlurBrushesRefineTheMap`:
+      - Focus keeps a far disk byte for byte, and Blur blurs a near area.
+      - Erase undoes a stroke to within 3 gray levels.
+      - A red disk kept sharp doesn't bleed.
+      - It works at 16 bits and at half size.
+    - `lensBlurBrushesTurnWithThePhoto`.
+    - `lensBlurKeepsTheFocusSharp` also runs with a stroke present. Without the minimum pass, its bleed check fails (204: 173 against 166).
+    - `CatalogTests::storesLensBlurBrushes`: a round trip on the grid, slice 1's reading, eight refusals, and the limits.
+  - **Not yet:** nothing in the editor paints the brushes; that is 2b.
+
 ## Unfinished work and known issues
 
-- **Next task:** issue #25 slice 1b on `feature/25-lens-blur-ui`: PR, CI, a fresh review, and merge. Then slice 2 (the brush to refine depth edges, its strokes in a top-level key of their own), after its plan is written on the issue.
+- **Next task:** issue #25 slice 2a on `feature/25-depth-brush` (from `872e56d`): PR, CI, a fresh review, and merge. Then 2b, the brush controls. The [plan](https://github.com/Jertoc/photolab/issues/25#issuecomment-7778903406) is on the issue.
+- Issue #25 slice 1b: merged as [PR #228](https://github.com/Jertoc/photolab/pull/228) at `872e56d`, after a ready review of `d029183` (base `a28e4d5`); CI passed on the head and on main.
 - Issue #23: every slice of its plan is merged (4b as [PR #226](https://github.com/Jertoc/photolab/pull/226) at `0f996e0`, after ready reviews of `8acea69` and `c6eb79e`). It stays open for the maintainer's manual checks on real photos, and for the later work the plan left out (landscape, individual people, body parts).
 - **Flaky tests**, fixed in [PR #210](https://github.com/Jertoc/photolab/pull/210), merged at `ab91af7`.
   - `UiTests::windowLoadsAndAnswersTheKeyboard` (both "Compared values are not the same" failures, the 15x20 crop): the test reopens crop after Escape. When a frame was rendered between Escape and C, `cropLaidOut` passed on stale geometry (the crop tools still where the first crop laid them out, the photo still sized for editing), and the drag landed on a smaller overlay, cropping 15x20 or 13x16 instead of 10x16. A 100 ms wait between Escape and C made it fail 5 of 5 times. `cropLaidOut` now also requires that nothing waits to be polished (`QQuickTest::qIsPolishScheduled`, so the tests link Qt6::QuickTest), and the drag's points are taken each time crop opens. Each run pinned to one CPU beside three busy loops: 12 of 140 runs failed before, 0 of 160 after.
