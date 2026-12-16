@@ -359,7 +359,7 @@ void MetadataController::addToTree(const QString &path) {
         const QString prefix = count == parts.size() ? path : keywordPath(parts.mid(0, count));
         if (!keys.contains(keywordKey(prefix))) {
             keys.insert(keywordKey(prefix));
-            tree.append({prefix, {}});
+            tree.append(CatalogKeyword{prefix, {}});
             added = true;
         }
     }

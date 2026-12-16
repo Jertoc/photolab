@@ -1845,7 +1845,7 @@ QString readKeywordTree(QSqlDatabase &database, QHash<qint64, QString> &paths, Q
     if (query.lastError().isValid())
         return query.lastError().text();
     for (auto it = paths.cbegin(); it != paths.cend(); ++it)
-        tree.append({it.value(), synonyms.value(it.key())});
+        tree.append(CatalogKeyword{it.value(), synonyms.value(it.key())});
     std::sort(tree.begin(), tree.end(), [](const CatalogKeyword &left, const CatalogKeyword &right) {
         return keywordKey(left.path).toUcs4() < keywordKey(right.path).toUcs4();
     });
@@ -1855,7 +1855,7 @@ QString readKeywordTree(QSqlDatabase &database, QHash<qint64, QString> &paths, Q
     QHash<QString, qsizetype> setRows;
     while (query.next()) {
         setRows.insert(query.value(0).toString(), sets.size());
-        sets.append({query.value(0).toString(), query.value(1).toString(), {}});
+        sets.append(CatalogKeywordSet{query.value(0).toString(), query.value(1).toString(), {}});
     }
     if (query.lastError().isValid())
         return query.lastError().text();
@@ -2858,9 +2858,9 @@ CatalogRestore restoreCatalog(const QString &path, const QString &source, bool c
         // The keyword tree (issue #236) is carried whole: keywords no photo uses, synonyms, and sets.
         QList<CatalogKeywordChange> tree;
         for (const auto &keyword : std::as_const(result.catalog.keywordTree)) {
-            tree.append({CatalogKeywordChange::Create, keyword.path, {}, {}});
+            tree.append(CatalogKeywordChange{CatalogKeywordChange::Create, keyword.path, {}, {}});
             if (!keyword.synonyms.isEmpty())
-                tree.append({CatalogKeywordChange::SetSynonyms, keyword.path, {}, keyword.synonyms});
+                tree.append(CatalogKeywordChange{CatalogKeywordChange::SetSynonyms, keyword.path, {}, keyword.synonyms});
         }
         if (result.error.isEmpty())
             result.error = saveCatalog(replacement, result.catalog.photos, result.catalog.selection, result.catalog.albums,
