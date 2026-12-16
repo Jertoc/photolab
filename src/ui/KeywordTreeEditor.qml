@@ -33,7 +33,7 @@ ColumnLayout {
             const key = keyword.path.toLowerCase()
             // A name holding "|" from before the tree, marked with U+001F, can't take children.
             if (own !== "" && key !== own && !key.startsWith(own + "|") && !key.startsWith("\u001f"))
-                targets.push({ label: keyword.path, path: keyword.path })
+                targets.push({ label: treeEditor.shown(keyword.path), path: keyword.path })
         }
         return targets
     }
@@ -68,6 +68,10 @@ ColumnLayout {
         selectedPath = ""
         error = ""
         refresh()
+    }
+    // A keyword path as shown: a name holding "|" from before the tree (issue #236) without its mark.
+    function shown(path) {
+        return path.replace("\u001f", "")
     }
     function select(path) {
         selectedPath = path
@@ -225,7 +229,7 @@ ColumnLayout {
         opacity: 0.8
         textFormat: Text.PlainText
         elide: Text.ElideRight
-        text: treeEditor.selectedKeyword ? qsTr("Selected: %1").arg(treeEditor.selectedPath)
+        text: treeEditor.selectedKeyword ? qsTr("Selected: %1").arg(treeEditor.shown(treeEditor.selectedPath))
                                          : qsTr("Select a keyword above to rename or move it.")
     }
     RowLayout {
@@ -299,7 +303,7 @@ ColumnLayout {
                 enabled: treeEditor.canApply
                 text: modelData.name
                 Accessible.name: qsTr("Add keyword set %1").arg(modelData.name)
-                Accessible.description: modelData.keywords.join(", ")
+                Accessible.description: modelData.keywords.map(keyword => treeEditor.shown(keyword)).join(", ")
                 onClicked: treeEditor.applySet(modelData.id)
             }
         }
