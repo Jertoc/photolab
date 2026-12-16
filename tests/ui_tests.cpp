@@ -6050,6 +6050,9 @@ private slots:
             QCOMPARE(again.autoMasks().modelPath("subject"), dir.filePath("bright.onnx"));
         }
         // Four selections on the photo: a fifth is refused before the model runs (review of #220).
+        // The photo opened again above must be developed first: a selection runs on its preview
+        // (it failed on a busy CI runner without this).
+        QTRY_VERIFY(backend.sourceReady() && !backend.busy());
         QCOMPARE(panel->property("autoMaskCount").toInt(), 2);
         for (int n = 0; n < 2; ++n) {
             selected.clear();

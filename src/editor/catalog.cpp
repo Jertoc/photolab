@@ -218,6 +218,49 @@ QJsonArray pointValue(QPointF p) {
     return QJsonArray{p.x(), p.y()};
 }
 
+QString encodePoints(const std::vector<QPointF> &points);
+bool wholeNumber(const QJsonValue &value);
+bool decodePoints(const QJsonValue &value, int most, std::vector<QPointF> &points);
+
+// Brush strokes, a brush mask's and lens blur's brushes' (issue #25): each {"points", "size",
+// "feather", "flow", "mode": "paint" or "erase"}.
+QJsonArray encodeStrokes(const std::vector<Adjustments::Mask::Stroke> &strokes) {
+    QJsonArray list;
+    for (const auto &stroke : strokes)
+        list.append(QJsonObject{{"points", encodePoints(stroke.points)}, {"size", stroke.size},
+                                {"feather", stroke.feather}, {"flow", stroke.flow},
+                                {"mode", stroke.erase ? "erase" : "paint"}});
+    return list;
+}
+
+// Strict, as the writer writes them; at most Mask::MaxBrushPoints points with brushPoints, the count
+// read before, which it adds to.
+bool decodeStrokes(const QJsonValue &value, int &brushPoints, std::vector<Adjustments::Mask::Stroke> &strokes) {
+    if (!value.isArray())
+        return false;
+    for (const auto &item : value.toArray()) {
+        const auto stroke = item.toObject();
+        const auto points = stroke.value("points"), size = stroke.value("size"), feather = stroke.value("feather"),
+                   flow = stroke.value("flow"), mode = stroke.value("mode");
+        if (!item.isObject() || stroke.size() != 5 || !size.isDouble() || !wholeNumber(feather) || !wholeNumber(flow) ||
+            !mode.isString() || (mode.toString() != "paint" && mode.toString() != "erase"))
+            return false;
+        // At most the points the photo has left, so a huge list is refused without holding it.
+        Adjustments::Mask::Stroke read;
+        if (!decodePoints(points, Adjustments::Mask::MaxBrushPoints - brushPoints, read.points))
+            return false;
+        brushPoints += int(read.points.size());
+        read.size = size.toDouble();
+        read.feather = feather.toInt();
+        read.flow = flow.toInt();
+        read.erase = mode.toString() == "erase";
+        if (!read.valid())
+            return false;
+        strokes.push_back(std::move(read));
+    }
+    return true;
+}
+
 // A brush stroke's points (maintainer decision, December 14, 2026), compact since every history step
 // and snapshot holds them all: on a grid of 1e-5 of the photo, as base64 of an unsigned varint count
 // and then, for each point, its x and y as zigzag varints of the difference from the point before
@@ -402,14 +445,8 @@ QJsonObject componentValue(const Adjustments::MaskComponent &mask) {
             samples.append(QJsonArray{sample.l, sample.a, sample.b});
         return {{"type", "color"}, {"samples", samples}, {"amount", mask.amount}};
     }
-    if (mask.kind == Adjustments::Mask::Brush) {
-        QJsonArray strokes;
-        for (const auto &stroke : mask.strokes)
-            strokes.append(QJsonObject{{"points", encodePoints(stroke.points)}, {"size", stroke.size},
-                                       {"feather", stroke.feather}, {"flow", stroke.flow},
-                                       {"mode", stroke.erase ? "erase" : "paint"}});
-        return {{"type", "brush"}, {"strokes", strokes}};
-    }
+    if (mask.kind == Adjustments::Mask::Brush)
+        return {{"type", "brush"}, {"strokes", encodeStrokes(mask.strokes)}};
     return {{"type", "radial"}, {"center", pointValue(mask.center)}, {"radiusX", mask.radiusX},
             {"radiusY", mask.radiusY}, {"angle", mask.angle}, {"feather", mask.feather}};
 }
@@ -512,30 +549,8 @@ MasksRead readComponent(const QJsonValue &value, Adjustments::MaskComponent &mas
         mask.feather = feather.toInt();
     } else if (type.toString() == "brush") {
         mask.kind = Adjustments::Mask::Brush;
-        const auto strokes = parts.value("strokes");
-        if (parts.size() != 2 || !strokes.isArray())
+        if (parts.size() != 2 || !decodeStrokes(parts.value("strokes"), brushPoints, mask.strokes))
             return MasksRead::Invalid;
-        for (const auto &item : strokes.toArray()) {
-            const auto stroke = item.toObject();
-            const auto points = stroke.value("points"), size = stroke.value("size"),
-                       feather = stroke.value("feather"), flow = stroke.value("flow"), mode = stroke.value("mode");
-            if (!item.isObject() || stroke.size() != 5 || !size.isDouble() ||
-                !wholeNumber(feather) || !wholeNumber(flow) || !mode.isString() ||
-                (mode.toString() != "paint" && mode.toString() != "erase"))
-                return MasksRead::Invalid;
-            // At most the points the photo has left, so a huge list is refused without holding it.
-            Adjustments::Mask::Stroke read;
-            if (!decodePoints(points, Adjustments::Mask::MaxBrushPoints - brushPoints, read.points))
-                return MasksRead::Invalid;
-            brushPoints += int(read.points.size());
-            read.size = size.toDouble();
-            read.feather = feather.toInt();
-            read.flow = flow.toInt();
-            read.erase = mode.toString() == "erase";
-            if (!read.valid())
-                return MasksRead::Invalid;
-            mask.strokes.push_back(std::move(read));
-        }
     } else if (type.toString() == "auto") {
         mask.kind = Adjustments::Mask::Auto;
         const auto select = parts.value("select"), model = parts.value("model"),
@@ -713,7 +728,9 @@ constexpr int retouchVersion = 1;
 // depth map as a coverage map is stored), "model", "modelSha256"}, present only once a map is made.
 // Builds before #25 don't know the key and drop it when they save the photo (maintainer decision,
 // December 16, 2026, as for #13's controls).
-QJsonObject encodeLensBlur(const Adjustments::LensBlur &blur) {
+QJsonObject encodeLensBlur(Adjustments::LensBlur blur) {
+    // Its brushes are lensBlurBrush's to check: a stroke that can't be written leaves the map.
+    blur.focusBrush = blur.blurBrush = Adjustments::LensBlur::brush();
     if (!blur.present() || !blur.valid())
         return {};
     const QString map = encodeCoverage(blur.map);
@@ -722,6 +739,34 @@ QJsonObject encodeLensBlur(const Adjustments::LensBlur &blur) {
     return {{"amount", blur.amount}, {"focus", blur.focus}, {"range", blur.range},
             {"transition", blur.transition}, {"map", map}, {"model", blur.model},
             {"modelSha256", blur.modelSha256}};
+}
+
+// Lens blur's brushes (issue #25 slice 2): {"focus": [strokes], "blur": [strokes]}, a top-level key
+// of its own beside lensBlur, written only with strokes (maintainer decision, December 16, 2026).
+// lensBlur is read strictly, so a key inside it would make slice 1's builds refuse the catalog; this
+// one they ignore, showing the blur without the brushes and dropping it when they save the photo.
+// Points are on the brush grid, as a brush mask's, and only what the reader accepts is written.
+QJsonObject encodeLensBlurBrush(Adjustments::LensBlur blur) {
+    if (!blur.present() || !blur.brushed())
+        return {};
+    for (auto *brush : {&blur.focusBrush, &blur.blurBrush})
+        for (auto &stroke : brush->strokes)
+            for (auto &point : stroke.points)
+                point = onBrushGrid(point);
+    if (!blur.valid())
+        return {};
+    return {{"focus", encodeStrokes(blur.focusBrush.strokes)}, {"blur", encodeStrokes(blur.blurBrush.strokes)}};
+}
+
+bool decodeLensBlurBrush(const QJsonValue &stored, Adjustments::LensBlur &blur) {
+    const QJsonObject object = stored.toObject();
+    if (!stored.isObject() || object.size() != 2 || !blur.present())
+        return false;
+    int points = 0;
+    if (!decodeStrokes(object.value("focus"), points, blur.focusBrush.strokes) ||
+        !decodeStrokes(object.value("blur"), points, blur.blurBrush.strokes))
+        return false;
+    return blur.brushed() && blur.valid();
 }
 
 bool decodeLensBlur(const QJsonValue &stored, Adjustments::LensBlur &blur) {
@@ -959,8 +1004,11 @@ QString encodeRecipe(const Adjustments &edits, bool pngExifOrientation) {
     else if (edits.hasUnknownRetouch())
         recipe.insert("retouch", QJsonDocument::fromJson(edits.unknownRetouch.toUtf8()).object());
     // Lens blur (issue #25), once its depth map is made.
-    if (const QJsonObject blur = encodeLensBlur(edits.lensBlur); !blur.isEmpty())
+    if (const QJsonObject blur = encodeLensBlur(edits.lensBlur); !blur.isEmpty()) {
         recipe.insert("lensBlur", blur);
+        if (const QJsonObject brush = encodeLensBlurBrush(edits.lensBlur); !brush.isEmpty())
+            recipe.insert("lensBlurBrush", brush);
+    }
     return QString::fromUtf8(QJsonDocument(recipe).toJson(QJsonDocument::Compact));
 }
 
@@ -1011,6 +1059,8 @@ bool decodeRecipe(const QString &stored, const QSize &size, Adjustments &edits, 
     }
     edits.lensBlur = {};
     if (recipe.contains("lensBlur") && !decodeLensBlur(recipe.value("lensBlur"), edits.lensBlur))
+        return false;
+    if (recipe.contains("lensBlurBrush") && !decodeLensBlurBrush(recipe.value("lensBlurBrush"), edits.lensBlur))
         return false;
     const auto orientation = recipe.value("pngExifOrientation");
     if (!orientation.isUndefined() && !orientation.isBool())

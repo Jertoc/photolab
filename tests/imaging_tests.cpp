@@ -6743,10 +6743,14 @@ private slots:
     void lensBlurKeepsTheFocusSharp() {
         // Issue #25: the depth in focus stays exactly as it was, the far half blurs, a sharp subject
         // doesn't spread into the blur beside it, and nothing changes without a map or at Amount 0;
-        // at 8 and 16 bits alike.
-        for (const bool deep : {false, true}) {
+        // at 8 and 16 bits alike; and the same with a stroke that paints nothing (an erase on an empty
+        // brush, slice 2), which renders by each pixel's strength instead of the map's.
+        for (const int run : {0, 1, 2, 3}) {
+            const bool deep = run % 2;
             const QImage before = blurFixture(QSize(400, 300), deep);
-            const auto blur = halfNearBlur();
+            auto blur = halfNearBlur();
+            if (run >= 2)
+                blur.blurBrush.strokes = {depthStroke({{0.5, 0.5}}, 0.2, 50, true)};
             QImage image = before;
             lensblur::apply(image, blur);
             const QImage shown = image.convertToFormat(QImage::Format_ARGB32), was = before.convertToFormat(QImage::Format_ARGB32);
@@ -6821,6 +6825,159 @@ private slots:
                  sharp.copy(0, 0, 260, 150).convertToFormat(QImage::Format_ARGB32));
         QVERIFY(spread(sharp, QRect(30, 230, 200, 100)) > 90);
         QVERIFY(spread(blurred, QRect(30, 230, 200, 100)) < 8);
+    }
+
+    static Adjustments::Mask::Stroke depthStroke(std::vector<QPointF> points, double size, int feather = 0,
+                                                 bool erase = false) {
+        Adjustments::Mask::Stroke stroke;
+        stroke.points = std::move(points);
+        stroke.size = size;
+        stroke.feather = feather;
+        stroke.flow = 100;
+        stroke.erase = erase;
+        return stroke;
+    }
+
+    void lensBlurBrushesRefineTheMap() {
+        // Slice 2: Focus keeps what it paints sharp, byte for byte, even far from the focus; Blur blurs
+        // what it paints fully, even in focus; Erase takes back its own brush's painting; and a sharp
+        // brushed edge doesn't spread into the blur around it. A radius of 0.2 half diagonals is 50 px
+        // on a 400 x 300 photo.
+        const QImage source = blurFixture(QSize(400, 300));
+        const Adjustments::LensBlur plain = halfNearBlur();
+        QImage unbrushed = source;
+        lensblur::apply(unbrushed, plain);
+
+        // Focus on the far half, around (300, 150): that disk stays as it was; far from it, blurred.
+        Adjustments::LensBlur focused = plain;
+        focused.focusBrush.strokes = {depthStroke({{0.75, 0.5}}, 0.2)};
+        QVERIFY(focused.valid());
+        QImage image = source;
+        lensblur::apply(image, focused);
+        QCOMPARE(image.copy(280, 130, 40, 40), source.copy(280, 130, 40, 40));
+        QVERIFY(spread(image, QRect(360, 20, 30, 30)) < 8);
+        QCOMPARE(image.copy(0, 0, 190, 300), source.copy(0, 0, 190, 300));
+
+        // Blur on the near (red) half, around (100, 150): it blurs there, the red stays red, and the
+        // near half far from it stays sharp.
+        Adjustments::LensBlur blurred = plain;
+        blurred.blurBrush.strokes = {depthStroke({{0.25, 0.5}}, 0.2)};
+        image = blurFixture(QSize(400, 300));
+        for (int y = 0; y < 300; ++y)
+            for (int x = 0; x < 200; ++x)
+                if ((x / 2 + y / 2) % 2)
+                    image.setPixelColor(x, y, QColor(120, 20, 20));
+        const QImage checkered = image;
+        lensblur::apply(image, blurred);
+        QVERIFY(spread(image, QRect(85, 135, 30, 30)) < spread(checkered, QRect(85, 135, 30, 30)) / 4);
+        QCOMPARE(image.copy(0, 0, 40, 40), checkered.copy(0, 0, 40, 40));
+
+        // Erased, a brush's stroke is gone: as if never painted, near enough.
+        Adjustments::LensBlur erased = focused;
+        erased.focusBrush.strokes.push_back(depthStroke({{0.75, 0.5}}, 0.3, 0, true));
+        image = source;
+        lensblur::apply(image, erased);
+        // Everywhere, the depth edge included: a stroke doesn't move the blur elsewhere (review of #229).
+        int most = 0, at = 0;
+        for (int y = 0; y < 300; ++y)
+            for (int x = 0; x < 400; ++x)
+                if (const int d = std::abs(qGray(image.pixel(x, y)) - qGray(unbrushed.pixel(x, y))); d > most) {
+                    most = d;
+                    at = x;
+                }
+        QVERIFY2(most <= 1, qPrintable(QString("%1 at x %2").arg(most).arg(at)));
+
+        // A red disk on the far half kept sharp by a Focus stroke of its size doesn't bleed: just
+        // outside it the blur stays gray.
+        image = source;
+        {
+            QPainter painter(&image);
+            painter.setRenderHint(QPainter::Antialiasing);
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(QColor(220, 40, 40));
+            painter.drawEllipse(QPointF(300, 150), 40, 40);
+        }
+        Adjustments::LensBlur disk = plain;
+        disk.focusBrush.strokes = {depthStroke({{0.75, 0.5}}, 0.164)};
+        lensblur::apply(image, disk);
+        for (const int x : {344, 350, 360}) {
+            const QColor c = image.pixelColor(x, 150);
+            QVERIFY2(std::abs(c.red() - c.green()) <= 8, qPrintable(QString("%1: %2 %3").arg(x).arg(c.red()).arg(c.green())));
+        }
+        QCOMPARE(image.pixelColor(300, 150), QColor(220, 40, 40));
+        // A thin Blur stroke, under a map pixel wide (6 px here, the 64 px map over 400), still blurs
+        // what it paints (review of #229).
+        Adjustments::LensBlur thin = plain;
+        thin.blurBrush.strokes = {depthStroke({{0.1, 0.2}, {0.1, 0.8}}, 0.008)};
+        image = checkered;
+        lensblur::apply(image, thin);
+        QVERIFY(spread(image, QRect(39, 100, 2, 100)) < spread(checkered, QRect(39, 100, 2, 100)) / 2);
+
+        // At 16 bits too, and at half the size it renders the same, scaled.
+        QImage deep = blurFixture(QSize(400, 300), true);
+        lensblur::apply(deep, focused);
+        QCOMPARE(deep.copy(280, 130, 40, 40), blurFixture(QSize(400, 300), true).copy(280, 130, 40, 40));
+        QImage half = blurFixture(QSize(200, 150));
+        lensblur::apply(half, focused);
+        QImage full = source;
+        lensblur::apply(full, focused);
+        const QImage halved = full.scaled(200, 150, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+        QVERIFY(std::abs(spread(half, QRect(175, 5, 20, 20)) - spread(halved, QRect(175, 5, 20, 20))) < 6);
+        QVERIFY(spread(half, QRect(142, 67, 16, 16)) > 60);
+    }
+
+    void lensBlurKeepsAFocusBetweenMapValues() {
+        // Review of #229: with the focus between two neighboring map values (77 and 230 here, Focus 60
+        // at 153), the pixels between them are sharp although neither map value is; a red line there
+        // doesn't spread into the blur either side.
+        Adjustments::LensBlur blur = halfNearBlur();
+        for (int y = 0; y < 64; ++y)
+            for (int x = 0; x < 64; ++x)
+                blur.map.scanLine(y)[x] = x < 32 ? 77 : 230;
+        blur.focus = 60;
+        blur.range = 6;
+        blur.transition = 10;
+        QImage image(400, 300, QImage::Format_ARGB32);
+        for (int y = 0; y < 300; ++y)
+            for (int x = 0; x < 400; ++x) {
+                const int v = ((x / 2 + y / 2) % 2) ? 200 : 60;
+                image.setPixelColor(x, y, QColor(v, v, v));
+            }
+        for (int y = 0; y < 300; ++y)
+            for (const int x : {199, 200})
+                image.setPixelColor(x, y, QColor(230, 20, 20));
+        lensblur::apply(image, blur);
+        // The line, at depth 0.6 between them, stays.
+        QCOMPARE(image.pixelColor(200, 150), QColor(230, 20, 20));
+        for (const int x : {170, 185, 192, 207, 215, 230}) {
+            const QColor c = image.pixelColor(x, 150);
+            QVERIFY2(std::abs(c.red() - c.green()) <= 4, qPrintable(QString("%1: %2 %3").arg(x).arg(c.red()).arg(c.green())));
+        }
+    }
+
+    void lensBlurBrushesTurnWithThePhoto() {
+        // The strokes are in the unturned photo's frame, as the map is: turned a quarter clockwise,
+        // a Focus stroke on the far half's middle, (300, 150), is shown at (150, 300), sharp.
+        const QImage source = blurFixture(QSize(400, 300)).convertToFormat(QImage::Format_RGB32);
+        Adjustments edits;
+        edits.rotation = 1;
+        const QImage sharp = developPhoto(source, edits);
+        edits.lensBlur = halfNearBlur();
+        edits.lensBlur.focusBrush.strokes = {depthStroke({{0.75, 0.5}}, 0.2)};
+        const QImage blurred = developPhoto(source, edits);
+        QCOMPARE(blurred.size(), QSize(300, 400));
+        QCOMPARE(blurred.copy(130, 280, 40, 40).convertToFormat(QImage::Format_ARGB32),
+                 sharp.copy(130, 280, 40, 40).convertToFormat(QImage::Format_ARGB32));
+        QVERIFY(spread(blurred, QRect(20, 360, 30, 30)) < 8);
+        // Cropped too: the crop's origin moves where it is shown, not what it keeps sharp.
+        edits.crop = QRect(40, 100, 220, 260);
+        Adjustments plainCrop = edits;
+        plainCrop.lensBlur = {};
+        const QImage cropped = developPhoto(source, edits), croppedSharp = developPhoto(source, plainCrop);
+        QCOMPARE(cropped.size(), QSize(220, 260));
+        QCOMPARE(cropped.copy(90, 180, 40, 40).convertToFormat(QImage::Format_ARGB32),
+                 croppedSharp.copy(90, 180, 40, 40).convertToFormat(QImage::Format_ARGB32));
+        QVERIFY(spread(cropped, QRect(10, 225, 30, 30)) < 8);
     }
 
     void objectModelFindsASyntheticObject() {
@@ -6921,6 +7078,8 @@ private slots:
         // pasting everything keeps the target's own.
         Adjustments source, target;
         source.lensBlur = halfNearBlur();
+        // Its brushes (slice 2) with it.
+        source.lensBlur.focusBrush.strokes = {depthStroke({{0.5, 0.5}}, 0.1)};
         target.lensBlur = halfNearBlur();
         target.lensBlur.amount = 20;
         for (const auto &group : editfields::groups())
@@ -6931,6 +7090,7 @@ private slots:
         QVERIFY(pasted.lensBlur == target.lensBlur);
         const Adjustments none = editfields::apply(Adjustments{}, QSize(400, 300), source, QSize(400, 300), everything);
         QVERIFY(!none.lensBlur.present());
+        QVERIFY(!none.lensBlur.brushed() && !pasted.lensBlur.brushed());
     }
 
     void masksPasteAndStayOutOfPresets() {

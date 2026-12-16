@@ -498,6 +498,20 @@ Depth-based lens blur (issue #25; [plan](https://github.com/Jertoc/photolab/issu
   - **Blending:** each pixel blends, in linear light, between the two levels around its own radius, with level 0 the pixel itself. A pixel in focus is untouched.
   - **Edges:** a sharp region never feeds a level, so a subject in focus doesn't bleed into the blurred background beside it. The soft depth edge itself is what slice 2's brush refines.
   - **Speed:** about 34 ms for a 1280 px preview and 118 ms at 3160 px.
+- **Brushes (slice 2a; [plan](https://github.com/Jertoc/photolab/issues/25#issuecomment-7778903406)).** `LensBlur::focusBrush` and `blurBrush` are brush components in the masks' coordinates. Their points and rendering work together are held to the brush masks' limits.
+  - **Storage:** a top-level key of their own, `"lensBlurBrush": {"focus": [strokes], "blur": [strokes]}`, in the brush masks' stroke format (`encodeStrokes`/`decodeStrokes`, shared with masks). It is present only with strokes, and only beside `lensBlur`; on its own, or malformed, it makes the record invalid. A brush past the limits isn't written, and the map stays. Builds with slice 1 ignore the key: they show the blur without the brushes and drop it when they save the photo (maintainer decision, December 16, 2026).
+  - **Rendering:** with strokes, each pixel's strength is the depth's `s`, raised by Blur's weight B to `s + (1 − s)·B`, then lowered by Focus's weight F to `× (1 − F)`. It is kept as 16 bits a pixel.
+    - A cell gathers by the map's least strength around it, as without brushes, changed by each of its pixels' own Blur and Focus. Since the strength rises with depth strength and Blur and falls with Focus, that is a lower bound of its pixels' strengths, so nothing sharp gathers.
+      - Where no brush reaches, a cell gathers exactly as without brushes, so a stroke doesn't move the blur elsewhere (review of #229).
+      - The brushes' weights are exact at each pixel, so they need no margin, unlike the map's interpolated depth.
+      - A Blur stroke much narrower than the levels' cells (a quarter of the blur's radius, up to about 0.75% of the long edge at Amount 100) may not blur its core, since nothing gathers from its sharp surroundings. This follows from the no-bleed design.
+    - **The map's bound:** a cell's least strength from the map is the strength at the focus held to the span of the map values around it, not the least of those values' strengths. Pixels between two map values are interpolated, so a focus between them leaves them sharp, and their cells mustn't gather (review of #229; a red line there spread 13 levels before).
+    - The weights come from `masks::brushWeights`, the brush masks' map, which the preview caches as a stroke grows. At export, each brush's map covers its strokes' reach, up to 4 bytes a pixel.
+    - Memory: three 16-bit planes (strength, Blur, and 1 − Focus), 6 bytes a pixel, about 144 MB at 24 MP, held until the blur is done. While they are made, also the two brush maps (at export, up to 4 bytes a pixel each over their strokes' reach).
+    - Without strokes, rendering is unchanged.
+    - Time: 162 ms with a stroke, against about 130 ms without, at 3160 px.
+  - **Limits:** the brushes have their own budget, apart from the masks' brushes, so a photo can hold both.
+  - **Making the map again** keeps the brushes. They are in photo coordinates, so they still mark the same places.
 - **Editor (slice 1b).** `AutoMasks::makeDepth` runs the model on `autoMaskInput()`, the same unblurred base the selections see, and `EditSession::setLensBlurMap` keeps the result as one undo step, with the settings as they were (or the defaults).
   - `models.json` keeps the depth model under `depth`. Messages carry the tab that started them (`messageTab`), so `Backend::autoMaskMessage` and `depthMessage` each show only their own. While a depth map is being made, the selections are off.
   - `setLensBlur(field, value)` is one gesture per field, like a slider drag. `focusAt` and `depthAt` take a point on the photo as shown back to the map through the turns and crop. `removeLensBlur` drops the map.
