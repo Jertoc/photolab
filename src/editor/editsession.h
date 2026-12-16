@@ -311,7 +311,8 @@ public:
     // begun here and taken on by extendDepthStroke (a point at least a quarter of the brush's width
     // from the last) until finishAdjustment, which develops the photo once: while it is painted, the
     // stroke is in the edit but not developed, and the view draws it. Each returns 0; 1 when the
-    // brushes hold their most (status 34), which ends the stroke; -1 when refused.
+    // brushes hold their most (status 34), which ends the stroke; -1 when refused; and
+    // extendDepthStroke 2 when the point is passed over (too near the last, or off the photo).
     int beginDepthStroke(int brush, double x, double y, double size, int feather, int flow, bool erase);
     int extendDepthStroke(double x, double y);
     // Whether a depth stroke is being painted (tests).

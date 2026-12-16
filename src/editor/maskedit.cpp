@@ -942,12 +942,12 @@ int EditSession::extendDepthStroke(double x, double y) {
     const auto point = shown.unturned(x, y);
     // A point no point of the photo is shown at is passed over.
     if (!point)
-        return 0;
+        return 2;
     auto &stroke = strokes.back();
     const QPointF at = brushPoint(clampedFraction(shown.fraction(*point)));
     const QPointF step = shown.pixels(at) - shown.pixels(stroke.points.back());
     if (std::hypot(step.x(), step.y()) < stroke.size * shown.halfDiagonal() / 2)
-        return 0;
+        return 2;
     stroke.points.push_back(at);
     if (!edits.lensBlur.valid()) {
         // The stroke ends here, kept as it was: the rest of the drag adds nothing.

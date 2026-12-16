@@ -766,6 +766,11 @@ Plan (December 13, 2026, local time): [issuecomment-7685740638](https://github.c
     - Pick and another tab put the brush down.
     - Undo takes all three strokes back to the exact unbrushed preview.
   - **Making the map again keeps the brushes.** I've asked the maintainer whether it should clear them; no answer yet.
+  - **First review** of `3bee606` (PR #230): ready, with non-blocking notes. Fixed:
+    - A stroke ended while the button was down (undo, full brushes) left its trail on screen. The release now clears it.
+    - The trail added an outline on every move, and the canvas repainted all of them. It now marks only the points the stroke takes (`extendDepthStroke` returns 2 for a point passed over), and the canvas paints only the new outlines.
+    - `forgetSelection` now resets the depth stroke too.
+  - **Test:** an undo mid-stroke, then redo. Each fix was mutation-checked.
 
 ## Unfinished work and known issues
 

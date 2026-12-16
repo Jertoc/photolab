@@ -6615,6 +6615,26 @@ private slots:
         QTRY_COMPARE(backend.lensBlur().value("focusStrokes").toInt(), 2);
         QTRY_VERIFY(spreadIn(backend.preview(), 45, 85) < spreadIn(before, 45, 85) / 3);
         QCOMPARE(backend.historyStep(), brushSteps + 3);
+        // Undo while the button is still down ends and undoes the stroke; the release clears its trail.
+        {
+            QVERIFY(click("depthBrushErase"));
+            QTRY_VERIFY(!panel->property("brushErase").toBool());
+            const int strokes = backend.lensBlur().value("focusStrokes").toInt();
+            drag(0.4, 0.6);
+            QVERIFY(backend.paintingDepth());
+            const int marks = brushOverlay->property("trail").toList().size();
+            // One outline for each point the stroke kept, not one per move.
+            QVERIFY2(marks >= 2 && marks <= 6, qPrintable(QString::number(marks)));
+            QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier);
+            QTRY_VERIFY(!backend.paintingDepth());
+            QCOMPARE(backend.lensBlur().value("focusStrokes").toInt(), strokes);
+            QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, on(0.6, 0.5));
+            QTRY_VERIFY(brushOverlay->property("trail").toList().isEmpty());
+            QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier | Qt::ShiftModifier);
+            QTRY_COMPARE(backend.lensBlur().value("focusStrokes").toInt(), strokes + 1);
+            QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier);
+            QTRY_COMPARE(backend.lensBlur().value("focusStrokes").toInt(), strokes);
+        }
         // Picking the focus puts the brush down; another tab does too.
         QVERIFY(click("pickFocus"));
         QTRY_COMPARE(panel->property("brush").toInt(), -1);

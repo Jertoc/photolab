@@ -20,13 +20,18 @@ Item {
             ? backend.brushOutline(pointer.x / width, pointer.y / height, brushRadius) : []
     }
     onOutlineChanged: cursor.requestPaint()
-    // The trail's outlines, one each time the pointer moves while painting.
+    // The trail's outlines, one for each point the stroke takes; the canvas paints only those it
+    // hasn't, and all of them again only when cleared or resized.
     property var trail: []
+    property int trailPainted: 0
+    onWidthChanged: { trailPainted = 0; trailCanvas.requestPaint() }
+    onHeightChanged: { trailPainted = 0; trailCanvas.requestPaint() }
     readonly property int revision: backend.revision
     // The stroke developed (or undone): its trail is the photo's now.
     onRevisionChanged: if (!area.pressed) clearTrail()
     function clearTrail() {
         trail = []
+        trailPainted = 0
         trailCanvas.requestPaint()
     }
 
@@ -44,15 +49,17 @@ Item {
         anchors.fill: parent
         onPaint: {
             const ctx = getContext("2d")
-            ctx.reset()
+            if (overlay.trailPainted === 0)
+                ctx.reset()
             ctx.fillStyle = overlay.brushErase ? "rgba(200, 200, 200, 0.35)"
                           : overlay.brush === 0 ? "rgba(60, 200, 90, 0.35)" : "rgba(240, 140, 40, 0.35)"
-            for (const points of overlay.trail) {
-                if (points.length < 3)
+            for (let i = overlay.trailPainted; i < overlay.trail.length; ++i) {
+                if (overlay.trail[i].length < 3)
                     continue
-                overlay.polygon(ctx, points)
+                overlay.polygon(ctx, overlay.trail[i])
                 ctx.fill()
             }
+            overlay.trailPainted = overlay.trail.length
         }
     }
     Canvas {
@@ -106,7 +113,9 @@ Item {
                                          overlay.brushFlow, overlay.brushErase) === 0)
                 mark()
         }
-        onReleased: backend.finishAdjustment()
-        onCanceled: backend.finishAdjustment()
+        // The trail goes with the stroke's end, even when the stroke ended before the release (undo,
+        // or the brushes full, while the button was down).
+        onReleased: { backend.finishAdjustment(); overlay.clearTrail() }
+        onCanceled: { backend.finishAdjustment(); overlay.clearTrail() }
     }
 }
