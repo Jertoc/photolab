@@ -593,6 +593,9 @@ QImage EditSession::maskBase() const {
         return {};
     Adjustments without = m_library.selectedPhoto().edits();
     without.masks.clear();
+    // The photo as it is, unblurred (issue #25): the selections, the range masks, and the depth model
+    // see its own detail.
+    without.lensBlur = {};
     without.clearGeometry();
     // As the preview develops it: a look not read yet is left out there too.
     const DeferLookReads deferred;

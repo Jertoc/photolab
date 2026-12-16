@@ -2,6 +2,7 @@
 
 #include "curves.h"
 #include "lens.h"
+#include "lensblur.h"
 #include "masks.h"
 #include "retouch.h"
 #include "pixels.h"
@@ -625,6 +626,8 @@ QImage mixerInput(const QImage &image, Adjustments edits) {
     edits.masks.clear();
     edits.spots.clear();
     edits.unknownRetouch.clear();
+    // Lens blur (issue #25) moves colors, as the masks would, and its map is unturned.
+    edits.lensBlur = {};
     return developBasePhoto(image, edits);
 }
 
@@ -743,6 +746,9 @@ QImage developUnturnedPhoto(const QImage &source, const Adjustments &edits, bool
             masks::blend(image, base, layer, bounds.topLeft(), bounds, mask);
         }
     }
+    // Lens blur (issue #25) on the developed photo with its masks, before the geometry, so its depth
+    // map turns and crops with the photo and the effects aren't blurred.
+    lensblur::apply(image, edits.lensBlur);
     return image;
 }
 

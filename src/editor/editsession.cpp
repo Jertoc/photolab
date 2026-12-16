@@ -1332,6 +1332,7 @@ void EditSession::exportPhoto(const QUrl &url, const ExportOptions &chosen) {
                            : result == ExportResult::MasksUnknown ? 28
                            : result == ExportResult::DngRetouched ? 30
                            : result == ExportResult::RetouchUnknown ? 31
+                           : result == ExportResult::DngBlurred ? 33
                            : dng                                    ? 20
                                                                     : 5);
         m_catalog.setBusy(false);

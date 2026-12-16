@@ -186,5 +186,8 @@ QByteArray onnxModel(TestModel kind, int side, int steps = 0);
 // enough to cancel.
 QByteArray onnxSamEncoder(int steps = 0);
 QByteArray onnxSamDecoder(float offset = 0);
+// A model with Depth Anything V2's interface (issue #25): pixel_values 1x3xHxW to predicted_depth
+// 1xHxW, the mean of the three channels, so brighter is nearer; flat, every value 0.
+QByteArray onnxDepthModel(bool flat = false);
 
 } // namespace photolab_test

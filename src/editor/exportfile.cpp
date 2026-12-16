@@ -95,6 +95,8 @@ ExportResult writeRawDngExport(const QString &source, const QString &path, const
         return ExportResult::DngMasked;
     if (!edits.spots.empty())
         return ExportResult::DngRetouched;
+    if (edits.lensBlur.active())
+        return ExportResult::DngBlurred;
     RawDngResult result = encodeRawDng(source, edits, photoSize);
     if (result.status == RawDngStatus::NotRaw || result.status == RawDngStatus::NotBayer)
         return ExportResult::NotBayerRaw;

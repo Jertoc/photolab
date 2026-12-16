@@ -690,9 +690,31 @@ Plan (December 13, 2026, local time): [issuecomment-7685740638](https://github.c
 - **Slice 2 manual checks needed:** real skies (clouds, trees and wires against the sky, buildings, sunsets, water reflecting the sky), Select background on portraits, the three buttons in the narrowest panel, and choosing the sky file through the portal dialog.
 - **Manual checks needed:** Select subject on real photos (people, animals, objects, busy backgrounds), brush correction of its edges, Cancel on a large RAW, choosing the model through the portal dialog, and offline use.
 
+## Issue #25 lens blur
+
+- **Plan** ([comment](https://github.com/Jertoc/photolab/issues/25#issuecomment-7776470640)), approved by the maintainer on December 16, 2026:
+  - Depth Anything V2 Small, with its training data disclosed.
+  - A `lensBlur` recipe key without a version guard.
+  - A Lens blur group on the Effects tab.
+  - Slice 1 is the blur and slice 2 a refining brush; bokeh shapes come later.
+  - Slice 1 is split like #23's slice 4: 1a is the engine, 1b the editor and the Effects tab.
+- **Slice 1a, the engine**, branch `feature/25-lens-blur` from `0f996e0` (worktree `photolab-lensblur`).
+  - **Model and depth:** the model is pinned, and `automask::depth` makes the depth map.
+  - **Recipe and rendering:** `Adjustments::LensBlur` is stored as `lensBlur` in the recipe. `lensblur::apply` runs after the masks and before the turns, depth-aware, in linear light.
+  - **Exclusions:** a DNG refuses it (status 33). Paste and presets keep it out, and the photo's own inputs (mask base, retouch base, mixer, Auto tone, mask layers) leave it out.
+  - **Not yet:** nothing in the editor makes a map, and the Effects tab doesn't show it; that is 1b.
+  - **Tests:**
+    - A generated depth model (brightness as depth): the map's size and range, refusals and cancel.
+    - The blur: a sharp in-focus half (byte for byte), a blurred far half, no red bleeding past the edge, Amount 0 or no map changing nothing, both depths, the strength curve, a half-size render matching a halved full-size one, and alignment through a quarter turn and crop.
+    - The catalog: round trip and ten refusals. Also the DNG refusal and paste.
+  - **Real model (opt-in):** `PHOTOLAB_DEPTH_MODEL=<path> build/photolab_imaging_tests depthModelSeesNearAndFar`. On a drawn scene the figure reads 254 against the wall's 0, and the floor's near part 213 against its far part 20.
+  - **By eye:** on an illustration of a climber, the blur reads as a real lens blur.
+  - **Fixed while building:** red bled past an edge, because cells in the map's soft edge counted as blurred. Cells now gather by the least blurred depth around them. Also a crash from `scanLine` detaching a shared image on many threads; the image is now detached first.
+
 ## Unfinished work and known issues
 
-- **Next task:** issue #23 slice 4b on `feature/23-object-box`: PR, CI, a fresh review, and merge. Then the maintainer's manual checks of every selection on real photos. The issue stays open for them and for the later work the plan left out (landscape, individual people, body parts).
+- **Next task:** issue #25 slice 1a on `feature/25-lens-blur`: PR, CI, a fresh review, and merge. Then 1b: the depth job in `AutoMasks`, `EditSession` setters, the Effects tab's Lens blur group, the focus picker, and Visualize depth.
+- Issue #23: every slice of its plan is merged (4b as [PR #226](https://github.com/Jertoc/photolab/pull/226) at `0f996e0`, after ready reviews of `8acea69` and `c6eb79e`). It stays open for the maintainer's manual checks on real photos, and for the later work the plan left out (landscape, individual people, body parts).
 - **Flaky tests**, fixed in [PR #210](https://github.com/Jertoc/photolab/pull/210), merged at `ab91af7`.
   - `UiTests::windowLoadsAndAnswersTheKeyboard` (both "Compared values are not the same" failures, the 15x20 crop): the test reopens crop after Escape. When a frame was rendered between Escape and C, `cropLaidOut` passed on stale geometry (the crop tools still where the first crop laid them out, the photo still sized for editing), and the drag landed on a smaller overlay, cropping 15x20 or 13x16 instead of 10x16. A 100 ms wait between Escape and C made it fail 5 of 5 times. `cropLaidOut` now also requires that nothing waits to be polished (`QQuickTest::qIsPolishScheduled`, so the tests link Qt6::QuickTest), and the drag's points are taken each time crop opens. Each run pinned to one CPU beside three busy loops: 12 of 140 runs failed before, 0 of 160 after.
   - `photolab_editor_tests`: the function that failed in the `-j4` run is still unknown. On 2 or more CPUs, 150 full runs under load passed, so that failure isn't reproduced. Pinned to one CPU, `metadataReadFinishingDuringATransfer` failed every time, because its held read took the only thread pool worker the transfer needed. The test now raises the pool's maximum by one while it runs; 0 of 20 one-CPU runs fail. After both fixes, 12 rounds of `ctest -j8` beside 20 unpinned busy loops passed: 108 of 108 suite runs. If the suite fails again, rerun it with `-o file,txt` to capture the function.
