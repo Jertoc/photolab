@@ -4184,8 +4184,8 @@ private slots:
 
         // Invert follows undo too.
         auto *invert = item(window->contentItem(), "maskInvert");
-        QVERIFY(invert && scrollIntoView(invert));
-        QTRY_VERIFY(!QQuickTest::qIsPolishScheduled(window) &&
+        QVERIFY(invert);
+        QTRY_VERIFY(!QQuickTest::qIsPolishScheduled(window) && scrollIntoView(invert) &&
                     QRect(QPoint(0, 0), window->size()).contains(sceneRect(invert).center().toPoint()));
         QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier,
                           invert->mapToScene(QPointF(invert->width() / 2, invert->height() / 2)).toPoint());
@@ -5676,6 +5676,24 @@ private slots:
         QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier);
         QTRY_COMPARE(partOf(0).value("strokes").toInt(), 1);
         QTRY_COMPARE(backend.preview(), limited);
+
+        // Each part's button keeps the panel's width, with Invert and Remove under it inside the
+        // same column, in the standard panel and the narrow one (review of #224: on one line, with
+        // wide fonts, the button got no width, and a minimum on it pushed Remove out of view).
+        const auto partRowFits = [&] {
+            for (int i = 0; i < 2; ++i) {
+                const QRectF part = sceneRect(item(window->contentItem(), QString("maskPart%1").arg(i)));
+                const QRectF remove = sceneRect(item(window->contentItem(), QString("removePart%1").arg(i)));
+                if (part.width() < 150 || remove.right() > part.right() + 0.5 || remove.top() < part.bottom() - 0.5)
+                    return false;
+            }
+            return true;
+        };
+        QTRY_VERIFY(!QQuickTest::qIsPolishScheduled(window) && partRowFits());
+        window->resize(800, 1400);
+        QTRY_VERIFY(!QQuickTest::qIsPolishScheduled(window) && partRowFits());
+        window->resize(1160, 1400);
+        QTRY_VERIFY(!QQuickTest::qIsPolishScheduled(window));
 
         // The color part inverted: the painted blue, not the red; one step.
         QVERIFY(click("partInvert1"));

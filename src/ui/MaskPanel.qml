@@ -509,22 +509,23 @@ ColumnLayout {
             Label { Layout.fillWidth: true; opacity: 0.8; text: qsTr("Parts") }
             Repeater {
                 model: maskPanel.current !== null && maskPanel.current.parts.length > 1 ? maskPanel.current.parts : []
-                delegate: RowLayout {
+                // The part's button on its own line, Invert and Remove below it: on one line, with
+                // wide fonts (DejaVu), they took the panel's width and left the button none.
+                delegate: ColumnLayout {
                     id: partRow
                     required property int index
                     required property var modelData
                     readonly property string label: qsTr("%1 %2").arg(qsTranslate("MaskPanel", maskPanel.modeLabels[modelData.mode]))
                                                                  .arg(maskPanel.partName(modelData))
                     Layout.fillWidth: true
-                    spacing: 4
+                    spacing: 0
                     ActionButton {
                         objectName: "maskPart" + partRow.index
                         Layout.fillWidth: true
-                        // With wide fonts (DejaVu) Invert and Remove took the row and left this no
-                        // width at all: it keeps some and wraps its name instead.
-                        Layout.minimumWidth: 72
+                        // (Material sets the left and right padding itself, over horizontalPadding.)
+                        leftPadding: 8
+                        rightPadding: 8
                         wrapMode: Text.Wrap
-                        horizontalPadding: 6
                         checkable: true
                         checked: maskPanel.chosenPart === partRow.index
                         highlighted: checked
@@ -532,25 +533,31 @@ ColumnLayout {
                         Accessible.name: qsTr("Part %1: %2").arg(partRow.index + 1).arg(partRow.label)
                         onClicked: maskPanel.chosenPart = partRow.index
                     }
-                    CheckBox {
-                        objectName: "partInvert" + partRow.index
-                        text: qsTr("Invert")
-                        Accessible.name: qsTr("Invert part %1").arg(partRow.index + 1)
-                        enabled: maskPanel.canEdit
-                        // Kept to the part's invert as undo and redo change it, after a click too.
-                        Binding on checked { value: partRow.modelData.invert }
-                        onToggled: {
-                            maskPanel.adjusting()
-                            backend.setMaskPartInvert(maskPanel.chosen, partRow.index, checked)
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 4
+                        CheckBox {
+                            objectName: "partInvert" + partRow.index
+                            text: qsTr("Invert")
+                            Accessible.name: qsTr("Invert part %1").arg(partRow.index + 1)
+                            enabled: maskPanel.canEdit
+                            // Kept to the part's invert as undo and redo change it, after a click too.
+                            Binding on checked { value: partRow.modelData.invert }
+                            onToggled: {
+                                maskPanel.adjusting()
+                                backend.setMaskPartInvert(maskPanel.chosen, partRow.index, checked)
+                            }
                         }
-                    }
-                    ActionButton {
-                        objectName: "removePart" + partRow.index
-                        horizontalPadding: 6
-                        text: qsTr("Remove")
-                        Accessible.name: qsTr("Remove part %1").arg(partRow.index + 1)
-                        enabled: maskPanel.canEdit
-                        onClicked: maskPanel.removePart(partRow.index)
+                        Item { Layout.fillWidth: true }
+                        ActionButton {
+                            objectName: "removePart" + partRow.index
+                            leftPadding: 8
+                            rightPadding: 8
+                            text: qsTr("Remove")
+                            Accessible.name: qsTr("Remove part %1").arg(partRow.index + 1)
+                            enabled: maskPanel.canEdit
+                            onClicked: maskPanel.removePart(partRow.index)
+                        }
                     }
                 }
             }
