@@ -6743,14 +6743,14 @@ private slots:
     void lensBlurKeepsTheFocusSharp() {
         // Issue #25: the depth in focus stays exactly as it was, the far half blurs, a sharp subject
         // doesn't spread into the blur beside it, and nothing changes without a map or at Amount 0;
-        // at 8 and 16 bits alike; and the same with a brush stroke elsewhere (slice 2), which renders
-        // by each pixel's strength instead of the map's.
+        // at 8 and 16 bits alike; and the same with a stroke that paints nothing (an erase on an empty
+        // brush, slice 2), which renders by each pixel's strength instead of the map's.
         for (const int run : {0, 1, 2, 3}) {
             const bool deep = run % 2;
             const QImage before = blurFixture(QSize(400, 300), deep);
             auto blur = halfNearBlur();
             if (run >= 2)
-                blur.blurBrush.strokes = {depthStroke({{0.98, 0.04}}, 0.01)};
+                blur.blurBrush.strokes = {depthStroke({{0.5, 0.5}}, 0.2, 50, true)};
             QImage image = before;
             lensblur::apply(image, blur);
             const QImage shown = image.convertToFormat(QImage::Format_ARGB32), was = before.convertToFormat(QImage::Format_ARGB32);
@@ -6885,7 +6885,7 @@ private slots:
                     most = d;
                     at = x;
                 }
-        QVERIFY2(most <= 4, qPrintable(QString("%1 at x %2").arg(most).arg(at)));
+        QVERIFY2(most <= 1, qPrintable(QString("%1 at x %2").arg(most).arg(at)));
 
         // A red disk on the far half kept sharp by a Focus stroke of its size doesn't bleed: just
         // outside it the blur stays gray.
@@ -6905,6 +6905,13 @@ private slots:
             QVERIFY2(std::abs(c.red() - c.green()) <= 8, qPrintable(QString("%1: %2 %3").arg(x).arg(c.red()).arg(c.green())));
         }
         QCOMPARE(image.pixelColor(300, 150), QColor(220, 40, 40));
+        // A thin Blur stroke, under a map pixel wide (6 px here, the 64 px map over 400), still blurs
+        // what it paints (review of #229).
+        Adjustments::LensBlur thin = plain;
+        thin.blurBrush.strokes = {depthStroke({{0.1, 0.2}, {0.1, 0.8}}, 0.008)};
+        image = checkered;
+        lensblur::apply(image, thin);
+        QVERIFY(spread(image, QRect(39, 100, 2, 100)) < spread(checkered, QRect(39, 100, 2, 100)) / 2);
 
         // At 16 bits too, and at half the size it renders the same, scaled.
         QImage deep = blurFixture(QSize(400, 300), true);
