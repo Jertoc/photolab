@@ -306,11 +306,17 @@ struct Adjustments {
         static constexpr int MaxCoverageEdge = 512;
         static constexpr int MaxAutoParts = 4;
         static constexpr int MaxModelId = 64;
-        // What a model selected: the subject (slice 1), the sky (slice 2) or people (slice 3). Any
-        // other is a later Photo Lab's.
+        // What a model selected: the subject (slice 1), the sky (slice 2), people (slice 3), or the
+        // object in a box (slice 4). Any other is a later Photo Lab's.
         static bool validSelection(const QString &select) {
             return select == QLatin1String("subject") || select == QLatin1String("sky")
-                   || select == QLatin1String("people");
+                   || select == QLatin1String("people") || select == QLatin1String("object");
+        }
+        // An object's box: left, top, right, bottom as fractions of the unturned photo, not empty.
+        static bool validBox(const QRectF &box) {
+            return std::isfinite(box.left()) && std::isfinite(box.top()) && std::isfinite(box.right()) &&
+                   std::isfinite(box.bottom()) && box.left() >= 0 && box.top() >= 0 && box.right() <= 1 &&
+                   box.bottom() <= 1 && box.left() < box.right() && box.top() < box.bottom();
         }
         static bool validModelId(const QString &id) {
             if (id.isEmpty() || id.size() > MaxModelId)
@@ -417,12 +423,14 @@ struct Adjustments {
         // Color: the sampled colors (none selects nothing), and how far around them it reaches.
         std::vector<LabColor> samples;
         int amount = 50;
-        // Auto: what was selected ("subject", "sky" or "people"), the map, Format_Grayscale8 with 255 full weight, and
-        // the model's id and file hash.
+        // Auto: what was selected ("subject", "sky", "people" or "object"), the map, Format_Grayscale8
+        // with 255 full weight, and the model's id and file hash (for an object, MobileSAM's encoder's);
+        // an object's box, as the user drew it (validBox), and no box for the others.
         QString select = QStringLiteral("subject");
         QImage coverage;
         QString model;
         QString modelSha256;
+        QRectF box;
         int brushPoints() const {
             int count = 0;
             for (const auto &stroke : strokes)
@@ -456,6 +464,7 @@ struct Adjustments {
             }
             if (kind == Auto)
                 return validSelection(select) && validModelId(model) && validSha256(modelSha256) &&
+                       (select == QLatin1String("object") ? validBox(box) : box.isNull()) &&
                        coverage.format() == QImage::Format_Grayscale8 && !coverage.isNull() &&
                        std::max(coverage.width(), coverage.height()) <= MaxCoverageEdge;
             if (kind == Brush) {
@@ -482,7 +491,7 @@ struct Adjustments {
                 return samples == other.samples && amount == other.amount;
             if (kind == Auto)
                 return select == other.select && model == other.model && modelSha256 == other.modelSha256 &&
-                       coverage == other.coverage;
+                       box == other.box && coverage == other.coverage;
             return kind == Linear ? start == other.start && end == other.end
                                   : center == other.center && radiusX == other.radiusX && radiusY == other.radiusY &&
                                         angle == other.angle && feather == other.feather;

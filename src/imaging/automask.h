@@ -2,6 +2,7 @@
 
 #include <QByteArray>
 #include <QImage>
+#include <QRectF>
 #include <QString>
 
 #include <array>
@@ -36,10 +37,15 @@ struct Model {
     std::array<float, 3> mean{0, 0, 0};
     std::array<float, 3> deviation{1, 1, 1};
     QString training;
+    // Empty for a model of one file. Select object (slice 4) runs two, each its own entry with the
+    // same id: "encoder" turns the photo into an embedding, and "decoder" an embedding and a box
+    // into the map (MobileSAM, SAM's ONNX interface).
+    QString part;
 };
 
 // The models this build recognizes: IS-Net general use (Apache-2.0) for the subject, skyseg (U²-Net,
-// MIT) for the sky, and U²-Net human segmentation (Apache-2.0) for people.
+// MIT) for the sky, U²-Net human segmentation (Apache-2.0) for people, and MobileSAM's encoder and
+// decoder (Apache-2.0) for an object in a box.
 const std::vector<Model> &knownModels();
 
 enum class Status {
@@ -92,5 +98,25 @@ Status identify(const QString &path, const std::vector<Model> &models, Model *fo
 // developed without masks, any size): its coverage map for a photo of photo's shape. Threads are held
 // to half the processor's cores, and everything the model took is freed before it returns.
 Result select(const QString &path, const std::vector<Model> &models, const QImage &photo, Cancel &cancel);
+
+// What an encoder made of a photo (Select object): SAM's image embedding, 1x256x64x64, of the photo
+// at size, with the encoder's hash. A box on the same photo then needs only the decoder.
+struct Embedding {
+    std::vector<float> values;
+    QSize photo;
+    QString encoderSha256;
+    bool valid() const { return values.size() == std::size_t(256 * 64 * 64) && !photo.isEmpty(); }
+};
+
+// Runs the encoder in the file at path (one of models, part "encoder") on photo, scaled so its long
+// edge is 1024: Ok with *embedding filled, or why not (Unrecognized for a file that isn't an encoder).
+Status encode(const QString &path, const std::vector<Model> &models, const QImage &photo, Cancel &cancel,
+              Embedding *embedding, QString *detail = nullptr);
+
+// Runs the decoder in the file at path (one of models, part "decoder") on embedding with box, in
+// fractions of the photo (left, top, right, bottom): the coverage map, of the object in the box, for
+// a photo of the embedding's shape. result.model is the decoder.
+Result decode(const QString &path, const std::vector<Model> &models, const Embedding &embedding, const QRectF &box,
+              Cancel &cancel);
 
 }  // namespace automask

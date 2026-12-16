@@ -201,8 +201,10 @@ void dropUndersizedStacks(QList<CatalogAlbum> &albums, const QList<CatalogPhoto>
 // control needs a new version.
 //
 // Automatic selections (issue #23, still version 1, unknown to older builds as the brush was):
-// {"type": "auto", "select": "subject" | "sky" | "people", "model": "<id>", "modelSha256": "<64 hex digits>", "map":
-// "<base64 of an 8-bit grayscale PNG>"}, the map at most Mask::MaxCoverageEdge a side.
+// {"type": "auto", "select": "subject" | "sky" | "people" | "object", "model": "<id>", "modelSha256": "<64 hex
+// digits>", "map": "<base64 of an 8-bit grayscale PNG>"}, the map at most Mask::MaxCoverageEdge a side. An
+// object's (slice 4) also has "box": [left, top, right, bottom], fractions of the unturned photo; builds
+// before it read "object" as a newer selection.
 //
 // Version 2 (slice 4, maintainer decision): each mask has "parts", 1 to 8 of {"mode": "add" |
 // "subtract" | "intersect", "invert", "component"}, the first's mode "add", in place of "component".
@@ -382,9 +384,13 @@ bool decodeCoverage(const QJsonValue &value, QImage &map) {
 }
 
 QJsonObject componentValue(const Adjustments::MaskComponent &mask) {
-    if (mask.kind == Adjustments::Mask::Auto)
-        return {{"type", "auto"}, {"select", mask.select}, {"model", mask.model},
-                {"modelSha256", mask.modelSha256}, {"map", encodeCoverage(mask.coverage)}};
+    if (mask.kind == Adjustments::Mask::Auto) {
+        QJsonObject value{{"type", "auto"}, {"select", mask.select}, {"model", mask.model},
+                          {"modelSha256", mask.modelSha256}, {"map", encodeCoverage(mask.coverage)}};
+        if (mask.select == QLatin1String("object"))
+            value.insert("box", QJsonArray{mask.box.left(), mask.box.top(), mask.box.right(), mask.box.bottom()});
+        return value;
+    }
     if (mask.kind == Adjustments::Mask::Linear)
         return {{"type", "linear"}, {"start", pointValue(mask.start)}, {"end", pointValue(mask.end)}};
     if (mask.kind == Adjustments::Mask::Luminance)
@@ -540,9 +546,18 @@ MasksRead readComponent(const QJsonValue &value, Adjustments::MaskComponent &mas
         // else it holds.
         if (!Adjustments::Mask::validSelection(select.toString()))
             return MasksRead::Unknown;
-        if (parts.size() != 5 || !model.isString() || !modelSha256.isString() ||
+        // An object's box, and no box for the others.
+        const bool object = select.toString() == QLatin1String("object");
+        if (parts.size() != (object ? 6 : 5) || !model.isString() || !modelSha256.isString() ||
             !decodeCoverage(parts.value("map"), mask.coverage))
             return MasksRead::Invalid;
+        if (object) {
+            const QJsonArray box = parts.value("box").toArray();
+            if (!parts.value("box").isArray() || box.size() != 4 ||
+                !std::all_of(box.begin(), box.end(), [](const QJsonValue &v) { return v.isDouble(); }))
+                return MasksRead::Invalid;
+            mask.box = QRectF(QPointF(box[0].toDouble(), box[1].toDouble()), QPointF(box[2].toDouble(), box[3].toDouble()));
+        }
         mask.select = select.toString();
         mask.model = model.toString();
         mask.modelSha256 = modelSha256.toString();

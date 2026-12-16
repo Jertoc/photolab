@@ -61,6 +61,39 @@ const std::vector<Model> &knownModels() {
         {0.485f, 0.456f, 0.406f},
         {0.229f, 0.224f, 0.225f},
         QStringLiteral("trained on the Supervisely Person dataset, which is for non-commercial use only"),
+    }, {
+        // MobileSAM (ChaoningZhang/MobileSAM, Apache-2.0) as Acly/MobileSAM's ONNX export (its card
+        // says MIT): the TinyViT encoder with SAM's preprocessing in the graph (an HxWx3 float RGB
+        // photo, long edge 1024, normalized and padded inside), and the single-mask decoder.
+        QStringLiteral("mobilesam"),
+        QStringLiteral("MobileSAM image encoder"),
+        QStringLiteral("Apache-2.0"),
+        QStringLiteral("https://huggingface.co/Acly/MobileSAM/resolve/main/mobile_sam_image_encoder.onnx"),
+        QStringLiteral("580f5fb648ea1062c0aabc26217aed56921985f03f0cbbd852bba81d760cc749"),
+        28157093,
+        QStringLiteral("object"),
+        1024,
+        QStringLiteral("input_image"),
+        QStringLiteral("image_embeddings"),
+        {0.0f, 0.0f, 0.0f},
+        {1.0f, 1.0f, 1.0f},
+        QStringLiteral("trained with Meta's SA-1B dataset, which is for non-commercial research only"),
+        QStringLiteral("encoder"),
+    }, {
+        QStringLiteral("mobilesam"),
+        QStringLiteral("MobileSAM mask decoder"),
+        QStringLiteral("Apache-2.0"),
+        QStringLiteral("https://huggingface.co/Acly/MobileSAM/resolve/main/sam_mask_decoder_single.onnx"),
+        QStringLiteral("93915fc7c993ab9d59ab8c9ccd3bce37f7509c81ab4150a74abd4d2abbd8570d"),
+        16501323,
+        QStringLiteral("object"),
+        1024,
+        QStringLiteral("image_embeddings"),
+        QStringLiteral("masks"),
+        {0.0f, 0.0f, 0.0f},
+        {1.0f, 1.0f, 1.0f},
+        QStringLiteral("trained with Meta's SA-1B dataset, which is for non-commercial research only"),
+        QStringLiteral("decoder"),
     }};
     return models;
 }
@@ -179,7 +212,8 @@ Result select(const QString &path, const std::vector<Model> &models, const QImag
         return result;
     }
     const Model *model = matching(models, sha256, bytes.size());
-    if (!model || model->inputSize <= 0) {
+    // A part of a two-file model runs through encode() and decode().
+    if (!model || model->inputSize <= 0 || !model->part.isEmpty()) {
         result.status = Status::Unrecognized;
         return result;
     }
@@ -277,6 +311,192 @@ Result select(const QString &path, const std::vector<Model> &models, const QImag
         result.status = Status::Failed;
         result.detail = QStringLiteral("out of memory");
     }
+    return result;
+}
+
+namespace {
+// Opens the model bytes and runs it with inputs, as select() does: half the cores, no memory arena
+// kept, a cancel stopping it. Ok with *out filled, Canceled, or Failed with *detail.
+Status run(QByteArray &bytes, const std::vector<const char *> &inputNames, std::vector<Ort::Value> &inputs,
+           const std::vector<const char *> &outputNames, Cancel &cancel, std::vector<Ort::Value> *out,
+           QString *detail) {
+    try {
+        Ort::SessionOptions options;
+        options.SetIntraOpNumThreads(std::max(1, QThread::idealThreadCount() / 2));
+        options.SetInterOpNumThreads(1);
+        options.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
+        options.DisableCpuMemArena();
+        if (cancel.canceled())
+            return Status::Canceled;
+        Ort::Session session(environment(), bytes.constData(), std::size_t(bytes.size()), options);
+        bytes = QByteArray();
+        Ort::RunOptions options2;
+        Running running(cancel, options2);
+        if (!running.started)
+            return Status::Canceled;
+        try {
+            *out = session.Run(options2, inputNames.data(), inputs.data(), inputs.size(), outputNames.data(),
+                               outputNames.size());
+        } catch (const Ort::Exception &) {
+            if (cancel.canceled())
+                return Status::Canceled;
+            throw;
+        }
+        return cancel.canceled() ? Status::Canceled : Status::Ok;
+    } catch (const Ort::Exception &error) {
+        if (detail)
+            *detail = QString::fromUtf8(error.what());
+        return Status::Failed;
+    } catch (const std::bad_alloc &) {
+        if (detail)
+            *detail = QStringLiteral("out of memory");
+        return Status::Failed;
+    }
+}
+
+// The model of part in the file at path, read whole: its bytes, or why not.
+Status readPart(const QString &path, const std::vector<Model> &models, const QString &part, Cancel &cancel,
+                QByteArray *bytes, Model *found) {
+    QString sha256;
+    bool canceled = false;
+    *bytes = readModel(path, largest(models), &sha256, &cancel, &canceled);
+    if (canceled)
+        return Status::Canceled;
+    if (bytes->isEmpty())
+        return QFile::exists(path) ? Status::Unrecognized : Status::NoModel;
+    const Model *model = matching(models, sha256, bytes->size());
+    if (!model || model->part != part)
+        return Status::Unrecognized;
+    *found = *model;
+    return Status::Ok;
+}
+
+// SAM's size for a photo: the long edge 1024, the other rounded as SAM's ResizeLongestSide does.
+QSize samSize(const QSize &photo) {
+    const double scale = 1024.0 / std::max(photo.width(), photo.height());
+    return QSize(std::clamp(int(photo.width() * scale + 0.5), 1, 1024),
+                 std::clamp(int(photo.height() * scale + 0.5), 1, 1024));
+}
+}  // namespace
+
+Status encode(const QString &path, const std::vector<Model> &models, const QImage &photo, Cancel &cancel,
+              Embedding *embedding, QString *detail) {
+    if (photo.isNull())
+        return Status::Failed;
+    QByteArray bytes;
+    Model model;
+    if (const Status status = readPart(path, models, QStringLiteral("encoder"), cancel, &bytes, &model);
+        status != Status::Ok)
+        return status;
+    const QSize size = samSize(photo.size());
+    std::vector<float> tensor;
+    try {
+        const QImage input = photo.convertToFormat(QImage::Format_RGB888)
+                                 .scaled(size, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+        tensor.resize(std::size_t(size.width()) * size.height() * 3);
+        for (int y = 0; y < size.height(); ++y) {
+            const uchar *line = input.constScanLine(y);
+            float *row = tensor.data() + std::size_t(y) * size.width() * 3;
+            for (int x = 0; x < size.width() * 3; ++x)
+                row[x] = line[x];
+        }
+    } catch (const std::bad_alloc &) {
+        return Status::Failed;
+    }
+    const Ort::MemoryInfo memory = Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
+    const std::array<int64_t, 3> shape{size.height(), size.width(), 3};
+    std::vector<Ort::Value> inputs;
+    inputs.push_back(Ort::Value::CreateTensor<float>(memory, tensor.data(), tensor.size(), shape.data(), shape.size()));
+    const QByteArray inputName = model.input.toUtf8(), outputName = model.output.toUtf8();
+    std::vector<Ort::Value> out;
+    const Status status = run(bytes, {inputName.constData()}, inputs, {outputName.constData()}, cancel, &out, detail);
+    if (status != Status::Ok)
+        return status;
+    if (out.size() != 1 || !out[0].IsTensor())
+        return Status::InvalidOutput;
+    const auto info = out[0].GetTensorTypeAndShapeInfo();
+    if (info.GetElementType() != ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT ||
+        info.GetShape() != std::vector<int64_t>{1, 256, 64, 64})
+        return Status::InvalidOutput;
+    const float *data = out[0].GetTensorData<float>();
+    Embedding made;
+    made.values.assign(data, data + std::size_t(256) * 64 * 64);
+    if (!std::all_of(made.values.begin(), made.values.end(), [](float v) { return std::isfinite(v); }))
+        return Status::InvalidOutput;
+    made.photo = photo.size();
+    made.encoderSha256 = model.sha256;
+    *embedding = std::move(made);
+    return Status::Ok;
+}
+
+Result decode(const QString &path, const std::vector<Model> &models, const Embedding &embedding, const QRectF &box,
+              Cancel &cancel) {
+    Result result;
+    const QSize size = Adjustments::Mask::coverageSize(embedding.photo);
+    const QRectF unit(0, 0, 1, 1);
+    if (!embedding.valid() || size.isEmpty() || !box.isValid() || !unit.contains(box)) {
+        result.status = Status::Failed;
+        return result;
+    }
+    QByteArray bytes;
+    if (const Status status = readPart(path, models, QStringLiteral("decoder"), cancel, &bytes, &result.model);
+        status != Status::Ok) {
+        result.status = status;
+        return result;
+    }
+    // SAM's prompt: the box's corners, labels 2 and 3, in the 1024 frame of the encoder's input; the
+    // map comes back at orig_im_size, here the coverage map's, as logits.
+    const QSize sam = samSize(embedding.photo);
+    std::vector<float> values = embedding.values;
+    std::vector<float> coords{float(box.left() * sam.width()), float(box.top() * sam.height()),
+                              float(box.right() * sam.width()), float(box.bottom() * sam.height())};
+    std::vector<float> labels{2, 3};
+    std::vector<float> maskInput(std::size_t(256) * 256, 0.0f), hasMask{0}, origin{float(size.height()), float(size.width())};
+    const Ort::MemoryInfo memory = Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
+    const std::array<int64_t, 4> embeddingShape{1, 256, 64, 64}, maskShape{1, 1, 256, 256};
+    const std::array<int64_t, 3> coordsShape{1, 2, 2};
+    const std::array<int64_t, 2> labelsShape{1, 2};
+    const std::array<int64_t, 1> one{1}, two{2};
+    std::vector<Ort::Value> inputs;
+    inputs.push_back(Ort::Value::CreateTensor<float>(memory, values.data(), values.size(), embeddingShape.data(), 4));
+    inputs.push_back(Ort::Value::CreateTensor<float>(memory, coords.data(), coords.size(), coordsShape.data(), 3));
+    inputs.push_back(Ort::Value::CreateTensor<float>(memory, labels.data(), labels.size(), labelsShape.data(), 2));
+    inputs.push_back(Ort::Value::CreateTensor<float>(memory, maskInput.data(), maskInput.size(), maskShape.data(), 4));
+    inputs.push_back(Ort::Value::CreateTensor<float>(memory, hasMask.data(), 1, one.data(), 1));
+    inputs.push_back(Ort::Value::CreateTensor<float>(memory, origin.data(), 2, two.data(), 1));
+    std::vector<Ort::Value> out;
+    result.status = run(bytes,
+                        {"image_embeddings", "point_coords", "point_labels", "mask_input", "has_mask_input",
+                         "orig_im_size"},
+                        inputs, {"masks"}, cancel, &out, &result.detail);
+    if (result.status != Status::Ok)
+        return result;
+    if (out.size() != 1 || !out[0].IsTensor()) {
+        result.status = Status::InvalidOutput;
+        return result;
+    }
+    const auto info = out[0].GetTensorTypeAndShapeInfo();
+    if (info.GetElementType() != ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT ||
+        info.GetShape() != std::vector<int64_t>{1, 1, size.height(), size.width()}) {
+        result.status = Status::InvalidOutput;
+        return result;
+    }
+    const float *data = out[0].GetTensorData<float>();
+    QImage map(size, QImage::Format_Grayscale8);
+    for (int y = 0; y < size.height(); ++y) {
+        uchar *line = map.scanLine(y);
+        for (int x = 0; x < size.width(); ++x) {
+            const float logit = data[std::size_t(y) * size.width() + x];
+            if (std::isnan(logit)) {
+                result.status = Status::InvalidOutput;
+                return result;
+            }
+            // The logit as a weight: 0 is SAM's threshold, so half covered.
+            line[x] = uchar(std::lround(255.0 / (1.0 + std::exp(-double(std::clamp(logit, -50.0f, 50.0f))))));
+        }
+    }
+    result.coverage = map;
+    result.status = Status::Ok;
     return result;
 }
 
