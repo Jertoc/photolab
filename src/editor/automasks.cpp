@@ -12,6 +12,8 @@
 #include <QStandardPaths>
 #include <QtConcurrent>
 
+#include <algorithm>
+
 namespace {
 const automask::Model *modelFor(const std::vector<automask::Model> &models, const QString &select) {
     for (const auto &model : models)
@@ -24,6 +26,15 @@ const automask::Model *modelFor(const std::vector<automask::Model> &models, cons
 const QStringList &selections() {
     static const QStringList all{QStringLiteral("subject"), QStringLiteral("sky"), QStringLiteral("people")};
     return all;
+}
+// Whether a coverage map (Format_Grayscale8) selects anything: some pixel at least half covered.
+bool selectsAnything(const QImage &coverage) {
+    for (int y = 0; y < coverage.height(); ++y) {
+        const uchar *line = coverage.constScanLine(y);
+        if (std::any_of(line, line + coverage.width(), [](uchar value) { return value >= 128; }))
+            return true;
+    }
+    return false;
 }
 }  // namespace
 
@@ -232,6 +243,12 @@ void AutoMasks::ran() {
                                             : tr("The model couldn't run (%1). Nothing changed.").arg(result.detail);
     } else if (m_library.selected() < 0 || m_library.selectedPhoto().key() != m_photo) {
         m_message = tr("Another photo was opened, so the selection was dropped.");
+    } else if (!selectsAnything(result.coverage)) {
+        // An empty mask would only look like a selection (review of #224); the background of no
+        // subject is no selection either.
+        m_message = m_select == QLatin1String("sky")      ? tr("The model found no sky in this photo. Nothing changed.")
+                    : m_select == QLatin1String("people") ? tr("The model found no people in this photo. Nothing changed.")
+                                                          : tr("The model found no subject in this photo. Nothing changed.");
     } else {
         // The mask it was asked for, wherever it is now.
         int index = -1;

@@ -6423,7 +6423,8 @@ private slots:
     void peopleModelFindsASyntheticPerson() {
         // Issue #23 slice 3's real model, when its file is given in PHOTOLAB_PEOPLE_MODEL (it isn't
         // part of the repository or CI): it is the pinned model, and finds a drawn standing figure
-        // (hair, face, shirt, arms, trousers, shoes) on a wall and floor with an IoU of at least 0.9.
+        // (hair, face, shirt, arms, trousers, shoes) on a wall and floor with an IoU of at least 0.9,
+        // and leaves the things beside it (a cabinet, a ball, a box) almost all out (review of #224).
         const QString path = qEnvironmentVariable("PHOTOLAB_PEOPLE_MODEL");
         if (path.isEmpty())
             QSKIP("Set PHOTOLAB_PEOPLE_MODEL to the U²-Net human segmentation model file to run this.");
@@ -6474,10 +6475,34 @@ private slots:
                 painter.drawRoundedRect(QRectF(380, 228, 40, 8), 4, 4);
             }
         }
+        QImage things(size, QImage::Format_Grayscale8);
+        things.fill(0);
+        for (QImage *image : {&photo, &things}) {
+            const bool real = image == &photo;
+            QPainter painter(image);
+            painter.setRenderHint(QPainter::Antialiasing);
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(real ? QColor(220, 120, 40) : QColor(255, 255, 255));
+            painter.drawRect(QRectF(40, 560, 150, 460));
+            painter.setBrush(real ? QColor(40, 90, 200) : QColor(255, 255, 255));
+            painter.drawEllipse(QRectF(620, 900, 130, 130));
+            painter.setBrush(real ? QColor(60, 150, 70) : QColor(255, 255, 255));
+            painter.drawRect(QRectF(610, 700, 150, 150));
+        }
         automask::Cancel cancel;
         const auto result = automask::select(path, automask::knownModels(), photo, cancel);
         QCOMPARE(result.status, automask::Status::Ok);
         QCOMPARE(result.model.id, QString("u2net_human_seg"));
+        const QImage scaledThings = things.scaled(result.coverage.size(), Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+        int thingPixels = 0, thingsFound = 0;
+        for (int y = 0; y < scaledThings.height(); ++y)
+            for (int x = 0; x < scaledThings.width(); ++x)
+                if (scaledThings.constScanLine(y)[x] > 127) {
+                    ++thingPixels;
+                    thingsFound += result.coverage.constScanLine(y)[x] > 127;
+                }
+        qInfo("Things found %.4f", double(thingsFound) / thingPixels);
+        QVERIFY2(thingsFound < thingPixels / 20, qPrintable(QString::number(thingsFound)));
         const QImage scaledTruth = truth.scaled(result.coverage.size(), Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
         int both = 0, either = 0;
         for (int y = 0; y < scaledTruth.height(); ++y)

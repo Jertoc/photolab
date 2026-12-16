@@ -5831,10 +5831,12 @@ private slots:
             model.output = "output_image";
             return model;
         };
+        auto peopleModel = modelFor("people.onnx", onnxModel(TestModel::Brightness, 40), 40, "people");
+        peopleModel.training = "trained on test data, for tests only";
         const std::vector<automask::Model> models{modelFor("bright.onnx", onnxModel(TestModel::Brightness, 64), 64),
                                                   modelFor("slow.onnx", onnxModel(TestModel::Slow, 512, 400), 512),
                                                   modelFor("sky.onnx", onnxModel(TestModel::Brightness, 48), 48, "sky"),
-                                                  modelFor("people.onnx", onnxModel(TestModel::Brightness, 40), 40, "people")};
+                                                  peopleModel};
         QVERIFY(written);
         QVERIFY(write(dir.filePath("other.onnx"), onnxModel(TestModel::Brightness, 32)));
 
@@ -5926,9 +5928,10 @@ private slots:
         QVERIFY(!backend.selectAuto("sky"));
         QVERIFY(!backend.selectAuto("people"));
         QVERIFY(item(window->contentItem(), "peopleModelNeeded")->isVisible());
-        // The real model's training data is named beside its license; the test models have none.
-        QVERIFY(item(window->contentItem(), "peopleModelNeeded")->property("text").toString().endsWith("(MIT license)."));
-        QVERIFY(backend.autoModelTraining("people").isEmpty());
+        // The data that trained a model is named beside its license, and only when given.
+        QCOMPARE(item(window->contentItem(), "peopleModelNeeded")->property("text").toString(),
+                 QString("Select people needs the Test model model file (MIT license; trained on test data, for tests only)."));
+        QVERIFY(item(window->contentItem(), "skyModelNeeded")->property("text").toString().endsWith("(MIT license)."));
         QVERIFY(!item(window->contentItem(), "addPeopleMask")->isEnabled());
 
         // Select subject: one step, a Subject mask over the bright subject.
@@ -6264,9 +6267,17 @@ private slots:
         QVERIFY(backend.removeMask(0));
         QTRY_COMPARE(panel->property("autoMaskCount").toInt(), 1);
         panel->setProperty("chosen", 0);
+        // The panel shows the People mask before its menu opens.
+        QTRY_VERIFY(hint().contains("found the people in this photo"));
         selected.clear();
-        QVERIFY(click("combineAdd"));
-        QTRY_VERIFY(item(window->contentItem(), "combineKind7"));
+        // Offscreen, a click here right after the masks change is lost about one run in six (the menu
+        // never shows: no aboutToShow), so it is clicked again until the menu opens.
+        auto *kinds = window->findChild<QObject *>("combineKinds");
+        for (int tries = 0; tries < 5 && !kinds->property("opened").toBool(); ++tries) {
+            QVERIFY(click("combineAdd"));
+            QTest::qWaitFor([&] { return kinds->property("opened").toBool(); }, 1000);
+        }
+        QVERIFY(kinds->property("opened").toBool());
         QTRY_VERIFY(item(window->contentItem(), "combineKind7")->isEnabled());
         QVERIFY(click("combineKind7"));
         QTRY_COMPARE(selected.size(), 1);
@@ -6274,6 +6285,28 @@ private slots:
         QCOMPARE(peopleParts.size(), 2);
         QCOMPARE(peopleParts[1].toMap().value("kind").toString(), QString("people"));
         QCOMPARE(peopleParts[1].toMap().value("mode").toString(), QString("add"));
+        // A photo with nothing to select (darkened until the test model finds nothing): no empty
+        // mask is added, and the message says so (review of #224).
+        backend.adjust(Adjustments::Exposure, -300);
+        backend.finishAdjustment();
+        const auto beforeEmpty = backend.masks();
+        const int emptySteps = backend.historySteps().size();
+        selected.clear();
+        QVERIFY(backend.selectAuto("people"));
+        QTRY_COMPARE(selected.size(), 1);
+        QCOMPARE(selected[0][0].toInt(), -1);
+        QCOMPARE(backend.autoMaskMessage(), QString("The model found no people in this photo. Nothing changed."));
+        QCOMPARE(backend.masks(), beforeEmpty);
+        QCOMPARE(backend.historySteps().size(), emptySteps);
+        // (The subject's file is the sky's model since the check above: put it back.)
+        QVERIFY(QFile::remove(dir.filePath("bright.onnx")));
+        QVERIFY(write(dir.filePath("bright.onnx"), onnxModel(TestModel::Brightness, 64)));
+        selected.clear();
+        QVERIFY(backend.selectAuto("subject", -1, 0, true));
+        QTRY_COMPARE(selected.size(), 1);
+        QCOMPARE(selected[0][0].toInt(), -1);
+        QVERIFY(backend.autoMaskMessage().contains("found no subject"));
+        QCOMPARE(backend.masks(), beforeEmpty);
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
     }
 

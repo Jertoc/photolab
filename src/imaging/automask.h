@@ -10,7 +10,7 @@
 #include <vector>
 
 // Automatic selections (issue #23): a segmentation model, run on this machine through ONNX Runtime
-// on the CPU, finds the photo's subject or sky as a coverage map that a mask keeps (Mask::Auto), so the
+// on the CPU, finds the photo's subject, sky, or people as a coverage map that a mask keeps (Mask::Auto), so the
 // mask renders without the model. Photo Lab ships no model and downloads none: the user picks the
 // model's file, which must be one of knownModels() by its SHA-256. The file is read whole and the
 // bytes hashed are the bytes run, so a file changed after it was checked can't be run.

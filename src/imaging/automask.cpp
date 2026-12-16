@@ -43,7 +43,8 @@ const std::vector<Model> &knownModels() {
         // ImageNet's, as it was trained.
         {0.485f, 0.456f, 0.406f},
         {0.229f, 0.224f, 0.225f},
-        // Its author's word (the repository's issue 1): ADE20K and the author's company's data.
+        // Its author's word (the repository's issue 1), said of their models: ADE20K and their
+        // company's data. Which of them trained this file isn't stated, so both are named.
         QStringLiteral("trained on ADE20K, which is for non-commercial research and education only, and private data"),
     }, {
         // rembg's conversion of xuebinqin/U-2-Net's u2net_human_seg.pth (the same MD5 as rembg pins).
