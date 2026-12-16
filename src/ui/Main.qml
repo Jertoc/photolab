@@ -44,10 +44,13 @@ ApplicationWindow {
     // the last pick added nothing: 0 none, 1 too gray, 2 already four.
     property bool pickingColor: false
     property int colorRefused: 0
-    readonly property bool picking: pickingNeutral || pickingColor
+    // Picking the depth lens blur keeps sharp (issue #25), on the Effects tab.
+    property bool pickingFocus: false
+    readonly property bool picking: pickingNeutral || pickingColor || pickingFocus
     function endPicking() {
         pickingNeutral = false
         pickingColor = false
+        pickingFocus = false
     }
     // Picking is for the edited photo as shown, fitted: the original, 1:1, the library, or losing the
     // photo ends it.
@@ -66,6 +69,8 @@ ApplicationWindow {
     property bool showMaskOverlay: false
     // Visualize spots (issue #24, slice 2): display only, kept across photos for the session.
     property bool visualizeSpots: false
+    // Visualize depth (issue #25), on the Effects tab: display only, kept across photos for the session.
+    property bool visualizeDepth: false
     property int statusCode: 0
     property int skippedDuplicates: 0
     property int unreadableSidecars: 0
@@ -422,6 +427,7 @@ ApplicationWindow {
                     spotRadius: adjustmentPanel.spotRadius
                     visualizeSpots: win.visualizeSpots
                     spotThreshold: adjustmentPanel.spotThreshold
+                    showDepth: adjustmentPanel.showingEffects && win.visualizeDepth && backend.lensBlur.present
                     onSpotChosen: function(index) { adjustmentPanel.chooseSpot(index) }
                     onSpotPlaced: function(x, y) { adjustmentPanel.placeSpot(x, y) }
                     onAdjusting: win.original = false
@@ -434,9 +440,12 @@ ApplicationWindow {
                     onToggleOriginal: win.original = !win.original
                     onPicked: function(x, y) {
                         const neutral = win.pickingNeutral
+                        const focus = win.pickingFocus
                         win.endPicking()
                         win.original = false
-                        if (neutral) {
+                        if (focus) {
+                            backend.focusAt(x, y)
+                        } else if (neutral) {
                             win.neutralTooDark = backend.sampleWhiteBalance(x, y) === 1
                         } else {
                             const result = backend.sampleColor(x, y)
@@ -478,6 +487,17 @@ ApplicationWindow {
                     // Each picker belongs to its tab: another tab hides the button, so it ends picking.
                     onShowingDevelopChanged: if (!showingDevelop) win.pickingNeutral = false
                     onShowingColorChanged: if (!showingColor) win.pickingColor = false
+                    onShowingEffectsChanged: if (!showingEffects) win.pickingFocus = false
+                    pickingFocus: win.pickingFocus
+                    visualizeDepth: win.visualizeDepth
+                    onToggleVisualizeDepth: win.visualizeDepth = !win.visualizeDepth
+                    onTogglePickFocus: {
+                        win.actualPixels = false
+                        win.original = false
+                        win.pickingNeutral = false
+                        win.pickingColor = false
+                        win.pickingFocus = !win.pickingFocus
+                    }
                     onTogglePickNeutral: {
                         win.neutralTooDark = false
                         win.actualPixels = false

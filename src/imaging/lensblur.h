@@ -11,7 +11,9 @@
 namespace lensblur {
 
 // The largest blur, at Amount 100, as a fraction of the photo's long edge: the radius of the blur's
-// spread (a Gaussian of half that deviation), so the preview, the 1:1 view, and an export match.
+// spread (close to a Gaussian of half that deviation), so the preview, the 1:1 view, and an export
+// match closely. The box passes round the deviation to whole cells, so it runs from about 0.9 to
+// 1.2 times that at different sizes (review of #227), and a level under about 2 px doesn't blur.
 constexpr double MaxRadius = 0.03;
 
 // How much of the blur a depth gets, from 0 (in focus) to 1: 0 within range / 200 of focus / 100,

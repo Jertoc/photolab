@@ -38,7 +38,7 @@ ColumnLayout {
     readonly property int objectKind: 9
     readonly property var combineLabels: kindLabels.concat([QT_TR_NOOP("Background"), QT_TR_NOOP("Object")])
     // A selection can start: none running, and room for it; and its model.
-    readonly property bool canStartSelection: canEdit && !backend.masksUnknown && !backend.autoMaskRunning
+    readonly property bool canStartSelection: canEdit && !backend.masksUnknown && !backend.autoMaskRunning && !backend.depthRunning
                                               && !backend.autoModelChecking && autoMaskCount < backend.maxAutoMasks
     readonly property bool canSelectSubject: canStartSelection && backend.subjectModelReady
     readonly property bool canSelectSky: canStartSelection && backend.skyModelReady
