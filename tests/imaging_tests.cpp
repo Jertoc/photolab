@@ -6722,6 +6722,24 @@ private slots:
         return std::sqrt(std::max(0.0, squares / count - mean * mean));
     }
 
+    void lensBlurIgnoresHiddenColor() {
+        // Review of #227: transparent pixels' hidden color doesn't bleed into the blur of the opaque
+        // pixels beside them; all of it far and blurred, white stays white up to the edge.
+        Adjustments::LensBlur blur = halfNearBlur();
+        blur.map.fill(0);
+        for (const bool deep : {false, true}) {
+            QImage image(400, 300, deep ? QImage::Format_RGBA64 : QImage::Format_ARGB32);
+            for (int y = 0; y < 300; ++y)
+                for (int x = 0; x < 400; ++x)
+                    image.setPixelColor(x, y, x < 200 ? QColor(255, 255, 255) : QColor(0, 0, 0, 0));
+            lensblur::apply(image, blur);
+            for (const int x : {150, 190, 198, 199})
+                QVERIFY2(image.pixelColor(x, 150).red() >= 250,
+                         qPrintable(QString("%1 at %2: %3").arg(deep).arg(x).arg(image.pixelColor(x, 150).red())));
+            QCOMPARE(image.pixelColor(300, 150).alpha(), 0);
+        }
+    }
+
     void lensBlurKeepsTheFocusSharp() {
         // Issue #25: the depth in focus stays exactly as it was, the far half blurs, a sharp subject
         // doesn't spread into the blur beside it, and nothing changes without a map or at Amount 0;

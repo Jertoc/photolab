@@ -3,6 +3,7 @@
 
 #include "catalogsession.h"
 #include "imaging/develop.h"
+#include "imaging/lensblur.h"
 #include "imaging/masks.h"
 #include "lookstore.h"
 #include "offlineoriginals.h"
@@ -11,6 +12,7 @@
 #include <QPointF>
 #include <QTransform>
 #include <algorithm>
+#include <array>
 #include <cmath>
 
 namespace {
@@ -760,4 +762,121 @@ QVariantList EditSession::brushOutline(double x, double y, double size) const {
         points.push_back(shown.shown(*center + QPointF(r * std::cos(t), r * std::sin(t))));
     }
     return pointList(points);
+}
+
+QVariantMap EditSession::lensBlur() const {
+    const Adjustments::LensBlur blur =
+        m_library.selected() >= 0 ? m_library.selectedPhoto().edits().lensBlur : Adjustments::LensBlur{};
+    return {{"present", blur.present()},
+            {"amount", blur.amount},
+            {"focus", blur.focus},
+            {"range", blur.range},
+            {"transition", blur.transition}};
+}
+
+bool EditSession::changeLensBlur(const Adjustments::LensBlur &blur, int gesture) {
+    if (!editable() || !blur.valid())
+        return false;
+    auto &photo = m_library.selectedPhoto();
+    auto edits = photo.edits();
+    if (edits.lensBlur == blur)
+        return true;
+    edits.lensBlur = blur;
+    // Lens blur is part of the base preview, under the effects, so every change develops it again.
+    if (gesture >= 0 && m_activeControl == gesture) {
+        photo.history[photo.step] = edits;
+        refresh(true);
+        return true;
+    }
+    finishAdjustment();
+    if (gesture >= 0) {
+        m_activeControl = gesture;
+        emit activeControlChanged();
+    }
+    push(edits, true);
+    return true;
+}
+
+bool EditSession::setLensBlurMap(const QImage &map, const QString &model, const QString &modelSha256) {
+    if (!editable() || map.isNull())
+        return false;
+    Adjustments::LensBlur blur = m_library.selectedPhoto().edits().lensBlur;
+    blur.map = map.convertToFormat(QImage::Format_Grayscale8);
+    blur.model = model;
+    blur.modelSha256 = modelSha256;
+    return changeLensBlur(blur);
+}
+
+bool EditSession::setLensBlur(int field, int value) {
+    if (!editable() || field < 0 || field > 3 || value < 0 || value > Adjustments::LensBlur::MaxValue)
+        return false;
+    Adjustments::LensBlur blur = m_library.selectedPhoto().edits().lensBlur;
+    if (!blur.present())
+        return false;
+    int *const fields[] = {&blur.amount, &blur.focus, &blur.range, &blur.transition};
+    *fields[field] = value;
+    // After every spot's fields.
+    return changeLensBlur(blur, retouchGesture(Adjustments::MaxSpots, 0) + field);
+}
+
+int EditSession::depthAt(double x, double y) const {
+    if (m_library.selected() < 0)
+        return -1;
+    const auto &photo = m_library.selectedPhoto();
+    const QImage &map = photo.edits().lensBlur.map;
+    if (map.isNull() || !(x >= 0 && x <= 1 && y >= 0 && y <= 1))
+        return -1;
+    const auto point = ShownPhoto(photo).unturned(x, y);
+    if (!point)
+        return -1;
+    // The map covers the unturned photo; its pixel under the point, as Focus counts (100 nearest).
+    const int mx = std::clamp(int(point->x() / photo.size.width() * map.width()), 0, map.width() - 1);
+    const int my = std::clamp(int(point->y() / photo.size.height() * map.height()), 0, map.height() - 1);
+    return int(std::lround(map.constScanLine(my)[mx] * 100.0 / 255.0));
+}
+
+bool EditSession::focusAt(double x, double y) {
+    const int depth = depthAt(x, y);
+    if (depth < 0 || !editable())
+        return false;
+    Adjustments::LensBlur blur = m_library.selectedPhoto().edits().lensBlur;
+    blur.focus = depth;
+    return changeLensBlur(blur);
+}
+
+bool EditSession::removeLensBlur() {
+    if (!editable() || !m_library.selectedPhoto().edits().lensBlur.present())
+        return false;
+    return changeLensBlur({});
+}
+
+QImage EditSession::depthView() const {
+    if (m_depthViewRevision == m_revision)
+        return m_depthView;
+    m_depthViewRevision = m_revision;
+    m_depthView = {};
+    if (m_library.selected() < 0)
+        return m_depthView;
+    const auto &photo = m_library.selectedPhoto();
+    const auto &edits = photo.edits();
+    const QImage developed = m_originals.developedPreview();
+    if (!edits.lensBlur.present() || developed.isNull())
+        return m_depthView;
+    // At the preview's size, unturned as the map is, then turned and cropped as the photo is.
+    const QImage depth = edits.lensBlur.map.scaled(developed.size(), Qt::IgnoreAspectRatio, Qt::SmoothTransformation)
+                             .convertToFormat(QImage::Format_Grayscale8);
+    QImage view(depth.size(), QImage::Format_RGB32);
+    std::array<QRgb, 256> colors{};
+    for (int v = 0; v < 256; ++v) {
+        const bool sharp = lensblur::strength(edits.lensBlur, v / 255.0) <= 0;
+        colors[std::size_t(v)] = sharp ? qRgb(v / 2, 128 + v / 2, v / 2) : qRgb(v, v, v);
+    }
+    for (int y = 0; y < depth.height(); ++y) {
+        const uchar *in = depth.constScanLine(y);
+        auto *out = reinterpret_cast<QRgb *>(view.scanLine(y));
+        for (int x = 0; x < depth.width(); ++x)
+            out[x] = colors[in[x]];
+    }
+    m_depthView = cropPhoto(orientPhoto(view, edits), edits.crop, rotatedSize(photo.size, edits.rotation));
+    return m_depthView;
 }

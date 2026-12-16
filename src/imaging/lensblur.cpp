@@ -177,19 +177,22 @@ void blurPixels(QImage &image, const Adjustments::LensBlur &blur) {
                     auto &cell = level.cells[std::size_t(cy) * level.width + cx];
                     if (weight <= 0)
                         continue;
-                    std::array<double, 3> sum{};
+                    // Weighted by alpha too (review of #227): a transparent pixel's hidden color
+                    // doesn't darken the blur beside it.
+                    std::array<double, 4> sum{};
                     for (int y = y0; y < y1; ++y) {
                         const auto *pixels = constRow(y);
                         for (int x = x0; x < x1; ++x) {
-                            sum[0] += linear[std::size_t(P::red(pixels[x]))];
-                            sum[1] += linear[std::size_t(P::green(pixels[x]))];
-                            sum[2] += linear[std::size_t(P::blue(pixels[x]))];
+                            const double alpha = double(P::alpha(pixels[x])) / P::max;
+                            sum[0] += linear[std::size_t(P::red(pixels[x]))] * alpha;
+                            sum[1] += linear[std::size_t(P::green(pixels[x]))] * alpha;
+                            sum[2] += linear[std::size_t(P::blue(pixels[x]))] * alpha;
+                            sum[3] += alpha;
                         }
                     }
                     const double count = double(x1 - x0) * (y1 - y0);
-                    for (int c = 0; c < 3; ++c)
+                    for (int c = 0; c < 4; ++c)
                         cell[c] = float(sum[std::size_t(c)] / count) * weight;
-                    cell[3] = weight;
                 }
             }
         });

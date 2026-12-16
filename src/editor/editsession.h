@@ -290,6 +290,31 @@ public:
     // The mask's weight over the preview, turned and cropped as it is: red, up to half opacity. GUI
     // thread only, like clippingImage: it fills a cache.
     QImage maskOverlay(int index) const;
+    // Lens blur (issue #25) on the open photo: {"present", "amount", "focus", "range", "transition"},
+    // present false (and the defaults) before a depth map is made.
+    QVariantMap lensBlur() const;
+    // Keeps map (made by model, with its SHA-256) as the photo's depth map, an undo step; the
+    // settings stay as they were, or start at their defaults. False when refused.
+    bool setLensBlurMap(const QImage &map, const QString &model, const QString &modelSha256);
+    // Sets field (0 Amount, 1 Focus, 2 Range, 3 Transition) to value, 0 to 100; consecutive calls
+    // for one field are one gesture, like a slider drag, until finishAdjustment. False without a map.
+    bool setLensBlur(int field, int value);
+    // The depth shown at (x, y), as fractions of the photo as shown, as a Focus value (100 nearest),
+    // or -1 off the photo or without a map.
+    int depthAt(double x, double y) const;
+    // Focuses at (x, y) (depthAt), an undo step; false when refused.
+    bool focusAt(double x, double y);
+    // Takes the depth map away (an undo step), and with it the blur.
+    bool removeLensBlur();
+    // The depth map over the preview, turned and cropped as it is: near white, far black, the depths
+    // kept sharp tinted green. GUI thread only: it fills a cache.
+    QImage depthView() const;
+    // Lets the depth view's image go, when Visualize depth is off; and whether it is held (tests).
+    void releaseDepthView() {
+        m_depthView = {};
+        m_depthViewRevision = -1;
+    }
+    bool depthViewHeld() const { return !m_depthView.isNull(); }
     // Brush strokes (slice 2), at (x, y) as fractions of the photo as shown, the brush's size its
     // radius in half diagonals of the photo. A stroke is one undo step, shown as it is painted:
     // beginBrushStroke starts it and extendBrushStroke takes it on, keeping a point only a quarter of
@@ -489,6 +514,10 @@ private:
     // spot's source is looked for.
     QImage retouchBase() const;
     mutable int m_maskOverlayRevision = -1;
+    mutable QImage m_depthView;
+    mutable int m_depthViewRevision = -1;
+    // A change to the open photo's lens blur, as one step or, with gesture, one gesture.
+    bool changeLensBlur(const Adjustments::LensBlur &blur, int gesture = -1);
     mutable int m_maskOverlayIndex = -1;
     // Reads choice's table on a worker, then develops the open photo again if it still has it.
     void readLook(const Adjustments::LookChoice &choice);

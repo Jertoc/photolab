@@ -73,6 +73,13 @@ class Backend : public QObject {
     Q_PROPERTY(bool autoModelChecking READ autoModelChecking NOTIFY autoMasksChanged)
     Q_PROPERTY(bool autoMaskRunning READ autoMaskRunning NOTIFY autoMasksChanged)
     Q_PROPERTY(QString autoMaskMessage READ autoMaskMessage NOTIFY autoMasksChanged)
+    // Lens blur (issue #25): its settings, its depth model, and making the depth map.
+    Q_PROPERTY(QVariantMap lensBlur READ lensBlur NOTIFY changed)
+    Q_PROPERTY(bool depthModelReady READ depthModelReady NOTIFY autoMasksChanged)
+    Q_PROPERTY(QString depthModelName READ depthModelName CONSTANT)
+    Q_PROPERTY(QString depthModelLicense READ depthModelLicense CONSTANT)
+    Q_PROPERTY(bool depthRunning READ depthRunning NOTIFY autoMasksChanged)
+    Q_PROPERTY(QString depthMessage READ depthMessage NOTIFY autoMasksChanged)
     Q_PROPERTY(int maxAutoMasks READ maxAutoMasks CONSTANT)
     // Heal, clone, red eye, and pet eye spots (issue #24).
     Q_PROPERTY(QVariantList spots READ spots NOTIFY changed)
@@ -233,6 +240,9 @@ public:
     int maxMaskParts() const { return Adjustments::Mask::MaxParts; }
     // The mask's overlay for the photo provider.
     QImage maskOverlay(int index) const { return m_edit.maskOverlay(index); }
+    QImage depthView() const { return m_edit.depthView(); }
+    Q_INVOKABLE void releaseDepthView() { m_edit.releaseDepthView(); }
+    bool depthViewHeld() const { return m_edit.depthViewHeld(); }
     bool hasCopiedSettings() const { return m_edit.hasCopiedSettings(); }
     int pastedCount() const { return m_edit.pastedCount(); }
     // The groups of fields a paste chooses between, as {key, label} with English labels.
@@ -564,7 +574,8 @@ public:
     // Automatic selections: picks a model's file (checked, then kept for what it selects), and finds
     // the subject, the sky or people (select) as a new mask (index -1) or a part of mask index added,
     // subtracted, or intersected (mode 0 to 2), inverted when invert (the background).
-    Q_INVOKABLE void chooseAutoModel();
+    // Opens the model file picker; the result's messages are for tab ("masks", or "depth" for lens blur's).
+    Q_INVOKABLE void chooseAutoModel(const QString &tab = QStringLiteral("masks"));
     Q_INVOKABLE void chooseAutoModelFrom(const QUrl &url);
     Q_INVOKABLE bool selectAuto(const QString &select, int index = -1, int mode = 0, bool invert = false) {
         return m_autoMasks.select(select, index, mode, invert);
@@ -594,8 +605,23 @@ public:
     // What trained the select's model, when its terms differ from the weights' license (or empty).
     Q_INVOKABLE QString autoModelTraining(const QString &select) const { return m_autoMasks.modelTraining(select); }
     bool autoModelChecking() const { return m_autoMasks.checking(); }
-    bool autoMaskRunning() const { return m_autoMasks.running(); }
-    QString autoMaskMessage() const { return m_autoMasks.message(); }
+    bool autoMaskRunning() const { return m_autoMasks.running() && !m_autoMasks.makingDepth(); }
+    QString autoMaskMessage() const {
+        return m_autoMasks.messageTab() == QLatin1String("masks") ? m_autoMasks.message() : QString();
+    }
+    QVariantMap lensBlur() const { return m_edit.lensBlur(); }
+    bool depthModelReady() const { return m_autoMasks.modelReady(QStringLiteral("depth")); }
+    QString depthModelName() const { return m_autoMasks.modelName(QStringLiteral("depth")); }
+    QString depthModelLicense() const { return m_autoMasks.modelLicense(QStringLiteral("depth")); }
+    bool depthRunning() const { return m_autoMasks.makingDepth(); }
+    QString depthMessage() const {
+        return m_autoMasks.messageTab() == QLatin1String("depth") ? m_autoMasks.message() : QString();
+    }
+    Q_INVOKABLE bool makeDepthMap() { return m_autoMasks.makeDepth(); }
+    Q_INVOKABLE bool setLensBlur(int field, int value) { return m_edit.setLensBlur(field, value); }
+    Q_INVOKABLE int depthAt(double x, double y) const { return m_edit.depthAt(x, y); }
+    Q_INVOKABLE bool focusAt(double x, double y) { return m_edit.focusAt(x, y); }
+    Q_INVOKABLE bool removeLensBlur() { return m_edit.removeLensBlur(); }
     int maxAutoMasks() const { return Adjustments::Mask::MaxAutoParts; }
     AutoMasks &autoMasks() { return m_autoMasks; }
     Q_INVOKABLE void addLookFrom(const QUrl &url);
@@ -852,6 +878,7 @@ private:
     // Exports several photos into a folder; the photos and choices wait in m_batch* for the folder.
     BatchExport m_batchExport;
     AutoMasks m_autoMasks;
+    QString m_modelTab = QStringLiteral("masks");
     QList<int> m_batchRows;
     QString m_batchFormat = QStringLiteral("jpg");
     BatchQueueModel *m_batchQueue = nullptr;

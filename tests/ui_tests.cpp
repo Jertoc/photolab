@@ -6334,6 +6334,245 @@ private slots:
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
     }
 
+    void effectsTabMakesLensBlur() {
+        // Issue #25: without the depth model, the Effects tab's Lens blur names it (with its training
+        // data) and offers its file, whose messages stay on this tab; Make depth map then runs it and
+        // keeps the map as one undo step, blurring the far half; a slider drag is one step; Focus is
+        // set by a pick; Visualize depth shows the map; Remove and undo take it away; a model that
+        // finds no depth changes nothing.
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QByteArray previousConfig = qgetenv("XDG_CONFIG_HOME");
+        const bool hadPreviousConfig = qEnvironmentVariableIsSet("XDG_CONFIG_HOME");
+        const auto restoreConfig = qScopeGuard([&] {
+            hadPreviousConfig ? qputenv("XDG_CONFIG_HOME", previousConfig) : qunsetenv("XDG_CONFIG_HOME");
+        });
+        qputenv("XDG_CONFIG_HOME", dir.filePath("config").toUtf8());
+        const auto depthModel = [&](const QString &name, const QByteArray &bytes) {
+            automask::Model model;
+            model.id = "test-" + QFileInfo(name).baseName();
+            model.name = "Test depth";
+            model.license = "Apache-2.0";
+            model.training = "trained on test data, for tests only";
+            model.source = "https://example.invalid/model.onnx";
+            model.sha256 = QString::fromLatin1(QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex());
+            model.bytes = bytes.size();
+            model.select = "depth";
+            model.inputSize = 518;
+            model.input = "pixel_values";
+            model.output = "predicted_depth";
+            return write(dir.filePath(name), bytes) ? model : automask::Model{};
+        };
+        const std::vector<automask::Model> models{depthModel("depth.onnx", onnxDepthModel()),
+                                                  depthModel("flat.onnx", onnxDepthModel(true))};
+        QVERIFY(!models[0].id.isEmpty() && !models[1].id.isEmpty());
+
+        Theme theme(dir.path());
+        Backend backend;
+        backend.autoMasks().setModels(models);
+        CatalogTestPicker picker;
+        backend.setPicker(&picker);
+        QQmlApplicationEngine engine;
+        engine.addImageProvider("photos", new PhotoProvider(backend));
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window && QTest::qWaitForWindowExposed(window));
+        window->resize(1160, 1400);
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+
+        // A bright (near, by the test model) checkerboard at the left, a dark (far) one at the right.
+        QImage photo(320, 200, QImage::Format_RGB32);
+        for (int y = 0; y < photo.height(); ++y)
+            for (int x = 0; x < photo.width(); ++x) {
+                const bool check = ((x / 4) + (y / 4)) % 2;
+                photo.setPixel(x, y, x < 160 ? (check ? qRgb(255, 255, 255) : qRgb(190, 190, 190))
+                                             : (check ? qRgb(70, 70, 70) : qRgb(0, 0, 0)));
+            }
+        const auto path = dir.filePath("photo.png");
+        QVERIFY(photo.save(path));
+        backend.openCatalog(dir.filePath("catalog.sqlite3"), {QUrl::fromLocalFile(path)});
+        QTRY_VERIFY(backend.sourceReady() && !backend.catalogSaving());
+
+        auto *tabs = item(window->contentItem(), "adjustmentTabs");
+        auto *panel = item(window->contentItem(), "lensBlurPanel");
+        QVERIFY(tabs && panel);
+        tabs->setProperty("currentIndex", 2);
+        QTRY_VERIFY(panel->isVisible());
+        const auto click = [&](const QString &name) {
+            QQuickItem *button = nullptr;
+            const auto center = [&] { return button->mapToScene(QPointF(button->width() / 2, button->height() / 2)).toPoint(); };
+            [&] {
+                QTRY_VERIFY(!QQuickTest::qIsPolishScheduled(window) && (button = item(window->contentItem(), name)) &&
+                            scrollIntoView(button) && button->isVisible() && button->isEnabled() &&
+                            QRect(QPoint(0, 0), window->size()).contains(center()));
+            }();
+            if (button)
+                QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, center());
+            return button != nullptr;
+        };
+        const auto spreadAt = [](const QImage &image, int left, int right) {
+            double sum = 0, squares = 0;
+            int n = 0;
+            for (int y = image.height() / 4; y < image.height() * 3 / 4; ++y)
+                for (int x = image.width() * left / 320; x < image.width() * right / 320; ++x) {
+                    const double v = qGray(image.pixel(x, y));
+                    sum += v;
+                    squares += v * v;
+                    ++n;
+                }
+            return std::sqrt(std::max(0.0, squares / n - (sum / n) * (sum / n)));
+        };
+
+        // No model: it is named, with its license and training data, and its file is offered.
+        QVERIFY(!backend.depthModelReady());
+        QVERIFY(!item(window->contentItem(), "makeDepthMap")->isVisible());
+        QTRY_VERIFY(item(window->contentItem(), "depthModelNeeded")->isVisible());
+        QVERIFY2(item(window->contentItem(), "depthModelNeeded")->property("text").toString().startsWith(
+                     "Lens blur needs the Test depth model file (Apache-2.0 license; trained on test data, for tests only)."),
+                 qPrintable(item(window->contentItem(), "depthModelNeeded")->property("text").toString()));
+        QVERIFY(!backend.makeDepthMap());
+        QVERIFY(click("chooseDepthModel"));
+        QCOMPARE(picker.maskModelRequests, 1);
+        backend.chooseAutoModelFrom(QUrl::fromLocalFile(dir.filePath("depth.onnx")));
+        QTRY_VERIFY(!backend.autoModelChecking());
+        QVERIFY2(backend.depthModelReady(), qPrintable(backend.depthMessage()));
+        // Its message is this tab's, not the Masks tab's.
+        QVERIFY(backend.depthMessage().contains("is ready"));
+        QVERIFY(backend.autoMaskMessage().isEmpty());
+        QCOMPARE(backend.autoMasks().modelPath("depth"), dir.filePath("depth.onnx"));
+        QTRY_VERIFY(!item(window->contentItem(), "depthModelNeeded")->isVisible());
+
+        // Make depth map: one step, the far half blurred and the near half as it was.
+        const int steps = backend.historySteps().size();
+        const QImage before = backend.preview();
+        QVERIFY(!backend.lensBlur().value("present").toBool());
+        QVERIFY(click("makeDepthMap"));
+        QTRY_VERIFY(backend.lensBlur().value("present").toBool());
+        QTRY_VERIFY(!backend.depthRunning());
+        QVERIFY2(backend.depthMessage().isEmpty(), qPrintable(backend.depthMessage()));
+        QCOMPARE(backend.historySteps().size(), steps + 1);
+        QCOMPARE(backend.lensBlur().value("amount").toInt(), 50);
+        // History names the step.
+        QCOMPARE(backend.historySteps().last().toMap().value("groups").toStringList(), QStringList{"Lens blur"});
+        QTRY_VERIFY(backend.preview() != before);
+        const QImage blurred = backend.preview();
+        QVERIFY2(spreadAt(blurred, 220, 300) < spreadAt(before, 220, 300) / 3,
+                 qPrintable(QString("%1 %2").arg(spreadAt(blurred, 220, 300)).arg(spreadAt(before, 220, 300))));
+        QCOMPARE(blurred.copy(0, 0, blurred.width() / 4, blurred.height()), before.copy(0, 0, before.width() / 4, before.height()));
+
+        // A slider drag is one step.
+        auto *amount = item(window->contentItem(), "lensBlurSlider0");
+        QVERIFY(amount && scrollIntoView(amount));
+        QTRY_VERIFY(amount->isVisible());
+        // The slider moved once, released: one step.
+        amount->setProperty("value", 60);
+        QVERIFY(QMetaObject::invokeMethod(amount, "moved"));
+        QTRY_COMPARE(backend.lensBlur().value("amount").toInt(), 60);
+        QCOMPARE(backend.historySteps().size(), steps + 2);
+        // A drag: calls for one field are one step until it ends.
+        for (const int value : {70, 75, 80})
+            QVERIFY(backend.setLensBlur(0, value));
+        backend.finishAdjustment();
+        QCOMPARE(backend.lensBlur().value("amount").toInt(), 80);
+        QCOMPARE(backend.historySteps().size(), steps + 3);
+        QTRY_COMPARE(item(window->contentItem(), "lensBlurValue0")->property("text").toString(), QString("80"));
+        QVERIFY(!backend.setLensBlur(0, 101));
+        QVERIFY(!backend.setLensBlur(4, 10));
+
+        // Pick: the picker turns on, and a pick on the far half focuses there, one step.
+        QVERIFY(click("pickFocus"));
+        QTRY_VERIFY(window->property("pickingFocus").toBool());
+        QTRY_VERIFY(item(window->contentItem(), "focusHint")->isVisible());
+        QCOMPARE(backend.depthAt(-1, 0.5), -1);
+        const int far = backend.depthAt(0.9, 0.5), near = backend.depthAt(0.1, 0.5);
+        QVERIFY2(far < 25 && near > 70, qPrintable(QString("%1 %2").arg(far).arg(near)));
+        auto *pointPicker = item(window->contentItem(), "neutralPicker");
+        QTRY_VERIFY(pointPicker && pointPicker->isVisible());
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier,
+                          pointPicker->mapToScene(QPointF(pointPicker->width() * 0.9, pointPicker->height() / 2)).toPoint());
+        QTRY_VERIFY(!window->property("pickingFocus").toBool());
+        QTRY_COMPARE(backend.lensBlur().value("focus").toInt(), far);
+        // Another tab ends picking.
+        QVERIFY(click("pickFocus"));
+        QTRY_VERIFY(window->property("pickingFocus").toBool());
+        tabs->setProperty("currentIndex", 0);
+        QTRY_VERIFY(!window->property("pickingFocus").toBool());
+        tabs->setProperty("currentIndex", 2);
+        QCOMPARE(backend.historySteps().size(), steps + 4);
+        QTRY_VERIFY(spreadAt(backend.preview(), 20, 80) < spreadAt(before, 20, 80) / 3);
+
+        // Visualize depth: the map over the photo, near light and far dark, the far half kept sharp green.
+        QVERIFY(click("visualizeDepth"));
+        QTRY_VERIFY(item(window->contentItem(), "depthViewImage")->isVisible());
+        const QImage view = backend.depthView();
+        QVERIFY(!view.isNull());
+        const QRgb nearPixel = view.pixel(view.width() / 10, view.height() / 2),
+                   farPixel = view.pixel(view.width() * 9 / 10, view.height() / 2);
+        QVERIFY(qGray(nearPixel) > qGray(farPixel));
+        QVERIFY(qGreen(farPixel) > qRed(farPixel) + 50);
+        QCOMPARE(qRed(nearPixel), qGreen(nearPixel));
+        QVERIFY(click("visualizeDepth"));
+        QTRY_VERIFY(!item(window->contentItem(), "depthViewImage")->isVisible());
+        // Off, its image goes (review of #228).
+        QTRY_VERIFY(!backend.depthViewHeld());
+
+        // Turned a quarter clockwise, the near (left) half is at the top (review of #228).
+        backend.rotate(true);
+        QTRY_VERIFY(backend.depthAt(0.5, 0.1) > 70);
+        QVERIFY(backend.depthAt(0.5, 0.9) < 25);
+        QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier);
+        QTRY_VERIFY(backend.depthAt(0.1, 0.5) > 70);
+
+        // Undo steps back through each; Remove takes the blur away in one step.
+        QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier);
+        QTRY_COMPARE(backend.lensBlur().value("focus").toInt(), 100);
+        QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier | Qt::ShiftModifier);
+        QTRY_COMPARE(backend.lensBlur().value("focus").toInt(), far);
+        // Without the model file, the blur can still be removed (review of #228), and Remove ends
+        // picking, as the Pick button goes with the map.
+        QVERIFY(QFile::rename(dir.filePath("depth.onnx"), dir.filePath("moved.onnx")));
+        QVERIFY(!backend.depthModelReady());
+        // The panel learns of it at the next model change: here, a file that can't be read.
+        backend.chooseAutoModel("depth");
+        backend.chooseAutoModelFrom(QUrl::fromLocalFile(dir.filePath("missing.onnx")));
+        QTRY_VERIFY(!backend.autoModelChecking());
+        QVERIFY(backend.depthMessage().contains("can't be read"));
+        QTRY_VERIFY(item(window->contentItem(), "depthModelNeeded")->isVisible());
+        QVERIFY(item(window->contentItem(), "depthModelNeeded")->property("text").toString().startsWith("Making the depth map again needs"));
+        QVERIFY(!item(window->contentItem(), "makeDepthMap")->isVisible());
+        QVERIFY(click("pickFocus"));
+        QTRY_VERIFY(window->property("pickingFocus").toBool());
+        QVERIFY(click("removeLensBlur"));
+        QTRY_VERIFY(!backend.lensBlur().value("present").toBool());
+        QTRY_VERIFY(!window->property("pickingFocus").toBool());
+        QCOMPARE(backend.historySteps().size(), steps + 5);
+        QTRY_COMPARE(backend.preview(), before);
+        QVERIFY(!backend.setLensBlur(0, 40));
+        QCOMPARE(backend.depthAt(0.5, 0.5), -1);
+
+        // A model that finds no depth: nothing changes, and the tab says so.
+        backend.chooseAutoModelFrom(QUrl::fromLocalFile(dir.filePath("flat.onnx")));
+        QTRY_VERIFY(!backend.autoModelChecking());
+        QVERIFY(backend.makeDepthMap());
+        QTRY_VERIFY(!backend.depthRunning());
+        QVERIFY(backend.depthMessage().contains("found no depth"));
+        QTRY_VERIFY(item(window->contentItem(), "depthMessage")->isVisible());
+        QVERIFY(!backend.lensBlur().value("present").toBool());
+        QCOMPARE(backend.historySteps().size(), steps + 5);
+
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join("\n")));
+        QTRY_VERIFY(!backend.catalogSaving());
+    }
+
     void masksTabSelectsAnObject() {
         // Issue #23 slice 4: Select object names its two missing files, then shows a box on the
         // photo in place of the mask's handles; Escape and Cancel leave it, changing nothing. A drag
