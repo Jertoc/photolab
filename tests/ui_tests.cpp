@@ -6170,8 +6170,8 @@ private slots:
         QCOMPARE(skyParts[2].toMap().value("kind").toString(), QString("subject"));
         QCOMPARE(skyParts[2].toMap().value("mode").toString(), QString("subtract"));
         QVERIFY(skyParts[2].toMap().value("invert").toBool());
-        // The hints of a mask with more than one part: an inverted part says it covers everything
-        // else; a subject part of an inverted mask gets the background's hint (follow-up of #222).
+        // The hints of a mask with more than one part (follow-up of #222): an inverted part says it
+        // covers everything else; only a Background mask's first part gets the background's hint.
         panel->setProperty("chosen", 0);
         panel->setProperty("chosenPart", 2);
         QTRY_VERIFY(hint().contains("found the subject, and this part is inverted"));
@@ -6182,10 +6182,25 @@ private slots:
         QVERIFY(backend.setMaskPartInvert(0, 1, false));
         QVERIFY(backend.setMaskInvert(0, true));
         panel->setProperty("chosenPart", 2);
-        QTRY_VERIFY(hint().contains("takes away from the background"));
+        QTRY_VERIFY(hint().contains("found the subject, and this part is inverted"));
         panel->setProperty("chosenPart", 1);
         QTRY_VERIFY(hint().contains("found this sky"));
+        QVERIFY(backend.setMaskPartInvert(0, 2, false));
+        panel->setProperty("chosenPart", 2);
+        QTRY_VERIFY(hint().contains("found this subject"));
+        QVERIFY(backend.setMaskPartInvert(0, 2, true));
         QVERIFY(backend.setMaskInvert(0, false));
+        // The Background mask with a brush below: still the background's hint. Its subject part
+        // inverted as well cancels out, so the part's own hint shows.
+        QCOMPARE(backend.addMaskPart(1, 2, 0), 1);
+        panel->setProperty("chosen", 1);
+        panel->setProperty("chosenPart", 0);
+        QTRY_VERIFY(hint().contains("takes away from the background"));
+        panel->setProperty("chosenPart", 1);
+        QTRY_VERIFY(hint().contains("Paint on the photo"));
+        panel->setProperty("chosenPart", 0);
+        QVERIFY(backend.setMaskPartInvert(1, 0, true));
+        QTRY_VERIFY(hint().contains("found the subject, and this part is inverted"));
         QTRY_COMPARE(panel->property("autoMaskCount").toInt(), 4);
         QTRY_VERIFY(!item(window->contentItem(), "addSkyMask")->isEnabled());
         // A selection runs only its own kind's model: the subject's file replaced by the sky's
