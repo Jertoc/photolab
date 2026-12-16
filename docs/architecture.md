@@ -492,11 +492,19 @@ Depth-based lens blur (issue #25; [plan](https://github.com/Jertoc/photolab/issu
   - Lens blur belongs to its photo: it is never in a paste or preset group, so pasting keeps the target's own. A RAW-preserving DNG refuses it at any Amount above 0 (`ExportResult::DngBlurred`, status 33).
 - **Rendering.** `lensblur::apply` runs in `developUnturnedPhoto` after the masks are blended and before `orientPhoto`. The map turns and crops with the photo, and the effects (grain, vignette) stay sharp.
   - **Strength:** each depth gets 0 inside `range / 200` of `focus / 100`, rising linearly to 1 over the next `transition / 100` (at least 0.01).
-  - **Radius:** the blur radius is strength × Amount/100 × 3% of the long edge, so the preview, the 1:1 view and an export match.
+  - **Radius:** the blur radius is strength × Amount/100 × 3% of the long edge, so the preview, the 1:1 view and an export match closely. Box passes round the deviation to whole cells, so it runs from about 0.9 to 1.2 times the nominal across sizes, and a level under about 2 px doesn't blur (review of #227).
+  - **Alpha:** cells weigh each pixel by its alpha, so a transparent pixel's hidden color doesn't darken the blur beside it (review of #227).
   - **Levels:** six radii in equal steps. Each is a grid of cells about a quarter of its radius a side, capped at 4M cells. A cell holds its pixels' average linear color, weighted by how blurred the least blurred depth around it is (its map pixels plus one beyond, compared with the level's radius). The grid is then blurred with three box passes each way, close to a Gaussian of half the radius.
   - **Blending:** each pixel blends, in linear light, between the two levels around its own radius, with level 0 the pixel itself. A pixel in focus is untouched.
   - **Edges:** a sharp region never feeds a level, so a subject in focus doesn't bleed into the blurred background beside it. The soft depth edge itself is what slice 2's brush refines.
   - **Speed:** about 34 ms for a 1280 px preview and 118 ms at 3160 px.
+- **Editor (slice 1b).** `AutoMasks::makeDepth` runs the model on `autoMaskInput()`, the same unblurred base the selections see, and `EditSession::setLensBlurMap` keeps the result as one undo step, with the settings as they were (or the defaults).
+  - `models.json` keeps the depth model under `depth`. Messages carry the tab that started them (`messageTab`), so `Backend::autoMaskMessage` and `depthMessage` each show only their own. While a depth map is being made, the selections are off.
+  - `setLensBlur(field, value)` is one gesture per field, like a slider drag. `focusAt` and `depthAt` take a point on the photo as shown back to the map through the turns and crop. `removeLensBlur` drops the map.
+  - Every change rebuilds the base preview, since lens blur isn't an `Adjustments::Control`. History names these steps "Lens blur", since no paste group covers them.
+  - Reset drops the map along with every other edit.
+  - `depthView` (the provider's `depth/<revision>`) draws the map at the preview's size, turned and cropped: near light, far dark, and the depths with no blur green.
+  - The Effects tab's `LensBlurPanel.qml` holds the controls. Pick uses the window's point picker (`pickingFocus`), as Pick neutral does.
 - **Kept unblurred:** `EditSession::maskBase` and `retouchBase`, the mixer's input, Auto tone, and the mask layer key (`masks::developKey`) all clear lens blur. Selections, range masks, spots and the depth model see the photo's own detail, and a lens blur change doesn't rebuild mask layers.
 
 ## Copy and paste settings

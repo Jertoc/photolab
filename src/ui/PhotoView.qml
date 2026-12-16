@@ -52,6 +52,9 @@ Rectangle {
     // original, or while cropping or picking; it covers the clipping overlay. Display only.
     property bool visualizeSpots: false
     property int spotThreshold: 50
+    // Visualize depth (issue #25): lens blur's depth map over the fitted photo, near white, far black,
+    // the depths kept sharp green. Not over Original or crop; shown while picking the focus.
+    property bool showDepth: false
     readonly property bool showsSpotView: view.retouching && view.visualizeSpots && view.hasPhoto && !view.original
                                           && !view.cropping && !view.picking
     // Off, its images go (a 24 MP one is about 96 MB).
@@ -455,6 +458,19 @@ Rectangle {
                     cache: false
                     visible: view.showsSpotView && preview.visible
                     source: visible ? "image://photos/spots/" + view.spotThreshold + "/" + backend.revision : ""
+                }
+
+                Image {
+                    id: depthViewImage
+                    objectName: "depthViewImage"
+                    x: preview.x
+                    y: preview.y
+                    width: preview.width
+                    height: preview.height
+                    fillMode: Image.PreserveAspectFit
+                    cache: false
+                    visible: view.showDepth && view.hasPhoto && !view.original && !view.cropping && preview.visible
+                    source: visible ? "image://photos/depth/" + backend.revision : ""
                 }
 
                 // The chosen mask's weight in red (issue #22), and its handles: over the edited photo

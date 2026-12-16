@@ -841,14 +841,16 @@ void Backend::addLook() {
         m_picker->openLook();
 }
 
-void Backend::chooseAutoModel() {
-    if (m_picker && !m_autoMasks.checking())
+void Backend::chooseAutoModel(const QString &tab) {
+    if (m_picker && !m_autoMasks.checking()) {
+        m_modelTab = tab == QLatin1String("depth") ? tab : QStringLiteral("masks");
         m_picker->openMaskModel();
+    }
 }
 
 void Backend::chooseAutoModelFrom(const QUrl &url) {
     if (url.isLocalFile())
-        m_autoMasks.chooseModel(url.toLocalFile());
+        m_autoMasks.chooseModel(url.toLocalFile(), m_modelTab);
 }
 
 void Backend::addLookFrom(const QUrl &url) {
@@ -1059,6 +1061,7 @@ QVariantList Backend::historySteps() const {
     QHash<QString, QString> labels;
     for (const auto &group : editfields::groups())
         labels.insert(group.key, group.label);
+    labels.insert(QStringLiteral("lensBlur"), QStringLiteral(QT_TRANSLATE_NOOP("editfields", "Lens blur")));
     QVariantList steps;
     for (const auto &changed : m_edit.historyChanges()) {
         QStringList names;

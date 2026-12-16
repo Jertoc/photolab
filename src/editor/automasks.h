@@ -43,11 +43,19 @@ public:
     // Checking a file the user picked (it is read whole, off the UI thread), or running a selection.
     bool checking() const { return m_checking; }
     bool running() const { return m_running; }
-    // What happened last, for the Masks tab: empty, or a sentence.
+    // What happened last: empty, or a sentence; and the tab it is for, "masks" or "depth" (lens
+    // blur's, on the Effects tab).
     QString message() const { return m_message; }
+    QString messageTab() const { return m_messageTab; }
+    // Whether the running job makes a depth map, not a selection.
+    bool makingDepth() const { return m_running && m_select == QLatin1String("depth"); }
 
-    // Checks the file and, when it is a known model, keeps it as the model for what it selects.
-    void chooseModel(const QString &path);
+    // Checks the file and, when it is a known model, keeps it as the model for what it selects (or
+    // for depth); its messages are for tab.
+    void chooseModel(const QString &path, const QString &tab = QStringLiteral("masks"));
+    // Makes the open photo's depth map for lens blur (issue #25), keeping it as an undo step. False
+    // when not started (no model, one running, no photo).
+    bool makeDepth();
     // Finds the subject, the sky or people (select): a new mask (index -1), or a part of mask index added
     // (0), subtracted (1), or intersected (2), inverted when invert (the background is the subject
     // inverted). False when not started (no such selection, no model, one running, no photo).
@@ -66,6 +74,8 @@ signals:
     void changed();
     // A selection ended: the mask it made or changed, or -1, and message().
     void finished(int mask, const QString &message);
+    // A depth map ended: whether the photo has it, and message().
+    void depthFinished(bool made, const QString &message);
 
 private:
     void ran();
@@ -86,6 +96,7 @@ private:
     bool m_settingsUnreadable = false;
     static constexpr qint64 MaxSettingsBytes = 1024 * 1024;
     QString m_message;
+    QString m_messageTab = QStringLiteral("masks");
     bool m_checking = false;
     bool m_running = false;
     // What the running selection was for: what it selects, the photo's key, the mask's id (empty for

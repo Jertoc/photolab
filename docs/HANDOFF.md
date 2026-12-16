@@ -698,11 +698,10 @@ Plan (December 13, 2026, local time): [issuecomment-7685740638](https://github.c
   - A Lens blur group on the Effects tab.
   - Slice 1 is the blur and slice 2 a refining brush; bokeh shapes come later.
   - Slice 1 is split like #23's slice 4: 1a is the engine, 1b the editor and the Effects tab.
-- **Slice 1a, the engine**, branch `feature/25-lens-blur` from `0f996e0` (worktree `photolab-lensblur`).
+- **Slice 1a, the engine:** [PR #227](https://github.com/Jertoc/photolab/pull/227), merged at `a28e4d5`, after a ready fresh review of `eb02f78` (base `0f996e0`). CI passed on the head and on main after the merge.
   - **Model and depth:** the model is pinned, and `automask::depth` makes the depth map.
   - **Recipe and rendering:** `Adjustments::LensBlur` is stored as `lensBlur` in the recipe. `lensblur::apply` runs after the masks and before the turns, depth-aware, in linear light.
   - **Exclusions:** a DNG refuses it (status 33). Paste and presets keep it out, and the photo's own inputs (mask base, retouch base, mixer, Auto tone, mask layers) leave it out.
-  - **Not yet:** nothing in the editor makes a map, and the Effects tab doesn't show it; that is 1b.
   - **Tests:**
     - A generated depth model (brightness as depth): the map's size and range, refusals and cancel.
     - The blur: a sharp in-focus half (byte for byte), a blurred far half, no red bleeding past the edge, Amount 0 or no map changing nothing, both depths, the strength curve, a half-size render matching a halved full-size one, and alignment through a quarter turn and crop.
@@ -710,10 +709,22 @@ Plan (December 13, 2026, local time): [issuecomment-7685740638](https://github.c
   - **Real model (opt-in):** `PHOTOLAB_DEPTH_MODEL=<path> build/photolab_imaging_tests depthModelSeesNearAndFar`. On a drawn scene the figure reads 254 against the wall's 0, and the floor's near part 213 against its far part 20.
   - **By eye:** on an illustration of a climber, the blur reads as a real lens blur.
   - **Fixed while building:** red bled past an edge, because cells in the map's soft edge counted as blurred. Cells now gather by the least blurred depth around them. Also a crash from `scanLine` detaching a shared image on many threads; the image is now detached first.
+  - **Review notes** (on the PR), handled in 1b or kept:
+    - **Fixed in 1b:** transparent pixels darkened the blur beside them, and the comment overstated how closely sizes match.
+    - **For slice 2:** the strict decode means a field added inside `lensBlur` would make a 1a or 1b build refuse the whole catalog, so slice 2's strokes go in a separate top-level key.
+    - **Kept:** up to about 384 MB of levels at export; a blurred foreground ends hard against a sharp background; no check that the map's shape matches the photo's.
+- **Slice 1b, the controls**, branch `feature/25-lens-blur-ui` from `a28e4d5` (same worktree).
+  - **Runner:** `AutoMasks::makeDepth` runs the depth model on the mask base (unblurred, without masks), cancelable, and keeps the map as one undo step. `models.json` gains a `depth` key, and the model chooser accepts the depth model. Each message belongs to the tab that started it, so the Masks tab never shows a depth message, and a depth run turns the selections off.
+  - **Editor:** `EditSession::setLensBlurMap`, `setLensBlur` (each field a gesture, like a slider), `focusAt` and `depthAt` (a point on the photo as shown, through the turns and crop), `removeLensBlur`, and `depthView`. Each change rebuilds the base preview. History names the step "Lens blur".
+  - **Effects tab:** a Lens blur group under the effects, above Detail.
+    - Before a map: what the blur does, Make depth map, and without the model, its name, license and training data with Choose model file.
+    - With a map: Amount, Focus (with Pick, which uses the window's point picker), Range, Transition, Visualize depth (the map over the photo, near light and far dark, the sharp depths green) and Remove.
+    - Another tab, the original, 1:1 or Escape ends picking.
+  - **Tests:** `UiTests::effectsTabMakesLensBlur`, `ImagingTests::lensBlurIgnoresHiddenColor` (which fails without the alpha fix), and the earlier lens blur tests.
 
 ## Unfinished work and known issues
 
-- **Next task:** issue #25 slice 1a on `feature/25-lens-blur`: PR, CI, a fresh review, and merge. Then 1b: the depth job in `AutoMasks`, `EditSession` setters, the Effects tab's Lens blur group, the focus picker, and Visualize depth.
+- **Next task:** issue #25 slice 1b on `feature/25-lens-blur-ui`: PR, CI, a fresh review, and merge. Then slice 2 (the brush to refine depth edges, its strokes in a top-level key of their own), after its plan is written on the issue.
 - Issue #23: every slice of its plan is merged (4b as [PR #226](https://github.com/Jertoc/photolab/pull/226) at `0f996e0`, after ready reviews of `8acea69` and `c6eb79e`). It stays open for the maintainer's manual checks on real photos, and for the later work the plan left out (landscape, individual people, body parts).
 - **Flaky tests**, fixed in [PR #210](https://github.com/Jertoc/photolab/pull/210), merged at `ab91af7`.
   - `UiTests::windowLoadsAndAnswersTheKeyboard` (both "Compared values are not the same" failures, the 15x20 crop): the test reopens crop after Escape. When a frame was rendered between Escape and C, `cropLaidOut` passed on stale geometry (the crop tools still where the first crop laid them out, the photo still sized for editing), and the drag landed on a smaller overlay, cropping 15x20 or 13x16 instead of 10x16. A 100 ms wait between Escape and C made it fail 5 of 5 times. `cropLaidOut` now also requires that nothing waits to be polished (`QQuickTest::qIsPolishScheduled`, so the tests link Qt6::QuickTest), and the drag's points are taken each time crop opens. Each run pinned to one CPU beside three busy loops: 12 of 140 runs failed before, 0 of 160 after.

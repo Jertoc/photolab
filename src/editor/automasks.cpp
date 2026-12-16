@@ -30,6 +30,11 @@ const QStringList &selections() {
     static const QStringList all{QStringLiteral("subject"), QStringLiteral("sky"), QStringLiteral("people")};
     return all;
 }
+// Every one-file model kept in models.json: the selections, then lens blur's depth model (issue #25).
+const QStringList &oneFileModels() {
+    static const QStringList all = selections() + QStringList{QStringLiteral("depth")};
+    return all;
+}
 // Whether a coverage map (Format_Grayscale8) selects anything: some pixel at least half covered.
 bool selectsAnything(const QImage &coverage) {
     for (int y = 0; y < coverage.height(); ++y) {
@@ -48,7 +53,7 @@ AutoMasks::AutoMasks(EditSession &edit, PhotoLibrary &library, QObject *parent)
     connect(&m_checker, &QFutureWatcher<std::pair<automask::Status, automask::Model>>::finished, this, [this] {
         m_checking = false;
         const auto [status, model] = m_checker.result();
-        if (status == automask::Status::Ok && (selections().contains(model.select) || !model.part.isEmpty())) {
+        if (status == automask::Status::Ok && (oneFileModels().contains(model.select) || !model.part.isEmpty())) {
             const bool saved = save(model.select, m_checkedPath, model.part);
             m_message = saved && !model.part.isEmpty() && !modelReady(model.select)
                             ? tr("%1 is kept. Choose the other file of the model too.").arg(model.name)
@@ -62,7 +67,7 @@ AutoMasks::AutoMasks(EditSession &edit, PhotoLibrary &library, QObject *parent)
         } else {
             // Each selection's model, by name and file.
             QStringList wanted;
-            for (const QString &select : selections())
+            for (const QString &select : oneFileModels())
                 if (const automask::Model *model = modelFor(m_models, select))
                     wanted << tr("%1 (%2)").arg(model->name, QFileInfo(model->source).fileName());
             // And each file of a two-file model (Select object's).
@@ -109,7 +114,7 @@ void AutoMasks::load() {
         return;
     }
     m_settings = document.object();
-    for (const QString &select : selections())
+    for (const QString &select : oneFileModels())
         if (const auto path = m_settings.value(select); path.isString())
             m_paths.insert(select, path.toString());
     // Select object's two files.
@@ -170,10 +175,11 @@ bool AutoMasks::embeddingKept() const {
            m_edit.autoMaskInput() == m_embeddedInput;
 }
 
-void AutoMasks::chooseModel(const QString &path) {
+void AutoMasks::chooseModel(const QString &path, const QString &tab) {
     if (m_checking || path.isEmpty())
         return;
     m_checking = true;
+    m_messageTab = tab;
     m_checkedPath = path;
     m_message = tr("Checking the model…");
     emit changed();
@@ -185,9 +191,43 @@ void AutoMasks::chooseModel(const QString &path) {
     }));
 }
 
+bool AutoMasks::makeDepth() {
+    const QString depth = QStringLiteral("depth");
+    if (m_running || m_checking || m_library.selected() < 0 || !modelFor(m_models, depth))
+        return false;
+    m_messageTab = depth;
+    if (!modelReady(depth)) {
+        m_message = tr("Choose the model file first.");
+        emit changed();
+        return false;
+    }
+    // The photo as it is, unblurred and without masks, as the selections see it.
+    const QImage input = m_edit.autoMaskInput();
+    if (input.isNull())
+        return false;
+    m_select = depth;
+    m_photo = m_library.selectedPhoto().key();
+    m_mask.clear();
+    m_encoded.reset();
+    m_cancel = std::make_shared<automask::Cancel>();
+    m_running = true;
+    m_message = tr("Making the depth map…");
+    emit changed();
+    std::vector<automask::Model> models;
+    for (const auto &model : m_models)
+        if (model.select == depth)
+            models.push_back(model);
+    const QString path = m_paths.value(depth);
+    const auto cancel = m_cancel;
+    m_watcher.setFuture(QtConcurrent::run([path, models, input, cancel] {
+        return automask::depth(path, models, input, *cancel);
+    }));
+    return true;
+}
+
 bool AutoMasks::select(const QString &select, int index, int mode, bool invert) {
-    // An object needs its box: selectObject().
-    if (select == QLatin1String("object"))
+    // An object needs its box: selectObject(); depth isn't a selection: makeDepth().
+    if (select == QLatin1String("object") || select == QLatin1String("depth"))
         return false;
     return start(select, index, mode, invert, {});
 }
@@ -201,6 +241,7 @@ bool AutoMasks::selectObject(const QRectF &box, int index, int mode) {
 bool AutoMasks::start(const QString &select, int index, int mode, bool invert, const QRectF &box) {
     if (m_running || m_checking || m_library.selected() < 0 || !modelFor(m_models, select))
         return false;
+    m_messageTab = QStringLiteral("masks");
     if (!modelReady(select)) {
         m_message = tr("Choose the model file first.");
         emit changed();
@@ -298,6 +339,28 @@ void AutoMasks::ran() {
     }
     m_encoded.reset();
     m_input = QImage();
+    if (m_select == QLatin1String("depth")) {
+        if (canceled || result.status == Status::Canceled)
+            m_message = tr("Making the depth map was canceled. Nothing changed.");
+        else if (result.status == Status::NoModel)
+            m_message = tr("The model file is gone. Choose it again.");
+        else if (result.status == Status::Unrecognized)
+            m_message = tr("The model file changed and isn't one Photo Lab knows. Choose it again.");
+        else if (result.status == Status::InvalidOutput)
+            m_message = tr("The model found no depth in this photo. Nothing changed.");
+        else if (result.status != Status::Ok)
+            m_message = result.detail.isEmpty() ? tr("The model couldn't run. Nothing changed.")
+                                                : tr("The model couldn't run (%1). Nothing changed.").arg(result.detail);
+        else if (m_library.selected() < 0 || m_library.selectedPhoto().key() != m_photo)
+            m_message = tr("Another photo was opened, so the depth map was dropped.");
+        else if (m_edit.setLensBlurMap(result.coverage, result.model.id, result.model.sha256))
+            m_message.clear();
+        else
+            m_message = tr("Photo Lab couldn't add the depth map to this photo. Nothing changed.");
+        emit changed();
+        emit depthFinished(m_message.isEmpty(), m_message);
+        return;
+    }
     if (canceled || result.status == Status::Canceled) {
         m_message = m_select == QLatin1String("sky")    ? tr("Select sky canceled. Nothing changed.")
                     : m_select == QLatin1String("people") ? tr("Select people canceled. Nothing changed.")

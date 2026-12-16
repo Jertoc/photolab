@@ -66,6 +66,11 @@ Rectangle {
     function deleteSpot() { retouchPanel.deleteChosen() }
     property bool visualizeSpots: false
     signal toggleVisualizeSpots()
+    // Lens blur's focus picker and Visualize depth (issue #25), on the Effects tab.
+    property bool pickingFocus: false
+    signal togglePickFocus()
+    property bool visualizeDepth: false
+    signal toggleVisualizeDepth()
     readonly property alias spotThreshold: retouchPanel.spotThreshold
     readonly property bool showingInfo: effectTabs.currentIndex === 5
     // The History tab: snapshots and undo history (issue #16).
@@ -625,6 +630,19 @@ Rectangle {
                     control: modelData
                     label: qsTranslate("Adjustments", backend.controlLabels[modelData])
                 }
+            }
+            // Lens blur (issue #25), under the effects, above Detail.
+            LensBlurPanel {
+                objectName: "lensBlurPanel"
+                Layout.fillWidth: true
+                visible: panel.showingEffects
+                canEdit: panel.canEdit && !panel.cropping
+                compact: panel.compact
+                pickingFocus: panel.pickingFocus
+                visualize: panel.visualizeDepth
+                onAdjusting: panel.adjusting()
+                onTogglePickFocus: panel.togglePickFocus()
+                onToggleVisualize: panel.toggleVisualizeDepth()
             }
             // Lens corrections (issue #18), under the Develop sliders, since six tabs don't fit the panel.
             Label {
