@@ -6522,14 +6522,38 @@ private slots:
         QCOMPARE(qRed(nearPixel), qGreen(nearPixel));
         QVERIFY(click("visualizeDepth"));
         QTRY_VERIFY(!item(window->contentItem(), "depthViewImage")->isVisible());
+        // Off, its image goes (review of #228).
+        QTRY_VERIFY(!backend.depthViewHeld());
+
+        // Turned a quarter clockwise, the near (left) half is at the top (review of #228).
+        backend.rotate(true);
+        QTRY_VERIFY(backend.depthAt(0.5, 0.1) > 70);
+        QVERIFY(backend.depthAt(0.5, 0.9) < 25);
+        QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier);
+        QTRY_VERIFY(backend.depthAt(0.1, 0.5) > 70);
 
         // Undo steps back through each; Remove takes the blur away in one step.
         QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier);
         QTRY_COMPARE(backend.lensBlur().value("focus").toInt(), 100);
         QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier | Qt::ShiftModifier);
         QTRY_COMPARE(backend.lensBlur().value("focus").toInt(), far);
+        // Without the model file, the blur can still be removed (review of #228), and Remove ends
+        // picking, as the Pick button goes with the map.
+        QVERIFY(QFile::rename(dir.filePath("depth.onnx"), dir.filePath("moved.onnx")));
+        QVERIFY(!backend.depthModelReady());
+        // The panel learns of it at the next model change: here, a file that can't be read.
+        backend.chooseAutoModel("depth");
+        backend.chooseAutoModelFrom(QUrl::fromLocalFile(dir.filePath("missing.onnx")));
+        QTRY_VERIFY(!backend.autoModelChecking());
+        QVERIFY(backend.depthMessage().contains("can't be read"));
+        QTRY_VERIFY(item(window->contentItem(), "depthModelNeeded")->isVisible());
+        QVERIFY(item(window->contentItem(), "depthModelNeeded")->property("text").toString().startsWith("Making the depth map again needs"));
+        QVERIFY(!item(window->contentItem(), "makeDepthMap")->isVisible());
+        QVERIFY(click("pickFocus"));
+        QTRY_VERIFY(window->property("pickingFocus").toBool());
         QVERIFY(click("removeLensBlur"));
         QTRY_VERIFY(!backend.lensBlur().value("present").toBool());
+        QTRY_VERIFY(!window->property("pickingFocus").toBool());
         QCOMPARE(backend.historySteps().size(), steps + 5);
         QTRY_COMPARE(backend.preview(), before);
         QVERIFY(!backend.setLensBlur(0, 40));

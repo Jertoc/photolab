@@ -721,6 +721,17 @@ Plan (December 13, 2026, local time): [issuecomment-7685740638](https://github.c
     - With a map: Amount, Focus (with Pick, which uses the window's point picker), Range, Transition, Visualize depth (the map over the photo, near light and far dark, the sharp depths green) and Remove.
     - Another tab, the original, 1:1 or Escape ends picking.
   - **Tests:** `UiTests::effectsTabMakesLensBlur`, `ImagingTests::lensBlurIgnoresHiddenColor` (which fails without the alpha fix), and the earlier lens blur tests.
+  - **First review** of `855f2cc` (base `a28e4d5`): not ready.
+    - **Blocking:** Remove was hidden without the model file. Now only Make depth map needs the model, and the test covers a moved file.
+    - **Also fixed:**
+      - Picking now ends when the map goes.
+      - No model can be chosen while one runs.
+      - The depth view is released when turned off.
+      - A quarter-turned photo's `depthAt` is tested.
+    - **Kept:**
+      - `makeDepth` doesn't check `editable()`; the button does, and the edit itself refuses.
+      - A picked point is up to 0.2 of the blur strength off at Range 0 and Transition 0.
+      - No test of cancelling a depth run, or of switching photos during one; the code shares the selections' tested path.
 
 ## Unfinished work and known issues
 

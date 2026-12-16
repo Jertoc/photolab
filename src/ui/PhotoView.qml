@@ -55,6 +55,8 @@ Rectangle {
     // Visualize depth (issue #25): lens blur's depth map over the fitted photo, near white, far black,
     // the depths kept sharp green. Not over Original or crop; shown while picking the focus.
     property bool showDepth: false
+    // Off, its image goes.
+    onShowDepthChanged: if (!showDepth) backend.releaseDepthView()
     readonly property bool showsSpotView: view.retouching && view.visualizeSpots && view.hasPhoto && !view.original
                                           && !view.cropping && !view.picking
     // Off, its images go (a 24 MP one is about 96 MB).

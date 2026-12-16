@@ -481,7 +481,7 @@ ColumnLayout {
             Layout.fillWidth: true
             horizontalPadding: 3
             text: qsTr("Choose model file…")
-            enabled: !backend.autoModelChecking
+            enabled: !backend.autoModelChecking && !backend.autoMaskRunning && !backend.depthRunning
             onClicked: backend.chooseAutoModel()
         }
     }

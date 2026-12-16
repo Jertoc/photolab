@@ -46,6 +46,9 @@ ApplicationWindow {
     property int colorRefused: 0
     // Picking the depth lens blur keeps sharp (issue #25), on the Effects tab.
     property bool pickingFocus: false
+    // The focus is picked on the map: without one (Remove, undo), picking ends, as its button goes.
+    readonly property bool lensBlurPresent: !!backend.lensBlur.present
+    onLensBlurPresentChanged: if (!lensBlurPresent) pickingFocus = false
     readonly property bool picking: pickingNeutral || pickingColor || pickingFocus
     function endPicking() {
         pickingNeutral = false

@@ -44,12 +44,15 @@ ColumnLayout {
         opacity: 0.8
         text: qsTr("Blurs the photo by distance, keeping one depth sharp. It starts from a depth map a model makes of the photo.")
     }
+    // Remove needs no model (review of #228): a photo blurred on another computer, or before the
+    // model file moved, can still have its blur taken away.
     RowLayout {
         Layout.fillWidth: true
-        visible: !backend.depthRunning && backend.depthModelReady
+        visible: !backend.depthRunning && (backend.depthModelReady || lensBlurPanel.present)
         spacing: 4
         ActionButton {
             objectName: "makeDepthMap"
+            visible: backend.depthModelReady
             Layout.fillWidth: true
             Layout.preferredWidth: 1
             horizontalPadding: 3
@@ -122,7 +125,9 @@ ColumnLayout {
                 const training = backend.autoModelTraining("depth")
                 const terms = training ? qsTr("%1 license; %2").arg(backend.depthModelLicense).arg(training)
                                        : qsTr("%1 license").arg(backend.depthModelLicense)
-                return qsTr("Lens blur needs the %1 model file (%2). Photo Lab doesn't include or download models. They run on this computer only. Check the training data's terms before commercial use.")
+                return (lensBlurPanel.present
+                        ? qsTr("Making the depth map again needs the %1 model file (%2). Photo Lab doesn't include or download models. They run on this computer only. Check the training data's terms before commercial use.")
+                        : qsTr("Lens blur needs the %1 model file (%2). Photo Lab doesn't include or download models. They run on this computer only. Check the training data's terms before commercial use."))
                        .arg(backend.depthModelName).arg(terms)
             }
         }
@@ -131,7 +136,7 @@ ColumnLayout {
             Layout.fillWidth: true
             horizontalPadding: 3
             text: qsTr("Choose model file…")
-            enabled: !backend.autoModelChecking
+            enabled: !backend.autoModelChecking && !backend.depthRunning && !backend.autoMaskRunning
             onClicked: backend.chooseAutoModel("depth")
         }
     }

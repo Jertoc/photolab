@@ -309,6 +309,12 @@ public:
     // The depth map over the preview, turned and cropped as it is: near white, far black, the depths
     // kept sharp tinted green. GUI thread only: it fills a cache.
     QImage depthView() const;
+    // Lets the depth view's image go, when Visualize depth is off; and whether it is held (tests).
+    void releaseDepthView() {
+        m_depthView = {};
+        m_depthViewRevision = -1;
+    }
+    bool depthViewHeld() const { return !m_depthView.isNull(); }
     // Brush strokes (slice 2), at (x, y) as fractions of the photo as shown, the brush's size its
     // radius in half diagonals of the photo. A stroke is one undo step, shown as it is painted:
     // beginBrushStroke starts it and extendBrushStroke takes it on, keeping a point only a quarter of
