@@ -1730,25 +1730,27 @@ private slots:
             const auto loaded = loadCatalog(catalog);
             QVERIFY2(loaded.error.isEmpty() && !loaded.photos.value(0).masksUnknown, qPrintable(mapValue.left(40)));
         }
-        // The sky (slice 2) is a selection this build knows, read and written back as it was.
-        {
-            const QString sky = autoComponent(R"("sky")", R"("skyseg")", goodHash, goodMap);
+        // The sky (slice 2) and people (slice 3) are selections this build knows, read and written
+        // back as they were.
+        for (const auto &[select, id] : {std::pair<QString, QString>("sky", "skyseg"),
+                                         std::pair<QString, QString>("people", "u2net_human_seg")}) {
+            const QString sky = autoComponent('"' + select + '"', '"' + id + '"', goodHash, goodMap);
             QVERIFY(setMasks(sky));
             const auto loaded = loadCatalog(catalog);
             QVERIFY2(loaded.error.isEmpty() && !loaded.photos.value(0).masksUnknown, qPrintable(loaded.error));
             QCOMPARE(loaded.photos.value(0).edits.masks.size(), std::size_t(1));
             const auto mask = loaded.photos.value(0).edits.masks[0];
             QCOMPARE(mask.kind, Adjustments::Mask::Auto);
-            QCOMPARE(mask.select, QString("sky"));
-            QCOMPARE(mask.model, QString("skyseg"));
+            QCOMPARE(mask.select, select);
+            QCOMPARE(mask.model, id);
             const auto written = QJsonDocument::fromJson(catalogRecipe(loaded.photos.value(0).edits).toUtf8())
                                      .object().value("masks").toObject().value("list").toArray().at(0).toObject()
                                      .value("component").toObject();
             QCOMPARE(written, QJsonDocument::fromJson(sky.toUtf8()).object());
         }
         // A later Photo Lab's selection, even with other fields: kept as a newer mask, not an invalid record.
-        for (const QString &newer : {autoComponent(R"("people")", goodModel, goodHash, goodMap),
-                                     QString(R"({"type":"auto","select":"people","depth":[1,2],"map":{"tiles":3}})")}) {
+        for (const QString &newer : {autoComponent(R"("animals")", goodModel, goodHash, goodMap),
+                                     QString(R"({"type":"auto","select":"animals","depth":[1,2],"map":{"tiles":3}})")}) {
             QVERIFY(setMasks(newer));
             const auto loaded = loadCatalog(catalog);
             QVERIFY2(loaded.error.isEmpty(), qPrintable(loaded.error));

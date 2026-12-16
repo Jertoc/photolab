@@ -6127,10 +6127,12 @@ private slots:
         bad.modelSha256 = QString(64, 'G');
         QVERIFY(!bad.valid());
         bad = masked.masks[0];
-        bad.select = "people";
+        bad.select = "animals";
         QVERIFY(!bad.valid());
-        // The sky is a known selection (slice 2).
+        // The sky (slice 2) and people (slice 3) are known selections.
         bad.select = "sky";
+        QVERIFY(bad.valid());
+        bad.select = "people";
         QVERIFY(bad.valid());
     }
 
@@ -6416,6 +6418,94 @@ private slots:
         const double iou = double(both) / either;
         qInfo("Subject IoU %.4f", iou);
         QVERIFY2(iou >= 0.9, qPrintable(QString::number(iou)));
+    }
+
+    void peopleModelFindsASyntheticPerson() {
+        // Issue #23 slice 3's real model, when its file is given in PHOTOLAB_PEOPLE_MODEL (it isn't
+        // part of the repository or CI): it is the pinned model, and finds a drawn standing figure
+        // (hair, face, shirt, arms, trousers, shoes) on a wall and floor with an IoU of at least 0.9.
+        const QString path = qEnvironmentVariable("PHOTOLAB_PEOPLE_MODEL");
+        if (path.isEmpty())
+            QSKIP("Set PHOTOLAB_PEOPLE_MODEL to the U²-Net human segmentation model file to run this.");
+        automask::Model found;
+        QCOMPARE(automask::identify(path, automask::knownModels(), &found), automask::Status::Ok);
+        QCOMPARE(found.id, QString("u2net_human_seg"));
+        QCOMPARE(found.select, QString("people"));
+        const QSize size(800, 1200);
+        QImage photo(size, QImage::Format_RGB32);
+        QRandomGenerator noise(11);
+        for (int y = 0; y < size.height(); ++y)
+            for (int x = 0; x < size.width(); ++x) {
+                const int n = int(noise.bounded(11)) - 5;
+                photo.setPixel(x, y, y > size.height() * 0.85 ? qRgb(120 + n, 95 + n, 70 + n) : qRgb(205 + n, 200 + n, 190 + n));
+            }
+        QImage truth(size, QImage::Format_Grayscale8);
+        truth.fill(0);
+        for (QImage *image : {&photo, &truth}) {
+            const bool real = image == &photo;
+            QPainter painter(image);
+            painter.setRenderHint(QPainter::Antialiasing);
+            painter.setPen(Qt::NoPen);
+            const auto paint = [&](const QColor &color) { painter.setBrush(real ? color : QColor(255, 255, 255)); };
+            // Legs and shoes, then the torso and arms, the neck, the face, and the hair.
+            paint(QColor(40, 50, 90));
+            painter.drawRoundedRect(QRectF(318, 640, 72, 430), 20, 20);
+            painter.drawRoundedRect(QRectF(410, 640, 72, 430), 20, 20);
+            paint(QColor(30, 25, 25));
+            painter.drawRoundedRect(QRectF(300, 1060, 95, 40), 15, 15);
+            painter.drawRoundedRect(QRectF(405, 1060, 95, 40), 15, 15);
+            paint(QColor(225, 180, 150));
+            painter.drawRoundedRect(QRectF(232, 330, 50, 360), 22, 22);
+            painter.drawRoundedRect(QRectF(518, 330, 50, 360), 22, 22);
+            painter.drawRect(QRectF(380, 250, 40, 60));
+            paint(QColor(180, 40, 40));
+            painter.drawRoundedRect(QRectF(290, 290, 220, 380), 40, 40);
+            painter.drawRoundedRect(QRectF(232, 300, 70, 150), 25, 25);
+            painter.drawRoundedRect(QRectF(498, 300, 70, 150), 25, 25);
+            paint(QColor(225, 180, 150));
+            painter.drawEllipse(QRectF(340, 120, 120, 150));
+            paint(QColor(60, 40, 25));
+            painter.drawChord(QRectF(332, 105, 136, 110), 0, 180 * 16);
+            if (real) {
+                painter.setBrush(QColor(40, 30, 30));
+                painter.drawEllipse(QPointF(375, 190), 6, 4);
+                painter.drawEllipse(QPointF(425, 190), 6, 4);
+                painter.setBrush(QColor(170, 90, 90));
+                painter.drawRoundedRect(QRectF(380, 228, 40, 8), 4, 4);
+            }
+        }
+        automask::Cancel cancel;
+        const auto result = automask::select(path, automask::knownModels(), photo, cancel);
+        QCOMPARE(result.status, automask::Status::Ok);
+        QCOMPARE(result.model.id, QString("u2net_human_seg"));
+        const QImage scaledTruth = truth.scaled(result.coverage.size(), Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+        int both = 0, either = 0;
+        for (int y = 0; y < scaledTruth.height(); ++y)
+            for (int x = 0; x < scaledTruth.width(); ++x) {
+                const bool found = result.coverage.constScanLine(y)[x] > 127,
+                           real = scaledTruth.constScanLine(y)[x] > 127;
+                both += found && real;
+                either += found || real;
+            }
+        const double iou = double(both) / either;
+        qInfo("People IoU %.4f", iou);
+        QVERIFY2(iou >= 0.9, qPrintable(QString::number(iou)));
+    }
+
+    void knownModelsNameTheirTrainingData() {
+        // Each model's weights are permissively licensed, but trained on data whose terms limit it
+        // to non-commercial use, so the app names that data beside the license (issue #23 slice 3).
+        const auto &models = automask::knownModels();
+        QCOMPARE(int(models.size()), 3);
+        QStringList selects;
+        for (const auto &model : models) {
+            selects << model.select;
+            QVERIFY2(model.training.contains("non-commercial"), qPrintable(model.id));
+        }
+        QCOMPARE(selects, (QStringList{"subject", "sky", "people"}));
+        QCOMPARE(models[2].license, QString("Apache-2.0"));
+        QCOMPARE(models[2].bytes, qint64(175997641));
+        QCOMPARE(models[2].mean, (std::array<float, 3>{0.485f, 0.456f, 0.406f}));
     }
 
     void masksPasteAndStayOutOfPresets() {

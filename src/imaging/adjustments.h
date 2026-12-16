@@ -306,10 +306,11 @@ struct Adjustments {
         static constexpr int MaxCoverageEdge = 512;
         static constexpr int MaxAutoParts = 4;
         static constexpr int MaxModelId = 64;
-        // What a model selected: the subject (slice 1) or the sky (slice 2). Any other is a later
-        // Photo Lab's.
+        // What a model selected: the subject (slice 1), the sky (slice 2) or people (slice 3). Any
+        // other is a later Photo Lab's.
         static bool validSelection(const QString &select) {
-            return select == QLatin1String("subject") || select == QLatin1String("sky");
+            return select == QLatin1String("subject") || select == QLatin1String("sky")
+                   || select == QLatin1String("people");
         }
         static bool validModelId(const QString &id) {
             if (id.isEmpty() || id.size() > MaxModelId)
@@ -416,7 +417,7 @@ struct Adjustments {
         // Color: the sampled colors (none selects nothing), and how far around them it reaches.
         std::vector<LabColor> samples;
         int amount = 50;
-        // Auto: what was selected ("subject" or "sky"), the map, Format_Grayscale8 with 255 full weight, and
+        // Auto: what was selected ("subject", "sky" or "people"), the map, Format_Grayscale8 with 255 full weight, and
         // the model's id and file hash.
         QString select = QStringLiteral("subject");
         QImage coverage;

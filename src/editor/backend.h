@@ -60,6 +60,9 @@ class Backend : public QObject {
     Q_PROPERTY(bool skyModelReady READ skyModelReady NOTIFY autoMasksChanged)
     Q_PROPERTY(QString skyModelName READ skyModelName CONSTANT)
     Q_PROPERTY(QString skyModelLicense READ skyModelLicense CONSTANT)
+    Q_PROPERTY(bool peopleModelReady READ peopleModelReady NOTIFY autoMasksChanged)
+    Q_PROPERTY(QString peopleModelName READ peopleModelName CONSTANT)
+    Q_PROPERTY(QString peopleModelLicense READ peopleModelLicense CONSTANT)
     Q_PROPERTY(bool autoModelChecking READ autoModelChecking NOTIFY autoMasksChanged)
     Q_PROPERTY(bool autoMaskRunning READ autoMaskRunning NOTIFY autoMasksChanged)
     Q_PROPERTY(QString autoMaskMessage READ autoMaskMessage NOTIFY autoMasksChanged)
@@ -552,7 +555,7 @@ public:
     // added for is still open, chooses it.
     Q_INVOKABLE void addLook();
     // Automatic selections: picks a model's file (checked, then kept for what it selects), and finds
-    // the subject or the sky (select) as a new mask (index -1) or a part of mask index added,
+    // the subject, the sky or people (select) as a new mask (index -1) or a part of mask index added,
     // subtracted, or intersected (mode 0 to 2), inverted when invert (the background).
     Q_INVOKABLE void chooseAutoModel();
     Q_INVOKABLE void chooseAutoModelFrom(const QUrl &url);
@@ -566,6 +569,11 @@ public:
     bool skyModelReady() const { return m_autoMasks.modelReady(QStringLiteral("sky")); }
     QString skyModelName() const { return m_autoMasks.modelName(QStringLiteral("sky")); }
     QString skyModelLicense() const { return m_autoMasks.modelLicense(QStringLiteral("sky")); }
+    bool peopleModelReady() const { return m_autoMasks.modelReady(QStringLiteral("people")); }
+    QString peopleModelName() const { return m_autoMasks.modelName(QStringLiteral("people")); }
+    QString peopleModelLicense() const { return m_autoMasks.modelLicense(QStringLiteral("people")); }
+    // What trained the select's model, when its terms differ from the weights' license (or empty).
+    Q_INVOKABLE QString autoModelTraining(const QString &select) const { return m_autoMasks.modelTraining(select); }
     bool autoModelChecking() const { return m_autoMasks.checking(); }
     bool autoMaskRunning() const { return m_autoMasks.running(); }
     QString autoMaskMessage() const { return m_autoMasks.message(); }
