@@ -503,7 +503,9 @@ Depth-based lens blur (issue #25; [plan](https://github.com/Jertoc/photolab/issu
   - **Rendering:** with strokes, each pixel's strength is the depth's `s`, raised by Blur's weight B to `s + (1 − s)·B`, then lowered by Focus's weight F to `× (1 − F)`. It is kept as 16 bits a pixel.
     - A cell gathers by the map's least strength around it, as without brushes, changed by each of its pixels' own Blur and Focus. Since the strength rises with depth strength and Blur and falls with Focus, that is a lower bound of its pixels' strengths, so nothing sharp gathers.
       - Where no brush reaches, a cell gathers exactly as without brushes, so a stroke doesn't move the blur elsewhere (review of #229).
-      - The brushes' weights are exact at each pixel, so they need no margin, unlike the map's interpolated depth; a stroke thinner than a map pixel still works.
+      - The brushes' weights are exact at each pixel, so they need no margin, unlike the map's interpolated depth.
+      - A Blur stroke much narrower than the levels' cells (a quarter of the blur's radius, up to about 0.75% of the long edge at Amount 100) may not blur its core, since nothing gathers from its sharp surroundings. This follows from the no-bleed design.
+    - **The map's bound:** a cell's least strength from the map is the strength at the focus held to the span of the map values around it, not the least of those values' strengths. Pixels between two map values are interpolated, so a focus between them leaves them sharp, and their cells mustn't gather (review of #229; a red line there spread 13 levels before).
     - The weights come from `masks::brushWeights`, the brush masks' map, which the preview caches as a stroke grows. At export, each brush's map covers its strokes' reach, up to 4 bytes a pixel.
     - Memory: three 16-bit planes (strength, Blur, and 1 − Focus), 6 bytes a pixel, about 144 MB at 24 MP, held until the blur is done. While they are made, also the two brush maps (at export, up to 4 bytes a pixel each over their strokes' reach).
     - Without strokes, rendering is unchanged.
