@@ -94,6 +94,25 @@ const std::vector<Model> &knownModels() {
         {1.0f, 1.0f, 1.0f},
         QStringLiteral("trained with Meta's SA-1B dataset, which is for non-commercial research only"),
         QStringLiteral("decoder"),
+    }, {
+        // Depth Anything V2 Small (depth-anything/Depth-Anything-V2-Small, Apache-2.0; the larger
+        // ones are CC-BY-NC) as onnx-community's ONNX export, revision 4472b73: pixel_values
+        // 1x3xHxW (each side a multiple of 14) to predicted_depth 1xHxW, relative inverse depth.
+        QStringLiteral("depth-anything-v2-small"),
+        QStringLiteral("Depth Anything V2 Small"),
+        QStringLiteral("Apache-2.0"),
+        QStringLiteral("https://huggingface.co/onnx-community/depth-anything-v2-small/resolve/main/onnx/model.onnx"),
+        QStringLiteral("afb6a5c28f3b6bf1618c6e43f02073ef9dfdc70e937502d51603e57b0a1df10c"),
+        99060839,
+        QStringLiteral("depth"),
+        518,
+        QStringLiteral("pixel_values"),
+        QStringLiteral("predicted_depth"),
+        {0.485f, 0.456f, 0.406f},
+        {0.229f, 0.224f, 0.225f},
+        QStringLiteral("trained on synthetic scenes and on 62 million photos labeled by a larger model, from "
+                       "datasets that include SA-1B and Virtual KITTI 2, which are for non-commercial use only"),
+        QString(),
     }};
     return models;
 }
@@ -212,8 +231,8 @@ Result select(const QString &path, const std::vector<Model> &models, const QImag
         return result;
     }
     const Model *model = matching(models, sha256, bytes.size());
-    // A part of a two-file model runs through encode() and decode().
-    if (!model || model->inputSize <= 0 || !model->part.isEmpty()) {
+    // A part of a two-file model runs through encode() and decode(), the depth model through depth().
+    if (!model || model->inputSize <= 0 || !model->part.isEmpty() || model->select == QLatin1String("depth")) {
         result.status = Status::Unrecognized;
         return result;
     }
@@ -371,6 +390,13 @@ Status readPart(const QString &path, const std::vector<Model> &models, const QSt
     return Status::Ok;
 }
 
+// The depth model's input for a photo: the long edge side, each side a multiple of 14 (its patches).
+QSize depthSize(const QSize &photo, int side) {
+    const double scale = double(side) / std::max(photo.width(), photo.height());
+    const auto multiple = [](double v) { return std::max(14, int(std::lround(v / 14)) * 14); };
+    return QSize(multiple(photo.width() * scale), multiple(photo.height() * scale));
+}
+
 // SAM's size for a photo: the long edge 1024, the other rounded as SAM's ResizeLongestSide does.
 QSize samSize(const QSize &photo) {
     const double scale = 1024.0 / std::max(photo.width(), photo.height());
@@ -378,6 +404,94 @@ QSize samSize(const QSize &photo) {
                  std::clamp(int(photo.height() * scale + 0.5), 1, 1024));
 }
 }  // namespace
+
+Result depth(const QString &path, const std::vector<Model> &models, const QImage &photo, Cancel &cancel) {
+    Result result;
+    const QSize size = Adjustments::Mask::coverageSize(photo.size());
+    if (photo.isNull() || size.isEmpty()) {
+        result.status = Status::Failed;
+        return result;
+    }
+    QString sha256;
+    bool canceled = false;
+    QByteArray bytes = readModel(path, largest(models), &sha256, &cancel, &canceled);
+    if (canceled) {
+        result.status = Status::Canceled;
+        return result;
+    }
+    if (bytes.isEmpty()) {
+        result.status = QFile::exists(path) ? Status::Unrecognized : Status::NoModel;
+        return result;
+    }
+    const Model *model = matching(models, sha256, bytes.size());
+    if (!model || model->select != QLatin1String("depth") || model->inputSize <= 0) {
+        result.status = Status::Unrecognized;
+        return result;
+    }
+    result.model = *model;
+    const QSize input = depthSize(photo.size(), model->inputSize);
+    std::vector<float> tensor;
+    try {
+        const QImage scaled = photo.convertToFormat(QImage::Format_RGB888)
+                                  .scaled(input, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+        tensor.resize(std::size_t(3) * input.width() * input.height());
+        for (int y = 0; y < input.height(); ++y) {
+            const uchar *line = scaled.constScanLine(y);
+            for (int x = 0; x < input.width(); ++x)
+                for (int c = 0; c < 3; ++c)
+                    tensor[(std::size_t(c) * input.height() + y) * input.width() + x] =
+                        (line[x * 3 + c] / 255.0f - model->mean[c]) / model->deviation[c];
+        }
+    } catch (const std::bad_alloc &) {
+        result.status = Status::Failed;
+        return result;
+    }
+    const Ort::MemoryInfo memory = Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
+    const std::array<int64_t, 4> shape{1, 3, input.height(), input.width()};
+    std::vector<Ort::Value> inputs;
+    inputs.push_back(Ort::Value::CreateTensor<float>(memory, tensor.data(), tensor.size(), shape.data(), shape.size()));
+    const QByteArray inputName = model->input.toUtf8(), outputName = model->output.toUtf8();
+    std::vector<Ort::Value> out;
+    result.status = run(bytes, {inputName.constData()}, inputs, {outputName.constData()}, cancel, &out, &result.detail);
+    if (result.status != Status::Ok)
+        return result;
+    result.status = Status::InvalidOutput;
+    if (out.size() != 1 || !out[0].IsTensor())
+        return result;
+    const auto info = out[0].GetTensorTypeAndShapeInfo();
+    if (info.GetElementType() != ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT ||
+        info.GetShape() != std::vector<int64_t>{1, input.height(), input.width()})
+        return result;
+    const float *data = out[0].GetTensorData<float>();
+    const std::size_t count = std::size_t(input.width()) * input.height();
+    if (!std::all_of(data, data + count, [](float v) { return std::isfinite(v); }))
+        return result;
+    const auto [lowest, highest] = std::minmax_element(data, data + count);
+    const float low = *lowest, span = *highest - *lowest;
+    if (!(span > 0))
+        return result;
+    // Sampled at the map's pixel centers, bilinearly, and stretched to 0..255.
+    QImage map(size, QImage::Format_Grayscale8);
+    const double sx = double(input.width()) / size.width(), sy = double(input.height()) / size.height();
+    for (int y = 0; y < size.height(); ++y) {
+        uchar *line = map.scanLine(y);
+        const double fy = std::clamp((y + 0.5) * sy - 0.5, 0.0, double(input.height() - 1));
+        const int y0 = int(fy), y1 = std::min(y0 + 1, input.height() - 1);
+        const double ty = fy - y0;
+        for (int x = 0; x < size.width(); ++x) {
+            const double fx = std::clamp((x + 0.5) * sx - 0.5, 0.0, double(input.width() - 1));
+            const int x0 = int(fx), x1 = std::min(x0 + 1, input.width() - 1);
+            const double tx = fx - x0;
+            const auto at = [&](int px, int py) { return double(data[std::size_t(py) * input.width() + px]); };
+            const double v = (at(x0, y0) * (1 - tx) + at(x1, y0) * tx) * (1 - ty) +
+                             (at(x0, y1) * (1 - tx) + at(x1, y1) * tx) * ty;
+            line[x] = uchar(std::clamp(std::lround(255.0 * (v - low) / span), 0L, 255L));
+        }
+    }
+    result.coverage = map;
+    result.status = Status::Ok;
+    return result;
+}
 
 Status encode(const QString &path, const std::vector<Model> &models, const QImage &photo, Cancel &cancel,
               Embedding *embedding, QString *detail) {

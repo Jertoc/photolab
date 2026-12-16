@@ -709,6 +709,41 @@ MasksRead decodeMasks(const QJsonValue &stored, std::vector<Adjustments::Mask> &
 // unreadable once saved; none, and the recipe has no key.
 constexpr int retouchVersion = 1;
 
+// Lens blur (issue #25): {"amount", "focus", "range", "transition" (whole numbers 0..100), "map" (the
+// depth map as a coverage map is stored), "model", "modelSha256"}, present only once a map is made.
+// Builds before #25 don't know the key and drop it when they save the photo (maintainer decision,
+// December 16, 2026, as for #13's controls).
+QJsonObject encodeLensBlur(const Adjustments::LensBlur &blur) {
+    if (!blur.present() || !blur.valid())
+        return {};
+    const QString map = encodeCoverage(blur.map);
+    if (map.isEmpty())
+        return {};
+    return {{"amount", blur.amount}, {"focus", blur.focus}, {"range", blur.range},
+            {"transition", blur.transition}, {"map", map}, {"model", blur.model},
+            {"modelSha256", blur.modelSha256}};
+}
+
+bool decodeLensBlur(const QJsonValue &stored, Adjustments::LensBlur &blur) {
+    blur = {};
+    const QJsonObject object = stored.toObject();
+    if (!stored.isObject() || object.size() != 7)
+        return false;
+    for (const auto &[key, value] : {std::pair{"amount", &blur.amount}, {"focus", &blur.focus},
+                                     {"range", &blur.range}, {"transition", &blur.transition}}) {
+        const QJsonValue number = object.value(QLatin1String(key));
+        if (!wholeNumber(number))
+            return false;
+        *value = number.toInt();
+    }
+    const QJsonValue model = object.value("model"), sha256 = object.value("modelSha256");
+    if (!model.isString() || !sha256.isString() || !decodeCoverage(object.value("map"), blur.map))
+        return false;
+    blur.model = model.toString();
+    blur.modelSha256 = sha256.toString();
+    return blur.present() && blur.valid();
+}
+
 QJsonObject encodeRetouch(const std::vector<Adjustments::Spot> &spots) {
     QJsonArray list;
     for (const auto &spot : spots) {
@@ -923,6 +958,9 @@ QString encodeRecipe(const Adjustments &edits, bool pngExifOrientation) {
         recipe.insert("retouch", retouch);
     else if (edits.hasUnknownRetouch())
         recipe.insert("retouch", QJsonDocument::fromJson(edits.unknownRetouch.toUtf8()).object());
+    // Lens blur (issue #25), once its depth map is made.
+    if (const QJsonObject blur = encodeLensBlur(edits.lensBlur); !blur.isEmpty())
+        recipe.insert("lensBlur", blur);
     return QString::fromUtf8(QJsonDocument(recipe).toJson(QJsonDocument::Compact));
 }
 
@@ -971,6 +1009,9 @@ bool decodeRecipe(const QString &stored, const QSize &size, Adjustments &edits, 
             break;
         }
     }
+    edits.lensBlur = {};
+    if (recipe.contains("lensBlur") && !decodeLensBlur(recipe.value("lensBlur"), edits.lensBlur))
+        return false;
     const auto orientation = recipe.value("pngExifOrientation");
     if (!orientation.isUndefined() && !orientation.isBool())
         return false;

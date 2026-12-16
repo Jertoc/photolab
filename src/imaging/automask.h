@@ -44,8 +44,9 @@ struct Model {
 };
 
 // The models this build recognizes: IS-Net general use (Apache-2.0) for the subject, skyseg (U²-Net,
-// MIT) for the sky, U²-Net human segmentation (Apache-2.0) for people, and MobileSAM's encoder and
-// decoder (Apache-2.0) for an object in a box.
+// MIT) for the sky, U²-Net human segmentation (Apache-2.0) for people, MobileSAM's encoder and
+// decoder (Apache-2.0) for an object in a box, and Depth Anything V2 Small (Apache-2.0, select
+// "depth") for lens blur's depth map (issue #25).
 const std::vector<Model> &knownModels();
 
 enum class Status {
@@ -98,6 +99,13 @@ Status identify(const QString &path, const std::vector<Model> &models, Model *fo
 // developed without masks, any size): its coverage map for a photo of photo's shape. Threads are held
 // to half the processor's cores, and everything the model took is freed before it returns.
 Result select(const QString &path, const std::vector<Model> &models, const QImage &photo, Cancel &cancel);
+
+// Runs the depth model in the file at path (one of models, select "depth") on photo (the unturned
+// photo developed without masks or lens blur), its long edge scaled to the model's inputSize and
+// each side a multiple of 14: the depth map as coverage, Mask::coverageSize of the photo, the
+// model's relative inverse depth stretched so the nearest is 255 and the farthest 0 (issue #25).
+// A map with no depth in it (every value the same) is InvalidOutput.
+Result depth(const QString &path, const std::vector<Model> &models, const QImage &photo, Cancel &cancel);
 
 // What an encoder made of a photo (Select object): SAM's image embedding, 1x256x64x64, of the photo
 // at size, with the encoder's hash. A box on the same photo then needs only the decoder.

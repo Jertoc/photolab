@@ -133,6 +133,8 @@ std::optional<Adjustments> autoTone(const QImage &shown, const Adjustments &edit
     trial.masks.clear();
     trial.spots.clear();
     trial.unknownRetouch.clear();
+    // Lens blur (issue #25) is local, as the masks are, and its map unturned.
+    trial.lensBlur = {};
     trial.crop = {};
     trial.curves = {};
     for (const auto control : autoToneControls)
