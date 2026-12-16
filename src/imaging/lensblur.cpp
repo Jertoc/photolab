@@ -160,12 +160,10 @@ void blurPixels(QImage &image, const Adjustments::LensBlur &blur) {
                 }
         });
     }
-    // Each map value's strength, and the least of them over the map's pixels around a cell, one map
-    // pixel beyond it: a cell gathers only if all of that is blurred, so an edge between sharp and
-    // blurred, soft in the map, never spreads the sharp side into the blur.
-    std::array<double, 256> strengths{};
-    for (int v = 0; v < 256; ++v)
-        strengths[std::size_t(v)] = strength(blur, v / 255.0);
+    // The least strength over the map's pixels around a cell, one map pixel beyond it: a cell gathers
+    // only if all of that is blurred, so an edge between sharp and blurred, soft in the map, never
+    // spreads the sharp side into the blur. (With a map wider than the image, the window can miss a
+    // map pixel at its right or bottom edge; that is only at small renders, and slight.)
     const auto mapLeastAround = [&](int x0, int y0, int x1, int y1) {
         const int mx0 = std::max(0, int(x0 * depth.sx) - 1), my0 = std::max(0, int(y0 * depth.sy) - 1);
         const int mx1 = std::min(blur.map.width() - 1, int((x1 - 1) * depth.sx) + 1);

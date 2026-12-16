@@ -505,7 +505,7 @@ Depth-based lens blur (issue #25; [plan](https://github.com/Jertoc/photolab/issu
       - Where no brush reaches, a cell gathers exactly as without brushes, so a stroke doesn't move the blur elsewhere (review of #229).
       - The brushes' weights are exact at each pixel, so they need no margin, unlike the map's interpolated depth.
       - A Blur stroke much narrower than the levels' cells (a quarter of the blur's radius, up to about 0.75% of the long edge at Amount 100) may not blur its core, since nothing gathers from its sharp surroundings. This follows from the no-bleed design.
-    - **The map's bound:** a cell's least strength from the map is the strength at the focus held to the span of the map values around it, not the least of those values' strengths. Pixels between two map values are interpolated, so a focus between them leaves them sharp, and their cells mustn't gather (review of #229; a red line there spread 13 levels before).
+    - **The map's bound:** a cell's least strength from the map is the strength at the focus held to the span of the map values around it, not the least of those values' strengths. Pixels between two map values are interpolated, so a focus between them leaves them sharp, and their cells mustn't gather (review of #229; a red line there spread into the blur by 13 of 255 before). Where the map is about 20 times smaller than the image or more, a sharp line at such an edge shows 1 to 3 px wider than the band, since nothing near it gathers; at real ratios (a 512 px map on 1280 to 4096 px) it doesn't show.
     - The weights come from `masks::brushWeights`, the brush masks' map, which the preview caches as a stroke grows. At export, each brush's map covers its strokes' reach, up to 4 bytes a pixel.
     - Memory: three 16-bit planes (strength, Blur, and 1 − Focus), 6 bytes a pixel, about 144 MB at 24 MP, held until the blur is done. While they are made, also the two brush maps (at export, up to 4 bytes a pixel each over their strokes' reach).
     - Without strokes, rendering is unchanged.
@@ -523,6 +523,12 @@ Depth-based lens blur (issue #25; [plan](https://github.com/Jertoc/photolab/issu
   - A model can't be chosen while one runs, so a check's message never replaces a run's.
   - `depthView` (the provider's `depth/<revision>`) draws the map at the preview's size, turned and cropped: near light, far dark, and the depths with no blur (strength 0, so none at Amount 0 either) green. The image is released when Visualize depth is turned off.
   - The Effects tab's `LensBlurPanel.qml` holds the controls. Pick uses the window's point picker (`pickingFocus`), as Pick neutral does.
+- **Brushes in the editor (slice 2b).** The Effects tab's Refine row has a Focus brush and a Blur brush, with Erase, Size, Feather and Flow as a brush mask has.
+  - **Painting:** a drag on the fitted photo (`DepthBrushOverlay.qml`) paints a stroke: `beginDepthStroke`, then `extendDepthStroke` for each point at least a quarter of the brush's width from the last, as a mask's stroke.
+  - **One step, developed once:** the stroke is one undo step, kept in the edit as it grows, but the photo isn't developed until `finishAdjustment` ends it. Meanwhile the overlay fills the brush's outline at each pointer position: green for Focus, orange for Blur, gray for Erase. A mask's brush develops at every point; lens blur's would cost a full develop plus the blur each time.
+  - **Limits:** a stroke past the brushes' limits stops with status 34.
+  - **Visualize depth** shows the brushes: green where the brushed strength is 0.
+  - **When the brush is put down:** picking the focus, another tab, Remove or undoing the map put the brush down.
 - **Kept unblurred:** `EditSession::maskBase` and `retouchBase`, the mixer's input, Auto tone, and the mask layer key (`masks::developKey`) all clear lens blur. Selections, range masks, spots and the depth model see the photo's own detail, and a lens blur change doesn't rebuild mask layers.
 
 ## Copy and paste settings

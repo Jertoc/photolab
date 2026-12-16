@@ -757,9 +757,20 @@ Plan (December 13, 2026, local time): [issuecomment-7685740638](https://github.c
     - The test passed 6 of 6 locally, even on one CPU. The likely cause is a selection starting before the reopened photo's preview is developed, and the test now waits for it; that cause is not confirmed.
     - **Also fixed:** from that review's notes, the map's bound now holds a focus between two map values (`lensBlurKeepsAFocusBetweenMapValues`, which fails under the old bound), and the docs say that the limit for thin strokes is the cell size.
 
+- **Slice 2b, the brush controls**, branch `feature/25-depth-brush-ui` from `e2262a0`.
+  - **Built:** the Refine row (Focus brush, Blur brush, Erase, Size, Feather, Flow) and `DepthBrushOverlay.qml`. `EditSession::beginDepthStroke`/`extendDepthStroke` make each stroke one step, developed when it ends. Status 34 reports full brushes. The dead `strengths` table from #229's last review is gone, and the docs note its halo and window edge.
+  - **Tests:** `UiTests::effectsTabMakesLensBlur` now also paints:
+    - A Focus stroke over the blurred near half: undeveloped while painted, with the trail shown, then one step named "Lens blur", sharp once done.
+    - A Blur stroke over the sharp far half: blurred.
+    - Erase with Focus: blurred again.
+    - Pick and another tab put the brush down.
+    - Undo takes all three strokes back to the exact unbrushed preview.
+  - **Making the map again keeps the brushes.** I've asked the maintainer whether it should clear them; no answer yet.
+
 ## Unfinished work and known issues
 
-- **Next task:** issue #25 slice 2a on `feature/25-depth-brush` (from `872e56d`): PR, CI, a fresh review, and merge. Then 2b, the brush controls. The [plan](https://github.com/Jertoc/photolab/issues/25#issuecomment-7778903406) is on the issue.
+- **Next task:** issue #25 slice 2b on `feature/25-depth-brush-ui` (from `e2262a0`): PR, CI, a fresh review, and merge. That completes the plan's slices 1 and 2. Bokeh shapes are later work, to be planned with the maintainer. The issue stays open for the maintainer's checks on real photos.
+- Issue #25 slice 2a: merged as [PR #229](https://github.com/Jertoc/photolab/pull/229) at `e2262a0`, after four fresh reviews (the last, of `7d1c9e6`, ready); CI passed on the head and on main.
 - Issue #25 slice 1b: merged as [PR #228](https://github.com/Jertoc/photolab/pull/228) at `872e56d`, after a ready review of `d029183` (base `a28e4d5`); CI passed on the head and on main.
 - Issue #23: every slice of its plan is merged (4b as [PR #226](https://github.com/Jertoc/photolab/pull/226) at `0f996e0`, after ready reviews of `8acea69` and `c6eb79e`). It stays open for the maintainer's manual checks on real photos, and for the later work the plan left out (landscape, individual people, body parts).
 - **Flaky tests**, fixed in [PR #210](https://github.com/Jertoc/photolab/pull/210), merged at `ab91af7`.

@@ -6540,6 +6540,98 @@ private slots:
         QTRY_COMPARE(backend.lensBlur().value("focus").toInt(), 100);
         QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier | Qt::ShiftModifier);
         QTRY_COMPARE(backend.lensBlur().value("focus").toInt(), far);
+        // Refine (slice 2): with the focus far, the near half is blurred. The Focus brush dragged over
+        // it is one step, drawn as a trail but not developed while painted, and keeps it sharp once
+        // done; the Blur brush over the sharp far half blurs it; Erase takes Focus's back; undo each.
+        auto *brushOverlay = item(window->contentItem(), "depthBrushOverlay");
+        QVERIFY(brushOverlay && !brushOverlay->isVisible());
+        panel->setProperty("brushSize", 100);
+        QVERIFY(click("focusBrush"));
+        QTRY_VERIFY(brushOverlay->isVisible());
+        QTRY_VERIFY(item(window->contentItem(), "depthBrushSize")->isVisible());
+        const auto on = [&](double x, double y) {
+            return brushOverlay->mapToScene(QPointF(x * brushOverlay->width(), y * brushOverlay->height())).toPoint();
+        };
+        const auto drag = [&](double fromX, double toX) {
+            QTest::mouseMove(window, on(fromX, 0.5));
+            QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, on(fromX, 0.5));
+            for (int i = 1; i <= 8; ++i)
+                QTest::mouseMove(window, on(fromX + (toX - fromX) * i / 8, 0.5));
+        };
+        // The spread of a region well inside a stroke along the middle, in the 320 x 200 photo's pixels.
+        const auto spreadIn = [](const QImage &image, int left, int right) {
+            double sum = 0, squares = 0;
+            int n = 0;
+            for (int y = image.height() * 85 / 200; y < image.height() * 115 / 200; ++y)
+                for (int x = image.width() * left / 320; x < image.width() * right / 320; ++x) {
+                    const double v = qGray(image.pixel(x, y));
+                    sum += v;
+                    squares += v * v;
+                    ++n;
+                }
+            return std::sqrt(std::max(0.0, squares / n - (sum / n) * (sum / n)));
+        };
+        const QImage unbrushed = backend.preview();
+        const int brushSteps = backend.historyStep();
+        QVERIFY(spreadIn(unbrushed, 45, 85) < spreadIn(before, 45, 85) / 3);
+        drag(0.1, 0.3);
+        QVERIFY(backend.paintingDepth());
+        QCOMPARE(backend.preview(), unbrushed);
+        QVERIFY(brushOverlay->property("trail").toList().size() > 2);
+        QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, on(0.3, 0.5));
+        QTRY_VERIFY(!backend.paintingDepth());
+        QCOMPARE(backend.lensBlur().value("focusStrokes").toInt(), 1);
+        QCOMPARE(backend.historyStep(), brushSteps + 1);
+        QCOMPARE(backend.historySteps().last().toMap().value("groups").toStringList(), QStringList{"Lens blur"});
+        QTRY_VERIFY(spreadIn(backend.preview(), 45, 85) > spreadIn(before, 45, 85) * 0.8);
+        QTRY_VERIFY(brushOverlay->property("trail").toList().isEmpty());
+        // The Blur brush over the sharp far half.
+        QVERIFY(click("blurBrush"));
+        QTRY_COMPARE(panel->property("brush").toInt(), 1);
+        QVERIFY(spreadIn(backend.preview(), 235, 285) > spreadIn(before, 235, 285) * 0.8);
+        drag(0.7, 0.9);
+        QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, on(0.9, 0.5));
+        QTRY_COMPARE(backend.lensBlur().value("blurStrokes").toInt(), 1);
+        QTRY_VERIFY(spreadIn(backend.preview(), 235, 285) < spreadIn(before, 235, 285) / 3);
+        // Visualize depth shows them: the Focus stroke green in the near half, the Blur stroke gray in
+        // the far half, and the far half above them still green.
+        {
+            const QImage brushedView = backend.depthView();
+            const auto green = [&](double x, double y) {
+                const QRgb c = brushedView.pixel(int(x * brushedView.width()), int(y * brushedView.height()));
+                return qGreen(c) > qRed(c) + 50;
+            };
+            QVERIFY(green(0.2, 0.5));
+            QVERIFY(!green(0.05, 0.1));
+            QVERIFY(!green(0.8, 0.5));
+            QVERIFY(green(0.8, 0.1));
+        }
+        // Erase with the Focus brush where it painted: blurred again.
+        QVERIFY(click("focusBrush"));
+        QVERIFY(click("depthBrushErase"));
+        QTRY_VERIFY(panel->property("brushErase").toBool());
+        drag(0.1, 0.3);
+        QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, on(0.3, 0.5));
+        QTRY_COMPARE(backend.lensBlur().value("focusStrokes").toInt(), 2);
+        QTRY_VERIFY(spreadIn(backend.preview(), 45, 85) < spreadIn(before, 45, 85) / 3);
+        QCOMPARE(backend.historyStep(), brushSteps + 3);
+        // Picking the focus puts the brush down; another tab does too.
+        QVERIFY(click("pickFocus"));
+        QTRY_COMPARE(panel->property("brush").toInt(), -1);
+        QTRY_VERIFY(!brushOverlay->isVisible());
+        QVERIFY(click("pickFocus"));
+        QTRY_VERIFY(!window->property("pickingFocus").toBool());
+        QVERIFY(click("blurBrush"));
+        tabs->setProperty("currentIndex", 0);
+        QTRY_COMPARE(panel->property("brush").toInt(), -1);
+        tabs->setProperty("currentIndex", 2);
+        // Undo each stroke: back to the blur without brushes.
+        for (int n = 0; n < 3; ++n)
+            QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier);
+        QTRY_COMPARE(backend.lensBlur().value("focusStrokes").toInt(), 0);
+        QCOMPARE(backend.lensBlur().value("blurStrokes").toInt(), 0);
+        QTRY_COMPARE(backend.preview(), unbrushed);
+
         // Without the model file, the blur can still be removed (review of #228), and Remove ends
         // picking, as the Pick button goes with the map.
         QVERIFY(QFile::rename(dir.filePath("depth.onnx"), dir.filePath("moved.onnx")));

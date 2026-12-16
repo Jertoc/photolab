@@ -69,7 +69,8 @@ RowLayout {
             qsTr("A DNG can't keep heal or clone spots. Delete the spots, or choose JPEG, PNG, TIFF, AVIF, or JPEG XL."),
             qsTr("Export failed: this photo has heal or clone spots from a newer Photo Lab, which this version can't apply. Open it in that version to export it."),
             qsTr("This photo has 500 spots, the most a photo keeps. Delete spots to add more."),
-            qsTr("A DNG can't keep lens blur. Set its Amount to 0, or choose JPEG, PNG, TIFF, AVIF, or JPEG XL.")
+            qsTr("A DNG can't keep lens blur. Set its Amount to 0, or choose JPEG, PNG, TIFF, AVIF, or JPEG XL."),
+            qsTr("The stroke stopped: lens blur's brushes are at the most a photo keeps (20,000 points, or less painted with a large brush). Undo strokes to paint more.")
         ][messages.statusCode]
         readonly property string batchStatus: messages.batchResult.written < 0 ? ""
             : [messages.batchResult.cancelled ? qsTr("Export cancelled. Photos exported (%1).").arg(messages.batchResult.written)
