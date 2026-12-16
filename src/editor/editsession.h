@@ -321,7 +321,11 @@ public:
     // newer Photo Lab's masks, the photo's Mask::MaxAutoParts maps already, or an invalid selection,
     // map, or model).
     int addAutoMask(int index, int mode, const QImage &coverage, const QString &select, bool invert,
-                    const QString &model, const QString &modelSha256);
+                    const QString &model, const QString &modelSha256, const QRectF &box = {});
+    // A box drawn on the photo as shown (left, top, right, bottom as fractions of it), as the box
+    // around it on the unturned photo, in fractions of that, within the photo; empty when it isn't
+    // on the photo (Select object, issue #23 slice 4).
+    QRectF objectBox(double left, double top, double right, double bottom) const;
     // What a selection runs on: the open photo developed without masks at the preview's size,
     // unturned, as range masks weigh it.
     QImage autoMaskInput() const;

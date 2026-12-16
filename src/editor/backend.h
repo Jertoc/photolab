@@ -63,6 +63,11 @@ class Backend : public QObject {
     Q_PROPERTY(bool peopleModelReady READ peopleModelReady NOTIFY autoMasksChanged)
     Q_PROPERTY(QString peopleModelName READ peopleModelName CONSTANT)
     Q_PROPERTY(QString peopleModelLicense READ peopleModelLicense CONSTANT)
+    // Select object (issue #23 slice 4): MobileSAM's two files, each chosen with the same button.
+    Q_PROPERTY(bool objectModelReady READ objectModelReady NOTIFY autoMasksChanged)
+    Q_PROPERTY(bool objectEncoderReady READ objectEncoderReady NOTIFY autoMasksChanged)
+    Q_PROPERTY(bool objectDecoderReady READ objectDecoderReady NOTIFY autoMasksChanged)
+    Q_PROPERTY(QString objectModelLicense READ objectModelLicense CONSTANT)
     Q_PROPERTY(bool autoModelChecking READ autoModelChecking NOTIFY autoMasksChanged)
     Q_PROPERTY(bool autoMaskRunning READ autoMaskRunning NOTIFY autoMasksChanged)
     Q_PROPERTY(QString autoMaskMessage READ autoMaskMessage NOTIFY autoMasksChanged)
@@ -562,6 +567,12 @@ public:
     Q_INVOKABLE bool selectAuto(const QString &select, int index = -1, int mode = 0, bool invert = false) {
         return m_autoMasks.select(select, index, mode, invert);
     }
+    // The object in a box drawn on the photo as shown (fractions of it), as selectAuto does; false
+    // when the box isn't on the photo or the selection didn't start.
+    Q_INVOKABLE bool selectObject(double left, double top, double right, double bottom, int index = -1, int mode = 0) {
+        const QRectF box = m_edit.objectBox(left, top, right, bottom);
+        return !box.isNull() && m_autoMasks.selectObject(box, index, mode);
+    }
     Q_INVOKABLE void cancelAutoMask() { m_autoMasks.cancel(); }
     bool subjectModelReady() const { return m_autoMasks.modelReady(QStringLiteral("subject")); }
     QString subjectModelName() const { return m_autoMasks.modelName(QStringLiteral("subject")); }
@@ -572,6 +583,10 @@ public:
     bool peopleModelReady() const { return m_autoMasks.modelReady(QStringLiteral("people")); }
     QString peopleModelName() const { return m_autoMasks.modelName(QStringLiteral("people")); }
     QString peopleModelLicense() const { return m_autoMasks.modelLicense(QStringLiteral("people")); }
+    bool objectModelReady() const { return m_autoMasks.modelReady(QStringLiteral("object")); }
+    bool objectEncoderReady() const { return m_autoMasks.modelReady(QStringLiteral("object-encoder")); }
+    bool objectDecoderReady() const { return m_autoMasks.modelReady(QStringLiteral("object-decoder")); }
+    QString objectModelLicense() const { return m_autoMasks.modelLicense(QStringLiteral("object")); }
     // What trained the select's model, when its terms differ from the weights' license (or empty).
     Q_INVOKABLE QString autoModelTraining(const QString &select) const { return m_autoMasks.modelTraining(select); }
     bool autoModelChecking() const { return m_autoMasks.checking(); }

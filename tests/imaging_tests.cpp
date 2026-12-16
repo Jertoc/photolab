@@ -6517,17 +6517,162 @@ private slots:
         QVERIFY2(iou >= 0.9, qPrintable(QString::number(iou)));
     }
 
+    // Select object's pair (slice 4) written to dir: the generated encoder and decoder as models of
+    // part encoder and decoder.
+    static std::vector<automask::Model> writeObjectModels(const QTemporaryDir &dir, float offset = 0) {
+        std::vector<automask::Model> models;
+        for (const auto &[part, bytes] : {std::pair<QString, QByteArray>("encoder", onnxSamEncoder()),
+                                          std::pair<QString, QByteArray>("decoder", onnxSamDecoder(offset))}) {
+            auto model = writeTestModel(dir, part + ".onnx", bytes, 1024, 0, "object");
+            model.id = "test-sam";
+            model.part = part;
+            model.input = part == "encoder" ? "input_image" : "image_embeddings";
+            model.output = part == "encoder" ? "image_embeddings" : "masks";
+            models.push_back(model);
+        }
+        return models;
+    }
+
+    void objectSelectionsFindTheBox() {
+        // Issue #23 slice 4: the encoder makes an embedding of the photo once, and the decoder a map
+        // of what is in a box from it; each runs only the file of its part.
+        QTemporaryDir dir;
+        const auto models = writeObjectModels(dir);
+        const QString encoder = dir.filePath("encoder.onnx"), decoder = dir.filePath("decoder.onnx");
+        QImage photo(300, 200, QImage::Format_RGB32);
+        photo.fill(qRgb(30, 60, 90));
+        automask::Cancel cancel;
+        automask::Embedding embedding;
+        QCOMPARE(automask::encode(encoder, models, photo, cancel, &embedding), automask::Status::Ok);
+        QVERIFY(embedding.valid());
+        QCOMPARE(embedding.photo, QSize(300, 200));
+        QCOMPARE(embedding.encoderSha256, models[0].sha256);
+        // The test encoder's embedding is the photo's mean, in 0 to 255 RGB as the real one takes.
+        QVERIFY(std::abs(embedding.values.front() - 60.0f) < 0.01f && std::abs(embedding.values.back() - 60.0f) < 0.01f);
+        // The box: x 0.2 to 0.6, y 0.25 to 0.75 of the photo.
+        const auto result = automask::decode(decoder, models, embedding, QRectF(QPointF(0.2, 0.25), QPointF(0.6, 0.75)), cancel);
+        QCOMPARE(result.status, automask::Status::Ok);
+        QCOMPARE(result.model.part, QString("decoder"));
+        QCOMPARE(result.coverage.size(), QSize(300, 200));
+        QCOMPARE(result.coverage.format(), QImage::Format_Grayscale8);
+        const auto at = [&](int x, int y) { return result.coverage.pixelColor(x, y).red(); };
+        QVERIFY(at(120, 100) > 250 && at(65, 55) > 250 && at(175, 145) > 250);
+        QVERIFY(at(50, 100) < 5 && at(190, 100) < 5 && at(120, 40) < 5 && at(120, 160) < 5);
+        // A large photo: the map is the coverage size, the box in the same place.
+        QImage large(2000, 1000, QImage::Format_RGB32);
+        large.fill(qRgb(200, 10, 10));
+        automask::Embedding largeEmbedding;
+        QCOMPARE(automask::encode(encoder, models, large, cancel, &largeEmbedding), automask::Status::Ok);
+        const auto largeResult = automask::decode(decoder, models, largeEmbedding, QRectF(QPointF(0.5, 0), QPointF(1, 0.5)), cancel);
+        QCOMPARE(largeResult.status, automask::Status::Ok);
+        QCOMPARE(largeResult.coverage.size(), QSize(512, 256));
+        QVERIFY(largeResult.coverage.pixelColor(400, 60).red() > 250 && largeResult.coverage.pixelColor(100, 60).red() < 5
+                && largeResult.coverage.pixelColor(400, 200).red() < 5);
+        // Each file runs only as its part: not the other's, and not through select().
+        automask::Embedding none;
+        QCOMPARE(automask::encode(decoder, models, photo, cancel, &none), automask::Status::Unrecognized);
+        QVERIFY(!none.valid());
+        QCOMPARE(automask::decode(encoder, models, embedding, QRectF(0.1, 0.1, 0.5, 0.5), cancel).status,
+                 automask::Status::Unrecognized);
+        QCOMPARE(automask::select(encoder, models, photo, cancel).status, automask::Status::Unrecognized);
+        QCOMPARE(automask::encode(dir.filePath("missing.onnx"), models, photo, cancel, &none), automask::Status::NoModel);
+        // A box outside the photo, an empty one, or no embedding: refused.
+        QCOMPARE(automask::decode(decoder, models, embedding, QRectF(0.5, 0.5, 0.6, 0.6), cancel).status,
+                 automask::Status::Failed);
+        QCOMPARE(automask::decode(decoder, models, embedding, QRectF(0.5, 0.5, 0, 0.2), cancel).status,
+                 automask::Status::Failed);
+        QCOMPARE(automask::decode(decoder, models, automask::Embedding(), QRectF(0.1, 0.1, 0.5, 0.5), cancel).status,
+                 automask::Status::Failed);
+        // Canceled before: nothing runs.
+        automask::Cancel canceled;
+        canceled.cancel();
+        QCOMPARE(automask::encode(encoder, models, photo, canceled, &none), automask::Status::Canceled);
+        QCOMPARE(automask::decode(decoder, models, embedding, QRectF(0.1, 0.1, 0.5, 0.5), canceled).status,
+                 automask::Status::Canceled);
+    }
+
+    void objectModelFindsASyntheticObject() {
+        // Issue #23 slice 4's real models, when their files are given in PHOTOLAB_OBJECT_ENCODER and
+        // PHOTOLAB_OBJECT_DECODER (they aren't part of the repository or CI): they are the pinned
+        // files, and a box around a drawn vase on a table, with a ball beside it inside the box's
+        // reach but outside the box, selects the vase with an IoU of at least 0.85 and the ball not.
+        const QString encoder = qEnvironmentVariable("PHOTOLAB_OBJECT_ENCODER"),
+                      decoder = qEnvironmentVariable("PHOTOLAB_OBJECT_DECODER");
+        if (encoder.isEmpty() || decoder.isEmpty())
+            QSKIP("Set PHOTOLAB_OBJECT_ENCODER and PHOTOLAB_OBJECT_DECODER to MobileSAM's files to run this.");
+        automask::Model found;
+        QCOMPARE(automask::identify(encoder, automask::knownModels(), &found), automask::Status::Ok);
+        QCOMPARE(found.part, QString("encoder"));
+        QCOMPARE(automask::identify(decoder, automask::knownModels(), &found), automask::Status::Ok);
+        QCOMPARE(found.part, QString("decoder"));
+        const QSize size(1200, 800);
+        QImage photo(size, QImage::Format_RGB32);
+        QRandomGenerator noise(5);
+        for (int y = 0; y < size.height(); ++y)
+            for (int x = 0; x < size.width(); ++x) {
+                const int n = int(noise.bounded(9)) - 4;
+                photo.setPixel(x, y, y > 560 ? qRgb(140 + n, 100 + n, 60 + n) : qRgb(215 + n, 210 + n, 195 + n));
+            }
+        QImage truth(size, QImage::Format_Grayscale8), ball(size, QImage::Format_Grayscale8);
+        truth.fill(0);
+        ball.fill(0);
+        for (QImage *image : {&photo, &truth, &ball}) {
+            QPainter painter(image);
+            painter.setRenderHint(QPainter::Antialiasing);
+            painter.setPen(Qt::NoPen);
+            const QColor white(255, 255, 255), none(0, 0, 0, 0);
+            // The vase: a body and a neck.
+            painter.setBrush(image == &photo ? QColor(40, 90, 160) : image == &truth ? white : none);
+            painter.drawEllipse(QRectF(420, 300, 220, 300));
+            painter.drawRoundedRect(QRectF(490, 200, 80, 140), 20, 20);
+            // The ball beside it.
+            painter.setBrush(image == &photo ? QColor(200, 60, 40) : image == &ball ? white : none);
+            painter.drawEllipse(QRectF(720, 470, 140, 140));
+        }
+        automask::Cancel cancel;
+        automask::Embedding embedding;
+        QCOMPARE(automask::encode(encoder, automask::knownModels(), photo, cancel, &embedding), automask::Status::Ok);
+        const QRectF box(QPointF(390 / 1200.0, 180 / 800.0), QPointF(670 / 1200.0, 625 / 800.0));
+        const auto result = automask::decode(decoder, automask::knownModels(), embedding, box, cancel);
+        QCOMPARE(result.status, automask::Status::Ok);
+        QCOMPARE(result.model.id, QString("mobilesam"));
+        const QImage scaledTruth = truth.scaled(result.coverage.size(), Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+        const QImage scaledBall = ball.scaled(result.coverage.size(), Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+        int both = 0, either = 0, ballPixels = 0, ballFound = 0;
+        for (int y = 0; y < scaledTruth.height(); ++y)
+            for (int x = 0; x < scaledTruth.width(); ++x) {
+                const bool found = result.coverage.constScanLine(y)[x] > 127, real = scaledTruth.constScanLine(y)[x] > 127;
+                both += found && real;
+                either += found || real;
+                if (scaledBall.constScanLine(y)[x] > 127) {
+                    ++ballPixels;
+                    ballFound += found;
+                }
+            }
+        const double iou = double(both) / either;
+        qInfo("Object IoU %.4f, ball found %.4f", iou, double(ballFound) / ballPixels);
+        QVERIFY2(iou >= 0.85, qPrintable(QString::number(iou)));
+        QVERIFY(ballFound < ballPixels / 20);
+    }
+
     void knownModelsNameTheirTrainingData() {
         // Each model's weights are permissively licensed, but trained on data whose terms limit it
         // to non-commercial use, so the app names that data beside the license (issue #23 slice 3).
         const auto &models = automask::knownModels();
-        QCOMPARE(int(models.size()), 3);
-        QStringList selects;
+        QCOMPARE(int(models.size()), 5);
+        QStringList selects, parts;
         for (const auto &model : models) {
             selects << model.select;
+            parts << model.part;
             QVERIFY2(model.training.contains("non-commercial"), qPrintable(model.id));
         }
-        QCOMPARE(selects, (QStringList{"subject", "sky", "people"}));
+        QCOMPARE(selects, (QStringList{"subject", "sky", "people", "object", "object"}));
+        // Select object's two files (slice 4), the same model.
+        QCOMPARE(parts, (QStringList{"", "", "", "encoder", "decoder"}));
+        QCOMPARE(models[3].id, QString("mobilesam"));
+        QCOMPARE(models[4].id, QString("mobilesam"));
+        QCOMPARE(models[3].bytes, qint64(28157093));
+        QCOMPARE(models[4].bytes, qint64(16501323));
         QCOMPARE(models[2].license, QString("Apache-2.0"));
         QCOMPARE(models[2].bytes, qint64(175997641));
         QCOMPARE(models[2].mean, (std::array<float, 3>{0.485f, 0.456f, 0.406f}));
