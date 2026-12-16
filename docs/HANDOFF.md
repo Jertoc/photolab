@@ -678,6 +678,14 @@ Plan (December 13, 2026, local time): [issuecomment-7685740638](https://github.c
   - **Tests:** `masksTabSelectsAnObject` covers the models note, Escape, Cancel, a drag, a click keeping the box, the keyboard nudge, Enter, the Object mask and its hint, a Subtract part with the handles hidden, leaving the tab, and Cancel while a slow generated encoder runs (the slice 4a review's gap).
     - Two older tests now scroll Erase into view, and keep Choose model file… while the object's files are missing.
     - Mutations caught: no Escape, the handles shown, the tool kept off the tab, no Enter, and no Shift step.
+  - **Review of `8acea69` (base `ddf9925`): ready**, CI passed. Its notes, fixed in the next commit:
+    - Focus stayed on a hidden corner after the tool closed; it now returns to the Object button, and a hidden corner ignores keys.
+    - A part's box followed the chosen index, so deleting its mask moved the box to the next one; it now keeps the mask's id and closes when that mask goes.
+    - Add linear and the other kinds left the box open; they close it now.
+    - A corner past the photo's edge, after the window shrank, could make a box `validBox` refuses; it is clamped.
+    - The corners now have an accessible description.
+    - Each fix has a test, and each mutation is caught.
+    - Kept: confirmBox gives no message when the backend refuses a box.
     - The Masks tests also pass with only DejaVu fonts.
 - **Slice 2 manual checks needed:** real skies (clouds, trees and wires against the sky, buildings, sunsets, water reflecting the sky), Select background on portraits, the three buttons in the narrowest panel, and choosing the sky file through the portal dialog.
 - **Manual checks needed:** Select subject on real photos (people, animals, objects, busy backgrounds), brush correction of its edges, Cancel on a large RAW, choosing the model through the portal dialog, and offline use.
