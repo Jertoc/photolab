@@ -155,10 +155,14 @@ bool isValidKeyword(const QString &keyword);
 
 // Keyword paths (issue #236). The separator between a keyword and its parent's path.
 inline constexpr QChar KeywordPathSeparator = QLatin1Char('|');
-// The names a keyword path holds, root first, each as keywordName gives it. A path with an empty
-// part ("a||b", "|a") is one name, as such a keyword was stored before the tree.
+// Marks, in memory, a top-level keyword stored before the tree whose name holds the separator, so
+// "a|b" kept as one name stays apart from the path "a|b". No keyword name holds a control character.
+inline constexpr QChar KeywordLiteralMark = QChar(0x1F);
+// The names a keyword path holds, root first, each as keywordName gives it. A marked name, or a path
+// with an empty part ("a||b", "|a"), is one name, as such a keyword was stored before the tree.
 QStringList keywordPathParts(const QString &path);
-// The path the parts make: each part trimmed and joined with the separator.
+// The path the parts make: each part trimmed and joined with the separator. A lone part holding the
+// separator is marked as one name.
 QString keywordPath(const QStringList &parts);
 // path as typed ("Places | Canada"), with each part trimmed ("Places|Canada").
 QString keywordPathText(const QString &path);

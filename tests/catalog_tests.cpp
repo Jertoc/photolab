@@ -35,11 +35,13 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include "editor/backend.h"
+#include "editor/exportfile.h"
 #include "editor/filepicker.h"
 #include "editor/importcopy.h"
 #include "editor/offlinepreview.h"
 #include "editor/lookstore.h"
 #include "editor/profilestore.h"
+#include "editor/sidecarwrite.h"
 #include "imaging/editfields.h"
 #include "imaging/curves.h"
 #include "imaging/develop.h"
@@ -4429,6 +4431,98 @@ private slots:
         QVERIFY2(reopened.error.isEmpty(), qPrintable(reopened.error));
         QCOMPARE(keywordsAt(reopened, dir.filePath("two.png")), (QStringList{"Beach", "Places|Beach"}));
         QCOMPARE(keywordsAt(reopened, dir.filePath("one.png")), loadedSampleMetadata().keywords);
+    }
+
+    // Issue #236: a top-level keyword stored before v11 whose name holds "|" stays one keyword, not
+    // the path "a|b": through a reload and a resave, a sidecar write, an export, and a filter.
+    void keepsALegacyKeywordHoldingTheSeparatorAsOneKeyword() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath("catalog.sqlite3");
+        const QString photoPath = dir.filePath("one.png");
+        {
+            auto catalog = loadCatalog(path);
+            QVERIFY2(catalog.error.isEmpty(), qPrintable(catalog.error));
+            CatalogPhoto photo{"p1", photoPath, QSize(32, 20), {}, dir.path()};
+            photo.metadata = PhotoMetadata{};
+            photo.metadata->keywords = {"placeholder", "Sea"};
+            QVERIFY(saveCatalog(path, {photo}, "p1").isEmpty());
+        }
+        // The keyword table as v10 had it, where a keyword could be named "a|b".
+        const QString error = runSql(path, {"CREATE TABLE keywords_v10 (id INTEGER PRIMARY KEY, name TEXT NOT NULL, "
+                                            "name_key TEXT NOT NULL UNIQUE)",
+                                            "INSERT INTO keywords_v10 SELECT id, name, name_key FROM keywords",
+                                            "UPDATE keywords_v10 SET name = 'a|b', name_key = 'a|b' "
+                                            "WHERE name = 'placeholder'",
+                                            "DROP TABLE keyword_set_members", "DROP TABLE keyword_sets",
+                                            "DROP TABLE keyword_synonyms", "DROP TABLE keywords",
+                                            "ALTER TABLE keywords_v10 RENAME TO keywords", "PRAGMA user_version = 10"},
+                                     false);
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+        const QVariant legacyId = sqlValue(path, "SELECT id FROM keywords WHERE name = 'a|b'");
+        QVERIFY(legacyId.isValid());
+
+        // In memory it is marked as one name, apart from the path "a|b".
+        const QString legacy = KeywordLiteralMark + QStringLiteral("a|b");
+        QVERIFY(keywordKey(legacy) != keywordKey("a|b"));
+        QCOMPARE(keywordPathParts(legacy), QStringList{"a|b"});
+        QCOMPARE(keywordLeaf(legacy), QString("a|b"));
+        QVERIFY(keywordParent(legacy).isEmpty());
+        QCOMPARE(keywordPath({"a|b"}), legacy);
+        QVERIFY(isValidKeywordPath(legacy));
+        QVERIFY(!isValidKeywordNodeName(legacy));
+
+        auto migrated = loadCatalog(path);
+        QVERIFY2(migrated.error.isEmpty(), qPrintable(migrated.error));
+        QCOMPARE(keywordsAt(migrated, photoPath), (QStringList{legacy, "Sea"}));
+        QCOMPARE(treePaths(migrated.keywordTree), (QStringList{legacy, "Sea"}));
+        const auto photo = *std::find_if(migrated.photos.cbegin(), migrated.photos.cend(),
+                                         [](const CatalogPhoto &each) { return each.id == "p1"; });
+
+        // A resave keeps the one row, at the top level, with its id; nothing is split into "a" and "b".
+        QVERIFY(saveCatalog(path, {photo}, "p1").isEmpty());
+        migrated.lock.reset();
+        auto reopened = loadCatalog(path);
+        QVERIFY2(reopened.error.isEmpty(), qPrintable(reopened.error));
+        QCOMPARE(keywordsAt(reopened, photoPath), (QStringList{legacy, "Sea"}));
+        QCOMPARE(sqlValue(path, "SELECT id FROM keywords WHERE name = 'a|b' AND parent_id IS NULL"), legacyId);
+        QCOMPARE(sqlValue(path, "SELECT count(*) FROM keywords WHERE name_key IN ('a', 'b')").toInt(), 0);
+        reopened.lock.reset();
+
+        // A sidecar write keeps dc:subject "a|b" as Lightroom wrote it and adds no hierarchy for it.
+        const QByteArray lightroom =
+            "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">"
+            "<rdf:Description rdf:about=\"\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\">"
+            "<dc:subject><rdf:Bag><rdf:li>a|b</rdf:li><rdf:li>Sea</rdf:li></rdf:Bag></dc:subject>"
+            "</rdf:Description></rdf:RDF></x:xmpmeta>";
+        const QString sidecar = sidecarPathFor(photoPath);
+        {
+            QFile file(sidecar);
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            QCOMPARE(file.write(lightroom), lightroom.size());
+        }
+        const auto before = readSidecar(sidecar);
+        QVERIFY2(before.readOk, qPrintable(before.error));
+        const auto written = writeSidecarFile(photoPath, *photo.metadata, before.sha256);
+        QVERIFY2(written.status == SidecarWrite::Written, qPrintable(written.reason));
+        QByteArray bytes;
+        const auto after = readSidecar(sidecar, &bytes);
+        QVERIFY2(after.readOk, qPrintable(after.error));
+        QCOMPARE(after.keywords, (QStringList{"a|b", "Sea"}));
+        QVERIFY(!bytes.contains("hierarchicalSubject"));
+
+        // An export names it once, with no parent and no hierarchy.
+        const auto exported = exportMetadataFor(*photo.metadata, std::nullopt, false, {});
+        QCOMPARE(exported.keywords, (QStringList{"a|b", "Sea"}));
+        QVERIFY(exported.hierarchy.isEmpty());
+
+        // A filter on a part of the name doesn't match it; one on the keyword does.
+        QVERIFY(!keywordMatches(legacy, "b"));
+        QVERIFY(!keywordMatches(legacy, "a"));
+        QVERIFY(keywordMatches(legacy, legacy));
+        // The path "a|b" is a different keyword: "b" matches it, and it has a parent.
+        QVERIFY(keywordMatches("a|b", "b"));
+        QCOMPARE(keywordParent("a|b"), QString("a"));
     }
 
     // Issue #236: keyword sets persist, keep their keywords in the tree, and go with a backup.

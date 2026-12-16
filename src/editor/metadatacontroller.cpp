@@ -296,15 +296,15 @@ bool isNewKeywordPath(const QString &path) {
 }
 
 // The paths in comma-separated (or Arabic-comma-separated) text, as typed paths; nullopt when one
-// isn't valid.
-std::optional<QStringList> typedKeywordPaths(const QString &text) {
+// isn't valid. A name holding the separator, as a suggestion offers it, is taken only when known.
+std::optional<QStringList> typedKeywordPaths(const QString &text, const QHash<QString, QString> &known) {
     QStringList paths;
     static const QRegularExpression separator(QStringLiteral("[,\\x{060C}]"));
     for (const auto &part : text.split(separator)) {
         const QString path = keywordPathText(part);
         if (path.isEmpty())
             continue;
-        if (!isNewKeywordPath(path))
+        if (!isNewKeywordPath(path) && !(path.startsWith(KeywordLiteralMark) && known.contains(keywordKey(path))))
             return std::nullopt;
         paths.append(path);
     }
@@ -423,7 +423,7 @@ QString MetadataController::addKeyword(const QString &text, const QString &photo
     if (!m_catalog.writable())
         return QStringLiteral("readOnly");
     // A comma separates keywords, the Arabic comma (U+060C) too.
-    const auto paths = typedKeywordPaths(withoutUnencodable(text));
+    const auto paths = typedKeywordPaths(withoutUnencodable(text), knownKeywords());
     if (!paths)
         return QStringLiteral("invalid");
     addKeywordPaths(row, *paths);
@@ -534,7 +534,8 @@ QString MetadataController::moveKeyword(const QString &path, const QString &pare
     const QString from = *found;
     const QString target = keywordPathText(withoutUnencodable(parent));
     const QString name = keywordLeaf(from);
-    QString to = name;
+    // At the top level a name holding "|" stays marked as one name.
+    QString to = keywordPath({name});
     QString spelledTarget;
     if (!target.isEmpty()) {
         spelledTarget = spelledPath(target, known);
@@ -603,10 +604,10 @@ QString MetadataController::createKeywordSet(const QString &name, const QString 
     if (!m_catalog.writable())
         return QStringLiteral("readOnly");
     const QString trimmed = withoutUnencodable(name).trimmed();
-    const auto paths = typedKeywordPaths(withoutUnencodable(keywords));
+    const auto known = knownKeywords();
+    const auto paths = typedKeywordPaths(withoutUnencodable(keywords), known);
     if (!isValidKeywordSetName(trimmed) || !paths || paths->isEmpty())
         return QStringLiteral("invalid");
-    const auto known = knownKeywords();
     CatalogKeywordSet set{QUuid::createUuid().toString(QUuid::WithoutBraces), trimmed, {}};
     QSet<QString> keys;
     for (const auto &path : *paths) {

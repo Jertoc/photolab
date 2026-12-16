@@ -53,6 +53,10 @@ ColumnLayout {
         if (result === "")
             input.clear()
     }
+    // A keyword as shown: a name holding "|" from before the tree (issue #236) without its mark.
+    function shown(keyword) {
+        return keyword.replace("\u001f", "")
+    }
     // Completes the keyword being typed with suggestion and adds everything typed.
     function complete(suggestion) {
         const cut = Math.max(input.text.lastIndexOf(","), input.text.lastIndexOf("،"))
@@ -96,7 +100,7 @@ ColumnLayout {
                 topPadding: 0
                 bottomPadding: 0
                 Accessible.role: Accessible.Button
-                Accessible.name: qsTr("Keyword %1").arg(modelData)
+                Accessible.name: qsTr("Keyword %1").arg(keywordEditor.shown(modelData))
                 Accessible.description: qsTr("Press Delete to remove it.")
                 Accessible.onPressAction: keywordEditor.remove(modelData, index)
                 Keys.onPressed: function(event) {
@@ -115,7 +119,7 @@ ColumnLayout {
                 contentItem: RowLayout {
                     spacing: 0
                     Label {
-                        text: chip.modelData
+                        text: keywordEditor.shown(chip.modelData)
                         textFormat: Text.PlainText
                         elide: Text.ElideRight
                         Layout.maximumWidth: keywordEditor.width - 40
@@ -126,7 +130,7 @@ ColumnLayout {
                         focusPolicy: Qt.NoFocus
                         implicitWidth: 28
                         implicitHeight: 28
-                        Accessible.name: qsTr("Remove keyword %1").arg(chip.modelData)
+                        Accessible.name: qsTr("Remove keyword %1").arg(keywordEditor.shown(chip.modelData))
                         onClicked: keywordEditor.remove(chip.modelData, chip.index)
                     }
                 }
@@ -164,9 +168,9 @@ ColumnLayout {
             delegate: ToolButton {
                 required property string modelData
                 objectName: "keywordSuggestion-" + modelData
-                text: modelData
+                text: keywordEditor.shown(modelData)
                 focusPolicy: Qt.StrongFocus
-                Accessible.name: qsTr("Add keyword %1").arg(modelData)
+                Accessible.name: qsTr("Add keyword %1").arg(keywordEditor.shown(modelData))
                 onClicked: keywordEditor.complete(modelData)
             }
         }
