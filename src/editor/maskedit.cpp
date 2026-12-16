@@ -94,7 +94,7 @@ QString kindName(const Mask::Component &component) {
     case Mask::Color:
         return "color";
     case Mask::Auto:
-        // The selection names it: "subject" or "sky" (issue #23).
+        // The selection names it: "subject", "sky" or "people" (issue #23).
         return component.select;
     }
     return {};
@@ -270,9 +270,10 @@ int EditSession::addAutoMask(int index, int mode, const QImage &coverage, const 
             next = std::max(next, other.id.toInt() + 1);
         mask.id = QString::number(next);
         for (int n = 1;; ++n) {
-            const QString name = select == QLatin1String("sky") ? tr("Sky %1").arg(n)
-                                 : invert                        ? tr("Background %1").arg(n)
-                                                                 : tr("Subject %1").arg(n);
+            const QString name = select == QLatin1String("sky")      ? tr("Sky %1").arg(n)
+                                 : select == QLatin1String("people") ? tr("People %1").arg(n)
+                                 : invert                            ? tr("Background %1").arg(n)
+                                                                     : tr("Subject %1").arg(n);
             if (std::none_of(masks.begin(), masks.end(), [&](const Mask &m) { return m.name == name; })) {
                 mask.name = name;
                 break;

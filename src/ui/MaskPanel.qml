@@ -27,19 +27,31 @@ ColumnLayout {
     readonly property var part: current !== null ? current.parts[Math.min(chosenPart, current.parts.length - 1)] : null
     readonly property var kindLabels: [QT_TR_NOOP("Linear"), QT_TR_NOOP("Radial"), QT_TR_NOOP("Brush"),
                                        QT_TR_NOOP("Luminance range"), QT_TR_NOOP("Color range"),
-                                       QT_TR_NOOP("Subject"), QT_TR_NOOP("Sky")]
-    readonly property var kindKeys: ["linear", "radial", "brush", "luminance", "color", "subject", "sky"]
+                                       QT_TR_NOOP("Subject"), QT_TR_NOOP("Sky"), QT_TR_NOOP("People")]
+    readonly property var kindKeys: ["linear", "radial", "brush", "luminance", "color", "subject", "sky", "people"]
     readonly property int subjectKind: 5
     readonly property int skyKind: 6
+    readonly property int peopleKind: 7
     // Only in the combine menu: the subject, inverted.
-    readonly property int backgroundKind: 7
+    readonly property int backgroundKind: 8
     readonly property var combineLabels: kindLabels.concat([QT_TR_NOOP("Background")])
     // A selection can start: none running, and room for it; and its model.
     readonly property bool canStartSelection: canEdit && !backend.masksUnknown && !backend.autoMaskRunning
                                               && !backend.autoModelChecking && autoMaskCount < backend.maxAutoMasks
     readonly property bool canSelectSubject: canStartSelection && backend.subjectModelReady
     readonly property bool canSelectSky: canStartSelection && backend.skyModelReady
-    function isAutoKind(kind) { return kind === "subject" || kind === "sky" }
+    readonly property bool canSelectPeople: canStartSelection && backend.peopleModelReady
+    function canSelect(select) {
+        return select === "sky" ? canSelectSky : select === "people" ? canSelectPeople : canSelectSubject
+    }
+    // What a selection kind (subjectKind and up) runs: the background is the subject, inverted.
+    function kindSelect(kind) { return kind === backgroundKind ? "subject" : kindKeys[kind] }
+    // A model's license, and the terms of the data that trained it where they differ.
+    function modelTerms(select, license) {
+        const training = backend.autoModelTraining(select)
+        return training ? qsTr("%1 license; %2").arg(license).arg(training) : qsTr("%1 license").arg(license)
+    }
+    function isAutoKind(kind) { return kind === "subject" || kind === "sky" || kind === "people" }
     // The photo's automatic selections, at most backend.maxAutoMasks.
     readonly property int autoMaskCount: masks.reduce((count, mask) => count
                                              + mask.parts.filter(part => isAutoKind(part.kind)).length, 0)
@@ -153,7 +165,7 @@ ColumnLayout {
     function addPart(kind, mode) {
         adjusting()
         if (kind >= subjectKind) {
-            backend.selectAuto(kind === skyKind ? "sky" : "subject", chosen, mode, kind === backgroundKind)
+            backend.selectAuto(kindSelect(kind), chosen, mode, kind === backgroundKind)
             return
         }
         const index = backend.addMaskPart(chosen, kind, mode)
@@ -244,17 +256,21 @@ ColumnLayout {
         opacity: 0.8
         text: qsTr("Select automatically")
     }
-    RowLayout {
+    GridLayout {
         Layout.fillWidth: true
-        spacing: 4
+        columns: 2
+        columnSpacing: 4
+        rowSpacing: 4
         Repeater {
-            // What each button selects: the subject, the sky, or the subject inverted.
+            // What each button selects: the subject, the sky, the subject inverted, or people.
             model: [{name: "addSubjectMask", text: QT_TR_NOOP("Subject"), accessible: QT_TR_NOOP("Select subject"),
                      select: "subject", invert: false},
                     {name: "addSkyMask", text: QT_TR_NOOP("Sky"), accessible: QT_TR_NOOP("Select sky"),
                      select: "sky", invert: false},
                     {name: "addBackgroundMask", text: QT_TR_NOOP("Background"),
-                     accessible: QT_TR_NOOP("Select background"), select: "subject", invert: true}]
+                     accessible: QT_TR_NOOP("Select background"), select: "subject", invert: true},
+                    {name: "addPeopleMask", text: QT_TR_NOOP("People"), accessible: QT_TR_NOOP("Select people"),
+                     select: "people", invert: false}]
             delegate: ActionButton {
                 required property var modelData
                 objectName: modelData.name
@@ -263,8 +279,7 @@ ColumnLayout {
                 horizontalPadding: 3
                 text: qsTranslate("MaskPanel", modelData.text)
                 Accessible.name: qsTranslate("MaskPanel", modelData.accessible)
-                enabled: (modelData.select === "sky" ? maskPanel.canSelectSky : maskPanel.canSelectSubject)
-                         && maskPanel.masks.length < backend.maxMasks
+                enabled: maskPanel.canSelect(modelData.select) && maskPanel.masks.length < backend.maxMasks
                 onClicked: {
                     maskPanel.adjusting()
                     backend.selectAuto(modelData.select, -1, 0, modelData.invert)
@@ -302,7 +317,7 @@ ColumnLayout {
         text: backend.autoMaskMessage
     }
     ColumnLayout {
-        visible: !backend.subjectModelReady || !backend.skyModelReady
+        visible: !backend.subjectModelReady || !backend.skyModelReady || !backend.peopleModelReady
         Layout.fillWidth: true
         spacing: 4
         Label {
@@ -311,8 +326,8 @@ ColumnLayout {
             Layout.fillWidth: true
             wrapMode: Text.Wrap
             opacity: 0.8
-            text: qsTr("Select subject and Select background need the %1 model file (%2 license).")
-                  .arg(backend.subjectModelName).arg(backend.subjectModelLicense)
+            text: qsTr("Select subject and Select background need the %1 model file (%2).")
+                  .arg(backend.subjectModelName).arg(maskPanel.modelTerms("subject", backend.subjectModelLicense))
         }
         Label {
             objectName: "skyModelNeeded"
@@ -320,14 +335,23 @@ ColumnLayout {
             Layout.fillWidth: true
             wrapMode: Text.Wrap
             opacity: 0.8
-            text: qsTr("Select sky needs the %1 model file (%2 license).")
-                  .arg(backend.skyModelName).arg(backend.skyModelLicense)
+            text: qsTr("Select sky needs the %1 model file (%2).")
+                  .arg(backend.skyModelName).arg(maskPanel.modelTerms("sky", backend.skyModelLicense))
+        }
+        Label {
+            objectName: "peopleModelNeeded"
+            visible: !backend.peopleModelReady
+            Layout.fillWidth: true
+            wrapMode: Text.Wrap
+            opacity: 0.8
+            text: qsTr("Select people needs the %1 model file (%2).")
+                  .arg(backend.peopleModelName).arg(maskPanel.modelTerms("people", backend.peopleModelLicense))
         }
         Label {
             Layout.fillWidth: true
             wrapMode: Text.Wrap
             opacity: 0.8
-            text: qsTr("Photo Lab doesn't include or download models. They run on this computer only.")
+            text: qsTr("Photo Lab doesn't include or download models. They run on this computer only. Check the training data's terms before commercial use.")
         }
         ActionButton {
             objectName: "chooseAutoModel"
@@ -378,6 +402,8 @@ ColumnLayout {
                 : maskPanel.autoChosen && maskPanel.part.invert
                   ? (maskPanel.part.kind === "sky"
                      ? qsTr("The model found the sky, and this part is inverted, so it covers everything else. To correct it, add or subtract a brush with the menus below.")
+                     : maskPanel.part.kind === "people"
+                     ? qsTr("The model found the people, and this part is inverted, so it covers everything else. To correct it, add or subtract a brush with the menus below.")
                      : qsTr("The model found the subject, and this part is inverted, so it covers everything else. To correct it, add or subtract a brush with the menus below."))
                 // A Background mask: the subject as its first part, the whole mask inverted.
                 : maskPanel.part !== null && maskPanel.part.kind === "subject" && maskPanel.current.invert
@@ -385,6 +411,8 @@ ColumnLayout {
                   ? qsTr("The model found the subject, and this mask covers everything else. A brush added below adds to the subject, so it takes away from the background; subtract one to add to the background.")
                 : maskPanel.autoChosen && maskPanel.part !== null ? (maskPanel.part.kind === "sky"
                                           ? qsTr("The model found this sky. To correct it, add or subtract a brush with the menus below.")
+                                          : maskPanel.part.kind === "people"
+                                          ? qsTr("The model found the people in this photo. To correct it, add or subtract a brush with the menus below.")
                                           : qsTr("The model found this subject. To correct it, add or subtract a brush with the menus below."))
                 : qsTr("Drag the handles on the photo to place the mask.")
         }
@@ -467,8 +495,7 @@ ColumnLayout {
                     required property string modelData
                     objectName: "combineKind" + index
                     text: qsTranslate("MaskPanel", modelData)
-                    enabled: index < maskPanel.subjectKind
-                             || (index === maskPanel.skyKind ? maskPanel.canSelectSky : maskPanel.canSelectSubject)
+                    enabled: index < maskPanel.subjectKind || maskPanel.canSelect(maskPanel.kindSelect(index))
                     onTriggered: maskPanel.addPart(index, kindMenu.mode)
                 }
             }
@@ -482,18 +509,23 @@ ColumnLayout {
             Label { Layout.fillWidth: true; opacity: 0.8; text: qsTr("Parts") }
             Repeater {
                 model: maskPanel.current !== null && maskPanel.current.parts.length > 1 ? maskPanel.current.parts : []
-                delegate: RowLayout {
+                // The part's button on its own line, Invert and Remove below it: on one line, with
+                // wide fonts (DejaVu), they took the panel's width and left the button none.
+                delegate: ColumnLayout {
                     id: partRow
                     required property int index
                     required property var modelData
                     readonly property string label: qsTr("%1 %2").arg(qsTranslate("MaskPanel", maskPanel.modeLabels[modelData.mode]))
                                                                  .arg(maskPanel.partName(modelData))
                     Layout.fillWidth: true
-                    spacing: 4
+                    spacing: 0
                     ActionButton {
                         objectName: "maskPart" + partRow.index
                         Layout.fillWidth: true
-                        horizontalPadding: 6
+                        // (Material sets the left and right padding itself, over horizontalPadding.)
+                        leftPadding: 8
+                        rightPadding: 8
+                        wrapMode: Text.Wrap
                         checkable: true
                         checked: maskPanel.chosenPart === partRow.index
                         highlighted: checked
@@ -501,25 +533,31 @@ ColumnLayout {
                         Accessible.name: qsTr("Part %1: %2").arg(partRow.index + 1).arg(partRow.label)
                         onClicked: maskPanel.chosenPart = partRow.index
                     }
-                    CheckBox {
-                        objectName: "partInvert" + partRow.index
-                        text: qsTr("Invert")
-                        Accessible.name: qsTr("Invert part %1").arg(partRow.index + 1)
-                        enabled: maskPanel.canEdit
-                        // Kept to the part's invert as undo and redo change it, after a click too.
-                        Binding on checked { value: partRow.modelData.invert }
-                        onToggled: {
-                            maskPanel.adjusting()
-                            backend.setMaskPartInvert(maskPanel.chosen, partRow.index, checked)
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 4
+                        CheckBox {
+                            objectName: "partInvert" + partRow.index
+                            text: qsTr("Invert")
+                            Accessible.name: qsTr("Invert part %1").arg(partRow.index + 1)
+                            enabled: maskPanel.canEdit
+                            // Kept to the part's invert as undo and redo change it, after a click too.
+                            Binding on checked { value: partRow.modelData.invert }
+                            onToggled: {
+                                maskPanel.adjusting()
+                                backend.setMaskPartInvert(maskPanel.chosen, partRow.index, checked)
+                            }
                         }
-                    }
-                    ActionButton {
-                        objectName: "removePart" + partRow.index
-                        horizontalPadding: 6
-                        text: qsTr("Remove")
-                        Accessible.name: qsTr("Remove part %1").arg(partRow.index + 1)
-                        enabled: maskPanel.canEdit
-                        onClicked: maskPanel.removePart(partRow.index)
+                        Item { Layout.fillWidth: true }
+                        ActionButton {
+                            objectName: "removePart" + partRow.index
+                            leftPadding: 8
+                            rightPadding: 8
+                            text: qsTr("Remove")
+                            Accessible.name: qsTr("Remove part %1").arg(partRow.index + 1)
+                            enabled: maskPanel.canEdit
+                            onClicked: maskPanel.removePart(partRow.index)
+                        }
                     }
                 }
             }

@@ -10,17 +10,18 @@
 #include <vector>
 
 // Automatic selections (issue #23): a segmentation model, run on this machine through ONNX Runtime
-// on the CPU, finds the photo's subject or sky as a coverage map that a mask keeps (Mask::Auto), so the
+// on the CPU, finds the photo's subject, sky, or people as a coverage map that a mask keeps (Mask::Auto), so the
 // mask renders without the model. Photo Lab ships no model and downloads none: the user picks the
 // model's file, which must be one of knownModels() by its SHA-256. The file is read whole and the
 // bytes hashed are the bytes run, so a file changed after it was checked can't be run.
 namespace automask {
 
 // A model Photo Lab can run: where it comes from and its license (shown to the user), its file's
-// SHA-256 (64 lowercase hex digits) and size, what it selects ("subject" or "sky", as the recipe's
-// `select`), and how to run it: a square RGB input of inputSize, each channel c (value / 255 -
+// SHA-256 (64 lowercase hex digits) and size, what it selects ("subject", "sky" or "people", as the
+// recipe's `select`), and how to run it: a square RGB input of inputSize, each channel c (value / 255 -
 // mean[c]) / deviation[c] in red, green, blue order, named input, and output, its first output of
-// shape [1, 1, inputSize, inputSize], each value the selection's coverage from 0 to 1.
+// shape [1, 1, inputSize, inputSize], each value the selection's coverage from 0 to 1. training says,
+// for the user, what data trained the weights when its terms differ from the weights' license.
 struct Model {
     QString id;
     QString name;
@@ -34,10 +35,11 @@ struct Model {
     QString output;
     std::array<float, 3> mean{0, 0, 0};
     std::array<float, 3> deviation{1, 1, 1};
+    QString training;
 };
 
-// The models this build recognizes: IS-Net general use (Apache-2.0) for the subject, and skyseg
-// (U²-Net, MIT) for the sky.
+// The models this build recognizes: IS-Net general use (Apache-2.0) for the subject, skyseg (U²-Net,
+// MIT) for the sky, and U²-Net human segmentation (Apache-2.0) for people.
 const std::vector<Model> &knownModels();
 
 enum class Status {

@@ -12,6 +12,8 @@
 #include <QStandardPaths>
 #include <QtConcurrent>
 
+#include <algorithm>
+
 namespace {
 const automask::Model *modelFor(const std::vector<automask::Model> &models, const QString &select) {
     for (const auto &model : models)
@@ -22,8 +24,17 @@ const automask::Model *modelFor(const std::vector<automask::Model> &models, cons
 
 // The selections, in the order the Masks tab shows them.
 const QStringList &selections() {
-    static const QStringList all{QStringLiteral("subject"), QStringLiteral("sky")};
+    static const QStringList all{QStringLiteral("subject"), QStringLiteral("sky"), QStringLiteral("people")};
     return all;
+}
+// Whether a coverage map (Format_Grayscale8) selects anything: some pixel at least half covered.
+bool selectsAnything(const QImage &coverage) {
+    for (int y = 0; y < coverage.height(); ++y) {
+        const uchar *line = coverage.constScanLine(y);
+        if (std::any_of(line, line + coverage.width(), [](uchar value) { return value >= 128; }))
+            return true;
+    }
+    return false;
 }
 }  // namespace
 
@@ -48,7 +59,10 @@ AutoMasks::AutoMasks(EditSession &edit, PhotoLibrary &library, QObject *parent)
             for (const QString &select : selections())
                 if (const automask::Model *model = modelFor(m_models, select))
                     wanted << tr("%1 (%2)").arg(model->name, QFileInfo(model->source).fileName());
-            m_message = tr("That file isn't a model Photo Lab knows. It knows %1.").arg(wanted.join(tr(" and ")));
+            // "A", "A and B", "A, B and C".
+            const QString last = wanted.isEmpty() ? QString() : wanted.takeLast();
+            const QString all = wanted.isEmpty() ? last : tr("%1 and %2").arg(wanted.join(tr(", ")), last);
+            m_message = tr("That file isn't a model Photo Lab knows. It knows %1.").arg(all);
         }
         emit changed();
     });
@@ -112,6 +126,11 @@ QString AutoMasks::modelName(const QString &select) const {
     return model ? model->name : QString();
 }
 
+QString AutoMasks::modelTraining(const QString &select) const {
+    const automask::Model *model = modelFor(m_models, select);
+    return model ? model->training : QString();
+}
+
 QString AutoMasks::modelLicense(const QString &select) const {
     const automask::Model *model = modelFor(m_models, select);
     return model ? model->license : QString();
@@ -165,8 +184,9 @@ bool AutoMasks::select(const QString &select, int index, int mode, bool invert) 
     m_invert = invert;
     m_cancel = std::make_shared<automask::Cancel>();
     m_running = true;
-    m_message = select == QLatin1String("sky") ? tr("Finding the sky…")
-                : invert                         ? tr("Finding the background…")
+    m_message = select == QLatin1String("sky")    ? tr("Finding the sky…")
+                : select == QLatin1String("people") ? tr("Finding people…")
+                : invert                            ? tr("Finding the background…")
                                                  : tr("Finding the subject…");
     emit changed();
     const auto cancel = m_cancel;
@@ -208,8 +228,9 @@ void AutoMasks::ran() {
     int made = -1;
     using automask::Status;
     if (canceled || result.status == Status::Canceled) {
-        m_message = m_select == QLatin1String("sky") ? tr("Select sky canceled. Nothing changed.")
-                    : m_invert                       ? tr("Select background canceled. Nothing changed.")
+        m_message = m_select == QLatin1String("sky")    ? tr("Select sky canceled. Nothing changed.")
+                    : m_select == QLatin1String("people") ? tr("Select people canceled. Nothing changed.")
+                    : m_invert                            ? tr("Select background canceled. Nothing changed.")
                                                      : tr("Select subject canceled. Nothing changed.");
     } else if (result.status == Status::NoModel) {
         m_message = tr("The model file is gone. Choose it again.");
@@ -222,6 +243,12 @@ void AutoMasks::ran() {
                                             : tr("The model couldn't run (%1). Nothing changed.").arg(result.detail);
     } else if (m_library.selected() < 0 || m_library.selectedPhoto().key() != m_photo) {
         m_message = tr("Another photo was opened, so the selection was dropped.");
+    } else if (!selectsAnything(result.coverage)) {
+        // An empty mask would only look like a selection (review of #224); the background of no
+        // subject is no selection either.
+        m_message = m_select == QLatin1String("sky")      ? tr("The model found no sky in this photo. Nothing changed.")
+                    : m_select == QLatin1String("people") ? tr("The model found no people in this photo. Nothing changed.")
+                                                          : tr("The model found no subject in this photo. Nothing changed.");
     } else {
         // The mask it was asked for, wherever it is now.
         int index = -1;

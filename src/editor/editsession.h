@@ -261,7 +261,7 @@ public:
     // like a slider drag, until finishAdjustment. Each is false (or -1), changing nothing, without an
     // editable photo or for a bad index or value.
     // One map per mask: id, name, kind ("linear", "radial", "brush", "luminance", "color",
-    // "subject", or "sky"), invert, feather, strokes (a brush's count), low, high, lowSmoothness,
+    // "subject", "sky", or "people"), invert, feather, strokes (a brush's count), low, high, lowSmoothness,
     // highSmoothness, amount, samples (a color mask's, each with l, a, b, and the color it shows as),
     // and local (the local controls in Mask::Local order); the kind to samples are its first part's.
     // parts lists every part (slice 4) with its kind to samples, mode ("add", "subtract", or
@@ -313,8 +313,9 @@ public:
     // Mask::MaxParts). Removing a part (not the mask's last; the next becomes the first, added) and
     // inverting one are undo steps.
     int addMaskPart(int index, int kind, int mode);
-    // Automatic selections (issue #23): a coverage map the model made of select ("subject" or
-    // "sky"), as a new mask named "Subject n", "Sky n", or, inverted, "Background n" (index -1), or a
+    // Automatic selections (issue #23): a coverage map the model made of select ("subject",
+    // "sky", or "people"), as a new mask named "Subject n", "Sky n", "People n", or, inverted,
+    // "Background n" (index -1), or a
     // part of mask index, added, subtracted, or intersected as mode; invert inverts the new mask, or
     // the new part before it combines. One undo step. Returns the mask's index, or -1 when refused (not editable, no room, a
     // newer Photo Lab's masks, the photo's Mask::MaxAutoParts maps already, or an invalid selection,
