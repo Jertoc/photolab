@@ -6330,6 +6330,143 @@ private slots:
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
     }
 
+    void backendSelectsAnObject() {
+        // Issue #23 slice 4: Select object's two files are chosen one at a time and kept together; a
+        // box drawn on the photo as shown becomes an Object mask in one step, the box kept on the
+        // unturned photo; another box on the photo as it is runs only the decoder, and a changed
+        // photo the encoder again; a box with nothing in it changes nothing.
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QByteArray previousConfig = qgetenv("XDG_CONFIG_HOME");
+        const bool hadPreviousConfig = qEnvironmentVariableIsSet("XDG_CONFIG_HOME");
+        const auto restoreConfig = qScopeGuard([&] {
+            hadPreviousConfig ? qputenv("XDG_CONFIG_HOME", previousConfig) : qunsetenv("XDG_CONFIG_HOME");
+        });
+        qputenv("XDG_CONFIG_HOME", dir.filePath("config").toUtf8());
+        std::vector<automask::Model> models;
+        for (const auto &[file, part, bytes] : {std::tuple<QString, QString, QByteArray>("encoder.onnx", "encoder", onnxSamEncoder()),
+                                                std::tuple<QString, QString, QByteArray>("decoder.onnx", "decoder", onnxSamDecoder()),
+                                                std::tuple<QString, QString, QByteArray>("empty.onnx", "decoder", onnxSamDecoder(-30))}) {
+            QVERIFY(write(dir.filePath(file), bytes));
+            automask::Model model;
+            model.id = "test-sam";
+            model.name = "Test " + part;
+            model.license = "MIT";
+            model.source = "https://example.invalid/" + file;
+            model.sha256 = QString::fromLatin1(QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex());
+            model.bytes = bytes.size();
+            model.select = "object";
+            model.inputSize = 1024;
+            model.part = part;
+            model.input = part == "encoder" ? "input_image" : "image_embeddings";
+            model.output = part == "encoder" ? "image_embeddings" : "masks";
+            models.push_back(model);
+        }
+        QImage photo(300, 200, QImage::Format_RGB32);
+        photo.fill(qRgb(120, 120, 120));
+        const auto path = dir.filePath("photo.png");
+        QVERIFY(photo.save(path));
+        Backend backend;
+        backend.autoMasks().setModels(models);
+        backend.openCatalog(dir.filePath("catalog.sqlite3"), {QUrl::fromLocalFile(path)});
+        QTRY_VERIFY(backend.sourceReady() && !backend.catalogSaving());
+        QSignalSpy selected(&backend, &Backend::autoMaskSelected);
+        const auto box = [&](int index) { return backend.masks()[index].toMap().value("box").toList(); };
+
+        // Neither file: refused. The encoder alone: kept, and the other asked for.
+        QVERIFY(!backend.objectModelReady());
+        QVERIFY(!backend.selectObject(0.2, 0.25, 0.6, 0.75));
+        backend.chooseAutoModelFrom(QUrl::fromLocalFile(dir.filePath("encoder.onnx")));
+        QTRY_VERIFY(!backend.autoModelChecking());
+        QVERIFY(backend.objectEncoderReady() && !backend.objectDecoderReady() && !backend.objectModelReady());
+        QVERIFY2(backend.autoMaskMessage().contains("Choose the other file"), qPrintable(backend.autoMaskMessage()));
+        QVERIFY(!backend.selectObject(0.2, 0.25, 0.6, 0.75));
+        backend.chooseAutoModelFrom(QUrl::fromLocalFile(dir.filePath("decoder.onnx")));
+        QTRY_VERIFY(!backend.autoModelChecking());
+        QVERIFY2(backend.objectModelReady(), qPrintable(backend.autoMaskMessage()));
+        QVERIFY(backend.autoMaskMessage().contains("is ready"));
+        {
+            QFile file(AutoMasks::settingsPath());
+            QVERIFY(file.open(QIODevice::ReadOnly));
+            const QJsonObject object = QJsonDocument::fromJson(file.readAll()).object().value("object").toObject();
+            QCOMPARE(object.value("encoder").toString(), dir.filePath("encoder.onnx"));
+            QCOMPARE(object.value("decoder").toString(), dir.filePath("decoder.onnx"));
+            Backend again;
+            QVERIFY(again.objectModelReady());
+        }
+        // An object needs a box: not through selectAuto.
+        QVERIFY(!backend.selectAuto("object"));
+
+        // A box: one step, an Object mask over it.
+        const int steps = backend.historySteps().size();
+        QVERIFY(!backend.autoMasks().embeddingKept());
+        QVERIFY(backend.selectObject(0.2, 0.25, 0.6, 0.75));
+        QTRY_COMPARE(selected.size(), 1);
+        QVERIFY2(selected[0][0].toInt() == 0, qPrintable(backend.autoMaskMessage()));
+        QCOMPARE(backend.historySteps().size(), steps + 1);
+        auto object = backend.masks()[0].toMap();
+        QCOMPARE(object.value("name").toString(), QString("Object 1"));
+        QCOMPARE(object.value("kind").toString(), QString("object"));
+        QCOMPARE(box(0), (QVariantList{0.2, 0.25, 0.6, 0.75}));
+        const auto weight = [&](int index, double x, double y) {
+            const QImage overlay = backend.maskOverlay(index);
+            return qAlpha(overlay.pixel(int(x * overlay.width()), int(y * overlay.height())));
+        };
+        QCOMPARE(weight(0, 0.4, 0.5), 128);
+        QCOMPARE(weight(0, 0.1, 0.5), 0);
+        QCOMPARE(weight(0, 0.4, 0.9), 0);
+        // The embedding is kept: with the encoder's file replaced by other bytes, another box still
+        // runs, as a part subtracted from the mask, since the encoder doesn't.
+        QVERIFY(backend.autoMasks().embeddingKept());
+        QVERIFY(QFile::remove(dir.filePath("encoder.onnx")));
+        QVERIFY(write(dir.filePath("encoder.onnx"), "not the encoder"));
+        selected.clear();
+        QVERIFY(backend.selectObject(0.3, 0.3, 0.5, 0.7, 0, 1));
+        QTRY_COMPARE(selected.size(), 1);
+        QCOMPARE(selected[0][0].toInt(), 0);
+        const auto parts = backend.masks()[0].toMap().value("parts").toList();
+        QCOMPARE(parts.size(), 2);
+        QCOMPARE(parts[1].toMap().value("mode").toString(), QString("subtract"));
+        QCOMPARE(parts[1].toMap().value("box").toList(), (QVariantList{0.3, 0.3, 0.5, 0.7}));
+        // A changed photo needs the encoder again: its file changed, so nothing changes.
+        backend.adjust(Adjustments::Exposure, 100);
+        backend.finishAdjustment();
+        QTRY_VERIFY(!backend.autoMasks().embeddingKept());
+        const auto before = backend.masks();
+        selected.clear();
+        QVERIFY(backend.selectObject(0.1, 0.1, 0.3, 0.3));
+        QTRY_COMPARE(selected.size(), 1);
+        QCOMPARE(selected[0][0].toInt(), -1);
+        QCOMPARE(backend.autoMaskMessage(), QString("The model file changed and isn't one Photo Lab knows. Choose it again."));
+        QCOMPARE(backend.masks(), before);
+        QVERIFY(QFile::remove(dir.filePath("encoder.onnx")));
+        QVERIFY(write(dir.filePath("encoder.onnx"), onnxSamEncoder()));
+
+        // On a turned photo, the box drawn on it as shown is kept around the same place unturned:
+        // turned clockwise, the shown top left quarter is the unturned bottom left.
+        backend.rotate(true);
+        QTRY_VERIFY(!backend.catalogSaving());
+        selected.clear();
+        QVERIFY(backend.selectObject(0, 0, 0.5, 0.5));
+        QTRY_COMPARE(selected.size(), 1);
+        QCOMPARE(selected[0][0].toInt(), 1);
+        QCOMPARE(box(1), (QVariantList{0.0, 0.5, 0.5, 1.0}));
+        // A box off the photo, or empty: refused before anything runs.
+        QVERIFY(!backend.selectObject(1.2, 0.1, 1.5, 0.3));
+        QVERIFY(!backend.selectObject(0.4, 0.1, 0.4, 0.3));
+
+        // Nothing in the box: no mask, and the message says so.
+        backend.chooseAutoModelFrom(QUrl::fromLocalFile(dir.filePath("empty.onnx")));
+        QTRY_VERIFY(!backend.autoModelChecking());
+        const auto beforeEmpty = backend.masks();
+        selected.clear();
+        QVERIFY(backend.selectObject(0.2, 0.2, 0.4, 0.4));
+        QTRY_COMPARE(selected.size(), 1);
+        QCOMPARE(selected[0][0].toInt(), -1);
+        QCOMPARE(backend.autoMaskMessage(), QString("The model found no object in the box. Nothing changed."));
+        QCOMPARE(backend.masks(), beforeEmpty);
+    }
+
     void masksTabKeepsNewerMasks() {
         // Masks from a newer Photo Lab (review of #211): the tab says they're kept, and nothing on it
         // can add to or change them.

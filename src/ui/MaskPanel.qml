@@ -51,7 +51,7 @@ ColumnLayout {
         const training = backend.autoModelTraining(select)
         return training ? qsTr("%1 license; %2").arg(license).arg(training) : qsTr("%1 license").arg(license)
     }
-    function isAutoKind(kind) { return kind === "subject" || kind === "sky" || kind === "people" }
+    function isAutoKind(kind) { return kind === "subject" || kind === "sky" || kind === "people" || kind === "object" }
     // The photo's automatic selections, at most backend.maxAutoMasks.
     readonly property int autoMaskCount: masks.reduce((count, mask) => count
                                              + mask.parts.filter(part => isAutoKind(part.kind)).length, 0)
@@ -184,6 +184,9 @@ ColumnLayout {
         }
     }
     function partName(part) {
+        // An object (issue #23 slice 4) is selected with a box on the photo, not from the menus.
+        if (part.kind === "object")
+            return qsTr("Object")
         return qsTranslate("MaskPanel", kindLabels[Math.max(0, kindKeys.indexOf(part.kind))])
     }
 
@@ -404,6 +407,8 @@ ColumnLayout {
                      ? qsTr("The model found the sky, and this part is inverted, so it covers everything else. To correct it, add or subtract a brush with the menus below.")
                      : maskPanel.part.kind === "people"
                      ? qsTr("The model found the people, and this part is inverted, so it covers everything else. To correct it, add or subtract a brush with the menus below.")
+                     : maskPanel.part.kind === "object"
+                     ? qsTr("The model found the object in your box, and this part is inverted, so it covers everything else. To correct it, add or subtract a brush with the menus below.")
                      : qsTr("The model found the subject, and this part is inverted, so it covers everything else. To correct it, add or subtract a brush with the menus below."))
                 // A Background mask: the subject as its first part, the whole mask inverted.
                 : maskPanel.part !== null && maskPanel.part.kind === "subject" && maskPanel.current.invert
@@ -413,6 +418,8 @@ ColumnLayout {
                                           ? qsTr("The model found this sky. To correct it, add or subtract a brush with the menus below.")
                                           : maskPanel.part.kind === "people"
                                           ? qsTr("The model found the people in this photo. To correct it, add or subtract a brush with the menus below.")
+                                          : maskPanel.part.kind === "object"
+                                          ? qsTr("The model found the object in your box. To correct it, add or subtract a brush with the menus below.")
                                           : qsTr("The model found this subject. To correct it, add or subtract a brush with the menus below."))
                 : qsTr("Drag the handles on the photo to place the mask.")
         }

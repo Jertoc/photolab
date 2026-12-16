@@ -1748,6 +1748,23 @@ private slots:
                                      .value("component").toObject();
             QCOMPARE(written, QJsonDocument::fromJson(sky.toUtf8()).object());
         }
+        // An object (slice 4) with its box, read and written back as it was.
+        const auto objectComponent = [&](const QString &box) {
+            return autoComponent(R"("object")", R"("mobilesam")", goodHash, goodMap).replace("}", R"(,"box":)" + box + "}");
+        };
+        {
+            const QString object = objectComponent("[0.125,0.25,0.5,0.875]");
+            QVERIFY(setMasks(object));
+            const auto loaded = loadCatalog(catalog);
+            QVERIFY2(loaded.error.isEmpty() && !loaded.photos.value(0).masksUnknown, qPrintable(loaded.error));
+            const auto mask = loaded.photos.value(0).edits.masks[0];
+            QCOMPARE(mask.select, QString("object"));
+            QCOMPARE(mask.box, QRectF(QPointF(0.125, 0.25), QPointF(0.5, 0.875)));
+            const auto written = QJsonDocument::fromJson(catalogRecipe(loaded.photos.value(0).edits).toUtf8())
+                                     .object().value("masks").toObject().value("list").toArray().at(0).toObject()
+                                     .value("component").toObject();
+            QCOMPARE(written, QJsonDocument::fromJson(object.toUtf8()).object());
+        }
         // A later Photo Lab's selection, even with other fields: kept as a newer mask, not an invalid record.
         for (const QString &newer : {autoComponent(R"("animals")", goodModel, goodHash, goodMap),
                                      QString(R"({"type":"auto","select":"animals","depth":[1,2],"map":{"tiles":3}})")}) {
@@ -1792,7 +1809,13 @@ private slots:
             autoComponent(goodSelect, goodModel, goodHash, quote + pngBase64(sixteen) + quote),
             autoComponent(goodSelect, goodModel, goodHash, quote + pngBase64(wide) + quote),
             autoComponent(goodSelect, goodModel, goodHash, quote + pngBase64(tall) + quote),
-            autoComponent(goodSelect, goodModel, goodHash, R"("")")};
+            autoComponent(goodSelect, goodModel, goodHash, R"("")"),
+            // An object without its box, or a box that isn't one; a box on another selection.
+            autoComponent(R"("object")", R"("mobilesam")", goodHash, goodMap), objectComponent("[0.1,0.2,0.3]"),
+            objectComponent("[0.1,0.2,0.3,\"0.4\"]"), objectComponent("[0.5,0.2,0.4,0.6]"),
+            objectComponent("[0.1,0.6,0.4,0.6]"), objectComponent("[-0.1,0.2,0.4,0.6]"),
+            objectComponent("[0.1,0.2,1.5,0.6]"), objectComponent("{}"),
+            autoComponent(goodSelect, goodModel, goodHash, goodMap).replace("}", R"(,"box":[0.1,0.2,0.3,0.4]})")};
         for (const QString &bad : malformed) {
             QVERIFY(setMasks(bad));
             QVERIFY2(loadCatalog(catalog).error == QString("The catalog contains an invalid photo record."),

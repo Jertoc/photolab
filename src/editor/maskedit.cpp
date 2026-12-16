@@ -94,7 +94,7 @@ QString kindName(const Mask::Component &component) {
     case Mask::Color:
         return "color";
     case Mask::Auto:
-        // The selection names it: "subject", "sky" or "people" (issue #23).
+        // The selection names it: "subject", "sky", "people" or "object" (issue #23).
         return component.select;
     }
     return {};
@@ -137,7 +137,11 @@ QVariantMap componentMap(const Mask::Component &component) {
             {"lowSmoothness", component.lowSmoothness},
             {"highSmoothness", component.highSmoothness},
             {"amount", component.amount},
-            {"samples", samples}};
+            {"samples", samples},
+            // An object's box (issue #23 slice 4), in fractions of the unturned photo; empty otherwise.
+            {"box", component.box.isNull() ? QVariantList()
+                                           : QVariantList{component.box.left(), component.box.top(),
+                                                          component.box.right(), component.box.bottom()}}};
 }
 
 QVariantList pointList(const std::vector<std::optional<QPointF>> &points) {
@@ -242,8 +246,30 @@ int EditSession::addMask(int kind) {
     return int(masks.size()) - 1;
 }
 
+QRectF EditSession::objectBox(double left, double top, double right, double bottom) const {
+    if (m_library.selected() < 0 || !(left < right) || !(top < bottom))
+        return {};
+    const ShownPhoto shown(m_library.selectedPhoto());
+    // Its corners and edges' middles, through the turns, geometry, and crop: the box around them.
+    double x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+    for (const double x : {left, (left + right) / 2, right})
+        for (const double y : {top, (top + bottom) / 2, bottom}) {
+            const auto point = shown.unturned(x, y);
+            if (!point)
+                return {};
+            const QPointF f = shown.fraction(*point);
+            x0 = std::min(x0, f.x());
+            y0 = std::min(y0, f.y());
+            x1 = std::max(x1, f.x());
+            y1 = std::max(y1, f.y());
+        }
+    const auto within = [](double v) { return rounded(std::clamp(v, 0.0, 1.0)); };
+    const QRectF box(QPointF(within(x0), within(y0)), QPointF(within(x1), within(y1)));
+    return Mask::validBox(box) ? box : QRectF();
+}
+
 int EditSession::addAutoMask(int index, int mode, const QImage &coverage, const QString &select, bool invert,
-                             const QString &model, const QString &modelSha256) {
+                             const QString &model, const QString &modelSha256, const QRectF &box) {
     if (!editable() || mode < Mask::Add || mode > Mask::Intersect)
         return -1;
     const auto &photo = m_library.selectedPhoto();
@@ -256,6 +282,7 @@ int EditSession::addAutoMask(int index, int mode, const QImage &coverage, const 
     component.coverage = coverage.convertToFormat(QImage::Format_Grayscale8);
     component.model = model;
     component.modelSha256 = modelSha256;
+    component.box = box;
     if (!component.valid())
         return -1;
     if (index < 0) {
@@ -272,6 +299,7 @@ int EditSession::addAutoMask(int index, int mode, const QImage &coverage, const 
         for (int n = 1;; ++n) {
             const QString name = select == QLatin1String("sky")      ? tr("Sky %1").arg(n)
                                  : select == QLatin1String("people") ? tr("People %1").arg(n)
+                                 : select == QLatin1String("object") ? tr("Object %1").arg(n)
                                  : invert                            ? tr("Background %1").arg(n)
                                                                      : tr("Subject %1").arg(n);
             if (std::none_of(masks.begin(), masks.end(), [&](const Mask &m) { return m.name == name; })) {

@@ -179,5 +179,10 @@ QString fakeHyprctl(const QString &directory);
 // pairs, slow enough to cancel midway.
 enum class TestModel { Brightness, WrongShape, NotANumber, Slow };
 QByteArray onnxModel(TestModel kind, int side, int steps = 0);
+// A pair with MobileSAM's interface (Select object): the encoder makes every value of its
+// 1x256x64x64 embedding the photo's mean; the decoder's map is a logit of 10 inside the box (its
+// corners, in the 1024 frame, as SAM's long side) and -10 outside, at orig_im_size, plus offset.
+QByteArray onnxSamEncoder();
+QByteArray onnxSamDecoder(float offset = 0);
 
 } // namespace photolab_test
