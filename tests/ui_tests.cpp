@@ -6487,6 +6487,8 @@ private slots:
         QCOMPARE(backend.historySteps().size(), steps + 1);
         QTRY_VERIFY(!overlay->isVisible());
         QTRY_VERIFY(item(window->contentItem(), "maskHandles")->isVisible());
+        // The keyboard focus comes back to the Object button (review of #226).
+        QTRY_VERIFY(button->hasActiveFocus());
         auto object = backend.masks()[0].toMap();
         QCOMPARE(object.value("name").toString(), QString("Object 1"));
         const auto stored = object.value("parts").toList()[0].toMap().value("box").toList();
@@ -6520,6 +6522,30 @@ private slots:
         QTRY_COMPARE(panel->property("chosenPart").toInt(), 1);
         QTRY_VERIFY(item(window->contentItem(), "maskPart1"));
         QCOMPARE(item(window->contentItem(), "maskPart1")->property("text").toString(), QString("Subtract Object"));
+
+        // Another kind of mask closes the box (review of #226).
+        QVERIFY(click("addObjectMask"));
+        QTRY_VERIFY(overlay->isVisible());
+        QVERIFY(click("addLinearMask"));
+        QTRY_VERIFY(!panel->property("drawingBox").toBool());
+        QCOMPARE(backend.masks().size(), 2);
+        // A part's box goes with its mask: the Object mask chosen, its box open, then the mask
+        // deleted, so the linear mask takes its index; the box doesn't move to it.
+        panel->setProperty("chosen", 0);
+        kinds = window->findChild<QObject *>("combineKinds");
+        for (int tries = 0; tries < 5 && !kinds->property("opened").toBool(); ++tries) {
+            QVERIFY(click("combineAdd"));
+            QTest::qWaitFor([&] { return kinds->property("opened").toBool(); }, 1000);
+        }
+        QVERIFY(kinds->property("opened").toBool());
+        QVERIFY(click("combineKind9"));
+        QTRY_VERIFY(overlay->isVisible());
+        QVERIFY(backend.removeMask(0));
+        QTRY_VERIFY(!panel->property("drawingBox").toBool());
+        QCOMPARE(backend.masks().size(), 1);
+        QCOMPARE(backend.masks()[0].toMap().value("parts").toList().size(), 1);
+        backend.undo();
+        QTRY_COMPARE(backend.masks().size(), 2);
 
         // Leaving the tab leaves the box tool.
         QVERIFY(click("addObjectMask"));

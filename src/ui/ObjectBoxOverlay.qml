@@ -33,7 +33,8 @@ Item {
             b[2] = clamp(x, boxLeft + minimum, width) / width
             b[3] = clamp(y, boxTop + minimum, height) / height
         }
-        moved(b)
+        // Within the photo, even a box made smaller than minimum by a smaller window (review of #226).
+        moved(b.map(v => clamp(v, 0, 1)))
     }
 
     // Outside the box, dimmed.
@@ -108,7 +109,7 @@ Item {
             border.width: 2
             activeFocusOnTab: true
             Keys.onPressed: function(event) {
-                if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && overlay.visible) {
                     overlay.confirmed()
                     event.accepted = true
                     return
@@ -116,13 +117,14 @@ Item {
                 const step = event.modifiers & Qt.ShiftModifier ? 10 : 1
                 const dx = event.key === Qt.Key_Left ? -step : event.key === Qt.Key_Right ? step : 0
                 const dy = event.key === Qt.Key_Up ? -step : event.key === Qt.Key_Down ? step : 0
-                if (!dx && !dy)
+                if ((!dx && !dy) || !overlay.visible)
                     return
                 overlay.moveCorner(index, x + size / 2 + dx, y + size / 2 + dy)
                 event.accepted = true
             }
             Accessible.role: Accessible.Button
             Accessible.name: index === 0 ? qsTr("Box top left corner") : qsTr("Box bottom right corner")
+            Accessible.description: qsTr("Arrow keys move the corner, Shift for larger steps; Enter selects the object in the box.")
             Rectangle {
                 objectName: "focusRing"
                 anchors.centerIn: parent
