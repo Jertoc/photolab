@@ -757,7 +757,7 @@ Plan (December 13, 2026, local time): [issuecomment-7685740638](https://github.c
     - The test passed 6 of 6 locally, even on one CPU. The likely cause is a selection starting before the reopened photo's preview is developed, and the test now waits for it; that cause is not confirmed.
     - **Also fixed:** from that review's notes, the map's bound now holds a focus between two map values (`lensBlurKeepsAFocusBetweenMapValues`, which fails under the old bound), and the docs say that the limit for thin strokes is the cell size.
 
-- **Slice 2b, the brush controls**, branch `feature/25-depth-brush-ui` from `e2262a0`.
+- **Slice 2b, the brush controls** (merged as #230).
   - **Built:** the Refine row (Focus brush, Blur brush, Erase, Size, Feather, Flow) and `DepthBrushOverlay.qml`. `EditSession::beginDepthStroke`/`extendDepthStroke` make each stroke one step, developed when it ends. Status 34 reports full brushes. The dead `strengths` table from #229's last review is gone, and the docs note its halo and window edge.
   - **Tests:** `UiTests::effectsTabMakesLensBlur` now also paints:
     - A Focus stroke over the blurred near half: undeveloped while painted, with the trail shown, then one step named "Lens blur", sharp once done.
@@ -771,10 +771,21 @@ Plan (December 13, 2026, local time): [issuecomment-7685740638](https://github.c
     - The trail added an outline on every move, and the canvas repainted all of them. It now marks only the points the stroke takes (`extendDepthStroke` returns 2 for a point passed over), and the canvas paints only the new outlines.
     - `forgetSelection` now resets the depth stroke too.
   - **Test:** an undo mid-stroke, then redo. Each fix was mutation-checked.
+  - **Second review** of `3d9354c`: ready.
+    - **Cosmetic notes, left open:**
+      - Space on a focused brush button mid-drag can recolor the trail.
+      - A DPR change mid-stroke loses the trail until release.
+      - Points kept off the photo's edge get no outline.
+      - An undo mid-stroke develops twice.
+    - **Untested end to end:** status 34, a photo switch mid-drag, a catalog round trip of painted strokes, and the canvas's pixels. Two mutations survive: an always-reset canvas, and a gesture id collision.
 
 ## Unfinished work and known issues
 
-- **Next task:** issue #25 slice 2b on `feature/25-depth-brush-ui` (from `e2262a0`): PR, CI, a fresh review, and merge. That completes the plan's slices 1 and 2. Bokeh shapes are later work, to be planned with the maintainer. The issue stays open for the maintainer's checks on real photos.
+- **Next task:** issue #25's planned slices 1 and 2 are merged. The issue stays open for:
+  - The maintainer's checks on real photos.
+  - The maintainer's answer on whether making the map again should clear the brushes. It keeps them now.
+  - Bokeh shapes, which are later work to plan with the maintainer.
+- Issue #25 slice 2b: merged as [PR #230](https://github.com/Jertoc/photolab/pull/230) at `4cf6586`, after two fresh reviews (the second, of `3d9354c`, ready). CI passed on that head.
 - Issue #25 slice 2a: merged as [PR #229](https://github.com/Jertoc/photolab/pull/229) at `e2262a0`, after four fresh reviews (the last, of `7d1c9e6`, ready); CI passed on the head and on main.
 - Issue #25 slice 1b: merged as [PR #228](https://github.com/Jertoc/photolab/pull/228) at `872e56d`, after a ready review of `d029183` (base `a28e4d5`); CI passed on the head and on main.
 - Issue #23: every slice of its plan is merged (4b as [PR #226](https://github.com/Jertoc/photolab/pull/226) at `0f996e0`, after ready reviews of `8acea69` and `c6eb79e`). It stays open for the maintainer's manual checks on real photos, and for the later work the plan left out (landscape, individual people, body parts).
