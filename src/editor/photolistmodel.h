@@ -38,7 +38,8 @@ public:
     void setCulling(int row, const Culling &culling);
     // Replaces the row's keywords; a library filter with a keyword rule re-evaluates the row.
     void setKeywords(int row, const QStringList &keywords);
-    // Whether the row carries every keyword in keys, which are keywordKey forms.
+    // Whether the row carries every keyword in keys, which are keywordKey forms of keyword paths: a
+    // keyword or any of its children, at any depth (see keywordMatchKeys).
     bool hasKeywords(int row, const QStringList &keys) const;
 
 signals:

@@ -5,8 +5,10 @@
 #include "photolibrary.h"
 #include "sidecarwrite.h"
 
+#include <QHash>
 #include <QObject>
 #include <QString>
+#include <QVariantList>
 #include <QVariantMap>
 #include <functional>
 #include <optional>
@@ -70,7 +72,8 @@ public:
     // The selected photo's keywords, ordered as the catalog loads them. Empty without a selection.
     QStringList keywords() const;
     // Adds keywords to the photo with photoKey, or the selected photo: text may hold several,
-    // separated by commas (or Arabic commas). Each is trimmed and normalized to NFC; one the photo already has (by
+    // separated by commas (or Arabic commas), each a name or a path in the keyword tree ("Places|Canada",
+    // issue #236). Each is trimmed and normalized to NFC; one the photo already has (by
     // keywordKey, so case and Unicode form don't count) is skipped, and one another photo uses is
     // added in that photo's spelling, as the catalog would store it. Returns an empty string when
     // saved or unchanged; otherwise, adding nothing, "missing", "readOnly", or "invalid" (a keyword
@@ -83,6 +86,36 @@ public:
     // in keywordKey order, leaving out those the selected photo already has.
     QStringList keywordSuggestions(const QString &prefix) const;
     static constexpr int MaxSuggestions = 20;
+
+    // The keyword tree (issue #236): every keyword in the catalog or on a photo, each a map of path,
+    // name, parent (its parent's path, empty at the top level), depth (0 at the top level), and
+    // synonyms, ordered by keywordKey of the path so each follows its parent. A keyword is named by its
+    // path everywhere ("Places|Canada|Edmonton"); the same name can sit under two parents.
+    QVariantList keywordTree() const;
+    // Each changes the tree, saved through the catalog session's queue; photos keep their keywords, which
+    // follow a rename or move. They return an empty string when saved or unchanged; otherwise, changing
+    // nothing, "readOnly", "missing" (no keyword at path), "invalid" (a name that is blank, too long,
+    // holds a control character or "|", or a move under the keyword itself), or "taken" (its new
+    // parent already has a keyword of that name). Not part of the undo history.
+    // Adds the keyword at path ("Places|Canada"), with any missing parents.
+    QString createKeyword(const QString &path);
+    // Gives the keyword at path a new name, keeping its parent.
+    QString renameKeyword(const QString &path, const QString &name);
+    // Moves the keyword at path, with its children, under parent (a path, created when missing), or to
+    // the top level when parent is empty.
+    QString moveKeyword(const QString &path, const QString &parent);
+    // Replaces the keyword's synonyms with the comma-separated names in text, which an export adds to
+    // the keywords it embeds.
+    QString setKeywordSynonyms(const QString &path, const QString &text);
+
+    // Keyword sets (issue #236): each a map of id, name, and keywords (paths), in order.
+    QVariantList keywordSets() const;
+    // Adds a set of the comma-separated keyword paths in keywords, creating any missing keyword.
+    // Returns its id; otherwise "readOnly" or "invalid" (a blank or overlong name, or no valid keyword).
+    QString createKeywordSet(const QString &name, const QString &keywords);
+    // Adds every keyword of the set with id to the photo with photoKey, or the selected photo, as
+    // addKeyword does. Returns as addKeyword does, or "missing" for an unknown set.
+    QString applyKeywordSet(const QString &id, const QString &photoKey = {});
 
     // Starts writing the photo's catalog metadata to "<basename>.xmp" beside its original (see
     // writeSidecarFile) on a worker, only on this explicit request, so a slow disk or Exiv2 lock
@@ -138,6 +171,19 @@ private:
     int rowFor(const QString &key) const;
     // Stores the row's new keywords, queues the save, and updates the model and the panel.
     void saveKeywords(int row, const QStringList &keywords);
+    // Adds the keyword paths to the row's keywords, as addKeyword describes.
+    void addKeywordPaths(int row, const QStringList &paths);
+    // Every keyword path of the tree and of the library's photos, with their parents, by keywordKey.
+    QHash<QString, QString> knownKeywords() const;
+    // path with each part spelled as the library already spells it.
+    QString spelledPath(const QString &path, const QHash<QString, QString> &known) const;
+    // Adds path and its missing parents to the library's tree, keeping it ordered.
+    void addToTree(const QString &path);
+    // Renames every keyword path starting with from (from itself and its children) to start with to,
+    // in the tree, on the photos, and in the sets, after a rename or move.
+    void replaceKeywordPaths(const QString &from, const QString &to);
+    // Drops top-level keywords nothing uses from the library's tree, as a catalog save does.
+    void pruneKeywordTree();
     QString write(const QString &photoKey, bool overwrite);
     void setWriting(bool writing);
     // Records a finished write's result for the photo with id, if it is still in the same library.

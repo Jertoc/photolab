@@ -138,6 +138,45 @@ SourceMetadataRecord sampleSource() {
 QString describeKeywords(const CatalogPhoto &photo) {
     return photo.metadata ? photo.metadata->keywords.join(", ") : QStringLiteral("(no metadata)");
 }
+
+// The keyword tree's paths, as loadCatalog or Backend::keywordTree gives them (issue #236).
+QStringList treePaths(const QList<CatalogKeyword> &tree) {
+    QStringList paths;
+    for (const auto &keyword : tree)
+        paths.append(keyword.path);
+    return paths;
+}
+
+QStringList treePaths(const QVariantList &tree) {
+    QStringList paths;
+    for (const auto &keyword : tree)
+        paths.append(keyword.toMap().value("path").toString());
+    return paths;
+}
+
+// The keywords the catalog holds for the photo at path.
+QStringList keywordsAt(const CatalogContents &contents, const QString &path) {
+    for (const auto &photo : contents.photos) {
+        if (photo.path == path)
+            return photo.metadata ? photo.metadata->keywords : QStringList{};
+    }
+    return {"(no such photo)"};
+}
+
+// Three small photos in dir, and their URLs.
+QStringList writeThreePhotos(const QTemporaryDir &dir, QList<QUrl> &urls) {
+    QStringList paths;
+    QImage image(32, 20, QImage::Format_RGB32);
+    for (int i = 0; i < 3; ++i) {
+        image.fill(QColor(60 + i * 50, 40, 90));
+        const auto path = dir.filePath(QString("photo-%1.png").arg(i));
+        if (!image.save(path))
+            return {};
+        paths.append(path);
+        urls.append(QUrl::fromLocalFile(path));
+    }
+    return paths;
+}
 }
 
 class CatalogTests : public QObject {
@@ -3458,7 +3497,13 @@ private slots:
         // The v7 and v8 tables exist and start empty: no metadata, history, or snapshots are invented
         // for existing photos, whose edits alone are their history. A v8 catalog keeps its history
         // and snapshots through v9's rebuild of the photos table.
-        QCOMPARE(sqlValue(path, "PRAGMA user_version").toInt(), 10);
+        QCOMPARE(sqlValue(path, "PRAGMA user_version").toInt(), 11);
+        // v11: the keyword tree's column and tables exist, empty (issue #236).
+        QCOMPARE(sqlValue(path, "SELECT count(*) FROM pragma_table_info('keywords') WHERE name = 'parent_id'").toInt(), 1);
+        for (const QString table : {"keyword_synonyms", "keyword_sets", "keyword_set_members"}) {
+            const auto count = sqlValue(path, "SELECT count(*) FROM " + table);
+            QVERIFY2(count.isValid() && count.toInt() == 0, qPrintable(table));
+        }
         for (const QString table : {"photo_history", "snapshots"}) {
             const auto count = sqlValue(path, "SELECT count(*) FROM " + table);
             QVERIFY2(count.isValid() && count.toInt() == (version >= 8 ? (table == "snapshots" ? 1 : 2) : 0), qPrintable(table));
@@ -4204,6 +4249,397 @@ private slots:
             QVERIFY2(loaded.photos[index].source == photos[index].source, qPrintable(photos[index].id));
     }
 
+    // Issue #236, acceptance 1, through the catalog: a tree built, a keyword moved and renamed, photos
+    // keep their keywords (linked by id), through a reopen and a backup and restore.
+    void movesAndRenamesTreeKeywordsKeepingPhotosTaggedThroughReopenAndRestore() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath("catalog.sqlite3");
+        auto catalog = loadCatalog(path);
+        QVERIFY2(catalog.error.isEmpty(), qPrintable(catalog.error));
+        CatalogPhoto first{"p1", dir.filePath("one.png"), QSize(32, 20), {}, dir.path()};
+        first.metadata = PhotoMetadata{};
+        first.metadata->keywords = {"Places|Canada|Edmonton", "Sea"};
+        CatalogPhoto second{"p2", dir.filePath("two.png"), QSize(32, 20), {}, dir.path()};
+        second.metadata = PhotoMetadata{};
+        second.metadata->keywords = {" Places | France | Paris "};
+        QVERIFY(saveCatalog(path, {first, second}, "p1").isEmpty());
+        catalog.lock.reset();
+        auto loaded = loadCatalog(path);
+        QVERIFY2(loaded.error.isEmpty(), qPrintable(loaded.error));
+        QCOMPARE(treePaths(loaded.keywordTree), (QStringList{"Places", "Places|Canada", "Places|Canada|Edmonton",
+                                                             "Places|France", "Places|France|Paris", "Sea"}));
+        QCOMPARE(keywordsAt(loaded, first.path), (QStringList{"Places|Canada|Edmonton", "Sea"}));
+        QCOMPARE(keywordsAt(loaded, second.path), QStringList{"Places|France|Paris"});
+        const QVariant edmontonId = sqlValue(path, "SELECT id FROM keywords WHERE name = 'Edmonton'");
+        loaded.lock.reset();
+
+        // A move (under a parent that doesn't exist yet), a rename, and synonyms, saved with no photo.
+        const QList<CatalogKeywordChange> changes{
+            {CatalogKeywordChange::Move, "Places|Canada", "Places|North America", {}},
+            {CatalogKeywordChange::Rename, "Places|North America|Canada|Edmonton", "Amiskwaciy", {}},
+            {CatalogKeywordChange::SetSynonyms, "Places|North America|Canada|Amiskwaciy", {}, {"YEG", "yeg", "Edmonton"}}};
+        QVERIFY(saveCatalog(path, {}, "p1", std::nullopt, changes).isEmpty());
+        const auto check = [&](const CatalogContents &contents) {
+            QVERIFY2(contents.error.isEmpty(), qPrintable(contents.error));
+            QCOMPARE(treePaths(contents.keywordTree),
+                     (QStringList{"Places", "Places|France", "Places|France|Paris", "Places|North America",
+                                  "Places|North America|Canada", "Places|North America|Canada|Amiskwaciy", "Sea"}));
+            QCOMPARE(contents.keywordTree[5].synonyms, (QStringList{"YEG", "Edmonton"}));
+            QCOMPARE(keywordsAt(contents, first.path), (QStringList{"Places|North America|Canada|Amiskwaciy", "Sea"}));
+            QCOMPARE(keywordsAt(contents, second.path), QStringList{"Places|France|Paris"});
+        };
+        check(loadCatalog(path));
+        // The photo is still linked to the same keyword row.
+        QCOMPARE(sqlValue(path, "SELECT keyword_id FROM photo_keywords JOIN keywords ON keywords.id = keyword_id "
+                                "WHERE photo_id = 'p1' AND name = 'Amiskwaciy'"), edmontonId);
+
+        // Saving what was loaded changes nothing; a backup and restore carry the tree.
+        {
+            auto again = loadCatalog(path);
+            QVERIFY(saveCatalog(path, again.photos, again.selection, again.albums, {}, again.keywordSets).isEmpty());
+        }
+        check(loadCatalog(path));
+        const QString backup = dir.filePath("backup.sqlite3");
+        QVERIFY(backupCatalog(path, backup).isEmpty());
+        check(loadCatalog(backup));
+        const QString target = dir.filePath("restored.sqlite3");
+        QVERIFY(loadCatalog(target).error.isEmpty());
+        const auto restored = restoreCatalog(target, backup, true);
+        QVERIFY2(restored.error.isEmpty(), qPrintable(restored.error));
+        check(restored.catalog);
+        check(loadCatalog(target));
+
+        // Refused changes write nothing: a sibling's name, a move under its own child, and a name holding "|".
+        for (const auto &refused : QList<CatalogKeywordChange>{
+                 {CatalogKeywordChange::Rename, "Places|France", "north america", {}},
+                 {CatalogKeywordChange::Move, "Places", "Places|France", {}},
+                 {CatalogKeywordChange::Rename, "Places|France", "Fr|ance", {}}}) {
+            QVERIFY2(!saveCatalog(path, {}, "p1", std::nullopt, {refused}).isEmpty(), qPrintable(refused.value));
+            check(loadCatalog(path));
+        }
+        // A case-only rename is a rename.
+        QVERIFY(saveCatalog(path, {}, "p1", std::nullopt, {{CatalogKeywordChange::Rename, "Sea", "SEA", {}}}).isEmpty());
+        QCOMPARE(keywordsAt(loadCatalog(path), first.path), (QStringList{"Places|North America|Canada|Amiskwaciy", "SEA"}));
+
+        // Keywords below the top level stay when no photo uses them; an unused top-level keyword goes.
+        first.metadata->keywords = {"Lonely"};
+        second.metadata->keywords = {};
+        QVERIFY(saveCatalog(path, {first, second}, "p1").isEmpty());
+        first.metadata->keywords = {};
+        QVERIFY(saveCatalog(path, {first}, "p1").isEmpty());
+        QCOMPARE(treePaths(loadCatalog(path).keywordTree),
+                 (QStringList{"Places", "Places|France", "Places|France|Paris", "Places|North America",
+                              "Places|North America|Canada", "Places|North America|Canada|Amiskwaciy"}));
+    }
+
+    // Issue #236, decision 4: the same name under two parents is two keywords.
+    void keepsTheSameKeywordNameUnderTwoParents() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath("catalog.sqlite3");
+        auto catalog = loadCatalog(path);
+        QVERIFY2(catalog.error.isEmpty(), qPrintable(catalog.error));
+        const auto photo = [&](const QString &id, const QStringList &keywords) {
+            CatalogPhoto result{id, dir.filePath(id + ".png"), QSize(32, 20), {}, dir.path()};
+            result.metadata = PhotoMetadata{};
+            result.metadata->keywords = keywords;
+            return result;
+        };
+        QVERIFY(saveCatalog(path, {photo("p1", {"Places|France|Paris"}), photo("p2", {"Places|Texas|PARIS"}),
+                                   photo("p3", {"Paris", "places|france|paris"})}, "p1").isEmpty());
+        catalog.lock.reset();
+        QCOMPARE(sqlValue(path, "SELECT count(*) FROM keywords WHERE name_key = 'paris'").toInt(), 3);
+        const auto loaded = loadCatalog(path);
+        QVERIFY2(loaded.error.isEmpty(), qPrintable(loaded.error));
+        QCOMPARE(keywordsAt(loaded, dir.filePath("p1.png")), QStringList{"Places|France|Paris"});
+        QCOMPARE(keywordsAt(loaded, dir.filePath("p2.png")), QStringList{"Places|Texas|PARIS"});
+        // p3's second spelling is France's Paris, by key.
+        QCOMPARE(keywordsAt(loaded, dir.filePath("p3.png")), (QStringList{"Paris", "Places|France|Paris"}));
+        QCOMPARE(treePaths(loaded.keywordTree), (QStringList{"Paris", "Places", "Places|France", "Places|France|Paris",
+                                                             "Places|Texas", "Places|Texas|PARIS"}));
+        // Two of one name under one parent are still refused by the catalog.
+        QVERIFY(!runSql(path, {"INSERT INTO keywords(name, name_key, parent_id) "
+                               "SELECT 'paris', 'paris', id FROM keywords WHERE name = 'France'"}).isEmpty());
+        QVERIFY(!runSql(path, {"INSERT INTO keywords(name, name_key) VALUES ('PARIS', 'paris')"}).isEmpty());
+    }
+
+    // Issue #236, decision 5, as a rule: a parent matches its children at any depth.
+    void keywordRulesMatchChildrenOfAParent() {
+        QVERIFY(keywordMatches("Places|Canada|Edmonton", "Places"));
+        QVERIFY(keywordMatches("Places|Canada|Edmonton", "canada"));
+        QVERIFY(keywordMatches("Places|Canada|Edmonton", " places | CANADA "));
+        QVERIFY(keywordMatches("Places|Canada|Edmonton", "Edmonton"));
+        QVERIFY(keywordMatches("Places|Canada|Edmonton", "Places|Canada|Edmonton"));
+        QVERIFY(!keywordMatches("Places|Canada|Edmonton", "Plac"));
+        QVERIFY(!keywordMatches("Places|Canada|Edmonton", "Places|Edmonton"));
+        QVERIFY(!keywordMatches("Places|Canada", "Edmonton"));
+        // Top-level keywords match as before the tree.
+        QVERIFY(keywordMatches("Beach", "BEACH"));
+        QVERIFY(!keywordMatches("Beach", "Beaches"));
+        QVERIFY(isValidKeywordPath(QString(200, 'a') + "|" + QString(200, 'b')));
+        QVERIFY(!isValidKeywordPath(QString(257, 'a')));
+        QVERIFY(!isValidKeywordNodeName("a|b"));
+    }
+
+    // Issue #236, decision 1: a v10 catalog migrates, keeping every keyword row and each photo's keywords.
+    void migratesAVersion10CatalogKeepingEveryPhotosKeywords() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath("catalog.sqlite3");
+        {
+            auto catalog = loadCatalog(path);
+            QVERIFY2(catalog.error.isEmpty(), qPrintable(catalog.error));
+            CatalogPhoto first{"p1", dir.filePath("one.png"), QSize(32, 20), {}, dir.path()};
+            first.metadata = sampleMetadata();
+            CatalogPhoto second{"p2", dir.filePath("two.png"), QSize(32, 20), {}, dir.path()};
+            second.metadata = PhotoMetadata{};
+            second.metadata->keywords = {"BEACH", "Forest"};
+            QVERIFY(saveCatalog(path, {first, second}, "p1").isEmpty());
+        }
+        // The keyword table as v7 to v10 had it, with the v11 tables gone.
+        const QString error = runSql(path, {"CREATE TABLE keywords_v10 (id INTEGER PRIMARY KEY, name TEXT NOT NULL, "
+                                            "name_key TEXT NOT NULL UNIQUE)",
+                                            "INSERT INTO keywords_v10 SELECT id, name, name_key FROM keywords",
+                                            "DROP TABLE keyword_set_members", "DROP TABLE keyword_sets",
+                                            "DROP TABLE keyword_synonyms", "DROP TABLE keywords",
+                                            "ALTER TABLE keywords_v10 RENAME TO keywords", "PRAGMA user_version = 10"},
+                                     false);
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+        const QVariant beachId = sqlValue(path, "SELECT id FROM keywords WHERE name = 'Beach'");
+        QVERIFY(beachId.isValid());
+
+        auto migrated = loadCatalog(path);
+        QVERIFY2(migrated.error.isEmpty(), qPrintable(migrated.error));
+        QCOMPARE(sqlValue(path, "PRAGMA user_version").toInt(), 11);
+        QCOMPARE(keywordsAt(migrated, dir.filePath("one.png")), loadedSampleMetadata().keywords);
+        QCOMPARE(keywordsAt(migrated, dir.filePath("two.png")), (QStringList{"Beach", "Forest"}));
+        // Every keyword is a top-level keyword with its id.
+        QCOMPARE(treePaths(migrated.keywordTree), (QStringList{"apple", "Beach", "Forest", "sunset", "Zebra"}));
+        QCOMPARE(sqlValue(path, "SELECT id FROM keywords WHERE name = 'Beach'"), beachId);
+        QCOMPARE(sqlValue(path, "SELECT count(*) FROM keywords WHERE parent_id IS NOT NULL").toInt(), 0);
+        QVERIFY(migrated.keywordSets.isEmpty());
+        // The migrated catalog takes a tree, with a name it already holds under a parent.
+        auto update = *std::find_if(migrated.photos.cbegin(), migrated.photos.cend(),
+                                    [](const CatalogPhoto &photo) { return photo.id == "p2"; });
+        update.metadata->keywords = {"Beach", "Places|Beach"};
+        QVERIFY(saveCatalog(path, {update}, "p1").isEmpty());
+        migrated.lock.reset();
+        const auto reopened = loadCatalog(path);
+        QVERIFY2(reopened.error.isEmpty(), qPrintable(reopened.error));
+        QCOMPARE(keywordsAt(reopened, dir.filePath("two.png")), (QStringList{"Beach", "Places|Beach"}));
+        QCOMPARE(keywordsAt(reopened, dir.filePath("one.png")), loadedSampleMetadata().keywords);
+    }
+
+    // Issue #236: keyword sets persist, keep their keywords in the tree, and go with a backup.
+    void storesKeywordSetsThroughReopenAndBackup() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath("catalog.sqlite3");
+        auto catalog = loadCatalog(path);
+        QVERIFY2(catalog.error.isEmpty(), qPrintable(catalog.error));
+        const QList<CatalogKeywordSet> sets{{"s1", "Trip", {"Places|Canada|Edmonton", "Sea", "sea"}},
+                                            {"s2", "Unused", {"Lonely"}}};
+        QVERIFY(saveCatalog(path, {}, {}, std::nullopt, {}, sets).isEmpty());
+        // A set must have a name and valid keywords.
+        QVERIFY(!saveCatalog(path, {}, {}, std::nullopt, {}, QList<CatalogKeywordSet>{{"s3", "  ", {"Sea"}}}).isEmpty());
+        QVERIFY(!saveCatalog(path, {}, {}, std::nullopt, {}, QList<CatalogKeywordSet>{{"s3", "Bad", {"a\tb"}}}).isEmpty());
+        catalog.lock.reset();
+        const QList<CatalogKeywordSet> expected{{"s1", "Trip", {"Places|Canada|Edmonton", "Sea"}},
+                                                {"s2", "Unused", {"Lonely"}}};
+        auto loaded = loadCatalog(path);
+        QVERIFY2(loaded.error.isEmpty(), qPrintable(loaded.error));
+        QCOMPARE(loaded.keywordSets, expected);
+        // A set keeps an otherwise unused top-level keyword, even through a metadata save.
+        CatalogPhoto photo{"p1", dir.filePath("one.png"), QSize(32, 20), {}, dir.path()};
+        photo.metadata = PhotoMetadata{};
+        QVERIFY(saveCatalog(path, {photo}, "p1").isEmpty());
+        loaded.lock.reset();
+        loaded = loadCatalog(path);
+        QVERIFY(treePaths(loaded.keywordTree).contains("Lonely"));
+        const QString backup = dir.filePath("backup.sqlite3");
+        QVERIFY(backupCatalog(path, backup).isEmpty());
+        QCOMPARE(loadCatalog(backup).keywordSets, expected);
+        // Replacing the sets drops the one left out, and its unused keyword.
+        loaded.lock.reset();
+        QVERIFY(saveCatalog(path, {}, {}, std::nullopt, {}, QList<CatalogKeywordSet>{expected[0]}).isEmpty());
+        loaded = loadCatalog(path);
+        QCOMPARE(loaded.keywordSets, QList<CatalogKeywordSet>{expected[0]});
+        QVERIFY(!treePaths(loaded.keywordTree).contains("Lonely"));
+    }
+
+    // Issue #236, acceptance 1, in the app: build a tree, move and rename keywords; photos keep them
+    // through a restart and a backup and restore.
+    void buildsMovesAndRenamesTheKeywordTreeAcrossRestartAndRestore() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto catalog = dir.filePath("catalog.sqlite3");
+        const auto backup = dir.filePath("tree-backup.sqlite3");
+        QList<QUrl> urls;
+        const QStringList paths = writeThreePhotos(dir, urls);
+        QCOMPARE(paths.size(), 3);
+        const QStringList tree{"Places", "Places|France", "Places|France|Paris", "Places|North America",
+                               "Places|North America|Canada", "Places|North America|Canada|Amiskwaciy", "Sea"};
+        {
+            Backend backend;
+            backend.openCatalog(catalog, urls);
+            QTRY_VERIFY(backend.sourceReady() && backend.canBackupCatalog());
+            const auto key = [&](const QString &path) { return photoKey(backend.photoModel(), path); };
+            QCOMPARE(backend.createKeyword("Places|Canada"), QString());
+            // Typed in another case, it takes the tree's spelling.
+            QCOMPARE(backend.addKeyword("places|canada|Edmonton", key(paths[0])), QString());
+            QCOMPARE(backend.addKeyword("Places | France | Paris, Sea", key(paths[1])), QString());
+            QCOMPARE(treePaths(backend.keywordTree()),
+                     (QStringList{"Places", "Places|Canada", "Places|Canada|Edmonton", "Places|France",
+                                  "Places|France|Paris", "Sea"}));
+            QCOMPARE(backend.moveKeyword("Places|Canada", "Places|North America"), QString());
+            QCOMPARE(backend.renameKeyword("Places|North America|Canada|Edmonton", "Amiskwaciy"), QString());
+            // Refused: under its own child, a sibling's name, a name holding "|", an unknown keyword.
+            QCOMPARE(backend.moveKeyword("Places", "Places|France"), QString("invalid"));
+            QCOMPARE(backend.renameKeyword("Places|France", "NORTH AMERICA"), QString("taken"));
+            QCOMPARE(backend.renameKeyword("Places|France", "Fr|ance"), QString("invalid"));
+            QCOMPARE(backend.renameKeyword("Nowhere", "Somewhere"), QString("missing"));
+            QCOMPARE(treePaths(backend.keywordTree()), tree);
+            const int row = backend.photoModel()->rowForKey(key(paths[0]));
+            backend.select(row);
+            QTRY_VERIFY(backend.sourceReady() && backend.selected() == row);
+            QCOMPARE(backend.keywords(), QStringList{"Places|North America|Canada|Amiskwaciy"});
+            QTRY_VERIFY(backend.canBackupCatalog() && !backend.catalogSaving());
+            backend.createCatalogBackup(QUrl::fromLocalFile(backup));
+            QTRY_VERIFY(!backend.catalogTransfer());
+            QVERIFY2(backend.catalogTransferError().isEmpty(), qPrintable(backend.catalogTransferError()));
+        }
+        // A restart: the tree and each photo's keywords are as left.
+        {
+            const auto reopened = loadCatalog(catalog);
+            QVERIFY2(reopened.error.isEmpty(), qPrintable(reopened.error));
+            QCOMPARE(treePaths(reopened.keywordTree), tree);
+            QCOMPARE(keywordsAt(reopened, paths[0]), QStringList{"Places|North America|Canada|Amiskwaciy"});
+            QCOMPARE(keywordsAt(reopened, paths[1]), (QStringList{"Places|France|Paris", "Sea"}));
+            QCOMPARE(keywordsAt(reopened, paths[2]), QStringList{});
+        }
+        Backend reopened;
+        reopened.openCatalog(catalog);
+        QTRY_VERIFY(reopened.sourceReady() && reopened.canRestoreCatalog());
+        QCOMPARE(treePaths(reopened.keywordTree()), tree);
+        // A change after the backup, which the restore undoes.
+        QCOMPARE(reopened.renameKeyword("Places|France", "Frankrig"), QString());
+        QTRY_VERIFY(!reopened.catalogSaving() && reopened.canRestoreCatalog());
+        reopened.restoreCatalogBackup(QUrl::fromLocalFile(backup));
+        QTRY_VERIFY(!reopened.catalogTransfer());
+        QVERIFY2(reopened.catalogTransferError().isEmpty(), qPrintable(reopened.catalogTransferError()));
+        QCOMPARE(treePaths(reopened.keywordTree()), tree);
+        const int row = reopened.photoModel()->rowForKey(photoKey(reopened.photoModel(), paths[1]));
+        reopened.select(row);
+        QTRY_VERIFY(reopened.sourceReady() && reopened.selected() == row);
+        QCOMPARE(reopened.keywords(), (QStringList{"Places|France|Paris", "Sea"}));
+    }
+
+    // Issue #236, acceptance 2 and decision 5: a keyword filter or smart collection on a parent matches
+    // photos tagged with its children, and follows tree changes.
+    void parentKeywordFiltersAndSmartCollectionsMatchChildren() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto catalog = dir.filePath("catalog.sqlite3");
+        QList<QUrl> urls;
+        const QStringList paths = writeThreePhotos(dir, urls);
+        QCOMPARE(paths.size(), 3);
+        QString places;
+        {
+            Backend backend;
+            backend.openCatalog(catalog, urls);
+            QTRY_VERIFY(backend.sourceReady() && backend.canBackupCatalog());
+            const auto key = [&](const QString &path) { return photoKey(backend.photoModel(), path); };
+            QCOMPARE(backend.addKeyword("Places|Canada|Edmonton", key(paths[0])), QString());
+            QCOMPARE(backend.addKeyword("Places|France|Paris", key(paths[1])), QString());
+            QCOMPARE(backend.addKeyword("Paris, Sea", key(paths[2])), QString());
+            auto *library = backend.libraryModel();
+            const auto matching = [&](const QStringList &keywords) {
+                library->setLibraryFilter({}, 0, 2, -1, 0, keywords);
+                QStringList found;
+                for (int row = 0; row < library->rowCount(); ++row)
+                    found.append(QFileInfo(library->pathAt(row)).fileName());
+                found.sort();
+                return found;
+            };
+            QCOMPARE(matching({"Places"}), (QStringList{"photo-0.png", "photo-1.png"}));
+            QCOMPARE(matching({"canada"}), QStringList{"photo-0.png"});
+            QCOMPARE(matching({"Places|France"}), QStringList{"photo-1.png"});
+            QCOMPARE(matching({"Paris"}), (QStringList{"photo-1.png", "photo-2.png"}));
+            QCOMPARE(matching({"France|Paris"}), QStringList{"photo-1.png"});
+            QCOMPARE(matching({"Places", "Sea"}), QStringList{});
+            QCOMPARE(matching({"Plac"}), QStringList{});
+
+            // A smart collection on the parent, which follows keyword and tree changes live.
+            library->setLibraryFilter({}, 0, 2, -1, 0, {"Places"});
+            backend.createSmartCollection("Places");
+            places = backend.albums()[1].toMap().value("id").toString();
+            library->setLibraryFilter({}, 0, 2, -1, 0);
+            backend.selectAlbum(places);
+            QCOMPARE(library->rowCount(), 2);
+            QCOMPARE(backend.addKeyword("Places|Texas|Paris", key(paths[2])), QString());
+            QCOMPARE(library->rowCount(), 3);
+            QCOMPARE(backend.moveKeyword("Places|Canada", ""), QString());
+            QCOMPARE(library->rowCount(), 2);
+            QCOMPARE(backend.moveKeyword("Canada", "Places|Elsewhere"), QString());
+            QCOMPARE(library->rowCount(), 3);
+            QTRY_VERIFY(backend.canBackupCatalog() && !backend.catalogSaving());
+        }
+        Backend reopened;
+        reopened.openCatalog(catalog);
+        QTRY_VERIFY(reopened.sourceReady() && reopened.canRestoreCatalog());
+        reopened.selectAlbum(places);
+        QCOMPARE(reopened.libraryModel()->rowCount(), 3);
+        reopened.selectAlbum({});
+        reopened.libraryModel()->setLibraryFilter({}, 0, 2, -1, 0, {"Elsewhere"});
+        QCOMPARE(reopened.libraryModel()->rowCount(), 1);
+        QCOMPARE(reopened.libraryModel()->pathAt(0), paths[0]);
+    }
+
+    // Issue #236: a keyword set adds its keywords to a photo with one call, follows renames, and persists.
+    void keywordSetsAddTheirKeywordsInOneStepAndPersist() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto catalog = dir.filePath("catalog.sqlite3");
+        QList<QUrl> urls;
+        const QStringList paths = writeThreePhotos(dir, urls);
+        QCOMPARE(paths.size(), 3);
+        QString trip;
+        {
+            Backend backend;
+            backend.openCatalog(catalog, urls);
+            QTRY_VERIFY(backend.sourceReady() && backend.canBackupCatalog());
+            const auto key = [&](const QString &path) { return photoKey(backend.photoModel(), path); };
+            QCOMPARE(backend.createKeywordSet("  ", "Sea"), QString("invalid"));
+            QCOMPARE(backend.createKeywordSet("Empty", " , "), QString("invalid"));
+            QCOMPARE(backend.createKeywordSet("Bad", "a|"), QString("invalid"));
+            trip = backend.createKeywordSet(" Trip ", "Places|Canada|Edmonton, Sea, SEA");
+            QVERIFY(!trip.isEmpty() && trip != "invalid" && trip != "readOnly");
+            QCOMPARE(backend.keywordSets().size(), 1);
+            QCOMPARE(backend.keywordSets()[0].toMap().value("name").toString(), QString("Trip"));
+            QCOMPARE(backend.keywordSets()[0].toMap().value("keywords").toStringList(),
+                     (QStringList{"Places|Canada|Edmonton", "Sea"}));
+            QCOMPARE(backend.applyKeywordSet("nope", key(paths[0])), QString("missing"));
+            QCOMPARE(backend.applyKeywordSet(trip, key(paths[0])), QString());
+            // Applying again adds nothing.
+            QCOMPARE(backend.applyKeywordSet(trip, key(paths[0])), QString());
+            const int row = backend.photoModel()->rowForKey(key(paths[0]));
+            backend.select(row);
+            QTRY_VERIFY(backend.sourceReady() && backend.selected() == row);
+            QCOMPARE(backend.keywords(), (QStringList{"Places|Canada|Edmonton", "Sea"}));
+            // A set follows a rename of its keyword.
+            QCOMPARE(backend.renameKeyword("Sea", "Ocean"), QString());
+            QCOMPARE(backend.keywordSets()[0].toMap().value("keywords").toStringList(),
+                     (QStringList{"Places|Canada|Edmonton", "Ocean"}));
+            QTRY_VERIFY(backend.canBackupCatalog() && !backend.catalogSaving());
+        }
+        const auto reopened = loadCatalog(catalog);
+        QVERIFY2(reopened.error.isEmpty(), qPrintable(reopened.error));
+        QCOMPARE(reopened.keywordSets,
+                 (QList<CatalogKeywordSet>{{trip, "Trip", {"Places|Canada|Edmonton", "Ocean"}}}));
+        QCOMPARE(keywordsAt(reopened, paths[0]), (QStringList{"Ocean", "Places|Canada|Edmonton"}));
+    }
+
     void refusesACatalogNewerThanThisBuild() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
@@ -4215,17 +4651,17 @@ private slots:
             photo.metadata = sampleMetadata();
             QVERIFY(saveCatalog(path, {photo}, "p1").isEmpty());
         }
-        QCOMPARE(catalogSchemaVersion(), 10);
-        QVERIFY(runSql(path, {"PRAGMA user_version = 11"}).isEmpty());
+        QCOMPARE(catalogSchemaVersion(), 11);
+        QVERIFY(runSql(path, {"PRAGMA user_version = 12"}).isEmpty());
 
         const auto loaded = loadCatalog(path);
-        QCOMPARE(loaded.error, QString("Unsupported catalog version 11."));
+        QCOMPARE(loaded.error, QString("Unsupported catalog version 12."));
         QVERIFY(!backupCatalog(path, dir.filePath("backup.sqlite3")).isEmpty());
         const QString target = dir.filePath("target.sqlite3");
         QVERIFY(loadCatalog(target).error.isEmpty());
-        QCOMPARE(restoreCatalog(target, path, true).error, QString("Unsupported catalog version 11."));
+        QCOMPARE(restoreCatalog(target, path, true).error, QString("Unsupported catalog version 12."));
         // The newer catalog is left exactly as it was.
-        QCOMPARE(sqlValue(path, "PRAGMA user_version").toInt(), 11);
+        QCOMPARE(sqlValue(path, "PRAGMA user_version").toInt(), 12);
         QCOMPARE(sqlValue(path, "SELECT count(*) FROM photo_keywords").toInt(), 4);
     }
 };

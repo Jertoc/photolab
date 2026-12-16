@@ -9153,6 +9153,88 @@ private slots:
         QVERIFY(stagedLeftovers(f.shoot()).isEmpty());
     }
 
+    // Issue #236, decision 2, through the app: a sidecar write adds the photo's keyword paths to
+    // lr:hierarchicalSubject after Lightroom's own entries, which stay as they were, and dc:subject
+    // holds the keywords' own names.
+    void sidecarWritesAddKeywordHierarchyAndKeepLightroomsOwn() {
+        SidecarFixture f;
+        QVERIFY(f.start());
+        const QString photo = f.photo("IMG_0001.png");
+        const QByteArray lightroom =
+            "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">"
+            "<rdf:Description rdf:about=\"\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" "
+            "xmlns:lr=\"http://ns.adobe.com/lightroom/1.0/\">"
+            "<dc:subject><rdf:Bag><rdf:li>Copenhagen</rdf:li><rdf:li>Sea</rdf:li></rdf:Bag></dc:subject>"
+            "<lr:hierarchicalSubject><rdf:Bag><rdf:li>Places|Denmark|Copenhagen</rdf:li><rdf:li>Nature|Sea</rdf:li>"
+            "</rdf:Bag></lr:hierarchicalSubject></rdf:Description></rdf:RDF></x:xmpmeta>";
+        QVERIFY(SidecarFixture::writeBytes(f.shoot("IMG_0001.xmp"), lightroom));
+        QVERIFY(f.importPaths({photo}));
+        QCOMPARE(f.library.count(), 1);
+        const auto hierarchy = [&] {
+            QFile file(f.shoot("IMG_0001.xmp"));
+            if (!file.open(QIODevice::ReadOnly))
+                return QStringList{"unreadable"};
+            const QByteArray bytes = file.readAll();
+            const qsizetype start = bytes.indexOf("<lr:hierarchicalSubject>");
+            const qsizetype end = bytes.indexOf("</lr:hierarchicalSubject>");
+            if (start < 0 || end < 0)
+                return QStringList{};
+            static const QRegularExpression item("<rdf:li>([^<]*)</rdf:li>");
+            QStringList items;
+            for (const auto &match : item.globalMatch(QString::fromUtf8(bytes.mid(start, end - start))))
+                items.append(match.captured(1));
+            return items;
+        };
+
+        // A write with flat keywords only leaves Lightroom's hierarchy as it was.
+        QCOMPARE(f.metadata.setField("title", "Harbour", f.key("IMG_0001.png")), QString());
+        QCOMPARE(finishSidecarWrite(f.metadata, f.key("IMG_0001.png")), QString());
+        QVERIFY(f.settle());
+        QCOMPARE(hierarchy(), (QStringList{"Places|Denmark|Copenhagen", "Nature|Sea"}));
+
+        // A keyword with parents adds its path after them; dc:subject gets its name.
+        QCOMPARE(f.metadata.addKeyword("Places|Canada|Edmonton", f.key("IMG_0001.png")), QString());
+        QVERIFY(f.settle());
+        QCOMPARE(finishSidecarWrite(f.metadata, f.key("IMG_0001.png")), QString());
+        QVERIFY(f.settle());
+        QCOMPARE(hierarchy(), (QStringList{"Places|Denmark|Copenhagen", "Nature|Sea", "Places|Canada|Edmonton"}));
+        auto keywords = readSidecar(f.shoot("IMG_0001.xmp")).keywords;
+        keywords.sort();
+        QCOMPARE(keywords, (QStringList{"Copenhagen", "Edmonton", "Sea"}));
+        QCOMPARE(readSidecar(f.shoot("IMG_0001.xmp")).title, QString("Harbour"));
+        QVERIFY(stagedLeftovers(f.shoot()).isEmpty());
+    }
+
+    // Issue #236, decisions 2 and 3: an export's dc:subject holds each keyword, its parents, and the
+    // synonyms of both; lr:hierarchicalSubject the paths of keywords with a parent.
+    void exportEmbedsKeywordHierarchyParentsAndSynonyms() {
+        const QHash<QString, QStringList> synonyms{{keywordKey("Places|Canada|Edmonton"), {"YEG"}},
+                                                   {keywordKey("Places|Canada"), {"Kanada", "canada"}}};
+        PhotoMetadata edited;
+        edited.keywords = {"Places|Canada|Edmonton", "Places|France|Paris", "Places|Texas|Paris", "Sea"};
+        const auto metadata = exportMetadataFor(edited, std::nullopt, false, synonyms);
+        QCOMPARE(metadata.keywords,
+                 (QStringList{"Edmonton", "Paris", "Sea", "Canada", "Places", "YEG", "Kanada", "France", "Texas"}));
+        QCOMPARE(metadata.hierarchy,
+                 (QStringList{"Places|Canada|Edmonton", "Places|France|Paris", "Places|Texas|Paris"}));
+        // Flat keywords export as before: themselves and no hierarchy.
+        edited.keywords = {"Beach", "Sea"};
+        const auto flat = exportMetadataFor(edited, std::nullopt, false, synonyms);
+        QCOMPARE(flat.keywords, (QStringList{"Beach", "Sea"}));
+        QVERIFY(flat.hierarchy.isEmpty());
+
+        // And the exported JPEG holds them.
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QImage rendered(40, 24, QImage::Format_RGB32);
+        rendered.fill(QColor(80, 120, 160));
+        QCOMPARE(writeExport(rendered, dir.filePath("out.jpg"), false, metadata, ExportOptions{}), ExportResult::Written);
+        const auto values = embeddedMetadata(dir.filePath("out.jpg"));
+        QCOMPARE(values.value("Xmp.dc.subject"), QString("Edmonton, Paris, Sea, Canada, Places, YEG, Kanada, France, Texas"));
+        QCOMPARE(values.value("Xmp.lr.hierarchicalSubject"),
+                 QString("Places|Canada|Edmonton, Places|France|Paris, Places|Texas|Paris"));
+    }
+
     void sidecarWritesRefuseLinksSpecialFilesMalformedXmlAndOriginals() {
         SidecarFixture f;
         QVERIFY(f.start());

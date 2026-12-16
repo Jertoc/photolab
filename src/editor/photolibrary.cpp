@@ -46,7 +46,18 @@ void PhotoLibrary::replaceFromCatalog(const CatalogContents &catalog) {
     }
     if (!photos.isEmpty() && selected < 0)
         selected = 0;
+    m_keywordTree = catalog.keywordTree;
+    m_keywordSets = catalog.keywordSets;
     replace(std::move(photos), selected);
+}
+
+QHash<QString, QStringList> PhotoLibrary::keywordSynonyms() const {
+    QHash<QString, QStringList> synonyms;
+    for (const auto &keyword : m_keywordTree) {
+        if (!keyword.synonyms.isEmpty())
+            synonyms.insert(keywordKey(keyword.path), keyword.synonyms);
+    }
+    return synonyms;
 }
 
 void PhotoLibrary::removeAt(int row) {
