@@ -6926,6 +6926,35 @@ private slots:
         QVERIFY(spread(half, QRect(142, 67, 16, 16)) > 60);
     }
 
+    void lensBlurKeepsAFocusBetweenMapValues() {
+        // Review of #229: with the focus between two neighboring map values (77 and 230 here, Focus 60
+        // at 153), the pixels between them are sharp although neither map value is; a red line there
+        // doesn't spread into the blur either side.
+        Adjustments::LensBlur blur = halfNearBlur();
+        for (int y = 0; y < 64; ++y)
+            for (int x = 0; x < 64; ++x)
+                blur.map.scanLine(y)[x] = x < 32 ? 77 : 230;
+        blur.focus = 60;
+        blur.range = 6;
+        blur.transition = 10;
+        QImage image(400, 300, QImage::Format_ARGB32);
+        for (int y = 0; y < 300; ++y)
+            for (int x = 0; x < 400; ++x) {
+                const int v = ((x / 2 + y / 2) % 2) ? 200 : 60;
+                image.setPixelColor(x, y, QColor(v, v, v));
+            }
+        for (int y = 0; y < 300; ++y)
+            for (const int x : {199, 200})
+                image.setPixelColor(x, y, QColor(230, 20, 20));
+        lensblur::apply(image, blur);
+        // The line, at depth 0.6 between them, stays.
+        QCOMPARE(image.pixelColor(200, 150), QColor(230, 20, 20));
+        for (const int x : {170, 185, 192, 207, 215, 230}) {
+            const QColor c = image.pixelColor(x, 150);
+            QVERIFY2(std::abs(c.red() - c.green()) <= 4, qPrintable(QString("%1: %2 %3").arg(x).arg(c.red()).arg(c.green())));
+        }
+    }
+
     void lensBlurBrushesTurnWithThePhoto() {
         // The strokes are in the unturned photo's frame, as the map is: turned a quarter clockwise,
         // a Focus stroke on the far half's middle, (300, 150), is shown at (150, 300), sharp.

@@ -170,13 +170,18 @@ void blurPixels(QImage &image, const Adjustments::LensBlur &blur) {
         const int mx0 = std::max(0, int(x0 * depth.sx) - 1), my0 = std::max(0, int(y0 * depth.sy) - 1);
         const int mx1 = std::min(blur.map.width() - 1, int((x1 - 1) * depth.sx) + 1);
         const int my1 = std::min(blur.map.height() - 1, int((y1 - 1) * depth.sy) + 1);
-        double least = 1;
+        // The pixels' depths lie between the least and most of these map values, interpolated, and
+        // the strength falls toward the focus: so its least is at the focus held to that span, not at
+        // a map value; when the focus lies between two of them, it is 0 (review of #229).
+        uchar lowest = 255, highest = 0;
         for (int my = my0; my <= my1; ++my) {
             const uchar *line = blur.map.constScanLine(my);
-            for (int mx = mx0; mx <= mx1; ++mx)
-                least = std::min(least, strengths[line[mx]]);
+            for (int mx = mx0; mx <= mx1; ++mx) {
+                lowest = std::min(lowest, line[mx]);
+                highest = std::max(highest, line[mx]);
+            }
         }
-        return least;
+        return strength(blur, std::clamp(blur.focus / 100.0, lowest / 255.0, highest / 255.0));
     };
     const auto leastAround = [&](int x0, int y0, int x1, int y1) {
         const double fromMap = mapLeastAround(x0, y0, x1, y1);

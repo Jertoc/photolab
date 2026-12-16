@@ -753,6 +753,9 @@ Plan (December 13, 2026, local time): [issuecomment-7685740638](https://github.c
     - **Fixed:** the window filter over the brushes wasn't needed for the lower bound, and erased strokes under a map pixel wide; it is gone, so a cell uses its own pixels' weights.
     - **Corrected in the docs:** the memory (the 16-bit planes stay until the blur is done) and a stale mutation claim.
     - **Tests:** the erase tolerance is tightened to 1, and a thin-stroke test is added.
+  - **Third review** of `04933a0`: ready. CI failed on that head in `UiTests::masksTabSelectsSubject`, which this PR doesn't touch: `selectAuto` returned false right after the photo was opened again.
+    - The test passed 6 of 6 locally, even on one CPU. The likely cause is a selection starting before the reopened photo's preview is developed, and the test now waits for it; that cause is not confirmed.
+    - **Also fixed:** from that review's notes, the map's bound now holds a focus between two map values (`lensBlurKeepsAFocusBetweenMapValues`, which fails under the old bound), and the docs say that the limit for thin strokes is the cell size.
 
 ## Unfinished work and known issues
 
