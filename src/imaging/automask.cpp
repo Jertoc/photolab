@@ -28,6 +28,7 @@ const std::vector<Model> &knownModels() {
         QStringLiteral("output_image"),
         {0.5f, 0.5f, 0.5f},
         {1.0f, 1.0f, 1.0f},
+        QStringLiteral("trained on the DIS5K dataset, which is for non-commercial research and education only"),
     }, {
         QStringLiteral("skyseg"),
         QStringLiteral("skyseg (U²-Net sky segmentation)"),
@@ -42,6 +43,24 @@ const std::vector<Model> &knownModels() {
         // ImageNet's, as it was trained.
         {0.485f, 0.456f, 0.406f},
         {0.229f, 0.224f, 0.225f},
+        // Its author's word (the repository's issue 1), said of their models: ADE20K and their
+        // company's data. Which of them trained this file isn't stated, so both are named.
+        QStringLiteral("trained on ADE20K, which is for non-commercial research and education only, and private data"),
+    }, {
+        // rembg's conversion of xuebinqin/U-2-Net's u2net_human_seg.pth (the same MD5 as rembg pins).
+        QStringLiteral("u2net_human_seg"),
+        QStringLiteral("U²-Net human segmentation"),
+        QStringLiteral("Apache-2.0"),
+        QStringLiteral("https://github.com/danielgatis/rembg/releases/download/v0.0.0/u2net_human_seg.onnx"),
+        QStringLiteral("01eb6a29a5c4d8edb30b56adad9bb3a2a0535338e480724a213e0acfd2d1c73c"),
+        175997641,
+        QStringLiteral("people"),
+        320,
+        QStringLiteral("input.1"),
+        QStringLiteral("1959"),
+        {0.485f, 0.456f, 0.406f},
+        {0.229f, 0.224f, 0.225f},
+        QStringLiteral("trained on the Supervisely Person dataset, which is for non-commercial use only"),
     }};
     return models;
 }
