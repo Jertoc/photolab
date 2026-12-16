@@ -306,6 +306,17 @@ public:
     bool focusAt(double x, double y);
     // Takes the depth map away (an undo step), and with it the blur.
     bool removeLensBlur();
+    // Lens blur's brushes (slice 2): a stroke of brush 0 (Focus) or 1 (Blur) at (x, y), fractions of
+    // the photo as shown, its size a radius in half diagonals, as a brush mask's. One undo step,
+    // begun here and taken on by extendDepthStroke (a point at least a quarter of the brush's width
+    // from the last) until finishAdjustment, which develops the photo once: while it is painted, the
+    // stroke is in the edit but not developed, and the view draws it. Each returns 0; 1 when the
+    // brushes hold their most (status 34), which ends the stroke; -1 when refused; and
+    // extendDepthStroke 2 when the point is passed over (too near the last, or off the photo).
+    int beginDepthStroke(int brush, double x, double y, double size, int feather, int flow, bool erase);
+    int extendDepthStroke(double x, double y);
+    // Whether a depth stroke is being painted (tests).
+    bool paintingDepth() const { return m_depthStroke >= 0; }
     // The depth map over the preview, turned and cropped as it is: near white, far black, the depths
     // kept sharp tinted green. GUI thread only: it fills a cache.
     QImage depthView() const;
@@ -515,6 +526,8 @@ private:
     QImage retouchBase() const;
     mutable int m_maskOverlayRevision = -1;
     mutable QImage m_depthView;
+    // The brush of the depth stroke being painted, or -1; it is developed when it ends.
+    int m_depthStroke = -1;
     mutable int m_depthViewRevision = -1;
     // A change to the open photo's lens blur, as one step or, with gesture, one gesture.
     bool changeLensBlur(const Adjustments::LensBlur &blur, int gesture = -1);

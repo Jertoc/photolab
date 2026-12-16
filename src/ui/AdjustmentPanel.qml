@@ -71,6 +71,12 @@ Rectangle {
     signal togglePickFocus()
     property bool visualizeDepth: false
     signal toggleVisualizeDepth()
+    // Lens blur's brush painting on the photo (slice 2), -1 none, and its settings.
+    readonly property int depthBrush: lensBlurPanel.brush
+    readonly property real depthBrushRadius: lensBlurPanel.brushRadius
+    readonly property int depthBrushFeather: lensBlurPanel.brushFeather
+    readonly property int depthBrushFlow: lensBlurPanel.brushFlow
+    readonly property bool depthBrushErase: lensBlurPanel.brushErase
     readonly property alias spotThreshold: retouchPanel.spotThreshold
     readonly property bool showingInfo: effectTabs.currentIndex === 5
     // The History tab: snapshots and undo history (issue #16).
@@ -633,6 +639,7 @@ Rectangle {
             }
             // Lens blur (issue #25), under the effects, above Detail.
             LensBlurPanel {
+                id: lensBlurPanel
                 objectName: "lensBlurPanel"
                 Layout.fillWidth: true
                 visible: panel.showingEffects
