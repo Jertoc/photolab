@@ -1108,6 +1108,9 @@ QList<QStringList> EditSession::historyChanges() const {
                 if (!(editfields::apply(from, photo.size, after, photo.size, fields) == from))
                     groups.append(group.key);
             }
+            // Lens blur (issue #25) belongs to no paste group, so it is named on its own.
+            if (before.lensBlur != after.lensBlur)
+                groups.append(QStringLiteral("lensBlur"));
         }
         changes.append(groups);
     }

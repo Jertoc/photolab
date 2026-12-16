@@ -31,6 +31,7 @@
         <file alias="MaskOverlay.qml">ui/MaskOverlay.qml</file>
         <file alias="ObjectBoxOverlay.qml">ui/ObjectBoxOverlay.qml</file>
         <file alias="RetouchPanel.qml">ui/RetouchPanel.qml</file>
+        <file alias="LensBlurPanel.qml">ui/LensBlurPanel.qml</file>
         <file alias="RetouchOverlay.qml">ui/RetouchOverlay.qml</file>
         <file alias="SettingsGroups.qml">ui/SettingsGroups.qml</file>
         <file alias="PresetsDialog.qml">ui/PresetsDialog.qml</file>

@@ -59,6 +59,13 @@ public:
                 image = QImage(1, 1, QImage::Format_ARGB32);
                 image.fill(Qt::transparent);
             }
+        } else if (id.startsWith("depth/")) {
+            // depth/<revision>: lens blur's depth map, as Visualize depth shows it (issue #25).
+            image = m_backend.depthView();
+            if (image.isNull()) {
+                image = QImage(1, 1, QImage::Format_ARGB32);
+                image.fill(Qt::transparent);
+            }
         } else if (id.startsWith("crop/")) {
             image = m_backend.cropPreview();
         } else {
