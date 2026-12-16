@@ -83,10 +83,21 @@ public:
             record.source = photo.source;
         enqueue(record);
     }
+    // Adds a change to the keyword tree to the next save, ahead of its photos (issue #236). The library's
+    // photos must already name their keywords as after the change: the metadata of photos waiting to be
+    // saved is taken from the library again, so they don't bring back a path the change replaced.
+    void enqueueKeywordChange(const CatalogKeywordChange &change);
+    // Writes the library's keyword sets with the next save.
+    void markKeywordSetsDirty() { m_keywordSetsDirty = true; }
     // Writes the albums with the next save.
     void markAlbumsDirty() { m_albumsDirty = true; }
     // Drops an album write that is no longer wanted, after a new catalog's albums were applied.
     void clearAlbumsDirty() { m_albumsDirty = false; }
+    // Drops keyword changes for a catalog that was replaced.
+    void clearKeywordChanges() {
+        m_keywordChanges.clear();
+        m_keywordSetsDirty = false;
+    }
     // Asks for a save, starting it unless one is running or a failed save awaits retrySave.
     void queueSave();
     void retrySave();
@@ -117,6 +128,8 @@ signals:
 
 private:
     void startSave();
+    // Replaces the metadata each queued photo carries with the library's current metadata.
+    void refreshQueuedMetadata(QList<CatalogPhoto> &photos) const;
 
     const PhotoLibrary &m_library;
     std::function<QList<CatalogAlbum>()> m_albums;
@@ -128,6 +141,8 @@ private:
     bool m_busy = false;
     QList<CatalogPhoto> m_pendingChanges;
     bool m_albumsDirty = false;
+    QList<CatalogKeywordChange> m_keywordChanges;
+    bool m_keywordSetsDirty = false;
     bool m_saving = false;
     bool m_saveRequested = false;
     bool m_transfer = false;

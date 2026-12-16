@@ -3,6 +3,7 @@
 #include "imaging/adjustments.h"
 
 #include <QList>
+#include <QSet>
 #include <QString>
 #include <QStringList>
 #include <algorithm>
@@ -24,9 +25,12 @@ struct PhotoMetadata {
     // ("2024-06-15T14:30:45", optional fractional seconds) with an optional
     // "Z" or "+hh:mm" offset. Empty when unset.
     QString captureOverride;
-    // Flat names, unique by their case-folded Unicode NFC form ("Ärger" and "ärger" are one
-    // keyword; "ß" and "ss" are two). Saving trims them, normalizes them to NFC, and drops
-    // repeats, keeping the first spelling; loading returns them ordered by that folded form.
+    // Keyword paths (issue #236): a keyword's name after its parents', root first, joined with "|"
+    // as Lightroom's lr:hierarchicalSubject is ("Places|Canada|Edmonton"); a top-level keyword's path
+    // is its name, as every keyword's was before the tree. Unique by their case-folded Unicode NFC
+    // form ("Ärger" and "ärger" are one keyword; "ß" and "ss" are two). Saving trims them, normalizes
+    // them to NFC, and drops repeats, keeping the first spelling; loading returns them ordered by
+    // that folded form.
     QStringList keywords;
     // The sidecar as Photo Lab last read or wrote it: lowercase hex SHA-256, size in bytes,
     // and modification time in nanoseconds. Empty or unset when there is none.
@@ -149,6 +153,76 @@ QString keywordKey(const QString &keyword);
 // without control characters.
 bool isValidKeyword(const QString &keyword);
 
+// Keyword paths (issue #236). The separator between a keyword and its parent's path.
+inline constexpr QChar KeywordPathSeparator = QLatin1Char('|');
+// Marks, in memory, a top-level keyword stored before the tree whose name holds the separator, so
+// "a|b" kept as one name stays apart from the path "a|b". No keyword name holds a control character.
+inline constexpr QChar KeywordLiteralMark = QChar(0x1F);
+// The names a keyword path holds, root first, each as keywordName gives it. A marked name, or a path
+// with an empty part ("a||b", "|a"), is one name, as such a keyword was stored before the tree.
+QStringList keywordPathParts(const QString &path);
+// The path the parts make: each part trimmed and joined with the separator. A lone part holding the
+// separator is marked as one name.
+QString keywordPath(const QStringList &parts);
+// path as typed ("Places | Canada"), with each part trimmed ("Places|Canada").
+QString keywordPathText(const QString &path);
+// The keyword's own name: its path's last part.
+QString keywordLeaf(const QString &path);
+// The path of its parent, empty at the top level.
+QString keywordParent(const QString &path);
+// Whether a photo or rule may hold path: a valid keyword, or parts that each are.
+bool isValidKeywordPath(const QString &path);
+// Whether a keyword in the tree can have this name: a valid keyword without the separator.
+bool isValidKeywordNodeName(const QString &name);
+// Every key a filter matches keyword by (issue #236): each run of consecutive parts of its path, as
+// keywordKey forms, so a filter on a parent ("France", or "Places|France") matches its children at
+// any depth, and a top-level keyword matches only itself, as before the tree.
+QSet<QString> keywordMatchKeys(const QString &keyword);
+// Whether a photo tagged with keyword matches a filter on filterKeyword (see keywordMatchKeys).
+bool keywordMatches(const QString &keyword, const QString &filterKeyword);
+
+// A keyword in the tree (issue #236): its path, and the synonyms an export adds with it. Every
+// stored keyword is one, top-level keywords included.
+struct CatalogKeyword {
+    QString path;
+    QStringList synonyms;
+    bool operator==(const CatalogKeyword &other) const {
+        return path == other.path && synonyms == other.synonyms;
+    }
+};
+
+// A named handful of keywords to add to photos at once (issue #236).
+struct CatalogKeywordSet {
+    static constexpr int maximumNameLength = 64;
+    QString id;
+    QString name;
+    // Keyword paths, in order.
+    QStringList keywords;
+    bool operator==(const CatalogKeywordSet &other) const {
+        return id == other.id && name == other.name && keywords == other.keywords;
+    }
+};
+
+// A change to the keyword tree, applied in a save before its photos (issue #236), so photos keep
+// their keywords: they are linked to the keyword, not its name.
+struct CatalogKeywordChange {
+    enum Kind {
+        // Adds the keyword at path with any missing parents.
+        Create,
+        // Gives the keyword at path the name in value.
+        Rename,
+        // Moves the keyword at path, with its children, under the keyword at value (created when
+        // missing), or to the top level when value is empty.
+        Move,
+        // Replaces the synonyms of the keyword at path.
+        SetSynonyms
+    };
+    Kind kind = Create;
+    QString path;
+    QString value;
+    QStringList synonyms;
+};
+
 struct LibraryFilter {
     enum Order { LibraryOrder, NewestFirst, NameAscending, RatingDescending };
 
@@ -157,13 +231,14 @@ struct LibraryFilter {
     int flag = 2;
     int label = -1;
     int order = LibraryOrder;
-    // Keyword names a photo must all carry, compared by keywordKey.
+    // Keywords a photo must all carry, compared by keywordKey; a parent matches its children at any
+    // depth (see keywordMatchKeys).
     QStringList keywords;
 
     bool isValid() const {
         return minimumRating >= 0 && minimumRating <= 5 && flag >= -1 && flag <= 2 &&
                label >= -1 && label <= 5 && order >= LibraryOrder && order <= RatingDescending &&
-               std::all_of(keywords.cbegin(), keywords.cend(), isValidKeyword);
+               std::all_of(keywords.cbegin(), keywords.cend(), isValidKeywordPath);
     }
     // Whether the filter excludes any photo. The order alone is not a condition.
     bool hasConditions() const {
@@ -186,6 +261,10 @@ struct CatalogContents {
     QString selection;
     QString error;
     std::shared_ptr<QLockFile> lock;
+    // Every keyword of the tree, ordered by keywordKey of its path, and the keyword sets in order
+    // (issue #236).
+    QList<CatalogKeyword> keywordTree = {};
+    QList<CatalogKeywordSet> keywordSets = {};
 };
 
 struct CatalogRestore {
@@ -202,8 +281,15 @@ int catalogSchemaVersion();
 QString catalogRecipe(const Adjustments &edits);
 bool readCatalogRecipe(const QString &stored, const QSize &size, Adjustments &edits);
 CatalogContents loadCatalog(const QString &path);
+// keywordChanges are applied first, in order, then the photos are written; keywordSets, when given,
+// replace the stored sets. A top-level keyword no photo, child, synonym, or set uses is removed when
+// a save writes metadata or sets, as unused keywords were before the tree (issue #236).
 QString saveCatalog(const QString &path, const QList<CatalogPhoto> &photos, const QString &selection,
-                    const std::optional<QList<CatalogAlbum>> &albums = std::nullopt);
+                    const std::optional<QList<CatalogAlbum>> &albums = std::nullopt,
+                    const QList<CatalogKeywordChange> &keywordChanges = {},
+                    const std::optional<QList<CatalogKeywordSet>> &keywordSets = std::nullopt);
+// Whether a keyword set can have this name once trimmed: 1 to 64 characters, no control characters.
+bool isValidKeywordSetName(const QString &name);
 // Whether text is a capture-time override the catalog accepts: ISO 8601 local time naming a
 // real date and time, with optional fractional seconds and an optional "Z" or "±hh:mm" offset
 // within ±14:00.

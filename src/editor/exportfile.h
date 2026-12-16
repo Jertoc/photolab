@@ -7,6 +7,7 @@
 #include "metadata/metadata.h"
 
 #include <QFileInfo>
+#include <QHash>
 #include <QImage>
 #include <QString>
 #include <optional>
@@ -47,10 +48,19 @@ struct ExportOptions {
     }
 };
 
+// The keywords an export or sidecar puts in dc:subject for a photo's keyword paths (issue #236): each
+// keyword's own name, then its parents and the synonyms of it and its parents (synonyms by keywordKey of
+// the path), without repeats by keywordKey. Flat keywords give themselves, as before the tree.
+QStringList exportKeywords(const QStringList &paths, const QHash<QString, QStringList> &synonyms = {});
+// The paths of keywords that have a parent, for lr:hierarchicalSubject; top-level keywords add none.
+QStringList keywordHierarchy(const QStringList &paths);
+
 // The metadata to embed for a photo: its edited title, caption, creator, copyright, and keywords, and
-// its capture time (the override, else the file's own). The location only when includeLocation.
+// its capture time (the override, else the file's own). The location only when includeLocation. With a
+// keyword tree (issue #236), dc:subject also holds each keyword's parents and synonyms, and
+// lr:hierarchicalSubject the paths of keywords that have a parent.
 ExportMetadata exportMetadataFor(const PhotoMetadata &edited, const std::optional<SourceMetadataRecord> &source,
-                                 bool includeLocation);
+                                 bool includeLocation, const QHash<QString, QStringList> &synonyms = {});
 
 // TooLarge: the image is larger than the format holds (AVIF, see fitsExportFormat); nothing is written.
 // NotBayerRaw: a DNG export of a photo that isn't a Bayer camera RAW (see rawdng.h). DngWarped: a DNG

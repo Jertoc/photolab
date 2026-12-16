@@ -107,6 +107,8 @@ private:
         std::optional<SourceMetadataRecord> source;
         QString captureOverride;
         QString title;
+        // The synonyms of the catalog's keywords, by keywordKey of the path, when it embeds metadata.
+        QHash<QString, QStringList> synonyms = {};
     };
     struct Result {
         JobState state = JobState::Failed;

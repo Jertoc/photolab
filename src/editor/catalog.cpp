@@ -55,8 +55,80 @@ bool isValidKeyword(const QString &keyword) {
     return std::none_of(name.cbegin(), name.cend(), [](QChar c) { return c.category() == QChar::Other_Control; });
 }
 
+QStringList keywordPathParts(const QString &path) {
+    if (const QString whole = keywordName(path); whole.startsWith(KeywordLiteralMark))
+        return {keywordName(whole.mid(1))};
+    QStringList parts;
+    for (const auto &part : path.split(KeywordPathSeparator)) {
+        const QString name = keywordName(part);
+        if (name.isEmpty())
+            return {keywordName(path)};
+        parts.append(name);
+    }
+    return parts;
+}
+
+QString keywordPath(const QStringList &parts) {
+    QStringList names;
+    for (const auto &part : parts)
+        names.append(keywordName(part));
+    if (names.size() == 1 && names.constFirst().contains(KeywordPathSeparator) &&
+        !names.constFirst().startsWith(KeywordLiteralMark))
+        return KeywordLiteralMark + names.constFirst();
+    return names.join(KeywordPathSeparator);
+}
+
+QString keywordPathText(const QString &path) {
+    return keywordPath(keywordPathParts(path));
+}
+
+QString keywordLeaf(const QString &path) {
+    return keywordPathParts(path).constLast();
+}
+
+QString keywordParent(const QString &path) {
+    QStringList parts = keywordPathParts(path);
+    parts.removeLast();
+    return keywordPath(parts);
+}
+
+bool isValidKeywordPath(const QString &path) {
+    if (isValidKeyword(path))
+        return true;
+    // A marked name is checked without its mark.
+    const QStringList parts = keywordPathParts(path);
+    return parts.size() > 1 ? std::all_of(parts.cbegin(), parts.cend(), isValidKeyword)
+                            : isValidKeyword(parts.constFirst());
+}
+
+bool isValidKeywordNodeName(const QString &name) {
+    return isValidKeyword(name) && !name.contains(KeywordPathSeparator);
+}
+
+QSet<QString> keywordMatchKeys(const QString &keyword) {
+    QStringList parts;
+    for (const auto &part : keywordPathParts(keyword))
+        parts.append(keywordKey(part));
+    QSet<QString> keys{keywordKey(keyword)};
+    for (qsizetype first = 0; first < parts.size(); ++first) {
+        for (qsizetype count = 1; first + count <= parts.size(); ++count)
+            keys.insert(parts.mid(first, count).join(KeywordPathSeparator));
+    }
+    return keys;
+}
+
+bool keywordMatches(const QString &keyword, const QString &filterKeyword) {
+    return keywordMatchKeys(keyword).contains(keywordKey(keywordPathText(filterKeyword)));
+}
+
+bool isValidKeywordSetName(const QString &name) {
+    const QString trimmed = name.trimmed();
+    return !trimmed.isEmpty() && trimmed.size() <= CatalogKeywordSet::maximumNameLength &&
+           std::none_of(trimmed.cbegin(), trimmed.cend(), [](QChar c) { return c.category() == QChar::Other_Control; });
+}
+
 namespace {
-constexpr int schemaVersion = 10;
+constexpr int schemaVersion = 11;
 constexpr int applicationId = 0x50484c42;  // PHLB
 
 enum class OpenMode { Create, Existing, ReadOnly };
@@ -1282,7 +1354,7 @@ bool validMetadata(const CatalogPhoto &photo) {
         if ((!metadata->captureOverride.isEmpty() && !isIsoDateTime(metadata->captureOverride, true)) ||
             (!metadata->sidecarSha256.isEmpty() && !sha256.match(metadata->sidecarSha256).hasMatch()) ||
             (metadata->sidecarSize && *metadata->sidecarSize < 0) ||
-            !std::all_of(metadata->keywords.cbegin(), metadata->keywords.cend(), isValidKeyword))
+            !std::all_of(metadata->keywords.cbegin(), metadata->keywords.cend(), isValidKeywordPath))
             return false;
     }
     if (const auto &source = photo.source) {
@@ -1368,8 +1440,275 @@ bool readReal(const QVariant &value, std::optional<double> &result) {
     }
 }
 
-// Writes the metadata of every photo that carries a value, leaving the rest untouched,
-// and removes keywords no photo uses any more. Runs inside the caller's transaction.
+QVariant keywordParentValue(qint64 parent) {
+    return parent == 0 ? QVariant(QMetaType(QMetaType::LongLong)) : QVariant(qlonglong(parent));
+}
+
+// The id of the keyword at path (issue #236), adding it and any missing parents when create is set;
+// 0 when it isn't there. A top-level keyword stored before the tree whose name holds the separator
+// is found only by its marked name (KeywordLiteralMark). error is set when a statement fails. cache,
+// when given, holds the ids found so far by keywordKey of the path, for a save in which the tree
+// doesn't change.
+qint64 findKeyword(QSqlDatabase &database, const QString &path, bool create, QString &error,
+                   QHash<QString, qint64> *cache = nullptr) {
+    const QString pathKey = keywordKey(path);
+    if (cache) {
+        if (const auto found = cache->constFind(pathKey); found != cache->cend())
+            return *found;
+    }
+    QSqlQuery query(database);
+    const auto fail = [&] {
+        error = query.lastError().text();
+        return qint64(0);
+    };
+    const auto lookUp = [&](qint64 parent, const QString &name) -> std::optional<qint64> {
+        if (!query.prepare("SELECT id FROM keywords WHERE ifnull(parent_id, 0) = ? AND name_key = ?"))
+            return std::nullopt;
+        query.addBindValue(qlonglong(parent));
+        query.addBindValue(keywordKey(name));
+        if (!query.exec())
+            return std::nullopt;
+        const qint64 id = query.next() ? query.value(0).toLongLong() : 0;
+        query.finish();
+        return id;
+    };
+    // Only the parts are looked up: a marked name is one part, so "\x1Fa|b" finds the legacy top-level
+    // "a|b", while the unmarked path "a|b" walks to "b" under "a" and never reaches that legacy row.
+    std::optional<qint64> id = 0;
+    qint64 parent = 0;
+    for (const auto &part : keywordPathParts(path)) {
+        id = lookUp(parent, part);
+        if (!id)
+            return fail();
+        if (*id == 0) {
+            if (!create)
+                return 0;
+            if (!query.prepare("INSERT INTO keywords(name, name_key, parent_id) VALUES (?, ?, ?)"))
+                return fail();
+            query.addBindValue(part);
+            query.addBindValue(keywordKey(part));
+            query.addBindValue(keywordParentValue(parent));
+            if (!query.exec())
+                return fail();
+            id = query.lastInsertId().toLongLong();
+            if (*id == 0) {
+                error = QStringLiteral("Could not find a saved keyword.");
+                return 0;
+            }
+        }
+        parent = *id;
+    }
+    if (cache)
+        cache->insert(pathKey, *id);
+    return *id;
+}
+
+// Whether candidate is the keyword with id or below it, following candidate's parents up; a cycle in
+// the stored tree counts as yes, so nothing is moved into one.
+bool isSameOrBelow(QSqlDatabase &database, qint64 candidate, qint64 id, QString &error) {
+    QSqlQuery query(database);
+    for (int steps = 0; candidate != 0; ++steps) {
+        if (candidate == id || steps > 100000)
+            return true;
+        if (!query.prepare("SELECT ifnull(parent_id, 0) FROM keywords WHERE id = ?")) {
+            error = query.lastError().text();
+            return true;
+        }
+        query.addBindValue(qlonglong(candidate));
+        if (!query.exec()) {
+            error = query.lastError().text();
+            return true;
+        }
+        candidate = query.next() ? query.value(0).toLongLong() : 0;
+        query.finish();
+    }
+    return false;
+}
+
+QString keywordNotFoundError() {
+    return QStringLiteral("The keyword isn't in the catalog.");
+}
+
+QString keywordTakenError() {
+    return QStringLiteral("A keyword with that name is already there.");
+}
+
+// Whether a keyword already sits under parent (0: the top level) with name's key, other than except.
+bool siblingTaken(QSqlDatabase &database, qint64 parent, const QString &name, qint64 except, QString &error) {
+    QSqlQuery query(database);
+    if (!query.prepare("SELECT 1 FROM keywords WHERE ifnull(parent_id, 0) = ? AND name_key = ? AND id <> ?")) {
+        error = query.lastError().text();
+        return true;
+    }
+    query.addBindValue(qlonglong(parent));
+    query.addBindValue(keywordKey(name));
+    query.addBindValue(qlonglong(except));
+    if (!query.exec()) {
+        error = query.lastError().text();
+        return true;
+    }
+    return query.next();
+}
+
+// Applies one change to the keyword tree (issue #236). Photos stay linked to their keywords by id, so a
+// rename or move changes the path of every photo tagged with the keyword or its children.
+QString applyKeywordChange(QSqlDatabase &database, const CatalogKeywordChange &change) {
+    if (!isValidKeywordPath(change.path))
+        return invalidMetadataError();
+    QString error;
+    // A keyword a queued photo was just tagged with may not be saved yet: the photos are written after
+    // the changes, so it is added here.
+    const qint64 id = findKeyword(database, change.path, true, error);
+    if (!error.isEmpty())
+        return error;
+    if (change.kind == CatalogKeywordChange::Create)
+        return {};
+    if (id == 0)
+        return keywordNotFoundError();
+    QSqlQuery query(database);
+    switch (change.kind) {
+    case CatalogKeywordChange::Rename: {
+        const QString name = keywordName(change.value);
+        if (!isValidKeywordNodeName(name))
+            return invalidMetadataError();
+        if (!query.prepare("SELECT ifnull(parent_id, 0) FROM keywords WHERE id = ?"))
+            return query.lastError().text();
+        query.addBindValue(qlonglong(id));
+        if (!query.exec() || !query.next())
+            return query.lastError().isValid() ? query.lastError().text() : keywordNotFoundError();
+        const qint64 parent = query.value(0).toLongLong();
+        query.finish();
+        if (siblingTaken(database, parent, name, id, error))
+            return error.isEmpty() ? keywordTakenError() : error;
+        if (!query.prepare("UPDATE keywords SET name = ?, name_key = ? WHERE id = ?"))
+            return query.lastError().text();
+        query.addBindValue(name);
+        query.addBindValue(keywordKey(name));
+        query.addBindValue(qlonglong(id));
+        return query.exec() ? QString() : query.lastError().text();
+    }
+    case CatalogKeywordChange::Move: {
+        qint64 parent = 0;
+        if (!change.value.trimmed().isEmpty()) {
+            if (!isValidKeywordPath(change.value))
+                return invalidMetadataError();
+            parent = findKeyword(database, change.value, true, error);
+            if (!error.isEmpty())
+                return error;
+            if (isSameOrBelow(database, parent, id, error))
+                return error.isEmpty() ? QStringLiteral("A keyword can't move under itself.") : error;
+        }
+        if (!query.prepare("SELECT name FROM keywords WHERE id = ?"))
+            return query.lastError().text();
+        query.addBindValue(qlonglong(id));
+        if (!query.exec() || !query.next())
+            return query.lastError().isValid() ? query.lastError().text() : keywordNotFoundError();
+        const QString name = query.value(0).toString();
+        query.finish();
+        // A name holding the separator, kept from before the tree, would read as a path under a parent.
+        if (parent != 0 && !isValidKeywordNodeName(name))
+            return invalidMetadataError();
+        if (siblingTaken(database, parent, name, id, error))
+            return error.isEmpty() ? keywordTakenError() : error;
+        if (!query.prepare("UPDATE keywords SET parent_id = ? WHERE id = ?"))
+            return query.lastError().text();
+        query.addBindValue(keywordParentValue(parent));
+        query.addBindValue(qlonglong(id));
+        return query.exec() ? QString() : query.lastError().text();
+    }
+    case CatalogKeywordChange::SetSynonyms: {
+        if (!std::all_of(change.synonyms.cbegin(), change.synonyms.cend(), isValidKeyword))
+            return invalidMetadataError();
+        if (!query.prepare("DELETE FROM keyword_synonyms WHERE keyword_id = ?"))
+            return query.lastError().text();
+        query.addBindValue(qlonglong(id));
+        if (!query.exec() ||
+            !query.prepare("INSERT INTO keyword_synonyms(keyword_id, name, name_key, position) VALUES (?, ?, ?, ?)"))
+            return query.lastError().text();
+        int position = 0;
+        QSet<QString> seen;
+        for (const auto &synonym : change.synonyms) {
+            const QString name = keywordName(synonym);
+            if (seen.contains(keywordKey(name)))
+                continue;
+            seen.insert(keywordKey(name));
+            query.bindValue(0, qlonglong(id));
+            query.bindValue(1, name);
+            query.bindValue(2, keywordKey(name));
+            query.bindValue(3, position++);
+            if (!query.exec())
+                return query.lastError().text();
+        }
+        return {};
+    }
+    case CatalogKeywordChange::Create:
+        break;
+    }
+    return {};
+}
+
+bool validKeywordSets(const QList<CatalogKeywordSet> &sets) {
+    QSet<QString> ids;
+    for (const auto &set : sets) {
+        if (set.id.isEmpty() || ids.contains(set.id) || !isValidKeywordSetName(set.name) ||
+            !std::all_of(set.keywords.cbegin(), set.keywords.cend(), isValidKeywordPath))
+            return false;
+        ids.insert(set.id);
+    }
+    return true;
+}
+
+// Replaces the stored keyword sets, adding any keyword they name that isn't there yet.
+QString writeKeywordSets(QSqlDatabase &database, const QList<CatalogKeywordSet> &sets) {
+    if (!validKeywordSets(sets))
+        return invalidMetadataError();
+    QSqlQuery query(database), member(database);
+    if (!query.exec("DELETE FROM keyword_sets") ||
+        !query.prepare("INSERT INTO keyword_sets(id, name, position) VALUES (?, ?, ?)") ||
+        !member.prepare("INSERT INTO keyword_set_members(set_id, keyword_id, position) VALUES (?, ?, ?)"))
+        return query.lastError().isValid() ? query.lastError().text() : member.lastError().text();
+    for (qsizetype index = 0; index < sets.size(); ++index) {
+        query.bindValue(0, sets[index].id);
+        query.bindValue(1, sets[index].name.trimmed());
+        query.bindValue(2, int(index));
+        if (!query.exec())
+            return query.lastError().text();
+        QSet<qint64> added;
+        int position = 0;
+        for (const auto &keyword : sets[index].keywords) {
+            QString error;
+            const qint64 id = findKeyword(database, keyword, true, error);
+            if (!error.isEmpty())
+                return error;
+            if (added.contains(id))
+                continue;
+            added.insert(id);
+            member.bindValue(0, sets[index].id);
+            member.bindValue(1, qlonglong(id));
+            member.bindValue(2, position++);
+            if (!member.exec())
+                return member.lastError().text();
+        }
+    }
+    return {};
+}
+
+// Removes the top-level keywords nothing uses any more: no photo, child, synonym, or set. A keyword
+// with a parent is part of a tree the user built and stays.
+QString removeUnusedKeywords(QSqlDatabase &database) {
+    QSqlQuery cleanup(database);
+    if (!cleanup.exec("DELETE FROM keywords WHERE parent_id IS NULL "
+                      "AND NOT EXISTS (SELECT 1 FROM photo_keywords WHERE photo_keywords.keyword_id = keywords.id) "
+                      "AND NOT EXISTS (SELECT 1 FROM keywords AS child WHERE child.parent_id = keywords.id) "
+                      "AND NOT EXISTS (SELECT 1 FROM keyword_synonyms WHERE keyword_synonyms.keyword_id = keywords.id) "
+                      "AND NOT EXISTS (SELECT 1 FROM keyword_set_members "
+                      "WHERE keyword_set_members.keyword_id = keywords.id)"))
+        return cleanup.lastError().text();
+    return {};
+}
+
+// Writes the metadata of every photo that carries a value, leaving the rest untouched. Keywords are
+// found by path, and added with any missing parents. Runs inside the caller's transaction.
 QString writeMetadata(QSqlDatabase &database, const QList<CatalogPhoto> &photos) {
     const bool anyMetadata = std::any_of(photos.cbegin(), photos.cend(),
                                          [](const CatalogPhoto &photo) { return photo.metadata.has_value(); });
@@ -1378,8 +1717,8 @@ QString writeMetadata(QSqlDatabase &database, const QList<CatalogPhoto> &photos)
     if (!anyMetadata && !anySource)
         return {};
 
-    QSqlQuery fields(database), clearKeywords(database), addKeyword(database), findKeyword(database),
-        link(database), source(database), cleanup(database);
+    QSqlQuery fields(database), clearKeywords(database), link(database), source(database);
+    QHash<QString, qint64> keywordIds;
     QString error;
     const auto prepare = [&](QSqlQuery &query, const char *statement) {
         if (error.isEmpty() && !query.prepare(QString::fromLatin1(statement)))
@@ -1393,8 +1732,6 @@ QString writeMetadata(QSqlDatabase &database, const QList<CatalogPhoto> &photos)
                         "capture_override = excluded.capture_override, sidecar_sha256 = excluded.sidecar_sha256, "
                         "sidecar_size = excluded.sidecar_size, sidecar_mtime_ns = excluded.sidecar_mtime_ns");
         prepare(clearKeywords, "DELETE FROM photo_keywords WHERE photo_id = ?");
-        prepare(addKeyword, "INSERT OR IGNORE INTO keywords(name, name_key) VALUES (?, ?)");
-        prepare(findKeyword, "SELECT id FROM keywords WHERE name_key = ?");
         prepare(link, "INSERT OR IGNORE INTO photo_keywords(photo_id, keyword_id) VALUES (?, ?)");
     }
     if (anySource)
@@ -1426,20 +1763,11 @@ QString writeMetadata(QSqlDatabase &database, const QList<CatalogPhoto> &photos)
             if (!clearKeywords.exec())
                 return clearKeywords.lastError().text();
             for (const auto &keyword : normalizedKeywords(metadata->keywords)) {
-                const QString key = keywordKey(keyword);
-                addKeyword.bindValue(0, keyword);
-                addKeyword.bindValue(1, key);
-                if (!addKeyword.exec())
-                    return addKeyword.lastError().text();
-                findKeyword.bindValue(0, key);
-                if (!findKeyword.exec())
-                    return findKeyword.lastError().text();
-                if (!findKeyword.next())
-                    return QStringLiteral("Could not find a saved keyword.");
-                const qint64 keywordId = findKeyword.value(0).toLongLong();
-                findKeyword.finish();
+                const qint64 keywordId = findKeyword(database, keyword, true, error, &keywordIds);
+                if (!error.isEmpty())
+                    return error;
                 link.bindValue(0, photo.id);
-                link.bindValue(1, keywordId);
+                link.bindValue(1, qlonglong(keywordId));
                 if (!link.exec())
                     return link.lastError().text();
             }
@@ -1463,18 +1791,102 @@ QString writeMetadata(QSqlDatabase &database, const QList<CatalogPhoto> &photos)
                 return source.lastError().text();
         }
     }
-    if (anyMetadata &&
-        !cleanup.exec("DELETE FROM keywords WHERE NOT EXISTS "
-                      "(SELECT 1 FROM photo_keywords WHERE photo_keywords.keyword_id = keywords.id)"))
-        return cleanup.lastError().text();
-    return {};
+    return anyMetadata ? removeUnusedKeywords(database) : QString();
 }
 
-// Reads the metadata tables into photos. Returns an error for a broken reference, a value of
-// the wrong type, or one that fails validation.
-QString readMetadata(QSqlDatabase &database, QList<CatalogPhoto> &photos) {
+// The order loadCatalog returns keywords in: by keywordKey, in code point order as SQLite compares text.
+void sortByKeywordKey(QStringList &keywords) {
+    std::sort(keywords.begin(), keywords.end(), [](const QString &left, const QString &right) {
+        return keywordKey(left).toUcs4() < keywordKey(right).toUcs4();
+    });
+}
+
+// Reads every keyword's path into paths by id, the tree with synonyms, and the keyword sets (issue
+// #236). A name or synonym that isn't valid, a key that doesn't match its name, a parent that is
+// missing or makes a cycle, or a set that isn't valid makes the catalog invalid.
+QString readKeywordTree(QSqlDatabase &database, QHash<qint64, QString> &paths, QList<CatalogKeyword> &tree,
+                        QList<CatalogKeywordSet> &sets) {
+    struct Node {
+        QString name;
+        qint64 parent = 0;
+    };
+    QHash<qint64, Node> nodes;
     QSqlQuery query(database);
-    for (const char *table : {"photo_metadata", "photo_keywords", "source_metadata"}) {
+    if (!query.exec("SELECT id, name, name_key, ifnull(parent_id, 0) FROM keywords"))
+        return query.lastError().text();
+    while (query.next()) {
+        const QString name = query.value(1).toString();
+        const qint64 parent = query.value(3).toLongLong();
+        // A key that doesn't match its name would let the same keyword be saved twice. Only a top-level
+        // keyword, as stored before the tree, may hold the separator.
+        if (!isValidKeyword(name) || query.value(2).toString() != keywordKey(name) ||
+            (parent != 0 && !isValidKeywordNodeName(name)))
+            return invalidMetadataError();
+        nodes.insert(query.value(0).toLongLong(), {keywordName(name), parent});
+    }
+    if (query.lastError().isValid())
+        return query.lastError().text();
+    for (auto it = nodes.cbegin(); it != nodes.cend(); ++it) {
+        QStringList parts{it->name};
+        for (qint64 parent = it->parent; parent != 0;) {
+            const auto found = nodes.constFind(parent);
+            if (found == nodes.cend() || parts.size() > nodes.size())
+                return invalidMetadataError();
+            parts.prepend(found->name);
+            parent = found->parent;
+        }
+        // A top-level name holding the separator comes back marked as one name.
+        paths.insert(it.key(), keywordPath(parts));
+    }
+
+    QHash<qint64, QStringList> synonyms;
+    if (!query.exec("SELECT keyword_id, name, name_key FROM keyword_synonyms ORDER BY keyword_id, position"))
+        return query.lastError().text();
+    while (query.next()) {
+        const QString name = query.value(1).toString();
+        if (!paths.contains(query.value(0).toLongLong()) || !isValidKeyword(name) ||
+            query.value(2).toString() != keywordKey(name))
+            return invalidMetadataError();
+        synonyms[query.value(0).toLongLong()].append(keywordName(name));
+    }
+    if (query.lastError().isValid())
+        return query.lastError().text();
+    for (auto it = paths.cbegin(); it != paths.cend(); ++it)
+        tree.append(CatalogKeyword{it.value(), synonyms.value(it.key())});
+    std::sort(tree.begin(), tree.end(), [](const CatalogKeyword &left, const CatalogKeyword &right) {
+        return keywordKey(left.path).toUcs4() < keywordKey(right.path).toUcs4();
+    });
+
+    if (!query.exec("SELECT id, name FROM keyword_sets ORDER BY position"))
+        return query.lastError().text();
+    QHash<QString, qsizetype> setRows;
+    while (query.next()) {
+        setRows.insert(query.value(0).toString(), sets.size());
+        sets.append(CatalogKeywordSet{query.value(0).toString(), query.value(1).toString(), {}});
+    }
+    if (query.lastError().isValid())
+        return query.lastError().text();
+    if (!query.exec("SELECT set_id, keyword_id FROM keyword_set_members ORDER BY set_id, position"))
+        return query.lastError().text();
+    while (query.next()) {
+        const auto row = setRows.constFind(query.value(0).toString());
+        const auto path = paths.constFind(query.value(1).toLongLong());
+        if (row == setRows.cend() || path == paths.cend())
+            return invalidMetadataError();
+        sets[*row].keywords.append(*path);
+    }
+    if (query.lastError().isValid())
+        return query.lastError().text();
+    return validKeywordSets(sets) ? QString() : invalidMetadataError();
+}
+
+// Reads the metadata tables into photos, and the keyword tree and sets. Returns an error for a broken
+// reference, a value of the wrong type, or one that fails validation.
+QString readMetadata(QSqlDatabase &database, QList<CatalogPhoto> &photos, QList<CatalogKeyword> &tree,
+                     QList<CatalogKeywordSet> &sets) {
+    QSqlQuery query(database);
+    for (const char *table : {"photo_metadata", "photo_keywords", "source_metadata", "keywords", "keyword_synonyms",
+                              "keyword_set_members"}) {
         if (!query.exec(QStringLiteral("PRAGMA foreign_key_check(%1)").arg(QLatin1String(table))))
             return query.lastError().text();
         if (query.next())
@@ -1505,20 +1917,20 @@ QString readMetadata(QSqlDatabase &database, QList<CatalogPhoto> &photos) {
     if (query.lastError().isValid())
         return query.lastError().text();
 
-    if (!query.exec("SELECT photo_keywords.photo_id, keywords.name, keywords.name_key FROM photo_keywords "
-                    "JOIN keywords ON keywords.id = photo_keywords.keyword_id "
-                    "ORDER BY photo_keywords.photo_id, keywords.name_key"))
+    QHash<qint64, QString> paths;
+    if (const QString error = readKeywordTree(database, paths, tree, sets); !error.isEmpty())
+        return error;
+    if (!query.exec("SELECT photo_id, keyword_id FROM photo_keywords"))
         return query.lastError().text();
     while (query.next()) {
         const auto row = rows.constFind(query.value(0).toString());
-        const QString name = query.value(1).toString();
-        // A key that doesn't match its name would let the same keyword be saved twice.
-        if (row == rows.cend() || !isValidKeyword(name) || query.value(2).toString() != keywordKey(name))
+        const auto path = paths.constFind(query.value(1).toLongLong());
+        if (row == rows.cend() || path == paths.cend())
             return invalidMetadataError();
         auto &metadata = photos[*row].metadata;
         if (!metadata)
             metadata = PhotoMetadata{};
-        metadata->keywords.append(keywordName(name));
+        metadata->keywords.append(*path);
     }
     if (query.lastError().isValid())
         return query.lastError().text();
@@ -1548,8 +1960,10 @@ QString readMetadata(QSqlDatabase &database, QList<CatalogPhoto> &photos) {
         return query.lastError().text();
 
     for (auto &photo : photos) {
-        if (photo.metadata)
+        if (photo.metadata) {
+            sortByKeywordKey(photo.metadata->keywords);
             photo.metadata->keywords = normalizedKeywords(photo.metadata->keywords);
+        }
         if (!validMetadata(photo))
             return invalidMetadataError();
     }
@@ -1704,7 +2118,7 @@ QString migrate(QSqlDatabase &database) {
         return QStringLiteral("This database is not a Photo Lab catalog.");
     if (version == schemaVersion)
         return {};
-    // Version 9 rebuilds the photos table, which other tables reference with cascading deletes, so
+    // Versions 9 and 11 rebuild the photos and keywords tables, which other tables reference, so
     // foreign keys are off for the migration (they can't change inside a transaction) and checked
     // before it commits.
     if (!query.exec("PRAGMA foreign_keys = OFF"))
@@ -1835,6 +2249,30 @@ QString migrate(QSqlDatabase &database) {
         ok = query.exec("ALTER TABLE source_metadata ADD COLUMN focal_35mm INTEGER")
           && query.exec("PRAGMA user_version = 10");
     }
+    if (ok && version < 11) {
+        // The keyword tree, synonyms, and keyword sets (issue #236, approved by the maintainer December
+        // 16, 2026). A keyword gets a parent, and its name is unique among its siblings rather than in
+        // the catalog, so the table is rebuilt without the old UNIQUE name_key, keeping every id: photos
+        // keep their keywords, which all become top-level keywords with unchanged names.
+        ok = query.exec("CREATE TABLE keywords_v11 (id INTEGER PRIMARY KEY, name TEXT NOT NULL, name_key TEXT NOT NULL, "
+                        "parent_id INTEGER NULL REFERENCES keywords(id), CHECK(parent_id IS NULL OR parent_id <> id))")
+          && query.exec("INSERT INTO keywords_v11 (id, name, name_key) SELECT id, name, name_key FROM keywords")
+          && query.exec("DROP TABLE keywords")
+          && query.exec("ALTER TABLE keywords_v11 RENAME TO keywords")
+          // Siblings are unique by name_key; top-level keywords (parent 0, as no id is 0) are siblings.
+          && query.exec("CREATE UNIQUE INDEX keywords_parent_name ON keywords(ifnull(parent_id, 0), name_key)")
+          && query.exec("CREATE INDEX keywords_parent ON keywords(parent_id)")
+          && query.exec("CREATE TABLE keyword_synonyms (keyword_id INTEGER NOT NULL REFERENCES keywords(id) "
+                        "ON DELETE CASCADE, name TEXT NOT NULL, name_key TEXT NOT NULL, position INTEGER NOT NULL, "
+                        "PRIMARY KEY (keyword_id, name_key), UNIQUE (keyword_id, position))")
+          && query.exec("CREATE TABLE keyword_sets (id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL "
+                        "CHECK(length(trim(name)) > 0), position INTEGER NOT NULL UNIQUE)")
+          && query.exec("CREATE TABLE keyword_set_members (set_id TEXT NOT NULL REFERENCES keyword_sets(id) "
+                        "ON DELETE CASCADE, keyword_id INTEGER NOT NULL REFERENCES keywords(id) ON DELETE CASCADE, "
+                        "position INTEGER NOT NULL, PRIMARY KEY (set_id, keyword_id), UNIQUE (set_id, position))")
+          && query.exec("CREATE INDEX keyword_set_members_keyword ON keyword_set_members(keyword_id)")
+          && query.exec("PRAGMA user_version = 11");
+    }
     if (ok && database.commit())
         return {};
     const QString error = ok ? database.lastError().text() : query.lastError().text();
@@ -1913,7 +2351,7 @@ CatalogContents loadCatalog(const QString &path) {
     }
     if (query.next())
         result.selection = query.value(0).toString();
-    result.error = readMetadata(connection.database, result.photos);
+    result.error = readMetadata(connection.database, result.photos, result.keywordTree, result.keywordSets);
     if (!result.error.isEmpty())
         return result;
     result.error = readHistory(connection.database, result.photos, historySteps);
@@ -2002,8 +2440,9 @@ bool writeAlbums(QSqlQuery &query, const QList<CatalogAlbum> &albums) {
 }
 
 QString saveCatalog(const QString &path, const QList<CatalogPhoto> &photos, const QString &selection,
-                    const std::optional<QList<CatalogAlbum>> &albums) {
-    if (!std::all_of(photos.cbegin(), photos.cend(), validMetadata))
+                    const std::optional<QList<CatalogAlbum>> &albums, const QList<CatalogKeywordChange> &keywordChanges,
+                    const std::optional<QList<CatalogKeywordSet>> &keywordSets) {
+    if (!std::all_of(photos.cbegin(), photos.cend(), validMetadata) || (keywordSets && !validKeywordSets(*keywordSets)))
         return invalidMetadataError();
     if (!std::all_of(photos.cbegin(), photos.cend(), validHistory) ||
         !std::all_of(photos.cbegin(), photos.cend(), validSnapshots))
@@ -2028,6 +2467,21 @@ QString saveCatalog(const QString &path, const QList<CatalogPhoto> &photos, cons
     auto &database = connection.database;
     if (!database.transaction())
         return database.lastError().text();
+
+    // The tree changes first: the photos in this save already name their keywords by the new paths. Unused
+    // top-level keywords go first, as the library already dropped them, so none can block a rename.
+    if (!keywordChanges.isEmpty()) {
+        if (const QString error = removeUnusedKeywords(database); !error.isEmpty()) {
+            database.rollback();
+            return error;
+        }
+    }
+    for (const auto &change : keywordChanges) {
+        if (const QString error = applyKeywordChange(database, change); !error.isEmpty()) {
+            database.rollback();
+            return error;
+        }
+    }
 
     QSqlQuery query(database);
     if (!query.prepare("INSERT INTO photos(id, path, width, height, recipe, import_order, folder, rating, flag, color_label, "
@@ -2064,6 +2518,15 @@ QString saveCatalog(const QString &path, const QList<CatalogPhoto> &photos, cons
     if (const QString error = writeHistory(database, written); !error.isEmpty()) {
         database.rollback();
         return error;
+    }
+    if (keywordSets) {
+        QString error = writeKeywordSets(database, *keywordSets);
+        if (error.isEmpty())
+            error = removeUnusedKeywords(database);
+        if (!error.isEmpty()) {
+            database.rollback();
+            return error;
+        }
     }
     // Removing a virtual copy deletes its history, snapshots, metadata, and album places with it.
     for (const auto &id : std::as_const(removed)) {
@@ -2399,8 +2862,16 @@ CatalogRestore restoreCatalog(const QString &path, const QString &source, bool c
     {
         const auto empty = loadCatalog(replacement);
         result.error = empty.error;
+        // The keyword tree (issue #236) is carried whole: keywords no photo uses, synonyms, and sets.
+        QList<CatalogKeywordChange> tree;
+        for (const auto &keyword : std::as_const(result.catalog.keywordTree)) {
+            tree.append(CatalogKeywordChange{CatalogKeywordChange::Create, keyword.path, {}, {}});
+            if (!keyword.synonyms.isEmpty())
+                tree.append(CatalogKeywordChange{CatalogKeywordChange::SetSynonyms, keyword.path, {}, keyword.synonyms});
+        }
         if (result.error.isEmpty())
-            result.error = saveCatalog(replacement, result.catalog.photos, result.catalog.selection, result.catalog.albums);
+            result.error = saveCatalog(replacement, result.catalog.photos, result.catalog.selection, result.catalog.albums,
+                                       tree, result.catalog.keywordSets);
     }
     if (!result.error.isEmpty())
         return result;

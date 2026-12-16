@@ -59,14 +59,17 @@ bool BatchExport::start(const QList<int> &rows, const QString &folder, const Exp
         canonical.isEmpty())
         return false;
     QList<Item> items;
+    const QHash<QString, QStringList> synonyms = m_library.keywordSynonyms();
     for (const int row : rows) {
         if (!m_library.contains(row))
             continue;
         const auto &photo = m_library.photo(row);
         Item item{row, photo.id, photo.path, photo.size, photo.pngExifOrientation, photo.edits(), std::nullopt,
                   photo.source, photo.metadata.captureOverride, photo.metadata.title};
-        if (options.includeMetadata || options.includeLocation)
+        if (options.includeMetadata || options.includeLocation) {
             item.metadata = photo.metadata;
+            item.synonyms = synonyms;
+        }
         items.append(item);
     }
     if (items.isEmpty())
@@ -231,7 +234,7 @@ void BatchExport::next() {
             item.source ? item.source : std::optional<SourceMetadataRecord>(readSourceRecord(item.path));
         std::optional<ExportMetadata> embedded;
         if (item.metadata)
-            embedded = exportMetadataFor(*item.metadata, record, options.includeLocation);
+            embedded = exportMetadataFor(*item.metadata, record, options.includeLocation, item.synonyms);
         const QString capturedAt = !item.captureOverride.isEmpty() ? item.captureOverride
                                    : record && record->readOk      ? record->capturedAt
                                                                    : QString();

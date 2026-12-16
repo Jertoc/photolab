@@ -215,7 +215,13 @@ SidecarWrite writeSidecarFile(const QString &photoPath, const PhotoMetadata &met
     fields.creator = metadata.creator;
     fields.copyright = metadata.copyright;
     fields.capturedAt = metadata.captureOverride;
-    fields.keywords = metadata.keywords;
+    // dc:subject holds each keyword's own name, as before the tree; Lightroom's hierarchy gains the
+    // paths of keywords that have a parent (issue #236).
+    for (const auto &keyword : metadata.keywords) {
+        fields.keywords.append(keywordLeaf(keyword));
+        if (keywordPathParts(keyword).size() > 1)
+            fields.hierarchy.append(keywordPathText(keyword));
+    }
     const SidecarMerge merged = mergeSidecar(existing, fields);
     if (merged.unsafe)
         return finished(result, SidecarWrite::Refused, QStringLiteral("cantMergeSafely"));

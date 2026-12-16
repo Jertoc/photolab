@@ -8,10 +8,12 @@
 #include <QMutex>
 #include <QRegularExpression>
 #include <QSet>
+#include <QUuid>
 #include <QtConcurrentRun>
 #include <algorithm>
 #include <cmath>
 #include <memory>
+#include <optional>
 #include <utility>
 
 #include "catalogsession.h"
@@ -274,6 +276,8 @@ QStringList orderedKeywords(const QStringList &keywords) {
 void MetadataController::saveKeywords(int row, const QStringList &keywords) {
     auto &photo = m_library.photo(row);
     m_library.setKeywords(row, keywords);
+    // The catalog removes top-level keywords nothing uses any more in the same save.
+    pruneKeywordTree();
     MetadataParts parts;
     parts.history = false;
     parts.edited = true;
@@ -283,46 +287,355 @@ void MetadataController::saveKeywords(int row, const QStringList &keywords) {
         emit metadataChanged();
 }
 
+namespace {
+// A keyword path the user may add: each part a keyword name without the separator. A top-level keyword
+// stored before the tree whose name holds it is still found by that name.
+bool isNewKeywordPath(const QString &path) {
+    const QStringList parts = keywordPathParts(path);
+    return std::all_of(parts.cbegin(), parts.cend(), isValidKeywordNodeName);
+}
+
+// The paths in comma-separated (or Arabic-comma-separated) text, as typed paths; nullopt when one
+// isn't valid. A name holding the separator, as a suggestion offers it, is taken only when known.
+std::optional<QStringList> typedKeywordPaths(const QString &text, const QHash<QString, QString> &known) {
+    QStringList paths;
+    static const QRegularExpression separator(QStringLiteral("[,\\x{060C}]"));
+    for (const auto &part : text.split(separator)) {
+        const QString path = keywordPathText(part);
+        if (path.isEmpty())
+            continue;
+        if (!isNewKeywordPath(path) && !(path.startsWith(KeywordLiteralMark) && known.contains(keywordKey(path))))
+            return std::nullopt;
+        paths.append(path);
+    }
+    return paths;
+}
+} // namespace
+
+QHash<QString, QString> MetadataController::knownKeywords() const {
+    QHash<QString, QString> known;
+    const auto add = [&](const QString &path) {
+        // The path and each of its parents, in the first spelling met.
+        QStringList parts = keywordPathParts(path);
+        while (!parts.isEmpty()) {
+            const QString prefix = keywordPath(parts);
+            if (!known.contains(keywordKey(prefix)))
+                known.insert(keywordKey(prefix), prefix);
+            parts.removeLast();
+        }
+        if (!known.contains(keywordKey(path)))
+            known.insert(keywordKey(path), path);
+    };
+    for (const auto &keyword : m_library.keywordTree())
+        add(keyword.path);
+    for (const auto &photo : m_library.photos()) {
+        for (const auto &keyword : photo.metadata.keywords)
+            add(keyword);
+    }
+    return known;
+}
+
+QString MetadataController::spelledPath(const QString &path, const QHash<QString, QString> &known) const {
+    if (const auto whole = known.constFind(keywordKey(path)); whole != known.cend())
+        return *whole;
+    const QStringList parts = keywordPathParts(path);
+    QStringList spelled;
+    for (const auto &part : parts) {
+        const QString prefix = keywordPath(spelled + QStringList{part});
+        const auto found = known.constFind(keywordKey(prefix));
+        spelled.append(found != known.cend() ? keywordLeaf(*found) : part);
+    }
+    return keywordPath(spelled);
+}
+
+void MetadataController::addToTree(const QString &path) {
+    auto &tree = m_library.keywordTree();
+    QSet<QString> keys;
+    for (const auto &keyword : std::as_const(tree))
+        keys.insert(keywordKey(keyword.path));
+    QStringList parts = keywordPathParts(path);
+    bool added = false;
+    for (qsizetype count = 1; count <= parts.size(); ++count) {
+        const QString prefix = count == parts.size() ? path : keywordPath(parts.mid(0, count));
+        if (!keys.contains(keywordKey(prefix))) {
+            keys.insert(keywordKey(prefix));
+            tree.append(CatalogKeyword{prefix, {}});
+            added = true;
+        }
+    }
+    if (added) {
+        std::sort(tree.begin(), tree.end(), [](const CatalogKeyword &left, const CatalogKeyword &right) {
+            return keywordKey(left.path).toUcs4() < keywordKey(right.path).toUcs4();
+        });
+    }
+}
+
+void MetadataController::pruneKeywordTree() {
+    QSet<QString> kept;
+    for (const auto &photo : m_library.photos()) {
+        for (const auto &keyword : photo.metadata.keywords)
+            kept.insert(keywordKey(keyword));
+    }
+    for (const auto &set : m_library.keywordSets()) {
+        for (const auto &keyword : set.keywords)
+            kept.insert(keywordKey(keyword));
+    }
+    auto &tree = m_library.keywordTree();
+    for (const auto &keyword : std::as_const(tree)) {
+        if (!keyword.synonyms.isEmpty())
+            kept.insert(keywordKey(keyword.path));
+        if (keywordPathParts(keyword.path).size() > 1)
+            kept.insert(keywordKey(keywordParent(keyword.path)));
+    }
+    tree.removeIf([&](const CatalogKeyword &keyword) {
+        return keywordPathParts(keyword.path).size() == 1 && !kept.contains(keywordKey(keyword.path));
+    });
+}
+
+void MetadataController::addKeywordPaths(int row, const QStringList &paths) {
+    QStringList keywords = m_library.photo(row).metadata.keywords;
+    QSet<QString> keys;
+    for (const auto &keyword : std::as_const(keywords))
+        keys.insert(keywordKey(keyword));
+    // The spellings the library already uses, which the catalog would keep.
+    const QHash<QString, QString> known = knownKeywords();
+    bool added = false;
+    for (const auto &path : paths) {
+        const QString key = keywordKey(path);
+        if (keys.contains(key))
+            continue;
+        keys.insert(key);
+        const QString spelled = spelledPath(path, known);
+        keywords.append(spelled);
+        addToTree(spelled);
+        added = true;
+    }
+    if (!added)
+        return;
+    sortKeywords(keywords);
+    saveKeywords(row, keywords);
+}
+
 QString MetadataController::addKeyword(const QString &text, const QString &photoKey) {
     const int row = rowFor(photoKey);
     if (row < 0)
         return QStringLiteral("missing");
     if (!m_catalog.writable())
         return QStringLiteral("readOnly");
-    QStringList names;
     // A comma separates keywords, the Arabic comma (U+060C) too.
+    const auto paths = typedKeywordPaths(withoutUnencodable(text), knownKeywords());
+    if (!paths)
+        return QStringLiteral("invalid");
+    addKeywordPaths(row, *paths);
+    return {};
+}
+
+QVariantList MetadataController::keywordTree() const {
+    QHash<QString, QString> known = knownKeywords();
+    QHash<QString, QStringList> synonyms;
+    for (const auto &keyword : m_library.keywordTree()) {
+        known.insert(keywordKey(keyword.path), keyword.path);
+        synonyms.insert(keywordKey(keyword.path), keyword.synonyms);
+    }
+    QMap<QList<uint>, QString> ordered;
+    for (auto it = known.cbegin(); it != known.cend(); ++it)
+        ordered.insert(it.key().toUcs4(), it.value());
+    QVariantList result;
+    for (const auto &path : std::as_const(ordered)) {
+        const QStringList parts = keywordPathParts(path);
+        result.append(QVariantMap{{"path", path}, {"name", parts.constLast()},
+                                  {"parent", keywordParent(path)}, {"depth", int(parts.size() - 1)},
+                                  {"synonyms", synonyms.value(keywordKey(path))}});
+    }
+    return result;
+}
+
+QString MetadataController::createKeyword(const QString &path) {
+    if (!m_catalog.writable())
+        return QStringLiteral("readOnly");
+    const QString typed = keywordPathText(withoutUnencodable(path));
+    if (typed.isEmpty() || !isNewKeywordPath(typed))
+        return QStringLiteral("invalid");
+    const QString spelled = spelledPath(typed, knownKeywords());
+    const auto &tree = m_library.keywordTree();
+    if (std::any_of(tree.cbegin(), tree.cend(),
+                    [&](const CatalogKeyword &keyword) { return keywordKey(keyword.path) == keywordKey(spelled); }))
+        return {};
+    addToTree(spelled);
+    m_catalog.enqueueKeywordChange({CatalogKeywordChange::Create, spelled, {}, {}});
+    m_catalog.queueSave();
+    emit metadataChanged();
+    return {};
+}
+
+void MetadataController::replaceKeywordPaths(const QString &from, const QString &to) {
+    const QString fromKey = keywordKey(from);
+    const qsizetype count = keywordPathParts(from).size();
+    const auto moved = [&](const QString &path) {
+        const QString key = keywordKey(path);
+        if (key != fromKey && !key.startsWith(fromKey + KeywordPathSeparator))
+            return path;
+        return keywordPath(keywordPathParts(to) + keywordPathParts(path).mid(count));
+    };
+    for (auto &keyword : m_library.keywordTree())
+        keyword.path = moved(keyword.path);
+    std::sort(m_library.keywordTree().begin(), m_library.keywordTree().end(),
+              [](const CatalogKeyword &left, const CatalogKeyword &right) {
+        return keywordKey(left.path).toUcs4() < keywordKey(right.path).toUcs4();
+    });
+    for (auto &set : m_library.keywordSets()) {
+        for (auto &keyword : set.keywords)
+            keyword = moved(keyword);
+    }
+    for (int row = 0; row < m_library.count(); ++row) {
+        const QStringList &keywords = m_library.photo(row).metadata.keywords;
+        QStringList changed;
+        for (const auto &keyword : keywords)
+            changed.append(moved(keyword));
+        if (changed != keywords)
+            m_library.setKeywords(row, orderedKeywords(changed));
+    }
+}
+
+QString MetadataController::renameKeyword(const QString &path, const QString &name) {
+    if (!m_catalog.writable())
+        return QStringLiteral("readOnly");
+    const auto known = knownKeywords();
+    const auto found = known.constFind(keywordKey(keywordPathText(path)));
+    if (found == known.cend())
+        return QStringLiteral("missing");
+    const QString from = *found;
+    const QString newName = keywordName(withoutUnencodable(name));
+    if (!isValidKeywordNodeName(newName))
+        return QStringLiteral("invalid");
+    const QString parent = keywordParent(from);
+    const QString to = parent.isEmpty() ? newName : parent + KeywordPathSeparator + newName;
+    if (to == from)
+        return {};
+    if (keywordKey(to) != keywordKey(from) && known.contains(keywordKey(to)))
+        return QStringLiteral("taken");
+    addToTree(from);
+    replaceKeywordPaths(from, to);
+    // The catalog finds the keyword by its path as stored, before this change; queued photos take
+    // their keywords from the library, as after it.
+    m_catalog.enqueueKeywordChange({CatalogKeywordChange::Rename, from, newName, {}});
+    m_catalog.queueSave();
+    emit metadataChanged();
+    return {};
+}
+
+QString MetadataController::moveKeyword(const QString &path, const QString &parent) {
+    if (!m_catalog.writable())
+        return QStringLiteral("readOnly");
+    const auto known = knownKeywords();
+    const auto found = known.constFind(keywordKey(keywordPathText(path)));
+    if (found == known.cend())
+        return QStringLiteral("missing");
+    const QString from = *found;
+    const QString target = keywordPathText(withoutUnencodable(parent));
+    const QString name = keywordLeaf(from);
+    // At the top level a name holding "|" stays marked as one name.
+    QString to = keywordPath({name});
+    QString spelledTarget;
+    if (!target.isEmpty()) {
+        spelledTarget = spelledPath(target, known);
+        const QString targetKey = keywordKey(spelledTarget), fromKey = keywordKey(from);
+        // Never under itself or one of its children; a name holding "|" can't sit under a parent.
+        if (!isNewKeywordPath(spelledTarget) || !isValidKeywordNodeName(name) || targetKey == fromKey ||
+            targetKey.startsWith(fromKey + KeywordPathSeparator))
+            return QStringLiteral("invalid");
+        to = spelledTarget + KeywordPathSeparator + name;
+    }
+    if (keywordKey(to) == keywordKey(from))
+        return {};
+    if (known.contains(keywordKey(to)))
+        return QStringLiteral("taken");
+    addToTree(from);
+    if (!spelledTarget.isEmpty())
+        addToTree(spelledTarget);
+    replaceKeywordPaths(from, to);
+    m_catalog.enqueueKeywordChange({CatalogKeywordChange::Move, from, spelledTarget, {}});
+    m_catalog.queueSave();
+    emit metadataChanged();
+    return {};
+}
+
+QString MetadataController::setKeywordSynonyms(const QString &path, const QString &text) {
+    if (!m_catalog.writable())
+        return QStringLiteral("readOnly");
+    const auto known = knownKeywords();
+    const auto found = known.constFind(keywordKey(keywordPathText(path)));
+    if (found == known.cend())
+        return QStringLiteral("missing");
+    QStringList synonyms;
+    QSet<QString> keys;
     static const QRegularExpression separator(QStringLiteral("[,\\x{060C}]"));
     for (const auto &part : withoutUnencodable(text).split(separator)) {
         const QString name = keywordName(part);
-        if (name.isEmpty())
+        if (name.isEmpty() || keys.contains(keywordKey(name)))
             continue;
         if (!isValidKeyword(name))
             return QStringLiteral("invalid");
-        names.append(name);
+        keys.insert(keywordKey(name));
+        synonyms.append(name);
     }
-    QStringList keywords = m_library.photo(row).metadata.keywords;
-    QSet<QString> keys;
-    for (const auto &keyword : std::as_const(keywords))
-        keys.insert(keywordKey(keyword));
-    // The spellings the library already uses, which the catalog would keep.
-    QHash<QString, QString> spellings;
-    for (const auto &photo : m_library.photos()) {
-        for (const auto &keyword : photo.metadata.keywords)
-            spellings.insert(keywordKey(keyword), keyword);
-    }
-    bool added = false;
-    for (const auto &name : std::as_const(names)) {
-        const QString key = keywordKey(name);
-        if (keys.contains(key))
+    addToTree(*found);
+    for (auto &keyword : m_library.keywordTree()) {
+        if (keywordKey(keyword.path) != keywordKey(*found))
             continue;
-        keys.insert(key);
-        keywords.append(spellings.value(key, name));
-        added = true;
+        if (keyword.synonyms == synonyms)
+            return {};
+        keyword.synonyms = synonyms;
     }
-    if (!added)
-        return {};
-    sortKeywords(keywords);
-    saveKeywords(row, keywords);
+    m_catalog.enqueueKeywordChange({CatalogKeywordChange::SetSynonyms, *found, {}, synonyms});
+    m_catalog.queueSave();
+    emit metadataChanged();
+    return {};
+}
+
+QVariantList MetadataController::keywordSets() const {
+    QVariantList result;
+    for (const auto &set : m_library.keywordSets())
+        result.append(QVariantMap{{"id", set.id}, {"name", set.name}, {"keywords", set.keywords}});
+    return result;
+}
+
+QString MetadataController::createKeywordSet(const QString &name, const QString &keywords) {
+    if (!m_catalog.writable())
+        return QStringLiteral("readOnly");
+    const QString trimmed = withoutUnencodable(name).trimmed();
+    const auto known = knownKeywords();
+    const auto paths = typedKeywordPaths(withoutUnencodable(keywords), known);
+    if (!isValidKeywordSetName(trimmed) || !paths || paths->isEmpty())
+        return QStringLiteral("invalid");
+    CatalogKeywordSet set{QUuid::createUuid().toString(QUuid::WithoutBraces), trimmed, {}};
+    QSet<QString> keys;
+    for (const auto &path : *paths) {
+        const QString spelled = spelledPath(path, known);
+        if (keys.contains(keywordKey(spelled)))
+            continue;
+        keys.insert(keywordKey(spelled));
+        set.keywords.append(spelled);
+        addToTree(spelled);
+    }
+    m_library.keywordSets().append(set);
+    m_catalog.markKeywordSetsDirty();
+    m_catalog.queueSave();
+    emit metadataChanged();
+    return set.id;
+}
+
+QString MetadataController::applyKeywordSet(const QString &id, const QString &photoKey) {
+    const auto &sets = m_library.keywordSets();
+    const auto set = std::find_if(sets.cbegin(), sets.cend(), [&](const CatalogKeywordSet &each) { return each.id == id; });
+    if (set == sets.cend())
+        return QStringLiteral("missing");
+    const int row = rowFor(photoKey);
+    if (row < 0)
+        return QStringLiteral("missing");
+    if (!m_catalog.writable())
+        return QStringLiteral("readOnly");
+    addKeywordPaths(row, set->keywords);
     return {};
 }
 
@@ -346,13 +659,18 @@ QStringList MetadataController::keywordSuggestions(const QString &prefix) const 
     for (const auto &keyword : keywords())
         own.insert(keywordKey(keyword));
     QMap<QList<uint>, QString> found;
+    const auto offer = [&](const QString &keyword) {
+        const QString key = keywordKey(keyword);
+        // A keyword in the tree is found by its path or its own name (issue #236).
+        if ((key.startsWith(start) || keywordKey(keywordLeaf(keyword)).startsWith(start)) && !own.contains(key))
+            found.insert(key.toUcs4(), keyword);
+    };
     for (const auto &photo : m_library.photos()) {
-        for (const auto &keyword : photo.metadata.keywords) {
-            const QString key = keywordKey(keyword);
-            if (key.startsWith(start) && !own.contains(key))
-                found.insert(key.toUcs4(), keyword);
-        }
+        for (const auto &keyword : photo.metadata.keywords)
+            offer(keyword);
     }
+    for (const auto &keyword : m_library.keywordTree())
+        offer(keyword.path);
     QStringList result;
     for (auto it = found.cbegin(); it != found.cend() && result.size() < MaxSuggestions; ++it)
         result.append(it.value());
