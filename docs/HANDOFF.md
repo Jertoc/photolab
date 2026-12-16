@@ -771,13 +771,15 @@ Plan (December 13, 2026, local time): [issuecomment-7685740638](https://github.c
     - The trail added an outline on every move, and the canvas repainted all of them. It now marks only the points the stroke takes (`extendDepthStroke` returns 2 for a point passed over), and the canvas paints only the new outlines.
     - `forgetSelection` now resets the depth stroke too.
   - **Test:** an undo mid-stroke, then redo. Each fix was mutation-checked.
-  - **Second review** of `3d9354c`: ready.
+  - **Second review** of `3d9354c` (base `e2262a0`): ready. Its note 1, the architecture doc's wording for the trail, was fixed in #231.
     - **Cosmetic notes, left open:**
       - Space on a focused brush button mid-drag can recolor the trail.
       - A DPR change mid-stroke loses the trail until release.
-      - Points kept off the photo's edge get no outline.
+      - Points kept along the edge while the pointer is off the photo get no outline.
       - An undo mid-stroke develops twice.
-    - **Untested end to end:** status 34, a photo switch mid-drag, a catalog round trip of painted strokes, and the canvas's pixels. Two mutations survive: an always-reset canvas, and a gesture id collision.
+    - **Untested end to end:** status 34, a photo switch mid-drag, Remove mid-stroke, a catalog round trip of painted strokes, and the canvas's pixels.
+    - **Mutations:** two of the second review's nine survive: an always-reset canvas, and a gesture id collision.
+    - **No real desktop run:** the trail's paint speed and look on screen are unmeasured.
 
 ## Unfinished work and known issues
 
@@ -785,7 +787,7 @@ Plan (December 13, 2026, local time): [issuecomment-7685740638](https://github.c
   - The maintainer's checks on real photos.
   - The maintainer's answer on whether making the map again should clear the brushes. It keeps them now.
   - Bokeh shapes, which are later work to plan with the maintainer.
-- Issue #25 slice 2b: merged as [PR #230](https://github.com/Jertoc/photolab/pull/230) at `4cf6586`, after two fresh reviews (the second, of `3d9354c`, ready). CI passed on that head.
+- Issue #25 slice 2b: merged as [PR #230](https://github.com/Jertoc/photolab/pull/230) at `4cf6586`, after two fresh reviews (the second, of `3d9354c` with base `e2262a0`, ready); CI passed on the head and on main (run 49874189005).
 - Issue #25 slice 2a: merged as [PR #229](https://github.com/Jertoc/photolab/pull/229) at `e2262a0`, after four fresh reviews (the last, of `7d1c9e6`, ready); CI passed on the head and on main.
 - Issue #25 slice 1b: merged as [PR #228](https://github.com/Jertoc/photolab/pull/228) at `872e56d`, after a ready review of `d029183` (base `a28e4d5`); CI passed on the head and on main.
 - Issue #23: every slice of its plan is merged (4b as [PR #226](https://github.com/Jertoc/photolab/pull/226) at `0f996e0`, after ready reviews of `8acea69` and `c6eb79e`). It stays open for the maintainer's manual checks on real photos, and for the later work the plan left out (landscape, individual people, body parts).
