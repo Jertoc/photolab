@@ -832,6 +832,8 @@ std::optional<QPointF> unorientPoint(QPointF shown, QSizeF size, const Adjustmen
 
 Adjustments developKey(Adjustments edits) {
     edits.masks.clear();
+    // Applied after the masks' layers are blended (issue #25), so not part of a layer.
+    edits.lensBlur = {};
     edits.rotation = 0;
     edits.clearGeometry();
     edits.crop = {};

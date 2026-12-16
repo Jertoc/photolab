@@ -590,6 +590,25 @@ QByteArray modelOf(const QByteArray &graph) {
 }
 }  // namespace
 
+QByteArray onnxDepthModel(bool flat) {
+    QByteArray graph;
+    QByteArray axes;
+    bytesField(axes, 1, "axes");
+    numberField(axes, 8, 1);
+    numberField(axes, 20, 7);  // INTS
+    // The mean of the three normalized channels: brighter is nearer.
+    bytesField(graph, 1, nodeOf("ReduceMean", {"pixel_values"}, flat ? "mean" : "predicted_depth",
+                                {axes, intAttribute("keepdims", 0)}));
+    if (flat) {
+        bytesField(graph, 1, nodeOf("Mul", {"mean", "zero"}, "predicted_depth"));
+        bytesField(graph, 5, floats("zero", {0.0f}));
+    }
+    bytesField(graph, 2, "depth");
+    bytesField(graph, 11, valueInfoOf("pixel_values", {1, 3, -1, -1}));
+    bytesField(graph, 12, valueInfoOf("predicted_depth", {1, -1, -1}));
+    return modelOf(graph);
+}
+
 QByteArray onnxSamEncoder(int steps) {
     QByteArray graph;
     QByteArray from = "input_image";

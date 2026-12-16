@@ -2716,6 +2716,17 @@ private slots:
                                        nullptr, nullptr)),
                  int(ExportResult::DngRetouched));
         QVERIFY(encodeRawDng(raw, spotted, QSize(64, 48)).status != RawDngStatus::Written);
+        // Lens blur (issue #25) likewise, at any Amount above 0.
+        Adjustments blurred;
+        blurred.lensBlur.map = QImage(8, 6, QImage::Format_Grayscale8);
+        blurred.lensBlur.map.fill(0);
+        blurred.lensBlur.model = "test";
+        blurred.lensBlur.modelSha256 = QString(64, 'a');
+        QCOMPARE(int(writeRawDngExport(raw, dir.filePath("blurred.dng"), blurred, QSize(64, 48), false, std::nullopt,
+                                       nullptr, nullptr)),
+                 int(ExportResult::DngBlurred));
+        QVERIFY(encodeRawDng(raw, blurred, QSize(64, 48)).status != RawDngStatus::Written);
+        QVERIFY(!QFileInfo::exists(dir.filePath("blurred.dng")));
         const auto sql = [&](const QString &statement) {
             QStringList rows;
             {

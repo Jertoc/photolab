@@ -54,6 +54,7 @@
 #include "imaging/defringe.h"
 #include "imaging/editfields.h"
 #include "imaging/lens.h"
+#include "imaging/lensblur.h"
 #include "imaging/lensprofile.h"
 #include "imaging/masks.h"
 #include "imaging/automask.h"
@@ -6591,6 +6592,219 @@ private slots:
                  automask::Status::Canceled);
     }
 
+    void depthMapsComeFromTheDepthModel() {
+        // Issue #25: the depth model runs on the photo, its long edge at the model's size and each
+        // side a multiple of 14, and gives a map of the photo's shape at the coverage size, nearest
+        // 255 and farthest 0. Only the depth model runs this way, and it only this way.
+        QTemporaryDir dir;
+        auto model = writeTestModel(dir, "depth.onnx", onnxDepthModel(), 518, 0, "depth");
+        model.input = "pixel_values";
+        model.output = "predicted_depth";
+        model.mean = {0.485f, 0.456f, 0.406f};
+        model.deviation = {0.229f, 0.224f, 0.225f};
+        auto flat = writeTestModel(dir, "flat.onnx", onnxDepthModel(true), 518, 0, "depth");
+        flat.input = model.input;
+        flat.output = model.output;
+        const auto subject = writeTestModel(dir, "subject.onnx", onnxModel(TestModel::Brightness, 64), 64);
+        const std::vector<automask::Model> models{model, flat, subject};
+        // Bright (near) at the left, dark (far) at the right, in a gradient.
+        QImage photo(1200, 800, QImage::Format_RGB32);
+        for (int y = 0; y < photo.height(); ++y)
+            for (int x = 0; x < photo.width(); ++x) {
+                const int v = 255 - x * 255 / (photo.width() - 1);
+                photo.setPixel(x, y, qRgb(v, v, v));
+            }
+        automask::Cancel cancel;
+        const auto result = automask::depth(dir.filePath("depth.onnx"), models, photo, cancel);
+        QCOMPARE(result.status, automask::Status::Ok);
+        QCOMPARE(result.model.id, QString("depth.onnx"));
+        QCOMPARE(result.coverage.format(), QImage::Format_Grayscale8);
+        QCOMPARE(result.coverage.size(), QSize(512, 341));
+        QVERIFY(result.coverage.pixelColor(2, 170).red() >= 250);
+        QVERIFY(result.coverage.pixelColor(509, 170).red() <= 5);
+        QVERIFY(std::abs(result.coverage.pixelColor(256, 170).red() - 128) <= 6);
+        // A map with no depth in it, the subject's model, and a mask's run of the depth model: refused.
+        QCOMPARE(automask::depth(dir.filePath("flat.onnx"), models, photo, cancel).status, automask::Status::InvalidOutput);
+        QCOMPARE(automask::depth(dir.filePath("subject.onnx"), models, photo, cancel).status, automask::Status::Unrecognized);
+        QCOMPARE(automask::select(dir.filePath("depth.onnx"), models, photo, cancel).status, automask::Status::Unrecognized);
+        QCOMPARE(automask::depth(dir.filePath("missing.onnx"), models, photo, cancel).status, automask::Status::NoModel);
+        automask::Cancel canceled;
+        canceled.cancel();
+        QCOMPARE(automask::depth(dir.filePath("depth.onnx"), models, photo, canceled).status, automask::Status::Canceled);
+    }
+
+    void depthModelSeesNearAndFar() {
+        // Issue #25's real model, when its file is given in PHOTOLAB_DEPTH_MODEL (it isn't part of
+        // the repository or CI): the pinned file, and on a drawn scene, a near figure standing on a
+        // floor that recedes to a far wall, the figure is nearer than the wall and the floor's bottom
+        // nearer than its top.
+        const QString path = qEnvironmentVariable("PHOTOLAB_DEPTH_MODEL");
+        if (path.isEmpty())
+            QSKIP("Set PHOTOLAB_DEPTH_MODEL to Depth Anything V2 Small's file to run this.");
+        automask::Model found;
+        QCOMPARE(automask::identify(path, automask::knownModels(), &found), automask::Status::Ok);
+        QCOMPARE(found.select, QString("depth"));
+        QImage photo(1200, 800, QImage::Format_RGB32);
+        {
+            QPainter painter(&photo);
+            painter.setRenderHint(QPainter::Antialiasing);
+            // A far wall, and a floor of tiles receding to it.
+            painter.fillRect(QRect(0, 0, 1200, 340), QColor(170, 180, 190));
+            for (int row = 0; row < 12; ++row) {
+                const double y0 = 340 + 460 * std::pow(row / 12.0, 1.6), y1 = 340 + 460 * std::pow((row + 1) / 12.0, 1.6);
+                for (int column = -12; column < 12; ++column) {
+                    const auto at = [&](double y, int c) { return 600 + c * 40 * (1 + (y - 340) / 60); };
+                    QPolygonF tile({QPointF(at(y0, column), y0), QPointF(at(y0, column + 1), y0),
+                                    QPointF(at(y1, column + 1), y1), QPointF(at(y1, column), y1)});
+                    painter.setBrush((row + column) % 2 ? QColor(120, 90, 60) : QColor(200, 170, 130));
+                    painter.setPen(Qt::NoPen);
+                    painter.drawPolygon(tile);
+                }
+            }
+            // A figure standing near, on the floor's lower part.
+            painter.setBrush(QColor(60, 70, 140));
+            painter.drawEllipse(QRectF(420, 180, 110, 130));
+            painter.drawRoundedRect(QRectF(390, 300, 170, 300), 40, 40);
+            painter.drawRect(QRectF(410, 590, 50, 190));
+            painter.drawRect(QRectF(490, 590, 50, 190));
+        }
+        automask::Cancel cancel;
+        const auto result = automask::depth(path, automask::knownModels(), photo, cancel);
+        QCOMPARE(result.status, automask::Status::Ok);
+        const auto depthAt = [&](int x, int y) {
+            return result.coverage.pixelColor(x * result.coverage.width() / 1200, y * result.coverage.height() / 800).red();
+        };
+        const int figure = depthAt(475, 420), wall = depthAt(1000, 150), near = depthAt(900, 780), far = depthAt(900, 360);
+        qInfo("Figure %d, wall %d, floor near %d, far %d", figure, wall, near, far);
+        QVERIFY(figure > wall + 60);
+        QVERIFY(near > far + 40);
+    }
+
+    // A checkerboard of 2-pixel squares, the left half (near) red, at a depth: the map's left
+    // half 255, its right half 0.
+    static QImage blurFixture(QSize size, bool deep = false) {
+        QImage image(size, deep ? QImage::Format_RGBA64 : QImage::Format_ARGB32);
+        for (int y = 0; y < size.height(); ++y)
+            for (int x = 0; x < size.width(); ++x) {
+                const bool left = x < size.width() / 2;
+                const int v = ((x / 2 + y / 2) % 2) ? 230 : 25;
+                image.setPixelColor(x, y, left ? QColor(220, 40, 40) : QColor(v, v, v));
+            }
+        return image;
+    }
+    static Adjustments::LensBlur halfNearBlur() {
+        Adjustments::LensBlur blur;
+        QImage map(64, 64, QImage::Format_Grayscale8);
+        for (int y = 0; y < 64; ++y)
+            for (int x = 0; x < 64; ++x)
+                map.scanLine(y)[x] = x < 32 ? 255 : 0;
+        blur.map = map;
+        blur.model = "test";
+        blur.modelSha256 = QString(64, 'a');
+        blur.amount = 100;
+        blur.focus = 100;
+        blur.range = 10;
+        blur.transition = 30;
+        return blur;
+    }
+    // The spread of a region's gray values: high on the checkerboard, low once blurred.
+    static double spread(const QImage &image, const QRect &region) {
+        double sum = 0, squares = 0;
+        int count = 0;
+        for (int y = region.top(); y <= region.bottom(); ++y)
+            for (int x = region.left(); x <= region.right(); ++x) {
+                const double v = qGray(image.pixel(x, y));
+                sum += v;
+                squares += v * v;
+                ++count;
+            }
+        const double mean = sum / count;
+        return std::sqrt(std::max(0.0, squares / count - mean * mean));
+    }
+
+    void lensBlurKeepsTheFocusSharp() {
+        // Issue #25: the depth in focus stays exactly as it was, the far half blurs, a sharp subject
+        // doesn't spread into the blur beside it, and nothing changes without a map or at Amount 0;
+        // at 8 and 16 bits alike.
+        for (const bool deep : {false, true}) {
+            const QImage before = blurFixture(QSize(400, 300), deep);
+            const auto blur = halfNearBlur();
+            QImage image = before;
+            lensblur::apply(image, blur);
+            const QImage shown = image.convertToFormat(QImage::Format_ARGB32), was = before.convertToFormat(QImage::Format_ARGB32);
+            // The near (red) half, in focus: unchanged.
+            QCOMPARE(shown.copy(0, 0, 190, 300), was.copy(0, 0, 190, 300));
+            // The far half: blurred to nearly flat gray, from a spread of about 100.
+            QVERIFY(spread(was, QRect(250, 50, 100, 200)) > 90);
+            QVERIFY2(spread(shown, QRect(250, 50, 100, 200)) < 8, qPrintable(QString::number(spread(shown, QRect(250, 50, 100, 200)))));
+            // Right of the edge, the red subject hasn't bled into the gray.
+            for (const int x : {204, 210, 230}) {
+                const QColor c = shown.pixelColor(x, 150);
+                QVERIFY2(std::abs(c.red() - c.green()) <= 6, qPrintable(QString("%1: %2 %3").arg(x).arg(c.red()).arg(c.green())));
+            }
+            // Its alpha is kept.
+            QCOMPARE(shown.pixelColor(300, 150).alpha(), 255);
+            // Nothing at Amount 0, and nothing without a map.
+            for (auto none : {blur, Adjustments::LensBlur{}}) {
+                if (none.present())
+                    none.amount = 0;
+                QImage same = before;
+                lensblur::apply(same, none);
+                QCOMPARE(same, before);
+            }
+            // Focused on the far half instead: the near half blurs and the far one stays.
+            auto far = blur;
+            far.focus = 0;
+            QImage swapped = before;
+            lensblur::apply(swapped, far);
+            const QImage swappedShown = swapped.convertToFormat(QImage::Format_ARGB32);
+            QCOMPARE(swappedShown.copy(210, 0, 190, 300), was.copy(210, 0, 190, 300));
+        }
+    }
+
+    void lensBlurGrowsWithDistanceFromFocus() {
+        // The strength: none inside the range, then rising over the transition to full; and the
+        // blur's size scales with the photo, so a preview and an export show the same blur.
+        Adjustments::LensBlur blur;
+        blur.focus = 50;
+        blur.range = 20;
+        blur.transition = 40;
+        QCOMPARE(lensblur::strength(blur, 0.5), 0.0);
+        QCOMPARE(lensblur::strength(blur, 0.6), 0.0);
+        QVERIFY(std::abs(lensblur::strength(blur, 0.8) - 0.5) < 1e-9);
+        QCOMPARE(lensblur::strength(blur, 1.0), 1.0);
+        QCOMPARE(lensblur::strength(blur, 0.0), 1.0);
+        blur.transition = 0;
+        QCOMPARE(lensblur::strength(blur, 0.62), 1.0);
+        // A half-size photo, blurred, is (nearly) the full-size one blurred, then halved.
+        const auto near = halfNearBlur();
+        QImage small = blurFixture(QSize(400, 300)), large = blurFixture(QSize(800, 600));
+        lensblur::apply(small, near);
+        lensblur::apply(large, near);
+        const QImage halved = large.scaled(400, 300, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+        for (const QPoint p : {QPoint(260, 100), QPoint(330, 200), QPoint(380, 40)})
+            QVERIFY2(std::abs(qGray(halved.pixel(p)) - qGray(small.pixel(p))) <= 6,
+                     qPrintable(QString("%1 %2").arg(qGray(halved.pixel(p))).arg(qGray(small.pixel(p)))));
+    }
+
+    void lensBlurTurnsAndCropsWithThePhoto() {
+        // The map is in the unturned photo's frame: turned a quarter clockwise and cropped, the
+        // photo's near (left) half becomes the top and stays sharp there, the far half the bottom,
+        // blurred; and it renders at full size as the preview does.
+        const QImage source = blurFixture(QSize(400, 300)).convertToFormat(QImage::Format_RGB32);
+        Adjustments edits;
+        edits.rotation = 1;
+        edits.crop = QRect(20, 30, 260, 340);
+        Adjustments plain = edits;
+        edits.lensBlur = halfNearBlur();
+        const QImage blurred = developPhoto(source, edits), sharp = developPhoto(source, plain);
+        QCOMPARE(blurred.size(), QSize(260, 340));
+        QCOMPARE(blurred.copy(0, 0, 260, 150).convertToFormat(QImage::Format_ARGB32),
+                 sharp.copy(0, 0, 260, 150).convertToFormat(QImage::Format_ARGB32));
+        QVERIFY(spread(sharp, QRect(30, 230, 200, 100)) > 90);
+        QVERIFY(spread(blurred, QRect(30, 230, 200, 100)) < 8);
+    }
+
     void objectModelFindsASyntheticObject() {
         // Issue #23 slice 4's real models, when their files are given in PHOTOLAB_OBJECT_ENCODER and
         // PHOTOLAB_OBJECT_DECODER (they aren't part of the repository or CI): they are the pinned
@@ -6659,16 +6873,22 @@ private slots:
         // Each model's weights are permissively licensed, but trained on data whose terms limit it
         // to non-commercial use, so the app names that data beside the license (issue #23 slice 3).
         const auto &models = automask::knownModels();
-        QCOMPARE(int(models.size()), 5);
+        QCOMPARE(int(models.size()), 6);
         QStringList selects, parts;
         for (const auto &model : models) {
             selects << model.select;
             parts << model.part;
             QVERIFY2(model.training.contains("non-commercial"), qPrintable(model.id));
         }
-        QCOMPARE(selects, (QStringList{"subject", "sky", "people", "object", "object"}));
+        QCOMPARE(selects, (QStringList{"subject", "sky", "people", "object", "object", "depth"}));
         // Select object's two files (slice 4), the same model.
-        QCOMPARE(parts, (QStringList{"", "", "", "encoder", "decoder"}));
+        QCOMPARE(parts, (QStringList{"", "", "", "encoder", "decoder", ""}));
+        // Lens blur's depth model (issue #25).
+        QCOMPARE(models[5].id, QString("depth-anything-v2-small"));
+        QCOMPARE(models[5].bytes, qint64(99060839));
+        QCOMPARE(models[5].license, QString("Apache-2.0"));
+        QCOMPARE(models[5].input, QString("pixel_values"));
+        QCOMPARE(models[5].output, QString("predicted_depth"));
         QCOMPARE(models[3].id, QString("mobilesam"));
         QCOMPARE(models[4].id, QString("mobilesam"));
         QCOMPARE(models[3].bytes, qint64(28157093));
@@ -6676,6 +6896,23 @@ private slots:
         QCOMPARE(models[2].license, QString("Apache-2.0"));
         QCOMPARE(models[2].bytes, qint64(175997641));
         QCOMPARE(models[2].mean, (std::array<float, 3>{0.485f, 0.456f, 0.406f}));
+    }
+
+    void lensBlurIsNeverPastedOrInPresets() {
+        // Issue #25: a depth map belongs to its photo, so no paste or preset group copies it, and
+        // pasting everything keeps the target's own.
+        Adjustments source, target;
+        source.lensBlur = halfNearBlur();
+        target.lensBlur = halfNearBlur();
+        target.lensBlur.amount = 20;
+        for (const auto &group : editfields::groups())
+            QVERIFY(!group.fields.contains("lensBlur"));
+        const QStringList fields = editfields::all();
+        const QSet<QString> everything(fields.begin(), fields.end());
+        const Adjustments pasted = editfields::apply(target, QSize(400, 300), source, QSize(400, 300), everything);
+        QVERIFY(pasted.lensBlur == target.lensBlur);
+        const Adjustments none = editfields::apply(Adjustments{}, QSize(400, 300), source, QSize(400, 300), everything);
+        QVERIFY(!none.lensBlur.present());
     }
 
     void masksPasteAndStayOutOfPresets() {
