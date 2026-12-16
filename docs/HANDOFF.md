@@ -737,17 +737,22 @@ Plan (December 13, 2026, local time): [issuecomment-7685740638](https://github.c
   - **Tests:**
     - `ImagingTests::lensBlurBrushesRefineTheMap`:
       - Focus keeps a far disk byte for byte, and Blur blurs a near area.
-      - Erase undoes a stroke to within 3 gray levels.
+      - Erase undoes a stroke to within 1 gray level, everywhere (in fact exactly).
+      - A Blur stroke thinner than a map pixel still blurs.
       - A red disk kept sharp doesn't bleed.
       - It works at 16 bits and at half size.
     - `lensBlurBrushesTurnWithThePhoto`.
-    - `lensBlurKeepsTheFocusSharp` also runs with a stroke present. Without the minimum pass, its bleed check fails (204: 173 against 166).
+    - `lensBlurKeepsTheFocusSharp` also runs with a stroke that paints nothing, through the brushed path.
     - `CatalogTests::storesLensBlurBrushes`: a round trip on the grid, slice 1's reading, eight refusals, and the limits.
   - **Not yet:** nothing in the editor paints the brushes; that is 2b.
   - **First review** of `8c72800` (base `872e56d`): not ready, because the plan's tests for a crop, paste and presets, and the DNG refusal were missing.
     - **Added:** those tests, in `lensBlurBrushesTurnWithThePhoto`, `lensBlurIsNeverPastedOrInPresets`, and the editor's DNG test.
     - **Fixed:** any stroke moved the blur at depth edges across the photo, by up to 24 gray levels. Cells now gather from the map's own minimum, changed only by brushes nearby, and the test compares every pixel to within 4.
     - **Documented:** peak memory, the brushes' own limits, and that making the map again keeps the brushes.
+  - **Second review** of `d2a996e`: ready, with notes, all handled.
+    - **Fixed:** the window filter over the brushes wasn't needed for the lower bound, and erased strokes under a map pixel wide; it is gone, so a cell uses its own pixels' weights.
+    - **Corrected in the docs:** the memory (the 16-bit planes stay until the blur is done) and a stale mutation claim.
+    - **Tests:** the erase tolerance is tightened to 1, and a thin-stroke test is added.
 
 ## Unfinished work and known issues
 
