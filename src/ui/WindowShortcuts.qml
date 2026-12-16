@@ -27,6 +27,8 @@ Item {
     property bool retouching: false
     // The Retouch tab shows, the spots or not (Original): A turns Visualize spots on or off (slice 2).
     property bool showingRetouch: false
+    // Select object's box tool shows on the photo (issue #23 slice 4): Escape cancels it.
+    property bool drawingBox: false
 
     signal toggleLibrary()
     signal importPhotos()
@@ -40,6 +42,7 @@ Item {
     signal swapCropAspect()
     signal cycleCropGuide()
     signal cancelPickNeutral()
+    signal cancelObjectBox()
     signal switchAdjustmentTab()
     signal toggleClipping()
     signal toggleMaskOverlay()
@@ -72,7 +75,8 @@ Item {
     Shortcut { sequence: "X"; enabled: shortcuts.cropping && !shortcuts.dialogOpen; onActivated: shortcuts.swapCropAspect() }
     Shortcut { sequence: "O"; enabled: shortcuts.cropping && !shortcuts.dialogOpen; onActivated: shortcuts.cycleCropGuide() }
     Shortcut { sequence: "Escape"; enabled: shortcuts.pickingNeutral && !shortcuts.cropping && !shortcuts.dialogOpen && !shortcuts.editingSearch; onActivated: shortcuts.cancelPickNeutral() }
-    Shortcut { sequence: "Escape"; enabled: (shortcuts.showLibrary || shortcuts.openedFromLibrary) && !shortcuts.pickingNeutral && !shortcuts.editingSearch && shortcuts.canSwitchView && !shortcuts.dialogOpen; onActivated: shortcuts.toggleLibrary() }
+    Shortcut { sequence: "Escape"; enabled: shortcuts.drawingBox && !shortcuts.pickingNeutral && !shortcuts.cropping && !shortcuts.dialogOpen && !shortcuts.editingSearch; onActivated: shortcuts.cancelObjectBox() }
+    Shortcut { sequence: "Escape"; enabled: (shortcuts.showLibrary || shortcuts.openedFromLibrary) && !shortcuts.pickingNeutral && !shortcuts.drawingBox && !shortcuts.editingSearch && shortcuts.canSwitchView && !shortcuts.dialogOpen; onActivated: shortcuts.toggleLibrary() }
     // O is the crop guide while cropping, the mask overlay (issue #22) on the Masks tab.
     Shortcut { sequence: "O"; autoRepeat: false; enabled: shortcuts.canEdit && shortcuts.showingMasks && !shortcuts.cropping && !shortcuts.dialogOpen && !shortcuts.editingSearch; onActivated: shortcuts.toggleMaskOverlay() }
     Shortcut { sequence: "["; enabled: shortcuts.canEdit && shortcuts.painting && !shortcuts.cropping && !shortcuts.dialogOpen && !shortcuts.editingSearch; onActivated: shortcuts.resizeBrush(false) }

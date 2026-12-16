@@ -316,6 +316,9 @@ ApplicationWindow {
         onToggleClipping: win.showClipping = !win.showClipping
         onToggleMaskOverlay: win.showMaskOverlay = !win.showMaskOverlay
         painting: !win.showLibrary && adjustmentPanel.showingMasks && adjustmentPanel.brushChosen
+                  && !adjustmentPanel.drawingBox
+        drawingBox: !win.showLibrary && adjustmentPanel.showingMasks && adjustmentPanel.drawingBox
+        onCancelObjectBox: adjustmentPanel.cancelObjectBox()
         onResizeBrush: function(larger) { adjustmentPanel.resizeBrush(larger) }
         retouching: !win.showLibrary && adjustmentPanel.showingRetouch && photoView.retouchShown
         onResizeSpot: function(larger) { adjustmentPanel.resizeSpot(larger) }
@@ -404,6 +407,10 @@ ApplicationWindow {
                     maskIndex: adjustmentPanel.showingMasks ? adjustmentPanel.chosenMask : -1
                     maskPart: adjustmentPanel.chosenMaskPart
                     painting: adjustmentPanel.showingMasks && adjustmentPanel.brushChosen
+                    drawingBox: adjustmentPanel.showingMasks && adjustmentPanel.drawingBox
+                    objectBox: adjustmentPanel.objectBox
+                    onObjectBoxMoved: function(box) { adjustmentPanel.moveObjectBox(box) }
+                    onObjectBoxConfirmed: adjustmentPanel.confirmObjectBox()
                     brushRadius: adjustmentPanel.brushRadius
                     brushFeather: adjustmentPanel.brushFeather
                     brushFlow: adjustmentPanel.brushFlow
