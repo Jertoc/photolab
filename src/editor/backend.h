@@ -241,6 +241,8 @@ public:
     // The mask's overlay for the photo provider.
     QImage maskOverlay(int index) const { return m_edit.maskOverlay(index); }
     QImage depthView() const { return m_edit.depthView(); }
+    Q_INVOKABLE void releaseDepthView() { m_edit.releaseDepthView(); }
+    bool depthViewHeld() const { return m_edit.depthViewHeld(); }
     bool hasCopiedSettings() const { return m_edit.hasCopiedSettings(); }
     int pastedCount() const { return m_edit.pastedCount(); }
     // The groups of fields a paste chooses between, as {key, label} with English labels.

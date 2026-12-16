@@ -176,7 +176,8 @@ bool AutoMasks::embeddingKept() const {
 }
 
 void AutoMasks::chooseModel(const QString &path, const QString &tab) {
-    if (m_checking || path.isEmpty())
+    // Not while a model runs (review of #228): the check's message would replace the run's.
+    if (m_checking || m_running || path.isEmpty())
         return;
     m_checking = true;
     m_messageTab = tab;

@@ -502,8 +502,12 @@ Depth-based lens blur (issue #25; [plan](https://github.com/Jertoc/photolab/issu
   - `models.json` keeps the depth model under `depth`. Messages carry the tab that started them (`messageTab`), so `Backend::autoMaskMessage` and `depthMessage` each show only their own. While a depth map is being made, the selections are off.
   - `setLensBlur(field, value)` is one gesture per field, like a slider drag. `focusAt` and `depthAt` take a point on the photo as shown back to the map through the turns and crop. `removeLensBlur` drops the map.
   - Every change rebuilds the base preview, since lens blur isn't an `Adjustments::Control`. History names these steps "Lens blur", since no paste group covers them.
-  - Reset drops the map along with every other edit.
-  - `depthView` (the provider's `depth/<revision>`) draws the map at the preview's size, turned and cropped: near light, far dark, and the depths with no blur green.
+  - Reset drops the map along with every other edit. Every history step and snapshot holds the map, as each holds an automatic mask's. Decoding shares one image through the coverage cache, but each row stores the map's PNG, up to a few hundred KB.
+  - Without the model file, the sliders, Pick, Visualize depth and Remove still work. Only Make depth map needs the model (review of #228).
+  - The Masks and Effects tabs learn that a model file is gone only at the next model check or run, as before.
+  - The picker ends when the map goes (Remove, undo).
+  - A model can't be chosen while one runs, so a check's message never replaces a run's.
+  - `depthView` (the provider's `depth/<revision>`) draws the map at the preview's size, turned and cropped: near light, far dark, and the depths with no blur (strength 0, so none at Amount 0 either) green. The image is released when Visualize depth is turned off.
   - The Effects tab's `LensBlurPanel.qml` holds the controls. Pick uses the window's point picker (`pickingFocus`), as Pick neutral does.
 - **Kept unblurred:** `EditSession::maskBase` and `retouchBase`, the mixer's input, Auto tone, and the mask layer key (`masks::developKey`) all clear lens blur. Selections, range masks, spots and the depth model see the photo's own detail, and a lens blur change doesn't rebuild mask layers.
 
