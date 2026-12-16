@@ -759,6 +759,26 @@ public:
     Q_INVOKABLE QStringList keywordSuggestions(const QString &prefix) const {
         return m_metadata.keywordSuggestions(prefix);
     }
+    // The keyword tree, keyword sets, and their changes (issue #236); see MetadataController. A change
+    // emits metadataChanged. Keywords are named by path ("Places|Canada|Edmonton").
+    Q_INVOKABLE QVariantList keywordTree() const { return m_metadata.keywordTree(); }
+    Q_INVOKABLE QString createKeyword(const QString &path) { return m_metadata.createKeyword(path); }
+    Q_INVOKABLE QString renameKeyword(const QString &path, const QString &name) {
+        return m_metadata.renameKeyword(path, name);
+    }
+    Q_INVOKABLE QString moveKeyword(const QString &path, const QString &parent) {
+        return m_metadata.moveKeyword(path, parent);
+    }
+    Q_INVOKABLE QString setKeywordSynonyms(const QString &path, const QString &synonyms) {
+        return m_metadata.setKeywordSynonyms(path, synonyms);
+    }
+    Q_INVOKABLE QVariantList keywordSets() const { return m_metadata.keywordSets(); }
+    Q_INVOKABLE QString createKeywordSet(const QString &name, const QString &keywords) {
+        return m_metadata.createKeywordSet(name, keywords);
+    }
+    Q_INVOKABLE QString applyKeywordSet(const QString &id, const QString &photo = {}) {
+        return m_metadata.applyKeywordSet(id, photo);
+    }
     // Starts writing the photo's metadata to "<basename>.xmp" beside its original on a worker, only
     // when the user asks. Returns "started", and sidecarWriteFinished gives the result; otherwise,
     // having started nothing, "missing", "readOnly", "busy", or "offline".

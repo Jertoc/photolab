@@ -1135,6 +1135,149 @@ private slots:
         QVERIFY(mergeSidecar(ordered, fields).ok);
     }
 
+    // Issue #236, decision 2: a Photo Lab write keeps Lightroom's lr:hierarchicalSubject exactly as it
+    // was when it already holds every path the catalog has, whatever the case.
+    void lightroomHierarchyRoundTripsUnchangedThroughAWrite() {
+        const QByteArray sidecar =
+            "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">"
+            "<rdf:Description rdf:about=\"\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" "
+            "xmlns:lr=\"http://ns.adobe.com/lightroom/1.0/\">"
+            "<dc:subject><rdf:Bag><rdf:li>Copenhagen</rdf:li><rdf:li>Sea</rdf:li></rdf:Bag></dc:subject>"
+            "<lr:hierarchicalSubject><rdf:Bag><rdf:li>Places|Denmark|Copenhagen</rdf:li><rdf:li>Places|Denmark</rdf:li>"
+            "<rdf:li>Nature|Sea</rdf:li></rdf:Bag></lr:hierarchicalSubject></rdf:Description></rdf:RDF></x:xmpmeta>";
+        Exiv2::XmpData decoded;
+        QCOMPARE(Exiv2::XmpParser::decode(decoded, sidecar.toStdString()), 0);
+        std::string reencoded;
+        QCOMPARE(Exiv2::XmpParser::encode(reencoded, decoded,
+                                          Exiv2::XmpParser::omitPacketWrapper | Exiv2::XmpParser::useCompactFormat),
+                 0);
+        const auto element = [](const QByteArray &bytes) {
+            const qsizetype start = bytes.indexOf("<lr:hierarchicalSubject>");
+            const qsizetype end = bytes.indexOf("</lr:hierarchicalSubject>");
+            return start < 0 || end < 0 ? QByteArray() : bytes.mid(start, end - start);
+        };
+        const QByteArray expected = element(QByteArray::fromStdString(reencoded));
+        QVERIFY(!expected.isEmpty());
+
+        SidecarFields fields;
+        fields.title = "Harbour";
+        fields.keywords = {"Copenhagen", "Sea"};
+        // Paths the file has, in another case and order, add nothing.
+        fields.hierarchy = {"nature|SEA", "Places|Denmark|copenhagen"};
+        const auto written = mergeSidecar(sidecar, fields);
+        QVERIFY2(written.ok, qPrintable(written.error));
+        QCOMPARE(element(written.bytes), expected);
+        // Writing the result again changes nothing either.
+        const auto again = mergeSidecar(written.bytes, fields);
+        QVERIFY2(again.ok, qPrintable(again.error));
+        QCOMPARE(element(again.bytes), expected);
+        // No hierarchy from the catalog leaves the file's alone too.
+        fields.hierarchy = {};
+        const auto flat = mergeSidecar(sidecar, fields);
+        QVERIFY2(flat.ok, qPrintable(flat.error));
+        QCOMPARE(element(flat.bytes), expected);
+    }
+
+    // Issue #236, decision 2: a sidecar write adds the catalog's keyword paths after the file's own.
+    void sidecarWritesAddHierarchyPathsAfterTheFilesOwn() {
+        const auto items = [](const QByteArray &bytes, const char *key) {
+            Exiv2::XmpData xmp;
+            if (Exiv2::XmpParser::decode(xmp, bytes.toStdString()) != 0)
+                return QStringList{"undecodable"};
+            QStringList result;
+            const auto it = xmp.findKey(Exiv2::XmpKey(key));
+            if (it == xmp.end())
+                return result;
+            for (size_t i = 0; i < size_t(it->count()); ++i)
+                result.append(QString::fromStdString(it->toString(long(i))));
+            return result;
+        };
+        const auto arrayType = [](const QByteArray &bytes) {
+            Exiv2::XmpData xmp;
+            if (Exiv2::XmpParser::decode(xmp, bytes.toStdString()) != 0)
+                return Exiv2::invalidTypeId;
+            const auto it = xmp.findKey(Exiv2::XmpKey("Xmp.lr.hierarchicalSubject"));
+            return it == xmp.end() ? Exiv2::invalidTypeId : it->typeId();
+        };
+
+        // A new sidecar: the leaves in dc:subject, the paths in a Bag.
+        SidecarFields fields;
+        fields.keywords = {"Edmonton", "Paris", "Sea"};
+        fields.hierarchy = {"Places|Canada|Edmonton", "Places|France|Paris", "Places|Texas|Paris"};
+        const auto created = mergeSidecar({}, fields);
+        QVERIFY2(created.ok, qPrintable(created.error));
+        QCOMPARE(items(created.bytes, "Xmp.dc.subject"), (QStringList{"Edmonton", "Paris", "Sea"}));
+        QCOMPARE(items(created.bytes, "Xmp.lr.hierarchicalSubject"), fields.hierarchy);
+        QVERIFY(arrayType(created.bytes) == Exiv2::xmpBag);
+
+        // Lightroom's file: its entries first, unchanged, then the ones it lacks.
+        const QByteArray lightroom =
+            "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">"
+            "<rdf:Description rdf:about=\"\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" "
+            "xmlns:lr=\"http://ns.adobe.com/lightroom/1.0/\">"
+            "<dc:subject><rdf:Bag><rdf:li>Sea</rdf:li></rdf:Bag></dc:subject>"
+            "<lr:hierarchicalSubject><rdf:Seq><rdf:li>Nature|Sea</rdf:li><rdf:li>places|CANADA</rdf:li></rdf:Seq>"
+            "</lr:hierarchicalSubject></rdf:Description></rdf:RDF></x:xmpmeta>";
+        fields.keywords = {"Edmonton", "Sea"};
+        fields.hierarchy = {"Places|Canada", "Places|Canada|Edmonton"};
+        const auto merged = mergeSidecar(lightroom, fields);
+        QVERIFY2(merged.ok, qPrintable(merged.error));
+        QCOMPARE(items(merged.bytes, "Xmp.lr.hierarchicalSubject"),
+                 (QStringList{"Nature|Sea", "places|CANADA", "Places|Canada|Edmonton"}));
+        QVERIFY(arrayType(merged.bytes) == Exiv2::xmpSeq);
+        QCOMPARE(items(merged.bytes, "Xmp.dc.subject"), (QStringList{"Edmonton", "Sea"}));
+        // The result reads back with the catalog's keywords.
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QFile file(dir.filePath("photo.xmp"));
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write(merged.bytes);
+        file.close();
+        const auto read = readSidecar(file.fileName());
+        QVERIFY(read.readOk);
+        QCOMPARE(read.keywords, (QStringList{"Edmonton", "Sea"}));
+    }
+
+    // Issue #236, decisions 2 and 3: an export embeds the hierarchy, and dc:subject holds what it is given.
+    void exportsEmbedTheKeywordHierarchy() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        ExportMetadata metadata;
+        metadata.keywords = {"Edmonton", "Sea", "Canada", "Places", "YEG"};
+        metadata.hierarchy = {"Places|Canada|Edmonton"};
+        for (const QString suffix : {"jpg", "png"}) {
+            const QString source = dir.filePath("plain." + suffix);
+            QCOMPARE(writeStampedPhoto(source, {}), QString());
+            QFile file(source);
+            QVERIFY(file.open(QIODevice::ReadOnly));
+            const QByteArray encoded = file.readAll();
+            file.close();
+            const auto embedded = embedMetadata(encoded, metadata);
+            QVERIFY2(embedded.ok, qPrintable(embedded.error));
+            const QString out = dir.filePath("out." + suffix);
+            QFile output(out);
+            QVERIFY(output.open(QIODevice::WriteOnly));
+            output.write(embedded.bytes);
+            output.close();
+            const auto values = embeddedMetadata(out);
+            QCOMPARE(values.value("Xmp.dc.subject"), QString("Edmonton, Sea, Canada, Places, YEG"));
+            QCOMPARE(values.value("Xmp.lr.hierarchicalSubject"), QString("Places|Canada|Edmonton"));
+            // Flat keywords write no hierarchy, as before.
+            ExportMetadata flat;
+            flat.keywords = {"Sea"};
+            const auto plain = embedMetadata(encoded, flat);
+            QVERIFY2(plain.ok, qPrintable(plain.error));
+            QVERIFY(output.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            output.write(plain.bytes);
+            output.close();
+            QVERIFY(!embeddedMetadata(out).contains("Xmp.lr.hierarchicalSubject"));
+        }
+        // The AVIF and JPEG XL packet holds it too.
+        const auto blocks = exportMetadataBlocks(metadata);
+        QVERIFY2(blocks.ok, qPrintable(blocks.error));
+        QVERIFY(blocks.xmp.contains("Places|Canada|Edmonton"));
+    }
+
     void keepsBuiltInNamespacesAfterAFileRebindsThem() {
         // A file binding crs and photoshop to other URIs once changed Exiv2's process-wide registry, so
         // the next Lightroom file was written with its Camera Raw settings in the wrong namespace.

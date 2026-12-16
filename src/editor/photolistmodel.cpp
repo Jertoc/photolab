@@ -102,8 +102,9 @@ void PhotoListModel::addEntries(const QList<Entry> &entries, const QList<QString
 
 QSet<QString> PhotoListModel::keywordKeys(const QStringList &keywords) {
     QSet<QString> keys;
+    // Every key a filter can match each keyword by, its parents' included (issue #236).
     for (const auto &keyword : keywords)
-        keys.insert(keywordKey(keyword));
+        keys.unite(keywordMatchKeys(keyword));
     return keys;
 }
 
@@ -227,7 +228,7 @@ void LibraryPhotoModel::setLibraryFilter(const QString &search, int minimumRatin
     LibraryFilter filter{search.trimmed(), minimumRating, flag, label, order, {}};
     QStringList keys;
     for (const auto &keyword : keywords) {
-        const QString name = keywordName(keyword);
+        const QString name = keywordPathText(keyword);
         const QString key = keywordKey(name);
         if (name.isEmpty() || keys.contains(key))
             continue;

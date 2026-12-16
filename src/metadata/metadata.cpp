@@ -1225,6 +1225,49 @@ void planText(MergePlan &plan, const QString &property, const QString &value) {
     ++plan.rewritten[property][RdfWalker::entryKey({}, property, {}, value)];
 }
 
+// A hierarchy entry as compared: each "|"-separated part by keywordFold.
+QString hierarchyFold(const QString &entry) {
+    QStringList parts;
+    for (const auto &part : entry.split(QLatin1Char('|')))
+        parts.append(keywordFold(part));
+    return parts.join(QLatin1Char('|'));
+}
+
+// Adds to Lightroom's keyword hierarchy each path it lacks (issue #236), after its own entries, which
+// keep their order, spelling, and array kind (a Bag when there was none). The property is then planned
+// as rewritten with exactly the entries it ends with, so the output check allows the additions and
+// nothing else.
+void addHierarchy(Exiv2::XmpData &xmp, MergePlan &plan, const QStringList &paths) {
+    if (paths.isEmpty())
+        return;
+    QStringList items;
+    Exiv2::TypeId type = Exiv2::xmpBag;
+    if (const auto *datum = findXmp(xmp, hierarchyKey)) {
+        const auto *array = dynamic_cast<const Exiv2::XmpArrayValue *>(&datum->value());
+        if (!array)
+            return;
+        type = array->typeId();
+        for (size_t i = 0; i < array->count(); ++i)
+            items.append(QString::fromStdString(array->toString(i)));
+    }
+    QSet<QString> present;
+    for (const auto &item : std::as_const(items))
+        present.insert(hierarchyFold(item));
+    bool added = false;
+    for (const auto &path : paths) {
+        const QString fold = hierarchyFold(path);
+        if (path.isEmpty() || present.contains(fold))
+            continue;
+        present.insert(fold);
+        items.append(path);
+        added = true;
+    }
+    if (!added)
+        return;
+    setArray(xmp, hierarchyKey, type, items);
+    planArray(plan, QStringLiteral("{http://ns.adobe.com/lightroom/1.0/}hierarchicalSubject"), type, items);
+}
+
 // Merges fields into xmp and returns what it changed.
 MergePlan mergeFields(Exiv2::XmpData &xmp, const SidecarFields &fields) {
     MergePlan plan;
@@ -1278,6 +1321,7 @@ MergePlan mergeFields(Exiv2::XmpData &xmp, const SidecarFields &fields) {
         }
         plan.pruned = pruneHierarchy(xmp, removed);
     }
+    addHierarchy(xmp, plan, fields.hierarchy);
     if (!fields.capturedAt.isEmpty()) {
         const QString currentDate =
             current.capturedAt + (current.utcOffsetMinutes ? offsetText(*current.utcOffsetMinutes) : QString());
@@ -1468,6 +1512,7 @@ QSet<QString> exportKeys(const ExportMetadata &metadata, const std::optional<Cap
     add(!metadata.copyright.isEmpty(), "Xmp.dc.rights");
     add(!creatorNames(metadata.creator).isEmpty(), "Xmp.dc.creator");
     add(!metadata.keywords.isEmpty(), "Xmp.dc.subject");
+    add(!metadata.hierarchy.isEmpty(), "Xmp.lr.hierarchicalSubject");
     if (time) {
         for (const char *key : {"Exif.Photo.DateTimeOriginal", "Xmp.exif.DateTimeOriginal", "Xmp.photoshop.DateCreated"})
             add(true, key);
@@ -1493,6 +1538,7 @@ bool fillExport(Exiv2::ExifData &exif, Exiv2::XmpData &xmp, const ExportMetadata
     setLangAlt(xmp, "Xmp.dc.rights", metadata.copyright);
     setArray(xmp, "Xmp.dc.creator", Exiv2::xmpSeq, creatorNames(metadata.creator));
     setArray(xmp, "Xmp.dc.subject", Exiv2::xmpBag, metadata.keywords);
+    setArray(xmp, hierarchyKey, Exiv2::xmpBag, metadata.hierarchy);
     if (time) {
         const QString fraction = time->fraction.isEmpty() ? QString() : '.' + time->fraction;
         const QString offset = time->offset ? offsetText(*time->offset) : QString();
@@ -1597,6 +1643,16 @@ bool holdsExport(const Exiv2::Image &image, const ExportMetadata &metadata, cons
     if (fields.title != metadata.title || fields.caption != metadata.caption ||
         fields.copyright != metadata.copyright || fields.creator != creatorNames(metadata.creator).join("; ") ||
         fields.keywords != metadata.keywords)
+        return false;
+    QStringList hierarchy;
+    if (const auto *datum = findXmp(xmp, hierarchyKey)) {
+        const auto *array = dynamic_cast<const Exiv2::XmpArrayValue *>(&datum->value());
+        if (!array)
+            return false;
+        for (size_t i = 0; i < array->count(); ++i)
+            hierarchy.append(QString::fromStdString(array->toString(i)));
+    }
+    if (hierarchy != metadata.hierarchy)
         return false;
     const QString wanted = time ? time->wallClock + (time->fraction.isEmpty() ? QString() : '.' + time->fraction)
                                 : QString();

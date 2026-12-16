@@ -1320,8 +1320,12 @@ void EditSession::exportPhoto(const QUrl &url, const ExportOptions &chosen) {
     const Adjustments edits = m_library.photo(index).edits();
     // The metadata as it is now, so an edit made during the export doesn't change what it embeds.
     std::optional<PhotoMetadata> metadata;
-    if (options.includeMetadata || options.includeLocation)
+    // Exports add each keyword's synonyms (issue #236).
+    QHash<QString, QStringList> synonyms;
+    if (options.includeMetadata || options.includeLocation) {
         metadata = m_library.photo(index).metadata;
+        synonyms = m_library.keywordSynonyms();
+    }
     auto *watcher = new QFutureWatcher<ExportResult>(this);
     auto lock = std::make_shared<QEventLoopLocker>();
     connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, lock, index, edits, dng] {
@@ -1347,7 +1351,7 @@ void EditSession::exportPhoto(const QUrl &url, const ExportOptions &chosen) {
         m_catalog.setBusy(false);
         emit changed();
     });
-    watcher->setFuture(QtConcurrent::run([source, path, edits, metadata, options, dng,
+    watcher->setFuture(QtConcurrent::run([source, path, edits, metadata, synonyms, options, dng,
                                          cached = m_library.photo(index).source,
                                          expectedSize = m_library.photo(index).size, id = m_library.photo(index).id,
                                          oriented = m_library.photo(index).pngExifOrientation,
@@ -1369,7 +1373,7 @@ void EditSession::exportPhoto(const QUrl &url, const ExportOptions &chosen) {
             // A photo cataloged before its source metadata was cached reads it from the original,
             // which was just checked.
             const auto record = cached ? cached : std::optional<SourceMetadataRecord>(readSourceRecord(source));
-            return exportMetadataFor(*metadata, record, options.includeLocation);
+            return exportMetadataFor(*metadata, record, options.includeLocation, synonyms);
         };
         if (dng)
             return writeRawDngExport(source, path, edits, expectedSize, true, embedding(), &sourceInfo);

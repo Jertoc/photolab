@@ -6,15 +6,52 @@
 #include "importcopy.h"
 
 #include <QFileInfo>
+#include <QSet>
+
+QStringList exportKeywords(const QStringList &paths, const QHash<QString, QStringList> &synonyms) {
+    QStringList keywords;
+    QSet<QString> keys;
+    const auto add = [&](const QString &keyword) {
+        if (!keys.contains(keywordKey(keyword))) {
+            keys.insert(keywordKey(keyword));
+            keywords.append(keywordName(keyword));
+        }
+    };
+    // Each keyword's own name first, in the photo's order, so a photo without a tree exports as before.
+    for (const auto &path : paths)
+        add(keywordLeaf(path));
+    for (const auto &path : paths) {
+        QStringList parts = keywordPathParts(path);
+        for (qsizetype count = parts.size() - 1; count > 0; --count)
+            add(parts[count - 1]);
+        // The synonyms of the keyword and of each parent.
+        while (!parts.isEmpty()) {
+            for (const auto &synonym : synonyms.value(keywordKey(keywordPath(parts))))
+                add(synonym);
+            parts.removeLast();
+        }
+    }
+    return keywords;
+}
+
+QStringList keywordHierarchy(const QStringList &paths) {
+    QStringList hierarchy;
+    for (const auto &path : paths) {
+        if (keywordPathParts(path).size() > 1)
+            hierarchy.append(keywordPathText(path));
+    }
+    return hierarchy;
+}
 
 ExportMetadata exportMetadataFor(const PhotoMetadata &edited, const std::optional<SourceMetadataRecord> &source,
-                                 bool includeLocation) {
+                                 bool includeLocation, const QHash<QString, QStringList> &synonyms) {
     ExportMetadata metadata;
     metadata.title = edited.title;
     metadata.caption = edited.caption;
     metadata.creator = edited.creator;
     metadata.copyright = edited.copyright;
-    metadata.keywords = edited.keywords;
+    metadata.keywords = exportKeywords(edited.keywords, synonyms);
+    metadata.hierarchy = keywordHierarchy(edited.keywords);
     if (!edited.captureOverride.isEmpty()) {
         // An override states its own offset, or none.
         metadata.capturedAt = edited.captureOverride;
