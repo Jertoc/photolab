@@ -9,6 +9,7 @@
 #include <QRect>
 #include <QTransform>
 
+#include <functional>
 #include <memory>
 #include <optional>
 #include <vector>
@@ -90,6 +91,10 @@ std::optional<QImage> cachedLayer(const LayerKey &key);
 void storeLayer(const LayerKey &key, const QImage &layer);
 void clearCache();
 int cachedLayerCount();
+// A brush component's weight at each pixel of an image of size, 0 to 1, as a brush mask's part
+// before any invert: lens blur's brushes (issue #25 slice 2). The editor's preview keeps the map, as
+// a brush mask's, so painting a stroke paints only it.
+std::function<float(int, int)> brushWeights(const Adjustments::MaskComponent &brush, QSize size);
 // The brush maps the preview keeps (see weightAt): a brush mask's painted weight at one size.
 int cachedBrushMapCount();
 // How many brush maps the preview painted from no cached map since clearCache.

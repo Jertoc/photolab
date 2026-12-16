@@ -721,12 +721,31 @@ struct Adjustments {
         QImage map;
         QString model;
         QString modelSha256;
+        // The brushes that refine it (slice 2), brush components in the masks' coordinates: Focus keeps
+        // what it paints sharp, Blur blurs it fully (lensblur.h). Their points and work together are
+        // within the brush masks' limits.
+        static MaskComponent brush() {
+            MaskComponent component;
+            component.kind = Mask::Brush;
+            return component;
+        }
+        MaskComponent focusBrush = brush();
+        MaskComponent blurBrush = brush();
+        bool brushed() const { return !focusBrush.strokes.empty() || !blurBrush.strokes.empty(); }
         bool present() const { return !map.isNull(); }
         bool active() const { return present() && amount > 0; }
         bool valid() const {
             const auto within = [](int v) { return v >= 0 && v <= MaxValue; };
             if (!present())
                 return *this == LensBlur{};
+            if (focusBrush.kind != Mask::Brush || blurBrush.kind != Mask::Brush || !focusBrush.valid() ||
+                !blurBrush.valid())
+                return false;
+            const auto [focusPieces, focusCoverage] = focusBrush.brushWork();
+            const auto [blurPieces, blurCoverage] = blurBrush.brushWork();
+            if (focusBrush.brushPoints() + blurBrush.brushPoints() > Mask::MaxBrushPoints ||
+                focusPieces + blurPieces > Mask::MaxBrushPieces || focusCoverage + blurCoverage > Mask::MaxBrushCoverage)
+                return false;
             return within(amount) && within(focus) && within(range) && within(transition) &&
                    map.format() == QImage::Format_Grayscale8 &&
                    std::max(map.width(), map.height()) <= Mask::MaxCoverageEdge && Mask::validModelId(model) &&
@@ -735,7 +754,8 @@ struct Adjustments {
         bool operator==(const LensBlur &other) const {
             return amount == other.amount && focus == other.focus && range == other.range &&
                    transition == other.transition && map == other.map && model == other.model &&
-                   modelSha256 == other.modelSha256;
+                   modelSha256 == other.modelSha256 && focusBrush.strokes == other.focusBrush.strokes &&
+                   blurBrush.strokes == other.blurBrush.strokes;
         }
         bool operator!=(const LensBlur &other) const { return !(*this == other); }
     };

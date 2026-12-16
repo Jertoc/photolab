@@ -901,6 +901,11 @@ int fullBrushPaints() {
     return fullPaints;
 }
 
+std::function<float(int, int)> brushWeights(const Adjustments::MaskComponent &brush, QSize size) {
+    std::shared_ptr<const BrushMap> map = brushMap(brush, size);
+    return [map](int x, int y) { return map->at(x, y); };
+}
+
 int cachedBrushMapCount() {
     QMutexLocker locker(&mapLock);
     return int(mapCache.size());
