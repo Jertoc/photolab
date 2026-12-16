@@ -22,7 +22,7 @@ const automask::Model *modelFor(const std::vector<automask::Model> &models, cons
 
 // The selections, in the order the Masks tab shows them.
 const QStringList &selections() {
-    static const QStringList all{QStringLiteral("subject"), QStringLiteral("sky")};
+    static const QStringList all{QStringLiteral("subject"), QStringLiteral("sky"), QStringLiteral("people")};
     return all;
 }
 }  // namespace
@@ -48,7 +48,10 @@ AutoMasks::AutoMasks(EditSession &edit, PhotoLibrary &library, QObject *parent)
             for (const QString &select : selections())
                 if (const automask::Model *model = modelFor(m_models, select))
                     wanted << tr("%1 (%2)").arg(model->name, QFileInfo(model->source).fileName());
-            m_message = tr("That file isn't a model Photo Lab knows. It knows %1.").arg(wanted.join(tr(" and ")));
+            // "A", "A and B", "A, B and C".
+            const QString last = wanted.isEmpty() ? QString() : wanted.takeLast();
+            const QString all = wanted.isEmpty() ? last : tr("%1 and %2").arg(wanted.join(tr(", ")), last);
+            m_message = tr("That file isn't a model Photo Lab knows. It knows %1.").arg(all);
         }
         emit changed();
     });
@@ -112,6 +115,11 @@ QString AutoMasks::modelName(const QString &select) const {
     return model ? model->name : QString();
 }
 
+QString AutoMasks::modelTraining(const QString &select) const {
+    const automask::Model *model = modelFor(m_models, select);
+    return model ? model->training : QString();
+}
+
 QString AutoMasks::modelLicense(const QString &select) const {
     const automask::Model *model = modelFor(m_models, select);
     return model ? model->license : QString();
@@ -165,8 +173,9 @@ bool AutoMasks::select(const QString &select, int index, int mode, bool invert) 
     m_invert = invert;
     m_cancel = std::make_shared<automask::Cancel>();
     m_running = true;
-    m_message = select == QLatin1String("sky") ? tr("Finding the sky…")
-                : invert                         ? tr("Finding the background…")
+    m_message = select == QLatin1String("sky")    ? tr("Finding the sky…")
+                : select == QLatin1String("people") ? tr("Finding people…")
+                : invert                            ? tr("Finding the background…")
                                                  : tr("Finding the subject…");
     emit changed();
     const auto cancel = m_cancel;
@@ -208,8 +217,9 @@ void AutoMasks::ran() {
     int made = -1;
     using automask::Status;
     if (canceled || result.status == Status::Canceled) {
-        m_message = m_select == QLatin1String("sky") ? tr("Select sky canceled. Nothing changed.")
-                    : m_invert                       ? tr("Select background canceled. Nothing changed.")
+        m_message = m_select == QLatin1String("sky")    ? tr("Select sky canceled. Nothing changed.")
+                    : m_select == QLatin1String("people") ? tr("Select people canceled. Nothing changed.")
+                    : m_invert                            ? tr("Select background canceled. Nothing changed.")
                                                      : tr("Select subject canceled. Nothing changed.");
     } else if (result.status == Status::NoModel) {
         m_message = tr("The model file is gone. Choose it again.");

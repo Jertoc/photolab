@@ -5833,7 +5833,8 @@ private slots:
         };
         const std::vector<automask::Model> models{modelFor("bright.onnx", onnxModel(TestModel::Brightness, 64), 64),
                                                   modelFor("slow.onnx", onnxModel(TestModel::Slow, 512, 400), 512),
-                                                  modelFor("sky.onnx", onnxModel(TestModel::Brightness, 48), 48, "sky")};
+                                                  modelFor("sky.onnx", onnxModel(TestModel::Brightness, 48), 48, "sky"),
+                                                  modelFor("people.onnx", onnxModel(TestModel::Brightness, 40), 40, "people")};
         QVERIFY(written);
         QVERIFY(write(dir.filePath("other.onnx"), onnxModel(TestModel::Brightness, 32)));
 
@@ -5906,6 +5907,9 @@ private slots:
         QTRY_VERIFY(!backend.autoModelChecking());
         QVERIFY(!backend.subjectModelReady());
         QVERIFY(backend.autoMaskMessage().contains("isn't a model Photo Lab knows"));
+        // Each kind's model by name and file: "A, B and C".
+        QVERIFY2(backend.autoMaskMessage().endsWith("It knows Test model (test.onnx), Test model (test.onnx) and Test model (test.onnx)."),
+                 qPrintable(backend.autoMaskMessage()));
         QVERIFY(!QFile::exists(AutoMasks::settingsPath()));
         // The model: ready, and kept for the next start.
         backend.chooseAutoModelFrom(QUrl::fromLocalFile(dir.filePath("bright.onnx")));
@@ -5921,6 +5925,11 @@ private slots:
         QVERIFY(item(window->contentItem(), "addBackgroundMask")->isEnabled());
         QVERIFY(!backend.selectAuto("sky"));
         QVERIFY(!backend.selectAuto("people"));
+        QVERIFY(item(window->contentItem(), "peopleModelNeeded")->isVisible());
+        // The real model's training data is named beside its license; the test models have none.
+        QVERIFY(item(window->contentItem(), "peopleModelNeeded")->property("text").toString().endsWith("(MIT license)."));
+        QVERIFY(backend.autoModelTraining("people").isEmpty());
+        QVERIFY(!item(window->contentItem(), "addPeopleMask")->isEnabled());
 
         // Select subject: one step, a Subject mask over the bright subject.
         const int steps = backend.historySteps().size();
@@ -6038,7 +6047,10 @@ private slots:
         QTRY_VERIFY(!backend.autoModelChecking());
         QVERIFY2(backend.skyModelReady(), qPrintable(backend.autoMaskMessage()));
         QVERIFY(backend.subjectModelReady());
-        QTRY_VERIFY(!item(window->contentItem(), "chooseAutoModel")->isVisible());
+        // The people's model is still missing, so the button stays for it.
+        QTRY_VERIFY(!item(window->contentItem(), "skyModelNeeded")->isVisible());
+        QVERIFY(item(window->contentItem(), "peopleModelNeeded")->isVisible());
+        QVERIFY(item(window->contentItem(), "chooseAutoModel")->isVisible());
         {
             Backend again;
             QCOMPARE(again.autoMasks().modelPath("subject"), dir.filePath("bright.onnx"));
@@ -6050,7 +6062,7 @@ private slots:
             QVERIFY(file.open(QIODevice::ReadOnly));
             QJsonObject settings = QJsonDocument::fromJson(file.readAll()).object();
             file.close();
-            settings.insert("people", "/later/people.onnx");
+            settings.insert("animals", "/later/animals.onnx");
             QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
             QVERIFY(file.write(QJsonDocument(settings).toJson()) > 0);
             file.close();
@@ -6061,7 +6073,7 @@ private slots:
             QVERIFY(again.subjectModelReady());
             QVERIFY(file.open(QIODevice::ReadOnly));
             const QJsonObject saved = QJsonDocument::fromJson(file.readAll()).object();
-            QCOMPARE(saved.value("people").toString(), QString("/later/people.onnx"));
+            QCOMPARE(saved.value("animals").toString(), QString("/later/animals.onnx"));
             QCOMPARE(saved.value("sky").toString(), dir.filePath("sky.onnx"));
             QCOMPARE(saved.value("subject").toString(), dir.filePath("bright.onnx"));
         }
@@ -6158,9 +6170,12 @@ private slots:
         QTRY_VERIFY(!window->findChild<QObject *>("combineKinds")->property("visible").toBool());
         selected.clear();
         QVERIFY(click("combineSubtract"));
-        QTRY_VERIFY(item(window->contentItem(), "combineKind7"));
-        QCOMPARE(item(window->contentItem(), "combineKind7")->property("text").toString(), QString("Background"));
-        QVERIFY(click("combineKind7"));
+        QTRY_VERIFY(item(window->contentItem(), "combineKind8"));
+        QCOMPARE(item(window->contentItem(), "combineKind8")->property("text").toString(), QString("Background"));
+        // People is listed, and off without its model.
+        QCOMPARE(item(window->contentItem(), "combineKind7")->property("text").toString(), QString("People"));
+        QVERIFY(!item(window->contentItem(), "combineKind7")->isEnabled());
+        QVERIFY(click("combineKind8"));
         QTRY_COMPARE(selected.size(), 1);
         const auto skyParts = backend.masks()[0].toMap().value("parts").toList();
         QCOMPARE(skyParts.size(), 3);
@@ -6215,6 +6230,50 @@ private slots:
         QCOMPARE(selected[0][0].toInt(), -1);
         QVERIFY(backend.autoMaskMessage().contains("changed"));
         QCOMPARE(backend.masks(), skyMasks);
+
+        // Slice 3: the people's model, chosen with the same button; Select people adds a People
+        // mask in one step, over the bright figure, and the combine menu offers it.
+        QTRY_COMPARE(panel->property("autoMaskCount").toInt(), 3);
+        backend.chooseAutoModelFrom(QUrl::fromLocalFile(dir.filePath("people.onnx")));
+        QTRY_VERIFY(!backend.autoModelChecking());
+        QVERIFY2(backend.peopleModelReady(), qPrintable(backend.autoMaskMessage()));
+        QVERIFY(backend.skyModelReady());
+        QTRY_VERIFY(!item(window->contentItem(), "peopleModelNeeded")->isVisible());
+        QTRY_VERIFY(!item(window->contentItem(), "chooseAutoModel")->isVisible());
+        {
+            Backend again;
+            QCOMPARE(again.autoMasks().modelPath("people"), dir.filePath("people.onnx"));
+        }
+        const int peopleSteps = backend.historySteps().size();
+        selected.clear();
+        QVERIFY(click("addPeopleMask"));
+        QTRY_COMPARE(selected.size(), 1);
+        QCOMPARE(selected[0][0].toInt(), 1);
+        QCOMPARE(backend.historySteps().size(), peopleSteps + 1);
+        const auto people = backend.masks()[1].toMap();
+        QCOMPARE(people.value("name").toString(), QString("People 1"));
+        QCOMPARE(people.value("kind").toString(), QString("people"));
+        QVERIFY(!people.value("invert").toBool());
+        QVERIFY(weight(1, 80 / 300.0, 0.5) > 100);
+        QCOMPARE(weight(1, 250 / 300.0, 0.5), 0);
+        panel->setProperty("chosen", 1);
+        QTRY_VERIFY(hint().contains("found the people in this photo"));
+        QTRY_COMPARE(panel->property("autoMaskCount").toInt(), 4);
+        QTRY_VERIFY(!item(window->contentItem(), "addPeopleMask")->isEnabled());
+        // With room again, People from the combine menu adds a part to the chosen mask.
+        QVERIFY(backend.removeMask(0));
+        QTRY_COMPARE(panel->property("autoMaskCount").toInt(), 1);
+        panel->setProperty("chosen", 0);
+        selected.clear();
+        QVERIFY(click("combineAdd"));
+        QTRY_VERIFY(item(window->contentItem(), "combineKind7"));
+        QTRY_VERIFY(item(window->contentItem(), "combineKind7")->isEnabled());
+        QVERIFY(click("combineKind7"));
+        QTRY_COMPARE(selected.size(), 1);
+        const auto peopleParts = backend.masks()[0].toMap().value("parts").toList();
+        QCOMPARE(peopleParts.size(), 2);
+        QCOMPARE(peopleParts[1].toMap().value("kind").toString(), QString("people"));
+        QCOMPARE(peopleParts[1].toMap().value("mode").toString(), QString("add"));
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
     }
 

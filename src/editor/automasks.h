@@ -18,8 +18,8 @@ class PhotoLibrary;
 // automask::knownModels(), and one selection at a time run off the UI thread on the open photo. A
 // selection that finishes on the same photo becomes a mask (or a part of the mask it was asked for)
 // in one undo step; one canceled, failed, or finished after the photo or mask went away changes
-// nothing. Each selection ("subject", "sky") has its own model; their paths are kept in
-// ~/.config/photolab/models.json, {"subject": "<path>", "sky": "<path>"}.
+// nothing. Each selection ("subject", "sky", "people") has its own model; their paths are kept in
+// ~/.config/photolab/models.json, {"subject": "<path>", "sky": "<path>", "people": "<path>"}.
 class AutoMasks : public QObject {
     Q_OBJECT
 
@@ -34,6 +34,7 @@ public:
     QString modelPath(const QString &select) const { return m_paths.value(select); }
     QString modelName(const QString &select) const;
     QString modelLicense(const QString &select) const;
+    QString modelTraining(const QString &select) const;
     bool modelReady(const QString &select) const;
     // Checking a file the user picked (it is read whole, off the UI thread), or running a selection.
     bool checking() const { return m_checking; }
@@ -43,7 +44,7 @@ public:
 
     // Checks the file and, when it is a known model, keeps it as the model for what it selects.
     void chooseModel(const QString &path);
-    // Finds the subject or the sky (select): a new mask (index -1), or a part of mask index added
+    // Finds the subject, the sky or people (select): a new mask (index -1), or a part of mask index added
     // (0), subtracted (1), or intersected (2), inverted when invert (the background is the subject
     // inverted). False when not started (no such selection, no model, one running, no photo).
     bool select(const QString &select, int index, int mode, bool invert = false);
