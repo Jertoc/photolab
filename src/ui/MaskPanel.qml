@@ -375,7 +375,13 @@ ColumnLayout {
             text: maskPanel.brushChosen ? qsTr("Paint on the photo to add to the mask, or erase to take it away. [ and ] change the size.")
                 : maskPanel.luminanceChosen ? qsTr("The mask covers the photo's tones from Low to High, fading out over each end's smoothness.")
                 : maskPanel.colorChosen ? qsTr("Click the photo to pick the color to adjust; Shift-click to add another, up to 5. Amount widens the range around them.")
-                : maskPanel.part !== null && maskPanel.part.kind === "subject" && maskPanel.current.invert && maskPanel.current.parts.length === 1
+                : maskPanel.autoChosen && maskPanel.part.invert
+                  ? (maskPanel.part.kind === "sky"
+                     ? qsTr("The model found the sky, and this part is inverted, so it covers everything else. To correct it, add or subtract a brush with the menus below.")
+                     : qsTr("The model found the subject, and this part is inverted, so it covers everything else. To correct it, add or subtract a brush with the menus below."))
+                // A Background mask: the subject as its first part, the whole mask inverted.
+                : maskPanel.part !== null && maskPanel.part.kind === "subject" && maskPanel.current.invert
+                  && Math.min(maskPanel.chosenPart, maskPanel.current.parts.length - 1) === 0
                   ? qsTr("The model found the subject, and this mask covers everything else. A brush added below adds to the subject, so it takes away from the background; subtract one to add to the background.")
                 : maskPanel.autoChosen && maskPanel.part !== null ? (maskPanel.part.kind === "sky"
                                           ? qsTr("The model found this sky. To correct it, add or subtract a brush with the menus below.")
