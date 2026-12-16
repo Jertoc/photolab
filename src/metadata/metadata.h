@@ -90,6 +90,10 @@ struct SidecarFields {
     // dates alone.
     QString capturedAt;
     QStringList keywords;
+    // Keyword paths for Lightroom's lr:hierarchicalSubject, "|"-separated, root first
+    // ("Places|Canada|Edmonton", issue #236). Each one the file lacks (compared part by part with
+    // keywordFold) is added after the file's own entries, which keep their order and spelling.
+    QStringList hierarchy;
 };
 
 struct SidecarMerge {
@@ -108,6 +112,8 @@ struct SidecarMerge {
 // Everything Photo Lab doesn't manage is kept: unknown namespaces, other languages of a title, and
 // keywords the catalog would refuse. A field whose value already reads back as fields has it is
 // left exactly as it was; an empty field removes the property; xmp:MetadataDate is set to now.
+// lr:hierarchicalSubject loses the entries of keywords the write removes from dc:subject and gains
+// the paths in fields.hierarchy it lacks; otherwise it is left exactly as it was.
 // Refuses existing bytes that readSidecar would refuse (not well-formed XMP, or XMP that Exiv2 would
 // decode only in part), so such a sidecar is never overwritten. The result is checked before it is
 // returned: everything outside the managed fields is still there, each managed field holds exactly
@@ -117,7 +123,10 @@ SidecarMerge mergeSidecar(const QByteArray &existing, const SidecarFields &field
 // The metadata an export embeds in its JPEG or PNG.
 struct ExportMetadata {
     QString title, caption, creator, copyright;
+    // dc:subject: with a keyword tree, the keywords, their parents, and their synonyms (issue #236).
     QStringList keywords;
+    // lr:hierarchicalSubject, "|"-separated keyword paths; empty writes none (issue #236).
+    QStringList hierarchy;
     // The capture time, "YYYY-MM-DDThh:mm:ss" with optional fractional seconds and an optional "Z"
     // or "+hh:mm" offset. Empty writes no date.
     QString capturedAt;
@@ -137,7 +146,8 @@ struct EmbedResult {
 // Embeds metadata into an encoded JPEG, PNG, or TIFF in memory and returns the new file's bytes. Never
 // throws and is safe on any thread; touches no file and leaves the image data alone.
 // - XMP: dc:title, dc:description, and dc:rights (x-default), dc:creator (split on "; "), dc:subject,
-//   and the capture time as exif:DateTimeOriginal and photoshop:DateCreated.
+//   lr:hierarchicalSubject when there is a hierarchy, and the capture time as exif:DateTimeOriginal and
+//   photoshop:DateCreated.
 // - EXIF: Orientation 1, since an export's pixels are already rotated; DateTimeOriginal with
 //   SubSecTimeOriginal and OffsetTimeOriginal; and the GPS position when it is given.
 // No IPTC is written. Empty fields are left out. The result is read again, and must hold the values.

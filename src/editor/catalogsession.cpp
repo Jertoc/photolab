@@ -103,18 +103,28 @@ void CatalogSession::startSave() {
     emit catalogAvailabilityChanged();
     const QList<CatalogPhoto> changes = std::exchange(m_pendingChanges, {});
     const auto albums = std::exchange(m_albumsDirty, false) ? std::optional{m_albums()} : std::nullopt;
+    const QList<CatalogKeywordChange> keywordChanges = std::exchange(m_keywordChanges, {});
+    const auto keywordSets =
+        std::exchange(m_keywordSetsDirty, false) ? std::optional{m_library.keywordSets()} : std::nullopt;
     const QString selection = m_library.selectedId();
     emit catalogChanged();
 
     auto *watcher = new QFutureWatcher<QString>(this);
     auto eventLock = std::make_shared<QEventLoopLocker>();
     connect(watcher, &QFutureWatcherBase::finished, this,
-            [this, watcher, eventLock, changes, savedAlbums = albums.has_value()] {
+            [this, watcher, eventLock, changes, keywordChanges, savedAlbums = albums.has_value(),
+             savedSets = keywordSets.has_value()] {
         const QString error = watcher->result();
         watcher->deleteLater();
         if (!error.isEmpty()) {
             m_pendingChanges = changes + m_pendingChanges;
             m_albumsDirty |= savedAlbums;
+            m_keywordChanges = keywordChanges + m_keywordChanges;
+            m_keywordSetsDirty |= savedSets;
+            // A tree change queued while this save ran applies before these photos on the retry, so
+            // they take the library's keywords, named as after it (issue #236).
+            if (!m_keywordChanges.isEmpty())
+                refreshQueuedMetadata(m_pendingChanges);
             m_saveRequested = true;
             m_saveError = error;
         }
@@ -126,12 +136,28 @@ void CatalogSession::startSave() {
             emit catalogAvailabilityChanged();
         }
     });
-    watcher->setFuture(QtConcurrent::run([path = m_path, changes, selection, albums, catalogLock = m_lock] {
+    watcher->setFuture(QtConcurrent::run([path = m_path, changes, selection, albums, keywordChanges, keywordSets,
+                                          catalogLock = m_lock] {
         // Keep the process lock until the worker has closed its database connection.
         Q_UNUSED(catalogLock);
         runHook(saveHook);
-        return saveCatalog(path, changes, selection, albums);
+        return saveCatalog(path, changes, selection, albums, keywordChanges, keywordSets);
     }));
+}
+
+void CatalogSession::enqueueKeywordChange(const CatalogKeywordChange &change) {
+    m_keywordChanges.append(change);
+    refreshQueuedMetadata(m_pendingChanges);
+}
+
+void CatalogSession::refreshQueuedMetadata(QList<CatalogPhoto> &photos) const {
+    for (auto &photo : photos) {
+        if (!photo.metadata || photo.id.isEmpty())
+            continue;
+        const int row = m_library.rowForKey(photo.id);
+        if (m_library.contains(row))
+            photo.metadata = m_library.photo(row).metadata;
+    }
 }
 
 void CatalogSession::retrySave() {
@@ -209,6 +235,7 @@ void CatalogSession::restoreBackup(const QUrl &url) {
             m_recoveryPath = result.recoveryPath;
             // Changes queued for the replaced catalog must not reach the restored one.
             m_pendingChanges.clear();
+            clearKeywordChanges();
             emit restored(result.catalog);
             emit catalogRestored();
         } else if (!result.recoveryPath.isEmpty()) {

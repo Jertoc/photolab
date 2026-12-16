@@ -20,7 +20,7 @@ ColumnLayout {
     // A field has focus, so the window's single-key shortcuts stay off while typing.
     readonly property bool editingText: titleField.activeFocus || caption.activeFocus || creatorField.activeFocus
                                         || copyrightField.activeFocus || captureOverride.activeFocus
-                                        || keywordEditor.editingText
+                                        || keywordEditor.editingText || keywordTreeEditor.editingText
 
     readonly property string capturedText: {
         if (!info.source.capturedAt)
@@ -407,6 +407,17 @@ ColumnLayout {
         photo: info.photo
         keywords: info.metadata.keywords ?? []
         canEdit: info.canEdit
+        compact: info.compact
+    }
+    // The catalog's keyword tree and keyword sets (issue #236).
+    SectionTitle { text: qsTr("Keyword tree") }
+    KeywordTreeEditor {
+        id: keywordTreeEditor
+        objectName: "keywordTreeEditor"
+        Layout.fillWidth: true
+        photo: info.photo
+        canChange: backend.catalogEnabled && !backend.catalogTransfer && !backend.catalogLoadError
+        canApply: info.canEdit
         compact: info.compact
     }
 

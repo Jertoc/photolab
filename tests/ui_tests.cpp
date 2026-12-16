@@ -51,6 +51,52 @@
 
 using namespace photolab_test;
 
+namespace {
+// The real window on the catalog at catalogPath, opened with photos (if any), showing the Info tab.
+struct InfoTabWindow {
+    explicit InfoTabWindow(const QString &dir) : theme(dir) {}
+    bool open(const QString &catalogPath, const QList<QUrl> &photos = {}) {
+        backend.setPicker(&picker);
+        engine.addImageProvider("photos", new PhotoProvider(backend));
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        if (engine.rootObjects().isEmpty())
+            return false;
+        window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        if (!window || !QTest::qWaitForWindowExposed(window))
+            return false;
+        backend.openCatalog(catalogPath, photos);
+        if (!QTest::qWaitFor([&] { return backend.sourceReady() && !backend.catalogSaving(); }))
+            return false;
+        auto *tabs = find("adjustmentTabs");
+        auto *panel = find("metadataPanel");
+        if (!tabs || !panel)
+            return false;
+        tabs->setProperty("currentIndex", 5);
+        return QTest::qWaitFor([&] { return panel->isVisible(); });
+    }
+    QQuickItem *find(const QString &name) const { return item(window->contentItem(), name); }
+    QString accessibleName(QQuickItem *control) const {
+        QQmlExpression name(qmlContext(control), control, "Accessible.name");
+        return name.evaluate().toString();
+    }
+    // Sets a field's text and confirms it with Return, as typing would.
+    void enter(const QString &field, const QString &text) {
+        auto *input = find(field);
+        input->forceActiveFocus();
+        input->setProperty("text", text);
+        QTest::keyClick(window, Qt::Key_Return);
+    }
+
+    Theme theme;
+    Backend backend;
+    CatalogTestPicker picker;
+    QQmlApplicationEngine engine;
+    QQuickWindow *window = nullptr;
+};
+} // namespace
+
 class UiTests : public QObject {
     Q_OBJECT
 
@@ -2921,6 +2967,195 @@ private slots:
         auto *chips = item(window->contentItem(), "keywordChips");
         QVERIFY(chips);
         QCOMPARE(chips->property("effectiveLayoutDirection").toInt(), int(Qt::LeftToRight));
+    }
+
+    // Issue #236: the Info tab's keyword tree builds a tree, moves a keyword under another parent, and
+    // renames one, with the shown photo's keywords following; all of it is there after a reopen.
+    void keywordTreePanelBuildsMovesAndRenamesThroughReopen() {
+        QTemporaryDir dir;
+        QImage image(32, 20, QImage::Format_RGB32);
+        image.fill(Qt::gray);
+        const auto photoPath = dir.filePath("photo.png");
+        QVERIFY(image.save(photoPath));
+        const auto catalogPath = dir.filePath("catalog.sqlite3");
+        const auto treePaths = [](const QVariantList &tree) {
+            QStringList paths;
+            for (const auto &keyword : tree)
+                paths.append(keyword.toMap().value("path").toString());
+            return paths;
+        };
+        {
+            InfoTabWindow w(dir.path());
+            QVERIFY(w.open(catalogPath, {QUrl::fromLocalFile(photoPath)}));
+            auto *newPath = w.find("keywordTreeNewPath");
+            QVERIFY(newPath && newPath->isVisible() && newPath->isEnabled());
+            QCOMPARE(w.accessibleName(newPath), QString("New keyword path"));
+            QCOMPARE(w.accessibleName(w.find("keywordTreeCreate")), QString("Add keyword to tree"));
+            QCOMPARE(w.accessibleName(w.find("keywordTreeRenameInput")), QString("New name for the selected keyword"));
+            QCOMPARE(w.accessibleName(w.find("keywordTreeRename")), QString("Rename the selected keyword"));
+            QCOMPARE(w.accessibleName(w.find("keywordTreeMoveTarget")), QString("Move the selected keyword under"));
+            QCOMPARE(w.accessibleName(w.find("keywordTreeMove")), QString("Move the selected keyword"));
+            // Nothing selected: rename and move are off.
+            QVERIFY(!w.find("keywordTreeRenameInput")->isEnabled());
+            QVERIFY(!w.find("keywordTreeMove")->isEnabled());
+
+            // A path typed and confirmed with Return adds it with its parents, indented by depth, without
+            // triggering single-key shortcuts.
+            newPath->forceActiveFocus();
+            for (const char key : std::string("Places|Canada|Edmonton"))
+                QTest::keyClick(w.window, key);
+            QTest::keyClick(w.window, Qt::Key_Return);
+            QTRY_COMPARE(treePaths(w.backend.keywordTree()),
+                         (QStringList{"Places", "Places|Canada", "Places|Canada|Edmonton"}));
+            QCOMPARE(newPath->property("text").toString(), QString());
+            QVERIFY(w.window->isVisible());
+            QCOMPARE(w.find("adjustmentTabs")->property("currentIndex").toInt(), 5);
+            QQuickItem *places = nullptr, *canada = nullptr, *edmonton = nullptr;
+            QTRY_VERIFY((edmonton = w.find("keywordTreeRow-Places|Canada|Edmonton")) && edmonton->isVisible());
+            places = w.find("keywordTreeRow-Places");
+            canada = w.find("keywordTreeRow-Places|Canada");
+            QVERIFY(places && canada);
+            QVERIFY(places->property("leftPadding").toReal() < canada->property("leftPadding").toReal());
+            QVERIFY(canada->property("leftPadding").toReal() < edmonton->property("leftPadding").toReal());
+            QCOMPARE(w.accessibleName(edmonton), QString("Keyword Edmonton, in Places|Canada"));
+            QCOMPARE(w.accessibleName(places), QString("Keyword Places"));
+
+            // The shown photo gets the keyword through the keyword field.
+            w.enter("keywordInput", "Places|Canada|Edmonton");
+            QTRY_COMPARE(w.backend.keywords(), QStringList({"Places|Canada|Edmonton"}));
+            // Another top-level keyword, added with the button.
+            newPath->setProperty("text", "Cities");
+            QVERIFY(QMetaObject::invokeMethod(w.find("keywordTreeCreate"), "clicked"));
+            QTRY_VERIFY(w.find("keywordTreeRow-Cities"));
+            QTRY_VERIFY(!w.backend.catalogSaving());
+
+            // Tab moves between rows; Return selects the focused one.
+            places = w.find("keywordTreeRow-Places");
+            canada = w.find("keywordTreeRow-Places|Canada");
+            edmonton = w.find("keywordTreeRow-Places|Canada|Edmonton");
+            QVERIFY(places && canada && edmonton);
+            places->forceActiveFocus();
+            QTest::keyClick(w.window, Qt::Key_Tab);
+            QTRY_VERIFY(canada->hasActiveFocus());
+            QTest::keyClick(w.window, Qt::Key_Tab);
+            QTRY_VERIFY(edmonton->hasActiveFocus());
+            QTest::keyClick(w.window, Qt::Key_Return);
+            auto *editor = w.find("keywordTreeEditor");
+            QTRY_COMPARE(editor->property("selectedPath").toString(), QString("Places|Canada|Edmonton"));
+            QCOMPARE(w.find("keywordTreeRenameInput")->property("text").toString(), QString("Edmonton"));
+
+            // Move: under Cities, picked in the list and confirmed with Return.
+            auto *target = w.find("keywordTreeMoveTarget");
+            QVERIFY(target->isEnabled());
+            int index = -1;
+            QVERIFY(QMetaObject::invokeMethod(target, "indexOfValue", Q_RETURN_ARG(int, index),
+                                              Q_ARG(QVariant, QVariant(QString("Cities")))));
+            QVERIFY(index > 0);
+            // A keyword can't be offered a place under itself.
+            int own = 0;
+            QVERIFY(QMetaObject::invokeMethod(target, "indexOfValue", Q_RETURN_ARG(int, own),
+                                              Q_ARG(QVariant, QVariant(QString("Places|Canada|Edmonton")))));
+            QCOMPARE(own, -1);
+            target->setProperty("currentIndex", index);
+            target->forceActiveFocus();
+            QTest::keyClick(w.window, Qt::Key_Return);
+            QTRY_COMPARE(w.backend.keywords(), QStringList({"Cities|Edmonton"}));
+            QTRY_VERIFY(w.find("keywordTreeRow-Cities|Edmonton"));
+            QTRY_VERIFY(!w.find("keywordTreeRow-Places|Canada|Edmonton"));
+            QTRY_VERIFY(w.find("keywordChip-Cities|Edmonton"));
+            QCOMPARE(editor->property("selectedPath").toString(), QString("Cities|Edmonton"));
+            QCOMPARE(editor->property("error").toString(), QString());
+
+            // Rename: typed in the field and confirmed with Return, without the E shortcut switching tabs.
+            auto *rename = w.find("keywordTreeRenameInput");
+            rename->forceActiveFocus();
+            QVERIFY(QMetaObject::invokeMethod(rename, "selectAll"));
+            for (const char key : std::string("YEG"))
+                QTest::keyClick(w.window, key);
+            QTest::keyClick(w.window, Qt::Key_Return);
+            QTRY_COMPARE(w.backend.keywords(), QStringList({"Cities|YEG"}));
+            QCOMPARE(w.find("adjustmentTabs")->property("currentIndex").toInt(), 5);
+            QTRY_VERIFY(w.find("keywordTreeRow-Cities|YEG"));
+            QTRY_VERIFY(!w.find("keywordTreeRow-Cities|Edmonton"));
+            QTRY_VERIFY(w.find("keywordChip-Cities|YEG"));
+            QCOMPARE(editor->property("selectedPath").toString(), QString("Cities|YEG"));
+            QCOMPARE(treePaths(w.backend.keywordTree()),
+                     (QStringList{"Cities", "Cities|YEG", "Places", "Places|Canada"}));
+            QTRY_VERIFY(!w.backend.catalogSaving());
+            QVERIFY2(w.backend.catalogSaveError().isEmpty(), qPrintable(w.backend.catalogSaveError()));
+        }
+
+        // Reopened: the same tree in the panel, and the photo keeps its moved and renamed keyword.
+        InfoTabWindow w(dir.path());
+        QVERIFY(w.open(catalogPath));
+        QCOMPARE(w.backend.keywords(), QStringList({"Cities|YEG"}));
+        QCOMPARE(treePaths(w.backend.keywordTree()), (QStringList{"Cities", "Cities|YEG", "Places", "Places|Canada"}));
+        for (const auto &path : {"Cities", "Cities|YEG", "Places", "Places|Canada"})
+            QTRY_VERIFY2(w.find(QString("keywordTreeRow-") + path), path);
+        QVERIFY(!w.find("keywordTreeRow-Places|Canada|Edmonton"));
+        QVERIFY(!w.find("keywordTreeRow-Cities|Edmonton"));
+        QTRY_VERIFY(w.find("keywordChip-Cities|YEG"));
+    }
+
+    // Issue #236: a keyword set made in the panel adds its keywords to the shown photo in one click, and a
+    // change the catalog refuses says why in the panel.
+    void keywordSetsApplyInOneClickAndRefusalsAreShown() {
+        QTemporaryDir dir;
+        QImage image(32, 20, QImage::Format_RGB32);
+        image.fill(Qt::gray);
+        const auto photoPath = dir.filePath("photo.png");
+        QVERIFY(image.save(photoPath));
+        InfoTabWindow w(dir.path());
+        QVERIFY(w.open(dir.filePath("catalog.sqlite3"), {QUrl::fromLocalFile(photoPath)}));
+        auto *editor = w.find("keywordTreeEditor");
+        auto *error = w.find("keywordTreeError");
+        QVERIFY(editor && error && !error->isVisible());
+        QCOMPARE(w.accessibleName(w.find("keywordSetName")), QString("New keyword set name"));
+        QCOMPARE(w.accessibleName(w.find("keywordSetKeywords")), QString("Keywords of the new keyword set"));
+        QCOMPARE(w.accessibleName(w.find("keywordSetCreate")), QString("Create keyword set"));
+
+        // A set without keywords is refused and says why.
+        w.enter("keywordSetName", "Trip");
+        QTRY_VERIFY(error->isVisible());
+        QCOMPARE(error->property("text").toString(),
+                 QString("Not saved: a keyword set needs a name and at least one keyword of at most 256 characters, on one line."));
+        QVERIFY(w.backend.keywordSets().isEmpty());
+
+        // Its keywords, then Return: the set is made, and the photo isn't changed yet.
+        w.enter("keywordSetKeywords", "Places|Canada, Beach");
+        QQuickItem *apply = nullptr;
+        QTRY_VERIFY((apply = w.find("keywordSetApply-Trip")) && apply->isVisible());
+        QCOMPARE(w.accessibleName(apply), QString("Add keyword set Trip"));
+        QCOMPARE(w.backend.keywordSets().size(), 1);
+        QCOMPARE(w.find("keywordSetName")->property("text").toString(), QString());
+        QVERIFY(!error->isVisible());
+        QCOMPARE(w.backend.keywords(), QStringList());
+        QTRY_VERIFY(w.find("keywordTreeRow-Places|Canada"));
+        // One click adds them all.
+        QVERIFY(QMetaObject::invokeMethod(apply, "clicked"));
+        QTRY_COMPARE(w.backend.keywords(), QStringList({"Beach", "Places|Canada"}));
+        QTRY_VERIFY(w.find("keywordChip-Beach") && w.find("keywordChip-Places|Canada"));
+
+        // A rename onto a sibling's name is refused, says so, and changes nothing.
+        w.enter("keywordTreeNewPath", "Places|Alberta");
+        QTRY_VERIFY(w.find("keywordTreeRow-Places|Alberta"));
+        QCOMPARE(editor->property("selectedPath").toString(), QString("Places|Alberta"));
+        w.enter("keywordTreeRenameInput", "canada");
+        QTRY_VERIFY(error->isVisible());
+        QCOMPARE(error->property("text").toString(), QString("Not renamed: a keyword with that name is already there."));
+        QVERIFY(w.find("keywordTreeRow-Places|Alberta"));
+        QCOMPARE(w.backend.keywords(), QStringList({"Beach", "Places|Canada"}));
+        // A name holding "|" is refused too.
+        w.enter("keywordTreeRenameInput", "Al|berta");
+        QTRY_COMPARE(error->property("text").toString(),
+                     QString("Not renamed: a name can't be blank, contain \"|\", or be longer than 256 characters."));
+        QVERIFY(w.find("keywordTreeRow-Places|Alberta"));
+        // A later change that works clears the message.
+        w.enter("keywordTreeRenameInput", "Alberta West");
+        QTRY_VERIFY(w.find("keywordTreeRow-Places|Alberta West"));
+        QTRY_VERIFY(!error->isVisible());
+        QTRY_VERIFY(!w.backend.catalogSaving());
+        QVERIFY2(w.backend.catalogSaveError().isEmpty(), qPrintable(w.backend.catalogSaveError()));
     }
 
     void libraryReview_data() {

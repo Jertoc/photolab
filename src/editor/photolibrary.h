@@ -3,6 +3,7 @@
 #include "catalog.h"
 #include "photolistmodel.h"
 
+#include <QHash>
 #include <QList>
 #include <QObject>
 #include <QSize>
@@ -107,12 +108,23 @@ public:
     // The first photo of this file, for checks on the file itself (import, relink).
     int rowForPath(const QString &path) const { return m_model->rowForPath(path); }
 
+    // The catalog's keyword tree, ordered by keywordKey of each path, and its keyword sets (issue #236),
+    // as loaded and as changed since. Photos name their keywords by path.
+    const QList<CatalogKeyword> &keywordTree() const { return m_keywordTree; }
+    QList<CatalogKeyword> &keywordTree() { return m_keywordTree; }
+    const QList<CatalogKeywordSet> &keywordSets() const { return m_keywordSets; }
+    QList<CatalogKeywordSet> &keywordSets() { return m_keywordSets; }
+    // The synonyms of each keyword that has some, by keywordKey of its path, for an export.
+    QHash<QString, QStringList> keywordSynonyms() const;
+
     PhotoListModel *model() const { return m_model; }
     LibraryPhotoModel &libraryModel() { return m_libraryModel; }
     const LibraryPhotoModel &libraryModel() const { return m_libraryModel; }
 
 private:
     QList<Photo> m_photos;
+    QList<CatalogKeyword> m_keywordTree;
+    QList<CatalogKeywordSet> m_keywordSets;
     int m_selected = -1;
     int m_generation = 0;
     PhotoListModel *m_model;
