@@ -6065,6 +6065,50 @@ private slots:
             QCOMPARE(saved.value("sky").toString(), dir.filePath("sky.onnx"));
             QCOMPARE(saved.value("subject").toString(), dir.filePath("bright.onnx"));
         }
+        // A models.json over 64 KiB is read whole, and one that isn't a JSON object is never
+        // replaced: choosing a model says so and leaves the file's bytes as they were.
+        {
+            QFile file(AutoMasks::settingsPath());
+            QVERIFY(file.open(QIODevice::ReadOnly));
+            const QByteArray good = file.readAll();
+            QJsonObject settings = QJsonDocument::fromJson(good).object();
+            file.close();
+            settings.insert("notes", QString(100 * 1024, 'x'));
+            QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            QVERIFY(file.write(QJsonDocument(settings).toJson()) > 100 * 1024);
+            file.close();
+            {
+                Backend again;
+                QCOMPARE(again.autoMasks().modelPath("sky"), dir.filePath("sky.onnx"));
+                again.autoMasks().setModels(models);
+                again.chooseAutoModelFrom(QUrl::fromLocalFile(dir.filePath("bright.onnx")));
+                QTRY_VERIFY(!again.autoModelChecking());
+                QVERIFY(again.subjectModelReady());
+                QVERIFY(file.open(QIODevice::ReadOnly));
+                QCOMPARE(QJsonDocument::fromJson(file.readAll()).object().value("notes").toString().size(), 100 * 1024);
+                file.close();
+            }
+            const QByteArray broken = good.left(good.size() / 2);
+            QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            QVERIFY(file.write(broken) == broken.size());
+            file.close();
+            {
+                Backend again;
+                QVERIFY(!again.subjectModelReady());
+                again.autoMasks().setModels(models);
+                again.chooseAutoModelFrom(QUrl::fromLocalFile(dir.filePath("bright.onnx")));
+                QTRY_VERIFY(!again.autoModelChecking());
+                QVERIFY(!again.subjectModelReady());
+                QVERIFY2(again.autoMaskMessage().contains("couldn't read its settings file"),
+                         qPrintable(again.autoMaskMessage()));
+                QVERIFY(file.open(QIODevice::ReadOnly));
+                QCOMPARE(file.readAll(), broken);
+                file.close();
+            }
+            QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            QVERIFY(file.write(good) == good.size());
+            file.close();
+        }
         const int skySteps = backend.historySteps().size();
         selected.clear();
         QVERIFY(click("addSkyMask"));
@@ -6126,6 +6170,37 @@ private slots:
         QCOMPARE(skyParts[2].toMap().value("kind").toString(), QString("subject"));
         QCOMPARE(skyParts[2].toMap().value("mode").toString(), QString("subtract"));
         QVERIFY(skyParts[2].toMap().value("invert").toBool());
+        // The hints of a mask with more than one part (follow-up of #222): an inverted part says it
+        // covers everything else; only a Background mask's first part gets the background's hint.
+        panel->setProperty("chosen", 0);
+        panel->setProperty("chosenPart", 2);
+        QTRY_VERIFY(hint().contains("found the subject, and this part is inverted"));
+        panel->setProperty("chosenPart", 1);
+        QTRY_VERIFY(hint().contains("found this sky"));
+        QVERIFY(backend.setMaskPartInvert(0, 1, true));
+        QTRY_VERIFY(hint().contains("found the sky, and this part is inverted"));
+        QVERIFY(backend.setMaskPartInvert(0, 1, false));
+        QVERIFY(backend.setMaskInvert(0, true));
+        panel->setProperty("chosenPart", 2);
+        QTRY_VERIFY(hint().contains("found the subject, and this part is inverted"));
+        panel->setProperty("chosenPart", 1);
+        QTRY_VERIFY(hint().contains("found this sky"));
+        QVERIFY(backend.setMaskPartInvert(0, 2, false));
+        panel->setProperty("chosenPart", 2);
+        QTRY_VERIFY(hint().contains("found this subject"));
+        QVERIFY(backend.setMaskPartInvert(0, 2, true));
+        QVERIFY(backend.setMaskInvert(0, false));
+        // The Background mask with a brush below: still the background's hint. Its subject part
+        // inverted as well cancels out, so the part's own hint shows.
+        QCOMPARE(backend.addMaskPart(1, 2, 0), 1);
+        panel->setProperty("chosen", 1);
+        panel->setProperty("chosenPart", 0);
+        QTRY_VERIFY(hint().contains("takes away from the background"));
+        panel->setProperty("chosenPart", 1);
+        QTRY_VERIFY(hint().contains("Paint on the photo"));
+        panel->setProperty("chosenPart", 0);
+        QVERIFY(backend.setMaskPartInvert(1, 0, true));
+        QTRY_VERIFY(hint().contains("found the subject, and this part is inverted"));
         QTRY_COMPARE(panel->property("autoMaskCount").toInt(), 4);
         QTRY_VERIFY(!item(window->contentItem(), "addSkyMask")->isEnabled());
         // A selection runs only its own kind's model: the subject's file replaced by the sky's
