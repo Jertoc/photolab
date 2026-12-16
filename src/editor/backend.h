@@ -622,6 +622,11 @@ public:
     Q_INVOKABLE int depthAt(double x, double y) const { return m_edit.depthAt(x, y); }
     Q_INVOKABLE bool focusAt(double x, double y) { return m_edit.focusAt(x, y); }
     Q_INVOKABLE bool removeLensBlur() { return m_edit.removeLensBlur(); }
+    Q_INVOKABLE int beginDepthStroke(int brush, double x, double y, double size, int feather, int flow, bool erase) {
+        return m_edit.beginDepthStroke(brush, x, y, size, feather, flow, erase);
+    }
+    Q_INVOKABLE int extendDepthStroke(double x, double y) { return m_edit.extendDepthStroke(x, y); }
+    bool paintingDepth() const { return m_edit.paintingDepth(); }
     int maxAutoMasks() const { return Adjustments::Mask::MaxAutoParts; }
     AutoMasks &autoMasks() { return m_autoMasks; }
     Q_INVOKABLE void addLookFrom(const QUrl &url);

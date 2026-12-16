@@ -275,6 +275,7 @@ QUrl EditSession::suggestedExport(const QString &nameTemplate) const {
 void EditSession::forgetSelection() {
     m_exportSelection = -1;
     m_activeControl = -1;
+    m_depthStroke = -1;
     // Another catalog's photos: nothing of the last paste is here to undo. The copy stays.
     m_lastPaste.clear();
 }
@@ -791,6 +792,11 @@ bool EditSession::removeSampledColor(int index) {
 void EditSession::finishAdjustment() {
     if (m_activeControl < 0)
         return;
+    // A depth stroke was painted without developing (issue #25 slice 2): develop it now.
+    if (m_depthStroke >= 0) {
+        m_depthStroke = -1;
+        refresh(true);
+    }
     // A curve gesture that bent the curve and then straightened it again changed nothing: its step
     // folds into the one before, keeping the points where they were left.
     if (m_activeControl >= Adjustments::Count && m_curveStepPushed && m_library.selected() >= 0) {

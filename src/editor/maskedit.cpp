@@ -768,6 +768,8 @@ QVariantMap EditSession::lensBlur() const {
     const Adjustments::LensBlur blur =
         m_library.selected() >= 0 ? m_library.selectedPhoto().edits().lensBlur : Adjustments::LensBlur{};
     return {{"present", blur.present()},
+            {"focusStrokes", int(blur.focusBrush.strokes.size())},
+            {"blurStrokes", int(blur.blurBrush.strokes.size())},
             {"amount", blur.amount},
             {"focus", blur.focus},
             {"range", blur.range},
@@ -871,12 +873,88 @@ QImage EditSession::depthView() const {
         const bool sharp = lensblur::strength(edits.lensBlur, v / 255.0) <= 0;
         colors[std::size_t(v)] = sharp ? qRgb(v / 2, 128 + v / 2, v / 2) : qRgb(v, v, v);
     }
+    // With brushes (slice 2), a pixel is green where the brushed strength is 0: painted Focus at full,
+    // or sharp by depth with no Blur painted; painted Blur shows gray even in the sharp band.
+    const bool brushed = edits.lensBlur.brushed();
+    const auto focused = brushed ? masks::brushWeights(edits.lensBlur.focusBrush, depth.size()) : nullptr;
+    const auto blurred = brushed ? masks::brushWeights(edits.lensBlur.blurBrush, depth.size()) : nullptr;
     for (int y = 0; y < depth.height(); ++y) {
         const uchar *in = depth.constScanLine(y);
         auto *out = reinterpret_cast<QRgb *>(view.scanLine(y));
-        for (int x = 0; x < depth.width(); ++x)
-            out[x] = colors[in[x]];
+        for (int x = 0; x < depth.width(); ++x) {
+            const int v = in[x];
+            if (!brushed) {
+                out[x] = colors[v];
+                continue;
+            }
+            const double s = lensblur::strength(edits.lensBlur, v / 255.0);
+            const double b = blurred(x, y), f = focused(x, y);
+            const bool sharp = (s + (1 - s) * b) * (1 - f) <= 0;
+            out[x] = sharp ? qRgb(v / 2, 128 + v / 2, v / 2) : qRgb(v, v, v);
+        }
     }
     m_depthView = cropPhoto(orientPhoto(view, edits), edits.crop, rotatedSize(photo.size, edits.rotation));
     return m_depthView;
+}
+
+int EditSession::beginDepthStroke(int brush, double x, double y, double size, int feather, int flow, bool erase) {
+    finishAdjustment();
+    if (!editable() || brush < 0 || brush > 1 || !(size >= Mask::MinBrushSize && size <= Mask::MaxBrushSize) ||
+        feather < 0 || feather > Mask::MaxFeather || flow < Mask::MinFlow || flow > Mask::MaxFlow)
+        return -1;
+    auto &photo = m_library.selectedPhoto();
+    auto edits = photo.edits();
+    if (!edits.lensBlur.present())
+        return -1;
+    const ShownPhoto shown(photo);
+    const auto point = shown.unturned(x, y);
+    if (!point)
+        return -1;
+    Mask::Stroke stroke;
+    stroke.points = {brushPoint(clampedFraction(shown.fraction(*point)))};
+    stroke.size = rounded(size);
+    stroke.feather = feather;
+    stroke.flow = flow;
+    stroke.erase = erase;
+    (brush == 0 ? edits.lensBlur.focusBrush : edits.lensBlur.blurBrush).strokes.push_back(stroke);
+    if (!edits.lensBlur.valid()) {
+        emit statusChanged(34);
+        return 1;
+    }
+    // One step, kept in place as the stroke grows, and developed when it ends.
+    photo.pushEdits(edits);
+    m_activeControl = retouchGesture(Adjustments::MaxSpots, 0) + 4 + brush;
+    m_depthStroke = brush;
+    emit activeControlChanged();
+    return 0;
+}
+
+int EditSession::extendDepthStroke(double x, double y) {
+    const int brush = m_depthStroke;
+    if (brush < 0 || m_activeControl != retouchGesture(Adjustments::MaxSpots, 0) + 4 + brush || !editable())
+        return -1;
+    auto &photo = m_library.selectedPhoto();
+    auto edits = photo.edits();
+    auto &strokes = (brush == 0 ? edits.lensBlur.focusBrush : edits.lensBlur.blurBrush).strokes;
+    if (strokes.empty())
+        return -1;
+    const ShownPhoto shown(photo);
+    const auto point = shown.unturned(x, y);
+    // A point no point of the photo is shown at is passed over.
+    if (!point)
+        return 2;
+    auto &stroke = strokes.back();
+    const QPointF at = brushPoint(clampedFraction(shown.fraction(*point)));
+    const QPointF step = shown.pixels(at) - shown.pixels(stroke.points.back());
+    if (std::hypot(step.x(), step.y()) < stroke.size * shown.halfDiagonal() / 2)
+        return 2;
+    stroke.points.push_back(at);
+    if (!edits.lensBlur.valid()) {
+        // The stroke ends here, kept as it was: the rest of the drag adds nothing.
+        emit statusChanged(34);
+        finishAdjustment();
+        return 1;
+    }
+    photo.history[photo.step] = edits;
+    return 0;
 }

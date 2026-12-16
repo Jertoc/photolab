@@ -431,6 +431,11 @@ ApplicationWindow {
                     visualizeSpots: win.visualizeSpots
                     spotThreshold: adjustmentPanel.spotThreshold
                     showDepth: adjustmentPanel.showingEffects && win.visualizeDepth && backend.lensBlur.present
+                    depthBrush: adjustmentPanel.showingEffects && backend.lensBlur.present ? adjustmentPanel.depthBrush : -1
+                    depthBrushRadius: adjustmentPanel.depthBrushRadius
+                    depthBrushFeather: adjustmentPanel.depthBrushFeather
+                    depthBrushFlow: adjustmentPanel.depthBrushFlow
+                    depthBrushErase: adjustmentPanel.depthBrushErase
                     onSpotChosen: function(index) { adjustmentPanel.chooseSpot(index) }
                     onSpotPlaced: function(x, y) { adjustmentPanel.placeSpot(x, y) }
                     onAdjusting: win.original = false
