@@ -71,6 +71,9 @@ private:
     QHash<QString, QString> m_paths;
     // models.json as read and last written, other keys included.
     QJsonObject m_settings;
+    // Set when models.json is there but isn't a readable JSON object of at most MaxSettingsBytes.
+    bool m_settingsUnreadable = false;
+    static constexpr qint64 MaxSettingsBytes = 1024 * 1024;
     QString m_message;
     bool m_checking = false;
     bool m_running = false;

@@ -37,7 +37,9 @@ AutoMasks::AutoMasks(EditSession &edit, PhotoLibrary &library, QObject *parent)
         if (status == automask::Status::Ok && selections().contains(model.select)) {
             m_message = save(model.select, m_checkedPath)
                             ? tr("%1 is ready. It runs on this computer only.").arg(model.name)
-                            : tr("The model is fine, but Photo Lab couldn't save the setting.");
+                            : m_settingsUnreadable
+                                ? tr("The model is fine, but Photo Lab couldn't read its settings file %1, so it left it unchanged. Fix or remove that file, then choose the model again.").arg(QDir::toNativeSeparators(settingsPath()))
+                                : tr("The model is fine, but Photo Lab couldn't save the setting.");
         } else if (status == automask::Status::NoModel) {
             m_message = tr("That file can't be read.");
         } else {
@@ -64,16 +66,35 @@ QString AutoMasks::settingsPath() {
 }
 
 void AutoMasks::load() {
+    // A settings file that is there but can't be read as a JSON object is left alone: save()
+    // refuses to replace it, so nothing the user (or a later Photo Lab) wrote there is lost.
+    m_settings = {};
+    m_paths.clear();
+    m_settingsUnreadable = false;
     QFile file(settingsPath());
-    if (!file.open(QIODevice::ReadOnly))
+    if (!file.exists())
         return;
-    m_settings = QJsonDocument::fromJson(file.read(64 * 1024)).object();
+    if (!file.open(QIODevice::ReadOnly) || file.size() > MaxSettingsBytes) {
+        m_settingsUnreadable = true;
+        return;
+    }
+    QJsonParseError error;
+    const QJsonDocument document = QJsonDocument::fromJson(file.readAll(), &error);
+    if (error.error != QJsonParseError::NoError || !document.isObject()) {
+        m_settingsUnreadable = true;
+        return;
+    }
+    m_settings = document.object();
     for (const QString &select : selections())
         if (const auto path = m_settings.value(select); path.isString())
             m_paths.insert(select, path.toString());
 }
 
 bool AutoMasks::save(const QString &select, const QString &path) {
+    // Read again first: the file may have been fixed, or changed by another Photo Lab, since.
+    load();
+    if (m_settingsUnreadable)
+        return false;
     // Keys this build doesn't know (a later Photo Lab's models) are written back as they were.
     QJsonObject object = m_settings;
     object.insert(select, path);
