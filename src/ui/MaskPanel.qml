@@ -520,6 +520,10 @@ ColumnLayout {
                     ActionButton {
                         objectName: "maskPart" + partRow.index
                         Layout.fillWidth: true
+                        // With wide fonts (DejaVu) Invert and Remove took the row and left this no
+                        // width at all: it keeps some and wraps its name instead.
+                        Layout.minimumWidth: 72
+                        wrapMode: Text.Wrap
                         horizontalPadding: 6
                         checkable: true
                         checked: maskPanel.chosenPart === partRow.index

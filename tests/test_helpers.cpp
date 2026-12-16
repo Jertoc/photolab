@@ -17,6 +17,7 @@
 
 #include <avif/avif.h>
 #include <jxl/decode.h>
+#include <algorithm>
 #include <memory>
 #include <cstring>
 #include <cmath>
@@ -99,6 +100,23 @@ QQuickItem *item(QQuickItem *from, const QString &name) {
             return found;
     }
     return nullptr;
+}
+
+bool scrollIntoView(QQuickItem *item) {
+    for (QQuickItem *parent = item->parentItem(); parent; parent = parent->parentItem()) {
+        if (!parent->inherits("QQuickFlickable"))
+            continue;
+        auto *content = parent->property("contentItem").value<QQuickItem *>();
+        if (!content)
+            continue;
+        const QRectF rect = item->mapRectToItem(content, QRectF(0, 0, item->width(), item->height()));
+        const double top = parent->property("contentY").toDouble(), view = parent->height();
+        if (rect.top() >= top && rect.bottom() <= top + view)
+            continue;
+        const double most = std::max(0.0, parent->property("contentHeight").toDouble() - view);
+        parent->setProperty("contentY", std::clamp(rect.center().y() - view / 2, 0.0, most));
+    }
+    return true;
 }
 
 QRectF sceneRect(const QQuickItem *item) {

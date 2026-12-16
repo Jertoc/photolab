@@ -154,6 +154,10 @@ struct DngRead {
 DngRead readDng(const QString &path);
 int lines(const QString &path);
 QQuickItem *item(QQuickItem *from, const QString &name);
+// Scrolls each Flickable (a ScrollView's too) that holds item so that item is in its view, as a
+// person would before clicking it; returns true. The panels are taller than a test's window with
+// some fonts (CI's DejaVu), so a control near the bottom can be out of the window.
+bool scrollIntoView(QQuickItem *item);
 // An item's bounds in its window.
 QRectF sceneRect(const QQuickItem *item);
 // Whether crop mode has been laid out: the photo beside the crop tools, which took the adjustments'
