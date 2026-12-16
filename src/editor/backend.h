@@ -68,6 +68,8 @@ class Backend : public QObject {
     Q_PROPERTY(bool objectEncoderReady READ objectEncoderReady NOTIFY autoMasksChanged)
     Q_PROPERTY(bool objectDecoderReady READ objectDecoderReady NOTIFY autoMasksChanged)
     Q_PROPERTY(QString objectModelLicense READ objectModelLicense CONSTANT)
+    Q_PROPERTY(QString objectEncoderName READ objectEncoderName CONSTANT)
+    Q_PROPERTY(QString objectDecoderName READ objectDecoderName CONSTANT)
     Q_PROPERTY(bool autoModelChecking READ autoModelChecking NOTIFY autoMasksChanged)
     Q_PROPERTY(bool autoMaskRunning READ autoMaskRunning NOTIFY autoMasksChanged)
     Q_PROPERTY(QString autoMaskMessage READ autoMaskMessage NOTIFY autoMasksChanged)
@@ -587,6 +589,8 @@ public:
     bool objectEncoderReady() const { return m_autoMasks.modelReady(QStringLiteral("object-encoder")); }
     bool objectDecoderReady() const { return m_autoMasks.modelReady(QStringLiteral("object-decoder")); }
     QString objectModelLicense() const { return m_autoMasks.modelLicense(QStringLiteral("object")); }
+    QString objectEncoderName() const { return m_autoMasks.modelName(QStringLiteral("object-encoder")); }
+    QString objectDecoderName() const { return m_autoMasks.modelName(QStringLiteral("object-decoder")); }
     // What trained the select's model, when its terms differ from the weights' license (or empty).
     Q_INVOKABLE QString autoModelTraining(const QString &select) const { return m_autoMasks.modelTraining(select); }
     bool autoModelChecking() const { return m_autoMasks.checking(); }

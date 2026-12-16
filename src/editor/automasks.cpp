@@ -15,9 +15,12 @@
 #include <algorithm>
 
 namespace {
+// The model of select, or of one part of a two-file model ("object-decoder"); a two-file model's
+// select alone gives its first part.
 const automask::Model *modelFor(const std::vector<automask::Model> &models, const QString &select) {
+    const QString name = select.section('-', 0, 0), part = select.section('-', 1);
     for (const auto &model : models)
-        if (model.select == select)
+        if (model.select == name && (part.isEmpty() || model.part == part))
             return &model;
     return nullptr;
 }

@@ -12,7 +12,8 @@ import QtQuick.Layouts
 // mode, an Invert for it, and Remove, and the chosen part's handles, brush, or settings show.
 // Select subject (issue #23) runs the model the user chose on this computer, in the background with
 // Cancel, and adds what it found as a mask, or as a part from the combine menus; without a model
-// the tab offers to choose its file.
+// the tab offers to choose its file. Select object (slice 4) first shows a box on the photo
+// (ObjectBoxOverlay), drawn and moved there; Select runs the model on it, Cancel or Escape leaves.
 ColumnLayout {
     id: maskPanel
     property bool canEdit: false
@@ -32,20 +33,65 @@ ColumnLayout {
     readonly property int subjectKind: 5
     readonly property int skyKind: 6
     readonly property int peopleKind: 7
-    // Only in the combine menu: the subject, inverted.
+    // Only in the combine menu: the subject, inverted; and the object in a box.
     readonly property int backgroundKind: 8
-    readonly property var combineLabels: kindLabels.concat([QT_TR_NOOP("Background")])
+    readonly property int objectKind: 9
+    readonly property var combineLabels: kindLabels.concat([QT_TR_NOOP("Background"), QT_TR_NOOP("Object")])
     // A selection can start: none running, and room for it; and its model.
     readonly property bool canStartSelection: canEdit && !backend.masksUnknown && !backend.autoMaskRunning
                                               && !backend.autoModelChecking && autoMaskCount < backend.maxAutoMasks
     readonly property bool canSelectSubject: canStartSelection && backend.subjectModelReady
     readonly property bool canSelectSky: canStartSelection && backend.skyModelReady
     readonly property bool canSelectPeople: canStartSelection && backend.peopleModelReady
+    readonly property bool canSelectObject: canStartSelection && backend.objectModelReady
     function canSelect(select) {
-        return select === "sky" ? canSelectSky : select === "people" ? canSelectPeople : canSelectSubject
+        return select === "sky" ? canSelectSky : select === "people" ? canSelectPeople
+             : select === "object" ? canSelectObject : canSelectSubject
     }
     // What a selection kind (subjectKind and up) runs: the background is the subject, inverted.
-    function kindSelect(kind) { return kind === backgroundKind ? "subject" : kindKeys[kind] }
+    function kindSelect(kind) {
+        return kind === backgroundKind ? "subject" : kind === objectKind ? "object" : kindKeys[kind]
+    }
+
+    // Select object's box tool: shown on the photo while drawingBox, for a new mask (boxMask -1) or
+    // a part of boxMask combined as boxMode. The box is left, top, right, bottom as fractions of the
+    // photo as shown; it starts on the middle of the photo, so it can be moved by keyboard alone.
+    property bool drawingBox: false
+    // The mask's id, so the box stays with its mask as masks come and go (review of #226).
+    property string boxMask: ""
+    property int boxMode: 0
+    property var objectBox: [0.25, 0.25, 0.75, 0.75]
+    function startBox(mask, mode) {
+        adjusting()
+        boxMask = mask >= 0 && mask < masks.length ? masks[mask].id : ""
+        boxMode = mode
+        objectBox = [0.25, 0.25, 0.75, 0.75]
+        drawingBox = true
+    }
+    function cancelBox() { drawingBox = false }
+    function boxMaskIndex() { return boxMask === "" ? -1 : masks.findIndex(mask => mask.id === boxMask) }
+    function confirmBox() {
+        if (!drawingBox || !canSelectObject)
+            return
+        const index = boxMaskIndex()
+        if (boxMask !== "" && index < 0) {
+            cancelBox()
+            return
+        }
+        adjusting()
+        if (backend.selectObject(objectBox[0], objectBox[1], objectBox[2], objectBox[3], index, boxMode))
+            drawingBox = false
+    }
+    // Leaving the tab, another photo, or no longer editable: the box goes; and a part's box when
+    // its mask does.
+    onVisibleChanged: if (!visible) cancelBox()
+    onCanEditChanged: if (!canEdit) cancelBox()
+    // The keyboard focus, on a corner of the box, comes back to the Object button (review of #226).
+    onDrawingBoxChanged: {
+        const focused = Window.activeFocusItem
+        if (!drawingBox && focused && String(focused.objectName).startsWith("objectBoxCorner"))
+            selectButtons.itemAt(selectButtons.count - 1).forceActiveFocus()
+    }
     // A model's license, and the terms of the data that trained it where they differ.
     function modelTerms(select, license) {
         const training = backend.autoModelTraining(select)
@@ -85,11 +131,14 @@ ColumnLayout {
     // Another photo starts on its first mask; a deleted mask moves the choice to the one before.
     readonly property int photo: backend.selected
     onPhotoChanged: {
+        cancelBox()
         chosen = backend.masks.length > 0 ? 0 : -1
         chosenPart = 0
         rememberPart()
     }
     onMasksChanged: {
+        if (drawingBox && boxMask !== "" && boxMaskIndex() < 0)
+            cancelBox()
         if (chosen >= masks.length)
             chosen = masks.length - 1
         else if (chosen < 0 && masks.length > 0)
@@ -148,6 +197,9 @@ ColumnLayout {
     // The field follows the chosen mask, and its name as undo and redo change it, except while typed in.
     function nameOf(index) { return index >= 0 && index < masks.length ? masks[index].name : "" }
     onChosenChanged: {
+        // A part's box belongs to the mask it was started on.
+        if (boxMask !== "")
+            cancelBox()
         nameField.text = nameOf(chosen)
         chosenPart = 0
         rememberPart()
@@ -155,6 +207,8 @@ ColumnLayout {
     onCurrentChanged: if (!nameField.activeFocus) nameField.text = nameOf(chosen)
 
     function add(kind) {
+        // Another kind of mask closes the box (review of #226).
+        cancelBox()
         adjusting()
         const index = backend.addMask(kind)
         if (index >= 0)
@@ -164,6 +218,11 @@ ColumnLayout {
     // intersected (2); it becomes the chosen part.
     function addPart(kind, mode) {
         adjusting()
+        if (kind === objectKind) {
+            startBox(chosen, mode)
+            return
+        }
+        cancelBox()
         if (kind >= subjectKind) {
             backend.selectAuto(kindSelect(kind), chosen, mode, kind === backgroundKind)
             return
@@ -265,7 +324,8 @@ ColumnLayout {
         columnSpacing: 4
         rowSpacing: 4
         Repeater {
-            // What each button selects: the subject, the sky, the subject inverted, or people.
+            id: selectButtons
+            // What each button selects: the subject, the sky, the subject inverted, people, or an object.
             model: [{name: "addSubjectMask", text: QT_TR_NOOP("Subject"), accessible: QT_TR_NOOP("Select subject"),
                      select: "subject", invert: false},
                     {name: "addSkyMask", text: QT_TR_NOOP("Sky"), accessible: QT_TR_NOOP("Select sky"),
@@ -273,7 +333,9 @@ ColumnLayout {
                     {name: "addBackgroundMask", text: QT_TR_NOOP("Background"),
                      accessible: QT_TR_NOOP("Select background"), select: "subject", invert: true},
                     {name: "addPeopleMask", text: QT_TR_NOOP("People"), accessible: QT_TR_NOOP("Select people"),
-                     select: "people", invert: false}]
+                     select: "people", invert: false},
+                    {name: "addObjectMask", text: QT_TR_NOOP("Object"), accessible: QT_TR_NOOP("Select object"),
+                     select: "object", invert: false}]
             delegate: ActionButton {
                 required property var modelData
                 objectName: modelData.name
@@ -283,10 +345,52 @@ ColumnLayout {
                 text: qsTranslate("MaskPanel", modelData.text)
                 Accessible.name: qsTranslate("MaskPanel", modelData.accessible)
                 enabled: maskPanel.canSelect(modelData.select) && maskPanel.masks.length < backend.maxMasks
+                         && !maskPanel.drawingBox
                 onClicked: {
+                    if (modelData.select === "object") {
+                        maskPanel.startBox(-1, 0)
+                        return
+                    }
                     maskPanel.adjusting()
                     backend.selectAuto(modelData.select, -1, 0, modelData.invert)
                 }
+            }
+        }
+    }
+    // The box tool: what to do, Select, and Cancel.
+    ColumnLayout {
+        objectName: "objectBoxTool"
+        visible: maskPanel.drawingBox
+        Layout.fillWidth: true
+        spacing: 4
+        Label {
+            objectName: "objectBoxHint"
+            Layout.fillWidth: true
+            wrapMode: Text.Wrap
+            text: qsTr("Drag a box around the object on the photo, or move its corners with Tab and the arrow keys. Then select it, or press Escape to cancel.")
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 4
+            ActionButton {
+                objectName: "selectObjectBox"
+                Layout.fillWidth: true
+                Layout.preferredWidth: 1
+                horizontalPadding: 3
+                text: qsTr("Select")
+                Accessible.name: qsTr("Select the object in the box")
+                highlighted: true
+                enabled: maskPanel.canSelectObject
+                onClicked: maskPanel.confirmBox()
+            }
+            ActionButton {
+                objectName: "cancelObjectBox"
+                Layout.fillWidth: true
+                Layout.preferredWidth: 1
+                horizontalPadding: 3
+                text: qsTr("Cancel")
+                Accessible.name: qsTr("Cancel the box")
+                onClicked: maskPanel.cancelBox()
             }
         }
     }
@@ -321,6 +425,7 @@ ColumnLayout {
     }
     ColumnLayout {
         visible: !backend.subjectModelReady || !backend.skyModelReady || !backend.peopleModelReady
+                 || !backend.objectModelReady
         Layout.fillWidth: true
         spacing: 4
         Label {
@@ -351,6 +456,21 @@ ColumnLayout {
                   .arg(backend.peopleModelName).arg(maskPanel.modelTerms("people", backend.peopleModelLicense))
         }
         Label {
+            // Two files, chosen one at a time: what is still missing.
+            objectName: "objectModelNeeded"
+            visible: !backend.objectModelReady
+            Layout.fillWidth: true
+            wrapMode: Text.Wrap
+            opacity: 0.8
+            text: (backend.objectEncoderReady
+                   ? qsTr("Select object also needs the %1 file (%2).").arg(backend.objectDecoderName)
+                   : backend.objectDecoderReady
+                   ? qsTr("Select object also needs the %1 file (%2).").arg(backend.objectEncoderName)
+                   : qsTr("Select object needs two files, the %1 and the %2 (%3).")
+                         .arg(backend.objectEncoderName).arg(backend.objectDecoderName))
+                  .arg(maskPanel.modelTerms("object", backend.objectModelLicense))
+        }
+        Label {
             Layout.fillWidth: true
             wrapMode: Text.Wrap
             opacity: 0.8
@@ -370,7 +490,7 @@ ColumnLayout {
         Layout.fillWidth: true
         wrapMode: Text.Wrap
         opacity: 0.8
-        text: qsTr("A mask adjusts part of the photo: a linear one fades across it, a radial one inside or outside an ellipse, a brush where you paint, a luminance or color range where the photo has those tones or colors, and a subject, the sky, or the background where a model finds them.")
+        text: qsTr("A mask adjusts part of the photo: a linear one fades across it, a radial one inside or outside an ellipse, a brush where you paint, a luminance or color range where the photo has those tones or colors, and a subject, the sky, the background, people, or an object you draw a box around where a model finds them.")
     }
     Repeater {
         model: maskPanel.masks
