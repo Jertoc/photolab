@@ -1446,9 +1446,9 @@ QVariant keywordParentValue(qint64 parent) {
 
 // The id of the keyword at path (issue #236), adding it and any missing parents when create is set;
 // 0 when it isn't there. A top-level keyword stored before the tree whose name holds the separator
-// is found by its whole name first, marked (KeywordLiteralMark) or not. error is set when a statement
-// fails. cache, when given, holds the ids found so far by keywordKey of the path, for a save in which
-// the tree doesn't change.
+// is found only by its marked name (KeywordLiteralMark). error is set when a statement fails. cache,
+// when given, holds the ids found so far by keywordKey of the path, for a save in which the tree
+// doesn't change.
 qint64 findKeyword(QSqlDatabase &database, const QString &path, bool create, QString &error,
                    QHash<QString, qint64> *cache = nullptr) {
     const QString pathKey = keywordKey(path);
@@ -1472,33 +1472,31 @@ qint64 findKeyword(QSqlDatabase &database, const QString &path, bool create, QSt
         query.finish();
         return id;
     };
-    auto id = lookUp(0, keywordName(path));
-    if (!id)
-        return fail();
-    if (*id == 0) {
-        qint64 parent = 0;
-        for (const auto &part : keywordPathParts(path)) {
-            id = lookUp(parent, part);
-            if (!id)
+    // Only the parts are looked up: a marked name is one part, so "\x1Fa|b" finds the legacy top-level
+    // "a|b", while the unmarked path "a|b" walks to "b" under "a" and never reaches that legacy row.
+    std::optional<qint64> id = 0;
+    qint64 parent = 0;
+    for (const auto &part : keywordPathParts(path)) {
+        id = lookUp(parent, part);
+        if (!id)
+            return fail();
+        if (*id == 0) {
+            if (!create)
+                return 0;
+            if (!query.prepare("INSERT INTO keywords(name, name_key, parent_id) VALUES (?, ?, ?)"))
                 return fail();
+            query.addBindValue(part);
+            query.addBindValue(keywordKey(part));
+            query.addBindValue(keywordParentValue(parent));
+            if (!query.exec())
+                return fail();
+            id = query.lastInsertId().toLongLong();
             if (*id == 0) {
-                if (!create)
-                    return 0;
-                if (!query.prepare("INSERT INTO keywords(name, name_key, parent_id) VALUES (?, ?, ?)"))
-                    return fail();
-                query.addBindValue(part);
-                query.addBindValue(keywordKey(part));
-                query.addBindValue(keywordParentValue(parent));
-                if (!query.exec())
-                    return fail();
-                id = query.lastInsertId().toLongLong();
-                if (*id == 0) {
-                    error = QStringLiteral("Could not find a saved keyword.");
-                    return 0;
-                }
+                error = QStringLiteral("Could not find a saved keyword.");
+                return 0;
             }
-            parent = *id;
         }
+        parent = *id;
     }
     if (cache)
         cache->insert(pathKey, *id);

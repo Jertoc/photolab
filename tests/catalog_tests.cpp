@@ -4525,6 +4525,83 @@ private slots:
         QCOMPARE(keywordParent("a|b"), QString("a"));
     }
 
+    // Issue #236: once "b" moves under "a", the path "a|b" is that child, not a legacy top-level keyword
+    // named "a|b". Photos keep both through a save and a reload.
+    void keepsAMovedKeywordApartFromALegacyKeywordSpelledTheSame() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath("catalog.sqlite3");
+        const QString firstPath = dir.filePath("one.png");
+        const QString secondPath = dir.filePath("two.png");
+        {
+            auto catalog = loadCatalog(path);
+            QVERIFY2(catalog.error.isEmpty(), qPrintable(catalog.error));
+            CatalogPhoto first{"p1", firstPath, QSize(32, 20), {}, dir.path()};
+            first.metadata = PhotoMetadata{};
+            first.metadata->keywords = {"placeholder", "a", "b"};
+            CatalogPhoto second{"p2", secondPath, QSize(32, 20), {}, dir.path()};
+            second.metadata = PhotoMetadata{};
+            second.metadata->keywords = {"b"};
+            QVERIFY(saveCatalog(path, {first, second}, "p1").isEmpty());
+        }
+        // The keyword table as v10 had it, with top-level "a", "b", and "a|b".
+        const QString error = runSql(path, {"CREATE TABLE keywords_v10 (id INTEGER PRIMARY KEY, name TEXT NOT NULL, "
+                                            "name_key TEXT NOT NULL UNIQUE)",
+                                            "INSERT INTO keywords_v10 SELECT id, name, name_key FROM keywords",
+                                            "UPDATE keywords_v10 SET name = 'a|b', name_key = 'a|b' "
+                                            "WHERE name = 'placeholder'",
+                                            "DROP TABLE keyword_set_members", "DROP TABLE keyword_sets",
+                                            "DROP TABLE keyword_synonyms", "DROP TABLE keywords",
+                                            "ALTER TABLE keywords_v10 RENAME TO keywords", "PRAGMA user_version = 10"},
+                                     false);
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+        const QVariant legacyId = sqlValue(path, "SELECT id FROM keywords WHERE name = 'a|b'");
+        const QVariant aId = sqlValue(path, "SELECT id FROM keywords WHERE name = 'a'");
+        const QVariant bId = sqlValue(path, "SELECT id FROM keywords WHERE name = 'b'");
+        QVERIFY(legacyId.isValid() && aId.isValid() && bId.isValid());
+        const QString legacy = KeywordLiteralMark + QStringLiteral("a|b");
+
+        auto migrated = loadCatalog(path);
+        QVERIFY2(migrated.error.isEmpty(), qPrintable(migrated.error));
+        QCOMPARE(keywordsAt(migrated, firstPath), (QStringList{legacy, "a", "b"}));
+        QCOMPARE(keywordsAt(migrated, secondPath), QStringList{"b"});
+
+        // Move "b" under "a" and save the photos as the move leaves them in memory.
+        QList<CatalogPhoto> photos = migrated.photos;
+        for (auto &photo : photos)
+            photo.metadata->keywords[photo.metadata->keywords.indexOf("b")] = QStringLiteral("a|b");
+        const QList<CatalogKeywordChange> changes{{CatalogKeywordChange::Move, "b", "a", {}}};
+        QVERIFY(saveCatalog(path, photos, "p1", std::nullopt, changes).isEmpty());
+        migrated.lock.reset();
+
+        const auto check = [&](const CatalogContents &contents) {
+            QVERIFY2(contents.error.isEmpty(), qPrintable(contents.error));
+            QCOMPARE(treePaths(contents.keywordTree), (QStringList{legacy, "a", "a|b"}));
+            QCOMPARE(keywordsAt(contents, firstPath), (QStringList{legacy, "a", "a|b"}));
+            QCOMPARE(keywordsAt(contents, secondPath), QStringList{"a|b"});
+        };
+        auto reopened = loadCatalog(path);
+        check(reopened);
+        // Each keeps its row: the legacy one at the top level, "b" under "a".
+        QCOMPARE(sqlValue(path, "SELECT id FROM keywords WHERE name = 'a|b' AND parent_id IS NULL"), legacyId);
+        QCOMPARE(sqlValue(path, "SELECT parent_id FROM keywords WHERE id = " + bId.toString()), aId);
+        QCOMPARE(sqlValue(path, "SELECT count(*) FROM photo_keywords WHERE photo_id = 'p2'").toInt(), 1);
+        QCOMPARE(sqlValue(path, "SELECT keyword_id FROM photo_keywords WHERE photo_id = 'p2'"), bId);
+        QVERIFY(!sqlValue(path, "SELECT group_concat(name, '') FROM keywords").toString().contains(KeywordLiteralMark));
+
+        // A resave of what was loaded changes nothing.
+        const auto second = *std::find_if(reopened.photos.cbegin(), reopened.photos.cend(),
+                                          [](const CatalogPhoto &each) { return each.id == "p2"; });
+        QVERIFY(saveCatalog(path, reopened.photos, reopened.selection).isEmpty());
+        reopened.lock.reset();
+        check(loadCatalog(path));
+
+        // p2's export carries the hierarchy, not the legacy name.
+        const auto exported = exportMetadataFor(*second.metadata, std::nullopt, false, {});
+        QVERIFY(exported.keywords.contains("b"));
+        QVERIFY(exported.hierarchy.contains("a|b"));
+    }
+
     // Issue #236: keyword sets persist, keep their keywords in the tree, and go with a backup.
     void storesKeywordSetsThroughReopenAndBackup() {
         QTemporaryDir dir;
