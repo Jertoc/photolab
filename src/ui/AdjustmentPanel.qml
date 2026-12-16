@@ -47,6 +47,12 @@ Rectangle {
     readonly property alias brushFlow: maskPanel.brushFlow
     readonly property alias brushErase: maskPanel.brushErase
     function resizeBrush(larger) { maskPanel.resizeBrush(larger) }
+    // Select object's box tool (issue #23 slice 4), drawn on the photo.
+    readonly property alias drawingBox: maskPanel.drawingBox
+    readonly property alias objectBox: maskPanel.objectBox
+    function moveObjectBox(box) { maskPanel.objectBox = box }
+    function confirmObjectBox() { maskPanel.confirmBox() }
+    function cancelObjectBox() { maskPanel.cancelBox() }
     property bool showMaskOverlay: false
     signal toggleMaskOverlay()
     // The Retouch tab (issue #24), after Masks: heal and clone spots, placed and dragged on the photo.

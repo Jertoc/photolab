@@ -32,6 +32,12 @@ Rectangle {
     property int brushFeather: 50
     property int brushFlow: 100
     property bool brushErase: false
+    // Select object's box tool (issue #23 slice 4): the box, left, top, right, bottom as fractions
+    // of the photo as shown, drawn and moved on the photo in place of the mask's handles.
+    property bool drawingBox: false
+    property var objectBox: [0.25, 0.25, 0.75, 0.75]
+    signal objectBoxMoved(var box)
+    signal objectBoxConfirmed()
     // The Retouch tab shows (issue #24): the spots' circles, the chosen spot's source, and a click
     // places a spot of spotRadius.
     property bool retouching: false
@@ -476,7 +482,7 @@ Rectangle {
                     width: preview.paintedWidth
                     height: preview.paintedHeight
                     z: 1
-                    visible: photoArea.showsMask
+                    visible: photoArea.showsMask && !view.drawingBox
                     maskIndex: visible ? view.maskIndex : -1
                     maskPart: view.maskPart
                     painting: view.painting
@@ -485,6 +491,19 @@ Rectangle {
                     brushFlow: view.brushFlow
                     brushErase: view.brushErase
                     onAdjusting: view.adjusting()
+                }
+                ObjectBoxOverlay {
+                    objectName: "objectBoxOverlay"
+                    x: preview.x + (preview.width - preview.paintedWidth) / 2
+                    y: preview.y + (preview.height - preview.paintedHeight) / 2
+                    width: preview.paintedWidth
+                    height: preview.paintedHeight
+                    z: 1
+                    visible: view.drawingBox && view.hasPhoto && !view.original && !view.cropping && !view.picking
+                             && preview.visible && preview.status === Image.Ready
+                    box: view.objectBox
+                    onMoved: function(box) { view.objectBoxMoved(box) }
+                    onConfirmed: view.objectBoxConfirmed()
                 }
                 // Heal and clone spots (issue #24), over the edited photo as painted, as the mask's handles.
                 RetouchOverlay {

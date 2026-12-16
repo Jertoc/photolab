@@ -4352,6 +4352,8 @@ private slots:
         QCOMPARE(painted.pixel(painted.width() / 2, painted.height() / 10), before.pixel(painted.width() / 2, painted.height() / 10));
 
         // Erase over its middle.
+        QVERIFY(scrollIntoView(item(window->contentItem(), "brushErase")));
+        QTRY_VERIFY(!QQuickTest::qIsPolishScheduled(window));
         QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier,
                           item(window->contentItem(), "brushErase")->mapToScene(QPointF(10, 10)).toPoint());
         QTRY_VERIFY(panel->property("brushErase").toBool());
@@ -6262,7 +6264,9 @@ private slots:
         QVERIFY2(backend.peopleModelReady(), qPrintable(backend.autoMaskMessage()));
         QVERIFY(backend.skyModelReady());
         QTRY_VERIFY(!item(window->contentItem(), "peopleModelNeeded")->isVisible());
-        QTRY_VERIFY(!item(window->contentItem(), "chooseAutoModel")->isVisible());
+        // Select object's files are still missing, so the button stays for them.
+        QVERIFY(item(window->contentItem(), "objectModelNeeded")->isVisible());
+        QVERIFY(item(window->contentItem(), "chooseAutoModel")->isVisible());
         {
             Backend again;
             QCOMPARE(again.autoMasks().modelPath("people"), dir.filePath("people.onnx"));
@@ -6327,6 +6331,227 @@ private slots:
         QCOMPARE(selected[0][0].toInt(), -1);
         QVERIFY(backend.autoMaskMessage().contains("found no subject"));
         QCOMPARE(backend.masks(), beforeEmpty);
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+    }
+
+    void masksTabSelectsAnObject() {
+        // Issue #23 slice 4: Select object names its two missing files, then shows a box on the
+        // photo in place of the mask's handles; Escape and Cancel leave it, changing nothing. A drag
+        // draws the box, the arrow keys move a focused corner, and Enter there (or Select) runs the
+        // model: an Object mask over the box, one undo step. From a combine menu, the box adds a part
+        // to the chosen mask. Cancel while the encoder runs changes nothing.
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QByteArray previousConfig = qgetenv("XDG_CONFIG_HOME");
+        const bool hadPreviousConfig = qEnvironmentVariableIsSet("XDG_CONFIG_HOME");
+        const auto restoreConfig = qScopeGuard([&] {
+            hadPreviousConfig ? qputenv("XDG_CONFIG_HOME", previousConfig) : qunsetenv("XDG_CONFIG_HOME");
+        });
+        qputenv("XDG_CONFIG_HOME", dir.filePath("config").toUtf8());
+        std::vector<automask::Model> models;
+        for (const auto &[file, part, bytes] : {std::tuple<QString, QString, QByteArray>("encoder.onnx", "encoder", onnxSamEncoder()),
+                                                std::tuple<QString, QString, QByteArray>("decoder.onnx", "decoder", onnxSamDecoder()),
+                                                std::tuple<QString, QString, QByteArray>("slow.onnx", "encoder", onnxSamEncoder(300))}) {
+            QVERIFY(write(dir.filePath(file), bytes));
+            automask::Model model;
+            model.id = "test-sam";
+            model.name = part == "encoder" ? "Test encoder" : "Test decoder";
+            model.license = "MIT";
+            model.training = "trained on test data";
+            model.source = "https://example.invalid/" + file;
+            model.sha256 = QString::fromLatin1(QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex());
+            model.bytes = bytes.size();
+            model.select = "object";
+            model.inputSize = 1024;
+            model.part = part;
+            model.input = part == "encoder" ? "input_image" : "image_embeddings";
+            model.output = part == "encoder" ? "image_embeddings" : "masks";
+            models.push_back(model);
+        }
+
+        Theme theme(dir.path());
+        Backend backend;
+        backend.autoMasks().setModels(models);
+        QQmlApplicationEngine engine;
+        engine.addImageProvider("photos", new PhotoProvider(backend));
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window && QTest::qWaitForWindowExposed(window));
+        window->resize(1160, 1400);
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+
+        QImage photo(300, 200, QImage::Format_RGB32);
+        photo.fill(qRgb(120, 120, 120));
+        const auto path = dir.filePath("photo.png");
+        QVERIFY(photo.save(path));
+        backend.openCatalog(dir.filePath("catalog.sqlite3"), {QUrl::fromLocalFile(path)});
+        QTRY_VERIFY(backend.sourceReady() && !backend.catalogSaving());
+
+        auto *tabs = item(window->contentItem(), "adjustmentTabs");
+        auto *panel = item(window->contentItem(), "maskPanel");
+        QVERIFY(tabs && panel);
+        tabs->setProperty("currentIndex", 3);
+        QTRY_VERIFY(panel->isVisible());
+        const auto click = [&](const QString &name) {
+            QQuickItem *button = nullptr;
+            const auto center = [&] { return button->mapToScene(QPointF(button->width() / 2, button->height() / 2)).toPoint(); };
+            [&] {
+                QTRY_VERIFY(!QQuickTest::qIsPolishScheduled(window) && (button = item(window->contentItem(), name)) &&
+                            scrollIntoView(button) && button->isVisible() && button->isEnabled() &&
+                            QRect(QPoint(0, 0), window->size()).contains(center()));
+            }();
+            if (button)
+                QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, center());
+            return button != nullptr;
+        };
+        const auto needed = [&] { return item(window->contentItem(), "objectModelNeeded"); };
+
+        // Its two files, named while missing, chosen one at a time.
+        auto *button = item(window->contentItem(), "addObjectMask");
+        QVERIFY(button && button->isVisible() && !button->isEnabled());
+        QCOMPARE(needed()->property("text").toString(),
+                 QString("Select object needs two files, the Test encoder and the Test decoder (MIT license; trained on test data)."));
+        backend.chooseAutoModelFrom(QUrl::fromLocalFile(dir.filePath("encoder.onnx")));
+        QTRY_VERIFY(!backend.autoModelChecking());
+        QTRY_COMPARE(needed()->property("text").toString(),
+                     QString("Select object also needs the Test decoder file (MIT license; trained on test data)."));
+        QVERIFY(!button->isEnabled());
+        backend.chooseAutoModelFrom(QUrl::fromLocalFile(dir.filePath("decoder.onnx")));
+        QTRY_VERIFY(!backend.autoModelChecking());
+        QTRY_VERIFY(!needed()->isVisible());
+        QTRY_VERIFY(button->isEnabled());
+
+        // The box tool: shown, with the box on the middle of the photo; Escape leaves it.
+        auto *overlay = item(window->contentItem(), "objectBoxOverlay");
+        QVERIFY(overlay);
+        QVERIFY(!overlay->isVisible());
+        QVERIFY(click("addObjectMask"));
+        QTRY_VERIFY(overlay->isVisible() && overlay->width() > 100);
+        QVERIFY(item(window->contentItem(), "objectBoxTool")->isVisible());
+        QVERIFY(!button->isEnabled());
+        QCOMPARE(panel->property("objectBox").toList(), (QVariantList{0.25, 0.25, 0.75, 0.75}));
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!overlay->isVisible());
+        QVERIFY(!panel->property("drawingBox").toBool());
+        QVERIFY(backend.masks().isEmpty());
+        // Cancel leaves it too.
+        QVERIFY(click("addObjectMask"));
+        QTRY_VERIFY(overlay->isVisible());
+        QVERIFY(click("cancelObjectBox"));
+        QTRY_VERIFY(!overlay->isVisible());
+        QVERIFY(backend.masks().isEmpty());
+
+        // A drag draws the box; a click alone keeps it.
+        QVERIFY(click("addObjectMask"));
+        QTRY_VERIFY(overlay->isVisible() && !QQuickTest::qIsPolishScheduled(window));
+        const auto at = [&](double x, double y) {
+            return overlay->mapToScene(QPointF(x * overlay->width(), y * overlay->height())).toPoint();
+        };
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, at(0.1, 0.1));
+        QCOMPARE(panel->property("objectBox").toList(), (QVariantList{0.25, 0.25, 0.75, 0.75}));
+        QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, at(0.6, 0.75));
+        QTest::mouseMove(window, at(0.4, 0.5));
+        QTest::mouseMove(window, at(0.2, 0.25));
+        QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, at(0.2, 0.25));
+        auto box = panel->property("objectBox").toList();
+        const double pixel = 1.5 / overlay->width(), row = 1.5 / overlay->height();
+        QVERIFY2(std::abs(box[0].toDouble() - 0.2) < pixel && std::abs(box[1].toDouble() - 0.25) < row &&
+                 std::abs(box[2].toDouble() - 0.6) < pixel && std::abs(box[3].toDouble() - 0.75) < row,
+                 qPrintable(QJsonDocument::fromVariant(box).toJson(QJsonDocument::Compact)));
+        // The bottom right corner by keyboard: ten pixels left with Shift, one up.
+        auto *corner = item(window->contentItem(), "objectBoxCorner1");
+        QVERIFY(corner);
+        corner->forceActiveFocus();
+        QTRY_VERIFY(corner->hasActiveFocus());
+        const double right = box[2].toDouble(), bottom = box[3].toDouble();
+        QTest::keyClick(window, Qt::Key_Left, Qt::ShiftModifier);
+        QTest::keyClick(window, Qt::Key_Up);
+        box = panel->property("objectBox").toList();
+        QVERIFY(std::abs(box[2].toDouble() - (right - 10 / overlay->width())) < 1e-6);
+        QVERIFY(std::abs(box[3].toDouble() - (bottom - 1 / overlay->height())) < 1e-6);
+        // Enter selects: one step, an Object mask, the box kept as drawn (the photo isn't turned).
+        QSignalSpy selected(&backend, &Backend::autoMaskSelected);
+        const int steps = backend.historySteps().size();
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_COMPARE(selected.size(), 1);
+        QVERIFY2(selected[0][0].toInt() == 0, qPrintable(backend.autoMaskMessage()));
+        QCOMPARE(backend.historySteps().size(), steps + 1);
+        QTRY_VERIFY(!overlay->isVisible());
+        QTRY_VERIFY(item(window->contentItem(), "maskHandles")->isVisible());
+        auto object = backend.masks()[0].toMap();
+        QCOMPARE(object.value("name").toString(), QString("Object 1"));
+        const auto stored = object.value("parts").toList()[0].toMap().value("box").toList();
+        for (int i = 0; i < 4; ++i)
+            QVERIFY2(std::abs(stored[i].toDouble() - box[i].toDouble()) < 1e-5, qPrintable(QString::number(i)));
+        auto *hint = item(window->contentItem(), "maskHint");
+        QTRY_VERIFY(hint->property("text").toString().contains("found the object in your box"));
+
+        // A part from the Subtract menu: the box, then Select.
+        auto *kinds = window->findChild<QObject *>("combineKinds");
+        for (int tries = 0; tries < 5 && !kinds->property("opened").toBool(); ++tries) {
+            QVERIFY(click("combineSubtract"));
+            QTest::qWaitFor([&] { return kinds->property("opened").toBool(); }, 1000);
+        }
+        QVERIFY(kinds->property("opened").toBool());
+        QTRY_VERIFY(item(window->contentItem(), "combineKind9"));
+        QCOMPARE(item(window->contentItem(), "combineKind9")->property("text").toString(), QString("Object"));
+        QVERIFY(click("combineKind9"));
+        QTRY_VERIFY(overlay->isVisible());
+        // In place of the chosen mask's handles.
+        QVERIFY(!item(window->contentItem(), "maskHandles")->isVisible());
+        selected.clear();
+        QVERIFY(click("selectObjectBox"));
+        QTRY_COMPARE(selected.size(), 1);
+        QCOMPARE(selected[0][0].toInt(), 0);
+        auto parts = backend.masks()[0].toMap().value("parts").toList();
+        QCOMPARE(parts.size(), 2);
+        QCOMPARE(parts[1].toMap().value("kind").toString(), QString("object"));
+        QCOMPARE(parts[1].toMap().value("mode").toString(), QString("subtract"));
+        QCOMPARE(parts[1].toMap().value("box").toList(), (QVariantList{0.25, 0.25, 0.75, 0.75}));
+        QTRY_COMPARE(panel->property("chosenPart").toInt(), 1);
+        QTRY_VERIFY(item(window->contentItem(), "maskPart1"));
+        QCOMPARE(item(window->contentItem(), "maskPart1")->property("text").toString(), QString("Subtract Object"));
+
+        // Leaving the tab leaves the box tool.
+        QVERIFY(click("addObjectMask"));
+        QTRY_VERIFY(overlay->isVisible());
+        tabs->setProperty("currentIndex", 0);
+        QTRY_VERIFY(!panel->property("drawingBox").toBool());
+        tabs->setProperty("currentIndex", 3);
+        QTRY_VERIFY(panel->isVisible());
+        QVERIFY(!overlay->isVisible());
+
+        // Cancel while the (slow) encoder runs on a changed photo: nothing changes.
+        backend.chooseAutoModelFrom(QUrl::fromLocalFile(dir.filePath("slow.onnx")));
+        QTRY_VERIFY(!backend.autoModelChecking());
+        backend.adjust(Adjustments::Exposure, 50);
+        backend.finishAdjustment();
+        QTRY_VERIFY(!backend.autoMasks().embeddingKept());
+        const auto before = backend.masks();
+        const int stepsBefore = backend.historySteps().size();
+        QVERIFY(click("addObjectMask"));
+        QTRY_VERIFY(overlay->isVisible());
+        selected.clear();
+        QVERIFY(click("selectObjectBox"));
+        QTRY_VERIFY(backend.autoMaskRunning());
+        QVERIFY(item(window->contentItem(), "cancelAutoMask")->isVisible());
+        QCOMPARE(backend.autoMaskMessage(), QString("Finding the object…"));
+        QVERIFY(click("cancelAutoMask"));
+        QTRY_COMPARE(selected.size(), 1);
+        QCOMPARE(selected[0][0].toInt(), -1);
+        QCOMPARE(backend.autoMaskMessage(), QString("Select object canceled. Nothing changed."));
+        QCOMPARE(backend.masks(), before);
+        QCOMPARE(backend.historySteps().size(), stepsBefore);
+        QVERIFY(!backend.autoMasks().embeddingKept());
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
     }
 

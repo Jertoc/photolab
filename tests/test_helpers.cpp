@@ -590,9 +590,16 @@ QByteArray modelOf(const QByteArray &graph) {
 }
 }  // namespace
 
-QByteArray onnxSamEncoder() {
+QByteArray onnxSamEncoder(int steps) {
     QByteArray graph;
-    bytesField(graph, 1, nodeOf("ReduceMean", {"input_image"}, "mean", {intAttribute("keepdims", 0)}));
+    QByteArray from = "input_image";
+    for (int i = 0; i < steps; ++i) {
+        const QByteArray sine = "sine" + QByteArray::number(i), back = "back" + QByteArray::number(i);
+        bytesField(graph, 1, nodeOf("Sin", {from}, sine));
+        bytesField(graph, 1, nodeOf("Asin", {sine}, back));
+        from = back;
+    }
+    bytesField(graph, 1, nodeOf("ReduceMean", {from}, "mean", {intAttribute("keepdims", 0)}));
     bytesField(graph, 1, nodeOf("Reshape", {"mean", "one_shape"}, "mean4"));
     bytesField(graph, 1, nodeOf("Expand", {"mean4", "embedding_shape"}, "image_embeddings"));
     bytesField(graph, 2, "sam-encoder");
