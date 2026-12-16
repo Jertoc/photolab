@@ -14,6 +14,7 @@
         <file alias="CurveEditor.qml">ui/CurveEditor.qml</file>
         <file alias="MetadataPanel.qml">ui/MetadataPanel.qml</file>
         <file alias="KeywordEditor.qml">ui/KeywordEditor.qml</file>
+        <file alias="KeywordTreeEditor.qml">ui/KeywordTreeEditor.qml</file>
         <file alias="Filmstrip.qml">ui/Filmstrip.qml</file>
         <file alias="CatalogErrors.qml">ui/CatalogErrors.qml</file>
         <file alias="OperationStatus.qml">ui/OperationStatus.qml</file>
