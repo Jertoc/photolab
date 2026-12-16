@@ -55,6 +55,12 @@ Rectangle {
     // Visualize depth (issue #25): lens blur's depth map over the fitted photo, near white, far black,
     // the depths kept sharp green. Not over Original or crop; shown while picking the focus.
     property bool showDepth: false
+    // Lens blur's brush (slice 2): -1 none, 0 Focus, 1 Blur; a drag on the fitted photo paints it.
+    property int depthBrush: -1
+    property real depthBrushRadius: 0.05
+    property int depthBrushFeather: 50
+    property int depthBrushFlow: 100
+    property bool depthBrushErase: false
     // Off, its image goes.
     onShowDepthChanged: if (!showDepth) backend.releaseDepthView()
     readonly property bool showsSpotView: view.retouching && view.visualizeSpots && view.hasPhoto && !view.original
@@ -540,6 +546,23 @@ Rectangle {
                     onAdjusting: view.adjusting()
                     onChoose: function(index) { view.spotChosen(index) }
                     onPlace: function(x, y) { view.spotPlaced(x, y) }
+                }
+
+                DepthBrushOverlay {
+                    objectName: "depthBrushOverlay"
+                    x: preview.x + (preview.width - preview.paintedWidth) / 2
+                    y: preview.y + (preview.height - preview.paintedHeight) / 2
+                    width: preview.paintedWidth
+                    height: preview.paintedHeight
+                    z: 1
+                    visible: view.depthBrush >= 0 && view.hasPhoto && !view.original && !view.cropping && !view.picking
+                             && preview.visible && preview.status === Image.Ready
+                    brush: view.depthBrush
+                    brushRadius: view.depthBrushRadius
+                    brushFeather: view.depthBrushFeather
+                    brushFlow: view.depthBrushFlow
+                    brushErase: view.depthBrushErase
+                    onAdjusting: view.adjusting()
                 }
 
                 MouseArea {

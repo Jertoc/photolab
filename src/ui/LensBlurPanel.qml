@@ -16,6 +16,23 @@ ColumnLayout {
     signal adjusting()
     signal togglePickFocus()
     signal toggleVisualize()
+    // Refine (slice 2): the brush painting on the photo, -1 none, 0 Focus, 1 Blur, and its settings,
+    // as a brush mask's (Size 1 to 100, a radius of size / 400 half diagonals).
+    property int brush: -1
+    property int brushSize: 20
+    property int brushFeather: 50
+    property int brushFlow: 100
+    property bool brushErase: false
+    readonly property real brushRadius: brushSize / 400
+    // A brush paints only while it shows, on a photo with a map, and not while picking the focus.
+    onVisibleChanged: if (!visible) brush = -1
+    onPresentChanged: if (!present) brush = -1
+    onPickingFocusChanged: if (pickingFocus) brush = -1
+    function chooseBrush(which) {
+        if (pickingFocus)
+            togglePickFocus()
+        brush = brush === which ? -1 : which
+    }
     readonly property var blur: backend.lensBlur
     readonly property bool present: !!blur.present
     // In Adjustments::LensBlur's order, as setLensBlur counts them.
@@ -203,6 +220,77 @@ ColumnLayout {
         wrapMode: Text.Wrap
         opacity: 0.8
         text: qsTr("Click the point in the photo that should stay sharp.")
+    }
+    // Refine: the Focus and Blur brushes.
+    Label {
+        visible: lensBlurPanel.present
+        Layout.topMargin: lensBlurPanel.compact ? 2 : 4
+        text: qsTr("Refine")
+        opacity: 0.8
+    }
+    RowLayout {
+        visible: lensBlurPanel.present
+        Layout.fillWidth: true
+        spacing: 4
+        Repeater {
+            model: [{name: "focusBrush", label: QT_TR_NOOP("Focus brush"),
+                     description: QT_TR_NOOP("Paint on the photo to keep what you paint sharp.")},
+                    {name: "blurBrush", label: QT_TR_NOOP("Blur brush"),
+                     description: QT_TR_NOOP("Paint on the photo to blur what you paint fully.")}]
+            delegate: ActionButton {
+                required property int index
+                required property var modelData
+                objectName: modelData.name
+                Layout.fillWidth: true
+                Layout.preferredWidth: 1
+                horizontalPadding: 3
+                text: qsTr(modelData.label)
+                checkable: true
+                checked: lensBlurPanel.brush === index
+                enabled: lensBlurPanel.canEdit
+                Accessible.description: qsTr(modelData.description)
+                onClicked: lensBlurPanel.chooseBrush(index)
+            }
+        }
+    }
+    ColumnLayout {
+        visible: lensBlurPanel.present && lensBlurPanel.brush >= 0
+        Layout.fillWidth: true
+        spacing: 0
+        CheckBox {
+            objectName: "depthBrushErase"
+            text: qsTr("Erase")
+            checked: lensBlurPanel.brushErase
+            Accessible.description: qsTr("Takes back this brush's own painting where you paint.")
+            onClicked: lensBlurPanel.brushErase = checked
+        }
+        Repeater {
+            model: [{key: "brushSize", label: QT_TR_NOOP("Size"), from: 1},
+                    {key: "brushFeather", label: QT_TR_NOOP("Feather"), from: 0},
+                    {key: "brushFlow", label: QT_TR_NOOP("Flow"), from: 1}]
+            delegate: ColumnLayout {
+                id: brushSetting
+                required property var modelData
+                Layout.fillWidth: true
+                spacing: 0
+                RowLayout {
+                    Layout.fillWidth: true
+                    Label { Layout.fillWidth: true; text: qsTr(brushSetting.modelData.label) }
+                    Label { opacity: 0.8; text: lensBlurPanel[brushSetting.modelData.key] }
+                }
+                Slider {
+                    objectName: "depth" + brushSetting.modelData.key.charAt(0).toUpperCase() + brushSetting.modelData.key.slice(1)
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: lensBlurPanel.compact ? 18 : 26
+                    from: brushSetting.modelData.from
+                    to: 100
+                    stepSize: 1
+                    value: lensBlurPanel[brushSetting.modelData.key]
+                    Accessible.name: qsTr("Lens blur brush %1").arg(qsTr(brushSetting.modelData.label).toLowerCase())
+                    onMoved: lensBlurPanel[brushSetting.modelData.key] = value
+                }
+            }
+        }
     }
     CheckBox {
         objectName: "visualizeDepth"
