@@ -1620,6 +1620,90 @@ private slots:
         return QString::fromLatin1(bytes.toBase64());
     }
 
+    void storesLensBlur() {
+        // Issue #25: lens blur's depth map, model, and settings round trip through the record,
+        // history, and snapshots; an edit without it writes no key; and a malformed one makes the
+        // record invalid.
+        QTemporaryDir dir;
+        const auto catalog = dir.filePath("catalog.sqlite3");
+        CatalogPhoto photo{"blurred", dir.filePath("blurred.png"), QSize(40, 24), {}, dir.path()};
+        QImage map(40, 24, QImage::Format_Grayscale8);
+        for (int y = 0; y < map.height(); ++y)
+            for (int x = 0; x < map.width(); ++x)
+                map.scanLine(y)[x] = uchar(x * 6);
+        const QString sha(64, 'b');
+        Adjustments::LensBlur blur;
+        blur.map = map;
+        blur.model = "depth-anything-v2-small";
+        blur.modelSha256 = sha;
+        blur.amount = 70;
+        blur.focus = 85;
+        blur.range = 12;
+        blur.transition = 40;
+        QVERIFY(blur.valid());
+        photo.edits.lensBlur = blur;
+        photo.history = CatalogHistory{{Adjustments{}, photo.edits}, 1};
+        photo.snapshots = QList<CatalogSnapshot>{{"s1", "Blurred", photo.edits, "2026-12-16T10:00:00Z"}};
+        QVERIFY(loadCatalog(catalog).error.isEmpty());
+        QVERIFY(saveCatalog(catalog, {photo}, "blurred").isEmpty());
+        const auto stored = QJsonDocument::fromJson(sqlValue(catalog, "SELECT recipe FROM photos WHERE id = 'blurred'")
+                                                        .toString().toUtf8()).object().value("lensBlur").toObject();
+        QCOMPARE(stored.keys(), (QStringList{"amount", "focus", "map", "model", "modelSha256", "range", "transition"}));
+        QCOMPARE(stored.value("amount").toInt(), 70);
+        QCOMPARE(stored.value("focus").toInt(), 85);
+        {
+            const auto loaded = loadCatalog(catalog);
+            QVERIFY2(loaded.error.isEmpty(), qPrintable(loaded.error));
+            const auto &read = loaded.photos.value(0);
+            QVERIFY(read.edits == photo.edits);
+            QCOMPARE(read.edits.lensBlur.map, map);
+            QVERIFY(read.history && read.history->steps == photo.history->steps);
+            QVERIFY(read.snapshots && read.snapshots->value(0).edits == photo.edits);
+        }
+        // No map, no key: an edit without lens blur writes the recipe it did before.
+        QVERIFY(!catalogRecipe(Adjustments{}).contains("lensBlur"));
+        // The same map always writes the same recipe.
+        QCOMPARE(catalogRecipe(photo.edits), catalogRecipe(photo.edits));
+
+        const QJsonObject good = QJsonDocument::fromJson(catalogRecipe(photo.edits).toUtf8()).object();
+        const auto with = [&](const std::function<void(QJsonObject &)> &change) {
+            QJsonObject recipe = good;
+            QJsonObject value = recipe.value("lensBlur").toObject();
+            change(value);
+            recipe.insert("lensBlur", value);
+            return QString::fromUtf8(QJsonDocument(recipe).toJson(QJsonDocument::Compact));
+        };
+        Adjustments back;
+        QVERIFY(readCatalogRecipe(with([](QJsonObject &) {}), QSize(40, 24), back));
+        QVERIFY(back.lensBlur == blur);
+        QImage tooLarge(513, 4, QImage::Format_Grayscale8);
+        tooLarge.fill(0);
+        const QList<std::function<void(QJsonObject &)>> malformed{
+            [](QJsonObject &v) { v.remove("map"); },
+            [](QJsonObject &v) { v.insert("extra", 1); },
+            [](QJsonObject &v) { v.insert("amount", 101); },
+            [](QJsonObject &v) { v.insert("focus", -1); },
+            [](QJsonObject &v) { v.insert("range", 10.5); },
+            [](QJsonObject &v) { v.insert("transition", "30"); },
+            [](QJsonObject &v) { v.insert("model", "bad model"); },
+            [](QJsonObject &v) { v.insert("modelSha256", QString(64, 'G')); },
+            [](QJsonObject &v) { v.insert("map", "not base64!"); },
+            [&](QJsonObject &v) {
+                QByteArray png;
+                QBuffer buffer(&png);
+                buffer.open(QIODevice::WriteOnly);
+                tooLarge.save(&buffer, "PNG");
+                v.insert("map", QString::fromLatin1(png.toBase64()));
+            },
+        };
+        for (int i = 0; i < malformed.size(); ++i)
+            QVERIFY2(!readCatalogRecipe(with(malformed[i]), QSize(40, 24), back), qPrintable(QString::number(i)));
+        QJsonObject notObject = good;
+        notObject.insert("lensBlur", 3);
+        QVERIFY(!readCatalogRecipe(QString::fromUtf8(QJsonDocument(notObject).toJson(QJsonDocument::Compact)),
+                                   QSize(40, 24), back));
+    }
+
     void storesAutoMasks() {
         // Issue #23: a subject mask's coverage map and its model round trip through the record,
         // history, and snapshots at mask version 1 (version 2 when combined), a later selection reads

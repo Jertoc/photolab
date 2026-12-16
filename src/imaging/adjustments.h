@@ -706,6 +706,40 @@ struct Adjustments {
     // edited; spots is then empty. As unknownMasks.
     QString unknownRetouch;
     bool hasUnknownRetouch() const { return !unknownRetouch.isEmpty(); }
+
+    // Lens blur (issue #25): a depth map a model made of the lens-corrected, unturned photo (8-bit,
+    // the nearest 255, its long edge at most Mask::MaxCoverageEdge, the photo's shape) and the model
+    // that made it, and how to blur by it (lensblur.h): Amount, the Focus depth (0 farthest, 100
+    // nearest), the in-focus Range around it, and the Transition over which the blur grows. Present
+    // only once a map is made; one photo's map, so never in presets or pasted.
+    struct LensBlur {
+        static constexpr int MaxValue = 100;
+        int amount = 50;
+        int focus = 100;
+        int range = 10;
+        int transition = 30;
+        QImage map;
+        QString model;
+        QString modelSha256;
+        bool present() const { return !map.isNull(); }
+        bool active() const { return present() && amount > 0; }
+        bool valid() const {
+            const auto within = [](int v) { return v >= 0 && v <= MaxValue; };
+            if (!present())
+                return *this == LensBlur{};
+            return within(amount) && within(focus) && within(range) && within(transition) &&
+                   map.format() == QImage::Format_Grayscale8 &&
+                   std::max(map.width(), map.height()) <= Mask::MaxCoverageEdge && Mask::validModelId(model) &&
+                   Mask::validSha256(modelSha256);
+        }
+        bool operator==(const LensBlur &other) const {
+            return amount == other.amount && focus == other.focus && range == other.range &&
+                   transition == other.transition && map == other.map && model == other.model &&
+                   modelSha256 == other.modelSha256;
+        }
+        bool operator!=(const LensBlur &other) const { return !(*this == other); }
+    };
+    LensBlur lensBlur;
     static constexpr int MaxAspectTerm = 100000;
     static bool validAspect(QSize aspect) {
         return aspect.isEmpty() ? aspect == QSize() || aspect == QSize(0, 0)
@@ -746,7 +780,7 @@ struct Adjustments {
                crop == other.crop && (cropAspect.isEmpty() ? other.cropAspect.isEmpty() : cropAspect == other.cropAspect) &&
                cameraProfile == other.cameraProfile && look == other.look && lensProfile == other.lensProfile &&
                masks == other.masks && unknownMasks == other.unknownMasks && spots == other.spots &&
-               unknownRetouch == other.unknownRetouch;
+               unknownRetouch == other.unknownRetouch && lensBlur == other.lensBlur;
     }
 };
 

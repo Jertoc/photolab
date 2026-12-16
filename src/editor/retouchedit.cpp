@@ -160,6 +160,7 @@ QImage EditSession::retouchBase() const {
     Adjustments without = m_library.selectedPhoto().edits();
     without.spots.clear();
     without.masks.clear();
+    without.lensBlur = {};
     without.clearGeometry();
     // As the preview develops it: a look not read yet is left out there too.
     const DeferLookReads deferred;

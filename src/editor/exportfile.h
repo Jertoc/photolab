@@ -65,10 +65,11 @@ ExportMetadata exportMetadataFor(const PhotoMetadata &edited, const std::optiona
 // so it isn't exported without them (maintainer decision, December 14, 2026).
 // DngRetouched: a DNG export of a photo with heal or clone spots (issue #24), which a DNG's RAW data
 // can't hold. RetouchUnknown: the photo has spots from a newer Photo Lab, which this build can't
-// apply, so it isn't exported without them, as for masks.
+// apply, so it isn't exported without them, as for masks. DngBlurred: a DNG export of a photo with lens
+// blur (issue #25), which a DNG's RAW data can't hold either.
 enum class ExportResult {
     Written, WriteFailed, MetadataFailed, TooLarge, NotBayerRaw, DngWarped, ProfileMissing, ProfileFailed,
-    LookMissing, DngMasked, MasksUnknown, DngRetouched, RetouchUnknown
+    LookMissing, DngMasked, MasksUnknown, DngRetouched, RetouchUnknown, DngBlurred
 };
 
 // Whether path names a DNG, which export writes from the original's RAW data (issue #131), not from the
