@@ -275,6 +275,7 @@ QUrl EditSession::suggestedExport(const QString &nameTemplate) const {
 void EditSession::forgetSelection() {
     m_exportSelection = -1;
     m_activeControl = -1;
+    m_depthStroke = -1;
     // Another catalog's photos: nothing of the last paste is here to undo. The copy stays.
     m_lastPaste.clear();
 }
