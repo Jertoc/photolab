@@ -6877,11 +6877,15 @@ private slots:
         erased.focusBrush.strokes.push_back(depthStroke({{0.75, 0.5}}, 0.3, 0, true));
         image = source;
         lensblur::apply(image, erased);
-        int most = 0;
-        for (int y = 0; y < 300; y += 3)
-            for (int x = 200; x < 400; x += 3)
-                most = std::max(most, std::abs(qGray(image.pixel(x, y)) - qGray(unbrushed.pixel(x, y))));
-        QVERIFY2(most <= 3, qPrintable(QString::number(most)));
+        // Everywhere, the depth edge included: a stroke doesn't move the blur elsewhere (review of #229).
+        int most = 0, at = 0;
+        for (int y = 0; y < 300; ++y)
+            for (int x = 0; x < 400; ++x)
+                if (const int d = std::abs(qGray(image.pixel(x, y)) - qGray(unbrushed.pixel(x, y))); d > most) {
+                    most = d;
+                    at = x;
+                }
+        QVERIFY2(most <= 4, qPrintable(QString("%1 at x %2").arg(most).arg(at)));
 
         // A red disk on the far half kept sharp by a Focus stroke of its size doesn't bleed: just
         // outside it the blur stays gray.
@@ -6929,6 +6933,15 @@ private slots:
         QCOMPARE(blurred.copy(130, 280, 40, 40).convertToFormat(QImage::Format_ARGB32),
                  sharp.copy(130, 280, 40, 40).convertToFormat(QImage::Format_ARGB32));
         QVERIFY(spread(blurred, QRect(20, 360, 30, 30)) < 8);
+        // Cropped too: the crop's origin moves where it is shown, not what it keeps sharp.
+        edits.crop = QRect(40, 100, 220, 260);
+        Adjustments plainCrop = edits;
+        plainCrop.lensBlur = {};
+        const QImage cropped = developPhoto(source, edits), croppedSharp = developPhoto(source, plainCrop);
+        QCOMPARE(cropped.size(), QSize(220, 260));
+        QCOMPARE(cropped.copy(90, 180, 40, 40).convertToFormat(QImage::Format_ARGB32),
+                 croppedSharp.copy(90, 180, 40, 40).convertToFormat(QImage::Format_ARGB32));
+        QVERIFY(spread(cropped, QRect(10, 225, 30, 30)) < 8);
     }
 
     void objectModelFindsASyntheticObject() {
@@ -7029,6 +7042,8 @@ private slots:
         // pasting everything keeps the target's own.
         Adjustments source, target;
         source.lensBlur = halfNearBlur();
+        // Its brushes (slice 2) with it.
+        source.lensBlur.focusBrush.strokes = {depthStroke({{0.5, 0.5}}, 0.1)};
         target.lensBlur = halfNearBlur();
         target.lensBlur.amount = 20;
         for (const auto &group : editfields::groups())
@@ -7039,6 +7054,7 @@ private slots:
         QVERIFY(pasted.lensBlur == target.lensBlur);
         const Adjustments none = editfields::apply(Adjustments{}, QSize(400, 300), source, QSize(400, 300), everything);
         QVERIFY(!none.lensBlur.present());
+        QVERIFY(!none.lensBlur.brushed() && !pasted.lensBlur.brushed());
     }
 
     void masksPasteAndStayOutOfPresets() {

@@ -501,10 +501,15 @@ Depth-based lens blur (issue #25; [plan](https://github.com/Jertoc/photolab/issu
 - **Brushes (slice 2a; [plan](https://github.com/Jertoc/photolab/issues/25#issuecomment-7778903406)).** `LensBlur::focusBrush` and `blurBrush` are brush components in the masks' coordinates. Their points and rendering work together are held to the brush masks' limits.
   - **Storage:** a top-level key of their own, `"lensBlurBrush": {"focus": [strokes], "blur": [strokes]}`, in the brush masks' stroke format (`encodeStrokes`/`decodeStrokes`, shared with masks). It is present only with strokes, and only beside `lensBlur`; on its own, or malformed, it makes the record invalid. A brush past the limits isn't written, and the map stays. Builds with slice 1 ignore the key: they show the blur without the brushes and drop it when they save the photo (maintainer decision, December 16, 2026).
   - **Rendering:** with strokes, each pixel's strength is the depth's `s`, raised by Blur's weight B to `s + (1 − s)·B`, then lowered by Focus's weight F to `× (1 − F)`. It is kept as 16 bits a pixel.
-    - A cell gathers by the least strength within one map pixel around it: a separable van Herk/Gil-Werman minimum, so a soft map edge still doesn't bleed.
-    - The weights come from `masks::brushWeights`, the brush masks' map, which the preview caches as a stroke grows.
+    - A cell gathers by the map's least strength around it, as without brushes, raised by the least Blur and lowered by the most Focus within one map pixel around each of its pixels. Those come from a separable van Herk/Gil-Werman minimum.
+      - Where no brush reaches, a cell gathers exactly as without brushes, so a stroke doesn't move the blur elsewhere (review of #229).
+      - A brush's soft edge doesn't bleed.
+    - The weights come from `masks::brushWeights`, the brush masks' map, which the preview caches as a stroke grows. At export, each brush's map covers its strokes' reach, up to 4 bytes a pixel.
+    - Peak memory is up to about 14 bytes a pixel more while it renders (two brush maps and three 16-bit planes), about 340 MB at 24 MP. It is freed before the levels are built.
     - Without strokes, rendering is unchanged.
-    - About 4 bytes a pixel more while it renders; 132 ms against 123 ms at 3160 px.
+    - Time: 162 ms with a stroke, against about 130 ms without, at 3160 px.
+  - **Limits:** the brushes have their own budget, apart from the masks' brushes, so a photo can hold both.
+  - **Making the map again** keeps the brushes. They are in photo coordinates, so they still mark the same places.
 - **Editor (slice 1b).** `AutoMasks::makeDepth` runs the model on `autoMaskInput()`, the same unblurred base the selections see, and `EditSession::setLensBlurMap` keeps the result as one undo step, with the settings as they were (or the defaults).
   - `models.json` keeps the depth model under `depth`. Messages carry the tab that started them (`messageTab`), so `Backend::autoMaskMessage` and `depthMessage` each show only their own. While a depth map is being made, the selections are off.
   - `setLensBlur(field, value)` is one gesture per field, like a slider drag. `focusAt` and `depthAt` take a point on the photo as shown back to the map through the turns and crop. `removeLensBlur` drops the map.

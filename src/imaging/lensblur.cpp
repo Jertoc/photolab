@@ -155,35 +155,47 @@ void blurPixels(QImage &image, const Adjustments::LensBlur &blur) {
     if (largest < 0.5)
         return;
     const Depth depth(blur.map, image.size());
-    // With brushes (slice 2), each pixel's strength, the depth's changed by them, and the least of it
-    // within one map pixel around, on a 0..65535 scale: a cell gathers by that, as below by the map's.
+    // With brushes (slice 2): each pixel's strength, the depth's s raised by Blur's weight B to
+    // s + (1 - s) B, then lowered by Focus's F to that times (1 - F), on a 0..65535 scale; and, for
+    // gathering, the least Blur and the most Focus within one map pixel around each pixel. A cell
+    // gathers by its map-based least strength (below) changed by those, so where no brush reaches it
+    // gathers exactly as without brushes (review of #229), and a brush's soft edge doesn't bleed.
     const bool brushed = blur.brushed();
-    std::vector<quint16> strengthOf, leastOf;
+    std::vector<quint16> strengthOf, leastBlur, mostFocus;
     if (brushed) {
         const auto focused = masks::brushWeights(blur.focusBrush, image.size());
         const auto blurred = masks::brushWeights(blur.blurBrush, image.size());
-        strengthOf.resize(std::size_t(width) * height);
+        const std::size_t count = std::size_t(width) * height;
+        strengthOf.resize(count);
+        leastBlur.resize(count);
+        // Kept as 65535 - F, so the least of it is the most Focus.
+        mostFocus.resize(count);
         inBands(height, [&](int first, int last) {
             for (int y = first; y < last; ++y)
                 for (int x = 0; x < width; ++x) {
+                    const double b = blurred(x, y), f = focused(x, y);
                     double s = strength(blur, depth.at(x + 0.5, y + 0.5));
-                    s += (1 - s) * blurred(x, y);
-                    s *= 1 - focused(x, y);
-                    strengthOf[std::size_t(y) * width + x] = quint16(std::lround(std::clamp(s, 0.0, 1.0) * 65535));
+                    s += (1 - s) * b;
+                    s *= 1 - f;
+                    const std::size_t i = std::size_t(y) * width + x;
+                    strengthOf[i] = quint16(std::lround(std::clamp(s, 0.0, 1.0) * 65535));
+                    leastBlur[i] = quint16(std::lround(std::clamp(b, 0.0, 1.0) * 65535));
+                    mostFocus[i] = quint16(65535 - std::lround(std::clamp(f, 0.0, 1.0) * 65535));
                 }
         });
-        leastOf = strengthOf;
         const int reach = int(std::ceil(std::max(1 / depth.sx, 1 / depth.sy)));
-        inBands(height, [&](int first, int last) {
-            std::vector<quint16> scratch;
-            for (int y = first; y < last; ++y)
-                leastPass(leastOf.data() + std::size_t(y) * width, width, 1, reach, scratch);
-        });
-        inBands(width, [&](int first, int last) {
-            std::vector<quint16> scratch;
-            for (int x = first; x < last; ++x)
-                leastPass(leastOf.data() + x, height, width, reach, scratch);
-        });
+        for (auto *values : {&leastBlur, &mostFocus}) {
+            inBands(height, [&](int first, int last) {
+                std::vector<quint16> scratch;
+                for (int y = first; y < last; ++y)
+                    leastPass(values->data() + std::size_t(y) * width, width, 1, reach, scratch);
+            });
+            inBands(width, [&](int first, int last) {
+                std::vector<quint16> scratch;
+                for (int x = first; x < last; ++x)
+                    leastPass(values->data() + x, height, width, reach, scratch);
+            });
+        }
     }
     // Each map value's strength, and the least of them over the map's pixels around a cell, one map
     // pixel beyond it: a cell gathers only if all of that is blurred, so an edge between sharp and
@@ -191,15 +203,7 @@ void blurPixels(QImage &image, const Adjustments::LensBlur &blur) {
     std::array<double, 256> strengths{};
     for (int v = 0; v < 256; ++v)
         strengths[std::size_t(v)] = strength(blur, v / 255.0);
-    const auto leastAround = [&](int x0, int y0, int x1, int y1) {
-        if (brushed) {
-            quint16 least = 65535;
-            for (int y = y0; y < y1; ++y) {
-                const quint16 *line = leastOf.data() + std::size_t(y) * width;
-                least = std::min(least, *std::min_element(line + x0, line + x1));
-            }
-            return least / 65535.0;
-        }
+    const auto mapLeastAround = [&](int x0, int y0, int x1, int y1) {
         const int mx0 = std::max(0, int(x0 * depth.sx) - 1), my0 = std::max(0, int(y0 * depth.sy) - 1);
         const int mx1 = std::min(blur.map.width() - 1, int((x1 - 1) * depth.sx) + 1);
         const int my1 = std::min(blur.map.height() - 1, int((y1 - 1) * depth.sy) + 1);
@@ -208,6 +212,20 @@ void blurPixels(QImage &image, const Adjustments::LensBlur &blur) {
             const uchar *line = blur.map.constScanLine(my);
             for (int mx = mx0; mx <= mx1; ++mx)
                 least = std::min(least, strengths[line[mx]]);
+        }
+        return least;
+    };
+    const auto leastAround = [&](int x0, int y0, int x1, int y1) {
+        const double fromMap = mapLeastAround(x0, y0, x1, y1);
+        if (!brushed)
+            return fromMap;
+        double least = 1;
+        for (int y = y0; y < y1; ++y) {
+            const std::size_t line = std::size_t(y) * width;
+            for (int x = x0; x < x1; ++x) {
+                const double b = leastBlur[line + x] / 65535.0, keep = mostFocus[line + x] / 65535.0;
+                least = std::min(least, (fromMap + (1 - fromMap) * b) * keep);
+            }
         }
         return least;
     };
