@@ -6828,6 +6828,24 @@ private slots:
         QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, on(0.9, 0.5));
         QTRY_COMPARE(backend.lensBlur().value("blurStrokes").toInt(), 1);
         QTRY_VERIFY(spreadIn(backend.preview(), 235, 285) < spreadIn(before, 235, 285) / 3);
+        // Making the depth map again clears both brushes, keeping the settings, in one step; one undo
+        // brings the brushes back.
+        {
+            const QVariantMap brushed = backend.lensBlur();
+            const int step = backend.historyStep();
+            QVERIFY(backend.makeDepthMap());
+            QTRY_VERIFY(!backend.depthRunning());
+            QVERIFY2(backend.depthMessage().isEmpty(), qPrintable(backend.depthMessage()));
+            QCOMPARE(backend.lensBlur().value("focusStrokes").toInt(), 0);
+            QCOMPARE(backend.lensBlur().value("blurStrokes").toInt(), 0);
+            QCOMPARE(backend.historyStep(), step + 1);
+            for (const char *key : {"amount", "focus", "range", "transition"})
+                QCOMPARE(backend.lensBlur().value(key), brushed.value(key));
+            backend.undo();
+            QCOMPARE(backend.historyStep(), step);
+            QCOMPARE(backend.lensBlur(), brushed);
+            QTRY_VERIFY(spreadIn(backend.preview(), 235, 285) < spreadIn(before, 235, 285) / 3);
+        }
         // Visualize depth shows them: the Focus stroke green in the near half, the Blur stroke gray in
         // the far half, and the far half above them still green.
         {
