@@ -131,6 +131,25 @@ Item {
         restorePosition()
     }
 
+    // Why the last remove or undo was refused; empty after one that worked.
+    property string fileMessage: ""
+
+    LibraryFileDialogs {
+        id: fileDialogs
+        editor: library.editor
+        onClosed: library.focusGrid()
+    }
+
+    Connections {
+        target: library.editor
+        // The photos that went to the trash are no longer marked.
+        function onFileOperationFinished(operation, error) {
+            if (operation === "delete" && error === "")
+                library.reviewKeys = []
+        }
+        function onFileUndoChanged() { library.fileMessage = "" }
+    }
+
     Dialog {
         id: newAlbum
         objectName: "newAlbumDialog"
@@ -317,19 +336,42 @@ Item {
             }
         }
 
-        ComboBox {
-            id: folderPicker
-            objectName: "libraryFolder"
-            visible: library.editor.activeAlbum === ""
+        RowLayout {
             Layout.fillWidth: true
-            Accessible.name: qsTr("Source folder")
-            model: [qsTr("All folders")].concat(library.libraryModel.folders)
-            currentIndex: Math.max(0, library.libraryModel.folders.indexOf(library.libraryModel.folder) + 1)
-            onActivated: function(index) {
-                library.libraryModel.folder = index === 0 ? "" : library.libraryModel.folders[index - 1]
-                library.focusedKey = ""
-                library.savedOffset = 0
-                library.restorePosition()
+            visible: library.editor.activeAlbum === ""
+            ComboBox {
+                id: folderPicker
+                objectName: "libraryFolder"
+                Layout.fillWidth: true
+                Accessible.name: qsTr("Source folder")
+                model: [qsTr("All folders")].concat(library.libraryModel.folders)
+                currentIndex: Math.max(0, library.libraryModel.folders.indexOf(library.libraryModel.folder) + 1)
+                onActivated: function(index) {
+                    library.libraryModel.folder = index === 0 ? "" : library.libraryModel.folders[index - 1]
+                    library.focusedKey = ""
+                    library.savedOffset = 0
+                    library.restorePosition()
+                }
+            }
+            // The chosen folder on disk (issue #232): a new folder inside it, or it renamed or moved.
+            Button {
+                objectName: "newLibraryFolder"
+                text: qsTr("New folder…")
+                enabled: library.libraryModel.folder !== "" && library.editor.catalogEnabled &&
+                         !library.editor.catalogTransfer
+                onClicked: fileDialogs.openNewFolder(library.libraryModel.folder)
+            }
+            Button {
+                objectName: "renameLibraryFolder"
+                text: qsTr("Rename folder…")
+                enabled: library.libraryModel.folder !== "" && library.editor.canBackupCatalog
+                onClicked: fileDialogs.openRenameFolder(library.libraryModel.folder)
+            }
+            Button {
+                objectName: "moveLibraryFolder"
+                text: qsTr("Move folder…")
+                enabled: library.libraryModel.folder !== "" && library.editor.canBackupCatalog
+                onClicked: fileDialogs.openMoveFolder(library.libraryModel.folder)
             }
         }
 
@@ -534,6 +576,61 @@ Item {
                 enabled: !library.editor.catalogTransfer
                 onClicked: library.undoPaste()
             }
+        }
+
+        // Photos on disk (issue #232): rename the current photo; remove the marked ones from the
+        // catalog, or move them to the trash; undo the last remove or move to the trash.
+        RowLayout {
+            Layout.fillWidth: true
+            Button {
+                objectName: "renameLibraryPhoto"
+                text: qsTr("Rename…")
+                enabled: library.canCull && library.editor.canBackupCatalog
+                onClicked: fileDialogs.openRename(library.currentKey,
+                                                  fileDialogs.fileName(library.libraryModel.pathAt(grid.currentIndex)))
+            }
+            Button {
+                objectName: "removeMarkedPhotos"
+                text: qsTr("Remove from catalog (%1)").arg(library.reviewKeys.length)
+                // As copyMarked: canEditVersions last.
+                enabled: library.reviewKeys.length > 0 && !library.editor.busy && !library.editor.catalogTransfer
+                         && !library.editor.batchExportActive && !library.editor.copyImportActive
+                         && !library.editor.sidecarWriting
+                         && library.editor.canEditVersions
+                onClicked: {
+                    library.fileMessage = library.editor.removePhotos(library.reviewKeys)
+                    if (library.fileMessage === "")
+                        library.reviewKeys = []
+                    library.focusGrid()
+                }
+            }
+            Button {
+                objectName: "deleteMarkedPhotos"
+                text: qsTr("Move to trash (%1)…").arg(library.reviewKeys.length)
+                enabled: library.reviewKeys.length > 0 && library.editor.canBackupCatalog
+                onClicked: fileDialogs.openDelete(library.reviewKeys)
+            }
+            Button {
+                objectName: "undoFileOperation"
+                visible: library.editor.fileUndo.kind !== ""
+                text: library.editor.fileUndo.kind === "remove"
+                    ? qsTr("Undo remove (%1)").arg(library.editor.fileUndo.count)
+                    : qsTr("Undo move to trash (%1)").arg(library.editor.fileUndo.count)
+                enabled: !library.editor.catalogTransfer
+                onClicked: {
+                    library.fileMessage = library.editor.undoFileOperation()
+                    library.focusGrid()
+                }
+            }
+        }
+
+        Label {
+            objectName: "libraryFileMessage"
+            Layout.fillWidth: true
+            visible: text.length > 0
+            wrapMode: Text.Wrap
+            textFormat: Text.PlainText
+            text: library.fileMessage
         }
 
         RowLayout {

@@ -5,6 +5,7 @@
 
 #include <QList>
 #include <QObject>
+#include <QSet>
 #include <QString>
 #include <QUrl>
 #include <functional>
@@ -65,6 +66,11 @@ public:
     // Adds a photo to the next save without starting it. Never while a transfer runs: a restore would
     // otherwise write the photo's earlier state into the restored catalog.
     void enqueue(const CatalogPhoto &photo) { m_pendingChanges.append(photo); }
+    // Drops queued, unsaved removals of the photos with ids, which are being put back: a save holding a
+    // removal drops every other change to that photo.
+    void dropQueuedRemovals(const QSet<QString> &ids) {
+        m_pendingChanges.removeIf([&](const CatalogPhoto &photo) { return photo.remove && ids.contains(photo.id); });
+    }
     // Adds a library photo's current edits and culling to the next save, keeping its saved folder,
     // with its edited metadata or cached source metadata when parts asks for them.
     void enqueuePhoto(const PhotoLibrary::Photo &photo, MetadataParts parts = {}) {

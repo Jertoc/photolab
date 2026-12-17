@@ -133,9 +133,14 @@ struct CatalogPhoto {
     // Likewise for heal and clone spots from a newer Photo Lab (issue #24), kept in
     // Adjustments::unknownRetouch. Not saved.
     bool retouchUnknown = false;
-    // On save, removes this virtual copy, with everything keyed to it, instead of writing it; any
-    // other change to it in the same save is dropped. An original is never removed.
+    // On save, removes this photo, with everything keyed to it, instead of writing it; any other change
+    // to it in the same save is dropped. Removing an original removes its virtual copies with it
+    // (issue #232). Never touches a file.
     bool remove = false;
+    // On save, a photo the catalog doesn't hold yet goes just before the photo with this id in library
+    // order rather than at the end, as an undone remove puts it back where it was (issue #232). Ignored
+    // when empty, when that photo isn't there, and for a photo already saved.
+    QString placeBefore = {};
 };
 
 // Whether a virtual copy can have this version name once trimmed: 1 to 64 characters, no control
@@ -301,5 +306,10 @@ QString saveSourceMetadata(const QString &catalog, const QString &id, const Sour
 // if the photo id is still there; otherwise says the entry changed.
 QString relinkCatalogPhoto(const QString &catalog, const QString &id,
                            const QString &previousPath, const QString &newPath);
+// Moves every photo whose path lies inside the folder from (an absolute path without a trailing
+// separator) to the same place inside to, setting each one's folder column from its new path, after a
+// folder was renamed or moved on disk (issue #232). Refuses, changing nothing, when a cataloged
+// original's path would collide. Returns the number of photos moved through moved, when given.
+QString moveCatalogFolder(const QString &catalog, const QString &from, const QString &to, int *moved = nullptr);
 QString backupCatalog(const QString &path, const QString &destination);
 CatalogRestore restoreCatalog(const QString &path, const QString &source, bool currentReadable);

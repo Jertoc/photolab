@@ -412,6 +412,204 @@ private slots:
         QTRY_VERIFY(!backend.catalogSaving());
     }
 
+    // Issue #232: the library moves marked photos to the trash after a confirmation naming them (and
+    // says why an original with virtual copies can't go), removes them from the catalog, undoes both,
+    // renames the current photo, and creates, renames, and moves the chosen folder.
+    void libraryManagesPhotoFilesAndFolders() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        TrashEnvironment trash(dir.path());
+        Theme theme(dir.path());
+        Backend backend;
+        CatalogTestPicker picker;
+        backend.setPicker(&picker);
+        QQmlApplicationEngine engine;
+        engine.addImageProvider("photos", new PhotoProvider(backend));
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window && QTest::qWaitForWindowExposed(window));
+        const QString folder = dir.filePath("photos/in"), elsewhere = dir.filePath("photos/elsewhere");
+        QVERIFY(QDir().mkpath(folder) && QDir().mkpath(elsewhere));
+        // Three different pictures, so import skips none as a duplicate.
+        const QString a = folder + "/a.png", b = folder + "/b.png", c = elsewhere + "/c.png";
+        for (const auto &[path, color] : {std::pair<QString, QColor>{a, Qt::gray}, {b, Qt::darkCyan}, {c, Qt::red}}) {
+            QImage photo(32, 20, QImage::Format_RGB32);
+            photo.fill(color);
+            QVERIFY(photo.save(path));
+        }
+        backend.openCatalog(dir.filePath("catalog.sqlite3"),
+                            {QUrl::fromLocalFile(a), QUrl::fromLocalFile(b), QUrl::fromLocalFile(c)});
+        QTRY_VERIFY(backend.photos().size() == 3 && backend.sourceReady() && !backend.busy());
+        QVERIFY(write(folder + "/a.xmp", "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"/>\n"));
+        QTRY_VERIFY(!backend.catalogSaving() && backend.canBackupCatalog());
+        const auto *model = backend.libraryModel();
+        const QString keyA = model->keyAt(0), keyB = model->keyAt(1);
+        QCOMPARE(model->pathAt(0), a);
+
+        const auto find = [&](const char *name) {
+            QQuickItem *found = item(window->contentItem(), name);
+            return found ? found : window->findChild<QQuickItem *>(name);
+        };
+        auto *deleteMarked = find("deleteMarkedPhotos");
+        auto *removeMarked = find("removeMarkedPhotos");
+        auto *undo = find("undoFileOperation");
+        QVERIFY(deleteMarked && removeMarked && undo);
+        window->setProperty("showLibrary", true);
+        QTRY_VERIFY(deleteMarked->isVisible() && removeMarked->isVisible());
+        QObject *library = deleteMarked->parent();
+        while (library && !library->property("reviewKeys").isValid())
+            library = library->parent();
+        QVERIFY(library);
+        QVERIFY(!deleteMarked->isEnabled() && !removeMarked->isEnabled() && !undo->isVisible());
+
+        // Move to trash asks first, naming the photo and its sidecar; Cancel keeps both.
+        library->setProperty("reviewKeys", QStringList{keyA});
+        QTRY_VERIFY(deleteMarked->isEnabled());
+        QCOMPARE(deleteMarked->property("text").toString(), QString("Move to trash (1)…"));
+        auto *dialog = window->findChild<QObject *>("deletePhotosDialog");
+        QVERIFY(dialog);
+        QVERIFY(QMetaObject::invokeMethod(deleteMarked, "clicked"));
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        QQuickItem *text = nullptr, *confirm = nullptr;
+        QTRY_VERIFY((text = find("deletePhotosText")) && (confirm = find("confirmDeletePhotos")));
+        QVERIFY2(text->property("text").toString().startsWith("Move “a.png” to the trash?"),
+                 qPrintable(text->property("text").toString()));
+        QVERIFY(text->property("text").toString().contains("Its sidecar goes too: “a.xmp”."));
+        QVERIFY(confirm->isVisible());
+        QVERIFY(QMetaObject::invokeMethod(dialog, "reject"));
+        QTRY_VERIFY(!dialog->property("visible").toBool());
+        QVERIFY(QFileInfo::exists(a) && QFileInfo::exists(folder + "/a.xmp"));
+        QVERIFY(trash.trashedFiles().isEmpty());
+
+        // Confirmed, both go to the trash, the photo leaves the library, and Undo puts them back.
+        QVERIFY(QMetaObject::invokeMethod(deleteMarked, "clicked"));
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        QVERIFY(QMetaObject::invokeMethod(confirm, "clicked"));
+        QTRY_VERIFY(backend.photos().size() == 2 && !backend.catalogTransfer());
+        QCOMPARE(trash.trashedFiles(), (QStringList{"a.png", "a.xmp"}));
+        QTRY_VERIFY(library->property("reviewKeys").toStringList().isEmpty());
+        QTRY_VERIFY(undo->isVisible());
+        QCOMPARE(undo->property("text").toString(), QString("Undo move to trash (1)"));
+        QTRY_VERIFY(!backend.catalogSaving() && backend.canBackupCatalog());
+        QVERIFY(QMetaObject::invokeMethod(undo, "clicked"));
+        QTRY_VERIFY(backend.photos().size() == 3 && !backend.catalogTransfer());
+        QVERIFY(QFileInfo::exists(a) && QFileInfo::exists(folder + "/a.xmp"));
+        QVERIFY(trash.trashedFiles().isEmpty());
+        QTRY_VERIFY(!undo->isVisible());
+        QCOMPARE(model->keyAt(0), keyA);
+
+        // An original with a virtual copy: the dialog says why it can't go and offers no Move.
+        QTRY_VERIFY(!backend.catalogSaving() && backend.canBackupCatalog());
+        QCOMPARE(backend.createVirtualCopies({keyA}), 1);
+        QTRY_VERIFY(!backend.catalogSaving() && backend.canBackupCatalog());
+        library->setProperty("reviewKeys", QStringList{keyA});
+        QVERIFY(QMetaObject::invokeMethod(deleteMarked, "clicked"));
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        QTRY_VERIFY(text->property("text").toString().contains("still has virtual copies (1)"));
+        QVERIFY(!confirm->isVisible());
+        QVERIFY(QMetaObject::invokeMethod(dialog, "reject"));
+        QTRY_VERIFY(!dialog->property("visible").toBool());
+        QVERIFY(QFileInfo::exists(a));
+
+        // Remove from catalog takes the original and its copy; Undo brings both back.
+        QTRY_VERIFY(removeMarked->isEnabled());
+        QCOMPARE(removeMarked->property("text").toString(), QString("Remove from catalog (1)"));
+        QVERIFY(QMetaObject::invokeMethod(removeMarked, "clicked"));
+        QCOMPARE(backend.photos().size(), 2);
+        QVERIFY(library->property("reviewKeys").toStringList().isEmpty());
+        QTRY_VERIFY(undo->isVisible());
+        QCOMPARE(undo->property("text").toString(), QString("Undo remove (2)"));
+        QVERIFY(QFileInfo::exists(a));
+        QTRY_VERIFY(!backend.catalogSaving() && backend.canBackupCatalog() && backend.canEditVersions());
+        QVERIFY(QMetaObject::invokeMethod(undo, "clicked"));
+        QCOMPARE(backend.photos().size(), 4);
+        QTRY_VERIFY(!undo->isVisible());
+        QTRY_VERIFY(!backend.catalogSaving() && backend.canBackupCatalog());
+
+        // Rename the current photo: a taken name is refused in the dialog, which stays open.
+        auto *grid = window->findChild<QObject *>("libraryGrid");
+        QVERIFY(grid);
+        grid->setProperty("currentIndex", model->rowForKey(keyB));
+        auto *rename = find("renameLibraryPhoto");
+        QVERIFY(rename);
+        QTRY_VERIFY(rename->isEnabled());
+        QVERIFY(write(folder + "/taken.png", "taken"));
+        auto *renameDialog = window->findChild<QObject *>("renamePhotoDialog");
+        QVERIFY(renameDialog);
+        QVERIFY(QMetaObject::invokeMethod(rename, "clicked"));
+        QTRY_VERIFY(renameDialog->property("opened").toBool());
+        QQuickItem *renameField = nullptr, *renameConfirm = nullptr, *renameError = nullptr;
+        QTRY_VERIFY((renameField = find("renamePhotoName")) && (renameConfirm = find("confirmRenamePhoto")) &&
+                    (renameError = find("renamePhotoError")));
+        QCOMPARE(renameField->property("text").toString(), QString("b.png"));
+        renameField->setProperty("text", "taken.png");
+        QVERIFY(QMetaObject::invokeMethod(renameConfirm, "clicked"));
+        QVERIFY(renameError->property("text").toString().contains("already taken"));
+        QVERIFY(renameDialog->property("visible").toBool());
+        renameField->setProperty("text", "fresh.png");
+        QVERIFY(QMetaObject::invokeMethod(renameConfirm, "clicked"));
+        QTRY_VERIFY(!renameDialog->property("visible").toBool());
+        QTRY_VERIFY(!backend.catalogTransfer() && QFileInfo::exists(folder + "/fresh.png"));
+        QVERIFY(!QFileInfo::exists(b));
+        QCOMPARE(model->pathAt(model->rowForKey(keyB)), folder + "/fresh.png");
+        QCOMPARE(QFile(folder + "/taken.png").size(), 5);
+        QTRY_VERIFY(!backend.catalogSaving() && backend.canBackupCatalog());
+
+        // Folders: a new folder in the chosen one, then it renamed and moved, with its photos.
+        auto *newFolder = find("newLibraryFolder");
+        auto *renameFolder = find("renameLibraryFolder");
+        auto *moveFolder = find("moveLibraryFolder");
+        QVERIFY(newFolder && renameFolder && moveFolder);
+        QVERIFY(!newFolder->isEnabled() && !renameFolder->isEnabled() && !moveFolder->isEnabled());
+        backend.libraryModel()->setFolder(folder);
+        QTRY_VERIFY(newFolder->isEnabled() && renameFolder->isEnabled() && moveFolder->isEnabled());
+        auto *nameDialog = window->findChild<QObject *>("folderNameDialog");
+        QVERIFY(nameDialog);
+        QVERIFY(QMetaObject::invokeMethod(newFolder, "clicked"));
+        QTRY_VERIFY(nameDialog->property("opened").toBool());
+        QQuickItem *nameField = nullptr, *nameConfirm = nullptr;
+        QTRY_VERIFY((nameField = find("folderName")) && (nameConfirm = find("confirmFolderName")));
+        nameField->setProperty("text", "2026");
+        QVERIFY(QMetaObject::invokeMethod(nameConfirm, "clicked"));
+        QTRY_VERIFY(!nameDialog->property("visible").toBool());
+        QVERIFY(QFileInfo(folder + "/2026").isDir());
+        QVERIFY(backend.libraryModel()->folders().contains(folder + "/2026"));
+
+        QVERIFY(QMetaObject::invokeMethod(renameFolder, "clicked"));
+        QTRY_VERIFY(nameDialog->property("opened").toBool());
+        QCOMPARE(nameField->property("text").toString(), QString("in"));
+        nameField->setProperty("text", "trip");
+        QVERIFY(QMetaObject::invokeMethod(nameConfirm, "clicked"));
+        QTRY_VERIFY(!nameDialog->property("visible").toBool());
+        const QString trip = dir.filePath("photos/trip");
+        QTRY_VERIFY(!backend.catalogTransfer() && backend.libraryModel()->folder() == trip);
+        QVERIFY(QFileInfo(trip + "/2026").isDir() && QFileInfo::exists(trip + "/a.png"));
+        QCOMPARE(model->pathAt(model->rowForKey(keyA)), trip + "/a.png");
+        QTRY_VERIFY(!backend.catalogSaving() && backend.canBackupCatalog());
+
+        auto *moveDialog = window->findChild<QObject *>("moveFolderDialog");
+        QVERIFY(moveDialog);
+        QVERIFY(QMetaObject::invokeMethod(moveFolder, "clicked"));
+        QTRY_VERIFY(moveDialog->property("opened").toBool());
+        const QStringList targets = moveDialog->property("targets").toStringList();
+        QVERIFY(targets.contains(elsewhere));
+        QVERIFY(!targets.contains(trip) && !targets.contains(trip + "/2026"));
+        QQuickItem *target = nullptr, *moveConfirm = nullptr;
+        QTRY_VERIFY((target = find("moveFolderTarget")) && (moveConfirm = find("confirmMoveFolder")));
+        target->setProperty("currentIndex", targets.indexOf(elsewhere));
+        QVERIFY(QMetaObject::invokeMethod(moveConfirm, "clicked"));
+        QTRY_VERIFY(!moveDialog->property("visible").toBool());
+        QTRY_VERIFY(!backend.catalogTransfer() && backend.libraryModel()->folder() == elsewhere + "/trip");
+        QVERIFY(!QFileInfo::exists(trip));
+        QCOMPARE(model->pathAt(model->rowForKey(keyA)), elsewhere + "/trip/a.png");
+        QCOMPARE(model->pathAt(model->rowForKey(keyB)), elsewhere + "/trip/fresh.png");
+        QVERIFY(QFileInfo::exists(elsewhere + "/trip/a.xmp"));
+        QTRY_VERIFY(!backend.catalogSaving());
+    }
+
     // Issue #16: the History tab saves, restores, renames, and deletes snapshots, and goes back to a
     // history step.
     void historyTabKeepsSnapshotsAndSteps() {

@@ -2486,25 +2486,66 @@ QString saveCatalog(const QString &path, const QList<CatalogPhoto> &photos, cons
     QSqlQuery query(database);
     if (!query.prepare("INSERT INTO photos(id, path, width, height, recipe, import_order, folder, rating, flag, color_label, "
                        "copy_of, version_name) "
-                       "VALUES (?, ?, ?, ?, ?, (SELECT COALESCE(MAX(import_order), 0) + 1 FROM photos), ?, ?, ?, ?, ?, ?) "
+                       "VALUES (?, ?, ?, ?, ?, COALESCE(?, (SELECT COALESCE(MAX(import_order), 0) + 1 FROM photos)), "
+                       "?, ?, ?, ?, ?, ?) "
                        "ON CONFLICT(id) DO UPDATE SET recipe = excluded.recipe, rating = excluded.rating, "
                        "flag = excluded.flag, color_label = excluded.color_label, version_name = excluded.version_name")) {
         const QString error = query.lastError().text();
         database.rollback();
         return error;
     }
+    // The import order a new photo placed before another takes: that photo's, after moving it and every
+    // later photo one on. The order is unique, so they move through negative values.
+    const auto placement = [&database](const CatalogPhoto &photo, QString &error) -> QVariant {
+        const QVariant append(QMetaType(QMetaType::LongLong));
+        if (photo.placeBefore.isEmpty())
+            return append;
+        QSqlQuery place(database);
+        const auto failed = [&] {
+            error = place.lastError().text();
+            return append;
+        };
+        if (!place.prepare("SELECT 1 FROM photos WHERE id = ?"))
+            return failed();
+        place.addBindValue(photo.id);
+        if (!place.exec())
+            return failed();
+        if (place.next())
+            return append;
+        if (!place.prepare("SELECT import_order FROM photos WHERE id = ?"))
+            return failed();
+        place.addBindValue(photo.placeBefore);
+        if (!place.exec())
+            return failed();
+        if (!place.next())
+            return append;
+        const qint64 order = place.value(0).toLongLong();
+        if (!place.prepare("UPDATE photos SET import_order = -(import_order + 1) WHERE import_order >= ?"))
+            return failed();
+        place.addBindValue(order);
+        if (!place.exec() || !place.exec("UPDATE photos SET import_order = -import_order WHERE import_order < 0"))
+            return failed();
+        return order;
+    };
     for (const auto &photo : std::as_const(written)) {
+        QString placementError;
+        const QVariant order = placement(photo, placementError);
+        if (!placementError.isEmpty()) {
+            database.rollback();
+            return placementError;
+        }
         query.bindValue(0, photo.id);
         query.bindValue(1, photo.path);
         query.bindValue(2, photo.size.width());
         query.bindValue(3, photo.size.height());
         query.bindValue(4, encodeRecipe(photo.edits, photo.pngExifOrientation));
-        query.bindValue(5, photo.folder);
-        query.bindValue(6, photo.culling.rating);
-        query.bindValue(7, photo.culling.flag);
-        query.bindValue(8, photo.culling.label);
-        query.bindValue(9, photo.copyOf.isEmpty() ? QVariant(QMetaType(QMetaType::QString)) : QVariant(photo.copyOf));
-        query.bindValue(10, photo.versionName.isEmpty() ? QStringLiteral("") : photo.versionName.trimmed());
+        query.bindValue(5, order);
+        query.bindValue(6, photo.folder);
+        query.bindValue(7, photo.culling.rating);
+        query.bindValue(8, photo.culling.flag);
+        query.bindValue(9, photo.culling.label);
+        query.bindValue(10, photo.copyOf.isEmpty() ? QVariant(QMetaType(QMetaType::QString)) : QVariant(photo.copyOf));
+        query.bindValue(11, photo.versionName.isEmpty() ? QStringLiteral("") : photo.versionName.trimmed());
         if (!query.exec()) {
             const QString error = query.lastError().text();
             database.rollback();
@@ -2528,22 +2569,13 @@ QString saveCatalog(const QString &path, const QList<CatalogPhoto> &photos, cons
             return error;
         }
     }
-    // Removing a virtual copy deletes its history, snapshots, metadata, and album places with it.
+    // Removing a photo deletes its history, snapshots, metadata, and album places with it, and an
+    // original's virtual copies (issue #232), through the cascading references. No file is touched.
     for (const auto &id : std::as_const(removed)) {
         QSqlQuery removal(database);
-        removal.prepare("DELETE FROM photos WHERE id = ? AND copy_of IS NOT NULL");
+        const bool ok = removal.prepare("DELETE FROM photos WHERE id = ?");
         removal.addBindValue(id);
-        bool ok = removal.exec();
-        if (ok) {
-            removal.prepare("SELECT 1 FROM photos WHERE id = ?");
-            removal.addBindValue(id);
-            ok = removal.exec();
-            if (ok && removal.next()) {
-                database.rollback();
-                return QStringLiteral("Only a virtual copy can be removed.");
-            }
-        }
-        if (!ok) {
+        if (!ok || !removal.exec()) {
             const QString error = removal.lastError().text();
             database.rollback();
             return error;
@@ -2638,6 +2670,54 @@ QString relinkCatalogPhoto(const QString &catalog, const QString &id,
         return query.lastError().text();
     if (query.numRowsAffected() < 1)
         return QObject::tr("The original’s catalog entry changed. Try again.");
+    return {};
+}
+
+QString moveCatalogFolder(const QString &catalog, const QString &from, const QString &to, int *moved) {
+    if (moved)
+        *moved = 0;
+    if (!QFileInfo(from).isAbsolute() || !QFileInfo(to).isAbsolute() || from.endsWith('/') || to.endsWith('/') ||
+        from == to)
+        return QObject::tr("The folder can't be moved there.");
+    Connection connection(catalog, OpenMode::Existing);
+    if (!connection.error.isEmpty())
+        return connection.error;
+    auto &database = connection.database;
+    if (!database.transaction())
+        return database.lastError().text();
+    QSqlQuery query(database);
+    const auto failed = [&](const QString &error) {
+        database.rollback();
+        return error;
+    };
+    // Compared here rather than in SQL, whose string functions count characters, not UTF-16 units.
+    if (!query.exec("SELECT id, path FROM photos"))
+        return failed(query.lastError().text());
+    const QString prefix = from + '/';
+    QList<std::pair<QString, QString>> photos;
+    while (query.next()) {
+        const QString path = query.value(1).toString();
+        if (path.startsWith(prefix))
+            photos.append({query.value(0).toString(), path});
+    }
+    if (query.lastError().isValid())
+        return failed(query.lastError().text());
+    QSqlQuery update(database);
+    if (!update.prepare("UPDATE photos SET path = ?, folder = ? WHERE id = ?"))
+        return failed(update.lastError().text());
+    for (const auto &[id, path] : std::as_const(photos)) {
+        const QString target = to + path.mid(from.size());
+        update.addBindValue(target);
+        update.addBindValue(QFileInfo(target).absolutePath());
+        update.addBindValue(id);
+        // The unique index on originals' paths refuses a collision with a photo outside the folder.
+        if (!update.exec())
+            return failed(update.lastError().text());
+    }
+    if (!database.commit())
+        return failed(database.lastError().text());
+    if (moved)
+        *moved = int(photos.size());
     return {};
 }
 

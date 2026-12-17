@@ -70,7 +70,15 @@ RowLayout {
             qsTr("Export failed: this photo has heal or clone spots from a newer Photo Lab, which this version can't apply. Open it in that version to export it."),
             qsTr("This photo has 500 spots, the most a photo keeps. Delete spots to add more."),
             qsTr("A DNG can't keep lens blur. Set its Amount to 0, or choose JPEG, PNG, TIFF, AVIF, or JPEG XL."),
-            qsTr("The stroke stopped: lens blur's brushes are at the most a photo keeps (20,000 points, or less painted with a large brush). Undo strokes to paint more.")
+            qsTr("The stroke stopped: lens blur's brushes are at the most a photo keeps (20,000 points, or less painted with a large brush). Undo strokes to paint more."),
+            qsTr("Removed from the catalog. Their files weren't changed."),
+            qsTr("Moved to the trash."),
+            qsTr("Photo renamed."),
+            qsTr("Folder created."),
+            qsTr("Folder renamed."),
+            qsTr("Folder moved."),
+            qsTr("Put back in the catalog."),
+            qsTr("Put back from the trash.")
         ][messages.statusCode]
         readonly property string batchStatus: messages.batchResult.written < 0 ? ""
             : [messages.batchResult.cancelled ? qsTr("Export cancelled. Photos exported (%1).").arg(messages.batchResult.written)

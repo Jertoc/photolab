@@ -53,6 +53,11 @@ public:
     // Takes a removed photo (a virtual copy, issue #16) out of every album and stack; a stack left
     // with one photo is dissolved. Queues the album save.
     void forgetPhoto(const QString &id);
+    // Puts photos back in the albums and stacks they were in, given the albums as they were before they
+    // were removed (issue #232): in each album still here at their old places, and a stack dissolved
+    // since is made again from its photos the library holds that are in no other stack, when at least
+    // two. Queues the album save.
+    void restorePhotos(const QList<CatalogAlbum> &before, const QSet<QString> &ids);
     QVariantMap photoStack(int row) const;
     void toggleStack(const QString &id);
     void unstack(const QString &id);
