@@ -670,6 +670,30 @@ bool EditSession::autoTone() {
     return true;
 }
 
+bool EditSession::autoUpright(upright::Mode mode) {
+    if (m_catalog.transfer() || !m_originals.sourceReady())
+        return false;
+    const auto &photo = m_library.selectedPhoto();
+    const Adjustments edits = photo.edits();
+    const auto solved = upright::solve(upright::measuredPhoto(m_originals.developedPreview(), edits), mode);
+    if (!solved) {
+        emit statusChanged(45);
+        return false;
+    }
+    Adjustments upright = edits;
+    upright.straighten = solved->straighten;
+    upright.perspectiveVertical = solved->vertical;
+    upright.perspectiveHorizontal = solved->horizontal;
+    // A warped photo keeps its crop inside it, as applyCrop keeps it.
+    const QSize size = rotatedSize(photo.size, edits.rotation);
+    const QRect inside = constrainCrop(upright.crop, size, *solved, upright.cropAspect);
+    upright.crop = inside.size() == size ? QRect() : inside;
+    // A slider being dragged ends first, so Upright is its own undo step.
+    finishAdjustment();
+    push(upright, true);
+    return true;
+}
+
 namespace {
 // The opacity-weighted average of a 5 x 5 area around (x, y), as fractions of image, in channel
 // values from 0 to 1; nullopt when every pixel there is transparent.
