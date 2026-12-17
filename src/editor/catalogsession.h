@@ -54,6 +54,8 @@ public:
 
     // Supplies the albums to write when a save starts after markAlbumsDirty.
     void setAlbumsProvider(std::function<QList<CatalogAlbum>()> albums) { m_albums = std::move(albums); }
+    // Supplies the custom orders to write when a save starts after markOrdersDirty (issue #234).
+    void setOrdersProvider(std::function<CatalogOrders()> orders) { m_orders = std::move(orders); }
     // Whether a backup or restore may start now, besides the session's own state.
     void setTransferGate(std::function<bool()> gate) { m_transferGate = std::move(gate); }
 
@@ -99,6 +101,9 @@ public:
     void markAlbumsDirty() { m_albumsDirty = true; }
     // Drops an album write that is no longer wanted, after a new catalog's albums were applied.
     void clearAlbumsDirty() { m_albumsDirty = false; }
+    // Writes the custom orders with the next save, or drops that write for a new catalog.
+    void markOrdersDirty() { m_ordersDirty = true; }
+    void clearOrdersDirty() { m_ordersDirty = false; }
     // Drops keyword changes for a catalog that was replaced.
     void clearKeywordChanges() {
         m_keywordChanges.clear();
@@ -139,6 +144,8 @@ private:
 
     const PhotoLibrary &m_library;
     std::function<QList<CatalogAlbum>()> m_albums;
+    std::function<CatalogOrders()> m_orders;
+    bool m_ordersDirty = false;
     std::function<bool()> m_transferGate;
     QString m_path;
     std::shared_ptr<QLockFile> m_lock;

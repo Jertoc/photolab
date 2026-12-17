@@ -108,6 +108,12 @@ public:
     void setCulling(int row, const Culling &culling);
     // Replaces the photo's keywords and updates the photo model, so a keyword rule follows them.
     void setKeywords(int row, const QStringList &keywords);
+    // What a library filter reads of the photo besides its culling and keywords (issue #234).
+    static LibraryPhotoFacts facts(const Photo &photo);
+    // Updates the photo model with the row's facts, or every row's, after its source metadata, capture
+    // time override, or edits changed, so a metadata filter or the capture-time order follows them.
+    void refreshFacts(int row);
+    void refreshFacts();
     int rowForKey(const QString &key) const { return m_model->rowForKey(key); }
     // The first photo of this file, for checks on the file itself (import, relink).
     int rowForPath(const QString &path) const { return m_model->rowForPath(path); }

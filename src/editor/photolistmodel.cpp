@@ -4,6 +4,8 @@
 #include <QFileInfo>
 #include <QVariant>
 #include <algorithm>
+#include <cmath>
+#include <limits>
 #include <utility>
 
 int PhotoListModel::rowCount(const QModelIndex &parent) const {
@@ -35,6 +37,8 @@ QVariant PhotoListModel::data(const QModelIndex &index, int role) const {
         return m_culling[index.row()].label;
     if (role == KeywordsRole)
         return m_keywords[index.row()];
+    if (role == FactsRole)
+        return m_facts[index.row()].edited;
     return {};
 }
 
@@ -42,7 +46,56 @@ QHash<int, QByteArray> PhotoListModel::roleNames() const {
     return {{NameRole, "photoName"}, {PathRole, "photoPath"},
             {FolderRole, "folder"}, {SourceRowRole, "sourceRow"},
             {RatingRole, "rating"}, {FlagRole, "flag"}, {ColorLabelRole, "colorLabel"},
-            {KeywordsRole, "keywords"}, {KeyRole, "photoKey"}};
+            {KeywordsRole, "keywords"}, {KeyRole, "photoKey"}, {FactsRole, "edited"}};
+}
+
+bool PhotoListModel::countNames(const LibraryPhotoFacts &facts, int change) {
+    if (!facts.source)
+        return false;
+    bool changed = false;
+    const auto count = [&](QHash<QString, std::pair<QString, int>> &names, const QString &name) {
+        if (name.isEmpty())
+            return;
+        const QString key = name.toCaseFolded();
+        const auto entry = names.find(key);
+        if (change > 0) {
+            if (entry == names.end()) {
+                names.insert(key, {name, 1});
+                changed = true;
+            } else {
+                ++entry->second;
+            }
+        } else if (entry != names.end() && --entry->second <= 0) {
+            names.erase(entry);
+            changed = true;
+        }
+    };
+    count(m_cameras, libraryCameraName(*facts.source));
+    count(m_lenses, facts.source->lens.trimmed());
+    return changed;
+}
+
+QStringList PhotoListModel::sortedNames(const QHash<QString, std::pair<QString, int>> &names) {
+    QStringList result;
+    for (const auto &entry : names)
+        result.append(entry.first);
+    std::sort(result.begin(), result.end(), [](const QString &left, const QString &right) {
+        const int compared = QString::compare(left, right, Qt::CaseInsensitive);
+        return compared != 0 ? compared < 0 : left < right;
+    });
+    return result;
+}
+
+void PhotoListModel::setFacts(int row, const LibraryPhotoFacts &facts) {
+    if (row < 0 || row >= m_facts.size() || m_facts[row] == facts)
+        return;
+    bool namesChanged = countNames(m_facts[row], -1);
+    m_facts[row] = facts;
+    m_captureKeys[row] = libraryCaptureKey(facts);
+    namesChanged |= countNames(facts, 1);
+    emit dataChanged(index(row, 0), index(row, 0), {FactsRole});
+    if (namesChanged)
+        emit metadataValuesChanged();
 }
 
 int PhotoListModel::rowForKey(const QString &key) const {
@@ -57,16 +110,24 @@ void PhotoListModel::append(const QList<Entry> &entries, const QList<QStringList
     if (entries.isEmpty())
         return;
     const auto previousFolderCount = m_folders.size();
+    const QStringList cameras = this->cameras(), lenses = this->lenses();
     beginInsertRows({}, m_paths.size(), m_paths.size() + entries.size() - 1);
     addEntries(entries, keywords);
     endInsertRows();
     if (m_folders.size() != previousFolderCount)
         emit foldersChanged();
+    if (this->cameras() != cameras || this->lenses() != lenses)
+        emit metadataValuesChanged();
 }
 
 void PhotoListModel::replace(const QList<Entry> &entries, const QList<Culling> &culling,
                              const QList<QStringList> &keywords) {
+    const QStringList cameras = this->cameras(), lenses = this->lenses();
     beginResetModel();
+    m_facts.clear();
+    m_captureKeys.clear();
+    m_cameras.clear();
+    m_lenses.clear();
     m_keys.clear();
     m_versionNames.clear();
     m_pathRows.clear();
@@ -81,6 +142,8 @@ void PhotoListModel::replace(const QList<Entry> &entries, const QList<Culling> &
         m_culling = culling;
     endResetModel();
     emit foldersChanged();
+    if (this->cameras() != cameras || this->lenses() != lenses)
+        emit metadataValuesChanged();
 }
 
 void PhotoListModel::addEntries(const QList<Entry> &entries, const QList<QStringList> &keywords) {
@@ -97,6 +160,9 @@ void PhotoListModel::addEntries(const QList<Entry> &entries, const QList<QString
         m_keywords.append(withKeywords ? keywords[i] : QStringList());
         m_keywordKeys.append(keywordKeys(m_keywords.constLast()));
         m_folders.insert(QFileInfo(path).absolutePath());
+        m_facts.append(entries[i].facts);
+        m_captureKeys.append(libraryCaptureKey(entries[i].facts));
+        countNames(entries[i].facts, 1);
     }
 }
 
@@ -164,13 +230,20 @@ LibraryPhotoModel::LibraryPhotoModel(PhotoListModel &photos) : m_photos(photos) 
     setFilterRole(PhotoListModel::FolderRole);
     setSourceModel(&photos);
     // A keyword change re-evaluates a keyword rule at once, so a smart collection follows it live.
+    // So does a change to a row's facts (issue #234), its source metadata read, capture time
+    // overridden, or edits made, when the filter or order reads them.
     connect(&photos, &PhotoListModel::dataChanged, this,
             [this](const QModelIndex &, const QModelIndex &, const QList<int> &roles) {
-                if (!m_keywordKeys.isEmpty() && roles.contains(PhotoListModel::KeywordsRole)) {
+                if ((!m_keywordKeys.isEmpty() && roles.contains(PhotoListModel::KeywordsRole)) ||
+                    (readsFacts() && roles.contains(PhotoListModel::FactsRole))) {
                     invalidate();
                     updateSort();
                 }
+                updateUnread();
             });
+    connect(&photos, &PhotoListModel::modelReset, this, &LibraryPhotoModel::updateUnread);
+    connect(&photos, &PhotoListModel::rowsInserted, this, &LibraryPhotoModel::updateUnread);
+    connect(&photos, &PhotoListModel::metadataValuesChanged, this, &LibraryPhotoModel::metadataValuesChanged);
     connect(&photos, &PhotoListModel::foldersChanged, this, [this] {
         if (!m_folder.isEmpty() && !folders().contains(m_folder))
             setFolder({});
@@ -190,6 +263,10 @@ void LibraryPhotoModel::setFolder(const QString &folder) {
         : QRegularExpression::anchoredPattern(QRegularExpression::escape(folder));
     setFilterRegularExpression(pattern);
     updateSort();
+    // A folder's custom order differs from All Photos', so the rows are sorted again.
+    if (m_filter.order == LibraryFilter::CustomOrder && !m_albumActive)
+        invalidate();
+    updateUnread();
     emit folderChanged();
 }
 
@@ -225,6 +302,30 @@ void LibraryPhotoModel::setAlbumKeys(bool active, const QStringList &keys) {
     m_albumRanks = std::move(ranks);
     invalidate();
     updateSort();
+    updateUnread();
+}
+
+void LibraryPhotoModel::setCustomOrders(const QStringList &library, const QStringList &folders) {
+    const auto ranks = [](const QStringList &keys) {
+        QHash<QString, qsizetype> result;
+        for (qsizetype index = 0; index < keys.size(); ++index)
+            result.insert(keys[index], index);
+        return result;
+    };
+    auto libraryRanks = ranks(library), folderRanks = ranks(folders);
+    if (libraryRanks == m_libraryRanks && folderRanks == m_folderRanks)
+        return;
+    m_libraryRanks = std::move(libraryRanks);
+    m_folderRanks = std::move(folderRanks);
+    if (m_filter.order == LibraryFilter::CustomOrder)
+        invalidate();
+}
+
+QStringList LibraryPhotoModel::shownKeys() const {
+    QStringList keys;
+    for (int row = 0; row < rowCount(); ++row)
+        keys.append(keyAt(row));
+    return keys;
 }
 
 void LibraryPhotoModel::setStacks(const QList<StackDisplay> &stacks) {
@@ -247,41 +348,129 @@ void LibraryPhotoModel::updateSort() {
          (!m_stacks.isEmpty() && groupsStacks()) ? 0 : -1);
 }
 
-void LibraryPhotoModel::setLibraryFilter(const QString &search, int minimumRating, int flag, int label, int order,
-                                         const QStringList &keywords) {
-    LibraryFilter filter{search.trimmed(), minimumRating, flag, label, order, {}};
-    QStringList keys;
-    for (const auto &keyword : keywords) {
+bool LibraryPhotoModel::setLibraryFilter(const QString &search, int minimumRating, int flag, int label, int order,
+                                         const QStringList &keywords, const QVariantMap &conditions) {
+    LibraryFilter filter;
+    filter.search = search.trimmed();
+    filter.minimumRating = minimumRating;
+    filter.flag = flag;
+    filter.label = label;
+    filter.order = order;
+    filter.keywords = keywords;
+    bool ok = true;
+    // A value left out, null, or blank is no condition; anything else must be a number or a date.
+    const auto present = [&](const char *name) {
+        const QVariant value = conditions.value(QLatin1String(name));
+        return value.isValid() && !value.isNull() && !value.toString().trimmed().isEmpty();
+    };
+    const auto number = [&](const char *name) -> std::optional<double> {
+        if (!present(name))
+            return std::nullopt;
+        bool converted = false;
+        const double value = conditions.value(QLatin1String(name)).toString().trimmed().toDouble(&converted);
+        ok &= converted;
+        return converted ? std::optional{value} : std::nullopt;
+    };
+    const auto date = [&](const char *name) {
+        if (!present(name))
+            return QDate();
+        const QDate value = QDate::fromString(conditions.value(QLatin1String(name)).toString().trimmed(), Qt::ISODate);
+        ok &= value.isValid();
+        return value;
+    };
+    filter.camera = conditions.value("camera").toString().trimmed();
+    filter.lens = conditions.value("lens").toString().trimmed();
+    for (const auto &[name, bound] : {std::pair{"isoMin", &filter.iso.minimum}, std::pair{"isoMax", &filter.iso.maximum}}) {
+        if (const auto value = number(name)) {
+            ok &= *value == std::trunc(*value) && std::abs(*value) < 1e12;
+            *bound = int(std::clamp(*value, -1e9, 1e9));
+        }
+    }
+    filter.focalLength = {number("focalMin"), number("focalMax")};
+    filter.aperture = {number("apertureMin"), number("apertureMax")};
+    filter.capturedFrom = date("capturedFrom");
+    filter.capturedTo = date("capturedTo");
+    filter.fileTypes = conditions.value("fileTypes").toStringList();
+    filter.fileTypes.removeAll(QString());
+    filter.edited = conditions.value("edited", int(LibraryFilter::AnyEdits)).toInt();
+    return ok && setFilter(filter);
+}
+
+bool LibraryPhotoModel::setFilter(LibraryFilter filter) {
+    // Blank keywords are dropped and repeats by keywordKey removed.
+    QStringList names, keys;
+    for (const auto &keyword : std::as_const(filter.keywords)) {
         const QString name = keywordPathText(keyword);
         const QString key = keywordKey(name);
         if (name.isEmpty() || keys.contains(key))
             continue;
-        filter.keywords.append(name);
+        names.append(name);
         keys.append(key);
     }
-    if (!filter.isValid() ||
-        (filter.search == m_filter.search && filter.minimumRating == m_filter.minimumRating &&
-         filter.flag == m_filter.flag && filter.label == m_filter.label && filter.order == m_filter.order &&
-         keys == m_keywordKeys))
-        return;
+    filter.keywords = names;
+    if (!filter.isValid())
+        return false;
+    // Keywords compare by key, so another spelling of the same keywords changes nothing.
+    LibraryFilter current = m_filter;
+    current.keywords = filter.keywords;
+    if (current == filter && keys == m_keywordKeys)
+        return true;
     m_filter = filter;
     m_keywordKeys = keys;
-    invalidate();
-    updateSort();
+    refilter();
+    return true;
 }
 
-bool LibraryPhotoModel::filterAcceptsRow(int sourceRow, const QModelIndex &parent) const {
-    if (!QSortFilterProxyModel::filterAcceptsRow(sourceRow, parent))
+void LibraryPhotoModel::setRuleUnsupported(bool unsupported) {
+    if (m_ruleUnsupported == unsupported)
+        return;
+    m_ruleUnsupported = unsupported;
+    refilter();
+    emit ruleUnsupportedChanged();
+}
+
+void LibraryPhotoModel::refilter() {
+    invalidate();
+    updateSort();
+    updateUnread();
+}
+
+bool LibraryPhotoModel::readsFacts() const {
+    return m_filter.needsSource() || m_filter.needsCaptureTime() || !m_filter.fileTypes.isEmpty() ||
+           m_filter.edited != LibraryFilter::AnyEdits || m_filter.order == LibraryFilter::CaptureTime;
+}
+
+void LibraryPhotoModel::updateUnread() {
+    QStringList unread;
+    // Only the source metadata conditions and the capture-time order wait for a read.
+    const bool needsRead = m_filter.needsSource() || m_filter.needsCaptureTime() ||
+                           m_filter.order == LibraryFilter::CaptureTime;
+    if (needsRead && !m_ruleUnsupported) {
+        for (int row = 0; row < m_photos.rowCount(); ++row) {
+            if (!passesBasics(row))
+                continue;
+            const auto &facts = m_photos.facts(row);
+            const auto match = libraryMetadataMatch(m_filter, facts, m_photos.index(row, 0).data(PhotoListModel::PathRole).toString());
+            // Sorted by capture time, a photo whose time can't be known yet goes last until it is read.
+            if (match == LibraryMatch::NotRead ||
+                (match == LibraryMatch::Matches && m_filter.order == LibraryFilter::CaptureTime && !facts.source &&
+                 facts.captureOverride.isEmpty()))
+                unread.append(m_photos.index(row, 0).data(PhotoListModel::KeyRole).toString());
+        }
+    }
+    if (unread == m_unread)
+        return;
+    m_unread = unread;
+    emit unreadChanged();
+}
+
+bool LibraryPhotoModel::passesBasics(int sourceRow) const {
+    if (!QSortFilterProxyModel::filterAcceptsRow(sourceRow, {}))
         return false;
-    const auto index = m_photos.index(sourceRow, 0, parent);
+    const auto index = m_photos.index(sourceRow, 0);
     const QString key = index.data(PhotoListModel::KeyRole).toString();
     if (m_albumActive && !m_albumRanks.contains(key))
         return false;
-    if (groupsStacks()) {
-        const auto stack = m_stacks.constFind(key);
-        if (stack != m_stacks.cend() && stack->hidden)
-            return false;
-    }
     return (m_filter.search.isEmpty() || index.data(PhotoListModel::NameRole).toString().contains(m_filter.search, Qt::CaseInsensitive)) &&
            (m_filter.minimumRating == 0 || index.data(PhotoListModel::RatingRole).toInt() >= m_filter.minimumRating) &&
            (m_filter.flag == 2 || index.data(PhotoListModel::FlagRole).toInt() == m_filter.flag) &&
@@ -289,9 +478,42 @@ bool LibraryPhotoModel::filterAcceptsRow(int sourceRow, const QModelIndex &paren
            m_photos.hasKeywords(sourceRow, m_keywordKeys);
 }
 
+bool LibraryPhotoModel::filterAcceptsRow(int sourceRow, const QModelIndex &parent) const {
+    if (m_ruleUnsupported || parent.isValid() || !passesBasics(sourceRow))
+        return false;
+    if (groupsStacks()) {
+        const auto stack = m_stacks.constFind(m_photos.index(sourceRow, 0).data(PhotoListModel::KeyRole).toString());
+        if (stack != m_stacks.cend() && stack->hidden)
+            return false;
+    }
+    return libraryMetadataMatch(m_filter, m_photos.facts(sourceRow),
+                                m_photos.index(sourceRow, 0).data(PhotoListModel::PathRole).toString()) ==
+           LibraryMatch::Matches;
+}
+
 bool LibraryPhotoModel::lessThan(const QModelIndex &left, const QModelIndex &right) const {
     if (m_filter.order == LibraryFilter::NewestFirst)
         return left.row() > right.row();
+    // Issue #234, D2: offsets first by instant, then local times, then none; library order breaks ties.
+    if (m_filter.order == LibraryFilter::CaptureTime) {
+        const auto &leftKey = m_photos.captureKey(left.row());
+        const auto &rightKey = m_photos.captureKey(right.row());
+        if (leftKey.group != rightKey.group)
+            return leftKey.group < rightKey.group;
+        if (leftKey.group != LibraryCaptureKey::None && leftKey.milliseconds != rightKey.milliseconds)
+            return leftKey.milliseconds < rightKey.milliseconds;
+        return left.row() < right.row();
+    }
+    // A manual album's custom order is its own, below; a folder's and All Photos' are stored apart.
+    if (m_filter.order == LibraryFilter::CustomOrder && !m_albumActive) {
+        const auto &ranks = m_folder.isEmpty() ? m_libraryRanks : m_folderRanks;
+        const qsizetype unranked = std::numeric_limits<qsizetype>::max();
+        const qsizetype leftRank = ranks.value(left.data(PhotoListModel::KeyRole).toString(), unranked);
+        const qsizetype rightRank = ranks.value(right.data(PhotoListModel::KeyRole).toString(), unranked);
+        if (leftRank != rightRank)
+            return leftRank < rightRank;
+        return left.row() < right.row();
+    }
     if (m_filter.order == LibraryFilter::NameAscending) {
         const int names = QString::compare(left.data(PhotoListModel::NameRole).toString(),
                                            right.data(PhotoListModel::NameRole).toString(), Qt::CaseInsensitive);

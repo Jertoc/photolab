@@ -7,6 +7,8 @@
 #include <QStringList>
 #include <QSet>
 #include <QSortFilterProxyModel>
+#include <QVariantMap>
+#include <utility>
 
 class PhotoListModel : public QAbstractListModel {
     Q_OBJECT
@@ -19,8 +21,10 @@ public:
 
     // KeyRole ("photoKey") identifies a photo: its catalog id, or its path without a catalog. Two
     // photos can share a file (issue #16), so PathRole is for the file, never for identity.
+    // FactsRole ("edited") reports a change to a row's LibraryPhotoFacts; as data it is whether the
+    // photo is edited.
     enum Role { NameRole = Qt::UserRole + 1, PathRole, FolderRole, SourceRowRole, RatingRole, FlagRole, ColorLabelRole,
-                KeywordsRole, KeyRole };
+                KeywordsRole, KeyRole, FactsRole };
     static int folderRole() { return FolderRole; }
     // The folders holding photos, and those created this session (issue #232), sorted.
     QStringList folders() const;
@@ -38,6 +42,8 @@ public:
         QString path;
         // A virtual copy's version name, shown after the file name (issue #16).
         QString versionName = {};
+        // What metadata filters and the capture-time order read (issue #234).
+        LibraryPhotoFacts facts = {};
     };
     // keywords, when given, holds one list per entry.
     void append(const QList<Entry> &entries, const QList<QStringList> &keywords = {});
@@ -48,14 +54,32 @@ public:
     // Whether the row carries every keyword in keys, which are keywordKey forms of keyword paths: a
     // keyword or any of its children, at any depth (see keywordMatchKeys).
     bool hasKeywords(int row, const QStringList &keys) const;
+    // Replaces the row's facts (issue #234); a filter or order that reads them re-evaluates the row.
+    void setFacts(int row, const LibraryPhotoFacts &facts);
+    const LibraryPhotoFacts &facts(int row) const { return m_facts[row]; }
+    const LibraryCaptureKey &captureKey(int row) const { return m_captureKeys[row]; }
+    // The cameras (libraryCameraName) and lenses of the photos whose source metadata has been read,
+    // each once ignoring case, sorted.
+    QStringList cameras() const { return sortedNames(m_cameras); }
+    QStringList lenses() const { return sortedNames(m_lenses); }
 
 signals:
     void foldersChanged();
+    // The cameras or lenses changed.
+    void metadataValuesChanged();
 
 private:
     void addEntries(const QList<Entry> &entries, const QList<QStringList> &keywords);
     static QSet<QString> keywordKeys(const QStringList &keywords);
+    // Counts a row's camera and lens in or out (by +1 or -1); true when a name appeared or went.
+    bool countNames(const LibraryPhotoFacts &facts, int change);
+    static QStringList sortedNames(const QHash<QString, std::pair<QString, int>> &names);
 
+    QList<LibraryPhotoFacts> m_facts;
+    QList<LibraryCaptureKey> m_captureKeys;
+    // By case-folded name: the first spelling seen and how many rows have it.
+    QHash<QString, std::pair<QString, int>> m_cameras;
+    QHash<QString, std::pair<QString, int>> m_lenses;
     QStringList m_keys;
     QStringList m_paths;
     QStringList m_versionNames;
@@ -72,6 +96,14 @@ class LibraryPhotoModel : public QSortFilterProxyModel {
     Q_OBJECT
     Q_PROPERTY(QStringList folders READ folders NOTIFY foldersChanged)
     Q_PROPERTY(QString folder READ folder WRITE setFolder NOTIFY folderChanged)
+    // The cameras and lenses a metadata filter can choose (issue #234).
+    Q_PROPERTY(QStringList cameras READ cameras NOTIFY metadataValuesChanged)
+    Q_PROPERTY(QStringList lenses READ lenses NOTIFY metadataValuesChanged)
+    // How many photos the current filter or capture-time order can't place yet, because their source
+    // metadata hasn't been read (issue #234): a filter leaves them out, the order puts them last.
+    Q_PROPERTY(int unreadCount READ unreadCount NOTIFY unreadChanged)
+    // The open smart collection's rule is from a newer Photo Lab (issue #234, D3): no photo is shown.
+    Q_PROPERTY(bool ruleUnsupported READ ruleUnsupported NOTIFY ruleUnsupportedChanged)
 
 public:
     explicit LibraryPhotoModel(PhotoListModel &photos);
@@ -88,8 +120,26 @@ public:
     const LibraryFilter &libraryFilter() const { return m_filter; }
     // keywords are names a photo must all carry; blank ones are dropped and repeats by keywordKey
     // removed. A keyword the catalog couldn't store leaves the filter unchanged.
-    Q_INVOKABLE void setLibraryFilter(const QString &search, int minimumRating, int flag, int label, int order,
-                                      const QStringList &keywords = {});
+    // conditions holds issue #234's conditions, each left out when not one: camera and lens (names),
+    // isoMin, isoMax, focalMin, focalMax, apertureMin, and apertureMax (numbers), capturedFrom and
+    // capturedTo ("YYYY-MM-DD"), fileTypes (libraryFileTypes), and edited (0 unedited, 1 edited, -1
+    // any). Returns false, leaving the filter unchanged, for a filter the catalog couldn't store.
+    Q_INVOKABLE bool setLibraryFilter(const QString &search, int minimumRating, int flag, int label, int order,
+                                      const QStringList &keywords = {}, const QVariantMap &conditions = {});
+    // Applies a whole filter, as a smart collection's; an invalid one changes nothing and returns false.
+    bool setFilter(LibraryFilter filter);
+    // Shows no photo while a smart collection's rule is unsupported.
+    void setRuleUnsupported(bool unsupported);
+    bool ruleUnsupported() const { return m_ruleUnsupported; }
+    QStringList cameras() const { return m_photos.cameras(); }
+    QStringList lenses() const { return m_photos.lenses(); }
+    int unreadCount() const { return int(m_unread.size()); }
+    // The keys of the photos unreadCount counts, in library order.
+    Q_INVOKABLE QStringList unreadKeys() const { return m_unread; }
+    // The custom orders as photo keys (see CatalogOrders): All Photos', and the folders' sequence.
+    void setCustomOrders(const QStringList &library, const QStringList &folders);
+    // The keys of the rows shown, in order.
+    QStringList shownKeys() const;
     Q_INVOKABLE int rowForKey(const QString &key) const;
     Q_INVOKABLE QString keyAt(int row) const;
     // The row's file, which other photos may share; for identity use keyAt.
@@ -101,13 +151,30 @@ public:
 signals:
     void foldersChanged();
     void folderChanged();
+    void metadataValuesChanged();
+    void unreadChanged();
+    void ruleUnsupportedChanged();
 
 protected:
     bool filterAcceptsRow(int sourceRow, const QModelIndex &parent) const override;
     bool lessThan(const QModelIndex &left, const QModelIndex &right) const override;
 
 private:
+    // Whether the row is in the folder or album and passes the filter's conditions other than issue
+    // #234's metadata, file type, and edited ones.
+    bool passesBasics(int sourceRow) const;
+    // Whether the filter or order reads the rows' facts.
+    bool readsFacts() const;
+    // Applies a changed filter and order.
+    void refilter();
+    // Recounts the photos whose metadata isn't read yet, emitting unreadChanged when they change.
+    void updateUnread();
+
     PhotoListModel &m_photos;
+    bool m_ruleUnsupported = false;
+    QStringList m_unread;
+    QHash<QString, qsizetype> m_libraryRanks;
+    QHash<QString, qsizetype> m_folderRanks;
     bool m_albumActive = false;
     QHash<QString, qsizetype> m_albumRanks;
     QString m_folder;

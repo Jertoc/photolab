@@ -17,13 +17,103 @@ QVariantList CollectionsController::albums() const {
         if (album.kind == CatalogAlbum::Stack)
             continue;
         const auto &filter = album.filter;
+        const auto number = [](const auto &value) { return value ? QVariant(double(*value)) : QVariant(); };
+        const auto date = [](const QDate &value) { return value.isValid() ? value.toString(Qt::ISODate) : QString(); };
         result.append(QVariantMap{{"id", album.id}, {"name", album.name},
                                   {"quick", album.id == QuickCollectionId}, {"smart", album.kind == CatalogAlbum::Smart},
                                   {"search", filter.search}, {"rating", filter.minimumRating},
                                   {"flag", filter.flag}, {"label", filter.label}, {"order", filter.order},
-                                  {"keywords", filter.keywords}});
+                                  {"keywords", filter.keywords},
+                                  // Issue #234's conditions, and whether the rule is from a newer build.
+                                  {"unsupported", album.ruleUnsupported}, {"camera", filter.camera},
+                                  {"lens", filter.lens}, {"isoMin", number(filter.iso.minimum)},
+                                  {"isoMax", number(filter.iso.maximum)},
+                                  {"focalMin", number(filter.focalLength.minimum)},
+                                  {"focalMax", number(filter.focalLength.maximum)},
+                                  {"apertureMin", number(filter.aperture.minimum)},
+                                  {"apertureMax", number(filter.aperture.maximum)},
+                                  {"capturedFrom", date(filter.capturedFrom)}, {"capturedTo", date(filter.capturedTo)},
+                                  {"fileTypes", filter.fileTypes}, {"edited", filter.edited}});
     }
     return result;
+}
+
+void CollectionsController::applyRule(const CatalogAlbum *collection) {
+    const bool smart = collection && collection->kind == CatalogAlbum::Smart;
+    m_library.libraryModel().setFilter(smart ? collection->filter : LibraryFilter{});
+    m_library.libraryModel().setRuleUnsupported(smart && collection->ruleUnsupported);
+}
+
+void CollectionsController::replaceOrders(const CatalogOrders &orders) {
+    m_orders = orders;
+    refreshOrders();
+}
+
+void CollectionsController::refreshOrders() {
+    QHash<QString, QString> keysById;
+    for (const auto &photo : m_library.photos())
+        keysById.insert(photo.id, photo.key());
+    const auto keys = [&](const QStringList &ids) {
+        QStringList result;
+        for (const auto &id : ids)
+            if (const auto key = keysById.constFind(id); key != keysById.cend())
+                result.append(*key);
+        return result;
+    };
+    m_library.libraryModel().setCustomOrders(keys(m_orders.library), keys(m_orders.folders));
+}
+
+QString CollectionsController::movePhoto(const QString &key, int row) {
+    if (!m_callbacks.writable())
+        return QStringLiteral("readOnly");
+    auto &model = m_library.libraryModel();
+    auto *album = findAlbum(m_activeAlbum);
+    const bool manual = album && album->kind == CatalogAlbum::Manual;
+    const int order = model.libraryFilter().order;
+    if ((order != LibraryFilter::CustomOrder && !(manual && order == LibraryFilter::LibraryOrder)) ||
+        model.ruleUnsupported())
+        return QStringLiteral("order");
+    QStringList shown = model.shownKeys();
+    const qsizetype from = shown.indexOf(key);
+    if (from < 0 || row < 0 || row >= shown.size())
+        return QStringLiteral("missing");
+    if (from == row)
+        return {};
+    shown.move(from, row);
+    QStringList shownIds;
+    for (const auto &shownKey : std::as_const(shown)) {
+        const int libraryRow = m_library.rowForKey(shownKey);
+        if (!m_library.contains(libraryRow) || m_library.photo(libraryRow).id.isEmpty())
+            return QStringLiteral("missing");
+        shownIds.append(m_library.photo(libraryRow).id);
+    }
+    QStringList &list = manual ? album->photoIds : model.folder().isEmpty() ? m_orders.library : m_orders.folders;
+    // Photos without a place follow the placed ones in library order, as the view shows them; give
+    // them places first, so the order shown is the list's.
+    if (!manual) {
+        const QSet<QString> placed(list.cbegin(), list.cend());
+        for (const auto &photo : m_library.photos())
+            if (!placed.contains(photo.id))
+                list.append(photo.id);
+    }
+    // The shown photos take the places they held, in their new order.
+    QList<qsizetype> places;
+    for (const auto &id : std::as_const(shownIds))
+        places.append(list.indexOf(id));
+    std::sort(places.begin(), places.end());
+    if (places.contains(-1))
+        return QStringLiteral("missing");
+    for (qsizetype index = 0; index < places.size(); ++index)
+        list[places[index]] = shownIds[index];
+    if (manual) {
+        refreshAlbumFilter();
+        queueAlbumSave();
+    } else {
+        refreshOrders();
+        if (m_callbacks.ordersDirty)
+            m_callbacks.ordersDirty();
+    }
+    return {};
 }
 
 const CatalogAlbum *CollectionsController::findAlbum(const QString &id) const {
@@ -40,7 +130,7 @@ CatalogAlbum *CollectionsController::findAlbum(const QString &id) {
 void CollectionsController::replaceAlbums(const QList<CatalogAlbum> &albums) {
     const auto *previousCollection = findAlbum(m_activeAlbum);
     if (previousCollection && previousCollection->kind == CatalogAlbum::Smart)
-        m_library.libraryModel().setLibraryFilter({}, 0, 2, -1, LibraryFilter::LibraryOrder);
+        applyRule(nullptr);
     m_albums = albums;
     m_expandedStacks.clear();
     m_activeAlbum.clear();
@@ -57,11 +147,8 @@ void CollectionsController::selectAlbum(const QString &id) {
     m_activeAlbum = id;
     if (!id.isEmpty())
         m_library.libraryModel().setFolder({});
-    if (isSmart || wasSmart) {
-        const auto filter = isSmart ? collection->filter : LibraryFilter{};
-        m_library.libraryModel().setLibraryFilter(filter.search, filter.minimumRating, filter.flag, filter.label,
-                                                  filter.order, filter.keywords);
-    }
+    if (isSmart || wasSmart)
+        applyRule(isSmart ? collection : nullptr);
     refreshAlbumFilter();
     refreshStacks();
     emit albumsChanged();

@@ -33,6 +33,10 @@ Backend::Backend(QObject *parent, qsizetype thumbnailCacheKiB)
                                 [this](int row) {
                                     m_catalog.enqueuePhoto(m_library.photo(row), {false, false, false, false});
                                     m_catalog.queueSave();
+                                },
+                                [this] {
+                                    m_catalog.markOrdersDirty();
+                                    m_catalog.queueSave();
                                 }}),
       m_import(m_library, m_catalog), m_originals(m_library, m_catalog, m_thumbnails),
       m_edit(m_library, m_catalog, m_originals), m_side(m_library, m_catalog, m_originals), m_metadata(m_library, m_catalog),
@@ -73,6 +77,15 @@ Backend::Backend(QObject *parent, qsizetype thumbnailCacheKiB)
     connect(&m_autoMasks, &AutoMasks::changed, this, &Backend::autoMasksChanged);
     connect(&m_autoMasks, &AutoMasks::finished, this, &Backend::autoMaskSelected);
     m_catalog.setAlbumsProvider([this] { return m_collections.albumList(); });
+    m_catalog.setOrdersProvider([this] { return m_collections.orders(); });
+    // A metadata filter or the capture-time order follows edits, capture-time overrides, and source
+    // reads (issue #234): every change to a photo is saved, and the open photo's edits refresh it at once.
+    connect(&m_catalog, &CatalogSession::catalogChanged, this, [this] { m_library.refreshFacts(); });
+    connect(&m_edit, &EditSession::changed, this, [this] { m_library.refreshFacts(m_library.selected()); });
+    // Photos a filter or the order can't place until their source metadata is read are read in the
+    // background, one at a time, off the GUI thread (issue #234, D4).
+    connect(&m_library.libraryModel(), &LibraryPhotoModel::unreadChanged, this,
+            [this] { m_metadata.readMissingSources(m_library.libraryModel().unreadKeys()); });
     // No restore or backup while a slider is held or a sidecar write is still to be recorded.
     m_catalog.setTransferGate([this] { return m_edit.activeControl() < 0 && !m_metadata.writing(); });
     connect(&m_catalog, &CatalogSession::busyChanged, this, &Backend::busyChanged);
@@ -198,6 +211,8 @@ void Backend::applyCatalog(const CatalogContents &catalog) {
     m_catalog.clearAlbumsDirty();
     // A new generation: in-flight workers retain their slots until completion but their old results are discarded.
     m_library.replaceFromCatalog(catalog);
+    m_collections.replaceOrders(catalog.orders);
+    m_catalog.clearOrdersDirty();
     // The queue named the photos of the library just replaced.
     m_batchExport.clear();
     // Nothing removed from the replaced catalog can be put back into this one.

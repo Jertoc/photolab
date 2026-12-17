@@ -29,6 +29,8 @@ public:
         std::function<void()> albumsDirty;
         // Queues a photo's save after its culling changed, before photoCullingChanged.
         std::function<void(int row)> photoChanged;
+        // Queues a save of the custom orders after a drag changed them (issue #234).
+        std::function<void()> ordersDirty;
     };
 
     CollectionsController(PhotoLibrary &library, Callbacks callbacks);
@@ -73,6 +75,19 @@ public:
     // Applies the stacks to the library model; a smart collection shows none.
     void refreshStacks();
 
+    // The custom orders of All Photos and the folders (issue #234), as a new catalog's, and as changed.
+    const CatalogOrders &orders() const { return m_orders; }
+    void replaceOrders(const CatalogOrders &orders);
+    // Applies the custom orders to the library model, after the photos changed.
+    void refreshOrders();
+    // Moves the photo with key to row of the library as shown, in the view's custom order (issue #234):
+    // a manual album's own order, a folder's, or All Photos' (which smart collections show too). Only
+    // the shown photos move, among the places they hold, so photos a filter hides keep theirs. Saves the
+    // order. Returns "" when moved or already there; otherwise, changing nothing, "readOnly", "order"
+    // (the view isn't in its custom order: Custom order, or Library order in a manual album), or
+    // "missing" (no such photo shown, or a row outside the view).
+    QString movePhoto(const QString &key, int row);
+
 signals:
     void albumsChanged();
     void photoCullingChanged(int row);
@@ -84,9 +99,12 @@ private:
     // Ids of the photos with these keys (PhotoLibrary::Photo::key) in library order, or none if any is unknown or already stacked.
     QStringList stackPhotoIds(const QStringList &keys) const;
     void queueAlbumSave();
+    // Shows the smart collection's rule in the library model, or no photo for an unsupported one.
+    void applyRule(const CatalogAlbum *collection);
 
     PhotoLibrary &m_library;
     Callbacks m_callbacks;
+    CatalogOrders m_orders;
     QList<CatalogAlbum> m_albums;
     QString m_activeAlbum;
     QSet<QString> m_expandedStacks;

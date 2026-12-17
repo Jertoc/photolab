@@ -2,6 +2,7 @@
 
 #include "imaging/adjustments.h"
 
+#include <QDate>
 #include <QList>
 #include <QSet>
 #include <QString>
@@ -228,8 +229,27 @@ struct CatalogKeywordChange {
     QStringList synonyms;
 };
 
+// The file types a library filter can choose (issue #234), by the original's suffix: "jpeg", "png",
+// "tiff", "avif", "raw" (a camera RAW LibRaw decodes, DNG included), and "other".
+const QStringList &libraryFileTypes();
+// The file type of the original at path, one of libraryFileTypes.
+QString libraryFileType(const QString &path);
+
+// An inclusive range of a number; an unset end is open.
+template <typename T> struct LibraryRange {
+    std::optional<T> minimum, maximum;
+    bool isSet() const { return minimum || maximum; }
+    bool contains(T value) const { return (!minimum || value >= *minimum) && (!maximum || value <= *maximum); }
+    bool operator==(const LibraryRange &other) const { return minimum == other.minimum && maximum == other.maximum; }
+    bool operator!=(const LibraryRange &other) const { return !(*this == other); }
+};
+
 struct LibraryFilter {
-    enum Order { LibraryOrder, NewestFirst, NameAscending, RatingDescending };
+    // CaptureTime and CustomOrder are issue #234's: oldest first by capture time (see
+    // libraryCaptureKey), and the view's own order set by dragging.
+    enum Order { LibraryOrder, NewestFirst, NameAscending, RatingDescending, CaptureTime, CustomOrder };
+    // Whether edited is a condition: any photo, only unedited ones, or only edited ones.
+    enum Edited { AnyEdits = -1, Unedited = 0, EditedOnly = 1 };
 
     QString search;
     int minimumRating = 0;
@@ -239,17 +259,90 @@ struct LibraryFilter {
     // Keywords a photo must all carry, compared by keywordKey; a parent matches its children at any
     // depth (see keywordMatchKeys).
     QStringList keywords;
+    // Source metadata conditions (issue #234), each unset or empty when not a condition. The camera
+    // (as libraryCameraName gives it) and lens match whole, ignoring case; ranges are inclusive. The
+    // capture date is the date of the capture time as the camera's clock stated it (the override,
+    // else the file's), never moved to another time zone.
+    QString camera;
+    QString lens;
+    LibraryRange<int> iso;
+    LibraryRange<double> focalLength;
+    LibraryRange<double> aperture;
+    QDate capturedFrom, capturedTo;
+    // Any of these types (libraryFileTypes); empty for any.
+    QStringList fileTypes;
+    int edited = AnyEdits;
 
-    bool isValid() const {
-        return minimumRating >= 0 && minimumRating <= 5 && flag >= -1 && flag <= 2 &&
-               label >= -1 && label <= 5 && order >= LibraryOrder && order <= RatingDescending &&
-               std::all_of(keywords.cbegin(), keywords.cend(), isValidKeywordPath);
-    }
+    bool isValid() const;
     // Whether the filter excludes any photo. The order alone is not a condition.
     bool hasConditions() const {
-        return !search.trimmed().isEmpty() || minimumRating > 0 || flag != 2 || label != -1 || !keywords.isEmpty();
+        return !search.trimmed().isEmpty() || minimumRating > 0 || flag != 2 || label != -1 || !keywords.isEmpty() ||
+               needsSource() || needsCaptureTime() || !fileTypes.isEmpty() || edited != AnyEdits;
     }
+    // Whether a condition reads the source metadata cache: camera, lens, ISO, focal length, aperture.
+    bool needsSource() const {
+        return !camera.isEmpty() || !lens.isEmpty() || iso.isSet() || focalLength.isSet() || aperture.isSet();
+    }
+    // Whether a condition reads the capture time (the override, else the source's).
+    bool needsCaptureTime() const { return capturedFrom.isValid() || capturedTo.isValid(); }
+    bool operator==(const LibraryFilter &other) const {
+        return search == other.search && minimumRating == other.minimumRating && flag == other.flag &&
+               label == other.label && order == other.order && keywords == other.keywords && camera == other.camera &&
+               lens == other.lens && iso == other.iso && focalLength == other.focalLength &&
+               aperture == other.aperture && capturedFrom == other.capturedFrom && capturedTo == other.capturedTo &&
+               fileTypes == other.fileTypes && edited == other.edited;
+    }
+    bool operator!=(const LibraryFilter &other) const { return !(*this == other); }
 };
+
+// What a library filter and the capture-time order read of a photo (issue #234), besides its name,
+// culling, and keywords.
+struct LibraryPhotoFacts {
+    // The cached source metadata; nullopt until the original has been read.
+    std::optional<SourceMetadataRecord> source;
+    // The user's capture-time override, empty when unset.
+    QString captureOverride;
+    // Whether its current edits differ from none.
+    bool edited = false;
+    bool operator==(const LibraryPhotoFacts &other) const {
+        return source == other.source && captureOverride == other.captureOverride && edited == other.edited;
+    }
+    bool operator!=(const LibraryPhotoFacts &other) const { return !(*this == other); }
+};
+
+// A photo's camera as the library names it: the model, after the make unless the model already
+// starts with it ("Canon EOS R5"; "NIKON CORPORATION NIKON Z 6" stays as the file says). Empty when unknown.
+QString libraryCameraName(const SourceMetadataRecord &source);
+
+// Where a photo sorts by capture time (issue #234, maintainer decision D2): first the photos whose
+// capture time states its UTC offset, by the true instant; then those whose time has no offset, by
+// their wall-clock time; then those with no capture time. The override wins over the file's time, with
+// the offset it states (if any). An offset is never guessed: a time without one is never taken as UTC.
+struct LibraryCaptureKey {
+    enum Group { Instant = 0, LocalTime = 1, None = 2 };
+    int group = None;
+    // Milliseconds since the epoch: of the instant, or of the wall-clock time read as if it were UTC,
+    // which orders local times among themselves only.
+    qint64 milliseconds = 0;
+    // The capture date as the clock stated it, invalid with no capture time.
+    QDate date;
+};
+LibraryCaptureKey libraryCaptureKey(const LibraryPhotoFacts &facts);
+
+// Whether a photo with these facts matches the filter's metadata, file type, and edited conditions, or
+// can't be told yet because its source metadata hasn't been read.
+enum class LibraryMatch { Matches, Excluded, NotRead };
+LibraryMatch libraryMetadataMatch(const LibraryFilter &filter, const LibraryPhotoFacts &facts, const QString &path);
+
+// How a smart collection's stored rule reads in this build (issue #234, maintainer decision D3).
+// Unsupported: it names a rule version or a condition, sort order, or file type this build doesn't
+// know, so it is shown with no photos and stored back exactly as it was. Invalid: it is broken,
+// which fails the load as it always did.
+enum class LibraryRuleRead { Supported, Unsupported, Invalid };
+LibraryRuleRead decodeLibraryRule(const QString &stored, LibraryFilter &filter);
+// A rule as this build stores it: compact JSON holding each condition only when it is set, so a rule
+// without issue #234's conditions is stored as before.
+QString encodeLibraryRule(const LibraryFilter &filter);
 
 struct CatalogAlbum {
     enum Kind { Manual, Smart, Stack };
@@ -258,6 +351,23 @@ struct CatalogAlbum {
     QStringList photoIds;
     Kind kind = Manual;
     LibraryFilter filter{};
+    // A smart collection's rule as stored: written back unchanged while it still reads as filter, so a
+    // rule saved by another build keeps its bytes. Empty for a new collection.
+    QString rule = {};
+    // The stored rule is from a newer build (LibraryRuleRead::Unsupported): filter is empty and never
+    // applied, and rule is written back exactly.
+    bool ruleUnsupported = false;
+};
+
+// The custom orders of the library's photos (issue #234, maintainer decision D1), as photo ids in order.
+// All Photos and smart collections show photos in library; a folder shows its own photos in folders,
+// so a folder keeps its order when it is renamed or moved. A manual album's order is its photoIds.
+// Photos in neither list come after the listed ones, in library order.
+struct CatalogOrders {
+    QStringList library;
+    QStringList folders;
+    bool operator==(const CatalogOrders &other) const { return library == other.library && folders == other.folders; }
+    bool operator!=(const CatalogOrders &other) const { return !(*this == other); }
 };
 
 struct CatalogContents {
@@ -270,6 +380,7 @@ struct CatalogContents {
     // (issue #236).
     QList<CatalogKeyword> keywordTree = {};
     QList<CatalogKeywordSet> keywordSets = {};
+    CatalogOrders orders = {};
 };
 
 struct CatalogRestore {
@@ -289,10 +400,13 @@ CatalogContents loadCatalog(const QString &path);
 // keywordChanges are applied first, in order, then the photos are written; keywordSets, when given,
 // replace the stored sets. A top-level keyword no photo, child, synonym, or set uses is removed when
 // a save writes metadata or sets, as unused keywords were before the tree (issue #236).
+// orders, when given, replace the stored custom orders; ids of photos the catalog doesn't hold after
+// this save are left out.
 QString saveCatalog(const QString &path, const QList<CatalogPhoto> &photos, const QString &selection,
                     const std::optional<QList<CatalogAlbum>> &albums = std::nullopt,
                     const QList<CatalogKeywordChange> &keywordChanges = {},
-                    const std::optional<QList<CatalogKeywordSet>> &keywordSets = std::nullopt);
+                    const std::optional<QList<CatalogKeywordSet>> &keywordSets = std::nullopt,
+                    const std::optional<CatalogOrders> &orders = std::nullopt);
 // Whether a keyword set can have this name once trimmed: 1 to 64 characters, no control characters.
 bool isValidKeywordSetName(const QString &name);
 // Whether text is a capture-time override the catalog accepts: ISO 8601 local time naming a
