@@ -10380,6 +10380,71 @@ private slots:
         QTRY_VERIFY(!backend.catalogSaving());
     }
 
+    // Issue #232 (review of PR #258): a remove, and its undo, wait until every earlier change is saved. A
+    // save that holds a removal drops every other change to the photo, so an undo queued into the same
+    // save as its removal would lose the photos put back at the next start.
+    void undoesARemoveOnlyOnceItIsSaved() {
+        FilesFixture f;
+        FilesFixture::Scene scene;
+        {
+            Backend backend;
+            f.prepare(backend, scene, true);
+            QVERIFY(!QTest::currentTestFailed());
+            // A held save occupies a pool thread, so keep one spare for the work the test waits on.
+            auto *pool = QThreadPool::globalInstance();
+            pool->setMaxThreadCount(pool->maxThreadCount() + 1);
+            auto open = std::make_shared<std::atomic<bool>>(false);
+            catalog_session_testing::setSaveHook([open] {
+                while (!*open)
+                    QThread::msleep(5);
+            });
+            const auto release = qScopeGuard([open, pool] {
+                *open = true;
+                catalog_session_testing::setSaveHook({});
+                pool->setMaxThreadCount(pool->maxThreadCount() - 1);
+            });
+            const auto saveHeldSaves = [&] {
+                *open = true;
+                const bool saved = QTest::qWaitFor([&] { return !backend.catalogSaving() && backend.canBackupCatalog(); },
+                                                   10000);
+                *open = false;
+                return saved && backend.catalogSaveError().isEmpty();
+            };
+
+            // While an edit's save runs, removing is refused and nothing goes.
+            backend.adjust(Adjustments::Contrast, 10);
+            backend.finishAdjustment();
+            QTRY_VERIFY(backend.catalogSaving());
+            QVERIFY(backend.removePhotos({scene.a, scene.b}).contains("busy"));
+            QCOMPARE(FilesFixture::keys(backend), (QStringList{scene.a, scene.b, scene.copy}));
+            QCOMPARE(backend.fileUndo().value("kind").toString(), QString());
+            QVERIFY(saveHeldSaves());
+
+            // Removed while nothing else waits; the undo is refused until the removal is saved.
+            QCOMPARE(backend.removePhotos({scene.a, scene.b}), QString());
+            QVERIFY(FilesFixture::keys(backend).isEmpty());
+            QVERIFY(backend.catalogSaving());
+            QVERIFY(backend.undoFileOperation().contains("busy"));
+            QVERIFY(FilesFixture::keys(backend).isEmpty());
+            QCOMPARE(backend.fileUndo().value("kind").toString(), QString("remove"));
+            QVERIFY(saveHeldSaves());
+
+            QCOMPARE(backend.undoFileOperation(), QString());
+            QCOMPARE(FilesFixture::keys(backend), (QStringList{scene.a, scene.b, scene.copy}));
+            QVERIFY(saveHeldSaves());
+        }
+        // After a restart, every photo is back with its edits, history, snapshots, album, and stack.
+        for (const auto &id : {scene.a, scene.b, scene.copy})
+            QCOMPARE(f.rows("photos", id), 1);
+        Backend backend;
+        backend.openCatalog(f.catalog);
+        QTRY_VERIFY(backend.sourceReady() || backend.sourceMissing());
+        f.checkScene(backend, scene);
+        QVERIFY(!QTest::currentTestFailed());
+        QCOMPARE(backend.values()[Adjustments::Contrast].toInt(), 10);
+        QTRY_VERIFY(!backend.catalogSaving());
+    }
+
     // Issue #232, acceptance 2 and decision D2: moving a photo to the trash asks first (deletePlan names
     // it), moves the original and its sidecar into the freedesktop trash, where an info file records
     // the path, and removes it from the catalog; undo puts both files back at their paths with the same
@@ -10532,6 +10597,200 @@ private slots:
         QCOMPARE(f.trash.trashedPath("pair.xmp"), shared);
         QVERIFY(!QFileInfo::exists(shared));
         QTRY_VERIFY(!backend.catalogSaving());
+    }
+
+    // Issue #232 (review of PR #258): the other half of a RAW+JPEG pair shares the sidecar even when only
+    // on disk, outside the catalog. Moving the cataloged half to the trash leaves the sidecar, and
+    // renaming it is refused, so it doesn't leave its sidecar behind; nothing moves.
+    void keepsASidecarSharedWithAFileOutsideTheCatalog() {
+        FilesFixture f;
+        const QString jpeg = f.folder + "/pair.jpg";
+        const QString raw = f.folder + "/pair.NEF";
+        const QString shared = f.folder + "/pair.xmp";
+        QImage image(40, 20, QImage::Format_RGB32);
+        image.fill(Qt::darkGreen);
+        QVERIFY(image.save(jpeg, "JPEG"));
+        QVERIFY(write(raw, "the raw half, not in the catalog"));
+        Backend backend;
+        backend.openCatalog(f.catalog, FilesFixture::urls({jpeg, f.b}));
+        QTRY_VERIFY(backend.photos().size() == 2 && backend.sourceReady() && !backend.busy());
+        QVERIFY(write(shared, "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"/>\n"));
+        const auto sharedBefore = fileState(shared), rawBefore = fileState(raw), jpegBefore = fileState(jpeg);
+        QTRY_VERIFY(!backend.catalogSaving() && backend.canBackupCatalog());
+        const QString jpegKey = FilesFixture::key(backend, jpeg);
+        const QStringList before = QDir(f.folder).entryList(QDir::Files);
+
+        const QString refusal = backend.renamePhoto(jpegKey, "renamed.jpg");
+        QVERIFY2(refusal.contains("“pair.jpg” shares its sidecar “pair.xmp” with “pair.NEF”") &&
+                     refusal.contains("keeps its name"),
+                 qPrintable(refusal));
+        QVERIFY(!backend.catalogTransfer());
+        QCOMPARE(QDir(f.folder).entryList(QDir::Files), before);
+        QCOMPARE(FilesFixture::path(backend, jpegKey), jpeg);
+        QCOMPARE(fileState(jpeg), jpegBefore);
+
+        QCOMPARE(backend.deletePlan({jpegKey}).value("sidecars").toStringList(), QStringList());
+        QSignalSpy finished(&backend, &Backend::fileOperationFinished);
+        QCOMPARE(backend.deletePhotos({jpegKey}), QString());
+        QVERIFY(finished.wait(10000));
+        QCOMPARE(finished.first().at(1).toString(), QString());
+        QCOMPARE(f.trash.trashedFiles(), QStringList{"pair.jpg"});
+        QCOMPARE(fileState(shared), sharedBefore);
+        QCOMPARE(fileState(raw), rawBefore);
+        QTRY_VERIFY(!backend.catalogSaving());
+    }
+
+    // Issue #232 (review of PR #258): renaming one cataloged half of a pair that shares its sidecar with
+    // the other is refused, whichever half, and nothing moves; a photo without a sidecar still renames.
+    void refusesToRenameOneHalfOfAPairSharingASidecar() {
+        FilesFixture f;
+        const QString png = f.folder + "/pair.png";
+        const QString jpeg = f.folder + "/pair.jpg";
+        const QString shared = f.folder + "/pair.xmp";
+        QImage image(40, 20, QImage::Format_RGB32);
+        image.fill(Qt::darkGreen);
+        QVERIFY(image.save(png));
+        QVERIFY(image.save(jpeg, "JPEG"));
+        Backend backend;
+        backend.openCatalog(f.catalog, FilesFixture::urls({png, jpeg}));
+        QTRY_VERIFY(backend.photos().size() == 2 && backend.sourceReady() && !backend.busy());
+        QVERIFY(write(shared, "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"/>\n"));
+        const auto sharedBefore = fileState(shared);
+        QTRY_VERIFY(!backend.catalogSaving() && backend.canBackupCatalog());
+        const QString pngKey = FilesFixture::key(backend, png), jpegKey = FilesFixture::key(backend, jpeg);
+        const QStringList before = QDir(f.folder).entryList(QDir::Files);
+
+        for (const auto &[key, name, other] : {std::tuple<QString, QString, QString>{jpegKey, "x.jpg", "pair.png"},
+                                               {pngKey, "x.png", "pair.jpg"}}) {
+            const QString refusal = backend.renamePhoto(key, name);
+            QVERIFY2(refusal.contains("shares its sidecar “pair.xmp” with “" + other + "”"), qPrintable(refusal));
+        }
+        QVERIFY(!backend.catalogTransfer());
+        QCOMPARE(QDir(f.folder).entryList(QDir::Files), before);
+        QCOMPARE(FilesFixture::path(backend, pngKey), png);
+        QCOMPARE(FilesFixture::path(backend, jpegKey), jpeg);
+        QCOMPARE(fileState(shared), sharedBefore);
+
+        // Without the sidecar there is nothing to separate.
+        QVERIFY(QFile::rename(shared, f.dir.filePath("away.xmp")));
+        QSignalSpy finished(&backend, &Backend::fileOperationFinished);
+        QCOMPARE(backend.renamePhoto(jpegKey, "x.jpg"), QString());
+        QVERIFY(finished.wait(10000));
+        QCOMPARE(finished.first().at(1).toString(), QString());
+        QCOMPARE(FilesFixture::path(backend, jpegKey), f.folder + "/x.jpg");
+        QTRY_VERIFY(!backend.catalogSaving());
+    }
+
+    // Issue #232 (review of PR #258): when the trash refuses a file partway through a move of several,
+    // what already went comes back from the trash to its path with its bytes, the error says which file
+    // was refused, and the catalog keeps every photo.
+    void putsTrashedFilesBackWhenTheTrashRefusesOne() {
+        if (::geteuid() == 0)
+            QSKIP("A read-only folder doesn't stop root moving a file out of it.");
+        FilesFixture f;
+        FilesFixture::Scene scene;
+        const QString locked = f.dir.filePath("photos/locked");
+        const QString c = locked + "/c.png";
+        QVERIFY(QDir().mkpath(locked));
+        QImage image(40, 20, QImage::Format_RGB32);
+        image.fill(Qt::red);
+        QVERIFY(image.save(c));
+        const auto unlock = qScopeGuard([locked] {
+            QFile::setPermissions(locked, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+        });
+        QString cKey;
+        FileState aBefore, sidecarBefore, cBefore;
+        {
+            Backend backend;
+            f.prepare(backend, scene, false);
+            QVERIFY(!QTest::currentTestFailed());
+            backend.importPhotos(FilesFixture::urls({c}));
+            QTRY_VERIFY(backend.photos().size() == 3 && !backend.busy());
+            QTRY_VERIFY(!backend.catalogSaving() && backend.canBackupCatalog());
+            cKey = FilesFixture::key(backend, c);
+            aBefore = fileState(f.a);
+            sidecarBefore = fileState(f.sidecar);
+            cBefore = fileState(c);
+            // The trash can't take c.png from its read-only folder; a.png goes first.
+            QVERIFY(QFile::setPermissions(locked, QFile::ReadOwner | QFile::ExeOwner));
+            const auto plan = backend.deletePlan({scene.a, cKey});
+            QCOMPARE(plan.value("names").toStringList(), (QStringList{"a.png", "c.png"}));
+            QCOMPARE(plan.value("sidecars").toStringList(), QStringList{"a.xmp"});
+
+            QSignalSpy finished(&backend, &Backend::fileOperationFinished);
+            QCOMPARE(backend.deletePhotos({scene.a, cKey}), QString());
+            QVERIFY(finished.wait(10000));
+            QCOMPARE(finished.first().at(0).toString(), QString("delete"));
+            const QString error = finished.first().at(1).toString();
+            QVERIFY2(error.contains("“c.png” couldn't be moved to the trash"), qPrintable(error));
+            QVERIFY2(!error.contains("stays in the trash"), qPrintable(error));
+            QCOMPARE(backend.catalogTransferError(), error);
+            QCOMPARE(fileState(f.a), aBefore);
+            QCOMPARE(fileState(f.sidecar), sidecarBefore);
+            QCOMPARE(fileState(c), cBefore);
+            QVERIFY2(f.trash.trashedFiles().isEmpty(), qPrintable(f.trash.trashedFiles().join(", ")));
+            QVERIFY(QDir(f.trash.trash() + "/info").entryList(QDir::Files).isEmpty());
+            QCOMPARE(FilesFixture::keys(backend), (QStringList{scene.a, scene.b, cKey}));
+            QCOMPARE(backend.fileUndo().value("kind").toString(), QString());
+            QTRY_VERIFY(!backend.catalogSaving());
+        }
+        for (const auto &id : {scene.a, scene.b, cKey})
+            QCOMPARE(f.rows("photos", id), 1);
+        Backend backend;
+        backend.openCatalog(f.catalog);
+        QTRY_VERIFY(backend.sourceReady() || backend.sourceMissing());
+        f.checkScene(backend, scene);
+        QVERIFY(!QTest::currentTestFailed());
+        QTRY_VERIFY(!backend.catalogSaving());
+    }
+
+    // Issue #232 (review of PR #258): a file of the same name already in the trash stays as it is; the
+    // photo goes in under another name, and undo brings back the photo's own file.
+    void keepsWhatTheTrashAlreadyHolds() {
+        FilesFixture f;
+        FilesFixture::Scene scene;
+        Backend backend;
+        f.prepare(backend, scene, false);
+        QVERIFY(!QTest::currentTestFailed());
+        const QString files = f.trash.trash() + "/files";
+        const QString info = f.trash.trash() + "/info";
+        QVERIFY(QDir().mkpath(files) && QDir().mkpath(info));
+        QVERIFY(write(files + "/a.png", "an earlier a.png"));
+        QVERIFY(write(info + "/a.png.trashinfo",
+                      "[Trash Info]\nPath=/elsewhere/a.png\nDeletionDate=2026-01-01T00:00:00\n"));
+        const auto earlier = fileState(files + "/a.png");
+        const auto aBefore = fileState(f.a);
+        const auto sidecarBefore = fileState(f.sidecar);
+
+        QSignalSpy finished(&backend, &Backend::fileOperationFinished);
+        QCOMPARE(backend.deletePhotos({scene.a}), QString());
+        QVERIFY(finished.wait(10000));
+        QCOMPARE(finished.first().at(1).toString(), QString());
+        QVERIFY(!QFileInfo::exists(f.a));
+        QCOMPARE(fileState(files + "/a.png"), earlier);
+        QCOMPARE(f.trash.trashedPath("a.png"), QString("/elsewhere/a.png"));
+        const QStringList trashed = f.trash.trashedFiles();
+        QCOMPARE(trashed.size(), 3);
+        QString ours;
+        for (const auto &name : trashed)
+            if (f.trash.trashedPath(name) == f.a)
+                ours = name;
+        QVERIFY2(!ours.isEmpty() && ours != "a.png", qPrintable(trashed.join(", ")));
+        QCOMPARE(fileState(files + "/" + ours).bytes, aBefore.bytes);
+        QTRY_VERIFY(!backend.catalogSaving() && backend.canBackupCatalog());
+
+        finished.clear();
+        QCOMPARE(backend.undoFileOperation(), QString());
+        QVERIFY(finished.wait(10000));
+        QCOMPARE(finished.first().at(1).toString(), QString());
+        QCOMPARE(fileState(f.a), aBefore);
+        QCOMPARE(fileState(f.sidecar), sidecarBefore);
+        QCOMPARE(f.trash.trashedFiles(), QStringList{"a.png"});
+        QCOMPARE(fileState(files + "/a.png"), earlier);
+        QCOMPARE(QDir(info).entryList(QDir::Files), QStringList{"a.png.trashinfo"});
+        QTRY_VERIFY(!backend.catalogSaving());
+        f.checkScene(backend, scene);
+        QVERIFY(!QTest::currentTestFailed());
     }
 
     // Issue #232, decision D1: an original that still has virtual copies isn't moved to the trash, and
