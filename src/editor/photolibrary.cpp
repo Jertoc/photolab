@@ -7,6 +7,7 @@ PhotoLibrary::PhotoLibrary() : m_model(new PhotoListModel(this)), m_libraryModel
 
 void PhotoLibrary::replace(QList<Photo> photos, int selected) {
     ++m_generation;
+    ++m_photosGeneration;
     m_photos = std::move(photos);
     m_selected = selected;
     rebuildModel();

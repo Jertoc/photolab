@@ -121,6 +121,8 @@ private:
         QList<std::pair<int, PhotoLibrary::Photo>> photos;
         // The albums and stacks as they were before.
         QList<CatalogAlbum> albums;
+        // The custom orders as they were before (issue #234); the catalog drops the photos' places.
+        CatalogOrders orders;
         // For a delete: the files moved to the trash.
         QList<photofiles::Trashed> files;
     };

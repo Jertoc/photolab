@@ -172,13 +172,16 @@ signals:
 
 private:
     struct Request {
+        // PhotoLibrary::photosGeneration: a remove or its undo moves rows but keeps the request.
         int generation = -1;
-        int row = -1;
         QString id;
         QString path;
         // A background read, whose original hasn't been checked against its fingerprint yet.
         bool verify = false;
     };
+    // The current row of the request's photo, found by its key, as a remove or its undo moves rows;
+    // -1 when it left the library or the library was replaced.
+    int rowOf(const Request &request) const;
     void startRead(const Request &request);
     // Starts the waiting original-load read, else the next background read, if any.
     void startNext();

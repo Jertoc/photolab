@@ -227,6 +227,111 @@ QStringList fileNames(const QStringList &paths) {
         names.append(QFileInfo(path).fileName());
     return names;
 }
+
+// Issue #234 (review of PR #259): four stamped photos, a.jpg to d.jpg, in one folder of a temporary
+// directory whose desktop trash lies inside it too, with custom orders that a remove or a move to the
+// trash, undone, must give back.
+struct OrderScene {
+    QTemporaryDir dir;
+    TrashEnvironment trash{dir.path()};
+    const QString catalog = dir.filePath("catalog.sqlite3");
+    const QString folder = dir.filePath("photos/in");
+    QStringList paths;
+    QString album;
+
+    OrderScene() {
+        QDir().mkpath(folder);
+        for (const QString name : {"a.jpg", "b.jpg", "c.jpg", "d.jpg"}) {
+            paths.append(folder + "/" + name);
+            if (!write(paths.last()).isEmpty())
+                paths.clear();
+        }
+    }
+
+    // A stamped photo at path, described by its name so no two have the same bytes.
+    static QString write(const QString &path) {
+        return writeStampedPhoto(path, {{"Exif.Image.Make", "Canon"},
+                                        {"Exif.Image.ImageDescription", QFileInfo(path).fileName()}});
+    }
+
+    static QString key(Backend &backend, const QString &path) { return photoKey(backend.photoModel(), path); }
+    QStringList keys(Backend &backend, const QStringList &names) const {
+        QStringList result;
+        for (const auto &name : names)
+            result.append(key(backend, folder + "/" + name));
+        return result;
+    }
+    // Wait until the catalog is saved, so a remove, delete, or undo may start.
+    static bool settle(Backend &backend) {
+        return QTest::qWaitFor([&] { return !backend.catalogSaving() && backend.canBackupCatalog(); }, 10000) &&
+               backend.catalogSaveError().isEmpty();
+    }
+
+    // Opens a new catalog with the photos, then drags All Photos to d, c, b, a, the folder to b, d, a, c,
+    // and a manual album "Picks" of all four to c, a, d, b. Check QTest::currentTestFailed after.
+    void prepare(Backend &backend) {
+        QCOMPARE(paths.size(), 4);
+        QList<QUrl> urls;
+        for (const auto &path : std::as_const(paths))
+            urls.append(QUrl::fromLocalFile(path));
+        backend.openCatalog(catalog, urls);
+        QTRY_VERIFY(backend.photos().size() == 4 && backend.sourceReady() && !backend.busy());
+        auto *library = backend.libraryModel();
+        const auto move = [&](const QString &name, int row) {
+            return backend.moveLibraryPhoto(key(backend, folder + "/" + name), row);
+        };
+        QVERIFY(library->setLibraryFilter({}, 0, 2, -1, LibraryFilter::CustomOrder));
+        for (const auto &[name, row] : {std::pair{"d.jpg", 0}, std::pair{"c.jpg", 1}, std::pair{"b.jpg", 2}})
+            QCOMPARE(move(name, row), QString());
+        library->setFolder(folder);
+        for (const auto &[name, row] : {std::pair{"b.jpg", 0}, std::pair{"d.jpg", 1}})
+            QCOMPARE(move(name, row), QString());
+        library->setFolder({});
+        backend.createAlbum("Picks");
+        album = backend.albums().last().toMap().value("id").toString();
+        for (const auto &path : std::as_const(paths))
+            backend.addPhotoToAlbum(album, library->sourceRowForKey(key(backend, path)));
+        backend.selectAlbum(album);
+        QVERIFY(library->setLibraryFilter({}, 0, 2, -1, LibraryFilter::LibraryOrder));
+        for (const auto &[name, row] : {std::pair{"c.jpg", 0}, std::pair{"d.jpg", 2}})
+            QCOMPARE(move(name, row), QString());
+        backend.selectAlbum({});
+        QVERIFY(settle(backend));
+        check(backend, {"d.jpg", "c.jpg", "b.jpg", "a.jpg"}, {"b.jpg", "d.jpg", "a.jpg", "c.jpg"},
+              {"c.jpg", "a.jpg", "d.jpg", "b.jpg"});
+    }
+
+    // Checks the file names All Photos and the folder show in custom order, and the album in its own.
+    // Check QTest::currentTestFailed after.
+    void check(Backend &backend, const QStringList &all, const QStringList &inFolder, const QStringList &inAlbum) {
+        auto *library = backend.libraryModel();
+        backend.selectAlbum({});
+        library->setFolder({});
+        library->setLibraryFilter({}, 0, 2, -1, LibraryFilter::CustomOrder);
+        QCOMPARE(fileNames(shownPaths(library)), all);
+        library->setFolder(folder);
+        QCOMPARE(fileNames(shownPaths(library)), inFolder);
+        library->setFolder({});
+        QVERIFY(!album.isEmpty());
+        backend.selectAlbum(album);
+        library->setLibraryFilter({}, 0, 2, -1, LibraryFilter::LibraryOrder);
+        QCOMPARE(fileNames(shownPaths(library)), inAlbum);
+        backend.selectAlbum({});
+        library->setLibraryFilter({}, 0, 2, -1, LibraryFilter::CustomOrder);
+    }
+
+    // The catalog's stored custom order of list (0 All Photos, 1 the folders), as file names.
+    QStringList storedOrder(int list) const {
+        QStringList names;
+        const auto loaded = loadCatalog(catalog);
+        QHash<QString, QString> pathsById;
+        for (const auto &photo : loaded.photos)
+            pathsById.insert(photo.id, QFileInfo(photo.path).fileName());
+        for (const auto &id : list == 0 ? loaded.orders.library : loaded.orders.folders)
+            names.append(pathsById.value(id));
+        return names;
+    }
+};
 }
 
 class CatalogTests : public QObject {
@@ -5006,6 +5111,154 @@ private slots:
         QVERIFY2(reopened.catalogTransferError().isEmpty(), qPrintable(reopened.catalogTransferError()));
         check(reopened);
         QTRY_VERIFY(!reopened.catalogSaving() && reopened.canBackupCatalog());
+    }
+
+    // Issue #234 (review of PR #259): undoing a remove gives the photos back their places in All Photos',
+    // the folders', and the albums' custom orders, and saves them, so they keep them after a reopen: for
+    // one photo or several at once, removed and put back repeatedly, reordered meanwhile, or never placed.
+    void undoingARemoveKeepsCustomOrdersAfterReopen() {
+        OrderScene scene;
+        const QStringList all{"d.jpg", "c.jpg", "b.jpg", "a.jpg"};
+        const QStringList inFolder{"b.jpg", "d.jpg", "a.jpg", "c.jpg"};
+        const QStringList inAlbum{"c.jpg", "a.jpg", "d.jpg", "b.jpg"};
+        {
+            Backend backend;
+            scene.prepare(backend);
+            QVERIFY(!QTest::currentTestFailed());
+            // One photo.
+            QCOMPARE(backend.removePhotos(scene.keys(backend, {"c.jpg"})), QString());
+            scene.check(backend, {"d.jpg", "b.jpg", "a.jpg"}, {"b.jpg", "d.jpg", "a.jpg"}, {"a.jpg", "d.jpg", "b.jpg"});
+            QVERIFY(OrderScene::settle(backend));
+            QCOMPARE(backend.undoFileOperation(), QString());
+            scene.check(backend, all, inFolder, inAlbum);
+            QVERIFY(OrderScene::settle(backend));
+            // Two at once.
+            QCOMPARE(backend.removePhotos(scene.keys(backend, {"a.jpg", "d.jpg"})), QString());
+            scene.check(backend, {"c.jpg", "b.jpg"}, {"b.jpg", "c.jpg"}, {"c.jpg", "b.jpg"});
+            QVERIFY(OrderScene::settle(backend));
+            QCOMPARE(backend.undoFileOperation(), QString());
+            scene.check(backend, all, inFolder, inAlbum);
+            QVERIFY(OrderScene::settle(backend));
+            // Again, and two removes undone in turn.
+            QCOMPARE(backend.removePhotos(scene.keys(backend, {"c.jpg"})), QString());
+            QVERIFY(OrderScene::settle(backend));
+            QCOMPARE(backend.removePhotos(scene.keys(backend, {"b.jpg"})), QString());
+            scene.check(backend, {"d.jpg", "a.jpg"}, {"d.jpg", "a.jpg"}, {"a.jpg", "d.jpg"});
+            QVERIFY(OrderScene::settle(backend));
+            QCOMPARE(backend.undoFileOperation(), QString());
+            QVERIFY(OrderScene::settle(backend));
+            QCOMPARE(backend.undoFileOperation(), QString());
+            scene.check(backend, all, inFolder, inAlbum);
+            QVERIFY(!QTest::currentTestFailed());
+            QVERIFY(OrderScene::settle(backend));
+        }
+        QCOMPARE(scene.storedOrder(0), all);
+        QCOMPARE(scene.storedOrder(1), inFolder);
+        {
+            Backend backend;
+            backend.openCatalog(scene.catalog);
+            QTRY_VERIFY(backend.photos().size() == 4 && backend.sourceReady() && backend.canBackupCatalog());
+            scene.check(backend, all, inFolder, inAlbum);
+            QVERIFY(!QTest::currentTestFailed());
+
+            // Reordered between the remove and its undo: b goes back after c, its neighbour before it.
+            QCOMPARE(backend.removePhotos(scene.keys(backend, {"b.jpg"})), QString());
+            QVERIFY(OrderScene::settle(backend));
+            QCOMPARE(backend.moveLibraryPhoto(OrderScene::key(backend, scene.folder + "/a.jpg"), 0), QString());
+            scene.check(backend, {"a.jpg", "d.jpg", "c.jpg"}, {"d.jpg", "a.jpg", "c.jpg"}, {"c.jpg", "a.jpg", "d.jpg"});
+            QVERIFY(OrderScene::settle(backend));
+            QCOMPARE(backend.undoFileOperation(), QString());
+            scene.check(backend, {"a.jpg", "d.jpg", "c.jpg", "b.jpg"}, inFolder, inAlbum);
+            QVERIFY(OrderScene::settle(backend));
+
+            // A photo without a custom place follows the placed ones, before its remove and after its undo,
+            // and gets no place from the undo; one removed with it gets its own back.
+            const QString e = scene.folder + "/e.jpg";
+            QCOMPARE(OrderScene::write(e), QString());
+            backend.importPhotos({QUrl::fromLocalFile(e)});
+            QTRY_VERIFY(backend.photos().size() == 5 && !backend.busy());
+            QVERIFY(OrderScene::settle(backend));
+            const QStringList allWithE{"a.jpg", "d.jpg", "c.jpg", "b.jpg", "e.jpg"};
+            const QStringList folderWithE{"b.jpg", "d.jpg", "a.jpg", "c.jpg", "e.jpg"};
+            scene.check(backend, allWithE, folderWithE, inAlbum);
+            QCOMPARE(backend.removePhotos(scene.keys(backend, {"e.jpg"})), QString());
+            QVERIFY(OrderScene::settle(backend));
+            QCOMPARE(backend.undoFileOperation(), QString());
+            scene.check(backend, allWithE, folderWithE, inAlbum);
+            QVERIFY(OrderScene::settle(backend));
+            QCOMPARE(backend.removePhotos(scene.keys(backend, {"c.jpg", "e.jpg"})), QString());
+            scene.check(backend, {"a.jpg", "d.jpg", "b.jpg"}, {"b.jpg", "d.jpg", "a.jpg"}, {"a.jpg", "d.jpg", "b.jpg"});
+            QVERIFY(OrderScene::settle(backend));
+            QCOMPARE(backend.undoFileOperation(), QString());
+            scene.check(backend, allWithE, folderWithE, inAlbum);
+            QVERIFY(!QTest::currentTestFailed());
+            QVERIFY(OrderScene::settle(backend));
+        }
+        QCOMPARE(scene.storedOrder(0), (QStringList{"a.jpg", "d.jpg", "c.jpg", "b.jpg"}));
+        QCOMPARE(scene.storedOrder(1), inFolder);
+        Backend backend;
+        backend.openCatalog(scene.catalog);
+        QTRY_VERIFY(backend.photos().size() == 5 && backend.sourceReady() && backend.canBackupCatalog());
+        scene.check(backend, {"a.jpg", "d.jpg", "c.jpg", "b.jpg", "e.jpg"}, {"b.jpg", "d.jpg", "a.jpg", "c.jpg", "e.jpg"},
+                    inAlbum);
+        QTRY_VERIFY(!backend.catalogSaving());
+    }
+
+    // Issue #234 (review of PR #259): undoing a move to the trash, which removes the photos as a remove
+    // does, gives them back their custom places in All Photos, the folder, and the album, after a reopen
+    // too; the files come back from the trash.
+    void undoingAMoveToTheTrashKeepsCustomOrdersAfterReopen() {
+        OrderScene scene;
+        const QStringList all{"d.jpg", "c.jpg", "b.jpg", "a.jpg"};
+        const QStringList inFolder{"b.jpg", "d.jpg", "a.jpg", "c.jpg"};
+        const QStringList inAlbum{"c.jpg", "a.jpg", "d.jpg", "b.jpg"};
+        {
+            Backend backend;
+            scene.prepare(backend);
+            QVERIFY(!QTest::currentTestFailed());
+            QSignalSpy finished(&backend, &Backend::fileOperationFinished);
+            const auto run = [&](const QString &started, const QString &operation) {
+                if (!started.isEmpty() || !finished.wait(10000))
+                    return false;
+                const auto result = finished.takeFirst();
+                return result.at(0).toString() == operation && result.at(1).toString().isEmpty();
+            };
+            QCOMPARE(scene.trash.trashedFiles(), QStringList());
+            // One photo.
+            QVERIFY(run(backend.deletePhotos(scene.keys(backend, {"c.jpg"})), "delete"));
+            QCOMPARE(scene.trash.trashedFiles(), QStringList{"c.jpg"});
+            scene.check(backend, {"d.jpg", "b.jpg", "a.jpg"}, {"b.jpg", "d.jpg", "a.jpg"}, {"a.jpg", "d.jpg", "b.jpg"});
+            QVERIFY(OrderScene::settle(backend));
+            QVERIFY(run(backend.undoFileOperation(), "undoDelete"));
+            scene.check(backend, all, inFolder, inAlbum);
+            QVERIFY(OrderScene::settle(backend));
+            // Two at once.
+            QVERIFY(run(backend.deletePhotos(scene.keys(backend, {"a.jpg", "d.jpg"})), "delete"));
+            scene.check(backend, {"c.jpg", "b.jpg"}, {"b.jpg", "c.jpg"}, {"c.jpg", "b.jpg"});
+            QVERIFY(OrderScene::settle(backend));
+            QVERIFY(run(backend.undoFileOperation(), "undoDelete"));
+            scene.check(backend, all, inFolder, inAlbum);
+            QVERIFY(OrderScene::settle(backend));
+            // Reordered between the delete and its undo: b goes back after c, its neighbour before it.
+            QVERIFY(run(backend.deletePhotos(scene.keys(backend, {"b.jpg"})), "delete"));
+            QVERIFY(OrderScene::settle(backend));
+            QCOMPARE(backend.moveLibraryPhoto(OrderScene::key(backend, scene.folder + "/a.jpg"), 0), QString());
+            QVERIFY(OrderScene::settle(backend));
+            QVERIFY(run(backend.undoFileOperation(), "undoDelete"));
+            scene.check(backend, {"a.jpg", "d.jpg", "c.jpg", "b.jpg"}, inFolder, inAlbum);
+            QVERIFY(!QTest::currentTestFailed());
+            QVERIFY(OrderScene::settle(backend));
+        }
+        QVERIFY(scene.trash.trashedFiles().isEmpty());
+        for (const auto &path : std::as_const(scene.paths))
+            QVERIFY2(QFileInfo(path).isFile(), qPrintable(path));
+        QCOMPARE(scene.storedOrder(0), (QStringList{"a.jpg", "d.jpg", "c.jpg", "b.jpg"}));
+        QCOMPARE(scene.storedOrder(1), inFolder);
+        Backend backend;
+        backend.openCatalog(scene.catalog);
+        QTRY_VERIFY(backend.photos().size() == 4 && backend.sourceReady() && backend.canBackupCatalog());
+        scene.check(backend, {"a.jpg", "d.jpg", "c.jpg", "b.jpg"}, inFolder, inAlbum);
+        QTRY_VERIFY(!backend.catalogSaving());
     }
 
     // Issue #234, maintainer decision D1: a catalog from the previous schema (v11) opens, migrates to
