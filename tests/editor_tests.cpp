@@ -9855,6 +9855,145 @@ private slots:
         QCOMPARE(library->unreadCount(), 0);
     }
 
+    // Issue #234 (review of PR #259): a background read that finishes after a remove, or its undo, moved
+    // its photo to another row is applied to the photo where it is now, not dropped, so the photo isn't
+    // left unread for the rest of the session.
+    void backgroundReadsFollowTheirPhotoWhenRowsShift() {
+        fingerprint_testing::setSettleSeconds(0);
+        const auto settle = qScopeGuard([] { fingerprint_testing::setSettleSeconds(2); });
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString catalog = dir.filePath("catalog.sqlite3");
+        const QList<MetadataValue> nikon{{"Exif.Image.Make", "NIKON CORPORATION"}, {"Exif.Image.Model", "NIKON Z 6"}};
+        const QStringList names{"a.jpg", "b.jpg", "c.jpg", "d.jpg"};
+        QStringList paths;
+        QList<QUrl> urls;
+        for (const auto &name : names) {
+            paths << dir.filePath(name);
+            // Described by name, so no two have the same bytes.
+            auto stamped = nikon;
+            stamped.append({"Exif.Image.ImageDescription", name});
+            const QString problem = writeStampedPhoto(paths.last(), stamped);
+            QVERIFY2(problem.isEmpty(), qPrintable(problem));
+            urls << QUrl::fromLocalFile(paths.last());
+        }
+
+        // The real reader, held inside each read while hold is set.
+        struct Gate {
+            std::atomic<bool> hold{false};
+            QSemaphore entered;
+            QSemaphore release;
+            QMutex mutex;
+            QStringList read;
+        };
+        const auto gate = std::make_shared<Gate>();
+        SourceReader reader([gate](const QString &path) {
+            {
+                QMutexLocker lock(&gate->mutex);
+                gate->read << QFileInfo(path).fileName();
+            }
+            if (gate->hold) {
+                gate->entered.release();
+                gate->release.acquire();
+            }
+            const auto metadata = readSourceMetadata(path);
+            SourceMetadataRecord record;
+            record.readOk = metadata.readOk;
+            record.make = metadata.make;
+            record.model = metadata.model;
+            return record;
+        });
+        const auto cleanup = qScopeGuard([gate] {
+            gate->hold = false;
+            gate->release.release(10);
+        });
+        QThreadPool *pool = QThreadPool::globalInstance();
+        const int poolThreads = pool->maxThreadCount();
+        pool->setMaxThreadCount(poolThreads + 1);
+        const auto restorePool = qScopeGuard([pool, poolThreads] { pool->setMaxThreadCount(poolThreads); });
+        const auto stored = [&](const QString &statement) {
+            QString value;
+            const QString name = QUuid::createUuid().toString();
+            {
+                auto database = QSqlDatabase::addDatabase("QSQLITE", name);
+                database.setDatabaseName(catalog);
+                QSqlQuery query(database);
+                if (database.open() && query.exec(statement) && query.next())
+                    value = query.value(0).toString();
+            }
+            QSqlDatabase::removeDatabase(name);
+            return value;
+        };
+        {
+            Backend setup;
+            setup.openCatalog(catalog, urls);
+            QTRY_VERIFY(setup.sourceReady() && setup.canBackupCatalog() && !setup.metadataReading() &&
+                        !setup.catalogSaving());
+        }
+        // Nothing read yet, so a metadata filter reads the photos in the background, in library order.
+        stored("DELETE FROM source_metadata");
+        QCOMPARE(stored("SELECT count(*) FROM source_metadata"), QString("0"));
+        {
+            QMutexLocker lock(&gate->mutex);
+            gate->read.clear();
+        }
+
+        Backend backend;
+        backend.openCatalog(catalog);
+        QTRY_VERIFY(backend.sourceReady() && backend.canBackupCatalog() && !backend.metadataReading() &&
+                    !backend.catalogSaving());
+        auto *library = backend.libraryModel();
+        QStringList keys;
+        for (const auto &path : std::as_const(paths))
+            keys << photoKey(backend.photoModel(), path);
+        QVERIFY(!keys.contains(QString()));
+        // The open photo, a, was read as its original loaded.
+        QCOMPARE(backend.photoKey(), keys[0]);
+        const auto shown = [&] {
+            QStringList result;
+            for (int row = 0; row < library->rowCount(); ++row)
+                result << library->pathAt(row);
+            return result;
+        };
+        gate->hold = true;
+        QVERIFY(library->setLibraryFilter({}, 0, 2, -1, 0, {}, {{"camera", "NIKON CORPORATION NIKON Z 6"}}));
+        QCOMPARE(shown(), paths.mid(0, 1));
+        QCOMPARE(library->unreadKeys(), keys.mid(1));
+
+        // b's read is held at row 1; removing a moves b to row 0.
+        QTRY_VERIFY(gate->entered.available() > 0);
+        QVERIFY(gate->entered.tryAcquire());
+        QTRY_VERIFY(!backend.catalogSaving() && backend.canBackupCatalog());
+        QCOMPARE(backend.removePhotos({keys[0]}), QString());
+        QCOMPARE(backend.photoModel()->rowCount(), 3);
+        QTRY_VERIFY(!backend.catalogSaving() && backend.canBackupCatalog());
+        gate->release.release();
+        QTRY_COMPARE(library->unreadKeys(), keys.mid(2));
+        QCOMPARE(shown(), paths.mid(1, 1));
+
+        // c's read is held at row 1; the undo puts a back and moves c to row 2.
+        QTRY_VERIFY(gate->entered.available() > 0);
+        QVERIFY(gate->entered.tryAcquire());
+        QTRY_VERIFY(!backend.catalogSaving() && backend.canBackupCatalog());
+        QCOMPARE(backend.undoFileOperation(), QString());
+        QCOMPARE(backend.photoModel()->rowCount(), 4);
+        gate->hold = false;
+        gate->release.release();
+        // c and d are read and shown, and nothing is left unread.
+        QTRY_VERIFY(library->unreadKeys().isEmpty());
+        QTRY_COMPARE(shown(), paths);
+        QTRY_VERIFY(!backend.metadataReading() && !backend.catalogSaving());
+        QVERIFY2(backend.catalogSaveError().isEmpty(), qPrintable(backend.catalogSaveError()));
+        {
+            QMutexLocker lock(&gate->mutex);
+            QCOMPARE(gate->read, names);
+        }
+        // Every read was saved for its photo.
+        for (const auto &key : std::as_const(keys))
+            QCOMPARE(stored("SELECT make FROM source_metadata WHERE photo_id = '" + key + "'"),
+                     QString("NIKON CORPORATION"));
+    }
+
     void metadataControllerDiscardsStaleReads() {
         struct Hold {
             QSemaphore entered;

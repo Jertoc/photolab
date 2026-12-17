@@ -839,9 +839,10 @@ void MetadataController::transferFinished() {
     for (const auto &request : unsaved) {
         // A restore replaced the library: its photos keep the restored records, or none, and are
         // read again when they next load.
-        if (request.generation != m_library.generation() || !m_library.contains(request.row))
+        const int row = rowOf(request);
+        if (row < 0)
             continue;
-        const auto &photo = m_library.photo(request.row);
+        const auto &photo = m_library.photo(row);
         if (photo.id != request.id || !photo.source)
             continue;
         MetadataParts parts;
@@ -854,11 +855,18 @@ void MetadataController::transferFinished() {
         m_catalog.queueSave();
 }
 
+int MetadataController::rowOf(const Request &request) const {
+    if (request.generation != m_library.photosGeneration())
+        return -1;
+    const int row = m_library.rowForKey(request.id.isEmpty() ? request.path : request.id);
+    return m_library.contains(row) ? row : -1;
+}
+
 void MetadataController::originalLoaded(int row) {
     if (!m_library.contains(row) || m_library.photo(row).source)
         return;
     const auto &photo = m_library.photo(row);
-    const Request request{m_library.generation(), row, photo.id, photo.path};
+    const Request request{m_library.photosGeneration(), photo.id, photo.path};
     if (m_reading)
         m_pending = request;
     else
@@ -867,9 +875,9 @@ void MetadataController::originalLoaded(int row) {
 
 void MetadataController::readMissingSources(const QStringList &keys) {
     // Photos tried in an earlier catalog may be tried again in this one.
-    if (m_triedGeneration != m_library.generation()) {
+    if (m_triedGeneration != m_library.photosGeneration()) {
         m_tried.clear();
-        m_triedGeneration = m_library.generation();
+        m_triedGeneration = m_library.photosGeneration();
     }
     m_queue.clear();
     for (const auto &key : keys) {
@@ -879,7 +887,7 @@ void MetadataController::readMissingSources(const QStringList &keys) {
         const auto &photo = m_library.photo(row);
         if (photo.source || m_tried.contains(photo.key()))
             continue;
-        m_queue.append(Request{m_library.generation(), row, photo.id, photo.path, true});
+        m_queue.append(Request{m_library.photosGeneration(), photo.id, photo.path, true});
     }
     if (!m_reading && !m_applying)
         startNext();
@@ -888,18 +896,18 @@ void MetadataController::readMissingSources(const QStringList &keys) {
 void MetadataController::startNext() {
     // A photo whose original just loaded comes first; then the background reads, in library order.
     if (const auto next = std::exchange(m_pending, std::nullopt)) {
-        if (next->generation == m_library.generation() && m_library.contains(next->row) &&
-            !m_library.photo(next->row).source && m_library.photo(next->row).path == next->path) {
+        if (const int row = rowOf(*next);
+            row >= 0 && !m_library.photo(row).source && m_library.photo(row).path == next->path) {
             startRead(*next);
             return;
         }
     }
     while (!m_queue.isEmpty()) {
         const Request next = m_queue.takeFirst();
-        if (next.generation == m_library.generation() && m_library.contains(next.row) &&
-            m_library.photo(next.row).id == next.id && !m_library.photo(next.row).source &&
-            m_library.photo(next.row).path == next.path && !m_tried.contains(m_library.photo(next.row).key())) {
-            m_tried.insert(m_library.photo(next.row).key());
+        const int row = rowOf(next);
+        if (row >= 0 && !m_library.photo(row).source && m_library.photo(row).path == next.path &&
+            !m_tried.contains(m_library.photo(row).key())) {
+            m_tried.insert(m_library.photo(row).key());
             startRead(next);
             return;
         }
@@ -919,8 +927,9 @@ void MetadataController::startRead(const Request &request) {
         m_applying = true;
         // Drop a result from an earlier catalog, for a moved original, or for a photo whose
         // record arrived another way meanwhile.
-        if (record && request.generation == m_library.generation() && m_library.contains(request.row)) {
-            auto &photo = m_library.photo(request.row);
+        // The photo is found by its key: a remove or its undo meanwhile may have moved its row.
+        if (const int row = record ? rowOf(request) : -1; row >= 0) {
+            auto &photo = m_library.photo(row);
             if (photo.id == request.id && photo.path == request.path && !photo.source) {
                 photo.source = *record;
                 // Applied here, on the GUI thread, and saved through the session's queue like any other
@@ -937,8 +946,8 @@ void MetadataController::startRead(const Request &request) {
                     m_unsaved.append(request);
                 }
                 // A metadata filter or the capture-time order now places the photo (issue #234).
-                m_library.refreshFacts(request.row);
-                if (request.row == m_library.selected())
+                m_library.refreshFacts(row);
+                if (row == m_library.selected())
                     emit metadataChanged();
             }
         }

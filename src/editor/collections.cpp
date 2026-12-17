@@ -196,6 +196,10 @@ QStringList CollectionsController::stackPhotoIds(const QStringList &keys) const 
 }
 
 void CollectionsController::forgetPhoto(const QString &id) {
+    // The catalog drops its custom places with it (the references cascade).
+    const qsizetype placed = m_orders.library.removeAll(id) + m_orders.folders.removeAll(id);
+    if (placed > 0)
+        refreshOrders();
     bool changed = false;
     for (auto &album : m_albums)
         changed |= album.photoIds.removeAll(id) > 0;
@@ -209,7 +213,39 @@ void CollectionsController::forgetPhoto(const QString &id) {
     queueAlbumSave();
 }
 
-void CollectionsController::restorePhotos(const QList<CatalogAlbum> &before, const QSet<QString> &ids) {
+namespace {
+// Puts the ids back in list that before held: each after the nearest photo before it there that list
+// holds now, or first, so photos dragged since keep their new order. Returns whether any came back.
+bool restorePlaces(QStringList &list, const QStringList &before, const QSet<QString> &ids) {
+    bool changed = false;
+    for (qsizetype place = 0; place < before.size(); ++place) {
+        const QString &id = before[place];
+        if (!ids.contains(id) || list.contains(id))
+            continue;
+        qsizetype at = 0;
+        for (qsizetype previous = place - 1; previous >= 0; --previous) {
+            if (const qsizetype index = list.indexOf(before[previous]); index >= 0) {
+                at = index + 1;
+                break;
+            }
+        }
+        list.insert(at, id);
+        changed = true;
+    }
+    return changed;
+}
+}
+
+void CollectionsController::restorePhotos(const QList<CatalogAlbum> &before, const CatalogOrders &orders,
+                                          const QSet<QString> &ids) {
+    // The custom orders first, so the save that puts the photos back writes their places too.
+    const bool library = restorePlaces(m_orders.library, orders.library, ids);
+    const bool folders = restorePlaces(m_orders.folders, orders.folders, ids);
+    if (library || folders) {
+        refreshOrders();
+        if (m_callbacks.ordersDirty)
+            m_callbacks.ordersDirty();
+    }
     bool changed = false;
     QSet<QString> stacked;
     for (const auto &album : std::as_const(m_albums))
