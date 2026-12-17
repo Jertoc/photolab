@@ -19,6 +19,7 @@
 #include "photofiles.h"
 #include "photolibrary.h"
 #include "thumbnailcache.h"
+#include "watchfolders.h"
 
 #include <QAbstractItemModel>
 #include <QObject>
@@ -45,6 +46,7 @@ class Backend : public QObject {
     // reloadMetadataPresets.
     Q_PROPERTY(QVariantList metadataPresets READ metadataPresets NOTIFY metadataPresetsChanged)
     Q_PROPERTY(bool metadataPresetsReadable READ metadataPresetsReadable NOTIFY metadataPresetsChanged)
+    Q_PROPERTY(QVariantList watchFolders READ watchFolders NOTIFY watchFoldersChanged)
     Q_PROPERTY(QString defaultExportNameTemplate READ defaultExportNameTemplate CONSTANT)
     Q_PROPERTY(QString activeAlbum READ activeAlbum NOTIFY albumsChanged)
     Q_PROPERTY(bool compareLoading READ compareLoading NOTIFY compareChanged)
@@ -462,8 +464,31 @@ public:
     // metadata preset's fields (issue #235), refused in the same way when there's no such preset.
     Q_INVOKABLE bool importPhotos(const QList<QUrl> &urls, const QString &presetName = {},
                                   const QString &metadataPresetName = {});
+    // With nameTemplate (an export file name template) or dateFolders (issue #240), each copy is named
+    // and placed as copyImportNames previews it.
     Q_INVOKABLE bool importCopies(const QList<QUrl> &urls, const QString &destination, const QString &prefix = {},
-                                  const QString &presetName = {}, const QString &metadataPresetName = {});
+                                  const QString &presetName = {}, const QString &metadataPresetName = {},
+                                  const QString &nameTemplate = {}, bool dateFolders = false);
+    // The paths, relative to destination, that importCopies with these choices would write for the
+    // first limit of urls (every one with -1): the import's own plan. Empty without a writable
+    // destination, a template or date folders, or with an invalid template or prefix. A missing metadata
+    // preset counts as none. prefix is importCopies's, used only without a template.
+    Q_INVOKABLE QStringList copyImportNames(const QList<QUrl> &urls, const QString &destination,
+                                            const QString &nameTemplate, bool dateFolders,
+                                            const QString &metadataPresetName = {}, int limit = -1,
+                                            const QString &prefix = {});
+    // Watch folders (issue #240), kept in the catalog: see WatchFolders.
+    QVariantList watchFolders() const { return m_watch.list(); }
+    // Returns the new watch's id, or why it wasn't added (WatchFolders::add).
+    Q_INVOKABLE QString addWatchFolder(const QString &path, bool copy, const QString &destination = {},
+                                       const QString &nameTemplate = {}, bool dateFolders = false,
+                                       const QString &editPreset = {}, const QString &metadataPreset = {});
+    Q_INVOKABLE bool removeWatchFolder(const QString &id);
+    // Asks the picker for a folder to watch; watchFolderSelected answers.
+    Q_INVOKABLE void chooseWatchFolder();
+    // Checks every watch folder now.
+    Q_INVOKABLE void scanWatchFolders() { m_watch.scan(); }
+    WatchFolders &watchFolderPart() { return m_watch; }
     Q_INVOKABLE void chooseImportFolder();
     Q_INVOKABLE void scanImportFolder(const QUrl &url);
     Q_INVOKABLE void chooseImportDestination();
@@ -895,6 +920,10 @@ signals:
     // A file operation run as a catalog transfer ended (see PhotoFiles::finished).
     void fileOperationFinished(const QString &operation, const QString &error);
     void metadataPresetsChanged();
+    // The watch folders or a watch's state changed (issue #240).
+    void watchFoldersChanged();
+    // The folder chosen by chooseWatchFolder, as a local path.
+    void watchFolderSelected(const QString &path);
 
 private:
     static EditSession::Geometry geometryOf(const QVariantMap &geometry);
@@ -971,6 +1000,8 @@ private:
     // Exports several photos into a folder; the photos and choices wait in m_batch* for the folder.
     BatchExport m_batchExport;
     AutoMasks m_autoMasks;
+    // Watch folders (issue #240), after the import controller they start imports through.
+    WatchFolders m_watch;
     QString m_modelTab = QStringLiteral("masks");
     QList<int> m_batchRows;
     QString m_batchFormat = QStringLiteral("jpg");

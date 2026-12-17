@@ -21,6 +21,26 @@ AppDialog {
     property string metadataPresetName: ""
     readonly property int selectionCount: folderFiles.length > 0
         ? folderFiles.length - Object.keys(excludedRows).length : selectedUrls.length
+    // Copies named by a file name template, as export names files, and placed in date folders (issue #240).
+    readonly property bool renaming: copyMode && importRename.checked
+    readonly property string nameTemplate: renaming ? importNameTemplate.text : ""
+    readonly property bool dateFolders: copyMode && importDateFolders.checked
+    readonly property bool templateValid: !renaming || backend.isValidExportNameTemplate(importNameTemplate.text)
+    // How many names the preview shows; they are the import's own first names.
+    readonly property int previewCount: 3
+    // The prefix the import passes: kept with date folders, unused with a template.
+    readonly property string prefix: renaming ? "" : importPrefix.text
+    readonly property var previewNames: copyMode && (renaming || dateFolders) && templateValid && destination.length > 0
+        && importPrefix.acceptableInput
+        ? backend.copyImportNames(chosenUrls(), destination, nameTemplate, dateFolders, metadataPresetName, previewCount,
+                                  prefix)
+        : []
+
+    function chosenUrls() {
+        return folderFiles.length > 0
+            ? folderFiles.filter((file, index) => !excludedRows[index]).map(file => file.url)
+            : selectedUrls
+    }
 
     signal chooseDestination()
 
@@ -39,6 +59,9 @@ AppDialog {
         excludedRows = ({})
         destination = ""
         importPrefix.text = ""
+        importRename.checked = false
+        importNameTemplate.text = "{date}-{name}"
+        importDateFolders.checked = false
         importMode.currentIndex = 0
     }
     footer: DialogButtonBox {
@@ -49,17 +72,17 @@ AppDialog {
             text: qsTr("Import")
             highlighted: true
             enabled: !backend.busy && importDialog.selectionCount > 0 &&
-                     (!importDialog.copyMode || (importDialog.destination.length > 0 && importPrefix.acceptableInput))
+                     (!importDialog.copyMode || (importDialog.destination.length > 0 && importPrefix.acceptableInput
+                                                 && importDialog.templateValid))
             onClicked: importDialog.startImport()
         }
     }
     // Starts the import and closes, unless the chosen preset is gone: then it stays open to say so.
     function startImport() {
-        const urls = folderFiles.length > 0
-            ? folderFiles.filter((file, index) => !excludedRows[index]).map(file => file.url)
-            : selectedUrls
+        const urls = chosenUrls()
         const started = copyMode
-            ? backend.importCopies(urls, destination, importPrefix.text, presetName, metadataPresetName)
+            ? backend.importCopies(urls, destination, prefix, presetName, metadataPresetName,
+                                   nameTemplate, dateFolders)
             : backend.importPhotos(urls, presetName, metadataPresetName)
         if (!started) {
             // Either chosen preset may be gone; each missing one is unchosen and named.
@@ -184,10 +207,58 @@ AppDialog {
             id: importPrefix
             objectName: "importPrefix"
             Layout.fillWidth: true
-            visible: importDialog.copyMode
+            visible: importDialog.copyMode && !importDialog.renaming
             placeholderText: qsTr("Filename prefix (optional)")
             Accessible.name: placeholderText
             validator: RegularExpressionValidator { regularExpression: /^[^/\\]*$/ }
+        }
+
+        CheckBox {
+            id: importRename
+            objectName: "importRename"
+            visible: importDialog.copyMode
+            text: qsTr("Rename copies with a template")
+            Accessible.name: text
+        }
+        TextField {
+            id: importNameTemplate
+            objectName: "importNameTemplate"
+            Layout.fillWidth: true
+            visible: importDialog.renaming
+            text: "{date}-{name}"
+            placeholderText: qsTr("File name template")
+            Accessible.name: qsTr("File name template")
+            Accessible.description: qsTr("Tokens: {name}, {date}, {time}, {title}, {counter}")
+        }
+        Label {
+            Layout.fillWidth: true
+            visible: importDialog.renaming
+            wrapMode: Text.Wrap
+            opacity: 0.8
+            text: importDialog.templateValid
+                ? qsTr("Tokens: {name}, {date}, {time}, {title}, {counter}. Existing files are never replaced.")
+                : qsTr("Use only {name}, {date}, {time}, {title}, and {counter}, without /.")
+        }
+        CheckBox {
+            id: importDateFolders
+            objectName: "importDateFolders"
+            visible: importDialog.copyMode
+            text: qsTr("Put copies in date folders, such as 2026/2026-12-16")
+            Accessible.name: text
+            Accessible.description: qsTr("By capture date; photos without one go in a folder named undated.")
+        }
+        Label {
+            objectName: "importNamePreview"
+            Layout.fillWidth: true
+            visible: importDialog.copyMode && (importDialog.renaming || importDialog.dateFolders) && importDialog.templateValid
+            textFormat: Text.PlainText
+            wrapMode: Text.WrapAnywhere
+            opacity: 0.8
+            text: importDialog.destination.length === 0
+                ? qsTr("Choose a destination folder to preview the names.")
+                : importDialog.previewNames.length === 0 ? ""
+                : qsTr("Copies will be named:") + "\n" + importDialog.previewNames.join("\n")
+                  + (importDialog.selectionCount > importDialog.previewNames.length ? "\n…" : "")
         }
 
         ActionButton {

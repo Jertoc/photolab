@@ -30,6 +30,8 @@ public:
     virtual void openLook() = 0;
     // The model file for automatic selections (issue #23).
     virtual void openMaskModel() = 0;
+    // A folder to watch for new photos (issue #240).
+    virtual void openWatchFolder() = 0;
 
 signals:
     void openSelected(const QList<QUrl> &urls);
@@ -45,5 +47,6 @@ signals:
     void cameraProfileSelected(const QUrl &url);
     void lookSelected(const QUrl &url);
     void maskModelSelected(const QUrl &url);
+    void watchFolderSelected(const QUrl &url);
     void failed(const QString &message);
 };

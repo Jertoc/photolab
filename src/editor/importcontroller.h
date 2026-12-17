@@ -1,6 +1,7 @@
 #pragma once
 
 #include "editpresets.h"
+#include "importplan.h"
 #include "metadatapresets.h"
 
 #include <QImage>
@@ -46,10 +47,29 @@ public:
     // sidecar gave, and only those; not part of the undo history, like any metadata edit.
     void importPhotos(const QList<QUrl> &urls, const std::optional<EditPreset> &preset = std::nullopt,
                       const std::optional<MetadataPreset> &metadataPreset = std::nullopt);
-    // Copies into destination, an existing writable folder, naming each copy with prefix.
+    // Copies into destination, an existing writable folder, naming each copy with prefix. With a name
+    // template or date folders (issue #240), each copy's path is planned first (planCopyPaths) and
+    // written exactly there unless another file takes it meanwhile; prefix applies only without a
+    // template. An invalid template is status 44.
     void importCopies(const QList<QUrl> &urls, const QString &destination, const QString &prefix = {},
                       const std::optional<EditPreset> &preset = std::nullopt,
-                      const std::optional<MetadataPreset> &metadataPreset = std::nullopt);
+                      const std::optional<MetadataPreset> &metadataPreset = std::nullopt,
+                      const QString &nameTemplate = {}, bool dateFolders = false);
+    // The paths, relative to destination, that importCopies would give the first limit of urls (all with
+    // -1) with nameTemplate, dateFolders, and prefix, from the same plan; empty unless destination is a
+    // writable folder and the naming is set and valid. An empty entry has no free name.
+    QStringList copyNames(const QList<QUrl> &urls, const QString &destination, const QString &nameTemplate,
+                          bool dateFolders, const std::optional<MetadataPreset> &metadataPreset = std::nullopt,
+                          int limit = -1, const QString &prefix = {}) const;
+    // Imports a watch folder's new files (issue #240): by reference with an empty destination, else as
+    // copies named by naming. Quiet when every file is already in the library, and selects the first
+    // photo only when none is open. False when it can't start now (busy, or the destination is gone).
+    bool importWatched(const QStringList &paths, const QString &destination, const CopyNaming &naming,
+                       const std::optional<EditPreset> &preset, const std::optional<MetadataPreset> &metadataPreset);
+    // Whether path's suffix is one import and folder scans take: AVIF, a camera RAW, or a Qt image format.
+    static bool isImportablePhoto(const QString &path);
+    // destination's canonical path when it is an existing writable folder, else empty.
+    static QString copyDestination(const QString &destination);
     void chooseFolder();
     void scanFolder(const QUrl &url);
     void chooseDestination();
@@ -71,8 +91,14 @@ signals:
     void firstPhotoReady(int row, const QImage &preview);
 
 private:
-    void start(const QList<QUrl> &urls, const QString &destination, const QString &prefix,
-               const std::optional<EditPreset> &preset, const std::optional<MetadataPreset> &metadataPreset);
+    void start(const QList<QUrl> &urls, const QString &destination, const CopyNaming &naming,
+               const std::optional<EditPreset> &preset, const std::optional<MetadataPreset> &metadataPreset,
+               bool watched);
+    // The canonical paths of urls to import, in order, without unavailable files, repeats, and paths
+    // already in the library, which are counted when asked.
+    QStringList candidates(const QList<QUrl> &urls, int *unavailable, int *known) const;
+    // The importPathKey of every cataloged original's path: names a copy never takes.
+    QSet<QString> reservedCopyPaths() const;
 
     PhotoLibrary &m_library;
     CatalogSession &m_catalog;

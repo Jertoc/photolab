@@ -49,7 +49,11 @@ Backend::Backend(QObject *parent, qsizetype thumbnailCacheKiB)
                },
                [this](const QString &key) { m_thumbnails.remove(key); }}),
       m_batchExport(m_library, m_catalog),
-      m_autoMasks(m_edit, m_library) {
+      m_autoMasks(m_edit, m_library), m_watch(m_catalog, m_import) {
+    m_watch.setPresetResolvers([this](const QString &name) { return importPreset(name); },
+                               [this](const QString &name) { return importMetadataPreset(name); });
+    m_catalog.setWatchFoldersProvider([this] { return m_watch.folders(); });
+    connect(&m_watch, &WatchFolders::changed, this, &Backend::watchFoldersChanged);
     connect(&m_files, &PhotoFiles::rowsChanged, this, [this](const QString &key) {
         const int row = m_library.rowForKey(key);
         if (m_library.contains(row)) {
@@ -223,6 +227,9 @@ void Backend::applyCatalog(const CatalogContents &catalog) {
     m_originals.watchSelectedSource();
     m_edit.refresh();
     m_originals.loadSelectedPreview();
+    // The catalog's watch folders, each starting from what its folder holds now (issue #240).
+    m_watch.replace(catalog.watchFolders);
+    m_catalog.clearWatchFoldersDirty();
 }
 
 void Backend::chooseCatalogBackupDestination() {
@@ -323,13 +330,37 @@ bool Backend::importPhotos(const QList<QUrl> &urls, const QString &presetName, c
 }
 
 bool Backend::importCopies(const QList<QUrl> &urls, const QString &destination, const QString &prefix,
-                           const QString &presetName, const QString &metadataPresetName) {
+                           const QString &presetName, const QString &metadataPresetName,
+                           const QString &nameTemplate, bool dateFolders) {
     const auto preset = importPreset(presetName);
     const auto metadataPreset = importMetadataPreset(metadataPresetName);
     if (!preset || !metadataPreset)
         return false;
-    m_import.importCopies(urls, destination, prefix, *preset, *metadataPreset);
+    m_import.importCopies(urls, destination, prefix, *preset, *metadataPreset, nameTemplate, dateFolders);
     return true;
+}
+
+QStringList Backend::copyImportNames(const QList<QUrl> &urls, const QString &destination, const QString &nameTemplate,
+                                     bool dateFolders, const QString &metadataPresetName, int limit,
+                                     const QString &prefix) {
+    const auto metadataPreset = importMetadataPreset(metadataPresetName);
+    return m_import.copyNames(urls, destination, nameTemplate, dateFolders,
+                              metadataPreset ? *metadataPreset : std::nullopt, limit, prefix);
+}
+
+QString Backend::addWatchFolder(const QString &path, bool copy, const QString &destination,
+                                const QString &nameTemplate, bool dateFolders, const QString &editPreset,
+                                const QString &metadataPreset) {
+    return m_watch.add({{}, path, copy, destination, dateFolders, nameTemplate, editPreset, metadataPreset});
+}
+
+bool Backend::removeWatchFolder(const QString &id) {
+    return m_watch.remove(id);
+}
+
+void Backend::chooseWatchFolder() {
+    if (m_picker && catalogEnabled() && !m_catalog.transfer())
+        m_picker->openWatchFolder();
 }
 
 void Backend::chooseImportFolder() {
@@ -433,6 +464,10 @@ void Backend::setPicker(FilePicker *picker) {
     connect(picker, &FilePicker::cameraProfileSelected, this, &Backend::addCameraProfileFrom);
     connect(picker, &FilePicker::lookSelected, this, &Backend::addLookFrom);
     connect(picker, &FilePicker::maskModelSelected, this, &Backend::chooseAutoModelFrom);
+    connect(picker, &FilePicker::watchFolderSelected, this, [this](const QUrl &url) {
+        if (url.isLocalFile())
+            emit watchFolderSelected(url.toLocalFile());
+    });
     connect(picker, &FilePicker::failed, this, &Backend::pickerFailed);
 }
 

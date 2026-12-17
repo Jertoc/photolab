@@ -78,7 +78,8 @@ RowLayout {
             qsTr("Folder renamed."),
             qsTr("Folder moved."),
             qsTr("Put back in the catalog."),
-            qsTr("Put back from the trash.")
+            qsTr("Put back from the trash."),
+            qsTr("A file name template uses only {name}, {date}, {time}, {title}, and {counter}, without /.")
         ][messages.statusCode]
         readonly property string batchStatus: messages.batchResult.written < 0 ? ""
             : [messages.batchResult.cancelled ? qsTr("Export cancelled. Photos exported (%1).").arg(messages.batchResult.written)
