@@ -20,11 +20,25 @@
 #include "fingerprintcache.h"
 #include "imaging/photo_io.h"
 #include "importcopy.h"
+#include "importplan.h"
 #include "metadatacontroller.h"
 #include "offlinepreview.h"
 #include "originalcheck.h"
 #include "photolibrary.h"
 #include "sidecarimport.h"
+
+bool ImportController::isImportablePhoto(const QString &path) {
+    static const QSet<QByteArray> extensions = [] {
+        QSet<QByteArray> set{"avif"};
+        for (const auto &extension : rawPhotoExtensions())
+            set.insert(extension.toLatin1());
+        const auto formats = QImageReader::supportedImageFormats();
+        for (const auto &format : formats)
+            set.insert(format);
+        return set;
+    }();
+    return extensions.contains(QFileInfo(path).suffix().toLower().toLatin1());
+}
 
 ImportController::ImportController(PhotoLibrary &library, CatalogSession &catalog)
     : m_library(library), m_catalog(catalog) {}
@@ -45,17 +59,25 @@ void ImportController::chooseDestination() {
 
 void ImportController::importPhotos(const QList<QUrl> &urls, const std::optional<EditPreset> &preset,
                                     const std::optional<MetadataPreset> &metadataPreset) {
-    start(urls, {}, {}, preset, metadataPreset);
+    start(urls, {}, {}, preset, metadataPreset, false);
+}
+
+QString ImportController::copyDestination(const QString &destination) {
+    const QFileInfo folder(destination);
+    const QString path = folder.canonicalFilePath();
+    if (destination.isEmpty() || path.isEmpty() || !folder.isDir() || !folder.isWritable())
+        return {};
+    return path;
 }
 
 void ImportController::importCopies(const QList<QUrl> &urls, const QString &destination, const QString &prefix,
                                     const std::optional<EditPreset> &preset,
-                                    const std::optional<MetadataPreset> &metadataPreset) {
+                                    const std::optional<MetadataPreset> &metadataPreset,
+                                    const QString &nameTemplate, bool dateFolders) {
     if (m_catalog.busy() || !m_catalog.loadError().isEmpty())
         return;
-    const QFileInfo folder(destination);
-    const QString path = folder.canonicalFilePath();
-    if (destination.isEmpty() || path.isEmpty() || !folder.isDir() || !folder.isWritable()) {
+    const QString path = copyDestination(destination);
+    if (path.isEmpty()) {
         emit statusChanged(9);
         return;
     }
@@ -63,7 +85,86 @@ void ImportController::importCopies(const QList<QUrl> &urls, const QString &dest
         emit statusChanged(11);
         return;
     }
-    start(urls, path, prefix, preset, metadataPreset);
+    const CopyNaming naming{nameTemplate, dateFolders, prefix};
+    if (!naming.isValid()) {
+        emit statusChanged(44);
+        return;
+    }
+    start(urls, path, naming, preset, metadataPreset, false);
+}
+
+bool ImportController::importWatched(const QStringList &paths, const QString &destination, const CopyNaming &naming,
+                                     const std::optional<EditPreset> &preset,
+                                     const std::optional<MetadataPreset> &metadataPreset) {
+    if (m_catalog.busy() || !m_catalog.loadError().isEmpty() || !naming.isValid())
+        return false;
+    QString folder;
+    if (!destination.isEmpty()) {
+        folder = copyDestination(destination);
+        if (folder.isEmpty())
+            return false;
+    }
+    QList<QUrl> urls;
+    for (const auto &path : paths)
+        urls.append(QUrl::fromLocalFile(path));
+    start(urls, folder, naming, preset, metadataPreset, true);
+    return true;
+}
+
+QStringList ImportController::candidates(const QList<QUrl> &urls, int *unavailable, int *known) const {
+    QStringList paths;
+    QSet<QString> pendingPaths;
+    for (const auto &url : urls) {
+        const auto path = url.isLocalFile() ? QFileInfo(url.toLocalFile()).canonicalFilePath() : QString{};
+        if (path.isEmpty()) {
+            if (unavailable)
+                ++*unavailable;
+        } else if (pendingPaths.contains(path) || m_library.rowForPath(path) >= 0) {
+            if (known)
+                ++*known;
+        } else {
+            paths.append(path);
+            pendingPaths.insert(path);
+        }
+    }
+    return paths;
+}
+
+QSet<QString> ImportController::reservedCopyPaths() const {
+    // Each file once: a virtual copy shares its original's (issue #16). Missing originals still
+    // occupy their catalog paths.
+    QSet<QString> keys;
+    keys.reserve(m_library.count());
+    for (const auto &photo : m_library.photos())
+        if (photo.copyOf.isEmpty())
+            keys.insert(importPathKey(photo.path));
+    return keys;
+}
+
+QStringList ImportController::copyNames(const QList<QUrl> &urls, const QString &destination,
+                                        const QString &nameTemplate, bool dateFolders,
+                                        const std::optional<MetadataPreset> &metadataPreset, int limit,
+                                        const QString &prefix) const {
+    const QString folder = copyDestination(destination);
+    // As importCopies names them (a template leaves the prefix unused).
+    const CopyNaming naming{nameTemplate, dateFolders, prefix};
+    if (folder.isEmpty() || !naming.isSet() || !naming.isValid())
+        return {};
+    QStringList paths = candidates(urls, nullptr, nullptr);
+    if (limit >= 0 && paths.size() > limit)
+        paths = paths.mid(0, limit);
+    // The plan the import worker makes from the same inputs; planning is in order, so the first
+    // photos' names are theirs in the whole import's plan too.
+    QList<CopySource> sources;
+    for (const auto &path : std::as_const(paths))
+        sources.append(readCopySource(path, metadataPreset));
+    QSet<QString> reserved = reservedCopyPaths();
+    const QStringList planned = planCopyPaths(sources, folder, naming, reserved);
+    const QDir root(folder);
+    QStringList names;
+    for (const auto &path : planned)
+        names.append(path.isEmpty() ? QString{} : root.relativeFilePath(path));
+    return names;
 }
 
 void ImportController::chooseFolder() {
@@ -93,17 +194,11 @@ void ImportController::scanFolder(const QUrl &url) {
             emit importFolderScanned(files);
     });
     watcher->setFuture(QtConcurrent::run([root] {
-        QSet<QByteArray> extensions{"avif"};
-        for (const auto &extension : rawPhotoExtensions())
-            extensions.insert(extension.toLatin1());
-        const auto formats = QImageReader::supportedImageFormats();
-        for (const auto &format : formats)
-            extensions.insert(format);
         QStringList paths;
         QDirIterator files(root, QDir::Files | QDir::Readable | QDir::NoSymLinks, QDirIterator::Subdirectories);
         while (files.hasNext()) {
             const auto path = files.next();
-            if (extensions.contains(QFileInfo(path).suffix().toLower().toLatin1()))
+            if (isImportablePhoto(path))
                 paths.append(path);
         }
         paths.sort(Qt::CaseInsensitive);
@@ -120,32 +215,24 @@ void ImportController::cancelCopy() {
         emit copyImportChanged();
 }
 
-void ImportController::start(const QList<QUrl> &urls, const QString &destination, const QString &prefix,
+void ImportController::start(const QList<QUrl> &urls, const QString &destination, const CopyNaming &naming,
                              const std::optional<EditPreset> &preset,
-                             const std::optional<MetadataPreset> &metadataPreset) {
+                             const std::optional<MetadataPreset> &metadataPreset, bool watched) {
     if (m_catalog.busy() || !m_catalog.loadError().isEmpty())
         return;
     if (urls.isEmpty()) {
-        emit statusChanged(1);
+        if (!watched)
+            emit statusChanged(1);
         return;
     }
 
     const bool copying = !destination.isEmpty();
-    QStringList paths;
-    QSet<QString> pendingPaths;
     int unavailable = 0;
     int knownPaths = 0;
-    for (const auto &url : urls) {
-        const auto path = url.isLocalFile() ? QFileInfo(url.toLocalFile()).canonicalFilePath() : QString{};
-        if (path.isEmpty()) {
-            ++unavailable;
-        } else if (pendingPaths.contains(path) || m_library.rowForPath(path) >= 0) {
-            ++knownPaths;
-        } else {
-            paths.append(path);
-            pendingPaths.insert(path);
-        }
-    }
+    const QStringList paths = candidates(urls, &unavailable, &knownPaths);
+    // A watch folder's files already in the library are left alone without a word (issue #240).
+    if (paths.isEmpty() && watched)
+        return;
     if (paths.isEmpty()) {
         emit statusChanged(copying ? 0 : 1);
         if (copying) {
@@ -173,6 +260,10 @@ void ImportController::start(const QList<QUrl> &urls, const QString &destination
     for (const auto &photo : m_library.photos())
         if (photo.copyOf.isEmpty())
             existingPaths.append(photo.path);
+    const QSet<QString> reservedKeys = copying ? reservedCopyPaths() : QSet<QString>{};
+    // A watch folder's import selects its first photo only when none is open, so it never takes away
+    // the photo being edited.
+    const bool selectFirst = !watched || m_library.selected() < 0;
 
     m_catalog.setBusy(true);
     if (copying) {
@@ -188,7 +279,7 @@ void ImportController::start(const QList<QUrl> &urls, const QString &destination
     // here; the catalog stores and reloads the first-saved one either way.
     auto spellings = std::make_shared<std::optional<QHash<QString, QString>>>();
     connect(watcher, &QFutureWatcherBase::resultReadyAt, this,
-            [this, watcher, spellings, preset, metadataPreset](int result) {
+            [this, watcher, spellings, preset, metadataPreset, selectFirst](int result) {
         auto batch = watcher->resultAt(result);
         if (batch.photos.isEmpty())
             return;
@@ -238,7 +329,7 @@ void ImportController::start(const QList<QUrl> &urls, const QString &destination
         }
         const int start = m_library.count();
         m_library.append(std::move(batch.photos));
-        if (batch.selectFirst)
+        if (batch.selectFirst && selectFirst)
             emit firstPhotoReady(start, batch.firstPreview);
         else
             m_catalog.queueSave();
@@ -260,9 +351,11 @@ void ImportController::start(const QList<QUrl> &urls, const QString &destination
         if (copying)
             emit copyImportChanged();
     });
-    watcher->setFuture(QtConcurrent::run([paths, existingPaths, destination, prefix, copying, unavailable,
-                                          cancellation = m_copyCancellation,
-                                          catalog = m_catalog.locked() ? m_catalog.path() : QString{}](QPromise<ImportBatch> &promise) {
+    watcher->setFuture(QtConcurrent::run([paths, existingPaths, reservedKeys, destination, naming,
+                                          metadataPreset, copying, unavailable, cancellation = m_copyCancellation,
+                                          catalog = m_catalog.locked() ? m_catalog.path() : QString{}](
+                                             QPromise<ImportBatch> &promise) {
+        QSet<QString> reservedPathKeys = reservedKeys;
         const auto cancelled = [&] { return cancellation && cancellation->load(); };
         struct OriginalGroup {
             QList<QFileInfo> pending;
@@ -278,11 +371,24 @@ void ImportController::start(const QList<QUrl> &urls, const QString &destination
                 originalsBySize[info.size()].pending.append(info);
         }
 
-        QSet<QString> reservedPathKeys;
-        if (copying) {
-            reservedPathKeys.reserve(existingPaths.size());
-            for (const auto &path : existingPaths)
-                reservedPathKeys.insert(importPathKey(path));
+        // A rename template or date folders (issue #240): every copy's path is planned before the first
+        // is written, by the function the dialog's preview uses, so the names are the ones shown. A
+        // duplicate skipped below leaves its planned name unused.
+        const bool planned = copying && naming.isSet();
+        QHash<QString, CopySource> sources;
+        QHash<QString, QString> plannedPaths;
+        if (planned) {
+            QList<CopySource> list;
+            for (const auto &path : paths) {
+                if (cancelled())
+                    break;
+                list.append(readCopySource(path, metadataPreset));
+            }
+            const QStringList targets = planCopyPaths(list, destination, naming, reservedPathKeys);
+            for (qsizetype i = 0; i < list.size(); ++i) {
+                sources.insert(list[i].path, list[i]);
+                plannedPaths.insert(list[i].path, targets[i]);
+            }
         }
 
         ImportBatch batch;
@@ -332,8 +438,22 @@ void ImportController::start(const QList<QUrl> &urls, const QString &destination
                 break;
 
             FileStamp copiedStamp;
-            const QString accepted = copying
-                ? copyImportFile(info, destination, reservedPathKeys, cancelled, prefix, &copiedStamp) : path;
+            QString accepted;
+            if (planned) {
+                const QString target = plannedPaths.value(path);
+                const QString key = importPathKey(QDir::cleanPath(target));
+                const CopySource source = sources.value(path);
+                reservedPathKeys.remove(key);
+                accepted = copyImportFileTo(info, target, reservedPathKeys, cancelled, [&] {
+                    return plannedCopyPath(destination, naming, source, reservedPathKeys);
+                }, &copiedStamp);
+                if (!target.isEmpty())
+                    reservedPathKeys.insert(key);
+            } else {
+                accepted = copying
+                    ? copyImportFile(info, destination, reservedPathKeys, cancelled, naming.prefix, &copiedStamp)
+                    : path;
+            }
             if (accepted.isEmpty()) {
                 if (cancelled())
                     break;

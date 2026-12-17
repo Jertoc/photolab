@@ -1,4 +1,5 @@
 #include "catalog.h"
+#include "exportname.h"
 #include "lookstore.h"
 #include "profilestore.h"
 #include "imaging/curves.h"
@@ -130,7 +131,7 @@ bool isValidKeywordSetName(const QString &name) {
 }
 
 namespace {
-constexpr int schemaVersion = 13;
+constexpr int schemaVersion = 14;
 constexpr int applicationId = 0x50484c42;  // PHLB
 
 enum class OpenMode { Create, Existing, ReadOnly };
@@ -2304,6 +2305,19 @@ QString migrate(QSqlDatabase &database) {
                                   .arg(iptc::allFields))
           && query.exec("PRAGMA user_version = 13");
     }
+    if (ok && version < 14) {
+        // Watch folders (issue #240, maintainer decision 1): each folder's import mode, a copy's
+        // destination, date folders, and name template, and the presets it applies, by name. Existing
+        // catalogs start without any.
+        ok = query.exec("CREATE TABLE watch_folders (id TEXT PRIMARY KEY NOT NULL, path TEXT NOT NULL UNIQUE, "
+                        "position INTEGER NOT NULL UNIQUE, mode INTEGER NOT NULL CHECK(mode BETWEEN 0 AND 1), "
+                        "destination TEXT NOT NULL DEFAULT '', "
+                        "date_folders INTEGER NOT NULL DEFAULT 0 CHECK(date_folders BETWEEN 0 AND 1), "
+                        "name_template TEXT NOT NULL DEFAULT '', edit_preset TEXT NOT NULL DEFAULT '', "
+                        "metadata_preset TEXT NOT NULL DEFAULT '', "
+                        "CHECK(mode = 1 OR (destination = '' AND date_folders = 0 AND name_template = '')))")
+          && query.exec("PRAGMA user_version = 14");
+    }
     if (ok && database.commit())
         return {};
     const QString error = ok ? database.lastError().text() : query.lastError().text();
@@ -2460,9 +2474,38 @@ CatalogContents loadCatalog(const QString &path) {
     }
     while (query.next())
         (query.value(0).toInt() == 0 ? result.orders.library : result.orders.folders).append(query.value(1).toString());
+    if (query.lastError().isValid()) {
+        result.error = query.lastError().text();
+        return result;
+    }
+    // The watch folders (issue #240).
+    if (!query.exec("SELECT id, path, mode, destination, date_folders, name_template, edit_preset, metadata_preset "
+                    "FROM watch_folders ORDER BY position")) {
+        result.error = query.lastError().text();
+        return result;
+    }
+    while (query.next()) {
+        CatalogWatchFolder watch{query.value(0).toString(), query.value(1).toString(), query.value(2).toInt() == 1,
+                                 query.value(3).toString(), query.value(4).toInt() == 1, query.value(5).toString(),
+                                 query.value(6).toString(), query.value(7).toString()};
+        if (!isValidWatchFolder(watch)) {
+            result.error = QStringLiteral("The catalog contains an invalid watch folder.");
+            return result;
+        }
+        result.watchFolders.append(std::move(watch));
+    }
     if (query.lastError().isValid())
         result.error = query.lastError().text();
     return result;
+}
+
+bool isValidWatchFolder(const CatalogWatchFolder &watch) {
+    if (watch.id.isEmpty() || watch.path.isEmpty() || !QFileInfo(watch.path).isAbsolute())
+        return false;
+    if (!watch.copy)
+        return watch.destination.isEmpty() && !watch.dateFolders && watch.nameTemplate.isEmpty();
+    return !watch.destination.isEmpty() && QFileInfo(watch.destination).isAbsolute() &&
+           (watch.nameTemplate.isEmpty() || isValidNameTemplate(watch.nameTemplate));
 }
 
 namespace {
@@ -2485,6 +2528,30 @@ bool writeOrders(QSqlQuery &query, const CatalogOrders &orders) {
             if (!query.exec())
                 return false;
         }
+    }
+    return true;
+}
+
+// Replaces the watch folders, in order (issue #240).
+bool writeWatchFolders(QSqlQuery &query, const QList<CatalogWatchFolder> &watchFolders) {
+    if (!query.exec("DELETE FROM watch_folders") ||
+        !query.prepare("INSERT INTO watch_folders(id, path, position, mode, destination, date_folders, name_template, "
+                       "edit_preset, metadata_preset) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"))
+        return false;
+    const auto text = [](const QString &value) { return value.isNull() ? QStringLiteral("") : value; };
+    for (qsizetype index = 0; index < watchFolders.size(); ++index) {
+        const auto &watch = watchFolders[index];
+        query.bindValue(0, watch.id);
+        query.bindValue(1, watch.path);
+        query.bindValue(2, index);
+        query.bindValue(3, watch.copy ? 1 : 0);
+        query.bindValue(4, text(watch.destination));
+        query.bindValue(5, watch.dateFolders ? 1 : 0);
+        query.bindValue(6, text(watch.nameTemplate));
+        query.bindValue(7, text(watch.editPreset));
+        query.bindValue(8, text(watch.metadataPreset));
+        if (!query.exec())
+            return false;
     }
     return true;
 }
@@ -2532,9 +2599,12 @@ bool writeAlbums(QSqlQuery &query, const QList<CatalogAlbum> &albums) {
 QString saveCatalog(const QString &path, const QList<CatalogPhoto> &photos, const QString &selection,
                     const std::optional<QList<CatalogAlbum>> &albums, const QList<CatalogKeywordChange> &keywordChanges,
                     const std::optional<QList<CatalogKeywordSet>> &keywordSets,
-                    const std::optional<CatalogOrders> &orders) {
+                    const std::optional<CatalogOrders> &orders,
+                    const std::optional<QList<CatalogWatchFolder>> &watchFolders) {
     if (!std::all_of(photos.cbegin(), photos.cend(), validMetadata) || (keywordSets && !validKeywordSets(*keywordSets)))
         return invalidMetadataError();
+    if (watchFolders && !std::all_of(watchFolders->cbegin(), watchFolders->cend(), isValidWatchFolder))
+        return QStringLiteral("A watch folder is invalid.");
     if (!std::all_of(photos.cbegin(), photos.cend(), validHistory) ||
         !std::all_of(photos.cbegin(), photos.cend(), validSnapshots))
         return QStringLiteral("A photo's history or snapshots are invalid.");
@@ -2696,6 +2766,11 @@ QString saveCatalog(const QString &path, const QList<CatalogPhoto> &photos, cons
     }
     // After the photos and removals, so the orders name only photos the catalog keeps.
     if (orders && !writeOrders(query, *orders)) {
+        const QString error = query.lastError().text();
+        database.rollback();
+        return error;
+    }
+    if (watchFolders && !writeWatchFolders(query, *watchFolders)) {
         const QString error = query.lastError().text();
         database.rollback();
         return error;
@@ -3346,7 +3421,8 @@ CatalogRestore restoreCatalog(const QString &path, const QString &source, bool c
         }
         if (result.error.isEmpty())
             result.error = saveCatalog(replacement, result.catalog.photos, result.catalog.selection, result.catalog.albums,
-                                       tree, result.catalog.keywordSets, result.catalog.orders);
+                                       tree, result.catalog.keywordSets, result.catalog.orders,
+                                       result.catalog.watchFolders);
     }
     if (!result.error.isEmpty())
         return result;

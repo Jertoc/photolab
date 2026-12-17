@@ -1,5 +1,6 @@
 // The editor backend: library filters, photo metadata, import and copy import, offline originals, thumbnails, and undo.
 #include <QScopeGuard>
+#include <QBuffer>
 #include <QColorSpace>
 #include <QDir>
 #include <QDirIterator>
@@ -52,6 +53,8 @@
 #include "editor/fingerprintcache.h"
 #include "editor/importcontroller.h"
 #include "editor/importcopy.h"
+#include "editor/importplan.h"
+#include "editor/watchfolders.h"
 #include "editor/metadatacontroller.h"
 #include "editor/offlineoriginals.h"
 #include "editor/offlinepreview.h"
@@ -8463,6 +8466,485 @@ private slots:
         QCOMPARE(reopened.photoModel()->rowForPath(copiedFirst), 0);
     }
 
+    // Every file under folder, hidden ones included, by path relative to it, sorted.
+    static QStringList filesUnder(const QString &folder) {
+        QStringList files;
+        QDirIterator it(folder, QDir::Files | QDir::Hidden | QDir::System, QDirIterator::Subdirectories);
+        while (it.hasNext())
+            files.append(QDir(folder).relativeFilePath(it.next()));
+        files.sort();
+        return files;
+    }
+
+    static QByteArray sha256(const QString &path) {
+        QFile file(path);
+        return file.open(QIODevice::ReadOnly) ? hashImportFile(file, [] { return false; }) : QByteArray{};
+    }
+
+    // Issue #240: the plan names copies by export's template rules, in date folders by the camera's
+    // wall clock or "undated", never taking a file on disk, a reserved (cataloged) path, or another
+    // copy's name in the batch.
+    void plansCopyNamesWithTemplatesAndDateFolders() {
+        QCOMPARE(importDateFolder("2026-12-16T14:30:45"), QString("2026/2026-12-16"));
+        // The clock as stated: an offset never moves the date.
+        QCOMPARE(importDateFolder("2026-12-16T23:30:45.25-08:00"), QString("2026/2026-12-16"));
+        QCOMPARE(importDateFolder(""), QString("undated"));
+        QCOMPARE(importDateFolder("not a date"), QString("undated"));
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString out = dir.filePath("out");
+        QVERIFY(QDir().mkpath(out + "/2026/2026-12-16"));
+        QVERIFY(write(out + "/2026/2026-12-16/2026-12-16-a.jpg", "taken"));
+        const CopySource a{"/src/a.jpg", {"a", "2026-12-16T14:30:45", "Harbour"}};
+        const CopySource sameName{"/other/a.jpg", {"a", "2026-12-16T15:00:00", ""}};
+        const CopySource undated{"/src/b.JPG", {"b", "", ""}};
+        const CopySource c{"/src/c.png", {"c", "2026-12-16T09:00:00", ""}};
+        // A cataloged original, perhaps offline, holds its path.
+        QSet<QString> reserved{importPathKey(out + "/2026/2026-12-16/2026-12-16-c.png")};
+        const CopyNaming dated{"{date}-{name}", true, {}};
+        const QStringList paths = planCopyPaths({a, sameName, undated, c}, out, dated, reserved);
+        QCOMPARE(paths, (QStringList{out + "/2026/2026-12-16/2026-12-16-a-2.jpg", out + "/2026/2026-12-16/2026-12-16-a-3.jpg",
+                                     out + "/undated/b.JPG", out + "/2026/2026-12-16/2026-12-16-c-2.png"}));
+        for (const auto &path : paths)
+            QVERIFY(reserved.contains(importPathKey(path)));
+        // Planning doesn't write anything.
+        QCOMPARE(filesUnder(out), QStringList{"2026/2026-12-16/2026-12-16-a.jpg"});
+
+        // {counter} takes the first free number, so a batch counts up; the suffix stays the original's.
+        QSet<QString> none;
+        QCOMPARE(planCopyPaths({a, sameName, c}, out, CopyNaming{"trip-{counter}", false, {}}, none),
+                 (QStringList{out + "/trip-001.jpg", out + "/trip-002.jpg", out + "/trip-001.png"}));
+        // {title} and {time}, made one safe name.
+        none.clear();
+        QCOMPARE(plannedCopyPath(out, CopyNaming{"{title} {time}", false, {}},
+                                 CopySource{"/src/a.jpg", {"a", "2026-12-16T14:30:45", "a/b:c"}}, none),
+                 out + "/a-b-c 14-30-45.jpg");
+        // Date folders without a template keep the original's name, numbered as copy import always did.
+        QCOMPARE(planCopyPaths({a, sameName}, out, CopyNaming{{}, true, {}}, none),
+                 (QStringList{out + "/2026/2026-12-16/a.jpg", out + "/2026/2026-12-16/a (2).jpg"}));
+        // An invalid template plans nothing.
+        QVERIFY(plannedCopyPath(out, CopyNaming{"{nope}", false, {}}, a, {}).isEmpty());
+        QVERIFY(!CopyNaming({"{name}", false, "a/b"}).isValid());
+    }
+
+    // Issue #240, acceptance 1: the preview and the import come from the same plan, so a copy import
+    // with a template and date folders writes exactly the names previewed, puts a photo without a
+    // capture date in "undated", replaces nothing, and copies every byte.
+    void copyImportWritesExactlyThePreviewedNames() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString in = dir.filePath("in"), out = dir.filePath("out");
+        QVERIFY(QDir().mkpath(in) && QDir().mkpath(out + "/2026/2026-12-16"));
+        QCOMPARE(writeStampedPhoto(in + "/one.jpg", {{"Exif.Photo.DateTimeOriginal", "2026:12:16 14:30:45"},
+                                                     {"Exif.Image.ImageDescription", "one"}}), QString());
+        QCOMPARE(writeStampedPhoto(in + "/two.jpg", {{"Exif.Photo.DateTimeOriginal", "2026:12:16 23:59:59"},
+                                                     {"Exif.Photo.OffsetTimeOriginal", "-08:00"},
+                                                     {"Exif.Image.ImageDescription", "two"}}), QString());
+        QImage plain(30, 20, QImage::Format_RGB32);
+        plain.fill(Qt::magenta);
+        QVERIFY(plain.save(in + "/none.png"));
+        // A file already at the first name stays as it is.
+        const QString taken = out + "/2026/2026-12-16/2026-12-16-one.jpg";
+        QVERIFY(write(taken, "keep this file"));
+        const QList<QUrl> urls{QUrl::fromLocalFile(in + "/one.jpg"), QUrl::fromLocalFile(in + "/two.jpg"),
+                               QUrl::fromLocalFile(in + "/none.png")};
+        const QString catalog = dir.filePath("catalog.sqlite3");
+        const QStringList expected{"2026/2026-12-16/2026-12-16-one-2.jpg", "2026/2026-12-16/2026-12-16-two.jpg",
+                                   "undated/none.png"};
+        {
+            Backend backend;
+            backend.openCatalog(catalog);
+            QTRY_VERIFY(!backend.busy());
+            QCOMPARE(backend.copyImportNames(urls, out, "{date}-{name}", true), expected);
+            // The first names of the preview are the plan's first names.
+            QCOMPARE(backend.copyImportNames(urls, out, "{date}-{name}", true, {}, 1), expected.mid(0, 1));
+            // Nothing to preview without a template or date folders, or with an invalid template.
+            QVERIFY(backend.copyImportNames(urls, out, {}, false).isEmpty());
+            QVERIFY(backend.copyImportNames(urls, out, "{bad}", true).isEmpty());
+            // An invalid template imports nothing (status 44).
+            QSignalSpy status(&backend, &Backend::statusChanged);
+            QVERIFY(backend.importCopies(urls, out, {}, {}, {}, "a/{name}", false));
+            QCOMPARE(status.last().first().toInt(), 44);
+            QCOMPARE(backend.photoModel()->rowCount(), 0);
+
+            QSignalSpy done(&backend, &Backend::copyImportFinished);
+            QVERIFY(backend.importCopies(urls, out, {}, {}, {}, "{date}-{name}", true));
+            QTRY_COMPARE(done.size(), 1);
+            QTRY_VERIFY(!backend.busy() && !backend.catalogSaving());
+            QCOMPARE(done.first(), (QList<QVariant>{3, 0, false}));
+            const QStringList sources{in + "/one.jpg", in + "/two.jpg", in + "/none.png"};
+            for (int i = 0; i < 3; ++i) {
+                const QString copy = QDir(out).filePath(expected[i]);
+                QVERIFY2(backend.photoModel()->rowForPath(QFileInfo(copy).canonicalFilePath()) >= 0, qPrintable(copy));
+                QCOMPARE(sha256(copy), sha256(sources[i]));
+                // The originals stay where they were, and aren't in the catalog.
+                QVERIFY(QFileInfo::exists(sources[i]));
+                QCOMPARE(backend.photoModel()->rowForPath(sources[i]), -1);
+            }
+            QCOMPARE(sha256(taken), QCryptographicHash::hash("keep this file", QCryptographicHash::Sha256));
+            // Nothing else: no stage left behind.
+            QStringList all = expected;
+            all.append("2026/2026-12-16/2026-12-16-one.jpg");
+            all.sort();
+            QCOMPARE(filesUnder(out), all);
+
+            // The copies' names are now taken: the next preview moves on, and importing the same files
+            // again skips them as duplicates, writing nothing.
+            QCOMPARE(backend.copyImportNames(urls, out, "{date}-{name}", true).first(),
+                     QString("2026/2026-12-16/2026-12-16-one-3.jpg"));
+            QSignalSpy duplicates(&backend, &Backend::importDuplicatesSkipped);
+            QVERIFY(backend.importCopies(urls, out, {}, {}, {}, "{date}-{name}", true));
+            QTRY_COMPARE(done.size(), 2);
+            QCOMPARE(duplicates.last().first().toInt(), 3);
+            QCOMPARE(filesUnder(out), all);
+        }
+        Backend reopened;
+        reopened.openCatalog(catalog);
+        QTRY_VERIFY(!reopened.busy());
+        QCOMPARE(reopened.photoModel()->rowCount(), 3);
+        for (const auto &name : expected)
+            QVERIFY(reopened.photoModel()->rowForPath(QFileInfo(QDir(out).filePath(name)).canonicalFilePath()) >= 0);
+
+        // Date folders without a template keep the prefix, in the preview as in the copies.
+        const QString prefixed = dir.filePath("prefixed");
+        QVERIFY(QDir().mkpath(prefixed));
+        Backend other;
+        other.openCatalog(dir.filePath("other.sqlite3"));
+        QTRY_VERIFY(!other.busy());
+        const QStringList names{"2026/2026-12-16/trip-one.jpg", "2026/2026-12-16/trip-two.jpg",
+                                "undated/trip-none.png"};
+        QCOMPARE(other.copyImportNames(urls, prefixed, {}, true, {}, -1, "trip-"), names);
+        QSignalSpy finished(&other, &Backend::copyImportFinished);
+        QVERIFY(other.importCopies(urls, prefixed, "trip-", {}, {}, {}, true));
+        QTRY_COMPARE(finished.size(), 1);
+        QTRY_VERIFY(!other.busy() && !other.catalogSaving());
+        QCOMPARE(filesUnder(prefixed), names);
+    }
+
+    // Issue #240, acceptance 2: cancelling a templated copy import keeps the finished copy imported and
+    // leaves no partial file or folder made for the copy that didn't finish.
+    void cancellingATemplatedCopyImportLeavesNoPartialFiles() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString out = dir.filePath("out");
+        QVERIFY(QDir().mkpath(out));
+        const QString first = dir.filePath("first.bmp"), second = dir.filePath("second.bmp");
+        QImage small(24, 18, QImage::Format_RGB32);
+        small.fill(Qt::cyan);
+        QVERIFY(small.save(first));
+        QImage large(4096, 3072, QImage::Format_RGB32);
+        large.fill(Qt::blue);
+        QVERIFY(large.save(second));
+        const QString catalog = dir.filePath("catalog.sqlite3");
+        {
+            Backend backend;
+            backend.openCatalog(catalog);
+            QTRY_VERIFY(!backend.busy());
+            connect(backend.photoModel(), &QAbstractItemModel::rowsInserted, &backend,
+                    [&] { backend.cancelCopyImport(); });
+            QSignalSpy done(&backend, &Backend::copyImportFinished);
+            QVERIFY(backend.importCopies({QUrl::fromLocalFile(first), QUrl::fromLocalFile(second)}, out, {}, {}, {},
+                                         "{name}-copy", true));
+            QTRY_COMPARE(done.size(), 1);
+            QTRY_VERIFY(!backend.catalogSaving());
+            QCOMPARE(done.first(), (QList<QVariant>{1, 0, true}));
+            QCOMPARE(filesUnder(out), QStringList{"undated/first-copy.bmp"});
+            QCOMPARE(sha256(out + "/undated/first-copy.bmp"), sha256(first));
+        }
+        Backend reopened;
+        reopened.openCatalog(catalog);
+        QTRY_VERIFY(reopened.sourceReady());
+        QCOMPARE(reopened.photoModel()->rowCount(), 1);
+        QVERIFY(reopened.photoModel()->rowForPath(QFileInfo(out + "/undated/first-copy.bmp").canonicalFilePath()) >= 0);
+
+        // A copy cancelled while it is staged removes its stage and the date folders made for it.
+        const QString source = dir.filePath("large.bin");
+        QVERIFY(write(source, QByteArray(1024 * 1024, 'a')));
+        QFileInfo info(source);
+        info.stat();
+        int checks = 0;
+        const auto cancel = [&] { return ++checks >= 3; };
+        QVERIFY(copyImportFileTo(info, out + "/2030/2030-01-01/large.bin", {}, cancel, [] { return QString(); })
+                    .isEmpty());
+        QVERIFY(!QFileInfo::exists(out + "/2030"));
+        QCOMPARE(filesUnder(out), QStringList{"undated/first-copy.bmp"});
+        // Uncancelled, it lands exactly there with the same bytes.
+        QCOMPARE(copyImportFileTo(info, out + "/2030/2030-01-01/large.bin", {}, [] { return false; },
+                                  [] { return QString(); }),
+                 out + "/2030/2030-01-01/large.bin");
+        QCOMPARE(sha256(out + "/2030/2030-01-01/large.bin"), sha256(source));
+        // When another file takes the planned name first, it is never replaced: the copy takes the next
+        // name the plan gives.
+        QCOMPARE(copyImportFileTo(info, out + "/2030/2030-01-01/large.bin", {}, [] { return false; },
+                                  [&] { return out + "/2030/2030-01-01/large-2.bin"; }),
+                 out + "/2030/2030-01-01/large-2.bin");
+        QCOMPARE(sha256(out + "/2030/2030-01-01/large.bin"), sha256(source));
+    }
+
+    // Issue #240, acceptance 3: a watch folder imports a new file once, only after it has finished being
+    // written, by reference or as a copy with its naming, with its presets; a duplicate is skipped; the
+    // watches are kept in the catalog; and removing one stops it and releases its folder.
+    void watchFoldersImportNewFilesOnceWhenWritten() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QByteArray previous = qgetenv("XDG_CONFIG_HOME");
+        const bool hadPrevious = qEnvironmentVariableIsSet("XDG_CONFIG_HOME");
+        const auto restore = qScopeGuard([&] {
+            hadPrevious ? qputenv("XDG_CONFIG_HOME", previous) : qunsetenv("XDG_CONFIG_HOME");
+        });
+        qputenv("XDG_CONFIG_HOME", dir.filePath("config").toUtf8());
+        Adjustments look;
+        look.values[Adjustments::Exposure] = 55;
+        const auto preset = makeEditPreset("Bright", {"tone"}, QSize(30, 20), look);
+        QVERIFY(preset);
+        QVERIFY(saveEditPresets(editPresetsPath(), {*preset}).isEmpty());
+        const auto agency = makeMetadataPreset("Agency", {{"title", "Watched"}, {"city", "Aarhus"}});
+        QVERIFY(agency);
+        QVERIFY(saveMetadataPresets(metadataPresetsPath(), {*agency}).isEmpty());
+
+        const QString tether = dir.filePath("tether"), card = dir.filePath("card"), out = dir.filePath("out");
+        QVERIFY(QDir().mkpath(tether) && QDir().mkpath(card) && QDir().mkpath(out));
+        const auto pngBytes = [](QColor color) {
+            QImage image(30, 20, QImage::Format_RGB32);
+            image.fill(color);
+            QByteArray bytes;
+            QBuffer buffer(&bytes);
+            buffer.open(QIODevice::WriteOnly);
+            image.save(&buffer, "PNG");
+            return bytes;
+        };
+        QVERIFY(write(tether + "/before.png", pngBytes(Qt::gray)));
+        const QString catalog = dir.filePath("catalog.sqlite3");
+        QString tetherId;
+        {
+            CatalogTestPicker picker;
+            Backend backend;
+            backend.setPicker(&picker);
+            backend.watchFolderPart().setTiming(0, 0);
+            backend.openCatalog(catalog);
+            QTRY_VERIFY(!backend.busy());
+            QSignalSpy chosen(&backend, &Backend::watchFolderSelected);
+            backend.chooseWatchFolder();
+            QCOMPARE(picker.watchFolderRequests, 1);
+            emit picker.watchFolderSelected(QUrl::fromLocalFile(tether));
+            QCOMPARE(chosen.size(), 1);
+            QCOMPARE(chosen.first().first().toString(), tether);
+
+            // Refusals.
+            QCOMPARE(backend.addWatchFolder(dir.filePath("missing"), false), QString("folder"));
+            QCOMPARE(backend.addWatchFolder(card, true, dir.filePath("missing")), QString("destination"));
+            QCOMPARE(backend.addWatchFolder(card, true, card), QString("destination"));
+            QCOMPARE(backend.addWatchFolder(card, true, out, "{bad}"), QString("template"));
+            QCOMPARE(backend.addWatchFolder(card, false, {}, {}, false, "Missing"), QString("editPreset"));
+            QCOMPARE(backend.addWatchFolder(card, false, {}, {}, false, {}, "Missing"), QString("metadataPreset"));
+            QVERIFY(backend.watchFolders().isEmpty());
+
+            // A reference watch never renames (decision 4): its template and date folders are dropped.
+            QSignalSpy changed(&backend, &Backend::watchFoldersChanged);
+            tetherId = backend.addWatchFolder(tether, false, out, "{date}-{name}", true, "bright", "Agency");
+            QVERIFY(!tetherId.isEmpty() && changed.size() >= 1);
+            QCOMPARE(backend.addWatchFolder(tether, false), QString("duplicate"));
+            auto watch = backend.watchFolders().first().toMap();
+            QCOMPARE(watch.value("path").toString(), QFileInfo(tether).canonicalFilePath());
+            QVERIFY(!watch.value("copy").toBool());
+            QVERIFY(watch.value("destination").toString().isEmpty());
+            QVERIFY(watch.value("nameTemplate").toString().isEmpty());
+            QVERIFY(!watch.value("dateFolders").toBool());
+            QCOMPARE(watch.value("state").toString(), QString("watching"));
+            QVERIFY(backend.watchFolderPart().watchedDirectories().contains(QFileInfo(tether).canonicalFilePath()));
+
+            // What was there before is left alone.
+            backend.scanWatchFolders();
+            backend.scanWatchFolders();
+            QTest::qWait(50);
+            QCOMPARE(backend.photoModel()->rowCount(), 0);
+
+            // A file being written: half of it, then the rest. It changes between scans, so it isn't
+            // imported until a scan finds it unchanged.
+            const QByteArray bytes = pngBytes(Qt::red);
+            const QString arriving = tether + "/arriving.png";
+            QVERIFY(write(arriving, bytes.left(bytes.size() / 2)));
+            backend.scanWatchFolders();
+            QFile growing(arriving);
+            QVERIFY(growing.open(QIODevice::Append));
+            QVERIFY(growing.write(bytes.mid(bytes.size() / 2)) == bytes.size() - bytes.size() / 2);
+            growing.close();
+            QVERIFY(QFile(arriving).size() == bytes.size());
+            backend.scanWatchFolders();
+            QVERIFY(!backend.busy());
+            QCOMPARE(backend.photoModel()->rowCount(), 0);
+            // Unchanged since the last scan: imported, with both presets.
+            backend.scanWatchFolders();
+            QTRY_VERIFY(!backend.busy() && backend.photoModel()->rowCount() == 1);
+            const QString arrived = QFileInfo(arriving).canonicalFilePath();
+            const int row = backend.photoModel()->rowForPath(arrived);
+            QCOMPARE(row, 0);
+            backend.select(row);
+            QTRY_VERIFY(backend.sourceReady());
+            QCOMPARE(backend.values().at(Adjustments::Exposure).toInt(), 55);
+            QCOMPARE(backend.metadata().value("title").toString(), QString("Watched"));
+            QCOMPARE(backend.metadata().value("city").toString(), QString("Aarhus"));
+            QCOMPARE(backend.originalPreview().pixelColor(0, 0), QColor(Qt::red));
+            // Once only: later scans, even after the file changes, don't import it again.
+            QVERIFY(write(arriving, pngBytes(Qt::darkRed)));
+            for (int i = 0; i < 3; ++i)
+                backend.scanWatchFolders();
+            QTest::qWait(50);
+            QTRY_VERIFY(!backend.busy());
+            QCOMPARE(backend.photoModel()->rowCount(), 1);
+
+            // A byte duplicate of a cataloged photo is skipped, as on any import.
+            QVERIFY(write(tether + "/again.png", pngBytes(Qt::darkRed)));
+            QSignalSpy duplicates(&backend, &Backend::importDuplicatesSkipped);
+            backend.scanWatchFolders();
+            backend.scanWatchFolders();
+            QTRY_VERIFY(duplicates.size() == 1 && !backend.busy());
+            QCOMPARE(duplicates.first().first().toInt(), 1);
+            QCOMPARE(backend.photoModel()->rowCount(), 1);
+
+            // A copy watch: named by its template in date folders, with the metadata preset; the source
+            // stays where it was and out of the catalog.
+            const QString cardId = backend.addWatchFolder(card, true, out, "{date}-{name}", true, {}, "Agency");
+            QVERIFY(!cardId.isEmpty() && cardId != tetherId);
+            QCOMPARE(writeStampedPhoto(card + "/shot.jpg", {{"Exif.Photo.DateTimeOriginal", "2026:12:16 14:30:45"},
+                                                            {"Exif.Image.ImageDescription", "shot"}}), QString());
+            backend.scanWatchFolders();
+            backend.scanWatchFolders();
+            const QString copy = out + "/2026/2026-12-16/2026-12-16-shot.jpg";
+            QTRY_VERIFY(!backend.busy() && backend.photoModel()->rowCount() == 2);
+            QTRY_VERIFY(!backend.catalogSaving());
+            QCOMPARE(filesUnder(out), QStringList{"2026/2026-12-16/2026-12-16-shot.jpg"});
+            QCOMPARE(sha256(copy), sha256(card + "/shot.jpg"));
+            QVERIFY(backend.photoModel()->rowForPath(QFileInfo(copy).canonicalFilePath()) >= 0);
+            QCOMPARE(backend.photoModel()->rowForPath(QFileInfo(card + "/shot.jpg").canonicalFilePath()), -1);
+            // The copy's own source is never imported a second time.
+            backend.scanWatchFolders();
+            backend.scanWatchFolders();
+            QTest::qWait(50);
+            QTRY_VERIFY(!backend.busy());
+            QCOMPARE(filesUnder(out), QStringList{"2026/2026-12-16/2026-12-16-shot.jpg"});
+            QTRY_VERIFY(!backend.catalogSaving());
+            QVERIFY(backend.catalogSaveError().isEmpty());
+        }
+
+        // Kept in the catalog: both watches come back, and their folders are watched again.
+        {
+            Backend backend;
+            backend.watchFolderPart().setTiming(0, 0);
+            backend.openCatalog(catalog);
+            QTRY_VERIFY(!backend.busy());
+            QCOMPARE(backend.watchFolders().size(), 2);
+            const auto first = backend.watchFolders().at(0).toMap(), second = backend.watchFolders().at(1).toMap();
+            QCOMPARE(first.value("id").toString(), tetherId);
+            QCOMPARE(first.value("editPreset").toString(), QString("bright"));
+            QCOMPARE(first.value("metadataPreset").toString(), QString("Agency"));
+            QVERIFY(second.value("copy").toBool());
+            QCOMPARE(second.value("destination").toString(), QFileInfo(out).canonicalFilePath());
+            QCOMPARE(second.value("nameTemplate").toString(), QString("{date}-{name}"));
+            QVERIFY(second.value("dateFolders").toBool());
+            QCOMPARE(backend.watchFolderPart().watchedDirectories().size(), 2);
+
+            // Removing a watch stops it: its folder is released, and a new file there isn't imported.
+            QVERIFY(backend.removeWatchFolder(tetherId));
+            QVERIFY(!backend.removeWatchFolder(tetherId));
+            QCOMPARE(backend.watchFolders().size(), 1);
+            QVERIFY(!backend.watchFolderPart().watchedDirectories().contains(QFileInfo(tether).canonicalFilePath()));
+            QVERIFY(write(tether + "/later.png", pngBytes(Qt::yellow)));
+            for (int i = 0; i < 3; ++i)
+                backend.scanWatchFolders();
+            QTest::qWait(50);
+            QTRY_VERIFY(!backend.busy() && !backend.catalogSaving());
+            QCOMPARE(backend.photoModel()->rowCount(), 2);
+        }
+        const auto loaded = loadCatalog(catalog);
+        QVERIFY2(loaded.error.isEmpty(), qPrintable(loaded.error));
+        QCOMPARE(loaded.watchFolders.size(), 1);
+        QCOMPARE(loaded.watchFolders.first().path, QFileInfo(card).canonicalFilePath());
+    }
+
+    // Issue #240: a watch whose preset was deleted imports nothing until it is back, rather than
+    // importing without it; its state says so.
+    void watchFolderWaitsForAMissingPreset() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QByteArray previous = qgetenv("XDG_CONFIG_HOME");
+        const bool hadPrevious = qEnvironmentVariableIsSet("XDG_CONFIG_HOME");
+        const auto restore = qScopeGuard([&] {
+            hadPrevious ? qputenv("XDG_CONFIG_HOME", previous) : qunsetenv("XDG_CONFIG_HOME");
+        });
+        qputenv("XDG_CONFIG_HOME", dir.filePath("config").toUtf8());
+        const auto agency = makeMetadataPreset("Agency", {{"city", "Aarhus"}});
+        QVERIFY(agency);
+        QVERIFY(saveMetadataPresets(metadataPresetsPath(), {*agency}).isEmpty());
+        const QString tether = dir.filePath("tether");
+        QVERIFY(QDir().mkpath(tether));
+        Backend backend;
+        backend.watchFolderPart().setTiming(0, 0);
+        backend.openCatalog(dir.filePath("catalog.sqlite3"));
+        QTRY_VERIFY(!backend.busy());
+        QVERIFY(!backend.addWatchFolder(tether, false, {}, {}, false, {}, "Agency").isEmpty());
+        QVERIFY(saveMetadataPresets(metadataPresetsPath(), {}).isEmpty());
+        QImage image(30, 20, QImage::Format_RGB32);
+        image.fill(Qt::green);
+        QVERIFY(image.save(tether + "/new.png"));
+        backend.scanWatchFolders();
+        backend.scanWatchFolders();
+        QTest::qWait(50);
+        QCOMPARE(backend.photoModel()->rowCount(), 0);
+        QCOMPARE(backend.watchFolders().first().toMap().value("state").toString(), QString("presetMissing"));
+        QVERIFY(saveMetadataPresets(metadataPresetsPath(), {*agency}).isEmpty());
+        backend.scanWatchFolders();
+        QTRY_VERIFY(!backend.busy() && backend.photoModel()->rowCount() == 1);
+        QCOMPARE(backend.watchFolders().first().toMap().value("state").toString(), QString("watching"));
+    }
+
+    void cancellingAWatchFolderCopyImportTriesItsFilesAgain() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString tether = dir.filePath("tether");
+        const QString out = dir.filePath("out");
+        QVERIFY(QDir().mkpath(tether));
+        QVERIFY(QDir().mkpath(out));
+        Backend backend;
+        backend.watchFolderPart().setTiming(0, 0);
+        backend.openCatalog(dir.filePath("catalog.sqlite3"));
+        QTRY_VERIFY(!backend.busy());
+        QVERIFY(!backend.addWatchFolder(tether, true, out, "{name}-watched").isEmpty());
+        // The first copy import is cancelled as it starts, before the worker copies anything.
+        bool cancelOnce = true;
+        connect(&backend, &Backend::copyImportChanged, this, [&] {
+            if (cancelOnce && backend.copyImportActive()) {
+                cancelOnce = false;
+                backend.cancelCopyImport();
+            }
+        });
+        QSignalSpy finished(&backend, &Backend::copyImportFinished);
+        QImage image(30, 20, QImage::Format_RGB32);
+        image.fill(Qt::cyan);
+        QVERIFY(image.save(tether + "/new.png"));
+        backend.scanWatchFolders();
+        backend.scanWatchFolders();
+        QTRY_COMPARE(finished.size(), 1);
+        QTRY_VERIFY(!backend.busy() && !backend.catalogSaving());
+        QCOMPARE(finished.first(), (QList<QVariant>{0, 0, true}));
+        QCOMPARE(backend.photoModel()->rowCount(), 0);
+        QCOMPARE(filesUnder(out), QStringList{});
+        // The file waits to be stable again, then is imported once.
+        backend.scanWatchFolders();
+        backend.scanWatchFolders();
+        QTRY_COMPARE(finished.size(), 2);
+        QTRY_VERIFY(!backend.busy() && !backend.catalogSaving());
+        QCOMPARE(finished.last(), (QList<QVariant>{1, 0, false}));
+        QCOMPARE(filesUnder(out), QStringList{"new-watched.png"});
+        QCOMPARE(sha256(out + "/new-watched.png"), sha256(tether + "/new.png"));
+        backend.scanWatchFolders();
+        backend.scanWatchFolders();
+        QTest::qWait(50);
+        QCOMPARE(finished.size(), 2);
+        QCOMPARE(backend.photoModel()->rowCount(), 1);
+    }
+
     void importsProgressivelyWithoutLoadingEveryThumbnail() {
         QTemporaryDir dir;
         QList<QUrl> urls;
@@ -9374,7 +9856,8 @@ private slots:
         }
         QCOMPARE(scalar("SELECT count(*) FROM photo_metadata").toInt(), 1);
         // As the older build leaves it: v12's photo_metadata, and b's keyword without a metadata row.
-        QStringList downgrade;
+        // Without v14's watch folders (issue #240) too.
+        QStringList downgrade{"DROP TABLE watch_folders"};
         for (const auto &field : iptc::fields)
             downgrade << QString("ALTER TABLE photo_metadata DROP COLUMN %1").arg(QLatin1String(field.column));
         downgrade << "ALTER TABLE photo_metadata DROP COLUMN iptc_unread" << "DELETE FROM photo_metadata"
@@ -9393,7 +9876,7 @@ private slots:
         Backend backend;
         backend.openCatalog(catalog, {});
         QTRY_VERIFY(backend.photoModel()->rowCount() == 3 && !backend.busy());
-        QCOMPARE(scalar("PRAGMA user_version").toInt(), 13);
+        QCOMPARE(scalar("PRAGMA user_version").toInt(), 14);
         QCOMPARE(scalar("SELECT count(*) FROM photo_metadata").toInt(), 0);
         // c is removed and put back first; its undo stores the photo's metadata, every field unread.
         QCOMPARE(backend.removePhotos({photoKey(backend.photoModel(), paths[2])}), QString());

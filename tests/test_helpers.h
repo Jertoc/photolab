@@ -65,6 +65,8 @@ public:
     int lookRequests = 0;
     void openMaskModel() override { ++maskModelRequests; }
     int maskModelRequests = 0;
+    void openWatchFolder() override { ++watchFolderRequests; }
+    int watchFolderRequests = 0;
 };
 
 // Points HOME and XDG_DATA_HOME at folders inside root for its lifetime (issue #232), so the desktop

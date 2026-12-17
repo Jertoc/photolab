@@ -821,6 +821,60 @@ Plan (December 13, 2026, local time): [issuecomment-7685740638](https://github.c
 - **Tests:** imaging: `calibrationAtZeroIsSkipped`, `calibrationMatrixKeepsNeutrals`, `calibrationMovesTheChartsPrimaries`, and the adjustment table test; catalog: `storesCalibration`, the golden and paste-field tests; CLI: `cliExportCalibrates` and the help fixture; editor: `calibrationTravelsThroughTheEditor`; UI: `windowShowsTheAdjustmentLabels`.
 - **Manual desktop checks still to do:** the sliders on real RAW and JPEG photos, and the panel's layout in a narrow window.
 
+## Issue #240 import rename templates, date folders, and watch folders
+
+- **State (December 17, 2026):** implemented on `feature/240-import-templates-watch-folders`, based on main `0705cb4`. It is uncommitted in the working tree, with no PR, fresh review, or CI run yet. **Not yet built or tested:** the build and test commands needed approval that this session didn't have. Run `bin/test` first and fix any compile or test failures. The issue file wasn't readable, so the text came from the task brief.
+- **What:**
+  - Catalog schema v14 (`watch_folders`) and its migration. Backup and restore carry the table, and a v13 backup restores and upgrades.
+  - `src/editor/importplan` holds `CopyNaming`, `importDateFolder`, `readCopySource`, `plannedCopyPath`, and `planCopyPaths`, and reuses export's `availableExportPath`. `availableExportPath` now accepts an empty suffix; export always passes one.
+  - `copyImportFileTo` copies to a planned path, makes the date folders, and replans on a collision.
+  - `ImportController` gains:
+    - `copyNames` (the preview);
+    - `importWatched`;
+    - `copyDestination`;
+    - `isImportablePhoto`;
+    - the template and date-folder options of `importCopies`;
+    - status 44 for an invalid template.
+  - `src/editor/watchfolders` is the `WatchFolders` part. It handles the stability check, a baseline at start, once-only import, preset resolution, and its states.
+  - Backend gains:
+    - the `watchFolders` property;
+    - `copyImportNames`, `addWatchFolder`, `removeWatchFolder`, `chooseWatchFolder`, and `scanWatchFolders`;
+    - two new signals, `watchFoldersChanged` and `watchFolderSelected`, appended last. `backend_signals.txt` should be unchanged, because `replace` emits nothing when no watches are involved. Verify this.
+  - `FilePicker::openWatchFolder`.
+  - UI:
+    - the import dialog's rename template, date-folder option, and live name preview;
+    - `WatchFoldersDialog.qml`, opened from the Catalog and More menus.
+  - Decisions 1 to 4 are in [project memory](project-memory.md); see [Copy naming and watch folders](architecture.md#copy-naming-and-watch-folders).
+- **Tests:**
+  - Catalog tests:
+    - `savesWatchFoldersThroughReopenAndRestore`;
+    - `migratesAVersion13CatalogAndRestoresAVersion13Backup`;
+    - the v14 version updates.
+  - Editor tests:
+    - `plansCopyNamesWithTemplatesAndDateFolders`;
+    - `copyImportWritesExactlyThePreviewedNames`;
+    - `cancellingATemplatedCopyImportLeavesNoPartialFiles`;
+    - `watchFoldersImportNewFilesOnceWhenWritten`;
+    - `watchFolderWaitsForAMissingPreset`;
+    - `cancellingAWatchFolderCopyImportTriesItsFilesAgain`.
+  - UI test: `windowRenamesCopiesAndManagesWatchFolders`.
+  - `deploy_local_tests.py` expects v14 and a `pre-v14-*` snapshot.
+- **Manual desktop checks still to do:**
+  - the dialogs in a small window;
+  - a watch folder receiving files from a camera card copy and from a browser download;
+  - migrating a copy of the live catalog.
+- **Uncompiled read-through (a fresh agent, read only):** it found no compile or link problems and traced every new test as passing. Two of its findings are fixed:
+  - the preview now takes the prefix the import uses with date folders;
+  - a cancelled watch copy import's files are tried again.
+  Still open:
+  - a file that fails to copy is not retried this session;
+  - a card that is unmounted and inserted again starts a new baseline, so photos already on it are left alone;
+  - a source already in its date folder under the destination gets a second copy;
+  - the preview reads up to three files on the GUI thread as the template is typed.
+- **Left for follow-ups:**
+  - watching subfolders;
+  - remembering which files were handled across restarts (today, files already present when Photo Lab starts are left alone).
+
 ## Unfinished work and known issues
 
 - **Next task:** issue #25's planned slices 1 and 2 are merged. The issue stays open for:

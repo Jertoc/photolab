@@ -97,10 +97,16 @@ QVariant sqlValue(const QString &path, const QString &statement) {
     return value;
 }
 
-// The statements that turn a v13 catalog's photo_metadata back into v12's: the IPTC Core columns
-// (issue #235) dropped. A test that makes an older catalog from a current one runs these first.
+// The statement that turns a v14 catalog back into v13's: the watch folders (issue #240) dropped.
+QStringList withoutWatchFolders() {
+    return {"DROP TABLE watch_folders"};
+}
+
+// The statements that turn a v14 catalog back into v12's: the watch folders dropped, then
+// photo_metadata's IPTC Core columns (issue #235). A test that makes an older catalog from a current one
+// runs these first.
 QStringList withoutIptcColumns() {
-    QStringList statements;
+    QStringList statements = withoutWatchFolders();
     for (const auto &field : iptc::fields)
         statements.append(QStringLiteral("ALTER TABLE photo_metadata DROP COLUMN %1").arg(QLatin1String(field.column)));
     statements.append("ALTER TABLE photo_metadata DROP COLUMN iptc_unread");
@@ -3906,7 +3912,10 @@ private slots:
         // The v7 and v8 tables exist and start empty: no metadata, history, or snapshots are invented
         // for existing photos, whose edits alone are their history. A v8 catalog keeps its history
         // and snapshots through v9's rebuild of the photos table.
-        QCOMPARE(sqlValue(path, "PRAGMA user_version").toInt(), 13);
+        QCOMPARE(sqlValue(path, "PRAGMA user_version").toInt(), 14);
+        // v14: the watch folder table exists, empty (issue #240).
+        QCOMPARE(sqlValue(path, "SELECT count(*) FROM watch_folders").toInt(), 0);
+        QVERIFY(migrated.watchFolders.isEmpty());
         // v13: the IPTC Core columns exist (issue #235); no metadata row is invented for them.
         for (const auto &field : iptc::fields) {
             QVERIFY2(sqlValue(path, QStringLiteral("SELECT count(*) FROM pragma_table_info('photo_metadata') WHERE name = '%1'")
@@ -5388,7 +5397,7 @@ private slots:
             Backend backend;
             backend.openCatalog(catalog);
             QTRY_VERIFY(backend.sourceReady() && backend.canBackupCatalog());
-            QCOMPARE(sqlValue(catalog, "PRAGMA user_version").toInt(), 13);
+            QCOMPARE(sqlValue(catalog, "PRAGMA user_version").toInt(), 14);
             QCOMPARE(sqlValue(catalog, "SELECT count(*) FROM photo_order").toInt(), 0);
             QCOMPARE(sqlValue(catalog, "SELECT rule FROM albums WHERE kind = 1").toString(), rule);
             auto *library = backend.libraryModel();
@@ -5445,7 +5454,7 @@ private slots:
         };
         auto loaded = loadCatalog(path);
         check(loaded);
-        QCOMPARE(sqlValue(path, "PRAGMA user_version").toInt(), 13);
+        QCOMPARE(sqlValue(path, "PRAGMA user_version").toInt(), 14);
         for (const auto &field : iptc::fields)
             QCOMPARE(sqlValue(path, QString("SELECT %1 FROM photo_metadata").arg(QLatin1String(field.column))).toString(),
                      QString());
@@ -5635,7 +5644,7 @@ private slots:
 
         auto migrated = loadCatalog(path);
         QVERIFY2(migrated.error.isEmpty(), qPrintable(migrated.error));
-        QCOMPARE(sqlValue(path, "PRAGMA user_version").toInt(), 13);
+        QCOMPARE(sqlValue(path, "PRAGMA user_version").toInt(), 14);
         QCOMPARE(keywordsAt(migrated, dir.filePath("one.png")), loadedSampleMetadata().keywords);
         QCOMPARE(keywordsAt(migrated, dir.filePath("two.png")), (QStringList{"Beach", "Forest"}));
         // Every keyword is a top-level keyword with its id.
@@ -6046,18 +6055,123 @@ private slots:
             photo.metadata = sampleMetadata();
             QVERIFY(saveCatalog(path, {photo}, "p1").isEmpty());
         }
-        QCOMPARE(catalogSchemaVersion(), 13);
-        QVERIFY(runSql(path, {"PRAGMA user_version = 14"}).isEmpty());
+        QCOMPARE(catalogSchemaVersion(), 14);
+        QVERIFY(runSql(path, {"PRAGMA user_version = 15"}).isEmpty());
 
         const auto loaded = loadCatalog(path);
-        QCOMPARE(loaded.error, QString("Unsupported catalog version 14."));
+        QCOMPARE(loaded.error, QString("Unsupported catalog version 15."));
         QVERIFY(!backupCatalog(path, dir.filePath("backup.sqlite3")).isEmpty());
         const QString target = dir.filePath("target.sqlite3");
         QVERIFY(loadCatalog(target).error.isEmpty());
-        QCOMPARE(restoreCatalog(target, path, true).error, QString("Unsupported catalog version 14."));
+        QCOMPARE(restoreCatalog(target, path, true).error, QString("Unsupported catalog version 15."));
         // The newer catalog is left exactly as it was.
-        QCOMPARE(sqlValue(path, "PRAGMA user_version").toInt(), 14);
+        QCOMPARE(sqlValue(path, "PRAGMA user_version").toInt(), 15);
         QCOMPARE(sqlValue(path, "SELECT count(*) FROM photo_keywords").toInt(), 4);
+    }
+
+    // Issue #240, decision 1: watch folders live in the catalog, in order, with their mode, a copy's
+    // destination, date folders, and template, and the presets they apply, through a reopen and a
+    // backup and restore.
+    void savesWatchFoldersThroughReopenAndRestore() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath("catalog.sqlite3");
+        const QList<CatalogWatchFolder> watches{
+            {"w1", dir.filePath("tether"), false, {}, false, {}, "Bright", {}},
+            {"w2", dir.filePath("card"), true, dir.filePath("photos"), true, "{date}-{name}", {}, "Agency"}};
+        {
+            auto catalog = loadCatalog(path);
+            QVERIFY2(catalog.error.isEmpty(), qPrintable(catalog.error));
+            QVERIFY(catalog.watchFolders.isEmpty());
+            QCOMPARE(saveCatalog(path, {}, {}, std::nullopt, {}, std::nullopt, std::nullopt, watches), QString());
+            // A save that doesn't carry them leaves them alone.
+            CatalogPhoto photo{"p1", dir.filePath("one.png"), QSize(32, 20), {}, dir.path()};
+            QCOMPARE(saveCatalog(path, {photo}, "p1"), QString());
+        }
+        auto loaded = loadCatalog(path);
+        QVERIFY2(loaded.error.isEmpty(), qPrintable(loaded.error));
+        QCOMPARE(loaded.watchFolders, watches);
+        loaded.lock.reset();
+
+        // Invalid watches are refused, and nothing is written: renaming belongs to copies only
+        // (decision 4), a copy needs an absolute destination, and a template must be valid.
+        const QList<QList<CatalogWatchFolder>> invalid{
+            {{"w3", dir.filePath("x"), false, {}, false, "{name}", {}, {}}},
+            {{"w3", dir.filePath("x"), false, dir.filePath("y"), false, {}, {}, {}}},
+            {{"w3", dir.filePath("x"), true, "relative", false, {}, {}, {}}},
+            {{"w3", dir.filePath("x"), true, dir.filePath("y"), false, "{unknown}", {}, {}}},
+            {{"w3", "relative", false, {}, false, {}, {}, {}}},
+            {{{}, dir.filePath("x"), false, {}, false, {}, {}, {}}}};
+        for (const auto &list : invalid)
+            QCOMPARE(saveCatalog(path, {}, {}, std::nullopt, {}, std::nullopt, std::nullopt, list),
+                     QString("A watch folder is invalid."));
+        QCOMPARE(loadCatalog(path).watchFolders, watches);
+        // A row no build would write fails the load.
+        QCOMPARE(runSql(path, {"UPDATE watch_folders SET destination = 'relative' WHERE id = 'w2'"}), QString());
+        QCOMPARE(loadCatalog(path).error, QString("The catalog contains an invalid watch folder."));
+        QCOMPARE(runSql(path, {QString("UPDATE watch_folders SET destination = '%1' WHERE id = 'w2'")
+                                   .arg(dir.filePath("photos"))}), QString());
+
+        const QString backup = dir.filePath("backup.sqlite3");
+        QCOMPARE(backupCatalog(path, backup), QString());
+        const QString target = dir.filePath("target.sqlite3");
+        QVERIFY(loadCatalog(target).error.isEmpty());
+        auto restored = restoreCatalog(target, backup, true);
+        QVERIFY2(restored.error.isEmpty(), qPrintable(restored.error));
+        QCOMPARE(restored.catalog.watchFolders, watches);
+        restored.catalog.lock.reset();
+        QCOMPARE(loadCatalog(target).watchFolders, watches);
+    }
+
+    // Issue #240, decision 1: a v13 catalog opens as v14 with an empty watch folder table and every
+    // photo intact, and a v13 backup restores and upgrades the same way.
+    void migratesAVersion13CatalogAndRestoresAVersion13Backup() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath("catalog.sqlite3");
+        {
+            auto catalog = loadCatalog(path);
+            QVERIFY2(catalog.error.isEmpty(), qPrintable(catalog.error));
+            CatalogPhoto first{"p1", dir.filePath("one.png"), QSize(32, 20), {}, dir.path()};
+            first.metadata = sampleMetadata();
+            first.source = sampleSource();
+            CatalogPhoto second{"p2", dir.filePath("two.png"), QSize(32, 20), {}, dir.path()};
+            QCOMPARE(saveCatalog(path, {first, second}, "p2"), QString());
+        }
+        QCOMPARE(runSql(path, withoutWatchFolders() + QStringList{"PRAGMA user_version = 13"}), QString());
+        QCOMPARE(sqlValue(path, "SELECT count(*) FROM sqlite_schema WHERE name = 'watch_folders'").toInt(), 0);
+        const QString backup = dir.filePath("v13-backup.sqlite3");
+        QVERIFY(QFile::copy(path, backup));
+
+        const auto check = [&](const CatalogContents &contents) {
+            QVERIFY2(contents.error.isEmpty(), qPrintable(contents.error));
+            QCOMPARE(contents.photos.size(), 2);
+            QCOMPARE(contents.selection, QString("p2"));
+            QVERIFY(contents.photos[0].metadata);
+            QVERIFY(*contents.photos[0].metadata == loadedSampleMetadata());
+            QVERIFY(contents.photos[0].source == sampleSource());
+            QVERIFY(contents.watchFolders.isEmpty());
+        };
+        auto loaded = loadCatalog(path);
+        check(loaded);
+        QCOMPARE(sqlValue(path, "PRAGMA user_version").toInt(), 14);
+        QCOMPARE(sqlValue(path, "SELECT count(*) FROM watch_folders").toInt(), 0);
+        // The upgraded catalog stores watch folders.
+        const QList<CatalogWatchFolder> watches{{"w1", dir.filePath("in"), false, {}, false, {}, {}, {}}};
+        QCOMPARE(saveCatalog(path, loaded.photos, loaded.selection, std::nullopt, {}, std::nullopt, std::nullopt, watches),
+                 QString());
+        loaded.lock.reset();
+        QCOMPARE(loadCatalog(path).watchFolders, watches);
+
+        // Restoring the v13 backup over it gives the backup's photos and no watch folders.
+        auto restored = restoreCatalog(path, backup, true);
+        QVERIFY2(restored.error.isEmpty(), qPrintable(restored.error));
+        check(restored.catalog);
+        restored.catalog.lock.reset();
+        check(loadCatalog(path));
+        QCOMPARE(sqlValue(path, "PRAGMA user_version").toInt(), 14);
+        // The backup itself is untouched.
+        QCOMPARE(sqlValue(backup, "PRAGMA user_version").toInt(), 13);
     }
 };
 
