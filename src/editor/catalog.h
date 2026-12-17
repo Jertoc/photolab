@@ -42,10 +42,12 @@ struct PhotoMetadata {
     // stores it.
     IptcValues iptc;
     // The IPTC fields (iptc::bit) whose value Photo Lab has never read from a sidecar or been given:
-    // every field of a photo cataloged before v13. A sidecar write leaves those properties as the file
-    // has them, so upgrading never erases a sidecar's city or credit that the catalog didn't read.
-    // Reading the sidecar clears every bit; an edit or a metadata preset clears its fields' bits.
-    quint32 iptcUnread = 0;
+    // every field of a photo cataloged before v13, and of any photo whose sidecar was never read,
+    // with or without a photo_metadata row. A sidecar write leaves those properties as the file has
+    // them, so neither an upgrade nor another app's sidecar appearing later loses a city or credit
+    // the catalog didn't read. Reading the sidecar clears every bit; an edit or a metadata preset
+    // clears its fields' bits.
+    quint32 iptcUnread = iptc::allFields;
 
     bool operator==(const PhotoMetadata &other) const {
         return title == other.title && caption == other.caption && creator == other.creator &&

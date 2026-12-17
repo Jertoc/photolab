@@ -77,6 +77,11 @@ QList<QByteArray> realisticSidecars();
 // file Exiv2 encoded.
 QByteArray namespacePoisoningSidecar();
 
+// exiftool, the independent reader that cross-checks exports: found on PATH, in /usr/bin, or in Arch's
+// /usr/bin/vendor_perl. Empty when it isn't installed; a test then skips its check, or fails when
+// PHOTOLAB_REQUIRE_EXIFTOOL is set (as CI sets it).
+QString exiftoolPath();
+
 // The values of a photo with a full set of camera fields, a UTC offset, and a
 // location in the southern and western hemispheres.
 QList<MetadataValue> completeMetadata();
