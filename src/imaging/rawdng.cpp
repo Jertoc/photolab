@@ -54,7 +54,9 @@ QString xmlEscape(const QString &text) {
 QByteArray editsXmp(const Adjustments &edits) {
     QString attributes;
     for (const auto &row : adjustmentTable)
-        attributes += QString("\n   photolab:%1=\"%2\"").arg(QLatin1String(row.key)).arg(edits.values[row.control]);
+        // Calibration (issue #237) only when set, as in the recipe, so a DNG without it is what it was.
+        if (row.group != AdjustmentGroup::Calibration || edits.values[row.control])
+            attributes += QString("\n   photolab:%1=\"%2\"").arg(QLatin1String(row.key)).arg(edits.values[row.control]);
     for (int c = 0; c < Adjustments::CurveCount; ++c)
         if (!curveIsIdentity(edits.curves[c]))
             attributes += QString("\n   photolab:curve%1=\"%2\"")
