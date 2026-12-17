@@ -511,7 +511,7 @@ Depth-based lens blur (issue #25; [plan](https://github.com/Jertoc/photolab/issu
     - Without strokes, rendering is unchanged.
     - Time: 162 ms with a stroke, against about 130 ms without, at 3160 px.
   - **Limits:** the brushes have their own budget, apart from the masks' brushes, so a photo can hold both.
-  - **Making the map again** keeps the brushes. They are in photo coordinates, so they still mark the same places.
+  - **Making the map again** clears the Focus and Blur brush strokes, since they were painted over the old map, and keeps the settings (maintainer decision, December 16, 2026). It is one undo step, so one undo brings back the previous map and its brushes.
 - **Editor (slice 1b).** `AutoMasks::makeDepth` runs the model on `autoMaskInput()`, the same unblurred base the selections see, and `EditSession::setLensBlurMap` keeps the result as one undo step, with the settings as they were (or the defaults).
   - `models.json` keeps the depth model under `depth`. Messages carry the tab that started them (`messageTab`), so `Backend::autoMaskMessage` and `depthMessage` each show only their own. While a depth map is being made, the selections are off.
   - `setLensBlur(field, value)` is one gesture per field, like a slider drag. `focusAt` and `depthAt` take a point on the photo as shown back to the map through the turns and crop. `removeLensBlur` drops the map.

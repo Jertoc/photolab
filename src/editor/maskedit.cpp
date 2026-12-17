@@ -806,6 +806,8 @@ bool EditSession::setLensBlurMap(const QImage &map, const QString &model, const 
     blur.map = map.convertToFormat(QImage::Format_Grayscale8);
     blur.model = model;
     blur.modelSha256 = modelSha256;
+    // The brushes were painted over the old map, so a new map starts without them.
+    blur.focusBrush = blur.blurBrush = Adjustments::LensBlur::brush();
     return changeLensBlur(blur);
 }
 

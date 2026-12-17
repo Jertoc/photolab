@@ -294,7 +294,8 @@ public:
     // present false (and the defaults) before a depth map is made.
     QVariantMap lensBlur() const;
     // Keeps map (made by model, with its SHA-256) as the photo's depth map, an undo step; the
-    // settings stay as they were, or start at their defaults. False when refused.
+    // settings stay as they were, or start at their defaults, and the Focus and Blur brush strokes
+    // are cleared. False when refused.
     bool setLensBlurMap(const QImage &map, const QString &model, const QString &modelSha256);
     // Sets field (0 Amount, 1 Focus, 2 Range, 3 Transition) to value, 0 to 100; consecutive calls
     // for one field are one gesture, like a slider drag, until finishAdjustment. False without a map.
