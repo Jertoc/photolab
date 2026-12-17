@@ -382,6 +382,32 @@ struct CatalogOrders {
     bool operator!=(const CatalogOrders &other) const { return !(*this == other); }
 };
 
+// A folder Photo Lab imports new photos from while it is open (issue #240, schema v14): by reference,
+// or as copies into destination, optionally in date folders and named by a file name template, with the
+// edit and metadata presets named (empty for none).
+struct CatalogWatchFolder {
+    QString id;
+    // Absolute; unique in the catalog.
+    QString path;
+    bool copy = false;
+    // For a copy watch only: an absolute folder, and the naming (an export file name template, or
+    // empty for the original's name).
+    QString destination;
+    bool dateFolders = false;
+    QString nameTemplate;
+    QString editPreset;
+    QString metadataPreset;
+    bool operator==(const CatalogWatchFolder &other) const {
+        return id == other.id && path == other.path && copy == other.copy && destination == other.destination &&
+               dateFolders == other.dateFolders && nameTemplate == other.nameTemplate &&
+               editPreset == other.editPreset && metadataPreset == other.metadataPreset;
+    }
+};
+// Whether the catalog stores watch: an id, an absolute path, and for a copy watch an absolute
+// destination and a valid or empty template; a reference watch has no destination, date folders, or
+// template.
+bool isValidWatchFolder(const CatalogWatchFolder &watch);
+
 struct CatalogContents {
     QList<CatalogPhoto> photos;
     QList<CatalogAlbum> albums;
@@ -393,6 +419,8 @@ struct CatalogContents {
     QList<CatalogKeyword> keywordTree = {};
     QList<CatalogKeywordSet> keywordSets = {};
     CatalogOrders orders = {};
+    // In the order they were added (issue #240).
+    QList<CatalogWatchFolder> watchFolders = {};
 };
 
 struct CatalogRestore {
@@ -413,12 +441,13 @@ CatalogContents loadCatalog(const QString &path);
 // replace the stored sets. A top-level keyword no photo, child, synonym, or set uses is removed when
 // a save writes metadata or sets, as unused keywords were before the tree (issue #236).
 // orders, when given, replace the stored custom orders; ids of photos the catalog doesn't hold after
-// this save are left out.
+// this save are left out. watchFolders, when given, replace the stored watch folders (issue #240).
 QString saveCatalog(const QString &path, const QList<CatalogPhoto> &photos, const QString &selection,
                     const std::optional<QList<CatalogAlbum>> &albums = std::nullopt,
                     const QList<CatalogKeywordChange> &keywordChanges = {},
                     const std::optional<QList<CatalogKeywordSet>> &keywordSets = std::nullopt,
-                    const std::optional<CatalogOrders> &orders = std::nullopt);
+                    const std::optional<CatalogOrders> &orders = std::nullopt,
+                    const std::optional<QList<CatalogWatchFolder>> &watchFolders = std::nullopt);
 // Whether a keyword set can have this name once trimmed: 1 to 64 characters, no control characters.
 bool isValidKeywordSetName(const QString &name);
 // Whether text is a capture-time override the catalog accepts: ISO 8601 local time naming a

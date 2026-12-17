@@ -75,6 +75,8 @@ add_library(photolab_editor STATIC
   src/editor/fingerprintcache.cpp
   src/editor/importcontroller.cpp
   src/editor/importcopy.cpp
+  src/editor/importplan.cpp
+  src/editor/watchfolders.cpp
   src/editor/metadatacontroller.cpp
   src/editor/metadatapresets.cpp
   src/editor/sidecarimport.cpp

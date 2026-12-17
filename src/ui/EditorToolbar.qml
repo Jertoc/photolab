@@ -16,6 +16,8 @@ RowLayout {
     signal exportPhoto()
     signal exportShown()
     signal showShortcuts()
+    // The catalog's watch folders (issue #240).
+    signal showWatchFolders()
 
     spacing: 12
     // The room the toolbar is given: once its row is too wide, the toolbar itself would be as wide.
@@ -98,6 +100,12 @@ RowLayout {
                     enabled: backend.canRestoreCatalog
                     onTriggered: backend.chooseCatalogBackupSource()
                 }
+                MenuItem {
+                    objectName: "catalogWatchFolders"
+                    text: qsTr("Watch folders…")
+                    enabled: !backend.catalogLoadError
+                    onTriggered: toolbar.showWatchFolders()
+                }
             }
         }
         ActionButton {
@@ -139,6 +147,14 @@ RowLayout {
                     height: visible ? implicitHeight : 0
                     enabled: !backend.busy && backend.canRestoreCatalog
                     onTriggered: backend.chooseCatalogBackupSource()
+                }
+                MenuItem {
+                    objectName: "moreWatchFolders"
+                    text: qsTr("Watch folders…")
+                    visible: backend.catalogEnabled
+                    height: visible ? implicitHeight : 0
+                    enabled: !backend.catalogLoadError
+                    onTriggered: toolbar.showWatchFolders()
                 }
                 MenuItem {
                     objectName: "moreShortcuts"

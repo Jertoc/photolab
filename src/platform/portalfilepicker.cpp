@@ -162,6 +162,10 @@ void PortalFilePicker::openImportFolder() {
     requestFolder(tr("Import folder"), Action::ImportFolder);
 }
 
+void PortalFilePicker::openWatchFolder() {
+    requestFolder(tr("Choose a folder to watch"), Action::WatchFolder);
+}
+
 void PortalFilePicker::openExportFolder() {
     requestFolder(tr("Export photos to folder"), Action::ExportFolder);
 }
@@ -374,6 +378,8 @@ void PortalFilePicker::handleResponse(uint response, const QVariantMap &results)
         emit lookSelected(QUrl(uris.first()));
     } else if (action == Action::MaskModel) {
         emit maskModelSelected(QUrl(uris.first()));
+    } else if (action == Action::WatchFolder) {
+        emit watchFolderSelected(QUrl(uris.first()));
     }
 }
 

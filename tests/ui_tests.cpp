@@ -8388,6 +8388,138 @@ private slots:
         QVERIFY(backend.catalogSaveError().isEmpty());
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
     }
+
+    // Issue #240: the import dialog's rename template and date folders for copies, with a live preview
+    // of the names the import then writes; and the Catalog menu's watch folders, added and removed.
+    void windowRenamesCopiesAndManagesWatchFolders() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        Theme theme(dir.path());
+        CatalogTestPicker picker;
+        Backend backend;
+        backend.setPicker(&picker);
+        backend.watchFolderPart().setTiming(0, 0);
+
+        QQmlApplicationEngine engine;
+        engine.addImageProvider("photos", new PhotoProvider(backend));
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        backend.openCatalog(dir.filePath("catalog.sqlite3"));
+        QTRY_VERIFY(!backend.busy() && backend.catalogLoadError().isEmpty());
+
+        const QString source = dir.filePath("in/beach.bmp"), out = dir.filePath("out");
+        QVERIFY(QDir().mkpath(dir.filePath("in")) && QDir().mkpath(out));
+        QImage photo(30, 24, QImage::Format_RGB32);
+        photo.fill(Qt::yellow);
+        QVERIFY(photo.save(source));
+
+        auto *importDialog = window->findChild<QObject *>("importSelectionDialog");
+        QVERIFY(importDialog);
+        auto *confirmImport = importDialog->findChild<QObject *>("confirmImport");
+        auto *mode = importDialog->findChild<QObject *>("importMode");
+        auto *rename = importDialog->findChild<QObject *>("importRename");
+        auto *nameTemplate = importDialog->findChild<QObject *>("importNameTemplate");
+        auto *dateFolders = importDialog->findChild<QObject *>("importDateFolders");
+        auto *preview = importDialog->findChild<QObject *>("importNamePreview");
+        QVERIFY(confirmImport && mode && rename && nameTemplate && dateFolders && preview);
+        emit picker.openSelected({QUrl::fromLocalFile(source)});
+        QTRY_VERIFY(importDialog->property("opened").toBool());
+        // Renaming and date folders are for copies only.
+        QVERIFY(!rename->property("visible").toBool() && !dateFolders->property("visible").toBool());
+        mode->setProperty("currentIndex", 1);
+        QTRY_VERIFY(rename->property("visible").toBool() && dateFolders->property("visible").toBool());
+        QVERIFY(!nameTemplate->property("visible").toBool());
+        rename->setProperty("checked", true);
+        dateFolders->setProperty("checked", true);
+        QTRY_VERIFY(nameTemplate->property("visible").toBool() && preview->property("visible").toBool());
+        QCOMPARE(preview->property("text").toString(), QString("Choose a destination folder to preview the names."));
+        emit picker.importDestinationSelected(QUrl::fromLocalFile(out));
+        nameTemplate->setProperty("text", "trip-{name}");
+        QTRY_COMPARE(preview->property("text").toString(), QString("Copies will be named:\nundated/trip-beach.bmp"));
+        // An invalid template hides the preview and can't be imported.
+        nameTemplate->setProperty("text", "trip/{name}");
+        QTRY_VERIFY(!preview->property("visible").toBool() && !confirmImport->property("enabled").toBool());
+        nameTemplate->setProperty("text", "trip-{name}");
+        QTRY_VERIFY(confirmImport->property("enabled").toBool());
+        QVERIFY(QMetaObject::invokeMethod(confirmImport, "clicked"));
+        QTRY_VERIFY(!backend.busy() && !importDialog->property("visible").toBool());
+        const QString copied = QDir(out).filePath("undated/trip-beach.bmp");
+        QVERIFY(QFileInfo::exists(copied));
+        QVERIFY(backend.photoModel()->rowForPath(QFileInfo(copied).canonicalFilePath()) >= 0);
+        // Reset for the next import.
+        emit picker.openSelected({QUrl::fromLocalFile(source)});
+        QTRY_VERIFY(importDialog->property("opened").toBool());
+        QCOMPARE(mode->property("currentIndex").toInt(), 0);
+        QVERIFY(!rename->property("checked").toBool() && !dateFolders->property("checked").toBool());
+        importDialog->setProperty("visible", false);
+        QTRY_VERIFY(!importDialog->property("opened").toBool());
+
+        // Watch folders, from the Catalog menu.
+        auto *watchDialog = window->findChild<QObject *>("watchFoldersDialog");
+        auto *menuItem = window->findChild<QObject *>("catalogWatchFolders");
+        QVERIFY(watchDialog && menuItem);
+        QVERIFY(QMetaObject::invokeMethod(menuItem, "triggered"));
+        QTRY_VERIFY(watchDialog->property("opened").toBool());
+        auto *choose = watchDialog->findChild<QObject *>("chooseWatchFolder");
+        auto *watchMode = watchDialog->findChild<QObject *>("watchMode");
+        auto *chooseDestination = watchDialog->findChild<QObject *>("chooseWatchDestination");
+        auto *watchRename = watchDialog->findChild<QObject *>("watchRename");
+        auto *watchTemplate = watchDialog->findChild<QObject *>("watchNameTemplate");
+        auto *watchDateFolders = watchDialog->findChild<QObject *>("watchDateFolders");
+        auto *add = watchDialog->findChild<QObject *>("addWatchFolder");
+        auto *message = watchDialog->findChild<QObject *>("watchFolderMessage");
+        QVERIFY(choose && watchMode && chooseDestination && watchRename && watchTemplate && watchDateFolders && add
+                && message);
+        QVERIFY(!add->property("enabled").toBool());
+        const QString card = dir.filePath("card");
+        QVERIFY(QDir().mkpath(card));
+        QVERIFY(QMetaObject::invokeMethod(choose, "clicked"));
+        QCOMPARE(picker.watchFolderRequests, 1);
+        emit picker.watchFolderSelected(QUrl::fromLocalFile(card));
+        QTRY_COMPARE(watchDialog->property("folder").toString(), card);
+        QTRY_VERIFY(add->property("enabled").toBool());
+        watchMode->setProperty("currentIndex", 1);
+        QTRY_VERIFY(!add->property("enabled").toBool());
+        QVERIFY(QMetaObject::invokeMethod(chooseDestination, "clicked"));
+        emit picker.importDestinationSelected(QUrl::fromLocalFile(out));
+        QTRY_COMPARE(watchDialog->property("destination").toString(), out);
+        watchRename->setProperty("checked", true);
+        watchTemplate->setProperty("text", "{date}-{counter}");
+        watchDateFolders->setProperty("checked", true);
+        QTRY_VERIFY(add->property("enabled").toBool());
+        QVERIFY(QMetaObject::invokeMethod(add, "clicked"));
+        QTRY_COMPARE(backend.watchFolders().size(), 1);
+        const auto watch = backend.watchFolders().first().toMap();
+        QVERIFY(watch.value("copy").toBool());
+        QCOMPARE(watch.value("nameTemplate").toString(), QString("{date}-{counter}"));
+        QVERIFY(watch.value("dateFolders").toBool());
+        QVERIFY(message->property("text").toString().startsWith("Watching "));
+        // Listed, with a Remove button.
+        auto *list = watchDialog->findChild<QQuickItem *>("watchFolderList");
+        QVERIFY(list);
+        QTRY_COMPARE(list->property("count").toInt(), 1);
+        // The same folder again is refused, saying why.
+        emit picker.watchFolderSelected(QUrl::fromLocalFile(card));
+        QTRY_VERIFY(add->property("enabled").toBool());
+        QVERIFY(QMetaObject::invokeMethod(add, "clicked"));
+        QTRY_COMPARE(message->property("text").toString(), QString("That folder is already watched."));
+        QQuickItem *remove = nullptr;
+        QTRY_VERIFY((remove = item(list, "removeWatchFolder")) != nullptr);
+        // Removing destroys the clicked delegate; the handler must not touch its context afterwards.
+        QTest::failOnWarning(QRegularExpression("ReferenceError"));
+        QVERIFY(QMetaObject::invokeMethod(remove, "clicked"));
+        QTRY_VERIFY(backend.watchFolders().isEmpty());
+        QTRY_COMPARE(list->property("count").toInt(), 0);
+        QTRY_COMPARE(message->property("text").toString(), QString("Stopped watching %1.").arg(card));
+        QVERIFY(backend.watchFolderPart().watchedDirectories().isEmpty());
+        QTRY_VERIFY(!backend.catalogSaving());
+        QVERIFY(backend.catalogSaveError().isEmpty());
+    }
 };
 
 QTEST_MAIN(UiTests)

@@ -177,6 +177,12 @@ ApplicationWindow {
         function onImportDestinationSelected(path) {
             if (importDialog.visible && importDialog.copyMode)
                 importDialog.destination = path
+            else if (watchFoldersDialog.visible && watchFoldersDialog.copyMode)
+                watchFoldersDialog.destination = path
+        }
+        function onWatchFolderSelected(path) {
+            if (watchFoldersDialog.visible)
+                watchFoldersDialog.folder = path
         }
         function onCopyImportFinished(completed, failed, cancelled) {
             win.copiedPhotos = completed
@@ -302,7 +308,7 @@ ApplicationWindow {
         showLibrary: win.showLibrary
         openedFromLibrary: win.openedFromLibrary
         dialogOpen: help.opened || discard.opened || pasteDialog.opened || presetsDialog.opened
-                    || metadataPresetsDialog.opened
+                    || metadataPresetsDialog.opened || watchFoldersDialog.opened
         editingSearch: library.editingSearch || adjustmentPanel.editingText
         albumDialogOpen: library.albumDialogOpen
         showingMasks: !win.showLibrary && adjustmentPanel.showingMasks
@@ -359,6 +365,7 @@ ApplicationWindow {
                 onExportPhoto: win.exportPhoto()
                 onExportShown: win.exportShown()
                 onShowShortcuts: help.open()
+                onShowWatchFolders: watchFoldersDialog.open()
             }
 
             LibraryGrid {
@@ -631,6 +638,11 @@ ApplicationWindow {
             win.pasteMessage = changed > 0 ? qsTr("Metadata preset applied to photos (%1).").arg(changed)
                                            : qsTr("Nothing to change: the photos already have these fields.")
         }
+    }
+
+    // Watch folders (issue #240), from the Catalog menu.
+    WatchFoldersDialog {
+        id: watchFoldersDialog
     }
 
     DiscardDialog {
