@@ -205,6 +205,7 @@ PhotoFiles::Undo PhotoFiles::take(QList<int> rows) {
     rows.erase(std::unique(rows.begin(), rows.end()), rows.end());
     Undo undo;
     undo.albums = m_collections.albumList();
+    undo.orders = m_collections.orders();
     for (const int row : std::as_const(rows))
         undo.photos.append({row, m_library.photo(row)});
     for (auto row = rows.crbegin(); row != rows.crend(); ++row) {
@@ -249,7 +250,7 @@ void PhotoFiles::putBack(const Undo &undo) {
             record.placeBefore = m_library.photo(next).id;
         m_catalog.enqueue(record);
     }
-    m_collections.restorePhotos(undo.albums, ids);
+    m_collections.restorePhotos(undo.albums, undo.orders, ids);
     m_catalog.queueSave();
     emit rowsChanged(undo.photos.isEmpty() ? QString() : undo.photos.first().second.key());
 }

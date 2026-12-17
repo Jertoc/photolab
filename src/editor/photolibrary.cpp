@@ -7,6 +7,7 @@ PhotoLibrary::PhotoLibrary() : m_model(new PhotoListModel(this)), m_libraryModel
 
 void PhotoLibrary::replace(QList<Photo> photos, int selected) {
     ++m_generation;
+    ++m_photosGeneration;
     m_photos = std::move(photos);
     m_selected = selected;
     rebuildModel();
@@ -95,7 +96,7 @@ void PhotoLibrary::append(QList<Photo> photos) {
         // A new row starts unculled in the model; a virtual copy brings its original's culling.
         if (photo.culling.rating || photo.culling.flag || photo.culling.label)
             culled.append({start + int(entries.size()), photo.culling});
-        entries.append({photo.key(), photo.path, photo.versionName});
+        entries.append({photo.key(), photo.path, photo.versionName, facts(photo)});
         keywords.append(photo.metadata.keywords);
     }
     m_photos.append(std::move(photos));
@@ -109,7 +110,7 @@ void PhotoLibrary::rebuildModel() {
     QList<Culling> culling;
     QList<QStringList> keywords;
     for (const auto &photo : std::as_const(m_photos)) {
-        entries.append({photo.key(), photo.path, photo.versionName});
+        entries.append({photo.key(), photo.path, photo.versionName, facts(photo)});
         culling.append(photo.culling);
         keywords.append(photo.metadata.keywords);
     }
@@ -124,4 +125,19 @@ void PhotoLibrary::setCulling(int row, const Culling &culling) {
 void PhotoLibrary::setKeywords(int row, const QStringList &keywords) {
     m_photos[row].metadata.keywords = keywords;
     m_model->setKeywords(row, keywords);
+}
+
+LibraryPhotoFacts PhotoLibrary::facts(const Photo &photo) {
+    static const Adjustments unedited;
+    return {photo.source, photo.metadata.captureOverride, !(photo.edits() == unedited)};
+}
+
+void PhotoLibrary::refreshFacts(int row) {
+    if (contains(row))
+        m_model->setFacts(row, facts(m_photos[row]));
+}
+
+void PhotoLibrary::refreshFacts() {
+    for (int row = 0; row < count(); ++row)
+        refreshFacts(row);
 }

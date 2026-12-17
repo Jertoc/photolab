@@ -68,7 +68,9 @@ Item {
         text: album.quick ? qsTr("Quick Collection") : album.name
     }))
     readonly property var smartChoices: editor.albums.filter(album => album.smart).map(album => ({
-        id: album.id, text: qsTr("Smart: %1").arg(album.name), rule: album
+        id: album.id,
+        text: album.unsupported ? qsTr("Smart: %1 (unsupported)").arg(album.name) : qsTr("Smart: %1").arg(album.name),
+        rule: album
     }))
     readonly property var libraryChoices: [{id: "", text: qsTr("All photos")}].concat(albumChoices, smartChoices)
     readonly property var activeSmart: smartChoices.find(collection => collection.id === editor.activeAlbum)
@@ -97,17 +99,71 @@ Item {
         flagFilter.currentIndex = [2, 1, -1, 0].indexOf(rule?.flag ?? 2)
         labelFilter.currentIndex = (rule?.label ?? -1) + 1
         sortPicker.currentIndex = rule?.order ?? 0
+        // Issue #234's conditions.
+        cameraValue = rule?.camera ?? ""
+        lensValue = rule?.lens ?? ""
+        fileTypeFilter.currentIndex = Math.max(0, fileTypeValues.indexOf((rule?.fileTypes ?? [])[0] ?? ""))
+        editedFilter.currentIndex = Math.max(0, [-1, 1, 0].indexOf(rule?.edited ?? -1))
+        for (const [field, name] of [[isoMin, "isoMin"], [isoMax, "isoMax"], [focalMin, "focalMin"],
+                                     [focalMax, "focalMax"], [apertureMin, "apertureMin"], [apertureMax, "apertureMax"],
+                                     [capturedFrom, "capturedFrom"], [capturedTo, "capturedTo"]])
+            field.text = String(rule?.[name] ?? "")
         searchDelay.stop()
         displayedSmartRule = Boolean(rule)
     }
 
-    readonly property bool editingSearch: searchField.activeFocus || keywordFilter.activeFocus
+    readonly property bool editingSearch: searchField.activeFocus || keywordFilter.activeFocus ||
+        metadataFields.some(field => field.activeFocus)
     property bool showFilters: false
     // The keyword filter's names: separated by commas, as in the Info tab.
     readonly property var filterKeywords: keywordFilter.text.split(/[,\u060c]/).map(name => name.trim())
         .filter(name => name !== "")
+    // The metadata conditions (issue #234): the chosen camera and lens ("" for any), and the range fields.
+    property string cameraValue: ""
+    property string lensValue: ""
+    readonly property var fileTypeValues: ["", "jpeg", "png", "tiff", "avif", "raw", "other"]
+    readonly property var metadataFields: [isoMin, isoMax, focalMin, focalMax, apertureMin, apertureMax,
+                                           capturedFrom, capturedTo]
+    // A range field counts once what's typed is a whole value; a half-typed date is no condition yet.
+    readonly property bool metadataActive: cameraValue !== "" || lensValue !== "" || fileTypeFilter.currentIndex > 0 ||
+        editedFilter.currentIndex > 0 || metadataFields.some(field => field.text.trim() !== "" && field.acceptableInput)
     readonly property bool filtersActive: ratingFilter.currentIndex > 0 ||
-        flagFilter.currentIndex > 0 || labelFilter.currentIndex > 0 || filterKeywords.length > 0
+        flagFilter.currentIndex > 0 || labelFilter.currentIndex > 0 || filterKeywords.length > 0 || metadataActive
+    // Photos can be dragged into the view's own order: Custom order, or a manual album's Library order.
+    readonly property bool canReorder: editor.catalogEnabled && !editor.catalogTransfer &&
+        !libraryModel.ruleUnsupported && (sortPicker.currentIndex === 5 ||
+        (editor.activeAlbum !== "" && !activeSmart && sortPicker.currentIndex === 0))
+    property string reorderMessage: ""
+    // The tile a dragged photo would land on, or -1.
+    property int dropRow: -1
+
+    function metadataConditions() {
+        const conditions = {camera: cameraValue, lens: lensValue, edited: [-1, 1, 0][editedFilter.currentIndex]}
+        if (fileTypeFilter.currentIndex > 0)
+            conditions.fileTypes = [fileTypeValues[fileTypeFilter.currentIndex]]
+        for (const [field, name] of [[isoMin, "isoMin"], [isoMax, "isoMax"], [focalMin, "focalMin"],
+                                     [focalMax, "focalMax"], [apertureMin, "apertureMin"], [apertureMax, "apertureMax"],
+                                     [capturedFrom, "capturedFrom"], [capturedTo, "capturedTo"]]) {
+            if (field.text.trim() !== "" && field.acceptableInput)
+                conditions[name] = field.text.trim()
+        }
+        return conditions
+    }
+
+    // Drops the photo with key at row of the grid, in the view's custom order.
+    function movePhoto(key, row) {
+        const error = editor.moveLibraryPhoto(key, row)
+        reorderMessage = error === "" ? "" : error === "order"
+            ? qsTr("Choose Custom order to arrange photos by dragging.")
+            : error === "readOnly" ? qsTr("The order can't be saved right now.") : qsTr("That photo can't be moved there.")
+        grid.forceLayout()
+        const moved = libraryModel.rowForKey(key)
+        if (moved >= 0) {
+            grid.currentIndex = moved
+            grid.positionViewAtIndex(moved, GridView.Contain)
+        }
+        focusGrid()
+    }
 
     function applyFilters() {
         searchDelay.stop()
@@ -116,7 +172,8 @@ Item {
         const key = currentKey
         libraryModel.setLibraryFilter(searchField.text, ratingFilter.currentIndex,
                                       [2, 1, -1, 0][flagFilter.currentIndex],
-                                      labelFilter.currentIndex - 1, sortPicker.currentIndex, filterKeywords)
+                                      labelFilter.currentIndex - 1, sortPicker.currentIndex, filterKeywords,
+                                      metadataConditions())
         grid.forceLayout()
         const row = libraryModel.rowForKey(key)
         grid.currentIndex = row >= 0 ? row : grid.count > 0 ? 0 : -1
@@ -400,7 +457,9 @@ Item {
                 objectName: "librarySort"
                 enabled: !library.activeSmart
                 Accessible.name: qsTr("Sort photos")
-                model: [qsTr("Library order"), qsTr("Newest imported"), qsTr("Filename"), qsTr("Highest rating")]
+                // Capture time and Custom order are issue #234's; their indexes are LibraryFilter::Order's.
+                model: [qsTr("Library order"), qsTr("Newest imported"), qsTr("Filename"), qsTr("Highest rating"),
+                        qsTr("Capture time"), qsTr("Custom order")]
                 onActivated: { library.applyFilters(); library.focusGrid() }
             }
             Button {
@@ -469,6 +528,12 @@ Item {
                     ratingFilter.currentIndex = 0
                     flagFilter.currentIndex = 0
                     labelFilter.currentIndex = 0
+                    library.cameraValue = ""
+                    library.lensValue = ""
+                    fileTypeFilter.currentIndex = 0
+                    editedFilter.currentIndex = 0
+                    for (const field of library.metadataFields)
+                        field.clear()
                     library.applyFilters()
                     library.focusGrid()
                 }
@@ -486,6 +551,210 @@ Item {
                     newAlbum.open()
                 }
             }
+        }
+
+        // Source metadata, file type, and edits (issue #234). Photos whose metadata hasn't been read yet
+        // aren't shown by a metadata condition; the line below counts them while they are read.
+        RowLayout {
+            visible: library.showFilters
+            Layout.fillWidth: true
+            ComboBox {
+                id: cameraFilter
+                objectName: "libraryCameraFilter"
+                Layout.fillWidth: true
+                Layout.minimumWidth: 100
+                enabled: !library.activeSmart
+                Accessible.name: qsTr("Filter by camera")
+                // A chosen camera stays listed while no photo with it is read yet.
+                readonly property var values: [""].concat(library.libraryModel.cameras,
+                    library.cameraValue !== "" && !library.libraryModel.cameras.includes(library.cameraValue)
+                    ? [library.cameraValue] : [])
+                model: values.map(value => value === "" ? qsTr("Any camera") : value)
+                currentIndex: Math.max(0, values.indexOf(library.cameraValue))
+                onActivated: function(index) {
+                    library.cameraValue = values[index]
+                    library.applyFilters()
+                    library.focusGrid()
+                }
+            }
+            ComboBox {
+                id: lensFilter
+                objectName: "libraryLensFilter"
+                Layout.fillWidth: true
+                Layout.minimumWidth: 100
+                enabled: !library.activeSmart
+                Accessible.name: qsTr("Filter by lens")
+                readonly property var values: [""].concat(library.libraryModel.lenses,
+                    library.lensValue !== "" && !library.libraryModel.lenses.includes(library.lensValue)
+                    ? [library.lensValue] : [])
+                model: values.map(value => value === "" ? qsTr("Any lens") : value)
+                currentIndex: Math.max(0, values.indexOf(library.lensValue))
+                onActivated: function(index) {
+                    library.lensValue = values[index]
+                    library.applyFilters()
+                    library.focusGrid()
+                }
+            }
+            ComboBox {
+                id: fileTypeFilter
+                objectName: "libraryFileTypeFilter"
+                enabled: !library.activeSmart
+                Accessible.name: qsTr("Filter by file type")
+                model: [qsTr("Any file type"), "JPEG", "PNG", "TIFF", "AVIF", qsTr("RAW"), qsTr("Other")]
+                onActivated: { library.applyFilters(); library.focusGrid() }
+            }
+            ComboBox {
+                id: editedFilter
+                objectName: "libraryEditedFilter"
+                enabled: !library.activeSmart
+                Accessible.name: qsTr("Filter by edits")
+                model: [qsTr("Edited or not"), qsTr("Edited"), qsTr("Unedited")]
+                onActivated: { library.applyFilters(); library.focusGrid() }
+            }
+        }
+
+        // Ranges: each end may be left blank. Dates are the capture date as the camera's clock said it.
+        RowLayout {
+            visible: library.showFilters
+            Layout.fillWidth: true
+            TextField {
+                id: isoMin
+                objectName: "libraryIsoMin"
+                Layout.fillWidth: true
+                Layout.minimumWidth: 48
+                enabled: !library.activeSmart
+                placeholderText: qsTr("ISO from")
+                Accessible.name: qsTr("ISO from")
+                validator: IntValidator { bottom: 1 }
+                onTextChanged: searchDelay.restart()
+                onAccepted: { library.applyFilters(); library.focusGrid() }
+                Keys.onEscapePressed: library.focusGrid()
+            }
+            TextField {
+                id: isoMax
+                objectName: "libraryIsoMax"
+                Layout.fillWidth: true
+                Layout.minimumWidth: 48
+                enabled: !library.activeSmart
+                placeholderText: qsTr("ISO to")
+                Accessible.name: qsTr("ISO to")
+                validator: IntValidator { bottom: 1 }
+                onTextChanged: searchDelay.restart()
+                onAccepted: { library.applyFilters(); library.focusGrid() }
+                Keys.onEscapePressed: library.focusGrid()
+            }
+            TextField {
+                id: focalMin
+                objectName: "libraryFocalMin"
+                Layout.fillWidth: true
+                Layout.minimumWidth: 48
+                enabled: !library.activeSmart
+                placeholderText: qsTr("mm from")
+                Accessible.name: qsTr("Focal length from, in millimeters")
+                validator: DoubleValidator { bottom: 0; notation: DoubleValidator.StandardNotation; locale: "C" }
+                onTextChanged: searchDelay.restart()
+                onAccepted: { library.applyFilters(); library.focusGrid() }
+                Keys.onEscapePressed: library.focusGrid()
+            }
+            TextField {
+                id: focalMax
+                objectName: "libraryFocalMax"
+                Layout.fillWidth: true
+                Layout.minimumWidth: 48
+                enabled: !library.activeSmart
+                placeholderText: qsTr("mm to")
+                Accessible.name: qsTr("Focal length to, in millimeters")
+                validator: DoubleValidator { bottom: 0; notation: DoubleValidator.StandardNotation; locale: "C" }
+                onTextChanged: searchDelay.restart()
+                onAccepted: { library.applyFilters(); library.focusGrid() }
+                Keys.onEscapePressed: library.focusGrid()
+            }
+            TextField {
+                id: apertureMin
+                objectName: "libraryApertureMin"
+                Layout.fillWidth: true
+                Layout.minimumWidth: 48
+                enabled: !library.activeSmart
+                placeholderText: qsTr("f/ from")
+                Accessible.name: qsTr("Aperture from, as an f-number")
+                validator: DoubleValidator { bottom: 0; notation: DoubleValidator.StandardNotation; locale: "C" }
+                onTextChanged: searchDelay.restart()
+                onAccepted: { library.applyFilters(); library.focusGrid() }
+                Keys.onEscapePressed: library.focusGrid()
+            }
+            TextField {
+                id: apertureMax
+                objectName: "libraryApertureMax"
+                Layout.fillWidth: true
+                Layout.minimumWidth: 48
+                enabled: !library.activeSmart
+                placeholderText: qsTr("f/ to")
+                Accessible.name: qsTr("Aperture to, as an f-number")
+                validator: DoubleValidator { bottom: 0; notation: DoubleValidator.StandardNotation; locale: "C" }
+                onTextChanged: searchDelay.restart()
+                onAccepted: { library.applyFilters(); library.focusGrid() }
+                Keys.onEscapePressed: library.focusGrid()
+            }
+            TextField {
+                id: capturedFrom
+                objectName: "libraryCapturedFrom"
+                Layout.fillWidth: true
+                Layout.minimumWidth: 90
+                enabled: !library.activeSmart
+                placeholderText: qsTr("Taken from")
+                Accessible.name: qsTr("Taken from")
+                Accessible.description: qsTr("A date as YYYY-MM-DD.")
+                validator: RegularExpressionValidator { regularExpression: /\d{4}-\d{2}-\d{2}/ }
+                onTextChanged: searchDelay.restart()
+                onAccepted: { library.applyFilters(); library.focusGrid() }
+                Keys.onEscapePressed: library.focusGrid()
+            }
+            TextField {
+                id: capturedTo
+                objectName: "libraryCapturedTo"
+                Layout.fillWidth: true
+                Layout.minimumWidth: 90
+                enabled: !library.activeSmart
+                placeholderText: qsTr("Taken to")
+                Accessible.name: qsTr("Taken to")
+                Accessible.description: qsTr("A date as YYYY-MM-DD.")
+                validator: RegularExpressionValidator { regularExpression: /\d{4}-\d{2}-\d{2}/ }
+                onTextChanged: searchDelay.restart()
+                onAccepted: { library.applyFilters(); library.focusGrid() }
+                Keys.onEscapePressed: library.focusGrid()
+            }
+        }
+
+        Label {
+            objectName: "libraryUnreadMetadata"
+            Layout.fillWidth: true
+            visible: library.libraryModel.unreadCount > 0
+            wrapMode: Text.Wrap
+            textFormat: Text.PlainText
+            text: sortPicker.currentIndex === 4 && !library.metadataActive
+                ? qsTr("%n photo(s) placed last until their metadata is read. Reading it in the background…", "",
+                       library.libraryModel.unreadCount)
+                : qsTr("%n photo(s) not shown until their metadata is read. Reading it in the background…", "",
+                       library.libraryModel.unreadCount)
+        }
+
+        Label {
+            objectName: "libraryUnsupportedRule"
+            Layout.fillWidth: true
+            visible: library.libraryModel.ruleUnsupported
+            wrapMode: Text.Wrap
+            textFormat: Text.PlainText
+            text: qsTr("This smart collection was saved by a newer Photo Lab, so it shows no photos here. " +
+                       "Its rule is kept unchanged.")
+        }
+
+        Label {
+            objectName: "libraryReorderMessage"
+            Layout.fillWidth: true
+            visible: text.length > 0
+            wrapMode: Text.Wrap
+            textFormat: Text.PlainText
+            text: library.reorderMessage
         }
 
         RowLayout {
@@ -769,12 +1038,36 @@ Item {
                     library.openPhoto(photoKey)
                 }
 
+                // Dragging a photo onto another's place puts it there, in the view's custom order (issue
+                // #234). A drag takes the press from the button, so it never opens the photo.
+                DragHandler {
+                    id: reorderDrag
+                    objectName: "libraryReorderDrag"
+                    target: null
+                    enabled: library.canReorder
+                    property point contentPoint
+                    onCentroidChanged: {
+                        if (!active)
+                            return
+                        contentPoint = tile.mapToItem(grid.contentItem, centroid.position.x, centroid.position.y)
+                        library.dropRow = grid.indexAt(contentPoint.x, contentPoint.y)
+                    }
+                    onActiveChanged: {
+                        if (active)
+                            return
+                        const row = grid.indexAt(contentPoint.x, contentPoint.y)
+                        library.dropRow = -1
+                        if (row >= 0 && row !== tile.index)
+                            library.movePhoto(tile.photoKey, row)
+                    }
+                }
+
                 background: Rectangle {
                     radius: library.cornerRadius
                     color: library.panelColor
-                    border.color: grid.currentIndex === tile.index || library.reviewKeys.includes(tile.photoKey)
-                        ? library.accentColor : library.borderColor
-                    border.width: grid.currentIndex === tile.index ? 2 : 1
+                    border.color: grid.currentIndex === tile.index || library.dropRow === tile.index ||
+                        library.reviewKeys.includes(tile.photoKey) ? library.accentColor : library.borderColor
+                    border.width: grid.currentIndex === tile.index || library.dropRow === tile.index ? 2 : 1
                 }
 
                 contentItem: ColumnLayout {
