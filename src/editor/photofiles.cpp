@@ -3,6 +3,7 @@
 #include "catalogsession.h"
 #include "collections.h"
 #include "importcopy.h"
+#include "imaging/photo_io.h"
 #include "sidecarwrite.h"
 
 #include <QDir>
@@ -62,7 +63,12 @@ bool moveWithoutReplacing(const QString &from, const QString &to, int *error) {
         *error = errno;
         return false;
     }
-    ::unlink(source.constData());
+    // Both names now hold the file; if the old one can't go, the new one goes again, so nothing moved.
+    if (::unlink(source.constData()) != 0) {
+        *error = errno;
+        ::unlink(target.constData());
+        return false;
+    }
     return true;
 }
 
@@ -79,8 +85,11 @@ std::optional<Trashed> moveToTrash(const QString &path, QString *error) {
             *error = QObject::tr("“%1” is no longer there.").arg(QFileInfo(path).fileName());
         return std::nullopt;
     }
+    // A file leaves its folder by a rename; where the folder can't change, QFile::moveToTrash would
+    // copy it into the trash and leave the copy there when the original can't go.
+    const bool folderWritable = ::access(QFile::encodeName(QFileInfo(path).absolutePath()).constData(), W_OK) == 0;
     QString trashPath;
-    if (!QFile::moveToTrash(path, &trashPath) || trashPath.isEmpty() || pathTaken(path)) {
+    if (!folderWritable || !QFile::moveToTrash(path, &trashPath) || trashPath.isEmpty() || pathTaken(path)) {
         if (error)
             *error = QObject::tr("“%1” couldn't be moved to the trash, so it was left where it is.")
                          .arg(QFileInfo(path).fileName());
@@ -117,6 +126,34 @@ QString fileName(const QString &path) {
 
 QString errorText(int error) {
     return QString::fromLocal8Bit(std::strerror(error));
+}
+
+// Moves a file or folder an operation moved to movedTo back to original, after the operation failed.
+// Returns an empty string, or a sentence, starting with a space, that says where it was left.
+QString moveBack(const QString &movedTo, const QString &original) {
+    int code = 0;
+    if (moveWithoutReplacing(movedTo, original, &code))
+        return {};
+    return QObject::tr(" “%1” couldn't be moved back to “%2”, so it is still at “%3”: %4.")
+        .arg(fileName(original), QFileInfo(original).absolutePath(), movedTo, errorText(code));
+}
+
+// The file name of another file in sidecar's folder with its base name and a RAW or JPEG extension,
+// other than those in except: the other half of a RAW+JPEG pair that shares the sidecar, whether
+// cataloged or not. Empty when there is none.
+QString pairedFile(const QString &sidecar, const QSet<QString> &except) {
+    const QFileInfo info(sidecar);
+    const QString base = info.completeBaseName();
+    const QDir folder = info.absoluteDir();
+    for (const auto &name : folder.entryList(QDir::Files | QDir::Hidden | QDir::System)) {
+        const QFileInfo other(name);
+        const QString suffix = other.suffix().toLower();
+        if (other.completeBaseName() == base && !except.contains(folder.filePath(name)) &&
+            (suffix == QStringLiteral("jpg") || suffix == QStringLiteral("jpeg") ||
+             rawPhotoExtensions().contains(suffix)))
+            return name;
+    }
+    return {};
 }
 
 // path, after the file or folder from moved to to.
@@ -190,6 +227,7 @@ void PhotoFiles::putBack(const Undo &undo) {
     QSet<QString> ids;
     for (const auto &[row, photo] : undo.photos)
         ids.insert(photo.id);
+    m_catalog.dropQueuedRemovals(ids);
     // In library order, so an original is saved before its copies, which name it. Each goes before the
     // next photo that stayed, and so after the ones put back before it.
     for (const auto &entry : undo.photos) {
@@ -237,7 +275,9 @@ QString PhotoFiles::pathInCatalog(const Undo &undo) const {
 }
 
 QString PhotoFiles::remove(const QStringList &keys) {
-    if (!m_catalog.enabled() || !m_callbacks.canEdit())
+    // Only once every earlier change is saved: an undo then always queues after the removal's save, never
+    // in the same save, which would drop the photos put back with the removal.
+    if (!m_catalog.enabled() || !m_callbacks.canEdit() || !m_catalog.canBackup())
         return busyMessage();
     QList<int> rows;
     for (const auto &key : keys) {
@@ -291,13 +331,15 @@ QVariantMap PhotoFiles::deletePlan(const QStringList &keys) const {
     }
     if (names.isEmpty())
         return {{"error", tr("Mark the photos to move to the trash.")}};
-    // A sidecar goes too, unless the other photo of a RAW+JPEG pair that stays still uses it.
+    // A sidecar goes too, unless the other photo of a RAW+JPEG pair that stays still uses it, cataloged or
+    // only on disk.
     for (const auto &path : std::as_const(names)) {
         const QString sidecar = sidecarPathFor(path);
         const bool shared = std::any_of(m_library.photos().cbegin(), m_library.photos().cend(),
                                         [&](const PhotoLibrary::Photo &other) {
                                             return !deleted.contains(other.path) && sidecarPathFor(other.path) == sidecar;
-                                        });
+                                        }) ||
+                            !pairedFile(sidecar, deleted).isEmpty();
         if (!shared && !sidecars.contains(sidecar) && isRegularFile(sidecar))
             sidecars.append(sidecar);
     }
@@ -361,9 +403,12 @@ QString PhotoFiles::moveToTrash(const QStringList &keys) {
             QString error;
             const auto trashed = photofiles::moveToTrash(path, &error);
             if (!trashed) {
-                // Nothing is half done: what already went comes back from the trash.
+                // Nothing is half done: what already went comes back from the trash, or the error says
+                // what stays there.
                 for (auto done = result.files.crbegin(); done != result.files.crend(); ++done)
-                    photofiles::restoreFromTrash(*done);
+                    if (const QString stays = photofiles::restoreFromTrash(*done); !stays.isEmpty())
+                        error += tr(" “%1” stays in the trash at “%2”: %3")
+                                     .arg(fileName(done->path), done->trashPath, stays);
                 return Result{error, {}};
             }
             result.files.append(*trashed);
@@ -393,13 +438,20 @@ QString PhotoFiles::rename(const QString &key, const QString &name) {
     if (cataloged(target, photo.path))
         return tr("“%1” is the name of another photo in the catalog, even if its file is missing. Choose another "
                   "name.").arg(name);
-    // The sidecar moves with it, unless the other photo of a RAW+JPEG pair still uses it.
+    // The sidecar moves with it. One the other half of a RAW+JPEG pair shares, cataloged or only on disk,
+    // can't follow both, so that photo keeps its name.
     const QString sidecar = sidecarPathFor(photo.path);
     const QString sidecarTarget = sidecarPathFor(target);
-    const bool moveSidecar = isRegularFile(sidecar) && sidecar != sidecarTarget &&
-        std::none_of(m_library.photos().cbegin(), m_library.photos().cend(), [&](const PhotoLibrary::Photo &other) {
-            return other.path != photo.path && sidecarPathFor(other.path) == sidecar;
-        });
+    const bool moveSidecar = isRegularFile(sidecar) && sidecar != sidecarTarget;
+    if (moveSidecar) {
+        QString other = pairedFile(sidecar, {photo.path});
+        for (const auto &cataloged : m_library.photos())
+            if (other.isEmpty() && cataloged.path != photo.path && sidecarPathFor(cataloged.path) == sidecar)
+                other = fileName(cataloged.path);
+        if (!other.isEmpty())
+            return tr("“%1” shares its sidecar “%2” with “%3”. Renaming only one of them would separate it from its "
+                      "sidecar, so it keeps its name.").arg(current.fileName(), fileName(sidecar), other);
+    }
     if (moveSidecar && pathTaken(sidecarTarget))
         return tr("The sidecar name “%1” is already taken in this folder. Choose another name.")
             .arg(fileName(sidecarTarget));
@@ -439,15 +491,13 @@ QString PhotoFiles::rename(const QString &key, const QString &name) {
             return code == EEXIST ? tr("“%1” is already taken in this folder. Choose another name.").arg(fileName(target))
                                   : tr("The photo couldn't be renamed: %1").arg(errorText(code));
         if (moveSidecar && !moveWithoutReplacing(sidecar, sidecarTarget, &code)) {
-            moveWithoutReplacing(target, previous);
+            if (const QString stuck = moveBack(target, previous); !stuck.isEmpty())
+                return tr("The sidecar couldn't be renamed: %1.").arg(errorText(code)) + stuck;
             return tr("The sidecar couldn't be renamed, so the photo keeps its name: %1").arg(errorText(code));
         }
         const QString error = relinkCatalogPhoto(catalog, id, previous, target);
-        if (!error.isEmpty()) {
-            if (moveSidecar)
-                moveWithoutReplacing(sidecarTarget, sidecar);
-            moveWithoutReplacing(target, previous);
-        }
+        if (!error.isEmpty())
+            return error + (moveSidecar ? moveBack(sidecarTarget, sidecar) : QString()) + moveBack(target, previous);
         return error;
     }));
     return {};
@@ -539,9 +589,7 @@ QString PhotoFiles::moveFolderTo(const QString &from, const QString &target, con
                 ? tr("“%1” is already taken there. Choose another name or folder.").arg(fileName(target))
                 : tr("The folder couldn't be moved: %1").arg(errorText(code));
         const QString error = moveCatalogFolder(catalog, from, target);
-        if (!error.isEmpty())
-            moveWithoutReplacing(target, from);
-        return error;
+        return error.isEmpty() ? error : error + moveBack(target, from);
     }));
     return {};
 }
@@ -578,7 +626,8 @@ void PhotoFiles::movePaths(const QString &from, const QString &to, bool folder) 
 QString PhotoFiles::undo() {
     if (m_undo.isEmpty())
         return tr("There is nothing to undo.");
-    if (!m_catalog.enabled() || !m_callbacks.canEdit())
+    // Only once the removal is saved, as for remove itself.
+    if (!m_catalog.enabled() || !m_callbacks.canEdit() || !m_catalog.canBackup())
         return busyMessage();
     const Undo &last = m_undo.constLast();
     if (const QString error = pathInCatalog(last); !error.isEmpty())
@@ -590,8 +639,6 @@ QString PhotoFiles::undo() {
         emit statusChanged(41);
         return {};
     }
-    if (!m_catalog.canBackup())
-        return busyMessage();
     for (const auto &file : last.files) {
         const QString name = fileName(file.path);
         if (!isRegularFile(file.trashPath))
@@ -626,9 +673,10 @@ QString PhotoFiles::undo() {
         for (const auto &file : files) {
             int code = 0;
             if (!moveWithoutReplacing(file.trashPath, file.path, &code)) {
+                QString error = tr("“%1” couldn't be put back: %2").arg(fileName(file.path), errorText(code));
                 for (const auto &back : std::as_const(restored))
-                    moveWithoutReplacing(back.path, back.trashPath);
-                return tr("“%1” couldn't be put back: %2").arg(fileName(file.path), errorText(code));
+                    error += moveBack(back.path, back.trashPath);
+                return error;
             }
             restored.append(file);
         }

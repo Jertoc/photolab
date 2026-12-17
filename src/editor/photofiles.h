@@ -72,17 +72,20 @@ public:
                Callbacks callbacks);
 
     // Removes the photos with keys from the catalog, each original with its virtual copies, never
-    // touching a file. Returns an empty string, or why nothing was removed.
+    // touching a file. Like undo, only while no catalog save is waiting or running. Returns an empty
+    // string, or why nothing was removed.
     QString remove(const QStringList &keys);
     // What moving the photos with keys to the trash would move: {error, names (the originals' file
-    // names), sidecars (the sidecars' file names)}. error is set, and nothing would move, for a virtual
+    // names), sidecars (the sidecars' file names, without one the other half of a RAW+JPEG pair that
+    // stays, cataloged or only on disk, shares)}. error is set, and nothing would move, for a virtual
     // copy, an original that still has virtual copies (maintainer decision D1), or one not at its path.
     QVariantMap deletePlan(const QStringList &keys) const;
     // Moves the photos with keys, and the sidecars deletePlan names, to the trash, then removes them
     // from the catalog. Returns an empty string when started, or why not.
     QString moveToTrash(const QStringList &keys);
-    // Renames the file of the photo with key, with its sidecar unless the other photo of a RAW+JPEG
-    // pair still uses it, keeping the extension. Returns an empty string when started, or why not.
+    // Renames the file of the photo with key, with its sidecar, keeping the extension. Refuses for one
+    // half of a RAW+JPEG pair whose sidecar the other half, cataloged or only on disk, shares. Returns an
+    // empty string when started, or why not.
     QString rename(const QString &key, const QString &name);
     // Creates the folder name in parent, listed in the library's folders this session.
     QString createFolder(const QString &parent, const QString &name);
