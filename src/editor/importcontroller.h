@@ -1,6 +1,7 @@
 #pragma once
 
 #include "editpresets.h"
+#include "metadatapresets.h"
 
 #include <QImage>
 #include <QList>
@@ -40,11 +41,15 @@ public:
     bool copyCancelling() const { return m_copyCancellation && m_copyCancellation->load(); }
 
     // With a preset (issue #15), each new photo gets its fields as its first edit, one undo step
-    // from unedited; photos already in the library and skipped duplicates are untouched.
-    void importPhotos(const QList<QUrl> &urls, const std::optional<EditPreset> &preset = std::nullopt);
+    // from unedited; photos already in the library and skipped duplicates are untouched. With a
+    // metadata preset (issue #235), each new photo's metadata then gets the preset's fields, over any its
+    // sidecar gave, and only those; not part of the undo history, like any metadata edit.
+    void importPhotos(const QList<QUrl> &urls, const std::optional<EditPreset> &preset = std::nullopt,
+                      const std::optional<MetadataPreset> &metadataPreset = std::nullopt);
     // Copies into destination, an existing writable folder, naming each copy with prefix.
     void importCopies(const QList<QUrl> &urls, const QString &destination, const QString &prefix = {},
-                      const std::optional<EditPreset> &preset = std::nullopt);
+                      const std::optional<EditPreset> &preset = std::nullopt,
+                      const std::optional<MetadataPreset> &metadataPreset = std::nullopt);
     void chooseFolder();
     void scanFolder(const QUrl &url);
     void chooseDestination();
@@ -67,7 +72,7 @@ signals:
 
 private:
     void start(const QList<QUrl> &urls, const QString &destination, const QString &prefix,
-               const std::optional<EditPreset> &preset);
+               const std::optional<EditPreset> &preset, const std::optional<MetadataPreset> &metadataPreset);
 
     PhotoLibrary &m_library;
     CatalogSession &m_catalog;

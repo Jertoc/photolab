@@ -51,6 +51,11 @@ SidecarImport SidecarFinder::read(const QString &photoPath, const QString &sourc
     metadata.caption = MetadataController::cleanedValue("caption", sidecar.caption).value_or(QString());
     metadata.creator = MetadataController::cleanedValue("creator", sidecar.creator).value_or(QString());
     metadata.copyright = MetadataController::cleanedValue("copyright", sidecar.copyright).value_or(QString());
+    // Every IPTC field is read, so the catalog owns them all (issue #235).
+    metadata.iptcUnread = 0;
+    for (int field = 0; field < iptc::FieldCount; ++field)
+        metadata.iptc[field] =
+            MetadataController::cleanedValue(QLatin1String(iptc::fields[field].key), sidecar.iptc[field]).value_or(QString());
     QStringList keywords;
     for (const auto &keyword : sidecar.keywords) {
         if (isValidKeyword(keyword))

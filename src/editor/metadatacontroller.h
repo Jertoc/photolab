@@ -2,6 +2,7 @@
 
 #include "catalog.h"
 #include "metadata/limits.h"
+#include "metadatapresets.h"
 #include "photolibrary.h"
 #include "sidecarwrite.h"
 
@@ -48,7 +49,8 @@ public:
     MetadataController(PhotoLibrary &library, CatalogSession &catalog);
 
     // The selected photo's editable metadata: photo (the key setField takes), title, caption,
-    // creator, copyright, captureOverride, and keywords (read-only here), and the sidecar's status:
+    // creator, copyright, captureOverride, each IPTC field by its key (iptc::fields, issue #235), and
+    // keywords (read-only here), and the sidecar's status:
     // sidecar ("read", "unreadable", "none", "written", "conflict", or empty when unknown, as for a
     // photo loaded from the catalog without a recorded sidecar stamp) and sidecarName (empty when
     // not known, as for a photo loaded from the catalog). Empty without a selection.
@@ -61,12 +63,17 @@ public:
     // The selected photo's recorded location: latitude, longitude, and text. Empty when none.
     QVariantMap sourceLocation() const;
 
-    // Commits an editable field (title, caption, creator, copyright, or captureOverride) of the
+    // Commits an editable field (title, caption, creator, copyright, captureOverride, or an IPTC
+    // field's key; a changed IPTC field becomes the catalog's to write, see PhotoMetadata) of the
     // photo with photoKey, or of the selected photo when it is empty, so text typed for one photo
     // never lands on the next. Returns an empty string when saved or unchanged; otherwise, changing
     // nothing, "missing" (no such photo), "readOnly" (the catalog can't be written now), or
     // "invalid" (an unknown field, or a capture time that isn't valid ISO 8601).
     QString setField(const QString &field, const QString &value, const QString &photoKey = {});
+    // Sets the metadata preset's fields (issue #235) of each photo with one of photoKeys, saving those
+    // it changes. Returns how many changed, or -1 when the catalog can't be written now. Not part of the
+    // undo history, like any metadata edit.
+    int applyPreset(const MetadataPreset &preset, const QStringList &photoKeys);
     // The key metadata() and setField use for photo: its catalog id, or its path without a catalog.
     static QString photoKey(const PhotoLibrary::Photo &photo);
 

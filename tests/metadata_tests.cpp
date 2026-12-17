@@ -4,6 +4,10 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QProcess>
 #include <sys/stat.h>
 #include <QRegularExpression>
 #include <QTemporaryDir>
@@ -25,6 +29,31 @@ bool near(const std::optional<double> &value, double expected) {
 }
 
 QString text(const std::optional<int> &value) { return value ? QString::number(*value) : QString("unset"); }
+
+// A distinct value for every IPTC field (issue #235), with a second line in the multiline ones.
+IptcValues sampleIptc() {
+    IptcValues values;
+    for (int field = 0; field < iptc::FieldCount; ++field) {
+        values[field] = QString("%1 välue").arg(QLatin1String(iptc::fields[field].key));
+        if (iptc::fields[field].multiline)
+            values[field] += "\nsecond line";
+    }
+    return values;
+}
+
+// The prefix packet declares for uri, or empty.
+QString prefixFor(const QByteArray &packet, const QString &uri) {
+    const auto match = QRegularExpression("xmlns:([A-Za-z0-9_-]+)=\"" + QRegularExpression::escape(uri) + "\"")
+                           .match(QString::fromUtf8(packet));
+    return match.hasMatch() ? match.captured(1) : QString();
+}
+
+// The XMP packet embedded in a JPEG's bytes, or empty.
+QByteArray xmpPacket(const QByteArray &bytes) {
+    const qsizetype start = bytes.indexOf("<x:xmpmeta");
+    const qsizetype end = bytes.indexOf("</x:xmpmeta>", start);
+    return start < 0 || end < 0 ? QByteArray() : bytes.mid(start, end + 12 - start);
+}
 
 QString describe(const SourceMetadata &metadata) {
     const auto number = [](const std::optional<double> &value) {
@@ -1299,6 +1328,13 @@ private slots:
         const auto rebound = mergeSidecar(namespacePoisoningSidecar(), fields);
         QVERIFY(!rebound.ok);
         QVERIFY(rebound.unsafe);
+        // So would a city (issue #235).
+        SidecarFields city;
+        city.iptc[iptc::City] = "Copenhagen";
+        city.iptcUnread = iptc::allFields & ~iptc::bit(iptc::City);
+        const auto reboundCity = mergeSidecar(namespacePoisoningSidecar(), city);
+        QVERIFY(!reboundCity.ok);
+        QVERIFY(reboundCity.unsafe);
 
         const QByteArray lightroom = realisticSidecars().first();
         const auto merged = mergeSidecar(lightroom, fields);
@@ -1449,6 +1485,298 @@ private slots:
         QVERIFY2(embedded.ok, qPrintable(embedded.error));
         // Only JPEG and PNG can hold it.
         QVERIFY(!embedMetadata("not an image", override).ok);
+    }
+
+    void readsIptcCoreFieldsFromRealisticSidecars() {
+        // Capture One's creator contact details and sublocation, Photo Mechanic's city and credit, and
+        // Lightroom's city as an attribute (issue #235).
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        int checked = 0;
+        for (const auto &bytes : realisticSidecars()) {
+            const QString path = dir.filePath("real.xmp");
+            QFile file(path);
+            QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            file.write(bytes);
+            file.close();
+            const auto read = readSidecar(path);
+            QVERIFY2(read.readOk, qPrintable(read.error));
+            if (bytes.contains("Iptc4xmpCore:CreatorContactInfo")) {
+                QCOMPARE(read.iptc[iptc::ContactCity], QString("Copenhagen"));
+                QCOMPARE(read.iptc[iptc::ContactEmail], QString("ada@example.com"));
+                QCOMPARE(read.iptc[iptc::Sublocation], QString("Harbour"));
+                QVERIFY(read.iptc[iptc::ContactPhone].isEmpty() && read.iptc[iptc::City].isEmpty());
+                ++checked;
+            } else if (bytes.contains("photoshop:Credit")) {
+                QCOMPARE(read.iptc[iptc::City], QString("Copenhagen"));
+                QCOMPARE(read.iptc[iptc::Credit], QString("Ada"));
+                ++checked;
+            } else if (bytes.contains("photoshop:City=\"Copenhagen\"")) {
+                QCOMPARE(read.iptc[iptc::City], QString("Copenhagen"));
+                ++checked;
+            } else {
+                QVERIFY(read.iptc.isEmpty());
+            }
+        }
+        QCOMPARE(checked, 3);
+    }
+
+    void iptcFieldsRoundTripThroughSidecarsKeepingUnknownFields() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        SidecarFields fields;
+        fields.title = "Photo Lab";
+        fields.keywords = {"Sea"};
+        fields.iptc = sampleIptc();
+        fields.iptcUnread = 0;
+        auto sidecars = realisticSidecars();
+        sidecars.prepend(QByteArray());
+        // What each realistic sidecar holds that Photo Lab doesn't manage.
+        const QList<QByteArray> unknown{"Select Sky", "rawprepare", "People/Ada", "000123"};
+        for (int i = 0; i < sidecars.size(); ++i) {
+            const auto merged = mergeSidecar(sidecars[i], fields);
+            QVERIFY2(merged.ok, qPrintable(QString::number(i) + ": " + merged.error));
+            const QString path = dir.filePath(QString("iptc-%1.xmp").arg(i));
+            QFile file(path);
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            file.write(merged.bytes);
+            file.close();
+            const auto read = readSidecar(path);
+            QVERIFY2(read.readOk, qPrintable(read.error));
+            for (int field = 0; field < iptc::FieldCount; ++field)
+                QCOMPARE(read.iptc[field], fields.iptc[field]);
+            for (const auto &marker : unknown)
+                QCOMPARE(merged.bytes.contains(marker), sidecars[i].contains(marker));
+            // Written once, a second write with the same fields changes nothing it manages.
+            const auto again = mergeSidecar(merged.bytes, fields);
+            QVERIFY2(again.ok, qPrintable(again.error));
+        }
+
+        // Properties around the managed ones are kept, IPTC Core's own included, and so are contact
+        // fields a write doesn't change.
+        const QString exiv2 = dir.filePath("exiv2.xmp");
+        QCOMPARE(writeSidecar(exiv2, {{"Xmp.iptc.IntellectualGenre", "News"},
+                                      {"Xmp.xmpRights.WebStatement", "https://example.com/licence"},
+                                      {"Xmp.photoshop.City", "Aarhus"},
+                                      {iptc::contactInfoKey, "", "Struct"},
+                                      {"Xmp.iptc.CreatorContactInfo/Iptc4xmpCore:CiAdrCity", "Odense"},
+                                      {"Xmp.iptc.CreatorContactInfo/Iptc4xmpCore:CiEmailWork", "bo@example.com"}}),
+                 QString());
+        QFile file(exiv2);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const QByteArray existing = file.readAll();
+        file.close();
+        auto read = readSidecar(exiv2);
+        QVERIFY2(read.readOk, qPrintable(read.error));
+        QCOMPARE(read.iptc[iptc::City], QString("Aarhus"));
+        QCOMPARE(read.iptc[iptc::ContactCity], QString("Odense"));
+        SidecarFields phone;
+        phone.iptc = read.iptc;
+        phone.iptc[iptc::ContactPhone] = "+45 1234";
+        phone.iptcUnread = 0;
+        auto merged = mergeSidecar(existing, phone);
+        QVERIFY2(merged.ok, qPrintable(merged.error));
+        QVERIFY(merged.bytes.contains("News") && merged.bytes.contains("https://example.com/licence"));
+        QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        file.write(merged.bytes);
+        file.close();
+        read = readSidecar(exiv2);
+        QCOMPARE(read.iptc[iptc::ContactCity], QString("Odense"));
+        QCOMPARE(read.iptc[iptc::ContactEmail], QString("bo@example.com"));
+        QCOMPARE(read.iptc[iptc::ContactPhone], QString("+45 1234"));
+        QCOMPARE(read.iptc[iptc::City], QString("Aarhus"));
+
+        // A field the catalog never read is left as the file holds it, whatever the value given; one it
+        // did read and holds empty is removed, and the struct goes with its last field.
+        SidecarFields unread;
+        unread.title = "Photo Lab";
+        merged = mergeSidecar(existing, unread);
+        QVERIFY2(merged.ok, qPrintable(merged.error));
+        QVERIFY(merged.bytes.contains("Aarhus") && merged.bytes.contains("Odense"));
+        SidecarFields cleared;
+        cleared.iptcUnread = iptc::allFields & ~(iptc::bit(iptc::City) | iptc::bit(iptc::ContactCity) |
+                                                  iptc::bit(iptc::ContactEmail));
+        merged = mergeSidecar(existing, cleared);
+        QVERIFY2(merged.ok, qPrintable(merged.error));
+        QVERIFY(!merged.bytes.contains("Aarhus") && !merged.bytes.contains("Odense"));
+        QVERIFY(!merged.bytes.contains("CreatorContactInfo"));
+        QVERIFY(merged.bytes.contains("News") && merged.bytes.contains("https://example.com/licence"));
+    }
+
+    void refusesIptcPropertiesInFormsItCannotMergeExactly() {
+        // Each managed IPTC property in a form Photo Lab doesn't write (a list for text, plain text for
+        // the usage terms' language alternative, a contact field as a list, or the contact details as
+        // text instead of a struct) can't be merged exactly: the sidecar reads as unsafe and is never
+        // merged into. The same property in its own form reads and merges.
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        SidecarFields fields;
+        fields.title = "Photo Lab";
+        fields.iptcUnread = 0;
+        const auto check = [&](const QString &name, const QList<MetadataValue> &values, bool safe) {
+            const QString path = dir.filePath(name + ".xmp");
+            const QString problem = writeSidecar(path, values);
+            if (!problem.isEmpty())
+                return problem;
+            QFile file(path);
+            if (!file.open(QIODevice::ReadOnly))
+                return QString("unreadable");
+            const QByteArray bytes = file.readAll();
+            const auto read = readSidecar(path);
+            const auto merged = mergeSidecar(bytes, fields);
+            if (safe && (!read.readOk || !merged.ok))
+                return name + " refused: " + read.error + merged.error;
+            if (!safe && (read.readOk || !read.unsafe || merged.ok || !merged.unsafe))
+                return name + " was merged";
+            return QString();
+        };
+        for (int field = 0; field < iptc::FieldCount; ++field) {
+            const auto &info = iptc::fields[field];
+            const QString key = QLatin1String(info.xmpKey);
+            QList<MetadataValue> head;
+            if (info.kind == iptc::Kind::Contact)
+                head.append({iptc::contactInfoKey, "", "Struct"});
+            const QList<MetadataValue> wrong{{key, "One", info.kind == iptc::Kind::LangAlt ? "XmpText" : "XmpBag"}};
+            const QList<MetadataValue> right{
+                {key, info.kind == iptc::Kind::LangAlt ? "lang=x-default One" : "One",
+                 info.kind == iptc::Kind::LangAlt ? "LangAlt" : "XmpText"}};
+            QCOMPARE(check(QString(info.key) + "-wrong", head + wrong, false), QString());
+            QCOMPARE(check(QString(info.key) + "-right", head + right, true), QString());
+        }
+        QCOMPARE(check("contact-text", {{iptc::contactInfoKey, "Not a struct", "XmpText"}}, false), QString());
+    }
+
+    void exportsIptcCoreAsXmpOnly() {
+        // Every new field goes into the embedded XMP under its IPTC Core property (issue #235), and no
+        // IPTC-IIM is written (decision 2).
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        ExportMetadata metadata;
+        metadata.title = "Photo Lab";
+        metadata.iptc = sampleIptc();
+        const QString source = dir.filePath("plain.jpg");
+        QCOMPARE(writeStampedPhoto(source, {}), QString());
+        QFile file(source);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const auto embedded = embedMetadata(file.readAll(), metadata);
+        QVERIFY2(embedded.ok, qPrintable(embedded.error));
+        const QString out = dir.filePath("iptc.jpg");
+        QFile output(out);
+        QVERIFY(output.open(QIODevice::WriteOnly));
+        output.write(embedded.bytes);
+        output.close();
+
+        // Exiv2 reads each back, and nothing as IPTC-IIM.
+        const auto values = embeddedMetadata(out);
+        for (int field = 0; field < iptc::FieldCount; ++field) {
+            const QString key = QLatin1String(iptc::fields[field].xmpKey);
+            const QString expected = iptc::fields[field].kind == iptc::Kind::LangAlt
+                                         ? "lang=\"x-default\" " + metadata.iptc[field]
+                                         : metadata.iptc[field];
+            QCOMPARE(values.value(key), expected);
+        }
+        for (const auto &key : values.keys())
+            QVERIFY2(!key.startsWith("Iptc."), qPrintable(key));
+
+        // The packet itself: each property in its namespace, the usage terms as a language alternative,
+        // and the contact details as a struct.
+        const QByteArray packet = xmpPacket(embedded.bytes);
+        QVERIFY(!packet.isEmpty());
+        const QString text = QString::fromUtf8(packet);
+        for (int field = 0; field < iptc::FieldCount; ++field) {
+            const auto &info = iptc::fields[field];
+            const QString prefix = prefixFor(packet, iptc::namespaceOf(field));
+            QVERIFY2(!prefix.isEmpty(), info.key);
+            const QString name = prefix + ':' + QLatin1String(info.local);
+            const QString first = metadata.iptc[field].section('\n', 0, 0);
+            const bool found = text.contains(name + '>' + first) || text.contains(name + "=\"" + first);
+            QVERIFY2(found || info.kind == iptc::Kind::LangAlt, qPrintable(name));
+            if (info.kind == iptc::Kind::LangAlt) {
+                const auto alt = QRegularExpression(name + ">\\s*<rdf:Alt>\\s*<rdf:li xml:lang=\"x-default\">" +
+                                                    QRegularExpression::escape(first))
+                                     .match(text);
+                QVERIFY2(alt.hasMatch(), qPrintable(text));
+            }
+        }
+        const QString core = prefixFor(packet, iptc::coreNamespace);
+        // Exiv2 writes the struct's fields as its attributes.
+        const auto contact = QRegularExpression("<" + core + ":CreatorContactInfo\\s[^>]*" + core +
+                                                ":CiAdrCity=\"contactCity välue\"[^>]*/>")
+                                 .match(text);
+        QVERIFY2(contact.hasMatch(), qPrintable(text));
+        // No Photoshop IPTC-IIM resource (APP13) beside the XMP.
+        QVERIFY(!embedded.bytes.contains("Photoshop 3.0"));
+
+        // exiftool, an independent reader, finds each as an XMP IPTC Core tag and no IPTC group.
+        const QString exiftool = exiftoolPath();
+        if (exiftool.isEmpty()) {
+            if (qEnvironmentVariableIsSet("PHOTOLAB_REQUIRE_EXIFTOOL"))
+                QFAIL("exiftool isn't installed, and PHOTOLAB_REQUIRE_EXIFTOOL requires it");
+            QSKIP("exiftool isn't installed");
+        }
+        QProcess process;
+        process.start(exiftool, {"-j", "-G1", "-a", out});
+        QVERIFY(process.waitForFinished(30000));
+        QCOMPARE(process.exitCode(), 0);
+        const auto tags = QJsonDocument::fromJson(process.readAllStandardOutput()).array().first().toObject();
+        const QList<std::pair<int, QString>> expected{
+            {iptc::Headline, "XMP-photoshop:Headline"},
+            {iptc::Sublocation, "XMP-iptcCore:Location"},
+            {iptc::City, "XMP-photoshop:City"},
+            {iptc::State, "XMP-photoshop:State"},
+            {iptc::Country, "XMP-photoshop:Country"},
+            {iptc::JobId, "XMP-photoshop:TransmissionReference"},
+            {iptc::Instructions, "XMP-photoshop:Instructions"},
+            {iptc::Credit, "XMP-photoshop:Credit"},
+            {iptc::Source, "XMP-photoshop:Source"},
+            {iptc::UsageTerms, "XMP-xmpRights:UsageTerms"},
+            {iptc::ContactAddress, "XMP-iptcCore:CreatorAddress"},
+            {iptc::ContactCity, "XMP-iptcCore:CreatorCity"},
+            {iptc::ContactRegion, "XMP-iptcCore:CreatorRegion"},
+            {iptc::ContactPostalCode, "XMP-iptcCore:CreatorPostalCode"},
+            {iptc::ContactCountry, "XMP-iptcCore:CreatorCountry"},
+            {iptc::ContactPhone, "XMP-iptcCore:CreatorWorkTelephone"},
+            {iptc::ContactEmail, "XMP-iptcCore:CreatorWorkEmail"},
+            {iptc::ContactWebsite, "XMP-iptcCore:CreatorWorkURL"},
+        };
+        QCOMPARE(expected.size(), qsizetype(iptc::FieldCount));
+        for (const auto &[field, tag] : expected)
+            QCOMPARE(tags.value(tag).toVariant().toString(), metadata.iptc[field]);
+        for (const auto &tag : tags.keys())
+            QVERIFY2(!tag.startsWith("IPTC:") && !tag.startsWith("Photoshop:"), qPrintable(tag));
+    }
+
+    void exportsOnlyTheIptcFieldsItIsGiven() {
+        // Without the place names (as an export without the location gives them), the rest still go out.
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString source = dir.filePath("plain.jpg");
+        QCOMPARE(writeStampedPhoto(source, {}), QString());
+        QFile file(source);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const QByteArray encoded = file.readAll();
+        ExportMetadata metadata;
+        metadata.iptc = sampleIptc();
+        for (int field = 0; field < iptc::FieldCount; ++field) {
+            if (iptc::fields[field].location)
+                metadata.iptc[field].clear();
+        }
+        const auto embedded = embedMetadata(encoded, metadata);
+        QVERIFY2(embedded.ok, qPrintable(embedded.error));
+        const QString out = dir.filePath("out.jpg");
+        QFile output(out);
+        QVERIFY(output.open(QIODevice::WriteOnly));
+        output.write(embedded.bytes);
+        output.close();
+        const auto values = embeddedMetadata(out);
+        for (int field = 0; field < iptc::FieldCount; ++field)
+            QCOMPARE(values.contains(QLatin1String(iptc::fields[field].xmpKey)), !iptc::fields[field].location);
+        // Without contact details there is no struct either.
+        metadata = ExportMetadata{};
+        metadata.iptc[iptc::Headline] = "Only a headline";
+        const auto headline = embedMetadata(encoded, metadata);
+        QVERIFY2(headline.ok, qPrintable(headline.error));
+        QVERIFY(!headline.bytes.contains("CreatorContactInfo"));
     }
 };
 

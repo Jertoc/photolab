@@ -117,6 +117,8 @@ Rectangle {
     signal copySettings()
     signal pasteSettings()
     signal showPresets()
+    // Metadata presets for the shown photo (issue #235).
+    signal showMetadataPresets()
     signal toggleClipping()
 
     // Chooses the newest sampled color, as Sample color adds it.
@@ -285,6 +287,7 @@ Rectangle {
                 Layout.fillWidth: true
                 visible: panel.showingInfo
                 compact: panel.compact
+                onShowMetadataPresets: panel.showMetadataPresets()
             }
             // The histogram, by luminance or RGB, or the vectorscope (issue #20), with the clipped
             // fractions and the overlay's toggle. All read from the preview; nothing here is exported.

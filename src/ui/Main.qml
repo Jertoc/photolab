@@ -302,6 +302,7 @@ ApplicationWindow {
         showLibrary: win.showLibrary
         openedFromLibrary: win.openedFromLibrary
         dialogOpen: help.opened || discard.opened || pasteDialog.opened || presetsDialog.opened
+                    || metadataPresetsDialog.opened
         editingSearch: library.editingSearch || adjustmentPanel.editingText
         albumDialogOpen: library.albumDialogOpen
         showingMasks: !win.showLibrary && adjustmentPanel.showingMasks
@@ -373,6 +374,10 @@ ApplicationWindow {
                 cornerRadius: theme.radius
                 onPasteToMarked: win.pasteSettings()
                 onPresetsToMarked: win.showPresets()
+                onMetadataPresetsToMarked: {
+                    if (library.reviewKeys.length > 0)
+                        metadataPresetsDialog.openFor(library.reviewKeys)
+                }
                 onUndoPaste: win.undoPaste()
                 onCopyMarked: {
                     const made = backend.createVirtualCopies(library.reviewKeys)
@@ -481,6 +486,7 @@ ApplicationWindow {
                     onCopySettings: win.copySettings()
                     onPasteSettings: win.pasteSettings()
                     onShowPresets: win.showPresets()
+                    onShowMetadataPresets: metadataPresetsDialog.openFor([])
                     showClipping: win.showClipping
                     onToggleClipping: win.showClipping = !win.showClipping
                     showMaskOverlay: win.showMaskOverlay
@@ -614,6 +620,16 @@ ApplicationWindow {
         onPresetApplied: function(changed) {
             win.pasteMessage = changed > 0 ? qsTr("Preset applied to photos (%1).").arg(changed)
                                            : qsTr("Nothing to change: the photos already have these settings.")
+        }
+    }
+
+    // Metadata presets (issue #235), for the shown photo or the marked ones.
+    MetadataPresetsDialog {
+        id: metadataPresetsDialog
+        objectName: "metadataPresetsDialog"
+        onPresetApplied: function(changed) {
+            win.pasteMessage = changed > 0 ? qsTr("Metadata preset applied to photos (%1).").arg(changed)
+                                           : qsTr("Nothing to change: the photos already have these fields.")
         }
     }
 
