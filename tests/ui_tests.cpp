@@ -2298,7 +2298,10 @@ private slots:
         QCOMPARE(shown(), (QStringList{"Exposure", "Contrast", "Highlights", "Shadows", "Whites", "Blacks",
                                        "Saturation", "Vibrance", "Warmth", "Temperature", "Tint", "Distortion", "Lens vignetting",
                                        "Vignetting midpoint", "Red/cyan fringe", "Blue/yellow fringe", "Defringe purple",
-                                       "Purple fringe hue", "Defringe green", "Green fringe hue", "Texture", "Clarity", "Dehaze", "Vignette", "Grain", "Glow",
+                                       "Purple fringe hue", "Defringe green", "Green fringe hue", "Shadows tint",
+                                       "Red primary hue", "Red primary saturation", "Green primary hue",
+                                       "Green primary saturation", "Blue primary hue", "Blue primary saturation",
+                                       "Texture", "Clarity", "Dehaze", "Vignette", "Grain", "Glow",
                                        "Glow spread", "Glow warmth", "Grain size", "Grain roughness", "Vignette midpoint",
                                        "Vignette roundness", "Vignette feather", "Sharpening", "Radius", "Masking", "Noise reduction", "Color noise reduction"}));
         // Lens corrections (issue #18) are under a Lens heading on the Develop tab only.
@@ -2309,6 +2312,27 @@ private slots:
         tabs->setProperty("currentIndex", 2);
         QVERIFY(!lensHeading->isVisible());
         QVERIFY(!item(window->contentItem(), QString("adjustmentSlider%1").arg(Adjustments::LensDistortion)));
+        tabs->setProperty("currentIndex", 0);
+        // Calibration (issue #237) is under its own heading on the Develop tab only, last, below the curve;
+        // a slider edits its control by keyboard, and undo takes it back.
+        auto *calibrationHeading = item(window->contentItem(), "calibrationHeading");
+        QVERIFY(calibrationHeading);
+        QVERIFY(calibrationHeading->isVisible());
+        QCOMPARE(calibrationHeading->property("text").toString(), QString("Calibration"));
+        QVERIFY(sceneRect(calibrationHeading).top() > sceneRect(item(window->contentItem(), "curveEditor")).bottom());
+        auto *greenPrimaryHue = item(window->contentItem(), QString("adjustmentSlider%1").arg(Adjustments::GreenPrimaryHue));
+        QVERIFY(greenPrimaryHue && greenPrimaryHue->isVisible());
+        QQmlExpression calibrationName(qmlContext(greenPrimaryHue), greenPrimaryHue, "Accessible.name");
+        QCOMPARE(calibrationName.evaluate().toString(), QString("Green primary hue"));
+        greenPrimaryHue->forceActiveFocus();
+        QTest::keyClick(window, Qt::Key_Right);
+        QTRY_COMPARE(backend.values()[Adjustments::GreenPrimaryHue].toInt(), 1);
+        QVERIFY(backend.canUndo());
+        QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier);
+        QTRY_COMPARE(backend.values()[Adjustments::GreenPrimaryHue].toInt(), 0);
+        tabs->setProperty("currentIndex", 2);
+        QVERIFY(!calibrationHeading->isVisible());
+        QVERIFY(!item(window->contentItem(), QString("adjustmentSlider%1").arg(Adjustments::GreenPrimaryHue)));
         tabs->setProperty("currentIndex", 0);
 
         // The color mixer (issue #14): the Color tab shows one property for the eight ranges, Hue first;

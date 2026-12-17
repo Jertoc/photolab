@@ -31,7 +31,8 @@
 
 namespace {
 // The export options, wrapped as `photolab --help` has always shown them:
-// develop controls, auto tone, the color mixer, rotation and crop, the effects, detail, then the lens.
+// develop controls, auto tone, the color mixer, rotation and crop, the effects, detail, the lens, then
+// calibration.
 QString exportUsage() {
     QStringList options;
     const auto add = [&](AdjustmentGroup group) {
@@ -52,6 +53,7 @@ QString exportUsage() {
     add(AdjustmentGroup::Detail);
     add(AdjustmentGroup::Lens);
     options << "[--lens-profile auto|none]";
+    add(AdjustmentGroup::Calibration);
     options << "[--preset NAME]" << "[--name-template TEMPLATE]" << "[--format jpg|png|tif|avif|jxl]"
             << "[--quality 1-100]" << "[--sharpen off|low|standard|high]" << "[--watermark TEXT]"
             << "[--watermark-position bottom-right|bottom-left|top-right|top-left|center]"
@@ -154,6 +156,13 @@ brightness, last of all: --shadow-hue, --shadow-saturation, and
 --shadow-luminance, and the same for midtone and highlight. --grading-balance
 gives the highlights (positive) or shadows more of the range, and
 --grading-blending widens (positive) or narrows the overlap between zones.
+Calibration fine-tunes how INPUT's colors develop, on top of its camera profile
+or look, before the tone: --red-primary-hue, --green-primary-hue, and
+--blue-primary-hue move red toward orange, green toward cyan, and blue toward
+purple (positive) or the other way; --red-primary-saturation and the green and
+blue ones make colors made of that primary richer (positive) or more muted.
+They keep grays neutral. --shadow-tint tints the shadows magenta (positive) or
+green.
 Rotation is 0, 90, 180, or 270 degrees.
 Crop uses zero-based pixel coordinates after rotation.
 Check reports the photo's capture metadata; it includes the GPS location only

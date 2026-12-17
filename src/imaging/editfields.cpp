@@ -81,6 +81,11 @@ const QList<Group> &groups() {
         {"sampledColors", QT_TR_NOOP("Sampled colors"), {"sampledColors"}},
         {"blackAndWhite", QT_TR_NOOP("Black and white"), controlRange(Adjustments::RedGray, Adjustments::Monochrome)},
         {"colorGrading", QT_TR_NOOP("Color grading"), controlRange(Adjustments::ShadowHue, Adjustments::GradingBalance)},
+        // Calibration (issue #237): its own group, in presets (maintainer decision). Its keys are stored
+        // only when set, so a preset without it is one an older Photo Lab reads.
+        {"calibration", QT_TR_NOOP("Calibration"), keysWhere([](const AdjustmentDescriptor &row) {
+             return row.group == AdjustmentGroup::Calibration;
+         })},
         {"effects", QT_TR_NOOP("Effects"), keysWhere([](const AdjustmentDescriptor &row) {
              return row.group == AdjustmentGroup::Effects;
          })},
