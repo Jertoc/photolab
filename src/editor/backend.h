@@ -9,6 +9,7 @@
 #include "catalogsession.h"
 #include "collections.h"
 #include "editpresets.h"
+#include "metadatapresets.h"
 #include "editsession.h"
 #include "sideview.h"
 #include "exportpresets.h"
@@ -39,6 +40,11 @@ class Backend : public QObject {
     // first use and again by reloadEditPresets.
     Q_PROPERTY(QVariantList editPresets READ editPresets NOTIFY editPresetsChanged)
     Q_PROPERTY(bool editPresetsReadable READ editPresetsReadable NOTIFY editPresetsChanged)
+    // Metadata presets (issue #235), as {name, fields} with fields a map of the field keys each sets to
+    // its value, from the per-user file (see metadatapresets.h), read on first use and again by
+    // reloadMetadataPresets.
+    Q_PROPERTY(QVariantList metadataPresets READ metadataPresets NOTIFY metadataPresetsChanged)
+    Q_PROPERTY(bool metadataPresetsReadable READ metadataPresetsReadable NOTIFY metadataPresetsChanged)
     Q_PROPERTY(QString defaultExportNameTemplate READ defaultExportNameTemplate CONSTANT)
     Q_PROPERTY(QString activeAlbum READ activeAlbum NOTIFY albumsChanged)
     Q_PROPERTY(bool compareLoading READ compareLoading NOTIFY compareChanged)
@@ -450,10 +456,12 @@ public:
 
     // With presetName, each new photo gets that edit preset (issue #15); false, importing nothing, when
     // there's no such preset (or the presets file can't be read). True otherwise, though a busy catalog
-    // still imports nothing, as before.
-    Q_INVOKABLE bool importPhotos(const QList<QUrl> &urls, const QString &presetName = {});
+    // still imports nothing, as before. With metadataPresetName, each new photo's metadata gets that
+    // metadata preset's fields (issue #235), refused in the same way when there's no such preset.
+    Q_INVOKABLE bool importPhotos(const QList<QUrl> &urls, const QString &presetName = {},
+                                  const QString &metadataPresetName = {});
     Q_INVOKABLE bool importCopies(const QList<QUrl> &urls, const QString &destination, const QString &prefix = {},
-                                  const QString &presetName = {});
+                                  const QString &presetName = {}, const QString &metadataPresetName = {});
     Q_INVOKABLE void chooseImportFolder();
     Q_INVOKABLE void scanImportFolder(const QUrl &url);
     Q_INVOKABLE void chooseImportDestination();
@@ -670,6 +678,20 @@ public:
     Q_INVOKABLE int applyEditPresetToCurrent(const QString &name);
     Q_INVOKABLE void chooseEditPresetExport(const QString &name);
     Q_INVOKABLE void chooseEditPresetImport();
+    // Metadata presets (issue #235). Saving takes fields, a map of the field keys the preset sets
+    // (metadataPresetFieldKeys) to their values, an empty value clearing that field, and replaces a
+    // preset of the same name (ignoring case); it returns "saved", "invalidName", "invalid" (no field,
+    // an unknown one, or a value that isn't text), "unreadable", or "failed"; deleting "deleted",
+    // "missing", "unreadable", or "failed". Applying sets the preset's fields, and only those, of the
+    // photos with these keys, returning how many changed, or -1 when there is no such preset or the
+    // catalog can't be written. Not part of the undo history, like any metadata edit.
+    QVariantList metadataPresets();
+    bool metadataPresetsReadable();
+    Q_INVOKABLE void reloadMetadataPresets();
+    Q_INVOKABLE QStringList metadataPresetFieldKeys() const;
+    Q_INVOKABLE QString saveMetadataPreset(const QString &name, const QVariantMap &fields);
+    Q_INVOKABLE QString deleteMetadataPreset(const QString &name);
+    Q_INVOKABLE int applyMetadataPreset(const QString &name, const QStringList &keys);
     // Auto tone (issue #13): Exposure, Highlights, Shadows, Whites, and Blacks for a balanced range,
     // as one undo step. False, changing nothing, when no photo can be edited or none of it is opaque.
     Q_INVOKABLE bool autoTone();
@@ -770,7 +792,7 @@ public:
     QVariantMap metadata() const { return m_metadata.metadata(); }
     QVariantMap sourceMetadata() const { return m_metadata.sourceMetadata(); }
     Q_INVOKABLE QVariantMap sourceLocation() const { return m_metadata.sourceLocation(); }
-    // Commits title, caption, creator, copyright, or captureOverride of the photo with key photo
+    // Commits title, caption, creator, copyright, captureOverride, or an IPTC field (issue #235) of the photo with key photo
     // (metadata.photo), or of the selected photo. Returns "" when saved, else why it was refused:
     // "missing", "readOnly", or "invalid".
     Q_INVOKABLE QString setMetadataField(const QString &field, const QString &value, const QString &photo = {}) {
@@ -870,6 +892,7 @@ signals:
     void fileUndoChanged();
     // A file operation run as a catalog transfer ended (see PhotoFiles::finished).
     void fileOperationFinished(const QString &operation, const QString &error);
+    void metadataPresetsChanged();
 
 private:
     static EditSession::Geometry geometryOf(const QVariantMap &geometry);
@@ -889,6 +912,12 @@ private:
     QString writeEditPresets(const std::function<QString(QList<EditPreset> &)> &change);
     void exportEditPresetTo(const QUrl &url);
     void importEditPresetFrom(const QUrl &url);
+    void readMetadataPresets();
+    // As importPreset, for a metadata preset.
+    std::optional<std::optional<MetadataPreset>> importMetadataPreset(const QString &name);
+    QString writeMetadataPresets(const std::function<QString(QList<MetadataPreset> &)> &change);
+    std::optional<QList<MetadataPreset>> m_metadataPresets;
+    bool m_metadataPresetsReadable = true;
     std::optional<QList<EditPreset>> m_editPresets;
     bool m_editPresetsReadable = true;
     QString m_presetToExport;

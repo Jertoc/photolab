@@ -134,9 +134,13 @@ QVariantMap MetadataController::metadata() const {
         sidecar = QStringLiteral("unreadable");
     else if (photo.sidecarState == PhotoLibrary::SidecarNone)
         sidecar = QStringLiteral("none");
-    return {{"photo", photoKey(photo)}, {"title", metadata.title}, {"caption", metadata.caption}, {"creator", metadata.creator},
-            {"copyright", metadata.copyright}, {"captureOverride", metadata.captureOverride},
-            {"keywords", metadata.keywords}, {"sidecar", sidecar}, {"sidecarName", photo.sidecarName}};
+    QVariantMap result{{"photo", photoKey(photo)}, {"title", metadata.title}, {"caption", metadata.caption},
+                       {"creator", metadata.creator}, {"copyright", metadata.copyright},
+                       {"captureOverride", metadata.captureOverride}, {"keywords", metadata.keywords},
+                       {"sidecar", sidecar}, {"sidecarName", photo.sidecarName}};
+    for (int field = 0; field < iptc::FieldCount; ++field)
+        result.insert(QLatin1String(iptc::fields[field].key), metadata.iptc[field]);
+    return result;
 }
 
 QVariantMap MetadataController::sourceMetadata() const {
@@ -173,14 +177,15 @@ QVariantMap MetadataController::sourceLocation() const {
 }
 
 std::optional<QString> MetadataController::cleanedValue(const QString &field, const QString &value) {
-    if (field == "caption") {
+    const int iptcField = iptc::fieldIndex(field);
+    if (field == "caption" || (iptcField >= 0 && iptc::fields[iptcField].multiline)) {
         QString text = withoutUnencodable(value);
         text.replace("\r\n", "\n").replace('\r', '\n');
         // Line breaks and tabs stay; other control characters are removed.
         text.removeIf([](QChar c) { return c.category() == QChar::Other_Control && c != '\n' && c != '\t'; });
         return limited(text.trimmed(), MaxCaptionLength);
     }
-    if (field == "title" || field == "creator" || field == "copyright") {
+    if (field == "title" || field == "creator" || field == "copyright" || iptcField >= 0) {
         QString text = withoutUnencodable(value);
         // One line: line breaks and other control characters become spaces.
         for (auto &c : text) {
@@ -228,6 +233,17 @@ QString MetadataController::setField(const QString &field, const QString &value,
         return QStringLiteral("invalid");
     auto &photo = m_library.photo(row);
     PhotoMetadata metadata = photo.metadata;
+    if (const int iptcField = iptc::fieldIndex(field); iptcField >= 0) {
+        // A changed field is the catalog's to write from now on (issue #235); leaving a field as it was
+        // keeps a sidecar property the catalog never read.
+        if (metadata.iptc[iptcField] == *cleaned)
+            return {};
+        metadata.iptc[iptcField] = *cleaned;
+        metadata.iptcUnread &= ~iptc::bit(iptcField);
+        photo.metadata = metadata;
+        saveMetadata(row);
+        return {};
+    }
     QString &target = field == "title"     ? metadata.title
                       : field == "caption" ? metadata.caption
                       : field == "creator" ? metadata.creator
@@ -247,6 +263,26 @@ QString MetadataController::setField(const QString &field, const QString &value,
     if (row == m_library.selected())
         emit metadataChanged();
     return {};
+}
+
+int MetadataController::applyPreset(const MetadataPreset &preset, const QStringList &photoKeys) {
+    if (!m_catalog.writable())
+        return -1;
+    int changed = 0;
+    for (const auto &key : photoKeys) {
+        if (key.isEmpty())
+            continue;
+        const int row = rowFor(key);
+        if (row < 0)
+            continue;
+        PhotoMetadata metadata = m_library.photo(row).metadata;
+        if (!applyMetadataPreset(metadata, preset))
+            continue;
+        m_library.photo(row).metadata = metadata;
+        saveMetadata(row);
+        ++changed;
+    }
+    return changed;
 }
 
 QStringList MetadataController::keywords() const {
