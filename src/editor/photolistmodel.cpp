@@ -131,9 +131,33 @@ void PhotoListModel::setCulling(int row, const Culling &culling) {
 }
 
 QStringList PhotoListModel::folders() const {
-    QStringList result = m_folders.values();
+    QStringList result = (m_folders + m_createdFolders).values();
     result.sort();
     return result;
+}
+
+void PhotoListModel::addCreatedFolder(const QString &folder) {
+    if (folder.isEmpty() || m_createdFolders.contains(folder))
+        return;
+    m_createdFolders.insert(folder);
+    emit foldersChanged();
+}
+
+void PhotoListModel::moveCreatedFolders(const QString &from, const QString &to) {
+    QSet<QString> moved;
+    for (const auto &folder : std::as_const(m_createdFolders))
+        moved.insert(folder == from || folder.startsWith(from + '/') ? to + folder.mid(from.size()) : folder);
+    if (moved == m_createdFolders)
+        return;
+    m_createdFolders = moved;
+    emit foldersChanged();
+}
+
+void PhotoListModel::clearCreatedFolders() {
+    if (m_createdFolders.isEmpty())
+        return;
+    m_createdFolders.clear();
+    emit foldersChanged();
 }
 
 LibraryPhotoModel::LibraryPhotoModel(PhotoListModel &photos) : m_photos(photos) {

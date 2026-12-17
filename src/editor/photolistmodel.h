@@ -22,7 +22,14 @@ public:
     enum Role { NameRole = Qt::UserRole + 1, PathRole, FolderRole, SourceRowRole, RatingRole, FlagRole, ColorLabelRole,
                 KeywordsRole, KeyRole };
     static int folderRole() { return FolderRole; }
+    // The folders holding photos, and those created this session (issue #232), sorted.
     QStringList folders() const;
+    // Lists a folder created this session, which holds no photo yet, until clearCreatedFolders.
+    void addCreatedFolder(const QString &folder);
+    // A created folder, or one inside it, renamed or moved from from to to on disk.
+    void moveCreatedFolders(const QString &from, const QString &to);
+    // Forgets the created folders, for a new catalog.
+    void clearCreatedFolders();
     int rowForKey(const QString &key) const;
     // The first row whose photo is this file, for checks on the file itself.
     int rowForPath(const QString &path) const;
@@ -58,6 +65,7 @@ private:
     QHash<QString, int> m_rows;
     QHash<QString, int> m_pathRows;
     QSet<QString> m_folders;
+    QSet<QString> m_createdFolders;
 };
 
 class LibraryPhotoModel : public QSortFilterProxyModel {
