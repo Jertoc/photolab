@@ -29,6 +29,8 @@ public:
         std::function<void()> albumsDirty;
         // Queues a photo's save after its culling changed, before photoCullingChanged.
         std::function<void(int row)> photoChanged;
+        // Queues a save of the custom orders after a drag changed them (issue #234).
+        std::function<void()> ordersDirty;
     };
 
     CollectionsController(PhotoLibrary &library, Callbacks callbacks);
@@ -50,14 +52,15 @@ public:
     bool canCreateStack(const QStringList &keys) const;
     // Returns the cover's path, or an empty string when no stack was made.
     QString createStack(const QStringList &keys);
-    // Takes a removed photo (a virtual copy, issue #16) out of every album and stack; a stack left
-    // with one photo is dissolved. Queues the album save.
+    // Takes a removed photo (a virtual copy, issue #16) out of every album and stack, and out of the
+    // custom orders; a stack left with one photo is dissolved. Queues the album save.
     void forgetPhoto(const QString &id);
-    // Puts photos back in the albums and stacks they were in, given the albums as they were before they
-    // were removed (issue #232): in each album still here at their old places, and a stack dissolved
-    // since is made again from its photos the library holds that are in no other stack, when at least
-    // two. Queues the album save.
-    void restorePhotos(const QList<CatalogAlbum> &before, const QSet<QString> &ids);
+    // Puts photos back in the albums and stacks they were in, given the albums and custom orders as they
+    // were before they were removed (issue #232): in each album still here at their old places, and a
+    // stack dissolved since is made again from its photos the library holds that are in no other stack,
+    // when at least two. In each custom order a photo goes back after the nearest photo before it that
+    // the order still holds, or first (issue #234). Queues the order and album saves.
+    void restorePhotos(const QList<CatalogAlbum> &before, const CatalogOrders &orders, const QSet<QString> &ids);
     QVariantMap photoStack(int row) const;
     void toggleStack(const QString &id);
     void unstack(const QString &id);
@@ -73,6 +76,19 @@ public:
     // Applies the stacks to the library model; a smart collection shows none.
     void refreshStacks();
 
+    // The custom orders of All Photos and the folders (issue #234), as a new catalog's, and as changed.
+    const CatalogOrders &orders() const { return m_orders; }
+    void replaceOrders(const CatalogOrders &orders);
+    // Applies the custom orders to the library model, after the photos changed.
+    void refreshOrders();
+    // Moves the photo with key to row of the library as shown, in the view's custom order (issue #234):
+    // a manual album's own order, a folder's, or All Photos' (which smart collections show too). Only
+    // the shown photos move, among the places they hold, so photos a filter hides keep theirs. Saves the
+    // order. Returns "" when moved or already there; otherwise, changing nothing, "readOnly", "order"
+    // (the view isn't in its custom order: Custom order, or Library order in a manual album), or
+    // "missing" (no such photo shown, or a row outside the view).
+    QString movePhoto(const QString &key, int row);
+
 signals:
     void albumsChanged();
     void photoCullingChanged(int row);
@@ -84,9 +100,12 @@ private:
     // Ids of the photos with these keys (PhotoLibrary::Photo::key) in library order, or none if any is unknown or already stacked.
     QStringList stackPhotoIds(const QStringList &keys) const;
     void queueAlbumSave();
+    // Shows the smart collection's rule in the library model, or no photo for an unsupported one.
+    void applyRule(const CatalogAlbum *collection);
 
     PhotoLibrary &m_library;
     Callbacks m_callbacks;
+    CatalogOrders m_orders;
     QList<CatalogAlbum> m_albums;
     QString m_activeAlbum;
     QSet<QString> m_expandedStacks;

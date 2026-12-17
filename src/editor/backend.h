@@ -477,6 +477,10 @@ public:
     Q_INVOKABLE void addPhotoToAlbum(const QString &id, int row);
     Q_INVOKABLE void removePhotoFromAlbum(const QString &id, int row);
     Q_INVOKABLE void toggleQuickCollection(int row);
+    // Drags the photo with key to row of the library as shown, in the view's custom order (issue #234;
+    // see CollectionsController::movePhoto), and saves the order. Returns "", or "readOnly", "order",
+    // or "missing", changing nothing.
+    Q_INVOKABLE QString moveLibraryPhoto(const QString &key, int row) { return m_collections.movePhoto(key, row); }
     Q_INVOKABLE void setCompareKeys(const QStringList &keys);
     QImage comparePreview(int slot) const { return m_edit.comparePreview(slot); }
     Q_INVOKABLE bool comparePreviewAvailable(int slot) const { return !comparePreview(slot).isNull(); }

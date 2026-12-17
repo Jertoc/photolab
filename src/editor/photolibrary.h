@@ -89,6 +89,9 @@ public:
     QString selectedId() const { return m_selected >= 0 ? m_photos[m_selected].id : QString(); }
 
     int generation() const { return m_generation; }
+    // Counts only replacements of every photo (a catalog opened or restored), not the removes and
+    // put-backs that move rows: work keyed by photo id rather than row stays valid across those.
+    int photosGeneration() const { return m_photosGeneration; }
     // Replaces every photo, selects a row, rebuilds the photo model, and starts a new generation.
     void replace(QList<Photo> photos, int selected);
     // Replaces every photo with the catalog's, as replace does, and selects the catalog's saved
@@ -108,6 +111,12 @@ public:
     void setCulling(int row, const Culling &culling);
     // Replaces the photo's keywords and updates the photo model, so a keyword rule follows them.
     void setKeywords(int row, const QStringList &keywords);
+    // What a library filter reads of the photo besides its culling and keywords (issue #234).
+    static LibraryPhotoFacts facts(const Photo &photo);
+    // Updates the photo model with the row's facts, or every row's, after its source metadata, capture
+    // time override, or edits changed, so a metadata filter or the capture-time order follows them.
+    void refreshFacts(int row);
+    void refreshFacts();
     int rowForKey(const QString &key) const { return m_model->rowForKey(key); }
     // The first photo of this file, for checks on the file itself (import, relink).
     int rowForPath(const QString &path) const { return m_model->rowForPath(path); }
@@ -131,6 +140,7 @@ private:
     QList<CatalogKeywordSet> m_keywordSets;
     int m_selected = -1;
     int m_generation = 0;
+    int m_photosGeneration = 0;
     PhotoListModel *m_model;
     LibraryPhotoModel m_libraryModel;
 };

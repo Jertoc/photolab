@@ -44,7 +44,8 @@ void setSaveHook(std::function<void()> hook) {
 }
 
 CatalogSession::CatalogSession(const PhotoLibrary &library)
-    : m_library(library), m_albums([] { return QList<CatalogAlbum>{}; }), m_transferGate([] { return true; }) {}
+    : m_library(library), m_albums([] { return QList<CatalogAlbum>{}; }), m_orders([] { return CatalogOrders{}; }),
+      m_transferGate([] { return true; }) {}
 
 bool CatalogSession::writable() const {
     // A catalog that failed to load stays locked for restore, but must never be written.
@@ -106,6 +107,7 @@ void CatalogSession::startSave() {
     const QList<CatalogKeywordChange> keywordChanges = std::exchange(m_keywordChanges, {});
     const auto keywordSets =
         std::exchange(m_keywordSetsDirty, false) ? std::optional{m_library.keywordSets()} : std::nullopt;
+    const auto orders = std::exchange(m_ordersDirty, false) ? std::optional{m_orders()} : std::nullopt;
     const QString selection = m_library.selectedId();
     emit catalogChanged();
 
@@ -113,12 +115,13 @@ void CatalogSession::startSave() {
     auto eventLock = std::make_shared<QEventLoopLocker>();
     connect(watcher, &QFutureWatcherBase::finished, this,
             [this, watcher, eventLock, changes, keywordChanges, savedAlbums = albums.has_value(),
-             savedSets = keywordSets.has_value()] {
+             savedSets = keywordSets.has_value(), savedOrders = orders.has_value()] {
         const QString error = watcher->result();
         watcher->deleteLater();
         if (!error.isEmpty()) {
             m_pendingChanges = changes + m_pendingChanges;
             m_albumsDirty |= savedAlbums;
+            m_ordersDirty |= savedOrders;
             m_keywordChanges = keywordChanges + m_keywordChanges;
             m_keywordSetsDirty |= savedSets;
             // A tree change queued while this save ran applies before these photos on the retry, so
@@ -137,11 +140,11 @@ void CatalogSession::startSave() {
         }
     });
     watcher->setFuture(QtConcurrent::run([path = m_path, changes, selection, albums, keywordChanges, keywordSets,
-                                          catalogLock = m_lock] {
+                                          orders, catalogLock = m_lock] {
         // Keep the process lock until the worker has closed its database connection.
         Q_UNUSED(catalogLock);
         runHook(saveHook);
-        return saveCatalog(path, changes, selection, albums, keywordChanges, keywordSets);
+        return saveCatalog(path, changes, selection, albums, keywordChanges, keywordSets, orders);
     }));
 }
 
@@ -236,6 +239,7 @@ void CatalogSession::restoreBackup(const QUrl &url) {
             // Changes queued for the replaced catalog must not reach the restored one.
             m_pendingChanges.clear();
             clearKeywordChanges();
+            m_ordersDirty = false;
             emit restored(result.catalog);
             emit catalogRestored();
         } else if (!result.recoveryPath.isEmpty()) {

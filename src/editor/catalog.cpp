@@ -13,6 +13,7 @@
 #include <QImageReader>
 #include <QImageWriter>
 #include <QDate>
+#include <QDateTime>
 #include <QHash>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -28,6 +29,7 @@
 #include <QSqlQuery>
 #include <QTemporaryDir>
 #include <QTime>
+#include <QTimeZone>
 #include <QUuid>
 #include <QVariant>
 #include <algorithm>
@@ -128,7 +130,7 @@ bool isValidKeywordSetName(const QString &name) {
 }
 
 namespace {
-constexpr int schemaVersion = 11;
+constexpr int schemaVersion = 12;
 constexpr int applicationId = 0x50484c42;  // PHLB
 
 enum class OpenMode { Create, Existing, ReadOnly };
@@ -169,36 +171,6 @@ public:
     QString error;
 };
 
-// A rule without keywords has no "keywords" key, as rules saved before schema v7 do.
-QString encodeLibraryFilter(const LibraryFilter &filter) {
-    QJsonObject object{{"search", filter.search}, {"minimumRating", filter.minimumRating},
-                       {"flag", filter.flag}, {"label", filter.label}, {"order", filter.order}};
-    if (!filter.keywords.isEmpty())
-        object.insert("keywords", QJsonArray::fromStringList(filter.keywords));
-    return QString::fromUtf8(QJsonDocument(object).toJson(QJsonDocument::Compact));
-}
-
-// "keywords" is optional; when present it must be an array of valid keyword strings.
-bool decodeLibraryFilter(const QString &encoded, LibraryFilter &filter) {
-    const auto object = QJsonDocument::fromJson(encoded.toUtf8()).object();
-    if (!object.value("search").isString())
-        return false;
-    filter = {object.value("search").toString(), object.value("minimumRating").toInt(-1),
-              object.value("flag").toInt(-2), object.value("label").toInt(-2),
-              object.value("order").toInt(-1), {}};
-    if (object.contains("keywords")) {
-        const QJsonValue keywords = object.value("keywords");
-        if (!keywords.isArray())
-            return false;
-        for (const auto &keyword : keywords.toArray()) {
-            if (!keyword.isString())
-                return false;
-            filter.keywords.append(keyword.toString());
-        }
-    }
-    return filter.isValid();
-}
-
 bool validAlbums(const QList<CatalogAlbum> &albums) {
     bool hasQuickCollection = false;
     QSet<QString> stacked;
@@ -214,7 +186,8 @@ bool validAlbums(const QList<CatalogAlbum> &albums) {
         case CatalogAlbum::Manual:
             break;
         case CatalogAlbum::Smart:
-            if (!album.photoIds.isEmpty() || !album.filter.isValid())
+            // A rule from a newer build is kept as stored, and only needs to be there.
+            if (!album.photoIds.isEmpty() || (album.ruleUnsupported ? album.rule.isEmpty() : !album.filter.isValid()))
                 return false;
             break;
         case CatalogAlbum::Stack:
@@ -2273,6 +2246,18 @@ QString migrate(QSqlDatabase &database) {
           && query.exec("CREATE INDEX keyword_set_members_keyword ON keyword_set_members(keyword_id)")
           && query.exec("PRAGMA user_version = 11");
     }
+    if (ok && version < 12) {
+        // Custom orders (issue #234, maintainer decision D1): the drag order of All Photos (list 0) and of
+        // folders (list 1, one sequence each folder shows its own photos of), keyed by photo id with
+        // cascading deletes. A manual album's order is its members' positions, as before. Existing
+        // catalogs start without custom orders, so every view shows library order until a drag.
+        ok = query.exec("CREATE TABLE photo_order (list INTEGER NOT NULL CHECK(list BETWEEN 0 AND 1), "
+                        "photo_id TEXT NOT NULL REFERENCES photos(id) ON DELETE CASCADE, "
+                        "position INTEGER NOT NULL CHECK(position >= 0), "
+                        "PRIMARY KEY (list, photo_id), UNIQUE (list, position))")
+          && query.exec("CREATE INDEX photo_order_photo ON photo_order(photo_id)")
+          && query.exec("PRAGMA user_version = 12");
+    }
     if (ok && database.commit())
         return {};
     const QString error = ok ? database.lastError().text() : query.lastError().text();
@@ -2389,10 +2374,24 @@ CatalogContents loadCatalog(const QString &path) {
         if (result.albums.isEmpty() || result.albums.constLast().id != id) {
             const int kind = query.value(3).toInt();
             CatalogAlbum album{id, query.value(1).toString(), {}, static_cast<CatalogAlbum::Kind>(kind)};
-            if (kind < CatalogAlbum::Manual || kind > CatalogAlbum::Stack ||
-                (album.kind == CatalogAlbum::Smart && !decodeLibraryFilter(query.value(4).toString(), album.filter))) {
+            if (kind < CatalogAlbum::Manual || kind > CatalogAlbum::Stack) {
                 result.error = QStringLiteral("The catalog contains an invalid collection rule.");
                 return result;
+            }
+            if (album.kind == CatalogAlbum::Smart) {
+                // The rule's text is kept, so a save writes it back byte for byte (issue #234, D3).
+                album.rule = query.value(4).toString();
+                const auto read = decodeLibraryRule(album.rule, album.filter);
+                if (read == LibraryRuleRead::Invalid) {
+                    result.error = QStringLiteral("The catalog contains an invalid collection rule.");
+                    return result;
+                }
+                if (read == LibraryRuleRead::Unsupported) {
+                    album.ruleUnsupported = true;
+                    album.filter = {};
+                    qWarning("Smart collection %s has a rule from a newer Photo Lab, which this build keeps as it is "
+                             "but can't apply.", qPrintable(id));
+                }
             }
             result.albums.append(std::move(album));
         }
@@ -2404,12 +2403,58 @@ CatalogContents loadCatalog(const QString &path) {
         return result;
     }
     dropUndersizedStacks(result.albums, result.photos);
-    if (!validAlbums(result.albums))
+    if (!validAlbums(result.albums)) {
         result.error = QStringLiteral("The catalog contains invalid album, stack, or smart collection data.");
+        return result;
+    }
+    // The custom orders (issue #234); the references cascade, so every id names a photo.
+    if (!query.exec("SELECT list, photo_id FROM photo_order ORDER BY list, position")) {
+        result.error = query.lastError().text();
+        return result;
+    }
+    while (query.next())
+        (query.value(0).toInt() == 0 ? result.orders.library : result.orders.folders).append(query.value(1).toString());
+    if (query.lastError().isValid())
+        result.error = query.lastError().text();
     return result;
 }
 
 namespace {
+// Replaces the custom orders, leaving out ids of photos the catalog doesn't hold.
+bool writeOrders(QSqlQuery &query, const CatalogOrders &orders) {
+    if (!query.exec("DELETE FROM photo_order") ||
+        !query.prepare("INSERT INTO photo_order(list, photo_id, position) "
+                       "SELECT ?, id, ? FROM photos WHERE id = ?"))
+        return false;
+    for (const auto &[list, ids] : {std::pair{0, &orders.library}, std::pair{1, &orders.folders}}) {
+        QSet<QString> seen;
+        qsizetype position = 0;
+        for (const auto &id : *ids) {
+            if (seen.contains(id))
+                continue;
+            seen.insert(id);
+            query.bindValue(0, list);
+            query.bindValue(1, position++);
+            query.bindValue(2, id);
+            if (!query.exec())
+                return false;
+        }
+    }
+    return true;
+}
+
+// A smart collection's rule as stored: its stored text while that still reads as its filter, so a rule
+// saved by another build, or one from a newer build that this one can't apply, keeps its bytes.
+QString storedRule(const CatalogAlbum &album) {
+    if (album.ruleUnsupported)
+        return album.rule;
+    LibraryFilter stored;
+    if (!album.rule.isEmpty() && decodeLibraryRule(album.rule, stored) == LibraryRuleRead::Supported &&
+        stored == album.filter)
+        return album.rule;
+    return encodeLibraryRule(album.filter);
+}
+
 bool writeAlbums(QSqlQuery &query, const QList<CatalogAlbum> &albums) {
     if (!query.exec("DELETE FROM albums") ||
         !query.prepare("INSERT INTO albums(id, name, position, kind, rule) VALUES (?, ?, ?, ?, ?)"))
@@ -2419,8 +2464,7 @@ bool writeAlbums(QSqlQuery &query, const QList<CatalogAlbum> &albums) {
         query.bindValue(1, albums[index].name.isNull() ? QStringLiteral("") : albums[index].name);
         query.bindValue(2, index);
         query.bindValue(3, albums[index].kind);
-        query.bindValue(4, albums[index].kind == CatalogAlbum::Smart
-                            ? encodeLibraryFilter(albums[index].filter) : QStringLiteral(""));
+        query.bindValue(4, albums[index].kind == CatalogAlbum::Smart ? storedRule(albums[index]) : QStringLiteral(""));
         if (!query.exec())
             return false;
     }
@@ -2441,7 +2485,8 @@ bool writeAlbums(QSqlQuery &query, const QList<CatalogAlbum> &albums) {
 
 QString saveCatalog(const QString &path, const QList<CatalogPhoto> &photos, const QString &selection,
                     const std::optional<QList<CatalogAlbum>> &albums, const QList<CatalogKeywordChange> &keywordChanges,
-                    const std::optional<QList<CatalogKeywordSet>> &keywordSets) {
+                    const std::optional<QList<CatalogKeywordSet>> &keywordSets,
+                    const std::optional<CatalogOrders> &orders) {
     if (!std::all_of(photos.cbegin(), photos.cend(), validMetadata) || (keywordSets && !validKeywordSets(*keywordSets)))
         return invalidMetadataError();
     if (!std::all_of(photos.cbegin(), photos.cend(), validHistory) ||
@@ -2603,6 +2648,12 @@ QString saveCatalog(const QString &path, const QList<CatalogPhoto> &photos, cons
         database.rollback();
         return error;
     }
+    // After the photos and removals, so the orders name only photos the catalog keeps.
+    if (orders && !writeOrders(query, *orders)) {
+        const QString error = query.lastError().text();
+        database.rollback();
+        return error;
+    }
 
     if (query.prepare("INSERT INTO catalog_state(singleton, selection) VALUES (1, ?) "
                       "ON CONFLICT(singleton) DO UPDATE SET selection = excluded.selection")) {
@@ -2617,6 +2668,304 @@ QString saveCatalog(const QString &path, const QList<CatalogPhoto> &photos, cons
 
 bool isValidVersionName(const QString &name) {
     return isValidSnapshotName(name);
+}
+
+const QStringList &libraryFileTypes() {
+    static const QStringList types{"jpeg", "png", "tiff", "avif", "raw", "other"};
+    return types;
+}
+
+QString libraryFileType(const QString &path) {
+    const QString suffix = QFileInfo(path).suffix().toLower();
+    // TIFF-based RAWs (NEF, DNG, ...) are RAWs, as photo_io decodes them.
+    if (rawPhotoExtensions().contains(suffix))
+        return QStringLiteral("raw");
+    if (suffix == "jpg" || suffix == "jpeg" || suffix == "jpe" || suffix == "jfif")
+        return QStringLiteral("jpeg");
+    if (suffix == "tif" || suffix == "tiff")
+        return QStringLiteral("tiff");
+    if (suffix == "png" || suffix == "avif")
+        return suffix;
+    return QStringLiteral("other");
+}
+
+QString libraryCameraName(const SourceMetadataRecord &source) {
+    QString camera = source.model;
+    if (!source.make.isEmpty() && !camera.startsWith(source.make, Qt::CaseInsensitive))
+        camera = QStringList{source.make, camera}.join(' ');
+    return camera.trimmed();
+}
+
+LibraryCaptureKey libraryCaptureKey(const LibraryPhotoFacts &facts) {
+    LibraryCaptureKey key;
+    const bool overridden = !facts.captureOverride.isEmpty();
+    const QString text = overridden ? facts.captureOverride : facts.source ? facts.source->capturedAt : QString();
+    static const QRegularExpression pattern(QStringLiteral(
+        "^(\\d{4})-(\\d{2})-(\\d{2})T(\\d{2}):(\\d{2}):(\\d{2})(\\.\\d{1,9})?(Z|([+-])(\\d{2}):(\\d{2}))?$"));
+    const auto match = pattern.match(text);
+    if (!match.hasMatch())
+        return key;
+    const auto part = [&](int n) { return match.captured(n).toInt(); };
+    const QDate date(part(1), part(2), part(3));
+    const QTime time(part(4), part(5), part(6));
+    if (!date.isValid() || !time.isValid())
+        return key;
+    // The wall clock read as if it were UTC, which only orders times against each other.
+    qint64 milliseconds = QDateTime(date, time, QTimeZone::UTC).toMSecsSinceEpoch();
+    if (!match.captured(7).isEmpty())
+        milliseconds += qint64(std::floor(match.captured(7).toDouble() * 1000));
+    // The override states its own offset, or none; the file's time has the offset the file states.
+    std::optional<int> offset;
+    if (overridden) {
+        if (match.captured(8) == "Z")
+            offset = 0;
+        else if (!match.captured(8).isEmpty())
+            offset = (match.captured(9) == "-" ? -1 : 1) * (part(10) * 60 + part(11));
+    } else {
+        offset = facts.source->utcOffsetMinutes;
+    }
+    key.date = date;
+    key.group = offset ? LibraryCaptureKey::Instant : LibraryCaptureKey::LocalTime;
+    key.milliseconds = milliseconds - (offset ? qint64(*offset) * 60000 : 0);
+    return key;
+}
+
+bool LibraryFilter::isValid() const {
+    const auto validText = [](const QString &text) {
+        return text.size() <= MetadataLimits::maxLineLength &&
+               std::none_of(text.cbegin(), text.cend(), [](QChar c) { return c.category() == QChar::Other_Control; });
+    };
+    const auto validRange = [](const auto &range, double maximum) {
+        const auto valid = [maximum](const auto &value) {
+            return !value || (std::isfinite(double(*value)) && *value > 0 && *value <= maximum);
+        };
+        return valid(range.minimum) && valid(range.maximum) &&
+               (!range.minimum || !range.maximum || *range.minimum <= *range.maximum);
+    };
+    QSet<QString> types;
+    for (const auto &type : fileTypes) {
+        if (!libraryFileTypes().contains(type) || types.contains(type))
+            return false;
+        types.insert(type);
+    }
+    return minimumRating >= 0 && minimumRating <= 5 && flag >= -1 && flag <= 2 && label >= -1 && label <= 5 &&
+           order >= LibraryOrder && order <= CustomOrder &&
+           std::all_of(keywords.cbegin(), keywords.cend(), isValidKeywordPath) && validText(camera) &&
+           validText(lens) && validRange(iso, MetadataLimits::maxIso) &&
+           validRange(focalLength, MetadataLimits::maxFocalLengthMm) && validRange(aperture, MetadataLimits::maxFNumber) &&
+           (capturedFrom.isNull() || capturedFrom.isValid()) && (capturedTo.isNull() || capturedTo.isValid()) &&
+           (!capturedFrom.isValid() || !capturedTo.isValid() || capturedFrom <= capturedTo) &&
+           edited >= AnyEdits && edited <= EditedOnly;
+}
+
+LibraryMatch libraryMetadataMatch(const LibraryFilter &filter, const LibraryPhotoFacts &facts, const QString &path) {
+    // A condition that excludes the photo outright wins over one that can't be told yet.
+    bool notRead = false;
+    if (filter.needsSource()) {
+        if (!facts.source) {
+            notRead = true;
+        } else {
+            const auto &source = *facts.source;
+            const auto in = [](const auto &range, const auto &value) {
+                return !range.isSet() || (value && range.contains(*value));
+            };
+            if ((!filter.camera.isEmpty() && libraryCameraName(source).compare(filter.camera, Qt::CaseInsensitive) != 0) ||
+                (!filter.lens.isEmpty() && source.lens.trimmed().compare(filter.lens, Qt::CaseInsensitive) != 0) ||
+                !in(filter.iso, source.iso) || !in(filter.focalLength, source.focalLengthMm) ||
+                !in(filter.aperture, source.fNumber))
+                return LibraryMatch::Excluded;
+        }
+    }
+    if (filter.needsCaptureTime()) {
+        const auto key = libraryCaptureKey(facts);
+        if (key.group == LibraryCaptureKey::None) {
+            if (!facts.captureOverride.isEmpty() || facts.source)
+                return LibraryMatch::Excluded;
+            notRead = true;
+        } else if ((filter.capturedFrom.isValid() && key.date < filter.capturedFrom) ||
+                   (filter.capturedTo.isValid() && key.date > filter.capturedTo)) {
+            return LibraryMatch::Excluded;
+        }
+    }
+    if (!filter.fileTypes.isEmpty() && !filter.fileTypes.contains(libraryFileType(path)))
+        return LibraryMatch::Excluded;
+    if (filter.edited != LibraryFilter::AnyEdits && facts.edited != (filter.edited == LibraryFilter::EditedOnly))
+        return LibraryMatch::Excluded;
+    return notRead ? LibraryMatch::NotRead : LibraryMatch::Matches;
+}
+
+namespace {
+// The rule version this build reads. A rule without "version" is version 1, as every rule before issue
+// #234 is; a build that changes what an existing key means raises it, so this build shows such a rule as
+// unsupported instead of misreading it. A new condition needs no new version: it is a new key, which
+// builds that don't know it find unknown.
+constexpr int libraryRuleVersion = 1;
+
+// Reads an optional range object {"min", "max"}, at least one of them, each a number (a whole one
+// when whole). Unsupported for another key in it, as a newer build might add one.
+template <typename T>
+LibraryRuleRead readRange(const QJsonObject &rule, const char *key, bool whole, LibraryRange<T> &range) {
+    if (!rule.contains(QLatin1String(key)))
+        return LibraryRuleRead::Supported;
+    const QJsonValue value = rule.value(QLatin1String(key));
+    if (!value.isObject())
+        return LibraryRuleRead::Invalid;
+    const QJsonObject object = value.toObject();
+    for (const auto &name : object.keys())
+        if (name != "min" && name != "max")
+            return LibraryRuleRead::Unsupported;
+    for (const auto &[name, bound] : {std::pair{"min", &range.minimum}, std::pair{"max", &range.maximum}}) {
+        if (!object.contains(QLatin1String(name)))
+            continue;
+        const QJsonValue number = object.value(QLatin1String(name));
+        if (!number.isDouble() || (whole && number.toDouble() != std::trunc(number.toDouble())) ||
+            std::abs(number.toDouble()) > 1e12)
+            return LibraryRuleRead::Invalid;
+        *bound = T(number.toDouble());
+    }
+    return range.isSet() ? LibraryRuleRead::Supported : LibraryRuleRead::Invalid;
+}
+
+template <typename T> QJsonObject rangeObject(const LibraryRange<T> &range) {
+    QJsonObject object;
+    if (range.minimum)
+        object.insert("min", *range.minimum);
+    if (range.maximum)
+        object.insert("max", *range.maximum);
+    return object;
+}
+}
+
+LibraryRuleRead decodeLibraryRule(const QString &stored, LibraryFilter &filter) {
+    using Read = LibraryRuleRead;
+    QJsonParseError parse{};
+    const QJsonDocument document = QJsonDocument::fromJson(stored.toUtf8(), &parse);
+    if (parse.error != QJsonParseError::NoError || !document.isObject())
+        return Read::Invalid;
+    const QJsonObject object = document.object();
+    if (object.contains("version")) {
+        const QJsonValue version = object.value("version");
+        if (!version.isDouble() || version.toDouble() != std::trunc(version.toDouble()) || version.toDouble() < 1)
+            return Read::Invalid;
+        if (version.toDouble() > libraryRuleVersion)
+            return Read::Unsupported;
+    }
+    static const QSet<QString> known{"version", "search", "minimumRating", "flag", "label", "order", "keywords",
+                                     "camera", "lens", "iso", "focalLength", "aperture", "captured",
+                                     "fileTypes", "edited"};
+    for (const auto &key : object.keys())
+        if (!known.contains(key))
+            return Read::Unsupported;
+    if (!object.value("search").isString())
+        return Read::Invalid;
+    LibraryFilter read;
+    read.search = object.value("search").toString();
+    read.minimumRating = object.value("minimumRating").toInt(-1);
+    read.flag = object.value("flag").toInt(-2);
+    read.label = object.value("label").toInt(-2);
+    read.order = object.value("order").toInt(-1);
+    // A sort order added by a newer build.
+    if (read.order > LibraryFilter::CustomOrder)
+        return Read::Unsupported;
+    if (object.contains("keywords")) {
+        const QJsonValue keywords = object.value("keywords");
+        if (!keywords.isArray())
+            return Read::Invalid;
+        for (const auto &keyword : keywords.toArray()) {
+            if (!keyword.isString())
+                return Read::Invalid;
+            read.keywords.append(keyword.toString());
+        }
+    }
+    for (const auto &[key, text] : {std::pair{"camera", &read.camera}, std::pair{"lens", &read.lens}}) {
+        if (!object.contains(QLatin1String(key)))
+            continue;
+        const QJsonValue value = object.value(QLatin1String(key));
+        if (!value.isString() || value.toString().trimmed().isEmpty() || value.toString().trimmed() != value.toString())
+            return Read::Invalid;
+        *text = value.toString();
+    }
+    for (const Read result : {readRange(object, "iso", true, read.iso),
+                              readRange(object, "focalLength", false, read.focalLength),
+                              readRange(object, "aperture", false, read.aperture)}) {
+        if (result != Read::Supported)
+            return result;
+    }
+    if (object.contains("captured")) {
+        const QJsonValue value = object.value("captured");
+        if (!value.isObject())
+            return Read::Invalid;
+        const QJsonObject captured = value.toObject();
+        for (const auto &name : captured.keys())
+            if (name != "from" && name != "to")
+                return Read::Unsupported;
+        for (const auto &[name, date] : {std::pair{"from", &read.capturedFrom}, std::pair{"to", &read.capturedTo}}) {
+            if (!captured.contains(QLatin1String(name)))
+                continue;
+            const QJsonValue text = captured.value(QLatin1String(name));
+            static const QRegularExpression isoDate(QStringLiteral("^\\d{4}-\\d{2}-\\d{2}$"));
+            if (!text.isString() || !isoDate.match(text.toString()).hasMatch())
+                return Read::Invalid;
+            *date = QDate::fromString(text.toString(), Qt::ISODate);
+            if (!date->isValid())
+                return Read::Invalid;
+        }
+        if (!read.needsCaptureTime())
+            return Read::Invalid;
+    }
+    if (object.contains("fileTypes")) {
+        const QJsonValue value = object.value("fileTypes");
+        if (!value.isArray() || value.toArray().isEmpty())
+            return Read::Invalid;
+        for (const auto &type : value.toArray()) {
+            if (!type.isString())
+                return Read::Invalid;
+            // A file type added by a newer build.
+            if (!libraryFileTypes().contains(type.toString()))
+                return Read::Unsupported;
+            read.fileTypes.append(type.toString());
+        }
+    }
+    if (object.contains("edited")) {
+        if (!object.value("edited").isBool())
+            return Read::Invalid;
+        read.edited = object.value("edited").toBool() ? LibraryFilter::EditedOnly : LibraryFilter::Unedited;
+    }
+    if (!read.isValid())
+        return Read::Invalid;
+    filter = read;
+    return Read::Supported;
+}
+
+QString encodeLibraryRule(const LibraryFilter &filter) {
+    // The five keys every rule has had; the rest only when set, so a rule without them keeps its form.
+    QJsonObject object{{"search", filter.search}, {"minimumRating", filter.minimumRating},
+                       {"flag", filter.flag}, {"label", filter.label}, {"order", filter.order}};
+    if (!filter.keywords.isEmpty())
+        object.insert("keywords", QJsonArray::fromStringList(filter.keywords));
+    if (!filter.camera.isEmpty())
+        object.insert("camera", filter.camera);
+    if (!filter.lens.isEmpty())
+        object.insert("lens", filter.lens);
+    if (filter.iso.isSet())
+        object.insert("iso", rangeObject(filter.iso));
+    if (filter.focalLength.isSet())
+        object.insert("focalLength", rangeObject(filter.focalLength));
+    if (filter.aperture.isSet())
+        object.insert("aperture", rangeObject(filter.aperture));
+    if (filter.needsCaptureTime()) {
+        QJsonObject captured;
+        if (filter.capturedFrom.isValid())
+            captured.insert("from", filter.capturedFrom.toString(Qt::ISODate));
+        if (filter.capturedTo.isValid())
+            captured.insert("to", filter.capturedTo.toString(Qt::ISODate));
+        object.insert("captured", captured);
+    }
+    if (!filter.fileTypes.isEmpty())
+        object.insert("fileTypes", QJsonArray::fromStringList(filter.fileTypes));
+    if (filter.edited != LibraryFilter::AnyEdits)
+        object.insert("edited", filter.edited == LibraryFilter::EditedOnly);
+    return QString::fromUtf8(QJsonDocument(object).toJson(QJsonDocument::Compact));
 }
 
 bool isValidSnapshotName(const QString &name) {
@@ -2951,7 +3300,7 @@ CatalogRestore restoreCatalog(const QString &path, const QString &source, bool c
         }
         if (result.error.isEmpty())
             result.error = saveCatalog(replacement, result.catalog.photos, result.catalog.selection, result.catalog.albums,
-                                       tree, result.catalog.keywordSets);
+                                       tree, result.catalog.keywordSets, result.catalog.orders);
     }
     if (!result.error.isEmpty())
         return result;
