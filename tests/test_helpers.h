@@ -151,8 +151,34 @@ struct SyntheticDng {
     int margin = 0;
     // Its UniqueCameraModel; Make and Model stay "Testmaker" and "Bayer 1".
     QByteArray camera = "Testmaker Bayer 1";
+    // When set (width x height, inside the margins), the linear camera RGB each pixel samples, full
+    // scale (65535) for 4000 above black, in place of the usual ramp: a Bayer pixel takes its CFA
+    // color's channel.
+    QImage scene;
 };
 bool writeSyntheticDng(const QString &path, const SyntheticDng &dng = {});
+
+// Calibration (issue #237): a color chart of sixteen patches, eight a row, side pixels each: seven
+// grays from light to dark, then red, green, and blue, then yellow, magenta, cyan, orange, skin, and
+// purple, as sRGB values.
+inline constexpr int calibrationGrays = 7;
+inline constexpr int calibrationRed = 7;  // Green and blue follow.
+QList<QRgb> calibrationPatches();
+QImage calibrationChart(int side = 16);
+// The same chart as linear camera RGB for writeSyntheticDng's camera (its color matrix and as-shot
+// neutral of (0.5, 1, 0.7)), so a RAW of it develops to about the chart's colors, its grays gray.
+QImage calibrationCameraChart(int side = 16);
+// The mean color, 0 to 255 a channel, of the middle half of a patch of the chart, at any size.
+std::array<double, 3> chartPatch(const QImage &image, int index);
+// Why calibrated, the chart developed with control set to value, doesn't show what that control does
+// against base, the chart developed without it; empty when it does. The grays may move at most
+// grayTolerance of 255 in any channel (Shadows tint isn't checked for that); the control's primary's
+// patch must move its hue (by at least 3 degrees at +-100) or saturation (1 less the mean of the
+// other channels over the largest, by at least 0.03 at +-100; both in proportion below) the control's
+// way, and further than the other two primaries'
+// patches move.
+QString calibrationMoves(const QImage &base, const QImage &calibrated, int control, int value,
+                         double grayTolerance = 1.0);
 // A DNG camera profile (DCP) built tag by tag: each tag's type (TIFF numbering) and its values,
 // written as that type, rationals as value / 10000. Tags are written in increasing order, values over
 // four bytes after the directory.

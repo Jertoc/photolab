@@ -45,6 +45,7 @@
 #include "editor/importcopy.h"
 #include "editor/offlinepreview.h"
 #include "imaging/autotone.h"
+#include "imaging/calibration.h"
 #include "imaging/cameraprofile.h"
 #include "imaging/cubelut.h"
 #include "imaging/scopes.h"
@@ -305,7 +306,8 @@ private slots:
                                 : i < firstEffectControl() ? AdjustmentGroup::Color
                                 : i < firstDetailControl() ? AdjustmentGroup::Effects
                                 : i < firstLensControl()   ? AdjustmentGroup::Detail
-                                                           : AdjustmentGroup::Lens);
+                                : i < firstCalibrationControl() ? AdjustmentGroup::Lens
+                                                                : AdjustmentGroup::Calibration);
         }
         QCOMPARE(keys.size(), int(Adjustments::Count));
         QCOMPARE(flags.size(), int(Adjustments::Count));
@@ -314,6 +316,7 @@ private slots:
         QCOMPARE(firstEffectControl(), int(Adjustments::Texture));
         QCOMPARE(firstDetailControl(), int(Adjustments::SharpenAmount));
         QCOMPARE(firstLensControl(), int(Adjustments::LensDistortion));
+        QCOMPARE(firstCalibrationControl(), int(Adjustments::ShadowTint));
         // The radius is stored in tenths from 1.0 px, so its neutral 0 is the usual radius, and the
         // command line takes pixels.
         QCOMPARE(Adjustments::sharpenRadiusPixels(0), 1.0);
@@ -344,7 +347,10 @@ private slots:
                                                     "noiseReduction", "colorNoiseReduction", "lensDistortion",
                                                     "lensVignetting", "lensVignettingMidpoint", "fringeRedCyan",
                                                     "fringeBlueYellow", "defringePurple", "defringePurpleHue",
-                                                    "defringeGreen", "defringeGreenHue"}));
+                                                    "defringeGreen", "defringeGreenHue", "shadowTint",
+                                                    "redPrimaryHue", "redPrimarySaturation", "greenPrimaryHue",
+                                                    "greenPrimarySaturation", "bluePrimaryHue",
+                                                    "bluePrimarySaturation"}));
         // The ranges the controls always had: exposure in hundredths of an EV.
         QCOMPARE(adjustmentTable[Adjustments::Exposure].minimum, -300);
         QCOMPARE(adjustmentTable[Adjustments::Exposure].maximum, 300);
@@ -1184,6 +1190,174 @@ private slots:
             for (int i = 0; i < patches.size(); ++i)
                 QVERIFY2(distance(patch(eight, i), patch(sixteen, i)) <= 1, qPrintable(QString("patch %1").arg(i + 1)));
         }
+    }
+
+    // Issue #237: with every calibration control at 0 the stage is skipped: the image isn't even
+    // detached, so the develop is byte for byte what it was before calibration existed, at both depths
+    // and whatever else is set. The primaries' matrix is then exactly the identity.
+    void calibrationAtZeroIsSkipped() {
+        QCOMPARE(calibration::primariesMatrix({}), (std::array<double, 9>{1, 0, 0, 0, 1, 0, 0, 0, 1}));
+        Adjustments others;
+        for (int c = 0; c < firstCalibrationControl(); ++c)
+            others.values[c] = adjustmentTable[c].maximum / 3;
+        QVERIFY(!calibration::active(Adjustments{}) && !calibration::active(others));
+        for (const QImage::Format format : {QImage::Format_ARGB32, QImage::Format_RGB32, QImage::Format_RGBA64,
+                                            QImage::Format_RGBX64}) {
+            const QImage chart = calibrationChart().convertToFormat(format);
+            QImage image = chart;
+            calibration::apply(image, others);
+            QCOMPARE(image.constBits(), chart.constBits());
+            QCOMPARE(image.cacheKey(), chart.cacheKey());
+        }
+        for (int c = firstCalibrationControl(); c < Adjustments::Count; ++c) {
+            Adjustments one;
+            one.values[c] = 1;
+            QVERIFY(calibration::active(one));
+        }
+    }
+
+    // Issue #237: the hue and saturation of the primaries are a matrix whose rows sum to 1, so a
+    // neutral stays neutral (to 1e-12 in linear light), and it never collapses: every combination of
+    // the six controls at -100, 0, and 100 keeps a determinant well above 0, and each primary keeps
+    // some of itself.
+    void calibrationMatrixKeepsNeutrals() {
+        double smallest = 1;
+        for (int combination = 0; combination < 729; ++combination) {
+            Adjustments edits;
+            int rest = combination;
+            for (int c = Adjustments::RedPrimaryHue; c <= Adjustments::BluePrimarySaturation; ++c, rest /= 3)
+                edits.values[c] = (rest % 3 - 1) * 100;
+            const auto m = calibration::primariesMatrix(edits);
+            for (int row = 0; row < 3; ++row)
+                QVERIFY(qAbs(m[row * 3] + m[row * 3 + 1] + m[row * 3 + 2] - 1) < 1e-12);
+            for (int p = 0; p < 3; ++p)
+                QVERIFY(m[p * 3 + p] > 0.3);
+            const double det = m[0] * (m[4] * m[8] - m[5] * m[7]) - m[1] * (m[3] * m[8] - m[5] * m[6]) +
+                               m[2] * (m[3] * m[7] - m[4] * m[6]);
+            smallest = std::min(smallest, det);
+            for (const double level : {0.0, 0.002, 0.18, 0.5, 1.0}) {
+                const auto gray = calibration::calibrateLinear({level, level, level}, edits);
+                QVERIFY(qAbs(gray[0] - level) < 1e-12 && qAbs(gray[1] - level) < 1e-12 && qAbs(gray[2] - level) < 1e-12);
+            }
+        }
+        QVERIFY2(smallest > 0.1, qPrintable(QString::number(smallest)));
+        // Each primary's hue mixes in its neighbour: red toward green (orange) when positive, toward blue
+        // (magenta) when negative.
+        Adjustments orange;
+        orange.values[Adjustments::RedPrimaryHue] = 100;
+        const auto towardGreen = calibration::calibrateLinear({1, 0, 0}, orange);
+        QVERIFY(towardGreen[1] > 0.15 && qAbs(towardGreen[2]) < 1e-12);
+        orange.values[Adjustments::RedPrimaryHue] = -100;
+        const auto towardBlue = calibration::calibrateLinear({1, 0, 0}, orange);
+        QVERIFY(towardBlue[2] > 0.15 && qAbs(towardBlue[1]) < 1e-12);
+    }
+
+    // Issue #237's acceptance: on a color chart, each primary's hue and saturation move that primary's
+    // patch their way, further than the other primaries' patches move, while every gray patch stays
+    // within 1 level of 255 in every channel (the stated tolerance), at 8 and 16 bits, in sRGB and in
+    // Display P3's working space, and from a camera RAW developed with and without a camera profile.
+    // Shadows tint tints the dark grays magenta or green and barely touches the light ones.
+    void calibrationMovesTheChartsPrimaries() {
+        QTemporaryDir dir;
+        SyntheticDng camera;
+        camera.width = 8 * 16;
+        camera.height = 2 * 16;
+        camera.scene = calibrationCameraChart();
+        QVERIFY(writeSyntheticDng(dir.filePath("chart.dng"), camera));
+        // A profile for the synthetic camera: its own color matrix and a gentle tone curve.
+        const ProfileRead profile = readProfile(syntheticDcp({
+            {50708, {2, {}, "Testmaker Bayer 1"}},
+            {50721, {10, {1, -0.3, -0.1, -0.4, 1.3, 0.1, -0.1, 0.2, 0.6}, {}}},
+            {50778, {3, {21}, {}}},
+            {50936, {2, {}, "Calibration test"}},
+            {50940, {11, {0, 0, 0.25, 0.22, 0.75, 0.78, 1, 1}, {}}},
+        }));
+        QCOMPARE(int(profile.status), int(ProfileStatus::Read));
+        struct Source {
+            const char *name;
+            QImage image;
+            bool highBitDepth;
+        };
+        const QImage chart = calibrationChart();
+        QImage wide = chart.convertToFormat(QImage::Format_RGBA64);
+        wide.setColorSpace(QColorSpace::SRgb);
+        wide.convertToColorSpace(QColorSpace(QColorSpace::DisplayP3));
+        const QList<Source> sources{
+            {"sRGB, 8 bits", chart, false},
+            {"sRGB, 16 bits", chart, true},
+            {"Display P3, 16 bits", wide, true},
+            {"RAW, built-in color", readPhoto(dir.filePath("chart.dng")), false},
+            {"RAW, built-in color, 16 bits", readPhoto(dir.filePath("chart.dng"), true, true), true},
+            {"RAW, camera profile", readPhoto(dir.filePath("chart.dng"), true, false, ExportProfile::SRgb, &profile), false},
+            {"RAW, camera profile, 16 bits", readPhoto(dir.filePath("chart.dng"), true, true, ExportProfile::SRgb, &profile), true},
+        };
+        // Through the camera, the patches are near what the chart says: grays gray, red red, and so on.
+        const QImage built = sources[3].image, profiled = sources[5].image;
+        QVERIFY(!built.isNull() && !profiled.isNull() && built.size() == chart.size());
+        QVERIFY(pixelHash(built) != pixelHash(profiled));
+        for (const QImage &raw : {built, profiled}) {
+            for (int i = 0; i < calibrationGrays; ++i) {
+                const auto c = chartPatch(raw, i);
+                QVERIFY2(std::max({c[0], c[1], c[2]}) - std::min({c[0], c[1], c[2]}) < 6, qPrintable(QString::number(i)));
+            }
+            for (int p = 0; p < 3; ++p) {
+                const auto c = chartPatch(raw, calibrationRed + p);
+                QVERIFY2(c[p] > c[(p + 1) % 3] + 30 && c[p] > c[(p + 2) % 3] + 30, qPrintable(QString::number(p)));
+            }
+        }
+        for (const Source &source : sources) {
+            Adjustments edits;
+            edits.values[Adjustments::Exposure] = 20;
+            edits.values[Adjustments::Contrast] = 10;
+            const QImage base = developPhoto(source.image, edits, source.highBitDepth);
+            for (int c = Adjustments::RedPrimaryHue; c <= Adjustments::BluePrimarySaturation; ++c)
+                for (const int value : {-100, -40, 40, 100}) {
+                    Adjustments calibrated = edits;
+                    calibrated.values[c] = value;
+                    const QString why = calibrationMoves(base, developPhoto(source.image, calibrated, source.highBitDepth), c, value);
+                    QVERIFY2(why.isEmpty(), qPrintable(QString("%1, %2 at %3: %4").arg(source.name)
+                                                           .arg(adjustmentTable[c].label).arg(value).arg(why)));
+                }
+            // All six together keep the grays too.
+            Adjustments all = edits;
+            for (int c = Adjustments::RedPrimaryHue; c <= Adjustments::BluePrimarySaturation; ++c)
+                all.values[c] = c % 2 ? 100 : -100;
+            QVERIFY2(calibrationMoves(base, developPhoto(source.image, all, source.highBitDepth),
+                                      Adjustments::ShadowTint, 0).isEmpty(), source.name);
+            for (int i = 0; i < calibrationGrays; ++i) {
+                const auto before = chartPatch(base, i), after = chartPatch(developPhoto(source.image, all, source.highBitDepth), i);
+                for (int ch = 0; ch < 3; ++ch)
+                    QVERIFY2(qAbs(after[ch] - before[ch]) <= 1, qPrintable(QString("%1, gray %2").arg(source.name).arg(i)));
+            }
+            // Shadows tint: magenta (green down) when positive, green when negative, most in the shadows.
+            for (const int tint : {-100, 100}) {
+                Adjustments tinted = edits;
+                tinted.values[Adjustments::ShadowTint] = tint;
+                const QImage out = developPhoto(source.image, tinted, source.highBitDepth);
+                const auto shift = [&](int i) {
+                    const auto before = chartPatch(base, i), after = chartPatch(out, i);
+                    return (after[1] - before[1]) - ((after[0] - before[0]) + (after[2] - before[2])) / 2;
+                };
+                const double dark = shift(5), light = shift(0);
+                QVERIFY2(tint > 0 ? dark < -4 : dark > 4, qPrintable(QString("%1: %2").arg(source.name).arg(dark)));
+                QVERIFY2(qAbs(light) < 1.5 && qAbs(light) < qAbs(dark) / 3,
+                         qPrintable(QString("%1: %2").arg(source.name).arg(light)));
+            }
+        }
+        // 16 bits match 8 within a level.
+        Adjustments all;
+        for (int c = firstCalibrationControl(); c < Adjustments::Count; ++c)
+            all.values[c] = (c % 3 - 1) * 70;
+        const QImage eight = developPhoto(chart, all), sixteen = developPhoto(chart, all, true);
+        for (int i = 0; i < 16; ++i) {
+            const auto a = chartPatch(eight, i), b = chartPatch(sixteen, i);
+            for (int ch = 0; ch < 3; ++ch)
+                QVERIFY2(qAbs(a[ch] - b[ch]) <= 1, qPrintable(QString::number(i)));
+        }
+        // Calibration comes after the look and before the tone: the mixer and Auto tone see it.
+        Adjustments red;
+        red.values[Adjustments::RedPrimaryHue] = 100;
+        QVERIFY(chartPatch(mixerInput(chart, red), calibrationRed) != chartPatch(mixerInput(chart, {}), calibrationRed));
     }
 
     // Issue #15: a paste takes only the chosen fields, and a photo keeps its own framing unless

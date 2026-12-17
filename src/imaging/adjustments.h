@@ -36,7 +36,11 @@ struct Adjustments {
         // Lens corrections (issue #18), on the whole unturned photo before the tone: see lens.h.
         LensDistortion, LensVignetting, LensVignettingMidpoint, FringeRedCyan, FringeBlueYellow,
         // Defringe (issue #18, slice 2), with the effects on the cropped frame: see defringe.h.
-        DefringePurple, DefringePurpleHue, DefringeGreen, DefringeGreenHue, Count
+        DefringePurple, DefringePurpleHue, DefringeGreen, DefringeGreenHue,
+        // Calibration (issue #237), on the working space's linear primaries before the tone: see
+        // calibration.h. Each primary's hue, then its saturation, for red, green, and blue.
+        ShadowTint, RedPrimaryHue, RedPrimarySaturation, GreenPrimaryHue, GreenPrimarySaturation, BluePrimaryHue,
+        BluePrimarySaturation, Count
     };
     // Sharpening's radius in full-resolution pixels. It is stored in tenths of a pixel from 1.0 px, so
     // 0, the neutral value every control has, is the usual 1.0 px.
@@ -56,6 +60,12 @@ struct Adjustments {
     enum GradingZone { ShadowZone, MidtoneZone, HighlightZone, GradingZones };
     static constexpr Control gradingControl(GradingZone zone, int property) {
         return Control(ShadowHue + zone * 3 + property);
+    }
+    // Calibration's primaries (issue #237), in enum order: control = RedPrimaryHue + primary * 2 +
+    // (0 hue, 1 saturation), for red, green, and blue.
+    static constexpr int Primaries = 3;
+    static constexpr Control primaryControl(int primary, bool saturation) {
+        return Control(RedPrimaryHue + primary * 2 + (saturation ? 1 : 0));
     }
     static int minimum(Control control);
     static int maximum(Control control);
@@ -807,8 +817,10 @@ struct Adjustments {
 // Develop and Color controls rebuild the base image; effects and detail run on the developed, cropped
 // image. Color holds the color mixer (issue #14), on its own tab; Detail (issue #19) is on its own too.
 // Lens (issue #18) is last in the table and shows under the Develop tab. Its corrections rebuild the
-// base like Develop; its defringe controls run with the effects, so they don't.
-enum class AdjustmentGroup { Develop, Color, Effects, Detail, Lens };
+// base like Develop; its defringe controls run with the effects, so they don't. Calibration (issue
+// #237) comes after it, so no earlier control's number moves; it shows under the Develop tab and
+// rebuilds the base.
+enum class AdjustmentGroup { Develop, Color, Effects, Detail, Lens, Calibration };
 
 struct AdjustmentDescriptor {
     Adjustments::Control control;
@@ -978,6 +990,20 @@ inline constexpr std::array<AdjustmentDescriptor, Adjustments::Count> adjustment
      AdjustmentGroup::Lens},
     {Adjustments::DefringeGreenHue, "defringeGreenHue", "--defringe-green-hue", QT_TR_NOOP("Green fringe hue"), -100, 100,
      1, "N", AdjustmentGroup::Lens},
+    {Adjustments::ShadowTint, "shadowTint", "--shadow-tint", QT_TR_NOOP("Shadows tint"), -100, 100, 1, "N",
+     AdjustmentGroup::Calibration},
+    {Adjustments::RedPrimaryHue, "redPrimaryHue", "--red-primary-hue", QT_TR_NOOP("Red primary hue"), -100, 100, 1, "N",
+     AdjustmentGroup::Calibration},
+    {Adjustments::RedPrimarySaturation, "redPrimarySaturation", "--red-primary-saturation",
+     QT_TR_NOOP("Red primary saturation"), -100, 100, 1, "N", AdjustmentGroup::Calibration},
+    {Adjustments::GreenPrimaryHue, "greenPrimaryHue", "--green-primary-hue", QT_TR_NOOP("Green primary hue"), -100, 100,
+     1, "N", AdjustmentGroup::Calibration},
+    {Adjustments::GreenPrimarySaturation, "greenPrimarySaturation", "--green-primary-saturation",
+     QT_TR_NOOP("Green primary saturation"), -100, 100, 1, "N", AdjustmentGroup::Calibration},
+    {Adjustments::BluePrimaryHue, "bluePrimaryHue", "--blue-primary-hue", QT_TR_NOOP("Blue primary hue"), -100, 100, 1,
+     "N", AdjustmentGroup::Calibration},
+    {Adjustments::BluePrimarySaturation, "bluePrimarySaturation", "--blue-primary-saturation",
+     QT_TR_NOOP("Blue primary saturation"), -100, 100, 1, "N", AdjustmentGroup::Calibration},
 }};
 
 // The first control of a group: each of the editor's tabs is one run of the table.
@@ -991,6 +1017,7 @@ constexpr int firstColorControl() { return firstControl(AdjustmentGroup::Color);
 constexpr int firstEffectControl() { return firstControl(AdjustmentGroup::Effects); }
 constexpr int firstDetailControl() { return firstControl(AdjustmentGroup::Detail); }
 constexpr int firstLensControl() { return firstControl(AdjustmentGroup::Lens); }
+constexpr int firstCalibrationControl() { return firstControl(AdjustmentGroup::Calibration); }
 
 namespace adjustment_detail {
 constexpr bool tableMatchesEnum() {
@@ -999,7 +1026,8 @@ constexpr bool tableMatchesEnum() {
         if (row.control != Adjustments::Control(i) || row.minimum > 0 || row.maximum <= 0 ||
             row.minimum >= row.maximum || row.cliScale <= 0)
             return false;
-        // Develop controls come first, then Color, the effects, Detail, and Lens, so each group is one run.
+        // Develop controls come first, then Color, the effects, Detail, Lens, and Calibration, so each
+        // group is one run.
         if (i > 0 && row.group < adjustmentTable[i - 1].group)
             return false;
     }
@@ -1016,6 +1044,10 @@ static_assert(Adjustments::Monochrome == Adjustments::MagentaGray + 1, "The edit
 static_assert(Adjustments::GlowStyle == Adjustments::Glow + 1 && Adjustments::GrainSize == Adjustments::GlowWarmth + 1,
               "Glow's style, spread, and warmth follow Glow, then the grain's and vignette's refinements");
 static_assert(Adjustments::VignetteFeather + 1 == firstDetailControl(), "The vignette's refinements are the last effects");
+static_assert(Adjustments::ShadowTint == firstCalibrationControl() &&
+                  Adjustments::primaryControl(Adjustments::Primaries - 1, true) == Adjustments::BluePrimarySaturation &&
+                  Adjustments::BluePrimarySaturation + 1 == Adjustments::Count,
+              "Calibration is last: Shadows tint, then each primary's hue and saturation");
 // The Effects tab's controls in the panel's order: each refinement right under the control it refines
 // (issue #21). The command line, catalog, and paste keep the table's order.
 inline constexpr std::array<Adjustments::Control, Adjustments::VignetteFeather + 1 - Adjustments::Texture> effectPanelOrder{
@@ -1043,6 +1075,7 @@ inline int Adjustments::minimum(Control control) { return adjustmentTable[contro
 // Whether a change to the control develops the base image again, or only the effects on it.
 constexpr bool rebuildsBase(Adjustments::Control control) {
     const auto group = adjustmentTable[control].group;
-    return group < AdjustmentGroup::Effects || (group == AdjustmentGroup::Lens && control < Adjustments::DefringePurple);
+    return group < AdjustmentGroup::Effects || (group == AdjustmentGroup::Lens && control < Adjustments::DefringePurple) ||
+           group == AdjustmentGroup::Calibration;
 }
 inline int Adjustments::maximum(Control control) { return adjustmentTable[control].maximum; }

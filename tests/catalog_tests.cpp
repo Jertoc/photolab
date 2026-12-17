@@ -980,6 +980,69 @@ private slots:
         }
     }
 
+    // Issue #237: Calibration's seven controls are stored under their keys only when set, with no
+    // version guard and no schema change; a recipe from before them reads them as 0, one without them
+    // is byte for byte what it was, and one out of range is an invalid record.
+    void storesCalibration() {
+        QTemporaryDir dir;
+        const auto catalog = dir.filePath("catalog.sqlite3");
+        CatalogPhoto calibrated{"calibrated", dir.filePath("calibrated.png"), QSize(24, 40), {}, dir.path()};
+        calibrated.edits.values[Adjustments::Exposure] = 25;
+        calibrated.edits.values[Adjustments::ShadowTint] = -35;
+        calibrated.edits.values[Adjustments::RedPrimaryHue] = 40;
+        calibrated.edits.values[Adjustments::RedPrimarySaturation] = -100;
+        calibrated.edits.values[Adjustments::GreenPrimaryHue] = 100;
+        calibrated.edits.values[Adjustments::GreenPrimarySaturation] = 15;
+        calibrated.edits.values[Adjustments::BluePrimaryHue] = -60;
+        calibrated.edits.values[Adjustments::BluePrimarySaturation] = 80;
+        CatalogPhoto plain{"plain", dir.filePath("plain.png"), QSize(24, 40), {}, dir.path()};
+        plain.edits.values[Adjustments::Exposure] = 25;
+        QVERIFY(loadCatalog(catalog).error.isEmpty());
+        QVERIFY(saveCatalog(catalog, {calibrated, plain}, "calibrated").isEmpty());
+        {
+            const auto loaded = loadCatalog(catalog);
+            QVERIFY2(loaded.error.isEmpty(), qPrintable(loaded.error));
+            QCOMPARE(loaded.photos[0].edits.values, calibrated.edits.values);
+            QCOMPARE(loaded.photos[1].edits.values, plain.edits.values);
+        }
+        const QString recipe = sqlValue(catalog, "SELECT recipe FROM photos WHERE id = 'calibrated'").toString();
+        for (const char *stored : {"\"shadowTint\":-35", "\"redPrimaryHue\":40", "\"redPrimarySaturation\":-100",
+                                   "\"greenPrimaryHue\":100", "\"greenPrimarySaturation\":15",
+                                   "\"bluePrimaryHue\":-60", "\"bluePrimarySaturation\":80"})
+            QVERIFY2(recipe.contains(QLatin1String(stored)), qPrintable(recipe));
+        // At 0 they aren't stored: the recipe is what a build from before them writes, and the keys are
+        // all a calibration adds to it.
+        const char *keys[] = {"shadowTint", "redPrimaryHue", "redPrimarySaturation", "greenPrimaryHue",
+                              "greenPrimarySaturation", "bluePrimaryHue", "bluePrimarySaturation"};
+        const QString plainText = sqlValue(catalog, "SELECT recipe FROM photos WHERE id = 'plain'").toString();
+        QCOMPARE(plainText, catalogRecipe(plain.edits));
+        for (const char *key : keys)
+            QVERIFY2(!plainText.contains(QLatin1String(key)), key);
+        auto withoutCalibration = QJsonDocument::fromJson(recipe.toUtf8()).object();
+        for (const char *key : keys)
+            withoutCalibration.remove(QLatin1String(key));
+        QCOMPARE(withoutCalibration, QJsonDocument::fromJson(plainText.toUtf8()).object());
+        // An older recipe without the keys reads them as 0.
+        QVERIFY(runSql(catalog, {"DELETE FROM photos WHERE id = 'plain'"}).isEmpty());
+        QVERIFY(runSql(catalog, {"UPDATE photos SET recipe = '{\"rotation\":0,\"exposure\":25,\"redHue\":10}'"}).isEmpty());
+        {
+            const auto loaded = loadCatalog(catalog);
+            QVERIFY2(loaded.error.isEmpty(), qPrintable(loaded.error));
+            Adjustments expected;
+            expected.values[Adjustments::Exposure] = 25;
+            expected.values[Adjustments::RedHue] = 10;
+            QCOMPARE(loaded.photos[0].edits.values, expected.values);
+            for (int control = firstCalibrationControl(); control < Adjustments::Count; ++control)
+                QCOMPARE(loaded.photos[0].edits.values[control], 0);
+        }
+        for (const char *bad : {"\"shadowTint\":101", "\"redPrimaryHue\":-101", "\"greenPrimarySaturation\":200",
+                                "\"bluePrimaryHue\":\"10\""}) {
+            QVERIFY(runSql(catalog, {QString("UPDATE photos SET recipe = '{\"rotation\":0,%1}'").arg(QLatin1String(bad))})
+                        .isEmpty());
+            QVERIFY2(loadCatalog(catalog).error == QString("The catalog contains an invalid photo record."), bad);
+        }
+    }
+
     // Issue #15: copy and paste choose between the recipe's fields, so every key a full recipe stores
     // is a field, in exactly one of the paste dialog's groups.
     void pasteFieldsCoverTheRecipe() {
@@ -990,6 +1053,9 @@ private slots:
         // Issue #21's refinements of Glow, Grain, and Vignette are stored only when set.
         for (int control = Adjustments::GlowStyle; control < firstDetailControl(); ++control)
             full.edits.values[control] = 1;
+        // So is Calibration (issue #237).
+        for (int control = firstCalibrationControl(); control < Adjustments::Count; ++control)
+            full.edits.values[control] = -1;
         full.edits.curves[0] = {{0, 0}, {128, 150}, {255, 255}};
         full.edits.sampledColors = {{29, 79, 84, 10, 0, -100, 0}};
         full.edits.crop = QRect(2, 2, 20, 10);
@@ -1470,8 +1536,9 @@ private slots:
         QList<Adjustments> list;
         list.append(Adjustments{});
         {
+            // Every control 12b7c09 had: Calibration (issue #237) came later, and is stored only when set.
             Adjustments a;
-            for (int c = 0; c < Adjustments::Count; ++c)
+            for (int c = 0; c < firstCalibrationControl(); ++c)
                 a.values[c] = (c * 7) % 41 - 20;
             list.append(a);
         }

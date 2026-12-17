@@ -805,6 +805,13 @@ Plan (December 13, 2026, local time): [issuecomment-7685740638](https://github.c
 - **Manual desktop checks still to do:** the filter rows' layout in a narrow window; dragging tiles with a mouse and on a touchpad on Wayland; a large library's background reads; migrating a copy of the live catalog.
 - **Left for follow-ups:** a keyboard way to reorder; several file types at once in the UI (the rule holds a list); reading missing metadata proactively at catalog open rather than on demand.
 
+## Issue #237 camera calibration
+
+- **State (December 17, 2026):** implemented on `feature/237-camera-calibration`, based on main `f03df4c`; uncommitted in the working tree, with no PR, fresh review, or CI run yet. The full suite's only failure is `UiTests::toolbarFitsSmallWindows`, a known failure on this build box.
+- **What:** a Calibration group (Shadows tint, and each primary's hue and saturation, -100 to 100) last in the adjustment table and last on the Develop tab. `calibration::apply` runs in `developUnturnedPhoto` after the camera profile, look, lens corrections, and retouching, before the tone; it is skipped when every control is 0. The primaries are a 3x3 matrix on linear working-space RGB whose rows sum to 1, so grays stay exact; Shadows tint is a luminance-preserving green gain weighted to the shadows. Keys are stored only when set (no version guard, no schema change); its own paste group, in edit presets; CLI flags; Pick neutral judges the calibrated photo; RAW-preserving DNG XMP adds `crs:` names when set. Maintainer decisions are in [project memory](project-memory.md); see [Calibration](architecture.md#calibration).
+- **Tests:** imaging: `calibrationAtZeroIsSkipped`, `calibrationMatrixKeepsNeutrals`, `calibrationMovesTheChartsPrimaries`, and the adjustment table test; catalog: `storesCalibration`, the golden and paste-field tests; CLI: `cliExportCalibrates` and the help fixture; editor: `calibrationTravelsThroughTheEditor`; UI: `windowShowsTheAdjustmentLabels`.
+- **Manual desktop checks still to do:** the sliders on real RAW and JPEG photos, and the panel's layout in a narrow window.
+
 ## Unfinished work and known issues
 
 - **Next task:** issue #25's planned slices 1 and 2 are merged. The issue stays open for:
