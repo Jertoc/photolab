@@ -1,6 +1,7 @@
 #pragma once
 
 #include "imaging/adjustments.h"
+#include "metadata/iptc.h"
 
 #include <QDate>
 #include <QList>
@@ -37,12 +38,23 @@ struct PhotoMetadata {
     // and modification time in nanoseconds. Empty or unset when there is none.
     QString sidecarSha256;
     std::optional<qint64> sidecarSize, sidecarMtimeNs;
+    // The IPTC Core fields (schema v13, issue #235; see metadata/iptc.h), each cleaned as the editor
+    // stores it.
+    IptcValues iptc;
+    // The IPTC fields (iptc::bit) whose value Photo Lab has never read from a sidecar or been given:
+    // every field of a photo cataloged before v13, and of any photo whose sidecar was never read,
+    // with or without a photo_metadata row. A sidecar write leaves those properties as the file has
+    // them, so neither an upgrade nor another app's sidecar appearing later loses a city or credit
+    // the catalog didn't read. Reading the sidecar clears every bit; an edit or a metadata preset
+    // clears its fields' bits.
+    quint32 iptcUnread = iptc::allFields;
 
     bool operator==(const PhotoMetadata &other) const {
         return title == other.title && caption == other.caption && creator == other.creator &&
                copyright == other.copyright && captureOverride == other.captureOverride &&
                keywords == other.keywords && sidecarSha256 == other.sidecarSha256 &&
-               sidecarSize == other.sidecarSize && sidecarMtimeNs == other.sidecarMtimeNs;
+               sidecarSize == other.sidecarSize && sidecarMtimeNs == other.sidecarMtimeNs && iptc == other.iptc &&
+               iptcUnread == other.iptcUnread;
     }
     bool operator!=(const PhotoMetadata &other) const { return !(*this == other); }
 };

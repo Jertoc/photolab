@@ -3,6 +3,7 @@
 
 #include <map>
 #include <set>
+#include <vector>
 #include <exiv2/exiv2.hpp>
 
 #include <QCryptographicHash>
@@ -776,24 +777,41 @@ QString encodePacket(const Exiv2::XmpData &xmp, bool *ok) {
 // qualifier on the property), can't be merged exactly, so it is refused.
 QString managedFormError(const Exiv2::XmpData &xmp) {
     struct Form {
-        const char *key;
-        std::initializer_list<Exiv2::TypeId> types;
+        std::string key;
+        std::vector<Exiv2::TypeId> types;
     };
-    static const Form forms[] = {
-        {"Xmp.dc.title", {Exiv2::langAlt}},
-        {"Xmp.dc.description", {Exiv2::langAlt}},
-        {"Xmp.dc.rights", {Exiv2::langAlt}},
-        {"Xmp.dc.creator", {Exiv2::xmpSeq, Exiv2::xmpBag}},
-        {"Xmp.dc.subject", {Exiv2::xmpBag, Exiv2::xmpSeq}},
-        {"Xmp.exif.DateTimeOriginal", {Exiv2::xmpText}},
-        {"Xmp.photoshop.DateCreated", {Exiv2::xmpText}},
-        {"Xmp.xmp.MetadataDate", {Exiv2::xmpText}},
-        {"Xmp.lr.hierarchicalSubject", {Exiv2::xmpBag, Exiv2::xmpSeq}},
-    };
+    static const std::vector<Form> forms = [] {
+        std::vector<Form> list{
+            {"Xmp.dc.title", {Exiv2::langAlt}},
+            {"Xmp.dc.description", {Exiv2::langAlt}},
+            {"Xmp.dc.rights", {Exiv2::langAlt}},
+            {"Xmp.dc.creator", {Exiv2::xmpSeq, Exiv2::xmpBag}},
+            {"Xmp.dc.subject", {Exiv2::xmpBag, Exiv2::xmpSeq}},
+            {"Xmp.exif.DateTimeOriginal", {Exiv2::xmpText}},
+            {"Xmp.photoshop.DateCreated", {Exiv2::xmpText}},
+            {"Xmp.xmp.MetadataDate", {Exiv2::xmpText}},
+            {"Xmp.lr.hierarchicalSubject", {Exiv2::xmpBag, Exiv2::xmpSeq}},
+        };
+        // The IPTC Core fields (issue #235): plain text, a language alternative for the usage terms, and
+        // plain text for each contact field inside its struct.
+        for (const auto &field : iptc::fields)
+            list.push_back({field.xmpKey, {field.kind == iptc::Kind::LangAlt ? Exiv2::langAlt : Exiv2::xmpText}});
+        return list;
+    }();
+    const std::string contactInfo = iptc::contactInfoKey;
     for (const auto &datum : xmp) {
         const std::string key = datum.key();
+        // The contact details' struct itself: a struct of fields, the managed ones checked below as their
+        // own properties. Fields Photo Lab doesn't manage may sit beside them and are kept.
+        if (key == contactInfo) {
+            const auto *value = dynamic_cast<const Exiv2::XmpValue *>(&datum.value());
+            if (datum.typeId() != Exiv2::xmpText || !value || value->xmpStruct() != Exiv2::XmpValue::xsStruct ||
+                value->xmpArrayType() != Exiv2::XmpValue::xaNone)
+                return QStringLiteral("%1 has a form Photo Lab can't keep.").arg(QString::fromStdString(key));
+            continue;
+        }
         for (const auto &form : forms) {
-            const std::string name = form.key;
+            const std::string &name = form.key;
             if (key == name) {
                 const auto type = datum.typeId();
                 if (std::find(form.types.begin(), form.types.end(), type) == form.types.end() ||
@@ -844,7 +862,24 @@ QString decodeSidecar(const QByteArray &bytes, Exiv2::XmpData &xmp, RdfStatement
     return {};
 }
 
+// An IPTC Core field's text as the reader takes it (issue #235): a language alternative's x-default,
+// else first, text, or a plain property's or struct field's text, as the caption is when the field is
+// multiline and as the title is otherwise.
+QString iptcText(const Exiv2::XmpData &xmp, int field) {
+    const auto &info = iptc::fields[field];
+    QString text;
+    if (info.kind == iptc::Kind::LangAlt) {
+        text = langAltText(xmp, info.xmpKey);
+    } else if (const auto *datum = findXmp(xmp, info.xmpKey); datum && !isNestedValue(datum->value()) &&
+                                                               datum->typeId() == Exiv2::xmpText) {
+        text = cleanText(datum->toString());
+    }
+    return info.multiline ? captionText(text) : oneLine(text, iptc::maxLength(field));
+}
+
 void readSidecarFields(const Exiv2::XmpData &xmp, SidecarRead &result) {
+    for (int field = 0; field < iptc::FieldCount; ++field)
+        attempt([&] { result.iptc[field] = iptcText(xmp, field); });
     attempt([&] { result.title = oneLine(langAltText(xmp, "Xmp.dc.title"), MetadataLimits::maxLineLength); });
     attempt([&] { result.caption = captionText(langAltText(xmp, "Xmp.dc.description")); });
     attempt([&] { result.copyright = oneLine(langAltText(xmp, "Xmp.dc.rights"), MetadataLimits::maxLineLength); });
@@ -1159,6 +1194,9 @@ struct MergePlan {
     // the original's statements in other languages.
     QHash<QString, QHash<QString, int>> rewritten;
     QSet<QString> otherLanguages;
+    // A rewritten struct (the IPTC contact details), by expanded name, with the expanded names of the
+    // fields the merge replaced: its other fields keep the original's statements.
+    QHash<QString, QSet<QString>> replacedFields;
     // The names the creator field splits into, as written.
     QStringList creatorNames;
     // The capture time written to both date properties, or empty when they were left alone.
@@ -1268,6 +1306,83 @@ void addHierarchy(Exiv2::XmpData &xmp, MergePlan &plan, const QStringList &paths
     planArray(plan, QStringLiteral("{http://ns.adobe.com/lightroom/1.0/}hierarchicalSubject"), type, items);
 }
 
+// An IPTC Core field's property (or, for a contact field, the field's own name inside the struct) by
+// expanded name.
+QString iptcName(int field) {
+    return expandedName(iptc::namespaceOf(field), iptc::fields[field].local);
+}
+
+const QString &contactInfoName() {
+    static const QString name = expandedName(iptc::coreNamespace, "CreatorContactInfo");
+    return name;
+}
+
+// Sets an IPTC Core field as a sidecar write and an export write it: plain text, the x-default of the
+// usage terms (keeping its other languages), or a field of the contact details' struct, made when
+// missing. Empty removes the property or struct field.
+void setIptc(Exiv2::XmpData &xmp, int field, const QString &text) {
+    const auto &info = iptc::fields[field];
+    if (info.kind == iptc::Kind::LangAlt) {
+        setLangAlt(xmp, info.xmpKey, text);
+        return;
+    }
+    if (text.isEmpty()) {
+        eraseProperty(xmp, info.xmpKey);
+        return;
+    }
+    if (info.kind == iptc::Kind::Contact && !findXmp(xmp, iptc::contactInfoKey)) {
+        Exiv2::XmpTextValue head;
+        head.setXmpStruct();
+        xmp.add(Exiv2::XmpKey(iptc::contactInfoKey), &head);
+    }
+    setProperty(xmp, info.xmpKey, Exiv2::XmpTextValue(text.toStdString()));
+}
+
+// Removes the contact details' struct once no field is left in it.
+void pruneContactInfo(Exiv2::XmpData &xmp) {
+    const std::string prefix = std::string(iptc::contactInfoKey) + '/';
+    for (const auto &datum : xmp) {
+        if (datum.key().compare(0, prefix.size(), prefix) == 0)
+            return;
+    }
+    eraseProperty(xmp, iptc::contactInfoKey);
+}
+
+// Merges the IPTC Core fields (issue #235) that differ from what the file reads as, leaving alone those
+// in fields.iptcUnread, and plans each one rewritten. A contact field rewrites only itself inside the
+// struct; the struct's other fields stay.
+void mergeIptc(Exiv2::XmpData &xmp, MergePlan &plan, const IptcValues &current, const SidecarFields &fields) {
+    bool contact = false;
+    for (int field = 0; field < iptc::FieldCount; ++field) {
+        const QString &wanted = fields.iptc[field];
+        if ((fields.iptcUnread & iptc::bit(field)) || current[field] == wanted)
+            continue;
+        setIptc(xmp, field, wanted);
+        const QString name = iptcName(field);
+        switch (iptc::fields[field].kind) {
+        case iptc::Kind::LangAlt:
+            planLangAlt(plan, name, wanted);
+            break;
+        case iptc::Kind::Text: {
+            auto &statements = plan.rewritten[name];
+            if (!wanted.isEmpty())
+                ++statements[RdfWalker::entryKey({}, name, {}, wanted)];
+            break;
+        }
+        case iptc::Kind::Contact: {
+            auto &statements = plan.rewritten[contactInfoName()];
+            plan.replacedFields[contactInfoName()].insert(name);
+            if (!wanted.isEmpty())
+                ++statements[RdfWalker::entryKey({contactInfoName()}, name, {}, wanted)];
+            contact = true;
+            break;
+        }
+        }
+    }
+    if (contact)
+        pruneContactInfo(xmp);
+}
+
 // Merges fields into xmp and returns what it changed.
 MergePlan mergeFields(Exiv2::XmpData &xmp, const SidecarFields &fields) {
     MergePlan plan;
@@ -1322,6 +1437,7 @@ MergePlan mergeFields(Exiv2::XmpData &xmp, const SidecarFields &fields) {
         plan.pruned = pruneHierarchy(xmp, removed);
     }
     addHierarchy(xmp, plan, fields.hierarchy);
+    mergeIptc(xmp, plan, current.iptc, fields);
     if (!fields.capturedAt.isEmpty()) {
         const QString currentDate =
             current.capturedAt + (current.utcOffsetMinutes ? offsetText(*current.utcOffsetMinutes) : QString());
@@ -1364,6 +1480,16 @@ bool followsPlan(const RdfStatements &original, const RdfStatements &merged, con
                     expected[entry.key()] += entry.value();
             }
         }
+        // A struct keeps every statement of the fields the merge didn't replace.
+        if (const auto replaced = plan.replacedFields.constFind(it.key()); replaced != plan.replacedFields.cend()) {
+            const auto kept = statementsOf(original, it.key());
+            for (auto entry = kept.cbegin(); entry != kept.cend(); ++entry) {
+                const bool field = entry.key().section(QChar(0x1f), 0, 0) == it.key() &&
+                                   replaced->contains(entry.key().section(QChar(0x1f), 1, 1));
+                if (!field)
+                    expected[entry.key()] += entry.value();
+            }
+        }
         if (statementsOf(merged, it.key()) != expected)
             return false;
     }
@@ -1378,6 +1504,10 @@ bool readsBackAs(const Exiv2::XmpData &back, const SidecarFields &fields, const 
         return false;
     if (read.creator != fields.creator && read.creator != plan.creatorNames.join(QStringLiteral("; ")))
         return false;
+    for (int field = 0; field < iptc::FieldCount; ++field) {
+        if (!(fields.iptcUnread & iptc::bit(field)) && read.iptc[field] != fields.iptc[field])
+            return false;
+    }
     const QSet<QString> readKeywords(read.keywords.cbegin(), read.keywords.cend());
     const QSet<QString> keywords(plan.keywords.cbegin(), plan.keywords.cend());
     if (readKeywords != keywords || read.keywords.size() != plan.keywords.size())
@@ -1513,6 +1643,12 @@ QSet<QString> exportKeys(const ExportMetadata &metadata, const std::optional<Cap
     add(!creatorNames(metadata.creator).isEmpty(), "Xmp.dc.creator");
     add(!metadata.keywords.isEmpty(), "Xmp.dc.subject");
     add(!metadata.hierarchy.isEmpty(), "Xmp.lr.hierarchicalSubject");
+    bool contact = false;
+    for (int field = 0; field < iptc::FieldCount; ++field) {
+        add(!metadata.iptc[field].isEmpty(), iptc::fields[field].xmpKey);
+        contact = contact || (iptc::fields[field].kind == iptc::Kind::Contact && !metadata.iptc[field].isEmpty());
+    }
+    add(contact, iptc::contactInfoKey);
     if (time) {
         for (const char *key : {"Exif.Photo.DateTimeOriginal", "Xmp.exif.DateTimeOriginal", "Xmp.photoshop.DateCreated"})
             add(true, key);
@@ -1539,6 +1675,8 @@ bool fillExport(Exiv2::ExifData &exif, Exiv2::XmpData &xmp, const ExportMetadata
     setArray(xmp, "Xmp.dc.creator", Exiv2::xmpSeq, creatorNames(metadata.creator));
     setArray(xmp, "Xmp.dc.subject", Exiv2::xmpBag, metadata.keywords);
     setArray(xmp, hierarchyKey, Exiv2::xmpBag, metadata.hierarchy);
+    for (int field = 0; field < iptc::FieldCount; ++field)
+        setIptc(xmp, field, metadata.iptc[field]);
     if (time) {
         const QString fraction = time->fraction.isEmpty() ? QString() : '.' + time->fraction;
         const QString offset = time->offset ? offsetText(*time->offset) : QString();
@@ -1642,7 +1780,7 @@ bool holdsExport(const Exiv2::Image &image, const ExportMetadata &metadata, cons
         return false;
     if (fields.title != metadata.title || fields.caption != metadata.caption ||
         fields.copyright != metadata.copyright || fields.creator != creatorNames(metadata.creator).join("; ") ||
-        fields.keywords != metadata.keywords)
+        fields.keywords != metadata.keywords || fields.iptc != metadata.iptc)
         return false;
     QStringList hierarchy;
     if (const auto *datum = findXmp(xmp, hierarchyKey)) {

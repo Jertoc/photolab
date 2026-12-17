@@ -38,6 +38,7 @@
         <file alias="RetouchOverlay.qml">ui/RetouchOverlay.qml</file>
         <file alias="SettingsGroups.qml">ui/SettingsGroups.qml</file>
         <file alias="PresetsDialog.qml">ui/PresetsDialog.qml</file>
+        <file alias="MetadataPresetsDialog.qml">ui/MetadataPresetsDialog.qml</file>
         <file alias="agent-skill.md">app/agent-skill.md</file>
         <file alias="photolab.svg">../share/photolab.svg</file>
     </qresource>

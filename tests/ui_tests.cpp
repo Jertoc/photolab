@@ -811,6 +811,156 @@ private slots:
         QTRY_VERIFY(!backend.catalogSaving());
     }
 
+    // Issue #235: the IPTC fields in the Info tab, a metadata preset saved from them and applied to marked
+    // photos in the library, and on import.
+    void windowEditsIptcFieldsAndAppliesMetadataPresets() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QByteArray previousConfig = qgetenv("XDG_CONFIG_HOME");
+        const bool hadPreviousConfig = qEnvironmentVariableIsSet("XDG_CONFIG_HOME");
+        const auto restoreConfig = qScopeGuard([&] {
+            hadPreviousConfig ? qputenv("XDG_CONFIG_HOME", previousConfig) : qunsetenv("XDG_CONFIG_HOME");
+        });
+        qputenv("XDG_CONFIG_HOME", dir.filePath("config").toUtf8());
+        Theme theme(dir.path());
+        Backend backend;
+        CatalogTestPicker picker;
+        backend.setPicker(&picker);
+        QQmlApplicationEngine engine;
+        engine.addImageProvider("photos", new PhotoProvider(backend));
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window && QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        const auto photo = [&](const QString &name, QColor color) {
+            QImage image(40, 30, QImage::Format_RGB32);
+            image.fill(color);
+            const QString path = dir.filePath(name);
+            return image.save(path) ? path : QString();
+        };
+        const QString first = photo("first.png", Qt::darkCyan), second = photo("second.png", Qt::darkMagenta);
+        const QString third = photo("third.png", Qt::darkYellow);
+        QVERIFY(!first.isEmpty() && !second.isEmpty() && !third.isEmpty());
+        backend.openCatalog(dir.filePath("catalog.sqlite3"), {QUrl::fromLocalFile(first), QUrl::fromLocalFile(second)});
+        QTRY_VERIFY(!backend.busy() && backend.sourceReady() && backend.photoModel()->rowCount() == 2);
+        QTRY_VERIFY(!backend.catalogSaving());
+
+        auto *tabs = item(window->contentItem(), "adjustmentTabs");
+        auto *panel = item(window->contentItem(), "metadataPanel");
+        QVERIFY(tabs && panel);
+        tabs->setProperty("currentIndex", 5);
+        QTRY_VERIFY(panel->isVisible());
+        // Every IPTC field, each with its own accessible name.
+        const auto accessibleName = [&](QQuickItem *field) {
+            QQmlExpression name(qmlContext(field), field, "Accessible.name");
+            return name.evaluate().toString();
+        };
+        QSet<QString> names;
+        for (const auto &field : iptc::fields) {
+            auto *edit = item(window->contentItem(), QString("metadataField-") + field.key);
+            QVERIFY2(edit && edit->isVisible() && edit->isEnabled(), field.key);
+            names.insert(accessibleName(edit));
+        }
+        QCOMPARE(names.size(), qsizetype(iptc::FieldCount));
+        QVERIFY(!names.contains(QString()));
+        // Typing into one saves on Return, with the single-key shortcuts left alone.
+        auto *headline = item(window->contentItem(), "metadataField-headline");
+        headline->forceActiveFocus();
+        for (const char key : std::string(" News E "))
+            QTest::keyClick(window, key);
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_COMPARE(backend.metadata().value("headline").toString(), QString("News E"));
+        QCOMPARE(tabs->property("currentIndex").toInt(), 5);
+        // The multiline fields keep their lines; a change from the backend reaches the field.
+        QCOMPARE(backend.setMetadataField("usageTerms", "Editorial\nonly"), QString());
+        QCOMPARE(item(window->contentItem(), "metadataField-usageTerms")->property("text").toString(),
+                 QString("Editorial\nonly"));
+        QCOMPARE(backend.setMetadataField("city", "Copenhagen"), QString());
+        QCOMPARE(item(window->contentItem(), "metadataField-city")->property("text").toString(), QString("Copenhagen"));
+
+        // Saved as a preset: the filled-in fields are chosen to start with, and one chosen empty clears.
+        auto *showPresets = item(window->contentItem(), "metadataPresets");
+        QVERIFY(showPresets && showPresets->isEnabled());
+        QVERIFY(QMetaObject::invokeMethod(showPresets, "clicked"));
+        auto *name = item(window->contentItem(), "metadataPresetName");
+        auto *save = item(window->contentItem(), "saveMetadataPreset");
+        auto *presetStatus = item(window->contentItem(), "metadataPresetStatus");
+        auto *state = item(window->contentItem(), "metadataPresetField_state");
+        auto *city = item(window->contentItem(), "metadataPresetField_city");
+        auto *title = item(window->contentItem(), "metadataPresetField_title");
+        QVERIFY(name && save && presetStatus && state && city && title);
+        QTRY_VERIFY(name->isVisible());
+        QVERIFY(city->property("checked").toBool() && !state->property("checked").toBool());
+        QVERIFY(!title->property("checked").toBool());
+        QVERIFY(!item(window->contentItem(), "metadataPresetField_captureOverride"));
+        QVERIFY(QMetaObject::invokeMethod(state, "toggle"));
+        QVERIFY(QMetaObject::invokeMethod(state, "toggled"));
+        QVERIFY(!save->isEnabled());
+        name->setProperty("text", "Desk");
+        QTRY_VERIFY(save->isEnabled());
+        QVERIFY(QMetaObject::invokeMethod(save, "clicked"));
+        QTRY_COMPARE(presetStatus->property("text").toString(), QString("Preset saved."));
+        QCOMPARE(backend.metadataPresets().size(), 1);
+        QCOMPARE(backend.metadataPresets()[0].toMap().value("fields").toMap(),
+                 (QVariantMap{{"city", "Copenhagen"}, {"headline", "News E"}, {"state", ""},
+                              {"usageTerms", "Editorial\nonly"}}));
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!name->isVisible());
+
+        // Applied to the marked photos from the library.
+        auto *libraryToggle = item(window->contentItem(), "libraryToggle");
+        auto *grid = item(window->contentItem(), "libraryGrid");
+        QVERIFY(libraryToggle && grid);
+        QVERIFY(QMetaObject::invokeMethod(libraryToggle, "clicked"));
+        QTRY_VERIFY(grid->isVisible() && grid->hasActiveFocus());
+        auto *toMarked = item(window->contentItem(), "metadataPresetsToMarked");
+        QVERIFY(toMarked);
+        QTRY_VERIFY(toMarked->isVisible() && !toMarked->isEnabled());
+        grid->setProperty("currentIndex", 1);
+        QTRY_COMPARE(grid->property("currentItem").value<QObject *>()->property("photoKey").toString(),
+                     photoKey(backend.photoModel(), second));
+        QTest::keyClick(window, Qt::Key_Space);
+        QTRY_COMPARE(toMarked->property("text").toString(), QString("Metadata preset (1)…"));
+        QVERIFY(QMetaObject::invokeMethod(toMarked, "clicked"));
+        auto *apply = item(window->contentItem(), "applyMetadataPreset_0");
+        QVERIFY(apply);
+        QTRY_VERIFY(apply->isVisible());
+        // Nothing is shown to save from in the library.
+        QVERIFY(!name->isVisible());
+        QVERIFY(QMetaObject::invokeMethod(apply, "clicked"));
+        QTRY_VERIFY(!apply->isVisible());
+        auto *status = item(window->contentItem(), "operationStatus");
+        QVERIFY(status);
+        QTRY_COMPARE(status->property("text").toString(), QString("Metadata preset applied to photos (1)."));
+        backend.select(backend.photoModel()->rowForPath(second));
+        QCOMPARE(backend.metadata().value("headline").toString(), QString("News E"));
+        QCOMPARE(backend.metadata().value("city").toString(), QString("Copenhagen"));
+
+        // Chosen on import.
+        auto *importDialog = window->findChild<QObject *>("importSelectionDialog");
+        QVERIFY(importDialog);
+        auto *confirmImport = importDialog->findChild<QObject *>("confirmImport");
+        auto *presetBox = importDialog->findChild<QObject *>("importMetadataPreset");
+        QVERIFY(confirmImport && presetBox);
+        emit picker.openSelected({QUrl::fromLocalFile(third)});
+        QTRY_VERIFY(importDialog->property("opened").toBool());
+        QCOMPARE(presetBox->property("count").toInt(), 2);
+        QCOMPARE(presetBox->property("currentText").toString(), QString("None"));
+        QVERIFY(QMetaObject::invokeMethod(presetBox, "activated", Q_ARG(int, 1)));
+        QTRY_COMPARE(presetBox->property("currentText").toString(), QString("Desk"));
+        QVERIFY(QMetaObject::invokeMethod(confirmImport, "clicked"));
+        QTRY_VERIFY(!backend.busy() && backend.photoModel()->rowCount() == 3 && !importDialog->property("visible").toBool());
+        backend.select(backend.photoModel()->rowForPath(third));
+        QCOMPARE(backend.metadata().value("headline").toString(), QString("News E"));
+        QCOMPARE(backend.metadata().value("usageTerms").toString(), QString("Editorial\nonly"));
+        QTRY_VERIFY(!backend.catalogSaving());
+        QVERIFY(backend.catalogSaveError().isEmpty());
+    }
+
     void windowImportsAndRelinksFolderSelection() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());

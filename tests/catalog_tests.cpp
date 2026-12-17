@@ -97,6 +97,27 @@ QVariant sqlValue(const QString &path, const QString &statement) {
     return value;
 }
 
+// The statements that turn a v13 catalog's photo_metadata back into v12's: the IPTC Core columns
+// (issue #235) dropped. A test that makes an older catalog from a current one runs these first.
+QStringList withoutIptcColumns() {
+    QStringList statements;
+    for (const auto &field : iptc::fields)
+        statements.append(QStringLiteral("ALTER TABLE photo_metadata DROP COLUMN %1").arg(QLatin1String(field.column)));
+    statements.append("ALTER TABLE photo_metadata DROP COLUMN iptc_unread");
+    return statements;
+}
+
+// A value for every IPTC Core field, with a line break in the multiline ones.
+IptcValues sampleIptc() {
+    IptcValues values;
+    for (int field = 0; field < iptc::FieldCount; ++field) {
+        values[field] = QStringLiteral("%1 value").arg(QLatin1String(iptc::fields[field].key));
+        if (iptc::fields[field].multiline)
+            values[field] += QStringLiteral("\nsecond line");
+    }
+    return values;
+}
+
 PhotoMetadata sampleMetadata() {
     PhotoMetadata metadata;
     metadata.title = "Harbour at dawn";
@@ -109,6 +130,9 @@ PhotoMetadata sampleMetadata() {
     metadata.sidecarSha256 = QString(64, 'a');
     metadata.sidecarSize = 1234;
     metadata.sidecarMtimeNs = Q_INT64_C(1718400000123456789);
+    // Every IPTC Core field (issue #235), two of them left as the sidecar holds them.
+    metadata.iptc = sampleIptc();
+    metadata.iptcUnread = iptc::bit(iptc::State) | iptc::bit(iptc::ContactPhone);
     return metadata;
 }
 
@@ -3882,7 +3906,12 @@ private slots:
         // The v7 and v8 tables exist and start empty: no metadata, history, or snapshots are invented
         // for existing photos, whose edits alone are their history. A v8 catalog keeps its history
         // and snapshots through v9's rebuild of the photos table.
-        QCOMPARE(sqlValue(path, "PRAGMA user_version").toInt(), 12);
+        QCOMPARE(sqlValue(path, "PRAGMA user_version").toInt(), 13);
+        // v13: the IPTC Core columns exist (issue #235); no metadata row is invented for them.
+        for (const auto &field : iptc::fields) {
+            QVERIFY2(sqlValue(path, QStringLiteral("SELECT count(*) FROM pragma_table_info('photo_metadata') WHERE name = '%1'")
+                                        .arg(QLatin1String(field.column))).toInt() == 1, field.column);
+        }
         // v12: the custom order table exists, empty, so every view keeps library order (issue #234).
         QCOMPARE(sqlValue(path, "SELECT count(*) FROM photo_order").toInt(), 0);
         QVERIFY(migrated.orders.library.isEmpty() && migrated.orders.folders.isEmpty());
@@ -4392,6 +4421,8 @@ private slots:
         QTest::newRow("impossible capture time") << source("captured_at", "'2024-02-30T10:00:00'") << true;
         QTest::newRow("zero capture time") << source("captured_at", "'0000-00-00T00:00:00'") << true;
         QTest::newRow("loose override") << fields("capture_override", "'yesterday'") << true;
+        QTest::newRow("iptc field as a blob") << fields("city", "X'41'") << true;
+        QTest::newRow("contact field as a blob") << fields("contact_email", "X'41'") << true;
         QTest::newRow("override offset too far") << fields("capture_override", "'2024-06-15T14:30:45+15:00'") << true;
         QTest::newRow("infinite focal length") << source("focal_mm", "9e999") << true;
         QTest::newRow("negative exposure") << source("exposure_s", "-0.5") << true;
@@ -5347,8 +5378,9 @@ private slots:
             backend.createSmartCollection("Rated");
             QTRY_VERIFY(!backend.catalogSaving() && backend.canBackupCatalog());
         }
-        // Version 11 is version 12 without photo_order.
-        QCOMPARE(runSql(catalog, {"DROP TABLE photo_order", "PRAGMA user_version = 11"}), QString());
+        // Version 11 is version 12 without photo_order, and version 12 is version 13 without the IPTC columns.
+        QCOMPARE(runSql(catalog, withoutIptcColumns() + QStringList{"DROP TABLE photo_order", "PRAGMA user_version = 11"}),
+                 QString());
         QCOMPARE(sqlValue(catalog, "PRAGMA user_version").toInt(), 11);
         rule = sqlValue(catalog, "SELECT rule FROM albums WHERE kind = 1").toString();
         QVERIFY(!rule.isEmpty());
@@ -5356,7 +5388,7 @@ private slots:
             Backend backend;
             backend.openCatalog(catalog);
             QTRY_VERIFY(backend.sourceReady() && backend.canBackupCatalog());
-            QCOMPARE(sqlValue(catalog, "PRAGMA user_version").toInt(), 12);
+            QCOMPARE(sqlValue(catalog, "PRAGMA user_version").toInt(), 13);
             QCOMPARE(sqlValue(catalog, "SELECT count(*) FROM photo_order").toInt(), 0);
             QCOMPARE(sqlValue(catalog, "SELECT rule FROM albums WHERE kind = 1").toString(), rule);
             auto *library = backend.libraryModel();
@@ -5372,6 +5404,71 @@ private slots:
         QCOMPARE(loaded.orders.library.size(), 3);
         QCOMPARE(loaded.photos.size(), 3);
         QCOMPARE(sqlValue(catalog, "SELECT rule FROM albums WHERE kind = 1").toString(), rule);
+    }
+
+    // Issue #235: a v12 catalog opens as v13 with every photo's metadata intact, its IPTC fields empty
+    // and marked unread, so a sidecar write leaves the sidecar's own IPTC properties alone.
+    void migratesAVersion12CatalogMarkingIptcFieldsUnread() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath("catalog.sqlite3");
+        PhotoMetadata v12 = sampleMetadata();
+        v12.iptc = {};
+        v12.iptcUnread = 0;
+        {
+            auto catalog = loadCatalog(path);
+            QVERIFY2(catalog.error.isEmpty(), qPrintable(catalog.error));
+            CatalogPhoto first{"p1", dir.filePath("one.png"), QSize(32, 20), {}, dir.path()};
+            first.metadata = v12;
+            first.source = sampleSource();
+            CatalogPhoto second{"p2", dir.filePath("two.png"), QSize(32, 20), {}, dir.path()};
+            QVERIFY(saveCatalog(path, {first, second}, "p1").isEmpty());
+        }
+        QCOMPARE(runSql(path, withoutIptcColumns() + QStringList{"PRAGMA user_version = 12"}), QString());
+        QCOMPARE(sqlValue(path, "SELECT count(*) FROM pragma_table_info('photo_metadata') WHERE name = 'city'").toInt(), 0);
+        // A copy kept as a v12 backup.
+        const QString backup = dir.filePath("v12-backup.sqlite3");
+        QVERIFY(QFile::copy(path, backup));
+
+        PhotoMetadata expected = loadedSampleMetadata();
+        expected.iptc = {};
+        expected.iptcUnread = iptc::allFields;
+        const auto check = [&](const CatalogContents &contents) {
+            QVERIFY2(contents.error.isEmpty(), qPrintable(contents.error));
+            QCOMPARE(contents.photos.size(), 2);
+            QVERIFY(contents.photos[0].metadata);
+            QCOMPARE(contents.photos[0].metadata->title, expected.title);
+            QCOMPARE(contents.photos[0].metadata->keywords, expected.keywords);
+            QVERIFY(contents.photos[0].metadata == expected);
+            QVERIFY(contents.photos[0].source == sampleSource());
+            QVERIFY(!contents.photos[1].metadata);
+        };
+        auto loaded = loadCatalog(path);
+        check(loaded);
+        QCOMPARE(sqlValue(path, "PRAGMA user_version").toInt(), 13);
+        for (const auto &field : iptc::fields)
+            QCOMPARE(sqlValue(path, QString("SELECT %1 FROM photo_metadata").arg(QLatin1String(field.column))).toString(),
+                     QString());
+        QCOMPARE(sqlValue(path, "SELECT iptc_unread FROM photo_metadata").toLongLong(), qlonglong(iptc::allFields));
+
+        // An edited field becomes the catalog's; the rest stay unread through a save and a reopen.
+        loaded.photos[0].metadata->iptc[iptc::Headline] = "Harbour";
+        loaded.photos[0].metadata->iptcUnread &= ~iptc::bit(iptc::Headline);
+        QVERIFY(saveCatalog(path, loaded.photos, loaded.selection, loaded.albums).isEmpty());
+        loaded.lock.reset();
+        loaded = loadCatalog(path);
+        QVERIFY2(loaded.error.isEmpty(), qPrintable(loaded.error));
+        QCOMPARE(loaded.photos[0].metadata->iptc[iptc::Headline], QString("Harbour"));
+        QCOMPARE(loaded.photos[0].metadata->iptcUnread, iptc::allFields & ~iptc::bit(iptc::Headline));
+        loaded.lock.reset();
+
+        // A v12 backup restores the same way.
+        const QString target = dir.filePath("restored.sqlite3");
+        QVERIFY(loadCatalog(target).error.isEmpty());
+        auto restored = restoreCatalog(target, backup, true);
+        check(restored.catalog);
+        restored.catalog.lock.reset();
+        check(loadCatalog(target));
     }
 
     // Issue #236, acceptance 1, through the catalog: a tree built, a keyword moved and renamed, photos
@@ -5523,7 +5620,8 @@ private slots:
             QVERIFY(saveCatalog(path, {first, second}, "p1").isEmpty());
         }
         // The keyword table as v7 to v10 had it, with the v11 tables gone.
-        const QString error = runSql(path, {"CREATE TABLE keywords_v10 (id INTEGER PRIMARY KEY, name TEXT NOT NULL, "
+        const QString error = runSql(path, withoutIptcColumns() +
+                                               QStringList{"CREATE TABLE keywords_v10 (id INTEGER PRIMARY KEY, name TEXT NOT NULL, "
                                             "name_key TEXT NOT NULL UNIQUE)",
                                             "INSERT INTO keywords_v10 SELECT id, name, name_key FROM keywords",
                                             "DROP TABLE photo_order", "DROP TABLE keyword_set_members",
@@ -5537,7 +5635,7 @@ private slots:
 
         auto migrated = loadCatalog(path);
         QVERIFY2(migrated.error.isEmpty(), qPrintable(migrated.error));
-        QCOMPARE(sqlValue(path, "PRAGMA user_version").toInt(), 12);
+        QCOMPARE(sqlValue(path, "PRAGMA user_version").toInt(), 13);
         QCOMPARE(keywordsAt(migrated, dir.filePath("one.png")), loadedSampleMetadata().keywords);
         QCOMPARE(keywordsAt(migrated, dir.filePath("two.png")), (QStringList{"Beach", "Forest"}));
         // Every keyword is a top-level keyword with its id.
@@ -5573,7 +5671,7 @@ private slots:
             QVERIFY(saveCatalog(path, {photo}, "p1").isEmpty());
         }
         // The keyword table as v10 had it, where a keyword could be named "a|b".
-        const QString error = runSql(path, {"CREATE TABLE keywords_v10 (id INTEGER PRIMARY KEY, name TEXT NOT NULL, "
+        const QString error = runSql(path, withoutIptcColumns() + QStringList{"CREATE TABLE keywords_v10 (id INTEGER PRIMARY KEY, name TEXT NOT NULL, "
                                             "name_key TEXT NOT NULL UNIQUE)",
                                             "INSERT INTO keywords_v10 SELECT id, name, name_key FROM keywords",
                                             "UPDATE keywords_v10 SET name = 'a|b', name_key = 'a|b' "
@@ -5670,7 +5768,7 @@ private slots:
             QVERIFY(saveCatalog(path, {first, second}, "p1").isEmpty());
         }
         // The keyword table as v10 had it, with top-level "a", "b", and "a|b".
-        const QString error = runSql(path, {"CREATE TABLE keywords_v10 (id INTEGER PRIMARY KEY, name TEXT NOT NULL, "
+        const QString error = runSql(path, withoutIptcColumns() + QStringList{"CREATE TABLE keywords_v10 (id INTEGER PRIMARY KEY, name TEXT NOT NULL, "
                                             "name_key TEXT NOT NULL UNIQUE)",
                                             "INSERT INTO keywords_v10 SELECT id, name, name_key FROM keywords",
                                             "UPDATE keywords_v10 SET name = 'a|b', name_key = 'a|b' "
@@ -5948,17 +6046,17 @@ private slots:
             photo.metadata = sampleMetadata();
             QVERIFY(saveCatalog(path, {photo}, "p1").isEmpty());
         }
-        QCOMPARE(catalogSchemaVersion(), 12);
-        QVERIFY(runSql(path, {"PRAGMA user_version = 13"}).isEmpty());
+        QCOMPARE(catalogSchemaVersion(), 13);
+        QVERIFY(runSql(path, {"PRAGMA user_version = 14"}).isEmpty());
 
         const auto loaded = loadCatalog(path);
-        QCOMPARE(loaded.error, QString("Unsupported catalog version 13."));
+        QCOMPARE(loaded.error, QString("Unsupported catalog version 14."));
         QVERIFY(!backupCatalog(path, dir.filePath("backup.sqlite3")).isEmpty());
         const QString target = dir.filePath("target.sqlite3");
         QVERIFY(loadCatalog(target).error.isEmpty());
-        QCOMPARE(restoreCatalog(target, path, true).error, QString("Unsupported catalog version 13."));
+        QCOMPARE(restoreCatalog(target, path, true).error, QString("Unsupported catalog version 14."));
         // The newer catalog is left exactly as it was.
-        QCOMPARE(sqlValue(path, "PRAGMA user_version").toInt(), 13);
+        QCOMPARE(sqlValue(path, "PRAGMA user_version").toInt(), 14);
         QCOMPARE(sqlValue(path, "SELECT count(*) FROM photo_keywords").toInt(), 4);
     }
 };
