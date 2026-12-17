@@ -701,7 +701,8 @@ Rectangle {
                 }
             }
             Repeater {
-                model: panel.showingDevelop ? backend.controlLabels.slice(backend.firstLensControl) : []
+                model: panel.showingDevelop
+                    ? backend.controlLabels.slice(backend.firstLensControl, backend.firstCalibrationControl) : []
                 delegate: AdjustmentSlider {
                     required property int index
                     required property string modelData
@@ -1183,6 +1184,25 @@ Rectangle {
                 canEdit: panel.canEdit && !panel.cropping
                 lineColor: panel.lineColor
                 onAdjusting: panel.adjusting()
+            }
+            // Calibration (issue #237), last on the Develop tab, below the curve, as in Lightroom: Shadows
+            // tint and each primary's hue and saturation, on top of the camera profile and look.
+            Label {
+                objectName: "calibrationHeading"
+                Layout.topMargin: panel.compact ? 4 : 8
+                visible: panel.showingDevelop
+                text: qsTr("Calibration")
+                opacity: 0.8
+                Accessible.role: Accessible.Heading
+            }
+            Repeater {
+                model: panel.showingDevelop ? backend.controlLabels.slice(backend.firstCalibrationControl) : []
+                delegate: AdjustmentSlider {
+                    required property int index
+                    required property string modelData
+                    control: backend.firstCalibrationControl + index
+                    label: qsTranslate("Adjustments", modelData)
+                }
             }
             GridLayout {
                 visible: panel.showingAdjustments

@@ -375,6 +375,110 @@ private slots:
         QVERIFY(readDng(dng).xmp.contains("photolab:defringePurple=\"40\""));
     }
 
+    // Issue #237: the calibration flags develop exactly as the editor does, for any photo and through a
+    // camera profile, refuse values out of range, and at 0 write byte for byte the export without them
+    // (JPEG, PNG, and a 16-bit TIFF). A RAW-preserving DNG records them in its XMP, under Photo Lab's
+    // keys and Camera Raw's calibration names, for reference.
+    void cliExportCalibrates() {
+        const QString executable = QDir(QCoreApplication::applicationDirPath()).filePath("photolab");
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString input = dir.filePath("chart.png"), out = dir.filePath("out.png");
+        QVERIFY(calibrationChart().save(input));
+        const auto run = [&](const QString &from, const QString &to, const QStringList &extra) {
+            QProcess process;
+            process.start(executable, QStringList{"export", from, to, "--overwrite", "--json"} + extra);
+            process.waitForFinished(30000);
+            return std::pair{process.exitCode(),
+                             QJsonDocument::fromJson(process.readAllStandardOutput() + process.readAllStandardError()).object()};
+        };
+        const QStringList flags{"--shadow-tint", "-30", "--red-primary-hue", "40", "--red-primary-saturation", "-20",
+                                "--green-primary-hue", "-100", "--green-primary-saturation", "60",
+                                "--blue-primary-hue", "100", "--blue-primary-saturation", "-100"};
+        Adjustments edits;
+        edits.values[Adjustments::ShadowTint] = -30;
+        edits.values[Adjustments::RedPrimaryHue] = 40;
+        edits.values[Adjustments::RedPrimarySaturation] = -20;
+        edits.values[Adjustments::GreenPrimaryHue] = -100;
+        edits.values[Adjustments::GreenPrimarySaturation] = 60;
+        edits.values[Adjustments::BluePrimaryHue] = 100;
+        edits.values[Adjustments::BluePrimarySaturation] = -100;
+        QCOMPARE(run(input, out, flags + QStringList{"--exposure", "0.3"}).first, 0);
+        edits.values[Adjustments::Exposure] = 30;
+        const QImage expected = developPhoto(readPhoto(input), edits).convertToFormat(QImage::Format_RGB888);
+        QCOMPARE(QImage(out).convertToFormat(QImage::Format_RGB888), expected);
+        QVERIFY(expected != calibrationChart().convertToFormat(QImage::Format_RGB888));
+        for (const auto &bad : {QStringList{"--shadow-tint", "101"}, QStringList{"--red-primary-hue", "-101"},
+                                QStringList{"--blue-primary-saturation", "x"}})
+            QCOMPARE(run(input, out, bad).first, 1);
+        QCOMPARE(run(input, out, flags + QStringList{"--auto-tone"}).first, 0);
+
+        // At 0, the export holds exactly the bytes it did without them.
+        QStringList zeros;
+        for (int c = firstCalibrationControl(); c < Adjustments::Count; ++c)
+            zeros << QLatin1String(adjustmentTable[c].flag) << "0";
+        for (const auto &[name, extra] : {std::pair{"plain.jpg", QStringList{}}, std::pair{"plain.png", QStringList{"--contrast", "20"}},
+                                          std::pair{"plain.tif", QStringList{"--bit-depth", "16", "--grain", "30", "--vibrance", "40"}}}) {
+            const QString plain = dir.filePath(name), zeroed = dir.filePath(QString("zero-") + name);
+            QCOMPARE(run(input, plain, extra).first, 0);
+            QCOMPARE(run(input, zeroed, extra + zeros).first, 0);
+            QFile a(plain), b(zeroed);
+            QVERIFY(a.open(QIODevice::ReadOnly) && b.open(QIODevice::ReadOnly));
+            QCOMPARE(b.readAll(), a.readAll());
+        }
+
+        // A camera RAW of the chart, through a camera profile and calibrated.
+        SyntheticDng camera;
+        camera.width = 128;
+        camera.height = 32;
+        camera.scene = calibrationCameraChart();
+        const QString raw = dir.filePath("camera.dng"), dcp = dir.filePath("camera.dcp");
+        QVERIFY(writeSyntheticDng(raw, camera));
+        const QByteArray profileBytes = syntheticDcp({{50721, {10, {1, -0.3, -0.1, -0.4, 1.3, 0.1, -0.1, 0.2, 0.6}, {}}},
+                                                      {50778, {3, {21}, {}}}});
+        QVERIFY(write(dcp, profileBytes));
+        QCOMPARE(run(raw, out, flags + QStringList{"--camera-profile", dcp}).first, 0);
+        const ProfileRead profile = readProfile(profileBytes);
+        edits.values[Adjustments::Exposure] = 0;
+        QCOMPARE(QImage(out).convertToFormat(QImage::Format_RGB888),
+                 developPhoto(readPhoto(raw, true, false, ExportProfile::SRgb, &profile), edits)
+                     .convertToFormat(QImage::Format_RGB888));
+
+        // A DNG records it, and at 0 holds neither its keys nor Camera Raw settings: the bytes it did
+        // without them.
+        const QString dng = dir.filePath("out.dng"), zeroDng = dir.filePath("zero.dng");
+        QCOMPARE(run(raw, dng, {}).first, 0);
+        QCOMPARE(run(raw, zeroDng, zeros).first, 0);
+        QFile plainDng(dng), zeroedDng(zeroDng);
+        QVERIFY(plainDng.open(QIODevice::ReadOnly) && zeroedDng.open(QIODevice::ReadOnly));
+        QCOMPARE(zeroedDng.readAll(), plainDng.readAll());
+        QVERIFY(!readDng(dng).xmp.contains("crs:"));
+        QVERIFY(readDng(dng).xmp.contains("photolab:exposure=\"0\""));
+        for (int c = firstCalibrationControl(); c < Adjustments::Count; ++c)
+            QVERIFY2(!readDng(dng).xmp.contains(QByteArray("photolab:") + adjustmentTable[c].key + "="), adjustmentTable[c].key);
+        // One set writes its own key, and every Camera Raw calibration setting.
+        QCOMPARE(run(raw, dng, {"--shadow-tint", "-5"}).first, 0);
+        for (const char *recorded : {"photolab:shadowTint=\"-5\"", "crs:ShadowTint=\"-5\"", "crs:RedHue=\"0\"",
+                                     "crs:BlueSaturation=\"0\""})
+            QVERIFY2(readDng(dng).xmp.contains(recorded), recorded);
+        QVERIFY(!readDng(dng).xmp.contains("photolab:redPrimaryHue="));
+        for (const bool metadata : {false, true}) {
+            const auto written = run(raw, dng, flags + (metadata ? QStringList{"--include-metadata"} : QStringList{}));
+            QVERIFY2(written.first == 0, qPrintable(written.second.value("error").toString()));
+            const DngRead read = readDng(dng);
+            QVERIFY(read.ok);
+            for (const char *recorded : {"photolab:shadowTint=\"-30\"", "photolab:redPrimaryHue=\"40\"",
+                                         "photolab:bluePrimarySaturation=\"-100\"",
+                                         "xmlns:crs=\"http://ns.adobe.com/camera-raw-settings/1.0/\"",
+                                         "crs:ShadowTint=\"-30\"", "crs:RedHue=\"40\"", "crs:RedSaturation=\"-20\"",
+                                         "crs:GreenHue=\"-100\"", "crs:GreenSaturation=\"60\"", "crs:BlueHue=\"100\"",
+                                         "crs:BlueSaturation=\"-100\""})
+                QVERIFY2(read.xmp.contains(recorded), recorded);
+            // Recorded, not applied: the sensor data develops as the original's.
+            QCOMPARE(readPhoto(dng), readPhoto(raw));
+        }
+    }
+
     // Issue #17 slice 2: --flip mirrors exactly, --straighten crops to the largest of the photo's
     // aspect inside it, a crop past the straightened photo is refused, and a DNG refuses straighten
     // but keeps a flip.

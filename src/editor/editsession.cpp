@@ -21,6 +21,7 @@
 #include "exportfile.h"
 #include "filepicker.h"
 #include "imaging/autotone.h"
+#include "imaging/calibration.h"
 #include "imaging/curves.h"
 #include "imaging/develop.h"
 #include "imaging/masks.h"
@@ -707,8 +708,11 @@ EditSession::NeutralPick EditSession::sampleWhiteBalance(double x, double y) {
         return NeutralPick::Unavailable;
     auto &photo = m_library.selectedPhoto();
     auto edits = photo.edits();
-    // White balance follows the look, so it is judged on the original through it, as shown.
-    const auto average = averageAround(shown, x, y);
+    // White balance follows the look and the calibration (issue #237), so it is judged on the original
+    // through them.
+    QImage calibrated = shown;
+    calibration::apply(calibrated, edits);
+    const auto average = averageAround(calibrated, x, y);
     const auto balance = average ? neutralWhiteBalance((*average)[0], (*average)[1], (*average)[2]) : std::nullopt;
     if (!balance)
         return NeutralPick::TooDark;

@@ -1,5 +1,6 @@
 #include "develop.h"
 
+#include "calibration.h"
 #include "curves.h"
 #include "lens.h"
 #include "lensblur.h"
@@ -705,6 +706,10 @@ QImage developUnturnedPhoto(const QImage &source, const Adjustments &edits, bool
     // Heal and clone spots (issue #24) on the corrected photo, before the tone, so the tone, effects,
     // and masks all work on the retouched photo.
     retouch::apply(image, edits.spots);
+    // Calibration (issue #237) on the working space's linear primaries, after everything that makes
+    // the photo's own color (camera profile, look) and its corrections, before the tone. Skipped at 0,
+    // so a photo without it develops exactly as before. Masks develop this calibrated photo again.
+    calibration::apply(image, edits);
     const auto develop = [highBitDepth](QImage &pixels, const Adjustments &with) {
         if (highBitDepth)
             developPixels<Pixels16>(pixels, with);
