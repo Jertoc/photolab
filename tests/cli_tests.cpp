@@ -1558,7 +1558,9 @@ private slots:
         QVERIFY(QFile::copy(photo, dir.filePath("bare.jpg")));
         QCOMPARE(writeSidecar(dir.filePath("IMG_0001.xmp"),
                               {{"Xmp.dc.title", "lang=x-default Harbour"}, {"Xmp.dc.subject", "Sea"},
-                               {"Xmp.dc.subject", "Quay"}, {"Xmp.dc.creator", "Ann Example"}}),
+                               {"Xmp.dc.subject", "Quay"}, {"Xmp.dc.creator", "Ann Example"},
+                               // IPTC Core fields (issue #235): a headline, and a city that is location.
+                               {"Xmp.photoshop.Headline", "Boats return"}, {"Xmp.photoshop.City", "Sydney"}}),
                  QString());
         const auto snapshot = [](const QString &path) {
             QFile file(path);
@@ -1609,7 +1611,11 @@ private slots:
         QCOMPARE(values.value("Exif.Photo.DateTimeOriginal"), QString("2024:06:15 14:30:45"));
         QCOMPARE(values.value("Exif.Photo.OffsetTimeOriginal"), QString("-03:00"));
         for (const auto &key : values.keys())
-            QVERIFY2(!key.startsWith("Exif.GPSInfo") && !key.startsWith("Exif.Photo.Lens"), qPrintable(key));
+            QVERIFY2(!key.startsWith("Exif.GPSInfo") && !key.startsWith("Exif.Photo.Lens") && !key.startsWith("Iptc."),
+                     qPrintable(key));
+        // The headline goes out as XMP; the city is location (decision 3 on issue #235), so it doesn't.
+        QCOMPARE(values.value("Xmp.photoshop.Headline"), QString("Boats return"));
+        QVERIFY(!values.contains("Xmp.photoshop.City"));
 
         // --include-location adds the position and implies the metadata, PNG too.
         const QString located = dir.filePath("located.png");
@@ -1619,6 +1625,9 @@ private slots:
         QVERIFY(source.gpsLatitude && std::abs(*source.gpsLatitude + 33.88) < 1e-6);
         QVERIFY(source.gpsLongitude && std::abs(*source.gpsLongitude + 151.21) < 1e-6);
         QCOMPARE(embeddedMetadata(located).value("Xmp.dc.title"), QString("lang=\"x-default\" Harbour"));
+        // And the place names with it.
+        QCOMPARE(embeddedMetadata(located).value("Xmp.photoshop.City"), QString("Sydney"));
+        QCOMPARE(embeddedMetadata(located).value("Xmp.photoshop.Headline"), QString("Boats return"));
 
         // Without a sidecar only the capture time is embedded.
         const QString bare = dir.filePath("bare-out.jpg");

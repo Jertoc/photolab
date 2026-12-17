@@ -43,12 +43,14 @@ void ImportController::chooseDestination() {
         m_picker->openImportDestination();
 }
 
-void ImportController::importPhotos(const QList<QUrl> &urls, const std::optional<EditPreset> &preset) {
-    start(urls, {}, {}, preset);
+void ImportController::importPhotos(const QList<QUrl> &urls, const std::optional<EditPreset> &preset,
+                                    const std::optional<MetadataPreset> &metadataPreset) {
+    start(urls, {}, {}, preset, metadataPreset);
 }
 
 void ImportController::importCopies(const QList<QUrl> &urls, const QString &destination, const QString &prefix,
-                                    const std::optional<EditPreset> &preset) {
+                                    const std::optional<EditPreset> &preset,
+                                    const std::optional<MetadataPreset> &metadataPreset) {
     if (m_catalog.busy() || !m_catalog.loadError().isEmpty())
         return;
     const QFileInfo folder(destination);
@@ -61,7 +63,7 @@ void ImportController::importCopies(const QList<QUrl> &urls, const QString &dest
         emit statusChanged(11);
         return;
     }
-    start(urls, path, prefix, preset);
+    start(urls, path, prefix, preset, metadataPreset);
 }
 
 void ImportController::chooseFolder() {
@@ -119,7 +121,8 @@ void ImportController::cancelCopy() {
 }
 
 void ImportController::start(const QList<QUrl> &urls, const QString &destination, const QString &prefix,
-                             const std::optional<EditPreset> &preset) {
+                             const std::optional<EditPreset> &preset,
+                             const std::optional<MetadataPreset> &metadataPreset) {
     if (m_catalog.busy() || !m_catalog.loadError().isEmpty())
         return;
     if (urls.isEmpty()) {
@@ -184,7 +187,8 @@ void ImportController::start(const QList<QUrl> &urls, const QString &destination
     // and each batch adds its own. A keyword typed during the import may keep the sidecar's spelling
     // here; the catalog stores and reloads the first-saved one either way.
     auto spellings = std::make_shared<std::optional<QHash<QString, QString>>>();
-    connect(watcher, &QFutureWatcherBase::resultReadyAt, this, [this, watcher, spellings, preset](int result) {
+    connect(watcher, &QFutureWatcherBase::resultReadyAt, this,
+            [this, watcher, spellings, preset, metadataPreset](int result) {
         auto batch = watcher->resultAt(result);
         if (batch.photos.isEmpty())
             return;
@@ -216,6 +220,8 @@ void ImportController::start(const QList<QUrl> &urls, const QString &destination
                     photo.step = 1;
                 }
             }
+            // The metadata preset's fields, over the sidecar's (issue #235); the rest stay as read.
+            const bool presetChanged = metadataPreset && applyMetadataPreset(photo.metadata, *metadataPreset);
             // Imported photos carry their folder, for the library's folder filter.
             const QString folder = QFileInfo(photo.path).dir().absolutePath();
             if (m_catalog.locked()) {
@@ -223,8 +229,9 @@ void ImportController::start(const QList<QUrl> &urls, const QString &destination
                 record.pngExifOrientation = photo.pngExifOrientation;
                 record.source = photo.source;
                 record.history = photo.catalogHistory();
-                // Only a sidecar that was read seeds metadata; otherwise the new photo has none.
-                if (photo.sidecarState == PhotoLibrary::SidecarRead)
+                // Only a sidecar that was read or a metadata preset seeds metadata; otherwise the new
+                // photo has none.
+                if (photo.sidecarState == PhotoLibrary::SidecarRead || presetChanged)
                     record.metadata = photo.metadata;
                 m_catalog.enqueue(record);
             }

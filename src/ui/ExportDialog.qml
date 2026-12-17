@@ -159,7 +159,7 @@ AppDialog {
             Layout.fillWidth: true
             text: qsTr("Include metadata")
             Accessible.name: text
-            Accessible.description: qsTr("Title, caption, creator, copyright, keywords, and capture time")
+            Accessible.description: qsTr("Title, caption, creator, copyright, IPTC fields, keywords, and capture time")
             checked: true
             KeyNavigation.down: includeLocation
             Keys.onReturnPressed: exportDialog.confirm()
@@ -170,7 +170,7 @@ AppDialog {
             Layout.fillWidth: true
             wrapMode: Text.Wrap
             opacity: 0.8
-            text: qsTr("Title, caption, creator, copyright, keywords, and capture time")
+            text: qsTr("Title, caption, creator, copyright, IPTC fields, keywords, and capture time")
         }
 
         CheckBox {
@@ -179,7 +179,7 @@ AppDialog {
             Layout.fillWidth: true
             text: qsTr("Include location")
             Accessible.name: text
-            Accessible.description: qsTr("The GPS position where the photo was taken")
+            Accessible.description: qsTr("The GPS position where the photo was taken, and its place names")
             enabled: includeMetadata.checked
             KeyNavigation.up: includeMetadata
             KeyNavigation.down: quality
@@ -191,7 +191,7 @@ AppDialog {
             Layout.fillWidth: true
             wrapMode: Text.Wrap
             opacity: 0.8
-            text: qsTr("The GPS position where the photo was taken")
+            text: qsTr("The GPS position where the photo was taken, and its place names")
         }
 
         RowLayout {

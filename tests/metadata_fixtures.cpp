@@ -145,8 +145,22 @@ QString writeSidecar(const QString &path, const QList<MetadataValue> &values) {
         for (const auto &entry : values) {
             if (!entry.key.startsWith("Xmp."))
                 return "Not an XMP key: " + entry.key;
-            if (xmp[entry.key.toStdString()].setValue(entry.value.toStdString()) != 0)
+            if (entry.type == "Struct") {
+                // The head of a struct, which Exiv2 needs before the struct's fields.
+                Exiv2::XmpTextValue head;
+                head.setXmpStruct();
+                xmp.add(Exiv2::XmpKey(entry.key.toStdString()), &head);
+            } else if (!entry.type.isEmpty()) {
+                // A value of the given Exiv2 type ("XmpText", "XmpBag", "LangAlt", ...), whatever the
+                // property's usual form.
+                const auto type = Exiv2::TypeInfo::typeId(entry.type.toStdString());
+                auto value = Exiv2::Value::create(type);
+                if (type == Exiv2::invalidTypeId || !value || value->read(entry.value.toStdString()) != 0)
+                    return "Exiv2 rejected " + entry.key + " = " + entry.value + " as " + entry.type;
+                xmp.add(Exiv2::XmpKey(entry.key.toStdString()), value.get());
+            } else if (xmp[entry.key.toStdString()].setValue(entry.value.toStdString()) != 0) {
                 return "Exiv2 rejected " + entry.key + " = " + entry.value;
+            }
         }
         std::string packet;
         if (Exiv2::XmpParser::encode(packet, xmp) != 0)

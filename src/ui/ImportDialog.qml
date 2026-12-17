@@ -17,6 +17,8 @@ AppDialog {
     readonly property bool copyMode: importMode.currentIndex === 1
     // The edit preset each new photo gets (issue #15), or "" for none; kept for the session.
     property string presetName: ""
+    // The metadata preset each new photo gets (issue #235), or "" for none; kept for the session.
+    property string metadataPresetName: ""
     readonly property int selectionCount: folderFiles.length > 0
         ? folderFiles.length - Object.keys(excludedRows).length : selectedUrls.length
 
@@ -56,26 +58,45 @@ AppDialog {
         const urls = folderFiles.length > 0
             ? folderFiles.filter((file, index) => !excludedRows[index]).map(file => file.url)
             : selectedUrls
-        const started = copyMode ? backend.importCopies(urls, destination, importPrefix.text, presetName)
-                                 : backend.importPhotos(urls, presetName)
+        const started = copyMode
+            ? backend.importCopies(urls, destination, importPrefix.text, presetName, metadataPresetName)
+            : backend.importPhotos(urls, presetName, metadataPresetName)
         if (!started) {
-            presetMissing.text = backend.editPresetsReadable
-                ? qsTr("That preset no longer exists. Choose another, or None.")
-                : qsTr("The edit presets file can't be read. Fix it, or import with None.")
+            // Either chosen preset may be gone; each missing one is unchosen and named.
+            const named = (presets, name) => presets.some(preset => preset.name.toLowerCase() === name.toLowerCase())
+            const messages = []
+            if (presetName !== "" && !named(backend.editPresets, presetName)) {
+                messages.push(backend.editPresetsReadable
+                    ? qsTr("That preset no longer exists. Choose another, or None.")
+                    : qsTr("The edit presets file can't be read. Fix it, or import with None."))
+                presetName = ""
+            }
+            if (metadataPresetName !== "" && !named(backend.metadataPresets, metadataPresetName)) {
+                messages.push(backend.metadataPresetsReadable
+                    ? qsTr("That metadata preset no longer exists. Choose another, or None.")
+                    : qsTr("The metadata presets file can't be read. Fix it, or import with None."))
+                metadataPresetName = ""
+            }
+            presetMissing.text = messages.join(" ")
             presetMissing.visible = true
-            presetName = ""
             return
         }
         accept()
     }
     onAboutToShow: {
         backend.reloadEditPresets()
+        backend.reloadMetadataPresets()
         presetMissing.visible = false
         // A preset deleted since the last import is no longer chosen; one that's there is named as stored,
         // so the menu shows exactly the preset the import will apply.
         if (presetName !== "") {
             const found = backend.editPresets.find(preset => preset.name.toLowerCase() === presetName.toLowerCase())
             presetName = found ? found.name : ""
+        }
+        if (metadataPresetName !== "") {
+            const found = backend.metadataPresets.find(
+                preset => preset.name.toLowerCase() === metadataPresetName.toLowerCase())
+            metadataPresetName = found ? found.name : ""
         }
     }
     contentItem: ColumnLayout {
@@ -102,6 +123,24 @@ AppDialog {
                     : Math.max(0, backend.editPresets.findIndex(preset => preset.name === importDialog.presetName) + 1)
                 onActivated: function(index) {
                     importDialog.presetName = index === 0 ? "" : backend.editPresets[index - 1].name
+                    presetMissing.visible = false
+                }
+            }
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            visible: backend.metadataPresets.length > 0 || importDialog.metadataPresetName !== ""
+            Label { text: qsTr("Apply metadata") }
+            ComboBox {
+                objectName: "importMetadataPreset"
+                Layout.fillWidth: true
+                Accessible.name: qsTr("Apply metadata preset")
+                model: [qsTr("None")].concat(backend.metadataPresets.map(preset => preset.name))
+                currentIndex: importDialog.metadataPresetName === "" ? 0
+                    : Math.max(0, backend.metadataPresets.findIndex(
+                          preset => preset.name === importDialog.metadataPresetName) + 1)
+                onActivated: function(index) {
+                    importDialog.metadataPresetName = index === 0 ? "" : backend.metadataPresets[index - 1].name
                     presetMissing.visible = false
                 }
             }

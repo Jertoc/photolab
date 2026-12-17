@@ -159,8 +159,10 @@ Crop uses zero-based pixel coordinates after rotation.
 Check reports the photo's capture metadata; it includes the GPS location only
 with --include-location.
 Export never copies INPUT's own metadata. --include-metadata embeds the title,
-caption, creator, copyright, and keywords from INPUT's XMP sidecar and the
-capture time; --include-location adds the GPS location and implies it.
+caption, creator, copyright, IPTC Core fields, and keywords from INPUT's XMP
+sidecar and the capture time, as XMP only; --include-location adds the GPS
+location and the sidecar's place names (sublocation, city, state, country) and
+implies it.
 --quality sets a JPEG, AVIF, or JPEG XL OUTPUT's quality, 1 to 100 (default 95;
 100 is lossless in JPEG XL). --long-edge scales the result down so its longer
 side is at most PIXELS (1 to 65535); it never enlarges. An AVIF holds at most

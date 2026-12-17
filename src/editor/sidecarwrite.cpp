@@ -215,6 +215,9 @@ SidecarWrite writeSidecarFile(const QString &photoPath, const PhotoMetadata &met
     fields.creator = metadata.creator;
     fields.copyright = metadata.copyright;
     fields.capturedAt = metadata.captureOverride;
+    // IPTC fields the catalog never read keep the sidecar's own properties (issue #235).
+    fields.iptc = metadata.iptc;
+    fields.iptcUnread = metadata.iptcUnread;
     // dc:subject holds each keyword's own name, as before the tree; Lightroom's hierarchy gains the
     // paths of keywords that have a parent (issue #236).
     for (const auto &keyword : metadata.keywords) {
