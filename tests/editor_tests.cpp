@@ -10320,6 +10320,8 @@ private slots:
             QVERIFY(backend.createVirtualCopy());
             QTRY_VERIFY(backend.sourceReady() && backend.isVirtualCopy());
             const QString copy = backend.photoKey();
+            // Removing waits until the copy's save has finished.
+            QTRY_VERIFY(!backend.catalogSaving() && backend.canBackupCatalog());
             QCOMPARE(backend.removePhotos({copy}), QString());
             QCOMPARE(FilesFixture::keys(backend), QStringList{scene.b});
             QCOMPARE(backend.fileUndo().value("count").toInt(), 1);
@@ -10349,7 +10351,7 @@ private slots:
 
             QCOMPARE(backend.undoFileOperation(), QString());
             QCOMPARE(backend.fileUndo().value("kind").toString(), QString());
-            QTRY_VERIFY(!backend.catalogSaving());
+            QTRY_VERIFY(!backend.catalogSaving() && backend.canBackupCatalog());
             QVERIFY2(backend.catalogSaveError().isEmpty(), qPrintable(backend.catalogSaveError()));
             f.checkScene(backend, scene);
             QVERIFY(!QTest::currentTestFailed());
