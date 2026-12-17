@@ -80,6 +80,7 @@ add_library(photolab_editor STATIC
   src/editor/offlineoriginals.cpp
   src/editor/offlinepreview.cpp
   src/editor/originalcheck.cpp
+  src/editor/photofiles.cpp
   src/editor/photolibrary.cpp
   src/editor/photolistmodel.cpp
   src/editor/thumbnailcache.cpp

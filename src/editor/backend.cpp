@@ -35,8 +35,41 @@ Backend::Backend(QObject *parent, qsizetype thumbnailCacheKiB)
                                     m_catalog.queueSave();
                                 }}),
       m_import(m_library, m_catalog), m_originals(m_library, m_catalog, m_thumbnails),
-      m_edit(m_library, m_catalog, m_originals), m_side(m_library, m_catalog, m_originals), m_metadata(m_library, m_catalog), m_batchExport(m_library, m_catalog),
+      m_edit(m_library, m_catalog, m_originals), m_side(m_library, m_catalog, m_originals), m_metadata(m_library, m_catalog),
+      m_files(m_library, m_catalog, m_collections,
+              {[this] { return canEditVersions(); },
+               [this] {
+                   m_edit.finishAdjustment();
+                   // An export picker still open holds a row number, which may no longer name its photo.
+                   m_edit.forgetExportSelection();
+               },
+               [this](const QString &key) { m_thumbnails.remove(key); }}),
+      m_batchExport(m_library, m_catalog),
       m_autoMasks(m_edit, m_library) {
+    connect(&m_files, &PhotoFiles::rowsChanged, this, [this](const QString &key) {
+        const int row = m_library.rowForKey(key);
+        if (m_library.contains(row)) {
+            activatePhoto(row);
+        } else {
+            // The library is empty: nothing is open.
+            m_originals.reset();
+            m_edit.forgetSelection();
+            m_library.setSelected(-1);
+            m_originals.watchSelectedSource();
+            m_edit.refresh();
+            m_catalog.queueSave();
+        }
+        emit changed();
+    });
+    connect(&m_files, &PhotoFiles::pathsChanged, this, [this] {
+        m_collections.refreshAlbumFilter();
+        m_collections.refreshStacks();
+        m_originals.watchSelectedSource();
+        emit changed();
+    });
+    connect(&m_files, &PhotoFiles::undoChanged, this, &Backend::fileUndoChanged);
+    connect(&m_files, &PhotoFiles::statusChanged, this, &Backend::statusChanged);
+    connect(&m_files, &PhotoFiles::finished, this, &Backend::fileOperationFinished);
     connect(&m_autoMasks, &AutoMasks::changed, this, &Backend::autoMasksChanged);
     connect(&m_autoMasks, &AutoMasks::finished, this, &Backend::autoMaskSelected);
     m_catalog.setAlbumsProvider([this] { return m_collections.albumList(); });
@@ -167,6 +200,8 @@ void Backend::applyCatalog(const CatalogContents &catalog) {
     m_library.replaceFromCatalog(catalog);
     // The queue named the photos of the library just replaced.
     m_batchExport.clear();
+    // Nothing removed from the replaced catalog can be put back into this one.
+    m_files.clear();
     m_collections.refreshStacks();
     emit albumsChanged();
     emit photoCullingChanged(-1);

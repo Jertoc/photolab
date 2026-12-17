@@ -122,6 +122,46 @@ void CollectionsController::forgetPhoto(const QString &id) {
     queueAlbumSave();
 }
 
+void CollectionsController::restorePhotos(const QList<CatalogAlbum> &before, const QSet<QString> &ids) {
+    bool changed = false;
+    QSet<QString> stacked;
+    for (const auto &album : std::as_const(m_albums))
+        if (album.kind == CatalogAlbum::Stack)
+            stacked.unite(QSet<QString>(album.photoIds.cbegin(), album.photoIds.cend()));
+    for (const auto &previous : before) {
+        if (std::none_of(previous.photoIds.cbegin(), previous.photoIds.cend(),
+                         [&](const QString &id) { return ids.contains(id); }))
+            continue;
+        if (auto *album = findAlbum(previous.id)) {
+            for (qsizetype place = 0; place < previous.photoIds.size(); ++place) {
+                const QString &id = previous.photoIds[place];
+                if (!ids.contains(id) || album->photoIds.contains(id) ||
+                    (album->kind == CatalogAlbum::Stack && stacked.contains(id)))
+                    continue;
+                album->photoIds.insert(std::min(place, album->photoIds.size()), id);
+                if (album->kind == CatalogAlbum::Stack)
+                    stacked.insert(id);
+                changed = true;
+            }
+        } else if (previous.kind == CatalogAlbum::Stack) {
+            QStringList members;
+            for (const auto &id : previous.photoIds)
+                if (m_library.rowForKey(id) >= 0 && !stacked.contains(id))
+                    members.append(id);
+            if (members.size() < 2)
+                continue;
+            m_albums.append(CatalogAlbum{previous.id, previous.name, members, CatalogAlbum::Stack});
+            stacked.unite(QSet<QString>(members.cbegin(), members.cend()));
+            changed = true;
+        }
+    }
+    if (!changed)
+        return;
+    refreshAlbumFilter();
+    refreshStacks();
+    queueAlbumSave();
+}
+
 bool CollectionsController::canCreateStack(const QStringList &keys) const {
     return keys.size() >= 2 && m_callbacks.writable() && stackPhotoIds(keys).size() >= 2;
 }

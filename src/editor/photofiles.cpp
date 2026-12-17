@@ -1,0 +1,657 @@
+#include "photofiles.h"
+
+#include "catalogsession.h"
+#include "collections.h"
+#include "importcopy.h"
+#include "sidecarwrite.h"
+
+#include <QDir>
+#include <QEventLoopLocker>
+#include <QFile>
+#include <QFileInfo>
+#include <QFutureWatcher>
+#include <QSet>
+#include <QtConcurrentRun>
+#include <algorithm>
+#include <cerrno>
+#include <cstring>
+#include <fcntl.h>
+#include <stdio.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+namespace photofiles {
+bool isValidName(const QString &name) {
+    return !name.isEmpty() && name != QStringLiteral(".") && name != QStringLiteral("..") &&
+           !name.contains(QLatin1Char('/')) && name.trimmed() == name && name.toUtf8().size() <= 255 &&
+           std::none_of(name.cbegin(), name.cend(), [](QChar c) { return c.category() == QChar::Other_Control; });
+}
+
+bool pathTaken(const QString &path) {
+    struct stat status {};
+    return ::lstat(QFile::encodeName(path).constData(), &status) == 0;
+}
+
+bool isRegularFile(const QString &path) {
+    struct stat status {};
+    return ::lstat(QFile::encodeName(path).constData(), &status) == 0 && S_ISREG(status.st_mode);
+}
+
+bool isFolder(const QString &path) {
+    struct stat status {};
+    return ::lstat(QFile::encodeName(path).constData(), &status) == 0 && S_ISDIR(status.st_mode);
+}
+
+bool moveWithoutReplacing(const QString &from, const QString &to, int *error) {
+    int ignored = 0;
+    if (!error)
+        error = &ignored;
+    *error = 0;
+    const QByteArray source = QFile::encodeName(from);
+    const QByteArray target = QFile::encodeName(to);
+    if (::renameat2(AT_FDCWD, source.constData(), AT_FDCWD, target.constData(), RENAME_NOREPLACE) == 0)
+        return true;
+    const int code = errno;
+    // Without a no-replace rename, a file can still move by a hard link, which refuses a taken name;
+    // a folder can't, so it doesn't move.
+    if ((code != EINVAL && code != ENOSYS) || !isRegularFile(from)) {
+        *error = code;
+        return false;
+    }
+    if (::link(source.constData(), target.constData()) != 0) {
+        *error = errno;
+        return false;
+    }
+    ::unlink(source.constData());
+    return true;
+}
+
+// The .trashinfo the trash holds for a file in its files folder: <trash>/info/<name>.trashinfo.
+QString trashInfoPath(const QString &trashPath) {
+    const QFileInfo trashed(trashPath);
+    return QDir::cleanPath(trashed.absolutePath() + QStringLiteral("/../info/") + trashed.fileName() +
+                           QStringLiteral(".trashinfo"));
+}
+
+std::optional<Trashed> moveToTrash(const QString &path, QString *error) {
+    if (!isRegularFile(path)) {
+        if (error)
+            *error = QObject::tr("“%1” is no longer there.").arg(QFileInfo(path).fileName());
+        return std::nullopt;
+    }
+    QString trashPath;
+    if (!QFile::moveToTrash(path, &trashPath) || trashPath.isEmpty() || pathTaken(path)) {
+        if (error)
+            *error = QObject::tr("“%1” couldn't be moved to the trash, so it was left where it is.")
+                         .arg(QFileInfo(path).fileName());
+        return std::nullopt;
+    }
+    return Trashed{path, trashPath};
+}
+
+QString restoreFromTrash(const Trashed &file) {
+    const QString name = QFileInfo(file.path).fileName();
+    if (!isRegularFile(file.trashPath))
+        return QObject::tr("“%1” is no longer in the trash, so it can't be put back.").arg(name);
+    if (pathTaken(file.path))
+        return QObject::tr("Another file now has the name “%1”, so it can't be put back.").arg(name);
+    int error = 0;
+    if (!moveWithoutReplacing(file.trashPath, file.path, &error))
+        return QObject::tr("“%1” couldn't be put back: %2").arg(name, QString::fromLocal8Bit(std::strerror(error)));
+    const QString info = trashInfoPath(file.trashPath);
+    if (isRegularFile(info))
+        QFile::remove(info);
+    return {};
+}
+}
+
+using photofiles::isFolder;
+using photofiles::isRegularFile;
+using photofiles::moveWithoutReplacing;
+using photofiles::pathTaken;
+
+namespace {
+QString fileName(const QString &path) {
+    return QFileInfo(path).fileName();
+}
+
+QString errorText(int error) {
+    return QString::fromLocal8Bit(std::strerror(error));
+}
+
+// path, after the file or folder from moved to to.
+QString movedPath(const QString &path, const QString &from, const QString &to, bool folder) {
+    if (path == from)
+        return to;
+    if (folder && path.startsWith(from + QLatin1Char('/')))
+        return to + path.mid(from.size());
+    return path;
+}
+}
+
+PhotoFiles::PhotoFiles(PhotoLibrary &library, CatalogSession &catalog, CollectionsController &collections,
+                       Callbacks callbacks)
+    : m_library(library), m_catalog(catalog), m_collections(collections), m_callbacks(std::move(callbacks)) {}
+
+QString PhotoFiles::busyMessage() const {
+    return tr("Photo Lab is busy with the catalog. Try again when it has finished.");
+}
+
+bool PhotoFiles::cataloged(const QString &path, const QString &except) const {
+    const QString key = importPathKey(path);
+    const QString inside = key + QLatin1Char('/');
+    return std::any_of(m_library.photos().cbegin(), m_library.photos().cend(), [&](const PhotoLibrary::Photo &photo) {
+        if (!except.isEmpty() && photo.path == except)
+            return false;
+        const QString photoKey = importPathKey(photo.path);
+        return photoKey == key || photoKey.startsWith(inside);
+    });
+}
+
+QString PhotoFiles::openAfter(const QList<int> &rows) const {
+    // The open photo stays open; if it goes, the next photo that stays opens, else the one before.
+    const QSet<int> going(rows.cbegin(), rows.cend());
+    const int selected = m_library.selected();
+    if (m_library.contains(selected) && !going.contains(selected))
+        return m_library.photo(selected).key();
+    for (int row = std::max(selected, 0); row < m_library.count(); ++row)
+        if (!going.contains(row))
+            return m_library.photo(row).key();
+    for (int row = std::min(selected, m_library.count() - 1); row >= 0; --row)
+        if (!going.contains(row))
+            return m_library.photo(row).key();
+    return {};
+}
+
+PhotoFiles::Undo PhotoFiles::take(QList<int> rows) {
+    std::sort(rows.begin(), rows.end());
+    rows.erase(std::unique(rows.begin(), rows.end()), rows.end());
+    Undo undo;
+    undo.albums = m_collections.albumList();
+    for (const int row : std::as_const(rows))
+        undo.photos.append({row, m_library.photo(row)});
+    for (auto row = rows.crbegin(); row != rows.crend(); ++row) {
+        const auto photo = m_library.photo(*row);
+        CatalogPhoto record{photo.id, photo.path, photo.size, photo.edits(), {}, photo.culling};
+        record.copyOf = photo.copyOf;
+        record.versionName = photo.versionName;
+        record.remove = true;
+        m_collections.forgetPhoto(photo.id);
+        m_callbacks.forgetPhoto(photo.key());
+        m_catalog.enqueue(record);
+        m_library.removeAt(*row);
+    }
+    return undo;
+}
+
+void PhotoFiles::putBack(const Undo &undo) {
+    m_callbacks.rowsChanging();
+    m_library.insertAt(undo.photos);
+    QSet<QString> ids;
+    for (const auto &[row, photo] : undo.photos)
+        ids.insert(photo.id);
+    // In library order, so an original is saved before its copies, which name it. Each goes before the
+    // next photo that stayed, and so after the ones put back before it.
+    for (const auto &entry : undo.photos) {
+        const int row = m_library.rowForKey(entry.second.key());
+        const auto &photo = m_library.photo(row);
+        int next = row + 1;
+        while (m_library.contains(next) && ids.contains(m_library.photo(next).id))
+            ++next;
+        CatalogPhoto record{photo.id, photo.path, photo.size, photo.edits(), QFileInfo(photo.path).absolutePath(),
+                            photo.culling};
+        record.pngExifOrientation = photo.pngExifOrientation;
+        record.history = photo.catalogHistory();
+        record.snapshots = photo.snapshots;
+        record.metadata = photo.metadata;
+        record.source = photo.source;
+        record.copyOf = photo.copyOf;
+        record.versionName = photo.versionName;
+        if (m_library.contains(next))
+            record.placeBefore = m_library.photo(next).id;
+        m_catalog.enqueue(record);
+    }
+    m_collections.restorePhotos(undo.albums, ids);
+    m_catalog.queueSave();
+    emit rowsChanged(undo.photos.isEmpty() ? QString() : undo.photos.first().second.key());
+}
+
+QString PhotoFiles::pathInCatalog(const Undo &undo) const {
+    QSet<QString> restored;
+    for (const auto &[row, photo] : undo.photos)
+        restored.insert(photo.id);
+    for (const auto &[row, photo] : undo.photos) {
+        if (!photo.copyOf.isEmpty()) {
+            if (!restored.contains(photo.copyOf) && m_library.rowForKey(photo.copyOf) < 0)
+                return tr("The original of “%1” is no longer in the catalog, so it can't be put back.")
+                    .arg(fileName(photo.path));
+            continue;
+        }
+        const QString key = importPathKey(photo.path);
+        if (std::any_of(m_library.photos().cbegin(), m_library.photos().cend(), [&](const PhotoLibrary::Photo &other) {
+                return other.copyOf.isEmpty() && importPathKey(other.path) == key;
+            }))
+            return tr("“%1” is in the catalog again, so it can't be put back.").arg(fileName(photo.path));
+    }
+    return {};
+}
+
+QString PhotoFiles::remove(const QStringList &keys) {
+    if (!m_catalog.enabled() || !m_callbacks.canEdit())
+        return busyMessage();
+    QList<int> rows;
+    for (const auto &key : keys) {
+        const int row = m_library.rowForKey(key);
+        if (!m_library.contains(row) || m_library.photo(row).id.isEmpty())
+            continue;
+        rows.append(row);
+        // An original takes its virtual copies with it (maintainer decision D1).
+        const auto &photo = m_library.photo(row);
+        if (photo.copyOf.isEmpty())
+            for (int other = 0; other < m_library.count(); ++other)
+                if (m_library.photo(other).copyOf == photo.id)
+                    rows.append(other);
+    }
+    if (rows.isEmpty())
+        return tr("Mark the photos to remove from the catalog.");
+    m_callbacks.rowsChanging();
+    const QString open = openAfter(rows);
+    m_undo.append(take(rows));
+    m_catalog.queueSave();
+    emit undoChanged();
+    emit rowsChanged(open);
+    emit statusChanged(35);
+    return {};
+}
+
+QVariantMap PhotoFiles::deletePlan(const QStringList &keys) const {
+    QStringList names, sidecars;
+    QSet<QString> deleted;
+    for (const auto &key : keys) {
+        const int row = m_library.rowForKey(key);
+        if (!m_library.contains(row))
+            continue;
+        const auto &photo = m_library.photo(row);
+        const QString name = fileName(photo.path);
+        if (!photo.copyOf.isEmpty())
+            return {{"error", tr("“%1” (%2) is a virtual copy, which has no file of its own. Remove it from the "
+                                 "catalog instead.").arg(name, photo.versionName)}};
+        const auto copies = std::count_if(m_library.photos().cbegin(), m_library.photos().cend(),
+                                          [&](const PhotoLibrary::Photo &other) { return other.copyOf == photo.id; });
+        if (copies > 0)
+            return {{"error", tr("“%1” still has virtual copies (%2). Remove them from the catalog first, then move "
+                                 "it to the trash.").arg(name).arg(copies)}};
+        if (!isRegularFile(photo.path))
+            return {{"error", tr("“%1” isn't at its saved location, so there is nothing to move to the trash. "
+                                 "Remove it from the catalog instead.").arg(name)}};
+        if (!deleted.contains(photo.path)) {
+            deleted.insert(photo.path);
+            names.append(photo.path);
+        }
+    }
+    if (names.isEmpty())
+        return {{"error", tr("Mark the photos to move to the trash.")}};
+    // A sidecar goes too, unless the other photo of a RAW+JPEG pair that stays still uses it.
+    for (const auto &path : std::as_const(names)) {
+        const QString sidecar = sidecarPathFor(path);
+        const bool shared = std::any_of(m_library.photos().cbegin(), m_library.photos().cend(),
+                                        [&](const PhotoLibrary::Photo &other) {
+                                            return !deleted.contains(other.path) && sidecarPathFor(other.path) == sidecar;
+                                        });
+        if (!shared && !sidecars.contains(sidecar) && isRegularFile(sidecar))
+            sidecars.append(sidecar);
+    }
+    QStringList nameList, sidecarList;
+    for (const auto &path : std::as_const(names))
+        nameList.append(fileName(path));
+    for (const auto &path : std::as_const(sidecars))
+        sidecarList.append(fileName(path));
+    return {{"error", QString()}, {"names", nameList}, {"sidecars", sidecarList},
+            {"paths", names}, {"sidecarPaths", sidecars}};
+}
+
+QString PhotoFiles::moveToTrash(const QStringList &keys) {
+    const QVariantMap plan = deletePlan(keys);
+    if (const QString error = plan.value("error").toString(); !error.isEmpty())
+        return error;
+    if (!m_callbacks.canEdit() || !m_catalog.canBackup())
+        return busyMessage();
+    const QStringList originals = plan.value("paths").toStringList();
+    const QStringList files = originals + plan.value("sidecarPaths").toStringList();
+    QStringList ids;
+    for (const auto &key : keys) {
+        const int row = m_library.rowForKey(key);
+        if (m_library.contains(row) && originals.contains(m_library.photo(row).path))
+            ids.append(m_library.photo(row).id);
+    }
+
+    struct Result {
+        QString error;
+        QList<photofiles::Trashed> files;
+    };
+    m_catalog.beginTransfer();
+    auto *watcher = new QFutureWatcher<Result>(this);
+    auto eventLock = std::make_shared<QEventLoopLocker>();
+    connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, eventLock, ids] {
+        const auto result = watcher->result();
+        watcher->deleteLater();
+        m_catalog.finishTransfer(result.error, 36);
+        if (result.error.isEmpty()) {
+            QList<int> rows;
+            for (const auto &id : ids)
+                if (const int row = m_library.rowForKey(id); m_library.contains(row))
+                    rows.append(row);
+            m_callbacks.rowsChanging();
+            const QString open = openAfter(rows);
+            Undo undo = take(rows);
+            undo.kind = Undo::Delete;
+            undo.files = result.files;
+            m_undo.append(undo);
+            m_catalog.queueSave();
+            emit undoChanged();
+            emit rowsChanged(open);
+            emit statusChanged(36);
+        }
+        emit finished(QStringLiteral("delete"), result.error);
+    });
+    watcher->setFuture(QtConcurrent::run([files, catalogLock = m_catalog.lock()] {
+        Q_UNUSED(catalogLock);
+        Result result;
+        for (const auto &path : files) {
+            QString error;
+            const auto trashed = photofiles::moveToTrash(path, &error);
+            if (!trashed) {
+                // Nothing is half done: what already went comes back from the trash.
+                for (auto done = result.files.crbegin(); done != result.files.crend(); ++done)
+                    photofiles::restoreFromTrash(*done);
+                return Result{error, {}};
+            }
+            result.files.append(*trashed);
+        }
+        return result;
+    }));
+    return {};
+}
+
+QString PhotoFiles::rename(const QString &key, const QString &name) {
+    const int row = m_library.rowForKey(key);
+    if (!m_library.contains(row))
+        return tr("Choose a photo to rename.");
+    const auto photo = m_library.photo(row);
+    const QFileInfo current(photo.path);
+    if (!photofiles::isValidName(name))
+        return tr("Type a name without “/”, control characters, or spaces at either end.");
+    if (name == current.fileName())
+        return tr("The photo already has this name.");
+    if (QFileInfo(name).suffix().compare(current.suffix(), Qt::CaseInsensitive) != 0 || QFileInfo(name).completeBaseName().isEmpty())
+        return tr("Keep the extension “.%1”, so the photo still opens as it did.").arg(current.suffix());
+    if (!isRegularFile(photo.path))
+        return tr("“%1” isn't at its saved location, so it can't be renamed.").arg(current.fileName());
+    const QString target = current.absoluteDir().filePath(name);
+    if (pathTaken(target))
+        return tr("“%1” is already taken in this folder. Choose another name.").arg(name);
+    if (cataloged(target, photo.path))
+        return tr("“%1” is the name of another photo in the catalog, even if its file is missing. Choose another "
+                  "name.").arg(name);
+    // The sidecar moves with it, unless the other photo of a RAW+JPEG pair still uses it.
+    const QString sidecar = sidecarPathFor(photo.path);
+    const QString sidecarTarget = sidecarPathFor(target);
+    const bool moveSidecar = isRegularFile(sidecar) && sidecar != sidecarTarget &&
+        std::none_of(m_library.photos().cbegin(), m_library.photos().cend(), [&](const PhotoLibrary::Photo &other) {
+            return other.path != photo.path && sidecarPathFor(other.path) == sidecar;
+        });
+    if (moveSidecar && pathTaken(sidecarTarget))
+        return tr("The sidecar name “%1” is already taken in this folder. Choose another name.")
+            .arg(fileName(sidecarTarget));
+    if (!m_callbacks.canEdit() || !m_catalog.canBackup())
+        return busyMessage();
+
+    const QString previous = photo.path;
+    m_catalog.beginTransfer();
+    auto *watcher = new QFutureWatcher<QString>(this);
+    auto eventLock = std::make_shared<QEventLoopLocker>();
+    connect(watcher, &QFutureWatcherBase::finished, this,
+            [this, watcher, eventLock, previous, target, moveSidecar, sidecar, sidecarTarget] {
+        const QString error = watcher->result();
+        watcher->deleteLater();
+        if (error.isEmpty()) {
+            // The catalog moved every photo of the file; so does the library.
+            for (int row = 0; row < m_library.count(); ++row) {
+                auto &photo = m_library.photo(row);
+                if (photo.path != previous)
+                    continue;
+                photo.path = target;
+                if (moveSidecar && photo.sidecarName == fileName(sidecar))
+                    photo.sidecarName = fileName(sidecarTarget);
+            }
+            movePaths(previous, target, false);
+            m_library.rebuildModel();
+            emit pathsChanged();
+        }
+        m_catalog.finishTransfer(error, 37);
+        emit finished(QStringLiteral("rename"), error);
+    });
+    watcher->setFuture(QtConcurrent::run([catalog = m_catalog.path(), catalogLock = m_catalog.lock(), id = photo.id,
+                                          previous, target, moveSidecar, sidecar, sidecarTarget] {
+        Q_UNUSED(catalogLock);
+        int code = 0;
+        if (!moveWithoutReplacing(previous, target, &code))
+            return code == EEXIST ? tr("“%1” is already taken in this folder. Choose another name.").arg(fileName(target))
+                                  : tr("The photo couldn't be renamed: %1").arg(errorText(code));
+        if (moveSidecar && !moveWithoutReplacing(sidecar, sidecarTarget, &code)) {
+            moveWithoutReplacing(target, previous);
+            return tr("The sidecar couldn't be renamed, so the photo keeps its name: %1").arg(errorText(code));
+        }
+        const QString error = relinkCatalogPhoto(catalog, id, previous, target);
+        if (!error.isEmpty()) {
+            if (moveSidecar)
+                moveWithoutReplacing(sidecarTarget, sidecar);
+            moveWithoutReplacing(target, previous);
+        }
+        return error;
+    }));
+    return {};
+}
+
+QString PhotoFiles::createFolder(const QString &parent, const QString &name) {
+    const QString folder = QDir::cleanPath(parent);
+    if (!QFileInfo(folder).isAbsolute() || !isFolder(folder))
+        return tr("Choose a folder to create the new folder in.");
+    if (!photofiles::isValidName(name))
+        return tr("Type a name without “/”, control characters, or spaces at either end.");
+    if (!m_catalog.enabled() || !m_callbacks.canEdit())
+        return busyMessage();
+    const QString target = QDir(folder).filePath(name);
+    if (pathTaken(target))
+        return tr("“%1” is already taken in this folder. Choose another name.").arg(name);
+    if (cataloged(target))
+        return tr("Photos in the catalog are recorded in “%1”, even if their files are missing. Choose another name.")
+            .arg(name);
+    if (::mkdir(QFile::encodeName(target).constData(), 0777) != 0)
+        return tr("The folder couldn't be created: %1").arg(errorText(errno));
+    m_library.model()->addCreatedFolder(target);
+    emit statusChanged(38);
+    return {};
+}
+
+QString PhotoFiles::renameFolder(const QString &folder, const QString &name) {
+    if (!photofiles::isValidName(name))
+        return tr("Type a name without “/”, control characters, or spaces at either end.");
+    const QString from = QDir::cleanPath(folder);
+    if (name == QFileInfo(from).fileName())
+        return tr("The folder already has this name.");
+    return moveFolderTo(from, QFileInfo(from).absoluteDir().filePath(name), QStringLiteral("renameFolder"), 39);
+}
+
+QString PhotoFiles::moveFolder(const QString &folder, const QString &parent) {
+    const QString from = QDir::cleanPath(folder);
+    const QString into = QDir::cleanPath(parent);
+    if (!QFileInfo(into).isAbsolute() || !isFolder(into))
+        return tr("Choose an existing folder to move it into.");
+    if (into == from || into.startsWith(from + QLatin1Char('/')))
+        return tr("A folder can't move into itself.");
+    if (into == QFileInfo(from).absolutePath())
+        return tr("The folder is already there.");
+    return moveFolderTo(from, QDir(into).filePath(QFileInfo(from).fileName()), QStringLiteral("moveFolder"), 40);
+}
+
+QString PhotoFiles::moveFolderTo(const QString &from, const QString &target, const QString &operation, int status) {
+    if (!m_library.model()->folders().contains(from))
+        return tr("Choose a folder from the library's folders.");
+    if (!isFolder(from))
+        return tr("“%1” isn't there any more, so it can't be changed.").arg(fileName(from));
+    const QString name = fileName(target);
+    if (pathTaken(target))
+        return tr("“%1” is already taken there. Choose another name or folder.").arg(name);
+    if (cataloged(target))
+        return tr("Photos in the catalog are recorded in “%1”, even if their files are missing. Choose another name "
+                  "or folder.").arg(name);
+    if (!m_catalog.enabled() || !m_callbacks.canEdit() || !m_catalog.canBackup())
+        return busyMessage();
+
+    m_catalog.beginTransfer();
+    auto *watcher = new QFutureWatcher<QString>(this);
+    auto eventLock = std::make_shared<QEventLoopLocker>();
+    connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, eventLock, from, target, operation, status] {
+        const QString error = watcher->result();
+        watcher->deleteLater();
+        if (error.isEmpty()) {
+            for (int row = 0; row < m_library.count(); ++row) {
+                auto &photo = m_library.photo(row);
+                photo.path = movedPath(photo.path, from, target, true);
+            }
+            movePaths(from, target, true);
+            const QString shown = m_library.libraryModel().folder();
+            m_library.model()->moveCreatedFolders(from, target);
+            m_library.rebuildModel();
+            if (!shown.isEmpty())
+                m_library.libraryModel().setFolder(movedPath(shown, from, target, true));
+            emit pathsChanged();
+        }
+        m_catalog.finishTransfer(error, status);
+        emit finished(operation, error);
+    });
+    watcher->setFuture(QtConcurrent::run([catalog = m_catalog.path(), catalogLock = m_catalog.lock(), from, target] {
+        Q_UNUSED(catalogLock);
+        int code = 0;
+        if (!moveWithoutReplacing(from, target, &code))
+            return code == EEXIST || code == ENOTEMPTY
+                ? tr("“%1” is already taken there. Choose another name or folder.").arg(fileName(target))
+                : tr("The folder couldn't be moved: %1").arg(errorText(code));
+        const QString error = moveCatalogFolder(catalog, from, target);
+        if (!error.isEmpty())
+            moveWithoutReplacing(target, from);
+        return error;
+    }));
+    return {};
+}
+
+QStringList PhotoFiles::folderTargets(const QString &folder) const {
+    const QString from = QDir::cleanPath(folder);
+    const QString parent = QFileInfo(from).absolutePath();
+    QSet<QString> targets;
+    for (const auto &known : m_library.model()->folders())
+        for (QString folder = known; !folder.isEmpty() && folder != QDir::rootPath();) {
+            if (targets.contains(folder))
+                break;
+            targets.insert(folder);
+            const QString up = QFileInfo(folder).absolutePath();
+            folder = up == folder ? QString() : up;
+        }
+    QStringList result;
+    for (const auto &target : std::as_const(targets))
+        if (target != from && target != parent && !target.startsWith(from + QLatin1Char('/')) && isFolder(target))
+            result.append(target);
+    result.sort();
+    return result;
+}
+
+void PhotoFiles::movePaths(const QString &from, const QString &to, bool folder) {
+    for (auto &undo : m_undo) {
+        for (auto &[row, photo] : undo.photos)
+            photo.path = movedPath(photo.path, from, to, folder);
+        for (auto &file : undo.files)
+            file.path = movedPath(file.path, from, to, folder);
+    }
+}
+
+QString PhotoFiles::undo() {
+    if (m_undo.isEmpty())
+        return tr("There is nothing to undo.");
+    if (!m_catalog.enabled() || !m_callbacks.canEdit())
+        return busyMessage();
+    const Undo &last = m_undo.constLast();
+    if (const QString error = pathInCatalog(last); !error.isEmpty())
+        return error;
+    if (last.kind == Undo::Remove) {
+        const Undo undo = m_undo.takeLast();
+        putBack(undo);
+        emit undoChanged();
+        emit statusChanged(41);
+        return {};
+    }
+    if (!m_catalog.canBackup())
+        return busyMessage();
+    for (const auto &file : last.files) {
+        const QString name = fileName(file.path);
+        if (!isRegularFile(file.trashPath))
+            return tr("“%1” is no longer in the trash, so it can't be put back.").arg(name);
+        if (pathTaken(file.path))
+            return tr("Another file now has the name “%1”, so it can't be put back.").arg(name);
+        if (!isFolder(QFileInfo(file.path).absolutePath()))
+            return tr("The folder “%1” was in is gone, so it can't be put back.").arg(name);
+    }
+
+    const QList<photofiles::Trashed> files = last.files;
+    m_catalog.beginTransfer();
+    auto *watcher = new QFutureWatcher<QString>(this);
+    auto eventLock = std::make_shared<QEventLoopLocker>();
+    connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, eventLock, files] {
+        const QString error = watcher->result();
+        watcher->deleteLater();
+        m_catalog.finishTransfer(error, 42);
+        // Nothing else could change the undo records while the transfer held the catalog.
+        if (error.isEmpty() && !m_undo.isEmpty() && m_undo.constLast().files == files) {
+            const Undo undo = m_undo.takeLast();
+            putBack(undo);
+            emit undoChanged();
+            emit statusChanged(42);
+        }
+        emit finished(QStringLiteral("undoDelete"), error);
+    });
+    watcher->setFuture(QtConcurrent::run([files, catalogLock = m_catalog.lock()] {
+        Q_UNUSED(catalogLock);
+        // Every file comes back, or none does.
+        QList<photofiles::Trashed> restored;
+        for (const auto &file : files) {
+            int code = 0;
+            if (!moveWithoutReplacing(file.trashPath, file.path, &code)) {
+                for (const auto &back : std::as_const(restored))
+                    moveWithoutReplacing(back.path, back.trashPath);
+                return tr("“%1” couldn't be put back: %2").arg(fileName(file.path), errorText(code));
+            }
+            restored.append(file);
+        }
+        for (const auto &file : files)
+            if (const QString info = photofiles::trashInfoPath(file.trashPath); isRegularFile(info))
+                QFile::remove(info);
+        return QString();
+    }));
+    return {};
+}
+
+QVariantMap PhotoFiles::undoState() const {
+    if (m_undo.isEmpty())
+        return {{"kind", QString()}, {"count", 0}};
+    const auto &last = m_undo.constLast();
+    return {{"kind", last.kind == Undo::Remove ? QStringLiteral("remove") : QStringLiteral("delete")},
+            {"count", int(last.photos.size())}};
+}
+
+void PhotoFiles::clear() {
+    m_library.model()->clearCreatedFolders();
+    if (m_undo.isEmpty())
+        return;
+    m_undo.clear();
+    emit undoChanged();
+}

@@ -2,6 +2,7 @@
     <qresource prefix="/">
         <file alias="PhotoReview.qml">ui/PhotoReview.qml</file>
         <file alias="LibraryGrid.qml">ui/LibraryGrid.qml</file>
+        <file alias="LibraryFileDialogs.qml">ui/LibraryFileDialogs.qml</file>
         <file alias="Main.qml">ui/Main.qml</file>
         <file alias="CropOverlay.qml">ui/CropOverlay.qml</file>
         <file alias="ActionButton.qml">ui/ActionButton.qml</file>

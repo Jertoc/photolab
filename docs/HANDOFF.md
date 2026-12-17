@@ -790,6 +790,13 @@ Plan (December 13, 2026, local time): [issuecomment-7685740638](https://github.c
 - **Manual desktop checks still to do:** build, move, and rename keywords in the Info tab's keyword tree, and make and apply a keyword set, with the keyboard and mouse on Wayland; open a written sidecar and an export in Lightroom or darktable to see the hierarchy; migrate a copy of the live catalog (v10) and check its keywords.
 - **Left for follow-ups:** synonyms editing in the keyword tree panel (`setKeywordSynonyms` has no UI yet); deleting keywords and sets, renaming sets; import and "Load from sidecar" reading `lr:hierarchicalSubject` (a re-import of a written sidecar gets flat keywords); a smart collection's stored rule text isn't rewritten when its keyword is renamed or moved; a `dc:subject` item holding "|" read from a sidecar is now taken as a path.
 
+## Issue #232 photo and folder management
+
+- **State (December 16, 2026):** implemented on `feature/232-photo-folder-management`, based on main `0e203fa`. The work is committed on the branch for a PR that closes #232; fresh review and CI are recorded on the PR. Built against Qt 6.10.3. The full suite ran 9 suites and 8 passed. The one failure is `UiTests::toolbarFitsSmallWindows` (720x700), a known failure on this build box. Every new test passed.
+- **What:** remove from catalog, move to trash (originals and unshared `.xmp` sidecars, freedesktop trash only), rename a photo, and create, rename, and move folders. Remove and trash can be undone for the session. There is no catalog schema change. The new `PhotoFiles` part and `LibraryFileDialogs.qml` hold the work; see [Photo files and folders](architecture.md#photo-files-and-folders). Maintainer decisions D1 to D3 are in [project memory](project-memory.md). The Backend signals `fileUndoChanged` and `fileOperationFinished` are new and appended last; `backend_signals.txt` is unchanged.
+- **Manual desktop checks still to do:** trash and restore through the file manager and through Undo on a real home trash; rename a RAW+JPEG pair; move a folder on another filesystem (`EXDEV` is refused, not copied).
+- **Left for follow-ups:** undo of a rename or folder move (not in D2); trashing a photo whose original is missing; a created empty folder is listed only for the session.
+
 ## Unfinished work and known issues
 
 - **Next task:** issue #25's planned slices 1 and 2 are merged. The issue stays open for:

@@ -1,5 +1,6 @@
 #include "photolibrary.h"
 
+#include <algorithm>
 #include <utility>
 
 PhotoLibrary::PhotoLibrary() : m_model(new PhotoListModel(this)), m_libraryModel(*m_model) {}
@@ -69,6 +70,19 @@ void PhotoLibrary::removeAt(int row) {
         m_selected = -1;
     else if (m_selected > row)
         --m_selected;
+    rebuildModel();
+}
+
+void PhotoLibrary::insertAt(const QList<std::pair<int, Photo>> &photos) {
+    if (photos.isEmpty())
+        return;
+    ++m_generation;
+    for (const auto &[row, photo] : photos) {
+        const int at = std::clamp(row, 0, int(m_photos.size()));
+        m_photos.insert(at, photo);
+        if (m_selected >= at)
+            ++m_selected;
+    }
     rebuildModel();
 }
 
