@@ -27,6 +27,7 @@ public:
     void openLook() override;
     void openMaskModel() override;
     void openEditPreset() override;
+    void openWatchFolder() override;
 
 private slots:
     void handleResponse(uint response, const QVariantMap &results);
@@ -46,7 +47,8 @@ private:
         EditPresetImport,
         CameraProfile,
         Look,
-        MaskModel
+        MaskModel,
+        WatchFolder
     };
 
     void requestFolder(const QString &title, Action action);

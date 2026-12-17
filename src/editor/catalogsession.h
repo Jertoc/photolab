@@ -56,6 +56,10 @@ public:
     void setAlbumsProvider(std::function<QList<CatalogAlbum>()> albums) { m_albums = std::move(albums); }
     // Supplies the custom orders to write when a save starts after markOrdersDirty (issue #234).
     void setOrdersProvider(std::function<CatalogOrders()> orders) { m_orders = std::move(orders); }
+    // Supplies the watch folders to write when a save starts after markWatchFoldersDirty (issue #240).
+    void setWatchFoldersProvider(std::function<QList<CatalogWatchFolder>()> watchFolders) {
+        m_watchFolders = std::move(watchFolders);
+    }
     // Whether a backup or restore may start now, besides the session's own state.
     void setTransferGate(std::function<bool()> gate) { m_transferGate = std::move(gate); }
 
@@ -104,6 +108,9 @@ public:
     // Writes the custom orders with the next save, or drops that write for a new catalog.
     void markOrdersDirty() { m_ordersDirty = true; }
     void clearOrdersDirty() { m_ordersDirty = false; }
+    // Writes the watch folders with the next save, or drops that write for a new catalog.
+    void markWatchFoldersDirty() { m_watchFoldersDirty = true; }
+    void clearWatchFoldersDirty() { m_watchFoldersDirty = false; }
     // Drops keyword changes for a catalog that was replaced.
     void clearKeywordChanges() {
         m_keywordChanges.clear();
@@ -146,6 +153,8 @@ private:
     std::function<QList<CatalogAlbum>()> m_albums;
     std::function<CatalogOrders()> m_orders;
     bool m_ordersDirty = false;
+    std::function<QList<CatalogWatchFolder>()> m_watchFolders;
+    bool m_watchFoldersDirty = false;
     std::function<bool()> m_transferGate;
     QString m_path;
     std::shared_ptr<QLockFile> m_lock;

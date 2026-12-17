@@ -187,7 +187,8 @@ QString availableExportPath(const QString &folder, const QString &nameTemplate, 
     for (int attempt = 1; attempt <= 9999; ++attempt) {
         const QString name = counted ? expandNameTemplate(nameTemplate, fields, attempt)
                                      : attempt == 1 ? base : QString("%1-%2").arg(base).arg(attempt);
-        const QString path = dir.filePath(name + '.' + suffix);
+        // A copy import keeps an original's name without a suffix as it is (issue #240).
+        const QString path = dir.filePath(suffix.isEmpty() ? name : name + '.' + suffix);
         if (!taken(path))
             return path;
     }
