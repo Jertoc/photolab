@@ -3,6 +3,8 @@
 // Photo metadata (EXIF, IPTC, and XMP) through Exiv2. Only Qt types appear
 // here: Exiv2 is linked privately, so no Exiv2 header reaches dependents.
 
+#include "metadata/iptc.h"
+
 #include <QString>
 #include <QStringList>
 #include <optional>
@@ -63,6 +65,9 @@ struct SidecarRead {
     // dc:creator joined with "; ". Trimmed, one line except the caption, and cut to the lengths
     // in limits.h without splitting a character.
     QString title, caption, creator, copyright;
+    // The IPTC Core fields (issue #235; see iptc.h), each read as the title is, or as the caption for
+    // a multiline one: trimmed, cut to iptc::maxLength, and on one line unless multiline.
+    IptcValues iptc;
     // dc:subject, trimmed and in Unicode NFC, in file order. A keyword that is blank, longer than
     // maxKeywordLength, or holds a control character is dropped. lr:hierarchicalSubject is not read.
     QStringList keywords;
@@ -86,6 +91,12 @@ SidecarRead readSidecar(const QString &path, QByteArray *bytes = nullptr);
 // The fields Photo Lab writes into a sidecar: the catalog's editable metadata for one photo.
 struct SidecarFields {
     QString title, caption, creator, copyright;
+    // The IPTC Core fields (issue #235). A field whose bit (iptc::bit) is in iptcUnread is left as the
+    // file holds it, whatever its value here: the catalog never read or set it, as for a photo cataloged
+    // before schema v13, so an empty value doesn't mean the user removed it. Every field is left alone
+    // until the caller says otherwise.
+    IptcValues iptc;
+    quint32 iptcUnread = iptc::allFields;
     // The capture-time override, ISO 8601 with an optional offset; empty leaves the sidecar's
     // dates alone.
     QString capturedAt;
@@ -123,6 +134,9 @@ SidecarMerge mergeSidecar(const QByteArray &existing, const SidecarFields &field
 // The metadata an export embeds in its JPEG or PNG.
 struct ExportMetadata {
     QString title, caption, creator, copyright;
+    // The IPTC Core fields (issue #235), written as XMP; empty ones are left out. The place names
+    // (iptc::FieldInfo::location) are given only when the user asked to include the location.
+    IptcValues iptc;
     // dc:subject: with a keyword tree, the keywords, their parents, and their synonyms (issue #236).
     QStringList keywords;
     // lr:hierarchicalSubject, "|"-separated keyword paths; empty writes none (issue #236).
@@ -146,11 +160,11 @@ struct EmbedResult {
 // Embeds metadata into an encoded JPEG, PNG, or TIFF in memory and returns the new file's bytes. Never
 // throws and is safe on any thread; touches no file and leaves the image data alone.
 // - XMP: dc:title, dc:description, and dc:rights (x-default), dc:creator (split on "; "), dc:subject,
-//   lr:hierarchicalSubject when there is a hierarchy, and the capture time as exif:DateTimeOriginal and
-//   photoshop:DateCreated.
+//   lr:hierarchicalSubject when there is a hierarchy, the IPTC Core fields (iptc.h), and the capture
+//   time as exif:DateTimeOriginal and photoshop:DateCreated.
 // - EXIF: Orientation 1, since an export's pixels are already rotated; DateTimeOriginal with
 //   SubSecTimeOriginal and OffsetTimeOriginal; and the GPS position when it is given.
-// No IPTC is written. Empty fields are left out. The result is read again, and must hold the values.
+// No IPTC-IIM is written. Empty fields are left out. The result is read again, and must hold the values.
 EmbedResult embedMetadata(const QByteArray &encoded, const ExportMetadata &metadata);
 // The same metadata added to a DNG export (issue #131), keeping every tag it was written with, its
 // recorded adjustments, and its orientation; read back and checked as embedMetadata's are. The

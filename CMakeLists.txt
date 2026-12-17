@@ -75,6 +75,7 @@ add_library(photolab_editor STATIC
   src/editor/importcontroller.cpp
   src/editor/importcopy.cpp
   src/editor/metadatacontroller.cpp
+  src/editor/metadatapresets.cpp
   src/editor/sidecarimport.cpp
   src/editor/sidecarwrite.cpp
   src/editor/offlineoriginals.cpp

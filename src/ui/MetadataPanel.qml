@@ -18,9 +18,10 @@ ColumnLayout {
     property bool locationShown: false
     property string locationText: ""
     // A field has focus, so the window's single-key shortcuts stay off while typing.
-    readonly property bool editingText: titleField.activeFocus || caption.activeFocus || creatorField.activeFocus
-                                        || copyrightField.activeFocus || captureOverride.activeFocus
+    readonly property bool editingText: fields.some(field => field.activeFocus)
                                         || keywordEditor.editingText || keywordTreeEditor.editingText
+    // Asks the window to show the metadata presets for the photo shown (issue #235).
+    signal showMetadataPresets()
 
     readonly property string capturedText: {
         if (!info.source.capturedAt)
@@ -41,7 +42,11 @@ ColumnLayout {
 
     // The key of the photo shown, which setMetadataField takes.
     readonly property string photo: info.metadata.photo ?? ""
-    readonly property var fields: [titleField, caption, creatorField, copyrightField, captureOverride]
+    readonly property var fields: [titleField, caption, creatorField, copyrightField, captureOverride,
+        headlineField, jobIdField, instructionsField, creditField, sourceField, usageTermsField,
+        sublocationField, cityField, stateField, countryField,
+        contactAddressField, contactCityField, contactRegionField, contactPostalCodeField, contactCountryField,
+        contactPhoneField, contactEmailField, contactWebsiteField]
 
     // On another photo, text typed but not yet committed is saved to the photo it was typed for,
     // never to the new one, and the location is hidden again.
@@ -182,6 +187,27 @@ ColumnLayout {
         onStoredChanged: if (text === synced) info.sync(field)
         onEditingFinished: info.commit(field)
     }
+    // Several lines, as the caption: the IPTC instructions, usage terms, and contact address (issue #235).
+    component MetadataArea: TextArea {
+        id: area
+        required property string key
+        property string label
+        readonly property string stored: info.metadata[key] ?? ""
+        property string photoKey
+        property string synced
+        property string error
+        objectName: "metadataField-" + key
+        Layout.fillWidth: true
+        Layout.minimumHeight: info.compact ? 40 : 56
+        enabled: info.canEdit
+        wrapMode: TextEdit.Wrap
+        horizontalAlignment: Text.AlignLeft
+        placeholderText: label
+        Accessible.name: label
+        Accessible.description: error
+        onStoredChanged: if (text === synced) info.sync(area)
+        onEditingFinished: info.commit(area)
+    }
     // Why the field above it wasn't saved.
     component FieldError: Label {
         required property Item field
@@ -315,7 +341,7 @@ ColumnLayout {
                 horizontalAlignment: Text.AlignLeft
                 textFormat: Text.PlainText
                 text: conflictBanner.confirming
-                      ? qsTr("Replace the title, caption, creator, copyright, keywords, and any capture time override in %1 with Photo Lab's? Removed keywords also leave Lightroom's keyword hierarchy. Its other fields are kept.")
+                      ? qsTr("Replace the title, caption, creator, copyright, IPTC fields, keywords, and any capture time override in %1 with Photo Lab's? Removed keywords also leave Lightroom's keyword hierarchy. Its other fields are kept.")
                             .arg(info.metadata.sidecarName ?? "")
                       : qsTr("%1 has changed since Photo Lab last read or wrote it. Nothing was written.")
                             .arg(info.metadata.sidecarName ?? "")
@@ -421,6 +447,65 @@ ColumnLayout {
         compact: info.compact
     }
 
+    // IPTC Core (issue #235), written to sidecars and exports as XMP only.
+    SectionTitle { text: qsTr("IPTC") }
+    MetadataField { id: headlineField; key: "headline"; label: qsTr("Headline") }
+    FieldError { field: headlineField }
+    MetadataField { id: jobIdField; key: "jobId"; label: qsTr("Job identifier") }
+    FieldError { field: jobIdField }
+    MetadataArea { id: instructionsField; key: "instructions"; label: qsTr("Instructions") }
+    FieldError { field: instructionsField }
+    MetadataField { id: creditField; key: "credit"; label: qsTr("Credit line") }
+    FieldError { field: creditField }
+    MetadataField { id: sourceField; key: "source"; label: qsTr("Source") }
+    FieldError { field: sourceField }
+    MetadataArea { id: usageTermsField; key: "usageTerms"; label: qsTr("Usage terms") }
+    FieldError { field: usageTermsField }
+
+    // Place names are location: an export includes them only with "Include location" (decision 3).
+    SectionTitle { text: qsTr("Location names") }
+    MetadataField { id: sublocationField; key: "sublocation"; label: qsTr("Sublocation") }
+    FieldError { field: sublocationField }
+    MetadataField { id: cityField; key: "city"; label: qsTr("City") }
+    FieldError { field: cityField }
+    MetadataField { id: stateField; key: "state"; label: qsTr("State or province") }
+    FieldError { field: stateField }
+    MetadataField { id: countryField; key: "country"; label: qsTr("Country") }
+    FieldError { field: countryField }
+
+    SectionTitle { text: qsTr("Creator contact") }
+    MetadataArea { id: contactAddressField; key: "contactAddress"; label: qsTr("Address") }
+    FieldError { field: contactAddressField }
+    MetadataField { id: contactCityField; key: "contactCity"; label: qsTr("City"); Accessible.name: qsTr("Contact city") }
+    FieldError { field: contactCityField }
+    MetadataField {
+        id: contactRegionField; key: "contactRegion"; label: qsTr("State or province")
+        Accessible.name: qsTr("Contact state or province")
+    }
+    FieldError { field: contactRegionField }
+    MetadataField { id: contactPostalCodeField; key: "contactPostalCode"; label: qsTr("Postal code") }
+    FieldError { field: contactPostalCodeField }
+    MetadataField {
+        id: contactCountryField; key: "contactCountry"; label: qsTr("Country"); Accessible.name: qsTr("Contact country")
+    }
+    FieldError { field: contactCountryField }
+    MetadataField { id: contactPhoneField; key: "contactPhone"; label: qsTr("Phone") }
+    FieldError { field: contactPhoneField }
+    MetadataField { id: contactEmailField; key: "contactEmail"; label: qsTr("Email") }
+    FieldError { field: contactEmailField }
+    MetadataField { id: contactWebsiteField; key: "contactWebsite"; label: qsTr("Website") }
+    FieldError { field: contactWebsiteField }
+
+    // Saves chosen fields as a preset, or applies one (issue #235).
+    ActionButton {
+        objectName: "metadataPresets"
+        Layout.topMargin: info.compact ? 4 : 8
+        enabled: backend.selected >= 0
+        text: qsTr("Metadata presets…")
+        Accessible.name: qsTr("Metadata presets")
+        onClicked: info.showMetadataPresets()
+    }
+
     // Writes the catalog's fields beside the original, only when asked.
     ActionButton {
         objectName: "writeSidecar"
@@ -428,7 +513,7 @@ ColumnLayout {
         enabled: info.canEdit && info.metadata.sidecar !== "conflict" && !backend.sidecarWriting && !backend.isVirtualCopy
         text: qsTr("Write metadata to sidecar")
         Accessible.name: text
-        Accessible.description: qsTr("Writes the title, caption, creator, copyright, capture time, and keywords to an XMP file beside the original")
+        Accessible.description: qsTr("Writes the title, caption, creator, copyright, IPTC fields, capture time, and keywords to an XMP file beside the original")
         onClicked: info.writeSidecar(false)
     }
     // A sidecar belongs to the file, which a virtual copy shares with its original (issue #16).

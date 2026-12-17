@@ -49,8 +49,10 @@ QStringList leakedMetadata(const QString &path, const QSet<QString> &written = {
 
 // Encodes values (all "Xmp." keys) as an XMP packet with Exiv2's XmpParser::encode and writes
 // it to path, as a sidecar. Repeating an array key such as "Xmp.dc.subject" adds an item, and a
-// language alternative takes Exiv2's form, for example "lang=x-default Harbour". Returns an empty
-// string on success, otherwise what went wrong.
+// language alternative takes Exiv2's form, for example "lang=x-default Harbour". A value with a type
+// is added as that Exiv2 type ("XmpText", "XmpBag", "LangAlt", ...) whatever the property's usual
+// form; the type "Struct" adds a struct's head, which its fields ("Xmp.iptc.CreatorContactInfo/
+// Iptc4xmpCore:CiAdrCity") need first. Returns an empty string on success, otherwise what went wrong.
 QString writeSidecar(const QString &path, const QList<MetadataValue> &values);
 
 // A sidecar Photo Lab must never merge into, with the error readSidecar gives for it.
@@ -74,6 +76,11 @@ QList<QByteArray> realisticSidecars();
 // A sidecar that binds the crs and photoshop prefixes to other URIs, which once leaked into the next
 // file Exiv2 encoded.
 QByteArray namespacePoisoningSidecar();
+
+// exiftool, the independent reader that cross-checks exports: found on PATH, in /usr/bin, or in Arch's
+// /usr/bin/vendor_perl. Empty when it isn't installed; a test then skips its check, or fails when
+// PHOTOLAB_REQUIRE_EXIFTOOL is set (as CI sets it).
+QString exiftoolPath();
 
 // The values of a photo with a full set of camera fields, a UTC offset, and a
 // location in the southern and western hemispheres.

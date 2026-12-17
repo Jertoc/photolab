@@ -16,6 +16,8 @@ Item {
     // Paste copied settings onto the marked photos, or undo the last paste (issue #15).
     signal pasteToMarked()
     signal presetsToMarked()
+    // Apply a metadata preset to the marked photos (issue #235).
+    signal metadataPresetsToMarked()
     signal undoPaste()
     // A virtual copy of each marked photo (issue #16).
     signal copyMarked()
@@ -827,6 +829,12 @@ Item {
                 text: qsTr("Apply preset (%1)…").arg(library.reviewKeys.length)
                 enabled: library.reviewKeys.length > 0 && !library.editor.catalogTransfer
                 onClicked: library.presetsToMarked()
+            }
+            Button {
+                objectName: "metadataPresetsToMarked"
+                text: qsTr("Metadata preset (%1)…").arg(library.reviewKeys.length)
+                enabled: library.reviewKeys.length > 0 && !library.editor.catalogTransfer
+                onClicked: library.metadataPresetsToMarked()
             }
             Button {
                 objectName: "copyMarked"
