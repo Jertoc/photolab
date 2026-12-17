@@ -444,11 +444,24 @@ private slots:
                  developPhoto(readPhoto(raw, true, false, ExportProfile::SRgb, &profile), edits)
                      .convertToFormat(QImage::Format_RGB888));
 
-        // A DNG records it, and holds no Camera Raw settings without it.
-        const QString dng = dir.filePath("out.dng");
+        // A DNG records it, and at 0 holds neither its keys nor Camera Raw settings: the bytes it did
+        // without them.
+        const QString dng = dir.filePath("out.dng"), zeroDng = dir.filePath("zero.dng");
         QCOMPARE(run(raw, dng, {}).first, 0);
+        QCOMPARE(run(raw, zeroDng, zeros).first, 0);
+        QFile plainDng(dng), zeroedDng(zeroDng);
+        QVERIFY(plainDng.open(QIODevice::ReadOnly) && zeroedDng.open(QIODevice::ReadOnly));
+        QCOMPARE(zeroedDng.readAll(), plainDng.readAll());
         QVERIFY(!readDng(dng).xmp.contains("crs:"));
-        QVERIFY(readDng(dng).xmp.contains("photolab:redPrimaryHue=\"0\""));
+        QVERIFY(readDng(dng).xmp.contains("photolab:exposure=\"0\""));
+        for (int c = firstCalibrationControl(); c < Adjustments::Count; ++c)
+            QVERIFY2(!readDng(dng).xmp.contains(QByteArray("photolab:") + adjustmentTable[c].key + "="), adjustmentTable[c].key);
+        // One set writes its own key, and every Camera Raw calibration setting.
+        QCOMPARE(run(raw, dng, {"--shadow-tint", "-5"}).first, 0);
+        for (const char *recorded : {"photolab:shadowTint=\"-5\"", "crs:ShadowTint=\"-5\"", "crs:RedHue=\"0\"",
+                                     "crs:BlueSaturation=\"0\""})
+            QVERIFY2(readDng(dng).xmp.contains(recorded), recorded);
+        QVERIFY(!readDng(dng).xmp.contains("photolab:redPrimaryHue="));
         for (const bool metadata : {false, true}) {
             const auto written = run(raw, dng, flags + (metadata ? QStringList{"--include-metadata"} : QStringList{}));
             QVERIFY2(written.first == 0, qPrintable(written.second.value("error").toString()));
