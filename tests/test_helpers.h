@@ -67,6 +67,35 @@ public:
     int maskModelRequests = 0;
 };
 
+// Points HOME and XDG_DATA_HOME at folders inside root for its lifetime (issue #232), so the desktop
+// trash is root/home/data/Trash, on the same filesystem as the test's photos, and a test never
+// touches the user's own trash or home. Restores both on destruction.
+class TrashEnvironment {
+public:
+    explicit TrashEnvironment(const QString &root);
+    ~TrashEnvironment();
+    TrashEnvironment(const TrashEnvironment &) = delete;
+    TrashEnvironment &operator=(const TrashEnvironment &) = delete;
+    // The trash folder, holding files/ and info/.
+    QString trash() const { return m_trash; }
+    // The files in the trash's files/ folder, by name.
+    QStringList trashedFiles() const;
+    // The Path= of the trash's info file for a trashed file name, percent-decoded; empty if none.
+    QString trashedPath(const QString &name) const;
+
+private:
+    QByteArray m_home, m_data;
+    bool m_hadHome = false, m_hadData = false;
+    QString m_trash;
+};
+// A file's bytes and its modification time in nanoseconds, for checking that it wasn't touched.
+struct FileState {
+    QByteArray bytes;
+    qint64 mtimeNs = -1;
+    bool operator==(const FileState &other) const { return bytes == other.bytes && mtimeNs == other.mtimeNs; }
+};
+FileState fileState(const QString &path);
+
 bool write(const QString &path, const QByteArray &contents);
 // The first value of a baseline JPEG's first 8-bit quantization table (its luminance DC step), or -1.
 // libjpeg scales it from 16 by the quality: 2 at quality 95, 13 at 60, 16 at 50.

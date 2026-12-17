@@ -311,12 +311,9 @@ private slots:
                                  "UPDATE photos SET path = '" + path + "' WHERE id = 'c'"}).isEmpty());
         QVERIFY2(load().error.isEmpty(), qPrintable(load().error));
 
-        // Removing: an original never; a copy with its history, snapshots, metadata, and album
-        // places, while its other changes in the same save are dropped.
-        auto removeOriginal = original;
-        removeOriginal.remove = true;
-        QVERIFY(!saveCatalog(catalog, {removeOriginal}, "p").isEmpty());
-        QCOMPARE(load().photos.size(), 2);
+        // Removing a copy takes its history, snapshots, metadata, and album places, while its other
+        // changes in the same save are dropped. (An original goes with its copies since issue #232; see
+        // removesPhotosAndPutsThemBack.)
         auto removeCopy = copy;
         removeCopy.remove = true;
         removeCopy.edits.values[Adjustments::Exposure] = 40;
@@ -330,6 +327,172 @@ private slots:
             QCOMPARE(sqlValue(catalog, "SELECT count(*) FROM " + table + " WHERE photo_id = 'c'").toInt(), 0);
         // With the copy gone, the file can be a second original's no more than before.
         QVERIFY(!saveCatalog(catalog, {twin}, "t").isEmpty());
+    }
+
+    // Issue #232: removing an original takes its virtual copies and everything keyed to them and leaves
+    // other photos alone; a photo saved again with placeBefore goes back to its place in library order.
+    void removesPhotosAndPutsThemBack() {
+        QTemporaryDir dir;
+        const auto catalog = dir.filePath("catalog.sqlite3");
+        const auto load = [&catalog] {
+            auto contents = loadCatalog(catalog);
+            contents.lock.reset();
+            return contents;
+        };
+        auto albums = load().albums;
+        Adjustments bright, dark;
+        bright.values[Adjustments::Exposure] = 80;
+        dark.values[Adjustments::Exposure] = -30;
+        CatalogPhoto first{"a", dir.filePath("a.png"), QSize(32, 20), bright, dir.path(), {4, 1, 2}};
+        first.history = CatalogHistory{{Adjustments{}, bright}, 1};
+        first.snapshots = QList<CatalogSnapshot>{{"s1", "Plain", Adjustments{}, "2026-12-12T10:00:00Z"}};
+        first.metadata = sampleMetadata();
+        SourceMetadataRecord source;
+        source.readOk = true;
+        source.make = "Maker";
+        first.source = source;
+        CatalogPhoto copy{"a2", first.path, QSize(32, 20), dark, dir.path()};
+        copy.copyOf = "a";
+        copy.versionName = "Copy 1";
+        copy.snapshots = QList<CatalogSnapshot>{{"s2", "Dark", dark, "2026-12-12T11:00:00Z"}};
+        CatalogPhoto second{"b", dir.filePath("b.png"), QSize(32, 20), dark, dir.path(), {2, 0, 0}};
+        CatalogPhoto third{"c", dir.filePath("c.png"), QSize(32, 20), {}, dir.path()};
+        albums.append({"album", "Picks", {"b", "a", "a2"}, CatalogAlbum::Manual});
+        albums.append({"stack", "a.png", {"a", "b"}, CatalogAlbum::Stack});
+        QString saved = saveCatalog(catalog, {first, copy, second, third}, "a", albums);
+        QVERIFY2(saved.isEmpty(), qPrintable(saved));
+        const auto before = load();
+        QVERIFY2(before.error.isEmpty(), qPrintable(before.error));
+        const auto ids = [](const CatalogContents &contents) {
+            QStringList result;
+            for (const auto &photo : contents.photos)
+                result.append(photo.id);
+            return result;
+        };
+        QCOMPARE(ids(before), (QStringList{"a", "a2", "b", "c"}));
+
+        // The original goes with its copy, its history, snapshots, metadata, source cache, and album and
+        // stack places, through the catalog's own references (no albums are written here); the other
+        // photos keep everything.
+        auto removal = first;
+        removal.remove = true;
+        removal.history.reset();
+        removal.edits.values[Adjustments::Exposure] = 10;
+        saved = saveCatalog(catalog, {removal}, "b");
+        QVERIFY2(saved.isEmpty(), qPrintable(saved));
+        auto loaded = load();
+        QVERIFY2(loaded.error.isEmpty(), qPrintable(loaded.error));
+        QCOMPARE(ids(loaded), (QStringList{"b", "c"}));
+        QVERIFY(loaded.photos[0].edits == dark);
+        QCOMPARE(loaded.photos[0].culling.rating, 2);
+        for (const QString table : {"photo_history", "snapshots", "photo_metadata", "photo_keywords", "source_metadata",
+                                    "album_members"})
+            QCOMPARE(sqlValue(catalog, "SELECT count(*) FROM " + table + " WHERE photo_id IN ('a', 'a2')").toInt(), 0);
+        const auto picks = std::find_if(loaded.albums.cbegin(), loaded.albums.cend(),
+                                        [](const CatalogAlbum &album) { return album.id == "album"; });
+        QVERIFY(picks != loaded.albums.cend());
+        QCOMPARE(picks->photoIds, QStringList{"b"});
+        // The stack, left with one photo, is dropped.
+        QVERIFY(std::none_of(loaded.albums.cbegin(), loaded.albums.cend(),
+                             [](const CatalogAlbum &album) { return album.kind == CatalogAlbum::Stack; }));
+
+        // Putting them back in library order, the original before the copy naming it: each goes before
+        // the next photo that stayed, so after the one put back before it, with its id, edits, history,
+        // snapshots, metadata, source cache, culling, and album and stack places.
+        auto restoredCopy = copy;
+        restoredCopy.placeBefore = "b";
+        auto restored = first;
+        restored.placeBefore = "b";
+        saved = saveCatalog(catalog, {restored, restoredCopy}, "a", albums);
+        QVERIFY2(saved.isEmpty(), qPrintable(saved));
+        loaded = load();
+        QVERIFY2(loaded.error.isEmpty(), qPrintable(loaded.error));
+        QCOMPARE(ids(loaded), (QStringList{"a", "a2", "b", "c"}));
+        for (int index = 0; index < 4; ++index) {
+            const auto &photo = loaded.photos[index];
+            const auto &was = before.photos[index];
+            QCOMPARE(photo.path, was.path);
+            QVERIFY(photo.edits == was.edits);
+            QVERIFY(photo.history == was.history);
+            QVERIFY(photo.snapshots == was.snapshots);
+            QVERIFY(photo.metadata == was.metadata);
+            QVERIFY(photo.source == was.source);
+            QCOMPARE(photo.culling.rating, was.culling.rating);
+            QCOMPARE(photo.copyOf, was.copyOf);
+            QCOMPARE(photo.versionName, was.versionName);
+        }
+        QCOMPARE(loaded.albums.size(), before.albums.size());
+        for (int index = 0; index < loaded.albums.size(); ++index)
+            QCOMPARE(loaded.albums[index].photoIds, before.albums[index].photoIds);
+
+        // A photo already saved keeps its place, and one placed before a photo that isn't there goes last.
+        auto again = second;
+        again.placeBefore = "a";
+        CatalogPhoto fourth{"d", dir.filePath("d.png"), QSize(32, 20), {}, dir.path()};
+        fourth.placeBefore = "gone";
+        saved = saveCatalog(catalog, {again, fourth}, "a");
+        QVERIFY2(saved.isEmpty(), qPrintable(saved));
+        QCOMPARE(ids(load()), (QStringList{"a", "a2", "b", "c", "d"}));
+    }
+
+    // Issue #232: a folder renamed or moved on disk moves every photo recorded in it, and only those.
+    void movesFolderPaths() {
+        QTemporaryDir dir;
+        const auto catalog = dir.filePath("catalog.sqlite3");
+        const auto load = [&catalog] {
+            auto contents = loadCatalog(catalog);
+            contents.lock.reset();
+            return contents;
+        };
+        QVERIFY(load().error.isEmpty());
+        const QString root = dir.path();
+        CatalogPhoto inside{"x", root + "/trip/x.png", QSize(32, 20), {}, ""};
+        CatalogPhoto nested{"y", root + "/trip/sub/y.png", QSize(32, 20), {}, ""};
+        CatalogPhoto nestedCopy{"y2", nested.path, QSize(32, 20), {}, ""};
+        nestedCopy.copyOf = "y";
+        nestedCopy.versionName = "Copy 1";
+        // A folder whose name only starts the same is another folder.
+        CatalogPhoto sibling{"z", root + "/trip2/z.png", QSize(32, 20), {}, ""};
+        CatalogPhoto taken{"t", root + "/taken/x.png", QSize(32, 20), {}, ""};
+        CatalogPhoto emoji{"e", root + "/😀 trip/e.png", QSize(32, 20), {}, ""};
+        QString saved = saveCatalog(catalog, {inside, nested, nestedCopy, sibling, taken, emoji}, "x");
+        QVERIFY2(saved.isEmpty(), qPrintable(saved));
+        const auto pathOf = [&](const QString &id) {
+            for (const auto &photo : load().photos)
+                if (photo.id == id)
+                    return photo.path;
+            return QString();
+        };
+
+        int moved = -1;
+        saved = moveCatalogFolder(catalog, root + "/trip", root + "/2024/trip", &moved);
+        QVERIFY2(saved.isEmpty(), qPrintable(saved));
+        QCOMPARE(moved, 3);
+        QCOMPARE(pathOf("x"), root + "/2024/trip/x.png");
+        QCOMPARE(pathOf("y"), root + "/2024/trip/sub/y.png");
+        QCOMPARE(pathOf("y2"), root + "/2024/trip/sub/y.png");
+        QCOMPARE(pathOf("z"), root + "/trip2/z.png");
+        // The folder column, empty for these photos, is set from each new path.
+        QCOMPARE(sqlValue(catalog, "SELECT folder FROM photos WHERE id = 'y'").toString(), root + "/2024/trip/sub");
+        QCOMPARE(sqlValue(catalog, "SELECT folder FROM photos WHERE id = 'z'").toString(), QString());
+
+        // A move that would give an original another original's path is refused and changes nothing.
+        QVERIFY(!moveCatalogFolder(catalog, root + "/2024/trip", root + "/taken").isEmpty());
+        QCOMPARE(pathOf("x"), root + "/2024/trip/x.png");
+        QCOMPARE(pathOf("t"), root + "/taken/x.png");
+
+        // Names beyond the Basic Multilingual Plane compare as whole characters.
+        saved = moveCatalogFolder(catalog, root + "/😀 trip", root + "/🎉 trip", &moved);
+        QVERIFY2(saved.isEmpty(), qPrintable(saved));
+        QCOMPARE(moved, 1);
+        QCOMPARE(pathOf("e"), root + "/🎉 trip/e.png");
+
+        // Paths must be absolute folders, without a trailing separator, and differ.
+        QVERIFY(!moveCatalogFolder(catalog, "trip", root + "/elsewhere").isEmpty());
+        QVERIFY(!moveCatalogFolder(catalog, root + "/2024/trip/", root + "/elsewhere").isEmpty());
+        QVERIFY(!moveCatalogFolder(catalog, root + "/2024/trip", root + "/2024/trip").isEmpty());
+        QCOMPARE(pathOf("x"), root + "/2024/trip/x.png");
+        QVERIFY(load().error.isEmpty());
     }
 
     void storesHistoryAndSnapshots() {

@@ -23,8 +23,56 @@
 #include <cmath>
 #include <libraw/libraw.h>
 #include <tiffio.h>
+#include <sys/stat.h>
 
 namespace photolab_test {
+
+TrashEnvironment::TrashEnvironment(const QString &root)
+    : m_home(qgetenv("HOME")), m_data(qgetenv("XDG_DATA_HOME")), m_hadHome(qEnvironmentVariableIsSet("HOME")),
+      m_hadData(qEnvironmentVariableIsSet("XDG_DATA_HOME")) {
+    const QString home = QDir(root).filePath("home");
+    const QString data = QDir(home).filePath("data");
+    QDir().mkpath(data);
+    qputenv("HOME", home.toUtf8());
+    qputenv("XDG_DATA_HOME", data.toUtf8());
+    m_trash = QDir(data).filePath("Trash");
+}
+
+TrashEnvironment::~TrashEnvironment() {
+    m_hadHome ? qputenv("HOME", m_home) : qunsetenv("HOME");
+    m_hadData ? qputenv("XDG_DATA_HOME", m_data) : qunsetenv("XDG_DATA_HOME");
+}
+
+QStringList TrashEnvironment::trashedFiles() const {
+    QStringList names = QDir(QDir(m_trash).filePath("files")).entryList(QDir::Files | QDir::Hidden | QDir::System);
+    names.sort();
+    return names;
+}
+
+QString TrashEnvironment::trashedPath(const QString &name) const {
+    QFile info(QDir(m_trash).filePath("info/" + name + ".trashinfo"));
+    if (!info.open(QIODevice::ReadOnly))
+        return {};
+    const QStringList lines = QString::fromUtf8(info.readAll()).split('\n');
+    if (lines.value(0).trimmed() != "[Trash Info]")
+        return {};
+    for (const auto &line : lines)
+        if (line.startsWith("Path="))
+            return QUrl::fromPercentEncoding(line.mid(5).trimmed().toUtf8());
+    return {};
+}
+
+FileState fileState(const QString &path) {
+    FileState state;
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+        return state;
+    state.bytes = file.readAll();
+    struct stat status {};
+    if (::stat(QFile::encodeName(path).constData(), &status) == 0)
+        state.mtimeNs = qint64(status.st_mtim.tv_sec) * 1000000000 + status.st_mtim.tv_nsec;
+    return state;
+}
 
 bool write(const QString &path, const QByteArray &contents) {
     QFile file(path);

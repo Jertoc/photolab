@@ -1,0 +1,148 @@
+#pragma once
+
+#include "catalog.h"
+#include "photolibrary.h"
+
+#include <QList>
+#include <QObject>
+#include <QString>
+#include <QStringList>
+#include <QVariantMap>
+#include <functional>
+#include <optional>
+
+class CatalogSession;
+class CollectionsController;
+
+// File helpers for removing, deleting, and renaming photos and folders (issue #232). None of them
+// ever deletes a file or replaces one.
+// The sidecar that goes with an original is the one Photo Lab writes, sidecarPathFor's
+// "<dir>/<basename>.xmp".
+namespace photofiles {
+// Whether name can name a file or folder in a folder: not empty, "." or "..", without "/" or control
+// characters, at most 255 bytes in UTF-8, and without spaces at either end.
+bool isValidName(const QString &name);
+// Whether anything is at path, a dangling symlink included.
+bool pathTaken(const QString &path);
+// Whether a regular file (not a symlink) is at path.
+bool isRegularFile(const QString &path);
+// Whether a folder (not a symlink to one) is at path.
+bool isFolder(const QString &path);
+// Renames from to to, never replacing anything at to: an atomic no-replace rename, or for a file on a
+// filesystem without one, a hard link and unlinking the old name. On failure *error holds the errno.
+bool moveWithoutReplacing(const QString &from, const QString &to, int *error = nullptr);
+
+// A file moved to the desktop trash: where it was, and where the trash holds it.
+struct Trashed {
+    QString path;
+    QString trashPath;
+    bool operator==(const Trashed &other) const { return path == other.path && trashPath == other.trashPath; }
+};
+// Moves the file at path into the desktop trash, as the freedesktop.org trash specification sets out
+// (QFile::moveToTrash: the home trash in $XDG_DATA_HOME/Trash, or a .Trash-$uid at the top of another
+// filesystem, with an info/*.trashinfo naming the path). Never deletes it: when no trash on its
+// filesystem takes it, it stays and an error is returned.
+std::optional<Trashed> moveToTrash(const QString &path, QString *error);
+// Puts a trashed file back at its path, never over anything there, then removes its .trashinfo, as
+// restoring from the trash does. Returns an error, having changed nothing, when it can't.
+QString restoreFromTrash(const Trashed &file);
+// The .trashinfo the trash keeps for a file it holds at trashPath.
+QString trashInfoPath(const QString &trashPath);
+}
+
+// Removing photos from the catalog, moving them to the trash, renaming them, and creating, renaming,
+// and moving folders (issue #232), with undo for remove and delete. Remove and its undo change the
+// library and queue saves at once; the others are catalog transfers that move files on a worker and,
+// for a rename, update the catalog there too, putting the files back if the catalog can't follow.
+// Each refuses with a message and changes nothing when a check fails. Undo lasts for the session and
+// is cleared when the catalog is replaced.
+class PhotoFiles : public QObject {
+    Q_OBJECT
+public:
+    struct Callbacks {
+        // Whether photos may be removed or put back now (as for virtual copies).
+        std::function<bool()> canEdit;
+        // Before the library's rows change: ends a slider gesture and drops row-bound work.
+        std::function<void()> rowsChanging;
+        // A photo leaves the library: drops its thumbnail.
+        std::function<void(const QString &key)> forgetPhoto;
+    };
+
+    PhotoFiles(PhotoLibrary &library, CatalogSession &catalog, CollectionsController &collections,
+               Callbacks callbacks);
+
+    // Removes the photos with keys from the catalog, each original with its virtual copies, never
+    // touching a file. Like undo, only while no catalog save is waiting or running. Returns an empty
+    // string, or why nothing was removed.
+    QString remove(const QStringList &keys);
+    // What moving the photos with keys to the trash would move: {error, names (the originals' file
+    // names), sidecars (the sidecars' file names, without one the other half of a RAW+JPEG pair that
+    // stays, cataloged or only on disk, shares)}. error is set, and nothing would move, for a virtual
+    // copy, an original that still has virtual copies (maintainer decision D1), or one not at its path.
+    QVariantMap deletePlan(const QStringList &keys) const;
+    // Moves the photos with keys, and the sidecars deletePlan names, to the trash, then removes them
+    // from the catalog. Returns an empty string when started, or why not.
+    QString moveToTrash(const QStringList &keys);
+    // Renames the file of the photo with key, with its sidecar, keeping the extension. Refuses for one
+    // half of a RAW+JPEG pair whose sidecar the other half, cataloged or only on disk, shares. Returns an
+    // empty string when started, or why not.
+    QString rename(const QString &key, const QString &name);
+    // Creates the folder name in parent, listed in the library's folders this session.
+    QString createFolder(const QString &parent, const QString &name);
+    // Renames folder, or moves it into parent, with everything in it, and every cataloged photo in it.
+    QString renameFolder(const QString &folder, const QString &name);
+    QString moveFolder(const QString &folder, const QString &parent);
+    // The folders a folder can move into: the library's folders and the folders holding them, up to
+    // but not including the root, without the folder, those inside it, and its own parent.
+    QStringList folderTargets(const QString &folder) const;
+    // Undoes the last remove or move to the trash. Returns an empty string when done or started.
+    QString undo();
+    // {kind: "remove", "delete", or "" when there is nothing to undo, count: photos it would bring back}.
+    QVariantMap undoState() const;
+    // Forgets what can be undone and the folders created, for a new catalog.
+    void clear();
+
+signals:
+    // Photos were removed or put back; key is the photo to open, empty for none.
+    void rowsChanged(const QString &key);
+    // Photo paths changed: a rename or a folder moved. The library model has been rebuilt.
+    void pathsChanged();
+    void undoChanged();
+    // A file operation run as a transfer ended: operation is "delete", "rename", "renameFolder",
+    // "moveFolder", or "undoDelete", and error empty on success.
+    void finished(const QString &operation, const QString &error);
+    void statusChanged(int status);
+
+private:
+    struct Undo {
+        enum Kind { Remove, Delete };
+        Kind kind = Remove;
+        // The photos, with their rows before they went, in ascending rows.
+        QList<std::pair<int, PhotoLibrary::Photo>> photos;
+        // The albums and stacks as they were before.
+        QList<CatalogAlbum> albums;
+        // For a delete: the files moved to the trash.
+        QList<photofiles::Trashed> files;
+    };
+    // The photo to open once the photos at rows have gone: the open one if it stays, else the next
+    // that stays, else the one before; empty when none stays.
+    QString openAfter(const QList<int> &rows) const;
+    // Takes the photos at rows out of the library and queues their removal; returns the undo record.
+    Undo take(QList<int> rows);
+    // Puts an undone record's photos back in the library and queues them.
+    void putBack(const Undo &undo);
+    // Why a photo at path can't be put back: another original in the library uses its path.
+    QString pathInCatalog(const Undo &undo) const;
+    // Whether any cataloged photo's path is path or lies inside it, compared as import compares paths.
+    bool cataloged(const QString &path, const QString &except = {}) const;
+    QString moveFolderTo(const QString &folder, const QString &target, const QString &operation, int status);
+    // Changes recorded paths after a rename or folder move: path itself, and, for a folder, those in it.
+    void movePaths(const QString &from, const QString &to, bool folder);
+    QString busyMessage() const;
+
+    PhotoLibrary &m_library;
+    CatalogSession &m_catalog;
+    CollectionsController &m_collections;
+    Callbacks m_callbacks;
+    QList<Undo> m_undo;
+};

@@ -15,6 +15,7 @@
 #include "importcontroller.h"
 #include "metadatacontroller.h"
 #include "offlineoriginals.h"
+#include "photofiles.h"
 #include "photolibrary.h"
 #include "thumbnailcache.h"
 
@@ -147,6 +148,9 @@ class Backend : public QObject {
     // batchExportActive, copyImportActive, and sidecarWriting first, whose own signals cover those.
     // writable() changes only while busy is set (open, restore, backup), so busyChanged covers it.
     Q_PROPERTY(bool canEditVersions READ canEditVersions NOTIFY changed)
+    // The last remove or move to the trash that can be undone (issue #232): {kind: "remove", "delete",
+    // or "", count}.
+    Q_PROPERTY(QVariantMap fileUndo READ fileUndo NOTIFY fileUndoChanged)
     Q_PROPERTY(bool canRedo READ canRedo NOTIFY changed)
     Q_PROPERTY(bool dirty READ dirty NOTIFY changed)
     Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
@@ -691,6 +695,30 @@ public:
     // snapshots, and album places, never the original or any file. Opens the original. False when
     // refused, or when another photo is open.
     Q_INVOKABLE bool removeVirtualCopy(const QString &key);
+    // Photos and folders on disk (issue #232; see PhotoFiles). Each returns an empty string when done
+    // or started, else why nothing changed. removePhotos removes photos from the catalog, an original
+    // with its virtual copies, never touching a file. deletePlan says what deletePhotos would move to
+    // the trash ({error, names, sidecars}); deletePhotos moves the originals and their sidecars there
+    // and removes the photos, refusing virtual copies and originals that still have copies. renamePhoto
+    // renames a photo's file and sidecar; createFolder, renameFolder, and moveFolder change the
+    // library's folders, moving every photo in them. Transfers end with fileOperationFinished.
+    // undoFileOperation undoes the last remove or delete, putting trashed files back.
+    Q_INVOKABLE QString removePhotos(const QStringList &keys) { return m_files.remove(keys); }
+    Q_INVOKABLE QVariantMap deletePlan(const QStringList &keys) const { return m_files.deletePlan(keys); }
+    Q_INVOKABLE QString deletePhotos(const QStringList &keys) { return m_files.moveToTrash(keys); }
+    Q_INVOKABLE QString renamePhoto(const QString &key, const QString &name) { return m_files.rename(key, name); }
+    Q_INVOKABLE QString createFolder(const QString &parent, const QString &name) {
+        return m_files.createFolder(parent, name);
+    }
+    Q_INVOKABLE QString renameFolder(const QString &folder, const QString &name) {
+        return m_files.renameFolder(folder, name);
+    }
+    Q_INVOKABLE QString moveFolder(const QString &folder, const QString &parent) {
+        return m_files.moveFolder(folder, parent);
+    }
+    Q_INVOKABLE QStringList folderMoveTargets(const QString &folder) const { return m_files.folderTargets(folder); }
+    Q_INVOKABLE QString undoFileOperation() { return m_files.undo(); }
+    QVariantMap fileUndo() const { return m_files.undoState(); }
     // The side pane (issue #16). setSideView shows 0 (none), 1 (before/after), or 2 (reference, once
     // a photo is pinned); toggling one turns the other off. setBefore chooses Before for the open
     // photo and shows it: 0 unedited, 1 a snapshot by index, 2 a history step, 3 another version by
@@ -835,6 +863,9 @@ signals:
     void autoMasksChanged();
     // A selection ended: the mask it made or changed, or -1 with why.
     void autoMaskSelected(int mask, const QString &message);
+    void fileUndoChanged();
+    // A file operation run as a catalog transfer ended (see PhotoFiles::finished).
+    void fileOperationFinished(const QString &operation, const QString &error);
 
 private:
     static EditSession::Geometry geometryOf(const QVariantMap &geometry);
@@ -881,6 +912,8 @@ private:
     SideView m_side;
     // The selected photo's editable metadata and the lazily filled source metadata cache.
     MetadataController m_metadata;
+    // Removing, deleting, and renaming photos, and the library's folders (issue #232).
+    PhotoFiles m_files;
     // The profile store's list, and profiles being added (issue #144).
     CameraProfiles m_cameraProfiles;
     Looks m_looks;
