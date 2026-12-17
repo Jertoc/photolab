@@ -59,6 +59,12 @@ ExportMetadata exportMetadataFor(const PhotoMetadata &edited, const std::optiona
         metadata.capturedAt = source->capturedAt;
         metadata.utcOffsetMinutes = source->utcOffsetMinutes;
     }
+    // Place names are location (decision 3 on issue #235): they go out only with the coordinates' option.
+    metadata.iptc = edited.iptc;
+    for (int field = 0; field < iptc::FieldCount; ++field) {
+        if (iptc::fields[field].location && !includeLocation)
+            metadata.iptc[field].clear();
+    }
     if (includeLocation && source && source->readOk && source->gpsLatitude && source->gpsLongitude) {
         metadata.gpsLatitude = source->gpsLatitude;
         metadata.gpsLongitude = source->gpsLongitude;

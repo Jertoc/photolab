@@ -130,7 +130,7 @@ bool isValidKeywordSetName(const QString &name) {
 }
 
 namespace {
-constexpr int schemaVersion = 12;
+constexpr int schemaVersion = 13;
 constexpr int applicationId = 0x50484c42;  // PHLB
 
 enum class OpenMode { Create, Existing, ReadOnly };
@@ -1326,7 +1326,7 @@ bool validMetadata(const CatalogPhoto &photo) {
         static const QRegularExpression sha256(QStringLiteral("^[0-9a-f]{64}$"));
         if ((!metadata->captureOverride.isEmpty() && !isIsoDateTime(metadata->captureOverride, true)) ||
             (!metadata->sidecarSha256.isEmpty() && !sha256.match(metadata->sidecarSha256).hasMatch()) ||
-            (metadata->sidecarSize && *metadata->sidecarSize < 0) ||
+            (metadata->sidecarSize && *metadata->sidecarSize < 0) || metadata->iptcUnread > iptc::allFields ||
             !std::all_of(metadata->keywords.cbegin(), metadata->keywords.cend(), isValidKeywordPath))
             return false;
     }
@@ -1698,12 +1698,24 @@ QString writeMetadata(QSqlDatabase &database, const QList<CatalogPhoto> &photos)
             error = query.lastError().text();
     };
     if (anyMetadata) {
-        prepare(fields, "INSERT INTO photo_metadata(photo_id, title, caption, creator, copyright, capture_override, "
-                        "sidecar_sha256, sidecar_size, sidecar_mtime_ns) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
-                        "ON CONFLICT(photo_id) DO UPDATE SET title = excluded.title, caption = excluded.caption, "
-                        "creator = excluded.creator, copyright = excluded.copyright, "
-                        "capture_override = excluded.capture_override, sidecar_sha256 = excluded.sidecar_sha256, "
-                        "sidecar_size = excluded.sidecar_size, sidecar_mtime_ns = excluded.sidecar_mtime_ns");
+        // The IPTC Core columns (schema v13) follow the earlier ones, in iptc::fields order.
+        QString columns, values, updates;
+        for (const auto &field : iptc::fields) {
+            columns += QStringLiteral(", %1").arg(QLatin1String(field.column));
+            values += QStringLiteral(", ?");
+            updates += QStringLiteral(", %1 = excluded.%1").arg(QLatin1String(field.column));
+        }
+        const QString statement =
+            QStringLiteral("INSERT INTO photo_metadata(photo_id, title, caption, creator, copyright, capture_override, "
+                           "sidecar_sha256, sidecar_size, sidecar_mtime_ns, iptc_unread%1) "
+                           "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?%2) "
+                           "ON CONFLICT(photo_id) DO UPDATE SET title = excluded.title, caption = excluded.caption, "
+                           "creator = excluded.creator, copyright = excluded.copyright, "
+                           "capture_override = excluded.capture_override, sidecar_sha256 = excluded.sidecar_sha256, "
+                           "sidecar_size = excluded.sidecar_size, sidecar_mtime_ns = excluded.sidecar_mtime_ns, "
+                           "iptc_unread = excluded.iptc_unread%3")
+                .arg(columns, values, updates);
+        prepare(fields, statement.toUtf8().constData());
         prepare(clearKeywords, "DELETE FROM photo_keywords WHERE photo_id = ?");
         prepare(link, "INSERT OR IGNORE INTO photo_keywords(photo_id, keyword_id) VALUES (?, ?)");
     }
@@ -1730,6 +1742,11 @@ QString writeMetadata(QSqlDatabase &database, const QList<CatalogPhoto> &photos)
             fields.bindValue(6, nullable(metadata->sidecarSha256));
             fields.bindValue(7, nullable(metadata->sidecarSize));
             fields.bindValue(8, nullable(metadata->sidecarMtimeNs));
+            fields.bindValue(9, qlonglong(metadata->iptcUnread));
+            for (int field = 0; field < iptc::FieldCount; ++field) {
+                const QString &value = metadata->iptc[field];
+                fields.bindValue(10 + field, value.isNull() ? QStringLiteral("") : value);
+            }
             if (!fields.exec())
                 return fields.lastError().text();
             clearKeywords.bindValue(0, photo.id);
@@ -1869,8 +1886,12 @@ QString readMetadata(QSqlDatabase &database, QList<CatalogPhoto> &photos, QList<
     for (qsizetype index = 0; index < photos.size(); ++index)
         rows.insert(photos[index].id, index);
 
-    if (!query.exec("SELECT photo_id, title, caption, creator, copyright, capture_override, sidecar_sha256, "
-                    "sidecar_size, sidecar_mtime_ns FROM photo_metadata"))
+    QString iptcColumns;
+    for (const auto &field : iptc::fields)
+        iptcColumns += QStringLiteral(", %1").arg(QLatin1String(field.column));
+    if (!query.exec(QStringLiteral("SELECT photo_id, title, caption, creator, copyright, capture_override, sidecar_sha256, "
+                                   "sidecar_size, sidecar_mtime_ns, iptc_unread%1 FROM photo_metadata")
+                        .arg(iptcColumns)))
         return query.lastError().text();
     while (query.next()) {
         const auto row = rows.constFind(query.value(0).toString());
@@ -1883,8 +1904,17 @@ QString readMetadata(QSqlDatabase &database, QList<CatalogPhoto> &photos, QList<
         metadata.copyright = query.value(4).toString();
         metadata.captureOverride = query.value(5).toString();
         metadata.sidecarSha256 = query.value(6).toString();
-        if (!readInteger(query.value(7), metadata.sidecarSize) || !readInteger(query.value(8), metadata.sidecarMtimeNs))
+        std::optional<qint64> unread;
+        if (!readInteger(query.value(7), metadata.sidecarSize) || !readInteger(query.value(8), metadata.sidecarMtimeNs) ||
+            !readInteger(query.value(9), unread) || !unread || *unread < 0 || *unread > iptc::allFields)
             return invalidMetadataError();
+        metadata.iptcUnread = quint32(*unread);
+        for (int field = 0; field < iptc::FieldCount; ++field) {
+            const QVariant value = query.value(10 + field);
+            if (value.typeId() != QMetaType::QString)
+                return invalidMetadataError();
+            metadata.iptc[field] = value.toString();
+        }
         photos[*row].metadata = std::move(metadata);
     }
     if (query.lastError().isValid())
@@ -2257,6 +2287,20 @@ QString migrate(QSqlDatabase &database) {
                         "PRIMARY KEY (list, photo_id), UNIQUE (list, position))")
           && query.exec("CREATE INDEX photo_order_photo ON photo_order(photo_id)")
           && query.exec("PRAGMA user_version = 12");
+    }
+    if (ok && version < 13) {
+        // The IPTC Core fields (issue #235, maintainer decision 1): a text column each, empty for existing
+        // rows, and iptc_unread, the fields Photo Lab has never read or been given. Existing rows get every
+        // field's bit, since a sidecar read before v13 was never read for them, so a sidecar write leaves
+        // their properties in the file alone until the user sets or loads them.
+        for (const auto &field : iptc::fields) {
+            ok = ok && query.exec(QStringLiteral("ALTER TABLE photo_metadata ADD COLUMN %1 TEXT NOT NULL DEFAULT ''")
+                                      .arg(QLatin1String(field.column)));
+        }
+        ok = ok && query.exec(QStringLiteral("ALTER TABLE photo_metadata ADD COLUMN iptc_unread INTEGER NOT NULL "
+                                             "DEFAULT %1 CHECK(iptc_unread BETWEEN 0 AND %1)")
+                                  .arg(iptc::allFields))
+          && query.exec("PRAGMA user_version = 13");
     }
     if (ok && database.commit())
         return {};

@@ -303,20 +303,32 @@ std::optional<std::optional<EditPreset>> Backend::importPreset(const QString &na
     return std::optional<EditPreset>{*preset};
 }
 
-bool Backend::importPhotos(const QList<QUrl> &urls, const QString &presetName) {
-    const auto preset = importPreset(presetName);
+std::optional<std::optional<MetadataPreset>> Backend::importMetadataPreset(const QString &name) {
+    if (name.isEmpty())
+        return std::optional<MetadataPreset>{};
+    readMetadataPresets();
+    const auto *preset = findMetadataPreset(*m_metadataPresets, name);
     if (!preset)
+        return std::nullopt;
+    return std::optional<MetadataPreset>{*preset};
+}
+
+bool Backend::importPhotos(const QList<QUrl> &urls, const QString &presetName, const QString &metadataPresetName) {
+    const auto preset = importPreset(presetName);
+    const auto metadataPreset = importMetadataPreset(metadataPresetName);
+    if (!preset || !metadataPreset)
         return false;
-    m_import.importPhotos(urls, *preset);
+    m_import.importPhotos(urls, *preset, *metadataPreset);
     return true;
 }
 
 bool Backend::importCopies(const QList<QUrl> &urls, const QString &destination, const QString &prefix,
-                           const QString &presetName) {
+                           const QString &presetName, const QString &metadataPresetName) {
     const auto preset = importPreset(presetName);
-    if (!preset)
+    const auto metadataPreset = importMetadataPreset(metadataPresetName);
+    if (!preset || !metadataPreset)
         return false;
-    m_import.importCopies(urls, destination, prefix, *preset);
+    m_import.importCopies(urls, destination, prefix, *preset, *metadataPreset);
     return true;
 }
 
@@ -1100,6 +1112,110 @@ void Backend::importEditPresetFrom(const QUrl &url) {
         return QStringLiteral("imported");
     });
     emit editPresetFileFinished(result, read.preset->name);
+}
+
+void Backend::readMetadataPresets() {
+    const MetadataPresets loaded = loadMetadataPresets(metadataPresetsPath());
+    const auto contents = [](const QList<MetadataPreset> &presets) {
+        QList<std::pair<QString, QMap<QString, QString>>> list;
+        for (const auto &preset : presets)
+            list.append({preset.name, preset.fields});
+        return list;
+    };
+    const bool changed = !m_metadataPresets || contents(*m_metadataPresets) != contents(loaded.presets) ||
+                         m_metadataPresetsReadable != loaded.error.isEmpty();
+    m_metadataPresets = loaded.presets;
+    m_metadataPresetsReadable = loaded.error.isEmpty();
+    if (changed)
+        emit metadataPresetsChanged();
+}
+
+QVariantList Backend::metadataPresets() {
+    if (!m_metadataPresets) {
+        const MetadataPresets loaded = loadMetadataPresets(metadataPresetsPath());
+        m_metadataPresets = loaded.presets;
+        m_metadataPresetsReadable = loaded.error.isEmpty();
+    }
+    QVariantList list;
+    for (const auto &preset : std::as_const(*m_metadataPresets)) {
+        QVariantMap fields;
+        for (auto it = preset.fields.cbegin(); it != preset.fields.cend(); ++it)
+            fields.insert(it.key(), it.value());
+        list.append(QVariantMap{{"name", preset.name}, {"fields", fields}});
+    }
+    return list;
+}
+
+bool Backend::metadataPresetsReadable() {
+    metadataPresets();
+    return m_metadataPresetsReadable;
+}
+
+void Backend::reloadMetadataPresets() {
+    readMetadataPresets();
+}
+
+QStringList Backend::metadataPresetFieldKeys() const {
+    return metadataPresetFields();
+}
+
+QString Backend::writeMetadataPresets(const std::function<QString(QList<MetadataPreset> &)> &change) {
+    const QString path = metadataPresetsPath();
+    auto current = loadMetadataPresets(path);
+    if (!current.error.isEmpty()) {
+        readMetadataPresets();
+        return QStringLiteral("unreadable");
+    }
+    const QString result = change(current.presets);
+    if (result == QLatin1String("saved") || result == QLatin1String("deleted")) {
+        if (!saveMetadataPresets(path, current.presets).isEmpty()) {
+            readMetadataPresets();
+            return QStringLiteral("failed");
+        }
+    }
+    readMetadataPresets();
+    return result;
+}
+
+QString Backend::saveMetadataPreset(const QString &name, const QVariantMap &fields) {
+    if (!isValidPresetName(name))
+        return QStringLiteral("invalidName");
+    QMap<QString, QString> values;
+    for (auto it = fields.cbegin(); it != fields.cend(); ++it) {
+        if (it.value().typeId() != QMetaType::QString)
+            return QStringLiteral("invalid");
+        values.insert(it.key(), it.value().toString());
+    }
+    const auto preset = makeMetadataPreset(name, values);
+    if (!preset)
+        return QStringLiteral("invalid");
+    return writeMetadataPresets([&](QList<MetadataPreset> &presets) {
+        // Replacing keeps the preset's place and takes the new spelling of its name.
+        if (const auto *existing = findMetadataPreset(presets, name))
+            presets[existing - presets.constData()] = *preset;
+        else
+            presets.append(*preset);
+        return QStringLiteral("saved");
+    });
+}
+
+QString Backend::deleteMetadataPreset(const QString &name) {
+    return writeMetadataPresets([&](QList<MetadataPreset> &presets) {
+        const auto *existing = findMetadataPreset(presets, name);
+        if (!existing)
+            return QStringLiteral("missing");
+        presets.removeAt(existing - presets.constData());
+        return QStringLiteral("deleted");
+    });
+}
+
+int Backend::applyMetadataPreset(const QString &name, const QStringList &keys) {
+    // The file as it is now, so a preset changed by another window applies as saved.
+    readMetadataPresets();
+    const auto *preset = findMetadataPreset(*m_metadataPresets, name);
+    if (!preset)
+        return -1;
+    return m_metadata.applyPreset(*preset, keys);
 }
 
 QVariantMap Backend::undoPaste() {

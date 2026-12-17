@@ -82,6 +82,12 @@
 using namespace photolab_test;
 
 namespace {
+// A distinct value for the IPTC field named key (issue #235), with a second line in a multiline one.
+QString iptcValue(const char *key) {
+    const int field = iptc::fieldIndex(QString::fromLatin1(key));
+    return QString("%1 value").arg(QLatin1String(key)) + (iptc::fields[field].multiline ? "\nsecond line" : "");
+}
+
 // Three photos and a CollectionsController whose callbacks and signals are logged in events.
 struct CollectionsFixture {
     const QString a = "/photos/a.jpg", b = "/photos/b.jpg", c = "/photos/c.jpg";
@@ -193,6 +199,9 @@ struct FilesFixture {
         backend.finishAdjustment();
         QCOMPARE(backend.saveSnapshot("Bright"), QString("saved"));
         QCOMPARE(backend.addKeyword("sea", scene.a), QString());
+        // Every IPTC Core field (issue #235).
+        for (const auto &field : iptc::fields)
+            QCOMPARE(backend.setMetadataField(field.key, iptcValue(field.key), scene.a), QString());
         if (copy) {
             QVERIFY(backend.createVirtualCopy());
             QTRY_VERIFY(backend.sourceReady() && backend.isVirtualCopy());
@@ -230,6 +239,8 @@ struct FilesFixture {
         QCOMPARE(backend.historySteps().size(), 3);
         QCOMPARE(backend.snapshots().size(), 1);
         QCOMPARE(backend.keywords(), QStringList{"sea"});
+        for (const auto &field : iptc::fields)
+            QCOMPARE(backend.metadata().value(field.key).toString(), iptcValue(field.key));
         QCOMPARE(backend.photoStack(backend.libraryModel()->sourceRowForKey(scene.a)).value("size").toInt(), 2);
         if (!scene.copy.isEmpty()) {
             open(backend, scene.copy);
@@ -6811,6 +6822,260 @@ private slots:
         }
     }
 
+    // Issue #235: metadata presets in one per-user JSON file, each holding only the fields it sets, a
+    // field set empty on purpose kept apart from one it doesn't set.
+    void metadataPresetsAreStoredPerUserAndRefuseMalformedFiles() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QByteArray previous = qgetenv("XDG_CONFIG_HOME");
+        const bool hadPrevious = qEnvironmentVariableIsSet("XDG_CONFIG_HOME");
+        const auto restore = qScopeGuard([&] {
+            hadPrevious ? qputenv("XDG_CONFIG_HOME", previous) : qunsetenv("XDG_CONFIG_HOME");
+        });
+        qputenv("XDG_CONFIG_HOME", dir.path().toUtf8());
+        const QString path = dir.filePath("photolab/metadata-presets.json");
+        QCOMPARE(metadataPresetsPath(), path);
+        QVERIFY(loadMetadataPresets(path).presets.isEmpty() && loadMetadataPresets(path).error.isEmpty());
+
+        // A name, at least one field, and only fields a preset holds: never the capture-time override.
+        QVERIFY(!makeMetadataPreset("  ", {{"city", "Aarhus"}}));
+        QVERIFY(!makeMetadataPreset("Agency", {}));
+        QVERIFY(!makeMetadataPreset("Agency", {{"captureOverride", "2024-06-15 14:30"}}));
+        QVERIFY(!makeMetadataPreset("Agency", {{"keywords", "Sea"}}));
+        QVERIFY(!makeMetadataPreset("Agency", {{"city", "Aarhus"}, {"lens", "50 mm"}}));
+        QCOMPARE(metadataPresetFields().size(), qsizetype(4 + iptc::FieldCount));
+        // Values are cleaned as the Info tab cleans them; an empty one is kept, to clear that field.
+        const auto agency = makeMetadataPreset(" Agency ", {{"creator", " Ada "}, {"credit", "Agency\nwire"},
+                                                            {"usageTerms", "Editorial\r\nonly "}, {"city", ""}});
+        QVERIFY(agency);
+        QCOMPARE(agency->name, QString("Agency"));
+        QCOMPARE(agency->fields, (QMap<QString, QString>{{"city", ""}, {"creator", "Ada"}, {"credit", "Agency wire"},
+                                                         {"usageTerms", "Editorial\nonly"}}));
+        const auto studio = makeMetadataPreset("Studio", {{"headline", "News"}});
+        QVERIFY(studio);
+        QVERIFY(!saveMetadataPresets(path, {*agency, *agency}).isEmpty());
+        auto renamed = *agency;
+        renamed.name = "AGENCY";
+        QVERIFY(!saveMetadataPresets(path, {*agency, renamed}).isEmpty());
+        QVERIFY(saveMetadataPresets(path, {*agency, *studio}).isEmpty());
+        const auto loaded = loadMetadataPresets(path);
+        QVERIFY2(loaded.error.isEmpty(), qPrintable(loaded.error));
+        QCOMPARE(loaded.presets.size(), 2);
+        QCOMPARE(loaded.presets[0].name, QString("Agency"));
+        QCOMPARE(loaded.presets[0].fields, agency->fields);
+        QCOMPARE(loaded.presets[1].fields, studio->fields);
+        QCOMPARE(findMetadataPreset(loaded.presets, "agency")->name, QString("Agency"));
+        QVERIFY(!findMetadataPreset(loaded.presets, "Other"));
+        // The file: {"version": 1, "presets": [{"name", "fields": {key: value}}]}, an empty value for a
+        // field cleared on purpose, and no key for one left alone. Saving what was read writes the same bytes.
+        QFile stored(path);
+        QVERIFY(stored.open(QIODevice::ReadOnly));
+        const QByteArray bytes = stored.readAll();
+        stored.close();
+        const auto root = QJsonDocument::fromJson(bytes).object();
+        QCOMPARE(root["version"].toInt(), 1);
+        const auto fields = root["presets"].toArray()[0].toObject()["fields"].toObject();
+        QCOMPARE(fields.keys(), (QStringList{"city", "creator", "credit", "usageTerms"}));
+        QVERIFY(fields["city"].isString() && fields["city"].toString().isEmpty());
+        QVERIFY(!fields.contains("state"));
+        QVERIFY(saveMetadataPresets(path, loaded.presets).isEmpty());
+        QVERIFY(stored.open(QIODevice::ReadOnly));
+        QCOMPARE(stored.readAll(), bytes);
+        stored.close();
+        // Applying sets only the preset's fields, an empty one by clearing it, and makes each IPTC field it
+        // sets the catalog's own.
+        PhotoMetadata metadata;
+        metadata.title = "Kept";
+        metadata.iptc[iptc::City] = "Aarhus";
+        metadata.iptc[iptc::State] = "Jutland";
+        metadata.iptcUnread = iptc::allFields;
+        QVERIFY(applyMetadataPreset(metadata, *agency));
+        QCOMPARE(metadata.title, QString("Kept"));
+        QCOMPARE(metadata.creator, QString("Ada"));
+        QCOMPARE(metadata.iptc[iptc::City], QString());
+        QCOMPARE(metadata.iptc[iptc::State], QString("Jutland"));
+        QCOMPARE(metadata.iptc[iptc::Credit], QString("Agency wire"));
+        QCOMPARE(metadata.iptcUnread, iptc::allFields & ~(iptc::bit(iptc::City) | iptc::bit(iptc::Credit) |
+                                                          iptc::bit(iptc::UsageTerms)));
+        QVERIFY(!applyMetadataPreset(metadata, *agency));
+
+        // Each malformed store is refused whole.
+        const QString good = R"({"name":"Good","fields":{"city":"Aarhus"}})";
+        const QStringList broken{
+            "not json",
+            R"({"version":2,"presets":[]})",
+            R"({"version":1,"presets":{}})",
+            QString(R"({"version":1,"presets":[%1,{"name":"GOOD","fields":{"city":""}}]})").arg(good),
+            R"({"version":1,"presets":[{"name":"Bad","fields":{}}]})",
+            R"({"version":1,"presets":[{"name":"Bad","fields":{"lens":"50 mm"}}]})",
+            R"({"version":1,"presets":[{"name":"Bad","fields":{"captureOverride":"2024-06-15T14:30:00"}}]})",
+            R"({"version":1,"presets":[{"name":"Bad","fields":{"city":5}}]})",
+            R"({"version":1,"presets":[{"name":"Bad","fields":{"city":" padded "}}]})",
+            R"({"version":1,"presets":[{"name":"Bad","fields":{"city":"two\nlines"}}]})",
+            R"({"version":1,"presets":[{"name":"Tab\there","fields":{"city":"Aarhus"}}]})",
+            R"({"version":1,"presets":[{"name":"Bad"}]})",
+            QString(R"({"version":1,"presets":[%1]})").arg(good) + QString(1024 * 1024, ' '),
+        };
+        for (const QString &contents : broken) {
+            QVERIFY(write(path, contents.toUtf8()));
+            const auto refused = loadMetadataPresets(path);
+            QVERIFY2(!refused.error.isEmpty() && refused.presets.isEmpty(), qPrintable(contents.left(200)));
+        }
+        QVERIFY(write(path, QString(R"({"version":1,"presets":[%1]})").arg(good).toUtf8()));
+        QCOMPARE(loadMetadataPresets(path).presets.size(), 1);
+
+        // Through the backend: saved, replaced by name ignoring case, and deleted.
+        {
+            Backend backend;
+            QVERIFY(backend.metadataPresetsReadable());
+            QCOMPARE(backend.metadataPresets().size(), 1);
+            QSignalSpy changed(&backend, &Backend::metadataPresetsChanged);
+            QCOMPARE(backend.saveMetadataPreset("Studio", {{"headline", "News"}, {"state", ""}}), QString("saved"));
+            QCOMPARE(changed.size(), 1);
+            QCOMPARE(backend.saveMetadataPreset("  ", {{"headline", "News"}}), QString("invalidName"));
+            QCOMPARE(backend.saveMetadataPreset("Empty", {}), QString("invalid"));
+            QCOMPARE(backend.saveMetadataPreset("Number", {{"city", 5}}), QString("invalid"));
+            QCOMPARE(backend.saveMetadataPreset("Override", {{"captureOverride", "2024-06-15 14:30"}}), QString("invalid"));
+            QCOMPARE(backend.saveMetadataPreset("good", {{"country", "Denmark"}}), QString("saved"));
+            const auto presets = backend.metadataPresets();
+            QCOMPARE(presets.size(), 2);
+            QCOMPARE(presets[0].toMap().value("name").toString(), QString("good"));
+            QCOMPARE(presets[0].toMap().value("fields").toMap(), (QVariantMap{{"country", "Denmark"}}));
+            QCOMPARE(presets[1].toMap().value("fields").toMap(), (QVariantMap{{"headline", "News"}, {"state", ""}}));
+            QCOMPARE(backend.metadataPresetFieldKeys(), metadataPresetFields());
+            QCOMPARE(backend.deleteMetadataPreset("STUDIO"), QString("deleted"));
+            QCOMPARE(backend.deleteMetadataPreset("Studio"), QString("missing"));
+            QCOMPARE(loadMetadataPresets(path).presets.size(), 1);
+        }
+
+        // A store that can't be read is never written over.
+        const QByteArray damaged = R"({"version":9,"presets":[]})";
+        QVERIFY(write(path, damaged));
+        Backend backend;
+        QVERIFY(!backend.metadataPresetsReadable());
+        QCOMPARE(backend.saveMetadataPreset("New", {{"city", "Aarhus"}}), QString("unreadable"));
+        QCOMPARE(backend.deleteMetadataPreset("Good"), QString("unreadable"));
+        QCOMPARE(backend.applyMetadataPreset("Good", {"anything"}), -1);
+        QFile kept(path);
+        QVERIFY(kept.open(QIODevice::ReadOnly));
+        QCOMPARE(kept.readAll(), damaged);
+    }
+
+    // Issue #235: a metadata preset applied to marked photos, on a reference import, and on a copy import
+    // sets only its fields, over a sidecar's, and the result is saved.
+    void appliesAMetadataPresetToMarkedPhotosAndOnImport() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QByteArray previous = qgetenv("XDG_CONFIG_HOME");
+        const bool hadPrevious = qEnvironmentVariableIsSet("XDG_CONFIG_HOME");
+        const auto restore = qScopeGuard([&] {
+            hadPrevious ? qputenv("XDG_CONFIG_HOME", previous) : qunsetenv("XDG_CONFIG_HOME");
+        });
+        qputenv("XDG_CONFIG_HOME", dir.filePath("config").toUtf8());
+        const auto preset = makeMetadataPreset(
+            "Agency", {{"city", "Copenhagen"}, {"credit", ""}, {"headline", "News"}, {"contactEmail", "desk@example.com"}});
+        QVERIFY(preset);
+        QVERIFY(saveMetadataPresets(metadataPresetsPath(), {*preset}).isEmpty());
+
+        const auto photo = [&](const QString &folder, const QString &name, QColor color) {
+            QDir().mkpath(dir.filePath(folder));
+            QImage image(40, 30, QImage::Format_RGB32);
+            image.fill(color);
+            const QString path = dir.filePath(folder + "/" + name);
+            return image.save(path) ? path : QString();
+        };
+        const QString a = photo("in", "a.png", Qt::red);
+        const QString b = photo("in", "b.png", Qt::green);
+        const QString read = photo("in", "read.png", Qt::blue);
+        const QString plain = photo("in", "plain.png", Qt::yellow);
+        const QString copied = photo("in", "copied.png", Qt::cyan);
+        QVERIFY(!a.isEmpty() && !b.isEmpty() && !read.isEmpty() && !plain.isEmpty() && !copied.isEmpty());
+        // Sidecars another app wrote, through Exiv2.
+        const QList<MetadataValue> sidecar{{"Xmp.dc.title", "lang=x-default From sidecar"},
+                                           {"Xmp.photoshop.City", "Aarhus"},
+                                           {"Xmp.photoshop.State", "Jutland"},
+                                           {"Xmp.photoshop.Credit", "Bo"}};
+        QCOMPARE(writeSidecar(dir.filePath("in/read.xmp"), sidecar), QString());
+        QCOMPARE(writeSidecar(dir.filePath("in/copied.xmp"), sidecar), QString());
+        QVERIFY(QDir().mkpath(dir.filePath("copies")));
+        const QString catalog = dir.filePath("catalog.sqlite3");
+        const auto shown = [](Backend &backend, const QString &path) {
+            const int row = backend.photoModel()->rowForPath(path);
+            if (row < 0)
+                return QVariantMap{{"missing", true}};
+            backend.select(row);
+            return backend.metadata();
+        };
+        // What the preset gives, over the other fields a photo had.
+        const auto checkPreset = [](const QVariantMap &metadata, const QVariantMap &others) {
+            QVariantMap expected{{"city", "Copenhagen"}, {"credit", ""}, {"headline", "News"},
+                                 {"contactEmail", "desk@example.com"}};
+            expected.insert(others);
+            for (auto it = expected.cbegin(); it != expected.cend(); ++it) {
+                if (metadata.value(it.key()).toString() != it.value().toString())
+                    return QString("%1 is \"%2\"").arg(it.key(), metadata.value(it.key()).toString());
+            }
+            for (const auto &key : metadataPresetFields()) {
+                if (!expected.contains(key) && !metadata.value(key).toString().isEmpty())
+                    return QString("%1 was set").arg(key);
+            }
+            return QString();
+        };
+        const QVariantMap aOthers{{"title", "A title"}, {"state", "Funen"}};
+        const QVariantMap bOthers{{"country", "Denmark"}};
+        const QVariantMap readOthers{{"title", "From sidecar"}, {"state", "Jutland"}};
+        QString copyPath;
+        {
+            Backend backend;
+            backend.openCatalog(catalog, FilesFixture::urls({a, b}));
+            QTRY_VERIFY(backend.photos().size() == 2 && backend.sourceReady() && !backend.busy());
+            const QString keyA = FilesFixture::key(backend, a), keyB = FilesFixture::key(backend, b);
+            QCOMPARE(backend.setMetadataField("title", "A title", keyA), QString());
+            QCOMPARE(backend.setMetadataField("city", "Odense", keyA), QString());
+            QCOMPARE(backend.setMetadataField("state", "Funen", keyA), QString());
+            QCOMPARE(backend.setMetadataField("credit", "Ann", keyA), QString());
+            QCOMPARE(backend.setMetadataField("country", "Denmark", keyB), QString());
+
+            // The marked photos: only the preset's fields change, an empty one by clearing it.
+            QCOMPARE(backend.applyMetadataPreset("Missing", {keyA, keyB}), -1);
+            QCOMPARE(backend.applyMetadataPreset("agency", {keyA, keyB, "unknown"}), 2);
+            QCOMPARE(checkPreset(shown(backend, a), aOthers), QString());
+            QCOMPARE(checkPreset(shown(backend, b), bOthers), QString());
+            // Metadata edits aren't in the undo history, and a preset's aren't either.
+            QVERIFY(!backend.canUndo());
+            QCOMPARE(backend.applyMetadataPreset("Agency", {keyA, keyB}), 0);
+
+            // A preset that isn't there refuses the import.
+            QVERIFY(!backend.importPhotos(FilesFixture::urls({read, plain}), {}, "Missing"));
+            QTest::qWait(50);
+            QCOMPARE(backend.photoModel()->rowCount(), 2);
+            // Referenced in place: over the sidecar's fields, which it leaves as they were.
+            const auto sidecarBefore = folderSnapshot(dir.filePath("in"));
+            QVERIFY(backend.importPhotos(FilesFixture::urls({read, plain}), {}, "agency"));
+            QTRY_VERIFY(!backend.busy() && backend.photoModel()->rowCount() == 4);
+            QCOMPARE(checkPreset(shown(backend, read), readOthers), QString());
+            QCOMPARE(checkPreset(shown(backend, plain), {}), QString());
+            QCOMPARE(folderSnapshot(dir.filePath("in")), sidecarBefore);
+            // Copied, with the preset over the source's sidecar.
+            QVERIFY(backend.importCopies(FilesFixture::urls({copied}), dir.filePath("copies"), "", "", "Agency"));
+            QTRY_VERIFY(!backend.busy() && backend.photoModel()->rowCount() == 5);
+            copyPath = QDir(dir.filePath("copies")).filePath("copied.png");
+            QCOMPARE(checkPreset(shown(backend, copyPath), readOthers), QString());
+            QTRY_VERIFY(!backend.catalogSaving() && backend.canBackupCatalog());
+            QVERIFY2(backend.catalogSaveError().isEmpty(), qPrintable(backend.catalogSaveError()));
+        }
+        // Saved with the photos.
+        Backend reopened;
+        reopened.openCatalog(catalog, {});
+        QTRY_VERIFY(!reopened.busy() && reopened.photoModel()->rowCount() == 5);
+        QCOMPARE(checkPreset(shown(reopened, a), aOthers), QString());
+        QCOMPARE(checkPreset(shown(reopened, b), bOthers), QString());
+        QCOMPARE(checkPreset(shown(reopened, read), readOthers), QString());
+        QCOMPARE(checkPreset(shown(reopened, plain), {}), QString());
+        QCOMPARE(checkPreset(shown(reopened, copyPath), readOthers), QString());
+        QTRY_VERIFY(!reopened.catalogSaving());
+    }
+
     void exportPresetsAreStoredPerUserAndProtectTheFile() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
@@ -8764,6 +9029,103 @@ private slots:
         QVERIFY(!MetadataController::cleanedValue("captureOverride", "15/06/2024"));
     }
 
+    // Issue #235: each IPTC field is edited as the title or caption is, saved, and the same after a reload.
+    void metadataControllerEditsIptcFieldsThatPersistAndReload() {
+        SourceReader reader([](const QString &) { return cameraRecord("Nikon"); });
+        MetadataFixture f;
+        const auto path = f.image("a.png", Qt::cyan);
+        QVERIFY(f.open({path}));
+        QVERIFY(f.show(0) && f.settle());
+        f.changes = 0;
+        for (const auto &field : iptc::fields)
+            QCOMPARE(f.metadata.setField(field.key, "  " + iptcValue(field.key) + " \r\n"), QString());
+        QCOMPARE(f.changes, int(iptc::FieldCount));
+        // One line for most, several for the instructions, usage terms, and contact address.
+        QCOMPARE(f.metadata.setField("city", "Copen\nhagen"), QString());
+        QCOMPARE(f.metadata.metadata().value("city").toString(), QString("Copen hagen"));
+        QCOMPARE(f.metadata.setField("city", iptcValue("city")), QString());
+        QCOMPARE(*MetadataController::cleanedValue("headline", QString(300, 'x')), QString(MetadataController::MaxLineLength, 'x'));
+        QCOMPARE(*MetadataController::cleanedValue("instructions", QString(2500, 'x')),
+                 QString(MetadataController::MaxCaptionLength, 'x'));
+        const auto shown = f.metadata.metadata();
+        for (const auto &field : iptc::fields)
+            QCOMPARE(shown.value(field.key).toString(), iptcValue(field.key));
+        QCOMPARE(f.library.photo(0).history.size(), 1);
+
+        QVERIFY(f.settle());
+        QVERIFY(f.session.saveError().isEmpty());
+        const auto stored = f.stored("a");
+        QVERIFY(stored.metadata);
+        for (int field = 0; field < iptc::FieldCount; ++field)
+            QCOMPARE(stored.metadata->iptc[field], iptcValue(iptc::fields[field].key));
+        QCOMPARE(stored.metadata->iptcUnread, quint32(0));
+        f.library.replaceFromCatalog(f.contents());
+        f.library.setSelected(0);
+        QCOMPARE(f.metadata.metadata(), shown);
+        // Clearing one stores it empty.
+        QCOMPARE(f.metadata.setField("contactPhone", ""), QString());
+        QVERIFY(f.settle());
+        QCOMPARE(f.stored("a").metadata->iptc[iptc::ContactPhone], QString());
+    }
+
+    // Issue #235: a photo cataloged before schema v13 never read its sidecar's IPTC fields, so a write
+    // leaves them as the sidecar holds them, besides the one the user set; a sidecar load reads them all.
+    void sidecarWritesKeepIptcFieldsTheCatalogNeverRead() {
+        SidecarFixture f;
+        QVERIFY(f.start());
+        const QString path = f.photo("IMG_0001.png");
+        QCOMPARE(writeSidecar(f.shoot("IMG_0001.xmp"), {{"Xmp.dc.title", "lang=x-default Harbour"},
+                                                        {"Xmp.photoshop.City", "Aarhus"},
+                                                        {"Xmp.iptc.Location", "Harbour"},
+                                                        {iptc::contactInfoKey, "", "Struct"},
+                                                        {"Xmp.iptc.CreatorContactInfo/Iptc4xmpCore:CiEmailWork",
+                                                         "bo@example.com"}}),
+                 QString());
+        QVERIFY(f.importPaths({path}));
+        const QString key = f.key("IMG_0001.png");
+        auto &photo = f.library.photo(0);
+        QCOMPARE(photo.metadata.iptc[iptc::City], QString("Aarhus"));
+        QCOMPARE(photo.metadata.iptc[iptc::Sublocation], QString("Harbour"));
+        QCOMPARE(photo.metadata.iptc[iptc::ContactEmail], QString("bo@example.com"));
+        QCOMPARE(photo.metadata.iptcUnread, quint32(0));
+        // As a migrated catalog holds it: nothing read, everything unread.
+        photo.metadata.iptc = {};
+        photo.metadata.iptcUnread = iptc::allFields;
+        // Leaving a field as it is keeps it unread; setting one makes it the catalog's.
+        QCOMPARE(f.metadata.setField("city", "", key), QString());
+        QCOMPARE(photo.metadata.iptcUnread, iptc::allFields);
+        QCOMPARE(f.metadata.setField("headline", "News", key), QString());
+        QCOMPARE(photo.metadata.iptcUnread, iptc::allFields & ~iptc::bit(iptc::Headline));
+        QVERIFY(f.settle());
+        QCOMPARE(finishSidecarWrite(f.metadata, key), QString());
+        QVERIFY(f.settle());
+        auto read = readSidecar(f.shoot("IMG_0001.xmp"));
+        QVERIFY2(read.readOk, qPrintable(read.error));
+        QCOMPARE(read.iptc[iptc::Headline], QString("News"));
+        QCOMPARE(read.iptc[iptc::City], QString("Aarhus"));
+        QCOMPARE(read.iptc[iptc::Sublocation], QString("Harbour"));
+        QCOMPARE(read.iptc[iptc::ContactEmail], QString("bo@example.com"));
+        QCOMPARE(f.stored(key).metadata->iptcUnread, iptc::allFields & ~iptc::bit(iptc::Headline));
+
+        // Loading the sidecar reads every field, and then a cleared one leaves the file at the next write.
+        QCOMPARE(f.metadata.loadSidecar(key), QString());
+        QCOMPARE(photo.metadata.iptcUnread, quint32(0));
+        QCOMPARE(photo.metadata.iptc[iptc::City], QString("Aarhus"));
+        QCOMPARE(f.metadata.setField("city", "", key), QString());
+        QCOMPARE(f.metadata.setField("contactEmail", "", key), QString());
+        QVERIFY(f.settle());
+        QCOMPARE(finishSidecarWrite(f.metadata, key), QString());
+        QVERIFY(f.settle());
+        QByteArray bytes;
+        read = readSidecar(f.shoot("IMG_0001.xmp"), &bytes);
+        QVERIFY2(read.readOk, qPrintable(read.error));
+        QCOMPARE(read.iptc[iptc::City], QString());
+        QCOMPARE(read.iptc[iptc::Sublocation], QString("Harbour"));
+        QCOMPARE(read.iptc[iptc::Headline], QString("News"));
+        QVERIFY(!bytes.contains("Aarhus") && !bytes.contains("CreatorContactInfo"));
+        QCOMPARE(read.title, QString("Harbour"));
+    }
+
     void importSeedsMetadataFromSidecarsWithoutChangingThem() {
         SidecarFixture f;
         QVERIFY(f.start());
@@ -10547,6 +10909,52 @@ private slots:
         QCOMPARE(folderSnapshot(QFileInfo(original).absolutePath()).value(QFileInfo(original).fileName()), before);
     }
 
+    // Issue #235, decision 3: the place names are location. With the metadata and the location every IPTC
+    // field goes out; with the metadata alone, all but the place names; without the metadata, none.
+    void exportsIptcPlaceNamesOnlyWithTheLocation() {
+        EditFixture f;
+        QVERIFY(f.start({Qt::cyan, Qt::red}));
+        PhotoMetadata edited;
+        edited.title = "Harbour";
+        for (int field = 0; field < iptc::FieldCount; ++field)
+            edited.iptc[field] = iptcValue(iptc::fields[field].key);
+        f.library.photo(0).metadata = edited;
+        f.library.photo(0).source = cameraRecord("Canon");
+        QTRY_VERIFY(!f.session.saving());
+        f.take();
+        const auto exportTo = [&](const QString &name, const ExportOptions &options) {
+            const QString out = f.dir.filePath(name);
+            f.edit.exportPhoto(QUrl::fromLocalFile(out), options);
+            if (!QTest::qWaitFor([&] { return !f.session.busy(); }))
+                return QMap<QString, QString>{{"error", "timed out"}};
+            if (f.take() != QStringList{"status 4", "changed"})
+                return QMap<QString, QString>{{"error", "not written"}};
+            return embeddedMetadata(out);
+        };
+        for (const QString suffix : {"jpg", "png"}) {
+            const auto located = exportTo("located." + suffix, embedding(true, true));
+            const auto unlocated = exportTo("unlocated." + suffix, embedding(true, false));
+            const auto bare = exportTo("bare." + suffix, embedding(false, false));
+            for (const auto *values : {&located, &unlocated, &bare})
+                QVERIFY2(!values->contains("error"), qPrintable(values->value("error")));
+            for (int field = 0; field < iptc::FieldCount; ++field) {
+                const auto &info = iptc::fields[field];
+                const QString key = QLatin1String(info.xmpKey);
+                const QString value = info.kind == iptc::Kind::LangAlt ? "lang=\"x-default\" " + edited.iptc[field]
+                                                                        : edited.iptc[field];
+                QCOMPARE(located.value(key), value);
+                QCOMPARE(unlocated.value(key), info.location ? QString() : value);
+                QVERIFY2(!bare.contains(key), qPrintable(key));
+            }
+            QCOMPARE(unlocated.value("Xmp.dc.title"), QString("lang=\"x-default\" Harbour"));
+            for (const auto *values : {&located, &unlocated, &bare}) {
+                for (const auto &key : values->keys())
+                    QVERIFY2(!key.startsWith("Iptc."), qPrintable(key));
+            }
+            QVERIFY(!bare.contains("Xmp.dc.title"));
+        }
+    }
+
     // Issue #232, acceptance 1: removing marked photos removes their records, history, snapshots,
     // virtual copies, and album and stack places from the catalog, and touches no other photo and no
     // file: every original and sidecar keeps its bytes and modification time.
@@ -10799,6 +11207,34 @@ private slots:
         QVERIFY(backend.undoFileOperation().contains("no longer in the trash"));
         QCOMPARE(FilesFixture::keys(backend), QStringList{scene.b});
         QVERIFY(QFile::rename(f.dir.filePath("emptied.png"), f.trash.trash() + "/files/a.png"));
+    }
+
+    // Issue #235: a photo whose move to the trash is undone has its IPTC fields back (checkScene checks
+    // them), and still after a reopen.
+    void undoingATrashKeepsEveryFieldThroughReopen() {
+        FilesFixture f;
+        FilesFixture::Scene scene;
+        {
+            Backend backend;
+            f.prepare(backend, scene, false);
+            QVERIFY(!QTest::currentTestFailed());
+            QSignalSpy finished(&backend, &Backend::fileOperationFinished);
+            QCOMPARE(backend.deletePhotos({scene.a}), QString());
+            QVERIFY(finished.wait(10000));
+            QTRY_VERIFY(!backend.catalogSaving() && backend.canBackupCatalog());
+            finished.clear();
+            QCOMPARE(backend.undoFileOperation(), QString());
+            QVERIFY(finished.wait(10000));
+            QCOMPARE(finished.first().at(1).toString(), QString());
+            QTRY_VERIFY(!backend.catalogSaving() && backend.canBackupCatalog());
+            QVERIFY2(backend.catalogSaveError().isEmpty(), qPrintable(backend.catalogSaveError()));
+        }
+        Backend backend;
+        backend.openCatalog(f.catalog);
+        QTRY_VERIFY(backend.sourceReady() || backend.sourceMissing());
+        f.checkScene(backend, scene);
+        QVERIFY(!QTest::currentTestFailed());
+        QTRY_VERIFY(!backend.catalogSaving());
     }
 
     void trashedPhotosLeaveTheCatalog() {
