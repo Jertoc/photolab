@@ -66,7 +66,7 @@ QList<GuideLine> findLines(const QImage &photo) {
     // make no edges, and nor does a gentle gradient.
     std::vector<cv::Mat> channels;
     cv::split(small, channels);
-    const cv::Mat laplacians = (cv::Mat_<float>(3, 3) << 1, -2, 1, -2, 4, -2, 1, -2, 1);
+    const cv::Matx33f laplacians(1, -2, 1, -2, 4, -2, 1, -2, 1);
     cv::Mat edges = cv::Mat::zeros(small.size(), CV_8UC1);
     for (const cv::Mat &channel : channels) {
         double noise = 0;
@@ -120,9 +120,21 @@ QList<GuideLine> findLines(const QImage &photo) {
         points.erase(std::unique(points.begin(), points.end()), points.end());
         cv::Point2d from = a, to = b;
         if (points.size() >= size_t(minimumLength / 2)) {
-            cv::Vec4f fitted;
-            cv::fitLine(points, fitted, cv::DIST_L2, 0, 0.01, 0.01);
-            const cv::Point2d direction(fitted[0], fitted[1]), origin(fitted[2], fitted[3]);
+            // The orthogonal least-squares line: through the points' centroid, along the principal
+            // axis of their covariance.
+            cv::Point2d origin(0, 0);
+            for (const auto &p : points)
+                origin += cv::Point2d(p.x, p.y);
+            origin *= 1.0 / double(points.size());
+            double xx = 0, xy = 0, yy = 0;
+            for (const auto &p : points) {
+                const double x = p.x - origin.x, y = p.y - origin.y;
+                xx += x * x;
+                xy += x * y;
+                yy += y * y;
+            }
+            const double angle = 0.5 * std::atan2(2 * xy, xx - yy);
+            const cv::Point2d direction(std::cos(angle), std::sin(angle));
             from = origin + direction * (a - origin).dot(direction);
             to = origin + direction * (b - origin).dot(direction);
         }
