@@ -7,6 +7,7 @@
 
 #include <QHash>
 #include <QObject>
+#include <QSet>
 #include <QString>
 #include <QVariantList>
 #include <QVariantMap>
@@ -138,6 +139,16 @@ public:
     // The original at row loaded and matched its fingerprint; reads its source metadata on a
     // worker when none is cached. One read runs at a time; the latest request waits for it.
     void originalLoaded(int row);
+    // Reads, in the background, the source metadata of the photos with these keys that have none yet,
+    // so a library filter or the capture-time order that waits for them becomes complete (issue #234,
+    // maintainer decision D4). Replaces the earlier waiting list. One read runs at a time on a worker,
+    // after any original-load read, and checks the original against its fingerprint first; one that is
+    // missing or changed stays unread, and isn't tried again until the catalog is replaced. Each result
+    // is applied on the GUI thread and saved through the catalog session's queue, as an original-load
+    // read is, so a background read never writes the catalog itself.
+    void readMissingSources(const QStringList &keys);
+    // How many background reads are waiting, besides any running.
+    int queuedReads() const { return int(m_queue.size()); }
     // Whether a sidecar write is running.
     bool writing() const { return m_writing; }
     // Whether a source read is running.
@@ -165,8 +176,12 @@ private:
         int row = -1;
         QString id;
         QString path;
+        // A background read, whose original hasn't been checked against its fingerprint yet.
+        bool verify = false;
     };
     void startRead(const Request &request);
+    // Starts the waiting original-load read, else the next background read, if any.
+    void startNext();
     // The library row of the photo with key, or of the selected photo when it is empty; -1 if none.
     int rowFor(const QString &key) const;
     // Stores the row's new keywords, queues the save, and updates the model and the panel.
@@ -196,6 +211,13 @@ private:
     bool m_reading = false;
     bool m_writing = false;
     std::optional<Request> m_pending;
+    // Background reads waiting, in order, and the photos (by key) already read or tried in the background
+    // for the library generation m_triedGeneration, so one that is offline isn't tried in a loop.
+    QList<Request> m_queue;
+    QSet<QString> m_tried;
+    int m_triedGeneration = -1;
+    // A finished read is being applied; reads asked for meanwhile start after it.
+    bool m_applying = false;
     // Reads that finished during a transfer, saved by transferFinished.
     QList<Request> m_unsaved;
 };

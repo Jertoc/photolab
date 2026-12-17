@@ -1540,6 +1540,196 @@ private slots:
         QTRY_VERIFY(backend.canBackupCatalog());
     }
 
+    // Issue #234: the library's metadata filters, the capture-time and custom sorts, the line counting
+    // photos whose metadata isn't read, an unsupported smart collection's notice, and drag reordering.
+    void libraryFiltersByMetadataAndReordersByDragging() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString catalog = dir.filePath("catalog.sqlite3");
+        const QList<MetadataValue> canon{{"Exif.Image.Make", "Canon"}, {"Exif.Image.Model", "Canon EOS R5"},
+                                         {"Exif.Photo.ISOSpeedRatings", "100"},
+                                         {"Exif.Photo.DateTimeOriginal", "2024:06:15 10:00:00"},
+                                         {"Exif.Photo.OffsetTimeOriginal", "+10:00"}};
+        const QList<MetadataValue> nikon{{"Exif.Image.Make", "NIKON CORPORATION"}, {"Exif.Image.Model", "NIKON Z 6"},
+                                         {"Exif.Photo.ISOSpeedRatings", "3200"},
+                                         {"Exif.Photo.DateTimeOriginal", "2024:06:14 23:30:00"},
+                                         {"Exif.Photo.OffsetTimeOriginal", "-02:00"}};
+        QStringList paths;
+        QList<QUrl> urls;
+        for (const auto &[name, values] : {std::pair{QString("nikon.jpg"), nikon}, std::pair{QString("plain.png"), QList<MetadataValue>{}},
+                                           std::pair{QString("canon.jpg"), canon}, std::pair{QString("gone.jpg"), canon}}) {
+            paths << dir.filePath(name);
+            auto stamped = values;
+            stamped.append({"Exif.Image.ImageDescription", name});
+            const QString problem = writeStampedPhoto(paths.last(), stamped);
+            QVERIFY2(problem.isEmpty(), qPrintable(problem));
+            urls << QUrl::fromLocalFile(paths.last());
+        }
+        QString future;
+        {
+            Backend setup;
+            setup.openCatalog(catalog, urls);
+            QTRY_VERIFY(setup.sourceReady() && setup.canBackupCatalog());
+            setup.libraryModel()->setLibraryFilter({}, 0, 0, -1, 0);
+            setup.createSmartCollection("Future");
+            future = setup.albums().last().toMap().value("id").toString();
+            QTRY_VERIFY(!setup.catalogSaving() && setup.canBackupCatalog() && !setup.metadataReading());
+        }
+        // A rule a newer build wrote, and an original that went offline.
+        {
+            const QString name = QUuid::createUuid().toString();
+            {
+                auto database = QSqlDatabase::addDatabase("QSQLITE", name);
+                database.setDatabaseName(catalog);
+                QVERIFY(database.open());
+                QSqlQuery query(database);
+                QVERIFY(query.exec("UPDATE albums SET rule = '{\"search\":\"\",\"minimumRating\":0,\"flag\":2,"
+                                   "\"label\":-1,\"order\":0,\"sky\":\"clear\"}' WHERE id = '" + future + "'"));
+                // No source metadata cached yet, as for photos never read.
+                QVERIFY(query.exec("DELETE FROM source_metadata"));
+            }
+            QSqlDatabase::removeDatabase(name);
+        }
+        QVERIFY(QFile::rename(paths[3], dir.filePath("gone-away.jpg")));
+
+        Theme theme(dir.path());
+        Backend backend;
+        QQmlApplicationEngine engine;
+        engine.addImageProvider("photos", new PhotoProvider(backend));
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        window->resize(1400, 900);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        backend.openCatalog(catalog);
+        QTRY_VERIFY(backend.sourceReady() && backend.canBackupCatalog());
+        auto *library = backend.libraryModel();
+        auto *libraryToggle = item(window->contentItem(), "libraryToggle");
+        auto *grid = item(window->contentItem(), "libraryGrid");
+        QVERIFY(libraryToggle && grid);
+        QVERIFY(QMetaObject::invokeMethod(libraryToggle, "clicked"));
+        QTRY_VERIFY(grid->isVisible());
+        QTRY_COMPARE(grid->property("count").toInt(), 4);
+        auto *filterToggle = item(window->contentItem(), "libraryFilterToggle");
+        QVERIFY(filterToggle);
+        QVERIFY(QMetaObject::invokeMethod(filterToggle, "click"));
+        const auto choose = [&](QQuickItem *box, int index) {
+            box->setProperty("currentIndex", index);
+            return QMetaObject::invokeMethod(box, "activated", Q_ARG(int, index));
+        };
+
+        // Capture time: stated offsets by instant, and the photos without a time last; the offline
+        // original, never read, is counted on the line below the filters.
+        auto *sort = item(window->contentItem(), "librarySort");
+        auto *unread = item(window->contentItem(), "libraryUnreadMetadata");
+        QVERIFY(sort && unread);
+        QCOMPARE(sort->property("count").toInt(), 6);
+        QVERIFY(choose(sort, 4));
+        QTRY_VERIFY(!backend.metadataReading() && library->unreadCount() == 1);
+        QTRY_VERIFY(unread->isVisible());
+        QVERIFY(unread->property("text").toString().contains("placed last"));
+        QCOMPARE(library->pathAt(0), paths[2]);
+        QCOMPARE(library->pathAt(1), paths[0]);
+        QCOMPARE(library->pathAt(3), paths[3]);
+
+        // The camera list offers the cameras read.
+        auto *camera = item(window->contentItem(), "libraryCameraFilter");
+        QVERIFY(camera);
+        QTRY_VERIFY(camera->isVisible());
+        QTRY_COMPARE(camera->property("count").toInt(), 3);
+        QQmlExpression cameraName(qmlContext(camera), camera, "Accessible.name");
+        QCOMPARE(cameraName.evaluate().toString(), QString("Filter by camera"));
+        QVERIFY(choose(camera, 2));
+        QTRY_COMPARE(grid->property("count").toInt(), 1);
+        QCOMPARE(library->pathAt(0), paths[0]);
+        QCOMPARE(library->libraryFilter().camera, QString("NIKON CORPORATION NIKON Z 6"));
+        QVERIFY(unread->isVisible());
+        QVERIFY(unread->property("text").toString().contains("not shown"));
+        QVERIFY(choose(camera, 0));
+        QTRY_COMPARE(grid->property("count").toInt(), 4);
+
+        auto *fileType = item(window->contentItem(), "libraryFileTypeFilter");
+        QVERIFY(fileType);
+        QVERIFY(choose(fileType, 2));
+        QTRY_COMPARE(grid->property("count").toInt(), 1);
+        QCOMPARE(library->pathAt(0), paths[1]);
+        // The offline photo is a JPEG, so it isn't waiting to be told apart.
+        QTRY_VERIFY(!unread->isVisible());
+        QVERIFY(choose(fileType, 0));
+
+        auto *isoMin = item(window->contentItem(), "libraryIsoMin");
+        auto *capturedFrom = item(window->contentItem(), "libraryCapturedFrom");
+        QVERIFY(isoMin && capturedFrom);
+        isoMin->setProperty("text", "1000");
+        QTRY_COMPARE(grid->property("count").toInt(), 1);
+        QCOMPARE(library->pathAt(0), paths[0]);
+        isoMin->setProperty("text", QString());
+        QTRY_COMPARE(grid->property("count").toInt(), 4);
+        // A half-typed date is no condition yet.
+        capturedFrom->setProperty("text", "2024-06");
+        QTest::qWait(300);
+        QCOMPARE(grid->property("count").toInt(), 4);
+        capturedFrom->setProperty("text", "2024-06-15");
+        QTRY_COMPARE(grid->property("count").toInt(), 1);
+        QCOMPARE(library->pathAt(0), paths[2]);
+        capturedFrom->setProperty("text", QString());
+        QTRY_COMPARE(grid->property("count").toInt(), 4);
+
+        auto *edited = item(window->contentItem(), "libraryEditedFilter");
+        QVERIFY(edited);
+        QVERIFY(choose(edited, 1));
+        QTRY_COMPARE(grid->property("count").toInt(), 0);
+        QVERIFY(choose(edited, 2));
+        QTRY_COMPARE(grid->property("count").toInt(), 4);
+        QVERIFY(choose(edited, 0));
+
+        // Custom order: dragging the first photo onto the third's place puts it there, without opening it.
+        QVERIFY(choose(sort, 5));
+        QTRY_VERIFY(!unread->isVisible());
+        QStringList before;
+        for (int row = 0; row < library->rowCount(); ++row)
+            before << library->pathAt(row);
+        QQuickItem *first = nullptr;
+        QQuickItem *third = nullptr;
+        QTRY_VERIFY(QMetaObject::invokeMethod(grid, "itemAtIndex", Q_RETURN_ARG(QQuickItem *, first), Q_ARG(int, 0)) &&
+                    QMetaObject::invokeMethod(grid, "itemAtIndex", Q_RETURN_ARG(QQuickItem *, third), Q_ARG(int, 2)) &&
+                    first && third);
+        const QPoint from = first->mapToScene(QPointF(first->width() / 2, first->height() / 2)).toPoint();
+        const QPoint to = third->mapToScene(QPointF(third->width() / 2, third->height() / 2)).toPoint();
+        QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, from);
+        for (int step = 1; step <= 10; ++step)
+            QTest::mouseMove(window, from + (to - from) * step / 10);
+        QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, to);
+        QStringList after = before;
+        after.move(0, 2);
+        QTRY_COMPARE(library->pathAt(2), after[2]);
+        for (int row = 0; row < after.size(); ++row)
+            QCOMPARE(library->pathAt(row), after[row]);
+        QVERIFY(window->property("showLibrary").toBool());
+        QTRY_VERIFY(!backend.catalogSaving());
+        QVERIFY2(backend.catalogSaveError().isEmpty(), qPrintable(backend.catalogSaveError()));
+
+        // A smart collection from a newer build is marked, shows nothing, and says why.
+        auto *picker = item(window->contentItem(), "libraryAlbum");
+        auto *unsupported = item(window->contentItem(), "libraryUnsupportedRule");
+        QVERIFY(picker && unsupported);
+        QVERIFY(!unsupported->isVisible());
+        const int futureIndex = picker->property("count").toInt() - 1;
+        QVERIFY(choose(picker, futureIndex));
+        QTRY_COMPARE(backend.activeAlbum(), future);
+        QTRY_COMPARE(grid->property("count").toInt(), 0);
+        QTRY_VERIFY(unsupported->isVisible());
+        QVERIFY(picker->property("displayText").toString().contains("(unsupported)"));
+        QVERIFY(choose(picker, 0));
+        QTRY_VERIFY(!unsupported->isVisible());
+        QTRY_COMPARE(grid->property("count").toInt(), 4);
+    }
+
     // Issue #144: the Develop tab's camera profile picker shows for a camera RAW, offers the built-in
     // color, ICC profiles, and the DCPs for its camera, and adds profiles from a file.
     // Issue #144, slice 4: the Color tab's look picker offers none and the stored looks, by name as

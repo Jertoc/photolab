@@ -179,6 +179,54 @@ QStringList writeThreePhotos(const QTemporaryDir &dir, QList<QUrl> &urls) {
     }
     return paths;
 }
+
+// Issue #234: four photos stamped with real EXIF, in library order, with their URLs. "canon.jpg" and
+// "nikon.jpg" state UTC offsets (Canon at 2024-06-15 00:00 UTC, Nikon 90 minutes later though on the
+// previous local day), "fuji.jpg" has a local time without an offset, and "plain.png" no capture time
+// or camera at all. Empty on failure.
+QStringList writeStampedShoot(const QTemporaryDir &dir, QList<QUrl> &urls) {
+    const QList<std::pair<QString, QList<MetadataValue>>> shoot{
+        {"canon.jpg",
+         {{"Exif.Image.Make", "Canon"}, {"Exif.Image.Model", "Canon EOS R5"},
+          {"Exif.Photo.LensModel", "RF24-70mm F2.8 L IS USM"}, {"Exif.Photo.ISOSpeedRatings", "100"},
+          {"Exif.Photo.FocalLength", "35/1"}, {"Exif.Photo.FNumber", "28/10"},
+          {"Exif.Photo.DateTimeOriginal", "2024:06:15 10:00:00"}, {"Exif.Photo.OffsetTimeOriginal", "+10:00"}}},
+        {"nikon.jpg",
+         {{"Exif.Image.Make", "NIKON CORPORATION"}, {"Exif.Image.Model", "NIKON Z 6"},
+          {"Exif.Photo.LensModel", "NIKKOR Z 50mm f/1.8 S"}, {"Exif.Photo.ISOSpeedRatings", "3200"},
+          {"Exif.Photo.FocalLength", "50/1"}, {"Exif.Photo.FNumber", "18/10"},
+          {"Exif.Photo.DateTimeOriginal", "2024:06:14 23:30:00"}, {"Exif.Photo.OffsetTimeOriginal", "-02:00"}}},
+        {"fuji.jpg",
+         {{"Exif.Image.Make", "FUJIFILM"}, {"Exif.Image.Model", "X-T4"}, {"Exif.Photo.ISOSpeedRatings", "800"},
+          {"Exif.Photo.FocalLength", "23/1"}, {"Exif.Photo.FNumber", "56/10"},
+          {"Exif.Photo.DateTimeOriginal", "2023:01:02 08:00:00"}}},
+        {"plain.png", {}}};
+    QStringList paths;
+    for (const auto &[name, values] : shoot) {
+        const QString path = dir.filePath(name);
+        if (!writeStampedPhoto(path, values).isEmpty())
+            return {};
+        paths.append(path);
+        urls.append(QUrl::fromLocalFile(path));
+    }
+    return paths;
+}
+
+// The paths of the library model's rows, in order.
+QStringList shownPaths(const LibraryPhotoModel *model) {
+    QStringList paths;
+    for (int row = 0; row < model->rowCount(); ++row)
+        paths.append(model->pathAt(row));
+    return paths;
+}
+
+// The file names of paths.
+QStringList fileNames(const QStringList &paths) {
+    QStringList names;
+    for (const auto &path : paths)
+        names.append(QFileInfo(path).fileName());
+    return names;
+}
 }
 
 class CatalogTests : public QObject {
@@ -3662,7 +3710,10 @@ private slots:
         // The v7 and v8 tables exist and start empty: no metadata, history, or snapshots are invented
         // for existing photos, whose edits alone are their history. A v8 catalog keeps its history
         // and snapshots through v9's rebuild of the photos table.
-        QCOMPARE(sqlValue(path, "PRAGMA user_version").toInt(), 11);
+        QCOMPARE(sqlValue(path, "PRAGMA user_version").toInt(), 12);
+        // v12: the custom order table exists, empty, so every view keeps library order (issue #234).
+        QCOMPARE(sqlValue(path, "SELECT count(*) FROM photo_order").toInt(), 0);
+        QVERIFY(migrated.orders.library.isEmpty() && migrated.orders.folders.isEmpty());
         // v11: the keyword tree's column and tables exist, empty (issue #236).
         QCOMPARE(sqlValue(path, "SELECT count(*) FROM pragma_table_info('keywords') WHERE name = 'parent_id'").toInt(), 1);
         for (const QString table : {"keyword_synonyms", "keyword_sets", "keyword_set_members"}) {
@@ -4414,6 +4465,595 @@ private slots:
             QVERIFY2(loaded.photos[index].source == photos[index].source, qPrintable(photos[index].id));
     }
 
+    // Issue #234, acceptance 1: each metadata condition matches the EXIF cached from real stamped photos,
+    // conditions combine, and a photo read without the value is excluded rather than reported unread.
+    void filtersTheLibraryByCachedCameraMetadata() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QList<QUrl> urls;
+        const QStringList paths = writeStampedShoot(dir, urls);
+        QCOMPARE(paths.size(), 4);
+        Backend backend;
+        backend.openCatalog(dir.filePath("catalog.sqlite3"), urls);
+        QTRY_VERIFY(backend.sourceReady() && backend.canBackupCatalog());
+        auto *library = backend.libraryModel();
+        const auto shows = [&](const QVariantMap &conditions) {
+            if (!library->setLibraryFilter({}, 0, 2, -1, 0, {}, conditions))
+                return QStringList{"(refused)"};
+            // Any photo still waiting for its metadata is read in the background first.
+            if (!QTest::qWaitFor([&] { return library->unreadCount() == 0 && !backend.catalogSaving(); }))
+                return QStringList{"(still unread)"};
+            return fileNames(shownPaths(library));
+        };
+        QCOMPARE(shows({{"camera", "canon eos r5"}}), QStringList{"canon.jpg"});
+        // The camera list offers each camera once, as make and model.
+        QCOMPARE(library->cameras(), (QStringList{"Canon EOS R5", "FUJIFILM X-T4", "NIKON CORPORATION NIKON Z 6"}));
+        QCOMPARE(library->lenses(), (QStringList{"NIKKOR Z 50mm f/1.8 S", "RF24-70mm F2.8 L IS USM"}));
+        QCOMPARE(shows({{"camera", "NIKON CORPORATION NIKON Z 6"}}), QStringList{"nikon.jpg"});
+        QCOMPARE(shows({{"lens", "nikkor z 50mm f/1.8 s"}}), QStringList{"nikon.jpg"});
+        QCOMPARE(shows({{"isoMin", 200}, {"isoMax", 1600}}), QStringList{"fuji.jpg"});
+        QCOMPARE(shows({{"isoMin", "800"}}), (QStringList{"nikon.jpg", "fuji.jpg"}));
+        QCOMPARE(shows({{"focalMin", 30}, {"focalMax", 60}}), (QStringList{"canon.jpg", "nikon.jpg"}));
+        QCOMPARE(shows({{"focalMax", 23}}), QStringList{"fuji.jpg"});
+        QCOMPARE(shows({{"apertureMax", 2.8}}), (QStringList{"canon.jpg", "nikon.jpg"}));
+        QCOMPARE(shows({{"apertureMin", "2"}}), (QStringList{"canon.jpg", "fuji.jpg"}));
+        // A capture date is the date the camera's clock showed, whatever the offset.
+        QCOMPARE(shows({{"capturedFrom", "2024-06-15"}, {"capturedTo", "2024-06-15"}}), QStringList{"canon.jpg"});
+        QCOMPARE(shows({{"capturedTo", "2024-06-14"}}), (QStringList{"nikon.jpg", "fuji.jpg"}));
+        QCOMPARE(shows({{"capturedFrom", "2024-01-01"}}), (QStringList{"canon.jpg", "nikon.jpg"}));
+        QCOMPARE(shows({{"fileTypes", QStringList{"png"}}}), QStringList{"plain.png"});
+        QCOMPARE(shows({{"fileTypes", QStringList{"jpeg", "tiff"}}}), (QStringList{"canon.jpg", "nikon.jpg", "fuji.jpg"}));
+        QCOMPARE(shows({{"isoMax", 1000}, {"fileTypes", QStringList{"jpeg"}}, {"focalMin", 30}}), QStringList{"canon.jpg"});
+        QCOMPARE(shows({{"camera", "Canon EOS R5"}, {"lens", "NIKKOR Z 50mm f/1.8 S"}}), QStringList{});
+        // Blank values are no condition.
+        QCOMPARE(shows({{"camera", " "}, {"isoMin", ""}, {"capturedFrom", QVariant()}}).size(), 4);
+        // Out-of-range or malformed conditions are refused, leaving the filter as it was.
+        const LibraryFilter before = library->libraryFilter();
+        const QList<QVariantMap> refused{
+            QVariantMap{{"isoMin", 0}}, QVariantMap{{"isoMin", 1600}, {"isoMax", 200}}, QVariantMap{{"isoMin", 1.5}},
+            QVariantMap{{"apertureMax", "wide"}}, QVariantMap{{"focalMin", -35}}, QVariantMap{{"capturedFrom", "2024-02-30"}},
+            QVariantMap{{"capturedFrom", "2024-06-15"}, {"capturedTo", "2024-06-14"}},
+            QVariantMap{{"fileTypes", QStringList{"gif"}}}, QVariantMap{{"edited", 3}}};
+        for (int index = 0; index < refused.size(); ++index) {
+            QVERIFY2(!library->setLibraryFilter({}, 0, 2, -1, 0, {}, refused[index]), qPrintable(QString::number(index)));
+            QVERIFY(library->libraryFilter() == before);
+        }
+
+        // Edited or not follows the photo's edits as they change.
+        int canon = -1;
+        for (int row = 0; row < backend.photoModel()->rowCount(); ++row)
+            if (backend.photoModel()->index(row, 0).data(PhotoListModel::PathRole).toString() == paths[0])
+                canon = row;
+        QVERIFY(canon >= 0);
+        QCOMPARE(shows({{"edited", 1}}), QStringList{});
+        QCOMPARE(shows({{"edited", 0}}).size(), 4);
+        backend.select(canon);
+        QTRY_VERIFY(backend.sourceReady() && backend.selected() == canon);
+        backend.adjust(Adjustments::Exposure, 80);
+        backend.finishAdjustment();
+        QTRY_COMPARE(fileNames(shownPaths(library)), (QStringList{"nikon.jpg", "fuji.jpg", "plain.png"}));
+        QCOMPARE(shows({{"edited", 1}}), QStringList{"canon.jpg"});
+        backend.undo();
+        QTRY_COMPARE(library->rowCount(), 0);
+        QCOMPARE(shows({{"edited", "0"}}).size(), 4);
+        QTRY_VERIFY(!backend.catalogSaving());
+        QVERIFY2(backend.catalogSaveError().isEmpty(), qPrintable(backend.catalogSaveError()));
+    }
+
+    // Issue #234, maintainer decision D2: the capture-time order puts photos whose time states a UTC
+    // offset first, by true instant; then those without one, by their clock; then those with no capture
+    // time. Library order breaks ties, and a capture-time override takes the file's place.
+    void ordersByCaptureTimeWithUnknownTimesLast() {
+        // The key itself: an offset gives the instant, never guessed when absent.
+        LibraryPhotoFacts east, utc, local, none;
+        east.captureOverride = "2024-06-15T10:00:00.250+10:00";
+        utc.source = SourceMetadataRecord{};
+        utc.source->readOk = true;
+        utc.source->capturedAt = "2024-06-15T00:00:00.25";
+        utc.source->utcOffsetMinutes = 0;
+        local.source = utc.source;
+        local.source->utcOffsetMinutes.reset();
+        none.source = SourceMetadataRecord{};
+        none.source->readOk = true;
+        QCOMPARE(libraryCaptureKey(east).group, int(LibraryCaptureKey::Instant));
+        QCOMPARE(libraryCaptureKey(east).milliseconds, libraryCaptureKey(utc).milliseconds);
+        QCOMPARE(libraryCaptureKey(east).date, QDate(2024, 6, 15));
+        QCOMPARE(libraryCaptureKey(local).group, int(LibraryCaptureKey::LocalTime));
+        QCOMPARE(libraryCaptureKey(none).group, int(LibraryCaptureKey::None));
+        QCOMPARE(libraryCaptureKey(LibraryPhotoFacts{}).group, int(LibraryCaptureKey::None));
+        // An override without an offset is a local time, even when the file states one.
+        LibraryPhotoFacts overridden = utc;
+        overridden.captureOverride = "2020-01-01T00:00:00";
+        QCOMPARE(libraryCaptureKey(overridden).group, int(LibraryCaptureKey::LocalTime));
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QList<QUrl> urls;
+        const QStringList paths = writeStampedShoot(dir, urls);
+        QCOMPARE(paths.size(), 4);
+        const QString catalog = dir.filePath("catalog.sqlite3");
+        // Imported in reverse, so library order is not capture order.
+        const QList<QUrl> reversed(urls.crbegin(), urls.crend());
+        const QStringList shoot{"canon.jpg", "nikon.jpg", "fuji.jpg", "plain.png"};
+        {
+            Backend backend;
+            backend.openCatalog(catalog, reversed);
+            QTRY_VERIFY(backend.sourceReady() && backend.canBackupCatalog());
+            auto *library = backend.libraryModel();
+            const QStringList libraryOrder = fileNames(shownPaths(library));
+            QCOMPARE(libraryOrder.size(), 4);
+            QVERIFY(libraryOrder != shoot);
+            QVERIFY(library->setLibraryFilter({}, 0, 2, -1, LibraryFilter::CaptureTime));
+            QTRY_COMPARE(library->unreadCount(), 0);
+            // Nikon's clock says the 14th, but its instant is after Canon's.
+            QTRY_COMPARE(fileNames(shownPaths(library)), shoot);
+            const auto key = [&](const QString &name) { return photoKey(backend.photoModel(), dir.filePath(name)); };
+            QCOMPARE(backend.setMetadataField("captureOverride", "2020-01-01T00:00:00Z", key("plain.png")), QString());
+            QTRY_COMPARE(fileNames(shownPaths(library)), (QStringList{"plain.png", "canon.jpg", "nikon.jpg", "fuji.jpg"}));
+            // Without an offset Canon's override joins the local times, after Fuji's earlier clock.
+            QCOMPARE(backend.setMetadataField("captureOverride", "2024-06-15T10:00:00", key("canon.jpg")), QString());
+            QTRY_COMPARE(fileNames(shownPaths(library)), (QStringList{"plain.png", "nikon.jpg", "fuji.jpg", "canon.jpg"}));
+            // Equal instants, however stated, keep library order.
+            const QStringList tied = libraryOrder.indexOf("canon.jpg") < libraryOrder.indexOf("nikon.jpg")
+                                         ? QStringList{"plain.png", "canon.jpg", "nikon.jpg", "fuji.jpg"}
+                                         : QStringList{"plain.png", "nikon.jpg", "canon.jpg", "fuji.jpg"};
+            QCOMPARE(backend.setMetadataField("captureOverride", "2024-06-14T23:30:00-02:00", key("canon.jpg")), QString());
+            QTRY_COMPARE(fileNames(shownPaths(library)), tied);
+            QCOMPARE(backend.setMetadataField("captureOverride", "2024-06-15T01:30:00Z", key("canon.jpg")), QString());
+            QTRY_COMPARE(fileNames(shownPaths(library)), tied);
+            // Clearing the override gives the file's time back; no capture time at all comes last.
+            QCOMPARE(backend.setMetadataField("captureOverride", "", key("plain.png")), QString());
+            QCOMPARE(backend.setMetadataField("captureOverride", "", key("canon.jpg")), QString());
+            QTRY_COMPARE(fileNames(shownPaths(library)), shoot);
+            QTRY_VERIFY(!backend.catalogSaving());
+            QVERIFY2(backend.catalogSaveError().isEmpty(), qPrintable(backend.catalogSaveError()));
+        }
+        // The cached metadata it sorted by is in the catalog, so a reopened library sorts at once.
+        Backend reopened;
+        reopened.openCatalog(catalog);
+        QTRY_VERIFY(reopened.sourceReady());
+        QVERIFY(reopened.libraryModel()->setLibraryFilter({}, 0, 2, -1, LibraryFilter::CaptureTime));
+        QCOMPARE(reopened.libraryModel()->unreadCount(), 0);
+        QCOMPARE(fileNames(shownPaths(reopened.libraryModel())), shoot);
+    }
+
+    // Issue #234, acceptance 2: a smart collection with the new conditions keeps them through a reopen
+    // and a backup and restore, and follows capture-time overrides as they change.
+    void smartCollectionsWithMetadataConditionsSurviveReopenAndRestore() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QList<QUrl> urls;
+        const QStringList paths = writeStampedShoot(dir, urls);
+        QCOMPARE(paths.size(), 4);
+        const QString catalog = dir.filePath("catalog.sqlite3");
+        const QString backup = dir.filePath("backup.sqlite3");
+        const QVariantMap conditions{{"capturedFrom", "2024-06-15"}, {"capturedTo", "2024-06-30"},
+                                     {"isoMax", 3200}, {"fileTypes", QStringList{"jpeg", "png"}}, {"edited", 0}};
+        QString smart;
+        QString rule;
+        {
+            Backend backend;
+            backend.openCatalog(catalog, urls);
+            QTRY_VERIFY(backend.sourceReady() && backend.canBackupCatalog());
+            auto *library = backend.libraryModel();
+            QVERIFY(library->setLibraryFilter({}, 0, 2, -1, LibraryFilter::CaptureTime, {}, conditions));
+            QTRY_COMPARE(library->unreadCount(), 0);
+            QCOMPARE(fileNames(shownPaths(library)), QStringList{"canon.jpg"});
+            backend.createSmartCollection("June");
+            QCOMPARE(backend.albums().size(), 2);
+            const QVariantMap album = backend.albums()[1].toMap();
+            smart = album.value("id").toString();
+            QCOMPARE(album.value("capturedFrom").toString(), QString("2024-06-15"));
+            QCOMPARE(album.value("isoMax").toInt(), 3200);
+            QVERIFY(album.value("isoMin").isNull());
+            QCOMPARE(album.value("fileTypes").toStringList(), (QStringList{"jpeg", "png"}));
+            QCOMPARE(album.value("edited").toInt(), 0);
+            QVERIFY(!album.value("unsupported").toBool());
+            QVERIFY(library->setLibraryFilter({}, 0, 2, -1, 0));
+            backend.selectAlbum(smart);
+            QCOMPARE(fileNames(shownPaths(library)), QStringList{"canon.jpg"});
+            // An override moving a photo into the dates adds it; one moving it out removes it.
+            const auto key = [&](const QString &name) { return photoKey(backend.photoModel(), dir.filePath(name)); };
+            // The collection sorts by capture time: stated offsets before local times.
+            QCOMPARE(backend.setMetadataField("captureOverride", "2024-06-20T12:00:00", key("nikon.jpg")), QString());
+            QCOMPARE(fileNames(shownPaths(library)), (QStringList{"canon.jpg", "nikon.jpg"}));
+            QCOMPARE(backend.setMetadataField("captureOverride", "2024-07-01T00:00:00+02:00", key("canon.jpg")), QString());
+            QCOMPARE(fileNames(shownPaths(library)), QStringList{"nikon.jpg"});
+            QCOMPARE(backend.setMetadataField("captureOverride", "2024-06-16T09:00:00+09:00", key("fuji.jpg")), QString());
+            QCOMPARE(fileNames(shownPaths(library)), (QStringList{"fuji.jpg", "nikon.jpg"}));
+            // The PNG has no ISO, so an override alone doesn't bring it in.
+            QCOMPARE(backend.setMetadataField("captureOverride", "2024-06-20T12:00:00", key("plain.png")), QString());
+            QCOMPARE(fileNames(shownPaths(library)), (QStringList{"fuji.jpg", "nikon.jpg"}));
+            QTRY_VERIFY(!backend.catalogSaving() && backend.canBackupCatalog());
+            QVERIFY2(backend.catalogSaveError().isEmpty(), qPrintable(backend.catalogSaveError()));
+            rule = sqlValue(catalog, "SELECT rule FROM albums WHERE id = '" + smart + "'").toString();
+            LibraryFilter stored;
+            QCOMPARE(decodeLibraryRule(rule, stored), LibraryRuleRead::Supported);
+            QVERIFY(stored == library->libraryFilter());
+            QCOMPARE(stored.iso.maximum, std::optional<int>(3200));
+            backend.createCatalogBackup(QUrl::fromLocalFile(backup));
+            QTRY_VERIFY(!backend.catalogTransfer());
+            QVERIFY2(backend.catalogTransferError().isEmpty(), qPrintable(backend.catalogTransferError()));
+            // A change after the backup, which the restore undoes.
+            QCOMPARE(backend.setMetadataField("captureOverride", "", key("fuji.jpg")), QString());
+            QCOMPARE(fileNames(shownPaths(library)), QStringList{"nikon.jpg"});
+            QTRY_VERIFY(!backend.catalogSaving());
+        }
+        Backend reopened;
+        reopened.openCatalog(catalog);
+        QTRY_VERIFY(reopened.sourceReady() && reopened.canRestoreCatalog());
+        auto *library = reopened.libraryModel();
+        reopened.selectAlbum(smart);
+        QCOMPARE(library->libraryFilter().capturedTo, QDate(2024, 6, 30));
+        QCOMPARE(library->libraryFilter().order, int(LibraryFilter::CaptureTime));
+        QCOMPARE(fileNames(shownPaths(library)), QStringList{"nikon.jpg"});
+        QCOMPARE(sqlValue(catalog, "SELECT rule FROM albums WHERE id = '" + smart + "'").toString(), rule);
+        reopened.restoreCatalogBackup(QUrl::fromLocalFile(backup));
+        QTRY_VERIFY(!reopened.catalogTransfer());
+        QVERIFY2(reopened.catalogTransferError().isEmpty(), qPrintable(reopened.catalogTransferError()));
+        reopened.selectAlbum(smart);
+        QCOMPARE(fileNames(shownPaths(library)), (QStringList{"fuji.jpg", "nikon.jpg"}));
+        QCOMPARE(sqlValue(catalog, "SELECT rule FROM albums WHERE id = '" + smart + "'").toString(), rule);
+        // Still live after the restore.
+        QTRY_VERIFY(!reopened.catalogSaving() && reopened.canBackupCatalog());
+        QCOMPARE(reopened.setMetadataField("captureOverride", "", photoKey(reopened.photoModel(), paths[1])), QString());
+        QCOMPARE(fileNames(shownPaths(library)), QStringList{"fuji.jpg"});
+        QTRY_VERIFY(!reopened.catalogSaving());
+    }
+
+    // Issue #234, acceptance 2: a rule stored by an earlier build loads unchanged, gives the same
+    // results, and keeps its exact bytes through saves, a reopen, and a backup and restore.
+    void legacySmartRulesKeepTheirBytesAndResults() {
+        // Every form an earlier build wrote reads as before and, unchanged, encodes as it did.
+        for (const QString &legacy : {QStringLiteral(R"({"flag":2,"label":-1,"minimumRating":3,"order":0,"search":""})"),
+                                      QStringLiteral(R"({"flag":1,"keywords":["Sea"],"label":2,"minimumRating":0,"order":3,"search":"photo"})")}) {
+            LibraryFilter filter;
+            QCOMPARE(decodeLibraryRule(legacy, filter), LibraryRuleRead::Supported);
+            QVERIFY(!filter.needsSource() && !filter.needsCaptureTime() && filter.fileTypes.isEmpty());
+            QCOMPARE(filter.edited, int(LibraryFilter::AnyEdits));
+            QCOMPARE(encodeLibraryRule(filter), legacy);
+        }
+        LibraryFilter none;
+        QCOMPARE(decodeLibraryRule(R"({"flag":2,"label":-1,"minimumRating":9,"order":0,"search":""})", none),
+                 LibraryRuleRead::Invalid);
+        QCOMPARE(decodeLibraryRule("not json", none), LibraryRuleRead::Invalid);
+        QCOMPARE(decodeLibraryRule(R"({"version":0,"search":""})", none), LibraryRuleRead::Invalid);
+        QCOMPARE(decodeLibraryRule(R"({"version":"2","search":""})", none), LibraryRuleRead::Invalid);
+        QCOMPARE(decodeLibraryRule(R"({"search":"","flag":2,"label":-1,"minimumRating":0,"order":0,"iso":{}})", none),
+                 LibraryRuleRead::Invalid);
+        QCOMPARE(decodeLibraryRule(R"({"search":"","flag":2,"label":-1,"minimumRating":0,"order":0,"iso":{"min":1.5}})", none),
+                 LibraryRuleRead::Invalid);
+        // A rule this build writes reads back as written, and states no version (1 by default).
+        LibraryFilter full;
+        full.camera = "Canon EOS R5";
+        full.lens = "RF24-70mm F2.8 L IS USM";
+        full.iso = {100, 3200};
+        full.focalLength = {24.0, std::nullopt};
+        full.aperture = {std::nullopt, 5.6};
+        full.capturedFrom = QDate(2024, 6, 1);
+        full.fileTypes = {"raw", "jpeg"};
+        full.edited = LibraryFilter::EditedOnly;
+        full.order = LibraryFilter::CustomOrder;
+        QVERIFY(full.isValid());
+        const QString written = encodeLibraryRule(full);
+        QVERIFY(!written.contains("version"));
+        LibraryFilter read;
+        QCOMPARE(decodeLibraryRule(written, read), LibraryRuleRead::Supported);
+        QVERIFY(read == full);
+        QCOMPARE(decodeLibraryRule(R"({"version":1,"search":"","flag":2,"label":-1,"minimumRating":0,"order":4})", read),
+                 LibraryRuleRead::Supported);
+        QCOMPARE(read.order, int(LibraryFilter::CaptureTime));
+
+        // Through the application: a legacy rule in its own key order and spacing.
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QList<QUrl> urls;
+        const QStringList paths = writeThreePhotos(dir, urls);
+        QCOMPARE(paths.size(), 3);
+        const QString catalog = dir.filePath("catalog.sqlite3");
+        const QString backup = dir.filePath("backup.sqlite3");
+        QString smart;
+        {
+            Backend backend;
+            backend.openCatalog(catalog, urls);
+            QTRY_VERIFY(backend.sourceReady() && backend.canBackupCatalog());
+            backend.setPhotoCulling(1, 4, 0, 0);
+            backend.libraryModel()->setLibraryFilter({}, 3, 2, -1, 0);
+            backend.createSmartCollection("Rated");
+            smart = backend.albums()[1].toMap().value("id").toString();
+            QTRY_VERIFY(!backend.catalogSaving() && backend.canBackupCatalog());
+        }
+        const QString legacy = QStringLiteral(R"({ "search": "",  "order": 0, "minimumRating": 3, "flag": 2, "label": -1 })");
+        QCOMPARE(runSql(catalog, {"UPDATE albums SET rule = '" + legacy + "' WHERE id = '" + smart + "'"}), QString());
+        const auto storedRule = [&](const QString &path) {
+            return sqlValue(path, "SELECT rule FROM albums WHERE id = '" + smart + "'").toString();
+        };
+        {
+            Backend backend;
+            backend.openCatalog(catalog);
+            QTRY_VERIFY(backend.sourceReady() && backend.canBackupCatalog());
+            backend.selectAlbum(smart);
+            QCOMPARE(shownPaths(backend.libraryModel()), QStringList{paths[1]});
+            QVERIFY(!backend.libraryModel()->ruleUnsupported());
+            // Saves of photos, albums, and orders leave the rule's bytes alone.
+            backend.setPhotoCulling(2, 5, 0, 0);
+            QCOMPARE(shownPaths(backend.libraryModel()), (QStringList{paths[1], paths[2]}));
+            backend.selectAlbum({});
+            backend.createAlbum("Manual");
+            QVERIFY(backend.libraryModel()->setLibraryFilter({}, 0, 2, -1, LibraryFilter::CustomOrder));
+            QCOMPARE(backend.moveLibraryPhoto(photoKey(backend.photoModel(), paths[2]), 0), QString());
+            QTRY_VERIFY(!backend.catalogSaving() && backend.canBackupCatalog());
+            QVERIFY2(backend.catalogSaveError().isEmpty(), qPrintable(backend.catalogSaveError()));
+            QCOMPARE(storedRule(catalog), legacy);
+            backend.createCatalogBackup(QUrl::fromLocalFile(backup));
+            QTRY_VERIFY(!backend.catalogTransfer());
+            QVERIFY2(backend.catalogTransferError().isEmpty(), qPrintable(backend.catalogTransferError()));
+            QCOMPARE(storedRule(backup), legacy);
+            backend.restoreCatalogBackup(QUrl::fromLocalFile(backup));
+            QTRY_VERIFY(!backend.catalogTransfer());
+            QVERIFY2(backend.catalogTransferError().isEmpty(), qPrintable(backend.catalogTransferError()));
+            QCOMPARE(storedRule(catalog), legacy);
+            backend.selectAlbum(smart);
+            QCOMPARE(shownPaths(backend.libraryModel()), (QStringList{paths[1], paths[2]}));
+            QTRY_VERIFY(!backend.catalogSaving());
+        }
+        QCOMPARE(storedRule(catalog), legacy);
+        // A save from the catalog functions keeps it too.
+        auto loaded = loadCatalog(catalog);
+        QVERIFY2(loaded.error.isEmpty(), qPrintable(loaded.error));
+        QCOMPARE(loaded.albums[1].rule, legacy);
+        QVERIFY(saveCatalog(catalog, loaded.photos, loaded.selection, loaded.albums, {}, loaded.keywordSets,
+                            loaded.orders).isEmpty());
+        loaded.lock.reset();
+        QCOMPARE(storedRule(catalog), legacy);
+    }
+
+    // Issue #234, maintainer decision D3: a rule from a newer build (an unknown condition, or a newer
+    // rule version) makes its collection unsupported: marked, showing nothing, and its stored rule never
+    // rewritten through saves, a reopen, and a backup and restore.
+    void smartRulesFromANewerBuildStayUnsupportedAndUnchanged() {
+        const QStringList newer{
+            QStringLiteral(R"({"flag":2,"label":-1,"minimumRating":0,"order":0,"search":"","colour":{"hue":30}})"),
+            QStringLiteral(R"({"version":2,"flag":2,"label":-1,"minimumRating":0,"order":0,"search":""})"),
+            QStringLiteral(R"({"flag":2,"label":-1,"minimumRating":0,"order":9,"search":""})"),
+            QStringLiteral(R"({"flag":2,"label":-1,"minimumRating":0,"order":0,"search":"","fileTypes":["heif"]})"),
+            QStringLiteral(R"({"flag":2,"label":-1,"minimumRating":0,"order":0,"search":"","iso":{"min":100,"step":2}})")};
+        for (const auto &rule : newer) {
+            LibraryFilter filter;
+            filter.search = "untouched";
+            QCOMPARE(decodeLibraryRule(rule, filter), LibraryRuleRead::Unsupported);
+            QCOMPARE(filter.search, QString("untouched"));
+        }
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QList<QUrl> urls;
+        const QStringList paths = writeThreePhotos(dir, urls);
+        QCOMPARE(paths.size(), 3);
+        const QString catalog = dir.filePath("catalog.sqlite3");
+        const QString backup = dir.filePath("backup.sqlite3");
+        QStringList ids;
+        {
+            Backend backend;
+            backend.openCatalog(catalog, urls);
+            QTRY_VERIFY(backend.sourceReady() && backend.canBackupCatalog());
+            for (int index = 0; index < 2; ++index) {
+                backend.libraryModel()->setLibraryFilter({}, 0, 0, -1, 0);
+                backend.createSmartCollection(QString("Newer %1").arg(index));
+                ids.append(backend.albums().last().toMap().value("id").toString());
+            }
+            QTRY_VERIFY(!backend.catalogSaving() && backend.canBackupCatalog());
+        }
+        for (int index = 0; index < ids.size(); ++index)
+            QCOMPARE(runSql(catalog, {"UPDATE albums SET rule = '" + newer[index] + "' WHERE id = '" + ids[index] + "'"}),
+                     QString());
+        const auto storedRules = [&](const QString &path) {
+            return QStringList{sqlValue(path, "SELECT rule FROM albums WHERE id = '" + ids[0] + "'").toString(),
+                               sqlValue(path, "SELECT rule FROM albums WHERE id = '" + ids[1] + "'").toString()};
+        };
+        const QStringList expected = newer.mid(0, 2);
+        // The catalog functions load it as unsupported, and save it back as stored.
+        {
+            auto loaded = loadCatalog(catalog);
+            QVERIFY2(loaded.error.isEmpty(), qPrintable(loaded.error));
+            QCOMPARE(loaded.albums.size(), 3);
+            for (int index = 1; index < 3; ++index) {
+                QVERIFY(loaded.albums[index].ruleUnsupported);
+                QCOMPARE(loaded.albums[index].rule, newer[index - 1]);
+                QVERIFY(loaded.albums[index].filter == LibraryFilter{});
+            }
+            QVERIFY(saveCatalog(catalog, loaded.photos, loaded.selection, loaded.albums).isEmpty());
+        }
+        QCOMPARE(storedRules(catalog), expected);
+        {
+            Backend backend;
+            backend.openCatalog(catalog);
+            QTRY_VERIFY(backend.sourceReady() && backend.canBackupCatalog());
+            auto *library = backend.libraryModel();
+            for (int index = 0; index < ids.size(); ++index) {
+                const QVariantMap album = backend.albums()[index + 1].toMap();
+                QCOMPARE(album.value("id").toString(), ids[index]);
+                QVERIFY(album.value("unsupported").toBool());
+                backend.selectAlbum(ids[index]);
+                QVERIFY(library->ruleUnsupported());
+                QCOMPARE(library->rowCount(), 0);
+                QCOMPARE(library->unreadCount(), 0);
+                // Nothing in it can be reordered either.
+                QVERIFY(library->setLibraryFilter({}, 0, 2, -1, LibraryFilter::CustomOrder));
+                QCOMPARE(library->rowCount(), 0);
+                QCOMPARE(backend.moveLibraryPhoto(photoKey(backend.photoModel(), paths[0]), 0), QString("order"));
+            }
+            // Leaving it shows the library again.
+            backend.selectAlbum({});
+            QVERIFY(!library->ruleUnsupported());
+            QCOMPARE(library->rowCount(), 3);
+            backend.setPhotoCulling(0, 3, 0, 0);
+            backend.createAlbum("Another");
+            QTRY_VERIFY(!backend.catalogSaving() && backend.canBackupCatalog());
+            QVERIFY2(backend.catalogSaveError().isEmpty(), qPrintable(backend.catalogSaveError()));
+            QCOMPARE(storedRules(catalog), expected);
+            backend.createCatalogBackup(QUrl::fromLocalFile(backup));
+            QTRY_VERIFY(!backend.catalogTransfer());
+            QVERIFY2(backend.catalogTransferError().isEmpty(), qPrintable(backend.catalogTransferError()));
+            QCOMPARE(storedRules(backup), expected);
+            backend.restoreCatalogBackup(QUrl::fromLocalFile(backup));
+            QTRY_VERIFY(!backend.catalogTransfer());
+            QVERIFY2(backend.catalogTransferError().isEmpty(), qPrintable(backend.catalogTransferError()));
+            QCOMPARE(storedRules(catalog), expected);
+            backend.selectAlbum(ids[1]);
+            QVERIFY(library->ruleUnsupported());
+            QCOMPARE(library->rowCount(), 0);
+            QTRY_VERIFY(!backend.catalogSaving());
+        }
+        QCOMPARE(storedRules(catalog), expected);
+    }
+
+    // Issue #234, maintainer decision D1: custom orders for All Photos, a folder, and an album, by drag,
+    // persist through a reopen and a backup and restore.
+    void customOrdersPersistThroughReopenAndRestore() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QList<QUrl> urls;
+        const QStringList paths = writeThreePhotos(dir, urls);
+        QCOMPARE(paths.size(), 3);
+        const QString catalog = dir.filePath("catalog.sqlite3");
+        const QString backup = dir.filePath("backup.sqlite3");
+        const QString folder = QFileInfo(paths[0]).absolutePath();
+        QString album;
+        const QStringList all{paths[2], paths[1], paths[0]};
+        const QStringList inFolder{paths[1], paths[2], paths[0]};
+        const QStringList inAlbum{paths[2], paths[0]};
+        const auto check = [&](Backend &backend) {
+            auto *library = backend.libraryModel();
+            backend.selectAlbum({});
+            library->setFolder({});
+            QVERIFY(library->setLibraryFilter({}, 0, 2, -1, LibraryFilter::CustomOrder));
+            QCOMPARE(shownPaths(library), all);
+            library->setFolder(folder);
+            QCOMPARE(shownPaths(library), inFolder);
+            library->setFolder({});
+            backend.selectAlbum(album);
+            QVERIFY(library->setLibraryFilter({}, 0, 2, -1, LibraryFilter::LibraryOrder));
+            QCOMPARE(shownPaths(library), inAlbum);
+            backend.selectAlbum({});
+        };
+        {
+            Backend backend;
+            backend.openCatalog(catalog, urls);
+            QTRY_VERIFY(backend.sourceReady() && backend.canBackupCatalog());
+            auto *library = backend.libraryModel();
+            const auto key = [&](const QString &path) { return photoKey(backend.photoModel(), path); };
+            // Only a custom order (or a manual album's own order) can be rearranged.
+            QCOMPARE(backend.moveLibraryPhoto(key(paths[2]), 0), QString("order"));
+            QVERIFY(library->setLibraryFilter({}, 0, 2, -1, LibraryFilter::CustomOrder));
+            QCOMPARE(shownPaths(library), paths);
+            QCOMPARE(backend.moveLibraryPhoto(key(paths[2]), 0), QString());
+            QCOMPARE(backend.moveLibraryPhoto("no such photo", 0), QString("missing"));
+            QCOMPARE(backend.moveLibraryPhoto(key(paths[0]), 3), QString("missing"));
+            QCOMPARE(shownPaths(library), (QStringList{paths[2], paths[0], paths[1]}));
+            // A filtered view moves its photos among their own places, leaving the hidden one's.
+            backend.setPhotoCulling(0, 2, 0, 0);
+            backend.setPhotoCulling(1, 2, 0, 0);
+            QVERIFY(library->setLibraryFilter({}, 2, 2, -1, LibraryFilter::CustomOrder));
+            QCOMPARE(shownPaths(library), (QStringList{paths[0], paths[1]}));
+            QCOMPARE(backend.moveLibraryPhoto(key(paths[1]), 0), QString());
+            QCOMPARE(shownPaths(library), (QStringList{paths[1], paths[0]}));
+            QVERIFY(library->setLibraryFilter({}, 0, 2, -1, LibraryFilter::CustomOrder));
+            QCOMPARE(shownPaths(library), all);
+            // The folder has an order of its own.
+            library->setFolder(folder);
+            QCOMPARE(shownPaths(library), paths);
+            QCOMPARE(backend.moveLibraryPhoto(key(paths[0]), 2), QString());
+            QCOMPARE(shownPaths(library), inFolder);
+            library->setFolder({});
+            QCOMPARE(shownPaths(library), all);
+            // A manual album's order is its own, in its library order.
+            backend.createAlbum("Picks");
+            album = backend.albums().last().toMap().value("id").toString();
+            backend.addPhotoToAlbum(album, 0);
+            backend.addPhotoToAlbum(album, 2);
+            backend.selectAlbum(album);
+            QVERIFY(library->setLibraryFilter({}, 0, 2, -1, LibraryFilter::LibraryOrder));
+            QCOMPARE(shownPaths(library), (QStringList{paths[0], paths[2]}));
+            QCOMPARE(backend.moveLibraryPhoto(key(paths[2]), 0), QString());
+            QCOMPARE(shownPaths(library), inAlbum);
+            check(backend);
+            QTRY_VERIFY(!backend.catalogSaving() && backend.canBackupCatalog());
+            QVERIFY2(backend.catalogSaveError().isEmpty(), qPrintable(backend.catalogSaveError()));
+            backend.createCatalogBackup(QUrl::fromLocalFile(backup));
+            QTRY_VERIFY(!backend.catalogTransfer());
+            QVERIFY2(backend.catalogTransferError().isEmpty(), qPrintable(backend.catalogTransferError()));
+            // A change after the backup, which the restore undoes.
+            QVERIFY(library->setLibraryFilter({}, 0, 2, -1, LibraryFilter::CustomOrder));
+            QCOMPARE(backend.moveLibraryPhoto(key(paths[1]), 0), QString());
+            QCOMPARE(shownPaths(library), (QStringList{paths[1], paths[2], paths[0]}));
+            QTRY_VERIFY(!backend.catalogSaving());
+        }
+        {
+            const auto loaded = loadCatalog(catalog);
+            QVERIFY2(loaded.error.isEmpty(), qPrintable(loaded.error));
+            QCOMPARE(loaded.orders.library.size(), 3);
+            QCOMPARE(loaded.orders.folders.size(), 3);
+        }
+        QCOMPARE(sqlValue(catalog, "SELECT count(*) FROM photo_order").toInt(), 6);
+        Backend reopened;
+        reopened.openCatalog(catalog);
+        QTRY_VERIFY(reopened.sourceReady() && reopened.canRestoreCatalog());
+        QVERIFY(reopened.libraryModel()->setLibraryFilter({}, 0, 2, -1, LibraryFilter::CustomOrder));
+        QCOMPARE(shownPaths(reopened.libraryModel()), (QStringList{paths[1], paths[2], paths[0]}));
+        reopened.restoreCatalogBackup(QUrl::fromLocalFile(backup));
+        QTRY_VERIFY(!reopened.catalogTransfer());
+        QVERIFY2(reopened.catalogTransferError().isEmpty(), qPrintable(reopened.catalogTransferError()));
+        check(reopened);
+        QTRY_VERIFY(!reopened.catalogSaving() && reopened.canBackupCatalog());
+    }
+
+    // Issue #234, maintainer decision D1: a catalog from the previous schema (v11) opens, migrates to
+    // v12 with empty custom orders, and keeps its photos and rules; the new orders then save.
+    void migratesAVersion11CatalogAddingCustomOrders() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QList<QUrl> urls;
+        const QStringList paths = writeThreePhotos(dir, urls);
+        QCOMPARE(paths.size(), 3);
+        const QString catalog = dir.filePath("catalog.sqlite3");
+        QString rule;
+        {
+            Backend backend;
+            backend.openCatalog(catalog, urls);
+            QTRY_VERIFY(backend.sourceReady() && backend.canBackupCatalog());
+            backend.setPhotoCulling(1, 4, 0, 0);
+            backend.libraryModel()->setLibraryFilter({}, 3, 2, -1, 0);
+            backend.createSmartCollection("Rated");
+            QTRY_VERIFY(!backend.catalogSaving() && backend.canBackupCatalog());
+        }
+        // Version 11 is version 12 without photo_order.
+        QCOMPARE(runSql(catalog, {"DROP TABLE photo_order", "PRAGMA user_version = 11"}), QString());
+        QCOMPARE(sqlValue(catalog, "PRAGMA user_version").toInt(), 11);
+        rule = sqlValue(catalog, "SELECT rule FROM albums WHERE kind = 1").toString();
+        QVERIFY(!rule.isEmpty());
+        {
+            Backend backend;
+            backend.openCatalog(catalog);
+            QTRY_VERIFY(backend.sourceReady() && backend.canBackupCatalog());
+            QCOMPARE(sqlValue(catalog, "PRAGMA user_version").toInt(), 12);
+            QCOMPARE(sqlValue(catalog, "SELECT count(*) FROM photo_order").toInt(), 0);
+            QCOMPARE(sqlValue(catalog, "SELECT rule FROM albums WHERE kind = 1").toString(), rule);
+            auto *library = backend.libraryModel();
+            QCOMPARE(backend.photoModel()->rowCount(), 3);
+            QVERIFY(library->setLibraryFilter({}, 0, 2, -1, LibraryFilter::CustomOrder));
+            QCOMPARE(shownPaths(library), paths);
+            QCOMPARE(backend.moveLibraryPhoto(photoKey(backend.photoModel(), paths[2]), 0), QString());
+            QTRY_VERIFY(!backend.catalogSaving());
+            QVERIFY2(backend.catalogSaveError().isEmpty(), qPrintable(backend.catalogSaveError()));
+        }
+        const auto loaded = loadCatalog(catalog);
+        QVERIFY2(loaded.error.isEmpty(), qPrintable(loaded.error));
+        QCOMPARE(loaded.orders.library.size(), 3);
+        QCOMPARE(loaded.photos.size(), 3);
+        QCOMPARE(sqlValue(catalog, "SELECT rule FROM albums WHERE kind = 1").toString(), rule);
+    }
+
     // Issue #236, acceptance 1, through the catalog: a tree built, a keyword moved and renamed, photos
     // keep their keywords (linked by id), through a reopen and a backup and restore.
     void movesAndRenamesTreeKeywordsKeepingPhotosTaggedThroughReopenAndRestore() {
@@ -4566,7 +5206,8 @@ private slots:
         const QString error = runSql(path, {"CREATE TABLE keywords_v10 (id INTEGER PRIMARY KEY, name TEXT NOT NULL, "
                                             "name_key TEXT NOT NULL UNIQUE)",
                                             "INSERT INTO keywords_v10 SELECT id, name, name_key FROM keywords",
-                                            "DROP TABLE keyword_set_members", "DROP TABLE keyword_sets",
+                                            "DROP TABLE photo_order", "DROP TABLE keyword_set_members",
+                                            "DROP TABLE keyword_sets",
                                             "DROP TABLE keyword_synonyms", "DROP TABLE keywords",
                                             "ALTER TABLE keywords_v10 RENAME TO keywords", "PRAGMA user_version = 10"},
                                      false);
@@ -4576,7 +5217,7 @@ private slots:
 
         auto migrated = loadCatalog(path);
         QVERIFY2(migrated.error.isEmpty(), qPrintable(migrated.error));
-        QCOMPARE(sqlValue(path, "PRAGMA user_version").toInt(), 11);
+        QCOMPARE(sqlValue(path, "PRAGMA user_version").toInt(), 12);
         QCOMPARE(keywordsAt(migrated, dir.filePath("one.png")), loadedSampleMetadata().keywords);
         QCOMPARE(keywordsAt(migrated, dir.filePath("two.png")), (QStringList{"Beach", "Forest"}));
         // Every keyword is a top-level keyword with its id.
@@ -4617,7 +5258,8 @@ private slots:
                                             "INSERT INTO keywords_v10 SELECT id, name, name_key FROM keywords",
                                             "UPDATE keywords_v10 SET name = 'a|b', name_key = 'a|b' "
                                             "WHERE name = 'placeholder'",
-                                            "DROP TABLE keyword_set_members", "DROP TABLE keyword_sets",
+                                            "DROP TABLE photo_order", "DROP TABLE keyword_set_members",
+                                            "DROP TABLE keyword_sets",
                                             "DROP TABLE keyword_synonyms", "DROP TABLE keywords",
                                             "ALTER TABLE keywords_v10 RENAME TO keywords", "PRAGMA user_version = 10"},
                                      false);
@@ -4713,7 +5355,8 @@ private slots:
                                             "INSERT INTO keywords_v10 SELECT id, name, name_key FROM keywords",
                                             "UPDATE keywords_v10 SET name = 'a|b', name_key = 'a|b' "
                                             "WHERE name = 'placeholder'",
-                                            "DROP TABLE keyword_set_members", "DROP TABLE keyword_sets",
+                                            "DROP TABLE photo_order", "DROP TABLE keyword_set_members",
+                                            "DROP TABLE keyword_sets",
                                             "DROP TABLE keyword_synonyms", "DROP TABLE keywords",
                                             "ALTER TABLE keywords_v10 RENAME TO keywords", "PRAGMA user_version = 10"},
                                      false);
@@ -4985,17 +5628,17 @@ private slots:
             photo.metadata = sampleMetadata();
             QVERIFY(saveCatalog(path, {photo}, "p1").isEmpty());
         }
-        QCOMPARE(catalogSchemaVersion(), 11);
-        QVERIFY(runSql(path, {"PRAGMA user_version = 12"}).isEmpty());
+        QCOMPARE(catalogSchemaVersion(), 12);
+        QVERIFY(runSql(path, {"PRAGMA user_version = 13"}).isEmpty());
 
         const auto loaded = loadCatalog(path);
-        QCOMPARE(loaded.error, QString("Unsupported catalog version 12."));
+        QCOMPARE(loaded.error, QString("Unsupported catalog version 13."));
         QVERIFY(!backupCatalog(path, dir.filePath("backup.sqlite3")).isEmpty());
         const QString target = dir.filePath("target.sqlite3");
         QVERIFY(loadCatalog(target).error.isEmpty());
-        QCOMPARE(restoreCatalog(target, path, true).error, QString("Unsupported catalog version 12."));
+        QCOMPARE(restoreCatalog(target, path, true).error, QString("Unsupported catalog version 13."));
         // The newer catalog is left exactly as it was.
-        QCOMPARE(sqlValue(path, "PRAGMA user_version").toInt(), 12);
+        QCOMPARE(sqlValue(path, "PRAGMA user_version").toInt(), 13);
         QCOMPARE(sqlValue(path, "SELECT count(*) FROM photo_keywords").toInt(), 4);
     }
 };
