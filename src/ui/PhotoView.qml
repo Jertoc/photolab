@@ -257,6 +257,30 @@ Rectangle {
         view.perspectiveHorizontal = Math.max(-100, Math.min(100, Math.round(horizontal)))
         view.showGeometry()
     }
+    // Upright (issue #241): mode 0 Auto, 1 Level, 2 Vertical, 3 Full stores the straighten and
+    // perspective found from the photo's lines as one undo step, and the sliders show it, mirrored
+    // for a flip being tried here; the box and anything else being tried stay. Nothing changes when
+    // no usable lines are found, which the status says.
+    function upright(mode) {
+        levelTool.checked = false
+        guidedTool.checked = false
+        if (!backend.autoUpright(mode))
+            return
+        let straighten = backend.straighten, vertical = backend.perspectiveVertical
+        let horizontal = backend.perspectiveHorizontal
+        if (view.flipHorizontal !== backend.flipHorizontal) {
+            straighten = -straighten
+            horizontal = -horizontal
+        }
+        if (view.flipVertical !== backend.flipVertical) {
+            straighten = -straighten
+            vertical = -vertical
+        }
+        view.straighten = straighten
+        view.perspectiveVertical = vertical
+        view.perspectiveHorizontal = horizontal
+        view.showGeometry()
+    }
     // Set when Guided's last lines couldn't tell a tilt.
     property bool guidesTooClose: false
     function solve(lines, axes) {
@@ -886,6 +910,42 @@ Rectangle {
                             value: view.perspectiveHorizontal
                             Accessible.name: qsTr("Horizontal perspective")
                             onMoved: view.setPerspective(view.perspectiveVertical, value)
+                        }
+
+                        // Upright (issue #241): the sliders above, found from the photo's lines.
+                        Label {
+                            Layout.fillWidth: true
+                            Layout.topMargin: 4
+                            text: qsTr("Upright")
+                            elide: Text.ElideRight
+                        }
+                        Flow {
+                            objectName: "uprightModes"
+                            Layout.fillWidth: true
+                            spacing: 6
+                            Repeater {
+                                model: [
+                                    { name: "uprightAuto", text: qsTr("Auto"),
+                                      description: qsTr("Levels the photo and corrects its perspective, in balance, from the lines it finds.") },
+                                    { name: "uprightLevel", text: qsTr("Level"),
+                                      description: qsTr("Straightens the photo so the level lines it finds are level.") },
+                                    { name: "uprightVertical", text: qsTr("Vertical"),
+                                      description: qsTr("Straightens the photo and corrects its vertical perspective so the upright lines it finds are upright.") },
+                                    { name: "uprightFull", text: qsTr("Full"),
+                                      description: qsTr("Straightens the photo and corrects both perspectives so the lines it finds are upright and level.") }
+                                ]
+                                delegate: ActionButton {
+                                    required property var modelData
+                                    required property int index
+                                    objectName: modelData.name
+                                    width: Math.min(implicitWidth, parent.width)
+                                    wrapMode: Text.Wrap
+                                    text: modelData.text
+                                    Accessible.name: qsTr("Upright: %1").arg(modelData.text)
+                                    Accessible.description: modelData.description
+                                    onClicked: view.upright(index)
+                                }
+                            }
                         }
 
                         Item { Layout.preferredHeight: 4 }

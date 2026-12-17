@@ -79,7 +79,10 @@ RowLayout {
             qsTr("Folder moved."),
             qsTr("Put back in the catalog."),
             qsTr("Put back from the trash."),
-            qsTr("A file name template uses only {name}, {date}, {time}, {title}, and {counter}, without /.")
+            // 43 is unused; 44 is the import's invalid file name template (issue #240).
+            "",
+            qsTr("A file name template uses only {name}, {date}, {time}, {title}, and {counter}, without /."),
+            qsTr("Upright found no usable lines in this photo, so nothing changed.")
         ][messages.statusCode]
         readonly property string batchStatus: messages.batchResult.written < 0 ? ""
             : [messages.batchResult.cancelled ? qsTr("Export cancelled. Photos exported (%1).").arg(messages.batchResult.written)

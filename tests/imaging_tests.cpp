@@ -49,6 +49,7 @@
 #include "imaging/cameraprofile.h"
 #include "imaging/cubelut.h"
 #include "imaging/scopes.h"
+#include "imaging/upright.h"
 #include "imaging/curves.h"
 #include "architecturefixture.h"
 #include "imaging/develop.h"
@@ -1665,6 +1666,312 @@ private slots:
             QVERIFY2(QLineF(back, found[i]).length() < 3,
                      qPrintable(QString("preview landmark %1 at %2,%3, export %4,%5").arg(i).arg(back.x()).arg(back.y())
                                     .arg(found[i].x()).arg(found[i].y())));
+        }
+    }
+
+    // Upright (issue #241): how far a line is from upright, or level, once warped, in degrees.
+    static double leanAfter(const GuideLine &line, QSizeF canvas, PhotoWarp warp) {
+        const QPointF a = warpPoint(line.from, canvas, warp), b = warpPoint(line.to, canvas, warp);
+        const double dx = std::abs(b.x() - a.x()), dy = std::abs(b.y() - a.y());
+        return qRadiansToDegrees(line.upright ? std::atan2(dx, dy) : std::atan2(dy, dx));
+    }
+    static QString warpText(PhotoWarp warp) {
+        return QString("%1/%2/%3").arg(warp.straighten).arg(warp.vertical).arg(warp.horizontal);
+    }
+
+    // Line detection finds the tilted facade's edges, as straight lines along them, of the right kind.
+    void uprightFindsTheFacadesEdges() {
+        const QSize size(900, 600);
+        const auto fixture = architectureFixture(size, {-37, 42, 18});
+        const QList<GuideLine> found = upright::findLines(fixture.photo);
+        QVERIFY(!found.isEmpty());
+        double longest = 0;
+        for (const auto &line : found) {
+            QVERIFY(line.weight > 0 && line.weight <= 1);
+            longest = std::max(longest, line.weight);
+        }
+        QCOMPARE(longest, 1.0);
+        // Each edge of the facade has a found line of its kind along it: within 0.5 degrees of its
+        // direction, its middle within 3 pixels of the edge, and at least half the edge's length.
+        for (const auto &edge : fixture.guides) {
+            const QLineF truth(edge.from, edge.to);
+            bool along = false;
+            for (const auto &line : found) {
+                const QLineF candidate(line.from, line.to);
+                const double angle = std::fmod(std::abs(candidate.angleTo(truth)), 180.0);
+                const QPointF middle = (line.from + line.to) / 2;
+                const double off = std::abs(truth.dy() * (middle.x() - truth.x1()) - truth.dx() * (middle.y() - truth.y1())) /
+                                   truth.length();
+                along = along || (line.upright == edge.upright && std::min(angle, 180 - angle) < 0.5 && off < 3 &&
+                                  candidate.length() > 0.5 * truth.length());
+            }
+            QVERIFY2(along, qPrintable(QString("no line along %1,%2 %3,%4").arg(edge.from.x()).arg(edge.from.y())
+                                           .arg(edge.to.x()).arg(edge.to.y())));
+        }
+    }
+
+    // Acceptance (issue #241, first criterion): each mode brings the tilted facade's edges upright
+    // and level within its stated tolerance, setting only the axes the mode corrects. Level: the
+    // level edges within 0.25 degrees, both perspectives 0. Vertical: the upright and level edges
+    // within 0.5 degrees, Horizontal 0. Full and Auto: every edge within 0.5 degrees. (Found here
+    // at most 0.12 degrees; the margin is for other OpenCV versions.) Auto stops a tilt at its
+    // limit (50); Full goes further, its every edge within 0.5 degrees of a tilt of 85. The
+    // fixtures are found at 900 x 600 and, scaled down for the search, at 1500 x 1000.
+    void uprightModesCorrectTheArchitectureFixture() {
+        struct Case {
+            upright::Mode mode;
+            PhotoWarp correction;
+            double tolerance;
+        };
+        const QList<Case> cases{
+            {upright::Mode::Level, {32, 0, 0}, 0.25},    {upright::Mode::Level, {-55, 25, 0}, 0.25},
+            {upright::Mode::Vertical, {23, 35, 0}, 0.5}, {upright::Mode::Vertical, {-40, -30, 0}, 0.5},
+            {upright::Mode::Full, {-37, 42, 18}, 0.5},   {upright::Mode::Full, {23, 35, -12}, 0.5},
+            {upright::Mode::Auto, {-37, 42, 18}, 0.5},   {upright::Mode::Auto, {23, 35, -12}, 0.5},
+            {upright::Mode::Auto, {15, 0, 0}, 0.5}};
+        for (const QSize size : {QSize(900, 600), QSize(1500, 1000)}) {
+            for (const auto &c : cases) {
+                const auto fixture = architectureFixture(size, c.correction);
+                const auto solved = upright::solve(fixture.photo, c.mode);
+                QVERIFY(solved);
+                const QString what = QString("mode %1, %2x%3, fixture %4, solved %5")
+                                         .arg(int(c.mode)).arg(size.width()).arg(size.height())
+                                         .arg(warpText(c.correction), warpText(*solved));
+                for (const auto &edge : fixture.guides) {
+                    // Level corrects the level edges only; the rest, every edge.
+                    if (c.mode == upright::Mode::Level && edge.upright)
+                        continue;
+                    const double lean = leanAfter(edge, QSizeF(size), *solved);
+                    QVERIFY2(lean <= c.tolerance, qPrintable(QString("%1: an edge %2 degrees off").arg(what).arg(lean)));
+                }
+                if (c.mode == upright::Mode::Level)
+                    QVERIFY2(solved->vertical == 0 && solved->horizontal == 0, qPrintable(what));
+                if (c.mode == upright::Mode::Vertical)
+                    QVERIFY2(solved->horizontal == 0, qPrintable(what));
+                // Uncorrected, the fixture's edges were further off than the tolerance.
+                double before = 0;
+                for (const auto &edge : fixture.guides)
+                    before = std::max(before, leanAfter(edge, QSizeF(size), {}));
+                QVERIFY2(before > 2 * c.tolerance, qPrintable(what));
+            }
+        }
+        // A strong tilt: Full corrects it all; Auto stops the vertical at its limit, levels the
+        // facade, and leans its sides in less than before.
+        const QSize size(900, 600);
+        const auto strong = architectureFixture(size, {18, 85, 0});
+        const auto full = upright::solve(strong.photo, upright::Mode::Full);
+        const auto balanced = upright::solve(strong.photo, upright::Mode::Auto);
+        QVERIFY(full && balanced);
+        QVERIFY2(qAbs(full->vertical - 85) <= 2, qPrintable(warpText(*full)));
+        for (const auto &edge : strong.guides)
+            QVERIFY2(leanAfter(edge, QSizeF(size), *full) <= 0.5,
+                     qPrintable(QString("%1: %2").arg(warpText(*full)).arg(leanAfter(edge, QSizeF(size), *full))));
+        QVERIFY2(balanced->vertical == upright::autoPerspectiveLimit && qAbs(balanced->horizontal) <= 2,
+                 qPrintable(warpText(*balanced)));
+        for (const auto &edge : strong.guides) {
+            const double lean = leanAfter(edge, QSizeF(size), *balanced);
+            if (edge.upright)
+                QVERIFY2(lean < 0.5 * leanAfter(edge, QSizeF(size), {}), qPrintable(warpText(*balanced)));
+            else
+                QVERIFY2(lean <= 0.5, qPrintable(QString("%1: %2").arg(warpText(*balanced)).arg(lean)));
+        }
+    }
+
+    // Acceptance (issue #241, second criterion): no usable lines, no correction from any mode; and
+    // the same pixels always give the same values.
+    void uprightFindsNoLinesInAPhotoWithout() {
+        const QSize size(900, 600);
+        QImage flat(size, QImage::Format_RGB32);
+        flat.fill(QColor(120, 140, 160));
+        QImage gradient(size, QImage::Format_RGB32);
+        QImage noise(size, QImage::Format_RGB32);
+        QRandomGenerator random(241);
+        for (int y = 0; y < size.height(); ++y)
+            for (int x = 0; x < size.width(); ++x) {
+                const int v = 30 + 190 * (x + y) / (size.width() + size.height());
+                gradient.setPixel(x, y, qRgb(v, v / 2 + 40, 220 - v / 2));
+                const int n = random.bounded(256);
+                noise.setPixel(x, y, qRgb(n, random.bounded(256), random.bounded(256)));
+            }
+        // Round shapes (balls, say): edges, but curved all along.
+        QImage blob = gradient.copy();
+        {
+            QPainter painter(&blob);
+            painter.setRenderHint(QPainter::Antialiasing);
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(QColor(240, 230, 200));
+            painter.drawEllipse(QPointF(250, 300), 80, 80);
+            painter.setBrush(QColor(200, 40, 30));
+            painter.drawEllipse(QPointF(620, 260), 60, 60);
+        }
+        for (const auto &[name, photo] : {std::pair{"flat", flat}, std::pair{"gradient", gradient},
+                                          std::pair{"noise", noise}, std::pair{"blob", blob}}) {
+            QVERIFY2(upright::findLines(photo).isEmpty(), name);
+            for (const auto mode : {upright::Mode::Auto, upright::Mode::Level, upright::Mode::Vertical, upright::Mode::Full})
+                QVERIFY2(!upright::solve(photo, mode), qPrintable(QString("%1, mode %2").arg(name).arg(int(mode))));
+        }
+        QVERIFY(!upright::solve(QImage(), upright::Mode::Auto));
+        // One level line (a horizon): Level and Auto straighten from it; Vertical and Full, which need
+        // two upright lines apart, have no usable lines.
+        QImage horizon(size, QImage::Format_RGB32);
+        horizon.fill(QColor(150, 190, 230));
+        {
+            QPainter painter(&horizon);
+            painter.setRenderHint(QPainter::Antialiasing);
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(QColor(60, 80, 60));
+            QTransform turn;
+            turn.translate(450, 300);
+            turn.rotate(-2.5);
+            turn.translate(-450, -300);
+            painter.drawPolygon(turn.map(QPolygonF(QRectF(-200, 330, 1300, 600))));
+        }
+        const auto level = upright::solve(horizon, upright::Mode::Level);
+
+        QVERIFY(level);
+        QVERIFY2(qAbs(level->straighten - 25) <= 1 && level->vertical == 0 && level->horizontal == 0,
+                 qPrintable(warpText(*level)));
+        QCOMPARE(*upright::solve(horizon, upright::Mode::Auto), *level);
+        QVERIFY(!upright::solve(horizon, upright::Mode::Vertical));
+        QVERIFY(!upright::solve(horizon, upright::Mode::Full));
+        // The same pixels, in another image, in either order of modes, give the same values.
+        const auto fixture = architectureFixture(size, {-37, 42, 18});
+        QList<PhotoWarp> first;
+        for (const auto mode : {upright::Mode::Auto, upright::Mode::Level, upright::Mode::Vertical, upright::Mode::Full})
+            first << *upright::solve(fixture.photo, mode);
+        const QImage copy = fixture.photo.copy();
+        QVERIFY(copy.constBits() != fixture.photo.constBits());
+        for (const int i : {3, 1, 0, 2, 3, 1})
+            QCOMPARE(*upright::solve(copy, upright::Mode(i)), first[i]);
+        QCOMPARE(upright::findLines(copy).size(), upright::findLines(fixture.photo).size());
+    }
+
+    // A lens's curved lines are corrected (issue #18) before lines are found. A facade drawn through
+    // a profile's lens (the Sony E 10-18mm at 10 mm) is measured corrected by the profile and comes
+    // out upright and level within 0.5 degrees; so does one drawn with strong barrel distortion,
+    // corrected by the manual Distortion in the same pass, whose horizon is found whole only then.
+    void uprightCorrectsTheLensBeforeFindingLines() {
+        QVERIFY2(lensprofile::databaseLoaded(), "These tests need the lensfun package's database");
+        const QSize size(1200, 800);
+        const PhotoWarp correction{-30, 38, 12};
+        const auto fixture = architectureFixture(size, correction);
+        const auto worst = [&](PhotoWarp warp, double scale) {
+            // Corrected, the scene is enlarged about the center by the correction's scale.
+            const QPointF center(size.width() / 2.0, size.height() / 2.0);
+            const auto inCorrected = [&](QPointF p) { return center + (p - center) / scale; };
+            double lean = 0;
+            for (const auto &edge : fixture.guides)
+                lean = std::max(lean, leanAfter({inCorrected(edge.from), inCorrected(edge.to), edge.upright}, QSizeF(size), warp));
+            return lean;
+        };
+
+        // Through the profile: the fixture as the lens draws it (see lensDrawnGrid).
+        const auto choice = lensprofile::match("Sony", "ILCE-6000", "E 10-18mm f/4 OSS", 10, 4.0).choice;
+        QVERIFY(choice.valid());
+        lfDatabase db;
+        QCOMPARE(db.Load(), LF_NO_ERROR);
+        const lfLens *lens = nullptr;
+        for (const lfLens *const *l = db.GetLenses(); l && *l && !lens; ++l)
+            if (QByteArray((*l)->Model) == choice.model.toUtf8() && std::abs((*l)->CropFactor - choice.cropFactor) < 0.001)
+                lens = *l;
+        QVERIFY(lens);
+        lfModifier modifier(lens, float(choice.cameraCropFactor), size.width(), size.height());
+        modifier.Initialize(lens, LF_PF_F32, float(choice.focalLength), float(choice.aperture), 1000, 1, lens->Type,
+                            LF_MODIFY_DISTORTION, true);
+        QImage drawn(size, QImage::Format_RGB32);
+        for (int y = 0; y < size.height(); ++y)
+            for (int x = 0; x < size.width(); ++x) {
+                float scene[2];
+                modifier.ApplyGeometryDistortion(x, y, 1, 1, scene);
+                drawn.setPixel(x, y, fixture.photo.pixel(std::clamp(qRound(scene[0]), 0, size.width() - 1),
+                                                         std::clamp(qRound(scene[1]), 0, size.height() - 1)));
+            }
+        Adjustments profiled;
+        profiled.lensProfile = choice;
+        const lens::Geometry geometry(profiled, size);
+        QVERIFY(geometry.hasProfile() && geometry.movesPixels());
+        // What Upright measures is the photo corrected.
+        QImage corrected = drawn.convertToFormat(QImage::Format_ARGB32);
+        lens::apply(corrected, profiled);
+        QCOMPARE(upright::measuredPhoto(drawn, profiled), corrected);
+        const auto solved = upright::solve(upright::measuredPhoto(drawn, profiled), upright::Mode::Full);
+        QVERIFY(solved);
+        QVERIFY2(worst(*solved, geometry.scale()) <= 0.5,
+                 qPrintable(QString("%1: %2").arg(warpText(*solved)).arg(worst(*solved, geometry.scale()))));
+
+        // Strong barrel distortion: each pixel shows the scene point the manual correction moves
+        // there, so corrected, the photo is the scene again, at its own scale.
+        Adjustments barrel;
+        barrel.values[Adjustments::LensDistortion] = 100;
+        const lens::Mapping mapping = lens::mappingOf(barrel);
+        QCOMPARE(mapping.scale, 1.0);
+        const double half = 0.5 * std::hypot(size.width(), size.height());
+        QImage bowed(size, QImage::Format_RGB32);
+        for (int y = 0; y < size.height(); ++y)
+            for (int x = 0; x < size.width(); ++x) {
+                const double dx = x + 0.5 - size.width() / 2.0, dy = y + 0.5 - size.height() / 2.0;
+                const double rho = std::hypot(dx, dy) / half;
+                double r = rho;
+                for (int i = 0; i < 30; ++i)
+                    r -= (mapping.sourceRadius(r, 1) - rho) / (1 - 3 * mapping.distortion * r * r);
+                const double k = rho > 0 ? r / rho : 1;
+                bowed.setPixel(x, y, fixture.photo.pixel(std::clamp(int(size.width() / 2.0 + dx * k), 0, size.width() - 1),
+                                                         std::clamp(int(size.height() / 2.0 + dy * k), 0, size.height() - 1)));
+            }
+        const QImage measured = upright::measuredPhoto(bowed, barrel);
+        const auto straightened = upright::solve(measured, upright::Mode::Full);
+        QVERIFY(straightened);
+        QVERIFY2(worst(*straightened, 1) <= 0.5,
+                 qPrintable(QString("%1: %2").arg(warpText(*straightened)).arg(worst(*straightened, 1))));
+        // The horizon, across the whole photo, is one straight line once corrected; bowed, it breaks
+        // into pieces under half the width.
+        const auto longestLevel = [](const QImage &photo) {
+            double longest = 0;
+            for (const auto &line : upright::findLines(photo))
+                if (!line.upright)
+                    longest = std::max(longest, QLineF(line.from, line.to).length());
+            return longest;
+        };
+        QVERIFY2(longestLevel(measured) > 0.95 * size.width(), qPrintable(QString::number(longestLevel(measured))));
+        QVERIFY2(longestLevel(bowed) < 0.5 * size.width(), qPrintable(QString::number(longestLevel(bowed))));
+    }
+
+    // Acceptance (issue #241, third criterion; issue #17's second): after an automatic correction the
+    // facade's landmarks are where the preview shows them, within 1.5 pixels in the export and 3
+    // pixels in a preview made from an original half the size.
+    void uprightKeepsThePreviewAndExportAligned() {
+        const QSize size(600, 450);
+        const auto fixture = architectureFixture(size, {-37, 42, 18});
+        for (const auto mode : {upright::Mode::Auto, upright::Mode::Full}) {
+            const auto solved = upright::solve(fixture.photo, mode);
+            QVERIFY(solved);
+            Adjustments edits;
+            edits.straighten = solved->straighten;
+            edits.perspectiveVertical = solved->vertical;
+            edits.perspectiveHorizontal = solved->horizontal;
+            edits.crop = constrainCrop({}, size, *solved);
+            QVERIFY(!edits.crop.isEmpty());
+            const QImage exported = developPhoto(fixture.photo, edits);
+            const QImage small = fixture.photo.scaled(size / 2, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+            const QImage preview = applyEffects(cropPhoto(developBasePhoto(small, edits), edits.crop, size), edits);
+            QList<QPointF> found;
+            for (int i = 0; i < 4; ++i) {
+                const QPointF at = colorCentroid(exported, fixture.colors[i]);
+                const QPointF expected = warpPoint(fixture.photoCorners[i], QSizeF(size), *solved) - QPointF(edits.crop.topLeft());
+                QVERIFY2(QLineF(at, expected).length() < 1.5,
+                         qPrintable(QString("landmark %1 at %2,%3, expected %4,%5").arg(i).arg(at.x()).arg(at.y())
+                                        .arg(expected.x()).arg(expected.y())));
+                const QPointF shown = colorCentroid(preview, fixture.colors[i]);
+                const QPointF back(shown.x() * edits.crop.width() / preview.width(),
+                                   shown.y() * edits.crop.height() / preview.height());
+                QVERIFY2(QLineF(back, at).length() < 3,
+                         qPrintable(QString("preview landmark %1 at %2,%3, export %4,%5").arg(i).arg(back.x())
+                                        .arg(back.y()).arg(at.x()).arg(at.y())));
+                found << at;
+            }
+            // Upright and level in the export: the facade's sides share an x, its top and bottom a y.
+            QVERIFY(qAbs(found[0].x() - found[2].x()) < 2 && qAbs(found[1].x() - found[3].x()) < 2);
+            QVERIFY(qAbs(found[0].y() - found[1].y()) < 2 && qAbs(found[2].y() - found[3].y()) < 2);
         }
     }
 
