@@ -7,6 +7,7 @@
 #include <QDir>
 #include <QFile>
 #include <QImage>
+#include <QStandardPaths>
 
 #include <exiv2/exiv2.hpp>
 
@@ -446,6 +447,11 @@ QByteArray namespacePoisoningSidecar() {
            "<rdf:Description rdf:about=\"\" xmlns:crs=\"http://example.org/my-settings/\" "
            "xmlns:photoshop=\"http://example.org/my-photoshop/\" crs:Exposure2012=\"POISON\" "
            "photoshop:City=\"POISON\"/></rdf:RDF></x:xmpmeta>";
+}
+
+QString exiftoolPath() {
+    const QString found = QStandardPaths::findExecutable("exiftool");
+    return !found.isEmpty() ? found : QStandardPaths::findExecutable("exiftool", {"/usr/bin", "/usr/bin/vendor_perl"});
 }
 
 QList<MetadataValue> completeMetadata() {

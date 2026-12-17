@@ -9126,6 +9126,154 @@ private slots:
         QCOMPARE(read.title, QString("Harbour"));
     }
 
+    // Issue #235 review B1: a photo whose sidecar the catalog never read has every IPTC field unread
+    // whether or not it has a photo_metadata row, so an upgrade from v12 never lets an overwrite drop
+    // a sidecar's city, headline, or contact email. Editing the title creates the row with them unread.
+    void upgradedPhotosWithoutMetadataRowsKeepTheSidecarsIptc() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QStringList paths;
+        for (const QString name : {"a", "b", "c"}) {
+            QImage image(40, 24, QImage::Format_RGB32);
+            image.fill(name == "a" ? Qt::red : name == "b" ? Qt::green : Qt::blue);
+            paths.append(dir.filePath(name + ".png"));
+            QVERIFY(image.save(paths.last()));
+        }
+        const QString catalog = dir.filePath("catalog.sqlite3");
+        const auto sql = [&](const QStringList &statements, QVariant *result = nullptr) {
+            QString error;
+            {
+                auto database = QSqlDatabase::addDatabase("QSQLITE", "b1-upgrade");
+                database.setDatabaseName(catalog);
+                if (!database.open())
+                    error = database.lastError().text();
+                QSqlQuery query(database);
+                for (const auto &statement : statements) {
+                    if (error.isEmpty() && !query.exec(statement))
+                        error = statement + ": " + query.lastError().text();
+                }
+                if (result && error.isEmpty() && query.next())
+                    *result = query.value(0);
+                query.finish();
+                database.close();
+            }
+            QSqlDatabase::removeDatabase("b1-upgrade");
+            return error;
+        };
+        const auto scalar = [&](const QString &statement) {
+            QVariant value;
+            const QString error = sql({statement}, &value);
+            return error.isEmpty() ? value : QVariant(error);
+        };
+        {
+            // Imported with no sidecar: a has no metadata at all, b only a keyword.
+            Backend backend;
+            backend.openCatalog(catalog, {QUrl::fromLocalFile(paths[0]), QUrl::fromLocalFile(paths[1]),
+                                          QUrl::fromLocalFile(paths[2])});
+            QTRY_VERIFY(backend.photoModel()->rowCount() == 3 && !backend.busy());
+            QCOMPARE(backend.addKeyword("Sea", photoKey(backend.photoModel(), paths[1])), QString());
+            QTRY_VERIFY(!backend.catalogSaving());
+            QVERIFY2(backend.catalogSaveError().isEmpty(), qPrintable(backend.catalogSaveError()));
+        }
+        QCOMPARE(scalar("SELECT count(*) FROM photo_metadata").toInt(), 1);
+        // As the older build leaves it: v12's photo_metadata, and b's keyword without a metadata row.
+        QStringList downgrade;
+        for (const auto &field : iptc::fields)
+            downgrade << QString("ALTER TABLE photo_metadata DROP COLUMN %1").arg(QLatin1String(field.column));
+        downgrade << "ALTER TABLE photo_metadata DROP COLUMN iptc_unread" << "DELETE FROM photo_metadata"
+                  << "PRAGMA user_version = 12";
+        QCOMPARE(sql(downgrade), QString());
+        QCOMPARE(scalar("SELECT count(*) FROM photo_keywords").toInt(), 1);
+        // Another app's sidecars, written by Exiv2.
+        const QList<MetadataValue> theirs{{"Xmp.dc.title", "lang=x-default Harbour"},
+                                          {"Xmp.photoshop.City", "Aarhus"},
+                                          {"Xmp.photoshop.Headline", "Boats"},
+                                          {iptc::contactInfoKey, "", "Struct"},
+                                          {"Xmp.iptc.CreatorContactInfo/Iptc4xmpCore:CiEmailWork", "bo@example.com"}};
+        for (const QString name : {"a", "b", "c"})
+            QCOMPARE(writeSidecar(dir.filePath(name + ".xmp"), theirs), QString());
+
+        Backend backend;
+        backend.openCatalog(catalog, {});
+        QTRY_VERIFY(backend.photoModel()->rowCount() == 3 && !backend.busy());
+        QCOMPARE(scalar("PRAGMA user_version").toInt(), 13);
+        QCOMPARE(scalar("SELECT count(*) FROM photo_metadata").toInt(), 0);
+        // c is removed and put back first; its undo stores the photo's metadata, every field unread.
+        QCOMPARE(backend.removePhotos({photoKey(backend.photoModel(), paths[2])}), QString());
+        QTRY_VERIFY(!backend.catalogSaving() && backend.canBackupCatalog());
+        QCOMPARE(backend.undoFileOperation(), QString());
+        QTRY_VERIFY(backend.photoModel()->rowCount() == 3 && !backend.catalogSaving() && backend.canBackupCatalog());
+        QVERIFY2(backend.catalogSaveError().isEmpty(), qPrintable(backend.catalogSaveError()));
+        for (int index : {0, 1, 2}) {
+            const QString key = photoKey(backend.photoModel(), paths[index]);
+            QCOMPARE(backend.setMetadataField("title", "Mine", key), QString());
+            QTRY_VERIFY(!backend.catalogSaving());
+            QVERIFY2(backend.catalogSaveError().isEmpty(), qPrintable(backend.catalogSaveError()));
+            QCOMPARE(finishSidecarWrite(backend, key), QString("conflict"));
+            QCOMPARE(finishSidecarWrite(backend, key, true), QString());
+            QTRY_VERIFY(!backend.catalogSaving());
+            const auto read = readSidecar(dir.filePath(QFileInfo(paths[index]).completeBaseName() + ".xmp"));
+            QVERIFY2(read.readOk, qPrintable(read.error));
+            QCOMPARE(read.title, QString("Mine"));
+            QCOMPARE(read.iptc[iptc::City], QString("Aarhus"));
+            QCOMPARE(read.iptc[iptc::Headline], QString("Boats"));
+            QCOMPARE(read.iptc[iptc::ContactEmail], QString("bo@example.com"));
+            // The title edit created the row with every IPTC field still unread.
+            QCOMPARE(scalar(QString("SELECT iptc_unread FROM photo_metadata WHERE photo_id = '%1'").arg(key)).toLongLong(),
+                     qlonglong(iptc::allFields));
+        }
+        // b's keyword survived, now beside a metadata row.
+        QCOMPARE(scalar("SELECT count(*) FROM photo_keywords").toInt(), 1);
+        QCOMPARE(scalar("SELECT count(*) FROM photo_metadata").toInt(), 3);
+    }
+
+    // Issue #235 review B1: a photo imported under v13 with no sidecar owns none of its IPTC fields, so
+    // when another app's sidecar appears later, overwriting it keeps its IPTC. Once the sidecar is
+    // loaded, the catalog owns the fields and clearing one removes it.
+    void sidecarsAppearingAfterImportKeepTheirIptc() {
+        SidecarFixture f;
+        QVERIFY(f.start());
+        const QString path = f.photo("IMG_0001.png");
+        QVERIFY(f.importPaths({path}));
+        const QString key = f.key("IMG_0001.png");
+        QVERIFY(!f.stored(key).metadata);
+        QCOMPARE(writeSidecar(f.shoot("IMG_0001.xmp"), {{"Xmp.dc.title", "lang=x-default Harbour"},
+                                                        {"Xmp.photoshop.City", "Aarhus"},
+                                                        {"Xmp.photoshop.Headline", "Boats"},
+                                                        {"Xmp.iptc.Location", "Quay"},
+                                                        {iptc::contactInfoKey, "", "Struct"},
+                                                        {"Xmp.iptc.CreatorContactInfo/Iptc4xmpCore:CiEmailWork",
+                                                         "bo@example.com"}}),
+                 QString());
+        QCOMPARE(f.metadata.setField("title", "Mine", key), QString());
+        QVERIFY(f.settle());
+        QCOMPARE(finishSidecarWrite(f.metadata, key), QString("conflict"));
+        QCOMPARE(finishSidecarWrite(f.metadata, key, true), QString());
+        QVERIFY(f.settle());
+        auto read = readSidecar(f.shoot("IMG_0001.xmp"));
+        QVERIFY2(read.readOk, qPrintable(read.error));
+        QCOMPARE(read.title, QString("Mine"));
+        QCOMPARE(read.iptc[iptc::City], QString("Aarhus"));
+        QCOMPARE(read.iptc[iptc::Headline], QString("Boats"));
+        QCOMPARE(read.iptc[iptc::Sublocation], QString("Quay"));
+        QCOMPARE(read.iptc[iptc::ContactEmail], QString("bo@example.com"));
+        QCOMPARE(f.stored(key).metadata->iptcUnread, iptc::allFields);
+
+        // Loaded, the fields are the catalog's: a cleared city leaves the file at the next write.
+        QCOMPARE(f.metadata.loadSidecar(key), QString());
+        QCOMPARE(f.library.photo(0).metadata.iptcUnread, quint32(0));
+        QCOMPARE(f.metadata.setField("city", "", key), QString());
+        QVERIFY(f.settle());
+        QCOMPARE(finishSidecarWrite(f.metadata, key), QString());
+        QVERIFY(f.settle());
+        QByteArray bytes;
+        read = readSidecar(f.shoot("IMG_0001.xmp"), &bytes);
+        QVERIFY2(read.readOk, qPrintable(read.error));
+        QCOMPARE(read.iptc[iptc::City], QString());
+        QCOMPARE(read.iptc[iptc::Headline], QString("Boats"));
+        QVERIFY(!bytes.contains("Aarhus"));
+    }
+
     void importSeedsMetadataFromSidecarsWithoutChangingThem() {
         SidecarFixture f;
         QVERIFY(f.start());
@@ -10953,6 +11101,97 @@ private slots:
             }
             QVERIFY(!bare.contains("Xmp.dc.title"));
         }
+    }
+
+    // Issue #235, decision 3, for Export shown (BatchExport): with the metadata and the location every
+    // IPTC field goes out; with the metadata alone, all but the place names; without the metadata, none.
+    void batchExportsIptcPlaceNamesOnlyWithTheLocation() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        for (const QString folder : {"src", "located", "unlocated", "bare"})
+            QVERIFY(QDir(dir.path()).mkpath(folder));
+        QImage image(40, 24, QImage::Format_RGB32);
+        image.fill(Qt::cyan);
+        const QString input = dir.filePath("src/harbour.png");
+        QVERIFY(image.save(input));
+        Backend backend;
+        CatalogTestPicker picker;
+        backend.setPicker(&picker);
+        backend.openCatalog(dir.filePath("catalog.sqlite3"), {QUrl::fromLocalFile(input)});
+        QTRY_VERIFY(backend.sourceReady() && !backend.busy() && backend.shownPhotoCount() == 1);
+        const QString key = photoKey(backend.photoModel(), input);
+        QCOMPARE(backend.setMetadataField("title", "Harbour", key), QString());
+        for (const auto &field : iptc::fields)
+            QCOMPARE(backend.setMetadataField(field.key, iptcValue(field.key), key), QString());
+        QTRY_VERIFY(!backend.catalogSaving());
+
+        QSignalSpy finished(&backend, &Backend::batchExportFinished);
+        const auto exportTo = [&](const QString &folder, bool metadata, bool location) {
+            backend.chooseBatchExportFolder(metadata, location, 95, 0, "{name}", 0, {}, 0, "jpg");
+            backend.exportToFolder(QUrl::fromLocalFile(dir.filePath(folder)));
+            if (!QTest::qWaitFor([&] { return !backend.busy() && !finished.isEmpty(); }))
+                return QString();
+            const int written = finished.takeLast().first().toInt();
+            const QString out = dir.filePath(folder + "/harbour.jpg");
+            return written == 1 && QFileInfo::exists(out) ? out : QString();
+        };
+        const QString located = exportTo("located", true, true);
+        const QString unlocated = exportTo("unlocated", true, false);
+        const QString bare = exportTo("bare", false, false);
+        QVERIFY(!located.isEmpty() && !unlocated.isEmpty() && !bare.isEmpty());
+
+        const auto locatedValues = embeddedMetadata(located), unlocatedValues = embeddedMetadata(unlocated),
+                   bareValues = embeddedMetadata(bare);
+        for (const auto *values : {&locatedValues, &unlocatedValues, &bareValues})
+            QVERIFY2(!values->contains("error"), qPrintable(values->value("error")));
+        for (int field = 0; field < iptc::FieldCount; ++field) {
+            const auto &info = iptc::fields[field];
+            const QString xmpKey = QLatin1String(info.xmpKey);
+            const QString cleaned = *MetadataController::cleanedValue(QLatin1String(info.key), iptcValue(info.key));
+            const QString value = info.kind == iptc::Kind::LangAlt ? "lang=\"x-default\" " + cleaned : cleaned;
+            QCOMPARE(locatedValues.value(xmpKey), value);
+            QCOMPARE(unlocatedValues.value(xmpKey), info.location ? QString() : value);
+            QVERIFY2(!bareValues.contains(xmpKey), qPrintable(xmpKey));
+        }
+        QCOMPARE(unlocatedValues.value("Xmp.dc.title"), QString("lang=\"x-default\" Harbour"));
+        QVERIFY(!bareValues.contains("Xmp.dc.title"));
+        // XMP only, never IPTC-IIM; without the metadata, no IPTC Core property at all.
+        for (const auto *values : {&locatedValues, &unlocatedValues, &bareValues}) {
+            for (const auto &name : values->keys())
+                QVERIFY2(!name.startsWith("Iptc."), qPrintable(name));
+        }
+        for (const auto &name : bareValues.keys())
+            QVERIFY2(!name.startsWith("Xmp.iptc") && !name.startsWith("Xmp.photoshop"), qPrintable(name));
+
+        // exiftool, an independent reader, agrees: place names only with the location, and no IPTC-IIM.
+        const QString exiftool = exiftoolPath();
+        if (exiftool.isEmpty()) {
+            if (qEnvironmentVariableIsSet("PHOTOLAB_REQUIRE_EXIFTOOL"))
+                QFAIL("exiftool isn't installed, and PHOTOLAB_REQUIRE_EXIFTOOL requires it");
+            QSKIP("exiftool isn't installed");
+        }
+        const auto tagsOf = [&](const QString &path) {
+            QProcess process;
+            process.start(exiftool, {"-j", "-G1", "-a", path});
+            if (!process.waitForFinished(30000) || process.exitCode() != 0)
+                return QJsonObject{{"error", QString::fromUtf8(process.readAllStandardError())}};
+            return QJsonDocument::fromJson(process.readAllStandardOutput()).array().first().toObject();
+        };
+        const auto locatedTags = tagsOf(located), unlocatedTags = tagsOf(unlocated), bareTags = tagsOf(bare);
+        for (const auto *tags : {&locatedTags, &unlocatedTags, &bareTags}) {
+            QVERIFY2(!tags->contains("error"), qPrintable(tags->value("error").toString()));
+            for (const auto &tag : tags->keys())
+                QVERIFY2(!tag.startsWith("IPTC:") && !tag.startsWith("Photoshop:"), qPrintable(tag));
+        }
+        QCOMPARE(locatedTags.value("XMP-photoshop:City").toString(), iptcValue("city"));
+        QCOMPARE(locatedTags.value("XMP-iptcCore:Location").toString(), iptcValue("sublocation"));
+        QCOMPARE(locatedTags.value("XMP-photoshop:Headline").toString(), iptcValue("headline"));
+        QCOMPARE(locatedTags.value("XMP-iptcCore:CreatorWorkEmail").toString(), iptcValue("contactEmail"));
+        QVERIFY(!unlocatedTags.contains("XMP-photoshop:City") && !unlocatedTags.contains("XMP-iptcCore:Location"));
+        QCOMPARE(unlocatedTags.value("XMP-photoshop:Headline").toString(), iptcValue("headline"));
+        QCOMPARE(unlocatedTags.value("XMP-iptcCore:CreatorWorkEmail").toString(), iptcValue("contactEmail"));
+        QVERIFY(!bareTags.contains("XMP-photoshop:Headline") && !bareTags.contains("XMP-iptcCore:CreatorWorkEmail"));
+        QVERIFY(!bareTags.contains("XMP-photoshop:City"));
     }
 
     // Issue #232, acceptance 1: removing marked photos removes their records, history, snapshots,

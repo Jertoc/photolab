@@ -21,7 +21,8 @@ jobs:
         run: |
           pacman -Syu --noconfirm --needed \
             git base-devel cmake pkgconf dbus python jq \
-            qt6-base qt6-declarative qt6-svg qt6-imageformats libtiff libraw libavif libjxl exiv2 lensfun onnxruntime-cpu ttf-dejavu
+            qt6-base qt6-declarative qt6-svg qt6-imageformats libtiff libraw libavif libjxl exiv2 lensfun onnxruntime-cpu ttf-dejavu \
+            perl-image-exiftool
 
       - uses: actions/checkout@v4
 
@@ -36,4 +37,6 @@ jobs:
           locale-gen
 
       - name: Test
-        run: su tester -c 'LANG=en_US.UTF-8 dbus-run-session -- bin/test'
+        # -V logs every Qt test function's PASS, FAIL, or SKIP. The exiftool cross-checks fail rather than
+        # skip when PHOTOLAB_REQUIRE_EXIFTOOL is set, so they can't pass here without running.
+        run: su tester -c 'LANG=en_US.UTF-8 PHOTOLAB_REQUIRE_EXIFTOOL=1 dbus-run-session -- bin/test -V'

@@ -1708,9 +1708,12 @@ private slots:
         QVERIFY(!embedded.bytes.contains("Photoshop 3.0"));
 
         // exiftool, an independent reader, finds each as an XMP IPTC Core tag and no IPTC group.
-        const QString exiftool = "/usr/bin/exiftool";
-        if (!QFileInfo(exiftool).isExecutable())
+        const QString exiftool = exiftoolPath();
+        if (exiftool.isEmpty()) {
+            if (qEnvironmentVariableIsSet("PHOTOLAB_REQUIRE_EXIFTOOL"))
+                QFAIL("exiftool isn't installed, and PHOTOLAB_REQUIRE_EXIFTOOL requires it");
             QSKIP("exiftool isn't installed");
+        }
         QProcess process;
         process.start(exiftool, {"-j", "-G1", "-a", out});
         QVERIFY(process.waitForFinished(30000));
