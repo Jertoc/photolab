@@ -967,7 +967,9 @@ QString encodeRecipe(const Adjustments &edits, bool pngExifOrientation) {
         // when set, like the geometry above: a recipe or edit preset without them is one a build from
         // before them reads (it refuses a preset holding a key it doesn't know), and they read as 0
         // when missing.
-        const bool refinement = row.control >= Adjustments::GlowStyle && row.control < firstDetailControl();
+        // Calibration (issue #237) likewise, so a recipe without it is byte for byte what it was.
+        const bool refinement = (row.control >= Adjustments::GlowStyle && row.control < firstDetailControl()) ||
+                                row.group == AdjustmentGroup::Calibration;
         if (!refinement || edits.values[row.control])
             recipe.insert(QLatin1String(row.key), edits.values[row.control]);
     }

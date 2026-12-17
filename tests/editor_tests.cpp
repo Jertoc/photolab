@@ -5906,6 +5906,203 @@ private slots:
         QVERIFY(plainLoaded.presets[0].edits.values == plain.values);
     }
 
+    // Issue #237: Calibration is its own paste group, in edit presets; a preset or paste without it
+    // holds none of its keys. In the editor its controls are undoable steps, paste and presets carry
+    // them, they survive reopening the catalog, Pick neutral judges through them, and on a color chart
+    // the preview and the export both move the primaries while the grays stay within a level, for a
+    // PNG and for a camera RAW with and without a camera profile, the preview agreeing with the export.
+    void calibrationTravelsThroughTheEditor() {
+        const QStringList keys{"shadowTint", "redPrimaryHue", "redPrimarySaturation", "greenPrimaryHue",
+                               "greenPrimarySaturation", "bluePrimaryHue", "bluePrimarySaturation"};
+        const auto group = std::find_if(editfields::groups().cbegin(), editfields::groups().cend(),
+                                        [](const editfields::Group &g) { return QLatin1String(g.key) == "calibration"; });
+        QVERIFY(group != editfields::groups().cend());
+        QCOMPARE(group->fields, keys);
+        QVERIFY(group->inPresets);
+        QCOMPARE(QString(group->label), QString("Calibration"));
+        Adjustments source;
+        source.values[Adjustments::Exposure] = 20;
+        for (int c = firstCalibrationControl(); c < Adjustments::Count; ++c)
+            source.values[c] = c * 3 % 200 - 100;
+        const Adjustments pasted = editfields::apply({}, QSize(40, 30), source, QSize(40, 30), editfields::fieldsOf({"calibration"}));
+        for (int c = firstCalibrationControl(); c < Adjustments::Count; ++c)
+            QCOMPARE(pasted.values[c], source.values[c]);
+        QCOMPARE(pasted.values[Adjustments::Exposure], 0);
+        const Adjustments toned = editfields::apply({}, QSize(40, 30), source, QSize(40, 30), editfields::fieldsOf({"tone", "color"}));
+        for (int c = firstCalibrationControl(); c < Adjustments::Count; ++c)
+            QCOMPARE(toned.values[c], 0);
+        QTemporaryDir files;
+        QVERIFY(files.isValid());
+        const auto preset = makeEditPreset("Matched", {"calibration"}, QSize(40, 30), source);
+        QVERIFY(preset);
+        QVERIFY(saveEditPresets(files.filePath("presets.json"), {*preset}).isEmpty());
+        const auto loaded = loadEditPresets(files.filePath("presets.json"));
+        QVERIFY2(loaded.error.isEmpty() && loaded.presets.size() == 1, qPrintable(loaded.error));
+        QVERIFY(loaded.presets[0].edits.values == pasted.values);
+        const auto tonePreset = makeEditPreset("Tone", {"tone"}, QSize(40, 30), source);
+        QVERIFY(tonePreset && saveEditPresets(files.filePath("tone.json"), {*tonePreset}).isEmpty());
+        QFile toneFile(files.filePath("tone.json"));
+        QVERIFY(toneFile.open(QIODevice::ReadOnly));
+        const QByteArray toneText = toneFile.readAll();
+        for (const QString &key : keys)
+            QVERIFY2(!toneText.contains(key.toUtf8()), qPrintable(key));
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QByteArray previousConfig = qgetenv("XDG_CONFIG_HOME"), previousData = qgetenv("XDG_DATA_HOME");
+        const bool hadConfig = qEnvironmentVariableIsSet("XDG_CONFIG_HOME"), hadData = qEnvironmentVariableIsSet("XDG_DATA_HOME");
+        const auto restore = qScopeGuard([&] {
+            hadConfig ? qputenv("XDG_CONFIG_HOME", previousConfig) : qunsetenv("XDG_CONFIG_HOME");
+            hadData ? qputenv("XDG_DATA_HOME", previousData) : qunsetenv("XDG_DATA_HOME");
+        });
+        qputenv("XDG_CONFIG_HOME", dir.filePath("config").toUtf8());
+        qputenv("XDG_DATA_HOME", dir.filePath("data").toUtf8());
+        QVERIFY(QDir().mkpath(dir.filePath("src")) && QDir().mkpath(dir.filePath("out")));
+        const QString chartPath = dir.filePath("src/chart.png"), otherPath = dir.filePath("src/other.png"),
+                      rawPath = dir.filePath("src/camera.dng");
+        QVERIFY(calibrationChart().save(chartPath));
+        QImage other(40, 30, QImage::Format_RGB32);
+        other.fill(QColor(120, 90, 60));
+        QVERIFY(other.save(otherPath));
+        SyntheticDng camera;
+        camera.width = 128;
+        camera.height = 32;
+        camera.scene = calibrationCameraChart();
+        QVERIFY(writeSyntheticDng(rawPath, camera));
+        QVERIFY(write(dir.filePath("camera.dcp"),
+                      syntheticDcp({{50708, {2, {}, "Testmaker Bayer 1"}},
+                                    {50721, {10, {1, -0.3, -0.1, -0.4, 1.3, 0.1, -0.1, 0.2, 0.6}, {}}},
+                                    {50778, {3, {21}, {}}},
+                                    {50936, {2, {}, "Calibration test"}}})));
+        const auto imported = importCameraProfile(dir.filePath("camera.dcp"));
+        QCOMPARE(int(imported.status), int(ProfileStatus::Read));
+        const QString catalog = dir.filePath("catalog.sqlite3");
+        const auto value = [](Backend &backend, Adjustments::Control control) { return backend.values().at(control).toInt(); };
+        const auto set = [](Backend &backend, Adjustments::Control control, int to) {
+            backend.adjust(control, to);
+            backend.finishAdjustment();
+        };
+        const auto selectPath = [](Backend &backend, const QString &path) {
+            const int row = backend.photoModel()->rowForPath(path);
+            if (row < 0)
+                return false;
+            backend.select(row);
+            return QTest::qWaitFor([&] { return backend.sourceReady() && !backend.busy(); }, 10000);
+        };
+        const auto exportTo = [&](Backend &backend, const QString &name) {
+            QSignalSpy status(&backend, &Backend::statusChanged);
+            backend.exportPhoto(QUrl::fromLocalFile(dir.filePath("out/" + name)), false);
+            const bool done = QTest::qWaitFor([&] { return !backend.busy() && !status.isEmpty(); }, 20000);
+            const int code = done ? status.last().first().toInt() : -1;
+            return code == 4 ? QImage(dir.filePath("out/" + name)) : QImage();
+        };
+        // The preview and the export of the photo, before and after calibrating it by control.
+        const auto previewAndExport = [&](Backend &backend, Adjustments::Control control, int to, const QString &tag) {
+            set(backend, control, 0);
+            QTest::qWait(50);
+            const QImage previewBefore = backend.preview(), exportBefore = exportTo(backend, tag + "-before.png");
+            set(backend, control, to);
+            QTest::qWait(50);
+            const QImage previewAfter = backend.preview(), exportAfter = exportTo(backend, tag + "-after.png");
+            if (previewBefore.isNull() || exportBefore.isNull() || previewAfter.isNull() || exportAfter.isNull())
+                return QString("%1: nothing to compare").arg(tag);
+            for (const auto &[name, why] : {std::pair{"preview", calibrationMoves(previewBefore, previewAfter, control, to)},
+                                            std::pair{"export", calibrationMoves(exportBefore, exportAfter, control, to)}})
+                if (!why.isEmpty())
+                    return QString("%1 %2: %3").arg(tag, name, why);
+            // The preview agrees with the export, patch by patch, within 2 levels.
+            for (int i = 0; i < 16; ++i) {
+                const auto a = chartPatch(previewAfter, i), b = chartPatch(exportAfter, i);
+                for (int ch = 0; ch < 3; ++ch)
+                    if (qAbs(a[ch] - b[ch]) > 2)
+                        return QString("%1: patch %2's preview %3 and export %4").arg(tag).arg(i).arg(a[ch]).arg(b[ch]);
+            }
+            return QString();
+        };
+        {
+            Backend backend;
+            CatalogTestPicker picker;
+            backend.setPicker(&picker);
+            backend.openCatalog(catalog, {QUrl::fromLocalFile(chartPath), QUrl::fromLocalFile(otherPath),
+                                          QUrl::fromLocalFile(rawPath)});
+            QTRY_VERIFY(backend.photoModel()->rowCount() == 3 && !backend.busy());
+            QVERIFY(backend.pasteGroups().contains(QVariantMap{{"key", "calibration"}, {"label", "Calibration"}, {"inPresets", true}}));
+            QVERIFY(selectPath(backend, chartPath));
+            // Each control is a step: undo and redo move it.
+            set(backend, Adjustments::RedPrimaryHue, 60);
+            QCOMPARE(value(backend, Adjustments::RedPrimaryHue), 60);
+            backend.undo();
+            QCOMPARE(value(backend, Adjustments::RedPrimaryHue), 0);
+            backend.redo();
+            QCOMPARE(value(backend, Adjustments::RedPrimaryHue), 60);
+            set(backend, Adjustments::RedPrimaryHue, 0);
+            // Preview and export, every primary control at -100 and 100.
+            for (int c = Adjustments::RedPrimaryHue; c <= Adjustments::BluePrimarySaturation; ++c)
+                for (const int to : {-100, 100}) {
+                    const QString why = previewAndExport(backend, Adjustments::Control(c), to, QString("png-%1-%2").arg(c).arg(to));
+                    QVERIFY2(why.isEmpty(), qPrintable(why));
+                }
+            for (int c = firstCalibrationControl(); c < Adjustments::Count; ++c)
+                set(backend, Adjustments::Control(c), 0);
+            // Pick neutral judges through the calibration: a gray picked under a magenta Shadows tint is
+            // given a greener Tint, and without one stays as it is.
+            QCOMPARE(backend.sampleWhiteBalance((5 + 0.5) / 8, 0.25), 0);
+            QCOMPARE(value(backend, Adjustments::Tint), 0);
+            set(backend, Adjustments::ShadowTint, 100);
+            QCOMPARE(backend.sampleWhiteBalance((5 + 0.5) / 8, 0.25), 0);
+            QVERIFY2(value(backend, Adjustments::Tint) < -20, qPrintable(QString::number(value(backend, Adjustments::Tint))));
+            backend.undo();
+            QCOMPARE(value(backend, Adjustments::Tint), 0);
+            // Paste and presets carry the Calibration group, and nothing else when only it is chosen.
+            set(backend, Adjustments::Exposure, 40);
+            for (int c = firstCalibrationControl(); c < Adjustments::Count; ++c)
+                set(backend, Adjustments::Control(c), source.values[c]);
+            QVERIFY(backend.copySettings());
+            QCOMPARE(backend.pasteSettings({photoKey(backend.photoModel(), otherPath)}, {"calibration"}), 1);
+            QCOMPARE(backend.saveEditPreset("Matched", {"calibration"}), QString("saved"));
+            QVERIFY(selectPath(backend, otherPath));
+            for (int c = firstCalibrationControl(); c < Adjustments::Count; ++c)
+                QCOMPARE(value(backend, Adjustments::Control(c)), source.values[c]);
+            QCOMPARE(value(backend, Adjustments::Exposure), 0);
+            backend.undo();
+            for (int c = firstCalibrationControl(); c < Adjustments::Count; ++c)
+                QCOMPARE(value(backend, Adjustments::Control(c)), 0);
+            QCOMPARE(backend.applyEditPresetToCurrent("Matched"), 1);
+            for (int c = firstCalibrationControl(); c < Adjustments::Count; ++c)
+                QCOMPARE(value(backend, Adjustments::Control(c)), source.values[c]);
+            QCOMPARE(value(backend, Adjustments::Exposure), 0);
+
+            // The camera RAW of the chart, in its built-in color and through its camera profile.
+            QVERIFY(selectPath(backend, rawPath));
+            const double builtInGray = chartPatch(backend.preview(), 3)[1];
+            for (const auto &[c, to] : {std::pair{Adjustments::RedPrimaryHue, 100}, std::pair{Adjustments::GreenPrimarySaturation, -100},
+                                        std::pair{Adjustments::BluePrimaryHue, -100}}) {
+                const QString why = previewAndExport(backend, c, to, QString("raw-%1").arg(c));
+                QVERIFY2(why.isEmpty(), qPrintable(why));
+            }
+            QVERIFY(backend.setCameraProfile(imported.profile.id));
+            // The preview is read again through the profile, which develops brighter than the built-in color.
+            QTRY_VERIFY(chartPatch(backend.preview(), 3)[1] > builtInGray + 5);
+            QTRY_VERIFY(!backend.busy());
+            for (const auto &[c, to] : {std::pair{Adjustments::RedPrimaryHue, 100}, std::pair{Adjustments::GreenPrimarySaturation, -100},
+                                        std::pair{Adjustments::BluePrimaryHue, -100}, std::pair{Adjustments::BluePrimarySaturation, 100}}) {
+                const QString why = previewAndExport(backend, c, to, QString("profiled-%1").arg(c));
+                QVERIFY2(why.isEmpty(), qPrintable(why));
+            }
+            QTRY_VERIFY(!backend.catalogSaving());
+        }
+        // Reopened, the catalog keeps every value.
+        Backend reopened;
+        reopened.openCatalog(catalog);
+        QTRY_VERIFY(reopened.photoModel()->rowCount() == 3 && !reopened.busy());
+        QVERIFY(selectPath(reopened, chartPath));
+        for (int c = firstCalibrationControl(); c < Adjustments::Count; ++c)
+            QCOMPARE(value(reopened, Adjustments::Control(c)), source.values[c]);
+        QCOMPARE(value(reopened, Adjustments::Exposure), 40);
+        QVERIFY(selectPath(reopened, rawPath));
+        QCOMPARE(value(reopened, Adjustments::BluePrimarySaturation), 100);
+    }
+
     void editPresetsAreStoredPerUserAndRefuseMalformedFiles() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());

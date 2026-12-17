@@ -38,6 +38,7 @@ add_library(photolab_imaging STATIC
   src/imaging/effects.cpp
   src/imaging/detail.cpp
   src/imaging/lens.cpp
+  src/imaging/calibration.cpp
   src/imaging/lensblur.cpp
   src/imaging/lensprofile.cpp
   src/imaging/defringe.cpp

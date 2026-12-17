@@ -1,12 +1,14 @@
 #include "test_helpers.h"
 
 #include "editor/photolistmodel.h"
+#include "imaging/adjustments.h"
 
 #include <QDir>
 #include <QDirIterator>
 #include <QFile>
 #include <QBuffer>
 #include <QFileInfo>
+#include <QColor>
 #include <QImage>
 #include <QtEndian>
 #include <QJsonDocument>
@@ -394,12 +396,136 @@ bool writeSyntheticDng(const QString &path, const SyntheticDng &dng) {
     QList<quint16> row(qsizetype(dng.width) * samples);
     for (int y = 0; ok && y < dng.height; ++y) {
         for (int x = 0; x < dng.width; ++x)
-            for (int s = 0; s < samples; ++s)
-                row[x * samples + s] = quint16(blackAt(x - dng.margin + 720, y - dng.margin + 720) +
-                                               (x * 37 + y * 91 + s * 500) % 4000);
+            for (int s = 0; s < samples; ++s) {
+                int value = (x * 37 + y * 91 + s * 500) % 4000;
+                if (!dng.scene.isNull()) {
+                    const QRgba64 c = dng.scene.pixelColor(std::clamp(x - dng.margin, 0, dng.scene.width() - 1),
+                                                           std::clamp(y - dng.margin, 0, dng.scene.height() - 1))
+                                          .rgba64();
+                    const int channel = dng.linear ? s : dng.pattern[std::size_t((y % 2) * 2 + x % 2)];
+                    value = int((channel == 0 ? c.red() : channel == 1 ? c.green() : c.blue()) * 4000 / 65535);
+                }
+                row[x * samples + s] = quint16(blackAt(x - dng.margin + 720, y - dng.margin + 720) + value);
+            }
         ok = TIFFWriteScanline(t, row.data(), y, 0) == 1;
     }
     return ok;
+}
+
+QList<QRgb> calibrationPatches() {
+    return {qRgb(245, 245, 245), qRgb(200, 200, 200), qRgb(160, 160, 160), qRgb(122, 122, 122),
+            qRgb(85, 85, 85),    qRgb(52, 52, 52),    qRgb(20, 20, 20),    qRgb(175, 54, 60),
+            qRgb(70, 148, 73),   qRgb(56, 61, 150),   qRgb(231, 199, 31),  qRgb(187, 86, 149),
+            qRgb(8, 133, 161),   qRgb(214, 126, 44),  qRgb(194, 150, 130), qRgb(94, 60, 108)};
+}
+
+QImage calibrationChart(int side) {
+    const auto patches = calibrationPatches();
+    QImage chart(8 * side, 2 * side, QImage::Format_RGB32);
+    for (int i = 0; i < patches.size(); ++i)
+        for (int y = 0; y < side; ++y)
+            for (int x = 0; x < side; ++x)
+                chart.setPixel(i % 8 * side + x, i / 8 * side + y, patches[i]);
+    return chart;
+}
+
+QImage calibrationCameraChart(int side) {
+    const auto patches = calibrationPatches();
+    const auto linear = [](int v) {
+        const double x = v / 255.0;
+        return x <= 0.04045 ? x / 12.92 : std::pow((x + 0.055) / 1.055, 2.4);
+    };
+    // linear sRGB to the camera: to XYZ (D65), through writeSyntheticDng's ColorMatrix1, each row
+    // normalized as LibRaw normalizes its camera matrix so white stays white, then the as-shot neutral.
+    // At 0.7 of full scale, so the lightest gray doesn't clip.
+    const double toXyz[3][3] = {{0.4124, 0.3576, 0.1805}, {0.2126, 0.7152, 0.0722}, {0.0193, 0.1192, 0.9505}};
+    const double colorMatrix[3][3] = {{1.0, -0.3, -0.1}, {-0.4, 1.3, 0.1}, {-0.1, 0.2, 0.6}};
+    const double neutral[3] = {0.5, 1.0, 0.7};
+    double toCamera[3][3];
+    for (int r = 0; r < 3; ++r) {
+        double sum = 0;
+        for (int c = 0; c < 3; ++c) {
+            toCamera[r][c] = 0;
+            for (int k = 0; k < 3; ++k)
+                toCamera[r][c] += colorMatrix[r][k] * toXyz[k][c];
+            sum += toCamera[r][c];
+        }
+        for (int c = 0; c < 3; ++c)
+            toCamera[r][c] *= neutral[r] / sum * 0.7;
+    }
+    QImage chart(8 * side, 2 * side, QImage::Format_RGBA64);
+    for (int i = 0; i < patches.size(); ++i) {
+        const double lin[3] = {linear(qRed(patches[i])), linear(qGreen(patches[i])), linear(qBlue(patches[i]))};
+        quint16 cam[3];
+        for (int r = 0; r < 3; ++r) {
+            const double v = toCamera[r][0] * lin[0] + toCamera[r][1] * lin[1] + toCamera[r][2] * lin[2];
+            cam[r] = quint16(std::clamp(std::lround(v * 65535), 0L, 65535L));
+        }
+        const QRgba64 camera = qRgba64(cam[0], cam[1], cam[2], 65535);
+        for (int y = 0; y < side; ++y)
+            for (int x = 0; x < side; ++x)
+                chart.setPixelColor(i % 8 * side + x, i / 8 * side + y, QColor::fromRgba64(camera));
+    }
+    return chart;
+}
+
+std::array<double, 3> chartPatch(const QImage &image, int index) {
+    const QImage rgb = image.convertToFormat(QImage::Format_RGBA64);
+    const double width = rgb.width() / 8.0, height = rgb.height() / 2.0;
+    const int left = int(std::ceil((index % 8 + 0.25) * width)), right = int(std::floor((index % 8 + 0.75) * width));
+    const int top = int(std::ceil((index / 8 + 0.25) * height)), bottom = int(std::floor((index / 8 + 0.75) * height));
+    std::array<double, 3> sum{};
+    int count = 0;
+    for (int y = top; y < std::max(bottom, top + 1); ++y)
+        for (int x = left; x < std::max(right, left + 1); ++x) {
+            const QRgba64 c = rgb.pixelColor(x, y).rgba64();
+            sum[0] += c.red() / 257.0, sum[1] += c.green() / 257.0, sum[2] += c.blue() / 257.0;
+            ++count;
+        }
+    return {sum[0] / count, sum[1] / count, sum[2] / count};
+}
+
+namespace {
+// The HSV hue in degrees of a 0..255 color, and how saturated it is: 1 less the mean of the other two
+// channels over the largest, which, unlike HSV's saturation, still moves when one channel is at 0.
+std::pair<double, double> hueSaturation(const std::array<double, 3> &c) {
+    const double high = std::max({c[0], c[1], c[2]}), low = std::min({c[0], c[1], c[2]}), chroma = high - low;
+    if (chroma <= 0)
+        return {0, 0};
+    double hue = high == c[0] ? (c[1] - c[2]) / chroma : high == c[1] ? 2 + (c[2] - c[0]) / chroma : 4 + (c[0] - c[1]) / chroma;
+    hue *= 60;
+    return {hue < 0 ? hue + 360 : hue, 1 - (c[0] + c[1] + c[2] - high) / (2 * high)};
+}
+}  // namespace
+
+QString calibrationMoves(const QImage &base, const QImage &calibrated, int control, int value, double grayTolerance) {
+    constexpr int shadowTint = Adjustments::ShadowTint;
+    if (control != shadowTint)
+        for (int i = 0; i < calibrationGrays; ++i) {
+            const auto before = chartPatch(base, i), after = chartPatch(calibrated, i);
+            for (int c = 0; c < 3; ++c)
+                if (std::abs(after[c] - before[c]) > grayTolerance)
+                    return QString("gray %1 moved %2 in channel %3").arg(i).arg(after[c] - before[c]).arg(c);
+        }
+    if (control == shadowTint)
+        return {};
+    const int primary = (control - Adjustments::RedPrimaryHue) / 2;
+    const bool saturation = (control - Adjustments::RedPrimaryHue) % 2;
+    std::array<double, 3> moved{};
+    for (int p = 0; p < 3; ++p) {
+        const auto [hueBefore, satBefore] = hueSaturation(chartPatch(base, calibrationRed + p));
+        const auto [hueAfter, satAfter] = hueSaturation(chartPatch(calibrated, calibrationRed + p));
+        double turn = hueAfter - hueBefore;
+        turn -= 360 * std::round(turn / 360);
+        moved[std::size_t(p)] = saturation ? satAfter - satBefore : turn;
+    }
+    const double own = moved[std::size_t(primary)];
+    if ((value > 0 ? own : -own) < (saturation ? 0.03 : 3) * std::abs(value) / 100)
+        return QString("primary %1 moved %2").arg(primary).arg(own);
+    for (int p = 0; p < 3; ++p)
+        if (p != primary && std::abs(moved[std::size_t(p)]) >= std::abs(own))
+            return QString("primary %1 moved %2, as far as primary %3's %4").arg(p).arg(moved[std::size_t(p)]).arg(primary).arg(own);
+    return {};
 }
 
 DngRead readDng(const QString &path) {

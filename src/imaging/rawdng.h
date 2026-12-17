@@ -27,6 +27,18 @@ struct RawDngResult {
 
 // The namespace of the recorded adjustments in the DNG's XMP.
 inline constexpr char rawDngXmpNamespace[] = "https://photolab.invalid/ns/edits/1.0/";
+// Camera Raw's settings namespace, where the DNG's XMP also records calibration (issue #237) under
+// Camera Raw's names for its Calibration panel.
+inline constexpr char cameraRawXmpNamespace[] = "http://ns.adobe.com/camera-raw-settings/1.0/";
+inline constexpr std::array<std::pair<Adjustments::Control, const char *>, 7> cameraRawCalibration{{
+    {Adjustments::ShadowTint, "ShadowTint"},
+    {Adjustments::RedPrimaryHue, "RedHue"},
+    {Adjustments::RedPrimarySaturation, "RedSaturation"},
+    {Adjustments::GreenPrimaryHue, "GreenHue"},
+    {Adjustments::GreenPrimarySaturation, "GreenSaturation"},
+    {Adjustments::BluePrimaryHue, "BlueHue"},
+    {Adjustments::BluePrimarySaturation, "BlueSaturation"},
+}};
 
 // The DNG for source in memory (bytes), written nowhere.
 // photoSize is the photo's size as Photo Lab reads it (readPhoto, before the rotation), which

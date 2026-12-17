@@ -1,5 +1,6 @@
 #include "rawdng.h"
 
+#include "calibration.h"
 #include "curves.h"
 #include "develop.h"
 #include "photo_io.h"
@@ -53,7 +54,9 @@ QString xmlEscape(const QString &text) {
 QByteArray editsXmp(const Adjustments &edits) {
     QString attributes;
     for (const auto &row : adjustmentTable)
-        attributes += QString("\n   photolab:%1=\"%2\"").arg(QLatin1String(row.key)).arg(edits.values[row.control]);
+        // Calibration (issue #237) only when set, as in the recipe, so a DNG without it is what it was.
+        if (row.group != AdjustmentGroup::Calibration || edits.values[row.control])
+            attributes += QString("\n   photolab:%1=\"%2\"").arg(QLatin1String(row.key)).arg(edits.values[row.control]);
     for (int c = 0; c < Adjustments::CurveCount; ++c)
         if (!curveIsIdentity(edits.curves[c]))
             attributes += QString("\n   photolab:curve%1=\"%2\"")
@@ -82,15 +85,24 @@ QByteArray editsXmp(const Adjustments &edits) {
                           .arg(edits.crop.y())
                           .arg(edits.crop.width())
                           .arg(edits.crop.height());
+    // Calibration (issue #237) also under Camera Raw's own names, for reference (maintainer
+    // decision), only when set, so a DNG without it holds what it did. Lightroom and Camera Raw read
+    // these settings, and their calibration is like Photo Lab's but not the same.
+    QString namespaces = QString("\n   xmlns:photolab=\"%1\"").arg(xmlEscape(QLatin1String(rawDngXmpNamespace)));
+    if (calibration::active(edits)) {
+        namespaces += QString("\n   xmlns:crs=\"%1\"").arg(QLatin1String(cameraRawXmpNamespace));
+        for (const auto &[control, name] : cameraRawCalibration)
+            attributes += QString("\n   crs:%1=\"%2\"").arg(QLatin1String(name)).arg(edits.values[control]);
+    }
     const QString packet =
         QString("<?xpacket begin=\"\xEF\xBB\xBF\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n"
                 "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\">\n"
                 " <rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\n"
-                "  <rdf:Description rdf:about=\"\"\n   xmlns:photolab=\"%1\"%2/>\n"
+                "  <rdf:Description rdf:about=\"\"%1%2/>\n"
                 " </rdf:RDF>\n"
                 "</x:xmpmeta>\n"
                 "<?xpacket end=\"r\"?>")
-            .arg(xmlEscape(QLatin1String(rawDngXmpNamespace)), attributes);
+            .arg(namespaces, attributes);
     return packet.toUtf8();
 }
 }  // namespace
