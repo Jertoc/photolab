@@ -69,6 +69,10 @@ Fingerprint fingerprintFile(const QFileInfo &info, const std::function<bool()> &
     return {digest, after};
 }
 
+bool stampSettled(const FileStamp &stamp) {
+    return stamp.isValid() && settled(stamp);
+}
+
 bool originalMatches(const QString &catalog, const QString &id, const QByteArray &expected,
                      const FileStamp &recorded, const QFileInfo &source) {
     if (expected.isEmpty())

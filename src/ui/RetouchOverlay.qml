@@ -39,12 +39,12 @@ Item {
     readonly property bool hasPhoto: photoRect.width > 0 && photoRect.height > 0
 
     readonly property var shapes: {
-        void backend.revision
+        void backend.editRevision
         return visible ? backend.spotShapes() : []
     }
     property point pointer: Qt.point(-1, -1)
     readonly property var pointerOutline: {
-        void backend.revision
+        void backend.editRevision
         const at = hasPhoto ? toPhoto(pointer.x, pointer.y) : Qt.point(-1, -1)
         return editable && placing.containsMouse && at.x >= 0 && at.x <= 1 && at.y >= 0 && at.y <= 1
             ? backend.brushOutline(at.x, at.y, spotRadius) : []

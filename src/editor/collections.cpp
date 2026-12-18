@@ -96,10 +96,15 @@ QString CollectionsController::movePhoto(const QString &key, int row) {
             if (!placed.contains(photo.id))
                 list.append(photo.id);
     }
-    // The shown photos take the places they held, in their new order.
+    // The shown photos take the places they held, in their new order. Each id's first place, looked up
+    // once rather than searched for per photo (issue #244).
+    QHash<QString, qsizetype> placeOf;
+    placeOf.reserve(list.size());
+    for (qsizetype index = list.size() - 1; index >= 0; --index)
+        placeOf.insert(list[index], index);
     QList<qsizetype> places;
     for (const auto &id : std::as_const(shownIds))
-        places.append(list.indexOf(id));
+        places.append(placeOf.value(id, -1));
     std::sort(places.begin(), places.end());
     if (places.contains(-1))
         return QStringLiteral("missing");
@@ -196,13 +201,20 @@ QStringList CollectionsController::stackPhotoIds(const QStringList &keys) const 
 }
 
 void CollectionsController::forgetPhoto(const QString &id) {
-    // The catalog drops its custom places with it (the references cascade).
-    const qsizetype placed = m_orders.library.removeAll(id) + m_orders.folders.removeAll(id);
+    forgetPhotos({id});
+}
+
+void CollectionsController::forgetPhotos(const QSet<QString> &ids) {
+    if (ids.isEmpty())
+        return;
+    const auto going = [&ids](const QString &id) { return ids.contains(id); };
+    // The catalog drops their custom places with them (the references cascade).
+    const qsizetype placed = m_orders.library.removeIf(going) + m_orders.folders.removeIf(going);
     if (placed > 0)
         refreshOrders();
     bool changed = false;
     for (auto &album : m_albums)
-        changed |= album.photoIds.removeAll(id) > 0;
+        changed |= album.photoIds.removeIf(going) > 0;
     if (!changed)
         return;
     m_albums.removeIf([](const CatalogAlbum &album) {

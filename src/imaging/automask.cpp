@@ -9,7 +9,11 @@
 #include <onnxruntime_cxx_api.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
+#include <list>
+#include <memory>
+#include <mutex>
 #include <new>
 
 namespace automask {
@@ -194,7 +198,84 @@ Ort::Env &environment() {
     static Ort::Env env(ORT_LOGGING_LEVEL_ERROR, "photolab");
     return env;
 }
+
+// Sessions of the models run most recently, by the SHA-256 and size of the bytes each was made from
+// (issue #244): making one (parsing and optimizing the graph) takes far longer than a run, and Select
+// object runs its decoder for every box. Two are kept, so the encoder and decoder both stay.
+constexpr std::size_t keptSessions = 2;
+std::atomic<quint64> sessionsMadeCount{0};
+
+struct CachedSession {
+    QString sha256;
+    qint64 bytes = 0;
+    std::shared_ptr<Ort::Session> session;
+};
+
+struct SessionCache {
+    std::mutex lock;
+    // Most recently used first.
+    std::list<CachedSession> sessions;
+};
+
+SessionCache &sessionCache() {
+    // The environment is made first, so it outlives the sessions at exit.
+    environment();
+    static SessionCache cache;
+    return cache;
+}
+
+// Half the cores, one graph at a time, and no memory arena kept between runs.
+Ort::SessionOptions sessionOptions() {
+    Ort::SessionOptions options;
+    options.SetIntraOpNumThreads(std::max(1, QThread::idealThreadCount() / 2));
+    options.SetInterOpNumThreads(1);
+    options.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
+    options.DisableCpuMemArena();
+    return options;
+}
+
+// The session for the model bytes that hashed to sha256: a kept one, else one made from bytes. The
+// bytes run are always bytes that hashed to sha256, so a file changed after it was checked is never run.
+// bytes is released either way, since the session holds what it needs. Throws Ort::Exception.
+std::shared_ptr<Ort::Session> sessionFor(QByteArray &bytes, const QString &sha256) {
+    auto &cache = sessionCache();
+    const qint64 size = bytes.size();
+    {
+        std::lock_guard lock(cache.lock);
+        for (auto it = cache.sessions.begin(); it != cache.sessions.end(); ++it) {
+            if (it->sha256 == sha256 && it->bytes == size) {
+                cache.sessions.splice(cache.sessions.begin(), cache.sessions, it);
+                bytes = QByteArray();
+                return cache.sessions.front().session;
+            }
+        }
+    }
+    // Made outside the lock, so a model loading doesn't hold up another's runs.
+    auto session = std::make_shared<Ort::Session>(environment(), bytes.constData(), std::size_t(size),
+                                                  sessionOptions());
+    ++sessionsMadeCount;
+    bytes = QByteArray();
+    std::lock_guard lock(cache.lock);
+    cache.sessions.remove_if([&](const CachedSession &kept) { return kept.sha256 == sha256 && kept.bytes == size; });
+    cache.sessions.push_front({sha256, size, session});
+    while (cache.sessions.size() > keptSessions)
+        cache.sessions.pop_back();
+    return session;
+}
 }  // namespace
+
+void releaseSessions() {
+    auto &cache = sessionCache();
+    std::lock_guard lock(cache.lock);
+    // A run in progress keeps its own reference until it finishes.
+    cache.sessions.clear();
+}
+
+namespace testing {
+quint64 sessionsMade() {
+    return sessionsMadeCount.load();
+}
+}  // namespace testing
 
 Status identify(const QString &path, const std::vector<Model> &models, Model *found, Cancel *cancel) {
     QString sha256;
@@ -254,19 +335,11 @@ Result select(const QString &path, const std::vector<Model> &models, const QImag
                 for (int c = 0; c < 3; ++c)
                     tensor[(std::size_t(c) * side + y) * side + x] = line[x * 3 + c] * scale[c] - offset[c];
         }
-        Ort::SessionOptions options;
-        options.SetIntraOpNumThreads(std::max(1, QThread::idealThreadCount() / 2));
-        options.SetInterOpNumThreads(1);
-        options.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
-        // Freed with the session, not kept for a next run.
-        options.DisableCpuMemArena();
         if (cancel.canceled()) {
             result.status = Status::Canceled;
             return result;
         }
-        Ort::Session session(environment(), bytes.constData(), std::size_t(bytes.size()), options);
-        // The session holds what it needs.
-        bytes = QByteArray();
+        const auto session = sessionFor(bytes, sha256);
         const Ort::MemoryInfo memory = Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
         const std::array<int64_t, 4> shape{1, 3, side, side};
         Ort::Value value = Ort::Value::CreateTensor<float>(memory, tensor.data(), tensor.size(), shape.data(),
@@ -283,7 +356,7 @@ Result select(const QString &path, const std::vector<Model> &models, const QImag
                 return result;
             }
             try {
-                out = session.Run(run, inputs, &value, 1, outputs, 1);
+                out = session->Run(run, inputs, &value, 1, outputs, 1);
             } catch (const Ort::Exception &) {
                 if (cancel.canceled()) {
                     result.status = Status::Canceled;
@@ -334,27 +407,22 @@ Result select(const QString &path, const std::vector<Model> &models, const QImag
 }
 
 namespace {
-// Opens the model bytes and runs it with inputs, as select() does: half the cores, no memory arena
-// kept, a cancel stopping it. Ok with *out filled, Canceled, or Failed with *detail.
-Status run(QByteArray &bytes, const std::vector<const char *> &inputNames, std::vector<Ort::Value> &inputs,
-           const std::vector<const char *> &outputNames, Cancel &cancel, std::vector<Ort::Value> *out,
-           QString *detail) {
+// Runs the model bytes (which hashed to sha256) with inputs, as select() does: through its kept
+// session or a new one, half the cores, a cancel stopping it. Ok with *out filled, Canceled, or
+// Failed with *detail.
+Status run(QByteArray &bytes, const QString &sha256, const std::vector<const char *> &inputNames,
+           std::vector<Ort::Value> &inputs, const std::vector<const char *> &outputNames, Cancel &cancel,
+           std::vector<Ort::Value> *out, QString *detail) {
     try {
-        Ort::SessionOptions options;
-        options.SetIntraOpNumThreads(std::max(1, QThread::idealThreadCount() / 2));
-        options.SetInterOpNumThreads(1);
-        options.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
-        options.DisableCpuMemArena();
         if (cancel.canceled())
             return Status::Canceled;
-        Ort::Session session(environment(), bytes.constData(), std::size_t(bytes.size()), options);
-        bytes = QByteArray();
+        const auto session = sessionFor(bytes, sha256);
         Ort::RunOptions options2;
         Running running(cancel, options2);
         if (!running.started)
             return Status::Canceled;
         try {
-            *out = session.Run(options2, inputNames.data(), inputs.data(), inputs.size(), outputNames.data(),
+            *out = session->Run(options2, inputNames.data(), inputs.data(), inputs.size(), outputNames.data(),
                                outputNames.size());
         } catch (const Ort::Exception &) {
             if (cancel.canceled())
@@ -452,7 +520,7 @@ Result depth(const QString &path, const std::vector<Model> &models, const QImage
     inputs.push_back(Ort::Value::CreateTensor<float>(memory, tensor.data(), tensor.size(), shape.data(), shape.size()));
     const QByteArray inputName = model->input.toUtf8(), outputName = model->output.toUtf8();
     std::vector<Ort::Value> out;
-    result.status = run(bytes, {inputName.constData()}, inputs, {outputName.constData()}, cancel, &out, &result.detail);
+    result.status = run(bytes, sha256, {inputName.constData()}, inputs, {outputName.constData()}, cancel, &out, &result.detail);
     if (result.status != Status::Ok)
         return result;
     result.status = Status::InvalidOutput;
@@ -523,7 +591,7 @@ Status encode(const QString &path, const std::vector<Model> &models, const QImag
     inputs.push_back(Ort::Value::CreateTensor<float>(memory, tensor.data(), tensor.size(), shape.data(), shape.size()));
     const QByteArray inputName = model.input.toUtf8(), outputName = model.output.toUtf8();
     std::vector<Ort::Value> out;
-    const Status status = run(bytes, {inputName.constData()}, inputs, {outputName.constData()}, cancel, &out, detail);
+    const Status status = run(bytes, model.sha256, {inputName.constData()}, inputs, {outputName.constData()}, cancel, &out, detail);
     if (status != Status::Ok)
         return status;
     if (out.size() != 1 || !out[0].IsTensor())
@@ -579,7 +647,7 @@ Result decode(const QString &path, const std::vector<Model> &models, const Embed
     inputs.push_back(Ort::Value::CreateTensor<float>(memory, hasMask.data(), 1, one.data(), 1));
     inputs.push_back(Ort::Value::CreateTensor<float>(memory, origin.data(), 2, two.data(), 1));
     std::vector<Ort::Value> out;
-    result.status = run(bytes,
+    result.status = run(bytes, result.model.sha256,
                         {"image_embeddings", "point_coords", "point_labels", "mask_input", "has_mask_input",
                          "orig_im_size"},
                         inputs, {"masks"}, cancel, &out, &result.detail);

@@ -185,6 +185,9 @@ struct SyntheticDng {
     // scale (65535) for 4000 above black, in place of the usual ramp: a Bayer pixel takes its CFA
     // color's channel.
     QImage scene;
+    // When set, an embedded preview as the camera would write one (issue #244): a reduced-resolution
+    // IFD of 8-bit RGB after the RAW's, stored as the RAW is oriented (orientation applies to both).
+    QImage preview;
 };
 bool writeSyntheticDng(const QString &path, const SyntheticDng &dng = {});
 

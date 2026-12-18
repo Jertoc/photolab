@@ -74,15 +74,63 @@ void PhotoLibrary::removeAt(int row) {
     rebuildModel();
 }
 
+void PhotoLibrary::removeRows(QList<int> rows) {
+    rows.removeIf([this](int row) { return !contains(row); });
+    if (rows.isEmpty())
+        return;
+    std::sort(rows.begin(), rows.end());
+    rows.erase(std::unique(rows.begin(), rows.end()), rows.end());
+    ++m_generation;
+    // In place: each kept photo moves up past the removed ones before it.
+    qsizetype kept = rows.first();
+    for (qsizetype row = kept, next = 0; row < m_photos.size(); ++row) {
+        if (next < rows.size() && rows[next] == row)
+            ++next;
+        else
+            m_photos[kept++] = std::move(m_photos[row]);
+    }
+    m_photos.resize(kept);
+    if (std::binary_search(rows.cbegin(), rows.cend(), m_selected))
+        m_selected = -1;
+    else if (m_selected >= 0)
+        m_selected -= int(std::lower_bound(rows.cbegin(), rows.cend(), m_selected) - rows.cbegin());
+    rebuildModel();
+}
+
 void PhotoLibrary::insertAt(const QList<std::pair<int, Photo>> &photos) {
     if (photos.isEmpty())
         return;
     ++m_generation;
-    for (const auto &[row, photo] : photos) {
-        const int at = std::clamp(row, 0, int(m_photos.size()));
-        m_photos.insert(at, photo);
-        if (m_selected >= at)
-            ++m_selected;
+    // Where inserting each in turn puts it. Rows that rise, as removals give, are merged in one pass
+    // rather than inserted one by one, each moving every later photo (issue #244).
+    QList<qsizetype> places;
+    bool rising = true;
+    for (const auto &entry : photos) {
+        places.append(std::clamp<qsizetype>(entry.first, 0, m_photos.size() + places.size()));
+        rising = rising && (places.size() < 2 || places.last() > places[places.size() - 2]);
+    }
+    if (!rising) {
+        for (qsizetype index = 0; index < photos.size(); ++index) {
+            m_photos.insert(places[index], photos[index].second);
+            if (m_selected >= places[index])
+                ++m_selected;
+        }
+    } else {
+        QList<Photo> merged;
+        const qsizetype total = m_photos.size() + photos.size();
+        merged.reserve(total);
+        int selected = -1;
+        for (qsizetype next = 0, old = 0; merged.size() < total;) {
+            if (next < photos.size() && places[next] == merged.size()) {
+                merged.append(photos[next++].second);
+            } else {
+                if (old == m_selected)
+                    selected = int(merged.size());
+                merged.append(std::move(m_photos[old++]));
+            }
+        }
+        m_photos = std::move(merged);
+        m_selected = selected;
     }
     rebuildModel();
 }

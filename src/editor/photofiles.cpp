@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <cstring>
+#include <optional>
 #include <fcntl.h>
 #include <stdio.h>
 #include <sys/stat.h>
@@ -208,17 +209,20 @@ PhotoFiles::Undo PhotoFiles::take(QList<int> rows) {
     undo.orders = m_collections.orders();
     for (const int row : std::as_const(rows))
         undo.photos.append({row, m_library.photo(row)});
+    // The albums, orders, and photo model change once for all the photos (issue #244).
+    QSet<QString> ids;
     for (auto row = rows.crbegin(); row != rows.crend(); ++row) {
-        const auto photo = m_library.photo(*row);
+        const auto &photo = m_library.photo(*row);
         CatalogPhoto record{photo.id, photo.path, photo.size, photo.edits(), {}, photo.culling};
         record.copyOf = photo.copyOf;
         record.versionName = photo.versionName;
         record.remove = true;
-        m_collections.forgetPhoto(photo.id);
+        ids.insert(photo.id);
         m_callbacks.forgetPhoto(photo.key());
         m_catalog.enqueue(record);
-        m_library.removeAt(*row);
     }
+    m_collections.forgetPhotos(ids);
+    m_library.removeRows(rows);
     return undo;
 }
 
@@ -259,6 +263,8 @@ QString PhotoFiles::pathInCatalog(const Undo &undo) const {
     QSet<QString> restored;
     for (const auto &[row, photo] : undo.photos)
         restored.insert(photo.id);
+    // The originals' paths in the library, read once rather than once per photo (issue #244).
+    std::optional<QSet<QString>> originals;
     for (const auto &[row, photo] : undo.photos) {
         if (!photo.copyOf.isEmpty()) {
             if (!restored.contains(photo.copyOf) && m_library.rowForKey(photo.copyOf) < 0)
@@ -266,10 +272,13 @@ QString PhotoFiles::pathInCatalog(const Undo &undo) const {
                     .arg(fileName(photo.path));
             continue;
         }
-        const QString key = importPathKey(photo.path);
-        if (std::any_of(m_library.photos().cbegin(), m_library.photos().cend(), [&](const PhotoLibrary::Photo &other) {
-                return other.copyOf.isEmpty() && importPathKey(other.path) == key;
-            }))
+        if (!originals) {
+            originals.emplace();
+            for (const auto &other : m_library.photos())
+                if (other.copyOf.isEmpty())
+                    originals->insert(importPathKey(other.path));
+        }
+        if (originals->contains(importPathKey(photo.path)))
             return tr("“%1” is in the catalog again, so it can't be put back.").arg(fileName(photo.path));
     }
     return {};
