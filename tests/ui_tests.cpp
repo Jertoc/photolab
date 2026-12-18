@@ -125,6 +125,11 @@ private slots:
         QTRY_COMPARE(window->size(), size);
 
         for (const QString name : {"importSelectionDialog", "watchFoldersDialog", "help", "single", "batch"}) {
+            const auto context = QString("%1 %2x%3").arg(name).arg(size.width()).arg(size.height());
+            const auto reportFailure = qScopeGuard([&] {
+                if (QTest::currentTestFailed())
+                    qInfo().noquote() << context;
+            });
             const bool exporting = name == "single" || name == "batch";
             auto *dialog = window->findChild<QObject *>(exporting ? QString("exportOptionsDialog") : name);
             QVERIFY(dialog);
@@ -176,6 +181,9 @@ private slots:
             if (exporting || name == "help")
                 QVERIFY(end() > 0);
 
+            auto *files = importing ? app.find("folderImportFiles") : nullptr;
+            QVERIFY(!importing || files);
+
             // Sweep the actual rows, including explanatory text and mode-specific rows.
             const auto sweep = [&](bool mouse) {
                 QSet<QQuickItem *> unseen;
@@ -190,7 +198,10 @@ private slots:
                     if (offset() >= end() - 1)
                         break;
                     if (mouse) {
-                        const auto pos = rect(body).topRight().toPoint() + QPoint(-10, 10);
+                        auto pos = rect(body).topRight().toPoint() + QPoint(-10, 10);
+                        // The import file list scrolls independently and can move under the pointer.
+                        if (files && rect(files).contains(pos))
+                            pos = rect(body).bottomRight().toPoint() + QPoint(-10, -10);
                         QWheelEvent wheel(pos, window->mapToGlobal(pos), QPoint(), QPoint(0, -120),
                                           Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
                         wheel.setTimestamp(1000 + step * 500);
@@ -200,10 +211,14 @@ private slots:
                         QTest::keyClick(window, exporting ? Qt::Key_PageDown : Qt::Key_Down);
                     }
                 }
-                QVERIFY(offset() >= end() - 1);
-                QVERIFY(unseen.empty());
+                const auto details = QString("%1 %2 offset=%3 end=%4 unseen=%5")
+                    .arg(context, mouse ? "wheel" : "keyboard").arg(offset()).arg(end()).arg(unseen.size());
+                QVERIFY2(offset() >= end() - 1, qPrintable(details));
+                QVERIFY2(unseen.empty(), qPrintable(details));
             };
             sweep(true);
+            if (QTest::currentTestFailed())
+                return;
             if (name == "help") {
                 QVERIFY(body->hasActiveFocus());
                 QTest::keyClick(window, Qt::Key_Up);
