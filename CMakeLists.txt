@@ -152,6 +152,7 @@ target_link_libraries(photolab_editor_tests PRIVATE photolab_metadata_fixtures)
 target_link_libraries(photolab_ui_tests PRIVATE photolab_metadata_fixtures)
 # The large-library benchmark (issue #244): a synthetic 10,000-photo catalog in the real UI, run by
 # hand from a Release build (see the file); ctest runs a small smoke pass of it so it keeps working.
+# The smoke pass reports the targets without --check: its times on a busy test machine don't fail it.
 add_executable(photolab_library_benchmark tests/library_benchmark.cpp)
 target_link_libraries(photolab_library_benchmark PRIVATE photolab_test_support)
 add_test(NAME photolab_library_benchmark_smoke

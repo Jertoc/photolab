@@ -23,6 +23,9 @@ namespace edit_session_testing {
 // Called on the worker as each preview render starts (issue #244), so tests can see where it runs and
 // hold it there. Empty removes it.
 void setRenderHook(std::function<void()> hook);
+// Called on the worker as each 1:1 image load starts, so a test can hold it there, as it may otherwise
+// finish before the fitted preview's render. Empty removes it.
+void setDetailHook(std::function<void()> hook);
 }
 
 class CatalogSession;

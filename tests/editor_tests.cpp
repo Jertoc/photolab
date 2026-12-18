@@ -7694,6 +7694,59 @@ private slots:
         QVERIFY(library.selectedId().isEmpty());
     }
 
+    void photoLibraryRemovesRowsWithOneModelRebuild() {
+        // Removing photos from a large catalog rebuilds the photo model once, not once per photo (issue #244).
+        PhotoLibrary library;
+        QList<PhotoLibrary::Photo> photos;
+        for (const QString id : {"a", "b", "c", "d", "e", "f"}) {
+            PhotoLibrary::Photo photo;
+            photo.path = "/photos/" + id + ".jpg";
+            photo.id = id;
+            photos.append(photo);
+        }
+        library.replace(photos, 4);
+        const int generation = library.generation();
+        QSignalSpy resets(library.model(), &QAbstractItemModel::modelReset);
+        // Any order, repeats and rows outside the library ignored; the selection follows its photo.
+        library.removeRows({3, 0, 3, -1, 9, 1});
+        QCOMPARE(resets.size(), 1);
+        QCOMPARE(library.generation(), generation + 1);
+        QCOMPARE(library.count(), 3);
+        QCOMPARE(library.photo(0).id, QString("c"));
+        QCOMPARE(library.photo(2).id, QString("f"));
+        QCOMPARE(library.selectedId(), QString("e"));
+        QCOMPARE(library.selected(), 1);
+        QCOMPARE(library.model()->rowCount(), 3);
+        QCOMPARE(library.rowForPath("/photos/f.jpg"), 2);
+        // Putting them back (an undo) is one rebuild too, each at its row, the selection following.
+        library.insertAt({{0, photos[0]}, {1, photos[1]}, {3, photos[3]}});
+        QCOMPARE(resets.size(), 2);
+        QCOMPARE(library.generation(), generation + 2);
+        const auto ids = [&] {
+            QStringList result;
+            for (int row = 0; row < library.count(); ++row)
+                result.append(library.photo(row).id);
+            return result;
+        };
+        QCOMPARE(ids(), (QStringList{"a", "b", "c", "d", "e", "f"}));
+        QCOMPARE(library.selectedId(), QString("e"));
+        QCOMPARE(library.rowForPath("/photos/d.jpg"), 3);
+        // Rows that don't rise go in as each insertion in turn puts them; a row past the end appends.
+        library.removeRows({0, 1});
+        library.insertAt({{1, photos[0]}, {1, photos[1]}, {20, photos[0]}});
+        QCOMPARE(ids(), (QStringList{"c", "b", "a", "d", "e", "f", "a"}));
+        QCOMPARE(library.selectedId(), QString("e"));
+        library.removeRows({1, 2, 6});
+        // The selected photo removed clears the selection; nothing to remove changes nothing.
+        library.removeRows({2});
+        QCOMPARE(library.selected(), -1);
+        QCOMPARE(ids(), (QStringList{"c", "d", "f"}));
+        const int resetsBefore = int(resets.size());
+        library.removeRows({5, -2});
+        QCOMPARE(resets.size(), resetsBefore);
+        QCOMPARE(library.generation(), generation + 6);
+    }
+
     void catalogSessionSignalsBusyThenAvailability() {
         SessionFixture fixture;
         fixture.session.setBusy(true);
@@ -12770,12 +12823,17 @@ private slots:
             QVERIFY(!QTest::currentTestFailed());
             QVERIFY(!backend.undoFileOperation().isEmpty());
 
-            // A photo whose file is in the catalog again can't be put back.
+            // A photo whose file is in the catalog again can't be put back. Opening photos saves the
+            // selection, so wait for that save, as removing waits for every earlier change to be saved.
+            QTRY_VERIFY(!backend.catalogSaving() && backend.canBackupCatalog());
             QCOMPARE(backend.removePhotos({scene.b}), QString());
             QTRY_VERIFY(!backend.catalogSaving() && backend.canBackupCatalog());
             backend.importPhotos(FilesFixture::urls({f.b}));
-            QTRY_VERIFY(backend.photos().size() == 3 && !backend.busy());
-            QVERIFY(backend.undoFileOperation().contains("in the catalog again"));
+            // The import is done once its photo is saved too: busy ends with the import, not its save.
+            QTRY_VERIFY(backend.photos().size() == 3 && !backend.busy() && !backend.catalogSaving() &&
+                        backend.canBackupCatalog());
+            const QString again = backend.undoFileOperation();
+            QVERIFY2(again.contains("in the catalog again"), qPrintable(again));
             QCOMPARE(backend.photos().size(), 3);
             QTRY_VERIFY(!backend.catalogSaving());
         }
