@@ -144,7 +144,14 @@ Backend::Backend(QObject *parent, qsizetype thumbnailCacheKiB)
         m_originals.loadProfilePreview();
         m_thumbnails.loadNext();
     });
-    connect(&m_thumbnails, &ThumbnailCache::thumbnailChanged, this, &Backend::thumbnailChanged);
+    // The grid and filmstrip follow the row's thumbnailRevision, so only the photo's own tile reloads
+    // (issue #244); the signal stays for views of their own, such as the survey.
+    connect(&m_thumbnails, &ThumbnailCache::thumbnailChanged, this, [this](const QString &key) {
+        m_library.model()->thumbnailChanged(key);
+        emit thumbnailChanged(key);
+    });
+    // Every change to a photo's edits is saved: its thumbnail follows them (issue #244).
+    m_catalog.setPhotoQueuedObserver([this](const QString &key) { m_thumbnails.editsChanged(key); });
     connect(&m_collections, &CollectionsController::albumsChanged, this, &Backend::albumsChanged);
     connect(&m_collections, &CollectionsController::photoCullingChanged, this, &Backend::photoCullingChanged);
     connect(&m_import, &ImportController::statusChanged, this, &Backend::statusChanged);
@@ -211,6 +218,7 @@ Backend::Backend(QObject *parent, qsizetype thumbnailCacheKiB)
     connect(&m_edit, &EditSession::changed, this, &Backend::changed);
     connect(&m_edit, &EditSession::changed, &m_side, &SideView::update);
     connect(&m_edit, &EditSession::cropPreviewChanged, this, &Backend::cropPreviewChanged);
+    connect(&m_edit, &EditSession::previewChanged, this, &Backend::previewChanged);
     connect(&m_side, &SideView::changed, this, &Backend::sideChanged);
     m_batchQueue = new BatchQueueModel(m_batchExport, this);
     connect(&m_batchExport, &BatchExport::progressChanged, this, &Backend::batchExportChanged);
@@ -1559,7 +1567,7 @@ int Backend::addVirtualCopy(int row) {
     copy.sidecarConflictSha256.clear();
     // The copy checks its file against the same fingerprint (even one whose preview was evicted), so
     // a changed file stays changed for it too. A source never fingerprinted gives none, like itself.
-    if (!readOfflinePreview(m_catalog.path(), source.id).fingerprint.isEmpty() &&
+    if (!readOfflinePreview(m_catalog.path(), source.id, false).fingerprint.isEmpty() &&
         !copyOfflinePreview(m_catalog.path(), source.id, copy.id))
         return -1;
     CatalogPhoto record{copy.id, copy.path, copy.size, copy.edits(), QFileInfo(copy.path).dir().absolutePath(),

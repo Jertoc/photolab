@@ -71,6 +71,11 @@ public:
     }
     // Whether a backup or restore may start now, besides the session's own state.
     void setTransferGate(std::function<bool()> gate) { m_transferGate = std::move(gate); }
+    // Told the key of each library photo queued by enqueuePhoto, whose edits may have changed, so its
+    // thumbnail can follow them (issue #244).
+    void setPhotoQueuedObserver(std::function<void(const QString &key)> observer) {
+        m_photoQueued = std::move(observer);
+    }
 
     // Emits busyChanged, then catalogAvailabilityChanged.
     void setBusy(bool busy);
@@ -114,6 +119,8 @@ public:
         if (parts.source)
             record.source = photo.source;
         enqueue(record);
+        if (m_photoQueued)
+            m_photoQueued(photo.key());
     }
     // Adds a change to the keyword tree to the next save, ahead of its photos (issue #236). The library's
     // photos must already name their keywords as after the change: the metadata of photos waiting to be
@@ -184,6 +191,7 @@ private:
     std::function<QList<CatalogWatchFolder>()> m_watchFolders;
     bool m_watchFoldersDirty = false;
     std::function<bool()> m_transferGate;
+    std::function<void(const QString &)> m_photoQueued;
     QString m_path;
     std::shared_ptr<QLockFile> m_lock;
     QString m_loadError;

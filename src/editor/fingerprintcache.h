@@ -35,6 +35,10 @@ struct Fingerprint {
 // being hashed or since info was taken.
 Fingerprint fingerprintFile(const QFileInfo &info, const std::function<bool()> &cancelled);
 
+// Whether a stamp's modification time is far enough in the past to be trusted: a write in the same
+// coarse filesystem tick could otherwise keep it unchanged. Also for what was decoded from a file.
+bool stampSettled(const FileStamp &stamp);
+
 // Whether the original at source still has the expected digest. A file whose stamp equals the one
 // recorded when it last matched (in this process or persisted as `recorded`) is trusted without
 // reading it; anything else gets a full hash, and only a match is recorded. An empty expected digest

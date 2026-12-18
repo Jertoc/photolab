@@ -55,6 +55,8 @@ public:
     // Takes a removed photo (a virtual copy, issue #16) out of every album and stack, and out of the
     // custom orders; a stack left with one photo is dissolved. Queues the album save.
     void forgetPhoto(const QString &id);
+    // forgetPhoto for many photos, refreshing the orders and albums once (issue #244).
+    void forgetPhotos(const QSet<QString> &ids);
     // Puts photos back in the albums and stacks they were in, given the albums and custom orders as they
     // were before they were removed (issue #232): in each album still here at their old places, and a
     // stack dissolved since is made again from its photos the library holds that are in no other stack,
