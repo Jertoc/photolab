@@ -9719,6 +9719,52 @@ private slots:
         QTRY_VERIFY(!backend.previewRendering() && !backend.catalogSaving());
     }
 
+    // Issue #244 review: previewReady is notified with previewChanged, both when a new frame turns it
+    // false before its render and when the render turns it true again.
+    void previewReadyIsNotifiedWithPreviewChanged() {
+        const QMetaObject &meta = Backend::staticMetaObject;
+        QCOMPARE(meta.property(meta.indexOfProperty("previewReady")).notifySignal().name(),
+                 QByteArray("previewChanged"));
+        QTemporaryDir dir;
+        QImage image(300, 200, QImage::Format_RGB32);
+        image.fill(qRgb(100, 110, 120));
+        const QString png = dir.filePath("photo.png");
+        QVERIFY(image.save(png));
+        Backend backend;
+        backend.openCatalog(dir.filePath("catalog.sqlite3"), {QUrl::fromLocalFile(png)});
+        QTRY_VERIFY(backend.sourceReady() && !backend.busy() && !backend.previewRendering() && backend.previewReady());
+        // Renders wait until released; the wait is bounded so a mistake fails, not hangs.
+        static std::mutex lock;
+        static std::condition_variable opened;
+        static bool open = false;
+        open = false;
+        edit_session_testing::setRenderHook([] {
+            std::unique_lock held(lock);
+            opened.wait_for(held, std::chrono::seconds(5), [] { return open; });
+        });
+        const auto release = [] {
+            {
+                std::lock_guard held(lock);
+                open = true;
+            }
+            opened.notify_all();
+        };
+        const auto unhook = qScopeGuard([release] {
+            release();
+            edit_session_testing::setRenderHook({});
+        });
+        QList<bool> notified;
+        connect(&backend, &Backend::previewChanged, this, [&] { notified.append(backend.previewReady()); });
+
+        backend.rotate(true);
+        QVERIFY(!backend.previewReady());
+        QCOMPARE(notified, QList<bool>{false});
+        release();
+        QTRY_VERIFY(!backend.previewRendering());
+        QCOMPARE(notified, (QList<bool>{false, true}));
+        QTRY_VERIFY(!backend.catalogSaving());
+    }
+
     // Issue #244: thumbnails are made by a few workers at once, never more than the cache's own, and a
     // photo released while its worker runs is stopped and dropped.
     void thumbnailWorkersRunInParallelAndStopWhenUnwanted() {
@@ -9848,6 +9894,155 @@ private slots:
         changes.clear();
         backend.reset();
         QTRY_VERIFY(!changes.isEmpty() && magenta(backend.thumbnail(0)));
+        QTRY_VERIFY(!backend.catalogSaving());
+    }
+
+    // Issue #244 review: a RAW edited while its worker still reads the embedded preview for the unedited
+    // photo never caches or shows that preview, and is made again from its edits, whether the superseded
+    // worker returns a thumbnail or nothing.
+    void rawEditedWhileItsEmbeddedPreviewLoadsIsMadeFromItsEdits() {
+        for (const bool unreadable : {false, true}) {
+            QTemporaryDir dir;
+            SyntheticDng synthetic;
+            synthetic.width = 396;
+            synthetic.height = 264;
+            synthetic.preview = QImage(300, 200, QImage::Format_RGB32);
+            synthetic.preview.fill(qRgb(230, 20, 220));
+            PhotoLibrary::Photo photo;
+            photo.path = dir.filePath("camera.dng");
+            photo.size = QSize(396, 264);
+            QVERIFY(writeSyntheticDng(photo.path, synthetic));
+            PhotoLibrary library;
+            library.replace({photo}, -1);
+            const QString key = photo.path;
+            const auto magenta = [](const QImage &image) {
+                const QColor c = image.pixelColor(image.width() / 2, image.height() / 2);
+                return c.red() > 200 && c.green() < 60 && c.blue() > 190;
+            };
+            // Each decode waits until the test lets that many through.
+            static std::mutex lock;
+            static std::condition_variable changed;
+            static int started = 0, allowed = 0;
+            started = allowed = 0;
+            const auto previous = photo_io_testing::setDecodeObserver([](const QString &) {
+                std::unique_lock held(lock);
+                const int mine = ++started;
+                changed.notify_all();
+                changed.wait_for(held, std::chrono::seconds(5), [mine] { return allowed >= mine; });
+            });
+            const auto allow = [](int count) {
+                {
+                    std::lock_guard held(lock);
+                    allowed = count;
+                }
+                changed.notify_all();
+            };
+            const auto unhook = qScopeGuard([previous, allow] {
+                allow(1000);
+                photo_io_testing::setDecodeObserver(previous);
+            });
+            const auto startedNow = [] {
+                std::lock_guard held(lock);
+                return started;
+            };
+            bool canStart = true;
+            ThumbnailCache cache(library, [] { return QString(); }, [&] { return canStart; }, 4096, 1);
+            QList<bool> shownMagenta;
+            connect(&cache, &ThumbnailCache::thumbnailChanged, this,
+                    [&](const QString &changedKey) { shownMagenta.append(magenta(cache.image(changedKey))); });
+
+            // Unedited, its worker starts reading the embedded preview; the photo is edited meanwhile.
+            cache.request(key);
+            QTRY_COMPARE(startedNow(), 1);
+            canStart = false;
+            const QString moved = photo.path + ".away";
+            if (unreadable)
+                QVERIFY(QFile::rename(photo.path, moved)); // The superseded worker returns nothing.
+            Adjustments edits;
+            edits.values[Adjustments::Exposure] = 40;
+            library.photo(0).pushEdits(edits);
+            cache.editsChanged(key);
+            allow(1);
+            QTRY_VERIFY(!cache.loading());
+            QVERIFY(!cache.contains(key));
+            QVERIFY(shownMagenta.isEmpty());
+
+            // It waits to be made again from the edits.
+            if (unreadable)
+                QVERIFY(QFile::rename(moved, photo.path));
+            canStart = true;
+            allow(2);
+            cache.loadNext();
+            QTRY_VERIFY(cache.contains(key));
+            QTRY_VERIFY(!cache.loading());
+            QCOMPARE(startedNow(), 2);
+            QCOMPARE(shownMagenta, QList<bool>{false});
+            QVERIFY(!magenta(cache.image(key)));
+        }
+    }
+
+    // Issue #244 review: a large detailed JPEG, decoded scaled while reading, previews the same pixels
+    // whether imported, opened, rendered as a stored preview, accepted changed, or relinked.
+    void largeJpegPreviewsMatchAcrossEntryPoints() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        // Fine detail, which a scaled decode and a smooth scale of the whole photo render differently.
+        QImage image(3000, 2000, QImage::Format_RGB32);
+        for (int y = 0; y < image.height(); ++y) {
+            auto *line = reinterpret_cast<QRgb *>(image.scanLine(y));
+            for (int x = 0; x < image.width(); ++x)
+                line[x] = qRgb((x * 7 + y * 3) % 256, (x * y / 5) % 256, ((x ^ y) * 13) % 256);
+        }
+        const QString path = dir.filePath("detailed.jpg");
+        QVERIFY(image.save(path, "JPEG", 95));
+        const QString catalog = dir.filePath("catalog.sqlite3");
+        QImage imported;
+        QString id;
+        {
+            Backend backend;
+            backend.openCatalog(catalog, {QUrl::fromLocalFile(path)});
+            QTRY_VERIFY(backend.sourceReady() && !backend.busy());
+            imported = backend.originalPreview();
+            id = backend.libraryModel()->keyAt(0);
+            QTRY_VERIFY(!backend.catalogSaving());
+        }
+        QImage opened;
+        {
+            Backend backend;
+            backend.openCatalog(catalog);
+            QTRY_VERIFY(backend.sourceReady() && !backend.busy());
+            opened = backend.originalPreview();
+            QTRY_VERIFY(!backend.catalogSaving());
+        }
+        QVERIFY(!opened.isNull());
+        QCOMPARE(opened.size(), QSize(1280, 853));
+        QCOMPARE(imported, opened);
+        const QImage stored = renderStoredPreview(catalog, {path, id, image.size(), Adjustments{}, true});
+        QCOMPARE(stored, developPreview(opened, image.size(), Adjustments{}));
+
+        // The same pixels with a comment: new bytes at the same size, accepted as changed.
+        image.setText("Comment", "rewritten");
+        QVERIFY(image.save(path, "JPEG", 95));
+        {
+            Backend backend;
+            backend.openCatalog(catalog);
+            QTRY_VERIFY(backend.sourceChanged());
+            backend.acceptChangedSource();
+            QTRY_VERIFY(backend.sourceReady() && !backend.catalogTransfer());
+            QVERIFY(backend.catalogTransferError().isEmpty());
+            QCOMPARE(backend.originalPreview(), opened);
+            QTRY_VERIFY(!backend.catalogSaving());
+        }
+        // Moved, then relinked.
+        const QString moved = dir.filePath("moved.jpg");
+        QVERIFY(QFile::rename(path, moved));
+        Backend backend;
+        backend.openCatalog(catalog);
+        QTRY_VERIFY(backend.sourceMissing());
+        backend.relinkOriginal(QUrl::fromLocalFile(moved));
+        QTRY_VERIFY(backend.sourceReady() && !backend.catalogTransfer());
+        QVERIFY(backend.catalogTransferError().isEmpty());
+        QCOMPARE(backend.originalPreview(), opened);
         QTRY_VERIFY(!backend.catalogSaving());
     }
 

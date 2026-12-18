@@ -414,14 +414,14 @@ void OfflineOriginals::acceptChangedSource() {
         // Verify again: the file may have changed since the offline check.
         QFileInfo source(photo.path);
         source.stat();
-        const QImage image = readPhoto(photo.path, photo.pngExifOrientation);
-        if (image.isNull() || image.size() != photo.size)
+        const PreviewSource read = readPreviewSource(photo.path, photo.pngExifOrientation, photo.size);
+        if (read.image.isNull() || read.fullSize != photo.size)
             return Accepted{tr("The changed file could not be read or no longer matches this photo's size."), {}, {}, false};
         const auto fingerprint = fingerprintFile(source, [] { return false; });
         if (fingerprint.digest.isEmpty() || !sameFileVersion(source, QFileInfo(photo.path)))
             return Accepted{tr("The replacement could not be read or changed during verification."), {}, {}, false};
         for (const auto &id : QStringList{photo.id} + siblings) {
-            saveVerifiedOriginal(catalog, id, fingerprint, image);
+            saveVerifiedOriginal(catalog, id, fingerprint, read.image);
             if (readOfflinePreview(catalog, id).fingerprint != fingerprint.digest)
                 return Accepted{tr("The changed file could not be recorded. Try again."), {}, {}, false};
         }
@@ -430,7 +430,7 @@ void OfflineOriginals::acceptChangedSource() {
         bool saved = true;
         for (const auto &id : QStringList{photo.id} + siblings)
             saved &= saveSourceMetadata(catalog, id, metadata).isEmpty();
-        return Accepted{{}, resizedPreview(image, previewBounds), metadata, saved};
+        return Accepted{{}, read.image, metadata, saved};
     }));
 }
 
@@ -505,10 +505,10 @@ void OfflineOriginals::relinkOriginal(const QUrl &url) {
         // A match records the new file's stamp, so it opens without another hash once relinked.
         if (!sourceMatches(catalog, photo.id, expected, source))
             return Relink{tr("This file does not match the original."), {}};
-        const QImage image = readPhoto(target, photo.pngExifOrientation);
-        if (image.size() != photo.size || !sameFileVersion(source, QFileInfo(target)))
+        const PreviewSource read = readPreviewSource(target, photo.pngExifOrientation, photo.size);
+        if (read.image.isNull() || read.fullSize != photo.size || !sameFileVersion(source, QFileInfo(target)))
             return Relink{tr("The replacement could not be read or changed during verification."), {}};
         return Relink{relinkCatalogPhoto(catalog, photo.id, photo.path, target),
-                      resizedPreview(image, previewBounds)};
+                      read.image};
     }));
 }

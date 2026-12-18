@@ -522,6 +522,7 @@ void EditSession::refresh(bool rebuildBase) {
         m_histogram.clear();
         m_scopes = {};
         ++m_revision;
+        m_previewReadyNotified = false;
         emit changed();
         emit previewChanged();
         return;
@@ -539,6 +540,11 @@ void EditSession::refresh(bool rebuildBase) {
     input.id = ++m_renderWanted;
     startRender(std::move(input));
     emit changed();
+    // A new photo, source, or frame can turn previewReady before a render does.
+    if (previewReady() != m_previewReadyNotified) {
+        m_previewReadyNotified = !m_previewReadyNotified;
+        emit previewChanged();
+    }
 }
 
 EditSession::RenderOutput EditSession::render(const RenderInput &input) {
@@ -632,6 +638,7 @@ void EditSession::showRender(const RenderOutput &output, bool deferSignal) {
     if (m_pendingGeometry && rebuilt)
         updatePendingPreview();
     ++m_revision;
+    m_previewReadyNotified = previewReady();
     if (deferSignal)
         QMetaObject::invokeMethod(this, &EditSession::previewChanged, Qt::QueuedConnection);
     else

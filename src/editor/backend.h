@@ -119,8 +119,8 @@ class Backend : public QObject {
     Q_PROPERTY(QStringList controlLabels READ controlLabels CONSTANT)
     Q_PROPERTY(QVariantList histogram READ shownHistogram NOTIFY previewChanged)
     // Whether the preview shown is a render of the open photo's current decoded preview (see
-    // EditSession::previewReady); it changes with a render (and revision) or a new photo or source.
-    Q_PROPERTY(bool previewReady READ previewReady NOTIFY changed)
+    // EditSession::previewReady); it changes with a render (and revision) or a new photo, source, or frame.
+    Q_PROPERTY(bool previewReady READ previewReady NOTIFY previewChanged)
     // The scopes (issue #20): see scopes().
     Q_PROPERTY(QVariantMap scopes READ shownScopes NOTIFY previewChanged)
     Q_PROPERTY(QString name READ name NOTIFY changed)

@@ -492,7 +492,7 @@ signals:
     // The crop tool's preview changed with the geometry being tried.
     void cropPreviewChanged();
     void statusChanged(int status);
-    // A render of the preview finished and is shown (see preview()).
+    // A render of the preview finished and is shown (see preview()), or previewReady changed without one.
     void previewChanged();
 
 private:
@@ -582,6 +582,8 @@ private:
     qint64 m_shownSource = 0;
     // The layout (layoutOf) of the edits the render shown was made with.
     Adjustments m_shownFrame;
+    // previewReady as last notified with previewChanged.
+    bool m_previewReadyNotified = false;
     int m_editRevision = 0;
     // Whether a render asked for since the last one shown rebuilds the base.
     bool m_rebuildWanted = false;

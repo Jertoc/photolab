@@ -205,12 +205,14 @@ void ThumbnailCache::loadNext() {
             const bool wanted = m_library.rowForKey(key) >= 0 && m_demand.contains(key) &&
                                 (!m_images.contains(key) || stale(key));
             if (wanted && current && !loading.cancelled->load()) {
-                // A photo that can't be read shows what it showed before, and isn't tried again and again.
-                if (!image.isNull()) {
-                    insert(key, image, edits);
-                    // Edited again while this one was made: make it again.
-                    if (stale(key) && !m_queue.contains(key))
+                // Edited again while this one was made: dropped, even when null, and made again from the
+                // photo's edits now. (stale can't tell: it compares with what is cached, if anything.)
+                if (!(edits == m_library.photo(m_library.rowForKey(key)).edits())) {
+                    if (!m_queue.contains(key))
                         m_queue.prepend(key);
+                } else {
+                    // A photo that can't be read shows what it showed before, and isn't tried again and again.
+                    insert(key, image, edits);
                 }
             } else if (wanted && (current || requestedAgain) && !m_queue.contains(key)) {
                 // Stopped when it was released but wanted again since, or asked for again under a new
