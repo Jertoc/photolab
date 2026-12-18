@@ -937,10 +937,11 @@ public:
     // when the user asks. Returns "started", and sidecarWriteFinished gives the result; otherwise,
     // having started nothing, "missing", "readOnly", "busy", or "offline".
     Q_INVOKABLE QString writeSidecar(const QString &photo = {}) { return m_metadata.writeSidecar(photo); }
-    // After a conflict and a second confirmation: replaces the sidecar found then, if unchanged since.
+    // Retry the write for the confirmed languages and sidecar hash.
     Q_INVOKABLE QString confirmLanguageClear(const QString &photo, const QStringList &languages, const QString &sha256) {
         return m_metadata.confirmLanguageClear(photo, languages, sha256);
     }
+    // After a conflict and a second confirmation: replaces the sidecar found then, if unchanged since.
     Q_INVOKABLE QString overwriteSidecar(const QString &photo = {}) { return m_metadata.overwriteSidecar(photo); }
     // Replaces the photo's metadata with its sidecar's. Returns "", "missing", "readOnly", "busy",
     // "none", or "unreadable".

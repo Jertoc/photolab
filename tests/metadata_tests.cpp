@@ -775,8 +775,7 @@ private slots:
             QVERIFY(read.iptc[iptc::UsageTerms].isEmpty());
         }
         for (const auto &entries : {shown, french, shown + QByteArray(french).replace("Port", "Old title"),
-                                    shown + QByteArray(french).replace("Port", "   "),
-                                    shown + QByteArray(french).replace("Port", "")}) {
+                                    shown + QByteArray(french).replace("Port", "   ")}) {
             const auto cleared = mergeSidecar(packet("dc:title", entries), fields);
             QVERIFY2(cleared.ok, qPrintable(cleared.error + entries));
             QVERIFY(!cleared.bytes.contains("dc:title"));
@@ -797,16 +796,30 @@ private slots:
         const auto unread = mergeSidecar(terms, SidecarFields{});
         QVERIFY(unread.ok && unread.bytes.contains("Port") && unread.bytes.contains("Old title"));
 
-        // A pre-existing empty default fails the unchanged round trip and remains protected.
-        const auto empty = packet("dc:title", QByteArray(shown).replace("Old title", "") + french);
-        QFile original(dir.filePath("empty.xmp"));
-        QVERIFY(original.open(QIODevice::WriteOnly));
-        QCOMPARE(original.write(empty), empty.size());
-        original.close();
-        const auto read = readSidecar(original.fileName());
-        QVERIFY(!read.readOk && read.unsafe);
-        const auto refused = mergeSidecar(empty, fields);
-        QVERIFY(!refused.ok && refused.unsafe && refused.bytes.isEmpty());
+        // An invalid XML character in another field makes even an approved clear unsafe.
+        auto invalid = fields;
+        invalid.caption = QStringLiteral("Bad\u0001caption");
+        const auto failed = mergeSidecar(packet("dc:title", shown + french), invalid);
+        QVERIFY(!failed.ok && failed.unsafe && failed.bytes.isEmpty());
+        QVERIFY(failed.otherLanguages.isEmpty());
+
+        // Exiv2 drops empty entries on re-encoding, even when the empty entry isn't the default.
+        const QByteArray emptyFrench = QByteArray(french).replace("Port", "");
+        const QByteArray english = "<rdf:li xml:lang=\"en\">Harbour</rdf:li>";
+        for (const auto &entries : {QByteArray(shown).replace("Old title", "") + french,
+                                    QByteArray(shown).replace("Old title", "Old") + emptyFrench,
+                                    emptyFrench + english}) {
+            const auto empty = packet("dc:title", entries);
+            QFile original(dir.filePath("empty.xmp"));
+            QVERIFY(original.open(QIODevice::WriteOnly));
+            QCOMPARE(original.write(empty), empty.size());
+            original.close();
+            const auto read = readSidecar(original.fileName());
+            QVERIFY(!read.readOk && read.unsafe);
+            const auto refused = mergeSidecar(empty, fields);
+            QVERIFY(!refused.ok && refused.unsafe && refused.bytes.isEmpty());
+            QVERIFY(refused.otherLanguages.isEmpty());
+        }
     }
 
     void exiv2DropsAnEmptyDefaultLanguage() {
