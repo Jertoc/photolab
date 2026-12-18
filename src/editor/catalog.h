@@ -466,5 +466,9 @@ QString relinkCatalogPhoto(const QString &catalog, const QString &id,
 // folder was renamed or moved on disk (issue #232). Refuses, changing nothing, when a cataloged
 // original's path would collide. Returns the number of photos moved through moved, when given.
 QString moveCatalogFolder(const QString &catalog, const QString &from, const QString &to, int *moved = nullptr);
+// Whether the file at path is a backup a restore accepts: a Photo Lab catalog this build reads whose
+// copy passes SQLite's integrity check and loads with every record valid. Never writes path. Returns
+// why not, or empty. Every backup, manual or scheduled (issue #243), passes it before it is written.
+QString validateCatalogBackup(const QString &path);
 QString backupCatalog(const QString &path, const QString &destination);
 CatalogRestore restoreCatalog(const QString &path, const QString &source, bool currentReadable);

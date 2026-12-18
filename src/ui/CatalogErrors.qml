@@ -2,9 +2,27 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 
-// Catalog load, save, and backup or restore failures.
+// Catalog load, save, and backup or restore failures, and which catalog opened when it wasn't the one
+// expected (issue #243).
 ColumnLayout {
     visible: !!backend.catalogLoadError || !!backend.catalogSaveError || !!backend.catalogTransferError
+             || !!backend.catalogNotice
+
+    RowLayout {
+        Layout.fillWidth: true
+        visible: !!backend.catalogNotice
+        Label {
+            objectName: "catalogNotice"
+            Layout.fillWidth: true
+            wrapMode: Text.Wrap
+            textFormat: Text.PlainText
+            text: backend.catalogNotice
+        }
+        ActionButton {
+            text: qsTr("Dismiss")
+            onClicked: backend.dismissCatalogNotice()
+        }
+    }
 
     RowLayout {
         Layout.fillWidth: true

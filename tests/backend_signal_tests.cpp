@@ -126,7 +126,8 @@ private slots:
                                    "sidecarWriteFinished", "sidecarWritingChanged", "batchExportChanged",
                                    "batchExportFinished", "autoMasksChanged", "autoMaskSelected",
                                    "fileUndoChanged", "fileOperationFinished", "metadataPresetsChanged",
-                                   "watchFoldersChanged", "watchFolderSelected"};
+                                   "watchFoldersChanged", "watchFolderSelected", "catalogSwitched",
+                                   "catalogSettingsChanged", "scheduledBackupFinished", "backupFolderSelected"};
         QCOMPARE(recorder.signalNames(), expected);
     }
 

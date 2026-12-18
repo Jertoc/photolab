@@ -3,6 +3,8 @@
 #include "imaging/photo_io.h"
 #include "photolibrary.h"
 
+#include <QCoreApplication>
+#include <QDateTime>
 #include <QEventLoopLocker>
 #include <QFileInfo>
 #include <QFutureWatcher>
@@ -61,6 +63,17 @@ bool CatalogSession::canBackup() const {
     return canRestore() && m_loadError.isEmpty();
 }
 
+bool CatalogSession::canSwitch() const {
+    return !m_busy && !m_transfer && !m_switch && m_saveError.isEmpty() && m_transferGate();
+}
+
+void CatalogSession::setNotice(const QString &notice) {
+    if (m_notice == notice)
+        return;
+    m_notice = notice;
+    emit catalogChanged();
+}
+
 void CatalogSession::setBusy(bool busy) {
     m_busy = busy;
     emit busyChanged();
@@ -83,11 +96,135 @@ void CatalogSession::open(const QString &path) {
         emit catalogChanged();
         if (!m_loadError.isEmpty()) {
             setBusy(false);
+            emit openFailed();
             return;
         }
         emit loaded(catalog);
     });
     watcher->setFuture(QtConcurrent::run([path] { return loadCatalog(path); }));
+}
+
+void CatalogSession::abandon() {
+    if (m_busy || m_loadError.isEmpty())
+        return;
+    m_path.clear();
+    m_lock.reset();
+    m_loadError.clear();
+    m_recoveryPath.clear();
+    emit catalogChanged();
+    emit catalogAvailabilityChanged();
+}
+
+namespace {
+struct SwitchResult {
+    CatalogContents catalog;
+    QString error;
+    std::optional<ScheduledBackup> backup;
+};
+}
+
+void CatalogSession::switchTo(const QString &path, bool create, const std::optional<BackupSchedule> &backup) {
+    if (path.isEmpty() || !canSwitch())
+        return;
+    m_switch = Switch{path, create, backup};
+    // Nothing new is queued from here: writable() is false during a transfer.
+    beginTransfer();
+    continueSwitch();
+}
+
+void CatalogSession::continueSwitch() {
+    if (!m_switch || m_switch->started || m_saving)
+        return;
+    if (!m_saveError.isEmpty()) {
+        const auto request = *std::exchange(m_switch, std::nullopt);
+        finishTransfer(tr("Could not open the catalog %1: the open catalog's changes couldn't be saved. "
+                          "It stays open; retry the save first.").arg(request.path), 0);
+        return;
+    }
+    if (m_saveRequested) {
+        startSave();
+        return;
+    }
+    m_switch->started = true;
+    const Switch request = *m_switch;
+    auto *watcher = new QFutureWatcher<SwitchResult>(this);
+    auto eventLock = std::make_shared<QEventLoopLocker>();
+    connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, eventLock, request] {
+        const SwitchResult result = watcher->result();
+        watcher->deleteLater();
+        m_switch.reset();
+        if (!result.error.isEmpty()) {
+            finishTransfer(tr("Could not open the catalog %1. %2 The open catalog stays open.")
+                               .arg(request.path, result.error), 0);
+            // A save asked for meanwhile runs now, into the catalog that stayed open.
+            startSave();
+            return;
+        }
+        const QString previous = m_path;
+        m_path = request.path;
+        m_lock = result.catalog.lock;
+        m_loadError.clear();
+        m_recoveryPath.clear();
+        m_notice.clear();
+        // Nothing was queued for the closed catalog after its last save; none of it may reach this one.
+        m_pendingChanges.clear();
+        clearKeywordChanges();
+        m_albumsDirty = m_ordersDirty = m_watchFoldersDirty = m_saveRequested = false;
+        emit switched(result.catalog);
+        QString error;
+        if (result.backup) {
+            emit scheduledBackupFinished(previous, result.backup->path, result.backup->error);
+            if (!result.backup->error.isEmpty())
+                error = tr("The catalog %1 is open, but the scheduled backup of %2 failed. %3")
+                            .arg(request.path, previous, result.backup->error);
+        }
+        finishTransfer(error, 46);
+    });
+    watcher->setFuture(QtConcurrent::run([request, previous = m_path, previousLock = m_lock,
+                                          previousReadable = m_loadError.isEmpty()] {
+        SwitchResult result;
+        const QFileInfo file(request.path);
+        if (request.create && (file.exists() || file.isSymLink())) {
+            result.error = QCoreApplication::translate("CatalogSession", "A file with that name already exists; "
+                                                       "open it with Open catalog, or choose a new name.");
+            return result;
+        }
+        if (!request.create && !file.isFile()) {
+            result.error = QCoreApplication::translate("CatalogSession", "There is no catalog file there.");
+            return result;
+        }
+        result.catalog = loadCatalog(request.path);
+        if (!result.catalog.error.isEmpty()) {
+            result.error = result.catalog.error;
+            result.catalog.lock.reset();
+            return result;
+        }
+        // The catalog being closed is still locked by this process while it is backed up.
+        if (request.backup && previousLock && previousReadable)
+            result.backup = writeScheduledBackup(previous, *request.backup, QDateTime::currentDateTimeUtc());
+        return result;
+    }));
+}
+
+bool CatalogSession::startScheduledBackup(const BackupSchedule &schedule) {
+    if (!canBackup())
+        return false;
+    beginTransfer();
+    auto *watcher = new QFutureWatcher<ScheduledBackup>(this);
+    auto eventLock = std::make_shared<QEventLoopLocker>();
+    connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, eventLock, catalog = m_path] {
+        const ScheduledBackup result = watcher->result();
+        watcher->deleteLater();
+        emit scheduledBackupFinished(catalog, result.path, result.error);
+        finishTransfer(result.error.isEmpty() ? QString() : tr("The scheduled catalog backup failed. %1").arg(result.error),
+                       47);
+    });
+    watcher->setFuture(QtConcurrent::run([path = m_path, schedule, catalogLock = m_lock] {
+        Q_UNUSED(catalogLock);
+        transferStarted();
+        return writeScheduledBackup(path, schedule, QDateTime::currentDateTimeUtc());
+    }));
+    return true;
 }
 
 void CatalogSession::queueSave() {
@@ -98,7 +235,8 @@ void CatalogSession::queueSave() {
 }
 
 void CatalogSession::startSave() {
-    if (m_saving || !m_saveRequested || !m_saveError.isEmpty())
+    // While a switch's worker runs, a save would go to the catalog being closed; it waits (issue #243).
+    if (m_saving || !m_saveRequested || !m_saveError.isEmpty() || (m_switch && m_switch->started))
         return;
     m_saving = true;
     m_saveRequested = false;
@@ -142,6 +280,8 @@ void CatalogSession::startSave() {
         else {
             emit catalogChanged();
             emit catalogAvailabilityChanged();
+            // A switch to another catalog waited for this save (issue #243).
+            continueSwitch();
         }
     });
     watcher->setFuture(QtConcurrent::run([path = m_path, changes, selection, albums, keywordChanges, keywordSets,

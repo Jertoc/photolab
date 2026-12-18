@@ -7,6 +7,7 @@
 #include <QDateTime>
 #include <QLockFile>
 #include <QFile>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLocalServer>
@@ -19,6 +20,10 @@
 #include <QQuickStyle>
 #include <QQuickWindow>
 #include <QRegularExpression>
+#include <QScopeGuard>
+#include <QSysInfo>
+#include <QThreadPool>
+#include <QTimeZone>
 #include <QSqlDatabase>
 #include <QSqlError>
 #include <QSqlQuery>
@@ -28,6 +33,7 @@
 #include <fcntl.h>
 #include <tuple>
 #include <algorithm>
+#include <atomic>
 #include <functional>
 #include <limits>
 #include <cmath>
@@ -35,6 +41,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include "editor/backend.h"
+#include "editor/catalogsettings.h"
 #include "editor/exportfile.h"
 #include "editor/filepicker.h"
 #include "editor/importcopy.h"
@@ -362,6 +369,72 @@ struct OrderScene {
         return names;
     }
 };
+
+// Holds a catalog's lock as another Photo Lab process would (issue #243): the lock file names a separate,
+// live process (sleep) by its pid, name, and host, so QLockFile sees a holder that isn't this process.
+class OtherProcessLock {
+public:
+    explicit OtherProcessLock(const QString &catalog) : m_lock(catalog + ".lock") {
+        m_process.start("sleep", {"300"});
+        if (!m_process.waitForStarted())
+            return;
+        QFile file(m_lock);
+        if (file.open(QIODevice::WriteOnly | QIODevice::NewOnly))
+            file.write(QByteArray::number(m_process.processId()) + "\nsleep\n" +
+                       QSysInfo::machineHostName().toUtf8() + "\n");
+    }
+    ~OtherProcessLock() {
+        m_process.kill();
+        m_process.waitForFinished();
+        QFile::remove(m_lock);
+    }
+    QByteArray contents() const {
+        QFile file(m_lock);
+        return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+    }
+
+private:
+    QString m_lock;
+    QProcess m_process;
+};
+
+// A small photo of one color at path.
+bool writeSwatch(const QString &path, const QColor &color) {
+    QImage image(32, 20, QImage::Format_RGB32);
+    image.fill(color);
+    return QDir().mkpath(QFileInfo(path).absolutePath()) && image.save(path);
+}
+
+// A catalog at path holding one photo, made without a Backend, its lock released.
+QString makeCatalog(const QString &path, const QString &photo) {
+    const auto empty = loadCatalog(path);
+    if (!empty.error.isEmpty())
+        return empty.error;
+    CatalogPhoto record{QUuid::createUuid().toString(QUuid::WithoutBraces), photo, QSize(32, 20), {},
+                        QFileInfo(photo).absolutePath(), {}};
+    return saveCatalog(path, {record}, record.id);
+}
+
+// The catalog's photos' file names, read once its lock is free.
+QStringList catalogFileNames(const QString &path) {
+    QStringList names;
+    for (const auto &photo : loadCatalog(path).photos)
+        names.append(QFileInfo(photo.path).fileName());
+    return names;
+}
+
+// The settings file's JSON, as bin/deploy-local reads it.
+QJsonObject settingsJson() {
+    QFile file(catalogSettingsPath());
+    return file.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(file.readAll()).object() : QJsonObject();
+}
+
+// Whether every save has finished, so another catalog or a backup may start.
+bool catalogSettled(Backend &backend) {
+    return QTest::qWaitFor([&] {
+        return !backend.busy() && !backend.catalogSaving() && !backend.catalogTransfer() && backend.canBackupCatalog();
+    }, 10000) && backend.catalogSaveError().isEmpty();
+}
 }
 
 class CatalogTests : public QObject {
@@ -369,6 +442,578 @@ class CatalogTests : public QObject {
 
 private slots:
     void initTestCase() { QQuickStyle::setStyle("Material"); }
+
+    // Issue #243: catalogs are created, opened, and switched, each with its own photos, edits, albums, and
+    // offline previews, and the recent ones listed.
+    void switchesBetweenCatalogsEachWithItsOwnPhotos() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        ConfigHome config(dir.filePath("config"));
+        const QString first = dir.filePath("first.sqlite3"), second = dir.filePath("clients/second.sqlite3");
+        const QString red = dir.filePath("photos/red.png"), blue = dir.filePath("photos/blue.png");
+        QVERIFY(writeSwatch(red, Qt::red) && writeSwatch(blue, Qt::blue));
+        QString redId, albumId;
+        {
+            Backend backend;
+            CatalogTestPicker picker;
+            backend.setPicker(&picker);
+            backend.openStartupCatalog(first, {QUrl::fromLocalFile(red)});
+            QTRY_VERIFY(backend.sourceReady() && backend.photos().size() == 1);
+            QCOMPARE(backend.catalogPath(), first);
+            redId = backend.photoKey();
+            backend.adjust(Adjustments::Exposure, 40);
+            backend.finishAdjustment();
+            backend.createAlbum("First album");
+            albumId = backend.albums().last().toMap().value("id").toString();
+            backend.addPhotoToAlbum(albumId, 0);
+            QVERIFY(catalogSettled(backend));
+            QTRY_VERIFY(!readOfflinePreview(first, redId).fingerprint.isEmpty());
+
+            // A new catalog, through the picker, beside the open one.
+            backend.chooseNewCatalog();
+            QCOMPARE(picker.newCatalogRequests, 1);
+            QCOMPARE(QFileInfo(picker.lastNewCatalogSuggestion.toLocalFile()).absolutePath(), dir.path());
+            QSignalSpy switched(&backend, &Backend::catalogSwitched);
+            emit picker.newCatalogSelected(QUrl::fromLocalFile(second));
+            QTRY_COMPARE(switched.size(), 1);
+            QTRY_VERIFY(!backend.catalogTransfer());
+            QVERIFY2(backend.catalogTransferError().isEmpty(), qPrintable(backend.catalogTransferError()));
+            QCOMPARE(backend.catalogPath(), second);
+            QVERIFY(backend.photos().isEmpty());
+            QCOMPARE(backend.albums().size(), 1);  // The Quick Collection only.
+            QVERIFY(backend.importPhotos({QUrl::fromLocalFile(blue)}));
+            QTRY_VERIFY(backend.sourceReady() && backend.photos().size() == 1);
+            const QString blueId = backend.photoKey();
+            QCOMPARE(backend.values().at(Adjustments::Exposure).toInt(), 0);
+            QVERIFY(catalogSettled(backend));
+            // Offline previews live beside each catalog.
+            QTRY_VERIFY(!readOfflinePreview(second, blueId).fingerprint.isEmpty());
+            QVERIFY(readOfflinePreview(first, blueId).fingerprint.isEmpty());
+            QVERIFY(readOfflinePreview(second, redId).fingerprint.isEmpty());
+            QVERIFY(QDir(second + ".previews").exists());
+
+            // Both are recent, the open one first; reopening the first brings back its photo, edit, and album.
+            const auto recent = backend.recentCatalogs();
+            QCOMPARE(recent.size(), 2);
+            QCOMPARE(recent[0].toMap().value("path").toString(), second);
+            QVERIFY(recent[0].toMap().value("current").toBool());
+            QCOMPARE(recent[1].toMap().value("path").toString(), first);
+            QVERIFY(!recent[1].toMap().value("current").toBool());
+            QVERIFY(backend.openCatalogPath(first));
+            QTRY_COMPARE(switched.size(), 2);
+            QTRY_VERIFY(!backend.catalogTransfer() && backend.sourceReady());
+            QCOMPARE(backend.catalogPath(), first);
+            QCOMPARE(backend.photos(), QVariantList{"red.png"});
+            QCOMPARE(backend.photoKey(), redId);
+            QCOMPARE(backend.values().at(Adjustments::Exposure).toInt(), 40);
+            QCOMPARE(backend.albums().size(), 2);
+            backend.selectAlbum(albumId);
+            QCOMPARE(backend.libraryModel()->rowCount(), 1);
+            backend.selectAlbum({});
+            // Opening the open catalog again does nothing.
+            QVERIFY(!backend.openCatalogPath(first));
+            // A file that isn't a catalog's is refused before anything starts.
+            QVERIFY(!backend.openCatalogFile(QUrl::fromLocalFile(red)));
+            QVERIFY(backend.catalogTransferError().contains(".sqlite3"));
+            QCOMPARE(backend.catalogPath(), first);
+            // The second catalog is closed: its lock is free.
+            QCOMPARE(catalogFileNames(second), QStringList{"blue.png"});
+        }
+        QCOMPARE(catalogFileNames(first), QStringList{"red.png"});
+        QCOMPARE(QImage(red).pixelColor(0, 0), QColor(Qt::red));
+        QCOMPARE(QImage(blue).pixelColor(0, 0), QColor(Qt::blue));
+    }
+
+    // Issue #243: a new catalog is never made over an existing file, and a missing one isn't created by
+    // Open; the open catalog stays.
+    void refusesToCreateOverAFileOrOpenAMissingCatalog() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        ConfigHome config(dir.filePath("config"));
+        const QString first = dir.filePath("first.sqlite3"), other = dir.filePath("other.sqlite3");
+        const QString red = dir.filePath("red.png");
+        QVERIFY(writeSwatch(red, Qt::red));
+        QVERIFY(write(other, "not a catalog"));
+        Backend backend;
+        backend.openStartupCatalog(first, {QUrl::fromLocalFile(red)});
+        QTRY_VERIFY(backend.sourceReady());
+        QVERIFY(catalogSettled(backend));
+        QVERIFY(backend.createCatalogFile(QUrl::fromLocalFile(other)));
+        QTRY_VERIFY(!backend.catalogTransfer());
+        QVERIFY(backend.catalogTransferError().contains("already exists"));
+        QCOMPARE(backend.catalogPath(), first);
+        QCOMPARE(fileState(other).bytes, QByteArray("not a catalog"));
+        const QString missing = dir.filePath("missing.sqlite3");
+        QVERIFY(backend.openCatalogFile(QUrl::fromLocalFile(missing)));
+        QTRY_VERIFY(!backend.catalogTransfer());
+        QVERIFY(backend.catalogTransferError().contains("no catalog file"));
+        QVERIFY(!QFileInfo::exists(missing));
+        // Opening a file that isn't a catalog leaves it as it was.
+        QVERIFY(backend.openCatalogFile(QUrl::fromLocalFile(other)));
+        QTRY_VERIFY(!backend.catalogTransfer());
+        QVERIFY(!backend.catalogTransferError().isEmpty());
+        QCOMPARE(fileState(other).bytes, QByteArray("not a catalog"));
+        QCOMPARE(backend.catalogPath(), first);
+        QCOMPARE(backend.photos(), QVariantList{"red.png"});
+        QCOMPARE(backend.recentCatalogs().size(), 1);
+    }
+
+    // Issue #243: switching waits for the open catalog's pending saves before closing it.
+    void switchingWaitsForPendingSaves() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        ConfigHome config(dir.filePath("config"));
+        const QString first = dir.filePath("first.sqlite3"), second = dir.filePath("second.sqlite3");
+        const QString red = dir.filePath("red.png");
+        QVERIFY(writeSwatch(red, Qt::red));
+        {
+            Backend backend;
+            backend.openStartupCatalog(first, {QUrl::fromLocalFile(red)});
+            QTRY_VERIFY(backend.sourceReady());
+            QVERIFY(catalogSettled(backend));
+            // A held save occupies a pool thread, so keep one spare for the work the test waits on.
+            auto *pool = QThreadPool::globalInstance();
+            pool->setMaxThreadCount(pool->maxThreadCount() + 1);
+            auto open = std::make_shared<std::atomic<bool>>(false);
+            catalog_session_testing::setSaveHook([open] {
+                while (!*open)
+                    QThread::msleep(5);
+            });
+            const auto release = qScopeGuard([open, pool] {
+                *open = true;
+                catalog_session_testing::setSaveHook({});
+                pool->setMaxThreadCount(pool->maxThreadCount() - 1);
+            });
+            backend.adjust(Adjustments::Exposure, 25);
+            backend.finishAdjustment();
+            QTRY_VERIFY(backend.catalogSaving());
+            // Another change waits for the next save, which the switch waits for too.
+            backend.adjust(Adjustments::Contrast, 35);
+            backend.finishAdjustment();
+            QVERIFY(backend.canSwitchCatalog());
+            QVERIFY(backend.createCatalogFile(QUrl::fromLocalFile(second)));
+            QVERIFY(backend.catalogTransfer());
+            // Nothing else may change the catalog meanwhile, and the new one isn't opened yet.
+            QVERIFY(!backend.canSwitchCatalog());
+            QTest::qWait(300);
+            QCOMPARE(backend.catalogPath(), first);
+            QVERIFY(!QFileInfo::exists(second));
+            QVERIFY(backend.catalogSaving());
+            *open = true;
+            QTRY_VERIFY(!backend.catalogTransfer());
+            QVERIFY2(backend.catalogTransferError().isEmpty(), qPrintable(backend.catalogTransferError()));
+            QCOMPARE(backend.catalogPath(), second);
+            QVERIFY(backend.photos().isEmpty());
+        }
+        const auto saved = loadCatalog(first);
+        QVERIFY2(saved.error.isEmpty(), qPrintable(saved.error));
+        QCOMPARE(saved.photos.size(), 1);
+        QCOMPARE(saved.photos[0].edits.values[Adjustments::Exposure], 25);
+        QCOMPARE(saved.photos[0].edits.values[Adjustments::Contrast], 35);
+    }
+
+    // Issue #243: a catalog another process holds is refused with a clear message, and the open catalog
+    // stays open, intact and writable.
+    void refusesACatalogAnotherProcessHolds() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        ConfigHome config(dir.filePath("config"));
+        const QString first = dir.filePath("first.sqlite3"), held = dir.filePath("held.sqlite3");
+        const QString red = dir.filePath("red.png"), blue = dir.filePath("blue.png");
+        QVERIFY(writeSwatch(red, Qt::red) && writeSwatch(blue, Qt::blue));
+        QCOMPARE(makeCatalog(held, blue), QString());
+        const QByteArray heldBytes = fileState(held).bytes;
+        {
+            OtherProcessLock holder(held);
+            QVERIFY(!holder.contents().isEmpty());
+            Backend backend;
+            backend.openStartupCatalog(first, {QUrl::fromLocalFile(red)});
+            QTRY_VERIFY(backend.sourceReady());
+            backend.adjust(Adjustments::Exposure, 30);
+            backend.finishAdjustment();
+            QVERIFY(catalogSettled(backend));
+            const QByteArray lock = holder.contents();
+            QVERIFY(backend.openCatalogFile(QUrl::fromLocalFile(held)));
+            QTRY_VERIFY(!backend.catalogTransfer());
+            const QString error = backend.catalogTransferError();
+            QVERIFY2(error.contains("already open in another Photo Lab window"), qPrintable(error));
+            QVERIFY2(error.contains(held) && error.contains("stays open"), qPrintable(error));
+            QCOMPARE(holder.contents(), lock);
+            QCOMPARE(fileState(held).bytes, heldBytes);
+            // Reached through a link, it is still the same catalog, locked by its real file.
+            const QString link = dir.filePath("link.sqlite3");
+            QVERIFY(QFile::link(held, link));
+            QVERIFY(backend.openCatalogFile(QUrl::fromLocalFile(link)));
+            QTRY_VERIFY(!backend.catalogTransfer());
+            QVERIFY2(backend.catalogTransferError().contains("already open in another Photo Lab window"),
+                     qPrintable(backend.catalogTransferError()));
+            QVERIFY(!QFileInfo::exists(link + ".lock"));
+            QCOMPARE(fileState(held).bytes, heldBytes);
+            // The open catalog is as it was, and still saves.
+            QCOMPARE(backend.catalogPath(), first);
+            QVERIFY(backend.catalogLoadError().isEmpty());
+            QCOMPARE(backend.photos(), QVariantList{"red.png"});
+            QCOMPARE(backend.values().at(Adjustments::Exposure).toInt(), 30);
+            QVERIFY(backend.sourceReady());
+            backend.adjust(Adjustments::Contrast, 15);
+            backend.finishAdjustment();
+            QVERIFY(catalogSettled(backend));
+            QCOMPARE(backend.recentCatalogs().size(), 1);
+            QCOMPARE(settingsJson().value("currentCatalog").toString(), first);
+        }
+        const auto saved = loadCatalog(first);
+        QVERIFY2(saved.error.isEmpty(), qPrintable(saved.error));
+        QCOMPARE(saved.photos.size(), 1);
+        QCOMPARE(saved.photos[0].edits.values[Adjustments::Exposure], 30);
+        QCOMPARE(saved.photos[0].edits.values[Adjustments::Contrast], 15);
+        QCOMPARE(catalogFileNames(held), QStringList{"blue.png"});
+    }
+
+    // Issue #243: after a restart the catalog open last opens again; when it is missing, held by another
+    // process, or unreadable, the default one opens instead, saying why.
+    void restartReopensTheLastCatalogOrFallsBack() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        ConfigHome config(dir.filePath("config"));
+        const QString defaultCatalog = dir.filePath("data/photolab/catalog.sqlite3");
+        const QString other = dir.filePath("clients/other.sqlite3");
+        const QString red = dir.filePath("red.png"), blue = dir.filePath("blue.png");
+        QVERIFY(writeSwatch(red, Qt::red) && writeSwatch(blue, Qt::blue));
+        {
+            Backend backend;
+            backend.openStartupCatalog(defaultCatalog, {QUrl::fromLocalFile(red)});
+            QTRY_VERIFY(backend.sourceReady());
+            QVERIFY(catalogSettled(backend));
+            QVERIFY(backend.createCatalogFile(QUrl::fromLocalFile(other)));
+            QTRY_VERIFY(!backend.catalogTransfer() && backend.catalogPath() == other);
+            QVERIFY(backend.importPhotos({QUrl::fromLocalFile(blue)}));
+            QTRY_VERIFY(backend.sourceReady());
+            QVERIFY(catalogSettled(backend));
+        }
+        // The settings are under XDG_CONFIG_HOME, never under the data folder.
+        QCOMPARE(catalogSettingsPath(), dir.filePath("config/photolab/catalogs.json"));
+        QCOMPARE(settingsJson().value("currentCatalog").toString(), other);
+        QCOMPARE(settingsJson().value("recentCatalogs").toArray(), (QJsonArray{other, defaultCatalog}));
+        QVERIFY(!QFileInfo::exists(dir.filePath("data/photolab/catalogs.json")));
+
+        // Restarts with the default catalog given; checks which catalog opened, the notice, and its photos.
+        const auto reopen = [&](const QString &expected, const QString &notice, const QVariantList &photos) {
+            Backend backend;
+            backend.openStartupCatalog(defaultCatalog);
+            QTRY_VERIFY(backend.catalogEnabled() && !backend.busy());
+            QCOMPARE(backend.catalogPath(), expected);
+            QVERIFY2(backend.catalogLoadError().isEmpty(), qPrintable(backend.catalogLoadError()));
+            if (notice.isEmpty())
+                QVERIFY2(backend.catalogNotice().isEmpty(), qPrintable(backend.catalogNotice()));
+            else
+                QVERIFY2(backend.catalogNotice().contains(notice), qPrintable(backend.catalogNotice()));
+            QCOMPARE(backend.photos(), photos);
+        };
+        reopen(other, {}, QVariantList{"blue.png"});
+        if (QTest::currentTestFailed())
+            return;
+        QCOMPARE(settingsJson().value("currentCatalog").toString(), other);
+
+        // Held by another process: the default catalog opens, and the other one is left alone.
+        {
+            OtherProcessLock holder(other);
+            const QByteArray bytes = fileState(other).bytes;
+            reopen(defaultCatalog, "already open in another Photo Lab window", QVariantList{"red.png"});
+        if (QTest::currentTestFailed())
+            return;
+            QCOMPARE(fileState(other).bytes, bytes);
+        }
+        // The default catalog, being open, became the current one; the other one is still recent.
+        QCOMPARE(settingsJson().value("currentCatalog").toString(), defaultCatalog);
+        QCOMPARE(settingsJson().value("recentCatalogs").toArray(), (QJsonArray{defaultCatalog, other}));
+        const auto remember = [](const QString &path) {
+            auto settings = loadCatalogSettings(catalogSettingsPath());
+            rememberCatalog(settings, path);
+            return saveCatalogSettings(catalogSettingsPath(), settings);
+        };
+
+        // Unreadable: never written.
+        const QString broken = dir.filePath("broken.sqlite3");
+        QVERIFY(write(broken, "this is not a database, but long enough to be read as one................"));
+        const auto brokenState = fileState(broken);
+        QCOMPARE(remember(broken), QString());
+        reopen(defaultCatalog, broken, QVariantList{"red.png"});
+        if (QTest::currentTestFailed())
+            return;
+        QCOMPARE(fileState(broken), brokenState);
+
+        // Missing: not created.
+        const QString gone = dir.filePath("gone/gone.sqlite3");
+        QCOMPARE(remember(gone), QString());
+        reopen(defaultCatalog, "is missing", QVariantList{"red.png"});
+        if (QTest::currentTestFailed())
+            return;
+        QVERIFY(!QFileInfo::exists(gone));
+        QVERIFY(!QFileInfo::exists(dir.filePath("gone")));
+
+        // Back to the other one.
+        QCOMPARE(remember(other), QString());
+        reopen(other, {}, QVariantList{"blue.png"});
+        if (QTest::currentTestFailed())
+            return;
+
+        // A settings file that can't be read opens the default catalog and is never written over.
+        QVERIFY(write(catalogSettingsPath(), "{broken"));
+        reopen(defaultCatalog, "can't be read", QVariantList{"red.png"});
+        if (QTest::currentTestFailed())
+            return;
+        QCOMPARE(fileState(catalogSettingsPath()).bytes, QByteArray("{broken"));
+    }
+
+    // Issue #243: the settings file's contents, checks, and recent list.
+    void storesCatalogSettings() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath("photolab/catalogs.json");
+        QVERIFY(loadCatalogSettings(path).error.isEmpty());
+        CatalogSettings settings;
+        for (int i = 0; i < maxRecentCatalogs + 3; ++i)
+            rememberCatalog(settings, dir.filePath(QStringLiteral("c%1.sqlite3").arg(i)));
+        QCOMPARE(settings.recent.size(), maxRecentCatalogs);
+        rememberCatalog(settings, dir.filePath("c5.sqlite3"));
+        // The same file reached another way is one entry.
+        rememberCatalog(settings, dir.filePath("sub/../c5.sqlite3"));
+        QCOMPARE(settings.current, dir.filePath("c5.sqlite3"));
+        QCOMPARE(settings.recent.first(), dir.filePath("c5.sqlite3"));
+        QCOMPARE(settings.recent.count(dir.filePath("c5.sqlite3")), 1);
+        QCOMPARE(settings.recent.size(), maxRecentCatalogs);
+        settings.backup = {BackupInterval::Weekly, dir.path(), 3};
+        const QDateTime last = QDateTime(QDate(2026, 12, 1), QTime(10, 0), QTimeZone::UTC);
+        settings.lastBackups.insert(settings.current, last);
+        QCOMPARE(saveCatalogSettings(path, settings), QString());
+        const auto loaded = loadCatalogSettings(path);
+        QVERIFY2(loaded.error.isEmpty(), qPrintable(loaded.error));
+        QCOMPARE(loaded.current, settings.current);
+        QCOMPARE(loaded.recent, settings.recent);
+        QVERIFY(loaded.backup == settings.backup);
+        QCOMPARE(loaded.lastBackups.value(settings.current), last);
+
+        // Schedules: off needs nothing; the others need an absolute folder; keep is 0 (all) to 999.
+        QVERIFY(isValidBackupSchedule({}));
+        QVERIFY(!isValidBackupSchedule({BackupInterval::Daily, {}, 0}));
+        QVERIFY(!isValidBackupSchedule({BackupInterval::Daily, "relative", 0}));
+        QVERIFY(!isValidBackupSchedule({BackupInterval::Daily, dir.path(), -1}));
+        QVERIFY(!isValidBackupSchedule({BackupInterval::Daily, dir.path(), maxBackupKeep + 1}));
+        QVERIFY(isValidBackupSchedule({BackupInterval::Daily, dir.path(), maxBackupKeep}));
+        QVERIFY(!saveCatalogSettings(path, CatalogSettings{{}, {}, {BackupInterval::Daily, {}, 0}, {}, {}}).isEmpty());
+        QCOMPARE(backupIntervalFromName("weekly"), std::optional{BackupInterval::Weekly});
+        QCOMPARE(backupIntervalFromName("monthly"), std::nullopt);
+
+        // When a backup is due.
+        const QDateTime now = last.addDays(3);
+        QVERIFY(!backupDue({}, {}, now));
+        QVERIFY(backupDue({BackupInterval::EveryExit, dir.path(), 0}, now, now));
+        QVERIFY(backupDue({BackupInterval::Daily, dir.path(), 0}, {}, now));
+        QVERIFY(backupDue({BackupInterval::Daily, dir.path(), 0}, now.addSecs(-24 * 3600), now));
+        QVERIFY(!backupDue({BackupInterval::Daily, dir.path(), 0}, now.addSecs(-24 * 3600 + 1), now));
+        QVERIFY(!backupDue({BackupInterval::Weekly, dir.path(), 0}, now.addDays(-6), now));
+        QVERIFY(backupDue({BackupInterval::Weekly, dir.path(), 0}, now.addDays(-7), now));
+        QVERIFY(backupDue({BackupInterval::Weekly, dir.path(), 0}, {}, now));
+
+        // A file that can't be read is reported, and no setting reads from it.
+        for (const QByteArray &bad : {QByteArray("{"), QByteArray("[]"), QByteArray(R"({"version": 2})"),
+                                      QByteArray(R"({"version": 1, "currentCatalog": "relative.sqlite3"})"),
+                                      QByteArray(R"({"version": 1, "recentCatalogs": [3]})"),
+                                      QByteArray(R"({"version": 1, "backupSchedule": {"interval": "hourly"}})"),
+                                      QByteArray(R"({"version": 1, "backupSchedule": {"interval": "daily"}})"),
+                                      QByteArray(R"({"version": 1, "backupSchedule": {"interval": "off", "keep": 1.5}})"),
+                                      QByteArray(R"({"version": 1, "lastBackups": {"/a.sqlite3": "yesterday"}})")}) {
+            QVERIFY(write(path, bad));
+            const auto unreadable = loadCatalogSettings(path);
+            QVERIFY2(!unreadable.error.isEmpty(), bad.constData());
+            QVERIFY(unreadable.current.isEmpty() && unreadable.recent.isEmpty());
+            QCOMPARE(unreadable.backup.interval, BackupInterval::Off);
+        }
+    }
+
+    // Issue #243: a scheduled backup passes the manual backup's validation, keeps every older backup
+    // unless a number is set, and with one removes only this catalog's oldest scheduled backups, after a
+    // backup that succeeded.
+    void writesScheduledBackupsAndPrunesOnlyWhenAsked() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString catalog = dir.filePath("work/catalog.sqlite3");
+        QCOMPARE(makeCatalog(catalog, dir.filePath("red.png")), QString());
+        const QString folder = dir.filePath("backups");
+        QVERIFY(QDir().mkpath(folder));
+        const QString prefix = scheduledBackupPrefix(catalog);
+        // A catalog of the same name elsewhere has its own prefix.
+        const QString otherPrefix = scheduledBackupPrefix(dir.filePath("other/catalog.sqlite3"));
+        QVERIFY(prefix.startsWith("photolab-catalog-") && otherPrefix.startsWith("photolab-catalog-"));
+        QVERIFY(prefix != otherPrefix);
+        QStringList old;
+        for (int i = 1; i <= 4; ++i) {
+            old.append(QDir(folder).filePath(prefix + QStringLiteral("2020010%1-000000-000.sqlite3").arg(i)));
+            QVERIFY(write(old.last(), "old backup"));
+        }
+        const QStringList unrelated{QDir(folder).filePath("notes.txt"),
+                                    QDir(folder).filePath(otherPrefix + "20190101-000000-000.sqlite3"),
+                                    QDir(folder).filePath(prefix + "20190101-000000-000.sqlite3.bak"),
+                                    QDir(folder).filePath("my-" + prefix + "20190101-000000-000.sqlite3")};
+        for (const auto &path : unrelated)
+            QVERIFY(write(path, "keep me"));
+        // A link and a folder named like old scheduled backups aren't backups.
+        QVERIFY(QFile::link(old.first(), QDir(folder).filePath(prefix + "20180101-000000-000.sqlite3")));
+        QVERIFY(QDir().mkpath(QDir(folder).filePath(prefix + "20180102-000000-000.sqlite3")));
+        const auto present = [&](const QStringList &paths) {
+            return std::all_of(paths.cbegin(), paths.cend(), [](const QString &path) { return QFileInfo::exists(path); });
+        };
+        const QDateTime now = QDateTime::currentDateTimeUtc();
+
+        // By default nothing is ever deleted.
+        const auto kept = writeScheduledBackup(catalog, {BackupInterval::Weekly, folder, 0}, now);
+        QVERIFY2(kept.error.isEmpty(), qPrintable(kept.error));
+        QVERIFY(QFileInfo(kept.path).fileName().startsWith(prefix));
+        QCOMPARE(QFileInfo(kept.path).absolutePath(), folder);
+        QVERIFY(kept.pruned.isEmpty());
+        QVERIFY(present(old) && present(unrelated));
+        // The backup passes the validation a manual backup and a restore use, and holds the catalog.
+        QCOMPARE(validateCatalogBackup(kept.path), QString());
+        QCOMPARE(catalogFileNames(kept.path), QStringList{"red.png"});
+        QCOMPARE(catalogFileNames(catalog), QStringList{"red.png"});
+
+        // A backup that fails validation writes nothing and removes nothing, even with a limit.
+        QCOMPARE(runSql(catalog, {"INSERT INTO photos (id, path, width, height, recipe, import_order) "
+                                  "VALUES ('bad', '/bad.png', 0, 0, '{}', 999)"}),
+                 QString());
+        const QStringList listed = QDir(folder).entryList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::System);
+        const auto refused = writeScheduledBackup(catalog, {BackupInterval::Weekly, folder, 1}, now.addSecs(1));
+        QVERIFY(!refused.error.isEmpty());
+        QVERIFY(refused.path.isEmpty() && refused.pruned.isEmpty());
+        // A manual backup refuses it the same way.
+        QCOMPARE(backupCatalog(catalog, dir.filePath("manual.sqlite3")), refused.error);
+        QVERIFY(!QFileInfo::exists(dir.filePath("manual.sqlite3")));
+        QCOMPARE(QDir(folder).entryList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::System), listed);
+        QVERIFY(present(old) && present(unrelated) && QFileInfo::exists(kept.path));
+        // So does a missing folder.
+        QVERIFY(!writeScheduledBackup(catalog, {BackupInterval::Weekly, dir.filePath("none"), 1}, now).error.isEmpty());
+        QVERIFY(present(old));
+
+        // With a limit of 2, after a good backup, only this catalog's oldest scheduled backups go.
+        QCOMPARE(runSql(catalog, {"DELETE FROM photos WHERE id = 'bad'"}), QString());
+        const auto pruned = writeScheduledBackup(catalog, {BackupInterval::Weekly, folder, 2}, now.addSecs(2));
+        QVERIFY2(pruned.error.isEmpty(), qPrintable(pruned.error));
+        QCOMPARE(validateCatalogBackup(pruned.path), QString());
+        QCOMPARE(pruned.pruned, old);
+        QVERIFY(QFileInfo::exists(kept.path) && QFileInfo::exists(pruned.path));
+        for (const auto &path : old)
+            QVERIFY(!QFileInfo::exists(path));
+        QVERIFY(present(unrelated));
+        QVERIFY(QFileInfo(QDir(folder).filePath(prefix + "20180101-000000-000.sqlite3")).isSymLink());
+        QVERIFY(QFileInfo(QDir(folder).filePath(prefix + "20180102-000000-000.sqlite3")).isDir());
+        for (const auto &path : unrelated)
+            QCOMPARE(fileState(path).bytes, QByteArray("keep me"));
+    }
+
+    // Issue #243: the open catalog is backed up without asking when its schedule makes a backup due, and
+    // the time is remembered per catalog.
+    void backsUpTheOpenCatalogWhenDue() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        ConfigHome config(dir.filePath("config"));
+        const QString catalog = dir.filePath("catalog.sqlite3"), next = dir.filePath("next.sqlite3");
+        const QString folder = dir.filePath("backups"), red = dir.filePath("red.png");
+        QVERIFY(QDir().mkpath(folder));
+        QVERIFY(writeSwatch(red, Qt::red));
+        QVERIFY(write(QDir(folder).filePath("notes.txt"), "keep me"));
+        const auto backups = [&] {
+            return QDir(folder).entryList({scheduledBackupPrefix(catalog) + "*.sqlite3"}, QDir::Files, QDir::Name);
+        };
+        Backend backend;
+        CatalogTestPicker picker;
+        backend.setPicker(&picker);
+        backend.openStartupCatalog(catalog, {QUrl::fromLocalFile(red)});
+        QTRY_VERIFY(backend.sourceReady());
+        backend.createAlbum("Album");
+        QVERIFY(catalogSettled(backend));
+        QSignalSpy finished(&backend, &Backend::scheduledBackupFinished);
+        const auto backUp = [&] {
+            const int before = finished.size();
+            if (!backend.backUpCatalogIfDue())
+                return QString("not due");
+            if (!QTest::qWaitFor([&] { return finished.size() > before && !backend.catalogTransfer(); }, 10000))
+                return QString("timeout");
+            return finished.last().at(1).toString();
+        };
+
+        // Off by default.
+        QCOMPARE(backend.backupSchedule().value("interval").toString(), QString("off"));
+        QCOMPARE(backUp(), QString("not due"));
+        QVERIFY(backups().isEmpty());
+
+        // The folder comes from the picker; a schedule without one is refused.
+        backend.chooseBackupFolder();
+        QCOMPARE(picker.backupFolderRequests, 1);
+        QSignalSpy folderSelected(&backend, &Backend::backupFolderSelected);
+        emit picker.backupFolderSelected(QUrl::fromLocalFile(folder));
+        QCOMPARE(folderSelected.size(), 1);
+        QCOMPARE(folderSelected.first().first().toString(), folder);
+        QCOMPARE(backend.setBackupSchedule("weekly", {}, 0), QString("invalid"));
+        QCOMPARE(backend.setBackupSchedule("hourly", folder, 0), QString("invalid"));
+        QCOMPARE(backend.setBackupSchedule("weekly", folder, 0), QString("saved"));
+        QCOMPARE(backend.backupSchedule().value("folder").toString(), folder);
+
+        // Due: never backed up.
+        QCOMPARE(backUp(), QString());
+        QCOMPARE(backups().size(), 1);
+        const QString first = QDir(folder).filePath(backups().first());
+        QCOMPARE(finished.last().at(0).toString(), first);
+        QCOMPARE(validateCatalogBackup(first), QString());
+        QCOMPARE(catalogFileNames(first), QStringList{"red.png"});
+        QVERIFY(!backend.backupSchedule().value("lastBackup").toString().isEmpty());
+        // Not due again within the week.
+        QCOMPARE(backUp(), QString("not due"));
+        // A week later it is, and the older backup stays.
+        auto settings = loadCatalogSettings(catalogSettingsPath());
+        settings.lastBackups.insert(catalogKey(catalog), QDateTime::currentDateTimeUtc().addDays(-8));
+        QCOMPARE(saveCatalogSettings(catalogSettingsPath(), settings), QString());
+        QCOMPARE(backUp(), QString());
+        QCOMPARE(backups().size(), 2);
+        // Every exit: always due; still nothing removed.
+        QCOMPARE(backend.setBackupSchedule("exit", folder, 0), QString("saved"));
+        QCOMPARE(backUp(), QString());
+        QCOMPARE(backUp(), QString());
+        QCOMPARE(backups().size(), 4);
+        QVERIFY(backups().contains(QFileInfo(first).fileName()));
+        // A limit of 2 keeps the newest two after the next good backup.
+        QCOMPARE(backend.setBackupSchedule("exit", folder, 2), QString("saved"));
+        const QStringList before = backups();
+        QCOMPARE(backUp(), QString());
+        QCOMPARE(backups().size(), 2);
+        QCOMPARE(backups().first(), before.last());
+        QCOMPARE(fileState(QDir(folder).filePath("notes.txt")).bytes, QByteArray("keep me"));
+        // A failed backup (the folder gone) reports it.
+        QVERIFY(QDir(folder).removeRecursively());
+        QVERIFY(backUp().contains("doesn't exist"));
+        QVERIFY(backend.catalogTransferError().contains("scheduled catalog backup failed"));
+
+        // A backup due when switching catalogs backs up the catalog being closed, after the new one opened.
+        QVERIFY(QDir().mkpath(folder));
+        QCOMPARE(backend.setBackupSchedule("exit", folder, 0), QString("saved"));
+        QVERIFY(backend.createCatalogFile(QUrl::fromLocalFile(next)));
+        QTRY_VERIFY(!backend.catalogTransfer() && backend.catalogPath() == next);
+        QVERIFY2(backend.catalogTransferError().isEmpty(), qPrintable(backend.catalogTransferError()));
+        QCOMPARE(backups().size(), 1);
+        QCOMPARE(finished.last().at(0).toString(), QDir(folder).filePath(backups().first()));
+        QCOMPARE(validateCatalogBackup(finished.last().at(0).toString()), QString());
+        // Only the catalog that was open last is kept with a time; the closed one stays recent.
+        const auto last = loadCatalogSettings(catalogSettingsPath()).lastBackups;
+        QCOMPARE(last.size(), 1);
+        QVERIFY(last.contains(catalog));
+
+        // A catalog opened without the settings (a screenshot's or a test's own) is never backed up by them.
+        Backend plain;
+        plain.openCatalog(dir.filePath("plain.sqlite3"));
+        QTRY_VERIFY(plain.catalogEnabled() && !plain.busy());
+        QVERIFY(catalogSettled(plain));
+        QVERIFY(!plain.catalogBackupDue());
+        QVERIFY(!plain.backUpCatalogIfDue());
+    }
 
     void restoresCatalogEditsAndSelection() {
         QTemporaryDir dir;

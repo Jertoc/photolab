@@ -3365,6 +3365,29 @@ QString verifySnapshot(const QString &path) {
 }
 }
 
+namespace {
+// Copies source into candidate (a file in a staging folder) and reads it as a restore would: a Photo Lab
+// catalog this build reads, passing SQLite's integrity check, every record valid. Never writes source.
+CatalogContents readCatalogBackup(const QString &source, const QString &candidate) {
+    CatalogContents contents;
+    contents.error = makeSnapshot(source, candidate);
+    if (contents.error.isEmpty())
+        contents.error = verifySnapshot(candidate);
+    if (!contents.error.isEmpty())
+        return contents;
+    contents = loadCatalog(candidate);
+    contents.lock.reset();
+    return contents;
+}
+}
+
+QString validateCatalogBackup(const QString &path) {
+    QTemporaryDir staging;
+    if (!staging.isValid())
+        return staging.errorString();
+    return readCatalogBackup(path, staging.filePath("backup.sqlite3")).error;
+}
+
 QString backupCatalog(const QString &path, const QString &destination) {
     const QFileInfo target(destination);
     const QString resolved = target.isSymLink() ? target.canonicalFilePath() : target.absoluteFilePath();
@@ -3378,7 +3401,11 @@ QString backupCatalog(const QString &path, const QString &destination) {
     if (!staging.isValid())
         return staging.errorString();
     const auto snapshot = staging.filePath("snapshot.sqlite3");
-    const auto error = makeSnapshot(path, snapshot);
+    auto error = makeSnapshot(path, snapshot);
+    // Every backup, made by hand or on a schedule (issue #243), passes the check a restore makes before
+    // it is written.
+    if (error.isEmpty())
+        error = validateCatalogBackup(snapshot);
     return error.isEmpty() ? copyAtomically(snapshot, resolved, Destination::StandaloneCatalog) : error;
 }
 
@@ -3394,14 +3421,7 @@ CatalogRestore restoreCatalog(const QString &path, const QString &source, bool c
         result.error = staging.errorString();
         return result;
     }
-    const auto candidate = staging.filePath("backup.sqlite3");
-    result.error = makeSnapshot(source, candidate);
-    if (result.error.isEmpty())
-        result.error = verifySnapshot(candidate);
-    if (!result.error.isEmpty())
-        return result;
-    result.catalog = loadCatalog(candidate);
-    result.catalog.lock.reset();
+    result.catalog = readCatalogBackup(source, staging.filePath("backup.sqlite3"));
     if (!result.catalog.error.isEmpty()) {
         result.error = result.catalog.error;
         return result;

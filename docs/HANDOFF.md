@@ -875,6 +875,18 @@ Plan (December 13, 2026, local time): [issuecomment-7685740638](https://github.c
   - watching subfolders;
   - remembering which files were handled across restarts (today, files already present when Photo Lab starts are left alone).
 
+## Issue #243 multiple catalogs and scheduled backups
+
+- **State (December 17, 2026):** implemented in the working tree of `feature/243-multi-catalog-backups` (based on main `e04e59c`), uncommitted, with no PR or CI run yet; the session was asked not to commit or push. The maintainer's decisions are in [the issue comment](https://github.com/Jertoc/photolab/issues/243#issuecomment-7825673628) and in [project memory](project-memory.md).
+- **What:** `src/editor/catalogsettings` (the per-user `catalogs.json`, the schedule, `writeScheduledBackup` with its pruning); `CatalogSession::switchTo`, `startScheduledBackup`, `abandon`, `canSwitch`, and a notice; `validateCatalogBackup` in `catalog.cpp`, now run by every `backupCatalog` and by `restoreCatalog`; `Backend::openStartupCatalog` (used by `main.cpp`), `openCatalogFile`, `createCatalogFile`, `openCatalogPath`, `setBackupSchedule`, `backUpCatalogIfDue`, and four signals appended last (`backend_signals.txt` unchanged); three `FilePicker` methods; the Catalog menu's new, open, and recent catalogs and Scheduled backups… (`BackupScheduleDialog.qml`); the backup on quitting in `Main.qml`; and `bin/deploy-local`'s `known_catalogs` and per-catalog snapshot names. See [Architecture](architecture.md#multiple-catalogs-and-scheduled-backups).
+- **Verification:** locally, with `source env.sh && bin/test`, every test binary passed except one test: `UiTests::toolbarFitsSmallWindows`, the known failure on the Debian evidence box (it passes on Arch CI). `deploy_local_tests` passed (22 tests; its one skip is the existing check that needs CTest's `PHOTOLAB_EXECUTABLE`). One full run also failed `UiTests::retouchAtActualPixels` once; it passed six times alone and in a full `photolab_ui_tests` run, and this change doesn't touch it. A fresh read-only review of the uncommitted diff found nothing blocking. Its should-fix findings are fixed:
+  - a catalog opened through a link is now opened, and locked, by its real path;
+  - `bin/deploy-local` names a catalog it can't snapshot and prints each snapshot as it is written;
+  - quitting waits for a due backup that can't start yet.
+
+  Its nits are fixed too: no save starts while a switch worker runs, screenshot catalogs never use the settings, worker strings are translatable, `lastBackups` is trimmed, and the deploy close timeout is 60 s. Not tested: a save that fails while a switch waits (no hook makes a save fail).
+- **Next:** commit, push, open the PR, get a fresh review and CI, then `bin/finish-pr`. Not tried by hand on a desktop: the portal pickers for New catalog, Open catalog, and the backup folder.
+
 ## Unfinished work and known issues
 
 - **Next task:** issue #25's planned slices 1 and 2 are merged. The issue stays open for:

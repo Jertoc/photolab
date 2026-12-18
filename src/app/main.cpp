@@ -80,7 +80,12 @@ int main(int argc, char *argv[]) {
     QList<QUrl> photos;
     for (const auto &arg : app.arguments().mid(app.arguments().value(1) == "open" ? 2 : 1))
         photos.append(QUrl::fromLocalFile(arg));
-    backend.openCatalog(QDir(dataDir).filePath("catalog.sqlite3"), photos);
+    // The catalog open last (issue #243), remembered under ~/.config/photolab, or the default one; a
+    // screenshot uses its own temporary catalog and remembers nothing.
+    if (screenshotCatalog)
+        backend.openCatalog(QDir(dataDir).filePath("catalog.sqlite3"), photos);
+    else
+        backend.openStartupCatalog(QDir(dataDir).filePath("catalog.sqlite3"), photos);
 
     // `omarchy agent look app` runs the app offscreen with these set, to see
     // the window without a display: size it to OMARCHY_LOOK_SIZE when given,
