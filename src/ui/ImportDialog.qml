@@ -6,7 +6,7 @@ import QtQuick.Layouts
 AppDialog {
     id: importDialog
     objectName: "importSelectionDialog"
-    implicitWidth: 400
+    implicitWidth: 460
     title: qsTr("Import photos")
     closePolicy: Popup.CloseOnEscape
     property var selectedUrls: []
@@ -122,7 +122,8 @@ AppDialog {
             metadataPresetName = found ? found.name : ""
         }
     }
-    contentItem: ColumnLayout {
+    height: fittedHeight
+    contentItem: DialogBody {
 
         ComboBox {
             id: importMode

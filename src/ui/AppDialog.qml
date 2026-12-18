@@ -7,6 +7,7 @@ Dialog {
     id: dialog
     property color lineColor: Qt.tint(theme.background, Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.18))
     anchors.centerIn: Overlay.overlay
+    readonly property real fittedHeight: Math.min(implicitHeight, Overlay.overlay.height - 24)
     modal: true
     focus: true
     Overlay.modal: Rectangle { color: "#88000000" }
