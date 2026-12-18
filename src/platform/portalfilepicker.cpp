@@ -207,6 +207,29 @@ void PortalFilePicker::openCatalogBackup() {
     requestFile(QStringLiteral("OpenFile"), tr("Choose a catalog backup"), options, Action::CatalogRestore);
 }
 
+void PortalFilePicker::saveNewCatalog(const QUrl &suggestedUrl) {
+    const QFileInfo target(suggestedUrl.toLocalFile());
+    QVariantMap options;
+    options.insert(QStringLiteral("accept_label"), tr("Create"));
+    options.insert(QStringLiteral("modal"), true);
+    options.insert(QStringLiteral("current_folder"), portalPathBytes(target.absolutePath()));
+    options.insert(QStringLiteral("current_name"), target.fileName());
+    options.insert(QStringLiteral("filters"), QVariant::fromValue(catalogFilters()));
+    requestFile(QStringLiteral("SaveFile"), tr("New catalog"), options, Action::NewCatalog);
+}
+
+void PortalFilePicker::openExistingCatalog() {
+    QVariantMap options;
+    options.insert(QStringLiteral("accept_label"), tr("Open"));
+    options.insert(QStringLiteral("modal"), true);
+    options.insert(QStringLiteral("filters"), QVariant::fromValue(catalogFilters()));
+    requestFile(QStringLiteral("OpenFile"), tr("Open catalog"), options, Action::OpenCatalog);
+}
+
+void PortalFilePicker::openBackupFolder() {
+    requestFolder(tr("Choose a folder for catalog backups"), Action::BackupFolder);
+}
+
 void PortalFilePicker::saveEditPreset(const QUrl &suggestedUrl) {
     const QFileInfo target(suggestedUrl.toLocalFile());
     QVariantMap options;
@@ -368,6 +391,12 @@ void PortalFilePicker::handleResponse(uint response, const QVariantMap &results)
         emit catalogBackupDestinationSelected(QUrl(uris.first()));
     } else if (action == Action::CatalogRestore) {
         emit catalogBackupSourceSelected(QUrl(uris.first()));
+    } else if (action == Action::NewCatalog) {
+        emit newCatalogSelected(QUrl(uris.first()));
+    } else if (action == Action::OpenCatalog) {
+        emit existingCatalogSelected(QUrl(uris.first()));
+    } else if (action == Action::BackupFolder) {
+        emit backupFolderSelected(QUrl(uris.first()));
     } else if (action == Action::EditPresetExport) {
         emit editPresetDestinationSelected(QUrl(uris.first()));
     } else if (action == Action::EditPresetImport) {

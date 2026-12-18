@@ -8524,6 +8524,105 @@ private slots:
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
     }
 
+    // Issue #243: the Catalog menu makes a new catalog, opens a recent one, and sets scheduled backups,
+    // and quitting writes a due backup without asking before the window closes.
+    void windowSwitchesCatalogsAndBacksUpOnQuit() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        ConfigHome config(dir.filePath("config"));
+        Theme theme(dir.path());
+        CatalogTestPicker picker;
+        Backend backend;
+        backend.setPicker(&picker);
+
+        QQmlApplicationEngine engine;
+        engine.addImageProvider("photos", new PhotoProvider(backend));
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        const QString first = dir.filePath("first.sqlite3"), second = dir.filePath("second.sqlite3");
+        const QString photo = dir.filePath("photo.bmp"), folder = dir.filePath("backups");
+        QVERIFY(QDir().mkpath(folder));
+        QImage image(30, 24, QImage::Format_RGB32);
+        image.fill(Qt::yellow);
+        QVERIFY(image.save(photo));
+        backend.openStartupCatalog(first, {QUrl::fromLocalFile(photo)});
+        QTRY_VERIFY(!backend.busy() && backend.sourceReady());
+        QTRY_VERIFY(!backend.catalogSaving());
+
+        auto *openName = window->findChild<QObject *>("catalogOpenName");
+        auto *newCatalog = window->findChild<QObject *>("catalogNew");
+        auto *openCatalog = window->findChild<QObject *>("catalogOpen");
+        auto *recentMenu = window->findChild<QObject *>("catalogRecent");
+        auto *scheduleItem = window->findChild<QObject *>("catalogBackupSchedule");
+        auto *operationStatus = window->findChild<QObject *>("operationStatus");
+        QVERIFY(openName && newCatalog && openCatalog && recentMenu && scheduleItem && operationStatus);
+        QCOMPARE(openName->property("text").toString(), QString("Open: first.sqlite3"));
+        QVERIFY(newCatalog->property("enabled").toBool() && openCatalog->property("enabled").toBool());
+        QVERIFY(!recentMenu->property("enabled").toBool());
+        QVERIFY(QMetaObject::invokeMethod(openCatalog, "triggered"));
+        QCOMPARE(picker.openCatalogRequests, 1);
+        QVERIFY(QMetaObject::invokeMethod(newCatalog, "triggered"));
+        QCOMPARE(picker.newCatalogRequests, 1);
+        emit picker.newCatalogSelected(QUrl::fromLocalFile(second));
+        QTRY_VERIFY(!backend.catalogTransfer() && backend.catalogPath() == second);
+        QTRY_COMPARE(operationStatus->property("text").toString(), QString("Catalog opened: %1.").arg(second));
+        QCOMPARE(openName->property("text").toString(), QString("Open: second.sqlite3"));
+        QVERIFY(backend.photos().isEmpty());
+
+        // The recent catalogs, the open one first and not chosen again.
+        QTRY_VERIFY(recentMenu->property("enabled").toBool());
+        QTRY_COMPARE(recentMenu->property("count").toInt(), 2);
+        QQuickItem *openEntry = nullptr, *firstEntry = nullptr;
+        QVERIFY(QMetaObject::invokeMethod(recentMenu, "itemAt", Q_RETURN_ARG(QQuickItem *, openEntry), Q_ARG(int, 0)));
+        QVERIFY(QMetaObject::invokeMethod(recentMenu, "itemAt", Q_RETURN_ARG(QQuickItem *, firstEntry), Q_ARG(int, 1)));
+        QVERIFY(openEntry && firstEntry);
+        QCOMPARE(openEntry->property("text").toString(), QString("%1 (open)").arg(second));
+        QVERIFY(!openEntry->property("enabled").toBool());
+        QCOMPARE(firstEntry->property("text").toString(), first);
+        QVERIFY(QMetaObject::invokeMethod(firstEntry, "triggered"));
+        QTRY_VERIFY(!backend.catalogTransfer() && backend.catalogPath() == first);
+        QTRY_VERIFY(backend.sourceReady());
+        QCOMPARE(backend.photos(), QVariantList{"photo.bmp"});
+
+        // Scheduled backups: every time Photo Lab quits, into the chosen folder, keeping every backup.
+        auto *scheduleDialog = window->findChild<QObject *>("backupScheduleDialog");
+        QVERIFY(scheduleDialog);
+        QVERIFY(QMetaObject::invokeMethod(scheduleItem, "triggered"));
+        QTRY_VERIFY(scheduleDialog->property("opened").toBool());
+        auto *interval = scheduleDialog->findChild<QObject *>("backupInterval");
+        auto *chooseFolder = scheduleDialog->findChild<QObject *>("chooseBackupFolder");
+        auto *limit = scheduleDialog->findChild<QObject *>("backupLimit");
+        auto *save = scheduleDialog->findChild<QObject *>("saveBackupSchedule");
+        QVERIFY(interval && chooseFolder && limit && save);
+        QCOMPARE(interval->property("currentIndex").toInt(), 0);
+        QVERIFY(!limit->property("checked").toBool());
+        interval->setProperty("currentIndex", 1);
+        QVERIFY(QMetaObject::invokeMethod(chooseFolder, "clicked"));
+        QCOMPARE(picker.backupFolderRequests, 1);
+        emit picker.backupFolderSelected(QUrl::fromLocalFile(folder));
+        QTRY_COMPARE(scheduleDialog->property("folder").toString(), folder);
+        QVERIFY(QMetaObject::invokeMethod(save, "clicked"));
+        QTRY_VERIFY(!scheduleDialog->property("visible").toBool());
+        QCOMPARE(backend.backupSchedule().value("interval").toString(), QString("exit"));
+        QCOMPARE(backend.backupSchedule().value("keep").toInt(), 0);
+
+        // Quitting backs the catalog up without asking, then closes.
+        QSignalSpy finished(&backend, &Backend::scheduledBackupFinished);
+        QTest::keyClick(window, Qt::Key_Q);
+        QTRY_VERIFY(!window->isVisible());
+        QCOMPARE(finished.size(), 1);
+        const QString backup = finished.first().at(0).toString();
+        QVERIFY2(finished.first().at(1).toString().isEmpty(), qPrintable(finished.first().at(1).toString()));
+        QCOMPARE(QFileInfo(backup).absolutePath(), folder);
+        QCOMPARE(validateCatalogBackup(backup), QString());
+        QVERIFY(backend.catalogTransferError().isEmpty());
+    }
+
     // Issue #240: the import dialog's rename template and date folders for copies, with a live preview
     // of the names the import then writes; and the Catalog menu's watch folders, added and removed.
     void windowRenamesCopiesAndManagesWatchFolders() {

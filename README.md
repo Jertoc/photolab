@@ -12,11 +12,19 @@ In the library, mark photos with Space, then choose one of two actions. **Remove
 
 **Rename…** renames the selected photo's file, and its sidecar with it. Beside the folder filter, **New folder…** creates a folder inside the chosen one, and **Rename folder…** and **Move folder…** rename the chosen folder or move it into another. The photos keep their edits, history, albums, and offline previews. A name already used on disk, or by another photo in the catalog (even one whose file is missing), is refused, and nothing is overwritten.
 
+## Catalogs
+
+Keep separate projects or clients in separate catalogs. **Catalog → New catalog…** creates one in a file you name, **Open catalog…** opens another, and **Recent catalogs** lists the last ten. Each catalog keeps its own photos, edits, albums, collections, watch folders, and offline previews (in a `.previews` folder beside it). Edit, export, and metadata presets, camera profiles, and looks are yours and shared by every catalog. Opening another catalog first finishes saving the open one, and stops its watch folders. A catalog that is open in another Photo Lab window is refused with a message, and the open catalog stays as it was.
+
+When Photo Lab starts, it reopens the catalog that was open last. If that catalog is missing, can't be read, or is open in another Photo Lab window, Photo Lab opens the default catalog (`~/.local/share/photolab/catalog.sqlite3`) and says why. The open and recent catalogs and the backup schedule are kept in `~/.config/photolab/catalogs.json` (under `$XDG_CONFIG_HOME`). The command line reads no catalog.
+
 ## Catalog backup and restore
 
 Open **Catalog → Back up catalog** to save the library, saved selection, and edit recipes to a SQLite backup. Back up the original photos separately.
 
-To recover, open **Catalog → Restore catalog**, select a backup, and confirm. Photo Lab validates the backup before replacing the active catalog. Its previous catalog is kept in the `catalog-recovery/` folder next to the active database, under Photo Lab’s local application data directory (normally `~/.local/share/photolab/catalog-recovery/`). If the catalog cannot be opened, the same menu offers restore when Photo Lab can take ownership of the catalog. Recovery keeps an unreadable catalog and any SQLite companion files together in the recovery folder. Close other applications using the database before restoring. If a backup destination has existing SQLite journal files, choose a new filename.
+**Catalog → Scheduled backups…** backs up the open catalog without asking when one is due, as Photo Lab quits or opens another catalog: every time, once a day, or once a week, into a folder you choose. Each backup is named after its catalog and the time, and passes the same check as a manual backup and a restore. Older backups are never deleted unless you choose **Keep only the newest** a number of backups; then, only after a new backup has been written and checked, Photo Lab deletes that catalog's oldest scheduled backups beyond the number, and never touches other files in the folder.
+
+To recover, open **Catalog → Restore catalog**, select a backup, and confirm. Photo Lab validates the backup before replacing the active catalog. Its previous catalog is kept in the `catalog-recovery/` folder next to the active database (for the default catalog, normally `~/.local/share/photolab/catalog-recovery/`). If the catalog cannot be opened, the same menu offers restore when Photo Lab can take ownership of the catalog. To restore a backup into a catalog of its own instead, create a new catalog first and restore into it. Recovery keeps an unreadable catalog and any SQLite companion files together in the recovery folder. Close other applications using the database before restoring. If a backup destination has existing SQLite journal files, choose a new filename.
 
 ## Camera profiles and looks
 

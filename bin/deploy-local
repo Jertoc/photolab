@@ -48,10 +48,12 @@ def close_windows():
         raise RuntimeError("Close the running Photo Lab process before deploying.")
     for client in app_windows:
         run("hyprctl", "dispatch", "closewindow", f"address:{client['address']}")
-    deadline = time.monotonic() + 10
+    # A scheduled catalog backup on quitting (issue #243) copies and checks the catalog first.
+    deadline = time.monotonic() + 60
     while app_processes():
         if time.monotonic() >= deadline:
-            raise RuntimeError("Photo Lab is still open. Finish any save prompt and rerun deployment.")
+            raise RuntimeError("Photo Lab is still open. Finish any save prompt or catalog backup, "
+                               "and rerun deployment.")
         time.sleep(0.25)
 
 
@@ -63,8 +65,67 @@ def catalog_version(executable):
     ).strip())
 
 
+def catalog_settings_path():
+    """Photo Lab's per-user catalog settings, $XDG_CONFIG_HOME/photolab/catalogs.json (issue #243)."""
+    config = Path(os.environ.get("XDG_CONFIG_HOME", ""))
+    if not config.is_absolute():
+        config = Path.home() / ".config"
+    return config / "photolab/catalogs.json"
+
+
+def known_catalogs(settings_path, default_catalog):
+    """The catalogs to snapshot before an upgrade: the current and recent ones named in the settings
+    file, then the default one, each once by its resolved path, skipping any that don't exist.
+
+    A missing or unreadable settings file leaves the default catalog alone, with a warning for the latter.
+    """
+    named = []
+    if settings_path.exists():
+        try:
+            settings = json.loads(settings_path.read_text())
+            if not isinstance(settings, dict):
+                raise ValueError("not an object")
+            current = settings.get("currentCatalog")
+            recent = settings.get("recentCatalogs", [])
+            named = ([current] if isinstance(current, str) else []) + \
+                [path for path in (recent if isinstance(recent, list) else []) if isinstance(path, str)]
+        except (OSError, ValueError) as error:
+            print(f"Warning: could not read {settings_path} ({error}); snapshotting the default catalog only.",
+                  flush=True)
+    catalogs, seen = [], set()
+    for path in [Path(name) for name in named if os.path.isabs(name)] + [default_catalog]:
+        try:
+            resolved = path.resolve(strict=True)
+        except (OSError, RuntimeError):
+            continue
+        if resolved in seen or not resolved.is_file():
+            continue
+        seen.add(resolved)
+        catalogs.append(resolved)
+    return catalogs
+
+
+def backup_catalogs(catalogs, target_version):
+    """Snapshot each older catalog beside it, printing each snapshot as it is written; returns them.
+
+    A catalog that can't be snapshotted (unreadable, newer than the build, or its folder not writable)
+    stops the deployment, naming that catalog, before anything is installed.
+    """
+    snapshots = []
+    for catalog in catalogs:
+        try:
+            snapshot = backup_catalog(catalog, target_version)
+        except (OSError, sqlite3.Error, RuntimeError) as error:
+            raise RuntimeError(f"Could not snapshot the catalog {catalog}: {error}") from error
+        if snapshot:
+            print(f"Catalog backup saved to {snapshot}", flush=True)
+            snapshots.append(snapshot)
+    return snapshots
+
+
 def backup_catalog(catalog, target_version):
-    """Snapshot a catalog older than target_version beside it, as pre-v<target>-*.sqlite3.
+    """Snapshot a catalog older than target_version beside it, as pre-v<target>-<name>-*.sqlite3, a new
+    file each time, so catalogs sharing a folder never write over each other's snapshots.
 
     Returns the snapshot's path, or None when there is no catalog or it is already current.
     """
@@ -77,7 +138,7 @@ def backup_catalog(catalog, target_version):
         if version == target_version:
             return None
         fd, name = tempfile.mkstemp(
-            prefix=f"pre-v{target_version}-", suffix=".sqlite3", dir=catalog.parent
+            prefix=f"pre-v{target_version}-{catalog.stem}-", suffix=".sqlite3", dir=catalog.parent
         )
         os.close(fd)
         snapshot = Path(name)
@@ -251,9 +312,7 @@ def main():
         staged_desktop.write_text(launcher)
         if not args.stage:
             close_windows()
-            snapshot = backup_catalog(data / "photolab/catalog.sqlite3", version)
-            if snapshot:
-                print(f"Catalog backup saved to {snapshot}")
+            backup_catalogs(known_catalogs(catalog_settings_path(), data / "photolab/catalog.sqlite3"), version)
         install_file(staged / "share/icons/hicolor/scalable/apps/photolab.svg",
                      data / "icons/hicolor/scalable/apps/photolab.svg")
         install_file(staged / "share/licenses/photolab/LICENSE", data / "licenses/photolab/LICENSE")

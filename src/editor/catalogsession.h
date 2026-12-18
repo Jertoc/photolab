@@ -1,6 +1,7 @@
 #pragma once
 
 #include "catalog.h"
+#include "catalogsettings.h"
 #include "photolibrary.h"
 
 #include <QList>
@@ -10,6 +11,7 @@
 #include <QUrl>
 #include <functional>
 #include <memory>
+#include <optional>
 
 // Which of a photo's metadata a save writes. Each part left out is saved as nullopt, so its
 // stored rows stay untouched: edits and culling don't rewrite metadata they didn't change.
@@ -51,6 +53,13 @@ public:
     bool writable() const;
     bool canRestore() const;
     bool canBackup() const;
+    // Whether another catalog may be opened in place of this one now (issue #243): nothing loading or
+    // transferring, no failed save waiting for a retry, and the transfer gate open. A save running or
+    // asked for doesn't stop it: switchTo waits for it. A catalog that failed to load can be left.
+    bool canSwitch() const;
+    // A note about which catalog is open, such as why the last one couldn't be reopened (issue #243).
+    QString notice() const { return m_notice; }
+    void setNotice(const QString &notice);
 
     // Supplies the albums to write when a save starts after markAlbumsDirty.
     void setAlbumsProvider(std::function<QList<CatalogAlbum>()> albums) { m_albums = std::move(albums); }
@@ -68,6 +77,17 @@ public:
     // Loads the catalog at path once. On success emits loaded with busy still set; the owner
     // applies the contents and clears busy.
     void open(const QString &path);
+    // Forgets a catalog that failed to load, releasing its lock, so open can take another.
+    void abandon();
+    // Opens the catalog at path in place of this one, as a transfer (issue #243): once every pending save
+    // has finished, a worker locks and loads it (creating it when create, refusing an existing file then,
+    // and refusing a missing file otherwise). Only when that succeeds is this catalog closed, after a
+    // scheduled backup of it when backup is given; switched then carries the new catalog's contents.
+    // Otherwise the open catalog stays as it was, and the transfer error says why.
+    void switchTo(const QString &path, bool create, const std::optional<BackupSchedule> &backup);
+    // Writes a scheduled backup of the catalog as a transfer (issue #243); false when no backup can
+    // start now.
+    bool startScheduledBackup(const BackupSchedule &schedule);
 
     // Adds a photo to the next save without starting it. Never while a transfer runs: a restore would
     // otherwise write the photo's earlier state into the restored catalog.
@@ -143,9 +163,17 @@ signals:
     void restored(const CatalogContents &catalog);
     // Any transfer ended, after its status.
     void transferFinished();
+    // The catalog opened by open couldn't be loaded; loadError says why.
+    void openFailed();
+    // Another catalog replaced this one (switchTo), to apply, before its transfer finishes.
+    void switched(const CatalogContents &catalog);
+    // A scheduled backup of catalog ended: written to path, or failed with error.
+    void scheduledBackupFinished(const QString &catalog, const QString &path, const QString &error);
 
 private:
     void startSave();
+    // Starts the switch asked for by switchTo once no save is running or asked for.
+    void continueSwitch();
     // Replaces the metadata each queued photo carries with the library's current metadata.
     void refreshQueuedMetadata(QList<CatalogPhoto> &photos) const;
 
@@ -170,6 +198,15 @@ private:
     bool m_transfer = false;
     QString m_transferError;
     QString m_recoveryPath;
+    QString m_notice;
+    struct Switch {
+        QString path;
+        bool create = false;
+        std::optional<BackupSchedule> backup;
+        // Whether its worker runs: a save ending meanwhile doesn't start another.
+        bool started = false;
+    };
+    std::optional<Switch> m_switch;
 };
 
 namespace catalog_session_testing {

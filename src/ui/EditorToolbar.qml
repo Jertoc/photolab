@@ -18,6 +18,12 @@ RowLayout {
     signal showShortcuts()
     // The catalog's watch folders (issue #240).
     signal showWatchFolders()
+    // Scheduled catalog backups (issue #243).
+    signal showBackupSchedule()
+    // Whether another catalog may be opened now (issue #243): not while photos are copied or exported.
+    readonly property bool canSwitchCatalog: backend.canSwitchCatalog && !backend.batchExportActive
+                                             && !backend.copyImportActive && !backend.autoMaskRunning
+                                             && !backend.depthRunning
 
     spacing: 12
     // The room the toolbar is given: once its row is too wide, the toolbar itself would be as wide.
@@ -89,7 +95,45 @@ RowLayout {
             onClicked: catalogMenu.open()
             Menu {
                 id: catalogMenu
+                objectName: "catalogMenu"
                 y: catalogButton.height
+                // Multiple catalogs (issue #243): the open one, a new or another one, and recent ones.
+                MenuItem {
+                    objectName: "catalogOpenName"
+                    text: qsTr("Open: %1").arg(backend.catalogPath.split("/").pop())
+                    enabled: false
+                }
+                MenuItem {
+                    objectName: "catalogNew"
+                    text: qsTr("New catalog…")
+                    enabled: toolbar.canSwitchCatalog
+                    onTriggered: backend.chooseNewCatalog()
+                }
+                MenuItem {
+                    objectName: "catalogOpen"
+                    text: qsTr("Open catalog…")
+                    enabled: toolbar.canSwitchCatalog
+                    onTriggered: backend.chooseCatalogToOpen()
+                }
+                Menu {
+                    id: recentMenu
+                    objectName: "catalogRecent"
+                    title: qsTr("Recent catalogs")
+                    enabled: toolbar.canSwitchCatalog && backend.recentCatalogs.length > 1
+                    Instantiator {
+                        model: backend.recentCatalogs
+                        delegate: MenuItem {
+                            required property var modelData
+                            text: modelData.current ? qsTr("%1 (open)").arg(modelData.path)
+                                : modelData.missing ? qsTr("%1 (missing)").arg(modelData.path) : modelData.path
+                            enabled: !modelData.current && !modelData.missing
+                            onTriggered: backend.openCatalogPath(modelData.path)
+                        }
+                        onObjectAdded: (index, object) => recentMenu.insertItem(index, object)
+                        onObjectRemoved: (index, object) => recentMenu.removeItem(object)
+                    }
+                }
+                MenuSeparator {}
                 MenuItem {
                     text: qsTr("Back up catalog…")
                     enabled: backend.canBackupCatalog
@@ -99,6 +143,11 @@ RowLayout {
                     text: qsTr("Restore catalog…")
                     enabled: backend.canRestoreCatalog
                     onTriggered: backend.chooseCatalogBackupSource()
+                }
+                MenuItem {
+                    objectName: "catalogBackupSchedule"
+                    text: qsTr("Scheduled backups…")
+                    onTriggered: toolbar.showBackupSchedule()
                 }
                 MenuItem {
                     objectName: "catalogWatchFolders"
@@ -133,6 +182,22 @@ RowLayout {
                 }
                 // Hidden items take no room in the menu.
                 MenuItem {
+                    objectName: "moreNewCatalog"
+                    text: qsTr("New catalog…")
+                    visible: backend.catalogEnabled
+                    height: visible ? implicitHeight : 0
+                    enabled: toolbar.canSwitchCatalog
+                    onTriggered: backend.chooseNewCatalog()
+                }
+                MenuItem {
+                    objectName: "moreOpenCatalog"
+                    text: qsTr("Open catalog…")
+                    visible: backend.catalogEnabled
+                    height: visible ? implicitHeight : 0
+                    enabled: toolbar.canSwitchCatalog
+                    onTriggered: backend.chooseCatalogToOpen()
+                }
+                MenuItem {
                     objectName: "moreBackUpCatalog"
                     text: qsTr("Back up catalog…")
                     visible: backend.catalogEnabled
@@ -147,6 +212,13 @@ RowLayout {
                     height: visible ? implicitHeight : 0
                     enabled: !backend.busy && backend.canRestoreCatalog
                     onTriggered: backend.chooseCatalogBackupSource()
+                }
+                MenuItem {
+                    objectName: "moreBackupSchedule"
+                    text: qsTr("Scheduled backups…")
+                    visible: backend.catalogEnabled
+                    height: visible ? implicitHeight : 0
+                    onTriggered: toolbar.showBackupSchedule()
                 }
                 MenuItem {
                     objectName: "moreWatchFolders"
