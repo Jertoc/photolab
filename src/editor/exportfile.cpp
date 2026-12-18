@@ -145,15 +145,12 @@ ExportResult writeRawDngExport(const QString &source, const QString &path, const
         return ExportResult::NotBayerRaw;
     if (result.status != RawDngStatus::Written)
         return ExportResult::WriteFailed;
+    EmbedResult embedded = embedDngMetadata(result.bytes, source, metadata);
+    if (!embedded.ok || !sameRawDngData(result.bytes, embedded.bytes))
+        return ExportResult::MetadataFailed;
     if (sourceBefore && !sameFileVersion(*sourceBefore, QFileInfo(source)))
         return ExportResult::WriteFailed;
-    if (metadata) {
-        EmbedResult embedded = embedDngMetadata(result.bytes, *metadata);
-        if (!embedded.ok || !sameRawDngData(result.bytes, embedded.bytes))
-            return ExportResult::MetadataFailed;
-        result.bytes = std::move(embedded.bytes);
-    }
-    if (!writeFileBytes(result.bytes, path, replace))
+    if (!writeFileBytes(embedded.bytes, path, replace))
         return ExportResult::WriteFailed;
     if (written)
         *written = result.size;
