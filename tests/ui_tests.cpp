@@ -3631,6 +3631,11 @@ private slots:
         QCOMPARE(accessibleName(overwrite), QString("Overwrite sidecar"));
         QVERIFY(QMetaObject::invokeMethod(overwrite, "clicked"));
         QTRY_VERIFY(confirm->isVisible() && confirm->hasActiveFocus());
+        QCOMPARE(item(window->contentItem(), "sidecarConflictText")->property("text").toString(),
+                 QString("Replace the title, caption, creator, copyright, IPTC fields, keywords, and any capture time "
+                         "override in photo.xmp with Photo Lab's? If Creator or Copyright is blank in Photo Lab, "
+                         "overwriting clears that field in the sidecar. Removed keywords also leave Lightroom's "
+                         "keyword hierarchy. All other sidecar fields are kept."));
         QCOMPARE(accessibleName(confirm), QString("Confirm overwriting the sidecar"));
         QVERIFY(QMetaObject::invokeMethod(item(window->contentItem(), "cancelOverwriteSidecar"), "clicked"));
         QTRY_VERIFY(!confirm->isVisible() && overwrite->isVisible());
