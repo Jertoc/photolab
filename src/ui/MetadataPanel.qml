@@ -350,7 +350,7 @@ ColumnLayout {
                 horizontalAlignment: Text.AlignLeft
                 textFormat: Text.PlainText
                 text: conflictBanner.confirming
-                      ? qsTr("Replace the title, caption, creator, copyright, IPTC fields, keywords, and any capture time override in %1 with Photo Lab's? Removed keywords also leave Lightroom's keyword hierarchy. Its other fields are kept.")
+                      ? qsTr("Replace the title, caption, creator, copyright, IPTC fields, keywords, and any capture time override in %1 with Photo Lab's? If Creator or Copyright is blank in Photo Lab, overwriting clears that field in the sidecar. Removed keywords also leave Lightroom's keyword hierarchy. All other sidecar fields are kept.")
                             .arg(info.metadata.sidecarName ?? "")
                       : qsTr("%1 has changed since Photo Lab last read or wrote it. Nothing was written.")
                             .arg(info.metadata.sidecarName ?? "")
