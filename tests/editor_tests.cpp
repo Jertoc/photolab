@@ -11298,6 +11298,85 @@ private slots:
         QCOMPARE(f.shown("IMG_0012.png").value("keywords").toStringList(), QStringList{"Copied"});
     }
 
+    void overwritingSharedSidecarClearsBlankCreatorAndCopyright() {
+        SidecarFixture f;
+        QVERIFY(f.start());
+        const QString raw = f.shoot("pair.dng");
+        QVERIFY(writeSyntheticDng(raw));
+        QVERIFY(f.importPaths({raw, f.photo("pair.jpg")}));
+        const QString sidecar = f.shoot("pair.xmp");
+        const QByteArray packet = QString(
+            "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\">\n"
+            " <rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\n"
+            "  <rdf:Description rdf:about=\"\"\n"
+            "    xmlns:dc=\"http://purl.org/dc/elements/1.1/\"\n"
+            "    xmlns:crs=\"http://ns.adobe.com/camera-raw-settings/1.0/\"\n"
+            "    xmlns:crd=\"http://ns.adobe.com/camera-raw-defaults/1.0/\"\n"
+            "    crs:Version=\"15.0\"\n"
+            "    crs:Exposure2012=\"+0.50\"\n"
+            "    crs:CropAngle=\"-1.2\"\n"
+            "    crd:LookName=\"Warm &amp; &quot;Soft&quot;\">\n"
+            "   <crs:ToneCurvePV2012>\n"
+            "    <rdf:Seq>\n"
+            "     <rdf:li>0, 0</rdf:li>\n"
+            "     <rdf:li>255, 255</rdf:li>\n"
+            "    </rdf:Seq>\n"
+            "   </crs:ToneCurvePV2012>\n"
+            "   <dc:creator>\n"
+            "    <rdf:Seq>\n"
+            "     <rdf:li>Ada</rdf:li>\n"
+            "    </rdf:Seq>\n"
+            "   </dc:creator>\n"
+            "   <dc:rights>\n"
+            "    <rdf:Alt>\n"
+            "     <rdf:li xml:lang=\"x-default\">Copyright Ada</rdf:li>\n"
+            "    </rdf:Alt>\n"
+            "   </dc:rights>\n"
+            "  </rdf:Description>\n"
+            " </rdf:RDF>\n"
+            "</x:xmpmeta>\n").toUtf8();
+
+        const auto cameraRawFields = [](const QByteArray &bytes) {
+            static const QRegularExpression field(
+                "\\bcr[sd]:[\\w.-]+\\s*=\\s*(?:\"[^\"]*\"|'[^']*')|"
+                "<(cr[sd]:[\\w.-]+)\\b[^>]*?(?:/>|>.*?</\\1\\s*>)",
+                QRegularExpression::DotMatchesEverythingOption);
+            // Latin-1 keeps match offsets aligned with the original bytes.
+            auto matches = field.globalMatch(QString::fromLatin1(bytes));
+            QList<QByteArray> fields;
+            while (matches.hasNext()) {
+                const auto match = matches.next();
+                fields.append(bytes.mid(match.capturedStart(), match.capturedLength()));
+            }
+            return fields;
+        };
+
+        for (const auto &name : QStringList{"pair.dng", "pair.jpg"}) {
+            QVERIFY(f.row(name) >= 0);
+            const QString key = f.key(name);
+            const auto &fields = f.library.photo(f.row(name)).metadata;
+            QVERIFY(fields.creator.isEmpty());
+            QVERIFY(fields.copyright.isEmpty());
+            QVERIFY(SidecarFixture::writeBytes(sidecar, packet));
+            QCOMPARE(finishSidecarWrite(f.metadata, key), QString("conflict"));
+            QByteArray before;
+            const auto original = readSidecar(sidecar, &before);
+            QVERIFY2(original.readOk, qPrintable(original.error));
+            const auto expected = cameraRawFields(before);
+            QCOMPARE(expected.size(), 5); // Four attributes and the complete tone curve.
+
+            QCOMPARE(finishSidecarWrite(f.metadata, key, true), QString());
+            QVERIFY(f.settle());
+
+            QByteArray bytes;
+            const auto read = readSidecar(sidecar, &bytes);
+            QVERIFY2(read.readOk, qPrintable(read.error));
+            QVERIFY(!bytes.contains("dc:creator"));
+            QVERIFY(!bytes.contains("dc:rights"));
+            QCOMPARE(cameraRawFields(bytes), expected);
+        }
+    }
+
     void writesSidecarsThatRoundTripKeepingUnknownFieldsAndOriginals() {
         SidecarFixture f;
         QVERIFY(f.start());
