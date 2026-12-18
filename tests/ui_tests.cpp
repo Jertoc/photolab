@@ -9017,6 +9017,1099 @@ private slots:
         QTRY_VERIFY(!backend.catalogSaving());
         QVERIFY(backend.catalogSaveError().isEmpty());
     }
+
+    // =========================================================================
+    // Regression tests: dialog shortcut isolation (Task 1) and ComboBox /
+    // CheckBox runtime binding integrity after user interaction (Task 2).
+    // =========================================================================
+
+    void dialogShortcutsDoNotLeak_data() {
+        QTest::addColumn<QString>("dialogKind");
+        QTest::addColumn<bool>("inLibrary");
+
+        QTest::newRow("help") << QStringLiteral("help") << false;
+        QTest::newRow("importSelectionDialog") << QStringLiteral("importSelectionDialog") << false;
+        QTest::newRow("exportOptionsDialog") << QStringLiteral("exportOptionsDialog") << false;
+        QTest::newRow("exportQueue") << QStringLiteral("exportQueue") << false;
+        QTest::newRow("restoreCatalogDialog") << QStringLiteral("restoreCatalogDialog") << false;
+        QTest::newRow("catalogQuit") << QStringLiteral("catalogQuit") << false;
+        QTest::newRow("pasteDialog") << QStringLiteral("pasteDialog") << false;
+        QTest::newRow("presetsDialog") << QStringLiteral("presetsDialog") << false;
+        QTest::newRow("metadataPresetsDialog") << QStringLiteral("metadataPresetsDialog") << false;
+        QTest::newRow("watchFoldersDialog") << QStringLiteral("watchFoldersDialog") << false;
+        QTest::newRow("backupScheduleDialog") << QStringLiteral("backupScheduleDialog") << false;
+        QTest::newRow("discard") << QStringLiteral("discard") << false;
+        QTest::newRow("renamePhotoDialog") << QStringLiteral("renamePhotoDialog") << true;
+        QTest::newRow("deletePhotosDialog") << QStringLiteral("deletePhotosDialog") << true;
+        QTest::newRow("folderNameDialog") << QStringLiteral("folderNameDialog") << true;
+        QTest::newRow("moveFolderDialog") << QStringLiteral("moveFolderDialog") << true;
+        QTest::newRow("newAlbumDialog") << QStringLiteral("newAlbumDialog") << true;
+        QTest::newRow("addToAlbumDialog") << QStringLiteral("addToAlbumDialog") << true;
+        QTest::newRow("removeVirtualCopyDialog") << QStringLiteral("removeVirtualCopyDialog") << false;
+        QTest::newRow("removeFromStoreDialog") << QStringLiteral("removeFromStoreDialog") << false;
+    }
+
+    // Every modal dialog in src/ui/ must block main-window shortcuts (Q, ?, Ctrl+Z, Ctrl+R,
+    // Ctrl+S, Ctrl+O) from leaking into the main window while open, and restore them once closed.
+    void dialogShortcutsDoNotLeak() {
+        QFETCH(QString, dialogKind);
+        QFETCH(bool, inLibrary);
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        ConfigHome config(dir.filePath("config"));
+        Theme theme(dir.path());
+
+        struct TrackingPicker : CatalogTestPicker {
+            int openPhotosRequests = 0;
+            void openPhotos() override { ++openPhotosRequests; }
+        } picker;
+
+        Backend backend;
+        backend.setPicker(&picker);
+        QQmlApplicationEngine engine;
+        engine.addImageProvider("photos", new PhotoProvider(backend));
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window && QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+
+        const QString photoFolder = dir.filePath("photos/in");
+        const QString otherFolder = dir.filePath("photos/elsewhere");
+        QVERIFY(QDir().mkpath(photoFolder) && QDir().mkpath(otherFolder));
+        const QString photoPath = photoFolder + "/photo.png";
+        const QString extraPath = otherFolder + "/extra.png";
+        QImage photo(32, 20, QImage::Format_RGB32);
+        photo.fill(Qt::gray);
+        QVERIFY(photo.save(photoPath));
+        QImage extra(24, 16, QImage::Format_RGB32);
+        extra.fill(Qt::darkCyan);
+        QVERIFY(extra.save(extraPath));
+
+        backend.openCatalog(dir.filePath("catalog.sqlite3"), {QUrl::fromLocalFile(photoPath)});
+        QTRY_VERIFY(backend.sourceReady() && !backend.catalogSaving());
+
+        const auto findDialogByTitle = [&](const QString &title) -> QObject * {
+            for (QObject *child : window->findChildren<QObject *>()) {
+                if (child->property("title").toString() == title && child->property("opened").isValid())
+                    return child;
+            }
+            return nullptr;
+        };
+
+        auto *helpDialog = window->findChild<QObject *>("help");
+        auto *importDialog = window->findChild<QObject *>("importSelectionDialog");
+        auto *exportDialog = window->findChild<QObject *>("exportOptionsDialog");
+        auto *discardDialog = findDialogByTitle(QStringLiteral("Discard unexported edits?"));
+        auto *catalogQuitDialog = findDialogByTitle(QStringLiteral("Quit without saving catalog changes?"));
+        QVERIFY(helpDialog && importDialog && exportDialog && discardDialog && catalogQuitDialog);
+
+        // Prepare an undoable edit unless we are about to create a virtual copy (which starts
+        // with fresh history, so the edit is applied on the copy right before opening its dialog).
+        if (dialogKind != QLatin1String("removeVirtualCopyDialog")) {
+            backend.adjust(Adjustments::Exposure, 50);
+            backend.finishAdjustment();
+            QTRY_VERIFY(!backend.catalogSaving());
+            QVERIFY(backend.canUndo());
+            QCOMPARE(backend.values().at(Adjustments::Exposure).toInt(), 50);
+        }
+
+        const QSize initialDimensions = backend.dimensions();
+        QCOMPARE(initialDimensions, QSize(32, 20));
+
+        QObject *dialog = nullptr;
+        if (dialogKind == QLatin1String("help")) {
+            dialog = helpDialog;
+            auto *button = item(window->contentItem(), "shortcutsButton");
+            QVERIFY(button);
+            QVERIFY(QMetaObject::invokeMethod(button, "clicked"));
+        } else if (dialogKind == QLatin1String("importSelectionDialog")) {
+            dialog = importDialog;
+            emit picker.openSelected({QUrl::fromLocalFile(extraPath)});
+        } else if (dialogKind == QLatin1String("exportOptionsDialog")) {
+            dialog = exportDialog;
+            QVERIFY(QMetaObject::invokeMethod(window, "exportPhoto"));
+        } else if (dialogKind == QLatin1String("exportQueue")) {
+            dialog = window->findChild<QObject *>("exportQueue");
+            QVERIFY(dialog);
+            QVERIFY(QMetaObject::invokeMethod(dialog, "open"));
+        } else if (dialogKind == QLatin1String("restoreCatalogDialog")) {
+            dialog = window->findChild<QObject *>("restoreCatalogDialog");
+            QVERIFY(dialog);
+            QTRY_VERIFY(backend.canRestoreCatalog());
+            emit picker.catalogBackupSourceSelected(QUrl::fromLocalFile(dir.filePath("backup.sqlite3")));
+        } else if (dialogKind == QLatin1String("catalogQuit")) {
+            // Opened directly: forcing a SQLite write failure via permissions is unreliable under
+            // root/container environments, and opening the real modal dialog exercises Main.qml's
+            // shortcut gating identically.
+            dialog = catalogQuitDialog;
+            QVERIFY(QMetaObject::invokeMethod(dialog, "open"));
+        } else if (dialogKind == QLatin1String("pasteDialog")) {
+            dialog = findDialogByTitle(QStringLiteral("Paste settings"));
+            QVERIFY(dialog);
+            QVERIFY(backend.copySettings());
+            auto *button = item(window->contentItem(), "pasteSettings");
+            QVERIFY(button);
+            QTRY_VERIFY(button->isEnabled());
+            QVERIFY(QMetaObject::invokeMethod(button, "clicked"));
+        } else if (dialogKind == QLatin1String("presetsDialog")) {
+            dialog = findDialogByTitle(QStringLiteral("Edit presets"));
+            QVERIFY(dialog);
+            auto *button = item(window->contentItem(), "showEditPresets");
+            QVERIFY(button);
+            QVERIFY(QMetaObject::invokeMethod(button, "clicked"));
+        } else if (dialogKind == QLatin1String("metadataPresetsDialog")) {
+            dialog = window->findChild<QObject *>("metadataPresetsDialog");
+            QVERIFY(dialog);
+            QVERIFY(QMetaObject::invokeMethod(dialog, "openFor", Q_ARG(QVariant, QVariant::fromValue(QVariantList{}))));
+        } else if (dialogKind == QLatin1String("watchFoldersDialog")) {
+            dialog = window->findChild<QObject *>("watchFoldersDialog");
+            auto *menuItem = window->findChild<QObject *>("catalogWatchFolders");
+            QVERIFY(dialog && menuItem);
+            QVERIFY(QMetaObject::invokeMethod(menuItem, "triggered"));
+        } else if (dialogKind == QLatin1String("backupScheduleDialog")) {
+            dialog = window->findChild<QObject *>("backupScheduleDialog");
+            auto *menuItem = window->findChild<QObject *>("catalogBackupSchedule");
+            QVERIFY(dialog && menuItem);
+            QVERIFY(QMetaObject::invokeMethod(menuItem, "triggered"));
+        } else if (dialogKind == QLatin1String("discard")) {
+            // Opened directly on the catalog-backed window so a leaked Q visibly closes the window.
+            dialog = discardDialog;
+            QVERIFY(QMetaObject::invokeMethod(dialog, "open"));
+        } else if (dialogKind == QLatin1String("renamePhotoDialog")) {
+            window->setProperty("showLibrary", true);
+            auto *button = item(window->contentItem(), "renameLibraryPhoto");
+            dialog = window->findChild<QObject *>("renamePhotoDialog");
+            QVERIFY(button && dialog);
+            QTRY_VERIFY(button->isVisible() && button->isEnabled());
+            QVERIFY(QMetaObject::invokeMethod(button, "clicked"));
+        } else if (dialogKind == QLatin1String("deletePhotosDialog")) {
+            window->setProperty("showLibrary", true);
+            auto *button = item(window->contentItem(), "deleteMarkedPhotos");
+            dialog = window->findChild<QObject *>("deletePhotosDialog");
+            QVERIFY(button && dialog);
+            QObject *library = button->parent();
+            while (library && !library->property("reviewKeys").isValid())
+                library = library->parent();
+            QVERIFY(library);
+            library->setProperty("reviewKeys", QStringList{backend.libraryModel()->keyAt(0)});
+            QTRY_VERIFY(button->isVisible() && button->isEnabled());
+            QVERIFY(QMetaObject::invokeMethod(button, "clicked"));
+        } else if (dialogKind == QLatin1String("folderNameDialog")) {
+            window->setProperty("showLibrary", true);
+            backend.libraryModel()->setFolder(photoFolder);
+            auto *button = item(window->contentItem(), "newLibraryFolder");
+            dialog = window->findChild<QObject *>("folderNameDialog");
+            QVERIFY(button && dialog);
+            QTRY_VERIFY(button->isVisible() && button->isEnabled());
+            QVERIFY(QMetaObject::invokeMethod(button, "clicked"));
+        } else if (dialogKind == QLatin1String("moveFolderDialog")) {
+            window->setProperty("showLibrary", true);
+            backend.libraryModel()->setFolder(photoFolder);
+            auto *button = item(window->contentItem(), "moveLibraryFolder");
+            dialog = window->findChild<QObject *>("moveFolderDialog");
+            QVERIFY(button && dialog);
+            QTRY_VERIFY(button->isVisible() && button->isEnabled());
+            QVERIFY(QMetaObject::invokeMethod(button, "clicked"));
+        } else if (dialogKind == QLatin1String("newAlbumDialog")) {
+            window->setProperty("showLibrary", true);
+            auto *button = item(window->contentItem(), "createLibraryAlbum");
+            dialog = window->findChild<QObject *>("newAlbumDialog");
+            QVERIFY(button && dialog);
+            QTRY_VERIFY(button->isVisible() && button->isEnabled());
+            QVERIFY(QMetaObject::invokeMethod(button, "clicked"));
+        } else if (dialogKind == QLatin1String("addToAlbumDialog")) {
+            window->setProperty("showLibrary", true);
+            backend.createAlbum(QStringLiteral("Trip"));
+            auto *button = item(window->contentItem(), "addLibraryPhotoToAlbum");
+            dialog = window->findChild<QObject *>("addToAlbumDialog");
+            QVERIFY(button && dialog);
+            QTRY_VERIFY(button->isVisible() && button->isEnabled());
+            QVERIFY(QMetaObject::invokeMethod(button, "clicked"));
+        } else if (dialogKind == QLatin1String("removeVirtualCopyDialog")) {
+            auto *tabs = item(window->contentItem(), "adjustmentTabs");
+            QVERIFY(tabs);
+            tabs->setProperty("currentIndex", 6);
+            QTRY_VERIFY(item(window->contentItem(), "historyPanel")->isVisible());
+            QVERIFY(backend.createVirtualCopy());
+            QTRY_VERIFY(backend.sourceReady() && backend.isVirtualCopy() && !backend.catalogSaving());
+            backend.adjust(Adjustments::Exposure, 50);
+            backend.finishAdjustment();
+            QTRY_VERIFY(!backend.catalogSaving());
+            QVERIFY(backend.canUndo());
+            auto *button = item(window->contentItem(), "removeVirtualCopy");
+            dialog = window->findChild<QObject *>("removeVirtualCopyDialog");
+            QVERIFY(button && dialog);
+            QTRY_VERIFY(button->isVisible() && button->isEnabled());
+            QVERIFY(QMetaObject::invokeMethod(button, "clicked"));
+        } else if (dialogKind == QLatin1String("removeFromStoreDialog")) {
+            dialog = window->findChild<QObject *>("removeFromStoreDialog");
+            QVERIFY(dialog);
+            QVERIFY(QMetaObject::invokeMethod(dialog, "ask", Q_ARG(QVariant, QStringLiteral("look")),
+                                              Q_ARG(QVariant, QStringLiteral("test-id")),
+                                              Q_ARG(QVariant, QStringLiteral("Test Look"))));
+        }
+
+        QVERIFY(dialog);
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        QCOMPARE(picker.openPhotosRequests, 0);
+
+        const bool isHelp = (dialog == helpDialog);
+        const bool isImport = (dialog == importDialog);
+        const bool isExport = (dialog == exportDialog);
+        const bool isDiscard = (dialog == discardDialog);
+        const bool isCatalogQuit = (dialog == catalogQuitDialog);
+
+        // 1. Q must not quit/close the window or open the discard/catalog-quit dialogs.
+        QTest::keyClick(window, Qt::Key_Q);
+        QCoreApplication::processEvents();
+        if (!window->isVisible()) {
+            QFAIL(qPrintable(QString("Q shortcut leaked and closed the window while %1 was open").arg(dialogKind)));
+        }
+        if (!isDiscard)
+            QVERIFY2(!discardDialog->property("opened").toBool(),
+                     qPrintable(QString("Q opened DiscardDialog while %1 was open").arg(dialogKind)));
+        if (!isCatalogQuit)
+            QVERIFY2(!catalogQuitDialog->property("opened").toBool(),
+                     qPrintable(QString("Q opened CatalogQuitDialog while %1 was open").arg(dialogKind)));
+        QVERIFY2(dialog->property("opened").toBool(),
+                 qPrintable(QString("%1 closed unexpectedly after Q").arg(dialogKind)));
+
+        // 2. ? must not open Help over another dialog.
+        QTest::keyClick(window, Qt::Key_Question);
+        QCoreApplication::processEvents();
+        if (!isHelp)
+            QVERIFY2(!helpDialog->property("opened").toBool(),
+                     qPrintable(QString("? shortcut opened Help while %1 was open").arg(dialogKind)));
+        QVERIFY2(dialog->property("opened").toBool(),
+                 qPrintable(QString("%1 closed unexpectedly after ?").arg(dialogKind)));
+
+        // 3. Ctrl+Z must not undo the photo edit behind the dialog.
+        QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier);
+        QCoreApplication::processEvents();
+        QCOMPARE(backend.values().at(Adjustments::Exposure).toInt(), 50);
+        QVERIFY(backend.canUndo());
+        QVERIFY2(dialog->property("opened").toBool(),
+                 qPrintable(QString("%1 closed unexpectedly after Ctrl+Z").arg(dialogKind)));
+
+        // 4. Ctrl+R must not rotate the photo behind the dialog.
+        QTest::keyClick(window, Qt::Key_R, Qt::ControlModifier);
+        QCoreApplication::processEvents();
+        QCOMPARE(backend.dimensions(), initialDimensions);
+        QVERIFY2(dialog->property("opened").toBool(),
+                 qPrintable(QString("%1 closed unexpectedly after Ctrl+R").arg(dialogKind)));
+
+        // 5. Ctrl+S must not open the Export dialog behind another dialog.
+        QTest::keyClick(window, Qt::Key_S, Qt::ControlModifier);
+        QCoreApplication::processEvents();
+        if (!isExport)
+            QVERIFY2(!exportDialog->property("opened").toBool(),
+                     qPrintable(QString("Ctrl+S opened ExportDialog while %1 was open").arg(dialogKind)));
+        QVERIFY2(dialog->property("opened").toBool(),
+                 qPrintable(QString("%1 closed unexpectedly after Ctrl+S").arg(dialogKind)));
+
+        // 6. Ctrl+O must not trigger the import picker or open ImportDialog behind another dialog.
+        QTest::keyClick(window, Qt::Key_O, Qt::ControlModifier);
+        QCoreApplication::processEvents();
+        QCOMPARE(picker.openPhotosRequests, 0);
+        if (!isImport)
+            QVERIFY2(!importDialog->property("opened").toBool(),
+                     qPrintable(QString("Ctrl+O opened ImportDialog while %1 was open").arg(dialogKind)));
+        QVERIFY2(dialog->property("opened").toBool(),
+                 qPrintable(QString("%1 closed unexpectedly after Ctrl+O").arg(dialogKind)));
+
+        // Close the dialog and verify main-window shortcuts work again afterwards.
+        QVERIFY(QMetaObject::invokeMethod(dialog, "reject"));
+        QTRY_VERIFY(!dialog->property("visible").toBool());
+        if (inLibrary) {
+            window->setProperty("showLibrary", false);
+            QTRY_VERIFY(!window->property("showLibrary").toBool());
+        }
+
+        QTest::keyClick(window, Qt::Key_R, Qt::ControlModifier);
+        QTRY_COMPARE(backend.dimensions(), initialDimensions.transposed());
+
+        QTest::keyClick(window, Qt::Key_Question);
+        QTRY_VERIFY(helpDialog->property("opened").toBool());
+        QVERIFY(QMetaObject::invokeMethod(helpDialog, "reject"));
+        QTRY_VERIFY(!helpDialog->property("visible").toBool());
+        QTRY_VERIFY(!backend.catalogSaving());
+    }
+
+    void dialogTextFieldsCaptureShortcuts_data() {
+        QTest::addColumn<QString>("dialogKind");
+        QTest::addColumn<QString>("fieldName");
+
+        QTest::newRow("exportWatermarkText") << QStringLiteral("exportOptionsDialog") << QStringLiteral("exportWatermarkText");
+        QTest::newRow("exportNameTemplate") << QStringLiteral("exportOptionsDialog") << QStringLiteral("exportNameTemplate");
+        QTest::newRow("exportPresetName") << QStringLiteral("exportOptionsDialog") << QStringLiteral("exportPresetName");
+        QTest::newRow("importPrefix") << QStringLiteral("importSelectionDialog") << QStringLiteral("importPrefix");
+        QTest::newRow("importNameTemplate") << QStringLiteral("importSelectionDialog") << QStringLiteral("importNameTemplate");
+        QTest::newRow("editPresetName") << QStringLiteral("presetsDialog") << QStringLiteral("editPresetName");
+        QTest::newRow("metadataPresetName") << QStringLiteral("metadataPresetsDialog") << QStringLiteral("metadataPresetName");
+        QTest::newRow("watchNameTemplate") << QStringLiteral("watchFoldersDialog") << QStringLiteral("watchNameTemplate");
+        QTest::newRow("renamePhotoName") << QStringLiteral("renamePhotoDialog") << QStringLiteral("renamePhotoName");
+        QTest::newRow("folderName") << QStringLiteral("folderNameDialog") << QStringLiteral("folderName");
+        QTest::newRow("newAlbumName") << QStringLiteral("newAlbumDialog") << QStringLiteral("newAlbumName");
+    }
+
+    // Typing 'q', '?', and Ctrl+Z into a focused TextField inside a modal dialog must enter text
+    // into the field without quitting the window, opening Help, or undoing the photo edit behind it.
+    void dialogTextFieldsCaptureShortcuts() {
+        QFETCH(QString, dialogKind);
+        QFETCH(QString, fieldName);
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        ConfigHome config(dir.filePath("config"));
+        Theme theme(dir.path());
+        CatalogTestPicker picker;
+        Backend backend;
+        backend.setPicker(&picker);
+
+        QQmlApplicationEngine engine;
+        engine.addImageProvider("photos", new PhotoProvider(backend));
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window && QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+
+        const QString photoFolder = dir.filePath("photos/in");
+        QVERIFY(QDir().mkpath(photoFolder));
+        const QString photoPath = photoFolder + "/photo.png";
+        const QString extraPath = dir.filePath("extra.png");
+        QImage photo(32, 20, QImage::Format_RGB32);
+        photo.fill(Qt::gray);
+        QVERIFY(photo.save(photoPath));
+        QImage extra(24, 16, QImage::Format_RGB32);
+        extra.fill(Qt::darkGreen);
+        QVERIFY(extra.save(extraPath));
+
+        backend.openCatalog(dir.filePath("catalog.sqlite3"), {QUrl::fromLocalFile(photoPath)});
+        QTRY_VERIFY(backend.sourceReady() && !backend.catalogSaving());
+
+        backend.adjust(Adjustments::Exposure, 50);
+        backend.finishAdjustment();
+        QTRY_VERIFY(!backend.catalogSaving());
+        QVERIFY(backend.canUndo());
+
+        auto *helpDialog = window->findChild<QObject *>("help");
+        QVERIFY(helpDialog);
+
+        QObject *dialog = nullptr;
+        if (dialogKind == QLatin1String("exportOptionsDialog")) {
+            dialog = window->findChild<QObject *>("exportOptionsDialog");
+            QVERIFY(dialog);
+            QVERIFY(QMetaObject::invokeMethod(window, "exportPhoto"));
+            QTRY_VERIFY(dialog->property("opened").toBool());
+        } else if (dialogKind == QLatin1String("importSelectionDialog")) {
+            dialog = window->findChild<QObject *>("importSelectionDialog");
+            QVERIFY(dialog);
+            emit picker.openSelected({QUrl::fromLocalFile(extraPath)});
+            QTRY_VERIFY(dialog->property("opened").toBool());
+            auto *mode = dialog->findChild<QObject *>("importMode");
+            auto *rename = dialog->findChild<QObject *>("importRename");
+            QVERIFY(mode && rename);
+            mode->setProperty("currentIndex", 1);
+            rename->setProperty("checked", fieldName == QLatin1String("importNameTemplate"));
+        } else if (dialogKind == QLatin1String("presetsDialog")) {
+            for (QObject *child : window->findChildren<QObject *>()) {
+                if (child->property("title").toString() == QLatin1String("Edit presets")
+                        && child->property("opened").isValid()) {
+                    dialog = child;
+                    break;
+                }
+            }
+            QVERIFY(dialog);
+            auto *button = item(window->contentItem(), "showEditPresets");
+            QVERIFY(button);
+            QVERIFY(QMetaObject::invokeMethod(button, "clicked"));
+            QTRY_VERIFY(dialog->property("opened").toBool());
+        } else if (dialogKind == QLatin1String("metadataPresetsDialog")) {
+            dialog = window->findChild<QObject *>("metadataPresetsDialog");
+            QVERIFY(dialog);
+            QVERIFY(QMetaObject::invokeMethod(dialog, "openFor", Q_ARG(QVariant, QVariant::fromValue(QVariantList{}))));
+            QTRY_VERIFY(dialog->property("opened").toBool());
+        } else if (dialogKind == QLatin1String("watchFoldersDialog")) {
+            dialog = window->findChild<QObject *>("watchFoldersDialog");
+            auto *menuItem = window->findChild<QObject *>("catalogWatchFolders");
+            QVERIFY(dialog && menuItem);
+            QVERIFY(QMetaObject::invokeMethod(menuItem, "triggered"));
+            QTRY_VERIFY(dialog->property("opened").toBool());
+            auto *mode = dialog->findChild<QObject *>("watchMode");
+            auto *rename = dialog->findChild<QObject *>("watchRename");
+            QVERIFY(mode && rename);
+            mode->setProperty("currentIndex", 1);
+            rename->setProperty("checked", true);
+        } else if (dialogKind == QLatin1String("renamePhotoDialog")) {
+            window->setProperty("showLibrary", true);
+            auto *button = item(window->contentItem(), "renameLibraryPhoto");
+            dialog = window->findChild<QObject *>("renamePhotoDialog");
+            QVERIFY(button && dialog);
+            QTRY_VERIFY(button->isVisible() && button->isEnabled());
+            QVERIFY(QMetaObject::invokeMethod(button, "clicked"));
+            QTRY_VERIFY(dialog->property("opened").toBool());
+        } else if (dialogKind == QLatin1String("folderNameDialog")) {
+            window->setProperty("showLibrary", true);
+            backend.libraryModel()->setFolder(photoFolder);
+            auto *button = item(window->contentItem(), "newLibraryFolder");
+            dialog = window->findChild<QObject *>("folderNameDialog");
+            QVERIFY(button && dialog);
+            QTRY_VERIFY(button->isVisible() && button->isEnabled());
+            QVERIFY(QMetaObject::invokeMethod(button, "clicked"));
+            QTRY_VERIFY(dialog->property("opened").toBool());
+        } else if (dialogKind == QLatin1String("newAlbumDialog")) {
+            window->setProperty("showLibrary", true);
+            auto *button = item(window->contentItem(), "createLibraryAlbum");
+            dialog = window->findChild<QObject *>("newAlbumDialog");
+            QVERIFY(button && dialog);
+            QTRY_VERIFY(button->isVisible() && button->isEnabled());
+            QVERIFY(QMetaObject::invokeMethod(button, "clicked"));
+            QTRY_VERIFY(dialog->property("opened").toBool());
+        }
+
+        QVERIFY(dialog);
+        auto *field = dialog->findChild<QQuickItem *>(fieldName);
+        if (!field)
+            field = window->findChild<QQuickItem *>(fieldName);
+        QVERIFY2(field, qPrintable(QString("Field %1 not found in %2").arg(fieldName, dialogKind)));
+        QTRY_VERIFY(field->isVisible());
+
+        const QString savedText = field->property("text").toString();
+        field->forceActiveFocus();
+        QTRY_VERIFY(field->hasActiveFocus());
+        field->setProperty("text", QString());
+        QCOMPARE(field->property("text").toString(), QString());
+
+        QTest::keyClick(window, Qt::Key_Q);
+        QCoreApplication::processEvents();
+        if (!window->isVisible())
+            QFAIL(qPrintable(QString("Typing 'q' in %1 closed the window").arg(fieldName)));
+
+        QTest::keyClick(window, Qt::Key_Question);
+        QCoreApplication::processEvents();
+        QVERIFY2(!helpDialog->property("opened").toBool(),
+                 qPrintable(QString("Typing '?' in %1 opened Help").arg(fieldName)));
+        QCOMPARE(field->property("text").toString(), QStringLiteral("q?"));
+
+        // Ctrl+Z while focused in the field must not undo the photo edit behind the dialog.
+        QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier);
+        QCoreApplication::processEvents();
+        QCOMPARE(backend.values().at(Adjustments::Exposure).toInt(), 50);
+        QVERIFY(backend.canUndo());
+
+        // Restore the field and close the dialog cleanly.
+        field->setProperty("text", savedText);
+        QVERIFY(QMetaObject::invokeMethod(dialog, "reject"));
+        QTRY_VERIFY(!dialog->property("visible").toBool());
+        QTRY_VERIFY(!backend.catalogSaving());
+    }
+
+    // Task 2: Library Rating, Flag, and Color label ComboBoxes must keep following the model
+    // after user-style selection across photo switches, backend updates, and refused changes
+    // (when canCull is false).
+    void libraryCullingPickersStayBoundAfterSelection() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        Theme theme(dir.path());
+        CatalogTestPicker picker;
+        Backend backend;
+        backend.setPicker(&picker);
+
+        QQmlApplicationEngine engine;
+        engine.addImageProvider("photos", new PhotoProvider(backend));
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window && QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+
+        const QString firstPath = dir.filePath("a.png");
+        const QString secondPath = dir.filePath("b.png");
+        QImage first(32, 20, QImage::Format_RGB32);
+        first.fill(Qt::gray);
+        QVERIFY(first.save(firstPath));
+        QImage second(32, 20, QImage::Format_RGB32);
+        second.fill(Qt::darkBlue);
+        QVERIFY(second.save(secondPath));
+
+        backend.openCatalog(dir.filePath("catalog.sqlite3"),
+                            {QUrl::fromLocalFile(firstPath), QUrl::fromLocalFile(secondPath)});
+        QTRY_VERIFY(backend.photos().size() == 2 && backend.sourceReady() && !backend.catalogSaving());
+
+        // Give photo 1 distinct culling values: 4 stars, Picked (flag +1 -> index 2), Green (label 3).
+        backend.setPhotoCulling(1, 4, 1, 3);
+        QTRY_VERIFY(!backend.catalogSaving());
+
+        window->setProperty("showLibrary", true);
+        auto *libraryItem = item(window->contentItem(), "library");
+        auto *grid = window->findChild<QObject *>("libraryGrid");
+        QVERIFY(libraryItem && grid);
+        QTRY_VERIFY(libraryItem->isVisible());
+
+        const auto findByAccessibleName = [&](const QString &target) -> QQuickItem * {
+            QQuickItem *found = nullptr;
+            const std::function<void(QQuickItem *)> walk = [&](QQuickItem *node) {
+                if (found || !node)
+                    return;
+                if (node->property("currentIndex").isValid()) {
+                    if (auto *ctx = qmlContext(node)) {
+                        QQmlExpression expr(ctx, node, QStringLiteral("Accessible.name"));
+                        if (!expr.hasError() && expr.evaluate().toString() == target) {
+                            found = node;
+                            return;
+                        }
+                    }
+                }
+                for (QQuickItem *child : node->childItems())
+                    walk(child);
+            };
+            walk(libraryItem);
+            return found;
+        };
+
+        auto *ratingPicker = findByAccessibleName(QStringLiteral("Rating"));
+        auto *flagPicker = findByAccessibleName(QStringLiteral("Flag"));
+        auto *colorPicker = findByAccessibleName(QStringLiteral("Color label"));
+        QVERIFY(ratingPicker && flagPicker && colorPicker);
+
+        grid->setProperty("currentIndex", 0);
+        QTRY_COMPARE(ratingPicker->property("currentIndex").toInt(), 0);
+        QCOMPARE(flagPicker->property("currentIndex").toInt(), 1);  // Unflagged
+        QCOMPARE(colorPicker->property("currentIndex").toInt(), 0); // No label
+
+        // User-style selection on photo 0: 2 stars, Rejected (index 0 -> flag -1), Red (index 1).
+        ratingPicker->setProperty("currentIndex", 2);
+        QVERIFY(QMetaObject::invokeMethod(ratingPicker, "activated", Q_ARG(int, 2)));
+        flagPicker->setProperty("currentIndex", 0);
+        QVERIFY(QMetaObject::invokeMethod(flagPicker, "activated", Q_ARG(int, 0)));
+        colorPicker->setProperty("currentIndex", 1);
+        QVERIFY(QMetaObject::invokeMethod(colorPicker, "activated", Q_ARG(int, 1)));
+        QCOMPARE(backend.photoCulling(0).value("rating").toInt(), 2);
+        QCOMPARE(backend.photoCulling(0).value("flag").toInt(), -1);
+        QCOMPARE(backend.photoCulling(0).value("label").toInt(), 1);
+
+        // Switching to photo 1 must update all three pickers to photo 1's stored values.
+        grid->setProperty("currentIndex", 1);
+        QTRY_COMPARE(ratingPicker->property("currentIndex").toInt(), 4);
+        QCOMPARE(flagPicker->property("currentIndex").toInt(), 2);
+        QCOMPARE(colorPicker->property("currentIndex").toInt(), 3);
+
+        // Switching back to photo 0 must restore photo 0's values.
+        grid->setProperty("currentIndex", 0);
+        QTRY_COMPARE(ratingPicker->property("currentIndex").toInt(), 2);
+        QCOMPARE(flagPicker->property("currentIndex").toInt(), 0);
+        QCOMPARE(colorPicker->property("currentIndex").toInt(), 1);
+
+        // Programmatic backend culling update (culling is outside edit undo/reset) must be reflected.
+        backend.setPhotoCulling(0, 5, 1, 4);
+        QTRY_COMPARE(ratingPicker->property("currentIndex").toInt(), 5);
+        QCOMPARE(flagPicker->property("currentIndex").toInt(), 2);
+        QCOMPARE(colorPicker->property("currentIndex").toInt(), 4);
+
+        backend.setPhotoCulling(0, 0, 0, 0);
+        QTRY_COMPARE(ratingPicker->property("currentIndex").toInt(), 0);
+        QCOMPARE(flagPicker->property("currentIndex").toInt(), 1);
+        QCOMPARE(colorPicker->property("currentIndex").toInt(), 0);
+
+        // Refused change: with no current photo (canCull == false), activation is ignored and the
+        // pickers must stay aligned with currentCulling (0 / 1 / 0), then follow photo 1 again.
+        grid->setProperty("currentIndex", -1);
+        QTRY_VERIFY(!ratingPicker->isEnabled() && !flagPicker->isEnabled() && !colorPicker->isEnabled());
+        ratingPicker->setProperty("currentIndex", 3);
+        QVERIFY(QMetaObject::invokeMethod(ratingPicker, "activated", Q_ARG(int, 3)));
+        flagPicker->setProperty("currentIndex", 2);
+        QVERIFY(QMetaObject::invokeMethod(flagPicker, "activated", Q_ARG(int, 2)));
+        colorPicker->setProperty("currentIndex", 5);
+        QVERIFY(QMetaObject::invokeMethod(colorPicker, "activated", Q_ARG(int, 5)));
+        QTRY_COMPARE(ratingPicker->property("currentIndex").toInt(), 0);
+        QCOMPARE(flagPicker->property("currentIndex").toInt(), 1);
+        QCOMPARE(colorPicker->property("currentIndex").toInt(), 0);
+
+        grid->setProperty("currentIndex", 1);
+        QTRY_COMPARE(ratingPicker->property("currentIndex").toInt(), 4);
+        QCOMPARE(flagPicker->property("currentIndex").toInt(), 2);
+        QCOMPARE(colorPicker->property("currentIndex").toInt(), 3);
+        QTRY_VERIFY(!backend.catalogSaving());
+    }
+
+    // Task 2: The "Black and white" CheckBox ("monochrome") must stay bound to backend.values
+    // after a real user click across undo, redo, reset, photo switching, and a refused/disabled click.
+    void monochromeCheckBoxStaysBoundAfterToggle() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        Theme theme(dir.path());
+        CatalogTestPicker picker;
+        Backend backend;
+        backend.setPicker(&picker);
+
+        QQmlApplicationEngine engine;
+        engine.addImageProvider("photos", new PhotoProvider(backend));
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window && QTest::qWaitForWindowExposed(window));
+        window->resize(1160, 900);
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+
+        const QString firstPath = dir.filePath("a.png");
+        const QString secondPath = dir.filePath("b.png");
+        QImage first(32, 20, QImage::Format_RGB32);
+        first.fill(Qt::red);
+        QVERIFY(first.save(firstPath));
+        QImage second(32, 20, QImage::Format_RGB32);
+        second.fill(Qt::blue);
+        QVERIFY(second.save(secondPath));
+
+        backend.openCatalog(dir.filePath("catalog.sqlite3"),
+                            {QUrl::fromLocalFile(firstPath), QUrl::fromLocalFile(secondPath)});
+        QTRY_VERIFY(backend.photos().size() == 2 && backend.sourceReady() && !backend.catalogSaving());
+
+        // Set photo 1 to Black and white so the two photos differ.
+        backend.select(1);
+        QTRY_VERIFY(backend.sourceReady());
+        backend.adjust(Adjustments::Monochrome, 1);
+        backend.finishAdjustment();
+        backend.select(0);
+        QTRY_VERIFY(backend.sourceReady());
+
+        auto *tabs = item(window->contentItem(), "adjustmentTabs");
+        auto *monochrome = item(window->contentItem(), "monochrome");
+        QVERIFY(tabs && monochrome);
+        tabs->setProperty("currentIndex", 1); // Color tab
+        QTRY_VERIFY(monochrome->isVisible());
+        QVERIFY(scrollIntoView(monochrome));
+        QTRY_VERIFY(!QQuickTest::qIsPolishScheduled(window));
+        QCOMPARE(monochrome->property("checked").toBool(), false);
+
+        // User-like toggle (flips checked and emits toggled, matching a real click) to enable Black and white on photo 0.
+        QVERIFY(QMetaObject::invokeMethod(monochrome, "toggle"));
+        QVERIFY(QMetaObject::invokeMethod(monochrome, "toggled"));
+        QTRY_COMPARE(backend.values().at(Adjustments::Monochrome).toInt(), 1);
+        QCOMPARE(monochrome->property("checked").toBool(), true);
+
+        // Undo (Ctrl+Z) must uncheck the box; Redo (Ctrl+Shift+Z) must re-check it.
+        QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier);
+        QTRY_COMPARE(backend.values().at(Adjustments::Monochrome).toInt(), 0);
+        QCOMPARE(monochrome->property("checked").toBool(), false);
+
+        QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier | Qt::ShiftModifier);
+        QTRY_COMPARE(backend.values().at(Adjustments::Monochrome).toInt(), 1);
+        QCOMPARE(monochrome->property("checked").toBool(), true);
+
+        // Reset must uncheck the box.
+        backend.reset();
+        QTRY_COMPARE(backend.values().at(Adjustments::Monochrome).toInt(), 0);
+        QCOMPARE(monochrome->property("checked").toBool(), false);
+
+        // Switching to photo 1 (monochrome == 1) and back to photo 0 (monochrome == 0).
+        backend.select(1);
+        QTRY_VERIFY(backend.sourceReady());
+        QCOMPARE(backend.values().at(Adjustments::Monochrome).toInt(), 1);
+        QCOMPARE(monochrome->property("checked").toBool(), true);
+
+        backend.select(0);
+        QTRY_VERIFY(backend.sourceReady());
+        QCOMPARE(backend.values().at(Adjustments::Monochrome).toInt(), 0);
+        QCOMPARE(monochrome->property("checked").toBool(), false);
+
+        // Refused change: while cropping, monochrome is disabled and cannot be toggled; after
+        // cancelling crop, it must still follow backend changes.
+        QTest::keyClick(window, Qt::Key_C);
+        QTRY_VERIFY(window->property("cropping").toBool());
+        QVERIFY(!monochrome->isEnabled());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!window->property("cropping").toBool());
+        QTRY_VERIFY(monochrome->isEnabled());
+
+        backend.adjust(Adjustments::Monochrome, 1);
+        backend.finishAdjustment();
+        QTRY_COMPARE(monochrome->property("checked").toBool(), true);
+        QTRY_VERIFY(!backend.catalogSaving());
+    }
+
+    // Task 2: The crop aspect ComboBox ("cropAspect") must stay bound to view.aspectChoice after
+    // user-style selection across undo, reset, photo switches, and cancelled (Escape) / cleared crops.
+    void cropAspectComboBoxStaysBoundAfterSelection() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        Theme theme(dir.path());
+        CatalogTestPicker picker;
+        Backend backend;
+        backend.setPicker(&picker);
+
+        QQmlApplicationEngine engine;
+        engine.addImageProvider("photos", new PhotoProvider(backend));
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window && QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+
+        const QString firstPath = dir.filePath("a.png");
+        const QString secondPath = dir.filePath("b.png");
+        QImage first(40, 30, QImage::Format_RGB32);
+        first.fill(Qt::gray);
+        QVERIFY(first.save(firstPath));
+        QImage second(40, 30, QImage::Format_RGB32);
+        second.fill(Qt::darkGreen);
+        QVERIFY(second.save(secondPath));
+
+        backend.openCatalog(dir.filePath("catalog.sqlite3"),
+                            {QUrl::fromLocalFile(firstPath), QUrl::fromLocalFile(secondPath)});
+        QTRY_VERIFY(backend.photos().size() == 2 && backend.sourceReady() && !backend.catalogSaving());
+
+        // Give photo 1 a 1:1 crop (aspect index 2).
+        backend.select(1);
+        QTRY_VERIFY(backend.sourceReady());
+        backend.applyCrop(QRectF(0.1, 0.1, 0.5, 0.5), 1, 1);
+        QCOMPARE(backend.cropAspect(), QSize(1, 1));
+        backend.select(0);
+        QTRY_VERIFY(backend.sourceReady());
+        QVERIFY(backend.cropAspect().isEmpty());
+
+        auto *cropAspect = item(window->contentItem(), "cropAspect");
+        QVERIFY(cropAspect);
+
+        // Start crop on photo 0, select "1:1" (index 2), and apply with Return.
+        QTest::keyClick(window, Qt::Key_C);
+        QTRY_VERIFY(window->property("cropping").toBool() && cropAspect->isVisible());
+        QCOMPARE(cropAspect->property("currentIndex").toInt(), 0);
+        cropAspect->setProperty("currentIndex", 2);
+        QVERIFY(QMetaObject::invokeMethod(cropAspect, "activated", Q_ARG(int, 2)));
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY(!window->property("cropping").toBool());
+        QCOMPARE(backend.cropAspect(), QSize(1, 1));
+
+        // Undo (Ctrl+Z) reverts photo 0's crop to Free (0); re-entering crop must show index 0.
+        QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier);
+        QTRY_VERIFY(backend.cropAspect().isEmpty());
+        QTest::keyClick(window, Qt::Key_C);
+        QTRY_VERIFY(window->property("cropping").toBool());
+        QCOMPARE(cropAspect->property("currentIndex").toInt(), 0);
+
+        // Refused/cancelled change: choose "16:9" (index 6), cancel with Escape; re-entering crop
+        // must show Free (0), not stay stuck on 6.
+        cropAspect->setProperty("currentIndex", 6);
+        QVERIFY(QMetaObject::invokeMethod(cropAspect, "activated", Q_ARG(int, 6)));
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!window->property("cropping").toBool());
+        QVERIFY(backend.cropAspect().isEmpty());
+
+        QTest::keyClick(window, Qt::Key_C);
+        QTRY_VERIFY(window->property("cropping").toBool());
+        QCOMPARE(cropAspect->property("currentIndex").toInt(), 0);
+
+        // Clear crop inside crop mode after selecting "4:5" (index 3) must also reset index to 0.
+        cropAspect->setProperty("currentIndex", 3);
+        QVERIFY(QMetaObject::invokeMethod(cropAspect, "activated", Q_ARG(int, 3)));
+        auto *cropClear = item(window->contentItem(), "cropClear");
+        QVERIFY(cropClear);
+        QVERIFY(QMetaObject::invokeMethod(cropClear, "clicked"));
+        QCOMPARE(cropAspect->property("currentIndex").toInt(), 0);
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!window->property("cropping").toBool());
+
+        // Switching to photo 1 (1:1 crop) must show index 2 when entering crop.
+        backend.select(1);
+        QTRY_VERIFY(backend.sourceReady());
+        QTest::keyClick(window, Qt::Key_C);
+        QTRY_VERIFY(window->property("cropping").toBool());
+        QCOMPARE(cropAspect->property("currentIndex").toInt(), 2);
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!window->property("cropping").toBool());
+
+        // Reset on photo 1 reverts its crop to Free (0); re-entering crop must show index 0.
+        backend.reset();
+        QTRY_VERIFY(backend.cropAspect().isEmpty());
+        QTest::keyClick(window, Qt::Key_C);
+        QTRY_VERIFY(window->property("cropping").toBool());
+        QCOMPARE(cropAspect->property("currentIndex").toInt(), 0);
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!window->property("cropping").toBool());
+        QTRY_VERIFY(!backend.catalogSaving());
+    }
+
+    // Task 2: Stored-choice pickers ("lookChoice" on Color tab and "importPreset" in ImportDialog)
+    // must keep following their model after user-style selection across photo switches, undo,
+    // reset, and refused changes (missing look file / deleted edit preset).
+    void lookAndImportPresetPickersStayBoundAfterSelection() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        ConfigHome config(dir.filePath("config"));
+        const QByteArray previousData = qgetenv("XDG_DATA_HOME");
+        const bool hadPreviousData = qEnvironmentVariableIsSet("XDG_DATA_HOME");
+        const auto restoreData = qScopeGuard([&] {
+            hadPreviousData ? qputenv("XDG_DATA_HOME", previousData) : qunsetenv("XDG_DATA_HOME");
+        });
+        qputenv("XDG_DATA_HOME", dir.filePath("data").toUtf8());
+
+        // Create two distinct 2x2x2 .cube looks in the isolated look store before Backend loads.
+        const QString coolCube = dir.filePath("cool.cube");
+        const QString warmCube = dir.filePath("warm.cube");
+        QVERIFY(write(coolCube,
+                      "TITLE \"Cool\"\nLUT_3D_SIZE 2\n"
+                      "0.0 0.0 0.1\n1.0 0.0 0.1\n0.0 1.0 0.1\n1.0 1.0 0.1\n"
+                      "0.0 0.0 1.0\n1.0 0.0 1.0\n0.0 1.0 1.0\n1.0 1.0 1.0\n"));
+        QVERIFY(write(warmCube,
+                      "TITLE \"Warm\"\nLUT_3D_SIZE 2\n"
+                      "0.1 0.0 0.0\n1.0 0.0 0.0\n0.1 1.0 0.0\n1.0 1.0 0.0\n"
+                      "0.1 0.0 1.0\n1.0 0.0 1.0\n0.1 1.0 1.0\n1.0 1.0 1.0\n"));
+        const LookImport cool = importLook(coolCube);
+        const LookImport warm = importLook(warmCube);
+        QCOMPARE(cool.status, CubeStatus::Read);
+        QCOMPARE(warm.status, CubeStatus::Read);
+        QVERIFY(cool.look.id != warm.look.id);
+
+        // Also save an edit preset for the ImportDialog "importPreset" check.
+        Adjustments presetEdits;
+        presetEdits.values[Adjustments::Exposure] = 40;
+        const auto preset = makeEditPreset("Bright", {"tone"}, QSize(10, 10), presetEdits);
+        QVERIFY(preset && saveEditPresets(editPresetsPath(), {*preset}).isEmpty());
+
+        Theme theme(dir.path());
+        CatalogTestPicker picker;
+        Backend backend;
+        backend.setPicker(&picker);
+
+        QQmlApplicationEngine engine;
+        engine.addImageProvider("photos", new PhotoProvider(backend));
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window && QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+
+        const QString firstPath = dir.filePath("a.png");
+        const QString secondPath = dir.filePath("b.png");
+        const QString extraPath = dir.filePath("c.png");
+        for (const auto &[path, color] : {std::pair<QString, QColor>{firstPath, Qt::gray},
+                                          {secondPath, Qt::darkCyan},
+                                          {extraPath, Qt::darkMagenta}}) {
+            QImage img(32, 20, QImage::Format_RGB32);
+            img.fill(color);
+            QVERIFY(img.save(path));
+        }
+
+        backend.openCatalog(dir.filePath("catalog.sqlite3"),
+                            {QUrl::fromLocalFile(firstPath), QUrl::fromLocalFile(secondPath)});
+        QTRY_VERIFY(backend.photos().size() == 2 && backend.sourceReady() && !backend.catalogSaving());
+
+        // Set photo 1 to "Cool" so photo 0 (None) and photo 1 (Cool) differ.
+        backend.select(1);
+        QTRY_VERIFY(backend.sourceReady());
+        QVERIFY(backend.setLook(cool.look.id));
+        backend.select(0);
+        QTRY_VERIFY(backend.sourceReady());
+
+        auto *tabs = item(window->contentItem(), "adjustmentTabs");
+        auto *lookChoice = item(window->contentItem(), "lookChoice");
+        QVERIFY(tabs && lookChoice);
+        tabs->setProperty("currentIndex", 1); // Color tab
+        QTRY_VERIFY(lookChoice->isVisible());
+        // Sorted by name: 0 None, 1 Cool, 2 Warm.
+        QCOMPARE(lookChoice->property("count").toInt(), 3);
+        QCOMPARE(lookChoice->property("currentIndex").toInt(), 0);
+
+        // User-style selection of "Cool" (index 1) on photo 0.
+        lookChoice->setProperty("currentIndex", 1);
+        QVERIFY(QMetaObject::invokeMethod(lookChoice, "activated", Q_ARG(int, 1)));
+        QCOMPARE(backend.lookId(), cool.look.id);
+        QCOMPARE(lookChoice->property("currentIndex").toInt(), 1);
+
+        // Undo (Ctrl+Z) must return lookChoice to "None" (0).
+        QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier);
+        QTRY_COMPARE(backend.lookId(), QString());
+        QCOMPARE(lookChoice->property("currentIndex").toInt(), 0);
+
+        // Redo (Ctrl+Shift+Z) must return lookChoice to "Cool" (1), then reset to "None" (0).
+        QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier | Qt::ShiftModifier);
+        QTRY_COMPARE(backend.lookId(), cool.look.id);
+        QCOMPARE(lookChoice->property("currentIndex").toInt(), 1);
+
+        backend.reset();
+        QTRY_COMPARE(backend.lookId(), QString());
+        QCOMPARE(lookChoice->property("currentIndex").toInt(), 0);
+
+        // Switching to photo 1 ("Cool", index 1) and back to photo 0 ("None", index 0).
+        backend.select(1);
+        QTRY_VERIFY(backend.sourceReady());
+        QCOMPARE(backend.lookId(), cool.look.id);
+        QCOMPARE(lookChoice->property("currentIndex").toInt(), 1);
+
+        backend.select(0);
+        QTRY_VERIFY(backend.sourceReady());
+        QCOMPARE(backend.lookId(), QString());
+        QCOMPARE(lookChoice->property("currentIndex").toInt(), 0);
+
+        // Refused change on lookChoice: remove "Warm"'s file from disk while it is still listed in
+        // the ComboBox; activating index 2 is refused by backend.setLook and must revert to 0.
+        QVERIFY(QFile::remove(QDir(lookStorePath()).filePath(warm.look.id)));
+        lookChoice->setProperty("currentIndex", 2);
+        QVERIFY(QMetaObject::invokeMethod(lookChoice, "activated", Q_ARG(int, 2)));
+        QCOMPARE(backend.lookId(), QString());
+        QCOMPARE(lookChoice->property("currentIndex").toInt(), 0);
+
+        // Refused change on ImportDialog "importPreset": user selects "Bright" (index 1), the
+        // preset is deleted while the dialog is open, and clicking Import refuses and resets
+        // presetName to "", so importPreset.currentIndex must return to 0 ("None").
+        auto *importDialog = window->findChild<QObject *>("importSelectionDialog");
+        QVERIFY(importDialog);
+        auto *importPreset = importDialog->findChild<QObject *>("importPreset");
+        auto *confirmImport = importDialog->findChild<QObject *>("confirmImport");
+        QVERIFY(importPreset && confirmImport);
+        emit picker.openSelected({QUrl::fromLocalFile(extraPath)});
+        QTRY_VERIFY(importDialog->property("opened").toBool());
+        QCOMPARE(importPreset->property("count").toInt(), 2);
+        importPreset->setProperty("currentIndex", 1);
+        QVERIFY(QMetaObject::invokeMethod(importPreset, "activated", Q_ARG(int, 1)));
+        QCOMPARE(importDialog->property("presetName").toString(), QStringLiteral("Bright"));
+
+        QCOMPARE(backend.deleteEditPreset(QStringLiteral("Bright")), QStringLiteral("deleted"));
+        QVERIFY(QMetaObject::invokeMethod(confirmImport, "clicked"));
+        QTRY_COMPARE(importDialog->property("presetName").toString(), QString());
+        QCOMPARE(importPreset->property("currentIndex").toInt(), 0);
+
+        QVERIFY(QMetaObject::invokeMethod(importDialog, "reject"));
+        QTRY_VERIFY(!importDialog->property("visible").toBool());
+        QTRY_VERIFY(!backend.catalogSaving());
+    }
+
+    // Task 2: The mask "Overlay" CheckBox ("maskOverlay") must stay bound to maskPanel.showOverlay
+    // (win.showMaskOverlay) after a real user click across O shortcut toggles, photo switches,
+    // undo, reset, and cropping (where O cycles the crop guide instead of the mask overlay).
+    void maskOverlayCheckBoxStaysBoundAfterClick() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        Theme theme(dir.path());
+        CatalogTestPicker picker;
+        Backend backend;
+        backend.setPicker(&picker);
+
+        QQmlApplicationEngine engine;
+        engine.addImageProvider("photos", new PhotoProvider(backend));
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window && QTest::qWaitForWindowExposed(window));
+        window->resize(1160, 900);
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+
+        const QString firstPath = dir.filePath("a.png");
+        const QString secondPath = dir.filePath("b.png");
+        QImage first(40, 30, QImage::Format_RGB32);
+        first.fill(Qt::gray);
+        QVERIFY(first.save(firstPath));
+        QImage second(40, 30, QImage::Format_RGB32);
+        second.fill(Qt::darkRed);
+        QVERIFY(second.save(secondPath));
+
+        backend.openCatalog(dir.filePath("catalog.sqlite3"),
+                            {QUrl::fromLocalFile(firstPath), QUrl::fromLocalFile(secondPath)});
+        QTRY_VERIFY(backend.photos().size() == 2 && backend.sourceReady() && !backend.catalogSaving());
+
+        auto *tabs = item(window->contentItem(), "adjustmentTabs");
+        QVERIFY(tabs);
+        tabs->setProperty("currentIndex", 3); // Masks tab
+
+        const auto ensureFirstMaskChosen = [&] {
+            if (backend.masks().isEmpty())
+                QVERIFY(backend.addMask(0) >= 0);
+            QQuickItem *maskBtn = nullptr;
+            QTRY_VERIFY((maskBtn = item(window->contentItem(), "mask0")) != nullptr);
+            QVERIFY(QMetaObject::invokeMethod(maskBtn, "clicked"));
+        };
+
+        ensureFirstMaskChosen();
+        auto *maskOverlay = item(window->contentItem(), "maskOverlay");
+        QVERIFY(maskOverlay);
+        QTRY_VERIFY(maskOverlay->isVisible());
+        QVERIFY(scrollIntoView(maskOverlay));
+        QTRY_VERIFY(!QQuickTest::qIsPolishScheduled(window));
+        QCOMPARE(window->property("showMaskOverlay").toBool(), false);
+        QCOMPARE(maskOverlay->property("checked").toBool(), false);
+
+        // User-like click (flips checked and emits clicked, matching CheckBox's click handling)
+        // turns the overlay on.
+        QVERIFY(QMetaObject::invokeMethod(maskOverlay, "toggle"));
+        QVERIFY(QMetaObject::invokeMethod(maskOverlay, "clicked"));
+        QTRY_COMPARE(window->property("showMaskOverlay").toBool(), true);
+        QCOMPARE(maskOverlay->property("checked").toBool(), true);
+
+        // Pressing O toggles win.showMaskOverlay off and on again; maskOverlay.checked must follow.
+        QTest::keyClick(window, Qt::Key_O);
+        QTRY_COMPARE(window->property("showMaskOverlay").toBool(), false);
+        QCOMPARE(maskOverlay->property("checked").toBool(), false);
+
+        QTest::keyClick(window, Qt::Key_O);
+        QTRY_COMPARE(window->property("showMaskOverlay").toBool(), true);
+        QCOMPARE(maskOverlay->property("checked").toBool(), true);
+
+        // Switching photos: choose a mask on photo 1 and verify O still updates maskOverlay.
+        backend.select(1);
+        QTRY_VERIFY(backend.sourceReady());
+        ensureFirstMaskChosen();
+        QTRY_VERIFY(maskOverlay->isVisible());
+        QCOMPARE(maskOverlay->property("checked").toBool(), true);
+        QTest::keyClick(window, Qt::Key_O);
+        QTRY_COMPARE(window->property("showMaskOverlay").toBool(), false);
+        QCOMPARE(maskOverlay->property("checked").toBool(), false);
+
+        // Switch back to photo 0, add a second mask, undo (Ctrl+Z), and reset (backend.reset()):
+        // maskOverlay must stay synced with win.showMaskOverlay throughout.
+        backend.select(0);
+        QTRY_VERIFY(backend.sourceReady());
+        ensureFirstMaskChosen();
+        QVERIFY(backend.addMask(1) >= 0);
+        QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier);
+        QTRY_COMPARE(backend.masks().size(), 1);
+        QTest::keyClick(window, Qt::Key_O);
+        QTRY_COMPARE(window->property("showMaskOverlay").toBool(), true);
+        QCOMPARE(maskOverlay->property("checked").toBool(), true);
+
+        backend.reset();
+        QTRY_COMPARE(backend.masks().size(), 0);
+        ensureFirstMaskChosen();
+        QTRY_VERIFY(maskOverlay->isVisible());
+        QCOMPARE(maskOverlay->property("checked").toBool(), true);
+
+        // Refused/inactive toggle while cropping: O cycles the crop guide, not showMaskOverlay.
+        QTest::keyClick(window, Qt::Key_C);
+        QTRY_VERIFY(window->property("cropping").toBool());
+        QTest::keyClick(window, Qt::Key_O);
+        QCoreApplication::processEvents();
+        QCOMPARE(window->property("showMaskOverlay").toBool(), true);
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!window->property("cropping").toBool());
+        QCOMPARE(maskOverlay->property("checked").toBool(), true);
+        QTest::keyClick(window, Qt::Key_O);
+        QTRY_COMPARE(window->property("showMaskOverlay").toBool(), false);
+        QCOMPARE(maskOverlay->property("checked").toBool(), false);
+        QTRY_VERIFY(!backend.catalogSaving());
+    }
 };
 
 QTEST_MAIN(UiTests)
