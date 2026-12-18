@@ -732,7 +732,15 @@ QString MetadataController::writeSidecar(const QString &photoKey) { return write
 
 QString MetadataController::overwriteSidecar(const QString &photoKey) { return write(photoKey, true); }
 
-QString MetadataController::write(const QString &photoKey, bool overwrite) {
+QString MetadataController::confirmLanguageClear(const QString &photoKey, const QStringList &languages,
+                                                 const QString &sha256) {
+    if (languages.isEmpty() || sha256.isEmpty())
+        return QStringLiteral("failed");
+    return write(photoKey, true, languages, sha256);
+}
+
+QString MetadataController::write(const QString &photoKey, bool overwrite, const QStringList &approvedClears,
+                                  const QString &confirmedHash) {
     const int row = rowFor(photoKey);
     if (row < 0)
         return QStringLiteral("missing");
@@ -750,6 +758,8 @@ QString MetadataController::write(const QString &photoKey, bool overwrite) {
         return QStringLiteral("offline");
     const QString expected =
         overwrite && photo.sidecarConflict ? photo.sidecarConflictSha256 : photo.metadata.sidecarSha256;
+    if (!approvedClears.isEmpty() && expected != confirmedHash)
+        return QStringLiteral("failed");
     // One write at a time; the catalog's transfer gate keeps a restore or backup out until the
     // result is recorded.
     setWriting(true);
@@ -762,11 +772,12 @@ QString MetadataController::write(const QString &photoKey, bool overwrite) {
                 watcher->deleteLater();
                 const QString outcome = applyWrite(generation, id, path, result);
                 setWriting(false);
-                emit sidecarWriteFinished(key, outcome);
+                emit sidecarWriteFinished(key, outcome, result.otherLanguages,
+                                          result.otherLanguages.isEmpty() ? QString() : result.sha256);
             });
     // The metadata as it is now: an edit made during the write is written next time.
-    watcher->setFuture(QtConcurrent::run([path = photo.path, metadata = photo.metadata, expected] {
-        return writeSidecarFile(path, metadata, expected);
+    watcher->setFuture(QtConcurrent::run([path = photo.path, metadata = photo.metadata, expected, approvedClears] {
+        return writeSidecarFile(path, metadata, expected, approvedClears);
     }));
     return QStringLiteral("started");
 }
@@ -811,6 +822,8 @@ QString MetadataController::applyWrite(int generation, const QString &id, const 
         if (row == m_library.selected())
             emit metadataChanged();
         return QStringLiteral("conflict");
+    case SidecarWrite::OtherLanguages:
+        return QStringLiteral("otherLanguages");
     case SidecarWrite::Refused:
         // Overwriting can't help: the file is refused whatever its bytes.
         if (photo.sidecarConflict) {

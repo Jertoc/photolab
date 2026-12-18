@@ -150,7 +150,8 @@ QString sidecarPathFor(const QString &photoPath) {
     return photo.absoluteDir().filePath(photo.completeBaseName() + QStringLiteral(".xmp"));
 }
 
-SidecarWrite writeSidecarFile(const QString &photoPath, const PhotoMetadata &metadata, const QString &expectedSha256) {
+SidecarWrite writeSidecarFile(const QString &photoPath, const PhotoMetadata &metadata, const QString &expectedSha256,
+                              const QStringList &approvedClears) {
     SidecarWrite result;
     const QString target = sidecarPathFor(photoPath);
     const QString folder = QFileInfo(target).absolutePath();
@@ -165,6 +166,8 @@ SidecarWrite writeSidecarFile(const QString &photoPath, const PhotoMetadata &met
     const bool exists = ::lstat(encodedTarget.constData(), &entry) == 0;
     if (!exists && errno != ENOENT)
         return finished(result, SidecarWrite::Failed, errorText(errno));
+    if (!exists && !approvedClears.isEmpty())
+        return finished(result, SidecarWrite::Conflict);
     QByteArray existing;
     QString existingHash;
     mode_t mode = newFileMode();
@@ -225,7 +228,12 @@ SidecarWrite writeSidecarFile(const QString &photoPath, const PhotoMetadata &met
         if (keywordPathParts(keyword).size() > 1)
             fields.hierarchy.append(keywordPathText(keyword));
     }
-    const SidecarMerge merged = mergeSidecar(existing, fields);
+    const SidecarMerge merged = mergeSidecar(existing, fields, approvedClears);
+    if (!merged.otherLanguages.isEmpty()) {
+        result.sha256 = existingHash;
+        result.otherLanguages = merged.otherLanguages;
+        return finished(result, SidecarWrite::OtherLanguages);
+    }
     if (merged.unsafe)
         return finished(result, SidecarWrite::Refused, QStringLiteral("cantMergeSafely"));
     if (!merged.ok)
