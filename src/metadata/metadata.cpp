@@ -838,29 +838,6 @@ QString expandedName(const QString &uri, const char *local) {
     return QLatin1Char('{') + uri + QLatin1Char('}') + QLatin1String(local);
 }
 
-// Exiv2 decodes empty translations but drops them on encoding. Allow them through the read
-// check so the field can be cleared. followsPlan still requires every entry unless cleared.
-// An empty default stays unsafe: losing it could change which text the reader shows.
-QHash<QString, int> emptyTranslations(const Exiv2::XmpData &xmp) {
-    QHash<QString, int> entries;
-    const auto collect = [&](const char *key, const QString &property) {
-        const auto *datum = findXmp(xmp, key);
-        const auto *alt = datum ? dynamic_cast<const Exiv2::LangAltValue *>(&datum->value()) : nullptr;
-        if (!alt)
-            return;
-        for (const auto &[lang, value] : alt->value_) {
-            const QString tag = QString::fromStdString(lang);
-            if (value.empty() && !tag.isEmpty() && tag.compare("x-default", Qt::CaseInsensitive) != 0)
-                ++entries[RdfWalker::entryKey({property}, QStringLiteral("Alt[]"), tag, {})];
-        }
-    };
-    collect("Xmp.dc.title", expandedName(dcNamespace, "title"));
-    collect("Xmp.dc.description", expandedName(dcNamespace, "description"));
-    collect("Xmp.dc.rights", expandedName(dcNamespace, "rights"));
-    collect(iptc::fields[iptc::UsageTerms].xmpKey, expandedName(iptc::namespaceOf(iptc::UsageTerms), "UsageTerms"));
-    return entries;
-}
-
 // Decodes bytes into xmp when Photo Lab can merge into them without losing anything, and returns an
 // empty string, or why not. The caller holds sidecarMutex. The loss guard re-encodes the decoded XMP
 // unchanged and requires every statement of the file to be in that encoding, under the same
@@ -882,7 +859,7 @@ QString decodeSidecar(const QByteArray &bytes, Exiv2::XmpData &xmp, RdfStatement
     const RdfStatements original = RdfWalker(bytes).walk();
     bool encoded = false;
     const QString packet = encodePacket(xmp, &encoded);
-    if (!encoded || !keepsEveryStatement(original, RdfWalker(packet.toUtf8()).walk(), {}, emptyTranslations(xmp)))
+    if (!encoded || !keepsEveryStatement(original, RdfWalker(packet.toUtf8()).walk()))
         return unsafeError();
     if (unsafe)
         *unsafe = false;
@@ -1603,11 +1580,6 @@ SidecarMerge mergeSidecar(const QByteArray &existing, const SidecarFields &field
                 return result;
         }
         const MergePlan plan = mergeFields(xmp, fields);
-        if (!plan.clears.isEmpty() && plan.clears != approvedClears) {
-            result.otherLanguages = plan.clears;
-            result.error = QStringLiteral("Clearing would remove other languages: %1").arg(plan.clears.join(", "));
-            return result;
-        }
         // A file with a packet wrapper keeps one; others, and new sidecars, are written without, as
         // Exiv2 writes its own sidecars.
         const auto format = hasPacketWrapper(existing)
@@ -1629,6 +1601,11 @@ SidecarMerge mergeSidecar(const QByteArray &existing, const SidecarFields &field
             !readsBackAs(back, fields, plan)) {
             result.error = unsafeError();
             result.unsafe = true;
+            return result;
+        }
+        if (!plan.clears.isEmpty() && plan.clears != approvedClears) {
+            result.otherLanguages = plan.clears;
+            result.error = QStringLiteral("Clearing would remove other languages: %1").arg(plan.clears.join(", "));
             return result;
         }
         result.bytes = QByteArrayLiteral("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n") + encoded;
