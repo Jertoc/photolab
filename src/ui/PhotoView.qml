@@ -452,10 +452,13 @@ Rectangle {
                     y: view.split && photoArea.stacked ? photoArea.paneHeight + photoArea.gap : 0
                     width: photoArea.paneWidth
                     height: photoArea.paneHeight
-                    visible: (view.hasPhoto || backend.offlinePreviewReady) && !detailViewport.visible
+                    // Rendered off the UI thread (issue #244): shown once a render of the photo is ready.
+                    readonly property bool rendered: (view.hasPhoto || backend.offlinePreviewReady) &&
+                        (backend.revision, backend.previewReady)
+                    visible: rendered && !detailViewport.visible
                     fillMode: Image.PreserveAspectFit
                     cache: false
-                    source: (view.hasPhoto || backend.offlinePreviewReady)
+                    source: rendered
                         ? "image://photos/" + (view.hasPhoto && view.original ? "original/" + backend.selected + "/" + backend.revision
                         : view.hasPhoto && view.cropping ? "crop/" + backend.revision + "-" + backend.cropRevision
                         : "edit/" + backend.revision) : ""
@@ -620,6 +623,10 @@ Rectangle {
                     ScrollBar.vertical: ScrollBar { id: detailVerticalBar; objectName: "detailVerticalBar" }
 
                     onVisibleChanged: if (visible) Qt.callLater(centerPhoto)
+                    // Centered as the image's size takes effect, before a frame shows it: a deferred
+                    // call alone could let one frame show the photo's corner (issue #244).
+                    onContentWidthChanged: centerNewSize()
+                    onContentHeightChanged: centerNewSize()
 
                     // Centered when it shows and when its size changes; an edit that keeps the size
                     // keeps the place (slice 2 keeps the last image shown while the next develops).
@@ -630,6 +637,11 @@ Rectangle {
                         centeredSize = Qt.size(detailPhoto.width, detailPhoto.height)
                         contentX = (contentWidth - width) / 2
                         contentY = (contentHeight - height) / 2
+                    }
+                    function centerNewSize() {
+                        if (detailPhoto.status === Image.Ready && (detailPhoto.width !== centeredSize.width
+                                                                   || detailPhoto.height !== centeredSize.height))
+                            centerPhoto()
                     }
                     function panBy(dx, dy) {
                         contentX = Math.max(0, Math.min(contentWidth - width, contentX - dx))
@@ -646,9 +658,7 @@ Rectangle {
                         cache: false
                         source: detailViewport.visible
                             ? "image://photos/detail/" + backend.detailRevision + "/" + view.original : ""
-                        onStatusChanged: if (status === Image.Ready && (width !== detailViewport.centeredSize.width
-                                                                        || height !== detailViewport.centeredSize.height))
-                            Qt.callLater(detailViewport.centerPhoto)
+                        onStatusChanged: detailViewport.centerNewSize()
                     }
                     Image {
                         id: detailSpotView

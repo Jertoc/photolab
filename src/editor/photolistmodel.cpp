@@ -16,17 +16,14 @@ QVariant PhotoListModel::data(const QModelIndex &index, int role) const {
     if (!index.isValid() || index.row() < 0 || index.row() >= m_paths.size())
         return {};
     const auto &path = m_paths[index.row()];
-    if (role == NameRole || role == Qt::DisplayRole) {
-        const QString &version = m_versionNames[index.row()];
-        return version.isEmpty() ? QFileInfo(path).fileName()
-                                 : QStringLiteral("%1 · %2").arg(QFileInfo(path).fileName(), version);
-    }
+    if (role == NameRole || role == Qt::DisplayRole)
+        return name(index.row());
     if (role == PathRole)
         return path;
     if (role == KeyRole)
         return m_keys[index.row()];
     if (role == FolderRole)
-        return QFileInfo(path).absolutePath();
+        return m_folderOf[index.row()];
     if (role == SourceRowRole)
         return index.row();
     if (role == RatingRole)
@@ -39,6 +36,8 @@ QVariant PhotoListModel::data(const QModelIndex &index, int role) const {
         return m_keywords[index.row()];
     if (role == FactsRole)
         return m_facts[index.row()].edited;
+    if (role == ThumbnailRole)
+        return m_thumbnailRevisions[index.row()];
     return {};
 }
 
@@ -46,7 +45,8 @@ QHash<int, QByteArray> PhotoListModel::roleNames() const {
     return {{NameRole, "photoName"}, {PathRole, "photoPath"},
             {FolderRole, "folder"}, {SourceRowRole, "sourceRow"},
             {RatingRole, "rating"}, {FlagRole, "flag"}, {ColorLabelRole, "colorLabel"},
-            {KeywordsRole, "keywords"}, {KeyRole, "photoKey"}, {FactsRole, "edited"}};
+            {KeywordsRole, "keywords"}, {KeyRole, "photoKey"}, {FactsRole, "edited"},
+            {ThumbnailRole, "thumbnailRevision"}};
 }
 
 bool PhotoListModel::countNames(const LibraryPhotoFacts &facts, int change) {
@@ -98,6 +98,12 @@ void PhotoListModel::setFacts(int row, const LibraryPhotoFacts &facts) {
         emit metadataValuesChanged();
 }
 
+QString PhotoListModel::name(int row) const {
+    const QString &version = m_versionNames[row];
+    const QString &name = m_fileNames[row];
+    return version.isEmpty() ? name : QStringLiteral("%1 · %2").arg(name, version);
+}
+
 int PhotoListModel::rowForKey(const QString &key) const {
     return m_rows.value(key, -1);
 }
@@ -132,6 +138,9 @@ void PhotoListModel::replace(const QList<Entry> &entries, const QList<Culling> &
     m_versionNames.clear();
     m_pathRows.clear();
     m_paths.clear();
+    m_fileNames.clear();
+    m_folderOf.clear();
+    m_thumbnailRevisions.clear();
     m_culling.clear();
     m_keywords.clear();
     m_keywordKeys.clear();
@@ -156,10 +165,14 @@ void PhotoListModel::addEntries(const QList<Entry> &entries, const QList<QString
         m_keys.append(entries[i].key);
         m_versionNames.append(entries[i].versionName);
         m_paths.append(path);
+        const QFileInfo info(path);
+        m_fileNames.append(info.fileName());
+        m_folderOf.append(info.absolutePath());
+        m_thumbnailRevisions.append(0);
         m_culling.append(Culling{});
         m_keywords.append(withKeywords ? keywords[i] : QStringList());
         m_keywordKeys.append(keywordKeys(m_keywords.constLast()));
-        m_folders.insert(QFileInfo(path).absolutePath());
+        m_folders.insert(m_folderOf.constLast());
         m_facts.append(entries[i].facts);
         m_captureKeys.append(libraryCaptureKey(entries[i].facts));
         countNames(entries[i].facts, 1);
@@ -194,6 +207,14 @@ void PhotoListModel::setCulling(int row, const Culling &culling) {
         return;
     m_culling[row] = culling;
     emit dataChanged(index(row, 0), index(row, 0), {RatingRole, FlagRole, ColorLabelRole});
+}
+
+void PhotoListModel::thumbnailChanged(const QString &key) {
+    const int row = rowForKey(key);
+    if (row < 0)
+        return;
+    ++m_thumbnailRevisions[row];
+    emit dataChanged(index(row, 0), index(row, 0), {ThumbnailRole});
 }
 
 QStringList PhotoListModel::folders() const {
@@ -234,6 +255,9 @@ LibraryPhotoModel::LibraryPhotoModel(PhotoListModel &photos) : m_photos(photos) 
     // overridden, or edits made, when the filter or order reads them.
     connect(&photos, &PhotoListModel::dataChanged, this,
             [this](const QModelIndex &, const QModelIndex &, const QList<int> &roles) {
+                // A new thumbnail changes nothing a filter, order, or unread count reads (issue #244).
+                if (roles == QList<int>{PhotoListModel::ThumbnailRole})
+                    return;
                 if ((!m_keywordKeys.isEmpty() && roles.contains(PhotoListModel::KeywordsRole)) ||
                     (readsFacts() && roles.contains(PhotoListModel::FactsRole))) {
                     invalidate();
@@ -508,26 +532,28 @@ bool LibraryPhotoModel::lessThan(const QModelIndex &left, const QModelIndex &rig
     if (m_filter.order == LibraryFilter::CustomOrder && !m_albumActive) {
         const auto &ranks = m_folder.isEmpty() ? m_libraryRanks : m_folderRanks;
         const qsizetype unranked = std::numeric_limits<qsizetype>::max();
-        const qsizetype leftRank = ranks.value(left.data(PhotoListModel::KeyRole).toString(), unranked);
-        const qsizetype rightRank = ranks.value(right.data(PhotoListModel::KeyRole).toString(), unranked);
+        const qsizetype leftRank = ranks.value(m_photos.key(left.row()), unranked);
+        const qsizetype rightRank = ranks.value(m_photos.key(right.row()), unranked);
         if (leftRank != rightRank)
             return leftRank < rightRank;
         return left.row() < right.row();
     }
     if (m_filter.order == LibraryFilter::NameAscending) {
-        const int names = QString::compare(left.data(PhotoListModel::NameRole).toString(),
-                                           right.data(PhotoListModel::NameRole).toString(), Qt::CaseInsensitive);
+        const int names = QString::compare(m_photos.name(left.row()), m_photos.name(right.row()), Qt::CaseInsensitive);
         if (names != 0)
             return names < 0;
     }
     if (m_filter.order == LibraryFilter::RatingDescending) {
-        const int leftRating = left.data(PhotoListModel::RatingRole).toInt();
-        const int rightRating = right.data(PhotoListModel::RatingRole).toInt();
+        const int leftRating = m_photos.rating(left.row());
+        const int rightRating = m_photos.rating(right.row());
         if (leftRating != rightRating)
             return leftRating > rightRating;
     }
-    const QString leftKey = left.data(PhotoListModel::KeyRole).toString();
-    const QString rightKey = right.data(PhotoListModel::KeyRole).toString();
+    // Keys are read only where they order the rows.
+    if (!m_albumActive && (m_stacks.isEmpty() || !groupsStacks()))
+        return left.row() < right.row();
+    const QString &leftKey = m_photos.key(left.row());
+    const QString &rightKey = m_photos.key(right.row());
     if (m_albumActive)
         return m_albumRanks.value(leftKey) < m_albumRanks.value(rightKey);
     if (groupsStacks() && !m_stacks.isEmpty()) {
