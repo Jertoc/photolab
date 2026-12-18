@@ -565,6 +565,8 @@ bool EditSession::moveMaskHandle(int index, int handle, double x, double y, int 
 }
 
 QImage EditSession::maskOverlay(int index) const {
+    // Kept per render, so a render under way is waited for (outside the views' NoWait scope).
+    settle();
     if (m_maskOverlayRevision == m_revision && m_maskOverlayIndex == index)
         return m_maskOverlay;
     m_maskOverlayRevision = m_revision;
@@ -855,6 +857,7 @@ bool EditSession::removeLensBlur() {
 }
 
 QImage EditSession::depthView() const {
+    settle();
     if (m_depthViewRevision == m_revision)
         return m_depthView;
     m_depthViewRevision = m_revision;

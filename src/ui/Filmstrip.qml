@@ -24,9 +24,10 @@ ListView {
         required property int index
         required property string photoName
         required property string photoKey
+        // Counts this photo's thumbnail changes (a model role: only its own tile reloads, issue #244).
+        required property int thumbnailRevision
         property bool initialized: false
         property string requestedKey: ""
-        property int thumbnailRevision: 0
         readonly property bool inViewport: visible &&
             x < strip.contentX + strip.width && x + width > strip.contentX
 
@@ -50,14 +51,6 @@ ListView {
         Component.onDestruction: if (requestedKey && backend) backend.releaseThumbnail(requestedKey)
         onInViewportChanged: syncThumbnailRequest()
         onPhotoKeyChanged: syncThumbnailRequest()
-
-        Connections {
-            target: backend
-            function onThumbnailChanged(key) {
-                if (key === tile.requestedKey)
-                    ++tile.thumbnailRevision
-            }
-        }
 
         width: 105
         height: 77

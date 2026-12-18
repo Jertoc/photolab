@@ -97,7 +97,10 @@ Status identify(const QString &path, const std::vector<Model> &models, Model *fo
 
 // Runs the model in the file at path, which must be one of models, on photo (the unturned photo
 // developed without masks, any size): its coverage map for a photo of photo's shape. Threads are held
-// to half the processor's cores, and everything the model took is freed before it returns.
+// to half the processor's cores, and the memory a run takes is freed before it returns. The file is
+// read and hashed on every call; the ONNX Runtime session made from those bytes is kept for the two
+// models run most recently (issue #244), so running one again skips loading and optimizing it, and the
+// session run is always one made from bytes with the hash just read. Safe from several threads.
 Result select(const QString &path, const std::vector<Model> &models, const QImage &photo, Cancel &cancel);
 
 // Runs the depth model in the file at path (one of models, select "depth") on photo (the unturned
@@ -126,5 +129,13 @@ Status encode(const QString &path, const std::vector<Model> &models, const QImag
 // a photo of the embedding's shape. result.model is the decoder.
 Result decode(const QString &path, const std::vector<Model> &models, const Embedding &embedding, const QRectF &box,
               Cancel &cancel);
+
+// Frees the kept sessions (see select). A run in progress keeps its own until it finishes.
+void releaseSessions();
+
+namespace testing {
+// ONNX Runtime sessions made in this process, so tests can see a kept one reused.
+quint64 sessionsMade();
+}  // namespace testing
 
 }  // namespace automask

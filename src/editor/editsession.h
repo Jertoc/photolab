@@ -1,11 +1,13 @@
 #pragma once
 
+#include <functional>
 #include <optional>
 
 #include "imaging/perspective.h"
 #include "imaging/scopes.h"
 #include "imaging/upright.h"
 
+#include <QFutureWatcher>
 #include <QImage>
 #include <QObject>
 #include <QRectF>
@@ -15,6 +17,13 @@
 #include <QVariantList>
 
 #include "exportfile.h"
+#include "imaging/adjustments.h"
+
+namespace edit_session_testing {
+// Called on the worker as each preview render starts (issue #244), so tests can see where it runs and
+// hold it there. Empty removes it.
+void setRenderHook(std::function<void()> hook);
+}
 
 class CatalogSession;
 class FilePicker;
@@ -36,9 +45,46 @@ public:
     // The picker shared with the rest of the editor; it asks for export destinations.
     void setPicker(FilePicker *picker) { m_picker = picker; }
 
-    QImage preview() const { return m_preview; }
+    // The preview is rendered on a worker (issue #244): refresh() returns at once, and the develop,
+    // effects, and scopes are made off the GUI thread, the latest edits only (a render whose edits were
+    // overtaken is dropped, and edits made while one runs coalesce into the next). previewChanged()
+    // follows each render, with revision() counting them. The accessors that read the render (preview,
+    // cropPreview, histogram, scopes, revision, spotView, clippingImage) first wait for a render under
+    // way, so code that changes the edits and then reads the preview sees it; the views read only after
+    // previewChanged, through a NoWait scope, so they never wait.
+    QImage preview() const {
+        settle();
+        return m_preview;
+    }
     // The uncropped photo the crop tool shows: with the geometry being tried, while there is one.
-    QImage cropPreview() const { return m_pendingGeometry ? m_pendingPreview : m_fullPreview; }
+    QImage cropPreview() const {
+        settle();
+        return m_pendingGeometry ? m_pendingPreview : m_fullPreview;
+    }
+    // Whether a render is under way or waiting for one to finish.
+    bool rendering() const { return m_render != nullptr; }
+    // Whether the preview shown was rendered from the open photo's current decoded preview and in its
+    // current frame (turns, flips, straighten, perspective, crop), so a view can wait for it rather than show nothing,
+    // another photo, or pixels where they no longer are (issue #244). Doesn't wait.
+    bool previewReady() const;
+    // Counts refreshes, at once rather than with each render shown: what a view follows for the edits
+    // themselves, such as the handles of masks and spots (issue #244).
+    int editRevision() const { return m_editRevision; }
+    // Waits for the render under way, and any waiting behind it, on their workers, then shows them.
+    // Does nothing within a NoWait scope, or off the GUI thread.
+    void settle() const;
+    // While one exists, the render accessors return what was last rendered instead of waiting, as the
+    // views read them: after previewChanged. GUI thread only.
+    class NoWait {
+    public:
+        explicit NoWait(const EditSession &session) : m_session(session) { ++m_session.m_noWait; }
+        ~NoWait() { --m_session.m_noWait; }
+        NoWait(const NoWait &) = delete;
+        NoWait &operator=(const NoWait &) = delete;
+
+    private:
+        const EditSession &m_session;
+    };
     int cropRevision() const { return m_cropRevision; }
     // The crop tool's geometry (issue #17): straighten, flips, and perspective.
     struct Geometry {
@@ -71,9 +117,15 @@ public:
     // solved, when given, is set to the axes it could solve.
     PhotoWarp solveGuides(const QList<GuideLine> &lines, PhotoWarp start, WarpAxes axes,
                           WarpAxes *solved = nullptr) const;
-    QVariantList histogram() const { return m_histogram; }
+    QVariantList histogram() const {
+        settle();
+        return m_histogram;
+    }
     // The scopes (issue #20) of the edited, cropped preview, as refresh last read them.
-    const ScopeReading &scopes() const { return m_scopes; }
+    const ScopeReading &scopes() const {
+        settle();
+        return m_scopes;
+    }
     // The preview's clipped pixels as a transparent overlay (see clippingOverlay); never exported.
     // Made when first asked for after each refresh. GUI thread only (the photo provider loads
     // synchronously): it fills a cache.
@@ -87,13 +139,17 @@ public:
     // For tests: whether either spot view holds an image.
     bool spotViewsHeld() const { return !m_spotView.image.isNull() || !m_detailSpotView.image.isNull(); }
     QImage clippingImage() const {
+        settle();
         if (m_clippingRevision != m_revision) {
             m_clipping = clippingOverlay(m_preview);
             m_clippingRevision = m_revision;
         }
         return m_clipping;
     }
-    int revision() const { return m_revision; }
+    int revision() const {
+        settle();
+        return m_revision;
+    }
     // The control a drag is moving, or -1.
     int activeControl() const { return m_activeControl; }
     QVariantList values() const;
@@ -433,6 +489,8 @@ signals:
     // The crop tool's preview changed with the geometry being tried.
     void cropPreviewChanged();
     void statusChanged(int status);
+    // A render of the preview finished and is shown (see preview()).
+    void previewChanged();
 
 private:
     // historyChanges for the history it was worked out from, kept while that history stays the same.
@@ -450,6 +508,11 @@ private:
     QString detailKey() const;
     // The edits that place the pixels of the 1:1 edited image (all default otherwise).
     Adjustments detailFrame() const;
+    // The edits that place a photo's pixels in an image of it (turns, geometry, crop, and lens), the
+    // rest default.
+    static Adjustments frameOf(const Adjustments &edits);
+    // frameOf without the lens: what previewReady compares.
+    static Adjustments layoutOf(const Adjustments &edits);
     void loadCompare();
 
     PhotoLibrary &m_library;
@@ -481,6 +544,45 @@ private:
     QImage m_pendingPreview;
     int m_cropRevision = 0;
     void updatePendingPreview();
+    // The preview's render (issue #244): what it is made from, and what it makes.
+    struct RenderInput {
+        int id = 0;
+        QImage developed;
+        Adjustments edits;
+        QSize size;
+        bool rebuildBase = true;
+        // Reused when the base isn't rebuilt.
+        QImage base, full;
+    };
+    struct RenderOutput {
+        int id = 0;
+        qint64 source = 0;
+        Adjustments frame;
+        QImage base, full, preview;
+        ScopeReading scopes;
+        QVariantList histogram;
+        // A look not read yet was left out (see DeferLookReads).
+        bool lookDeferred = false;
+    };
+    static RenderOutput render(const RenderInput &input);
+    // Starts the render, or queues it behind the one under way.
+    void startRender(RenderInput input);
+    // Shows a finished render, unless a later refresh made it stale.
+    void showRender(const RenderOutput &output, bool deferSignal);
+    QFutureWatcher<RenderOutput> *m_render = nullptr;
+    int m_renderRunning = 0;
+    std::optional<RenderInput> m_renderQueued;
+    // Ids of the latest render asked for and the last one shown.
+    int m_renderWanted = 0;
+    int m_renderShown = 0;
+    // The cacheKey of the decoded preview the render shown was made from.
+    qint64 m_shownSource = 0;
+    // The layout (layoutOf) of the edits the render shown was made with.
+    Adjustments m_shownFrame;
+    int m_editRevision = 0;
+    // Whether a render asked for since the last one shown rebuilds the base.
+    bool m_rebuildWanted = false;
+    mutable int m_noWait = 0;
     QVariantList m_histogram;
     ScopeReading m_scopes;
     mutable QImage m_clipping;

@@ -887,6 +887,72 @@ Plan (December 13, 2026, local time): [issuecomment-7685740638](https://github.c
   Its nits are fixed too: no save starts while a switch worker runs, screenshot catalogs never use the settings, worker strings are translatable, `lastBackups` is trimmed, and the deploy close timeout is 60 s. Not tested: a save that fails while a switch waits (no hook makes a save fail).
 - **Next:** commit, push, open the PR, get a fresh review and CI, then `bin/finish-pr`. Not tried by hand on a desktop: the portal pickers for New catalog, Open catalog, and the backup folder.
 
+## Issue #244 large-library and UI-thread performance
+
+- **State (December 17, 2026):** implemented and committed on `feature/244-large-library-perf` (based on main `10caf86`) for PR (`Closes #244`). The maintainer's decisions are in [the issue comment](https://github.com/Jertoc/photolab/issues/244#issuecomment-7827726402) and in [project memory](project-memory.md): this issue is library and UI-thread performance only, with no GPU code and no new dependency (the only CMake change adds `photolab_library_benchmark` and its ctest smoke run). See [Architecture](architecture.md#large-libraries-and-the-ui-thread).
+- **What:**
+  - No decode or develop on the GUI thread: `EditSession` renders the preview, effects, and scopes on a worker (`startRender`, `NoWait`, `previewChanged`, `previewReady`, `editRevision`), and `readOfflinePreview(catalog, id, false)` reads only the fingerprint and stamp for every check of an original.
+  - Reduced decodes (`readReducedPhoto`, `readPreviewSource`): a JPEG is decoded scaled while reading, and an unedited RAW's thumbnail is its embedded preview, switching to Photo Lab's develop once edited (`ThumbnailCache::editsChanged`).
+  - Thumbnails come from up to four workers that stop when a photo is no longer wanted. Each one counts up its row's `thumbnailRevision` model role, so only its own tile reloads.
+  - Read ahead of the photos beside the selected one (`OfflineOriginals::readAhead`), used only while the file keeps its stamp.
+  - The ONNX Runtime sessions of the two most recent models are kept (`automask::sessionFor`).
+  - `PhotoListModel` keeps each row's file name and folder, and library sorts compare without `QVariant`.
+  - A grid tile reads its culling from the `rating`, `flag`, and `colorLabel` roles, and loads its reorder `DragHandler` only while the view can be reordered.
+- **Full-file hashing audit.** The same stage script (three PNGs and a 3000 x 2000 JPEG; open, thumbnails, compare, side pane, 1:1 detail both ways, then select and edit) counted `fingerprintFile` hashes on the base commit (a copy of `loadsUnchangedOriginalsWithoutHashingOrDecodingOnTheGuiThread` without the new hooks, built from `git archive 10caf86`) and on this tree:
+
+  | Full hashes per stage | open | thumbnails | compare | side | detail | select and edit |
+  | --- | --- | --- | --- | --- | --- | --- |
+  | Before (`10caf86`), stamps unchanged | 0 | 0 | 0 | 0 | 0 | 0 |
+  | After, stamps unchanged | 0 | 0 | 0 | 0 | 0 | 0 |
+  | Before and after, no stamp recorded (records from before #85) | 1 | 3 | 0 | 0 | 0 | 0 |
+
+  After the one hash per legacy photo, the next run is all zeros on both. So the review finding "every preview, thumbnail, compare, and detail load hashes the whole original" was already resolved by #85's stamp rule. What remained was decoding:
+  - Before this change, every check of an original decoded the saved 512 px preview only to read its fingerprint: the preview, thumbnail, compare, side pane, 1:1 detail, export, batch export, and metadata read. Creating a virtual copy did so three times on the GUI thread. Now they read the fingerprint and stamp alone.
+  - A thumbnail decoded the whole original, a camera JPEG at full size and a RAW through a full develop, one at a time.
+  - Opening a JPEG decoded it whole.
+  - The preview's develop, effects, and scopes ran on the GUI thread in `EditSession::refresh`.
+
+  The test now asserts zero hashes per stage, zero decodes and renders on the GUI thread, and four one-time legacy hashes.
+- **Benchmark (10,000 photos).** Run with `bin/build && QT_QPA_PLATFORM=offscreen build/photolab_library_benchmark --check`. It writes its synthetic photos and catalog to a temporary folder and never touches a user catalog.
+  - The catalog: 9,976 photos of 480 x 320 JPEG in 20 folders, 8 camera JPEGs of 6000 x 4000, and 16 DNGs of 3000 x 2000 with a 1600 x 1066 embedded preview, 8 of them edited. Each photo has a random rating, flag, and label, and a camera, lens, ISO, and 2025 capture time.
+  - The run measured here: Debian 13 (trixie) evidence box, Intel Xeon, 8 hardware threads, 15 GiB RAM, Qt 6.10.3, GCC 14.2, Release build (`-DCMAKE_BUILD_TYPE=Release`), offscreen platform with the software scene graph, load average about 2 (an unrelated browser was running on the host). `--check` exited 0 on the final tree, December 17, 2026, 23:35. An earlier run with the host under heavier load (load average about 6) put one shown sort at 53.3 ms; quiet runs were 26 to 45 ms.
+
+  | Measure | Result | Target |
+  | --- | --- | --- |
+  | Filter and sort in the model, median of 5 (search, rating and pick, color label, camera, lens with ISO sorted by capture time, an album of 2,000, a folder, a folder by name; sort by name, rating, newest, capture time) | 1.73 to 7.63 ms | < 50 ms |
+  | Filter and sort with the grid shown, to its first rendered frame of the new rows, median of 5 (search, rating and pick, sort by name, sort by capture time, camera) | 26.70 to 35.16 ms (capture time the slowest) | < 50 ms |
+  | Grid scrolling, 1400 x 900 window, 600 frames each way at 50 px a frame (3,000 px/s) | down, thumbnails being made: median 5.98 ms, 95th 7.24 ms, worst 40.29 ms, 5 frames over 16.67 ms; back up: median 7.02 ms, 95th 8.55 ms, worst 30.96 ms, 3 over | 95th < 16.67 ms |
+  | Open the next photo while browsing (read ahead) | 6000 x 4000 JPEG 38.20 ms, RAW 43.20 ms, edited RAW 40.69 ms | < 100 ms |
+  | Open a photo out of order (not read ahead) | JPEG 133.43 ms, RAW 249.79 ms, edited RAW 259.13 ms | none set (see below) |
+  | First open of a photo the catalog has no record of (fingerprints it) | JPEG 230.30 ms, RAW 401.65 ms, edited RAW 405.32 ms | none |
+  | Open the catalog | listed in 371.36 ms, first preview in 423.16 ms | none |
+  | Thumbnails, 4 workers (1 worker) | 480 x 320 JPEG 2,923/s (740/s); 6000 x 4000 JPEG 53.4/s (13.7/s); unedited RAW, embedded preview 509.4/s (238.7/s); edited RAW, Photo Lab develop 52.8/s (15.6/s) | none |
+
+  - **Scrolling.** Each frame is timed over the scroll (grid layout, tiles made and dropped), the events it brings, and a forced full-window software render (`grabWindow`), all on the GUI thread. The output splits the frame: GUI work had a 95th percentile of 5.80 and 7.11 ms, and the forced render 4.04 and 5.37 ms. The grab renders every pixel on top of the window's own frame, so the total is an upper bound.
+  - **The scrolling bottleneck was real UI-thread work, not rasterization.** Each finished thumbnail ran a JS `Connections` handler in every live grid and filmstrip tile, about 90 of them. Timing each event by type during the scroll put that at about 5.5 ms of GUI time per frame. Replacing it with the per-row `thumbnailRevision` role took the 95th percentile from 22.92 and 25.74 ms (and 26.77 and 25.87 ms in the earlier session's run) to the numbers above.
+  - **Filters as the user sees them.** With the grid shown, a filter or sort first took 33 to 60 ms, around the budget, against 2 to 16 ms in the model. About 25 to 30 ms was the grid making its 90 or so tiles again; with a trivial tile it was 5 to 11 ms. Each tile asked the editor for its culling (`photoCulling`) and had a `Connections` to `photoCullingChanged`, about 12 to 15 ms of that. Reading the model's culling roles instead saved that, and loading the tile's reorder `DragHandler` (about 8 to 10 ms) only in Custom order or a manual album saved more. The two labels (about 15 ms) are the next cost if more margin is needed.
+  - **Sorts.** Caching names and folders, and comparing without `QVariant`, took sort by name from 29.4 to 7.5 ms, sort by rating from 10.6 to 4.6 ms, and one folder from 7.1 to 4.1 ms.
+- **SQLite.** The library is read once on open, and filters and sorts then run in memory. On the 10,000-photo catalog, `EXPLAIN QUERY PLAN` shows that every load is a single scan through an index (photos by `photos_import_order`, 33 ms for all rows), and every per-photo save (photo, history, keywords, snapshots, photo order) is an indexed search. Two rare actions scan, and fixing either needs a schema change, which is not made here:
+  - Relinking by path (`UPDATE photos … WHERE path = ?`): the `photos_original_path` index is partial (`WHERE copy_of IS NULL`).
+  - The `album_members` cascade when a photo is removed: nothing indexes `photo_id`.
+- **Tests.**
+  - Editor tests: `loadsUnchangedOriginalsWithoutHashingOrDecodingOnTheGuiThread`, `previewRendersOffTheGuiThreadAndDropsStaleResults`, `thumbnailWorkersRunInParallelAndStopWhenUnwanted`, `rawThumbnailsUseTheEmbeddedPreviewUntilEdited`, `readsAheadTheNextPhotoOnlyWhileItsFileIsUnchanged`, `thumbnailAskedForAgainWhileItsOldWorkerRunsIsMade`, `failedReadAheadIsReadAgainWhenOpened`, and `thumbnailRevisionChangesOnlyItsRow`.
+  - Imaging tests: `readsReducedPhotos` and `autoMaskReusesItsSession`, which builds its own ONNX models and never skips.
+  - The read-ahead test fails when kept reads are never used, and when a stale one is used. The two review-fix tests fail without their fixes.
+- **Review.** Four fresh read-only reviews of the uncommitted tree (base `10caf86`); the third's verdict was ready, after its nits (waiting for the global pool in the read-ahead tests, Custom order keys without `QVariant`, the benchmark header) were applied.
+  - The first found two bugs, both fixed with tests: a thumbnail asked for again under a new catalog generation while its old worker ran was dropped from the queue and stayed blank (blocking); and a failed read-ahead kept a valid stamp and opened the photo as offline. It also reported that this entry had no numbers yet.
+  - The second found, and these are fixed: a thumbnail that couldn't be made again for an edited photo (a null render) was re-queued in a loop (blocking); two tests waited a fixed time (they now wait for `offline_originals_testing::readsAheadKept`); and the filter timings left out the grid (`measureShownFilters` now covers it).
+  - The first fix had also made thumbnails for an earlier generation be made again even when nobody asked again, which broke `thumbnailCacheLoadsOneAtATimeAndDropsStaleWork`. Now only a photo asked for again under the new generation while its old worker ran is made again (`Loading::requestedAgain`).
+  - The new tests fail with their fixes reverted and passed five runs beside eight busy loops.
+  - The fourth reviewed the deferred `DragHandler` and found it ready, with one non-blocking note, fixed: a scheduled backup can end reordering mid-drag, and the drop highlight then stayed, so the `Loader` clears `dropRow` when it unloads.
+  Open non-blocking notes from the first review:
+  - The two kept ONNX Runtime sessions live until the process ends (`releaseSessions` is only used by tests). That is memory for speed; freeing them on idle or on a catalog switch is a possible follow-up.
+  - The photo is hidden for one render after a rotate, flip, crop undo, or a RAW's profile preview replacing its plain one, by design (`previewReady`), so no pixels show in the wrong place.
+- **Verification:** on the final tree, `source /workspace/photolab-244/env.sh && bin/test` passed everything except `UiTests::toolbarFitsSmallWindows` (57 passed, 1 failed), the known Debian-box-only failure that passes on Arch CI; no new test skips; the only skips are the existing ones that need a missing tool or model file (two editor tests: group ownership and `exiftool`; five imaging tests: the real segmentation and depth model files). `QT_QPA_PLATFORM=offscreen ./build/photolab_library_benchmark --check` exited 0. `EditorTests::undoesARemove` failed once in an earlier run with "busy with the catalog"; it is a flake that exists before this change (the base commit fails it 5 times in 80) and is not changed here.
+- **Box environment:** during this session the Debian evidence box had lost `g++` and the `libglib2.0-dev`, `libonnxruntime-dev`, `libjxl-dev`, `libglvnd-dev`, `libdav1d-dev`, and `libaom-dev` packages the build was configured with. They were reinstalled from Debian. They are system build tools, not new project dependencies.
+- **Open decision (acceptance gap):** the open-to-preview target is met while browsing in order. A photo opened out of order is over 100 ms: 133 ms for a 6000 x 4000 JPEG, and 250 to 280 ms for a 3000 x 2000 RAW, which `readPreviewSource` develops in full. Meeting it for RAWs would need a different preview source, such as LibRaw's half-size develop or the embedded preview for the editable preview, which changes what the editor shows. That is a fidelity decision for the maintainer.
+- **Next:** confirm CI on the PR head, get a fresh review of the exact head and base, decide the out-of-order open-to-preview budget, and run `bin/finish-pr`. Not tried by hand on a desktop: scrolling a real 10,000-photo library on a GPU scene graph.
+
 ## Unfinished work and known issues
 
 - **Next task:** issue #25's planned slices 1 and 2 are merged. The issue stays open for:
@@ -903,14 +969,13 @@ Plan (December 13, 2026, local time): [issuecomment-7685740638](https://github.c
 - **Remaining review findings.** None has an issue yet; each needs one, or a fix PR, before it is fixed.
   - Merge gate: GitHub cannot pin a merge's base, so a `main` that moves between the final check and the merge is only detected afterwards. Branch protection's "require branches to be up to date" setting would close that window. Changing it is a maintainer decision.
   - Catalog: the `folder` column is empty for migrated photos.
-  - Every preview, thumbnail, compare, and detail load hashes the whole original.
   - Copy import: a crash during the copy fallback can leave a partial file under the published name, and cancellation isn't checked during that copy.
   - Smart collections: opening one replaces the session filters (a product decision).
   - UI: Tab doesn't reach the filter row from the grid.
   - Tests: two Hyprland "nothing happens" checks use fixed waits, and the grid shortcuts P, U, and 0 are untested in the window.
   - GitHub issue bodies for older issues still say "The maintainer approves and merges", which predates the agent merge workflow in AGENTS.md.
 - **Catalog limitations:** Undo history keeps the last 100 steps per photo (schema v8, issue #16). A virtual copy is a catalog record sharing its original's file (schema v9). Schema v10 (issue #18, PR #207) adds `source_metadata.focal_35mm`; existing cached rows keep it unknown. Schema v11 (issue #236, not merged) adds the keyword tree, synonyms, and sets. Schema v13 (issue #235, not merged) adds the IPTC Core fields. Backups contain catalog data and edit recipes. Offline previews rebuild from online originals and may be evicted. A second GUI process cannot take the same catalog lock. Photo Lab does not yet forward file-open requests to the first window.
-- **Performance and fidelity risks:** Thumbnail work can decode entire source files, and some preview rendering runs on the UI thread. The current renderer works in 8-bit sRGB. Profile performance before redesigning the preview scheduler, and get approval before changing recipe compatibility or color behavior. [Full feature backlog](roadmap.md)
+- **Performance and fidelity risks:** Issue #244 (above, not merged) moves preview rendering off the UI thread and reduces thumbnail decodes. A photo opened out of order still decodes in full (a RAW develops whole). The current renderer works in 8-bit sRGB. Profile performance before redesigning the preview scheduler, and get approval before changing recipe compatibility or color behavior. [Full feature backlog](roadmap.md)
 
 ## Preview benchmark
 

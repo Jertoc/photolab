@@ -23,6 +23,10 @@
 #include <QRegularExpression>
 #include <QMutex>
 #include <QSemaphore>
+#include <QElapsedTimer>
+#include <chrono>
+#include <condition_variable>
+#include <mutex>
 #include <QSqlDatabase>
 #include <QSqlQuery>
 #include <QSqlRecord>
@@ -3272,9 +3276,12 @@ private slots:
         QCOMPARE(backend.addMask(1), 0);
         QVERIFY(backend.setMaskLocal(0, 0, 40));
         backend.finishAdjustment();
+        // The preview renders on a worker (issue #244).
+        QTRY_VERIFY(!backend.previewRendering());
         QCOMPARE(masks::cachedLayerCount(), 1);
         QVERIFY(backend.moveMaskHandle(0, 0, 0.3, 0.4));
         backend.finishAdjustment();
+        QTRY_VERIFY(!backend.previewRendering());
         QCOMPARE(masks::cachedLayerCount(), 1);
         masks::clearCache();
         QTRY_VERIFY(!backend.catalogSaving());
@@ -7921,8 +7928,9 @@ private slots:
         library.replace(photos, -1);
         bool canStart = false;
         int catalogReads = 0;
+        // One worker, as the cache had before issue #244; thumbnailWorkersRunInParallel covers more.
         ThumbnailCache cache(
-            library, [&] { ++catalogReads; return QString(); }, [&] { return canStart; }, 1024);
+            library, [&] { ++catalogReads; return QString(); }, [&] { return canStart; }, 1024, 1);
         QSignalSpy changes(&cache, &ThumbnailCache::thumbnailChanged);
         const QString a = photos[0].path, b = photos[1].path, c = photos[2].path;
 
@@ -9459,6 +9467,632 @@ private slots:
         QCOMPARE(backend.selected(), 0);
         QTRY_VERIFY(backend.sourceMissing());
         QVERIFY(backend.sourceChanged());
+    }
+
+    // Issue #244: with every original's stamp unchanged, opening photos and loading their thumbnails,
+    // the compare pair, the side pane, and 1:1 detail hashes no file, and no photo is decoded and no
+    // preview developed on the GUI thread. A record without a stamp (from before #85) costs one hash,
+    // once. Each stage's hashes are logged, as the handoff's audit records them.
+    void loadsUnchangedOriginalsWithoutHashingOrDecodingOnTheGuiThread() {
+        fingerprint_testing::setSettleSeconds(0);
+        const auto restore = qScopeGuard([] { fingerprint_testing::setSettleSeconds(2); });
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto catalog = dir.filePath("catalog.sqlite3");
+        QList<QUrl> urls;
+        for (const QColor color : {QColor(Qt::cyan), QColor(Qt::red), QColor(Qt::green)}) {
+            QImage image(400, 300, QImage::Format_RGB32);
+            image.fill(color);
+            urls.append(QUrl::fromLocalFile(dir.filePath(color.name().mid(1) + ".png")));
+            QVERIFY(image.save(urls.last().toLocalFile()));
+        }
+        // A JPEG large enough to be decoded scaled for its preview and thumbnail.
+        QImage large(3000, 2000, QImage::Format_RGB32);
+        large.fill(qRgb(120, 90, 60));
+        urls.append(QUrl::fromLocalFile(dir.filePath("large.jpg")));
+        QVERIFY(large.save(urls.last().toLocalFile(), "JPEG", 90));
+        {
+            Backend backend;
+            backend.openCatalog(catalog, urls);
+            QTRY_VERIFY(backend.sourceReady() && !backend.busy() && !backend.catalogSaving());
+            QTRY_COMPARE(backend.photoModel()->rowCount(), 4);
+        }
+
+        // Where decodes and renders run.
+        static QThread *gui = nullptr;
+        static std::atomic<int> guiDecodes{0}, workerDecodes{0};
+        gui = QThread::currentThread();
+        guiDecodes = workerDecodes = 0;
+        const auto previous = photo_io_testing::setDecodeObserver([](const QString &) {
+            ++(QThread::currentThread() == gui ? guiDecodes : workerDecodes);
+        });
+        std::atomic<int> guiRenders{0}, workerRenders{0};
+        edit_session_testing::setRenderHook([&] { ++(QThread::currentThread() == gui ? guiRenders : workerRenders); });
+        const auto unhook = qScopeGuard([previous] {
+            photo_io_testing::setDecodeObserver(previous);
+            edit_session_testing::setRenderHook({});
+        });
+
+        // Runs every load path in a new process (as far as the stamps are concerned), returning the
+        // full hashes each stage took.
+        const auto loadEverything = [&]() -> QStringList {
+            fingerprint_testing::forgetVerified();
+            QStringList stages;
+            auto hashes = fingerprint_testing::hashCount();
+            const auto stage = [&](const QString &name) {
+                stages.append(QString("%1 %2").arg(name).arg(fingerprint_testing::hashCount() - hashes));
+                hashes = fingerprint_testing::hashCount();
+            };
+            Backend backend;
+            backend.openCatalog(catalog);
+            [&] { QTRY_VERIFY(backend.sourceReady() && !backend.busy() && backend.previewReady()); }();
+            stage("open");
+            QStringList keys;
+            for (int row = 0; row < 4; ++row)
+                keys.append(backend.photoModel()->index(row, 0).data(PhotoListModel::KeyRole).toString());
+            for (const auto &key : keys)
+                backend.requestThumbnail(key);
+            [&] {
+                QTRY_VERIFY(!backend.thumbnail(0).isNull() && !backend.thumbnail(1).isNull() &&
+                            !backend.thumbnail(2).isNull() && !backend.thumbnail(3).isNull());
+            }();
+            stage("thumbnails");
+            backend.setCompareKeys({keys[1], keys[3]});
+            [&] { QTRY_VERIFY(!backend.compareLoading() && !backend.comparePreview(1).isNull()); }();
+            stage("compare");
+            [&] {
+                QVERIFY(backend.setSideView(1));
+                QTRY_VERIFY(backend.sideReady());
+            }();
+            stage("side");
+            for (const bool original : {false, true}) {
+                backend.setDetailZoom(true, original);
+                [&] { QTRY_VERIFY(backend.detailReady()); }();
+            }
+            backend.setDetailZoom(false, false);
+            stage("detail");
+            for (const int row : {3, 1, 0}) {
+                backend.select(row);
+                [&] { QTRY_VERIFY(backend.selected() == row && backend.sourceReady() && backend.previewReady()); }();
+            }
+            backend.adjust(Adjustments::Exposure, 30);
+            backend.finishAdjustment();
+            [&] { QTRY_VERIFY(!backend.previewRendering() && !backend.catalogSaving()); }();
+            stage("select-and-edit");
+            return stages;
+        };
+
+        // Every stamp recorded at import: nothing is hashed anywhere.
+        const QStringList unchanged = loadEverything();
+        qInfo().noquote() << "Full hashes with stamps unchanged:" << unchanged.join(", ");
+        QCOMPARE(unchanged, (QStringList{"open 0", "thumbnails 0", "compare 0", "side 0", "detail 0",
+                                         "select-and-edit 0"}));
+
+        // Records from before stamps existed (#85): one hash for each photo the first time anything
+        // loads it, after which its stamp is recorded and trusted.
+        for (int row = 0; row < 4; ++row) {
+            const QString id = loadCatalog(catalog).photos[row].id;
+            const auto key = QCryptographicHash::hash(id.toUtf8(), QCryptographicHash::Sha256).toHex();
+            QVERIFY(QFile::remove(QDir(catalog + ".previews").filePath(QString::fromLatin1(key) + ".verified")));
+        }
+        const QStringList legacy = loadEverything();
+        qInfo().noquote() << "Full hashes with no stamp recorded:" << legacy.join(", ");
+        int total = 0;
+        for (const auto &entry : legacy)
+            total += entry.section(' ', 1).toInt();
+        QCOMPARE(total, 4);
+        QCOMPARE(loadEverything(), unchanged);
+
+        QCOMPARE(guiDecodes.load(), 0);
+        QVERIFY(workerDecodes.load() > 0);
+        QCOMPARE(guiRenders.load(), 0);
+        QVERIFY(workerRenders.load() > 0);
+    }
+
+    // Issue #244: the preview develops on a worker. An edit returns at once while the render runs; edits
+    // made meanwhile coalesce into one render of the latest; a render they overtook is never shown.
+    void previewRendersOffTheGuiThreadAndDropsStaleResults() {
+        QTemporaryDir dir;
+        QImage image(300, 200, QImage::Format_RGB32);
+        image.fill(qRgb(100, 110, 120));
+        const QString png = dir.filePath("photo.png");
+        QVERIFY(image.save(png));
+        Backend backend;
+        backend.openCatalog(dir.filePath("catalog.sqlite3"), {QUrl::fromLocalFile(png)});
+        QTRY_VERIFY(backend.sourceReady() && !backend.busy() && !backend.previewRendering() && backend.previewReady());
+        const QImage unedited = backend.preview();
+
+        // A gate holding each render on its worker; waits are bounded so a mistake fails, not hangs.
+        struct Gate {
+            std::mutex lock;
+            std::condition_variable opened;
+            bool open = false;
+            int waiting = 0;
+            QList<QThread *> threads;
+        };
+        auto gate = std::make_shared<Gate>();
+        edit_session_testing::setRenderHook([gate] {
+            std::unique_lock lock(gate->lock);
+            gate->threads.append(QThread::currentThread());
+            ++gate->waiting;
+            gate->opened.wait_for(lock, std::chrono::seconds(5), [&] { return gate->open; });
+            --gate->waiting;
+        });
+        const auto unhook = qScopeGuard([gate] {
+            {
+                std::lock_guard lock(gate->lock);
+                gate->open = true;
+            }
+            gate->opened.notify_all();
+            edit_session_testing::setRenderHook({});
+        });
+        QSignalSpy rendered(&backend, &Backend::previewChanged);
+        const int revision = backend.shownRevision();
+
+        QElapsedTimer timer;
+        timer.start();
+        backend.adjust(Adjustments::Exposure, 10);
+        backend.adjust(Adjustments::Exposure, 20);
+        backend.adjust(Adjustments::Exposure, 30);
+        // Nothing waited for the held render.
+        QVERIFY2(timer.elapsed() < 2000, qPrintable(QString::number(timer.elapsed())));
+        QCOMPARE(backend.values().at(Adjustments::Exposure).toInt(), 30);
+        QVERIFY(backend.previewRendering());
+        QTRY_COMPARE(gate->waiting, 1);
+        // The views still show the last render, unchanged.
+        QCOMPARE(backend.shownRevision(), revision);
+        {
+            const auto shown = backend.shownRendersOnly();
+            QCOMPARE(backend.preview(), unedited);
+        }
+        QVERIFY(rendered.isEmpty());
+
+        {
+            std::lock_guard lock(gate->lock);
+            gate->open = true;
+        }
+        gate->opened.notify_all();
+        QTRY_VERIFY(!backend.previewRendering());
+        // The first render (Exposure 10) was overtaken and dropped; the next rendered the latest edits.
+        QCOMPARE(rendered.size(), 1);
+        QCOMPARE(backend.shownRevision(), revision + 1);
+        QCOMPARE(gate->threads.size(), 2);
+        for (QThread *thread : std::as_const(gate->threads))
+            QVERIFY(thread != QThread::currentThread());
+        Adjustments edits;
+        edits.values[Adjustments::Exposure] = 30;
+        QCOMPARE(backend.preview(), developPhoto(unedited, edits));
+        backend.finishAdjustment();
+        QTRY_VERIFY(!backend.previewRendering() && !backend.catalogSaving());
+    }
+
+    // Issue #244: thumbnails are made by a few workers at once, never more than the cache's own, and a
+    // photo released while its worker runs is stopped and dropped.
+    void thumbnailWorkersRunInParallelAndStopWhenUnwanted() {
+        QTemporaryDir dir;
+        PhotoLibrary library;
+        QList<PhotoLibrary::Photo> photos;
+        for (int i = 0; i < 6; ++i) {
+            QImage source(300, 200, QImage::Format_RGB32);
+            source.fill(QColor::fromHsv(i * 50, 200, 200));
+            PhotoLibrary::Photo photo;
+            photo.path = dir.filePath(QString("photo%1.png").arg(i));
+            photo.size = source.size();
+            QVERIFY(source.save(photo.path));
+            photos.append(photo);
+        }
+        library.replace(photos, -1);
+        // Each decode waits until released, so the workers running at once can be counted.
+        static std::mutex lock;
+        static std::condition_variable changed;
+        static int running = 0, most = 0;
+        static bool open = false;
+        running = most = 0;
+        open = false;
+        const auto previous = photo_io_testing::setDecodeObserver([](const QString &) {
+            std::unique_lock held(lock);
+            most = std::max(most, ++running);
+            changed.notify_all();
+            changed.wait_for(held, std::chrono::seconds(5), [] { return open; });
+            --running;
+        });
+        const auto release = [] {
+            {
+                std::lock_guard held(lock);
+                open = true;
+            }
+            changed.notify_all();
+        };
+        const auto unhook = qScopeGuard([previous, release] {
+            release();
+            photo_io_testing::setDecodeObserver(previous);
+        });
+        const auto runningNow = [] {
+            std::lock_guard held(lock);
+            return running;
+        };
+        {
+            ThumbnailCache cache(library, [] { return QString(); }, [] { return true; }, 4096, 3);
+            QSignalSpy changes(&cache, &ThumbnailCache::thumbnailChanged);
+            for (const auto &photo : photos)
+                cache.request(photo.path);
+            QTRY_COMPARE(runningNow(), 3);
+            QTest::qWait(50);
+            QCOMPARE(runningNow(), 3);
+            // One running and one queued are no longer wanted.
+            cache.release(photos[0].path);
+            cache.release(photos[5].path);
+            release();
+            QTRY_VERIFY(!cache.loading());
+            QCOMPARE(most, 3);
+            QVERIFY(!cache.contains(photos[0].path));
+            QVERIFY(!cache.contains(photos[5].path));
+            for (int i = 1; i < 5; ++i) {
+                QVERIFY(cache.contains(photos[i].path));
+                QCOMPARE(cache.image(photos[i].path).size(), QSize(132, 88));
+            }
+            QCOMPARE(changes.size(), 4);
+            // A cache destroyed while a worker runs waits for it.
+            {
+                std::lock_guard held(lock);
+                open = false;
+            }
+            cache.clear();
+            cache.request(photos[0].path);
+            QTRY_COMPARE(runningNow(), 1);
+            release();
+        }
+        QCOMPARE(runningNow(), 0);
+    }
+
+    // Issue #244 (maintainer decision): an unedited RAW's thumbnail is its embedded preview; once edited,
+    // Photo Lab's develop of the edits, made again as they change; reset, the embedded preview again.
+    void rawThumbnailsUseTheEmbeddedPreviewUntilEdited() {
+        fingerprint_testing::setSettleSeconds(0);
+        const auto restore = qScopeGuard([] { fingerprint_testing::setSettleSeconds(2); });
+        QTemporaryDir dir;
+        SyntheticDng synthetic;
+        // LibRaw's half-size develop of it is 198 x 132, larger than a thumbnail.
+        synthetic.width = 396;
+        synthetic.height = 264;
+        // The camera's preview is magenta; Photo Lab's develop of the RAW is a ramp of grays and colors.
+        synthetic.preview = QImage(300, 200, QImage::Format_RGB32);
+        synthetic.preview.fill(qRgb(230, 20, 220));
+        const QString raw = dir.filePath("camera.dng");
+        QVERIFY(writeSyntheticDng(raw, synthetic));
+        const auto magenta = [](const QImage &image) {
+            const QColor c = image.pixelColor(image.width() / 2, image.height() / 2);
+            return c.red() > 200 && c.green() < 60 && c.blue() > 190;
+        };
+        Backend backend;
+        backend.openCatalog(dir.filePath("catalog.sqlite3"), {QUrl::fromLocalFile(raw)});
+        QTRY_VERIFY(backend.sourceReady() && !backend.busy() && !backend.catalogSaving());
+        const QString key = photolab_test::photoKey(backend.photoModel(), raw);
+        QSignalSpy changes(&backend, &Backend::thumbnailChanged);
+        backend.requestThumbnail(key);
+        QTRY_VERIFY(!backend.thumbnail(0).isNull());
+        const QImage embedded = backend.thumbnail(0);
+        QVERIFY(magenta(embedded));
+        QCOMPARE(embedded.size(), QSize(132, 88));
+        // The open photo's preview is Photo Lab's develop, not the camera's.
+        QVERIFY(!magenta(backend.preview()));
+
+        // Edited: Photo Lab's develop, with the edits, replaces it.
+        changes.clear();
+        backend.adjust(Adjustments::Exposure, 50);
+        backend.finishAdjustment();
+        QTRY_VERIFY(!changes.isEmpty() && !magenta(backend.thumbnail(0)));
+        const QImage developed = backend.thumbnail(0);
+        QCOMPARE(developed.size(), QSize(132, 88));
+        // Edited again: made again.
+        changes.clear();
+        backend.adjust(Adjustments::Exposure, -50);
+        backend.finishAdjustment();
+        QTRY_VERIFY(!changes.isEmpty());
+        QTRY_VERIFY(backend.thumbnail(0) != developed);
+        QVERIFY(!magenta(backend.thumbnail(0)));
+        // Reset: the embedded preview again.
+        changes.clear();
+        backend.reset();
+        QTRY_VERIFY(!changes.isEmpty() && magenta(backend.thumbnail(0)));
+        QTRY_VERIFY(!backend.catalogSaving());
+    }
+
+    // Issue #244: while a photo shows, the next one in the library's order is read on a worker, so
+    // opening it decodes nothing; stepping back decodes nothing either. A read is used only while its
+    // file keeps the stamp it was read with: a file touched since is read again, never shown stale.
+    void readsAheadTheNextPhotoOnlyWhileItsFileIsUnchanged() {
+        fingerprint_testing::setSettleSeconds(0);
+        const auto restore = qScopeGuard([] { fingerprint_testing::setSettleSeconds(2); });
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QList<QColor> colors{QColor(200, 30, 30), QColor(30, 200, 30), QColor(30, 30, 200)};
+        QStringList paths;
+        QList<QUrl> urls;
+        for (int i = 0; i < colors.size(); ++i) {
+            QImage image(320, 240, QImage::Format_RGB32);
+            image.fill(colors[i]);
+            paths.append(dir.filePath(QString("photo%1.png").arg(i)));
+            QVERIFY(image.save(paths.last()));
+            urls.append(QUrl::fromLocalFile(paths.last()));
+        }
+        const QString catalog = dir.filePath("catalog.sqlite3");
+        {
+            Backend importing;
+            importing.openCatalog(catalog, urls);
+            QTRY_VERIFY(importing.sourceReady() && !importing.busy() && !importing.catalogSaving());
+            QCOMPARE(importing.photoModel()->rowCount(), 3);
+            // Opened again on the first photo.
+            importing.select(0);
+            QTRY_VERIFY(importing.selected() == 0 && importing.sourceReady() && !importing.catalogSaving());
+        }
+        // Its read ahead, which nothing waits for, ends before decodes are counted.
+        QThreadPool::globalInstance()->waitForDone();
+        Backend backend;
+
+        // Decodes by file, and whether any ran on the GUI thread.
+        static QMutex decodesLock;
+        static QHash<QString, int> decodes;
+        static QThread *gui = nullptr;
+        static std::atomic<int> guiDecodes{0};
+        gui = QThread::currentThread();
+        guiDecodes = 0;
+        decodes.clear();
+        const auto previous = photo_io_testing::setDecodeObserver([](const QString &path) {
+            if (QThread::currentThread() == gui)
+                ++guiDecodes;
+            QMutexLocker locker(&decodesLock);
+            ++decodes[QFileInfo(path).fileName()];
+        });
+        const auto unhook = qScopeGuard([previous] { photo_io_testing::setDecodeObserver(previous); });
+        const auto decodesOf = [](int photo) {
+            QMutexLocker locker(&decodesLock);
+            return decodes.value(QString("photo%1.png").arg(photo));
+        };
+        const auto shows = [&](int photo) {
+            const QImage preview = backend.preview();
+            if (preview.isNull())
+                return false;
+            const QColor c = preview.pixelColor(preview.width() / 2, preview.height() / 2);
+            const QColor &expected = colors[photo];
+            return std::abs(c.red() - expected.red()) < 40 && std::abs(c.green() - expected.green()) < 40 &&
+                   std::abs(c.blue() - expected.blue()) < 40;
+        };
+        const auto open = [&](int row) {
+            backend.select(row);
+            QTRY_VERIFY(backend.selected() == row && backend.sourceReady() && backend.previewReady() &&
+                        !backend.previewRendering());
+        };
+        const quint64 keptBefore = offline_originals_testing::readsAheadKept();
+        backend.openCatalog(catalog);
+        QTRY_VERIFY(backend.photoModel()->rowCount() == 3 && backend.sourceReady() && !backend.busy());
+        QCOMPARE(backend.libraryModel()->keyAt(1), photolab_test::photoKey(backend.photoModel(), paths[1]));
+        open(0);
+        QVERIFY(shows(0));
+        QCOMPARE(decodesOf(0), 1);
+
+        // While the first photo shows, the next one is read ahead, once; the one after it isn't yet.
+        const auto kept = offline_originals_testing::readsAheadKept;
+        QTRY_COMPARE(kept() - keptBefore, quint64(1));
+        QCOMPARE(decodesOf(1), 1);
+        QCOMPARE(decodesOf(2), 0);
+
+        // Opening it decodes nothing, shows its own pixels, and reads the one after it ahead.
+        open(1);
+        QVERIFY(shows(1));
+        QCOMPARE(decodesOf(1), 1);
+        QTRY_COMPARE(kept() - keptBefore, quint64(2));
+        QCOMPARE(decodesOf(2), 1);
+        // Back to the first, whose read was kept: nothing is decoded again.
+        open(0);
+        QVERIFY(shows(0));
+        QCOMPARE(decodesOf(0), 1);
+
+        // The third photo's file is touched after it was read ahead: its stamp no longer matches the
+        // read, so opening it reads the file again.
+        QFile touched(paths[2]);
+        QVERIFY(touched.open(QIODevice::ReadWrite));
+        QVERIFY(touched.setFileTime(QDateTime::currentDateTime().addSecs(-30), QFileDevice::FileModificationTime));
+        touched.close();
+        open(2);
+        QVERIFY(shows(2));
+        QCOMPARE(decodesOf(2), 2);
+        QCOMPARE(guiDecodes.load(), 0);
+        QTRY_VERIFY(!backend.busy() && !backend.catalogSaving());
+    }
+
+    // Issue #244 review: a photo asked for again under a new catalog generation (reopened, a virtual copy
+    // made or removed) while its worker still runs for the old one is made again when that worker ends,
+    // rather than left blank.
+    void thumbnailAskedForAgainWhileItsOldWorkerRunsIsMade() {
+        QTemporaryDir dir;
+        PhotoLibrary library;
+        QList<PhotoLibrary::Photo> photos;
+        for (int i = 0; i < 2; ++i) {
+            QImage source(300, 200, QImage::Format_RGB32);
+            source.fill(QColor::fromHsv(i * 120, 200, 200));
+            PhotoLibrary::Photo photo;
+            photo.path = dir.filePath(QString("photo%1.png").arg(i));
+            photo.size = source.size();
+            QVERIFY(source.save(photo.path));
+            photos.append(photo);
+        }
+        library.replace(photos, -1);
+        // The first decode waits until released.
+        static std::mutex lock;
+        static std::condition_variable changed;
+        static int started = 0;
+        static bool open = false;
+        started = 0;
+        open = false;
+        const auto previous = photo_io_testing::setDecodeObserver([](const QString &) {
+            std::unique_lock held(lock);
+            ++started;
+            changed.notify_all();
+            changed.wait_for(held, std::chrono::seconds(5), [] { return open; });
+        });
+        const auto release = [] {
+            {
+                std::lock_guard held(lock);
+                open = true;
+            }
+            changed.notify_all();
+        };
+        const auto unhook = qScopeGuard([previous, release] {
+            release();
+            photo_io_testing::setDecodeObserver(previous);
+        });
+        const auto startedNow = [] {
+            std::lock_guard held(lock);
+            return started;
+        };
+        ThumbnailCache cache(library, [] { return QString(); }, [] { return true; }, 4096, 2);
+        const QString key = photos[0].path;
+        cache.request(key);
+        QTRY_COMPARE(startedNow(), 1);
+        // A new generation of the same photos, and the views ask again, as after a model reset.
+        library.replace(photos, -1);
+        cache.release(key);
+        cache.request(key);
+        QTest::qWait(50);
+        QCOMPARE(startedNow(), 1);
+        release();
+        QTRY_VERIFY(cache.contains(key));
+        QCOMPARE(startedNow(), 2);
+        QTRY_VERIFY(!cache.loading());
+
+        // An edited photo whose thumbnail can't be made again (its file unreadable, no saved preview)
+        // keeps the one it has and isn't tried again and again.
+        QVERIFY(QFile::resize(photos[0].path, 0));
+        auto edited = photos;
+        edited[0].history = {Adjustments{}};
+        edited[0].history[0].values[Adjustments::Exposure] = 40;
+        library.replace(edited, -1);
+        cache.editsChanged(key);
+        QTRY_VERIFY(!cache.loading());
+        const int attempts = startedNow();
+        QCOMPARE(attempts, 3);
+        QTest::qWait(100);
+        QCOMPARE(startedNow(), attempts);
+        QVERIFY(!cache.loading());
+        QVERIFY(cache.contains(key));
+    }
+
+    // Issue #244 review: a read ahead that failed (the file briefly unreadable) is never used, even while
+    // the file keeps its stamp: the photo is read again when it is opened.
+    void failedReadAheadIsReadAgainWhenOpened() {
+        fingerprint_testing::setSettleSeconds(0);
+        const auto restore = qScopeGuard([] { fingerprint_testing::setSettleSeconds(2); });
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        // Whole seconds, so the time set back after each rewrite gives the very same stamp.
+        const QDateTime stamped = QDateTime::fromSecsSinceEpoch(QDateTime::currentSecsSinceEpoch() - 60);
+        const auto setTime = [&](const QString &path) {
+            QFile file(path);
+            return file.open(QIODevice::ReadWrite) && file.setFileTime(stamped, QFileDevice::FileModificationTime);
+        };
+        QStringList paths;
+        QList<QUrl> urls;
+        for (const QColor color : {QColor(200, 30, 30), QColor(30, 200, 30)}) {
+            QImage image(320, 240, QImage::Format_RGB32);
+            image.fill(color);
+            paths.append(dir.filePath(QString("photo%1.png").arg(paths.size())));
+            QVERIFY(image.save(paths.last()));
+            QVERIFY(setTime(paths.last()));
+            urls.append(QUrl::fromLocalFile(paths.last()));
+        }
+        const QString catalog = dir.filePath("catalog.sqlite3");
+        {
+            Backend importing;
+            importing.openCatalog(catalog, urls);
+            QTRY_VERIFY(importing.sourceReady() && !importing.busy() && !importing.catalogSaving());
+            importing.select(0);
+            QTRY_VERIFY(importing.selected() == 0 && importing.sourceReady() && !importing.catalogSaving());
+        }
+        // Its read ahead, which nothing waits for, ends before the file changes.
+        QThreadPool::globalInstance()->waitForDone();
+        // The second photo can't be decoded while the first opens and reads it ahead: its bytes are
+        // garbage of the same size, under the same stamp.
+        QFile second(paths[1]);
+        QVERIFY(second.open(QIODevice::ReadWrite));
+        const QByteArray bytes = second.readAll();
+        QVERIFY(second.seek(0));
+        QCOMPARE(second.write(QByteArray(bytes.size(), '\0')), bytes.size());
+        second.close();
+        QVERIFY(setTime(paths[1]));
+        static QMutex decodesLock;
+        static QHash<QString, int> decodes;
+        decodes.clear();
+        const auto previous = photo_io_testing::setDecodeObserver([](const QString &path) {
+            QMutexLocker locker(&decodesLock);
+            ++decodes[QFileInfo(path).fileName()];
+        });
+        const auto unhook = qScopeGuard([previous] { photo_io_testing::setDecodeObserver(previous); });
+        const auto decodesOfSecond = [] {
+            QMutexLocker locker(&decodesLock);
+            return decodes.value("photo1.png");
+        };
+
+        Backend backend;
+        const quint64 keptBefore = offline_originals_testing::readsAheadKept();
+        backend.openCatalog(catalog);
+        QTRY_VERIFY(backend.photoModel()->rowCount() == 2 && backend.selected() == 0 && backend.sourceReady() &&
+                    backend.previewReady());
+        // The failed read is kept.
+        QTRY_COMPARE(offline_originals_testing::readsAheadKept() - keptBefore, quint64(1));
+        QCOMPARE(decodesOfSecond(), 1);
+        // Readable again, under the same stamp.
+        QVERIFY(second.open(QIODevice::ReadWrite));
+        QCOMPARE(second.write(bytes), bytes.size());
+        second.close();
+        QVERIFY(setTime(paths[1]));
+        backend.select(1);
+        QTRY_VERIFY(backend.selected() == 1 && backend.sourceReady() && backend.previewReady() &&
+                    !backend.previewRendering());
+        QVERIFY(!backend.sourceMissing());
+        QCOMPARE(decodesOfSecond(), 2);
+        const QImage preview = backend.preview();
+        const QColor c = preview.pixelColor(preview.width() / 2, preview.height() / 2);
+        QVERIFY2(c.green() > 150 && c.red() < 80, qPrintable(c.name()));
+        QTRY_VERIFY(!backend.busy() && !backend.catalogSaving());
+    }
+
+    // Issue #244: a new thumbnail counts up its own row's thumbnailRevision, so the grid and filmstrip
+    // reload that tile alone, and the library's rows keep their order.
+    void thumbnailRevisionChangesOnlyItsRow() {
+        PhotoListModel photos;
+        photos.replace({{"a", "/photos/b.jpg"}, {"b", "/photos/a.jpg"}, {"c", "/photos/c.jpg"}});
+        LibraryPhotoModel library(photos);
+        QVERIFY(library.setLibraryFilter({}, 0, 2, -1, LibraryFilter::NameAscending));
+        QCOMPARE(library.shownKeys(), (QStringList{"b", "a", "c"}));
+        QCOMPARE(photos.roleNames().value(PhotoListModel::ThumbnailRole), QByteArray("thumbnailRevision"));
+        QSignalSpy sourceChanges(&photos, &PhotoListModel::dataChanged);
+        QSignalSpy shownChanges(&library, &LibraryPhotoModel::dataChanged);
+        QSignalSpy layoutChanges(&library, &LibraryPhotoModel::layoutChanged);
+
+        photos.thumbnailChanged("c");
+        photos.thumbnailChanged("c");
+        photos.thumbnailChanged("unknown");
+        QCOMPARE(photos.index(2, 0).data(PhotoListModel::ThumbnailRole).toInt(), 2);
+        QCOMPARE(photos.index(0, 0).data(PhotoListModel::ThumbnailRole).toInt(), 0);
+        QCOMPARE(sourceChanges.size(), 2);
+        for (const auto &change : sourceChanges) {
+            QCOMPARE(change.at(0).toModelIndex().row(), 2);
+            QCOMPARE(change.at(1).toModelIndex().row(), 2);
+            QCOMPARE(change.at(2).value<QList<int>>(), QList<int>{PhotoListModel::ThumbnailRole});
+        }
+        // The library's row for it follows, and nothing else changes.
+        QCOMPARE(shownChanges.size(), 2);
+        QCOMPARE(shownChanges.first().at(0).toModelIndex().row(), 2);
+        QCOMPARE(library.index(2, 0).data(PhotoListModel::ThumbnailRole).toInt(), 2);
+        QVERIFY(layoutChanges.isEmpty());
+        QCOMPARE(library.shownKeys(), (QStringList{"b", "a", "c"}));
+        // The names and folders the filters and sorts read come from the paths.
+        QCOMPARE(photos.index(1, 0).data(PhotoListModel::NameRole).toString(), QString("a.jpg"));
+        QCOMPARE(photos.index(1, 0).data(PhotoListModel::FolderRole).toString(), QString("/photos"));
+        // A new catalog starts the counts again.
+        photos.replace({{"c", "/photos/c.jpg"}});
+        QCOMPARE(photos.index(0, 0).data(PhotoListModel::ThumbnailRole).toInt(), 0);
     }
 
     void displaysOfflinePreviewAndRelinksVerifiedOriginal_data() {
@@ -11674,7 +12308,9 @@ private slots:
         f.edit.adjust(Adjustments::Exposure, 30);
         // One changed per moving adjust, and nothing saved until the drag ends.
         QCOMPARE(f.take(), (QStringList{"active 0", "detail", "changed", "detail", "changed", "detail", "changed"}));
-        QCOMPARE(f.edit.revision(), revision + 3);
+        // The moves render on a worker, one at a time, and moves made while one runs coalesce into the
+        // next (issue #244): here the first is overtaken before it is shown, so only the last is.
+        QCOMPARE(f.edit.revision(), revision + 1);
         QCOMPARE(f.photo().history.size(), 2);
         f.edit.finishAdjustment();
         QCOMPARE(f.take(), (QStringList{"save", "active -1"}));

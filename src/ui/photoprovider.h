@@ -9,6 +9,8 @@ public:
     explicit PhotoProvider(const Backend &backend) : QQuickImageProvider(Image), m_backend(backend) {}
 
     QImage requestImage(const QString &id, QSize *size, const QSize &) override {
+        // Images are asked for after the render they show (issue #244): never wait for a later one.
+        const auto shown = m_backend.shownRendersOnly();
         QImage image;
         if (id.startsWith("thumb/")) {
             bool valid;

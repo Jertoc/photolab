@@ -7,6 +7,7 @@
 #include <QtConcurrentRun>
 #include <algorithm>
 #include <memory>
+#include <optional>
 #include <utility>
 
 #include "catalog.h"
@@ -38,9 +39,15 @@ void previewChecked() {
 } // namespace
 
 namespace offline_originals_testing {
+namespace {
+quint64 keptReadsAhead = 0;
+}
 void setPreviewCheckedHook(std::function<void()> hook) {
     QMutexLocker lock(&previewHookMutex);
     previewCheckedHook = std::move(hook);
+}
+quint64 readsAheadKept() {
+    return keptReadsAhead;
 }
 }
 
@@ -72,6 +79,7 @@ bool OfflineOriginals::sourceChanged() const {
 
 void OfflineOriginals::reset() {
     m_originalPreview = {};
+    m_kept.clear();
     m_relinkSelection.clear();
 }
 
@@ -196,6 +204,68 @@ void OfflineOriginals::watchSelectedSource() {
         m_sourceWatcher.addPath(path);
 }
 
+OfflineOriginals::ReadAhead OfflineOriginals::readSource(const QString &path, const QSize &size, bool oriented) {
+    ReadAhead result{path, size, oriented};
+    const FileStamp before = fileStamp(path);
+    result.read = readPreviewSource(path, oriented, size);
+    // A failed read keeps no stamp, so it is never used: the photo is read again when opened.
+    if (!result.read.image.isNull() && before == fileStamp(path) && stampSettled(before))
+        result.stamp = before;
+    return result;
+}
+
+const OfflineOriginals::ReadAhead *OfflineOriginals::keptRead(const QString &path, const QSize &size,
+                                                              bool oriented) const {
+    for (const auto &kept : m_kept)
+        if (kept.path == path && kept.size == size && kept.oriented == oriented)
+            return &kept;
+    return nullptr;
+}
+
+void OfflineOriginals::keepRead(ReadAhead read) {
+    // The selected photo and those either side of it, with one to spare for a step back.
+    constexpr qsizetype keptReads = 4;
+    m_kept.removeIf([&](const ReadAhead &kept) {
+        return kept.path == read.path && kept.size == read.size && kept.oriented == read.oriented;
+    });
+    m_kept.prepend(std::move(read));
+    while (m_kept.size() > keptReads)
+        m_kept.removeLast();
+}
+
+void OfflineOriginals::readAhead() {
+    if (m_readingAhead || m_loadingPreview || m_catalog.transfer() || m_library.selected() < 0)
+        return;
+    const auto &model = m_library.libraryModel();
+    const int shown = model.rowForKey(m_library.selectedPhoto().key());
+    if (shown < 0)
+        return;
+    for (const int row : {shown + 1, shown - 1}) {
+        const int source = model.sourceRowForKey(model.keyAt(row));
+        if (!m_library.contains(source))
+            continue;
+        const auto &photo = m_library.photo(source);
+        if (photo.missing || keptRead(photo.path, photo.size, photo.pngExifOrientation))
+            continue;
+        m_readingAhead = true;
+        auto *watcher = new QFutureWatcher<ReadAhead>(this);
+        connect(watcher, &QFutureWatcherBase::finished, this,
+                [this, watcher, generation = m_library.generation()] {
+            watcher->deleteLater();
+            m_readingAhead = false;
+            if (generation != m_library.generation())
+                return;
+            // A failed read is kept too, so it isn't tried again and again; it is never used.
+            keepRead(watcher->result());
+            ++offline_originals_testing::keptReadsAhead;
+            readAhead();
+        });
+        watcher->setFuture(QtConcurrent::run(&OfflineOriginals::readSource, photo.path, photo.size,
+                                             photo.pngExifOrientation));
+        return;
+    }
+}
+
 void OfflineOriginals::loadSelectedPreview() {
     if (m_loadingPreview || m_catalog.transfer() || !m_catalog.loadError().isEmpty() ||
         m_library.selected() < 0 || sourceReady() || sourceMissing())
@@ -207,7 +277,12 @@ void OfflineOriginals::loadSelectedPreview() {
         QImage image;
         bool missing = false;
         bool changed = false;
+        // The read the preview came from, to keep.
+        ReadAhead read = {};
     };
+    std::optional<ReadAhead> kept;
+    if (const auto *read = keptRead(photo.path, photo.size, photo.pngExifOrientation); read && read->stamp.isValid())
+        kept = *read;
     auto *watcher = new QFutureWatcher<Preview>(this);
     connect(watcher, &QFutureWatcherBase::finished, this,
             [this, watcher, index = m_library.selected(), generation = m_library.generation(),
@@ -226,36 +301,43 @@ void OfflineOriginals::loadSelectedPreview() {
                 emit originalLoaded(index);
             emit sourceUpdated();
         }
+        if (generation == m_library.generation() && !preview.missing && preview.read.stamp.isValid())
+            keepRead(preview.read);
         loadSelectedPreview();
+        readAhead();
         m_thumbnails.loadNext();
     });
     watcher->setFuture(QtConcurrent::run([path = photo.path, expectedSize = photo.size,
                                          oriented = photo.pngExifOrientation,
-                                         id = photo.id, catalog = m_catalog.path()] {
+                                         id = photo.id, catalog = m_catalog.path(), kept] {
         QFileInfo source(path);
         source.stat();
-        const QImage image = readPhoto(path, oriented);
+        // Read ahead from this file as it is now, or read now.
+        const ReadAhead fresh = kept && fileStamp(path) == kept->stamp ? *kept : readSource(path, expectedSize, oriented);
+        const PreviewSource &read = fresh.read;
         // Its camera, for the camera profile picker and paste (issue #144), off the GUI thread.
         cachedCameraModel(path);
-        const auto cached = readOfflinePreview(catalog, id);
+        // The fingerprint and stamp only: the saved preview's pixels are needed only if the original
+        // no longer matches, or the record holds none (an evicted preview).
+        const auto cached = readOfflinePreview(catalog, id, false);
         const bool matches = sourceMatches(catalog, id, cached, source);
         previewChecked();
-        if (image.size() == expectedSize && matches && sameFileVersion(source, QFileInfo(path))) {
-            if (cached.image.isNull()) {
+        if (read.fullSize == expectedSize && matches && sameFileVersion(source, QFileInfo(path))) {
+            if (!cached.hasPreview) {
                 // A verified fingerprint is reused for an evicted preview instead of hashing again.
                 if (cached.fingerprint.isEmpty())
-                    cacheOriginal(catalog, id, source, image);
+                    cacheOriginal(catalog, id, source, read.image);
                 else
-                    saveOfflinePreview(catalog, id, {cached.fingerprint, resizedPreview(image, QSize(512, 512))});
+                    saveOfflinePreview(catalog, id, {cached.fingerprint, resizedPreview(read.image, QSize(512, 512))});
                 pruneOfflinePreviews(catalog);
             }
-            return Preview{resizedPreview(image, previewBounds), false};
+            return Preview{read.image, false, false, fresh};
         }
         // A same-size photo with different bytes was usually rewritten in place, for example by a metadata
         // editor. It stays offline until the user confirms it with acceptChangedSource().
-        const bool changed = !matches && !image.isNull() && image.size() == expectedSize &&
+        const bool changed = !matches && !read.image.isNull() && read.fullSize == expectedSize &&
                              sameFileVersion(source, QFileInfo(path));
-        return Preview{cached.image, true, changed};
+        return Preview{readOfflinePreview(catalog, id).image, true, changed};
     }));
 }
 

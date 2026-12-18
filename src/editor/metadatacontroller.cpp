@@ -998,7 +998,7 @@ void MetadataController::startRead(const Request &request) {
         before.stat();
         if (verify && (!before.isFile() ||
                        (!catalog.isEmpty() && !id.isEmpty() &&
-                        !sourceMatches(catalog, id, readOfflinePreview(catalog, id), before))))
+                        !sourceMatches(catalog, id, readOfflinePreview(catalog, id, false), before))))
             return std::nullopt;
         auto record = readSourceRecord(path);
         // A file rewritten during the read may no longer be the verified original.

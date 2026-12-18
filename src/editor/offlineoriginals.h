@@ -7,6 +7,9 @@
 #include <QUrl>
 #include <functional>
 
+#include "fingerprintcache.h"
+#include "originalcheck.h"
+
 class CatalogSession;
 class FilePicker;
 class PhotoLibrary;
@@ -19,6 +22,11 @@ class ThumbnailCache;
 // file elsewhere that matches its fingerprint. The selected file is watched, so an edit to it on
 // disk reloads the preview. Accepting and relinking are catalog transfers. Accepting a changed file
 // changes the original's fingerprint, so the same transfer reads and saves its source metadata again.
+//
+// Read ahead (issue #244): once the selected photo's preview is read, the photos beside it in the
+// library's order are read too, on a worker and one at a time. Those reads, and the selected photo's,
+// are kept with the stamp of the file they came from, so opening one of them again decodes nothing
+// while its file keeps that stamp; the fingerprint check still runs as before.
 class OfflineOriginals : public QObject {
     Q_OBJECT
 public:
@@ -85,6 +93,23 @@ signals:
     void originalLoaded(int row);
 
 private:
+    // A photo's preview read, and the stamp of the file it was read from: invalid when the file
+    // changed during the read or too recently to trust its stamp (see stampSettled).
+    struct ReadAhead {
+        QString path;
+        QSize size;
+        bool oriented = false;
+        FileStamp stamp;
+        PreviewSource read;
+    };
+    static ReadAhead readSource(const QString &path, const QSize &size, bool oriented);
+    // The kept read for photo, if any, whatever its stamp.
+    const ReadAhead *keptRead(const QString &path, const QSize &size, bool oriented) const;
+    // Keeps read, the most recent first, forgetting the oldest beyond a few.
+    void keepRead(ReadAhead read);
+    // Starts reading the next unread photo beside the selected one, unless a read is running.
+    void readAhead();
+
     PhotoLibrary &m_library;
     CatalogSession &m_catalog;
     ThumbnailCache &m_thumbnails;
@@ -111,10 +136,15 @@ private:
     int m_sourceGeneration = 0;
     QString m_relinkSelection;
     QFileSystemWatcher m_sourceWatcher;
+    QList<ReadAhead> m_kept;
+    bool m_readingAhead = false;
 };
 
 namespace offline_originals_testing {
 // Runs in each preview worker after it has read the original and compared it with the saved
 // fingerprint, so a test can hold the worker there while the file changes. Empty removes it.
 void setPreviewCheckedHook(std::function<void()> hook);
+// Read-ahead results kept so far in this process, counted on the GUI thread (issue #244), so a test can
+// wait for one rather than for a time.
+quint64 readsAheadKept();
 }

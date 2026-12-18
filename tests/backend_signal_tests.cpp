@@ -40,10 +40,15 @@ public:
             const QMetaMethod signal = meta.method(i);
             if (signal.methodType() != QMetaMethod::Signal)
                 continue;
+            m_signals.append(QString::fromLatin1(signal.name()));
+            // A preview render finishes on its worker's time, and edits made while one runs coalesce
+            // into the next (issue #244), so how many there are isn't part of the order recorded; each
+            // step waits for them to finish. The editor tests cover previewChanged.
+            if (signal.name() == "previewChanged")
+                continue;
             // The spy connects first, so its arguments are ready when record() runs.
             m_spies[i] = std::make_shared<QSignalSpy>(&backend, signal);
             connect(&backend, signal, this, record);
-            m_signals.append(QString::fromLatin1(signal.name()));
         }
     }
 
@@ -127,7 +132,8 @@ private slots:
                                    "batchExportFinished", "autoMasksChanged", "autoMaskSelected",
                                    "fileUndoChanged", "fileOperationFinished", "metadataPresetsChanged",
                                    "watchFoldersChanged", "watchFolderSelected", "catalogSwitched",
-                                   "catalogSettingsChanged", "scheduledBackupFinished", "backupFolderSelected"};
+                                   "catalogSettingsChanged", "scheduledBackupFinished", "backupFolderSelected",
+                                   "previewChanged"};
         QCOMPARE(recorder.signalNames(), expected);
     }
 
@@ -170,7 +176,7 @@ private slots:
             gate->setOpen(true);
             catalog_session_testing::setSaveHook({});
         });
-        const auto idle = [&] { return !backend.busy() && !backend.catalogTransfer(); };
+        const auto idle = [&] { return !backend.busy() && !backend.catalogTransfer() && !backend.previewRendering(); };
         // Waits for the step's condition, lets late events arrive, and records the step; then lets its
         // saves finish and records what they emit.
         const auto step = [&](const QString &name, const std::function<bool()> &done) {

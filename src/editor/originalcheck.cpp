@@ -1,8 +1,11 @@
 #include "originalcheck.h"
 
 #include <QFileInfo>
+#include <algorithm>
+#include <cmath>
 
 #include "fingerprintcache.h"
+#include "imaging/photo_io.h"
 #include "importcopy.h"
 #include "offlinepreview.h"
 
@@ -10,6 +13,22 @@ QImage resizedPreview(const QImage &image, const QSize &bounds) {
     if (image.width() <= bounds.width() && image.height() <= bounds.height())
         return image;
     return image.scaled(bounds, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+}
+
+PreviewSource readPreviewSource(const QString &path, bool oriented, const QSize &expected, const ProfileRead *profile) {
+    if (rawPhotoExtensions().contains(QFileInfo(path).suffix().toLower())) {
+        const QImage image = readPhoto(path, oriented, false, ExportProfile::SRgb, profile);
+        return {resizedPreview(image, previewBounds), image.size()};
+    }
+    // The shorter side that keeps the longer one at previewBounds or more, so the fit only scales down.
+    const int longer = std::max(expected.width(), expected.height());
+    const int shorter = std::min(expected.width(), expected.height());
+    const int bound = std::max(previewBounds.width(), previewBounds.height());
+    const int minimumSide = expected.isValid() && longer > bound
+                                ? int(std::ceil(double(bound) * shorter / longer))
+                                : std::max(shorter, bound);
+    const ReducedPhoto read = readReducedPhoto(path, std::max(1, minimumSide), oriented);
+    return {resizedPreview(read.image, previewBounds), read.fullSize};
 }
 
 void saveVerifiedOriginal(const QString &catalog, const QString &id, const Fingerprint &fingerprint,
