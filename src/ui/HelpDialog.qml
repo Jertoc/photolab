@@ -12,8 +12,10 @@ AppDialog {
         alignment: Qt.AlignRight
         ActionButton { text: qsTr("Close"); onClicked: help.close() }
     }
-    contentItem: ColumnLayout {
-        implicitWidth: 330
+    height: fittedHeight
+    contentItem: DialogBody {
+        focus: true
+        activeFocusOnTab: true
         Repeater {
             model: [
                 [qsTr("Library"), "Ctrl+L"],
@@ -45,8 +47,9 @@ AppDialog {
                 [qsTr("Quit"), "Q"], [qsTr("Keyboard shortcuts"), "?"]
             ]
             delegate: RowLayout {
+                Layout.fillWidth: true
                 required property var modelData
-                Label { Layout.fillWidth: true; text: parent.modelData[0] }
+                Label { Layout.fillWidth: true; wrapMode: Text.Wrap; text: parent.modelData[0] }
                 Label { text: parent.modelData[1]; color: theme.accent }
             }
         }
