@@ -51,6 +51,7 @@ ColumnLayout {
     // On another photo, text typed but not yet committed is saved to the photo it was typed for,
     // never to the new one, and the location is hidden again.
     onPhotoChanged: {
+        clearDialog.close()
         hideLocation()
         sidecarMessage = ""
         // Another photo can be in conflict too; its overwrite must be confirmed on its own.
@@ -71,12 +72,20 @@ ColumnLayout {
         target: backend
         function onCatalogRestored() { info.discardTypedText() }
         // A write runs on a worker; its result is shown only for the photo it was for.
-        function onSidecarWriteFinished(photo, result) {
-            if (photo === info.photo)
+        function onSidecarWriteFinished(photo, result, languages, sha256) {
+            if (photo !== info.photo)
+                return
+            if (result === "otherLanguages") {
+                clearDialog.languages = languages
+                clearDialog.sha256 = sha256
+                clearDialog.open()
+            } else {
                 info.sidecarMessage = info.sidecarText(result)
+            }
         }
     }
     function discardTypedText() {
+        clearDialog.close()
         hideLocation()
         sidecarMessage = ""
         conflictBanner.confirming = false
@@ -504,6 +513,25 @@ ColumnLayout {
         text: qsTr("Metadata presets…")
         Accessible.name: qsTr("Metadata presets")
         onClicked: info.showMetadataPresets()
+    }
+
+    AppDialog {
+        id: clearDialog
+        objectName: "clearLanguagesDialog"
+        property list<string> languages
+        property string sha256
+        title: qsTr("Clear all languages?")
+        standardButtons: Dialog.Cancel | Dialog.Ok
+        onAccepted: {
+            const result = backend.confirmLanguageClear(info.photo, languages, sha256)
+            info.sidecarMessage = result === "started" ? "" : info.sidecarText(result)
+        }
+        Label {
+            width: 380
+            wrapMode: Text.Wrap
+            textFormat: Text.PlainText
+            text: qsTr("Clearing these fields will also remove translations from the sidecar:\n%1").arg(clearDialog.languages.join("\n"))
+        }
     }
 
     // Writes the catalog's fields beside the original, only when asked.
