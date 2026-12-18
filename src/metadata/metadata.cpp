@@ -329,7 +329,8 @@ QString lensText(const Exiv2::ExifData &exif) {
         const auto it = Exiv2::lensName(exif);
         if (it != exif.end()) {
             const QString printed = cleanText(it->print(&exif));
-            if (!printed.isEmpty() && !printed.startsWith('(') && printed != "Unknown")
+            if (!printed.isEmpty() && !printed.startsWith('(') && printed != "Unknown" &&
+                printed.compare("n/a", Qt::CaseInsensitive) != 0)
                 lens = printed;
         }
     });
@@ -1908,12 +1909,15 @@ EmbedResult embedDngMetadata(const QByteArray &dng, const QString &source,
             return result;
         }
         std::lock_guard<std::mutex> lock(sidecarMutex);
-        auto raw = Exiv2::ImageFactory::open(QFile::encodeName(source).toStdString());
-        if (!raw) {
-            result.error = QStringLiteral("Could not read the camera metadata.");
-            return result;
-        }
-        raw->readMetadata();
+        // LibRaw can decode some sources that Exiv2 cannot read.
+        Exiv2::Image::UniquePtr raw;
+        attempt([&] {
+            auto sourceImage = Exiv2::ImageFactory::open(QFile::encodeName(source).toStdString());
+            if (sourceImage) {
+                sourceImage->readMetadata();
+                raw = std::move(sourceImage);
+            }
+        });
         Exiv2::XmpProperties::unregisterNs();
         image->readMetadata();
         const auto *version = findExif(image->exifData(), "Exif.Image.DNGVersion");
@@ -1923,16 +1927,23 @@ EmbedResult embedDngMetadata(const QByteArray &dng, const QString &source,
             return result;
         }
         const int turned = int(orientation->toInt64());
-        // Keep the source's typed values, including unnormalized camera names and exact fractions.
-        // Never transplant maker notes, offsets, or the source's image layout.
-        for (const char *key : {"Exif.Image.Make", "Exif.Image.Model", "Exif.Photo.ISOSpeedRatings",
-                                "Exif.Photo.FNumber", "Exif.Photo.ExposureTime", "Exif.Photo.FocalLength"}) {
-            if (const auto *datum = findExif(raw->exifData(), key))
-                image->exifData()[key] = datum->value();
+        if (!raw && !metadata) {
+            result.ok = true;
+            result.bytes = dng;
+            return result;
         }
-        const QString lens = lensText(raw->exifData());
-        if (!lens.isEmpty())
-            image->exifData()["Exif.Photo.LensModel"] = lens.toStdString();
+        if (raw) {
+            // Keep the source's typed values, including unnormalized camera names and exact fractions.
+            // Never transplant maker notes, offsets, or the source's image layout.
+            for (const char *key : {"Exif.Image.Make", "Exif.Image.Model", "Exif.Photo.ISOSpeedRatings",
+                                    "Exif.Photo.FNumber", "Exif.Photo.ExposureTime", "Exif.Photo.FocalLength"}) {
+                if (const auto *datum = findExif(raw->exifData(), key))
+                    image->exifData()[key] = datum->value();
+            }
+            const QString lens = lensText(raw->exifData());
+            if (!lens.isEmpty())
+                image->exifData()["Exif.Photo.LensModel"] = lens.toStdString();
+        }
 
         std::map<std::string, std::string> kept;
         for (const auto &datum : image->exifData())
@@ -1948,6 +1959,7 @@ EmbedResult embedDngMetadata(const QByteArray &dng, const QString &source,
             // fillExport states orientation 1 for rendered pixels; retain the DNG's own orientation.
             image->exifData()["Exif.Image.Orientation"] = uint16_t(turned);
         } else {
+            // Preserve the original DNG XMP packet and its recorded adjustments when metadata is off.
             image->writeXmpFromPacket(true);
         }
         image->writeMetadata();

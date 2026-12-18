@@ -1583,6 +1583,27 @@ private slots:
         QVERIFY(!QFileInfo::exists(dir.filePath("photo.dng")));
     }
 
+    void dngSkipsUnreadableSourceExif() {
+        QTemporaryDir dir;
+        const QString source = dir.filePath("camera.dng");
+        QVERIFY(writeSyntheticDng(source));
+        const auto dng = encodeRawDng(source, {}, readPhoto(source).size());
+        QCOMPARE(dng.status, RawDngStatus::Written);
+        const QString missing = dir.filePath("missing.crw");
+        const auto unchanged = embedDngMetadata(dng.bytes, missing, std::nullopt);
+        QVERIFY2(unchanged.ok, qPrintable(unchanged.error));
+        QCOMPARE(unchanged.bytes, dng.bytes);
+
+        ExportMetadata metadata;
+        metadata.title = "Harbour";
+        const auto embedded = embedDngMetadata(dng.bytes, missing, metadata);
+        QVERIFY2(embedded.ok, qPrintable(embedded.error));
+        QVERIFY(sameRawDngData(dng.bytes, embedded.bytes));
+        const QString path = dir.filePath("export.dng");
+        QVERIFY(SidecarFixture::writeBytes(path, embedded.bytes));
+        QCOMPARE(embeddedMetadata(path).value("Xmp.dc.title"), QString("lang=\"x-default\" Harbour"));
+    }
+
     void dngKeepsCameraExif_data() {
         QTest::addColumn<bool>("external");
         QTest::newRow("Exiv2") << false;
