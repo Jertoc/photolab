@@ -1638,6 +1638,36 @@ private slots:
             QCOMPARE(process.exitCode(), 0);
             QCOMPARE(process.readAllStandardOutput().trimmed(), QByteArray("OK"));
         }
+
+        // Canon CameraSettings identify a 50 mm f/1.8 without a standard LensModel.
+        for (const bool blank : {false, true}) {
+            const QString raw = dir.filePath(blank ? "blank.dng" : "missing.dng");
+            QVERIFY(writeSyntheticDng(raw));
+            QList<MetadataValue> canon{{"Exif.Image.Make", "Canon"}, {"Exif.CanonCs.LensType", "1"},
+                                       {"Exif.CanonCs.Lens", "50 50 1"}, {"Exif.CanonCs.MaxAperture", "54"}};
+            if (blank)
+                canon.append(MetadataValue{"Exif.Photo.LensModel", "   "});
+            QCOMPARE(stampPhoto(raw, canon), QString());
+            QCOMPARE(embeddedMetadata(raw).contains("Exif.Photo.LensModel"), blank);
+            const QString lens = readSourceMetadata(raw).lens;
+            QCOMPARE(lens, QStringLiteral("Canon EF 50mm f/1.8"));
+            const QString path = dir.filePath(blank ? "blank-out.dng" : "missing-out.dng");
+            std::optional<ExportMetadata> metadata;
+            if (blank)
+                metadata.emplace().title = "Harbour";
+            QCOMPARE(writeRawDngExport(raw, path, {}, size, false, metadata, nullptr), ExportResult::Written);
+            const auto exported = embeddedMetadata(path);
+            QCOMPARE(exported.value("Exif.Photo.LensModel"), lens);
+            QVERIFY(!exported.contains("Exif.Photo.MakerNote"));
+            QVERIFY(!exported.contains("Exif.CanonCs.LensType"));
+            if (external) {
+                QProcess process;
+                process.start(exiftool, {"-s3", "-ExifIFD:LensModel", path});
+                QVERIFY(process.waitForFinished());
+                QCOMPARE(process.exitCode(), 0);
+                QCOMPARE(process.readAllStandardOutput().trimmed(), lens.toUtf8());
+            }
+        }
     }
 
     void embedsMetadataInADngKeepingItsData() {
