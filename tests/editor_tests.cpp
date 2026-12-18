@@ -1583,6 +1583,63 @@ private slots:
         QVERIFY(!QFileInfo::exists(dir.filePath("photo.dng")));
     }
 
+    void dngKeepsCameraExif_data() {
+        QTest::addColumn<bool>("external");
+        QTest::newRow("Exiv2") << false;
+        QTest::newRow("exiftool") << true;
+    }
+
+    void dngKeepsCameraExif() {
+        QFETCH(bool, external);
+        const QString exiftool = exiftoolPath();
+        if (external && exiftool.isEmpty()) {
+            if (qEnvironmentVariableIsSet("PHOTOLAB_REQUIRE_EXIFTOOL"))
+                QFAIL("exiftool isn't installed, and PHOTOLAB_REQUIRE_EXIFTOOL requires it");
+            QSKIP("exiftool isn't installed");
+        }
+        QTemporaryDir dir;
+        const QString source = dir.filePath("camera.dng");
+        QVERIFY(writeSyntheticDng(source));
+        const QList<MetadataValue> fields{
+            {"Exif.Image.Make", "NIKON CORPORATION"}, {"Exif.Image.Model", "NIKON Test Camera"},
+            {"Exif.Photo.ISOSpeedRatings", "100"}, {"Exif.Photo.LensModel", "Test Prime"},
+            {"Exif.Photo.FNumber", "56/10"}, {"Exif.Photo.ExposureTime", "13/10"},
+            {"Exif.Photo.FocalLength", "850/10"}};
+        QCOMPARE(stampPhoto(source, fields), QString());
+        const auto original = embeddedMetadata(source);
+        const QSize size = readPhoto(source).size();
+        QVERIFY(!size.isEmpty());
+        for (const bool withMetadata : {false, true}) {
+            std::optional<ExportMetadata> metadata;
+            if (withMetadata)
+                metadata.emplace().title = "Harbour";
+            const QString path = dir.filePath(withMetadata ? "with.dng" : "without.dng");
+            QCOMPARE(writeRawDngExport(source, path, {}, size, false, metadata, nullptr), ExportResult::Written);
+            if (!external) {
+                const auto exported = embeddedMetadata(path);
+                for (const auto &field : fields) {
+                    QCOMPARE(original.value(field.key), field.value);
+                    QCOMPARE(exported.value(field.key), original.value(field.key));
+                }
+                continue;
+            }
+            QProcess process;
+            process.start(exiftool, {"-T", "-n", "-IFD0:Make", "-IFD0:Model", "-ExifIFD:ISO",
+                                     "-ExifIFD:LensModel", "-ExifIFD:FNumber", "-ExifIFD:ExposureTime",
+                                     "-ExifIFD:FocalLength", source, path});
+            QVERIFY(process.waitForFinished());
+            QCOMPARE(process.exitCode(), 0);
+            const auto rows = process.readAllStandardOutput().trimmed().split('\n');
+            QCOMPARE(rows.size(), 2);
+            QVERIFY(!rows.first().split('\t').contains("-"));
+            QCOMPARE(rows.last(), rows.first());
+            process.start(exiftool, {"-s3", "-validate", path});
+            QVERIFY(process.waitForFinished());
+            QCOMPARE(process.exitCode(), 0);
+            QCOMPARE(process.readAllStandardOutput().trimmed(), QByteArray("OK"));
+        }
+    }
+
     void embedsMetadataInADngKeepingItsData() {
         QTemporaryDir dir;
         const QString source = dir.filePath("camera.dng");
