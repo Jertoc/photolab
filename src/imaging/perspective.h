@@ -13,6 +13,9 @@ struct GuideLine {
     QPointF to;
     // Should be upright; otherwise level.
     bool upright = true;
+    // How much the line counts in the solve: 1 for a line drawn, its length for one Upright found
+    // (issue #241, upright.h).
+    double weight = 1;
 };
 
 struct WarpAxes {

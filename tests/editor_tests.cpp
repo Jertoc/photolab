@@ -63,6 +63,8 @@
 #include "editor/lookstore.h"
 #include "editor/profilestore.h"
 #include "imaging/editfields.h"
+#include "imaging/upright.h"
+#include "architecturefixture.h"
 #include "editor/photolibrary.h"
 #include "editor/sidecarwrite.h"
 #include "editor/thumbnailcache.h"
@@ -4240,6 +4242,168 @@ private slots:
         backend.applyCrop(QRectF(0.5, 0, 0.5, 1));
         QVERIFY(backend.autoTone());
         QVERIFY2(dark > value(Adjustments::Exposure) + 100, qPrintable(QString("%1 vs %2").arg(dark).arg(value(Adjustments::Exposure))));
+        QTRY_VERIFY(!backend.catalogSaving());
+    }
+
+    // Issue #241: each Upright mode sets Straighten and the perspective as one undo step, from the
+    // photo's lines as measured before any warp, so the same photo always gives the same values
+    // whatever mode came before. Nothing else changes but the crop kept inside the warped photo;
+    // the stored recipe gains no key, and the mode isn't stored.
+    void editSessionUprightsAsOneStep() {
+        EditFixture f;
+        const QSize size(600, 400);
+        const auto fixture = architectureFixture(size, {-37, 42, 18});
+        const QString path = f.dir.filePath("facade.png");
+        QVERIFY(fixture.photo.save(path));
+        QVERIFY(f.open({QFileInfo(path).canonicalFilePath()}) && f.show(0) && f.originals.sourceReady());
+        QTRY_VERIFY(!f.session.saving());
+        const auto storedRecipe = [&] {
+            QJsonObject recipe;
+            {
+                auto database = QSqlDatabase::addDatabase("QSQLITE", "upright-test");
+                database.setDatabaseName(f.catalog());
+                if (database.open()) {
+                    QSqlQuery query("SELECT recipe FROM photos", database);
+                    if (query.next())
+                        recipe = QJsonDocument::fromJson(query.value(0).toByteArray()).object();
+                }
+            }
+            QSqlDatabase::removeDatabase("upright-test");
+            return recipe;
+        };
+        f.edit.adjust(Adjustments::Exposure, 20);
+        f.edit.finishAdjustment();
+        QTRY_VERIFY(!f.session.saving());
+        const QStringList keysBefore = storedRecipe().keys();
+        QVERIFY(keysBefore.contains("exposure"));
+        const Adjustments unwarped = f.photo().edits();
+        // A drag in progress ends first, as its own step.
+        f.edit.adjust(Adjustments::Contrast, 15);
+        QMap<int, PhotoWarp> first;
+        // (Full and Auto agree on this facade, so they don't follow each other: the same values again
+        // are no step, as below.)
+        for (const auto mode : {upright::Mode::Full, upright::Mode::Level, upright::Mode::Auto, upright::Mode::Vertical,
+                                upright::Mode::Full, upright::Mode::Level, upright::Mode::Vertical, upright::Mode::Auto}) {
+            const Adjustments before = f.photo().edits();
+            const auto steps = f.photo().history.size();
+            f.take();
+            QVERIFY(f.edit.autoUpright(mode));
+            QCOMPARE(f.edit.activeControl(), -1);
+            QCOMPARE(f.photo().history.size(), steps + 1);
+            QCOMPARE(f.photo().step, int(steps));
+            QVERIFY(!f.take().join(" ").contains("status"));
+            const Adjustments after = f.photo().edits();
+            const PhotoWarp warp = warpOf(after);
+            // The values the imaging solve gives the same pixels; the same each time.
+            const auto solved = upright::solve(upright::measuredPhoto(f.originals.developedPreview(), unwarped), mode);
+            QVERIFY(solved);
+            QCOMPARE(warp, *solved);
+            if (first.contains(int(mode)))
+                QCOMPARE(warp, first[int(mode)]);
+            first[int(mode)] = warp;
+            if (mode == upright::Mode::Level)
+                QVERIFY(warp.vertical == 0 && warp.horizontal == 0 && warp.straighten != 0);
+            if (mode == upright::Mode::Vertical)
+                QVERIFY(warp.horizontal == 0 && warp.vertical != 0);
+            if (mode == upright::Mode::Full || mode == upright::Mode::Auto)
+                QVERIFY(warp.vertical != 0 && warp.horizontal != 0);
+            // Only Straighten and the perspective, and the crop kept inside the warped photo.
+            QVERIFY(cropInsidePhoto(after.crop, size, warp));
+            Adjustments rest = after;
+            rest.straighten = before.straighten;
+            rest.perspectiveVertical = before.perspectiveVertical;
+            rest.perspectiveHorizontal = before.perspectiveHorizontal;
+            rest.crop = before.crop;
+            QVERIFY(rest == before);
+            QCOMPARE(after.values[Adjustments::Contrast], 15);
+            QVERIFY(f.edit.historyChanges().last() == QStringList{"geometry"} ||
+                    f.edit.historyChanges().last() == (QStringList{"geometry", "crop"}));
+            // One undo step back, one redo step forward.
+            f.edit.undo();
+            QVERIFY(f.photo().edits() == before);
+            f.edit.redo();
+            QVERIFY(f.photo().edits() == after);
+        }
+        // The same values again change nothing, so add no step.
+        const auto steps = f.photo().history.size();
+        QVERIFY(f.edit.autoUpright(upright::Mode::Auto));
+        QVERIFY(f.edit.autoUpright(upright::Mode::Full));
+        QCOMPARE(f.photo().history.size(), steps);
+        QTRY_VERIFY(!f.session.saving());
+        // No key but the existing ones it set, and nothing of the mode.
+        const QJsonObject recipe = storedRecipe();
+        QCOMPARE(recipe.value("straighten").toInt(), first[int(upright::Mode::Auto)].straighten);
+        QCOMPARE(recipe.value("perspectiveVertical").toInt(), first[int(upright::Mode::Auto)].vertical);
+        QCOMPARE(recipe.value("perspectiveHorizontal").toInt(), first[int(upright::Mode::Auto)].horizontal);
+        const QStringList set{"contrast", "straighten", "perspectiveVertical", "perspectiveHorizontal", "crop"};
+        for (const QString &key : recipe.keys())
+            QVERIFY2(keysBefore.contains(key) || set.contains(key), qPrintable(key));
+        QVERIFY(!QJsonDocument(recipe).toJson().contains("pright"));
+
+        // A flipped photo: its lines are measured flipped, so the warp mirrors.
+        f.edit.applyCrop(QRectF(0, 0, 1, 1), {}, EditSession::Geometry{0, true, false, 0, 0});
+        QVERIFY(f.edit.autoUpright(upright::Mode::Full));
+        const PhotoWarp unflipped = first[int(upright::Mode::Full)], mirrored = warpOf(f.photo().edits());
+        QVERIFY2(qAbs(mirrored.straighten + unflipped.straighten) <= 1 && qAbs(mirrored.vertical - unflipped.vertical) <= 1 &&
+                     qAbs(mirrored.horizontal + unflipped.horizontal) <= 1,
+                 qPrintable(QString("%1/%2/%3").arg(mirrored.straighten).arg(mirrored.vertical).arg(mirrored.horizontal)));
+        QVERIFY(f.photo().edits().flipHorizontal);
+        QTRY_VERIFY(!f.session.saving());
+    }
+
+    // Issue #241: a photo without usable lines (one color, a smooth gradient, noise) changes nothing
+    // in any mode, pushes no undo step, and says why (status 45); a mode out of range is refused.
+    void uprightChangesNothingWithoutLines() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QSize size(600, 400);
+        QImage flat(size, QImage::Format_RGB32);
+        flat.fill(QColor(90, 110, 140));
+        QImage gradient(size, QImage::Format_RGB32);
+        QImage noise(size, QImage::Format_RGB32);
+        QRandomGenerator random(241);
+        for (int y = 0; y < size.height(); ++y)
+            for (int x = 0; x < size.width(); ++x) {
+                const int v = 40 + 180 * x / size.width();
+                gradient.setPixel(x, y, qRgb(v, 200 - v / 2, 120));
+                noise.setPixel(x, y, qRgb(random.bounded(256), random.bounded(256), random.bounded(256)));
+            }
+        QList<QUrl> urls;
+        for (const auto &[name, image] : {std::pair{"flat.png", flat}, std::pair{"gradient.png", gradient},
+                                          std::pair{"noise.png", noise}}) {
+            QVERIFY(image.save(dir.filePath(name)));
+            urls << QUrl::fromLocalFile(dir.filePath(name));
+        }
+        Backend backend;
+        backend.openCatalog(dir.filePath("catalog.sqlite3"), urls);
+        QTRY_VERIFY(backend.sourceReady() && !backend.busy());
+        QSignalSpy status(&backend, &Backend::statusChanged);
+        for (int row = 0; row < 3; ++row) {
+            backend.select(row);
+            QTRY_VERIFY(backend.sourceReady() && !backend.busy());
+            backend.adjust(Adjustments::Exposure, 10);
+            backend.finishAdjustment();
+            const QVariantList values = backend.values();
+            const bool canUndo = backend.canUndo();
+            const int step = backend.historyStep();
+            for (int mode = 0; mode < 4; ++mode) {
+                status.clear();
+                QVERIFY(!backend.autoUpright(mode));
+                QCOMPARE(status.count(), 1);
+                QCOMPARE(status.first().first().toInt(), 45);
+                QCOMPARE(backend.values(), values);
+                QCOMPARE(backend.straighten(), 0);
+                QCOMPARE(backend.perspectiveVertical(), 0);
+                QCOMPARE(backend.perspectiveHorizontal(), 0);
+                QCOMPARE(backend.canUndo(), canUndo);
+                QCOMPARE(backend.historyStep(), step);
+            }
+            status.clear();
+            QVERIFY(!backend.autoUpright(-1));
+            QVERIFY(!backend.autoUpright(4));
+            QCOMPARE(status.count(), 0);
+            QCOMPARE(backend.historyStep(), step);
+        }
         QTRY_VERIFY(!backend.catalogSaving());
     }
 

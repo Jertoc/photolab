@@ -34,6 +34,7 @@
 #include <algorithm>
 #include <sys/stat.h>
 #include "architecturefixture.h"
+#include "imaging/upright.h"
 #include "editor/backend.h"
 #include "editor/editpresets.h"
 #include "editor/filepicker.h"
@@ -4567,6 +4568,7 @@ private slots:
         auto *strip = item(root, "filmstrip");
         QVERIFY(crop && panel && scroll);
         const QStringList tools{"straightenSlider", "perspectiveVerticalSlider", "perspectiveHorizontalSlider",
+                                "uprightAuto", "uprightLevel", "uprightVertical", "uprightFull",
                                 "cropAspect", "cropSwap", "levelTool", "guidedTool", "flipHorizontal",
                                 "cropClear", "flipVertical", "cropGuide"};
         const QStringList actions{"cropHint", "cropApply", "cropCancel"};
@@ -4882,6 +4884,139 @@ private slots:
         QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier);
         QCOMPARE(backend.perspectiveVertical(), 0);
         QCOMPARE(backend.dimensions(), size);
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join("\n")));
+        QTRY_VERIFY(!backend.catalogSaving());
+    }
+
+    // Issue #241: Crop's Upright buttons (Auto, Level, Vertical, Full) set Straighten and the
+    // perspective from the photo's lines, each one undo step, and the sliders show it; a flip being
+    // tried mirrors them; a photo without usable lines changes nothing and the status says so.
+    void cropToolUprights() {
+        QTemporaryDir dir;
+        Theme theme(dir.path());
+        Backend backend;
+        CatalogTestPicker picker;
+        backend.setPicker(&picker);
+        QQmlApplicationEngine engine;
+        engine.addImageProvider("photos", new PhotoProvider(backend));
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        window->resize(1400, 900);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+
+        const QSize size(480, 360);
+        const auto fixture = architectureFixture(size, {28, -46, 15});
+        QVERIFY(fixture.photo.save(dir.filePath("facade.png")));
+        QImage flat(size, QImage::Format_RGB32);
+        flat.fill(QColor(110, 130, 150));
+        QVERIFY(flat.save(dir.filePath("flat.png")));
+        backend.openCatalog(dir.filePath("catalog.sqlite3"),
+                            {QUrl::fromLocalFile(dir.filePath("facade.png")), QUrl::fromLocalFile(dir.filePath("flat.png"))});
+        QTRY_VERIFY(backend.sourceReady() && !backend.catalogSaving() && !backend.busy());
+        QTRY_COMPARE(backend.name(), QString("facade.png"));
+
+        auto *root = window->contentItem();
+        auto *view = window->findChild<QObject *>("photoView");
+        auto *crop = item(root, "cropOverlay");
+        auto *flip = item(root, "flipHorizontal");
+        QVERIFY(view && crop && flip);
+        const auto pending = [&] {
+            return PhotoWarp(view->property("straighten").toInt(), view->property("perspectiveVertical").toInt(),
+                             view->property("perspectiveHorizontal").toInt());
+        };
+        const auto stored = [&] {
+            return PhotoWarp(backend.straighten(), backend.perspectiveVertical(), backend.perspectiveHorizontal());
+        };
+        const auto sliders = [&] {
+            return PhotoWarp(qRound(item(root, "straightenSlider")->property("value").toDouble() * 10),
+                             qRound(item(root, "perspectiveVerticalSlider")->property("value").toDouble()),
+                             qRound(item(root, "perspectiveHorizontalSlider")->property("value").toDouble()));
+        };
+        const auto text = [](PhotoWarp w) { return QString("%1/%2/%3").arg(w.straighten).arg(w.vertical).arg(w.horizontal); };
+
+        QTest::keyClick(window, Qt::Key_C);
+        QTRY_VERIFY(crop->isVisible() && cropLaidOut(root));
+        const QStringList names{"uprightAuto", "uprightLevel", "uprightVertical", "uprightFull"};
+        const QStringList labels{"Auto", "Level", "Vertical", "Full"};
+        for (int i = 0; i < 4; ++i) {
+            auto *button = item(root, names[i]);
+            QVERIFY2(button && button->isVisible() && button->isEnabled(), qPrintable(names[i]));
+            QCOMPARE(button->property("text").toString(), labels[i]);
+        }
+        // Each mode is one step, the values those the photo's lines give, shown on the sliders.
+        int step = backend.historyStep();
+        // (Auto agrees with Full on this facade, so Full comes after Vertical below: the same values
+        // again would be no step.)
+        for (const int mode : {3, 1, 0, 2}) {
+            QVERIFY(QMetaObject::invokeMethod(item(root, names[mode]), "clicked"));
+            const auto expected = upright::solve(fixture.photo, upright::Mode(mode));
+            QVERIFY(expected);
+            QTRY_COMPARE(stored(), *expected);
+            QCOMPARE(backend.historyStep(), ++step);
+            QCOMPARE(pending(), *expected);
+            QCOMPARE(sliders(), *expected);
+            QVERIFY(crop->isVisible());
+        }
+        const PhotoWarp level = *upright::solve(fixture.photo, upright::Mode::Level);
+        // Level straightens only (this facade's level lines converge, so it doesn't make them all level).
+        QVERIFY2(level.vertical == 0 && level.horizontal == 0 && level.straighten > 0, qPrintable(text(level)));
+        const PhotoWarp full = *upright::solve(fixture.photo, upright::Mode::Full);
+        QVERIFY2(qAbs(full.straighten - 28) <= 2 && qAbs(full.vertical + 46) <= 2 && qAbs(full.horizontal - 15) <= 2,
+                 qPrintable(text(full)));
+        // A flip being tried: stored for the photo as stored, shown mirrored.
+        QVERIFY(QMetaObject::invokeMethod(flip, "clicked"));
+        QVERIFY(QMetaObject::invokeMethod(item(root, "uprightFull"), "clicked"));
+        QTRY_COMPARE(stored(), full);
+        QCOMPARE(pending(), PhotoWarp(-full.straighten, full.vertical, -full.horizontal));
+        QCOMPARE(backend.historyStep(), ++step);
+        // Applied, the flip and the mirrored values are one more step.
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY(!crop->isVisible());
+        QVERIFY(backend.flipHorizontal());
+        QCOMPARE(stored(), PhotoWarp(-full.straighten, full.vertical, -full.horizontal));
+        QCOMPARE(backend.historyStep(), ++step);
+        // Undo goes back a step at a time: the flip, then Full, to Vertical.
+        QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier);
+        QTRY_COMPARE(stored(), full);
+        QVERIFY(!backend.flipHorizontal());
+        QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier);
+        QTRY_COMPARE(stored(), *upright::solve(fixture.photo, upright::Mode::Vertical));
+        QCOMPARE(backend.historyStep(), step - 2);
+
+        // No usable lines: nothing changes, and the status says so.
+        backend.select(1);
+        QTRY_VERIFY(backend.sourceReady() && !backend.busy() && backend.name() == "flat.png");
+        QTest::keyClick(window, Qt::Key_C);
+        QTRY_VERIFY(crop->isVisible() && cropLaidOut(root));
+        auto *status = item(root, "operationStatus");
+        QVERIFY(status);
+        const int flatStep = backend.historyStep();
+        for (const auto &name : names) {
+            QVERIFY(QMetaObject::invokeMethod(item(root, name), "clicked"));
+            QCOMPARE(backend.historyStep(), flatStep);
+            QCOMPARE(stored(), PhotoWarp());
+            QCOMPARE(pending(), PhotoWarp());
+            QTRY_COMPARE(status->property("text").toString(),
+                         QString("Upright found no usable lines in this photo, so nothing changed."));
+            QVERIFY(status->isVisible());
+        }
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!crop->isVisible());
+        QCOMPARE(backend.historyStep(), flatStep);
+        // The status before it, the import's invalid file name template (issue #240), is its own.
+        emit backend.statusChanged(44);
+        QTRY_VERIFY(status->property("text").toString().startsWith("A file name template uses only"));
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join("\n")));
         QTRY_VERIFY(!backend.catalogSaving());
     }

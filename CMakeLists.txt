@@ -21,6 +21,9 @@ pkg_check_modules(LibTiff REQUIRED IMPORTED_TARGET libtiff-4)
 pkg_check_modules(Lensfun REQUIRED IMPORTED_TARGET lensfun)
 # Automatic masks (issue #23) run models with ONNX Runtime on the CPU (onnxruntime-cpu on Arch).
 pkg_check_modules(OnnxRuntime REQUIRED IMPORTED_TARGET libonnxruntime)
+# Upright (issue #241) finds lines with OpenCV's core and imgproc (opencv on Arch). Its CMake package,
+# not pkg-config, so OpenCV 4 and 5 are both found.
+find_package(OpenCV REQUIRED COMPONENTS core imgproc)
 
 add_compile_options(-Wall -Wextra)
 
@@ -35,6 +38,7 @@ add_library(photolab_imaging STATIC
   src/imaging/autotone.cpp
   src/imaging/editfields.cpp
   src/imaging/perspective.cpp
+  src/imaging/upright.cpp
   src/imaging/effects.cpp
   src/imaging/detail.cpp
   src/imaging/lens.cpp
@@ -50,7 +54,8 @@ add_library(photolab_imaging STATIC
   src/imaging/cubelut.cpp)
 target_include_directories(photolab_imaging PUBLIC src)
 target_link_libraries(photolab_imaging PUBLIC Qt6::Gui
-  PRIVATE PkgConfig::LibRaw PkgConfig::LibAvif PkgConfig::LibJxl PkgConfig::LibTiff PkgConfig::Lensfun PkgConfig::OnnxRuntime)
+  PRIVATE PkgConfig::LibRaw PkgConfig::LibAvif PkgConfig::LibJxl PkgConfig::LibTiff PkgConfig::Lensfun PkgConfig::OnnxRuntime
+          opencv_core opencv_imgproc)
 
 # Exiv2 stays private: the metadata interface uses Qt types only.
 add_library(photolab_metadata STATIC src/metadata/metadata.cpp)

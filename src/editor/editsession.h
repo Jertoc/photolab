@@ -4,6 +4,7 @@
 
 #include "imaging/perspective.h"
 #include "imaging/scopes.h"
+#include "imaging/upright.h"
 
 #include <QImage>
 #include <QObject>
@@ -175,6 +176,13 @@ public:
     // step, judged from the original as shown. False, changing nothing, when no photo can be edited
     // or no pixel counts.
     bool autoTone();
+    // Sets Straighten and the Vertical and Horizontal perspective by Upright (issue #241, upright.h)
+    // as one undo step, from the lines of the original as measured there (lens corrected, turned, and
+    // flipped, before any straighten or tilt), so the same photo always gives the same values; a crop
+    // is kept inside the warped photo, as applying a crop keeps it. Nothing else changes, and the mode
+    // isn't stored. False, changing nothing, when no photo can be edited, or, with status 45, when
+    // the mode finds no usable lines.
+    bool autoUpright(upright::Mode mode);
     void undo();
     void redo();
     // Makes step the current one, as undo and redo would; false for a bad step or when no photo can be

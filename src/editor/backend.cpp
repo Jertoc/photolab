@@ -745,6 +745,12 @@ bool Backend::autoTone() {
     return m_edit.autoTone();
 }
 
+bool Backend::autoUpright(int mode) {
+    if (mode < int(upright::Mode::Auto) || mode > int(upright::Mode::Full))
+        return false;
+    return m_edit.autoUpright(static_cast<upright::Mode>(mode));
+}
+
 int Backend::sampleWhiteBalance(double x, double y) {
     return int(m_edit.sampleWhiteBalance(x, y));
 }
