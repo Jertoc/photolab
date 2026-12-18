@@ -1583,6 +1583,114 @@ private slots:
         QVERIFY(!QFileInfo::exists(dir.filePath("photo.dng")));
     }
 
+    void dngSkipsUnreadableSourceExif() {
+        QTemporaryDir dir;
+        const QString source = dir.filePath("camera.dng");
+        QVERIFY(writeSyntheticDng(source));
+        const auto dng = encodeRawDng(source, {}, readPhoto(source).size());
+        QCOMPARE(dng.status, RawDngStatus::Written);
+        const QString missing = dir.filePath("missing.crw");
+        const auto unchanged = embedDngMetadata(dng.bytes, missing, std::nullopt);
+        QVERIFY2(unchanged.ok, qPrintable(unchanged.error));
+        QCOMPARE(unchanged.bytes, dng.bytes);
+
+        ExportMetadata metadata;
+        metadata.title = "Harbour";
+        const auto embedded = embedDngMetadata(dng.bytes, missing, metadata);
+        QVERIFY2(embedded.ok, qPrintable(embedded.error));
+        QVERIFY(sameRawDngData(dng.bytes, embedded.bytes));
+        const QString path = dir.filePath("export.dng");
+        QVERIFY(SidecarFixture::writeBytes(path, embedded.bytes));
+        QCOMPARE(embeddedMetadata(path).value("Xmp.dc.title"), QString("lang=\"x-default\" Harbour"));
+    }
+
+    void dngKeepsCameraExif_data() {
+        QTest::addColumn<bool>("external");
+        QTest::newRow("Exiv2") << false;
+        QTest::newRow("exiftool") << true;
+    }
+
+    void dngKeepsCameraExif() {
+        QFETCH(bool, external);
+        const QString exiftool = exiftoolPath();
+        if (external && exiftool.isEmpty()) {
+            if (qEnvironmentVariableIsSet("PHOTOLAB_REQUIRE_EXIFTOOL"))
+                QFAIL("exiftool isn't installed, and PHOTOLAB_REQUIRE_EXIFTOOL requires it");
+            QSKIP("exiftool isn't installed");
+        }
+        QTemporaryDir dir;
+        const QString source = dir.filePath("camera.dng");
+        QVERIFY(writeSyntheticDng(source));
+        const QList<MetadataValue> fields{
+            {"Exif.Image.Make", "NIKON CORPORATION"}, {"Exif.Image.Model", "NIKON Test Camera"},
+            {"Exif.Photo.ISOSpeedRatings", "100"}, {"Exif.Photo.LensModel", "Test Prime"},
+            {"Exif.Photo.FNumber", "56/10"}, {"Exif.Photo.ExposureTime", "13/10"},
+            {"Exif.Photo.FocalLength", "850/10"}};
+        QCOMPARE(stampPhoto(source, fields), QString());
+        const auto original = embeddedMetadata(source);
+        const QSize size = readPhoto(source).size();
+        QVERIFY(!size.isEmpty());
+        for (const bool withMetadata : {false, true}) {
+            std::optional<ExportMetadata> metadata;
+            if (withMetadata)
+                metadata.emplace().title = "Harbour";
+            const QString path = dir.filePath(withMetadata ? "with.dng" : "without.dng");
+            QCOMPARE(writeRawDngExport(source, path, {}, size, false, metadata, nullptr), ExportResult::Written);
+            if (!external) {
+                const auto exported = embeddedMetadata(path);
+                for (const auto &field : fields) {
+                    QCOMPARE(original.value(field.key), field.value);
+                    QCOMPARE(exported.value(field.key), original.value(field.key));
+                }
+                continue;
+            }
+            QProcess process;
+            process.start(exiftool, {"-T", "-n", "-IFD0:Make", "-IFD0:Model", "-ExifIFD:ISO",
+                                     "-ExifIFD:LensModel", "-ExifIFD:FNumber", "-ExifIFD:ExposureTime",
+                                     "-ExifIFD:FocalLength", source, path});
+            QVERIFY(process.waitForFinished());
+            QCOMPARE(process.exitCode(), 0);
+            const auto rows = process.readAllStandardOutput().trimmed().split('\n');
+            QCOMPARE(rows.size(), 2);
+            QVERIFY(!rows.first().split('\t').contains("-"));
+            QCOMPARE(rows.last(), rows.first());
+            process.start(exiftool, {"-s3", "-validate", path});
+            QVERIFY(process.waitForFinished());
+            QCOMPARE(process.exitCode(), 0);
+            QCOMPARE(process.readAllStandardOutput().trimmed(), QByteArray("OK"));
+        }
+
+        // Canon CameraSettings identify a 50 mm f/1.8 without a standard LensModel.
+        for (const bool blank : {false, true}) {
+            const QString raw = dir.filePath(blank ? "blank.dng" : "missing.dng");
+            QVERIFY(writeSyntheticDng(raw));
+            QList<MetadataValue> canon{{"Exif.Image.Make", "Canon"}, {"Exif.CanonCs.LensType", "1"},
+                                       {"Exif.CanonCs.Lens", "50 50 1"}, {"Exif.CanonCs.MaxAperture", "54"}};
+            if (blank)
+                canon.append(MetadataValue{"Exif.Photo.LensModel", "   "});
+            QCOMPARE(stampPhoto(raw, canon), QString());
+            QCOMPARE(embeddedMetadata(raw).contains("Exif.Photo.LensModel"), blank);
+            const QString lens = readSourceMetadata(raw).lens;
+            QCOMPARE(lens, QStringLiteral("Canon EF 50mm f/1.8"));
+            const QString path = dir.filePath(blank ? "blank-out.dng" : "missing-out.dng");
+            std::optional<ExportMetadata> metadata;
+            if (blank)
+                metadata.emplace().title = "Harbour";
+            QCOMPARE(writeRawDngExport(raw, path, {}, size, false, metadata, nullptr), ExportResult::Written);
+            const auto exported = embeddedMetadata(path);
+            QCOMPARE(exported.value("Exif.Photo.LensModel"), lens);
+            QVERIFY(!exported.contains("Exif.Photo.MakerNote"));
+            QVERIFY(!exported.contains("Exif.CanonCs.LensType"));
+            if (external) {
+                QProcess process;
+                process.start(exiftool, {"-s3", "-ExifIFD:LensModel", path});
+                QVERIFY(process.waitForFinished());
+                QCOMPARE(process.exitCode(), 0);
+                QCOMPARE(process.readAllStandardOutput().trimmed(), lens.toUtf8());
+            }
+        }
+    }
+
     void embedsMetadataInADngKeepingItsData() {
         QTemporaryDir dir;
         const QString source = dir.filePath("camera.dng");

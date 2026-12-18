@@ -13,7 +13,7 @@
 #include <optional>
 
 // What an export embeds and how it is encoded, chosen per export. The desktop asks with the defaults
-// below; the command line embeds nothing unless asked, so its output stays as it was.
+// below. The command line embeds catalog metadata only when asked. DNGs always try to copy camera EXIF.
 struct ExportOptions {
     static constexpr int minimumQuality = 1;
     static constexpr int maximumQuality = 100;
@@ -90,10 +90,11 @@ bool isDngExport(const QString &path);
 // ignores it; the metadata choices apply as for every format.
 bool dngKeepsOptions(const ExportOptions &options);
 // Writes source's RAW data to path as a DNG with edits' rotation and crop (see encodeRawDng), where
-// photoSize is the photo's size as read, with metadata embedded when given (MetadataFailed, writing
-// nothing, when it can't be or the sensor data didn't survive it). When sourceBefore is given and the
-// source no longer matches it once read, nothing is written. On success *written, when given, is the
-// size a reader shows.
+// photoSize is the photo's size as read. With or without catalog metadata, copy available Make,
+// Model, ISO, LensModel (falling back to the maker-note lens name), FNumber, ExposureTime and
+// FocalLength. If Exiv2 cannot read the source, skip that copy and still embed any given metadata.
+// MetadataFailed writes nothing if embedding fails or changes sensor data. A source that no longer
+// matches sourceBefore also prevents writing. On success *written, when given, is the displayed size.
 ExportResult writeRawDngExport(const QString &source, const QString &path, const Adjustments &edits,
                                QSize photoSize, bool replace, const std::optional<ExportMetadata> &metadata,
                                const QFileInfo *sourceBefore = nullptr, QSize *written = nullptr);

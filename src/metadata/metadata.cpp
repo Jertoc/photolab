@@ -329,7 +329,8 @@ QString lensText(const Exiv2::ExifData &exif) {
         const auto it = Exiv2::lensName(exif);
         if (it != exif.end()) {
             const QString printed = cleanText(it->print(&exif));
-            if (!printed.isEmpty() && !printed.startsWith('(') && printed != "Unknown")
+            if (!printed.isEmpty() && !printed.startsWith('(') && printed != "Unknown" &&
+                printed.compare("n/a", Qt::CaseInsensitive) != 0)
                 lens = printed;
         }
     });
@@ -1896,7 +1897,8 @@ EmbedResult checkExportMetadata(const QByteArray &encoded, const ExportMetadata 
     return result;
 }
 
-EmbedResult embedDngMetadata(const QByteArray &dng, const ExportMetadata &metadata) {
+EmbedResult embedDngMetadata(const QByteArray &dng, const QString &source,
+                             const std::optional<ExportMetadata> &metadata) {
     EmbedResult result;
     try {
         ensureExiv2Initialized();
@@ -1907,10 +1909,17 @@ EmbedResult embedDngMetadata(const QByteArray &dng, const ExportMetadata &metada
             return result;
         }
         std::lock_guard<std::mutex> lock(sidecarMutex);
+        // LibRaw can decode some sources that Exiv2 cannot read.
+        Exiv2::Image::UniquePtr raw;
+        attempt([&] {
+            auto sourceImage = Exiv2::ImageFactory::open(QFile::encodeName(source).toStdString());
+            if (sourceImage) {
+                sourceImage->readMetadata();
+                raw = std::move(sourceImage);
+            }
+        });
         Exiv2::XmpProperties::unregisterNs();
         image->readMetadata();
-        // The DNG as written: its tags and recorded adjustments stay, with nothing else beside what
-        // is added below. A DNG export is written fresh, so it carries nothing from the source.
         const auto *version = findExif(image->exifData(), "Exif.Image.DNGVersion");
         const auto *orientation = findExif(image->exifData(), "Exif.Image.Orientation");
         if (!version || !orientation || !image->iptcData().empty() || !image->comment().empty()) {
@@ -1918,15 +1927,41 @@ EmbedResult embedDngMetadata(const QByteArray &dng, const ExportMetadata &metada
             return result;
         }
         const int turned = int(orientation->toInt64());
+        if (!raw && !metadata) {
+            result.ok = true;
+            result.bytes = dng;
+            return result;
+        }
+        if (raw) {
+            // Keep the source's typed values, including unnormalized camera names and exact fractions.
+            // Never transplant maker notes, offsets, or the source's image layout.
+            for (const char *key : {"Exif.Image.Make", "Exif.Image.Model", "Exif.Photo.ISOSpeedRatings",
+                                    "Exif.Photo.FNumber", "Exif.Photo.ExposureTime", "Exif.Photo.FocalLength"}) {
+                if (const auto *datum = findExif(raw->exifData(), key))
+                    image->exifData()[key] = datum->value();
+            }
+            const QString lens = lensText(raw->exifData());
+            if (!lens.isEmpty())
+                image->exifData()["Exif.Photo.LensModel"] = lens.toStdString();
+        }
+
         std::map<std::string, std::string> kept;
         for (const auto &datum : image->exifData())
             kept[datum.key()] = datum.toString();
         for (const auto &datum : image->xmpData())
             kept[datum.key()] = datum.toString();
-        const auto time = captureTime(metadata);
-        const bool location = fillExport(image->exifData(), image->xmpData(), metadata, time);
-        // fillExport states orientation 1 for rendered pixels; the DNG's own turns its sensor data.
-        image->exifData()["Exif.Image.Orientation"] = uint16_t(turned);
+        const ExportMetadata empty;
+        const auto &fields = metadata ? *metadata : empty;
+        const auto time = captureTime(fields);
+        bool location = false;
+        if (metadata) {
+            location = fillExport(image->exifData(), image->xmpData(), fields, time);
+            // fillExport states orientation 1 for rendered pixels; retain the DNG's own orientation.
+            image->exifData()["Exif.Image.Orientation"] = uint16_t(turned);
+        } else {
+            // Preserve the original DNG XMP packet and its recorded adjustments when metadata is off.
+            image->writeXmpFromPacket(true);
+        }
         image->writeMetadata();
         auto &io = image->io();
         io.seek(0, Exiv2::BasicIo::beg);
@@ -1936,7 +1971,7 @@ EmbedResult embedDngMetadata(const QByteArray &dng, const ExportMetadata &metada
                                                size_t(bytes.size()));
         Exiv2::XmpProperties::unregisterNs();
         check->readMetadata();
-        if (!holdsExport(*check, metadata, time, location, &kept, turned)) {
+        if (!holdsExport(*check, fields, time, location, &kept, turned)) {
             result.error = QStringLiteral("The exported file didn't hold the metadata written.");
             return result;
         }
