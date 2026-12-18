@@ -8,12 +8,15 @@
 #include <QEventLoopLocker>
 #include <QFileInfo>
 #include <QFutureWatcher>
+#include <QMutex>
+#include <QThread>
 #include <QTransform>
 #include <QUuid>
 #include <QtConcurrentRun>
 #include <algorithm>
 #include <cmath>
 #include <array>
+#include <functional>
 #include <memory>
 #include <tuple>
 
@@ -296,12 +299,15 @@ QString EditSession::detailKey() const {
 }
 
 Adjustments EditSession::detailFrame() const {
-    // What places the photo's pixels in the 1:1 image: its turns, geometry, crop, and lens. Tone,
+    if (m_detailMode != EditedPixels || m_library.selected() < 0)
+        return {};
+    return frameOf(m_library.selectedPhoto().edits());
+}
+
+Adjustments EditSession::frameOf(const Adjustments &edits) {
+    // What places the photo's pixels in an image of it: its turns, geometry, crop, and lens. Tone,
     // masks, spots, and effects change pixels in place.
     Adjustments frame;
-    if (m_detailMode != EditedPixels || m_library.selected() < 0)
-        return frame;
-    const Adjustments &edits = m_library.selectedPhoto().edits();
     frame.rotation = edits.rotation;
     frame.straighten = edits.straighten;
     frame.flipHorizontal = edits.flipHorizontal;
@@ -334,6 +340,7 @@ void EditSession::updateDetail() {
 }
 
 QImage EditSession::spotView(int threshold) const {
+    settle();
     if (m_spotView.revision != m_revision || m_spotView.threshold != threshold) {
         m_spotView = {spotview::visualize(m_preview, threshold), m_revision, threshold};
     }
@@ -382,7 +389,7 @@ void EditSession::loadDetail() {
                                          id = photo.id, catalog = m_catalog.path()] {
         QFileInfo info(path);
         info.stat();
-        if (!sourceMatches(catalog, id, readOfflinePreview(catalog, id), info))
+        if (!sourceMatches(catalog, id, readOfflinePreview(catalog, id, false), info))
             return QImage{};
         // The original's own pixels are in the built-in color, as Original shows them; a missing
         // profile leaves the edit in it too, under the notice.
@@ -482,8 +489,13 @@ void EditSession::loadCompare() {
 }
 
 void EditSession::refresh(bool rebuildBase) {
+    ++m_editRevision;
     updateDetail();
     if (m_library.selected() < 0) {
+        // Nothing to render: shown at once, and a render under way is dropped.
+        m_renderShown = m_renderWanted = m_renderWanted + 1;
+        m_renderQueued.reset();
+        m_rebuildWanted = false;
         m_fullPreview = {};
         m_basePreview = {};
         m_pendingGeometry.reset();
@@ -493,36 +505,154 @@ void EditSession::refresh(bool rebuildBase) {
         m_scopes = {};
         ++m_revision;
         emit changed();
+        emit previewChanged();
         return;
     }
     const auto &photo = m_library.selectedPhoto();
-    const auto &edits = photo.edits();
-    if (rebuildBase) {
+    RenderInput input;
+    input.developed = m_originals.developedPreview();
+    input.edits = photo.edits();
+    input.size = photo.size;
+    // A base asked for by a render not shown yet is still owed.
+    m_rebuildWanted = m_rebuildWanted || rebuildBase;
+    input.rebuildBase = m_rebuildWanted;
+    input.base = m_basePreview;
+    input.full = m_fullPreview;
+    input.id = ++m_renderWanted;
+    startRender(std::move(input));
+    emit changed();
+}
+
+EditSession::RenderOutput EditSession::render(const RenderInput &input) {
+    RenderOutput output;
+    output.id = input.id;
+    output.source = input.developed.cacheKey();
+    output.frame = layoutOf(input.edits);
+    const auto &edits = input.edits;
+    if (input.rebuildBase) {
         Adjustments unturned = edits;
         unturned.clearGeometry();
         // A look not read yet is read on a worker, and the photo developed again with it then.
         const DeferLookReads deferred;
         // Only the preview keeps mask layers (issue #22), so moving a mask reuses them.
         const masks::CacheLayers cacheLayers;
-        m_basePreview = developBasePhoto(m_originals.developedPreview(), unturned);
-        if (deferred.skipped())
-            readLook(edits.look);
-        m_fullPreview = applyGeometry(m_basePreview, edits);
+        output.base = developBasePhoto(input.developed, unturned);
+        output.lookDeferred = deferred.skipped();
+        output.full = applyGeometry(output.base, edits);
+    } else {
+        output.base = input.base;
+        output.full = input.full;
     }
-    if (m_pendingGeometry)
-        updatePendingPreview();
     // Detail is measured in the original's pixels, which the preview has fewer of.
-    const QSize turned = rotatedSize(photo.size, edits.rotation);
-    const double scale = turned.width() > 0 ? double(m_fullPreview.width()) / turned.width() : 1.0;
-    m_preview = applyEffects(cropPhoto(m_fullPreview, edits.crop, turned), edits, scale);
-    m_scopes = readScopes(m_preview);
-    const auto &bins = m_scopes.luminance;
+    const QSize turned = rotatedSize(input.size, edits.rotation);
+    const double scale = turned.width() > 0 ? double(output.full.width()) / turned.width() : 1.0;
+    output.preview = applyEffects(cropPhoto(output.full, edits.crop, turned), edits, scale);
+    output.scopes = readScopes(output.preview);
+    const auto &bins = output.scopes.luminance;
     const int peak = *std::max_element(bins.begin(), bins.end());
-    m_histogram.clear();
     for (int bin : bins)
-        m_histogram.append(peak ? double(bin) / peak : 0.0);
+        output.histogram.append(peak ? double(bin) / peak : 0.0);
+    return output;
+}
+
+namespace edit_session_testing {
+namespace {
+QMutex renderHookMutex;
+std::function<void()> renderHook;
+}
+void setRenderHook(std::function<void()> hook) {
+    QMutexLocker lock(&renderHookMutex);
+    renderHook = std::move(hook);
+}
+}  // namespace edit_session_testing
+
+void EditSession::startRender(RenderInput input) {
+    if (m_render) {
+        // One render at a time: the latest edits wait for it, and replace any waiting before them.
+        m_renderQueued = std::move(input);
+        return;
+    }
+    m_render = new QFutureWatcher<RenderOutput>(this);
+    m_renderRunning = input.id;
+    connect(m_render, &QFutureWatcherBase::finished, this, [this, watcher = m_render] {
+        // Already shown by settle().
+        if (watcher != m_render)
+            return;
+        const RenderOutput output = watcher->result();
+        m_render = nullptr;
+        watcher->deleteLater();
+        showRender(output, false);
+        if (auto queued = std::exchange(m_renderQueued, std::nullopt))
+            startRender(std::move(*queued));
+    });
+    m_render->setFuture(QtConcurrent::run([input = std::move(input)] {
+        {
+            QMutexLocker lock(&edit_session_testing::renderHookMutex);
+            if (edit_session_testing::renderHook)
+                edit_session_testing::renderHook();
+        }
+        return render(input);
+    }));
+}
+
+void EditSession::showRender(const RenderOutput &output, bool deferSignal) {
+    // A render overtaken by later edits is dropped: the one for them follows.
+    if (output.id <= m_renderShown || output.id != m_renderWanted)
+        return;
+    m_renderShown = output.id;
+    m_shownSource = output.source;
+    m_shownFrame = output.frame;
+    m_rebuildWanted = false;
+    const bool rebuilt = output.base.cacheKey() != m_basePreview.cacheKey();
+    m_basePreview = output.base;
+    m_fullPreview = output.full;
+    m_preview = output.preview;
+    m_scopes = output.scopes;
+    m_histogram = output.histogram;
+    if (output.lookDeferred && m_library.selected() >= 0)
+        readLook(m_library.selectedPhoto().edits().look);
+    if (m_pendingGeometry && rebuilt)
+        updatePendingPreview();
     ++m_revision;
-    emit changed();
+    if (deferSignal)
+        QMetaObject::invokeMethod(this, &EditSession::previewChanged, Qt::QueuedConnection);
+    else
+        emit previewChanged();
+}
+
+bool EditSession::previewReady() const {
+    return !m_preview.isNull() && m_library.selected() >= 0 &&
+           m_shownSource == m_originals.developedPreview().cacheKey() &&
+           m_shownFrame == layoutOf(m_library.selectedPhoto().edits());
+}
+
+Adjustments EditSession::layoutOf(const Adjustments &edits) {
+    // The frame without the lens, whose small warps a slider moves continuously: the view keeps
+    // showing the last render while they change.
+    Adjustments layout = frameOf(edits);
+    for (const auto c : {Adjustments::LensDistortion, Adjustments::LensVignetting, Adjustments::LensVignettingMidpoint,
+                         Adjustments::FringeRedCyan, Adjustments::FringeBlueYellow})
+        layout.values[c] = Adjustments{}.values[c];
+    layout.lensProfile = {};
+    return layout;
+}
+
+void EditSession::settle() const {
+    if (!m_render || m_noWait > 0 || QThread::currentThread() != thread())
+        return;
+    auto *self = const_cast<EditSession *>(this);
+    while (self->m_render) {
+        QFutureWatcher<RenderOutput> *watcher = self->m_render;
+        // The render runs on its worker; only the wait is here.
+        watcher->waitForFinished();
+        const RenderOutput output = watcher->result();
+        self->m_render = nullptr;
+        watcher->deleteLater();
+        // Shown now; the signal follows from the event loop, so a binding reading this doesn't loop.
+        self->showRender(output, true);
+        if (auto queued = std::exchange(self->m_renderQueued, std::nullopt))
+            self->startRender(std::move(*queued));
+    }
 }
 
 void EditSession::queueCurrentEdit() {
@@ -1386,7 +1516,7 @@ void EditSession::exportPhoto(const QUrl &url, const ExportOptions &chosen) {
                                          catalog = m_catalog.path()] {
         QFileInfo sourceInfo(source);
         sourceInfo.stat();
-        if (!sourceMatches(catalog, id, readOfflinePreview(catalog, id), sourceInfo))
+        if (!sourceMatches(catalog, id, readOfflinePreview(catalog, id, false), sourceInfo))
             return ExportResult::WriteFailed;
         // Masks from a newer Photo Lab (issue #22) can't be applied, so the photo isn't exported
         // without them, in any format.

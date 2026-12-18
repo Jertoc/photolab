@@ -5,6 +5,7 @@
 #include <QString>
 
 class QFileInfo;
+struct ProfileRead;
 struct Fingerprint;
 struct OfflinePreview;
 
@@ -16,6 +17,19 @@ inline constexpr QSize previewBounds(1280, 1280);
 
 // Scales image down to fit bounds; a smaller image is returned unchanged.
 QImage resizedPreview(const QImage &image, const QSize &bounds);
+
+// The photo at path decoded for the editable preview, already fitted to previewBounds, and the size
+// readPhoto would decode it at (fullSize). expected is the photo's cataloged size. A photo Qt reads is
+// decoded scaled while reading where its format allows (a JPEG, issue #244), so a large one opens
+// without decoding every pixel; a RAW develops whole, through profile when given. The main preview,
+// the compare pair, and the side pane all read through here, so they match pixel for pixel. Null image
+// when it can't be read.
+struct PreviewSource {
+    QImage image;
+    QSize fullSize;
+};
+PreviewSource readPreviewSource(const QString &path, bool oriented, const QSize &expected,
+                                const ProfileRead *profile = nullptr);
 
 // Saves the offline preview and records the stamp of the bytes the fingerprint came from.
 void saveVerifiedOriginal(const QString &catalog, const QString &id, const Fingerprint &fingerprint,

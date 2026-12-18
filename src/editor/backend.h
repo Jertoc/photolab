@@ -53,7 +53,11 @@ class Backend : public QObject {
     Q_PROPERTY(QAbstractItemModel *photoModel READ photoModel CONSTANT)
     Q_PROPERTY(LibraryPhotoModel *libraryModel READ libraryModel CONSTANT)
     Q_PROPERTY(int selected READ selected NOTIFY changed)
-    Q_PROPERTY(int revision READ revision NOTIFY changed)
+    // The preview renders off the GUI thread (issue #244): revision, histogram, and scopes change with
+    // each render shown, and QML reads what was last rendered, never waiting for one under way.
+    Q_PROPERTY(int revision READ shownRevision NOTIFY previewChanged)
+    // Changes with the edits at once (see EditSession::editRevision), for handles drawn from them.
+    Q_PROPERTY(int editRevision READ editRevision NOTIFY changed)
     Q_PROPERTY(QVariantList values READ values NOTIFY changed)
     Q_PROPERTY(QVariantList curves READ curves NOTIFY changed)
     Q_PROPERTY(QVariantList sampledColors READ sampledColors NOTIFY changed)
@@ -113,9 +117,12 @@ class Backend : public QObject {
     Q_PROPERTY(int firstLensControl READ firstLensControl CONSTANT)
     Q_PROPERTY(int firstCalibrationControl READ firstCalibrationControl CONSTANT)
     Q_PROPERTY(QStringList controlLabels READ controlLabels CONSTANT)
-    Q_PROPERTY(QVariantList histogram READ histogram NOTIFY changed)
+    Q_PROPERTY(QVariantList histogram READ shownHistogram NOTIFY previewChanged)
+    // Whether the preview shown is a render of the open photo's current decoded preview (see
+    // EditSession::previewReady); it changes with a render (and revision) or a new photo or source.
+    Q_PROPERTY(bool previewReady READ previewReady NOTIFY changed)
     // The scopes (issue #20): see scopes().
-    Q_PROPERTY(QVariantMap scopes READ scopes NOTIFY changed)
+    Q_PROPERTY(QVariantMap scopes READ shownScopes NOTIFY previewChanged)
     Q_PROPERTY(QString name READ name NOTIFY changed)
     Q_PROPERTY(QRectF cropRect READ cropRect NOTIFY changed)
     Q_PROPERTY(QSize uncroppedSize READ uncroppedSize NOTIFY changed)
@@ -294,10 +301,18 @@ public:
     // English source text, one per control in enum order; QML translates it.
     QStringList controlLabels() const { return EditSession::controlLabels(); }
     QVariantList histogram() const { return m_edit.histogram(); }
+    QVariantList shownHistogram() const {
+        const EditSession::NoWait shown(m_edit);
+        return m_edit.histogram();
+    }
     // The edited preview's scopes: "red", "green", and "blue" histograms (64 bins each, scaled together
     // to their highest), "vectorscope" (65 by 65 cells, row by row, scaled to its highest), and the
     // fractions of pixels with a clipped highlight or shadow, "highlights" and "shadows".
     QVariantMap scopes() const;
+    QVariantMap shownScopes() const {
+        const EditSession::NoWait shown(m_edit);
+        return scopes();
+    }
     // The preview's clipped pixels as a transparent overlay, for the photo provider.
     QImage clippingImage() const { return m_edit.clippingImage(); }
     QString name() const;
@@ -312,7 +327,19 @@ public:
     int perspectiveHorizontal() const { return m_edit.perspectiveHorizontal(); }
     int cropRevision() const { return m_edit.cropRevision(); }
     int selected() const { return m_library.selected(); }
+    // The C++ accessors of the preview's render wait for one under way (see EditSession::preview).
     int revision() const { return m_edit.revision(); }
+    int shownRevision() const {
+        const EditSession::NoWait shown(m_edit);
+        return m_edit.revision();
+    }
+    // While the result lives, the render accessors return what was last rendered without waiting:
+    // the photo provider reads through it, as QML asks for images only after previewChanged.
+    EditSession::NoWait shownRendersOnly() const { return EditSession::NoWait(m_edit); }
+    // Whether a preview render is under way or waiting.
+    bool previewRendering() const { return m_edit.rendering(); }
+    bool previewReady() const { return m_edit.previewReady(); }
+    int editRevision() const { return m_edit.editRevision(); }
     bool busy() const { return m_catalog.busy(); }
     bool copyImportActive() const { return m_import.copyActive(); }
     bool copyImportCancelling() const { return m_import.copyCancelling(); }
@@ -976,6 +1003,8 @@ signals:
     // A scheduled backup ended: written to path, or failed with error.
     void scheduledBackupFinished(const QString &path, const QString &error);
     void backupFolderSelected(const QString &path);
+    // A preview render finished and is shown: revision, histogram, and scopes changed (issue #244).
+    void previewChanged();
 
 private:
     static EditSession::Geometry geometryOf(const QVariantMap &geometry);

@@ -452,10 +452,13 @@ Rectangle {
                     y: view.split && photoArea.stacked ? photoArea.paneHeight + photoArea.gap : 0
                     width: photoArea.paneWidth
                     height: photoArea.paneHeight
-                    visible: (view.hasPhoto || backend.offlinePreviewReady) && !detailViewport.visible
+                    // Rendered off the UI thread (issue #244): shown once a render of the photo is ready.
+                    readonly property bool rendered: (view.hasPhoto || backend.offlinePreviewReady) &&
+                        (backend.revision, backend.previewReady)
+                    visible: rendered && !detailViewport.visible
                     fillMode: Image.PreserveAspectFit
                     cache: false
-                    source: (view.hasPhoto || backend.offlinePreviewReady)
+                    source: rendered
                         ? "image://photos/" + (view.hasPhoto && view.original ? "original/" + backend.selected + "/" + backend.revision
                         : view.hasPhoto && view.cropping ? "crop/" + backend.revision + "-" + backend.cropRevision
                         : "edit/" + backend.revision) : ""

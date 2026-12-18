@@ -22,9 +22,10 @@ public:
     // KeyRole ("photoKey") identifies a photo: its catalog id, or its path without a catalog. Two
     // photos can share a file (issue #16), so PathRole is for the file, never for identity.
     // FactsRole ("edited") reports a change to a row's LibraryPhotoFacts; as data it is whether the
-    // photo is edited.
+    // photo is edited. ThumbnailRole ("thumbnailRevision") counts the row's thumbnail changes, so a
+    // view's tile reloads only its own (issue #244) instead of every tile hearing of every thumbnail.
     enum Role { NameRole = Qt::UserRole + 1, PathRole, FolderRole, SourceRowRole, RatingRole, FlagRole, ColorLabelRole,
-                KeywordsRole, KeyRole, FactsRole };
+                KeywordsRole, KeyRole, FactsRole, ThumbnailRole };
     static int folderRole() { return FolderRole; }
     // The folders holding photos, and those created this session (issue #232), sorted.
     QStringList folders() const;
@@ -49,6 +50,8 @@ public:
     void append(const QList<Entry> &entries, const QList<QStringList> &keywords = {});
     void replace(const QList<Entry> &entries, const QList<Culling> &culling = {}, const QList<QStringList> &keywords = {});
     void setCulling(int row, const Culling &culling);
+    // The photo's thumbnail changed: its row's ThumbnailRole counts up.
+    void thumbnailChanged(const QString &key);
     // Replaces the row's keywords; a library filter with a keyword rule re-evaluates the row.
     void setKeywords(int row, const QStringList &keywords);
     // Whether the row carries every keyword in keys, which are keywordKey forms of keyword paths: a
@@ -57,6 +60,11 @@ public:
     // Replaces the row's facts (issue #234); a filter or order that reads them re-evaluates the row.
     void setFacts(int row, const LibraryPhotoFacts &facts);
     const LibraryPhotoFacts &facts(int row) const { return m_facts[row]; }
+    // The row's NameRole, its key, and its rating, without a QVariant: sorts read them for every
+    // comparison (issue #244).
+    QString name(int row) const;
+    const QString &key(int row) const { return m_keys[row]; }
+    int rating(int row) const { return m_culling[row].rating; }
     const LibraryCaptureKey &captureKey(int row) const { return m_captureKeys[row]; }
     // The cameras (libraryCameraName) and lenses of the photos whose source metadata has been read,
     // each once ignoring case, sorted.
@@ -82,6 +90,10 @@ private:
     QHash<QString, std::pair<QString, int>> m_lenses;
     QStringList m_keys;
     QStringList m_paths;
+    // Each row's file name and folder, made once: filters and sorts read them for every row (issue #244).
+    QStringList m_fileNames;
+    QStringList m_folderOf;
+    QList<int> m_thumbnailRevisions;
     QStringList m_versionNames;
     QList<Culling> m_culling;
     QList<QStringList> m_keywords;

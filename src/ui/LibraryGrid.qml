@@ -993,18 +993,21 @@ Item {
                 required property string photoName
                 required property string photoKey
                 required property int sourceRow
+                // Counts this photo's thumbnail changes (a model role, so a new thumbnail reloads its
+                // own tile only, issue #244).
+                required property int thumbnailRevision
+                // The photo's culling, from the model's roles: a change updates its own tile, and a tile
+                // made while the grid fills asks nothing of the editor (issue #244).
+                required property int rating
+                required property int flag
+                required property int colorLabel
                 width: grid.cellWidth - 8
                 height: grid.cellHeight - 8
                 Accessible.name: photoName
                 hoverEnabled: true
                 property bool initialized: false
                 property string requestedKey: ""
-                property int thumbnailRevision: 0
-                property int cullingRevision: 0
-                readonly property var culling: {
-                    const revision = cullingRevision
-                    return library.editor.photoCulling(sourceRow)
-                }
+                readonly property var culling: ({rating: rating, flag: flag, label: colorLabel})
                 readonly property bool inViewport: library.visible && !library.reviewing && visible &&
                     y < grid.contentY + grid.height && y + height > grid.contentY
 
@@ -1029,17 +1032,6 @@ Item {
                 onInViewportChanged: syncThumbnail()
                 onPhotoKeyChanged: syncThumbnail()
 
-                Connections {
-                    target: library.editor
-                    function onPhotoCullingChanged(row) {
-                        if (row < 0 || row === tile.sourceRow)
-                            ++tile.cullingRevision
-                    }
-                    function onThumbnailChanged(key) {
-                        if (key === tile.requestedKey)
-                            ++tile.thumbnailRevision
-                    }
-                }
 
                 onClicked: {
                     grid.currentIndex = index
@@ -1047,26 +1039,38 @@ Item {
                 }
 
                 // Dragging a photo onto another's place puts it there, in the view's custom order (issue
-                // #234). A drag takes the press from the button, so it never opens the photo.
-                DragHandler {
-                    id: reorderDrag
-                    objectName: "libraryReorderDrag"
-                    target: null
-                    enabled: library.canReorder
-                    property point contentPoint
-                    onCentroidChanged: {
-                        if (!active)
-                            return
-                        contentPoint = tile.mapToItem(grid.contentItem, centroid.position.x, centroid.position.y)
-                        library.dropRow = grid.indexAt(contentPoint.x, contentPoint.y)
-                    }
-                    onActiveChanged: {
-                        if (active)
-                            return
-                        const row = grid.indexAt(contentPoint.x, contentPoint.y)
-                        library.dropRow = -1
-                        if (row >= 0 && row !== tile.index)
-                            library.movePhoto(tile.photoKey, row)
+                // #234). A drag takes the press from the button, so it never opens the photo. The handler
+                // exists only while the order can be changed: the tiles made as the grid fills, or a
+                // filter or sort shows other photos, don't pay for it (issue #244).
+                Loader {
+                    anchors.fill: parent
+                    active: library.canReorder
+                    // A backup can end reordering mid-drag; the handler then goes without
+                    // reporting the drop, so clear the drop highlight here.
+                    onActiveChanged: if (!active) library.dropRow = -1
+                    sourceComponent: Item {
+                        id: reorderArea
+                        DragHandler {
+                            id: reorderDrag
+                            objectName: "libraryReorderDrag"
+                            target: null
+                            property point contentPoint
+                            onCentroidChanged: {
+                                if (!active)
+                                    return
+                                contentPoint = reorderArea.mapToItem(grid.contentItem, centroid.position.x,
+                                                                     centroid.position.y)
+                                library.dropRow = grid.indexAt(contentPoint.x, contentPoint.y)
+                            }
+                            onActiveChanged: {
+                                if (active)
+                                    return
+                                const row = grid.indexAt(contentPoint.x, contentPoint.y)
+                                library.dropRow = -1
+                                if (row >= 0 && row !== tile.index)
+                                    library.movePhoto(tile.photoKey, row)
+                            }
+                        }
                     }
                 }
 

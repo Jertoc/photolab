@@ -6456,7 +6456,8 @@ private slots:
             QVERIFY(near(shape(int(spots)).value("target").toPointF(), onFitted, 0.01));
             QTRY_VERIFY(detail->isVisible() && !fitted->isVisible());
             QTRY_VERIFY(!QQuickTest::qIsPolishScheduled(window));
-            QVERIFY(inside(detailAt(onDetail)));
+            // Centered on the event loop's next pass after the image of the new frame shows.
+            QTRY_VERIFY(inside(detailAt(onDetail)));
             QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, detailAt(onDetail));
             QTRY_COMPARE(backend.spots().size(), spots + 2);
             QVERIFY2(near(shape(int(spots) + 1).value("target").toPointF(), onDetail, 0.002),

@@ -62,6 +62,32 @@ bool sameCameraModel(const QString &a, const QString &b);
 // for a 16-bit or wide read and 8 otherwise. Other photos ignore it.
 QImage readPhoto(const QString &path, bool applyPngExifOrientation = true, bool highBitDepth = false,
                  ExportProfile working = ExportProfile::SRgb, const ProfileRead *cameraProfile = nullptr);
+// How readReducedPhoto decoded a photo.
+enum class ReducedDecode {
+    Failed,
+    // Decoded whole, or scaled while reading (a JPEG's DCT scaling), by Qt or libavif.
+    Image,
+    // A RAW's embedded preview, turned upright as the RAW says (issue #244: unedited RAW thumbnails).
+    EmbeddedPreview,
+    // A RAW developed by LibRaw at half size, as readPhoto develops it otherwise.
+    HalfSizeRaw,
+};
+struct ReducedPhoto {
+    QImage image;
+    ReducedDecode decode = ReducedDecode::Failed;
+    // The size readPhoto would decode the photo at, upright, when known without decoding it whole;
+    // invalid for a RAW.
+    QSize fullSize;
+};
+// Decodes the photo at path for a small view (issue #244), in sRGB and upright as readPhoto turns it,
+// reading less than readPhoto where the format allows: a photo Qt reads is decoded scaled while reading
+// (JPEG's DCT scaling) so its shorter side stays at least minimumSide, and a RAW is developed by LibRaw
+// at half size. With embeddedPreview, a RAW's embedded preview is used instead when its shorter side is
+// at least minimumSide; it is the camera's rendering, not Photo Lab's. The image may be larger than
+// needed, never smaller than minimumSide unless the photo is. With a camera profile that was Read, a RAW
+// develops through it as readPhoto does.
+ReducedPhoto readReducedPhoto(const QString &path, int minimumSide, bool applyPngExifOrientation = true,
+                              bool embeddedPreview = false, const ProfileRead *cameraProfile = nullptr);
 // The EXIF orientation (1 to 8) in the eXIf chunk of the PNG at path, or 1 when it has none, isn't a
 // PNG, or can't be read. Reads only chunk headers and at most a 1 MiB eXIf chunk.
 int pngExifOrientation(const QString &path);
@@ -116,6 +142,13 @@ mode_t newFileMode();
 // On success the staged name no longer exists. On failure *error holds the errno; EEXIST means
 // the target name is taken and the caller may try another name.
 bool publishWithoutReplacing(const QByteArray &stagedPath, const QByteArray &target, int *error);
+
+namespace photo_io_testing {
+// Told the path of every decode readPhoto and readReducedPhoto start, on the thread that runs it, so
+// tests can check no photo is decoded on the GUI thread (issue #244). Returns the observer it replaces.
+using DecodeObserver = void (*)(const QString &path);
+DecodeObserver setDecodeObserver(DecodeObserver observer);
+}
 
 namespace photo_io_detail {
 enum class PublishStep { Rename, Link, Copy };
