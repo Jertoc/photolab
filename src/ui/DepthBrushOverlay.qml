@@ -15,7 +15,7 @@ Item {
     property point pointer: Qt.point(-1, -1)
     signal adjusting()
     readonly property var outline: {
-        void backend.revision
+        void backend.editRevision
         return area.containsMouse && width > 0 && height > 0
             ? backend.brushOutline(pointer.x / width, pointer.y / height, brushRadius) : []
     }

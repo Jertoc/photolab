@@ -409,6 +409,18 @@ bool writeSyntheticDng(const QString &path, const SyntheticDng &dng) {
             }
         ok = TIFFWriteScanline(t, row.data(), y, 0) == 1;
     }
+    if (ok && !dng.preview.isNull()) {
+        const QImage preview = dng.preview.convertToFormat(QImage::Format_RGB888);
+        ok = TIFFWriteDirectory(t) && TIFFSetField(t, TIFFTAG_SUBFILETYPE, FILETYPE_REDUCEDIMAGE) &&
+             TIFFSetField(t, TIFFTAG_IMAGEWIDTH, preview.width()) &&
+             TIFFSetField(t, TIFFTAG_IMAGELENGTH, preview.height()) && TIFFSetField(t, TIFFTAG_BITSPERSAMPLE, 8) &&
+             TIFFSetField(t, TIFFTAG_SAMPLESPERPIXEL, 3) && TIFFSetField(t, TIFFTAG_COMPRESSION, COMPRESSION_NONE) &&
+             TIFFSetField(t, TIFFTAG_PHOTOMETRIC, PHOTOMETRIC_RGB) &&
+             TIFFSetField(t, TIFFTAG_PLANARCONFIG, PLANARCONFIG_CONTIG) &&
+             TIFFSetField(t, TIFFTAG_ROWSPERSTRIP, preview.height());
+        for (int y = 0; ok && y < preview.height(); ++y)
+            ok = TIFFWriteScanline(t, const_cast<uchar *>(preview.constScanLine(y)), y, 0) == 1;
+    }
     return ok;
 }
 

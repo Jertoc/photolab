@@ -202,7 +202,7 @@ void BatchExport::next() {
         sourceInfo.stat();
         if (!sourceInfo.exists())
             return {JobState::Skipped, JobReason::Offline, {}};
-        if (!sourceMatches(catalog, item.id, readOfflinePreview(catalog, item.id), sourceInfo))
+        if (!sourceMatches(catalog, item.id, readOfflinePreview(catalog, item.id, false), sourceInfo))
             return {JobState::Skipped, JobReason::Changed, {}};
         // Nor a photo whose masks, from a newer Photo Lab, this build can't apply (issue #22).
         if (item.edits.hasUnknownMasks())

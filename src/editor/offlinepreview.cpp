@@ -79,7 +79,7 @@ bool evictPreview(const QString &path) {
 }
 }
 
-OfflinePreview readOfflinePreview(const QString &catalog, const QString &id) {
+OfflinePreview readOfflinePreview(const QString &catalog, const QString &id, bool withImage) {
     if (catalog.isEmpty() || id.isEmpty())
         return {};
     const QString path = recordPath(catalog, id);
@@ -95,9 +95,13 @@ OfflinePreview readOfflinePreview(const QString &catalog, const QString &id) {
     const QSize size = reader.size();
     if (fingerprint.size() != digestBytes || !size.isValid() || size.width() > 512 || size.height() > 512)
         return {};
+    // Only the fingerprint and stamp are wanted, as for every original that still matches: the
+    // preview's pixels aren't decoded (issue #244).
+    if (!withImage)
+        return {fingerprint, {}, readVerified(catalog, id, fingerprint), true};
     const QImage image = reader.read();
     return image.isNull() ? OfflinePreview{}
-                          : OfflinePreview{fingerprint, image, readVerified(catalog, id, fingerprint)};
+                          : OfflinePreview{fingerprint, image, readVerified(catalog, id, fingerprint), true};
 }
 
 void saveOfflinePreview(const QString &catalog, const QString &id, const OfflinePreview &preview) {
@@ -132,11 +136,12 @@ bool copyOfflinePreview(const QString &catalog, const QString &from, const QStri
                output.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner) &&
                output.write(bytes) == bytes.size() && output.commit();
     };
-    const QByteArray fingerprint = readOfflinePreview(catalog, from).fingerprint;
+    // Fingerprints only: the record is copied byte for byte, so its pixels needn't be decoded (issue #244).
+    const QByteArray fingerprint = readOfflinePreview(catalog, from, false).fingerprint;
     if (fingerprint.isEmpty() || !copy(".preview"))
         return false;
     copy(".verified"); // Optional: without it, the copy hashes the file once.
-    return readOfflinePreview(catalog, to).fingerprint == fingerprint;
+    return readOfflinePreview(catalog, to, false).fingerprint == fingerprint;
 }
 
 void saveVerifiedStamp(const QString &catalog, const QString &id, const Fingerprint &fingerprint) {

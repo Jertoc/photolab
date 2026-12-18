@@ -3712,6 +3712,83 @@ private slots:
         QCOMPARE(rawOut.colorSpace(), QColorSpace(QColorSpace::AdobeRgb));
     }
 
+    // Issue #244: a small view reads less of a photo. A JPEG decodes scaled while reading, a RAW at half
+    // size, or from its embedded preview when asked and the preview is large enough, upright as the RAW.
+    void readsReducedPhotos() {
+        QTemporaryDir dir;
+        std::atomic<int> decodes{0};
+        static std::atomic<int> *counter = nullptr;
+        counter = &decodes;
+        const auto previous = photo_io_testing::setDecodeObserver([](const QString &) { ++*counter; });
+        const auto restore = qScopeGuard([previous] { photo_io_testing::setDecodeObserver(previous); });
+
+        // A JPEG: scaled while reading, never below the side asked for, its full size still known.
+        QImage gradient(2400, 1600, QImage::Format_RGB32);
+        for (int y = 0; y < gradient.height(); ++y)
+            for (int x = 0; x < gradient.width(); ++x)
+                gradient.setPixel(x, y, qRgb(x * 255 / gradient.width(), y * 255 / gradient.height(), 128));
+        const QString jpeg = dir.filePath("large.jpg");
+        QVERIFY(gradient.save(jpeg, "JPEG", 95));
+        const ReducedPhoto small = readReducedPhoto(jpeg, 136);
+        QCOMPARE(small.decode, ReducedDecode::Image);
+        QCOMPARE(small.fullSize, QSize(2400, 1600));
+        QVERIFY2(small.image.height() >= 136 && small.image.height() < 400, qPrintable(QString::number(small.image.height())));
+        QCOMPARE(small.image.colorSpace(), QColorSpace(QColorSpace::SRgb));
+        // The same photo as the whole decode, scaled.
+        const QImage whole = readPhoto(jpeg).scaled(small.image.size(), Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+        for (const QPoint at : {QPoint(10, 10), QPoint(small.image.width() / 2, small.image.height() / 2),
+                                QPoint(small.image.width() - 10, small.image.height() - 10)}) {
+            const QColor a = small.image.pixelColor(at), b = whole.pixelColor(at);
+            QVERIFY2(qAbs(a.red() - b.red()) <= 6 && qAbs(a.green() - b.green()) <= 6,
+                     qPrintable(QString("%1 vs %2").arg(a.name(), b.name())));
+        }
+        // A photo smaller than asked for is decoded whole; one at most twice as large too.
+        QCOMPARE(readReducedPhoto(jpeg, 1000).image.size(), QSize(2400, 1600));
+        QCOMPARE(decodes.load(), 3);
+
+        // A RAW with an embedded preview (magenta, unlike the develop's ramp of grays).
+        SyntheticDng synthetic;
+        synthetic.width = 128;
+        synthetic.height = 96;
+        synthetic.preview = QImage(200, 150, QImage::Format_RGB32);
+        synthetic.preview.fill(qRgb(230, 20, 220));
+        const QString raw = dir.filePath("camera.dng");
+        QVERIFY(writeSyntheticDng(raw, synthetic));
+        const auto magenta = [](const QImage &image) {
+            const QColor c = image.pixelColor(image.width() / 2, image.height() / 2);
+            return c.red() > 200 && c.green() < 60 && c.blue() > 190;
+        };
+        const ReducedPhoto embedded = readReducedPhoto(raw, 136, true, true);
+        QCOMPARE(embedded.decode, ReducedDecode::EmbeddedPreview);
+        QCOMPARE(embedded.image.size(), QSize(200, 150));
+        QVERIFY(magenta(embedded.image));
+        QVERIFY(!embedded.fullSize.isValid());
+        // Not asked for: LibRaw's half-size develop, Photo Lab's look.
+        const ReducedPhoto developed = readReducedPhoto(raw, 136, true, false);
+        QCOMPARE(developed.decode, ReducedDecode::HalfSizeRaw);
+        QCOMPARE(developed.image.size(), readPhoto(raw).size() / 2);
+        QVERIFY(!magenta(developed.image));
+        // A preview smaller than the side asked for isn't used.
+        const ReducedPhoto tooSmall = readReducedPhoto(raw, 160, true, true);
+        QCOMPARE(tooSmall.decode, ReducedDecode::HalfSizeRaw);
+        // Turned as the RAW is: its orientation applies to the preview too.
+        synthetic.orientation = 6;
+        synthetic.preview = QImage(200, 150, QImage::Format_RGB32);
+        synthetic.preview.fill(Qt::white);
+        for (int y = 0; y < 30; ++y)
+            for (int x = 0; x < 40; ++x)
+                synthetic.preview.setPixel(x, y, qRgb(230, 20, 220));
+        const QString turned = dir.filePath("turned.dng");
+        QVERIFY(writeSyntheticDng(turned, synthetic));
+        const ReducedPhoto upright = readReducedPhoto(turned, 136, true, true);
+        QCOMPARE(upright.decode, ReducedDecode::EmbeddedPreview);
+        QCOMPARE(upright.image.size(), QSize(150, 200));
+        QCOMPARE(readPhoto(turned).size(), QSize(96, 128));
+        // Orientation 6 turns the photo clockwise: its top left corner goes to the top right.
+        QCOMPARE(upright.image.pixelColor(140, 10), QColor(230, 20, 220));
+        QCOMPARE(upright.image.pixelColor(10, 10), QColor(Qt::white));
+    }
+
     // Issue #12: a RAW decoded at 16 bits is the same photo as at 8, with more levels.
     void readsRawAtSixteenBits() {
         QTemporaryDir dir;
@@ -6756,6 +6833,51 @@ private slots:
             QVERIFY2(timer.elapsed() < whole / 2, qPrintable(QString("stopped after %1 ms of a %2 ms run")
                                                                  .arg(timer.elapsed()).arg(whole)));
         }
+    }
+
+    void autoMaskReusesItsSession() {
+        // Issue #244: a model run again reuses its ONNX Runtime session instead of loading it again, from
+        // any thread, while a changed file is still refused and never runs the kept session.
+        automask::releaseSessions();
+        QTemporaryDir dir;
+        const auto bright = writeTestModel(dir, "bright.onnx", onnxModel(TestModel::Brightness, 64), 64);
+        const auto other = writeTestModel(dir, "other.onnx", onnxModel(TestModel::Brightness, 32), 32);
+        const auto third = writeTestModel(dir, "third.onnx", onnxModel(TestModel::WrongShape, 64), 64);
+        const QImage photo = subjectFixture(QSize(300, 200), QRect(30, 100, 90, 80));
+        const auto select = [&](const QString &file, const std::vector<automask::Model> &models) {
+            automask::Cancel cancel;
+            return automask::select(dir.filePath(file), models, photo, cancel);
+        };
+        const quint64 made = automask::testing::sessionsMade();
+        const auto first = select("bright.onnx", {bright});
+        QCOMPARE(first.status, automask::Status::Ok);
+        QCOMPARE(automask::testing::sessionsMade(), made + 1);
+        // Again, and from several threads at once: the same session, the same map.
+        QCOMPARE(select("bright.onnx", {bright}).coverage, first.coverage);
+        QList<QFuture<automask::Result>> runs;
+        for (int i = 0; i < 4; ++i)
+            runs.append(QtConcurrent::run([&] { return select("bright.onnx", {bright}); }));
+        for (auto &run : runs)
+            QCOMPARE(run.result().coverage, first.coverage);
+        QCOMPARE(automask::testing::sessionsMade(), made + 1);
+        // Two models are kept (Select object's encoder and decoder); a third evicts the oldest.
+        QCOMPARE(select("other.onnx", {other}).status, automask::Status::Ok);
+        QCOMPARE(select("bright.onnx", {bright}).status, automask::Status::Ok);
+        QCOMPARE(automask::testing::sessionsMade(), made + 2);
+        QCOMPARE(select("third.onnx", {third}).status, automask::Status::InvalidOutput);
+        QCOMPARE(automask::testing::sessionsMade(), made + 3);
+        QCOMPARE(select("bright.onnx", {bright}).status, automask::Status::Ok);
+        QCOMPARE(automask::testing::sessionsMade(), made + 3);
+        QCOMPARE(select("other.onnx", {other}).status, automask::Status::Ok);
+        QCOMPARE(automask::testing::sessionsMade(), made + 4);
+        // The file is still read and checked every time: replaced by another model, it is refused.
+        QVERIFY(write(dir.filePath("bright.onnx"), onnxModel(TestModel::Brightness, 32)));
+        QCOMPARE(select("bright.onnx", {bright}).status, automask::Status::Unrecognized);
+        QCOMPARE(automask::testing::sessionsMade(), made + 4);
+        // Released, the next run makes it again.
+        automask::releaseSessions();
+        QCOMPARE(select("other.onnx", {other}).status, automask::Status::Ok);
+        QCOMPARE(automask::testing::sessionsMade(), made + 5);
     }
 
     void autoMaskNormalizesEachChannel() {

@@ -348,20 +348,161 @@ QImage developThroughProfile(const libraw_processed_image_t &pixels, const float
 }
 }  // namespace
 
-QImage readPhoto(const QString &path, bool applyPngExifOrientation, bool highBitDepth, ExportProfile working,
-                 const ProfileRead *cameraProfile) {
-    const QColorSpace target = workingColorSpace(working);
-    if (!target.isValid())
+namespace {
+std::atomic<photo_io_testing::DecodeObserver> decodeObserver{nullptr};
+
+void notifyDecode(const QString &path) {
+    if (const auto observe = decodeObserver.load())
+        observe(path);
+}
+
+// The EXIF orientation (1 to 8) of LibRaw's flip (dcraw's bits: 1 mirrors left to right, 2 top to
+// bottom, 4 swaps the axes), as LibRaw read it from the file's orientation.
+int orientationOfFlip(int flip) {
+    static const int orientations[8] = {1, 2, 4, 3, 5, 8, 6, 7};
+    return flip >= 0 && flip < 8 ? orientations[flip] : 1;
+}
+
+// The RAW's embedded preview, decoded and upright as the RAW says; null when it has none LibRaw can
+// unpack, or one in a form other than JPEG or 8-bit RGB or gray.
+QImage embeddedRawPreview(LibRaw &raw) {
+    if (raw.unpack_thumb() != LIBRAW_SUCCESS)
         return {};
+    int error = 0;
+    std::unique_ptr<libraw_processed_image_t, decltype(&LibRaw::dcraw_clear_mem)> thumb(
+        raw.dcraw_make_mem_thumb(&error), &LibRaw::dcraw_clear_mem);
+    if (!thumb || error != LIBRAW_SUCCESS)
+        return {};
+    QImage image;
+    if (thumb->type == LIBRAW_IMAGE_JPEG) {
+        QByteArray bytes = QByteArray::fromRawData(reinterpret_cast<const char *>(thumb->data), qsizetype(thumb->data_size));
+        QBuffer buffer(&bytes);
+        QImageReader reader(&buffer, "jpeg");
+        // The RAW's own orientation is applied below; a JPEG's EXIF inside it would apply it twice.
+        reader.setAutoTransform(false);
+        image = reader.read();
+    } else if (thumb->type == LIBRAW_IMAGE_BITMAP && thumb->bits == 8 && (thumb->colors == 3 || thumb->colors == 1)) {
+        image = QImage(thumb->data, thumb->width, thumb->height, thumb->width * thumb->colors,
+                       thumb->colors == 3 ? QImage::Format_RGB888 : QImage::Format_Grayscale8).copy();
+    }
+    return image.isNull() ? QImage() : oriented(image, orientationOfFlip(raw.imgdata.sizes.flip));
+}
+
+// Develops the RAW at path with LibRaw, at half size when halfSize. When previewSide is above 0 and
+// the RAW embeds a preview whose shorter side is at least that, returns the preview instead, with
+// *usedPreview set. Null when it can't be read.
+QImage readRaw(const QString &path, bool highBitDepth, ExportProfile working, const ProfileRead *cameraProfile,
+               const QColorSpace &target, bool halfSize = false, int previewSide = 0, bool *usedPreview = nullptr) {
     const bool wide = working != ExportProfile::SRgb;
+    LibRaw raw;
+    const bool profiled = cameraProfile && cameraProfile->status == ProfileStatus::Read;
+    // sRGB, or Adobe RGB for a wider export, where a 16-bit decode keeps the conversion's precision.
+    raw.imgdata.params.output_color = wide ? 2 : 1;
+    // At 16 bits the same gamma curve is applied, so the two depths agree to within a level.
+    raw.imgdata.params.output_bps = highBitDepth || wide ? 16 : 8;
+    if (profiled) {
+        // Linear camera RGB, balanced, for the profile to take from there.
+        raw.imgdata.params.output_color = 0;
+        raw.imgdata.params.output_bps = 16;
+        raw.imgdata.params.gamm[0] = 1.0;
+        raw.imgdata.params.gamm[1] = 1.0;
+    }
+    raw.imgdata.params.no_auto_bright = 1;
+    raw.imgdata.params.use_camera_wb = 1;
+    // Each 2 x 2 block of the mosaic as one pixel: a quarter of the pixels, without demosaicing.
+    raw.imgdata.params.half_size = halfSize ? 1 : 0;
+    QFileInfo before(path);
+    before.stat();
+    if (raw.open_file(QFile::encodeName(path).constData()) != LIBRAW_SUCCESS)
+        return {};
+    // The camera is known from this open, so whoever keeps it needn't open the file again.
+    if (const RawCameraObserver observe = rawCameraObserver.load())
+        observe(path, before, cameraOf(raw));
+    if (previewSide > 0) {
+        const QImage preview = embeddedRawPreview(raw);
+        if (!preview.isNull() && std::min(preview.width(), preview.height()) >= previewSide) {
+            if (usedPreview)
+                *usedPreview = true;
+            return preview;
+        }
+    }
+    if (raw.unpack() != LIBRAW_SUCCESS || raw.dcraw_process() != LIBRAW_SUCCESS)
+        return {};
+    std::unique_ptr<libraw_processed_image_t, decltype(&LibRaw::dcraw_clear_mem)> pixels(
+        raw.dcraw_make_mem_image(), &LibRaw::dcraw_clear_mem);
+    if (!pixels || pixels->type != LIBRAW_IMAGE_BITMAP || pixels->colors != 3 ||
+        pixels->bits != raw.imgdata.params.output_bps)
+        return {};
+    QImage image;
+    if (profiled) {
+        image = developThroughProfile(*pixels, raw.imgdata.color.pre_mul, *cameraProfile, target,
+                                      highBitDepth || wide);
+        if (image.isNull())
+            return {};
+    } else if (pixels->bits == 8) {
+        image = QImage(pixels->data, pixels->width, pixels->height,
+                       pixels->width * 3, QImage::Format_RGB888).copy();
+    } else {
+        // Qt has no 48-bit RGB format, so each triplet of native-endian samples gets an opaque alpha.
+        image = QImage(pixels->width, pixels->height, QImage::Format_RGBX64);
+        if (image.isNull())
+            return {};
+        const auto *samples = reinterpret_cast<const quint16 *>(pixels->data);
+        for (int y = 0; y < image.height(); ++y) {
+            auto *row = reinterpret_cast<QRgba64 *>(image.scanLine(y));
+            const quint16 *in = samples + qsizetype(y) * image.width() * 3;
+            for (int x = 0; x < image.width(); ++x, in += 3)
+                row[x] = qRgba64(in[0], in[1], in[2], 65535);
+        }
+    }
+    // The sRGB decode is treated as sRGB though LibRaw's curve is its own, so the Adobe RGB decode
+    // is treated as having the same curve: a neutral tone then converts to the same value.
+    if (wide && !profiled)
+        image.setColorSpace(QColorSpace(QColorSpace::Primaries::AdobeRgb, QColorSpace::TransferFunction::SRgb));
+    return image;
+}
+
+// image in target, as readPhoto leaves every decode.
+QImage inWorkingSpace(QImage image, const QColorSpace &target, bool wide, bool highBitDepth) {
+    if (!image.colorSpace().isValid())
+        image.setColorSpace(QColorSpace::SRgb);
+    if (image.colorSpace() != target) {
+        // For a 16-bit export, an 8-bit source is widened first, so the conversion keeps every level.
+        if (wide && highBitDepth && !isHighBitDepth(image))
+            image.convertTo(image.hasAlphaChannel() ? QImage::Format_RGBA64 : QImage::Format_RGBX64);
+        image.convertToColorSpace(target);
+    }
+    return image;
+}
+
+bool isRawPath(const QString &path) {
+    return rawPhotoExtensions().contains(QFileInfo(path).suffix().toLower());
+}
+
+void allowLargeDecodes() {
     // Qt's default 256 MiB decode limit rejects photos above about 64 MP as RGB32. Allow up to 4 GiB,
     // about 1,000 MP, so large sensor and stitched photos open. Set once; the limit is process-wide.
     static const bool limitSet = (QImageReader::setAllocationLimit(4096), true);
     Q_UNUSED(limitSet);
+}
+}  // namespace
+
+photo_io_testing::DecodeObserver photo_io_testing::setDecodeObserver(DecodeObserver observer) {
+    return decodeObserver.exchange(observer);
+}
+
+QImage readPhoto(const QString &path, bool applyPngExifOrientation, bool highBitDepth, ExportProfile working,
+                 const ProfileRead *cameraProfile) {
+    notifyDecode(path);
+    const QColorSpace target = workingColorSpace(working);
+    if (!target.isValid())
+        return {};
+    const bool wide = working != ExportProfile::SRgb;
+    allowLargeDecodes();
     QImageReader reader(path);
     reader.setAutoTransform(true);
     QImage image;
-    if (!rawPhotoExtensions().contains(QFileInfo(path).suffix().toLower())) {
+    if (!isRawPath(path)) {
         // The format is known only before the read, which closes the file.
         const bool png = reader.format() == "png";
         // A photo cataloged without eXIf keeps its pixels even if a later Qt reads eXIf itself.
@@ -376,70 +517,66 @@ QImage readPhoto(const QString &path, bool applyPngExifOrientation, bool highBit
     if (image.isNull() && isAvif(path)) {
         image = readAvif(path, highBitDepth);
     } else if (image.isNull()) {
-        LibRaw raw;
-        const bool profiled = cameraProfile && cameraProfile->status == ProfileStatus::Read;
-        // sRGB, or Adobe RGB for a wider export, where a 16-bit decode keeps the conversion's precision.
-        raw.imgdata.params.output_color = wide ? 2 : 1;
-        // At 16 bits the same gamma curve is applied, so the two depths agree to within a level.
-        raw.imgdata.params.output_bps = highBitDepth || wide ? 16 : 8;
-        if (profiled) {
-            // Linear camera RGB, balanced, for the profile to take from there.
-            raw.imgdata.params.output_color = 0;
-            raw.imgdata.params.output_bps = 16;
-            raw.imgdata.params.gamm[0] = 1.0;
-            raw.imgdata.params.gamm[1] = 1.0;
+        image = readRaw(path, highBitDepth, working, cameraProfile, target);
+        if (image.isNull())
+            return {};
+    }
+    return inWorkingSpace(std::move(image), target, wide, highBitDepth);
+}
+
+ReducedPhoto readReducedPhoto(const QString &path, int minimumSide, bool applyPngExifOrientation,
+                              bool embeddedPreview, const ProfileRead *cameraProfile) {
+    notifyDecode(path);
+    const QColorSpace target = workingColorSpace(ExportProfile::SRgb);
+    allowLargeDecodes();
+    ReducedPhoto result;
+    QImage image;
+    if (!isRawPath(path)) {
+        QImageReader reader(path);
+        reader.setAutoTransform(true);
+        const bool png = reader.format() == "png";
+        if (png && !applyPngExifOrientation)
+            reader.setAutoTransform(false);
+        const QSize stored = reader.size();
+        // Known before the read: a JPEG's EXIF orientation, which Qt applies after scaling.
+        const bool turned = reader.autoTransform() &&
+                            (reader.transformation() & QImageIOHandler::TransformationRotate90);
+        const int shorter = std::min(stored.width(), stored.height());
+        // Scaled only by a handler that decodes less for it, such as JPEG's; Qt would otherwise decode
+        // the whole photo and then scale it, no faster than doing so here.
+        if (stored.isValid() && minimumSide > 0 && shorter >= 2 * minimumSide &&
+            reader.supportsOption(QImageIOHandler::ScaledSize)) {
+            const double factor = double(shorter) / minimumSide;
+            reader.setScaledSize(QSize(std::max(1, int(std::ceil(stored.width() / factor))),
+                                       std::max(1, int(std::ceil(stored.height() / factor)))));
         }
-        raw.imgdata.params.no_auto_bright = 1;
-        raw.imgdata.params.use_camera_wb = 1;
-        QFileInfo before(path);
-        before.stat();
-        if (raw.open_file(QFile::encodeName(path).constData()) != LIBRAW_SUCCESS)
-            return {};
-        // The camera is known from this open, so whoever keeps it needn't open the file again.
-        if (const RawCameraObserver observe = rawCameraObserver.load())
-            observe(path, before, cameraOf(raw));
-        if (raw.unpack() != LIBRAW_SUCCESS || raw.dcraw_process() != LIBRAW_SUCCESS)
-            return {};
-        std::unique_ptr<libraw_processed_image_t, decltype(&LibRaw::dcraw_clear_mem)> pixels(
-            raw.dcraw_make_mem_image(), &LibRaw::dcraw_clear_mem);
-        if (!pixels || pixels->type != LIBRAW_IMAGE_BITMAP || pixels->colors != 3 ||
-            pixels->bits != raw.imgdata.params.output_bps)
-            return {};
-        if (profiled) {
-            image = developThroughProfile(*pixels, raw.imgdata.color.pre_mul, *cameraProfile, target,
-                                          highBitDepth || wide);
-            if (image.isNull())
-                return {};
-        } else if (pixels->bits == 8) {
-            image = QImage(pixels->data, pixels->width, pixels->height,
-                           pixels->width * 3, QImage::Format_RGB888).copy();
-        } else {
-            // Qt has no 48-bit RGB format, so each triplet of native-endian samples gets an opaque alpha.
-            image = QImage(pixels->width, pixels->height, QImage::Format_RGBX64);
-            if (image.isNull())
-                return {};
-            const auto *samples = reinterpret_cast<const quint16 *>(pixels->data);
-            for (int y = 0; y < image.height(); ++y) {
-                auto *row = reinterpret_cast<QRgba64 *>(image.scanLine(y));
-                const quint16 *in = samples + qsizetype(y) * image.width() * 3;
-                for (int x = 0; x < image.width(); ++x, in += 3)
-                    row[x] = qRgba64(in[0], in[1], in[2], 65535);
+        image = reader.read();
+        if (!image.isNull()) {
+            result.fullSize = turned ? stored.transposed() : stored;
+            if (applyPngExifOrientation && png && reader.transformation() == QImageIOHandler::TransformationNone) {
+                const int orientation = pngExifOrientation(path);
+                image = oriented(image, orientation);
+                if (orientation >= 5)
+                    result.fullSize.transpose();
             }
+            result.decode = ReducedDecode::Image;
         }
-        // The sRGB decode is treated as sRGB though LibRaw's curve is its own, so the Adobe RGB decode
-        // is treated as having the same curve: a neutral tone then converts to the same value.
-        if (wide && !profiled)
-            image.setColorSpace(QColorSpace(QColorSpace::Primaries::AdobeRgb, QColorSpace::TransferFunction::SRgb));
     }
-    if (!image.colorSpace().isValid())
-        image.setColorSpace(QColorSpace::SRgb);
-    if (image.colorSpace() != target) {
-        // For a 16-bit export, an 8-bit source is widened first, so the conversion keeps every level.
-        if (wide && highBitDepth && !isHighBitDepth(image))
-            image.convertTo(image.hasAlphaChannel() ? QImage::Format_RGBA64 : QImage::Format_RGBX64);
-        image.convertToColorSpace(target);
+    if (image.isNull() && isAvif(path)) {
+        image = readAvif(path, false);
+        result.fullSize = image.size();
+        result.decode = ReducedDecode::Image;
+    } else if (image.isNull()) {
+        bool usedPreview = false;
+        image = readRaw(path, false, ExportProfile::SRgb, cameraProfile, target, true,
+                        embeddedPreview ? std::max(1, minimumSide) : 0, &usedPreview);
+        result.fullSize = {};
+        result.decode = usedPreview ? ReducedDecode::EmbeddedPreview : ReducedDecode::HalfSizeRaw;
     }
-    return image;
+    if (image.isNull())
+        return {};
+    result.image = inWorkingSpace(std::move(image), target, false, false);
+    return result;
 }
 
 namespace {

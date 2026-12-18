@@ -11,7 +11,7 @@ Item {
     property int maskIndex: -1
     property int maskPart: 0
     readonly property var shape: {
-        void backend.revision
+        void backend.editRevision
         return maskIndex >= 0 ? backend.maskShape(maskIndex, maskPart) : ({})
     }
     readonly property var handles: shape.handles || []
@@ -26,7 +26,7 @@ Item {
     property bool brushErase: false
     property point pointer: Qt.point(-1, -1)
     readonly property var brushOutline: {
-        void backend.revision
+        void backend.editRevision
         return painting && brush.containsMouse && width > 0 && height > 0
             ? backend.brushOutline(pointer.x / width, pointer.y / height, brushRadius) : []
     }
