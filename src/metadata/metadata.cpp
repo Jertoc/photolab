@@ -1926,11 +1926,14 @@ EmbedResult embedDngMetadata(const QByteArray &dng, const QString &source,
         // Keep the source's typed values, including unnormalized camera names and exact fractions.
         // Never transplant maker notes, offsets, or the source's image layout.
         for (const char *key : {"Exif.Image.Make", "Exif.Image.Model", "Exif.Photo.ISOSpeedRatings",
-                                "Exif.Photo.LensModel", "Exif.Photo.FNumber", "Exif.Photo.ExposureTime",
-                                "Exif.Photo.FocalLength"}) {
+                                "Exif.Photo.FNumber", "Exif.Photo.ExposureTime", "Exif.Photo.FocalLength"}) {
             if (const auto *datum = findExif(raw->exifData(), key))
                 image->exifData()[key] = datum->value();
         }
+        const QString lens = lensText(raw->exifData());
+        if (!lens.isEmpty())
+            image->exifData()["Exif.Photo.LensModel"] = lens.toStdString();
+
         std::map<std::string, std::string> kept;
         for (const auto &datum : image->exifData())
             kept[datum.key()] = datum.toString();
