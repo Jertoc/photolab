@@ -108,11 +108,13 @@ struct SidecarFields {
 };
 
 struct SidecarMerge {
-    // False when the existing bytes aren't well-formed XMP or Exiv2 failed; error then says why.
+    // False on refusal or failure. error then says why.
     bool ok = false;
     QString error;
     // True when the refusal is because the result would lose content, as SidecarRead::unsafe.
     bool unsafe = false;
+    // A clear needs confirmation for these distinct translations, e.g. "title: fr".
+    QStringList otherLanguages;
     // The new sidecar: an XML declaration and an XMP packet, in a packet wrapper only when the
     // existing file had one, UTF-8.
     QByteArray bytes;
@@ -120,16 +122,18 @@ struct SidecarMerge {
 
 // Merges fields into an existing sidecar's bytes in memory, or into an empty one when existing is
 // empty, and returns the new file's bytes. Never throws and is safe on any thread; touches no file.
-// Everything Photo Lab doesn't manage is kept: unknown namespaces, other languages of a title, and
-// keywords the catalog would refuse. A field whose value already reads back as fields has it is
-// left exactly as it was; an empty field removes the property; xmp:MetadataDate is set to now.
+// Keeps unknown namespaces, keywords the catalog would refuse and fields already reading as wanted.
+// Changing title, caption, rights or usage terms sets x-default and keeps other languages. Clearing
+// removes the entire property, without a marker. Distinct nonblank translations require matching
+// approvedClears for this merge only. xmp:MetadataDate is set to now.
 // lr:hierarchicalSubject loses the entries of keywords the write removes from dc:subject and gains
 // the paths in fields.hierarchy it lacks; otherwise it is left exactly as it was.
 // Refuses existing bytes that readSidecar would refuse (not well-formed XMP, or XMP that Exiv2 would
 // decode only in part), so such a sidecar is never overwritten. The result is checked before it is
 // returned: everything outside the managed fields is still there, each managed field holds exactly
 // what was intended, and the fields read back as fields.
-SidecarMerge mergeSidecar(const QByteArray &existing, const SidecarFields &fields);
+SidecarMerge mergeSidecar(const QByteArray &existing, const SidecarFields &fields,
+                          const QStringList &approvedClears = {});
 
 // The metadata an export embeds in its JPEG or PNG.
 struct ExportMetadata {

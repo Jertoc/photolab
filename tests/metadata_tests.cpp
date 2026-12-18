@@ -718,6 +718,109 @@ private slots:
         QVERIFY(!readSidecar(dir.filePath("absent.xmp")).readOk);
     }
 
+    void clearingLanguageAlternatives() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto packet = [](const QByteArray &property, const QByteArray &entries) {
+            return QByteArray("<x:xmpmeta xmlns:x=\"adobe:ns:meta/\">"
+                "<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">"
+                "<rdf:Description rdf:about=\"\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\""
+                " xmlns:xmpRights=\"http://ns.adobe.com/xap/1.0/rights/\""
+                " xmlns:acme=\"http://example.com/acme/\" acme:Secret=\"keep me\"><") +
+                property + "><rdf:Alt>" + entries + "</rdf:Alt></" + property +
+                "></rdf:Description></rdf:RDF></x:xmpmeta>";
+        };
+        const QByteArray shown = "<rdf:li xml:lang=\"x-default\">Old title</rdf:li>";
+        const QByteArray french = "<rdf:li xml:lang=\"fr\">Port</rdf:li>";
+        SidecarFields fields;
+        fields.iptcUnread = 0;
+        const struct {
+            QByteArray property;
+            QString label;
+            QByteArray entries;
+        } cases[] = {
+            {"dc:title", "title", shown + french},
+            {"dc:description", "caption", shown + french},
+            {"dc:rights", "rights", shown + french},
+            {"xmpRights:UsageTerms", "usage terms", shown + french},
+            {"dc:title", "title", QByteArray(shown).replace("x-default", "X-Default") + french},
+            {"dc:title", "title", french + "<rdf:li xml:lang=\"en\">Harbour</rdf:li>"},
+        };
+        for (const auto &test : cases) {
+            const auto existing = packet(test.property, test.entries);
+            const auto refused = mergeSidecar(existing, fields);
+            QVERIFY2(!refused.ok && !refused.unsafe && refused.bytes.isEmpty(), qPrintable(refused.error));
+            QString other = "fr";
+            if (test.entries.startsWith(french)) {
+                QFile before(dir.filePath("before.xmp"));
+                QVERIFY(before.open(QIODevice::WriteOnly));
+                QCOMPARE(before.write(existing), existing.size());
+                before.close();
+                const auto title = readSidecar(before.fileName()).title;
+                QVERIFY(title == "Port" || title == "Harbour");
+                other = title == "Port" ? "en" : "fr";
+            }
+            QCOMPARE(refused.otherLanguages, QStringList{test.label + ": " + other});
+            const auto cleared = mergeSidecar(existing, fields, refused.otherLanguages);
+            QVERIFY2(cleared.ok, qPrintable(cleared.error));
+            QVERIFY(!cleared.bytes.contains(test.property));
+            QVERIFY(cleared.bytes.contains("keep me"));
+            QFile file(dir.filePath("cleared.xmp"));
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            QCOMPARE(file.write(cleared.bytes), cleared.bytes.size());
+            file.close();
+            const auto read = readSidecar(file.fileName());
+            QVERIFY(read.readOk);
+            QVERIFY(read.title.isEmpty() && read.caption.isEmpty() && read.copyright.isEmpty());
+            QVERIFY(read.iptc[iptc::UsageTerms].isEmpty());
+        }
+        for (const auto &entries : {shown, french, shown + QByteArray(french).replace("Port", "Old title"),
+                                    shown + QByteArray(french).replace("Port", "   "),
+                                    shown + QByteArray(french).replace("Port", "")}) {
+            const auto cleared = mergeSidecar(packet("dc:title", entries), fields);
+            QVERIFY2(cleared.ok, qPrintable(cleared.error + entries));
+            QVERIFY(!cleared.bytes.contains("dc:title"));
+        }
+        const auto mixed = packet("dc:title", QByteArray(shown).replace("x-default", "X-Default") + french);
+        SidecarFields edited;
+        edited.title = "New title";
+        const auto changed = mergeSidecar(mixed, edited);
+        QVERIFY2(changed.ok, qPrintable(changed.error));
+        QVERIFY(changed.bytes.contains("New title") && changed.bytes.contains("Port"));
+        QVERIFY(!changed.bytes.contains("Old title"));
+
+        // A stale list cannot approve another translation. Unread IPTC fields stay untouched.
+        const auto terms = packet("xmpRights:UsageTerms", shown + french);
+        const auto stale = mergeSidecar(terms, fields, {"title: fr"});
+        QVERIFY(!stale.ok && !stale.unsafe && stale.bytes.isEmpty());
+        QCOMPARE(stale.otherLanguages, QStringList{"usage terms: fr"});
+        const auto unread = mergeSidecar(terms, SidecarFields{});
+        QVERIFY(unread.ok && unread.bytes.contains("Port") && unread.bytes.contains("Old title"));
+
+        // A pre-existing empty default fails the unchanged round trip and remains protected.
+        const auto empty = packet("dc:title", QByteArray(shown).replace("Old title", "") + french);
+        QFile original(dir.filePath("empty.xmp"));
+        QVERIFY(original.open(QIODevice::WriteOnly));
+        QCOMPARE(original.write(empty), empty.size());
+        original.close();
+        const auto read = readSidecar(original.fileName());
+        QVERIFY(!read.readOk && read.unsafe);
+        const auto refused = mergeSidecar(empty, fields);
+        QVERIFY(!refused.ok && refused.unsafe && refused.bytes.isEmpty());
+    }
+
+    void exiv2DropsAnEmptyDefaultLanguage() {
+        Exiv2::LangAltValue alt;
+        alt.value_["x-default"] = "";
+        alt.value_["fr"] = "Port";
+        Exiv2::XmpData xmp;
+        xmp.add(Exiv2::XmpKey("Xmp.dc.title"), &alt);
+        std::string encoded;
+        QCOMPARE(Exiv2::XmpParser::encode(encoded, xmp), 0);
+        QVERIFY(encoded.find("x-default") == std::string::npos);
+        QVERIFY(encoded.find("Port") != std::string::npos);
+    }
+
     void mergesFieldsIntoSidecarsKeepingWhatPhotoLabDoesNotManage() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
@@ -1425,6 +1528,20 @@ private slots:
             source2 = readSourceMetadata(out);
             QVERIFY(source2.gpsLatitude && std::abs(*source2.gpsLatitude + 33.88) < 1e-6);
             QVERIFY(source2.gpsLongitude && std::abs(*source2.gpsLongitude + 151.21) < 1e-6);
+
+            // Empty language alternatives are absent even when the export has other XMP.
+            ExportMetadata creatorOnly;
+            creatorOnly.creator = "Ada";
+            embedded = embedMetadata(encoded, creatorOnly);
+            QVERIFY2(embedded.ok, qPrintable(embedded.error));
+            QVERIFY(output.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            QCOMPARE(output.write(embedded.bytes), embedded.bytes.size());
+            output.close();
+            values = embeddedMetadata(out);
+            QVERIFY(values.contains("Xmp.dc.creator"));
+            QVERIFY(!values.contains("Xmp.dc.title"));
+            QVERIFY(!values.contains("Xmp.dc.description"));
+            QVERIFY(!values.contains("Xmp.dc.rights"));
 
             // Empty fields are left out: only the orientation.
             embedded = embedMetadata(encoded, ExportMetadata{});

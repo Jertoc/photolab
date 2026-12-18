@@ -938,6 +938,9 @@ public:
     // having started nothing, "missing", "readOnly", "busy", or "offline".
     Q_INVOKABLE QString writeSidecar(const QString &photo = {}) { return m_metadata.writeSidecar(photo); }
     // After a conflict and a second confirmation: replaces the sidecar found then, if unchanged since.
+    Q_INVOKABLE QString confirmLanguageClear(const QString &photo, const QStringList &languages, const QString &sha256) {
+        return m_metadata.confirmLanguageClear(photo, languages, sha256);
+    }
     Q_INVOKABLE QString overwriteSidecar(const QString &photo = {}) { return m_metadata.overwriteSidecar(photo); }
     // Replaces the photo's metadata with its sidecar's. Returns "", "missing", "readOnly", "busy",
     // "none", or "unreadable".
@@ -982,7 +985,8 @@ signals:
     void metadataChanged();
     // A sidecar write finished for the photo with key: "" when written, else why not (see
     // MetadataController::sidecarWriteFinished).
-    void sidecarWriteFinished(const QString &photo, const QString &result);
+    void sidecarWriteFinished(const QString &photoKey, const QString &result, const QStringList &languages,
+                              const QString &sha256);
     void sidecarWritingChanged();
     void batchExportChanged();
     void batchExportFinished(int written, int skipped, int failed, bool cancelled);

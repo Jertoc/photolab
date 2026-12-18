@@ -3,6 +3,7 @@
 #include "catalog.h"
 
 #include <QString>
+#include <QStringList>
 #include <functional>
 #include <optional>
 
@@ -21,6 +22,8 @@ struct SidecarWrite {
         // The sidecar isn't the one Photo Lab last read or wrote, so nothing was written. sha256 is
         // the hash of the file found, which an explicit overwrite must still match.
         Conflict,
+        // No bytes staged. A retry must match both sha256 and otherLanguages.
+        OtherLanguages,
         // Never written: reason is "symlink", "notRegular", "original", "malformed", "cantMergeSafely", "tooLarge", or
         // "readOnlyFile" (an existing sidecar the user can't write).
         Refused,
@@ -29,6 +32,7 @@ struct SidecarWrite {
     };
     Status status = Failed;
     QString reason;
+    QStringList otherLanguages;
     // The sidecar's file name, for example "IMG_0001.xmp".
     QString name;
     QString sha256;
@@ -45,7 +49,8 @@ struct SidecarWrite {
 // in memory, keeping every field Photo Lab doesn't manage, written to a temporary file in the same
 // folder with the sidecar's mode and fsynced, and renamed over the sidecar only if the sidecar still
 // hashes the same just before. Safe on any thread; blocks on the disk.
-SidecarWrite writeSidecarFile(const QString &photoPath, const PhotoMetadata &metadata, const QString &expectedSha256);
+SidecarWrite writeSidecarFile(const QString &photoPath, const PhotoMetadata &metadata, const QString &expectedSha256,
+                              const QStringList &approvedClears = {});
 
 namespace sidecar_write_testing {
 // Runs once the new file is staged and fsynced, just before the existing sidecar is hashed again

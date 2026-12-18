@@ -3465,6 +3465,47 @@ private slots:
         QVERIFY(!banner->isVisible());
         QVERIFY(fileBytes(sidecarPath).contains("Mine") && !fileBytes(sidecarPath).contains("Again"));
         QCOMPARE(fileBytes(path), originalBytes);
+        // Another language needs its own confirmation, even after confirming an overwrite.
+        auto *clearDialog = window->findChild<QObject *>("clearLanguagesDialog");
+        QVERIFY(clearDialog);
+        const auto translated = foreign("Old title").replace("</rdf:Alt>",
+            "<rdf:li xml:lang=\"fr\">Port</rdf:li></rdf:Alt>");
+        QVERIFY(write(sidecarPath, translated.constData()));
+        QCOMPARE(backend.setMetadataField("title", ""), QString());
+        QVERIFY(QMetaObject::invokeMethod(writeButton, "clicked"));
+        QTRY_VERIFY(banner->isVisible());
+        QVERIFY(!clearDialog->property("visible").toBool());
+        QVERIFY(QMetaObject::invokeMethod(overwrite, "clicked"));
+        QVERIFY(QMetaObject::invokeMethod(confirm, "clicked"));
+        QTRY_VERIFY(clearDialog->property("opened").toBool());
+        QCOMPARE(clearDialog->property("languages").toStringList(), QStringList{"title: fr"});
+        const auto modified = QFileInfo(sidecarPath).lastModified();
+        QVERIFY(QMetaObject::invokeMethod(clearDialog, "reject"));
+        QTRY_VERIFY(!clearDialog->property("visible").toBool());
+        QCOMPARE(fileBytes(sidecarPath), translated);
+        QCOMPARE(QFileInfo(sidecarPath).lastModified(), modified);
+        QVERIFY(banner->isVisible());
+
+        // Load and clear normally. Approval applies only once, and the hash is checked again.
+        for (int attempt = 0; attempt < 2; ++attempt) {
+            QVERIFY(write(sidecarPath, translated.constData()));
+            QCOMPARE(backend.loadSidecar(), QString());
+            QCOMPARE(backend.setMetadataField("title", ""), QString());
+            QVERIFY(QMetaObject::invokeMethod(writeButton, "clicked"));
+            QTRY_VERIFY(clearDialog->property("opened").toBool());
+            if (attempt == 1)
+                QVERIFY(write(sidecarPath, foreign("Changed").constData()));
+            QVERIFY(QMetaObject::invokeMethod(clearDialog, "accept"));
+            QTRY_VERIFY(!clearDialog->property("visible").toBool() && !backend.sidecarWriting());
+            if (attempt == 0) {
+                QVERIFY(!fileBytes(sidecarPath).isEmpty());
+                QVERIFY(!fileBytes(sidecarPath).contains("dc:title"));
+            } else {
+                QVERIFY(banner->isVisible());
+                QCOMPARE(fileBytes(sidecarPath), foreign("Changed"));
+                QCOMPARE(backend.loadSidecar(), QString());
+            }
+        }
         // A refusal says why under the button: a malformed sidecar is never replaced.
         QVERIFY(write(sidecarPath, "<x:xmpmeta><unclosed></x:xmpmeta>"));
         QVERIFY(QMetaObject::invokeMethod(writeButton, "clicked"));
