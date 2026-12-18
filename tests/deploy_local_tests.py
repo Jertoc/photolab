@@ -1,5 +1,5 @@
 """bin/deploy-local's guard against installing an older or diverged build, and its
-snapshot of an older catalog before an upgrade.
+snapshot of every older catalog (current, recent, and default; issue #243) before an upgrade.
 
 The guard cases build a small throwaway git history and a fake installed executable
 that answers `--version --json` the way Photo Lab does.
@@ -7,6 +7,7 @@ that answers `--version --json` the way Photo Lab does.
 from contextlib import closing
 import importlib.machinery
 import importlib.util
+import json
 import os
 from pathlib import Path
 import sqlite3
@@ -201,6 +202,122 @@ class PreUpgradeSnapshotTests(unittest.TestCase):
         make_catalog(self.catalog, 13)
         snapshot = deploy.backup_catalog(self.catalog, deploy.catalog_version(executable))
         self.assertTrue(snapshot.name.startswith("pre-v14-"))
+
+
+class CatalogSettingsSnapshotTests(unittest.TestCase):
+    """bin/deploy-local finds every catalog to snapshot through the per-user settings file under
+    $XDG_CONFIG_HOME/photolab (issue #243): the current and recent catalogs and the default one, each once,
+    skipping those that are gone.
+    """
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="photolab-deploy-test-")
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.config = self.root / "config"
+        self.default = self.root / "share/photolab/catalog.sqlite3"
+        self.settings = self.config / "photolab/catalogs.json"
+
+    def write_settings(self, current=None, recent=()):
+        self.settings.parent.mkdir(parents=True, exist_ok=True)
+        settings = {"version": 1, "recentCatalogs": [str(path) for path in recent]}
+        if current:
+            settings["currentCatalog"] = str(current)
+        self.settings.write_text(json.dumps(settings))
+
+    def test_reads_the_settings_file_under_xdg_config_home(self):
+        previous = os.environ.get("XDG_CONFIG_HOME")
+        self.addCleanup(lambda: os.environ.__setitem__("XDG_CONFIG_HOME", previous) if previous is not None
+                        else os.environ.pop("XDG_CONFIG_HOME", None))
+        os.environ["XDG_CONFIG_HOME"] = str(self.config)
+        self.assertEqual(deploy.catalog_settings_path(), self.settings)
+        # A relative value is ignored, as the XDG specification asks.
+        os.environ["XDG_CONFIG_HOME"] = "relative"
+        self.assertEqual(deploy.catalog_settings_path(), Path.home() / ".config/photolab/catalogs.json")
+        os.environ.pop("XDG_CONFIG_HOME")
+        self.assertEqual(deploy.catalog_settings_path(), Path.home() / ".config/photolab/catalogs.json")
+
+    def test_snapshots_the_current_recent_and_default_catalogs_once_each(self):
+        client = self.root / "clients/acme.sqlite3"
+        family = self.root / "family/catalog.sqlite3"
+        # Another catalog in the same folder as acme, so their snapshots share a folder.
+        beside = self.root / "clients/other.sqlite3"
+        missing = self.root / "gone/missing.sqlite3"
+        for path in (client, family, beside, self.default):
+            make_catalog(path, 13)
+        link = self.root / "link-to-acme.sqlite3"
+        link.symlink_to(client)
+        self.write_settings(current=client, recent=[client, link, family, missing, beside, "relative.sqlite3",
+                                                    self.default])
+        catalogs = deploy.known_catalogs(self.settings, self.default)
+        self.assertEqual(catalogs, [client.resolve(), family.resolve(), beside.resolve(), self.default.resolve()])
+
+        before = {path: path.read_bytes() for path in catalogs}
+        snapshots = deploy.backup_catalogs(catalogs, 14)
+        self.assertEqual(len(snapshots), 4)
+        self.assertEqual(len(set(snapshots)), 4)
+        for catalog in catalogs:
+            beside_it = [snapshot for snapshot in snapshots if snapshot.parent == catalog.parent
+                         and snapshot.name.startswith(f"pre-v14-{catalog.stem}-")]
+            self.assertEqual(len(beside_it), 1, catalog)
+            self.assertEqual(catalog_rows(beside_it[0]), catalog_rows(catalog))
+            self.assertEqual(catalog.read_bytes(), before[catalog])
+        self.assertFalse(missing.exists())
+        self.assertFalse(missing.parent.exists())
+
+        # A second deploy writes new snapshots rather than over the first ones.
+        again = deploy.backup_catalogs(catalogs, 14)
+        self.assertEqual(len(again), 4)
+        self.assertFalse(set(again) & set(snapshots))
+        for snapshot in snapshots:
+            self.assertTrue(snapshot.exists())
+
+    def test_snapshots_the_default_catalog_without_a_settings_file(self):
+        make_catalog(self.default, 13)
+        self.assertEqual(deploy.known_catalogs(self.settings, self.default), [self.default.resolve()])
+        self.assertEqual(deploy.known_catalogs(self.settings, self.root / "none.sqlite3"), [])
+
+    def test_skips_missing_catalogs_without_failing(self):
+        self.write_settings(current=self.root / "gone.sqlite3", recent=[self.root / "gone.sqlite3",
+                                                                        self.root / "also-gone.sqlite3"])
+        self.assertEqual(deploy.known_catalogs(self.settings, self.default), [])
+        self.assertEqual(deploy.backup_catalogs([], 14), [])
+        make_catalog(self.default, 14)
+        self.assertEqual(deploy.known_catalogs(self.settings, self.default), [self.default.resolve()])
+        # Already current: nothing to snapshot.
+        self.assertEqual(deploy.backup_catalogs([self.default.resolve()], 14), [])
+
+    def test_an_unreadable_settings_file_still_snapshots_the_default_catalog(self):
+        make_catalog(self.default, 13)
+        self.settings.parent.mkdir(parents=True)
+        for text in ("{not json", "[]", '{"currentCatalog": 3, "recentCatalogs": "x"}'):
+            with self.subTest(text=text):
+                self.settings.write_text(text)
+                self.assertEqual(deploy.known_catalogs(self.settings, self.default), [self.default.resolve()])
+
+    def test_a_catalog_that_cant_be_snapshotted_stops_the_deployment_naming_it(self):
+        good, broken = self.root / "good.sqlite3", self.root / "broken.sqlite3"
+        make_catalog(good, 13)
+        broken.write_bytes(b"not a database, but long enough to be read as one" * 4)
+        with self.assertRaisesRegex(RuntimeError, f"Could not snapshot the catalog {broken}"):
+            deploy.backup_catalogs([good, broken], 14)
+        # The snapshot already written stays, and the broken file is left as it was.
+        self.assertEqual(len(list(self.root.glob("pre-v14-good-*.sqlite3"))), 1)
+        self.assertEqual(broken.read_bytes(), b"not a database, but long enough to be read as one" * 4)
+        newer = self.root / "newer.sqlite3"
+        make_catalog(newer, 15)
+        with self.assertRaisesRegex(RuntimeError, f"{newer}.*newer than this build"):
+            deploy.backup_catalogs([newer], 14)
+
+    def test_reads_the_file_the_app_writes(self):
+        # The keys Photo Lab writes (src/editor/catalogsettings.cpp), with its backup schedule beside them.
+        client = self.root / "client.sqlite3"
+        make_catalog(client, 13)
+        self.settings.parent.mkdir(parents=True)
+        self.settings.write_text(json.dumps({
+            "version": 1, "currentCatalog": str(client), "recentCatalogs": [str(client), str(self.default)],
+            "backupSchedule": {"interval": "weekly", "folder": str(self.root), "keep": 0}, "lastBackups": {}}))
+        self.assertEqual(deploy.known_catalogs(self.settings, self.default), [client.resolve()])
 
 
 if __name__ == "__main__":

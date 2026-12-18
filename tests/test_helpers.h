@@ -3,6 +3,7 @@
 // Helpers shared by the test executables.
 
 #include <QByteArray>
+#include <QFile>
 #include <QRectF>
 #include <array>
 #include <QImage>
@@ -51,6 +52,16 @@ public:
     int exportFolderRequests = 0;
     void saveCatalogBackup(const QUrl &) override {}
     void openCatalogBackup() override {}
+    void saveNewCatalog(const QUrl &suggestion) override {
+        ++newCatalogRequests;
+        lastNewCatalogSuggestion = suggestion;
+    }
+    int newCatalogRequests = 0;
+    QUrl lastNewCatalogSuggestion;
+    void openExistingCatalog() override { ++openCatalogRequests; }
+    int openCatalogRequests = 0;
+    void openBackupFolder() override { ++backupFolderRequests; }
+    int backupFolderRequests = 0;
     void saveEditPreset(const QUrl &suggestion) override {
         ++presetExportRequests;
         lastPresetSuggestion = suggestion;
@@ -67,6 +78,23 @@ public:
     int maskModelRequests = 0;
     void openWatchFolder() override { ++watchFolderRequests; }
     int watchFolderRequests = 0;
+};
+
+// Points XDG_CONFIG_HOME at a folder of the test's own for its lifetime (issue #243), so the catalog
+// settings it reads and writes are never the user's or another test's. Restores it on destruction.
+class ConfigHome {
+public:
+    explicit ConfigHome(const QString &path)
+        : m_had(qEnvironmentVariableIsSet("XDG_CONFIG_HOME")), m_previous(qgetenv("XDG_CONFIG_HOME")) {
+        qputenv("XDG_CONFIG_HOME", QFile::encodeName(path));
+    }
+    ~ConfigHome() { m_had ? qputenv("XDG_CONFIG_HOME", m_previous) : qunsetenv("XDG_CONFIG_HOME"); }
+    ConfigHome(const ConfigHome &) = delete;
+    ConfigHome &operator=(const ConfigHome &) = delete;
+
+private:
+    bool m_had;
+    QByteArray m_previous;
 };
 
 // Points HOME and XDG_DATA_HOME at folders inside root for its lifetime (issue #232), so the desktop

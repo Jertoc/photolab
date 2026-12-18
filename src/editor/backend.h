@@ -211,6 +211,17 @@ class Backend : public QObject {
     Q_PROPERTY(bool catalogTransfer READ catalogTransfer NOTIFY catalogChanged)
     Q_PROPERTY(QString catalogTransferError READ catalogTransferError NOTIFY catalogChanged)
     Q_PROPERTY(QString catalogRecoveryPath READ catalogRecoveryPath NOTIFY catalogChanged)
+    // Multiple catalogs (issue #243): the open catalog's file; the catalogs opened recently, newest
+    // first, as {path, name, current, missing}; whether another catalog may be opened now; and a note
+    // about which catalog opened, such as why the last one couldn't be reopened.
+    Q_PROPERTY(QString catalogPath READ catalogPath NOTIFY catalogChanged)
+    Q_PROPERTY(QVariantList recentCatalogs READ recentCatalogs NOTIFY catalogSettingsChanged)
+    Q_PROPERTY(bool canSwitchCatalog READ canSwitchCatalog NOTIFY catalogAvailabilityChanged)
+    Q_PROPERTY(QString catalogNotice READ catalogNotice NOTIFY catalogChanged)
+    // Scheduled catalog backups (issue #243): {interval ("off", "exit", "daily", or "weekly"), folder,
+    // keep (0 keeps every backup), lastBackup (when the open catalog last had one, ISO 8601 UTC, or ""),
+    // readable (false when the settings file exists but can't be read, so nothing is saved)}.
+    Q_PROPERTY(QVariantMap backupSchedule READ backupSchedule NOTIFY catalogSettingsChanged)
     Q_PROPERTY(bool detailReady READ detailReady NOTIFY detailChanged)
     Q_PROPERTY(int detailRevision READ detailRevision NOTIFY detailChanged)
     Q_PROPERTY(bool detailDeveloping READ detailDeveloping NOTIFY detailChanged)
@@ -344,6 +355,37 @@ public:
     QString catalogTransferError() const { return m_catalog.transferError(); }
     QString catalogRecoveryPath() const { return m_catalog.recoveryPath(); }
     void openCatalog(const QString &path, const QList<QUrl> &initialPhotos = {});
+    // Opens the catalog that was open last, from the per-user catalog settings (issue #243), else
+    // defaultPath. When the last one is missing or can't be opened (another Photo Lab holds it, or it
+    // can't be read), opens defaultPath instead and says why in catalogNotice. Every catalog opened
+    // from here on is remembered as the current one.
+    void openStartupCatalog(const QString &defaultPath, const QList<QUrl> &initialPhotos = {});
+    QString catalogPath() const { return m_catalog.path(); }
+    QVariantList recentCatalogs() const;
+    bool canSwitchCatalog() const;
+    QString catalogNotice() const { return m_catalog.notice(); }
+    QVariantMap backupSchedule() const;
+    // Asks the picker for a new catalog file, or an existing one to open.
+    Q_INVOKABLE void chooseNewCatalog();
+    Q_INVOKABLE void chooseCatalogToOpen();
+    // Opens the catalog file at url in place of the open one, or creates a new one there (see
+    // CatalogSession::switchTo). False when it can't start now, or url isn't a .sqlite3 or .sqlite file
+    // (then catalogTransferError says so), or is the open catalog.
+    Q_INVOKABLE bool openCatalogFile(const QUrl &url);
+    Q_INVOKABLE bool createCatalogFile(const QUrl &url);
+    // As openCatalogFile, for a recent catalog's path.
+    Q_INVOKABLE bool openCatalogPath(const QString &path) { return openCatalogFile(QUrl::fromLocalFile(path)); }
+    Q_INVOKABLE void chooseBackupFolder();
+    // Saves the backup schedule: interval as backupSchedule names it, folder an absolute folder (needed
+    // unless the interval is "off"), keep 0 to keep every backup. Returns "saved", "invalid",
+    // "unreadable" (the settings file exists but can't be read, so it is left alone), or "failed".
+    Q_INVOKABLE QString setBackupSchedule(const QString &interval, const QString &folder, int keep);
+    // Starts a scheduled backup of the open catalog when one is due (as on quitting); false otherwise.
+    // scheduledBackupFinished reports the result.
+    Q_INVOKABLE bool backUpCatalogIfDue();
+    // Whether the open catalog's schedule makes a backup due now, whether or not one can start yet.
+    Q_INVOKABLE bool catalogBackupDue() const { return dueBackup().has_value(); }
+    Q_INVOKABLE void dismissCatalogNotice() { m_catalog.setNotice({}); }
     Q_INVOKABLE void retryCatalogSave();
     Q_INVOKABLE void retrySource();
     // Accepts the changed file at the saved path as this photo's original, after the user confirms.
@@ -928,6 +970,12 @@ signals:
     void watchFoldersChanged();
     // The folder chosen by chooseWatchFolder, as a local path.
     void watchFolderSelected(const QString &path);
+    // Another catalog replaced the open one (issue #243).
+    void catalogSwitched();
+    void catalogSettingsChanged();
+    // A scheduled backup ended: written to path, or failed with error.
+    void scheduledBackupFinished(const QString &path, const QString &error);
+    void backupFolderSelected(const QString &path);
 
 private:
     static EditSession::Geometry geometryOf(const QVariantMap &geometry);
@@ -1015,4 +1063,16 @@ private:
     FilePicker *m_picker = nullptr;
     // Imported once the catalog opened by openCatalog has loaded.
     QList<QUrl> m_initialPhotos;
+    // Multiple catalogs (issue #243): the settings as last read, whether opened catalogs are remembered
+    // in them (from openStartupCatalog on), the default catalog, and, while the last-open catalog is
+    // loading at startup, that it can fall back to the default.
+    CatalogSettings m_catalogSettings;
+    bool m_rememberCatalogs = false;
+    QString m_defaultCatalog;
+    bool m_startupFallback = false;
+    void reloadCatalogSettings();
+    void rememberOpenCatalog();
+    bool switchCatalog(const QUrl &url, bool create);
+    // The schedule, when a scheduled backup of the open catalog is due now.
+    std::optional<BackupSchedule> dueBackup() const;
 };

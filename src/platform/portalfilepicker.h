@@ -22,6 +22,9 @@ public:
     void openExportFolder() override;
     void saveCatalogBackup(const QUrl &suggestedUrl) override;
     void openCatalogBackup() override;
+    void saveNewCatalog(const QUrl &suggestedUrl) override;
+    void openExistingCatalog() override;
+    void openBackupFolder() override;
     void saveEditPreset(const QUrl &suggestedUrl) override;
     void openCameraProfile() override;
     void openLook() override;
@@ -43,6 +46,9 @@ private:
         ExportFolder,
         CatalogBackup,
         CatalogRestore,
+        NewCatalog,
+        OpenCatalog,
+        BackupFolder,
         EditPresetExport,
         EditPresetImport,
         CameraProfile,

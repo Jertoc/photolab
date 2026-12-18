@@ -65,6 +65,7 @@ target_link_libraries(photolab_metadata PUBLIC Qt6::Core PRIVATE PkgConfig::Exiv
 add_library(photolab_editor STATIC
   src/editor/backend.cpp
   src/editor/catalogsession.cpp
+  src/editor/catalogsettings.cpp
   src/editor/collections.cpp
   src/editor/editsession.cpp
   src/editor/maskedit.cpp

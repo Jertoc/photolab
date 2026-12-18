@@ -121,6 +121,12 @@ ApplicationWindow {
     }
     property bool discardConfirmed: false
     property bool quitWhenSaved: false
+    // A scheduled catalog backup due on quitting runs first (issue #243); once it has run, or failed, the
+    // next close goes ahead.
+    property bool quitWhenBackedUp: false
+    property bool backedUpBeforeQuit: false
+    // A due backup that couldn't start yet (a sidecar write still being recorded) starts once it can.
+    property bool quitWhenBackupCanStart: false
     property url restoreSource
 
     Connections {
@@ -220,6 +226,34 @@ ApplicationWindow {
             win.actualPixels = false
             win.openedFromLibrary = false
         }
+        // Another catalog is open (issue #243): nothing of the closed one stays in view.
+        function onCatalogSwitched() {
+            win.original = false
+            win.cropping = false
+            win.actualPixels = false
+            win.openedFromLibrary = false
+            if (library.reviewing)
+                library.closeReview()
+        }
+        function onBackupFolderSelected(path) {
+            if (backupScheduleDialog.visible)
+                backupScheduleDialog.folder = path
+        }
+        function onCatalogAvailabilityChanged() {
+            if (win.quitWhenBackupCanStart && backend.canBackupCatalog) {
+                win.quitWhenBackupCanStart = false
+                Qt.callLater(win.close)
+            }
+        }
+        function onScheduledBackupFinished(path, error) {
+            if (!win.quitWhenBackedUp)
+                return
+            win.quitWhenBackedUp = false
+            win.backedUpBeforeQuit = true
+            // A failed backup stays on screen with its error; closing again quits without one.
+            if (!error)
+                Qt.callLater(win.close)
+        }
         function onCatalogChanged() {
             if (win.quitWhenSaved && !backend.catalogSaving) {
                 win.quitWhenSaved = false
@@ -297,6 +331,13 @@ ApplicationWindow {
         } else if (!backend.catalogEnabled && backend.dirty) {
             event.accepted = false
             discard.open()
+        } else if (!win.backedUpBeforeQuit && backend.catalogBackupDue()) {
+            // Due by the schedule: written without asking, then the window closes (issue #243).
+            event.accepted = false
+            if (backend.backUpCatalogIfDue())
+                win.quitWhenBackedUp = true
+            else
+                win.quitWhenBackupCanStart = true
         }
     }
 
@@ -308,7 +349,7 @@ ApplicationWindow {
         showLibrary: win.showLibrary
         openedFromLibrary: win.openedFromLibrary
         dialogOpen: help.opened || discard.opened || pasteDialog.opened || presetsDialog.opened
-                    || metadataPresetsDialog.opened || watchFoldersDialog.opened
+                    || metadataPresetsDialog.opened || watchFoldersDialog.opened || backupScheduleDialog.opened
         editingSearch: library.editingSearch || adjustmentPanel.editingText
         albumDialogOpen: library.albumDialogOpen
         showingMasks: !win.showLibrary && adjustmentPanel.showingMasks
@@ -366,6 +407,7 @@ ApplicationWindow {
                 onExportShown: win.exportShown()
                 onShowShortcuts: help.open()
                 onShowWatchFolders: watchFoldersDialog.open()
+                onShowBackupSchedule: backupScheduleDialog.open()
             }
 
             LibraryGrid {
@@ -643,6 +685,11 @@ ApplicationWindow {
     // Watch folders (issue #240), from the Catalog menu.
     WatchFoldersDialog {
         id: watchFoldersDialog
+    }
+
+    // Scheduled catalog backups (issue #243), from the Catalog menu.
+    BackupScheduleDialog {
+        id: backupScheduleDialog
     }
 
     DiscardDialog {

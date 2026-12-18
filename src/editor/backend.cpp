@@ -97,12 +97,45 @@ Backend::Backend(QObject *parent, qsizetype thumbnailCacheKiB)
     connect(&m_catalog, &CatalogSession::catalogChanged, this, &Backend::catalogChanged);
     connect(&m_catalog, &CatalogSession::statusChanged, this, &Backend::statusChanged);
     connect(&m_catalog, &CatalogSession::loaded, this, [this](const CatalogContents &catalog) {
+        m_startupFallback = false;
+        rememberOpenCatalog();
         applyCatalog(catalog);
         m_catalog.setBusy(false);
         if (const auto initialPhotos = std::exchange(m_initialPhotos, {}); !initialPhotos.isEmpty())
             importPhotos(initialPhotos);
     });
     connect(&m_catalog, &CatalogSession::restored, this, &Backend::applyCatalog);
+    // The catalog open last couldn't be opened at startup: the default one opens instead (issue #243).
+    connect(&m_catalog, &CatalogSession::openFailed, this, [this] {
+        if (!std::exchange(m_startupFallback, false))
+            return;
+        const QString last = m_catalog.path(), error = m_catalog.loadError();
+        m_catalog.abandon();
+        m_catalog.setNotice(tr("Photo Lab couldn't open the catalog that was open last, %1. %2 "
+                               "The default catalog is open instead.").arg(last, error));
+        m_catalog.open(m_defaultCatalog);
+    });
+    connect(&m_catalog, &CatalogSession::switched, this, [this](const CatalogContents &catalog) {
+        rememberOpenCatalog();
+        applyCatalog(catalog);
+        emit catalogSwitched();
+    });
+    connect(&m_catalog, &CatalogSession::scheduledBackupFinished, this,
+            [this](const QString &catalog, const QString &path, const QString &error) {
+        if (error.isEmpty()) {
+            auto settings = loadCatalogSettings(catalogSettingsPath());
+            if (settings.error.isEmpty()) {
+                settings.lastBackups.insert(catalogKey(catalog), QDateTime::currentDateTimeUtc());
+                // Only catalogs still remembered keep their time.
+                settings.lastBackups.removeIf([&](const auto &entry) {
+                    return entry.key() != catalogKey(catalog) && !settings.recent.contains(entry.key());
+                });
+                saveCatalogSettings(catalogSettingsPath(), settings);
+            }
+            reloadCatalogSettings();
+        }
+        emit scheduledBackupFinished(path, error);
+    });
     connect(&m_catalog, &CatalogSession::catalogRestored, this, &Backend::catalogRestored);
     connect(&m_catalog, &CatalogSession::transferFinished, this, [this] {
         m_metadata.transferFinished();
@@ -196,6 +229,7 @@ Backend::Backend(QObject *parent, qsizetype thumbnailCacheKiB)
     // Lensfun's database loads once per process, on first use: on a worker, rather than on the GUI
     // thread when the first photo's lens is matched.
     QThreadPool::globalInstance()->start([] { lensprofile::databaseLoaded(); });
+    m_catalogSettings = loadCatalogSettings(catalogSettingsPath());
 }
 
 void Backend::openCatalog(const QString &path, const QList<QUrl> &initialPhotos) {
@@ -203,6 +237,149 @@ void Backend::openCatalog(const QString &path, const QList<QUrl> &initialPhotos)
         return;
     m_initialPhotos = initialPhotos;
     m_catalog.open(path);
+}
+
+void Backend::openStartupCatalog(const QString &defaultPath, const QList<QUrl> &initialPhotos) {
+    if (defaultPath.isEmpty() || catalogEnabled())
+        return;
+    m_rememberCatalogs = true;
+    // Through any link, as switching opens catalogs, so two windows lock the same file.
+    m_defaultCatalog = catalogKey(defaultPath);
+    reloadCatalogSettings();
+    QString path = m_defaultCatalog;
+    const QString last = m_catalogSettings.current;
+    if (!m_catalogSettings.error.isEmpty()) {
+        m_catalog.setNotice(tr("%1 The default catalog is open, and Photo Lab won't change that file.")
+                                .arg(m_catalogSettings.error));
+    } else if (!last.isEmpty() && catalogKey(last) != m_defaultCatalog) {
+        if (QFileInfo(last).isFile()) {
+            path = catalogKey(last);
+            m_startupFallback = true;
+        } else {
+            m_catalog.setNotice(tr("The catalog that was open last, %1, is missing. The default catalog is open "
+                                   "instead.").arg(last));
+        }
+    }
+    openCatalog(path, initialPhotos);
+}
+
+void Backend::reloadCatalogSettings() {
+    m_catalogSettings = loadCatalogSettings(catalogSettingsPath());
+    emit catalogSettingsChanged();
+}
+
+void Backend::rememberOpenCatalog() {
+    if (!m_rememberCatalogs || m_catalog.path().isEmpty())
+        return;
+    auto settings = loadCatalogSettings(catalogSettingsPath());
+    if (settings.error.isEmpty()) {
+        rememberCatalog(settings, m_catalog.path());
+        saveCatalogSettings(catalogSettingsPath(), settings);
+    }
+    reloadCatalogSettings();
+}
+
+QVariantList Backend::recentCatalogs() const {
+    QVariantList list;
+    const QString current = m_catalog.path().isEmpty() ? QString() : catalogKey(m_catalog.path());
+    for (const auto &path : m_catalogSettings.recent)
+        list.append(QVariantMap{{"path", path},
+                                {"name", QFileInfo(path).completeBaseName()},
+                                {"current", catalogKey(path) == current},
+                                {"missing", !QFileInfo(path).isFile()}});
+    return list;
+}
+
+bool Backend::canSwitchCatalog() const {
+    return m_catalog.canSwitch() && !m_batchExport.active() && !m_import.copyActive() && !m_autoMasks.running();
+}
+
+QVariantMap Backend::backupSchedule() const {
+    const auto &schedule = m_catalogSettings.backup;
+    const QDateTime last = m_catalog.path().isEmpty()
+        ? QDateTime() : m_catalogSettings.lastBackups.value(catalogKey(m_catalog.path()));
+    return {{"interval", backupIntervalName(schedule.interval)},
+            {"folder", schedule.folder},
+            {"keep", schedule.keep},
+            {"lastBackup", last.isValid() ? last.toString(Qt::ISODate) : QString()},
+            {"readable", m_catalogSettings.error.isEmpty()}};
+}
+
+void Backend::chooseNewCatalog() {
+    if (!m_picker || !canSwitchCatalog())
+        return;
+    const QString folder = m_catalog.path().isEmpty() ? QDir::homePath() : QFileInfo(m_catalog.path()).absolutePath();
+    m_picker->saveNewCatalog(QUrl::fromLocalFile(QDir(folder).filePath(QStringLiteral("New catalog.sqlite3"))));
+}
+
+void Backend::chooseCatalogToOpen() {
+    if (m_picker && canSwitchCatalog())
+        m_picker->openExistingCatalog();
+}
+
+bool Backend::openCatalogFile(const QUrl &url) {
+    return switchCatalog(url, false);
+}
+
+bool Backend::createCatalogFile(const QUrl &url) {
+    return switchCatalog(url, true);
+}
+
+bool Backend::switchCatalog(const QUrl &url, bool create) {
+    if (!url.isLocalFile() || !canSwitchCatalog())
+        return false;
+    // Through any link to the real file, so its lock is the one every other window takes.
+    const QString path = catalogKey(url.toLocalFile());
+    const QString suffix = QFileInfo(path).suffix().toLower();
+    if (suffix != "sqlite3" && suffix != "sqlite") {
+        m_catalog.setTransferError(tr("Choose a .sqlite3 or .sqlite file for the catalog."));
+        return false;
+    }
+    if (!m_catalog.path().isEmpty() && path == catalogKey(m_catalog.path()))
+        return false;
+    m_edit.finishAdjustment();
+    m_catalog.switchTo(path, create, dueBackup());
+    return true;
+}
+
+void Backend::chooseBackupFolder() {
+    if (m_picker)
+        m_picker->openBackupFolder();
+}
+
+QString Backend::setBackupSchedule(const QString &interval, const QString &folder, int keep) {
+    const auto chosen = backupIntervalFromName(interval);
+    if (!chosen)
+        return QStringLiteral("invalid");
+    const BackupSchedule schedule{*chosen, folder.isEmpty() ? QString() : QDir::cleanPath(folder), keep};
+    if (!isValidBackupSchedule(schedule))
+        return QStringLiteral("invalid");
+    auto settings = loadCatalogSettings(catalogSettingsPath());
+    if (!settings.error.isEmpty()) {
+        reloadCatalogSettings();
+        return QStringLiteral("unreadable");
+    }
+    settings.backup = schedule;
+    const QString error = saveCatalogSettings(catalogSettingsPath(), settings);
+    reloadCatalogSettings();
+    return error.isEmpty() ? QStringLiteral("saved") : QStringLiteral("failed");
+}
+
+std::optional<BackupSchedule> Backend::dueBackup() const {
+    // Only for catalogs opened through the settings: never a screenshot's or a test's own.
+    if (!m_rememberCatalogs || m_catalog.path().isEmpty() || !m_catalog.loadError().isEmpty())
+        return std::nullopt;
+    const auto settings = loadCatalogSettings(catalogSettingsPath());
+    if (!settings.error.isEmpty() ||
+        !backupDue(settings.backup, settings.lastBackups.value(catalogKey(m_catalog.path())),
+                   QDateTime::currentDateTimeUtc()))
+        return std::nullopt;
+    return settings.backup;
+}
+
+bool Backend::backUpCatalogIfDue() {
+    const auto schedule = dueBackup();
+    return schedule && !m_batchExport.active() && !m_import.copyActive() && m_catalog.startScheduledBackup(*schedule);
 }
 
 void Backend::applyCatalog(const CatalogContents &catalog) {
@@ -459,6 +636,12 @@ void Backend::setPicker(FilePicker *picker) {
     connect(picker, &FilePicker::exportFolderSelected, this, &Backend::exportToFolder);
     connect(picker, &FilePicker::catalogBackupDestinationSelected, this, &Backend::createCatalogBackup);
     connect(picker, &FilePicker::catalogBackupSourceSelected, this, &Backend::catalogRestoreSelected);
+    connect(picker, &FilePicker::newCatalogSelected, this, &Backend::createCatalogFile);
+    connect(picker, &FilePicker::existingCatalogSelected, this, &Backend::openCatalogFile);
+    connect(picker, &FilePicker::backupFolderSelected, this, [this](const QUrl &url) {
+        if (url.isLocalFile())
+            emit backupFolderSelected(url.toLocalFile());
+    });
     connect(picker, &FilePicker::editPresetDestinationSelected, this, &Backend::exportEditPresetTo);
     connect(picker, &FilePicker::editPresetSourceSelected, this, &Backend::importEditPresetFrom);
     connect(picker, &FilePicker::cameraProfileSelected, this, &Backend::addCameraProfileFrom);
