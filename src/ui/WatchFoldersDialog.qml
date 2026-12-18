@@ -75,7 +75,8 @@ AppDialog {
         ActionButton { text: qsTr("Close"); onClicked: watchDialog.close() }
     }
 
-    contentItem: ColumnLayout {
+    height: fittedHeight
+    contentItem: DialogBody {
         Label {
             Layout.fillWidth: true
             wrapMode: Text.Wrap

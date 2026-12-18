@@ -7,6 +7,7 @@
         <file alias="CropOverlay.qml">ui/CropOverlay.qml</file>
         <file alias="ActionButton.qml">ui/ActionButton.qml</file>
         <file alias="AppDialog.qml">ui/AppDialog.qml</file>
+        <file alias="DialogBody.qml">ui/DialogBody.qml</file>
         <file alias="EditorToolbar.qml">ui/EditorToolbar.qml</file>
         <file alias="PhotoView.qml">ui/PhotoView.qml</file>
         <file alias="PaneLabel.qml">ui/PaneLabel.qml</file>

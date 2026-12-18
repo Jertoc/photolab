@@ -10,7 +10,7 @@ import QtQuick.Layouts
 AppDialog {
     id: exportDialog
     objectName: "exportOptionsDialog"
-    implicitWidth: 400
+    implicitWidth: 460
     title: batch ? qsTr("Export photos (%1)").arg(batchCount) : qsTr("Export photo")
     closePolicy: Popup.CloseOnEscape
 
@@ -151,7 +151,8 @@ AppDialog {
             backend.exportCurrent(includeMetadata.checked, location, typedValue(quality), size, nameTemplate.text,
                                   sharpening.currentIndex, watermark(), colorProfile.currentIndex, highBitDepth.checked)
     }
-    contentItem: ColumnLayout {
+    height: fittedHeight
+    contentItem: DialogBody {
 
         CheckBox {
             id: includeMetadata
