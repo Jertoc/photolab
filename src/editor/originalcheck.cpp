@@ -1,6 +1,7 @@
 #include "originalcheck.h"
 
 #include <QFileInfo>
+#include <QImageReader>
 #include <algorithm>
 #include <cmath>
 
@@ -15,11 +16,14 @@ QImage resizedPreview(const QImage &image, const QSize &bounds) {
     return image.scaled(bounds, Qt::KeepAspectRatio, Qt::SmoothTransformation);
 }
 
-PreviewSource readPreviewSource(const QString &path, bool oriented, const QSize &expected, const ProfileRead *profile) {
+PreviewSource readPreviewSource(const QString &path, bool oriented, const QSize &known, const ProfileRead *profile) {
     if (rawPhotoExtensions().contains(QFileInfo(path).suffix().toLower())) {
         const QImage image = readPhoto(path, oriented, false, ExportProfile::SRgb, profile);
         return {resizedPreview(image, previewBounds), image.size()};
     }
+    // Not cataloged yet (an import): the stored size, as only its sides' ratio matters below, so the
+    // photo is decoded at the scale it will be opened at.
+    const QSize expected = known.isValid() ? known : QImageReader(path).size();
     // The shorter side that keeps the longer one at previewBounds or more, so the fit only scales down.
     const int longer = std::max(expected.width(), expected.height());
     const int shorter = std::min(expected.width(), expected.height());

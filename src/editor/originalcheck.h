@@ -19,11 +19,12 @@ inline constexpr QSize previewBounds(1280, 1280);
 QImage resizedPreview(const QImage &image, const QSize &bounds);
 
 // The photo at path decoded for the editable preview, already fitted to previewBounds, and the size
-// readPhoto would decode it at (fullSize). expected is the photo's cataloged size. A photo Qt reads is
-// decoded scaled while reading where its format allows (a JPEG, issue #244), so a large one opens
-// without decoding every pixel; a RAW develops whole, through profile when given. The main preview,
-// the compare pair, and the side pane all read through here, so they match pixel for pixel. Null image
-// when it can't be read.
+// readPhoto would decode it at (fullSize). expected is the photo's cataloged size, or invalid for one
+// not cataloged yet. A photo Qt reads is decoded scaled while reading where its format allows (a JPEG,
+// issue #244), so a large one opens without decoding every pixel; a RAW develops whole, through profile
+// when given. Import, the main preview, the compare pair, the side pane, an accepted changed original,
+// and a relinked one all read through here, so they match pixel for pixel. Null image when it can't be
+// read.
 struct PreviewSource {
     QImage image;
     QSize fullSize;

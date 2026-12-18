@@ -404,8 +404,10 @@ void ImportController::start(const QList<QUrl> &urls, const QString &destination
             QFileInfo info(path);
             info.stat();
             const qint64 size = info.size();
-            const QImage image = readPhoto(path);
-            if (image.isNull()) {
+            // Read as it will be opened, so the first preview matches it pixel for pixel. Without a
+            // size, it couldn't be opened.
+            const PreviewSource read = readPreviewSource(path, true, {});
+            if (read.image.isNull() || !read.fullSize.isValid()) {
                 ++failed;
                 continue;
             }
@@ -472,8 +474,8 @@ void ImportController::start(const QList<QUrl> &urls, const QString &destination
 
             PhotoLibrary::Photo photo;
             photo.path = accepted;
-            photo.size = image.size();
-            // readPhoto applied any PNG eXIf orientation, as it will for this photo from now on.
+            photo.size = read.fullSize;
+            // Any PNG eXIf orientation was applied, as it will be for this photo from now on.
             photo.pngExifOrientation = true;
             // The file's own metadata is cached with the photo, so it shows while offline too.
             photo.source = readSourceRecord(accepted);
@@ -502,15 +504,15 @@ void ImportController::start(const QList<QUrl> &urls, const QString &destination
                     // A copy has its own stamp, recorded only when it is the inode that was verified.
                     if (accepted != path)
                         fingerprint.stamp = copiedStamp;
-                    saveVerifiedOriginal(catalog, photo.id, fingerprint, image);
+                    saveVerifiedOriginal(catalog, photo.id, fingerprint, read.image);
                 } else
-                    cacheOriginal(catalog, photo.id, acceptedInfo, image);
+                    cacheOriginal(catalog, photo.id, acceptedInfo, read.image);
                 if (++cacheWrites % 32 == 0)
                     pruneOfflinePreviews(catalog);
             }
             batch.photos.append(std::move(photo));
             if (first) {
-                batch.firstPreview = resizedPreview(image, previewBounds);
+                batch.firstPreview = read.image;
                 batch.selectFirst = true;
                 first = false;
             }
