@@ -102,6 +102,184 @@ class UiTests : public QObject {
     Q_OBJECT
 
 private slots:
+    void dialogsFitWindow_data() {
+        QTest::addColumn<QSize>("size");
+        QTest::newRow("desktop") << QSize(1160, 760);
+        QTest::newRow("small") << QSize(700, 560);
+        QTest::newRow("minimum") << QSize(680, 540);
+    }
+
+    void dialogsFitWindow() {
+        QFETCH(QSize, size);
+        QTemporaryDir dir;
+        const auto photo = dir.filePath("photo.png");
+        QImage image(32, 20, QImage::Format_RGB32);
+        image.fill(Qt::green);
+        QVERIFY(image.save(photo));
+        InfoTabWindow app(dir.path());
+        QVERIFY(app.open(dir.filePath("catalog.sqlite3"), {QUrl::fromLocalFile(photo)}));
+        auto *window = app.window;
+        window->resize(size);
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        QTRY_COMPARE(window->size(), size);
+
+        for (const QString name : {"importSelectionDialog", "watchFoldersDialog", "help", "single", "batch"}) {
+            const bool exporting = name == "single" || name == "batch";
+            auto *dialog = window->findChild<QObject *>(exporting ? QString("exportOptionsDialog") : name);
+            QVERIFY(dialog);
+            const bool importing = name == "importSelectionDialog";
+            if (importing)
+                dialog->setProperty("selectedUrls", QVariantList{QUrl::fromLocalFile(photo)});
+            if (exporting)
+                QVERIFY(QMetaObject::invokeMethod(window, name == "batch" ? "exportShown" : "exportPhoto"));
+            else
+                QVERIFY(QMetaObject::invokeMethod(dialog, "open"));
+            QTRY_VERIFY(dialog->property("opened").toBool());
+            auto *body = dialog->property("contentItem").value<QQuickItem *>();
+            auto *footer = dialog->property("footer").value<QQuickItem *>();
+            QVERIFY(body && footer);
+            QVERIFY(dialog->property("height").toReal() <= size.height());
+            if (importing || name == "watchFoldersDialog") {
+                auto *mode = app.find(importing ? "importMode" : "watchMode");
+                auto *rename = app.find(importing ? "importRename" : "watchRename");
+                QVERIFY(mode && rename);
+                mode->setProperty("currentIndex", 1);
+                rename->setProperty("checked", true);
+                if (importing) {
+                    QVariantList files;
+                    for (int i = 0; i < 8; ++i)
+                        files.append(QVariantMap{{"name", "photo.png"}, {"url", QUrl::fromLocalFile(photo)}});
+                    dialog->setProperty("folderFiles", files);
+                } else {
+                    dialog->setProperty("folder", "/photos");
+                    dialog->setProperty("destination", "/copies");
+                }
+                QVERIFY(QQuickTest::qWaitForPolish(window));
+            }
+            const QRectF bounds(QPointF(), size);
+            const auto rect = [](QQuickItem *item) {
+                return item->mapRectToScene(QRectF(QPointF(), item->size()));
+            };
+            const auto fits = [&] {
+                const auto y = dialog->property("y").toReal();
+                const auto x = dialog->property("x").toReal();
+                return x >= 0 && x + dialog->property("width").toReal() <= size.width()
+                    && y >= 0 && y + dialog->property("height").toReal() <= size.height()
+                    && bounds.contains(rect(footer)) && rect(body).bottom() <= rect(footer).top();
+            };
+            QTRY_VERIFY(fits());
+            auto *column = body->property("column").value<QQuickItem *>();
+            QVERIFY(column);
+            const auto offset = [&] { return body->property("contentY").toReal(); };
+            const auto end = [&] { return body->property("contentHeight").toReal() - body->height(); };
+            if (exporting || name == "help")
+                QVERIFY(end() > 0);
+
+            // Sweep the actual rows, including explanatory text and mode-specific rows.
+            const auto sweep = [&](bool mouse) {
+                QSet<QQuickItem *> unseen;
+                for (auto *row : column->childItems())
+                    if (row->isVisible() && row->height() > 0)
+                        unseen.insert(row);
+                QVERIFY(!unseen.empty());
+                for (int step = 0; step < 60; ++step) {
+                    QVERIFY(fits());
+                    const auto viewport = rect(body).adjusted(0, -1, 0, 1);
+                    unseen.removeIf([&](auto *row) { return viewport.contains(rect(row)); });
+                    if (offset() >= end() - 1)
+                        break;
+                    if (mouse) {
+                        const auto pos = rect(body).topRight().toPoint() + QPoint(-10, 10);
+                        QWheelEvent wheel(pos, window->mapToGlobal(pos), QPoint(), QPoint(0, -120),
+                                          Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+                        wheel.setTimestamp(1000 + step * 500);
+                        QCoreApplication::sendEvent(window, &wheel);
+                        QTRY_VERIFY(!body->property("moving").toBool());
+                    } else {
+                        QTest::keyClick(window, exporting ? Qt::Key_PageDown : Qt::Key_Down);
+                    }
+                }
+                QVERIFY(offset() >= end() - 1);
+                QVERIFY(unseen.empty());
+            };
+            sweep(true);
+            if (name == "help") {
+                QVERIFY(body->hasActiveFocus());
+                QTest::keyClick(window, Qt::Key_Up);
+                QVERIFY(offset() < end());
+                while (offset() > 0) {
+                    const auto previous = offset();
+                    QTest::keyClick(window, Qt::Key_PageUp);
+                    QVERIFY(offset() < previous);
+                }
+                sweep(false);
+            }
+            if (exporting) {
+                // Mouse scrolling left the focused first box offscreen.
+                QTest::keyClick(window, Qt::Key_Down);
+                QVERIFY(app.find("exportIncludeLocation")->hasActiveFocus());
+                QVERIFY(rect(body).contains(rect(app.find("exportIncludeLocation"))));
+                QTest::keyClick(window, Qt::Key_Up);
+                QVERIFY(app.find("exportIncludeMetadata")->hasActiveFocus());
+                QCOMPARE(offset(), 0);
+                sweep(false);
+                auto *limit = app.find("exportLimitSize");
+                QVERIFY(limit);
+                limit->setProperty("checked", true);
+                limit->forceActiveFocus();
+                QTest::keyClick(window, Qt::Key_PageDown);
+                QTest::keyClick(window, Qt::Key_Down);
+                QVERIFY(app.find("exportLongEdge")->hasActiveFocus());
+                QVERIFY(rect(body).contains(rect(app.find("exportLongEdge"))));
+                app.find("exportWatermarkText")->setProperty("text", "Sample");
+                app.find("exportPresetName")->setProperty("text", "Sample");
+                if (name == "batch")
+                    app.find("exportBatchFormat")->setProperty("currentIndex", 1);
+            }
+            if (exporting || name == "help") {
+                QList<QQuickItem *> buttons;
+                for (auto *item : footer->findChildren<QQuickItem *>()) {
+                    if (item->metaObject()->indexOfSignal("clicked()") < 0 || !item->isVisible())
+                        continue;
+                    buttons.append(item);
+                    QVERIFY(bounds.contains(rect(item)));
+                    QTest::mousePress(window, Qt::LeftButton, {}, rect(item).center().toPoint());
+                    QVERIFY(item->property("pressed").toBool());
+                    QTest::mouseRelease(window, Qt::LeftButton, {}, rect(body).center().toPoint());
+                }
+                QCOMPARE(buttons.size(), exporting ? 2 : 1);
+                for (auto key : {Qt::Key_Tab, Qt::Key_Backtab}) {
+                    auto pending = buttons;
+                    QSet<QString> visited;
+                    for (int step = 0; step < 30; ++step) {
+                        QTest::keyClick(window, key);
+                        auto *focus = window->activeFocusItem();
+                        QVERIFY(focus);
+                        pending.removeAll(focus);
+                        if (column->isAncestorOf(focus)) {
+                            QVERIFY(rect(body).contains(rect(focus)));
+                            for (auto *p = focus; p != column; p = p->parentItem())
+                                visited.insert(p->objectName());
+                        }
+                    }
+                    QVERIFY(pending.empty());
+                    if (exporting) {
+                        for (auto *control : dialog->findChildren<QQuickItem *>()) {
+                            if (column->isAncestorOf(control) && control->isVisible() && control->isEnabled()
+                                && control->activeFocusOnTab() && !control->objectName().isEmpty())
+                                QVERIFY2(visited.contains(control->objectName()), qPrintable(control->objectName()));
+                        }
+                        QVERIFY(visited.contains("exportPresetName"));
+                        QCOMPARE(visited.contains("exportBatchFormat"), name == "batch");
+                    }
+                }
+            }
+            QVERIFY(QMetaObject::invokeMethod(dialog, "close"));
+            QTRY_VERIFY(!dialog->property("visible").toBool());
+        }
+    }
+
     void initTestCase() {
         QQuickStyle::setStyle("Material");
         // The app formats numbers and dates in US English whatever the system locale (main.cpp), so
