@@ -170,10 +170,13 @@ struct EmbedResult {
 //   SubSecTimeOriginal and OffsetTimeOriginal; and the GPS position when it is given.
 // No IPTC-IIM is written. Empty fields are left out. The result is read again, and must hold the values.
 EmbedResult embedMetadata(const QByteArray &encoded, const ExportMetadata &metadata);
-// The same metadata added to a DNG export (issue #131), keeping every tag it was written with, its
-// recorded adjustments, and its orientation; read back and checked as embedMetadata's are. The
-// sensor data is checked by the caller (see sameRawDngData).
-EmbedResult embedDngMetadata(const QByteArray &dng, const ExportMetadata &metadata);
+// Keep every tag the DNG was written with, its recorded adjustments, and its orientation.
+// Whether or not export metadata is embedded, copy the source camera and lens EXIF (Make,
+// Model, ISO, LensModel, FNumber, ExposureTime, FocalLength). Use the maker-note lens name
+// when LensModel is absent or empty. Read back and verify the values as embedMetadata does.
+// The caller checks the sensor data with sameRawDngData.
+EmbedResult embedDngMetadata(const QByteArray &dng, const QString &source,
+                             const std::optional<ExportMetadata> &metadata);
 
 // The Exif (from its TIFF header) and XMP packet an AVIF or JPEG XL export is encoded with, holding
 // exactly what embedMetadata writes; Exiv2 reads those formats but can't write them. ok false, with
