@@ -8,12 +8,13 @@
 // N (8 RAWs with an embedded preview, and as many edited), --frames N (600 scrolled frames), --check
 // (exit 1 when a target is missed), --dir PATH. The ctest run is a small smoke test of the same code.
 //
-// Targets (maintainer decision on issue #244): filter and sort under 50 ms, open to preview under
-// 100 ms, and grid frames within 16.67 ms (60 fps) while scrolling. --check holds each filter and sort
-// (median of 5: twelve in the model alone, and five of them with the grid shown until its first frame
-// of the new rows is rendered), the 95th percentile of each scrolling pass, and opening the next photo while browsing
-// (read ahead) to them. A photo opened out of order (not read ahead) or recorded for the first time is
-// reported without a target: its decode, a whole develop for a RAW, takes longer.
+// Targets (maintainer decisions on issue #244): filter and sort under 50 ms, grid frames within
+// 16.67 ms (60 fps) while scrolling, opening the next photo while browsing (read ahead) under 100 ms,
+// and opening a photo out of order (not read ahead, so decoded, a RAW developed in full) under 175 ms
+// for a JPEG and 350 ms for a RAW, unedited or edited. --check holds each filter and sort (median of
+// 5: twelve in the model alone, and five of them with the grid shown until its first frame of the new
+// rows is rendered), the 95th percentile of each scrolling pass, and the median of each open to them.
+// A photo recorded for the first time (fingerprinted) is reported without a target.
 
 #include <QBuffer>
 #include <QCoreApplication>
@@ -403,7 +404,7 @@ void measureOpening(Backend &backend, const Library &library) {
             QTest::qWait(150);
         }
     };
-    const auto measure = [&](const char *what, const QList<int> &rows, double target) {
+    const auto measure = [&](const char *what, const QList<int> &rows, double outOfOrder) {
         if (rows.size() < 2)
             return;
         // The first open of a photo the catalog has no record of yet also fingerprints it and saves its
@@ -426,12 +427,12 @@ void measureOpening(Backend &backend, const Library &library) {
         }
         std::printf("  %s\n", what);
         report("    first open (records the photo)", stats(first).median);
-        report("    open, file not read ahead", stats(cold).median);
-        report("    open the next photo (read ahead)", stats(next).median, target);
+        report("    open, file not read ahead", stats(cold).median, outOfOrder);
+        report("    open the next photo (read ahead)", stats(next).median, 100);
     };
-    measure("camera-size JPEG (6000x4000):", library.large, 100);
-    measure("RAW (3000x2000 DNG, developed in full):", library.raws, 100);
-    measure("edited RAW:", library.editedRaws, 100);
+    measure("camera-size JPEG (6000x4000):", library.large, 175);
+    measure("RAW (3000x2000 DNG, developed in full):", library.raws, 350);
+    measure("edited RAW:", library.editedRaws, 350);
 }
 
 void measureThumbnails(const Library &library) {

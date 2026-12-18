@@ -23,6 +23,9 @@
 #include <QRegularExpression>
 #include <QScopeGuard>
 #include <QSemaphore>
+#include <QDeadlineTimer>
+#include <QThread>
+#include <QThreadPool>
 #include <QSqlDatabase>
 #include <QSqlQuery>
 #include <QUuid>
@@ -32,6 +35,7 @@
 #include <functional>
 #include <tuple>
 #include <algorithm>
+#include <atomic>
 #include <sys/stat.h>
 #include "architecturefixture.h"
 #include "imaging/upright.h"
@@ -6325,6 +6329,7 @@ private slots:
         const auto inside = [&](QPoint at) {
             return sceneRect(detail).contains(QPointF(at));
         };
+        // Centered as the 1:1 image shows, before a frame could show it elsewhere.
         QVERIFY2(inside(detailAt(target)) && inside(detailAt(source)), qPrintable(describe(detailAt(target))));
         QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, detailAt(target));
         QTRY_COMPARE(backend.spots().size(), 1);
@@ -6443,6 +6448,21 @@ private slots:
         for (const bool undo : {false, true}) {
             QTRY_VERIFY(!QQuickTest::qIsPolishScheduled(window));
             const auto spots = backend.spots().size();
+            // The fitted preview renders off the GUI thread too (issue #244), so the 1:1 image of the
+            // new frame could be ready first; its load waits until the fitted one has taken a click.
+            // The waiting worker gives up its place in the pool, so the render still runs.
+            const auto holdDetail = std::make_shared<std::atomic_bool>(true);
+            edit_session_testing::setDetailHook([holdDetail] {
+                QThreadPool::globalInstance()->releaseThread();
+                const QDeadlineTimer deadline(30000);
+                while (holdDetail->load() && !deadline.hasExpired())
+                    QThread::msleep(2);
+                QThreadPool::globalInstance()->reserveThread();
+            });
+            auto releaseDetail = qScopeGuard([holdDetail] {
+                holdDetail->store(false);
+                edit_session_testing::setDetailHook({});
+            });
             if (undo)
                 QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier);
             else
@@ -6454,10 +6474,13 @@ private slots:
             QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, fittedAt(onFitted));
             QTRY_COMPARE(backend.spots().size(), spots + 1);
             QVERIFY(near(shape(int(spots)).value("target").toPointF(), onFitted, 0.01));
+            releaseDetail.dismiss();
+            holdDetail->store(false);
+            edit_session_testing::setDetailHook({});
             QTRY_VERIFY(detail->isVisible() && !fitted->isVisible());
             QTRY_VERIFY(!QQuickTest::qIsPolishScheduled(window));
-            // Centered on the event loop's next pass after the image of the new frame shows.
-            QTRY_VERIFY(inside(detailAt(onDetail)));
+            // Centered as the image of the new frame shows.
+            QVERIFY(inside(detailAt(onDetail)));
             QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, detailAt(onDetail));
             QTRY_COMPARE(backend.spots().size(), spots + 2);
             QVERIFY2(near(shape(int(spots) + 1).value("target").toPointF(), onDetail, 0.002),

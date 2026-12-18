@@ -358,6 +358,17 @@ QImage EditSession::detailSpotView(int threshold) const {
     return m_detailSpotView.image;
 }
 
+namespace edit_session_testing {
+namespace {
+QMutex detailHookMutex;
+std::function<void()> detailHook;
+}
+void setDetailHook(std::function<void()> hook) {
+    QMutexLocker lock(&detailHookMutex);
+    detailHook = std::move(hook);
+}
+}  // namespace edit_session_testing
+
 void EditSession::loadDetail() {
     if (m_loadingDetail || m_detailMode == Fit || !m_originals.sourceReady())
         return;
@@ -387,6 +398,13 @@ void EditSession::loadDetail() {
                                          oriented = photo.pngExifOrientation,
                                          edits = photo.edits(), mode = m_detailMode,
                                          id = photo.id, catalog = m_catalog.path()] {
+        std::function<void()> hook;
+        {
+            QMutexLocker lock(&edit_session_testing::detailHookMutex);
+            hook = edit_session_testing::detailHook;
+        }
+        if (hook)
+            hook();
         QFileInfo info(path);
         info.stat();
         if (!sourceMatches(catalog, id, readOfflinePreview(catalog, id, false), info))

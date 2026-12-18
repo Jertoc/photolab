@@ -102,6 +102,9 @@ public:
     // Removes a photo (a virtual copy, issue #16). Later rows move up, so the generation advances and
     // row-bound work is dropped; the selection follows its photo, or is cleared if it was this one.
     void removeAt(int row);
+    // Removes the photos at rows (any order; rows outside the library are ignored) as removeAt does, with
+    // one rebuild of the photo model rather than one per photo (issue #244).
+    void removeRows(QList<int> rows);
     // Puts photos back at their rows (issue #232), each pair a row in the library after the insertion and
     // its photo, in ascending rows; a row past the end appends. As removeAt, the generation advances and
     // the selection follows its photo.
