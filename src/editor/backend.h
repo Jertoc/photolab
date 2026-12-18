@@ -722,6 +722,10 @@ public:
     // Auto tone (issue #13): Exposure, Highlights, Shadows, Whites, and Blacks for a balanced range,
     // as one undo step. False, changing nothing, when no photo can be edited or none of it is opaque.
     Q_INVOKABLE bool autoTone();
+    // Upright (issue #241): mode 0 Auto, 1 Level, 2 Vertical, 3 Full sets Straighten and the
+    // perspective from the photo's lines, as one undo step. False, changing nothing, when refused or
+    // when no usable lines are found (status 45).
+    Q_INVOKABLE bool autoUpright(int mode);
     // Point curves (issue #13): 0 RGB, 1 Red, 2 Green, 3 Blue; points as [x, y] in 0..255, x
     // increasing, 2 to 16 of them, or none for the identity. A drag is one undo step until
     // finishAdjustment. False, changing nothing, for an invalid curve.

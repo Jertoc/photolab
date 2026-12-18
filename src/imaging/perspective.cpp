@@ -17,7 +17,7 @@ double slopeError(const QList<GuideLine> &lines, QSizeF canvas, PhotoWarp warp) 
         const double dx = to.x() - from.x(), dy = to.y() - from.y(), length = dx * dx + dy * dy;
         if (length <= 0)
             continue;
-        sum += (line.upright ? dx * dx : dy * dy) / length;
+        sum += line.weight * (line.upright ? dx * dx : dy * dy) / length;
     }
     return sum;
 }
