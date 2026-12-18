@@ -832,6 +832,12 @@ const QString &unsafeError() {
     return error;
 }
 
+const QString dcNamespace = QStringLiteral("http://purl.org/dc/elements/1.1/");
+
+QString expandedName(const QString &uri, const char *local) {
+    return QLatin1Char('{') + uri + QLatin1Char('}') + QLatin1String(local);
+}
+
 // Decodes bytes into xmp when Photo Lab can merge into them without losing anything, and returns an
 // empty string, or why not. The caller holds sidecarMutex. The loss guard re-encodes the decoded XMP
 // unchanged and requires every statement of the file to be in that encoding, under the same
@@ -1179,12 +1185,6 @@ QStringList pruneHierarchy(Exiv2::XmpData &xmp, const QSet<QString> &removed) {
     return pruned;
 }
 
-const QString dcNamespace = QStringLiteral("http://purl.org/dc/elements/1.1/");
-
-QString expandedName(const QString &uri, const char *local) {
-    return QLatin1Char('{') + uri + QLatin1Char('}') + QLatin1String(local);
-}
-
 // What a merge changed, so its output can be checked against what was intended.
 struct MergePlan {
     // The lr:hierarchicalSubject entries removed with their keywords, as written.
@@ -1194,6 +1194,7 @@ struct MergePlan {
     // the original's statements in other languages.
     QHash<QString, QHash<QString, int>> rewritten;
     QSet<QString> otherLanguages;
+    QStringList clears;
     // A rewritten struct (the IPTC contact details), by expanded name, with the expanded names of the
     // fields the merge replaced: its other fields keep the original's statements.
     QHash<QString, QSet<QString>> replacedFields;
@@ -1241,6 +1242,21 @@ QStringList creatorNames(const QString &creator) {
             names.append(name.trimmed());
     }
     return names;
+}
+
+// Compare the original entries before setLangAlt removes the property. Exiv2's language
+// map compares tags without case, just as in langAltText.
+void planClear(MergePlan &plan, const Exiv2::XmpData &xmp, const char *key, const QString &label) {
+    const auto *datum = findXmp(xmp, key);
+    const auto *alt = datum ? dynamic_cast<const Exiv2::LangAltValue *>(&datum->value()) : nullptr;
+    if (!alt)
+        return;
+    const QString shown = langAltText(xmp, key);
+    for (const auto &[lang, value] : alt->value_) {
+        const QString text = cleanText(value);
+        if (!text.isEmpty() && text != shown)
+            plan.clears.append(label + QStringLiteral(": ") + QString::fromStdString(lang));
+    }
 }
 
 void planLangAlt(MergePlan &plan, const QString &property, const QString &text) {
@@ -1357,6 +1373,8 @@ void mergeIptc(Exiv2::XmpData &xmp, MergePlan &plan, const IptcValues &current, 
         const QString &wanted = fields.iptc[field];
         if ((fields.iptcUnread & iptc::bit(field)) || current[field] == wanted)
             continue;
+        if (iptc::fields[field].kind == iptc::Kind::LangAlt && wanted.isEmpty())
+            planClear(plan, xmp, iptc::fields[field].xmpKey, QStringLiteral("usage terms"));
         setIptc(xmp, field, wanted);
         const QString name = iptcName(field);
         switch (iptc::fields[field].kind) {
@@ -1391,15 +1409,17 @@ MergePlan mergeFields(Exiv2::XmpData &xmp, const SidecarFields &fields) {
     SidecarRead current;
     readSidecarFields(xmp, current);
     const struct {
-        const char *key, *local;
+        const char *key, *local, *label;
         const QString &now, &wanted;
     } langAlts[] = {
-        {"Xmp.dc.title", "title", current.title, fields.title},
-        {"Xmp.dc.description", "description", current.caption, fields.caption},
-        {"Xmp.dc.rights", "rights", current.copyright, fields.copyright},
+        {"Xmp.dc.title", "title", "title", current.title, fields.title},
+        {"Xmp.dc.description", "description", "caption", current.caption, fields.caption},
+        {"Xmp.dc.rights", "rights", "rights", current.copyright, fields.copyright},
     };
     for (const auto &field : langAlts) {
         if (field.now != field.wanted) {
+            if (field.wanted.isEmpty())
+                planClear(plan, xmp, field.key, QString::fromLatin1(field.label));
             setLangAlt(xmp, field.key, field.wanted);
             planLangAlt(plan, expandedName(dcNamespace, field.local), field.wanted);
         }
@@ -1544,7 +1564,8 @@ bool hasPacketWrapper(const QByteArray &bytes) {
 }
 } // namespace
 
-SidecarMerge mergeSidecar(const QByteArray &existing, const SidecarFields &fields) {
+SidecarMerge mergeSidecar(const QByteArray &existing, const SidecarFields &fields,
+                          const QStringList &approvedClears) {
     SidecarMerge result;
     try {
         ensureExiv2Initialized();
@@ -1580,6 +1601,11 @@ SidecarMerge mergeSidecar(const QByteArray &existing, const SidecarFields &field
             !readsBackAs(back, fields, plan)) {
             result.error = unsafeError();
             result.unsafe = true;
+            return result;
+        }
+        if (!plan.clears.isEmpty() && plan.clears != approvedClears) {
+            result.otherLanguages = plan.clears;
+            result.error = QStringLiteral("Clearing would remove other languages: %1").arg(plan.clears.join(", "));
             return result;
         }
         result.bytes = QByteArrayLiteral("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n") + encoded;

@@ -132,6 +132,8 @@ public:
     // started nothing: "missing", "readOnly", "busy" (another write is running), or "offline" (the
     // original isn't at its path).
     QString writeSidecar(const QString &photoKey = {});
+    // Retry just this write against the bytes and translations named by the prompt.
+    QString confirmLanguageClear(const QString &photoKey, const QStringList &languages, const QString &sha256);
     // After a conflict, and the user's second confirmation: writes as writeSidecar does, merging into
     // the sidecar that caused the conflict, but only while it still holds the same bytes; if it
     // changed again that is a new conflict. Without a conflict it is writeSidecar.
@@ -172,9 +174,11 @@ signals:
     // A write started by writeSidecar or overwriteSidecar finished for the photo with photoKey
     // (photoKey(photo): its ID, or its path when it has none). result is "" when written; otherwise, having written nothing, "conflict"
     // (metadata.sidecar becomes "conflict"), "symlink", "notRegular", "original", "malformed",
-    // "cantMergeSafely", "tooLarge", "readOnlyFile", "failed", or "missing" (the photo left the
+    // "otherLanguages" (languages and sha256 identify the proposed clear), "cantMergeSafely",
+    // "tooLarge", "readOnlyFile", "failed", or "missing" (the photo left the
     // library meanwhile; the file may have been written, and the next write then sees a conflict).
-    void sidecarWriteFinished(const QString &photoKey, const QString &result);
+    void sidecarWriteFinished(const QString &photoKey, const QString &result, const QStringList &languages,
+                              const QString &sha256);
     void writingChanged();
 
 private:
@@ -209,7 +213,8 @@ private:
     void replaceKeywordPaths(const QString &from, const QString &to);
     // Drops top-level keywords nothing uses from the library's tree, as a catalog save does.
     void pruneKeywordTree();
-    QString write(const QString &photoKey, bool overwrite);
+    QString write(const QString &photoKey, bool overwrite, const QStringList &approvedClears = {},
+                  const QString &confirmedHash = {});
     void setWriting(bool writing);
     // Records a finished write's result for the photo with id, if it is still in the same library.
     QString applyWrite(int generation, const QString &id, const QString &path, const SidecarWrite &result);
