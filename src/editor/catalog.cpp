@@ -34,6 +34,7 @@
 #include <QUuid>
 #include <QVariant>
 #include <algorithm>
+#include <list>
 #include <cerrno>
 #include <cmath>
 #include <cstdlib>
@@ -2594,6 +2595,63 @@ bool writeAlbums(QSqlQuery &query, const QList<CatalogAlbum> &albums) {
     }
     return true;
 }
+
+// Replay the writes against stable positions so even earlier inserts can be targets.
+QString planPlacements(QSqlDatabase &database, const QList<CatalogPhoto> &written, QHash<QString, QVariant> &placements) {
+    struct Row {
+        QString id;
+        std::optional<qint64> original;
+    };
+    std::list<Row> rows;
+    QHash<QString, std::list<Row>::iterator> positions;
+    QSqlQuery query(database);
+    if (!query.exec("SELECT id, import_order FROM photos ORDER BY import_order"))
+        return query.lastError().text();
+    qint64 maximum = 0;
+    while (query.next()) {
+        const QString id = query.value(0).toString();
+        maximum = query.value(1).toLongLong();
+        positions.insert(id, rows.insert(rows.end(), {id, maximum}));
+    }
+    if (query.lastError().isValid())
+        return query.lastError().text();
+    query.finish();
+
+    qint64 shift = 0;
+    for (const auto &photo : written) {
+        if (positions.contains(photo.id))
+            continue;
+        const auto target = photo.placeBefore.isEmpty() ? rows.end() : positions.value(photo.placeBefore, rows.end());
+        positions.insert(photo.id, rows.insert(target, {photo.id, std::nullopt}));
+        ++shift;
+    }
+
+    // Each original moves by the number of new rows preceding it. A run of new rows
+    // ends just before the next original, or extends the old maximum at the tail.
+    // Moving from the end frees each destination before it is used, even across gaps.
+    if (!query.prepare("UPDATE photos SET import_order = import_order + ? WHERE id = ?"))
+        return query.lastError().text();
+    std::optional<qint64> next;
+    for (auto row = rows.rbegin(); row != rows.rend() && shift; ++row) {
+        if (row->original) {
+            next = row->original;
+            query.bindValue(0, shift);
+            query.bindValue(1, row->id);
+            if (!query.exec())
+                return query.lastError().text();
+        } else {
+            const qint64 base = next.value_or(maximum);
+            const qint64 offset = next ? shift - 1 : shift;
+            // Match SQLite's promotion to REAL if integer addition overflows.
+            const QVariant order = base > std::numeric_limits<qint64>::max() - offset
+                                       ? QVariant(double(base) + double(offset))
+                                       : QVariant(base + offset);
+            placements.insert(row->id, order);
+            --shift;
+        }
+    }
+    return {};
+}
 }
 
 QString saveCatalog(const QString &path, const QList<CatalogPhoto> &photos, const QString &selection,
@@ -2655,46 +2713,16 @@ QString saveCatalog(const QString &path, const QList<CatalogPhoto> &photos, cons
         database.rollback();
         return error;
     }
-    // The import order a new photo placed before another takes: that photo's, after moving it and every
-    // later photo one on. The order is unique, so they move through negative values.
-    const auto placement = [&database](const CatalogPhoto &photo, QString &error) -> QVariant {
-        const QVariant append(QMetaType(QMetaType::LongLong));
-        if (photo.placeBefore.isEmpty())
-            return append;
-        QSqlQuery place(database);
-        const auto failed = [&] {
-            error = place.lastError().text();
-            return append;
-        };
-        if (!place.prepare("SELECT 1 FROM photos WHERE id = ?"))
-            return failed();
-        place.addBindValue(photo.id);
-        if (!place.exec())
-            return failed();
-        if (place.next())
-            return append;
-        if (!place.prepare("SELECT import_order FROM photos WHERE id = ?"))
-            return failed();
-        place.addBindValue(photo.placeBefore);
-        if (!place.exec())
-            return failed();
-        if (!place.next())
-            return append;
-        const qint64 order = place.value(0).toLongLong();
-        if (!place.prepare("UPDATE photos SET import_order = -(import_order + 1) WHERE import_order >= ?"))
-            return failed();
-        place.addBindValue(order);
-        if (!place.exec() || !place.exec("UPDATE photos SET import_order = -import_order WHERE import_order < 0"))
-            return failed();
-        return order;
-    };
-    for (const auto &photo : std::as_const(written)) {
-        QString placementError;
-        const QVariant order = placement(photo, placementError);
-        if (!placementError.isEmpty()) {
+    QHash<QString, QVariant> placements;
+    if (std::any_of(written.cbegin(), written.cend(), [](const auto &photo) { return !photo.placeBefore.isEmpty(); })) {
+        if (const QString error = planPlacements(database, written, placements); !error.isEmpty()) {
             database.rollback();
-            return placementError;
+            return error;
         }
+    }
+    for (const auto &photo : std::as_const(written)) {
+        const QVariant order = placements.contains(photo.id) ? placements.take(photo.id)
+                                                            : QVariant(QMetaType(QMetaType::LongLong));
         query.bindValue(0, photo.id);
         query.bindValue(1, photo.path);
         query.bindValue(2, photo.size.width());
