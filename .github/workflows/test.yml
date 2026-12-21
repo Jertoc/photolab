@@ -11,8 +11,9 @@ permissions:
 jobs:
   test:
     name: Build and test
-    runs-on: self-hosted
-    container: archlinux:latest
+    runs-on: ubuntu-latest
+    # Pinning the base image does not pin the packages that pacman -Syu installs.
+    container: archlinux:latest@sha256:41533ff3bb032b592d715e3b9cb77853bb2135778af096eb618cec6e80eac08c
     defaults:
       run:
         shell: bash
@@ -24,7 +25,7 @@ jobs:
             qt6-base qt6-declarative qt6-svg qt6-imageformats libtiff libraw libavif libjxl exiv2 lensfun onnxruntime-cpu opencv ttf-dejavu \
             perl-image-exiftool
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Set up a user and a locale like a desktop's
         # Root can read any file, so tests about unreadable ones need an ordinary user, with a second group for tests that change a file's group; and the container generates no locale.
