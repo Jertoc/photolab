@@ -115,14 +115,14 @@ ColumnLayout {
         visible: backend.retouchUnknown
         Layout.fillWidth: true
         wrapMode: Text.Wrap
-        opacity: 0.8
+        color: theme.text.secondary
         text: qsTr("This photo has retouching spots from a newer Photo Lab. This version can't show or change them, and keeps them as they are.")
     }
     Label {
         visible: !backend.retouchUnknown
         Layout.fillWidth: true
         wrapMode: Text.Wrap
-        opacity: 0.8
+        color: theme.text.secondary
         text: retouchPanel.eyeMode
               ? qsTr("Click the middle of an eye, with the circle around it, to correct its pupil. Drag the circle to move it. [ and ] change the size.")
               : qsTr("Click the photo to heal or clone a spot; its source is chosen nearby. Drag a spot's circle or its source to move it. [ and ] change the size.")
@@ -175,11 +175,11 @@ ColumnLayout {
                 Label { Layout.fillWidth: true; text: qsTranslate("RetouchPanel", setting.modelData.label) }
                 Label {
                     objectName: setting.modelData.key + "Value"
-                    opacity: 0.8
+                    color: theme.text.secondary
                     text: retouchPanel[setting.modelData.key]
                 }
             }
-            Slider {
+            AppSlider {
                 objectName: setting.modelData.key
                 Layout.fillWidth: true
                 Layout.preferredHeight: retouchPanel.compact ? 18 : 26
@@ -203,7 +203,7 @@ ColumnLayout {
             }
         }
     }
-    CheckBox {
+    AppCheckBox {
         objectName: "spotCatchlight"
         Layout.fillWidth: true
         visible: retouchPanel.spotType === 3
@@ -213,7 +213,7 @@ ColumnLayout {
         Accessible.description: qsTr("Adds a small highlight to the pet's pupil")
         onClicked: retouchPanel.setCatchlight(checked)
     }
-    CheckBox {
+    AppCheckBox {
         objectName: "visualizeSpots"
         Layout.fillWidth: true
         Layout.topMargin: 6
@@ -230,9 +230,9 @@ ColumnLayout {
         RowLayout {
             Layout.fillWidth: true
             Label { Layout.fillWidth: true; text: qsTr("Threshold") }
-            Label { objectName: "spotThresholdValue"; opacity: 0.8; text: retouchPanel.spotThreshold }
+            Label { objectName: "spotThresholdValue"; color: theme.text.secondary; text: retouchPanel.spotThreshold }
         }
-        Slider {
+        AppSlider {
             objectName: "spotThreshold"
             Layout.fillWidth: true
             Layout.preferredHeight: retouchPanel.compact ? 18 : 26
@@ -250,7 +250,7 @@ ColumnLayout {
         Label {
             objectName: "spotCount"
             Layout.fillWidth: true
-            opacity: 0.8
+            color: theme.text.secondary
             text: retouchPanel.spots.length === 0 ? qsTr("No spots yet.")
                 : retouchPanel.current !== null ? qsTr("Spot %1 of %2").arg(retouchPanel.chosen + 1).arg(retouchPanel.spots.length)
                 : qsTr("Spots: %1").arg(retouchPanel.spots.length)

@@ -778,7 +778,7 @@ class EditorTests : public QObject {
     Q_OBJECT
 
 private slots:
-    void initTestCase() { QQuickStyle::setStyle("Material"); }
+    void initTestCase() { QQuickStyle::setStyle("Basic"); }
 
     // Issue #18, slice 3: a pasted lens profile is evaluated at each photo's own focal length and
     // aperture, and goes only onto photos whose own lens matches the same profile; the others keep

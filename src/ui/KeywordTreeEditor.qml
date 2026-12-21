@@ -154,7 +154,7 @@ ColumnLayout {
         Layout.fillWidth: true
         visible: treeEditor.tree.length === 0
         wrapMode: Text.Wrap
-        opacity: 0.8
+        color: theme.text.secondary
         horizontalAlignment: Text.AlignLeft
         text: qsTr("No keywords yet.")
     }
@@ -163,7 +163,7 @@ ColumnLayout {
         Layout.fillWidth: true
         Repeater {
             model: treeEditor.tree
-            delegate: ItemDelegate {
+            delegate: AppItemDelegate {
                 id: row
                 required property var modelData
                 readonly property bool selected: modelData.path === treeEditor.selectedPath
@@ -188,21 +188,19 @@ ColumnLayout {
                     textFormat: Text.PlainText
                     elide: Text.ElideRight
                     horizontalAlignment: Text.AlignLeft
-                    font.bold: row.selected
+                    font.weight: row.selected ? theme.fontWeight.strong : theme.fontWeight.regular
                 }
                 background: Rectangle {
-                    radius: theme.radius
-                    color: row.selected || row.hovered
-                           ? Qt.tint(theme.background, Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, row.selected ? 0.14 : 0.06))
-                           : "transparent"
-                    border.color: row.activeFocus ? theme.accent : "transparent"
-                    border.width: row.activeFocus ? 2 : 0
+                    radius: theme.radii.control
+                    color: row.selected ? theme.surface.selected : row.hovered ? theme.surface.hover : theme.surface.clear
+                    border.color: theme.focus.ring
+                    border.width: row.activeFocus ? theme.focus.width : 0
                 }
             }
         }
     }
 
-    TextField {
+    AppTextField {
         id: newPath
         objectName: "keywordTreeNewPath"
         Layout.fillWidth: true
@@ -226,7 +224,7 @@ ColumnLayout {
     Label {
         Layout.fillWidth: true
         horizontalAlignment: Text.AlignLeft
-        opacity: 0.8
+        color: theme.text.secondary
         textFormat: Text.PlainText
         elide: Text.ElideRight
         text: treeEditor.selectedKeyword ? qsTr("Selected: %1").arg(treeEditor.shown(treeEditor.selectedPath))
@@ -234,7 +232,7 @@ ColumnLayout {
     }
     RowLayout {
         Layout.fillWidth: true
-        TextField {
+        AppTextField {
             id: renameInput
             objectName: "keywordTreeRenameInput"
             Layout.fillWidth: true
@@ -255,7 +253,7 @@ ColumnLayout {
     }
     RowLayout {
         Layout.fillWidth: true
-        ComboBox {
+        AppComboBox {
             id: moveTarget
             objectName: "keywordTreeMoveTarget"
             Layout.fillWidth: true
@@ -285,7 +283,7 @@ ColumnLayout {
     Label {
         Layout.fillWidth: true
         Layout.topMargin: treeEditor.compact ? 4 : 8
-        font.bold: true
+        font.weight: theme.fontWeight.strong
         horizontalAlignment: Text.AlignLeft
         text: qsTr("Keyword sets")
     }
@@ -308,7 +306,7 @@ ColumnLayout {
             }
         }
     }
-    TextField {
+    AppTextField {
         id: setName
         objectName: "keywordSetName"
         Layout.fillWidth: true
@@ -319,7 +317,7 @@ ColumnLayout {
         onAccepted: treeEditor.createSet()
         onTextChanged: treeEditor.error = ""
     }
-    TextField {
+    AppTextField {
         id: setKeywords
         objectName: "keywordSetKeywords"
         Layout.fillWidth: true

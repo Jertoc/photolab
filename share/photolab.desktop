@@ -2,10 +2,9 @@
 Type=Application
 Name=Photo Lab
 Comment=Develop and export photos
-Comment[da]=Fremkald og eksportér fotos
-Comment[ar]=حرّر الصور وصدّرها
 Exec=photolab open %F
 Icon=photolab
 Terminal=false
 Categories=Graphics;Photography;
+MimeType=image/jpeg;image/png;image/tiff;image/webp;image/bmp;image/gif;image/avif;image/x-adobe-dng;image/x-canon-cr2;image/x-canon-cr3;image/x-canon-crw;image/x-epson-erf;image/x-fuji-raf;image/x-hasselblad-3fr;image/x-kodak-dcr;image/x-kodak-kdc;image/x-leaf-mos;image/x-leica-rwl;image/x-mamiya-mef;image/x-minolta-mrw;image/x-nikon-nef;image/x-nikon-nrw;image/x-olympus-orf;image/x-panasonic-raw;image/x-panasonic-rw2;image/x-pentax-pef;image/x-phaseone-iiq;image/x-samsung-srw;image/x-sony-arw;image/x-sony-sr2;image/x-sony-srf;
 StartupWMClass=photolab

@@ -6,8 +6,6 @@ import QtQuick.Layouts
 // cropping, the offline-original banner, and the photo's name and view toggles.
 Rectangle {
     id: view
-    property color panelColor
-    property color lineColor
     property bool hasPhoto: false
     property bool hasSelection: false
     property bool canImport: false
@@ -381,9 +379,9 @@ Rectangle {
     signal toggleOriginal()
     signal picked(real x, real y)
 
-    radius: theme.radius
-    border.color: view.lineColor
-    color: view.panelColor
+    radius: theme.radii.control
+    border.color: theme.border.subtle
+    color: theme.surface.canvas
 
     ColumnLayout {
         anchors.fill: parent
@@ -722,14 +720,14 @@ Rectangle {
                     Label {
                         Layout.fillWidth: true
                         text: qsTr("Open a photo to start editing")
-                        font.pixelSize: 21
+                        font.pixelSize: theme.fontSize.heading
                         wrapMode: Text.Wrap
                         horizontalAlignment: Text.AlignHCenter
                     }
                     Label {
                         Layout.fillWidth: true
                         text: qsTr("Drop photos here or choose files to import.")
-                        opacity: 0.8
+                        color: theme.text.secondary
                         wrapMode: Text.Wrap
                         horizontalAlignment: Text.AlignHCenter
                     }
@@ -767,10 +765,10 @@ Rectangle {
                     Rectangle {
                         anchors.fill: parent
                         visible: parent.containsDrag
-                        color: "transparent"
-                        border.color: theme.accent
-                        border.width: 2
-                        radius: theme.radius
+                        color: theme.surface.clear
+                        border.color: theme.focus.ring
+                        border.width: theme.focus.width
+                        radius: theme.radii.control
                     }
                 }
                 CropOverlay {
@@ -869,7 +867,7 @@ Rectangle {
                                 text: qsTr("%1°").arg((view.straighten / 10).toLocaleString(Qt.locale(), "f", 1))
                             }
                         }
-                        Slider {
+                        AppSlider {
                             id: straightenSlider
                             readonly property Item caption: straightenSliderCaption
                             objectName: "straightenSlider"
@@ -891,7 +889,7 @@ Rectangle {
                                 text: view.perspectiveVertical.toLocaleString(Qt.locale(), "f", 0)
                             }
                         }
-                        Slider {
+                        AppSlider {
                             id: verticalSlider
                             readonly property Item caption: verticalSliderCaption
                             objectName: "perspectiveVerticalSlider"
@@ -913,7 +911,7 @@ Rectangle {
                                 text: view.perspectiveHorizontal.toLocaleString(Qt.locale(), "f", 0)
                             }
                         }
-                        Slider {
+                        AppSlider {
                             id: horizontalSlider
                             readonly property Item caption: horizontalSliderCaption
                             objectName: "perspectiveHorizontalSlider"
@@ -963,7 +961,7 @@ Rectangle {
                         }
 
                         Item { Layout.preferredHeight: 4 }
-                        ComboBox {
+                        AppComboBox {
                             id: aspectBox
                             objectName: "cropAspect"
                             model: [qsTr("Free"), qsTr("Original"), "1:1", "4:5", "5:7", "2:3", "16:9", qsTr("Custom")]
@@ -977,7 +975,7 @@ Rectangle {
                         ColumnLayout {
                             Layout.fillWidth: true
                             visible: view.aspectChoice === view.customAspect
-                            SpinBox {
+                            AppSpinBox {
                                 id: customWidth
                                 objectName: "cropCustomWidth"
                                 Layout.fillWidth: true
@@ -988,7 +986,7 @@ Rectangle {
                                 Accessible.name: qsTr("Aspect width")
                                 onValueModified: view.chooseAspect(view.customAspect)
                             }
-                            SpinBox {
+                            AppSpinBox {
                                 id: customHeight
                                 objectName: "cropCustomHeight"
                                 Layout.fillWidth: true
@@ -1139,10 +1137,10 @@ Rectangle {
                 text: backend.name
                 textFormat: Text.PlainText
                 elide: Text.ElideMiddle
-                font.weight: Font.DemiBold
+                font.weight: theme.fontWeight.strong
             }
             Label {
-                opacity: 0.75
+                color: theme.text.secondary
                 visible: parent.width > 365
                 text: {
                     return qsTr("%1 × %2").arg(backend.dimensions.width.toLocaleString(Qt.locale(), 'f', 0))

@@ -1,6 +1,5 @@
 import QtQuick
 import QtQuick.Controls
-import QtQuick.Controls.Material
 import QtQuick.Layouts
 
 // The Info tab: the selected photo's camera details, read from the file and cached in the catalog,
@@ -170,13 +169,13 @@ ColumnLayout {
     component SectionTitle: Label {
         Layout.fillWidth: true
         Layout.topMargin: info.compact ? 4 : 8
-        font.bold: true
+        font.weight: theme.fontWeight.strong
         horizontalAlignment: Text.AlignLeft
     }
 
     // One editable line: shows the saved value, and commits when editing finishes. photoKey, synced,
     // and error are kept by sync and commit above.
-    component MetadataField: TextField {
+    component MetadataField: AppTextField {
         id: field
         required property string key
         property string label
@@ -197,7 +196,7 @@ ColumnLayout {
         onEditingFinished: info.commit(field)
     }
     // Several lines, as the caption: the IPTC instructions, usage terms, and contact address (issue #235).
-    component MetadataArea: TextArea {
+    component MetadataArea: AppTextArea {
         id: area
         required property string key
         property string label
@@ -234,7 +233,7 @@ ColumnLayout {
         Layout.fillWidth: true
         visible: info.details.length === 0
         wrapMode: Text.Wrap
-        opacity: 0.8
+        color: theme.text.secondary
         horizontalAlignment: Text.AlignLeft
         text: !info.source.cached ? qsTr("Details appear once the original has been read.")
             : !info.source.readOk ? qsTr("The file's metadata could not be read.")
@@ -254,7 +253,7 @@ ColumnLayout {
                 Layout.row: index
                 Layout.column: 0
                 Layout.alignment: Qt.AlignTop
-                opacity: 0.8
+                color: theme.text.secondary
                 horizontalAlignment: Text.AlignLeft
                 text: modelData.label
             }
@@ -308,7 +307,7 @@ ColumnLayout {
         Layout.fillWidth: true
         visible: text !== ""
         wrapMode: Text.Wrap
-        opacity: 0.8
+        color: theme.text.secondary
         horizontalAlignment: Text.AlignLeft
         textFormat: Text.PlainText
         text: info.metadata.sidecar === "read"
@@ -331,8 +330,8 @@ ColumnLayout {
         Layout.preferredHeight: conflictColumn.implicitHeight + 16
         visible: shown
         onShownChanged: confirming = false
-        radius: theme.radius
-        color: "transparent"
+        radius: theme.radii.control
+        color: theme.surface.clear
         border.color: theme.accent
         Accessible.role: Accessible.AlertMessage
         Accessible.name: conflictText.text
@@ -402,7 +401,7 @@ ColumnLayout {
     }
     MetadataField { id: titleField; key: "title"; label: qsTr("Title") }
     FieldError { field: titleField }
-    TextArea {
+    AppTextArea {
         id: caption
         readonly property string key: "caption"
         readonly property string stored: info.metadata.caption ?? ""
@@ -550,7 +549,7 @@ ColumnLayout {
         Layout.fillWidth: true
         visible: backend.isVirtualCopy
         wrapMode: Text.Wrap
-        opacity: 0.7
+        color: theme.text.secondary
         text: qsTr("A virtual copy shares its original's sidecar. Write it from the original.")
     }
     Label {

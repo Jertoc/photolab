@@ -70,8 +70,7 @@ AppDialog {
         watchTemplate.text = "{date}-{name}"
         watchDateFolders.checked = false
     }
-    footer: DialogButtonBox {
-        alignment: Qt.AlignRight
+    footer: DialogButtons {
         ActionButton { text: qsTr("Close"); onClicked: watchDialog.close() }
     }
 
@@ -117,7 +116,7 @@ AppDialog {
             }
         }
 
-        Label { text: qsTr("Add a watch folder"); font.weight: Font.DemiBold }
+        Label { text: qsTr("Add a watch folder"); font.weight: theme.fontWeight.strong }
         ActionButton {
             objectName: "chooseWatchFolder"
             text: qsTr("Choose a folder to watch")
@@ -130,7 +129,7 @@ AppDialog {
             textFormat: Text.PlainText
             wrapMode: Text.WrapAnywhere
         }
-        ComboBox {
+        AppComboBox {
             id: watchMode
             objectName: "watchMode"
             Layout.fillWidth: true
@@ -150,13 +149,13 @@ AppDialog {
             textFormat: Text.PlainText
             wrapMode: Text.WrapAnywhere
         }
-        CheckBox {
+        AppCheckBox {
             id: watchRename
             objectName: "watchRename"
             visible: watchDialog.copyMode
             text: qsTr("Rename copies with a template")
         }
-        TextField {
+        AppTextField {
             id: watchTemplate
             objectName: "watchNameTemplate"
             Layout.fillWidth: true
@@ -165,7 +164,7 @@ AppDialog {
             Accessible.name: qsTr("File name template")
             Accessible.description: qsTr("Tokens: {name}, {date}, {time}, {title}, {counter}")
         }
-        CheckBox {
+        AppCheckBox {
             id: watchDateFolders
             objectName: "watchDateFolders"
             visible: watchDialog.copyMode
@@ -175,7 +174,7 @@ AppDialog {
             Layout.fillWidth: true
             visible: backend.editPresets.length > 0
             Label { text: qsTr("Apply preset") }
-            ComboBox {
+            AppComboBox {
                 objectName: "watchPreset"
                 Layout.fillWidth: true
                 Accessible.name: qsTr("Apply preset")
@@ -190,7 +189,7 @@ AppDialog {
             Layout.fillWidth: true
             visible: backend.metadataPresets.length > 0
             Label { text: qsTr("Apply metadata") }
-            ComboBox {
+            AppComboBox {
                 objectName: "watchMetadataPreset"
                 Layout.fillWidth: true
                 Accessible.name: qsTr("Apply metadata preset")

@@ -22,8 +22,7 @@ AppDialog {
 
     implicitWidth: 380
     title: keys.length > 0 ? qsTr("Paste settings (%1)").arg(keys.length) : qsTr("Paste settings")
-    footer: DialogButtonBox {
-        alignment: Qt.AlignRight
+    footer: DialogButtons {
         ActionButton {
             objectName: "confirmPaste"
             text: qsTr("Paste")

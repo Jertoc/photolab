@@ -9,6 +9,8 @@ Item {
     required property var editor
     // A dialog closed: the library takes the keyboard back.
     signal closed()
+    readonly property bool dialogOpen: renameDialog.visible || deleteDialog.visible ||
+        folderNameDialog.visible || moveFolderDialog.visible
 
     function openRename(key, name) {
         renameDialog.key = key
@@ -79,7 +81,7 @@ Item {
                 text: qsTr("Rename “%1” on disk. Its sidecar is renamed with it, and its edits, history, and albums stay.")
                     .arg(renameDialog.original)
             }
-            TextField {
+            AppTextField {
                 id: renameField
                 objectName: "renamePhotoName"
                 Layout.fillWidth: true
@@ -186,7 +188,7 @@ Item {
                     : qsTr("Rename “%1” on disk. Its photos and sidecars stay in it, keeping their edits.")
                           .arg(folderNameDialog.folder)
             }
-            TextField {
+            AppTextField {
                 id: folderField
                 objectName: "folderName"
                 Layout.fillWidth: true
@@ -233,7 +235,7 @@ Item {
                     ? qsTr("Move “%1”, with its photos and sidecars, into:").arg(moveFolderDialog.folder)
                     : qsTr("There is no other folder to move “%1” into. Create one first.").arg(moveFolderDialog.folder)
             }
-            ComboBox {
+            AppComboBox {
                 id: moveTarget
                 objectName: "moveFolderTarget"
                 Layout.fillWidth: true

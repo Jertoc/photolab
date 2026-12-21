@@ -8,20 +8,11 @@
 #include <QJsonObject>
 #include <QRegularExpression>
 #include <QStandardPaths>
-#include <cmath>
+#include <algorithm>
 
 namespace {
 
-// Without Omarchy: a dark surface and Omarchy's fallback yellow.
-const QHash<QString, QColor> &fallbackColors() {
-    static const QHash<QString, QColor> colors{
-        {"accent", QColor("#FFD60A")},  {"background", QColor("#0e0e10")}, {"foreground", QColor("#e6e6e9")},
-        {"selection", QColor("#3a3a40")}, {"muted", QColor("#5c5c66")},    {"red", QColor("#f7768e")},
-        {"green", QColor("#9ece6a")},   {"yellow", QColor("#e0af68")},     {"orange", QColor("#ff9e64")},
-        {"blue", QColor("#7aa2f7")},    {"magenta", QColor("#bb9af7")},    {"cyan", QColor("#7dcfff")},
-    };
-    return colors;
-}
+constexpr int firstReconnect = 1000;
 
 // Older and hand-made themes name some colors differently. Each key takes the
 // first of its other names the theme has, in the order omarchy-theme-color
@@ -36,27 +27,17 @@ const QList<QStringList> &aliases() {
     return aliases;
 }
 
-double luminance(const QColor &c) {
-    auto linear = [](double v) { return v <= .04045 ? v / 12.92 : std::pow((v + .055) / 1.055, 2.4); };
-    return .2126 * linear(c.redF()) + .7152 * linear(c.greenF()) + .0722 * linear(c.blueF());
-}
-
 } // namespace
 
 Theme::Theme(const QString &directory, QObject *parent, const QString &hyprctl, const QString &hyprlandEvents)
-    : QObject(parent),
-      m_directory(directory.isEmpty() ? QDir::homePath() + "/.local/state/omarchy/current" : directory) {
+    : QObject(parent), m_givenDirectory(directory), m_givenHyprctl(hyprctl), m_givenEvents(hyprlandEvents) {
+    // Only connected here: startFollowing sets them going.
     m_debounce.setSingleShot(true);
     m_debounce.setInterval(80);
-    connect(&m_watcher, &QFileSystemWatcher::directoryChanged, this, [this] { m_debounce.start(); });
-    connect(&m_watcher, &QFileSystemWatcher::fileChanged, this, [this] { m_debounce.start(); });
+    connect(&m_watcher, &QFileSystemWatcher::directoryChanged, this, [this] { if (m_follow) m_debounce.start(); });
+    connect(&m_watcher, &QFileSystemWatcher::fileChanged, this, [this] { if (m_follow) m_debounce.start(); });
     connect(&m_debounce, &QTimer::timeout, this, &Theme::reload);
 
-    // Corners follow Hyprland's effective rounding, which themes and personal
-    // overrides can both set, so ask hyprctl rather than reading its config.
-    // Without Hyprland the corners stay sharp, like Omarchy's default.
-    const bool hyprland = directory.isEmpty() && !qEnvironmentVariableIsEmpty("HYPRLAND_INSTANCE_SIGNATURE");
-    m_hyprctl = !hyprctl.isEmpty() ? hyprctl : hyprland ? QStandardPaths::findExecutable("hyprctl") : QString();
     m_roundingTimeout.setSingleShot(true);
     m_roundingTimeout.setInterval(500);
     connect(&m_roundingTimeout, &QTimer::timeout, &m_roundingProcess, &QProcess::kill);
@@ -64,10 +45,13 @@ Theme::Theme(const QString &directory, QObject *parent, const QString &hyprctl, 
     connect(&m_roundingProcess, &QProcess::finished, this, [this](int code, QProcess::ExitStatus status) {
         m_roundingTimeout.stop();
         const auto value = QJsonDocument::fromJson(m_roundingProcess.readAllStandardOutput()).object().value("int");
+        // An answer that comes after following ended is dropped.
+        if (!m_follow)
+            return;
         if (code == 0 && status == QProcess::NormalExit && value.isDouble() && value.toInt(-1) >= 0
-            && value.toInt() != m_radius) {
-            m_radius = value.toInt();
-            emit changed();
+            && value.toInt() != m_rounding) {
+            m_rounding = value.toInt();
+            updateTokens();
         }
         if (m_roundingAgain) {
             m_roundingAgain = false;
@@ -78,10 +62,6 @@ Theme::Theme(const QString &directory, QObject *parent, const QString &hyprctl, 
     // Hyprland announces a reload on its event socket once the new values are
     // in effect (a theme switch, the user's own config), so ask again then
     // rather than polling.
-    const QString events = !hyprlandEvents.isEmpty() ? hyprlandEvents
-                         : hyprland ? qEnvironmentVariable("XDG_RUNTIME_DIR") + "/hypr/"
-                                          + qEnvironmentVariable("HYPRLAND_INSTANCE_SIGNATURE") + "/.socket2.sock"
-                                    : QString();
     connect(&m_events, &QLocalSocket::readyRead, this, [this] {
         while (m_events.canReadLine())
             if (m_events.readLine().startsWith("configreloaded>>"))
@@ -89,23 +69,22 @@ Theme::Theme(const QString &directory, QObject *parent, const QString &hyprctl, 
     });
     // Asked again on every connection, since a reload may have come between.
     connect(&m_events, &QLocalSocket::connected, this, [this] {
-        m_reconnect.setInterval(1000);
+        m_reconnect.setInterval(firstReconnect);
         refreshRounding();
     });
     // A socket that can't be reached or drops is tried again, less often each time.
     m_reconnect.setSingleShot(true);
-    m_reconnect.setInterval(1000);
-    connect(&m_events, &QLocalSocket::disconnected, &m_reconnect, qOverload<>(&QTimer::start));
-    connect(&m_events, &QLocalSocket::errorOccurred, &m_reconnect, qOverload<>(&QTimer::start));
-    connect(&m_reconnect, &QTimer::timeout, this, [this, events] {
+    const auto reconnectLater = [this] {
+        if (m_follow)
+            m_reconnect.start();
+    };
+    connect(&m_events, &QLocalSocket::disconnected, this, reconnectLater);
+    connect(&m_events, &QLocalSocket::errorOccurred, this, reconnectLater);
+    connect(&m_reconnect, &QTimer::timeout, this, [this] {
         m_reconnect.setInterval(std::min(m_reconnect.interval() * 2, 60000));
         m_events.abort();
-        m_events.connectToServer(events, QIODevice::ReadOnly);
+        m_events.connectToServer(m_eventSocket, QIODevice::ReadOnly);
     });
-    if (!events.isEmpty())
-        m_events.connectToServer(events, QIODevice::ReadOnly);
-    refreshRounding();
-    reload();
 }
 
 Theme::~Theme() {
@@ -118,8 +97,54 @@ Theme::~Theme() {
     }
 }
 
+void Theme::setFollowOmarchyTheme(bool follow) {
+    if (follow == m_follow)
+        return;
+    m_follow = follow;
+    if (follow)
+        startFollowing();
+    else
+        stopFollowing();
+    updateTokens();
+    emit followOmarchyThemeChanged();
+}
+
+void Theme::startFollowing() {
+    m_directory = m_givenDirectory.isEmpty() ? QDir::homePath() + "/.local/state/omarchy/current" : m_givenDirectory;
+
+    // Corners follow Hyprland's effective rounding, which themes and personal
+    // overrides can both set, so ask hyprctl rather than reading its config.
+    // Without Hyprland the corners stay sharp, like Omarchy's default.
+    const QString instance = qEnvironmentVariable("HYPRLAND_INSTANCE_SIGNATURE");
+    const bool hyprland = m_givenDirectory.isEmpty() && !instance.isEmpty();
+    m_hyprctl = !m_givenHyprctl.isEmpty() ? m_givenHyprctl
+              : hyprland ? QStandardPaths::findExecutable("hyprctl") : QString();
+    m_eventSocket = !m_givenEvents.isEmpty() ? m_givenEvents
+                  : hyprland ? qEnvironmentVariable("XDG_RUNTIME_DIR") + "/hypr/" + instance + "/.socket2.sock"
+                             : QString();
+    m_reconnect.setInterval(firstReconnect);
+    if (!m_eventSocket.isEmpty())
+        m_events.connectToServer(m_eventSocket, QIODevice::ReadOnly);
+    refreshRounding();
+    reload();
+}
+
+void Theme::stopFollowing() {
+    m_debounce.stop();
+    unwatch();
+    m_events.abort();
+    m_reconnect.stop();
+    m_roundingAgain = false;
+    m_roundingTimeout.stop();
+    if (m_roundingProcess.state() != QProcess::NotRunning)
+        m_roundingProcess.kill();
+    m_colors.clear();
+    m_light = false;
+    m_rounding = 0;
+}
+
 void Theme::refreshRounding() {
-    if (m_hyprctl.isEmpty())
+    if (!m_follow || m_hyprctl.isEmpty())
         return;
     // A query still running may have read the value from before the reload.
     if (m_roundingProcess.state() != QProcess::NotRunning) {
@@ -166,30 +191,23 @@ Theme::Palette Theme::readThemeColors(const QString &path) {
     return palette;
 }
 
-QColor Theme::color(const QString &key) const {
-    if (const auto it = m_colors.constFind(key); it != m_colors.constEnd())
-        return *it;
-    return fallbackColors().value(key, fallbackColors().value("foreground"));
-}
-
 QVariantMap Theme::colors() const {
     QVariantMap colors;
-    for (auto it = fallbackColors().begin(); it != fallbackColors().end(); ++it)
-        colors.insert(it.key(), it.value());
     for (auto it = m_colors.begin(); it != m_colors.end(); ++it)
         colors.insert(it.key(), it.value());
     return colors;
 }
 
-// Black or white, whichever reads on the accent (WCAG relative luminance).
-QColor Theme::accentForeground() const {
-    return luminance(accent()) > .179 ? QColor("black") : QColor("white");
-}
-
-void Theme::reload() {
+void Theme::unwatch() {
     const auto paths = m_watcher.files() + m_watcher.directories();
     if (!paths.isEmpty())
         m_watcher.removePaths(paths);
+}
+
+void Theme::reload() {
+    if (!m_follow)
+        return;
+    unwatch();
 
     // A theme switch replaces symlinks and files, so watch the parents too and
     // re-arm after every change. Watching the nearest existing ancestor means
@@ -209,6 +227,17 @@ void Theme::reload() {
     if (palette.colors != m_colors || light != m_light) {
         m_colors = palette.colors;
         m_light = light;
-        emit changed();
+        updateTokens();
     }
+}
+
+void Theme::updateTokens() {
+    m_tokens = DesignTokens::photoLabDark();
+    if (m_follow) {
+        // A colour the Omarchy theme lacks, or all of them without one, stays Photo Lab's.
+        m_tokens = DesignTokens::fromPalette(m_colors.value("background", m_tokens.surface.window),
+                                             m_colors.value("foreground", m_tokens.text.primary),
+                                             m_colors.value("accent", m_tokens.accent), m_light, m_rounding);
+    }
+    emit changed();
 }

@@ -40,7 +40,15 @@ git switch --no-track -c feature/12-slider-reset origin/main
 
 Use the PR template to record what changed and how you verified it. In a draft PR, add `Closes #12` for work that fully resolves issue 12. Add a regular issue link for partial work so GitHub keeps the issue open after merge. GitHub also treats the words "close", "fix", and "resolve" (and their forms) before an issue number anywhere in the PR body as closing keywords, so describe partial work without them, for example "Refs #12"; PR #136 closed #131 by saying it "should resolve #131" once checked.
 
-For a UI change, build and run an offscreen preview with `omarchy agent look app -- ./build/photolab`. Use the focused tests for changes to culling, compare, or survey. They run the `libraryReview` rows of `build/photolab_ui_tests`, and each opens a temporary catalog with three sample photos. The full suite and CI run these cases as well.
+For a UI change, build and save an offscreen preview, which works on any desktop:
+
+```sh
+QT_QPA_PLATFORM=offscreen PHOTOLAB_LOOK_SCREENSHOT=/tmp/photolab.png PHOTOLAB_LOOK_SIZE=1160x760 ./build/photolab
+```
+
+The app opens with a temporary catalog, saves the window to `PHOTOLAB_LOOK_SCREENSHOT`, and quits. The other settings are optional: `PHOTOLAB_LOOK_SIZE` is the window's size, `PHOTOLAB_LOOK_KEYS` presses shortcuts first (separated by spaces), and `PHOTOLAB_LOOK_DELAY_MS` waits before the picture (1500 by default). Each also works as `OMARCHY_LOOK_*`, which `omarchy agent look app -- ./build/photolab` sets on Omarchy; the `PHOTOLAB_LOOK_*` one wins when both are set. The picture uses your own interface settings; set `XDG_CONFIG_HOME` to an empty folder for the default theme.
+
+Use the focused tests for changes to culling, compare, or survey. They run the `libraryReview` rows of `build/photolab_ui_tests`, and each opens a temporary catalog with three sample photos. The full suite and CI run these cases as well.
 
 ```sh
 bin/test-ui culling
@@ -51,7 +59,7 @@ bin/test-ui all --wayland
 
 Each build records its commit, with `-dirty` when tracked files have uncommitted changes. `photolab --version` prints the version, commit, catalog schema, and Exiv2 version, and `photolab --version --json` gives the same fields as `version`, `commit`, `catalogVersion`, and `exiv2`. `photolab catalog-version` prints only the schema.
 
-When the feature needs hands-on testing, use `bin/deploy-local` to build the current worktree, report the commit and whether it contains working-tree changes, install it under `~/.local`, and point the desktop entry at the installed executable. The command requests a normal window close on Hyprland, waits for Photo Lab to exit, and reopens the installed build. If the app has an unresolved save prompt, deployment stops before replacing the build. When the installed build can upgrade the catalog schema, the command saves and verifies a SQLite snapshot of each catalog it would upgrade before installation, beside that catalog as `pre-v<schema>-<name>-*.sqlite3`: the current and recent catalogs named in `$XDG_CONFIG_HOME/photolab/catalogs.json` (by default `~/.config`) and the default catalog, each once by its resolved path, skipping any that no longer exist. An older build is rejected if the catalog already uses a newer schema. At the end it prints the deployed commit and catalog schema.
+When the feature needs hands-on testing, use `bin/deploy-local` to build the current worktree, report the commit and whether it contains working-tree changes, install it under `~/.local`, and point the desktop entry at the installed executable. If Photo Lab is running, the command closes its window on Hyprland; on any other desktop it asks you to close it, and waits up to five minutes. It never kills the app, which would skip a save prompt or a scheduled backup. Then it installs and reopens the new build. If the app has an unresolved save prompt, deployment stops before replacing the build. When the installed build can upgrade the catalog schema, the command saves and verifies a SQLite snapshot of each catalog it would upgrade before installation, beside that catalog as `pre-v<schema>-<name>-*.sqlite3`: the current and recent catalogs named in `$XDG_CONFIG_HOME/photolab/catalogs.json` (by default `~/.config`) and the default catalog, each once by its resolved path, skipping any that no longer exist. An older build is rejected if the catalog already uses a newer schema. At the end it prints the deployed commit and catalog schema.
 
 Before building, the command reads the installed build's commit with `photolab --version --json` and refuses to replace it when:
 
@@ -67,7 +75,7 @@ bin/deploy-local --stage /tmp/photolab-stage
 bin/deploy-local --allow-older
 ```
 
-Deployment uses Python 3 with SQLite support. The Hyprland restart uses `hyprctl` and the user systemd session. Staging writes only to the supplied installation prefix and leaves the live app and catalog alone; the commit check applies to the staged executable.
+Deployment uses Python 3 with SQLite support. It works on any Linux desktop: `hyprctl` is used only inside a Hyprland session, and Photo Lab is reopened through the user systemd session, or directly where there is no `systemd-run`. Staging writes only to the supplied installation prefix and leaves the live app and catalog alone; the commit check applies to the staged executable.
 
 ## Hand off to a fresh reviewer
 

@@ -64,8 +64,7 @@ AppDialog {
         importDateFolders.checked = false
         importMode.currentIndex = 0
     }
-    footer: DialogButtonBox {
-        alignment: Qt.AlignRight
+    footer: DialogButtons {
         ActionButton { text: qsTr("Cancel"); onClicked: importDialog.reject() }
         ActionButton {
             objectName: "confirmImport"
@@ -125,7 +124,7 @@ AppDialog {
     height: fittedHeight
     contentItem: DialogBody {
 
-        ComboBox {
+        AppComboBox {
             id: importMode
             objectName: "importMode"
             Layout.fillWidth: true
@@ -137,7 +136,7 @@ AppDialog {
             Layout.fillWidth: true
             visible: backend.editPresets.length > 0 || importDialog.presetName !== ""
             Label { text: qsTr("Apply preset") }
-            ComboBox {
+            AppComboBox {
                 id: importPreset
                 objectName: "importPreset"
                 Layout.fillWidth: true
@@ -155,7 +154,7 @@ AppDialog {
             Layout.fillWidth: true
             visible: backend.metadataPresets.length > 0 || importDialog.metadataPresetName !== ""
             Label { text: qsTr("Apply metadata") }
-            ComboBox {
+            AppComboBox {
                 objectName: "importMetadataPreset"
                 Layout.fillWidth: true
                 Accessible.name: qsTr("Apply metadata preset")
@@ -194,7 +193,7 @@ AppDialog {
             clip: true
             model: importDialog.folderFiles
             ScrollBar.vertical: ScrollBar {}
-            delegate: CheckBox {
+            delegate: AppCheckBox {
                 required property var modelData
                 required property int index
                 width: ListView.view.width
@@ -204,7 +203,7 @@ AppDialog {
             }
         }
 
-        TextField {
+        AppTextField {
             id: importPrefix
             objectName: "importPrefix"
             Layout.fillWidth: true
@@ -214,14 +213,14 @@ AppDialog {
             validator: RegularExpressionValidator { regularExpression: /^[^/\\]*$/ }
         }
 
-        CheckBox {
+        AppCheckBox {
             id: importRename
             objectName: "importRename"
             visible: importDialog.copyMode
             text: qsTr("Rename copies with a template")
             Accessible.name: text
         }
-        TextField {
+        AppTextField {
             id: importNameTemplate
             objectName: "importNameTemplate"
             Layout.fillWidth: true
@@ -235,12 +234,12 @@ AppDialog {
             Layout.fillWidth: true
             visible: importDialog.renaming
             wrapMode: Text.Wrap
-            opacity: 0.8
+            color: theme.text.secondary
             text: importDialog.templateValid
                 ? qsTr("Tokens: {name}, {date}, {time}, {title}, {counter}. Existing files are never replaced.")
                 : qsTr("Use only {name}, {date}, {time}, {title}, and {counter}, without /.")
         }
-        CheckBox {
+        AppCheckBox {
             id: importDateFolders
             objectName: "importDateFolders"
             visible: importDialog.copyMode
@@ -254,7 +253,7 @@ AppDialog {
             visible: importDialog.copyMode && (importDialog.renaming || importDialog.dateFolders) && importDialog.templateValid
             textFormat: Text.PlainText
             wrapMode: Text.WrapAnywhere
-            opacity: 0.8
+            color: theme.text.secondary
             text: importDialog.destination.length === 0
                 ? qsTr("Choose a destination folder to preview the names.")
                 : importDialog.previewNames.length === 0 ? ""

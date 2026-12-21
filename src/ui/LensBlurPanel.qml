@@ -51,14 +51,14 @@ ColumnLayout {
         objectName: "lensBlurHeading"
         Layout.topMargin: lensBlurPanel.compact ? 4 : 8
         text: qsTr("Lens blur")
-        opacity: 0.8
+        color: theme.text.secondary
         Accessible.role: Accessible.Heading
     }
     Label {
         visible: !lensBlurPanel.present && !backend.depthRunning
         Layout.fillWidth: true
         wrapMode: Text.Wrap
-        opacity: 0.8
+        color: theme.text.secondary
         text: qsTr("Blurs the photo by distance, keeping one depth sharp. It starts from a depth map a model makes of the photo.")
     }
     // Remove needs no model (review of #228): a photo blurred on another computer, or before the
@@ -126,7 +126,7 @@ ColumnLayout {
         visible: !backend.depthRunning && text !== ""
         Layout.fillWidth: true
         wrapMode: Text.Wrap
-        opacity: 0.8
+        color: theme.text.secondary
         text: backend.depthMessage
     }
     ColumnLayout {
@@ -137,7 +137,7 @@ ColumnLayout {
             objectName: "depthModelNeeded"
             Layout.fillWidth: true
             wrapMode: Text.Wrap
-            opacity: 0.8
+            color: theme.text.secondary
             text: {
                 const training = backend.autoModelTraining("depth")
                 const terms = training ? qsTr("%1 license; %2").arg(backend.depthModelLicense).arg(training)
@@ -170,14 +170,14 @@ ColumnLayout {
                 Label { Layout.fillWidth: true; text: qsTr(lensBlurPanel.labels[setting.index]) }
                 Label {
                     objectName: "lensBlurValue" + setting.index
-                    opacity: 0.8
+                    color: theme.text.secondary
                     text: (lensBlurPanel.blur[setting.modelData] ?? 0).toLocaleString(Qt.locale(), 'f', 0)
                 }
             }
             RowLayout {
                 Layout.fillWidth: true
                 spacing: 4
-                Slider {
+                AppSlider {
                     objectName: "lensBlurSlider" + setting.index
                     Layout.fillWidth: true
                     Layout.preferredHeight: lensBlurPanel.compact ? 18 : 26
@@ -218,7 +218,7 @@ ColumnLayout {
         visible: lensBlurPanel.pickingFocus
         Layout.fillWidth: true
         wrapMode: Text.Wrap
-        opacity: 0.8
+        color: theme.text.secondary
         text: qsTr("Click the point in the photo that should stay sharp.")
     }
     // Refine: the Focus and Blur brushes.
@@ -226,7 +226,7 @@ ColumnLayout {
         visible: lensBlurPanel.present
         Layout.topMargin: lensBlurPanel.compact ? 2 : 4
         text: qsTr("Refine")
-        opacity: 0.8
+        color: theme.text.secondary
     }
     RowLayout {
         visible: lensBlurPanel.present
@@ -257,7 +257,7 @@ ColumnLayout {
         visible: lensBlurPanel.present && lensBlurPanel.brush >= 0
         Layout.fillWidth: true
         spacing: 0
-        CheckBox {
+        AppCheckBox {
             objectName: "depthBrushErase"
             text: qsTr("Erase")
             checked: lensBlurPanel.brushErase
@@ -276,9 +276,9 @@ ColumnLayout {
                 RowLayout {
                     Layout.fillWidth: true
                     Label { Layout.fillWidth: true; text: qsTr(brushSetting.modelData.label) }
-                    Label { opacity: 0.8; text: lensBlurPanel[brushSetting.modelData.key] }
+                    Label { color: theme.text.secondary; text: lensBlurPanel[brushSetting.modelData.key] }
                 }
-                Slider {
+                AppSlider {
                     objectName: "depth" + brushSetting.modelData.key.charAt(0).toUpperCase() + brushSetting.modelData.key.slice(1)
                     Layout.fillWidth: true
                     Layout.preferredHeight: lensBlurPanel.compact ? 18 : 26
@@ -292,7 +292,7 @@ ColumnLayout {
             }
         }
     }
-    CheckBox {
+    AppCheckBox {
         objectName: "visualizeDepth"
         visible: lensBlurPanel.present
         Layout.fillWidth: true

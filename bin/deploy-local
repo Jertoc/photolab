@@ -38,18 +38,38 @@ def app_processes():
     return running
 
 
+def hyprland_windows():
+    """Hyprland's windows, or None on another desktop or when Hyprland can't be asked."""
+    if not os.environ.get("HYPRLAND_INSTANCE_SIGNATURE") or not shutil.which("hyprctl"):
+        return None
+    try:
+        windows = json.loads(output("hyprctl", "-j", "clients"))
+    except (OSError, ValueError, subprocess.CalledProcessError):
+        return None
+    return windows if isinstance(windows, list) else None
+
+
 def close_windows():
+    """Wait for Photo Lab to be closed: on Hyprland by asking its windows to close, elsewhere by asking
+    the user. It is never signalled, since that would skip its save prompt and scheduled backup.
+    """
     running = app_processes()
     if not running:
         return
-    windows = json.loads(output("hyprctl", "-j", "clients"))
-    app_windows = [client for client in windows if client["pid"] in running]
-    if running.keys() - {client["pid"] for client in app_windows}:
-        raise RuntimeError("Close the running Photo Lab process before deploying.")
-    for client in app_windows:
-        run("hyprctl", "dispatch", "closewindow", f"address:{client['address']}")
-    # A scheduled catalog backup on quitting (issue #243) copies and checks the catalog first.
-    deadline = time.monotonic() + 60
+    windows = hyprland_windows()
+    if windows is None:
+        print("Photo Lab is running. Close its window to continue the deployment.", flush=True)
+        # Someone has to notice the message first.
+        patience = 300
+    else:
+        app_windows = [client for client in windows if client["pid"] in running]
+        if running.keys() - {client["pid"] for client in app_windows}:
+            raise RuntimeError("Close the running Photo Lab process before deploying.")
+        for client in app_windows:
+            run("hyprctl", "dispatch", "closewindow", f"address:{client['address']}")
+        # A scheduled catalog backup on quitting (issue #243) copies and checks the catalog first.
+        patience = 60
+    deadline = time.monotonic() + patience
     while app_processes():
         if time.monotonic() >= deadline:
             raise RuntimeError("Photo Lab is still open. Finish any save prompt or catalog backup, "
@@ -183,16 +203,21 @@ def launcher_text(template, executable):
 
 
 def reopen(executable):
-    command = ["systemd-run", "--user", "--collect", "--quiet"]
-    for name in ("WAYLAND_DISPLAY", "DISPLAY", "XDG_DATA_HOME", "HYPRLAND_INSTANCE_SIGNATURE"):
-        if name in os.environ:
-            command.append(f"--setenv={name}={os.environ[name]}")
-    run(*command, str(executable), "open")
+    if shutil.which("systemd-run"):
+        command = ["systemd-run", "--user", "--collect", "--quiet"]
+        for name in ("WAYLAND_DISPLAY", "DISPLAY", "XAUTHORITY", "XDG_DATA_HOME", "HYPRLAND_INSTANCE_SIGNATURE"):
+            if name in os.environ:
+                command.append(f"--setenv={name}={os.environ[name]}")
+        run(*command, str(executable), "open")
+    else:
+        subprocess.Popen([str(executable), "open"], start_new_session=True, stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     deadline = time.monotonic() + 10
     while time.monotonic() < deadline:
         running = {pid for pid, path in app_processes().items() if path == executable.resolve()}
-        if running and os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
-            windows = json.loads(output("hyprctl", "-j", "clients"))
+        # On Hyprland its window must show too; elsewhere the process is all there is to ask about.
+        windows = hyprland_windows() if running else None
+        if windows is not None:
             running.intersection_update(client["pid"] for client in windows)
         if running:
             print("Opened the installed Photo Lab executable.")

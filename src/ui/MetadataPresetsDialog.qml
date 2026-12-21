@@ -102,8 +102,7 @@ AppDialog {
 
     implicitWidth: 520
     title: forCurrent ? qsTr("Metadata presets") : qsTr("Apply a metadata preset (%1)").arg(keys.length)
-    footer: DialogButtonBox {
-        alignment: Qt.AlignRight
+    footer: DialogButtons {
         ActionButton { text: qsTr("Close"); onClicked: presets.close() }
     }
     contentItem: ColumnLayout {
@@ -112,7 +111,7 @@ AppDialog {
         Label {
             visible: backend.metadataPresets.length === 0
             text: qsTr("No metadata presets yet.")
-            opacity: 0.7
+            color: theme.text.secondary
         }
         ListView {
             objectName: "metadataPresetList"
@@ -140,8 +139,8 @@ AppDialog {
                         text: presets.summary(modelData.fields)
                         elide: Text.ElideRight
                         textFormat: Text.PlainText
-                        opacity: 0.7
-                        font.pixelSize: 11
+                        color: theme.text.secondary
+                        font.pixelSize: theme.fontSize.caption
                     }
                 }
                 ActionButton {
@@ -167,12 +166,12 @@ AppDialog {
             spacing: 4
             Label {
                 text: qsTr("Save fields of the shown photo as a preset")
-                font.weight: Font.DemiBold
+                font.weight: theme.fontWeight.strong
             }
             Label {
                 Layout.fillWidth: true
                 wrapMode: Text.Wrap
-                opacity: 0.7
+                color: theme.text.secondary
                 text: qsTr("A chosen field that is empty clears that field when the preset is applied; fields not chosen are left alone.")
             }
             ScrollView {
@@ -186,7 +185,7 @@ AppDialog {
                     rowSpacing: 0
                     Repeater {
                         model: presets.fieldKeys
-                        delegate: CheckBox {
+                        delegate: AppCheckBox {
                             required property string modelData
                             objectName: "metadataPresetField_" + modelData
                             text: presets.labels[modelData] ?? modelData
@@ -198,7 +197,7 @@ AppDialog {
             }
             RowLayout {
                 Layout.fillWidth: true
-                TextField {
+                AppTextField {
                     id: presetName
                     objectName: "metadataPresetName"
                     Layout.fillWidth: true
