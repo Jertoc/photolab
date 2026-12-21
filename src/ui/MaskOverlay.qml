@@ -110,7 +110,8 @@ Item {
             if (width <= 0 || height <= 0)
                 return
             overlay.adjusting()
-            backend.sampleMaskColor(overlay.maskIndex, mouse.x / width, mouse.y / height,
+            // Taken at once when the photo without masks is ready, or once a worker has made it.
+            backend.pickMaskColor(overlay.maskIndex, mouse.x / width, mouse.y / height,
                                     (mouse.modifiers & Qt.ShiftModifier) !== 0, overlay.maskPart)
         }
     }

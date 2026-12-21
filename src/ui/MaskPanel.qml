@@ -48,6 +48,16 @@ ColumnLayout {
         return select === "sky" ? canSelectSky : select === "people" ? canSelectPeople
              : select === "object" ? canSelectObject : canSelectSubject
     }
+    // While the tab shows, the photo without masks, which a color sample, a range mask's overlay, and a
+    // selection read, is developed on a worker after each render (issue #273), so a click finds it
+    // ready rather than developing it on the GUI thread. A mask's own edits don't change it.
+    readonly property bool preparesMaskBase: visible && canEdit
+    onPreparesMaskBaseChanged: if (preparesMaskBase) backend.prepareMaskBase()
+    Connections {
+        target: backend
+        enabled: maskPanel.preparesMaskBase
+        function onPreviewChanged() { backend.prepareMaskBase() }
+    }
     // What a selection kind (subjectKind and up) runs: the background is the subject, inverted.
     function kindSelect(kind) {
         return kind === backgroundKind ? "subject" : kind === objectKind ? "object" : kindKeys[kind]

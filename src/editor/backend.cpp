@@ -219,6 +219,7 @@ Backend::Backend(QObject *parent, qsizetype thumbnailCacheKiB)
     connect(&m_edit, &EditSession::changed, &m_side, &SideView::update);
     connect(&m_edit, &EditSession::cropPreviewChanged, this, &Backend::cropPreviewChanged);
     connect(&m_edit, &EditSession::previewChanged, this, &Backend::previewChanged);
+    connect(&m_edit, &EditSession::overlayChanged, this, &Backend::overlayChanged);
     connect(&m_side, &SideView::changed, this, &Backend::sideChanged);
     m_batchQueue = new BatchQueueModel(m_batchExport, this);
     connect(&m_batchExport, &BatchExport::progressChanged, this, &Backend::batchExportChanged);
@@ -1001,6 +1002,9 @@ void Backend::addCameraProfileFrom(const QUrl &url) {
 }
 
 void Backend::redevelopAfterStoreChange(const QString &id, bool openPhoto) {
+    // The photo without masks kept for range masks, or being made, may have gone through the file as it
+    // was, even when the open photo's edits and decoded preview stay the same (issue #273).
+    m_edit.storeChanged();
     if (openPhoto)
         m_edit.refresh();
     // Only views showing a photo with it, so an unrelated change doesn't flicker or reread originals.
