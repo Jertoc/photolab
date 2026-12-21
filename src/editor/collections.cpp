@@ -6,6 +6,7 @@
 #include <QHash>
 #include <QUuid>
 #include <algorithm>
+#include <list>
 #include <utility>
 
 CollectionsController::CollectionsController(PhotoLibrary &library, Callbacks callbacks)
@@ -229,21 +230,26 @@ namespace {
 // Puts the ids back in list that before held: each after the nearest photo before it there that list
 // holds now, or first, so photos dragged since keep their new order. Returns whether any came back.
 bool restorePlaces(QStringList &list, const QStringList &before, const QSet<QString> &ids) {
+    std::list<QString> order(list.cbegin(), list.cend());
+    QHash<QString, std::list<QString>::iterator> first;
+    for (auto it = order.begin(); it != order.end(); ++it)
+        if (!first.contains(*it))
+            first.insert(*it, it);
+
+    // Keep the insertion point after the last old neighbour still present, including
+    // photos just restored. Repeated neighbours always refer to their first occurrence.
+    auto at = order.begin();
     bool changed = false;
-    for (qsizetype place = 0; place < before.size(); ++place) {
-        const QString &id = before[place];
-        if (!ids.contains(id) || list.contains(id))
-            continue;
-        qsizetype at = 0;
-        for (qsizetype previous = place - 1; previous >= 0; --previous) {
-            if (const qsizetype index = list.indexOf(before[previous]); index >= 0) {
-                at = index + 1;
-                break;
-            }
+    for (const auto &id : before) {
+        if (const auto found = first.constFind(id); found != first.cend()) {
+            at = std::next(found.value());
+        } else if (ids.contains(id)) {
+            first.insert(id, order.insert(at, id));
+            changed = true;
         }
-        list.insert(at, id);
-        changed = true;
     }
+    if (changed)
+        list = QStringList(order.begin(), order.end());
     return changed;
 }
 }

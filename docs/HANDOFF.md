@@ -1039,6 +1039,42 @@ Plan (December 13, 2026, local time): [issuecomment-7685740638](https://github.c
 - **What:** the confirmation shown after "Overwrite sidecar" now says plainly that a blank Creator or Copyright in Photo Lab clears that field in the sidecar. What Overwrite writes is unchanged, per the maintainer decision recorded in [issue #257](https://github.com/Jertoc/photolab/issues/257).
 - **Tests:** new editor test `overwritingSharedSidecarClearsBlankCreatorAndCopyright`.
 
+## Issue #272 undo-remove catalog save and order restore
+
+- **Status** — [Issue #272](https://github.com/Jertoc/photolab/issues/272) is implemented on `feature/272-undo-remove-perf`, based on `9d093f5` (same tree as main `c3606915`). The laptop used for pushing was offline. The branch hasn't been pushed and no PR has been opened.
+- **What** — `saveCatalog` plans all placements for a save in memory using a list of rows in import order and hash lookups. It preserves the old per-photo placement rules and exact `import_order` values. It moves each affected existing row once, starting at the end to satisfy the unique index. Previously it shifted the suffix twice per placed photo. `restorePlaces` uses a linked list and hash lookups of first occurrences to build the result in one pass. No SQLite schema or index change.
+- **Tests** — `CatalogTests::batchPlacementMatchesSequentialImportOrders`, `CatalogTests::undoRunAfterDraggingSurvivors` and `CatalogTests::undoMatchesSequentialRestorePlaces`. With all three tests present, `bin/test` on the Debian box passed 10/10 suites.
+
+The throwaway #244 audit harness measured undo of a remove twice per case on the same Debian box (Release build, synthetic catalog of 10,000 JPEGs at 480 x 320). Before is the base and after is this change.
+
+Catalog save on the worker in ms (run 1 / run 2)
+
+| Photos put back | Before, no custom order | After, no custom order | Before, custom order | After, custom order |
+| --- | --- | --- | --- | --- |
+| 1 | 132.80 / 118.91 | 117.49 / 130.38 | 100.50 / 108.32 | 83.22 / 81.25 |
+| 100 | 2437.64 / 2427.66 | 149.43 / 138.65 | 2504.66 / 2508.06 | 191.02 / 235.77 |
+| 1,000 | 23861.49 / 23565.54 | 224.37 / 270.57 | 23378.77 / 23168.38 | 284.69 / 287.47 |
+
+GUI-thread part of undo in ms (run 1)
+
+| Photos put back | Before, no custom order | After, no custom order | Before, custom order | After, custom order |
+| --- | --- | --- | --- | --- |
+| 1 | 45.19 | 54.95 | 45.58 | 44.55 |
+| 100 | 51.33 | 40.00 | 61.38 | 66.18 |
+| 1,000 | 45.77 | 45.86 | 150.97 | 54.31 |
+
+A throwaway comparison program timed copies of the old and new `restorePlaces` alone (ms). Results and return values matched across 200,000 randomized cases including duplicate and missing ids.
+
+| Photos put back out of 10,000 | Old, survivors in order | New, survivors in order | Old, survivors shuffled | New, survivors shuffled |
+| --- | --- | --- | --- | --- |
+| 1 | 0.23 | 2.24 | 0.14 | 1.83 |
+| 100 | 4.08 | 2.01 | 4.88 | 1.71 |
+| 1,000 | 46.22 | 2.22 | 44.51 | 1.76 |
+| 5,000 | 189.32 | 1.88 | 164.27 | 1.82 |
+| 9,999 | 241.69 | 2.02 | 242.65 | 2.22 |
+
+Putting one photo back is slower (about 2 ms versus 0.2 ms) because the new code copies the list into a linked list and back. It stays around 2 ms for every count measured.
+
 ## Unfinished work and known issues
 
 - **Next open work (December 18, 2026):**
