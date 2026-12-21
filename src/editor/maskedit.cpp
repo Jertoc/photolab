@@ -685,14 +685,21 @@ void EditSession::startMaskBase() const {
         self->m_maskBaseWorker = nullptr;
         self->m_maskBaseRunning = {};
         const MaskBase base = watcher->result();
+        const MaskBaseInput now = self->maskBaseInput();
         if (self->keepMaskBase(base, startedAt)) {
             self->m_maskOverlayWaiting = false;
             ++self->m_overlayRevision;
             emit self->overlayChanged();
-        } else if (maskBaseMadeFrom(base, self->maskBaseInput()) && !self->maskBaseReady()) {
+        } else if (maskBaseMadeFrom(base, now) && !self->maskBaseReady()) {
             // Made for the photo as it is, but without a look read since, at a revision shown before
             // the look's: still wanted, it is made again, and a view waiting for it is told then.
             self->m_maskBaseWanted = true;
+        } else if (base.image.isNull() && !now.developed.isNull() && base.source == now.developed.cacheKey() &&
+                   base.without == now.without && base.generation == now.generation) {
+            // Made for the photo as it is, but nothing came of it (develop failed): made again it
+            // would fail again, so what waits for it is dropped rather than retried without end.
+            self->m_maskOverlayWaiting = false;
+            self->m_pendingMaskSample.reset();
         }
         if (std::exchange(self->m_maskBaseWanted, false))
             self->startMaskBase();
@@ -798,15 +805,26 @@ int EditSession::pickMaskColor(int index, double x, double y, bool add, int part
     return takeMaskColor(index, x, y, add, part, false);
 }
 
+void EditSession::storeChanged() {
+    ++m_storeGeneration;
+    // A worker under way makes the base in the old generation, which is never kept, and an unrelated
+    // change refreshes nothing: what waits for the base has a new one made after it.
+    if (m_maskOverlayWaiting || m_pendingMaskSample)
+        startMaskBase();
+}
+
+void EditSession::dropStaleMaskSample() {
+    // Taken on another photo, or before an edit: what was clicked may no longer be there.
+    if (m_pendingMaskSample &&
+        (m_library.selected() < 0 || m_library.selectedPhoto().key() != m_pendingMaskSample->photo ||
+         !(m_library.selectedPhoto().edits() == m_pendingMaskSample->edits)))
+        m_pendingMaskSample.reset();
+}
+
 void EditSession::takePendingMaskSample() {
+    dropStaleMaskSample();
     if (!m_pendingMaskSample)
         return;
-    // Taken on another photo, or before an edit: what was clicked may no longer be there.
-    if (m_library.selected() < 0 || m_library.selectedPhoto().key() != m_pendingMaskSample->photo ||
-        !(m_library.selectedPhoto().edits() == m_pendingMaskSample->edits)) {
-        m_pendingMaskSample.reset();
-        return;
-    }
     // The base for the photo as it is is still being made (or, its decoded preview replaced, is
     // to be): taken when it is kept.
     if (!maskBaseReady()) {

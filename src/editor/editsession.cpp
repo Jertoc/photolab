@@ -578,6 +578,7 @@ void EditSession::loadCompare() {
 
 void EditSession::refresh(bool rebuildBase) {
     ++m_editRevision;
+    dropStaleMaskSample();
     updateDetail();
     if (m_library.selected() < 0) {
         // Nothing to render: shown at once, and a render under way is dropped.
