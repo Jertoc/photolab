@@ -42,28 +42,28 @@ ColumnLayout {
 
     RowLayout {
         Layout.fillWidth: true
-        Button {
+        ActionButton {
             id: backButton
             text: qsTr("Back to library")
             onClicked: review.back()
         }
         Item { Layout.fillWidth: true }
-        Button {
+        IconButton {
             visible: review.compare
-            text: "−"
+            iconName: "minus"
             Accessible.name: qsTr("Zoom out")
             enabled: review.zoom > 1
             onClicked: review.changeZoom(1 / 1.25)
         }
-        Button {
+        ActionButton {
             visible: review.compare
             text: qsTr("Fit")
             onClicked: review.changeZoom(1 / review.zoom)
         }
-        Button {
+        IconButton {
             objectName: "compareZoomIn"
             visible: review.compare
-            text: "+"
+            iconName: "plus"
             Accessible.name: qsTr("Zoom in")
             enabled: review.zoom < 8
             onClicked: review.changeZoom(1.25)
@@ -213,7 +213,7 @@ ColumnLayout {
                 textFormat: Text.PlainText
                 elide: Text.ElideMiddle
             }
-            Button {
+            ActionButton {
                 objectName: "removeSurveyPhoto"
                 text: qsTr("Remove from survey")
                 onClicked: review.removePhoto(entry.modelData)

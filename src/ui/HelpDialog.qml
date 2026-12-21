@@ -8,8 +8,7 @@ AppDialog {
     objectName: "help"
     title: qsTr("Keyboard shortcuts")
     implicitWidth: 370
-    footer: DialogButtonBox {
-        alignment: Qt.AlignRight
+    footer: DialogButtons {
         ActionButton { text: qsTr("Close"); onClicked: help.close() }
     }
     height: fittedHeight

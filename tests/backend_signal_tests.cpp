@@ -117,7 +117,7 @@ class BackendSignalTests : public QObject {
     Q_OBJECT
 
 private slots:
-    void initTestCase() { QQuickStyle::setStyle("Material"); }
+    void initTestCase() { QQuickStyle::setStyle("Basic"); }
 
     void recordsEverySignal() {
         Backend backend;

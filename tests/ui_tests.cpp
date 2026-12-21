@@ -301,7 +301,7 @@ private slots:
     }
 
     void initTestCase() {
-        QQuickStyle::setStyle("Material");
+        QQuickStyle::setStyle("Basic");
         // The app formats numbers and dates in US English whatever the system locale (main.cpp), so
         // the English checks hold on a machine set to another one.
         QLocale::setDefault(QLocale(QLocale::English, QLocale::UnitedStates));
@@ -312,6 +312,12 @@ private slots:
         Theme theme(dir.path());
         QCOMPARE(theme.accent(), QColor("#FFD60A"));
         QCOMPARE(theme.accentForeground(), QColor("black"));
+        QVERIFY(!theme.light());
+        QCOMPARE(theme.radius(), RadiusTokens().control);
+        // Following Omarchy without its theme or Hyprland: the same colours, sharp corners.
+        theme.setFollowOmarchyTheme(true);
+        QCOMPARE(theme.accent(), QColor("#FFD60A"));
+        QCOMPARE(theme.background(), DesignTokens::photoLabDark().surface.window);
         QVERIFY(!theme.light());
         QCOMPARE(theme.radius(), 0);
     }
@@ -327,6 +333,7 @@ private slots:
                                                          "color1 = \"#aa0000\"\n"));
 
         Theme theme(dir.path());
+        theme.setFollowOmarchyTheme(true);
         QCOMPARE(theme.accent(), QColor("#112233"));
         QCOMPARE(theme.accentForeground(), QColor("white"));
         QCOMPARE(theme.background(), QColor("#fafafa"));
@@ -346,6 +353,7 @@ private slots:
 
         // Once on start, and once more when the event socket connects.
         Theme theme(dir.path(), nullptr, command, events.fullServerName());
+        theme.setFollowOmarchyTheme(true);
         QTRY_VERIFY(events.hasPendingConnections());
         QLocalSocket *hyprland = events.nextPendingConnection();
         QTRY_COMPARE(lines(hypr.filePath("calls")), 2);
@@ -369,6 +377,7 @@ private slots:
         const QString command = fakeHyprctl(hypr.path());
         QVERIFY(write(hypr.filePath("response.json"), "{\"int\":4}"));
         Theme theme(dir.path(), nullptr, command, hypr.filePath("events.sock"));
+        theme.setFollowOmarchyTheme(true);
         QTRY_COMPARE(theme.radius(), 4);
 
         QVERIFY(write(hypr.filePath("response.json"), "{\"int\":8}"));
@@ -2907,6 +2916,9 @@ private slots:
         auto *area = item(window->contentItem(), "curveArea");
         QVERIFY(area);
         QTRY_VERIFY(area->isVisible() && area->isEnabled() && area->height() > 100);
+        // The panel scrolls: a click on a part of the graph outside its view would miss.
+        QTRY_VERIFY(!QQuickTest::qIsPolishScheduled(window) && scrollIntoView(area) &&
+                    QRectF(QPointF(0, 0), QSizeF(window->size())).contains(sceneRect(area)));
         const auto at = [&](double x, double y) {
             return area->mapToScene(QPointF(x / 255 * area->width(), (255 - y) / 255 * area->height())).toPoint();
         };
@@ -8562,7 +8574,7 @@ private slots:
         auto *help = window->findChild<QObject *>("help");
         QTest::keyClick(window, '?');
         QTRY_VERIFY(help->property("opened").toBool());
-        // A Material popup animates out: `opened` drops at once, `visible` after.
+        // A popup may animate out: `opened` drops at once, `visible` after.
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!help->property("visible").toBool());
 

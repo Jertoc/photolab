@@ -13,8 +13,8 @@ Rectangle {
     property real maximumWidth: parent ? parent.width - 12 : caption.implicitWidth + 12
     width: Math.min(caption.implicitWidth + 12, maximumWidth)
     height: caption.implicitHeight + 6
-    radius: theme.radius
-    color: Qt.rgba(theme.background.r, theme.background.g, theme.background.b, 0.8)
+    radius: theme.radii.control
+    color: theme.surface.caption
     visible: text !== ""
     Label {
         id: caption

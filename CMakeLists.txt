@@ -104,8 +104,10 @@ target_include_directories(photolab_editor PUBLIC src)
 target_link_libraries(photolab_editor PUBLIC photolab_imaging photolab_metadata PRIVATE Qt6::Concurrent Qt6::Sql)
 
 add_library(photolab_platform STATIC
+  src/platform/designtokens.cpp
   src/platform/portalfilepicker.cpp
   src/platform/theme.cpp
+  src/platform/uisettings.cpp
 )
 target_include_directories(photolab_platform PUBLIC src)
 target_link_libraries(photolab_platform PUBLIC photolab_editor Qt6::Gui Qt6::Network PRIVATE Qt6::DBus)
@@ -135,7 +137,7 @@ target_link_libraries(photolab_metadata_fixtures PUBLIC photolab_metadata Qt6::C
 add_library(photolab_test_support OBJECT tests/test_helpers.cpp src/resources.qrc)
 target_link_libraries(photolab_test_support PUBLIC photolab_editor photolab_platform Qt6::Concurrent Qt6::QuickControls2 Qt6::QuickTest Qt6::Sql Qt6::Test
                       PkgConfig::LibTiff PkgConfig::LibAvif PkgConfig::LibJxl PkgConfig::LibRaw PkgConfig::Lensfun)
-foreach(area imaging catalog editor backend_signal cli ui)
+foreach(area imaging catalog editor backend_signal cli theme ui)
   set(name photolab_${area}_tests)
   add_executable(${name} tests/${area}_tests.cpp)
   add_dependencies(${name} photolab)
@@ -150,6 +152,8 @@ target_link_libraries(photolab_cli_tests PRIVATE photolab_metadata_fixtures)
 target_link_libraries(photolab_catalog_tests PRIVATE photolab_metadata_fixtures)
 target_link_libraries(photolab_editor_tests PRIVATE photolab_metadata_fixtures)
 target_link_libraries(photolab_ui_tests PRIVATE photolab_metadata_fixtures)
+# The design tokens' checks read the QML sources and the desktop file.
+target_compile_definitions(photolab_theme_tests PRIVATE PHOTOLAB_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
 # The large-library benchmark (issue #244): a synthetic 10,000-photo catalog in the real UI, run by
 # hand from a Release build (see the file); ctest runs a small smoke pass of it so it keeps working.
 # The smoke pass reports the targets without --check: its times on a busy test machine don't fail it.

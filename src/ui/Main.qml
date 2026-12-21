@@ -1,7 +1,6 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Window
-import QtQuick.Controls.Material
 import QtQuick.Layouts
 
 ApplicationWindow {
@@ -12,14 +11,44 @@ ApplicationWindow {
     minimumHeight: 540
     visible: true
     title: "Photo Lab"
-    color: theme.background
-    Material.theme: theme.light ? Material.Light : Material.Dark
-    Material.accent: theme.accent
-    Material.background: theme.background
-    Material.foreground: theme.foreground
+    color: theme.surface.window
+    font.pixelSize: theme.fontSize.body
+    // The design tokens for what the app doesn't style itself: plain labels, scroll bars (mid, and dark
+    // while dragged), and busy indicators (dark).
+    palette {
+        window: theme.surface.window
+        windowText: theme.text.primary
+        base: theme.surface.sunken
+        alternateBase: theme.surface.card
+        text: theme.text.primary
+        placeholderText: theme.text.secondary
+        button: theme.surface.raised
+        buttonText: theme.text.primary
+        brightText: theme.text.primary
+        light: theme.surface.hover
+        midlight: theme.surface.pressed
+        mid: theme.border.control
+        dark: theme.text.secondary
+        shadow: theme.surface.sunken
+        highlight: theme.accent
+        highlightedText: theme.text.onAccent
+        link: theme.accent
+        toolTipBase: theme.surface.menu
+        toolTipText: theme.text.primary
+        disabled {
+            windowText: theme.text.disabled
+            text: theme.text.disabled
+            buttonText: theme.text.disabled
+        }
+    }
 
-    readonly property color panel: Qt.tint(theme.background, Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.05))
-    readonly property color line: Qt.tint(theme.background, Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.18))
+    Connections {
+        target: theme
+        function onFollowOmarchyThemeNotSaved() {
+            win.pasteMessage = qsTr("The theme setting couldn't be saved, so it lasts only until Photo Lab closes.")
+        }
+    }
+
     readonly property bool hasSelection: backend.selected >= 0
     readonly property bool hasPhoto: backend.sourceReady
     readonly property bool canEdit: !win.showLibrary && win.hasPhoto && !backend.catalogTransfer && !restoreDialog.opened
@@ -417,10 +446,6 @@ ApplicationWindow {
                 Layout.fillHeight: true
                 visible: win.showLibrary
                 editor: backend
-                panelColor: win.panel
-                borderColor: win.line
-                accentColor: theme.accent
-                cornerRadius: theme.radius
                 onPasteToMarked: win.pasteSettings()
                 onPresetsToMarked: win.showPresets()
                 onMetadataPresetsToMarked: {
@@ -455,8 +480,6 @@ ApplicationWindow {
                     objectName: "photoView"
                     Layout.fillWidth: true
                     Layout.fillHeight: true
-                    panelColor: win.panel
-                    lineColor: win.line
                     hasPhoto: win.hasPhoto
                     hasSelection: win.hasSelection
                     canImport: win.canImport
@@ -525,8 +548,6 @@ ApplicationWindow {
                     Layout.fillHeight: true
                     // While cropping, the crop tools take its place (issue #173).
                     visible: !win.cropping
-                    panelColor: win.panel
-                    lineColor: win.line
                     canEdit: win.canEdit
                     cropping: win.cropping
                     compact: win.compact
@@ -582,8 +603,6 @@ ApplicationWindow {
                 Layout.fillWidth: true
                 Layout.preferredHeight: 81
                 visible: !win.showLibrary && win.hasSelection && !win.cropping
-                panelColor: win.panel
-                lineColor: win.line
                 cropping: win.cropping
                 onPhotoSelected: win.original = false
             }

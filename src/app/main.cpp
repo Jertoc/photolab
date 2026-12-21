@@ -19,7 +19,17 @@
 #include "editor/backend.h"
 #include "platform/portalfilepicker.h"
 #include "platform/theme.h"
+#include "platform/uisettings.h"
 #include "ui/photoprovider.h"
+
+namespace {
+// A setting of the screenshot run: PHOTOLAB_LOOK_<name>, or OMARCHY_LOOK_<name>, which
+// `omarchy agent look app` sets, when that one is unset or empty.
+QString lookSetting(const char *name) {
+    const QString own = qEnvironmentVariable(QByteArray("PHOTOLAB_LOOK_").append(name).constData());
+    return !own.isEmpty() ? own : qEnvironmentVariable(QByteArray("OMARCHY_LOOK_").append(name).constData());
+}
+} // namespace
 
 int main(int argc, char *argv[]) {
     QStringList args;
@@ -50,12 +60,13 @@ int main(int argc, char *argv[]) {
     app.setDesktopFileName("photolab");
     app.setWindowIcon(QIcon::fromTheme("photolab", QIcon(":/photolab.svg")));
 
-    QQuickStyle::setStyle("Material");
+    // The plainest style: the app's own controls draw themselves from the design tokens.
+    QQuickStyle::setStyle("Basic");
 
     // English only: dates and numbers are formatted in US English whatever the system's locale.
     QLocale::setDefault(QLocale(QLocale::English, QLocale::UnitedStates));
 
-    const QString shot = qEnvironmentVariable("OMARCHY_LOOK_SCREENSHOT");
+    const QString shot = lookSetting("SCREENSHOT");
     std::optional<QTemporaryDir> screenshotCatalog;
     if (!shot.isEmpty()) {
         screenshotCatalog.emplace();
@@ -65,7 +76,13 @@ int main(int argc, char *argv[]) {
     const auto dataDir = screenshotCatalog ? screenshotCatalog->path()
         : QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
 
+    UiSettings settings;
     Theme theme;
+    theme.setFollowOmarchyTheme(settings.followOmarchyTheme());
+    QObject::connect(&theme, &Theme::followOmarchyThemeChanged, &theme, [&theme, &settings] {
+        if (!settings.setFollowOmarchyTheme(theme.followOmarchyTheme()))
+            emit theme.followOmarchyThemeNotSaved();
+    });
     Backend backend;
     PortalFilePicker picker;
     backend.setPicker(&picker);
@@ -87,15 +104,15 @@ int main(int argc, char *argv[]) {
     else
         backend.openStartupCatalog(QDir(dataDir).filePath("catalog.sqlite3"), photos);
 
-    // `omarchy agent look app` runs the app offscreen with these set, to see
-    // the window without a display: size it to OMARCHY_LOOK_SIZE when given,
-    // press the keys in OMARCHY_LOOK_KEYS through the window's Shortcuts,
-    // save it once it has settled, and quit.
+    // A run with PHOTOLAB_LOOK_SCREENSHOT set, usually offscreen, shows the
+    // window without a display: size it to PHOTOLAB_LOOK_SIZE when given,
+    // press the keys in PHOTOLAB_LOOK_KEYS through the window's Shortcuts,
+    // save it once it has settled, and quit. OMARCHY_LOOK_* work the same.
     if (!shot.isEmpty()) {
-        const QStringList size = qEnvironmentVariable("OMARCHY_LOOK_SIZE").split('x');
+        const QStringList size = lookSetting("SIZE").split('x');
         if (auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst()); window && size.size() == 2)
             window->resize(size[0].toInt(), size[1].toInt());
-        const QStringList keys = qEnvironmentVariable("OMARCHY_LOOK_KEYS").split(' ', Qt::SkipEmptyParts);
+        const QStringList keys = lookSetting("KEYS").split(' ', Qt::SkipEmptyParts);
         for (int i = 0; i < keys.size(); ++i) {
             QTimer::singleShot(800 + i * 300, &app, [&engine, key = QKeySequence(keys[i])] {
                 for (QObject *shortcut : engine.rootObjects().constFirst()->findChildren<QObject *>()) {
@@ -108,7 +125,8 @@ int main(int argc, char *argv[]) {
                 }
             });
         }
-        const int delay = qEnvironmentVariableIsSet("OMARCHY_LOOK_DELAY_MS") ? qEnvironmentVariableIntValue("OMARCHY_LOOK_DELAY_MS") : 1500;
+        const QString delaySetting = lookSetting("DELAY_MS");
+        const int delay = delaySetting.isEmpty() ? 1500 : delaySetting.toInt();
         QTimer::singleShot(800 + keys.size() * 300 + delay, &app, [&engine, shot] {
             if (auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst()))
                 window->grabWindow().save(shot);

@@ -48,7 +48,7 @@ Item {
                 lines.push(overlay.brushOutline)
             // A dark line under a light one, so the outline shows on any photo; later lines (the
             // linear mask's end, the radial mask's feather) dashed.
-            for (const pass of [{color: "rgba(0, 0, 0, 0.6)", width: 3}, {color: "white", width: 1.5}]) {
+            for (const pass of [{color: theme.photo.outlineDark, width: 3}, {color: theme.photo.outlineLight, width: 1.5}]) {
                 for (let l = 0; l < lines.length; ++l) {
                     const points = lines[l]
                     if (points.length < 2)
@@ -130,8 +130,8 @@ Item {
             width: size
             height: size
             radius: size / 2
-            color: index === 0 ? "white" : "transparent"
-            border.color: index === 0 ? "black" : "white"
+            color: index === 0 ? theme.photo.handleFill : theme.surface.clear
+            border.color: index === 0 ? theme.photo.handleBorder : theme.photo.handleFill
             border.width: 2
             // Tab skips it while hidden.
             activeFocusOnTab: true
@@ -162,8 +162,8 @@ Item {
                 width: parent.width + 8
                 height: parent.height + 8
                 radius: width / 2
-                color: "transparent"
-                border.color: theme.accent
+                color: theme.surface.clear
+                border.color: theme.focus.ring
                 border.width: 2
                 visible: handle.activeFocus
             }
@@ -172,8 +172,8 @@ Item {
                 width: parent.width + 2
                 height: parent.height + 2
                 radius: width / 2
-                color: "transparent"
-                border.color: Qt.rgba(0, 0, 0, 0.5)
+                color: theme.surface.clear
+                border.color: theme.photo.handleHalo
                 visible: handle.index !== 0
             }
             MouseArea {

@@ -281,7 +281,7 @@ class ImagingTests : public QObject {
     Q_OBJECT
 
 private slots:
-    void initTestCase() { QQuickStyle::setStyle("Material"); }
+    void initTestCase() { QQuickStyle::setStyle("Basic"); }
 
     void adjustmentTableIsConsistent() {
         // One row per control, in enum order, with unique keys and flags and

@@ -16,6 +16,17 @@ Read this when joining the project, resuming work, or switching agents. [AGENTS.
 | CI runner | Since [PR #203](https://github.com/Jertoc/photolab/pull/203) the Build and test job runs on the maintainer's self-hosted runner `self-hosted-runner` (`~/actions-runner`, started with `run.sh`), in the same `archlinux:latest` container, because the hosted Actions minutes ran out. The runner needs Docker; a PR's checks wait until the runner is online. PR #203 was merged with `gh pr merge` at the maintainer's request, without `bin/finish-pr` or a fresh review; CI passed on its head `1d72ab0`. |
 | Verification | Each PR below passed `bin/test`, a fresh review recorded on the PR, and GitHub Actions before `bin/finish-pr` merged it. |
 
+## Issue #253 design system (verified locally; ready for PR & desktop smoke checks)
+
+Implemented on `feature/253-design-system` (base `0ec0a14`). The design is in [Design system](architecture.md#design-system), and the decisions of December 21, 2026 are in [project memory](project-memory.md).
+
+Verified locally on December 21, 2026:
+
+- Full `bin/test` passed 11/11 suites (including `photolab_theme_tests` 25/25, `photolab_ui_tests` 97/97 with DejaVu Sans, and `deploy_local_tests`).
+- Non-Omarchy/non-Hyprland offscreen run verified zero `hyprctl` invocations and zero stderr warnings.
+- Offscreen screenshots captured and visually checked at 1160×760, 700×560, 680×540, and 1920×1080 across empty catalog, photo loaded, Effects tab, crop mode, shortcuts dialog, and library, plus 100%/125%/150%/200% scaling.
+- Still to verify interactively on real desktops before closing #253: GNOME/KDE Wayland portal & fractional scaling smoke check, Omarchy live-switch smoke check, and `bin/deploy-local` on Hyprland and another desktop.
+
 ## Completed
 
 - Native file import, filmstrip and original preview, global Develop and Effects controls, crop and rotation, and undo/redo (persistent since #16).
@@ -1185,7 +1196,7 @@ In one headless run per version using the same 80 synthetic JPEGs at 12–24 MP,
 | App and CLI | [`src/app/`](../src/app/main.cpp) wires together the Qt desktop and headless CLI. |
 | Editor and storage | [`src/editor/`](../src/editor/backend.cpp) owns photo state, asynchronous tasks, undo, catalog and recovery. |
 | Imaging | [`src/imaging/`](../src/imaging/develop.cpp) contains decoding, the shared tone/rotation → crop → effects pipeline, and file writing. |
-| UI and Linux | [`src/ui/`](../src/ui/Main.qml) is Qt Quick/QML with Material controls, in English only. [`src/platform/`](../src/platform/portalfilepicker.cpp) handles the Linux file picker and Omarchy theme and Hyprland integration. |
+| UI and Linux | [`src/ui/`](../src/ui/Main.qml) is Qt Quick/QML with the app's own controls over the Basic style, in English only. [`src/platform/`](../src/platform/designtokens.h) holds the design tokens, the optional Omarchy adapter, the interface settings, and the Linux file picker. |
 | Build dependencies | C++17 compiler, CMake (declared minimum 3.21), pkgconf, Qt 6 including Qt Quick and Qt SQL/QSQLITE, LibRaw, libtiff (since #131), libavif 1.3 or newer, libjxl 0.10 or newer (since #130), Exiv2 0.28 or newer, Lensfun with its database (since #18), ONNX Runtime (`libonnxruntime`, since #23), and OpenCV (`core` and `imgproc`, since #241). The native chooser uses XDG Desktop Portal. The [Arch CI workflow](../.github/workflows/test.yml) lists the packages used in CI. |
 
 ```sh
