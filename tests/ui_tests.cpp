@@ -48,6 +48,7 @@
 #include "editor/offlinepreview.h"
 #include "imaging/develop.h"
 #include "imaging/photo_io.h"
+#include "imaging/spotview.h"
 #include "platform/theme.h"
 #include "ui/photoprovider.h"
 
@@ -6637,11 +6638,22 @@ private slots:
         // Visualize spots at 1:1.
         auto *detailView = item(window->contentItem(), "detailSpotView");
         QVERIFY(!detailView->isVisible());
+        // The full-size view is made on a worker (issue #273), never on the GUI thread, and the view
+        // shows it once it is ready.
+        QStringList guiOverlays;
+        edit_session_testing::setOverlayHook([&guiOverlays, gui = QThread::currentThread()](const char *what) {
+            if (QThread::currentThread() == gui)
+                guiOverlays.append(QString::fromLatin1(what));
+        });
+        const auto unhookOverlays = qScopeGuard([] { edit_session_testing::setOverlayHook({}); });
         QTest::keyClick(window, Qt::Key_A);
         QTRY_VERIFY(detailView->isVisible());
         QTRY_COMPARE(detailView->property("status").toInt(), 1);
         QCOMPARE(detailView->property("width").toDouble(), item(window->contentItem(), "detailPhoto")->width());
         QVERIFY(!item(window->contentItem(), "spotView")->isVisible());
+        QTRY_VERIFY(!backend.overlaysWorking());
+        QTRY_COMPARE(detailView->property("sourceSize").toSize(), backend.detailImage().size());
+        QTRY_COMPARE(detailView->property("status").toInt(), 1);
         // Its threshold follows the slider once it rests: one full-size view, not one a step.
         const QString firstView = detailView->property("source").toString();
         QVERIFY(firstView.contains("detailspots/50/"));
@@ -6652,6 +6664,14 @@ private slots:
         }
         QCOMPARE(detailView->property("source").toString(), firstView);
         QTRY_VERIFY(detailView->property("source").toString().contains("detailspots/70/"));
+        // The view of 70 is made on a worker too, and shown when ready: spotview's own pixels.
+        QTRY_VERIFY(!backend.overlaysWorking());
+        QTRY_VERIFY(detailView->property("source").toString().endsWith("/" + QString::number(backend.overlayRevision())));
+        {
+            const auto shown = backend.shownRendersOnly();
+            QCOMPARE(backend.detailSpotView(70), spotview::visualize(backend.detailImage(), 70));
+        }
+        QVERIFY2(guiOverlays.isEmpty(), qPrintable(guiOverlays.join(", ")));
         QTest::keyClick(window, Qt::Key_A);
         QTRY_VERIFY(!detailView->isVisible());
 

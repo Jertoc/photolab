@@ -1039,6 +1039,63 @@ Plan (December 13, 2026, local time): [issuecomment-7685740638](https://github.c
 - **What:** the confirmation shown after "Overwrite sidecar" now says plainly that a blank Creator or Copyright in Photo Lab clears that field in the sidecar. What Overwrite writes is unchanged, per the maintainer decision recorded in [issue #257](https://github.com/Jertoc/photolab/issues/257).
 - **Tests:** new editor test `overwritingSharedSidecarClearsBlankCreatorAndCopyright`.
 
+## Issue #273 overlays off the GUI thread
+
+- **State (December 20, 2026):** implemented on `feature/273-async-overlays` (base `9d093f5`, tree-identical to main `c3606915`) for [issue #273](https://github.com/Jertoc/photolab/issues/273). Local commit only; no PR yet.
+  - **Final `bin/test`** (`source /workspace/photolab-244/env.sh`, offscreen, after the follow-up review fixes): 9 of 10 suites passed. imaging 170 passed, 5 skipped; catalog 123 passed; editor 188 passed, 3 skipped (both new #273 tests passed, and 3 of 3 repeats); backend signal 4 passed (including `recordsEverySignal`, with `overlayChanged` listed); CLI 34 passed; library benchmark smoke passed; metadata 40 passed, 1 skipped; deploy_local and pr_status passed. UI tests: 96 passed, 1 failed: `toolbarFitsSmallWindows`, the known local-only Debian failure. `photolab_library_benchmark --check` exited 0.
+  - The first build failed only `BackendSignalTests::recordsEverySignal`, because the new `overlayChanged` wasn't in its list. It is added now, last, as `Backend` declares it. `keepsSignalOrderAcrossASession` passed, and `fixtures/backend_signals.txt` is unchanged: the session has no image provider, so nothing asks for an overlay.
+- **Approach:** a worker cache in `EditSession`, the pattern the preview render uses, rather than an asynchronous image provider. `PhotoProvider` already reads within `EditSession::NoWait` (`Backend::shownRendersOnly`). Within it, these images are never made on the GUI thread:
+  - **1:1 Visualize spots** (`detailSpotView`): when the view asks for a threshold and 1:1 image not kept, `spotview::visualize` runs on a worker, one at a time. Meanwhile the call returns the view held for the same place (another threshold, or the image before an edit that kept the frame; `updateDetail` still drops it when the frame changes), or nothing. A result is kept only if it is still what the view last asked for, for the 1:1 image shown. Otherwise it is dropped and the view wanted now is made next. Releasing the spot views drops a view under way.
+  - **`maskBase`**, the photo developed without masks, is kept by value: the decoded preview's `cacheKey` and the edits without masks, lens blur, or geometry. A mask's own edits don't change it. It is made on a worker (`startMaskBase`, one at a time, latest wins), and one whose edits or photo changed meanwhile is never kept. A base made while a look wasn't read yet (`DeferLookReads`, as before) is kept only until the next render, which follows the look's read.
+  - **The range-mask overlay** (`maskOverlay` of a luminance or color part): when `maskBase` isn't kept, the view's call starts it on the worker and returns the overlay held for the same photo, mask, and frame, or nothing. Once the base is kept, the overlay itself is made on the GUI thread from it (measured below at about 7 to 9 ms). Linear, radial, and brush overlays are unchanged.
+  - `overlayChanged`, through the new `Backend.overlayRevision` property, follows each kept result. The `detailspots/` and `mask/` image sources include it, so the view asks again.
+  - **`sampleMaskColor` and `autoMaskInput`** still return synchronously, and the recipe is unchanged. The Masks tab (`MaskPanel.qml`) calls `backend.prepareMaskBase()` when it shows and after each render (`previewChanged`). Every GUI path that reads `maskBase` except Make depth starts in that tab:
+    - color-sample clicks on the photo (`MaskOverlay.qml`'s `sampleArea`, which needs `maskIndex >= 0`, so the Masks tab showing);
+    - Select subject, sky, people, and background, plus the object box (`selectAuto` and `selectObject`, only from `MaskPanel.qml`);
+    - range-mask overlays.
+
+    A click usually finds the base kept and develops nothing. When it doesn't, `maskBase()` waits for the worker making that same base (the rest of its run only). With no such worker, it develops the base on the GUI thread as before. This fallback keeps the sample and the recipe exactly as before, rather than making the click asynchronous, which would change what `sampleMaskColor` returns.
+  - **Fallbacks that still stall the GUI thread** (one `maskBase` develop, as before #273, or the rest of a worker's run):
+    - A click before the prepared base is done: when the tab first shows, after a photo switch, or after a render. This waits for the rest of the worker's run.
+    - A click after an edit outside the mask, but before that edit's render is shown (for example undo, redo, a history step, or a shortcut while the Masks tab shows). Preparing follows `previewChanged`, so it develops on the GUI thread.
+    - A click while a worker still makes the base for older edits (a quick undo, then a click). The GUI thread doesn't wait for a base it won't use, so it develops.
+    - Lens blur's Make depth (`AutoMasks::makeDepth`, in the Effects tab), which isn't prepared ahead. It develops once per change, as before.
+    - A base made while a look wasn't read yet (`DeferLookReads`) lasts only until the next render. That render's `previewChanged` prepares it again.
+
+    None of these happen within NoWait (the views' reads). They are clicks and selections only.
+  - **Telling a waiting overlay:** when the view's ask for a range overlay finds the base not kept, it records that it waits (`m_maskOverlayWaiting`). If `maskBase()` then keeps a base on the GUI thread, it queues `overlayChanged`, so the view asks again. That covers a sample or selection taking over the worker's result (that worker is disconnected), and a GUI develop while a worker makes an older base. Without this, a click that doesn't change the revision (a refused sample, or a selection that fails) would leave the held overlay shown. The signal is queued because `maskBase()` runs inside reads. The takeover also keeps its result before it starts a base wanted meanwhile, so it no longer makes the same base again on a worker.
+  - **Review checks (December 20, 2026):**
+    - *Held range overlay:* the pending path leaves `m_maskOverlayRevision` and `m_maskOverlayIndex` unchanged on purpose. Those fields only ever record an overlay made for that revision and index, so the cache check can't return a held overlay. Another mask index, photo, or frame shows nothing until its base is ready. A linear, radial, or brush overlay for another index is made at once and becomes the held one; asking for the range mask again then shows nothing until the base is kept, never another mask's overlay. After the base is kept, the next ask runs past the cache check (the revision or index differs, or the pending path never recorded them) and makes the overlay from the current state.
+    - *A worker finishing after the GUI thread kept a newer base:* `keepMaskBase` keeps only a base current for the photo as it is now, and never replaces a current one.
+    - *`m_maskBaseStartedAt`:* a takeover reads it before any new start resets it.
+    - *Direct `detailSpotView` reads (outside NoWait):* these leave `m_detailSpotWanted` as it is, on purpose. The views still wait for the worker's `overlayChanged`. A worker result can replace a direct result only with the view the views last asked for, for the 1:1 image shown. That is what they show. A later direct read of another threshold makes its own view again.
+  - **Direct C++ reads** (`Backend::detailSpotView`, `maskOverlay`, outside NoWait, as the tests and the #244 harness call them) still compute synchronously, so code that edits and then reads gets the result at once.
+  - **Threads:** workers get only copies (the `QImage`s, which nothing writes in place, and the `Adjustments`). Each `QFutureWatcher` is the session's child, so a destroyed session never calls back. A photo switch makes in-flight results stale by key; they are dropped.
+- **GUI-thread times** (December 20, 2026). Measured with an out-of-tree harness in `/workspace/photolab-273-bench` (`bench273.cpp`), built once against a separate clone of base `9d093f5` and once against this branch. It uses the #244 audit's photos and edits (the same 6000 x 4000 JPEG and synthetic 3000 x 2000 DNG, preview 1280 x 853), with a color range mask added as a fourth mask for `sampleMaskColor`. Each overlay is asked for through `PhotoProvider::requestImage`, as the views ask, after a fresh render; median of 5, load average 3.6 to 5.4, two runs each.
+
+  | Work, GUI thread | 6000 x 4000 JPEG, before | after | 3000 x 2000 RAW, before | after |
+  | --- | --- | --- | --- | --- |
+  | Visualize spots, 1:1 (`detailspots/`, per threshold) | 120.33 / 119.16 ms | 0.04 / 0.04 ms | 7.43 / 10.24 ms | 0.03 / 0.02 ms |
+  | Range-mask overlay, luminance (`mask/`), first ask after a render | 22.87 / 23.84 ms | 0.03 / 0.03 ms | 21.53 / 22.47 ms | 0.03 / 0.03 ms |
+  | Range-mask overlay, the ask after the worker's base is kept | (included above) | 7.23 / 8.16 ms | (included above) | 8.62 / 8.71 ms |
+  | `sampleMaskColor` (after: base prepared by `prepareMaskBase()`) | 15.10 / 14.93 ms | 0.07 / 0.07 ms | 14.79 / 15.78 ms | 0.08 / 0.08 ms |
+
+  - The 1:1 view and the first range-overlay ask now return at once and start a worker; the result arrives with `overlayChanged`. The range overlay is then built on the GUI thread from the kept base, which still costs about 7 to 9 ms (the mask weights, turn, and crop, without the `maskBase` develop). That is under a frame, down from about 22 ms.
+  - `autoMaskInput()` returns `maskBase()`, the same kept base `sampleMaskColor()` reads, so with the base prepared it is a cache hit too. It was not timed on its own, because it isn't exposed on `Backend`.
+  - Direct `Backend` getter reads outside NoWait still compute synchronously, as designed: on this branch they measured 118.96 ms (1:1, JPEG) and 22.93 ms (range overlay, JPEG).
+  - For comparison, the #244 audit harness (direct getters) on base `9d093f5` measured the 1:1 view at 102.67 / 108.25 ms (JPEG) and 6.47 / 8.26 ms (RAW), and the luminance range overlay at 23.42 / 23.52 ms and 22.52 / 24.40 ms. The #244 audit on December 18 recorded 93.78 / 5.93 ms and 22.22 / 22.55 ms.
+- **Tests:**
+  - New editor tests: `detailSpotViewIsMadeOffTheGuiThreadAndDropsStaleResults` and `maskBaseIsMadeOffTheGuiThreadAndDropsStaleResults`. They use a new `edit_session_testing::setOverlayHook` to hold the workers and to record which thread made what. They cover:
+    - nothing made on the GUI thread within NoWait;
+    - a stale threshold, a replaced 1:1 image, or replaced edits dropped, and one kept result each;
+    - the held view while pending, release while in flight, and a frame change;
+    - overlay and color-sample pixels equal to the GUI thread's;
+    - a sample waiting for the matching worker rather than developing;
+    - a waiting range overlay told, after the read, when a sample takes the worker's result over.
+  - `BackendSignalTests::recordsEverySignal` lists `overlayChanged`.
+  - `UiTests` (the 1:1 Visualize spots flow) now waits for the worker before it records the view's source, checks that the shown view is `spotview::visualize`'s pixels, and checks that the provider made nothing on the GUI thread.
+- **Caveats:** The remaining GUI-thread fallbacks are listed above. Range-mask edits show the previous overlay for one worker run when non-mask edits changed. [Architecture](architecture.md#large-libraries-and-the-ui-thread) isn't updated yet.
+
 ## Unfinished work and known issues
 
 - **Next open work (December 18, 2026):**

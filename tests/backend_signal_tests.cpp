@@ -133,7 +133,7 @@ private slots:
                                    "fileUndoChanged", "fileOperationFinished", "metadataPresetsChanged",
                                    "watchFoldersChanged", "watchFolderSelected", "catalogSwitched",
                                    "catalogSettingsChanged", "scheduledBackupFinished", "backupFolderSelected",
-                                   "previewChanged"};
+                                   "previewChanged", "overlayChanged"};
         QCOMPARE(recorder.signalNames(), expected);
     }
 
