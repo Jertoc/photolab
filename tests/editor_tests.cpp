@@ -97,6 +97,54 @@ QString iptcValue(const char *key) {
     return QString("%1 value").arg(QLatin1String(key)) + (iptc::fields[field].multiline ? "\nsecond line" : "");
 }
 
+// Issue #273: records each overlay EditSession makes (edit_session_testing::setOverlayHook) with
+// whether it ran on the GUI thread, and while closed holds those made on a worker there. Waits are
+// bounded so a mistake fails rather than hangs. A held worker gives its pool slot back, so renders
+// and 1:1 loads still run.
+struct OverlayGate {
+    std::mutex lock;
+    std::condition_variable opened;
+    bool open = true;
+    int held = 0;
+    QStringList onWorkers, onGui;
+
+    void enter(const char *what) {
+        if (QThread::currentThread() == QCoreApplication::instance()->thread()) {
+            std::lock_guard locked(lock);
+            onGui.append(QString::fromLatin1(what));
+            return;
+        }
+        QThreadPool::globalInstance()->releaseThread();
+        {
+            std::unique_lock locked(lock);
+            onWorkers.append(QString::fromLatin1(what));
+            ++held;
+            opened.wait_for(locked, std::chrono::seconds(10), [&] { return open; });
+            --held;
+        }
+        QThreadPool::globalInstance()->reserveThread();
+    }
+    void setOpen(bool value) {
+        {
+            std::lock_guard locked(lock);
+            open = value;
+        }
+        opened.notify_all();
+    }
+    int waiting() {
+        std::lock_guard locked(lock);
+        return held;
+    }
+    QStringList workers() {
+        std::lock_guard locked(lock);
+        return onWorkers;
+    }
+    QStringList gui() {
+        std::lock_guard locked(lock);
+        return onGui;
+    }
+};
+
 // Three photos and a CollectionsController whose callbacks and signals are logged in events.
 struct CollectionsFixture {
     const QString a = "/photos/a.jpg", b = "/photos/b.jpg", c = "/photos/c.jpg";
@@ -9825,6 +9873,650 @@ private slots:
         QCOMPARE(backend.preview(), developPhoto(unedited, edits));
         backend.finishAdjustment();
         QTRY_VERIFY(!backend.previewRendering() && !backend.catalogSaving());
+    }
+
+    // Issue #273: the 1:1 spot view, as the views ask for it (within shownRendersOnly, as the photo
+    // provider reads), is made on a worker, one at a time, never on the GUI thread. A view of a
+    // threshold or an image replaced meanwhile is dropped, the view held meanwhile is one of the same
+    // place, and the pixels are spotview's own.
+    void detailSpotViewIsMadeOffTheGuiThreadAndDropsStaleResults() {
+        QTemporaryDir dir;
+        QImage source(600, 400, QImage::Format_RGB32);
+        for (int y = 0; y < source.height(); ++y)
+            for (int x = 0; x < source.width(); ++x)
+                source.setPixel(x, y, (x / 4 + y / 4) % 2 ? qRgb(90, 110, 150) : qRgb(60 + x / 8, 80 + y / 8, 120));
+        const QString png = dir.filePath("photo.png");
+        QVERIFY(source.save(png));
+        Backend backend;
+        backend.openCatalog(dir.filePath("catalog.sqlite3"), {QUrl::fromLocalFile(png)});
+        QTRY_VERIFY(backend.sourceReady() && !backend.busy() && !backend.previewRendering());
+        backend.setDetailZoom(true, false);
+        QTRY_VERIFY(backend.detailReady() && !backend.detailDeveloping());
+        const QImage detail = backend.detailImage();
+        QCOMPARE(detail.size(), QSize(600, 400));
+
+        auto gate = std::make_shared<OverlayGate>();
+        edit_session_testing::setOverlayHook([gate](const char *what) { gate->enter(what); });
+        const auto unhook = qScopeGuard([gate] {
+            gate->setOpen(true);
+            edit_session_testing::setOverlayHook({});
+        });
+        QSignalSpy ready(&backend, &Backend::overlayChanged);
+        const auto shown = [&](int threshold) {
+            const auto noWait = backend.shownRendersOnly();
+            return backend.detailSpotView(threshold);
+        };
+
+        // Nothing is held yet, and nothing is made here; the threshold moves on while 30 is made, so
+        // 30 is dropped and 80 is made next.
+        gate->setOpen(false);
+        QElapsedTimer timer;
+        timer.start();
+        QVERIFY(shown(30).isNull());
+        QVERIFY(backend.overlaysWorking());
+        QTRY_COMPARE(gate->waiting(), 1);
+        QVERIFY(shown(80).isNull());
+        QVERIFY2(timer.elapsed() < 2000, qPrintable(QString::number(timer.elapsed())));
+        QVERIFY(ready.isEmpty());
+        gate->setOpen(true);
+        QTRY_VERIFY(!backend.overlaysWorking());
+        QCOMPARE(ready.size(), 1);
+        const QImage eighty = spotview::visualize(detail, 80);
+        QCOMPARE(shown(80), eighty);
+        QCOMPARE(gate->workers(), (QStringList{"detailSpots", "detailSpots"}));
+        QVERIFY(spotview::visualize(detail, 30) != eighty);
+
+        // An edit that keeps the frame brings a new 1:1 image while 70 is made of the last: the view
+        // held meanwhile is the last image's, and the view made for it is dropped for the new one's.
+        gate->setOpen(false);
+        QCOMPARE(shown(70), eighty);
+        QTRY_COMPARE(gate->waiting(), 1);
+        const int detailRevision = backend.detailRevision();
+        backend.adjust(Adjustments::Exposure, 30);
+        backend.finishAdjustment();
+        QTRY_VERIFY(backend.detailRevision() > detailRevision && backend.detailReady() && !backend.detailDeveloping());
+        const QImage edited = backend.detailImage();
+        QCOMPARE(shown(70), eighty);
+        const int kept = ready.size();
+        gate->setOpen(true);
+        QTRY_VERIFY(!backend.overlaysWorking());
+        QCOMPARE(ready.size(), kept + 1);
+        QCOMPARE(shown(70), spotview::visualize(edited, 70));
+        QCOMPARE(gate->workers().size(), 4);
+
+        // Released (Visualize spots off) while one is made: it isn't held again when it finishes.
+        gate->setOpen(false);
+        QCOMPARE(shown(20), spotview::visualize(edited, 70));
+        QTRY_COMPARE(gate->waiting(), 1);
+        backend.releaseSpotViews();
+        QVERIFY(!backend.spotViewsHeld());
+        gate->setOpen(true);
+        QTRY_VERIFY(!backend.overlaysWorking());
+        QVERIFY(!backend.spotViewsHeld());
+
+        // A new frame: nothing of the last image's place is shown over the new one.
+        QVERIFY(shown(70).isNull());
+        QTRY_VERIFY(!backend.overlaysWorking());
+        QVERIFY(backend.spotViewsHeld());
+        backend.rotate(true);
+        QVERIFY(shown(70).isNull());
+        QTRY_VERIFY(backend.detailReady() && !backend.detailDeveloping());
+        QCOMPARE(backend.detailImage().size(), QSize(400, 600));
+        QVERIFY(shown(70).isNull());
+        QTRY_VERIFY(!backend.overlaysWorking());
+        QCOMPARE(shown(70), spotview::visualize(backend.detailImage(), 70));
+
+        // The threshold held asked for again while another is made (issue #273 review): the view held
+        // is the one wanted, so the other, when it finishes, is dropped rather than shown over it.
+        QVERIFY(!shown(80).isNull());
+        QTRY_VERIFY(!backend.overlaysWorking());
+        const QImage heldEighty = spotview::visualize(backend.detailImage(), 80);
+        QCOMPARE(shown(80), heldEighty);
+        gate->setOpen(false);
+        QCOMPARE(shown(30), heldEighty);
+        QTRY_COMPARE(gate->waiting(), 1);
+        QCOMPARE(shown(80), heldEighty);
+        const int beforeThirty = ready.size();
+        gate->setOpen(true);
+        QTRY_VERIFY(!backend.overlaysWorking());
+        QCOMPARE(gate->waiting(), 0);
+        QCOMPARE(ready.size(), beforeThirty);
+        QCOMPARE(shown(80), heldEighty);
+        QVERIFY(!backend.overlaysWorking());
+
+        // Read directly, it is made at once, as before.
+        QCOMPARE(backend.detailSpotView(45), spotview::visualize(backend.detailImage(), 45));
+        QCOMPARE(gate->gui(), QStringList{"detailSpots"});
+        QTRY_VERIFY(!backend.previewRendering() && !backend.catalogSaving());
+    }
+
+    // Issue #273: the photo without masks, which a range mask's overlay, a color sample, and a
+    // selection read (maskBase), is made on a worker and kept for the photo as it is. The views never
+    // develop it on the GUI thread; a sample finds it ready, or waits for the worker making it; one
+    // made for edits replaced meanwhile is dropped; and the overlay and the sample are those the GUI
+    // thread made before.
+    void maskBaseIsMadeOffTheGuiThreadAndDropsStaleResults() {
+        QTemporaryDir dir;
+        QImage source(300, 200, QImage::Format_RGB32);
+        for (int y = 0; y < source.height(); ++y)
+            for (int x = 0; x < source.width(); ++x)
+                source.setPixel(x, y, x >= 30 && x < 90 && y >= 30 && y < 90 ? qRgb(200, 40, 40)
+                                      : x >= 200 && x < 260 && y >= 110 && y < 170
+                                          ? qRgb(40, 50, 210)
+                                          : qRgb(60 + x / 3, 60 + x / 3, 60 + x / 3));
+        const QString png = dir.filePath("photo.png");
+        QVERIFY(source.save(png));
+        Backend backend;
+        backend.openCatalog(dir.filePath("catalog.sqlite3"), {QUrl::fromLocalFile(png)});
+        QTRY_VERIFY(backend.sourceReady() && !backend.busy() && !backend.previewRendering() && backend.previewReady());
+        const auto settled = [&] { QTRY_VERIFY(!backend.previewRendering() && !backend.overlaysWorking()); };
+        QCOMPARE(backend.addMask(4), 0);
+        QCOMPARE(backend.addMask(3), 1);
+        QVERIFY(backend.setMaskRange(1, 0, 40));
+        backend.finishAdjustment();
+        settled();
+        const QPointF red(0.2, 0.3);
+        const auto samples = [&] { return backend.masks()[0].toMap().value("samples").toList(); };
+        const auto shownOverlay = [&](int index) {
+            const auto noWait = backend.shownRendersOnly();
+            return backend.maskOverlay(index);
+        };
+
+        auto gate = std::make_shared<OverlayGate>();
+        edit_session_testing::setOverlayHook([gate](const char *what) { gate->enter(what); });
+        const auto unhook = qScopeGuard([gate] {
+            gate->setOpen(true);
+            edit_session_testing::setOverlayHook({});
+        });
+
+        // Read directly, as before: made here, at once. These are the pixels and the sample to match.
+        QVERIFY(!backend.maskBaseReady());
+        const QImage overlay = backend.maskOverlay(1);
+        QCOMPARE(overlay.size(), backend.preview().size());
+        QCOMPARE(gate->gui(), QStringList{"maskBase"});
+        QVERIFY(backend.maskBaseReady());
+        QCOMPARE(backend.sampleMaskColor(0, red.x(), red.y(), false), 0);
+        const QVariantList sampled = samples();
+        QCOMPARE(sampled.size(), 1);
+        // The base kept is read, not developed again; a mask's own edits don't change it.
+        QCOMPARE(gate->gui().size(), 1);
+        QVERIFY(backend.maskBaseReady());
+        backend.undo();
+        QVERIFY(samples().isEmpty());
+        settled();
+
+        // Another exposure: what was kept isn't the photo as it is now. As the view asks for the
+        // overlay, the one held for the same place shows, and the base is made on a worker.
+        QSignalSpy ready(&backend, &Backend::overlayChanged);
+        backend.adjust(Adjustments::Exposure, 20);
+        backend.finishAdjustment();
+        QTRY_VERIFY(!backend.previewRendering());
+        QVERIFY(!backend.maskBaseReady());
+        QCOMPARE(shownOverlay(1), overlay);
+        settled();
+        QCOMPARE(ready.size(), 1);
+        QVERIFY(backend.maskBaseReady());
+        QCOMPARE(gate->workers(), QStringList{"maskBase"});
+
+        // Back to the first exposure: made on a worker again, the overlay and a sample are the ones the
+        // GUI thread made.
+        backend.undo();
+        QTRY_VERIFY(!backend.previewRendering());
+        QVERIFY(!backend.maskBaseReady());
+        backend.prepareMaskBase();
+        settled();
+        QVERIFY(backend.maskBaseReady());
+        QCOMPARE(shownOverlay(1), overlay);
+        QCOMPARE(backend.sampleMaskColor(0, red.x(), red.y(), false), 0);
+        QCOMPARE(samples(), sampled);
+        QCOMPARE(gate->gui().size(), 1);
+        QCOMPARE(gate->workers(), (QStringList{"maskBase", "maskBase"}));
+        backend.undo();
+        settled();
+
+        // Edits replaced while the base is made: the one made for them is dropped, never kept over
+        // the newer one, which is made next.
+        gate->setOpen(false);
+        backend.adjust(Adjustments::Exposure, 30);
+        backend.finishAdjustment();
+        QTRY_VERIFY(!backend.previewRendering());
+        backend.prepareMaskBase();
+        QTRY_COMPARE(gate->waiting(), 1);
+        backend.adjust(Adjustments::Exposure, 40);
+        backend.finishAdjustment();
+        QTRY_VERIFY(!backend.previewRendering());
+        backend.prepareMaskBase();
+        QVERIFY(!backend.maskBaseReady());
+        const int before = ready.size();
+        gate->setOpen(true);
+        settled();
+        QCOMPARE(ready.size(), before + 1);
+        QVERIFY(backend.maskBaseReady());
+        QCOMPARE(gate->workers().size(), 4);
+
+        // A sample taken while the base for the photo as it is is being made waits for that worker,
+        // and develops nothing on the GUI thread.
+        gate->setOpen(false);
+        backend.adjust(Adjustments::Exposure, 50);
+        backend.finishAdjustment();
+        QTRY_VERIFY(!backend.previewRendering());
+        backend.prepareMaskBase();
+        QTRY_COMPARE(gate->waiting(), 1);
+        {
+            std::thread opener([gate] {
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                gate->setOpen(true);
+            });
+            // Joined however the comparison ends, as a failed one returns.
+            const auto joined = qScopeGuard([&opener] { opener.join(); });
+            QCOMPARE(backend.sampleMaskColor(0, red.x(), red.y(), false), 0);
+        }
+        QCOMPARE(samples().size(), 1);
+        QCOMPARE(gate->gui().size(), 1);
+        QCOMPARE(gate->workers().size(), 5);
+        QVERIFY(backend.maskBaseReady());
+        settled();
+
+        // A view whose ask for the overlay waits for the base (it got the overlay held) is told once a
+        // sample takes the worker's result over, though that worker is disconnected; after this read
+        // returns, not within it. The overlay it asks for then is made from the base kept.
+        gate->setOpen(false);
+        backend.adjust(Adjustments::Exposure, 60);
+        backend.finishAdjustment();
+        QTRY_VERIFY(!backend.previewRendering());
+        QVERIFY(!backend.maskBaseReady());
+        QVERIFY(!shownOverlay(1).isNull());
+        QTRY_COMPARE(gate->waiting(), 1);
+        const int asked = ready.size();
+        {
+            std::thread releaser([gate] {
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                gate->setOpen(true);
+            });
+            const auto joined = qScopeGuard([&releaser] { releaser.join(); });
+            QCOMPARE(backend.sampleMaskColor(0, red.x(), red.y(), false), 0);
+        }
+        QCOMPARE(ready.size(), asked);
+        QTRY_COMPARE(ready.size(), asked + 1);
+        QVERIFY(backend.maskBaseReady());
+        QCOMPARE(gate->gui().size(), 1);
+        QCOMPARE(gate->workers().size(), 6);
+        // The overlay made from the base taken over is the one the GUI thread develops for these edits
+        // in a session of its own, which keeps nothing from this one.
+        const QImage taken = shownOverlay(1);
+        settled();
+        QTRY_VERIFY(!backend.catalogSaving());
+        QTemporaryDir otherDir;
+        Backend reference;
+        reference.openCatalog(otherDir.filePath("catalog.sqlite3"), {QUrl::fromLocalFile(png)});
+        QTRY_VERIFY(reference.sourceReady() && !reference.busy() && !reference.previewRendering() &&
+                    reference.previewReady());
+        QCOMPARE(reference.addMask(4), 0);
+        QCOMPARE(reference.addMask(3), 1);
+        QVERIFY(reference.setMaskRange(1, 0, 40));
+        reference.adjust(Adjustments::Exposure, 60);
+        reference.finishAdjustment();
+        QCOMPARE(reference.values(), backend.values());
+        const QImage expected = reference.maskOverlay(1);
+        QCOMPARE(expected.size(), taken.size());
+        QCOMPARE(taken, expected);
+        QVERIFY(taken != overlay);
+        QTRY_VERIFY(!reference.previewRendering() && !reference.catalogSaving());
+    }
+
+    // Issue #273 review: a click's color sample (pickMaskColor, as MaskOverlay.qml takes it) never
+    // develops or waits on the GUI thread. When maskBase isn't kept, it is made on a worker, a view
+    // waiting for a range overlay is told, and the sample taken then is the one sampleMaskColor takes;
+    // a click whose edits change meanwhile is dropped.
+    void maskColorPickIsTakenOffTheGuiThreadAndDroppedWhenStale() {
+        QTemporaryDir dir;
+        QImage source(300, 200, QImage::Format_RGB32);
+        for (int y = 0; y < source.height(); ++y)
+            for (int x = 0; x < source.width(); ++x)
+                source.setPixel(x, y, x >= 30 && x < 90 && y >= 30 && y < 90
+                                          ? qRgb(200, 40, 40)
+                                          : qRgb(60 + x / 3, 60 + x / 3, 60 + x / 3));
+        const QString png = dir.filePath("photo.png");
+        QVERIFY(source.save(png));
+        Backend backend;
+        backend.openCatalog(dir.filePath("catalog.sqlite3"), {QUrl::fromLocalFile(png)});
+        QTRY_VERIFY(backend.sourceReady() && !backend.busy() && !backend.previewRendering() && backend.previewReady());
+        const auto settled = [&] { QTRY_VERIFY(!backend.previewRendering() && !backend.overlaysWorking()); };
+        QCOMPARE(backend.addMask(4), 0);
+        QCOMPARE(backend.addMask(3), 1);
+        QVERIFY(backend.setMaskRange(1, 0, 40));
+        backend.finishAdjustment();
+        settled();
+        const QPointF red(0.2, 0.3);
+        const auto samples = [&] { return backend.masks()[0].toMap().value("samples").toList(); };
+        const auto exposure = [&](int value) {
+            backend.adjust(Adjustments::Exposure, value);
+            backend.finishAdjustment();
+            QTRY_VERIFY(!backend.previewRendering());
+        };
+
+        // The sample to match, taken directly on the GUI thread at another exposure. Undone with that
+        // exposure, the base kept is made again for the first one, so the exposure redone misses it.
+        exposure(20);
+        QCOMPARE(backend.sampleMaskColor(0, red.x(), red.y(), false), 0);
+        const QVariantList sampled = samples();
+        QCOMPARE(sampled.size(), 1);
+        backend.undo();
+        backend.undo();
+        QVERIFY(samples().isEmpty());
+        backend.prepareMaskBase();
+        settled();
+        backend.redo();
+        QTRY_VERIFY(!backend.previewRendering());
+        QVERIFY(!backend.maskBaseReady());
+
+        auto gate = std::make_shared<OverlayGate>();
+        edit_session_testing::setOverlayHook([gate](const char *what) { gate->enter(what); });
+        const auto unhook = qScopeGuard([gate] {
+            gate->setOpen(true);
+            edit_session_testing::setOverlayHook({});
+        });
+        QSignalSpy ready(&backend, &Backend::overlayChanged);
+
+        // A view asks for the range overlay, then a click picks: neither develops nor waits here.
+        gate->setOpen(false);
+        QElapsedTimer timer;
+        timer.start();
+        {
+            const auto noWait = backend.shownRendersOnly();
+            backend.maskOverlay(1);
+        }
+        QCOMPARE(backend.pickMaskColor(0, red.x(), red.y(), false), 2);
+        QVERIFY2(timer.elapsed() < 2000, qPrintable(QString::number(timer.elapsed())));
+        QVERIFY(samples().isEmpty());
+        QTRY_COMPARE(gate->waiting(), 1);
+        QVERIFY(ready.isEmpty());
+        gate->setOpen(true);
+        QTRY_COMPARE(samples().size(), 1);
+        QCOMPARE(samples(), sampled);
+        QTRY_COMPARE(ready.size(), 1);
+        settled();
+        QCOMPARE(gate->workers(), QStringList{"maskBase"});
+        QVERIFY(gate->gui().isEmpty());
+
+        // With the base kept, a click samples at once.
+        backend.undo();
+        QVERIFY(samples().isEmpty());
+        QVERIFY(backend.maskBaseReady());
+        QCOMPARE(backend.pickMaskColor(0, red.x(), red.y(), false), 0);
+        QCOMPARE(samples(), sampled);
+        backend.undo();
+        settled();
+
+        // Another exposure while the click's base is made: the click is dropped, though nothing else
+        // asks for the base of the edits as they are now.
+        gate->setOpen(false);
+        exposure(30);
+        QCOMPARE(backend.pickMaskColor(0, red.x(), red.y(), false), 2);
+        QTRY_COMPARE(gate->waiting(), 1);
+        exposure(40);
+        gate->setOpen(true);
+        settled();
+        QVERIFY(samples().isEmpty());
+
+        // Another mask's edit, which leaves the base the click waits for as it was: kept, but the click
+        // is dropped all the same.
+        gate->setOpen(false);
+        exposure(50);
+        QCOMPARE(backend.pickMaskColor(0, red.x(), red.y(), false), 2);
+        QTRY_COMPARE(gate->waiting(), 1);
+        QVERIFY(backend.setMaskRange(1, 0, 50));
+        backend.finishAdjustment();
+        gate->setOpen(true);
+        settled();
+        QVERIFY(backend.maskBaseReady());
+        QVERIFY(samples().isEmpty());
+        QCOMPARE(gate->workers().size(), 3);
+        QVERIFY(gate->gui().isEmpty());
+        QTRY_VERIFY(!backend.catalogSaving());
+    }
+
+    // A swapping look's .cube text, and a photo mostly red: through the look it turns blue.
+    static QByteArray swapCube(const QByteArray &title) {
+        QByteArray cube = "TITLE \"" + title + "\"\nLUT_3D_SIZE 2\n";
+        for (int i = 0; i < 8; ++i)
+            cube += QByteArray::number(i >> 2 & 1) + ' ' + QByteArray::number(i >> 1 & 1) + ' ' +
+                    QByteArray::number(i & 1) + '\n';
+        return cube;
+    }
+    static QImage mostlyRed() {
+        QImage source(120, 80, QImage::Format_RGB32);
+        for (int y = 0; y < source.height(); ++y)
+            for (int x = 0; x < source.width(); ++x)
+                source.setPixel(x, y, x < 90 ? qRgb(210, 40, 30) : qRgb(60 + x, 60 + x, 60 + x));
+        return source;
+    }
+
+    // Issue #273 review: taking the open photo's look out of the store, or adding it back, makes the
+    // photo without masks again, though its edits and decoded preview stay the same; one a worker was
+    // making through the look as it was is dropped.
+    void maskBaseIsMadeAgainWhenTheLookStoreChanges() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QByteArray previous = qgetenv("XDG_DATA_HOME");
+        const bool hadPrevious = qEnvironmentVariableIsSet("XDG_DATA_HOME");
+        const auto restore = qScopeGuard([&] {
+            hadPrevious ? qputenv("XDG_DATA_HOME", previous) : qunsetenv("XDG_DATA_HOME");
+        });
+        qputenv("XDG_DATA_HOME", dir.filePath("data").toUtf8());
+        const QString png = dir.filePath("photo.png");
+        QVERIFY(mostlyRed().save(png));
+        QVERIFY(write(dir.filePath("swap.cube"), swapCube("Swap")));
+        const auto imported = importLook(dir.filePath("swap.cube"));
+        QCOMPARE(int(imported.status), int(CubeStatus::Read));
+        const QString id = imported.look.id;
+
+        Backend backend;
+        CatalogTestPicker picker;
+        backend.setPicker(&picker);
+        backend.openCatalog(dir.filePath("catalog.sqlite3"), {QUrl::fromLocalFile(png)});
+        QTRY_VERIFY(backend.sourceReady() && !backend.busy() && !backend.previewRendering() && backend.previewReady());
+        QTRY_COMPARE(backend.looks().size(), 1);
+        const auto settled = [&] { QTRY_VERIFY(!backend.previewRendering() && !backend.overlaysWorking()); };
+        // A color range mask on the red: through the look, little of the photo is like it.
+        QCOMPARE(backend.addMask(4), 0);
+        QCOMPARE(backend.sampleMaskColor(0, 0.3, 0.5, false), 0);
+        settled();
+        const QImage plain = backend.maskOverlay(0);
+        QVERIFY(backend.setLook(id));
+        QTRY_VERIFY(redOverBlue(backend.preview()) < -100);
+        settled();
+        const QImage looked = backend.maskOverlay(0);
+        QVERIFY(looked != plain);
+
+        auto gate = std::make_shared<OverlayGate>();
+        edit_session_testing::setOverlayHook([gate](const char *what) { gate->enter(what); });
+        const auto unhook = qScopeGuard([gate] {
+            gate->setOpen(true);
+            edit_session_testing::setOverlayHook({});
+        });
+
+        // Another exposure's base kept, then undone, the base is made on a worker through the look;
+        // the look leaves the store meanwhile, so it is dropped, and the photo shows without it.
+        backend.adjust(Adjustments::Exposure, 10);
+        backend.finishAdjustment();
+        backend.prepareMaskBase();
+        settled();
+        backend.undo();
+        settled();
+        QVERIFY(!backend.maskBaseReady());
+        gate->setOpen(false);
+        backend.prepareMaskBase();
+        QTRY_COMPARE(gate->waiting(), 1);
+        QVERIFY(backend.removeLook(id));
+        QVERIFY(backend.lookMissing());
+        gate->setOpen(true);
+        settled();
+        QCOMPARE(gate->workers().size(), 2);
+        QVERIFY(!backend.maskBaseReady());
+        QTRY_VERIFY(redOverBlue(backend.preview()) > 100);
+        QCOMPARE(backend.maskOverlay(0), plain);
+        QVERIFY(backend.maskBaseReady());
+
+        // Added back, the base kept without it isn't the photo's any more.
+        QSignalSpy added(&backend, &Backend::lookAdded);
+        backend.addLookFrom(QUrl::fromLocalFile(dir.filePath("swap.cube")));
+        QTRY_COMPARE(added.size(), 1);
+        QCOMPARE(added.first().at(0).toInt(), int(Looks::Added::Added));
+        QVERIFY(!backend.maskBaseReady());
+        QTRY_VERIFY(redOverBlue(backend.preview()) < -100);
+        settled();
+        QCOMPARE(backend.maskOverlay(0), looked);
+        QTRY_VERIFY(!backend.catalogSaving());
+    }
+
+    // Issue #273 review: a look the open photo doesn't use, taken out of the store while a range
+    // overlay waits for the worker making its base, refreshes nothing; the base that worker made in
+    // the old store generation is dropped, and another is made, so the overlay still follows.
+    void rangeOverlayWaitingSurvivesAnUnrelatedStoreChange() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QByteArray previous = qgetenv("XDG_DATA_HOME");
+        const bool hadPrevious = qEnvironmentVariableIsSet("XDG_DATA_HOME");
+        const auto restore = qScopeGuard([&] {
+            hadPrevious ? qputenv("XDG_DATA_HOME", previous) : qunsetenv("XDG_DATA_HOME");
+        });
+        qputenv("XDG_DATA_HOME", dir.filePath("data").toUtf8());
+        const QString png = dir.filePath("photo.png");
+        QVERIFY(mostlyRed().save(png));
+        QVERIFY(write(dir.filePath("swap.cube"), swapCube("Swap")));
+        const auto imported = importLook(dir.filePath("swap.cube"));
+        QCOMPARE(int(imported.status), int(CubeStatus::Read));
+        const QString id = imported.look.id;
+
+        Backend backend;
+        backend.openCatalog(dir.filePath("catalog.sqlite3"), {QUrl::fromLocalFile(png)});
+        QTRY_VERIFY(backend.sourceReady() && !backend.busy() && !backend.previewRendering() && backend.previewReady());
+        QTRY_COMPARE(backend.looks().size(), 1);
+        const auto settled = [&] { QTRY_VERIFY(!backend.previewRendering() && !backend.overlaysWorking()); };
+        QCOMPARE(backend.addMask(4), 0);
+        QCOMPARE(backend.sampleMaskColor(0, 0.3, 0.5, false), 0);
+        settled();
+        const auto shownOverlay = [&](int index) {
+            const auto noWait = backend.shownRendersOnly();
+            return backend.maskOverlay(index);
+        };
+
+        auto gate = std::make_shared<OverlayGate>();
+        edit_session_testing::setOverlayHook([gate](const char *what) { gate->enter(what); });
+        const auto unhook = qScopeGuard([gate] {
+            gate->setOpen(true);
+            edit_session_testing::setOverlayHook({});
+        });
+
+        // Another exposure: the view's ask finds no base kept, and waits for the worker making it.
+        backend.adjust(Adjustments::Exposure, 20);
+        backend.finishAdjustment();
+        QTRY_VERIFY(!backend.previewRendering());
+        QVERIFY(!backend.maskBaseReady());
+        QSignalSpy ready(&backend, &Backend::overlayChanged);
+        gate->setOpen(false);
+        shownOverlay(0);
+        QTRY_COMPARE(gate->waiting(), 1);
+
+        // The look, which the photo doesn't use, leaves the store meanwhile: nothing is rendered again.
+        QVERIFY(backend.removeLook(id));
+        QVERIFY(!backend.lookMissing());
+        gate->setOpen(true);
+        settled();
+        // The worker's base, of the old generation, was dropped; another was made, and the view told.
+        QCOMPARE(gate->workers(), (QStringList{"maskBase", "maskBase"}));
+        QVERIFY(backend.maskBaseReady());
+        QCOMPARE(ready.size(), 1);
+        const QImage overlay = shownOverlay(0);
+        QCOMPARE(overlay.size(), backend.preview().size());
+        QVERIFY(gate->gui().isEmpty());
+        QTRY_VERIFY(!backend.catalogSaving());
+    }
+
+    // Issue #273 review: a base a worker made without a look not read yet, whose result arrives after
+    // the render that starts the look's read is shown, is made again (and a view told once it is kept)
+    // rather than dropped with nothing to follow; a read that takes such a worker over develops it
+    // again rather than returning it.
+    void maskBaseMadeWithoutALookReadSinceIsMadeAgain() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QByteArray previous = qgetenv("XDG_DATA_HOME");
+        const bool hadPrevious = qEnvironmentVariableIsSet("XDG_DATA_HOME");
+        const auto restore = qScopeGuard([&] {
+            hadPrevious ? qputenv("XDG_DATA_HOME", previous) : qunsetenv("XDG_DATA_HOME");
+        });
+        qputenv("XDG_DATA_HOME", dir.filePath("data").toUtf8());
+        const QString png = dir.filePath("photo.png");
+        QVERIFY(mostlyRed().save(png));
+        QStringList ids;
+        for (const QString name : {"swap", "other"}) {
+            QVERIFY(write(dir.filePath(name + ".cube"), swapCube(name.toUtf8())));
+            const auto imported = importLook(dir.filePath(name + ".cube"));
+            QCOMPARE(int(imported.status), int(CubeStatus::Read));
+            ids.append(imported.look.id);
+        }
+        QVERIFY(ids[0] != ids[1]);
+
+        Backend backend;
+        backend.openCatalog(dir.filePath("catalog.sqlite3"), {QUrl::fromLocalFile(png)});
+        QTRY_VERIFY(backend.sourceReady() && !backend.busy() && !backend.previewRendering() && backend.previewReady());
+        QTRY_COMPARE(backend.looks().size(), 2);
+        const auto settled = [&] { QTRY_VERIFY(!backend.previewRendering() && !backend.overlaysWorking()); };
+        QCOMPARE(backend.addMask(4), 0);
+        QCOMPARE(backend.sampleMaskColor(0, 0.3, 0.5, false), 0);
+        settled();
+        const QImage plain = backend.maskOverlay(0);
+
+        auto gate = std::make_shared<OverlayGate>();
+        edit_session_testing::setOverlayHook([gate](const char *what) { gate->enter(what); });
+        const auto unhook = qScopeGuard([gate] {
+            gate->setOpen(true);
+            edit_session_testing::setOverlayHook({});
+        });
+        QSignalSpy ready(&backend, &Backend::overlayChanged);
+        // The look is read only once a render made without it is shown, which the event loop would do:
+        // so the base is made, and the render with it, while the loop doesn't run.
+        const auto madeWithoutTheLook = [&](const QString &id) {
+            gate->setOpen(false);
+            if (!backend.setLook(id))
+                return false;
+            backend.prepareMaskBase();
+            for (int i = 0; i < 2000 && gate->waiting() < 1; ++i)
+                QThread::msleep(5);
+            const bool held = gate->waiting() == 1;
+            gate->setOpen(true);
+            return held && QThreadPool::globalInstance()->waitForDone(20000);
+        };
+
+        // Its result arrives after the render is shown (preview() shows it here): the base is made
+        // again, and the view told once it is kept.
+        QVERIFY(madeWithoutTheLook(ids[0]));
+        QCOMPARE(gate->workers().size(), 1);
+        backend.preview();
+        QVERIFY(!backend.maskBaseReady());
+        QTRY_VERIFY(gate->workers().size() >= 2);
+        QTRY_VERIFY(!ready.isEmpty());
+        QTRY_VERIFY(redOverBlue(backend.preview()) < -100);
+        settled();
+        backend.prepareMaskBase();
+        settled();
+        QVERIFY(backend.maskBaseReady());
+        QVERIFY(backend.maskOverlay(0) != plain);
+        QVERIFY(gate->gui().isEmpty());
+
+        // A read takes the worker over once the render is shown: what it made isn't returned or kept,
+        // but developed again here.
+        QVERIFY(madeWithoutTheLook(ids[1]));
+        backend.preview();
+        QVERIFY(!backend.maskBaseReady());
+        QVERIFY(!backend.maskOverlay(0).isNull());
+        QVERIFY(backend.maskBaseReady());
+        QCOMPARE(gate->gui(), QStringList{"maskBase"});
+        settled();
+        QTRY_VERIFY(redOverBlue(backend.preview()) < -100);
+        settled();
+        QTRY_VERIFY(!backend.catalogSaving());
     }
 
     // Issue #244 review: previewReady is notified with previewChanged, both when a new frame turns it

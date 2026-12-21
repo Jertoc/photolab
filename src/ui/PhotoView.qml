@@ -67,8 +67,8 @@ Rectangle {
                                           && !view.cropping && !view.picking
     // Off, its images go (a 24 MP one is about 96 MB).
     onShowsSpotViewChanged: if (!showsSpotView) backend.releaseSpotViews()
-    // At 1:1 the view of a full-size image takes tens of milliseconds on the GUI thread, so the 1:1
-    // view follows the threshold once the slider has rested, not at every step.
+    // At 1:1 the view of a full-size image takes tens of milliseconds (on a worker since issue #273),
+    // so the 1:1 view follows the threshold once the slider has rested, not at every step.
     property int detailSpotThreshold: 50
     Component.onCompleted: detailSpotThreshold = spotThreshold
     onSpotThresholdChanged: detailThresholdSettle.restart()
@@ -523,7 +523,9 @@ Rectangle {
                     fillMode: Image.PreserveAspectFit
                     cache: false
                     visible: photoArea.showsMask && view.showMaskOverlay
-                    source: visible ? "image://photos/mask/" + view.maskIndex + "/" + backend.revision : ""
+                    // A range mask's overlay is made on a worker (issue #273): asked for again when ready.
+                    source: visible ? "image://photos/mask/" + view.maskIndex + "/" + backend.revision
+                                      + "/" + backend.overlayRevision : ""
                 }
                 MaskOverlay {
                     id: maskHandles
@@ -670,7 +672,9 @@ Rectangle {
                         smooth: false
                         cache: false
                         visible: view.showsSpotView && detailPhoto.status === Image.Ready
-                        source: visible ? "image://photos/detailspots/" + view.detailSpotThreshold + "/" + backend.detailRevision : ""
+                        // Made on a worker (issue #273): asked for again when ready.
+                        source: visible ? "image://photos/detailspots/" + view.detailSpotThreshold + "/" + backend.detailRevision
+                                          + "/" + backend.overlayRevision : ""
                     }
                 }
                 // The spots at 1:1 (slice 2): over the viewport but its scroll bars, the photo where
