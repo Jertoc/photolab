@@ -641,6 +641,12 @@ public:
     Q_INVOKABLE int sampleMaskColor(int index, double x, double y, bool add, int part = 0) {
         return m_edit.sampleMaskColor(index, x, y, add, part);
     }
+    // A click's color sample (MaskOverlay.qml): never develops or waits on the GUI thread, and returns
+    // 2 when the sample follows once the photo without masks is made on a worker (issue #273; see
+    // EditSession::pickMaskColor).
+    Q_INVOKABLE int pickMaskColor(int index, double x, double y, bool add, int part = 0) {
+        return m_edit.pickMaskColor(index, x, y, add, part);
+    }
     Q_INVOKABLE bool removeMaskSample(int index, int sample, int part = 0) {
         return m_edit.removeMaskSample(index, sample, part);
     }
