@@ -10370,6 +10370,70 @@ private slots:
         QTRY_VERIFY(!backend.catalogSaving());
     }
 
+    // Issue #273 review: a look the open photo doesn't use, taken out of the store while a range
+    // overlay waits for the worker making its base, refreshes nothing; the base that worker made in
+    // the old store generation is dropped, and another is made, so the overlay still follows.
+    void rangeOverlayWaitingSurvivesAnUnrelatedStoreChange() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QByteArray previous = qgetenv("XDG_DATA_HOME");
+        const bool hadPrevious = qEnvironmentVariableIsSet("XDG_DATA_HOME");
+        const auto restore = qScopeGuard([&] {
+            hadPrevious ? qputenv("XDG_DATA_HOME", previous) : qunsetenv("XDG_DATA_HOME");
+        });
+        qputenv("XDG_DATA_HOME", dir.filePath("data").toUtf8());
+        const QString png = dir.filePath("photo.png");
+        QVERIFY(mostlyRed().save(png));
+        QVERIFY(write(dir.filePath("swap.cube"), swapCube("Swap")));
+        const auto imported = importLook(dir.filePath("swap.cube"));
+        QCOMPARE(int(imported.status), int(CubeStatus::Read));
+        const QString id = imported.look.id;
+
+        Backend backend;
+        backend.openCatalog(dir.filePath("catalog.sqlite3"), {QUrl::fromLocalFile(png)});
+        QTRY_VERIFY(backend.sourceReady() && !backend.busy() && !backend.previewRendering() && backend.previewReady());
+        QTRY_COMPARE(backend.looks().size(), 1);
+        const auto settled = [&] { QTRY_VERIFY(!backend.previewRendering() && !backend.overlaysWorking()); };
+        QCOMPARE(backend.addMask(4), 0);
+        QCOMPARE(backend.sampleMaskColor(0, 0.3, 0.5, false), 0);
+        settled();
+        const auto shownOverlay = [&](int index) {
+            const auto noWait = backend.shownRendersOnly();
+            return backend.maskOverlay(index);
+        };
+
+        auto gate = std::make_shared<OverlayGate>();
+        edit_session_testing::setOverlayHook([gate](const char *what) { gate->enter(what); });
+        const auto unhook = qScopeGuard([gate] {
+            gate->setOpen(true);
+            edit_session_testing::setOverlayHook({});
+        });
+
+        // Another exposure: the view's ask finds no base kept, and waits for the worker making it.
+        backend.adjust(Adjustments::Exposure, 20);
+        backend.finishAdjustment();
+        QTRY_VERIFY(!backend.previewRendering());
+        QVERIFY(!backend.maskBaseReady());
+        QSignalSpy ready(&backend, &Backend::overlayChanged);
+        gate->setOpen(false);
+        shownOverlay(0);
+        QTRY_COMPARE(gate->waiting(), 1);
+
+        // The look, which the photo doesn't use, leaves the store meanwhile: nothing is rendered again.
+        QVERIFY(backend.removeLook(id));
+        QVERIFY(!backend.lookMissing());
+        gate->setOpen(true);
+        settled();
+        // The worker's base, of the old generation, was dropped; another was made, and the view told.
+        QCOMPARE(gate->workers(), (QStringList{"maskBase", "maskBase"}));
+        QVERIFY(backend.maskBaseReady());
+        QCOMPARE(ready.size(), 1);
+        const QImage overlay = shownOverlay(0);
+        QCOMPARE(overlay.size(), backend.preview().size());
+        QVERIFY(gate->gui().isEmpty());
+        QTRY_VERIFY(!backend.catalogSaving());
+    }
+
     // Issue #273 review: a base a worker made without a look not read yet, whose result arrives after
     // the render that starts the look's read is shown, is made again (and a view told once it is kept)
     // rather than dropped with nothing to follow; a read that takes such a worker over develops it

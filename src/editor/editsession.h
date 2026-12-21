@@ -444,8 +444,9 @@ public:
     // develops) change meanwhile; a later click replaces it.
     int pickMaskColor(int index, double x, double y, bool add, int part = 0);
     // A look or camera profile was added to its store or taken out of it: what maskBase kept, or a
-    // worker is making, may have been developed through the file as it was, so it is made again.
-    void storeChanged() { ++m_storeGeneration; }
+    // worker is making, may have been developed through the file as it was, so it is made again: at
+    // once when a range overlay or a color sample waits for it, as no refresh may follow to ask again.
+    void storeChanged();
     bool removeMaskSample(int index, int sample, int part = 0);
     // Combining (slice 4): adds a part of a kind, as addMask's, added (0), subtracted (1), or
     // intersected (2) after the mask's parts; returns its part, or -1 when refused (the mask holds
@@ -728,6 +729,9 @@ private:
         int part = 0;
     };
     std::optional<PendingMaskSample> m_pendingMaskSample;
+    // Drops the sample waiting if the open photo or its edits are no longer those it was taken on,
+    // so an undo and redo, or a switch away and back, never takes an old click later.
+    void dropStaleMaskSample();
     void takePendingMaskSample();
     int takeMaskColor(int index, double x, double y, bool add, int part, bool wait);
     // Where the overlay held lies (photo, mask, and frame): it stays shown while the next one for the
