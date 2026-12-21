@@ -233,6 +233,9 @@ class Backend : public QObject {
     Q_PROPERTY(int detailRevision READ detailRevision NOTIFY detailChanged)
     Q_PROPERTY(bool detailDeveloping READ detailDeveloping NOTIFY detailChanged)
     Q_PROPERTY(bool detailFailed READ detailFailed NOTIFY detailChanged)
+    // Counts the overlays made on a worker (the 1:1 spot view, a range mask's overlay; issue #273):
+    // their image sources follow it, so they ask again for one that wasn't ready.
+    Q_PROPERTY(int overlayRevision READ overlayRevision NOTIFY overlayChanged)
     // The selected photo's metadata. metadataChanged reports a change in place (an edit, or a lazily
     // read source); selecting a photo, loading a catalog, or accepting a changed original emits
     // changed instead, so QML reads these in bindings that also depend on selected.
@@ -448,6 +451,12 @@ public:
     bool spotViewsHeld() const { return m_edit.spotViewsHeld(); }
     QImage spotView(int threshold) const { return m_edit.spotView(threshold); }
     QImage detailSpotView(int threshold) const { return m_edit.detailSpotView(threshold); }
+    int overlayRevision() const { return m_edit.overlayRevision(); }
+    // Develops the photo without masks on a worker ahead of a color sample, a range mask's overlay,
+    // or a selection (issue #273); the Masks tab asks while it shows.
+    Q_INVOKABLE void prepareMaskBase() { m_edit.prepareMaskBase(); }
+    bool maskBaseReady() const { return m_edit.maskBaseReady(); }
+    bool overlaysWorking() const { return m_edit.overlaysWorking(); }
     bool detailFailed() const { return m_edit.detailFailed(); }
     Q_INVOKABLE void setDetailZoom(bool enabled, bool original);
     QImage thumbnail(int index) const;
@@ -1010,6 +1019,8 @@ signals:
     void backupFolderSelected(const QString &path);
     // A preview render finished and is shown: revision, histogram, and scopes changed (issue #244).
     void previewChanged();
+    // An overlay made on a worker is ready (overlayRevision).
+    void overlayChanged();
 
 private:
     static EditSession::Geometry geometryOf(const QVariantMap &geometry);

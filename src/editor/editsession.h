@@ -26,6 +26,13 @@ void setRenderHook(std::function<void()> hook);
 // Called on the worker as each 1:1 image load starts, so a test can hold it there, as it may otherwise
 // finish before the fitted preview's render. Empty removes it.
 void setDetailHook(std::function<void()> hook);
+// Called as each image that issue #273 moved off the GUI thread starts being made, on the thread
+// making it: "detailSpots" (the 1:1 spot view) or "maskBase" (the photo developed without masks, which
+// a range mask's overlay, a color sample, and a selection read), so tests can see where it runs and
+// hold it there. Empty removes it.
+void setOverlayHook(std::function<void(const char *)> hook);
+// Calls that hook: the session's own use.
+void overlayStarts(const char *what);
 }
 
 class CatalogSession;
@@ -135,10 +142,28 @@ public:
     // Visualize spots (issue #24, slice 2; see spotview.h) of the preview as shown, or of the 1:1
     // image; never stored or exported. Made when first asked for, then kept until the image or the
     // threshold changes. GUI thread only, like clippingImage.
+    // The 1:1 view (and maskOverlay) are made on a worker when the views ask, within a NoWait scope
+    // (issue #273): until it is ready, the call returns the last view held for the same image's place
+    // (another threshold, or the image before an edit that kept its frame), or nothing, and
+    // overlayChanged follows once it is. Called outside NoWait, as code that edits and then reads
+    // does, they make it at once, as before.
     QImage spotView(int threshold) const;
     QImage detailSpotView(int threshold) const;
     // Lets the spot views' images go, when Visualize spots is off.
     void releaseSpotViews();
+    // Counts the overlays made on a worker and kept (issue #273): what the views' sources follow, so
+    // they ask again for one that wasn't ready.
+    int overlayRevision() const { return m_overlayRevision; }
+    // Develops what range masks weigh, a color sample is taken from, and a selection runs on (the photo
+    // without masks, maskBase) on a worker, unless it is kept for the open photo as it is now, so that
+    // sampleMaskColor and autoMaskInput find it ready (issue #273).
+    void prepareMaskBase();
+    // For tests: whether the photo without masks is kept for the open photo as it is now, and whether
+    // an overlay or it is being made on a worker, or waits to be.
+    bool maskBaseReady() const;
+    bool overlaysWorking() const {
+        return m_detailSpotWorker || m_maskBaseWorker || m_detailSpotWanted || m_maskBaseWanted;
+    }
     // For tests: whether either spot view holds an image.
     bool spotViewsHeld() const { return !m_spotView.image.isNull() || !m_detailSpotView.image.isNull(); }
     QImage clippingImage() const {
@@ -355,7 +380,8 @@ public:
     // Moves a handle to (x, y), as fractions of the photo as shown.
     bool moveMaskHandle(int index, int handle, double x, double y, int part = 0);
     // The mask's weight over the preview, turned and cropped as it is: red, up to half opacity. GUI
-    // thread only, like clippingImage: it fills a cache.
+    // thread only, like clippingImage: it fills a cache. Within NoWait it is made on a worker (see
+    // detailSpotView).
     QImage maskOverlay(int index) const;
     // Lens blur (issue #25) on the open photo: {"present", "amount", "focus", "range", "transition"},
     // present false (and the defaults) before a depth map is made.
@@ -494,6 +520,8 @@ signals:
     void statusChanged(int status);
     // A render of the preview finished and is shown (see preview()), or previewReady changed without one.
     void previewChanged();
+    // An overlay made on a worker is kept (overlayRevision).
+    void overlayChanged();
 
 private:
     // historyChanges for the history it was worked out from, kept while that history stays the same.
@@ -598,6 +626,12 @@ private:
         int threshold = -1;
     };
     mutable SpotViewCache m_spotView, m_detailSpotView;
+    // The 1:1 spot view made on a worker (issue #273), one at a time, and the one the views asked for
+    // last, by detail revision and threshold: made after the one under way, unless its image has gone.
+    mutable QFutureWatcher<QImage> *m_detailSpotWorker = nullptr;
+    mutable std::optional<std::pair<int, int>> m_detailSpotWanted;
+    void startDetailSpotView() const;
+    mutable int m_overlayRevision = 0;
     int m_revision = 0;
     int m_exportSelection = -1;
     ExportOptions m_exportOptions;
@@ -631,7 +665,50 @@ private:
     // A mask left with one part takes its invert (Mask::foldSinglePart).
     bool changeMasks(std::vector<Adjustments::Mask> masks, int gesture = -1);
     // The open photo developed without masks at the preview's size, unturned: what range masks weigh.
+    // Kept for the photo as it is (issue #273); otherwise the worker making it is waited for, or, when
+    // none is, it is developed here.
     QImage maskBase() const;
+    // What maskBase develops: the decoded preview and the edits without masks, lens blur, or geometry.
+    struct MaskBaseInput {
+        QImage developed;
+        Adjustments without;
+    };
+    MaskBaseInput maskBaseInput() const;
+    // A maskBase made for an input. One made without a look not read yet (DeferLookReads) is kept only
+    // until the next render, which follows the look's read, is shown: deferredAt is that revision.
+    struct MaskBase {
+        qint64 source = 0;
+        Adjustments without;
+        QImage image;
+        bool lookDeferred = false;
+        int deferredAt = -1;
+    };
+    // Any thread.
+    static MaskBase developMaskBase(const MaskBaseInput &input);
+    bool maskBaseCurrent(const MaskBase &base, const MaskBaseInput &input) const;
+    // Keeps base, made from what the revision startedAt showed, if it is current; false otherwise.
+    bool keepMaskBase(MaskBase base, int startedAt) const;
+    // Starts maskBase on a worker unless it is kept, or after the one under way.
+    void startMaskBase() const;
+    mutable MaskBase m_maskBase;
+    mutable QFutureWatcher<MaskBase> *m_maskBaseWorker = nullptr;
+    mutable MaskBaseInput m_maskBaseRunning;
+    mutable int m_maskBaseStartedAt = -1;
+    mutable bool m_maskBaseWanted = false;
+    // Where the overlay held lies (photo, mask, and frame): it stays shown while the next one for the
+    // same place waits for its maskBase.
+    struct MaskOverlayPlace {
+        QString photo;
+        int index = -1;
+        Adjustments frame;
+        bool operator==(const MaskOverlayPlace &other) const {
+            return photo == other.photo && index == other.index && frame == other.frame;
+        }
+    };
+    mutable MaskOverlayPlace m_maskOverlayPlace;
+    // A view's ask for a range overlay found its maskBase not kept: the next base kept tells it
+    // (overlayChanged), whether a worker or maskBase() on the GUI thread kept it.
+    mutable bool m_maskOverlayWaiting = false;
     mutable QImage m_maskOverlay;
     // Retouching: the gesture id of a spot's field, after the masks', and a change to the open
     // photo's spots as one step or gesture.

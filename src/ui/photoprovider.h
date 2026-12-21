@@ -47,7 +47,8 @@ public:
                 image.fill(Qt::transparent);
             }
         } else if (id.startsWith("spots/") || id.startsWith("detailspots/")) {
-            // spots/<threshold>/<revision>, detailspots/<threshold>/<detail revision>
+            // spots/<threshold>/<revision>, detailspots/<threshold>/<detail revision>/<overlay revision>.
+            // Within shownRendersOnly, the 1:1 view is made on a worker (issue #273).
             const int threshold = id.section('/', 1, 1).toInt();
             image = id.startsWith("spots/") ? m_backend.spotView(threshold) : m_backend.detailSpotView(threshold);
             if (image.isNull()) {
@@ -55,7 +56,7 @@ public:
                 image.fill(Qt::transparent);
             }
         } else if (id.startsWith("mask/")) {
-            // mask/<index>/<revision>
+            // mask/<index>/<revision>/<overlay revision>: a range mask's maskBase is made on a worker.
             image = m_backend.maskOverlay(id.section('/', 1, 1).toInt());
             if (image.isNull()) {
                 image = QImage(1, 1, QImage::Format_ARGB32);

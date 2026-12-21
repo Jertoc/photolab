@@ -219,6 +219,7 @@ Backend::Backend(QObject *parent, qsizetype thumbnailCacheKiB)
     connect(&m_edit, &EditSession::changed, &m_side, &SideView::update);
     connect(&m_edit, &EditSession::cropPreviewChanged, this, &Backend::cropPreviewChanged);
     connect(&m_edit, &EditSession::previewChanged, this, &Backend::previewChanged);
+    connect(&m_edit, &EditSession::overlayChanged, this, &Backend::overlayChanged);
     connect(&m_side, &SideView::changed, this, &Backend::sideChanged);
     m_batchQueue = new BatchQueueModel(m_batchExport, this);
     connect(&m_batchExport, &BatchExport::progressChanged, this, &Backend::batchExportChanged);

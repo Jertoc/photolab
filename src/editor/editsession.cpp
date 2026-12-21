@@ -350,24 +350,85 @@ QImage EditSession::spotView(int threshold) const {
 void EditSession::releaseSpotViews() {
     m_spotView = {};
     m_detailSpotView = {};
-}
-
-QImage EditSession::detailSpotView(int threshold) const {
-    if (m_detailSpotView.revision != m_detailRevision || m_detailSpotView.threshold != threshold)
-        m_detailSpotView = {spotview::visualize(m_detailImage, threshold), m_detailRevision, threshold};
-    return m_detailSpotView.image;
+    // A view under way is dropped when it finishes, rather than held again.
+    m_detailSpotWanted.reset();
 }
 
 namespace edit_session_testing {
 namespace {
 QMutex detailHookMutex;
 std::function<void()> detailHook;
+QMutex overlayHookMutex;
+std::function<void(const char *)> overlayHook;
 }
 void setDetailHook(std::function<void()> hook) {
     QMutexLocker lock(&detailHookMutex);
     detailHook = std::move(hook);
 }
+void setOverlayHook(std::function<void(const char *)> hook) {
+    QMutexLocker lock(&overlayHookMutex);
+    overlayHook = std::move(hook);
+}
+void overlayStarts(const char *what) {
+    std::function<void(const char *)> hook;
+    {
+        QMutexLocker lock(&overlayHookMutex);
+        hook = overlayHook;
+    }
+    if (hook)
+        hook(what);
+}
 }  // namespace edit_session_testing
+
+QImage EditSession::detailSpotView(int threshold) const {
+    if (m_detailSpotView.revision == m_detailRevision && m_detailSpotView.threshold == threshold)
+        return m_detailSpotView.image;
+    // The views ask within NoWait (issue #273): a full-size view takes tens of milliseconds, so it is
+    // made on a worker, and the view held meanwhile is of an image in the same place (updateDetail lets
+    // it go when the place changes). Code reading it directly gets it at once.
+    if (m_noWait > 0 && !m_detailImage.isNull() && QThread::currentThread() == thread()) {
+        m_detailSpotWanted = std::make_pair(m_detailRevision, threshold);
+        startDetailSpotView();
+        return m_detailSpotView.image;
+    }
+    if (!m_detailImage.isNull())
+        edit_session_testing::overlayStarts("detailSpots");
+    m_detailSpotView = {spotview::visualize(m_detailImage, threshold), m_detailRevision, threshold};
+    return m_detailSpotView.image;
+}
+
+void EditSession::startDetailSpotView() const {
+    if (m_detailSpotWorker || !m_detailSpotWanted)
+        return;
+    const int revision = m_detailSpotWanted->first, threshold = m_detailSpotWanted->second;
+    // Its image has gone: the views ask again for the next one's.
+    if (revision != m_detailRevision || m_detailImage.isNull()) {
+        m_detailSpotWanted.reset();
+        return;
+    }
+    auto *self = const_cast<EditSession *>(this);
+    auto *watcher = new QFutureWatcher<QImage>(self);
+    m_detailSpotWorker = watcher;
+    // The watcher is the session's child: destroyed with it, it never calls back.
+    connect(watcher, &QFutureWatcherBase::finished, self, [self, watcher, revision, threshold] {
+        watcher->deleteLater();
+        self->m_detailSpotWorker = nullptr;
+        // Kept only while it is still what the views want of the image shown: a view of an image or a
+        // threshold replaced since is dropped, and the one wanted now is made next.
+        if (self->m_detailSpotWanted == std::make_pair(revision, threshold) && revision == self->m_detailRevision) {
+            self->m_detailSpotWanted.reset();
+            self->m_detailSpotView = {watcher->result(), revision, threshold};
+            ++self->m_overlayRevision;
+            emit self->overlayChanged();
+        }
+        self->startDetailSpotView();
+    });
+    // Only its own copy of the image crosses to the worker; neither side writes to it.
+    watcher->setFuture(QtConcurrent::run([image = m_detailImage, threshold] {
+        edit_session_testing::overlayStarts("detailSpots");
+        return spotview::visualize(image, threshold);
+    }));
+}
 
 void EditSession::loadDetail() {
     if (m_loadingDetail || m_detailMode == Fit || !m_originals.sourceReady())
@@ -385,7 +446,10 @@ void EditSession::loadDetail() {
             m_detailShownKey = m_detailFailed ? QString() : key;
             m_detailShownFrame = frame;
             m_detailShownGeneration = generation;
-            m_detailSpotView = {};
+            // The spot view held stays until the new image's is made (issue #273): updateDetail let
+            // it go already if this image lies elsewhere. A failed load has nothing to lie over.
+            if (m_detailFailed)
+                m_detailSpotView = {};
             ++m_detailRevision;
             emit detailChanged();
         } else {
