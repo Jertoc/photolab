@@ -101,8 +101,9 @@ Item {
             }
             // A dark line under a light one, so the circles show on any photo. Eye spots (slice 3)
             // are tinted, red eye's red and pet eye's amber, with their pupil dotted inside.
-            const tint = {redeye: "#ff8a80", peteye: "#ffd54f"}
-            for (const pass of [{color: "rgba(0, 0, 0, 0.6)", width: 3, dark: true}, {color: "white", width: 1.25}]) {
+            const tint = {redeye: theme.photo.redEye, peteye: theme.photo.petEye}
+            for (const pass of [{color: theme.photo.outlineDark, width: 3, dark: true},
+                                {color: theme.photo.outlineLight, width: 1.25}]) {
                 for (let i = 0; i < overlay.shapes.length; ++i) {
                     const shape = overlay.shapes[i]
                     ctx.strokeStyle = pass.dark ? pass.color : (tint[shape.type] ?? pass.color)
@@ -241,8 +242,8 @@ Item {
             anchors.fill: parent
             anchors.margins: -3
             radius: width / 2
-            color: "transparent"
-            border.color: theme.accent
+            color: theme.surface.clear
+            border.color: theme.focus.ring
             border.width: 2
             visible: handle.activeFocus
         }

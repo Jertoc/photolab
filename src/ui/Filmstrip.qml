@@ -5,8 +5,6 @@ import QtQuick.Layouts
 // The detail view's strip of catalog thumbnails. Only tiles in view hold a thumbnail.
 ListView {
     id: strip
-    property color panelColor
-    property color lineColor
     property bool cropping: false
 
     // Emitted after a tile selects its photo.
@@ -61,10 +59,10 @@ ListView {
             strip.photoSelected()
         }
         background: Rectangle {
-            radius: theme.radius
-            color: strip.panelColor
-            border.color: backend.selected === tile.index ? theme.accent : strip.lineColor
-            border.width: backend.selected === tile.index ? 2 : 1
+            radius: theme.radii.control
+            color: tile.pressed ? theme.surface.pressed : tile.hovered ? theme.surface.hover : theme.surface.card
+            border.color: backend.selected === tile.index || tile.visualFocus ? theme.accent : theme.border.subtle
+            border.width: backend.selected === tile.index || tile.visualFocus ? 2 : 1
         }
         contentItem: ColumnLayout {
             spacing: 2
@@ -82,7 +80,7 @@ ListView {
                 text: tile.photoName
                 textFormat: Text.PlainText
                 elide: Text.ElideMiddle
-                font.pixelSize: 11
+                font.pixelSize: theme.fontSize.caption
             }
         }
     }

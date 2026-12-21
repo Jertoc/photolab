@@ -8,10 +8,6 @@ Item {
     id: library
     required property var editor
     readonly property var libraryModel: editor.libraryModel
-    required property color panelColor
-    required property color borderColor
-    required property color accentColor
-    required property real cornerRadius
     signal photoActivated(int sourceRow)
     // Paste copied settings onto the marked photos, or undo the last paste (issue #15).
     signal pasteToMarked()
@@ -28,6 +24,8 @@ Item {
     readonly property bool currentMarked: reviewKeys.includes(currentKey)
     readonly property bool reviewing: reviewMode !== ""
     readonly property bool albumDialogOpen: newAlbum.visible || addToAlbum.visible
+    // One of the library's own dialogs is open. It has the keyboard, and gives it to the grid as it closes.
+    readonly property bool dialogOpen: albumDialogOpen || fileDialogs.dialogOpen
 
     function toggleReviewKey() {
         if (currentKey === "")
@@ -209,14 +207,12 @@ Item {
         function onFileUndoChanged() { library.fileMessage = "" }
     }
 
-    Dialog {
+    AppDialog {
         id: newAlbum
         objectName: "newAlbumDialog"
         property bool creatingSmart: false
         title: creatingSmart ? qsTr("Save smart collection") : qsTr("New album")
-        modal: true
         standardButtons: Dialog.Ok | Dialog.Cancel
-        anchors.centerIn: parent
         onOpened: {
             albumName.clear()
             albumName.forceActiveFocus()
@@ -229,35 +225,43 @@ Item {
             library.focusGrid()
         }
         onRejected: library.focusGrid()
-        TextField {
-            id: albumName
-            objectName: "newAlbumName"
-            width: 250
-            placeholderText: newAlbum.creatingSmart ? qsTr("Collection name") : qsTr("Album name")
-            onAccepted: if (text.trim().length > 0) newAlbum.accept()
+        ColumnLayout {
+            width: parent.width
+            AppTextField {
+                id: albumName
+                objectName: "newAlbumName"
+                Layout.fillWidth: true
+                Layout.preferredWidth: 250
+                placeholderText: newAlbum.creatingSmart ? qsTr("Collection name") : qsTr("Album name")
+                onAccepted: if (text.trim().length > 0) newAlbum.accept()
+            }
         }
     }
 
-    Dialog {
+    AppDialog {
         id: addToAlbum
         objectName: "addToAlbumDialog"
         title: qsTr("Add to album")
-        modal: true
         standardButtons: Dialog.Ok | Dialog.Cancel
-        anchors.centerIn: parent
         property string sourceKey: ""
         onAccepted: {
             library.editor.addPhotoToAlbum(albumDestination.currentValue, library.libraryModel.sourceRowForKey(sourceKey))
             library.focusGrid()
         }
         onRejected: library.focusGrid()
-        ComboBox {
-            id: albumDestination
-            objectName: "albumDestination"
-            width: 250
-            model: library.albumChoices
-            textRole: "text"
-            valueRole: "id"
+        // In a layout with a width of its own: as the dialog's only child, the combo box would set the
+        // dialog's implicit width with its own, which can change while the dialog reads it (a binding loop).
+        ColumnLayout {
+            width: parent.width
+            AppComboBox {
+                id: albumDestination
+                objectName: "albumDestination"
+                Layout.fillWidth: true
+                Layout.preferredWidth: 250
+                model: library.albumChoices
+                textRole: "text"
+                valueRole: "id"
+            }
         }
     }
     readonly property bool canCull: currentSourceRow >= 0 && !editor.catalogTransfer
@@ -315,7 +319,9 @@ Item {
         const row = libraryModel.rowForKey(focusedKey)
         grid.currentIndex = row < 0 && grid.count > 0 ? 0 : row
         grid.contentY = grid.originY + Math.max(0, Math.min(savedOffset, grid.contentHeight - grid.height))
-        focusGrid()
+        // This often runs late (Qt.callLater), after a dialog has opened: typing must stay in it.
+        if (!dialogOpen)
+            focusGrid()
     }
 
     Connections {
@@ -355,7 +361,7 @@ Item {
 
         RowLayout {
             Layout.fillWidth: true
-            ComboBox {
+            AppComboBox {
                 objectName: "libraryAlbum"
                 Layout.fillWidth: true
                 Accessible.name: qsTr("Albums")
@@ -365,7 +371,7 @@ Item {
                 currentIndex: Math.max(0, library.libraryChoices.findIndex(album => album.id === library.editor.activeAlbum))
                 onActivated: library.switchAlbum(currentValue)
             }
-            Button {
+            ActionButton {
                 objectName: "createLibraryAlbum"
                 text: qsTr("New album")
                 enabled: library.editor.catalogEnabled && !library.editor.catalogTransfer
@@ -374,7 +380,7 @@ Item {
                     newAlbum.open()
                 }
             }
-            Button {
+            ActionButton {
                 objectName: "addLibraryPhotoToAlbum"
                 text: qsTr("Add to album")
                 enabled: library.canCull && library.albumChoices.length > 0
@@ -383,7 +389,7 @@ Item {
                     addToAlbum.open()
                 }
             }
-            Button {
+            ActionButton {
                 objectName: "removeLibraryPhotoFromAlbum"
                 text: qsTr("Remove from album")
                 visible: library.editor.activeAlbum !== "" && !library.activeSmart
@@ -398,7 +404,7 @@ Item {
         RowLayout {
             Layout.fillWidth: true
             visible: library.editor.activeAlbum === ""
-            ComboBox {
+            AppComboBox {
                 id: folderPicker
                 objectName: "libraryFolder"
                 Layout.fillWidth: true
@@ -413,20 +419,20 @@ Item {
                 }
             }
             // The chosen folder on disk (issue #232): a new folder inside it, or it renamed or moved.
-            Button {
+            ActionButton {
                 objectName: "newLibraryFolder"
                 text: qsTr("New folder…")
                 enabled: library.libraryModel.folder !== "" && library.editor.catalogEnabled &&
                          !library.editor.catalogTransfer
                 onClicked: fileDialogs.openNewFolder(library.libraryModel.folder)
             }
-            Button {
+            ActionButton {
                 objectName: "renameLibraryFolder"
                 text: qsTr("Rename folder…")
                 enabled: library.libraryModel.folder !== "" && library.editor.canBackupCatalog
                 onClicked: fileDialogs.openRenameFolder(library.libraryModel.folder)
             }
-            Button {
+            ActionButton {
                 objectName: "moveLibraryFolder"
                 text: qsTr("Move folder…")
                 enabled: library.libraryModel.folder !== "" && library.editor.canBackupCatalog
@@ -436,7 +442,7 @@ Item {
 
         RowLayout {
             Layout.fillWidth: true
-            TextField {
+            AppTextField {
                 id: searchField
                 objectName: "librarySearch"
                 Layout.fillWidth: true
@@ -454,7 +460,7 @@ Item {
                     onTriggered: library.applyFilters()
                 }
             }
-            ComboBox {
+            AppComboBox {
                 id: sortPicker
                 objectName: "librarySort"
                 enabled: !library.activeSmart
@@ -464,7 +470,7 @@ Item {
                         qsTr("Capture time"), qsTr("Custom order")]
                 onActivated: { library.applyFilters(); library.focusGrid() }
             }
-            Button {
+            ActionButton {
                 objectName: "libraryFilterToggle"
                 text: qsTr("Filters")
                 checkable: true
@@ -480,7 +486,7 @@ Item {
         RowLayout {
             visible: library.showFilters
             Layout.fillWidth: true
-            ComboBox {
+            AppComboBox {
                 id: ratingFilter
                 objectName: "libraryRatingFilter"
                 enabled: !library.activeSmart
@@ -488,7 +494,7 @@ Item {
                 model: [qsTr("Any rating"), "★", "★★", "★★★", "★★★★", "★★★★★"]
                 onActivated: { library.applyFilters(); library.focusGrid() }
             }
-            ComboBox {
+            AppComboBox {
                 id: flagFilter
                 objectName: "libraryFlagFilter"
                 enabled: !library.activeSmart
@@ -496,7 +502,7 @@ Item {
                 model: [qsTr("Any flag"), qsTr("Picked"), qsTr("Rejected"), qsTr("Unflagged")]
                 onActivated: { library.applyFilters(); library.focusGrid() }
             }
-            ComboBox {
+            AppComboBox {
                 id: labelFilter
                 objectName: "libraryLabelFilter"
                 enabled: !library.activeSmart
@@ -505,7 +511,7 @@ Item {
                 onActivated: { library.applyFilters(); library.focusGrid() }
             }
             // Photos must carry every keyword listed, whatever its case or Unicode form.
-            TextField {
+            AppTextField {
                 id: keywordFilter
                 objectName: "libraryKeywordFilter"
                 Layout.fillWidth: true
@@ -521,7 +527,7 @@ Item {
                 }
                 Keys.onEscapePressed: library.focusGrid()
             }
-            Button {
+            ActionButton {
                 text: qsTr("Clear filters")
                 enabled: !library.activeSmart && (library.filtersActive || searchField.text.length > 0)
                 onClicked: {
@@ -540,7 +546,7 @@ Item {
                     library.focusGrid()
                 }
             }
-            Button {
+            ActionButton {
                 objectName: "saveSmartCollection"
                 text: qsTr("Save smart collection")
                 // A smart collection needs at least one condition; the sort order alone is not one.
@@ -560,7 +566,7 @@ Item {
         RowLayout {
             visible: library.showFilters
             Layout.fillWidth: true
-            ComboBox {
+            AppComboBox {
                 id: cameraFilter
                 objectName: "libraryCameraFilter"
                 Layout.fillWidth: true
@@ -579,7 +585,7 @@ Item {
                     library.focusGrid()
                 }
             }
-            ComboBox {
+            AppComboBox {
                 id: lensFilter
                 objectName: "libraryLensFilter"
                 Layout.fillWidth: true
@@ -597,7 +603,7 @@ Item {
                     library.focusGrid()
                 }
             }
-            ComboBox {
+            AppComboBox {
                 id: fileTypeFilter
                 objectName: "libraryFileTypeFilter"
                 enabled: !library.activeSmart
@@ -605,7 +611,7 @@ Item {
                 model: [qsTr("Any file type"), "JPEG", "PNG", "TIFF", "AVIF", qsTr("RAW"), qsTr("Other")]
                 onActivated: { library.applyFilters(); library.focusGrid() }
             }
-            ComboBox {
+            AppComboBox {
                 id: editedFilter
                 objectName: "libraryEditedFilter"
                 enabled: !library.activeSmart
@@ -619,7 +625,7 @@ Item {
         RowLayout {
             visible: library.showFilters
             Layout.fillWidth: true
-            TextField {
+            AppTextField {
                 id: isoMin
                 objectName: "libraryIsoMin"
                 Layout.fillWidth: true
@@ -632,7 +638,7 @@ Item {
                 onAccepted: { library.applyFilters(); library.focusGrid() }
                 Keys.onEscapePressed: library.focusGrid()
             }
-            TextField {
+            AppTextField {
                 id: isoMax
                 objectName: "libraryIsoMax"
                 Layout.fillWidth: true
@@ -645,7 +651,7 @@ Item {
                 onAccepted: { library.applyFilters(); library.focusGrid() }
                 Keys.onEscapePressed: library.focusGrid()
             }
-            TextField {
+            AppTextField {
                 id: focalMin
                 objectName: "libraryFocalMin"
                 Layout.fillWidth: true
@@ -658,7 +664,7 @@ Item {
                 onAccepted: { library.applyFilters(); library.focusGrid() }
                 Keys.onEscapePressed: library.focusGrid()
             }
-            TextField {
+            AppTextField {
                 id: focalMax
                 objectName: "libraryFocalMax"
                 Layout.fillWidth: true
@@ -671,7 +677,7 @@ Item {
                 onAccepted: { library.applyFilters(); library.focusGrid() }
                 Keys.onEscapePressed: library.focusGrid()
             }
-            TextField {
+            AppTextField {
                 id: apertureMin
                 objectName: "libraryApertureMin"
                 Layout.fillWidth: true
@@ -684,7 +690,7 @@ Item {
                 onAccepted: { library.applyFilters(); library.focusGrid() }
                 Keys.onEscapePressed: library.focusGrid()
             }
-            TextField {
+            AppTextField {
                 id: apertureMax
                 objectName: "libraryApertureMax"
                 Layout.fillWidth: true
@@ -697,7 +703,7 @@ Item {
                 onAccepted: { library.applyFilters(); library.focusGrid() }
                 Keys.onEscapePressed: library.focusGrid()
             }
-            TextField {
+            AppTextField {
                 id: capturedFrom
                 objectName: "libraryCapturedFrom"
                 Layout.fillWidth: true
@@ -711,7 +717,7 @@ Item {
                 onAccepted: { library.applyFilters(); library.focusGrid() }
                 Keys.onEscapePressed: library.focusGrid()
             }
-            TextField {
+            AppTextField {
                 id: capturedTo
                 objectName: "libraryCapturedTo"
                 Layout.fillWidth: true
@@ -761,7 +767,7 @@ Item {
 
         RowLayout {
             Layout.fillWidth: true
-            ComboBox {
+            AppComboBox {
                 Accessible.name: qsTr("Rating")
                 enabled: library.canCull
                 model: [qsTr("Unrated"), "★", "★★", "★★★", "★★★★", "★★★★★"]
@@ -771,7 +777,7 @@ Item {
                     library.focusGrid()
                 }
             }
-            ComboBox {
+            AppComboBox {
                 Accessible.name: qsTr("Flag")
                 enabled: library.canCull
                 model: [qsTr("Rejected"), qsTr("Unflagged"), qsTr("Picked")]
@@ -781,7 +787,7 @@ Item {
                     library.focusGrid()
                 }
             }
-            ComboBox {
+            AppComboBox {
                 id: colorLabelPicker
                 Accessible.name: qsTr("Color label")
                 enabled: library.canCull
@@ -796,18 +802,18 @@ Item {
 
         RowLayout {
             Layout.fillWidth: true
-            Button {
+            ActionButton {
                 text: library.currentMarked ? qsTr("Unmark photo") : qsTr("Mark photo")
                 enabled: library.canCull
                 onClicked: library.toggleReviewKey()
             }
-            Button {
+            ActionButton {
                 objectName: "openPhotoCompare"
                 text: qsTr("Compare")
                 enabled: library.reviewKeys.length === 2 && !library.editor.catalogTransfer
                 onClicked: library.openReview("compare")
             }
-            Button {
+            ActionButton {
                 objectName: "openPhotoSurvey"
                 text: qsTr("Survey (%1)").arg(library.reviewKeys.length)
                 enabled: library.reviewKeys.length >= 2 && !library.editor.catalogTransfer
@@ -817,26 +823,26 @@ Item {
 
         RowLayout {
             Layout.fillWidth: true
-            Button {
+            ActionButton {
                 objectName: "pasteToMarked"
                 text: qsTr("Paste settings (%1)").arg(library.reviewKeys.length)
                 visible: library.editor.hasCopiedSettings
                 enabled: library.reviewKeys.length > 0 && !library.editor.catalogTransfer
                 onClicked: library.pasteToMarked()
             }
-            Button {
+            ActionButton {
                 objectName: "presetsToMarked"
                 text: qsTr("Apply preset (%1)…").arg(library.reviewKeys.length)
                 enabled: library.reviewKeys.length > 0 && !library.editor.catalogTransfer
                 onClicked: library.presetsToMarked()
             }
-            Button {
+            ActionButton {
                 objectName: "metadataPresetsToMarked"
                 text: qsTr("Metadata preset (%1)…").arg(library.reviewKeys.length)
                 enabled: library.reviewKeys.length > 0 && !library.editor.catalogTransfer
                 onClicked: library.metadataPresetsToMarked()
             }
-            Button {
+            ActionButton {
                 objectName: "copyMarked"
                 text: qsTr("Virtual copies (%1)").arg(library.reviewKeys.length)
                 // As HistoryPanel's versionsEditable: canEditVersions last.
@@ -846,7 +852,7 @@ Item {
                          && library.editor.canEditVersions
                 onClicked: library.copyMarked()
             }
-            Button {
+            ActionButton {
                 objectName: "undoLibraryPaste"
                 text: qsTr("Undo paste")
                 visible: library.editor.pastedCount > 0
@@ -859,14 +865,14 @@ Item {
         // catalog, or move them to the trash; undo the last remove or move to the trash.
         RowLayout {
             Layout.fillWidth: true
-            Button {
+            ActionButton {
                 objectName: "renameLibraryPhoto"
                 text: qsTr("Rename…")
                 enabled: library.canCull && library.editor.canBackupCatalog
                 onClicked: fileDialogs.openRename(library.currentKey,
                                                   fileDialogs.fileName(library.libraryModel.pathAt(grid.currentIndex)))
             }
-            Button {
+            ActionButton {
                 objectName: "removeMarkedPhotos"
                 text: qsTr("Remove from catalog (%1)").arg(library.reviewKeys.length)
                 // As copyMarked: canEditVersions last.
@@ -881,13 +887,13 @@ Item {
                     library.focusGrid()
                 }
             }
-            Button {
+            ActionButton {
                 objectName: "deleteMarkedPhotos"
                 text: qsTr("Move to trash (%1)…").arg(library.reviewKeys.length)
                 enabled: library.reviewKeys.length > 0 && library.editor.canBackupCatalog
                 onClicked: fileDialogs.openDelete(library.reviewKeys)
             }
-            Button {
+            ActionButton {
                 objectName: "undoFileOperation"
                 visible: library.editor.fileUndo.kind !== ""
                 text: library.editor.fileUndo.kind === "remove"
@@ -913,7 +919,7 @@ Item {
         RowLayout {
             Layout.fillWidth: true
             visible: library.stackMode && (library.reviewKeys.length >= 2 || library.currentStack.id !== undefined)
-            Button {
+            ActionButton {
                 objectName: "createLibraryStack"
                 text: qsTr("Stack marked photos")
                 visible: library.reviewKeys.length >= 2
@@ -925,7 +931,7 @@ Item {
                         library.focusStackPhoto(cover)
                 }
             }
-            Button {
+            ActionButton {
                 objectName: "toggleLibraryStack"
                 visible: library.currentStack.id !== undefined
                 text: library.currentStack.expanded
@@ -938,7 +944,7 @@ Item {
                     library.focusStackPhoto(key)
                 }
             }
-            Button {
+            ActionButton {
                 objectName: "unstackLibraryPhotos"
                 visible: library.currentStack.id !== undefined
                 text: qsTr("Unstack photos")
@@ -1075,10 +1081,10 @@ Item {
                 }
 
                 background: Rectangle {
-                    radius: library.cornerRadius
-                    color: library.panelColor
+                    radius: theme.radii.control
+                    color: theme.surface.panel
                     border.color: grid.currentIndex === tile.index || library.dropRow === tile.index ||
-                        library.reviewKeys.includes(tile.photoKey) ? library.accentColor : library.borderColor
+                        library.reviewKeys.includes(tile.photoKey) ? theme.focus.ring : theme.border.subtle
                     border.width: grid.currentIndex === tile.index || library.dropRow === tile.index ? 2 : 1
                 }
 

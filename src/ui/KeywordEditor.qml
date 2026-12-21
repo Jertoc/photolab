@@ -6,7 +6,7 @@ import QtQuick.Layouts
 
 // The shown photo's keywords as chips, and a field that adds one or several, separated by commas,
 // with completion from the keywords other photos carry. Tab reaches each chip, and Delete or
-// Backspace removes it; its × button does the same with the mouse. Changes are saved at once and
+// Backspace removes it; its close button does the same with the mouse. Changes are saved at once and
 // aren't part of the adjustment undo history.
 ColumnLayout {
     id: keywordEditor
@@ -111,9 +111,8 @@ ColumnLayout {
                 }
                 background: Rectangle {
                     radius: height / 2
-                    color: Qt.tint(theme.background, Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.08))
-                    border.color: chip.activeFocus ? theme.accent
-                        : Qt.tint(theme.background, Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.18))
+                    color: theme.surface.card
+                    border.color: chip.activeFocus ? theme.focus.ring : theme.border.control
                     border.width: chip.activeFocus ? 2 : 1
                 }
                 contentItem: RowLayout {
@@ -124,12 +123,10 @@ ColumnLayout {
                         elide: Text.ElideRight
                         Layout.maximumWidth: keywordEditor.width - 40
                     }
-                    ToolButton {
+                    IconButton {
                         objectName: "removeKeyword-" + chip.modelData
-                        text: "×"
+                        iconName: "close"
                         focusPolicy: Qt.NoFocus
-                        implicitWidth: 28
-                        implicitHeight: 28
                         Accessible.name: qsTr("Remove keyword %1").arg(keywordEditor.shown(chip.modelData))
                         onClicked: keywordEditor.remove(chip.modelData, chip.index)
                     }
@@ -138,7 +135,7 @@ ColumnLayout {
         }
     }
 
-    TextField {
+    AppTextField {
         id: input
         objectName: "keywordInput"
         Layout.fillWidth: true
@@ -165,8 +162,9 @@ ColumnLayout {
         spacing: 4
         Repeater {
             model: keywordEditor.suggestions
-            delegate: ToolButton {
+            delegate: ActionButton {
                 required property string modelData
+                horizontalPadding: 8
                 objectName: "keywordSuggestion-" + modelData
                 text: keywordEditor.shown(modelData)
                 focusPolicy: Qt.StrongFocus

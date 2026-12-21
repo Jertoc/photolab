@@ -62,7 +62,9 @@ bin/test
 cmake --install build --prefix ~/.local
 ```
 
-Open the Omarchy launcher with **Super+Space** and search for **Photo Lab**.
+Open your desktop's app launcher (**Super+Space** on Omarchy) and search for **Photo Lab**.
+
+Photo Lab looks the same on every desktop: dark, with neutral grays around the photo so they don't tint how you see its colors. On Omarchy, turn on **Follow Omarchy theme** in the toolbar's settings menu (under **More** in a narrow window) to use the desktop's colors and corners instead, live as they change. The choice is kept in `~/.config/photolab/ui-settings.json`.
 
 ## Development
 

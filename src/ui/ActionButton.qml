@@ -1,28 +1,54 @@
 import QtQuick
 import QtQuick.Controls
-import QtQuick.Controls.Material
 
-// The app's standard button, in the window's panel and line colours.
+// The app's standard button; highlighted for the main action of its place.
 Button {
     id: action
-    property color panelColor: Qt.tint(theme.background, Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.05))
-    property color lineColor: Qt.tint(theme.background, Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.18))
     // Text.Wrap where a narrow place caps the button's width (the crop column, issue #173).
     property int wrapMode: Text.NoWrap
-    Material.roundedScale: theme.radius
+    // An icon after the words, such as a menu's chevron.
+    property string iconName: ""
+    readonly property bool accented: highlighted && enabled
+    readonly property color ink: !enabled ? theme.text.disabled : accented ? theme.text.onAccent
+        : checked ? theme.accent : theme.text.primary
     padding: 10
+    horizontalPadding: theme.spacing.xl
+    rightPadding: horizontalPadding + (iconName ? 16 : 0)
     topInset: 5
     bottomInset: 5
     background: Rectangle {
-        radius: theme.radius
-        border.color: action.activeFocus ? theme.accent : action.lineColor
-        color: action.enabled && action.highlighted ? theme.accent
-            : action.hovered || action.pressed ? action.lineColor : action.panelColor
+        radius: theme.radii.control
+        color: action.accented
+            ? (action.pressed ? theme.state.accentPressed : action.hovered ? theme.state.accentHover : theme.accent)
+            : !action.enabled ? theme.surface.clear
+            : action.pressed ? theme.surface.pressed
+            : action.hovered ? theme.surface.hover
+            : action.checked ? theme.surface.selected : theme.surface.raised
+        border.width: action.activeFocus && !action.accented ? theme.focus.width : action.accented ? 0 : 1
+        border.color: action.activeFocus ? theme.focus.ring
+            : action.enabled ? theme.border.control : theme.border.disabled
+        // On the accent itself the ring would not show, so it is dark and inside the edge.
+        Rectangle {
+            anchors.fill: parent
+            anchors.margins: theme.focus.width
+            visible: action.activeFocus && action.accented
+            radius: Math.max(0, parent.radius - theme.focus.width)
+            color: theme.surface.clear
+            border.width: theme.focus.width
+            border.color: theme.focus.onAccent
+        }
+        AppIcon {
+            anchors.right: parent.right
+            anchors.rightMargin: theme.spacing.s
+            anchors.verticalCenter: parent.verticalCenter
+            visible: action.iconName !== ""
+            name: action.iconName
+            color: action.ink
+        }
     }
     contentItem: Label {
         text: action.text
-        color: action.highlighted && action.enabled ? theme.accentForeground : theme.foreground
-        opacity: action.enabled ? 1 : 0.5
+        color: action.ink
         horizontalAlignment: Text.AlignHCenter
         verticalAlignment: Text.AlignVCenter
         wrapMode: action.wrapMode

@@ -9,7 +9,6 @@ import QtQuick.Layouts
 ColumnLayout {
     id: editor
     property bool canEdit: false
-    property color lineColor
     // 0 RGB, 1 Red, 2 Green, 3 Blue, as backend.setCurve numbers them.
     property int channel: 0
     property int selected: -1
@@ -27,7 +26,7 @@ ColumnLayout {
         return stored && stored.length ? stored.map(p => [p[0], p[1]]) : [[0, 0], [255, 255]]
     }
     readonly property var channelNames: [qsTr("RGB"), qsTr("Red"), qsTr("Green"), qsTr("Blue")]
-    readonly property var inks: [theme.foreground, "#e5484d", "#46a758", "#3e83f8"]
+    readonly property var inks: [theme.text.primary, theme.photo.curveRed, theme.photo.curveGreen, theme.photo.curveBlue]
 
     // Emitted before a curve changes, so the window shows the edit.
     signal adjusting()
@@ -106,7 +105,7 @@ ColumnLayout {
 
     RowLayout {
         Layout.fillWidth: true
-        Label { Layout.fillWidth: true; text: qsTr("Curve"); opacity: 0.8 }
+        Label { Layout.fillWidth: true; text: qsTr("Curve"); color: theme.text.secondary }
         ActionButton {
             objectName: "resetCurve"
             horizontalPadding: 6
@@ -142,9 +141,10 @@ ColumnLayout {
     Rectangle {
         Layout.fillWidth: true
         Layout.preferredHeight: width
-        color: theme.background
-        radius: theme.radius
-        border.color: area.activeFocus ? theme.accent : "transparent"
+        color: theme.surface.sunken
+        radius: theme.radii.control
+        border.width: area.activeFocus ? theme.focus.width : 0
+        border.color: theme.focus.ring
 
         Canvas {
             id: graph
@@ -152,8 +152,9 @@ ColumnLayout {
             anchors.fill: parent
             anchors.margins: 8
             property color ink: editor.inks[editor.channel]
-            property color guide: editor.lineColor
+            property color guide: theme.border.subtle
             onInkChanged: requestPaint()
+            onGuideChanged: requestPaint()
             onWidthChanged: requestPaint()
             onHeightChanged: requestPaint()
             Connections {

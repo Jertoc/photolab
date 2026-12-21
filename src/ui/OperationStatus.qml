@@ -34,7 +34,7 @@ RowLayout {
         Layout.fillWidth: true
         wrapMode: Text.Wrap
         textFormat: Text.PlainText
-        opacity: 0.8
+        color: theme.text.secondary
         visible: text.length > 0
         readonly property string status: [
             "", qsTr("No new photos to import."), qsTr("Some files could not be opened."),

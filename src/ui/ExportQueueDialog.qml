@@ -27,8 +27,7 @@ AppDialog {
                 qsTr("It has heal or clone spots from a newer Photo Lab, which this version can't apply. Open it in that version to export it.")][reason] || ""
     }
 
-    footer: DialogButtonBox {
-        alignment: Qt.AlignRight
+    footer: DialogButtons {
         ActionButton {
             objectName: "exportQueueCancel"
             text: qsTr("Cancel export")
@@ -86,14 +85,14 @@ AppDialog {
                 Label {
                     objectName: "exportQueueState"
                     text: row.stateLabel
-                    font.bold: row.jobState === 4
+                    font.weight: row.jobState === 4 ? theme.fontWeight.strong : theme.fontWeight.regular
                 }
             }
             Label {
                 objectName: "exportQueueDetail"
                 Layout.fillWidth: true
                 visible: text.length > 0
-                opacity: 0.8
+                color: theme.text.secondary
                 wrapMode: Text.Wrap
                 text: row.detail
             }

@@ -20,14 +20,12 @@ ColumnLayout {
 
     spacing: 0
     RowLayout {
-        Button {
+        ActionButton {
             text: qsTr("All")
-            flat: true
             onClicked: groups.chosen = groups.offered.map(group => group.key)
         }
-        Button {
+        ActionButton {
             text: qsTr("None")
-            flat: true
             onClicked: groups.chosen = []
         }
     }
@@ -37,7 +35,7 @@ ColumnLayout {
         rowSpacing: 0
         Repeater {
             model: groups.offered
-            CheckBox {
+            AppCheckBox {
                 required property var modelData
                 objectName: groups.namePrefix + modelData.key
                 text: qsTranslate("editfields", modelData.label)

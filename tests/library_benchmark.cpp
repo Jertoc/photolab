@@ -504,7 +504,7 @@ int main(int argc, char *argv[]) {
         }
     }
     checking = options.check;
-    QQuickStyle::setStyle("Material");
+    QQuickStyle::setStyle("Basic");
     QLocale::setDefault(QLocale(QLocale::English, QLocale::UnitedStates));
     // A config of its own, so the user's settings neither change the run nor are changed by it.
     QTemporaryDir config;

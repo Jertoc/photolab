@@ -129,8 +129,7 @@ AppDialog {
         includeMetadata.forceActiveFocus()
     }
 
-    footer: DialogButtonBox {
-        alignment: Qt.AlignRight
+    footer: DialogButtons {
         ActionButton { text: qsTr("Cancel"); onClicked: exportDialog.reject() }
         ActionButton {
             objectName: "chooseExportDestination"
@@ -154,7 +153,7 @@ AppDialog {
     height: fittedHeight
     contentItem: DialogBody {
 
-        CheckBox {
+        AppCheckBox {
             id: includeMetadata
             objectName: "exportIncludeMetadata"
             Layout.fillWidth: true
@@ -170,11 +169,11 @@ AppDialog {
         Label {
             Layout.fillWidth: true
             wrapMode: Text.Wrap
-            opacity: 0.8
+            color: theme.text.secondary
             text: qsTr("Title, caption, creator, copyright, IPTC fields, keywords, and capture time")
         }
 
-        CheckBox {
+        AppCheckBox {
             id: includeLocation
             objectName: "exportIncludeLocation"
             Layout.fillWidth: true
@@ -191,7 +190,7 @@ AppDialog {
         Label {
             Layout.fillWidth: true
             wrapMode: Text.Wrap
-            opacity: 0.8
+            color: theme.text.secondary
             text: qsTr("The GPS position where the photo was taken, and its place names")
         }
 
@@ -202,7 +201,7 @@ AppDialog {
                 text: qsTr("Quality")
             }
             // Up and Down change the value; Tab and Shift+Tab move on.
-            SpinBox {
+            AppSpinBox {
                 id: quality
                 objectName: "exportQuality"
                 from: 1
@@ -219,13 +218,13 @@ AppDialog {
         Label {
             Layout.fillWidth: true
             wrapMode: Text.Wrap
-            opacity: 0.8
+            color: theme.text.secondary
             text: qsTr("For JPEG, AVIF, and JPEG XL: higher is sharper and larger, and 100 is lossless in JPEG XL. PNG and TIFF are lossless and ignore it.")
         }
 
         RowLayout {
             Layout.fillWidth: true
-            CheckBox {
+            AppCheckBox {
                 id: limitSize
                 objectName: "exportLimitSize"
                 Layout.fillWidth: true
@@ -235,7 +234,7 @@ AppDialog {
                 Keys.onReturnPressed: exportDialog.confirm()
                 Keys.onEnterPressed: exportDialog.confirm()
             }
-            SpinBox {
+            AppSpinBox {
                 id: longEdge
                 objectName: "exportLongEdge"
                 from: 1
@@ -254,7 +253,7 @@ AppDialog {
         Label {
             Layout.fillWidth: true
             wrapMode: Text.Wrap
-            opacity: 0.8
+            color: theme.text.secondary
             text: qsTr("Scaled down to fit, never enlarged")
         }
 
@@ -264,7 +263,7 @@ AppDialog {
                 Layout.fillWidth: true
                 text: qsTr("Output sharpening")
             }
-            ComboBox {
+            AppComboBox {
                 id: sharpening
                 objectName: "exportSharpening"
                 model: [qsTr("Off"), qsTr("Low"), qsTr("Standard"), qsTr("High")]
@@ -287,7 +286,7 @@ AppDialog {
         Label {
             Layout.fillWidth: true
             wrapMode: Text.Wrap
-            opacity: 0.8
+            color: theme.text.secondary
             text: qsTr("Crisps detail at the size written, after any resizing")
         }
 
@@ -296,7 +295,7 @@ AppDialog {
             Label {
                 text: qsTr("Watermark")
             }
-            TextField {
+            AppTextField {
                 id: watermarkText
                 objectName: "exportWatermarkText"
                 Layout.fillWidth: true
@@ -317,7 +316,7 @@ AppDialog {
                 Layout.fillWidth: true
                 text: qsTr("Watermark position")
             }
-            ComboBox {
+            AppComboBox {
                 id: watermarkPosition
                 objectName: "exportWatermarkPosition"
                 model: [qsTr("Bottom right"), qsTr("Bottom left"), qsTr("Top right"), qsTr("Top left"),
@@ -342,7 +341,7 @@ AppDialog {
                 Layout.fillWidth: true
                 text: qsTr("Size %")
             }
-            SpinBox {
+            AppSpinBox {
                 id: watermarkSize
                 objectName: "exportWatermarkSize"
                 from: 1
@@ -356,7 +355,7 @@ AppDialog {
             Label {
                 text: qsTr("Opacity %")
             }
-            SpinBox {
+            AppSpinBox {
                 id: watermarkOpacity
                 objectName: "exportWatermarkOpacity"
                 from: 10
@@ -378,7 +377,7 @@ AppDialog {
                 Layout.fillWidth: true
                 text: qsTr("Format")
             }
-            ComboBox {
+            AppComboBox {
                 id: batchFormat
                 objectName: "exportBatchFormat"
                 model: ["JPEG", "PNG", "TIFF", "AVIF", "JPEG XL"]
@@ -401,7 +400,7 @@ AppDialog {
                 Layout.fillWidth: true
                 text: qsTr("Color profile")
             }
-            ComboBox {
+            AppComboBox {
                 id: colorProfile
                 objectName: "exportColorProfile"
                 model: ["sRGB", "Display P3", "Adobe RGB"]
@@ -424,11 +423,11 @@ AppDialog {
             id: colorProfileHint
             Layout.fillWidth: true
             wrapMode: Text.Wrap
-            opacity: 0.8
+            color: theme.text.secondary
             text: qsTr("sRGB suits screens and the web. Display P3 and Adobe RGB keep colors outside sRGB from the original or a camera RAW, which the preview can't show; choose one when a printer or client asks for it.")
         }
 
-        CheckBox {
+        AppCheckBox {
             id: highBitDepth
             objectName: "exportHighBitDepth"
             Layout.fillWidth: true
@@ -445,7 +444,7 @@ AppDialog {
             id: highBitDepthHint
             Layout.fillWidth: true
             wrapMode: Text.Wrap
-            opacity: 0.8
+            color: theme.text.secondary
             text: qsTr("Keeps smooth gradients through strong edits, for printing or further editing. PNG, TIFF, and JPEG XL hold 16 bits and AVIF 10; JPEG stays 8-bit. Files are larger.")
         }
 
@@ -454,7 +453,7 @@ AppDialog {
             visible: !exportDialog.batch
             Layout.fillWidth: true
             wrapMode: Text.Wrap
-            opacity: 0.8
+            color: theme.text.secondary
             text: qsTr("To keep a camera RAW photo's RAW data, end the file name in .dng. Only the crop and rotation carry over, with the metadata; the longest side, sharpening, watermark, and color profile must stay off.")
         }
 
@@ -463,7 +462,7 @@ AppDialog {
             Label {
                 text: qsTr("File name")
             }
-            TextField {
+            AppTextField {
                 id: nameTemplate
                 objectName: "exportNameTemplate"
                 Layout.fillWidth: true
@@ -481,7 +480,7 @@ AppDialog {
             objectName: "exportNameExample"
             Layout.fillWidth: true
             wrapMode: Text.Wrap
-            opacity: 0.8
+            color: theme.text.secondary
             text: exportDialog.nameExample.length > 0
                   ? (exportDialog.batch ? qsTr("First file: %1. Taken names are numbered.")
                                         : qsTr("Suggested: %1")).arg(exportDialog.nameExample)
@@ -492,7 +491,7 @@ AppDialog {
                     : qsTr("No free file name was found. Add {counter} or change the name.")
         }
 
-        MenuSeparator { Layout.fillWidth: true }
+        AppSeparator { Layout.fillWidth: true }
 
         RowLayout {
             Layout.fillWidth: true
@@ -501,7 +500,7 @@ AppDialog {
                 text: qsTr("Preset")
             }
             // "Custom" first; choosing a preset fills in the choices above, which can still change.
-            ComboBox {
+            AppComboBox {
                 id: presetBox
                 objectName: "exportPreset"
                 Layout.preferredWidth: 200
@@ -517,7 +516,7 @@ AppDialog {
 
         RowLayout {
             Layout.fillWidth: true
-            TextField {
+            AppTextField {
                 id: presetName
                 objectName: "exportPresetName"
                 Layout.fillWidth: true
