@@ -621,7 +621,7 @@ EditSession::MaskBaseInput EditSession::maskBaseInput() const {
     // see its own detail.
     without.lensBlur = {};
     without.clearGeometry();
-    return {m_originals.developedPreview(), without};
+    return {m_originals.developedPreview(), without, m_storeGeneration};
 }
 
 EditSession::MaskBase EditSession::developMaskBase(const MaskBaseInput &input) {
@@ -629,6 +629,7 @@ EditSession::MaskBase EditSession::developMaskBase(const MaskBaseInput &input) {
     MaskBase base;
     base.source = input.developed.cacheKey();
     base.without = input.without;
+    base.generation = input.generation;
     // As the preview develops it: a look not read yet is left out there too.
     const DeferLookReads deferred;
     base.image = developUnturnedPhoto(input.developed, input.without);
@@ -637,10 +638,10 @@ EditSession::MaskBase EditSession::developMaskBase(const MaskBaseInput &input) {
 }
 
 bool EditSession::maskBaseCurrent(const MaskBase &base, const MaskBaseInput &input) const {
-    // Made from this decoded preview with these edits; without a look not read yet, only until the
-    // render after the one it was asked for in, which follows the look's read.
-    return !input.developed.isNull() && !base.image.isNull() && base.source == input.developed.cacheKey() &&
-           base.without == input.without && (base.deferredAt < 0 || base.deferredAt == m_revision);
+    // Made from this decoded preview with these edits, since the stores last changed; without a look
+    // not read yet, only until the render after the one it was asked for in, which follows the look's
+    // read.
+    return maskBaseMadeFrom(base, input) && (base.deferredAt < 0 || base.deferredAt == m_revision);
 }
 
 bool EditSession::maskBaseReady() const {
@@ -667,8 +668,7 @@ void EditSession::startMaskBase() const {
         return;
     if (m_maskBaseWorker) {
         // One at a time: the photo as it is then is made after the one under way.
-        if (!(m_maskBaseRunning.developed.cacheKey() == input.developed.cacheKey() &&
-              m_maskBaseRunning.without == input.without))
+        if (!sameMaskBaseInput(m_maskBaseRunning, input))
             m_maskBaseWanted = true;
         return;
     }
@@ -684,13 +684,19 @@ void EditSession::startMaskBase() const {
         watcher->deleteLater();
         self->m_maskBaseWorker = nullptr;
         self->m_maskBaseRunning = {};
-        if (self->keepMaskBase(watcher->result(), startedAt)) {
+        const MaskBase base = watcher->result();
+        if (self->keepMaskBase(base, startedAt)) {
             self->m_maskOverlayWaiting = false;
             ++self->m_overlayRevision;
             emit self->overlayChanged();
+        } else if (maskBaseMadeFrom(base, self->maskBaseInput()) && !self->maskBaseReady()) {
+            // Made for the photo as it is, but without a look read since, at a revision shown before
+            // the look's: still wanted, it is made again, and a view waiting for it is told then.
+            self->m_maskBaseWanted = true;
         }
         if (std::exchange(self->m_maskBaseWanted, false))
             self->startMaskBase();
+        self->takePendingMaskSample();
     });
     // Only copies cross to the worker: the decoded preview, which nothing writes to, and the edits.
     watcher->setFuture(QtConcurrent::run([input = std::move(input)] { return developMaskBase(input); }));
@@ -705,8 +711,7 @@ QImage EditSession::maskBase() const {
     MaskBase base;
     int startedAt = m_revision;
     bool wanted = false;
-    if (m_maskBaseWorker && m_maskBaseRunning.developed.cacheKey() == input.developed.cacheKey() &&
-        m_maskBaseRunning.without == input.without) {
+    if (m_maskBaseWorker && sameMaskBaseInput(m_maskBaseRunning, input)) {
         // The worker under way makes this one: only its wait is here.
         QFutureWatcher<MaskBase> *watcher = std::exchange(m_maskBaseWorker, nullptr);
         watcher->disconnect(this);
@@ -721,17 +726,32 @@ QImage EditSession::maskBase() const {
         // keep over this one): developed here, as before.
         base = developMaskBase(input);
     }
-    const QImage image = base.image;
+    QImage image = base.image;
+    bool kept = keepMaskBase(std::move(base), startedAt);
+    if (!kept && maskBaseCurrent(m_maskBase, input)) {
+        image = m_maskBase.image;
+    } else if (!kept && !input.developed.isNull()) {
+        // The worker taken over went without a look read since, at a revision shown before the look's:
+        // what it made isn't the photo as it is now, so it is developed here, as when none runs.
+        MaskBase again = developMaskBase(input);
+        image = again.image;
+        kept = keepMaskBase(std::move(again), m_revision);
+    }
     // A range overlay the views asked for may wait for this base, and no worker will tell them: the
-    // one taken over here is disconnected, and one making an older base keeps nothing. Told after this
-    // read returns, as it may run within one (a view's, or maskOverlay's).
-    if (keepMaskBase(std::move(base), startedAt) && std::exchange(m_maskOverlayWaiting, false)) {
+    // one taken over here is disconnected, and one making an older base keeps nothing. Nor will one
+    // tell a color sample waiting for it (pickMaskColor). Told after this read returns, as it may run
+    // within one (a view's, maskOverlay's, or a sample's).
+    if (kept && (m_maskOverlayWaiting || m_pendingMaskSample)) {
         auto *self = const_cast<EditSession *>(this);
+        const bool waiting = std::exchange(m_maskOverlayWaiting, false);
         QMetaObject::invokeMethod(
             self,
-            [self] {
-                ++self->m_overlayRevision;
-                emit self->overlayChanged();
+            [self, waiting] {
+                if (waiting) {
+                    ++self->m_overlayRevision;
+                    emit self->overlayChanged();
+                }
+                self->takePendingMaskSample();
             },
             Qt::QueuedConnection);
     }
@@ -771,7 +791,37 @@ bool EditSession::setMaskAmount(int index, int amount, int part) {
 }
 
 int EditSession::sampleMaskColor(int index, double x, double y, bool add, int part) {
+    return takeMaskColor(index, x, y, add, part, true);
+}
+
+int EditSession::pickMaskColor(int index, double x, double y, bool add, int part) {
+    return takeMaskColor(index, x, y, add, part, false);
+}
+
+void EditSession::takePendingMaskSample() {
+    if (!m_pendingMaskSample)
+        return;
+    // Taken on another photo, or before an edit: what was clicked may no longer be there.
+    if (m_library.selected() < 0 || m_library.selectedPhoto().key() != m_pendingMaskSample->photo ||
+        !(m_library.selectedPhoto().edits() == m_pendingMaskSample->edits)) {
+        m_pendingMaskSample.reset();
+        return;
+    }
+    // The base for the photo as it is is still being made (or, its decoded preview replaced, is
+    // to be): taken when it is kept.
+    if (!maskBaseReady()) {
+        startMaskBase();
+        return;
+    }
+    const PendingMaskSample sample = *std::exchange(m_pendingMaskSample, std::nullopt);
+    takeMaskColor(sample.index, sample.x, sample.y, sample.add, sample.part, true);
+}
+
+int EditSession::takeMaskColor(int index, double x, double y, bool add, int part, bool wait) {
     finishAdjustment();
+    // A click replaces one waiting, whether or not it samples.
+    if (!wait)
+        m_pendingMaskSample.reset();
     if (!editable())
         return -1;
     const auto &photo = m_library.selectedPhoto();
@@ -783,8 +833,17 @@ int EditSession::sampleMaskColor(int index, double x, double y, bool add, int pa
         return 1;
     const ShownPhoto shown(photo);
     const auto point = shown.unturned(x, y);
+    if (!point || m_originals.developedPreview().isNull())
+        return -1;
+    // A click (issue #273) never develops or waits on the GUI thread: the base is made on a worker,
+    // and the sample taken from it once it is kept, here, as below.
+    if (!wait && !maskBaseReady()) {
+        m_pendingMaskSample = PendingMaskSample{photo.key(), photo.edits(), index, x, y, add, part};
+        startMaskBase();
+        return 2;
+    }
     const QImage base = maskBase();
-    if (!point || base.isNull())
+    if (base.isNull())
         return -1;
     // The photo as develop weighs it, at the preview's size: a 5-pixel square there.
     const QPointF at = shown.fraction(*point);

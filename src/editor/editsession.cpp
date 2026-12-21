@@ -381,12 +381,18 @@ void overlayStarts(const char *what) {
 }  // namespace edit_session_testing
 
 QImage EditSession::detailSpotView(int threshold) const {
-    if (m_detailSpotView.revision == m_detailRevision && m_detailSpotView.threshold == threshold)
+    const bool views = m_noWait > 0 && QThread::currentThread() == thread();
+    if (m_detailSpotView.revision == m_detailRevision && m_detailSpotView.threshold == threshold) {
+        // The views want the one held now: a view they asked for before, still under way, is dropped
+        // when it finishes rather than replacing this one. A direct read leaves what they want alone.
+        if (views)
+            m_detailSpotWanted.reset();
         return m_detailSpotView.image;
+    }
     // The views ask within NoWait (issue #273): a full-size view takes tens of milliseconds, so it is
     // made on a worker, and the view held meanwhile is of an image in the same place (updateDetail lets
     // it go when the place changes). Code reading it directly gets it at once.
-    if (m_noWait > 0 && !m_detailImage.isNull() && QThread::currentThread() == thread()) {
+    if (views && !m_detailImage.isNull()) {
         m_detailSpotWanted = std::make_pair(m_detailRevision, threshold);
         startDetailSpotView();
         return m_detailSpotView.image;

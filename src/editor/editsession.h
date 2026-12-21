@@ -437,6 +437,15 @@ public:
     // One undo step. 0 sampled, 1 the mask holds Mask::MaxColorSamples already, -1 refused (no such
     // color mask, or no point of the photo there).
     int sampleMaskColor(int index, double x, double y, bool add, int part = 0);
+    // A click's color sample, as the Masks tab takes it (issue #273): as sampleMaskColor, but when
+    // maskBase isn't kept for the photo as it is now, nothing is developed or waited for here: it is
+    // made on a worker, 2 is returned, and the sample is taken, as sampleMaskColor takes it, once the
+    // base is kept. It is dropped if the photo or its edits (the mask, its parts, or what the base
+    // develops) change meanwhile; a later click replaces it.
+    int pickMaskColor(int index, double x, double y, bool add, int part = 0);
+    // A look or camera profile was added to its store or taken out of it: what maskBase kept, or a
+    // worker is making, may have been developed through the file as it was, so it is made again.
+    void storeChanged() { ++m_storeGeneration; }
     bool removeMaskSample(int index, int sample, int part = 0);
     // Combining (slice 4): adds a part of a kind, as addMask's, added (0), subtracted (1), or
     // intersected (2) after the mask's parts; returns its part, or -1 when refused (the mask holds
@@ -668,23 +677,35 @@ private:
     // Kept for the photo as it is (issue #273); otherwise the worker making it is waited for, or, when
     // none is, it is developed here.
     QImage maskBase() const;
-    // What maskBase develops: the decoded preview and the edits without masks, lens blur, or geometry.
+    // What maskBase develops: the decoded preview and the edits without masks, lens blur, or geometry,
+    // with the stores' generation (storeChanged) they were developed in.
     struct MaskBaseInput {
         QImage developed;
         Adjustments without;
+        int generation = 0;
     };
     MaskBaseInput maskBaseInput() const;
+    static bool sameMaskBaseInput(const MaskBaseInput &a, const MaskBaseInput &b) {
+        return a.developed.cacheKey() == b.developed.cacheKey() && a.without == b.without &&
+               a.generation == b.generation;
+    }
     // A maskBase made for an input. One made without a look not read yet (DeferLookReads) is kept only
     // until the next render, which follows the look's read, is shown: deferredAt is that revision.
     struct MaskBase {
         qint64 source = 0;
         Adjustments without;
+        int generation = 0;
         QImage image;
         bool lookDeferred = false;
         int deferredAt = -1;
     };
     // Any thread.
     static MaskBase developMaskBase(const MaskBaseInput &input);
+    // Whether base was made from input, whatever revision it was made in.
+    static bool maskBaseMadeFrom(const MaskBase &base, const MaskBaseInput &input) {
+        return !input.developed.isNull() && !base.image.isNull() && base.source == input.developed.cacheKey() &&
+               base.without == input.without && base.generation == input.generation;
+    }
     bool maskBaseCurrent(const MaskBase &base, const MaskBaseInput &input) const;
     // Keeps base, made from what the revision startedAt showed, if it is current; false otherwise.
     bool keepMaskBase(MaskBase base, int startedAt) const;
@@ -695,6 +716,20 @@ private:
     mutable MaskBaseInput m_maskBaseRunning;
     mutable int m_maskBaseStartedAt = -1;
     mutable bool m_maskBaseWanted = false;
+    int m_storeGeneration = 0;
+    // A click's color sample waiting for maskBase (pickMaskColor), with the photo and edits it was
+    // taken on; takePendingMaskSample takes it once the base is kept, or drops it if they changed.
+    struct PendingMaskSample {
+        QString photo;
+        Adjustments edits;
+        int index = -1;
+        double x = 0, y = 0;
+        bool add = false;
+        int part = 0;
+    };
+    std::optional<PendingMaskSample> m_pendingMaskSample;
+    void takePendingMaskSample();
+    int takeMaskColor(int index, double x, double y, bool add, int part, bool wait);
     // Where the overlay held lies (photo, mask, and frame): it stays shown while the next one for the
     // same place waits for its maskBase.
     struct MaskOverlayPlace {
