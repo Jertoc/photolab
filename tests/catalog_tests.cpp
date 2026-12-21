@@ -6,6 +6,7 @@
 #include <QCryptographicHash>
 #include <QDateTime>
 #include <QLockFile>
+#include <QMap>
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -20,6 +21,7 @@
 #include <QQuickStyle>
 #include <QQuickWindow>
 #include <QRegularExpression>
+#include <QRandomGenerator>
 #include <QScopeGuard>
 #include <QSysInfo>
 #include <QThreadPool>
@@ -1155,6 +1157,182 @@ private slots:
             QCOMPARE(sqlValue(catalog, "SELECT count(*) FROM " + table + " WHERE photo_id = 'c'").toInt(), 0);
         // With the copy gone, the file can be a second original's no more than before.
         QVERIFY(!saveCatalog(catalog, {twin}, "t").isEmpty());
+    }
+
+    void batchPlacementMatchesSequentialImportOrders() {
+        QTemporaryDir dir;
+        const auto catalog = dir.filePath("catalog.sqlite3");
+        QCOMPARE(loadCatalog(catalog).error, QString());
+        const auto photo = [&](int number, int target = -1, bool remove = false) {
+            const QString id = QString::number(number);
+            CatalogPhoto record{id, dir.filePath(id + ".png"), QSize(32, 20), {}, dir.path()};
+            if (target >= 0)
+                record.placeBefore = QString::number(target);
+            record.remove = remove;
+            return record;
+        };
+
+        // Reference the old per-write suffix shift, including gaps left by deferred deletes.
+        QHash<QString, qint64> orders;
+        const auto check = [&](const QList<CatalogPhoto> &batch) {
+            QSet<QString> removed;
+            for (const auto &record : batch)
+                if (record.remove)
+                    removed.insert(record.id);
+            for (const auto &record : batch) {
+                if (removed.contains(record.id) || orders.contains(record.id))
+                    continue;
+                qint64 next = 1;
+                if (orders.contains(record.placeBefore)) {
+                    next = orders.value(record.placeBefore);
+                    for (auto &order : orders)
+                        if (order >= next)
+                            ++order;
+                } else if (!orders.isEmpty()) {
+                    next = *std::max_element(orders.cbegin(), orders.cend()) + 1;
+                }
+                orders.insert(record.id, next);
+            }
+            for (const auto &id : removed)
+                orders.remove(id);
+            QCOMPARE(saveCatalog(catalog, batch, "2"), QString());
+            QMap<qint64, QString> sorted;
+            for (auto it = orders.cbegin(); it != orders.cend(); ++it)
+                sorted.insert(it.value(), it.key());
+            QStringList expected;
+            for (auto it = sorted.cbegin(); it != sorted.cend(); ++it)
+                expected << it.value() + "=" + QString::number(it.key());
+            QCOMPARE(sqlValue(catalog, "SELECT group_concat(id || '=' || import_order) FROM "
+                                       "(SELECT id, import_order FROM photos ORDER BY import_order)").toString(),
+                     expected.join(','));
+        };
+
+        QList<CatalogPhoto> initial, removals, undo;
+        for (int i = 0; i < 252; ++i) {
+            initial << photo(i);
+            if (i % 5 < 2) {
+                removals << photo(i, -1, true);
+                const int next = i - i % 5 + 2;
+                undo << photo(i, next < 252 ? next : -1);
+            }
+        }
+        QCOMPARE(sqlValue(catalog, "SELECT [unique] FROM pragma_index_list('photos') "
+                                   "WHERE name = 'photos_import_order'").toInt(), 1);
+        check(initial);
+        check(removals);
+        check(undo);
+
+        // A path conflict after moving the suffix must roll back every move and insert.
+        auto conflict = photo(501, 2);
+        conflict.path = initial.first().path;
+        QVERIFY(!saveCatalog(catalog, {photo(500, 0), conflict}, "2").isEmpty());
+        check({});
+
+        // Appended and inserted targets, duplicates, existing and missing ids, and a
+        // target still visible during placement even though this save removes it.
+        check({photo(300), photo(301, 300), photo(302, 301), photo(303, 999), photo(300, 2),
+               photo(3, 2), photo(304, 4), photo(4, -1, true), photo(4, 300), photo(305, 303)});
+        QRandomGenerator random(272);
+        for (int round = 0; round < 12; ++round) {
+            QList<CatalogPhoto> batch;
+            for (int i = 0; i < 80; ++i) {
+                const int id = random.bounded(400) + 3;
+                const int target = random.bounded(5) ? random.bounded(420) : -1;
+                batch << photo(id, target, random.bounded(5) == 0);
+            }
+            check(batch);
+        }
+
+        // SQLite promotes MAX + 1 to REAL at the signed integer limit.
+        QCOMPARE(runSql(catalog, {"UPDATE photos SET import_order = 9223372036854775807 WHERE id = '2'"}), QString());
+        QCOMPARE(saveCatalog(catalog, {photo(600, 999)}, "2"), QString());
+        QCOMPARE(sqlValue(catalog, "SELECT typeof(import_order) FROM photos WHERE id = '600'").toString(),
+                 QString("real"));
+    }
+
+    void undoMatchesSequentialRestorePlaces() {
+        OrderScene scene;
+        Backend backend;
+        scene.prepare(backend);
+        QVERIFY(!QTest::currentTestFailed());
+
+        // Import after both drags so e has no saved place in either order.
+        const auto extra = scene.folder + "/e.jpg";
+        QCOMPARE(OrderScene::write(extra), QString());
+        QVERIFY(backend.importPhotos({QUrl::fromLocalFile(extra)}));
+        QTRY_VERIFY(backend.photos().size() == 5 && !backend.busy());
+        QVERIFY(OrderScene::settle(backend));
+        // Read the stored places directly while the backend owns the catalog.
+        const auto stored = [&](int list) {
+            const auto query = QString("SELECT group_concat(substr(path, -5)) FROM "
+                                       "(SELECT path FROM photo_order JOIN photos ON photos.id = photo_id "
+                                       "WHERE list = %1 ORDER BY position)").arg(list);
+            return sqlValue(scene.catalog, query).toString().split(',', Qt::SkipEmptyParts);
+        };
+        const auto library = stored(0);
+        const auto folder = stored(1);
+        QCOMPARE(library, QStringList({"d.jpg", "c.jpg", "b.jpg", "a.jpg"}));
+        QCOMPARE(folder, QStringList({"b.jpg", "d.jpg", "a.jpg", "c.jpg"}));
+
+        const QStringList removed{"b.jpg", "c.jpg", "e.jpg"};
+        QCOMPARE(backend.removePhotos(scene.keys(backend, removed)), QString());
+        QVERIFY(OrderScene::settle(backend));
+        const auto a = OrderScene::key(backend, scene.paths.first());
+        QCOMPARE(backend.moveLibraryPhoto(a, 0), QString());
+        backend.libraryModel()->setFolder(scene.folder);
+        QCOMPARE(backend.moveLibraryPhoto(a, 0), QString());
+        QVERIFY(OrderScene::settle(backend));
+        const QStringList dragged{"a.jpg", "d.jpg"};
+        QCOMPARE(stored(0), dragged);
+        QCOMPARE(stored(1), dragged);
+
+        // Old restorePlaces, using the unique file names as ids.
+        const auto restore = [&](QStringList list, const QStringList &before) {
+            for (qsizetype place = 0; place < before.size(); ++place) {
+                const auto &id = before[place];
+                if (!removed.contains(id) || list.contains(id))
+                    continue;
+                qsizetype at = 0;
+                for (qsizetype previous = place - 1; previous >= 0; --previous) {
+                    if (const auto index = list.indexOf(before[previous]); index >= 0) {
+                        at = index + 1;
+                        break;
+                    }
+                }
+                list.insert(at, id);
+            }
+            return list;
+        };
+        QCOMPARE(backend.undoFileOperation(), QString());
+        QVERIFY(OrderScene::settle(backend));
+        QCOMPARE(stored(0), restore(dragged, library));
+        QCOMPARE(stored(1), restore(dragged, folder));
+        // b and c shift d twice, then e appends after d.
+        QCOMPARE(sqlValue(scene.catalog, "SELECT group_concat(import_order) FROM "
+                                         "(SELECT import_order FROM photos ORDER BY path)").toString(),
+                 QString("1,4,5,6,7"));
+    }
+
+    void undoRunAfterDraggingSurvivors() {
+        OrderScene scene;
+        Backend backend;
+        scene.prepare(backend);
+        QVERIFY(!QTest::currentTestFailed());
+        QCOMPARE(backend.removePhotos(scene.keys(backend, {"b.jpg", "c.jpg"})), QString());
+        QVERIFY(OrderScene::settle(backend));
+        const auto a = OrderScene::key(backend, scene.paths.first());
+        QCOMPARE(backend.moveLibraryPhoto(a, 0), QString());
+        backend.libraryModel()->setFolder(scene.folder);
+        QCOMPARE(backend.moveLibraryPhoto(a, 0), QString());
+        QVERIFY(OrderScene::settle(backend));
+        QCOMPARE(backend.undoFileOperation(), QString());
+        QVERIFY(OrderScene::settle(backend));
+        scene.check(backend, {"a.jpg", "d.jpg", "c.jpg", "b.jpg"}, {"b.jpg", "a.jpg", "c.jpg", "d.jpg"},
+                    {"c.jpg", "a.jpg", "d.jpg", "b.jpg"});
+        // b and c both take d's current position in turn. The gap after a stays.
+        QCOMPARE(sqlValue(scene.catalog, "SELECT group_concat(import_order) FROM "
+                                         "(SELECT import_order FROM photos ORDER BY path)").toString(),
+                 QString("1,4,5,6"));
     }
 
     // Issue #232: removing an original takes its virtual copies and everything keyed to them and leaves
