@@ -10,8 +10,7 @@ AppDialog {
     implicitWidth: 400
     title: qsTr("Restore this catalog backup?")
     closePolicy: Popup.CloseOnEscape
-    footer: DialogButtonBox {
-        alignment: Qt.AlignRight
+    footer: DialogButtons {
         ActionButton {
             text: qsTr("Restore")
             enabled: backend.canRestoreCatalog

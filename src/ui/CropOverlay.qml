@@ -87,16 +87,16 @@ Item {
             const top = overlay.selection.y * height
             const w = overlay.selection.width * width
             const h = overlay.selection.height * height
-            ctx.fillStyle = "#99000000"
+            ctx.fillStyle = theme.photo.cropShade
             ctx.fillRect(0, 0, width, top)
             ctx.fillRect(0, top + h, width, height - top - h)
             ctx.fillRect(0, top, left, h)
             ctx.fillRect(left + w, top, width - left - w, h)
-            ctx.strokeStyle = "#ddffffff"
+            ctx.strokeStyle = theme.photo.cropFrame
             ctx.lineWidth = 1
             ctx.strokeRect(left + 0.5, top + 0.5, Math.max(0, w - 1), Math.max(0, h - 1))
 
-            ctx.strokeStyle = "#99ffffff"
+            ctx.strokeStyle = theme.photo.cropGuide
             ctx.beginPath()
             const across = function(fraction) {
                 ctx.moveTo(left + w * fraction, top)
@@ -122,7 +122,7 @@ Item {
             ctx.stroke()
 
             // Corner brackets and edge ticks show where the box takes hold.
-            ctx.strokeStyle = "#ffffffff"
+            ctx.strokeStyle = theme.photo.cropHandle
             ctx.lineWidth = 3
             const arm = Math.min(overlay.handleSize, w / 3, h / 3)
             ctx.beginPath()
@@ -142,7 +142,7 @@ Item {
             ctx.lineTo(left + w, top + h / 2 + arm / 2)
             ctx.stroke()
 
-            ctx.strokeStyle = "#ff4fc3f7"
+            ctx.strokeStyle = theme.photo.cropLine
             ctx.lineWidth = 2
             ctx.beginPath()
             for (const line of overlay.guideLines) {
@@ -152,7 +152,7 @@ Item {
             ctx.stroke()
 
             if (overlay.drawingLine) {
-                ctx.strokeStyle = "#ffffd54f"
+                ctx.strokeStyle = theme.photo.cropDrawnLine
                 ctx.lineWidth = 2
                 ctx.beginPath()
                 ctx.moveTo(overlay.lineStart.x, overlay.lineStart.y)

@@ -443,7 +443,7 @@ class CatalogTests : public QObject {
     Q_OBJECT
 
 private slots:
-    void initTestCase() { QQuickStyle::setStyle("Material"); }
+    void initTestCase() { QQuickStyle::setStyle("Basic"); }
 
     // Issue #243: catalogs are created, opened, and switched, each with its own photos, edits, albums, and
     // offline previews, and the recent ones listed.

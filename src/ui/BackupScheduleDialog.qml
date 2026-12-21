@@ -36,8 +36,7 @@ AppDialog {
         scheduleKeep.value = schedule.keep > 0 ? schedule.keep : 10
         message = schedule.readable ? "" : qsTr("The catalog settings file can't be read, so the schedule can't be changed.")
     }
-    footer: DialogButtonBox {
-        alignment: Qt.AlignRight
+    footer: DialogButtons {
         ActionButton { text: qsTr("Cancel"); onClicked: scheduleDialog.close() }
         ActionButton {
             objectName: "saveBackupSchedule"
@@ -53,12 +52,12 @@ AppDialog {
             Layout.fillWidth: true
             wrapMode: Text.Wrap
             textFormat: Text.PlainText
-            opacity: 0.8
+            color: theme.text.secondary
             text: qsTr("When a backup is due, Photo Lab backs up the open catalog without asking as it quits or opens another catalog. Each backup is checked as a restore would check it.")
         }
         RowLayout {
             Label { text: qsTr("Back up") }
-            ComboBox {
+            AppComboBox {
                 id: scheduleInterval
                 objectName: "backupInterval"
                 Layout.fillWidth: true
@@ -81,12 +80,12 @@ AppDialog {
         }
         RowLayout {
             enabled: scheduleInterval.currentIndex > 0
-            CheckBox {
+            AppCheckBox {
                 id: scheduleLimit
                 objectName: "backupLimit"
                 text: qsTr("Keep only the newest")
             }
-            SpinBox {
+            AppSpinBox {
                 id: scheduleKeep
                 objectName: "backupKeep"
                 enabled: scheduleLimit.checked
@@ -100,7 +99,7 @@ AppDialog {
             Layout.fillWidth: true
             wrapMode: Text.Wrap
             textFormat: Text.PlainText
-            opacity: 0.8
+            color: theme.text.secondary
             text: scheduleLimit.checked
                 ? qsTr("After a new backup is written and checked, older scheduled backups of the same catalog beyond this number are deleted. Other files in the folder are never touched.")
                 : qsTr("Older backups are never deleted.")

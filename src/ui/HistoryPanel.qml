@@ -1,6 +1,5 @@
 import QtQuick
 import QtQuick.Controls
-import QtQuick.Controls.Material
 import QtQuick.Layouts
 
 // The History tab (issue #16): the open photo's named snapshots, which can be saved, restored as a
@@ -102,14 +101,14 @@ ColumnLayout {
     // Versions (issue #16): a virtual copy is its own library photo sharing the original's file.
     Label {
         text: qsTr("Versions")
-        font.weight: Font.DemiBold
+        font.weight: theme.fontWeight.strong
     }
     Label {
         objectName: "versionStatus"
         Layout.fillWidth: true
         wrapMode: Text.Wrap
         textFormat: Text.PlainText
-        opacity: 0.8
+        color: theme.text.secondary
         text: backend.isVirtualCopy ? qsTr("This is the virtual copy “%1”, sharing the original's file.").arg(backend.versionName)
                                     : qsTr("This is the original.")
     }
@@ -190,11 +189,11 @@ ColumnLayout {
     Label {
         Layout.topMargin: 8
         text: qsTr("Snapshots")
-        font.weight: Font.DemiBold
+        font.weight: theme.fontWeight.strong
     }
     RowLayout {
         Layout.fillWidth: true
-        TextField {
+        AppTextField {
             id: snapshotName
             objectName: "snapshotName"
             Layout.fillWidth: true
@@ -220,12 +219,12 @@ ColumnLayout {
         text: history.status
         wrapMode: Text.Wrap
         textFormat: Text.PlainText
-        opacity: 0.8
+        color: theme.text.secondary
     }
     Label {
         visible: history.snapshotList.length === 0
         text: qsTr("No snapshots yet.")
-        opacity: 0.7
+        color: theme.text.secondary
     }
     Repeater {
         model: history.snapshotList.length
@@ -250,7 +249,7 @@ ColumnLayout {
             }
             Component {
                 id: renameField
-                TextField {
+                AppTextField {
                     objectName: "renameSnapshotField_" + snapshot.index
                     maximumLength: 64
                     Accessible.name: qsTr("New name for %1").arg(snapshot.modelData.name)
@@ -326,13 +325,13 @@ ColumnLayout {
     Label {
         Layout.topMargin: 8
         text: qsTr("History")
-        font.weight: Font.DemiBold
+        font.weight: theme.fontWeight.strong
     }
     Label {
         Layout.fillWidth: true
         text: qsTr("Choose a step to go back to it. A new edit after an earlier step replaces the later ones.")
         wrapMode: Text.Wrap
-        opacity: 0.7
+        color: theme.text.secondary
     }
     Repeater {
         objectName: "historySteps"
@@ -344,7 +343,7 @@ ColumnLayout {
             readonly property int stepIndex: history.steps.length - 1 - index
             Layout.fillWidth: true
             spacing: 2
-            ItemDelegate {
+            AppItemDelegate {
                 id: step
                 readonly property int stepIndex: stepRow.stepIndex
                 readonly property bool current: stepIndex === backend.historyStep
@@ -354,7 +353,8 @@ ColumnLayout {
                 highlighted: current
                 text: history.stepText(stepIndex, history.steps[stepIndex]?.groups ?? [])
                 Accessible.name: current ? qsTr("%1, current step").arg(text) : text
-                opacity: stepIndex > backend.historyStep ? 0.6 : 1
+                // Undone steps.
+                muted: stepIndex > backend.historyStep
                 onClicked: backend.goToHistoryStep(stepIndex)
             }
             // Shows this step as Before beside the edit (issue #16).

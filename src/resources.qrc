@@ -6,7 +6,21 @@
         <file alias="Main.qml">ui/Main.qml</file>
         <file alias="CropOverlay.qml">ui/CropOverlay.qml</file>
         <file alias="ActionButton.qml">ui/ActionButton.qml</file>
+        <file alias="AppCheckBox.qml">ui/AppCheckBox.qml</file>
+        <file alias="AppComboBox.qml">ui/AppComboBox.qml</file>
         <file alias="AppDialog.qml">ui/AppDialog.qml</file>
+        <file alias="AppIcon.qml">ui/AppIcon.qml</file>
+        <file alias="AppItemDelegate.qml">ui/AppItemDelegate.qml</file>
+        <file alias="AppMenu.qml">ui/AppMenu.qml</file>
+        <file alias="AppMenuItem.qml">ui/AppMenuItem.qml</file>
+        <file alias="AppSeparator.qml">ui/AppSeparator.qml</file>
+        <file alias="AppSlider.qml">ui/AppSlider.qml</file>
+        <file alias="AppSpinBox.qml">ui/AppSpinBox.qml</file>
+        <file alias="AppTextArea.qml">ui/AppTextArea.qml</file>
+        <file alias="AppTextField.qml">ui/AppTextField.qml</file>
+        <file alias="DialogButtons.qml">ui/DialogButtons.qml</file>
+        <file alias="FieldFrame.qml">ui/FieldFrame.qml</file>
+        <file alias="IconButton.qml">ui/IconButton.qml</file>
         <file alias="DialogBody.qml">ui/DialogBody.qml</file>
         <file alias="EditorToolbar.qml">ui/EditorToolbar.qml</file>
         <file alias="PhotoView.qml">ui/PhotoView.qml</file>
@@ -42,6 +56,13 @@
         <file alias="SettingsGroups.qml">ui/SettingsGroups.qml</file>
         <file alias="PresetsDialog.qml">ui/PresetsDialog.qml</file>
         <file alias="MetadataPresetsDialog.qml">ui/MetadataPresetsDialog.qml</file>
+        <file alias="icons/check.svg">ui/icons/check.svg</file>
+        <file alias="icons/chevron-down.svg">ui/icons/chevron-down.svg</file>
+        <file alias="icons/chevron-right.svg">ui/icons/chevron-right.svg</file>
+        <file alias="icons/close.svg">ui/icons/close.svg</file>
+        <file alias="icons/minus.svg">ui/icons/minus.svg</file>
+        <file alias="icons/plus.svg">ui/icons/plus.svg</file>
+        <file alias="icons/settings.svg">ui/icons/settings.svg</file>
         <file alias="agent-skill.md">app/agent-skill.md</file>
         <file alias="photolab.svg">../share/photolab.svg</file>
     </qresource>

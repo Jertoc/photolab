@@ -10,8 +10,7 @@ AppDialog {
 
     implicitWidth: 360
     title: qsTr("Discard unexported edits?")
-    footer: DialogButtonBox {
-        alignment: Qt.AlignRight
+    footer: DialogButtons {
         ActionButton {
             text: qsTr("Discard")
             onClicked: {

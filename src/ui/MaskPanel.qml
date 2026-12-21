@@ -264,7 +264,7 @@ ColumnLayout {
         visible: backend.masksUnknown
         Layout.fillWidth: true
         wrapMode: Text.Wrap
-        opacity: 0.8
+        color: theme.text.secondary
         text: qsTr("This photo has masks from a newer Photo Lab. This version can't show or change them, and keeps them as they are.")
     }
     RowLayout {
@@ -325,7 +325,7 @@ ColumnLayout {
     Label {
         Layout.fillWidth: true
         Layout.topMargin: 4
-        opacity: 0.8
+        color: theme.text.secondary
         text: qsTr("Select automatically")
     }
     GridLayout {
@@ -430,7 +430,7 @@ ColumnLayout {
         visible: !backend.autoMaskRunning && text !== ""
         Layout.fillWidth: true
         wrapMode: Text.Wrap
-        opacity: 0.8
+        color: theme.text.secondary
         text: backend.autoMaskMessage
     }
     ColumnLayout {
@@ -443,7 +443,7 @@ ColumnLayout {
             visible: !backend.subjectModelReady
             Layout.fillWidth: true
             wrapMode: Text.Wrap
-            opacity: 0.8
+            color: theme.text.secondary
             text: qsTr("Select subject and Select background need the %1 model file (%2).")
                   .arg(backend.subjectModelName).arg(maskPanel.modelTerms("subject", backend.subjectModelLicense))
         }
@@ -452,7 +452,7 @@ ColumnLayout {
             visible: !backend.skyModelReady
             Layout.fillWidth: true
             wrapMode: Text.Wrap
-            opacity: 0.8
+            color: theme.text.secondary
             text: qsTr("Select sky needs the %1 model file (%2).")
                   .arg(backend.skyModelName).arg(maskPanel.modelTerms("sky", backend.skyModelLicense))
         }
@@ -461,7 +461,7 @@ ColumnLayout {
             visible: !backend.peopleModelReady
             Layout.fillWidth: true
             wrapMode: Text.Wrap
-            opacity: 0.8
+            color: theme.text.secondary
             text: qsTr("Select people needs the %1 model file (%2).")
                   .arg(backend.peopleModelName).arg(maskPanel.modelTerms("people", backend.peopleModelLicense))
         }
@@ -471,7 +471,7 @@ ColumnLayout {
             visible: !backend.objectModelReady
             Layout.fillWidth: true
             wrapMode: Text.Wrap
-            opacity: 0.8
+            color: theme.text.secondary
             text: (backend.objectEncoderReady
                    ? qsTr("Select object also needs the %1 file (%2).").arg(backend.objectDecoderName)
                    : backend.objectDecoderReady
@@ -483,7 +483,7 @@ ColumnLayout {
         Label {
             Layout.fillWidth: true
             wrapMode: Text.Wrap
-            opacity: 0.8
+            color: theme.text.secondary
             text: qsTr("Photo Lab doesn't include or download models. They run on this computer only. Check the training data's terms before commercial use.")
         }
         ActionButton {
@@ -499,7 +499,7 @@ ColumnLayout {
         visible: maskPanel.masks.length === 0 && !backend.masksUnknown
         Layout.fillWidth: true
         wrapMode: Text.Wrap
-        opacity: 0.8
+        color: theme.text.secondary
         text: qsTr("A mask adjusts part of the photo: a linear one fades across it, a radial one inside or outside an ellipse, a brush where you paint, a luminance or color range where the photo has those tones or colors, and a subject, the sky, the background, people, or an object you draw a box around where a model finds them.")
     }
     Repeater {
@@ -528,7 +528,7 @@ ColumnLayout {
             objectName: "maskHint"
             Layout.fillWidth: true
             wrapMode: Text.Wrap
-            opacity: 0.8
+            color: theme.text.secondary
             text: maskPanel.brushChosen ? qsTr("Paint on the photo to add to the mask, or erase to take it away. [ and ] change the size.")
                 : maskPanel.luminanceChosen ? qsTr("The mask covers the photo's tones from Low to High, fading out over each end's smoothness.")
                 : maskPanel.colorChosen ? qsTr("Click the photo to pick the color to adjust; Shift-click to add another, up to 5. Amount widens the range around them.")
@@ -553,7 +553,7 @@ ColumnLayout {
                                           : qsTr("The model found this subject. To correct it, add or subtract a brush with the menus below."))
                 : qsTr("Drag the handles on the photo to place the mask.")
         }
-        TextField {
+        AppTextField {
             id: nameField
             objectName: "maskName"
             Layout.fillWidth: true
@@ -576,7 +576,7 @@ ColumnLayout {
         }
         RowLayout {
             Layout.fillWidth: true
-            CheckBox {
+            AppCheckBox {
                 id: invertBox
                 objectName: "maskInvert"
                 text: qsTr("Invert")
@@ -584,7 +584,7 @@ ColumnLayout {
                 onToggled: backend.setMaskInvert(maskPanel.chosen, checked)
                 Binding on checked { value: maskPanel.current ? maskPanel.current.invert : false }
             }
-            CheckBox {
+            AppCheckBox {
                 objectName: "maskOverlay"
                 Layout.fillWidth: true
                 text: qsTr("Overlay")
@@ -593,8 +593,8 @@ ColumnLayout {
             }
         }
         // Combining (slice 4): a part of any kind, added to the mask, taken from it, or keeping only
-        // where both are.
-        RowLayout {
+        // where both are. Wrapping where a wide font leaves three buttons no room in a row.
+        Flow {
             Layout.fillWidth: true
             spacing: 4
             Repeater {
@@ -606,10 +606,10 @@ ColumnLayout {
                     required property int index
                     required property var modelData
                     objectName: modelData.name
-                    Layout.fillWidth: true
-                    Layout.preferredWidth: 1
-                    horizontalPadding: 3
-                    text: qsTranslate("MaskPanel", modelData.label) + " \u25BE"
+                    width: Math.min(implicitWidth, parent.width)
+                    horizontalPadding: 6
+                    iconName: "chevron-down"
+                    text: qsTranslate("MaskPanel", modelData.label)
                     Accessible.name: qsTranslate("MaskPanel", modelData.help)
                     Accessible.role: Accessible.ButtonMenu
                     enabled: maskPanel.canEdit && maskPanel.current !== null
@@ -621,13 +621,13 @@ ColumnLayout {
                 }
             }
         }
-        Menu {
+        AppMenu {
             id: kindMenu
             objectName: "combineKinds"
             property int mode: 0
             Repeater {
                 model: maskPanel.combineLabels
-                delegate: MenuItem {
+                delegate: AppMenuItem {
                     required property int index
                     required property string modelData
                     objectName: "combineKind" + index
@@ -643,7 +643,7 @@ ColumnLayout {
             visible: maskPanel.current !== null && maskPanel.current.parts.length > 1
             Layout.fillWidth: true
             spacing: 2
-            Label { Layout.fillWidth: true; opacity: 0.8; text: qsTr("Parts") }
+            Label { Layout.fillWidth: true; color: theme.text.secondary; text: qsTr("Parts") }
             Repeater {
                 model: maskPanel.current !== null && maskPanel.current.parts.length > 1 ? maskPanel.current.parts : []
                 // The part's button on its own line, Invert and Remove below it: on one line, with
@@ -659,9 +659,7 @@ ColumnLayout {
                     ActionButton {
                         objectName: "maskPart" + partRow.index
                         Layout.fillWidth: true
-                        // (Material sets the left and right padding itself, over horizontalPadding.)
-                        leftPadding: 8
-                        rightPadding: 8
+                        horizontalPadding: 8
                         wrapMode: Text.Wrap
                         checkable: true
                         checked: maskPanel.chosenPart === partRow.index
@@ -673,7 +671,7 @@ ColumnLayout {
                     RowLayout {
                         Layout.fillWidth: true
                         spacing: 4
-                        CheckBox {
+                        AppCheckBox {
                             objectName: "partInvert" + partRow.index
                             text: qsTr("Invert")
                             Accessible.name: qsTr("Invert part %1").arg(partRow.index + 1)
@@ -688,8 +686,7 @@ ColumnLayout {
                         Item { Layout.fillWidth: true }
                         ActionButton {
                             objectName: "removePart" + partRow.index
-                            leftPadding: 8
-                            rightPadding: 8
+                            horizontalPadding: 8
                             text: qsTr("Remove")
                             Accessible.name: qsTr("Remove part %1").arg(partRow.index + 1)
                             enabled: maskPanel.canEdit
@@ -742,11 +739,11 @@ ColumnLayout {
                         Label { Layout.fillWidth: true; text: qsTranslate("MaskPanel", setting.modelData.label) }
                         Label {
                             objectName: setting.modelData.key + "Value"
-                            opacity: 0.8
+                            color: theme.text.secondary
                             text: maskPanel[setting.modelData.key]
                         }
                     }
-                    Slider {
+                    AppSlider {
                         objectName: setting.modelData.key
                         Layout.fillWidth: true
                         Layout.preferredHeight: maskPanel.compact ? 18 : 26
@@ -778,9 +775,9 @@ ColumnLayout {
                 RowLayout {
                     Layout.fillWidth: true
                     Label { Layout.fillWidth: true; text: qsTranslate("MaskPanel", range.modelData.label) }
-                    Label { objectName: range.modelData.name + "Value"; opacity: 0.8; text: range.amount }
+                    Label { objectName: range.modelData.name + "Value"; color: theme.text.secondary; text: range.amount }
                 }
-                Slider {
+                AppSlider {
                     objectName: range.modelData.name
                     Layout.fillWidth: true
                     Layout.preferredHeight: maskPanel.compact ? 18 : 26
@@ -809,7 +806,7 @@ ColumnLayout {
             Label {
                 objectName: "maskSampleCount"
                 Layout.fillWidth: true
-                opacity: 0.8
+                color: theme.text.secondary
                 text: maskPanel.part && maskPanel.colorChosen
                     ? (maskPanel.part.samples.length === 0 ? qsTr("No color picked yet.")
                                                            : qsTr("%1 of 5 colors").arg(maskPanel.part.samples.length))
@@ -827,15 +824,15 @@ ColumnLayout {
                         objectName: "maskSample" + sample.index
                         width: 22
                         height: 22
-                        radius: 3
+                        radius: theme.radii.small
                         color: sample.modelData.color
-                        border.color: Qt.rgba(0.5, 0.5, 0.5, 0.8)
+                        border.color: theme.photo.swatchBorder
                         Accessible.role: Accessible.Graphic
                         Accessible.name: qsTr("Color %1").arg(sample.index + 1)
                     }
                     Label {
                         Layout.fillWidth: true
-                        opacity: 0.8
+                        color: theme.text.secondary
                         elide: Text.ElideRight
                         text: qsTr("L %1  a %2  b %3").arg(Math.round(sample.modelData.l))
                                   .arg(Math.round(sample.modelData.a)).arg(Math.round(sample.modelData.b))
@@ -858,11 +855,11 @@ ColumnLayout {
                 Label { Layout.fillWidth: true; text: qsTr("Amount") }
                 Label {
                     objectName: "maskAmountValue"
-                    opacity: 0.8
+                    color: theme.text.secondary
                     text: maskPanel.part ? maskPanel.part.amount : 0
                 }
             }
-            Slider {
+            AppSlider {
                 objectName: "maskAmount"
                 Layout.fillWidth: true
                 Layout.preferredHeight: maskPanel.compact ? 18 : 26
@@ -888,9 +885,9 @@ ColumnLayout {
             RowLayout {
                 Layout.fillWidth: true
                 Label { Layout.fillWidth: true; text: qsTr("Feather") }
-                Label { opacity: 0.8; text: maskPanel.part ? maskPanel.part.feather : 0 }
+                Label { color: theme.text.secondary; text: maskPanel.part ? maskPanel.part.feather : 0 }
             }
-            Slider {
+            AppSlider {
                 objectName: "maskFeather"
                 Layout.fillWidth: true
                 Layout.preferredHeight: maskPanel.compact ? 18 : 26
@@ -923,14 +920,14 @@ ColumnLayout {
                     Label { Layout.fillWidth: true; text: qsTranslate("MaskPanel", local.modelData) }
                     Label {
                         objectName: "maskLocalValue" + local.index
-                        opacity: 0.8
+                        color: theme.text.secondary
                         // A local Exposure of 100 adds 3 EV.
                         text: local.index === 0
                             ? qsTr("%1 EV").arg((local.amount * 3 / 100).toLocaleString(Qt.locale(), 'f', 2))
                             : local.amount.toLocaleString(Qt.locale(), 'f', 0)
                     }
                 }
-                Slider {
+                AppSlider {
                     objectName: "maskLocal" + local.index
                     Layout.fillWidth: true
                     Layout.preferredHeight: maskPanel.compact ? 18 : 26

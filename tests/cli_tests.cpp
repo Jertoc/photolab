@@ -50,7 +50,7 @@ class CliTests : public QObject {
     Q_OBJECT
 
 private slots:
-    void initTestCase() { QQuickStyle::setStyle("Material"); }
+    void initTestCase() { QQuickStyle::setStyle("Basic"); }
 
     void cliHelpIsUnchanged() {
         // The help is built from the adjustment table; it reads exactly as it

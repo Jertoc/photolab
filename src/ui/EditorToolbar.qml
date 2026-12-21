@@ -30,7 +30,7 @@ RowLayout {
     readonly property real room: parent ? parent.width : width
     // The actions' row with all of them on the bar, whether or not they are collapsed now.
     readonly property real fullWidth: {
-        const shown = [libraryToggle, importButton, folderButton, shortcutsButton, exportButton]
+        const shown = [libraryToggle, importButton, folderButton, shortcutsButton, settingsButton, exportButton]
         if (backend.catalogEnabled)
             shown.push(catalogButton)
         if (toolbar.showLibrary)
@@ -46,13 +46,22 @@ RowLayout {
     // The spacer before the actions adds a spacing even when the title is hidden.
     readonly property bool collapsed: !toolbar.cropping && toolbar.room < toolbar.fullWidth + toolbar.spacing
 
+    component BarButton: ActionButton { horizontalPadding: 24 }
+    // Off unless chosen (issue #253): the desktop's colours and corners in place of Photo Lab's own.
+    component FollowOmarchyItem: AppMenuItem {
+        text: qsTr("Follow Omarchy theme")
+        checkable: true
+        checked: theme.followOmarchyTheme
+        onTriggered: theme.followOmarchyTheme = checked
+    }
+
     // The title gives way first, whenever the whole row needs its room.
     Label {
         id: title
         objectName: "appTitle"
         text: "Photo Lab"
-        font.pixelSize: 25
-        font.weight: Font.DemiBold
+        font.pixelSize: theme.fontSize.title
+        font.weight: theme.fontWeight.strong
         visible: toolbar.room >= implicitWidth + 2 * toolbar.spacing
                  + (toolbar.cropping ? actions.implicitWidth : toolbar.fullWidth)
     }
@@ -62,7 +71,7 @@ RowLayout {
         spacing: toolbar.spacing
         // While cropping only Shortcuts can act: the rest step aside, so the toolbar fits the
         // narrowest window and the crop tools beside the photo stay within it (issue #173).
-        ActionButton {
+        BarButton {
             id: libraryToggle
             objectName: "libraryToggle"
             visible: !toolbar.cropping
@@ -70,7 +79,7 @@ RowLayout {
             enabled: toolbar.canSwitchView
             onClicked: toolbar.toggleLibrary()
         }
-        ActionButton {
+        BarButton {
             id: importButton
             objectName: "importButton"
             text: qsTr("Import")
@@ -78,7 +87,7 @@ RowLayout {
             enabled: toolbar.canImport
             onClicked: toolbar.importPhotos()
         }
-        ActionButton {
+        BarButton {
             id: folderButton
             objectName: "importFolderButton"
             text: qsTr("Import folder")
@@ -86,43 +95,43 @@ RowLayout {
             enabled: toolbar.canImport
             onClicked: backend.chooseImportFolder()
         }
-        ActionButton {
+        BarButton {
             id: catalogButton
             objectName: "catalogButton"
             text: qsTr("Catalog")
             visible: backend.catalogEnabled && !toolbar.cropping && !toolbar.collapsed
             enabled: !backend.busy && !toolbar.cropping
             onClicked: catalogMenu.open()
-            Menu {
+            AppMenu {
                 id: catalogMenu
                 objectName: "catalogMenu"
                 y: catalogButton.height
                 // Multiple catalogs (issue #243): the open one, a new or another one, and recent ones.
-                MenuItem {
+                AppMenuItem {
                     objectName: "catalogOpenName"
                     text: qsTr("Open: %1").arg(backend.catalogPath.split("/").pop())
                     enabled: false
                 }
-                MenuItem {
+                AppMenuItem {
                     objectName: "catalogNew"
                     text: qsTr("New catalog…")
                     enabled: toolbar.canSwitchCatalog
                     onTriggered: backend.chooseNewCatalog()
                 }
-                MenuItem {
+                AppMenuItem {
                     objectName: "catalogOpen"
                     text: qsTr("Open catalog…")
                     enabled: toolbar.canSwitchCatalog
                     onTriggered: backend.chooseCatalogToOpen()
                 }
-                Menu {
+                AppMenu {
                     id: recentMenu
                     objectName: "catalogRecent"
                     title: qsTr("Recent catalogs")
                     enabled: toolbar.canSwitchCatalog && backend.recentCatalogs.length > 1
                     Instantiator {
                         model: backend.recentCatalogs
-                        delegate: MenuItem {
+                        delegate: AppMenuItem {
                             required property var modelData
                             text: modelData.current ? qsTr("%1 (open)").arg(modelData.path)
                                 : modelData.missing ? qsTr("%1 (missing)").arg(modelData.path) : modelData.path
@@ -133,23 +142,23 @@ RowLayout {
                         onObjectRemoved: (index, object) => recentMenu.removeItem(object)
                     }
                 }
-                MenuSeparator {}
-                MenuItem {
+                AppSeparator {}
+                AppMenuItem {
                     text: qsTr("Back up catalog…")
                     enabled: backend.canBackupCatalog
                     onTriggered: backend.chooseCatalogBackupDestination()
                 }
-                MenuItem {
+                AppMenuItem {
                     text: qsTr("Restore catalog…")
                     enabled: backend.canRestoreCatalog
                     onTriggered: backend.chooseCatalogBackupSource()
                 }
-                MenuItem {
+                AppMenuItem {
                     objectName: "catalogBackupSchedule"
                     text: qsTr("Scheduled backups…")
                     onTriggered: toolbar.showBackupSchedule()
                 }
-                MenuItem {
+                AppMenuItem {
                     objectName: "catalogWatchFolders"
                     text: qsTr("Watch folders…")
                     enabled: !backend.catalogLoadError
@@ -157,31 +166,47 @@ RowLayout {
                 }
             }
         }
-        ActionButton {
+        BarButton {
             id: shortcutsButton
             objectName: "shortcutsButton"
             text: qsTr("Shortcuts")
             visible: !toolbar.collapsed
             onClicked: toolbar.showShortcuts()
         }
-        ActionButton {
+        IconButton {
+            id: settingsButton
+            objectName: "settingsButton"
+            iconName: "settings"
+            Accessible.name: qsTr("Settings")
+            visible: !toolbar.cropping && !toolbar.collapsed
+            onClicked: settingsMenu.open()
+            AppMenu {
+                id: settingsMenu
+                objectName: "settingsMenu"
+                y: settingsButton.height
+                width: 280
+                FollowOmarchyItem { objectName: "followOmarchyTheme" }
+            }
+        }
+        BarButton {
             id: moreButton
             objectName: "moreActions"
             text: qsTr("More")
             visible: toolbar.collapsed
             onClicked: moreMenu.open()
-            Menu {
+            AppMenu {
                 id: moreMenu
                 objectName: "moreMenu"
                 y: moreButton.height
-                MenuItem {
+                width: 280
+                AppMenuItem {
                     objectName: "moreImportFolder"
                     text: qsTr("Import folder")
                     enabled: toolbar.canImport
                     onTriggered: backend.chooseImportFolder()
                 }
                 // Hidden items take no room in the menu.
-                MenuItem {
+                AppMenuItem {
                     objectName: "moreNewCatalog"
                     text: qsTr("New catalog…")
                     visible: backend.catalogEnabled
@@ -189,7 +214,7 @@ RowLayout {
                     enabled: toolbar.canSwitchCatalog
                     onTriggered: backend.chooseNewCatalog()
                 }
-                MenuItem {
+                AppMenuItem {
                     objectName: "moreOpenCatalog"
                     text: qsTr("Open catalog…")
                     visible: backend.catalogEnabled
@@ -197,7 +222,7 @@ RowLayout {
                     enabled: toolbar.canSwitchCatalog
                     onTriggered: backend.chooseCatalogToOpen()
                 }
-                MenuItem {
+                AppMenuItem {
                     objectName: "moreBackUpCatalog"
                     text: qsTr("Back up catalog…")
                     visible: backend.catalogEnabled
@@ -205,7 +230,7 @@ RowLayout {
                     enabled: !backend.busy && backend.canBackupCatalog
                     onTriggered: backend.chooseCatalogBackupDestination()
                 }
-                MenuItem {
+                AppMenuItem {
                     objectName: "moreRestoreCatalog"
                     text: qsTr("Restore catalog…")
                     visible: backend.catalogEnabled
@@ -213,14 +238,14 @@ RowLayout {
                     enabled: !backend.busy && backend.canRestoreCatalog
                     onTriggered: backend.chooseCatalogBackupSource()
                 }
-                MenuItem {
+                AppMenuItem {
                     objectName: "moreBackupSchedule"
                     text: qsTr("Scheduled backups…")
                     visible: backend.catalogEnabled
                     height: visible ? implicitHeight : 0
                     onTriggered: toolbar.showBackupSchedule()
                 }
-                MenuItem {
+                AppMenuItem {
                     objectName: "moreWatchFolders"
                     text: qsTr("Watch folders…")
                     visible: backend.catalogEnabled
@@ -228,14 +253,15 @@ RowLayout {
                     enabled: !backend.catalogLoadError
                     onTriggered: toolbar.showWatchFolders()
                 }
-                MenuItem {
+                AppMenuItem {
                     objectName: "moreShortcuts"
                     text: qsTr("Shortcuts")
                     onTriggered: toolbar.showShortcuts()
                 }
+                FollowOmarchyItem { objectName: "moreFollowOmarchyTheme" }
             }
         }
-        ActionButton {
+        BarButton {
             id: exportShownButton
             objectName: "exportShownPhotos"
             text: qsTr("Export shown")
@@ -243,7 +269,7 @@ RowLayout {
             enabled: !backend.busy
             onClicked: toolbar.exportShown()
         }
-        ActionButton {
+        BarButton {
             id: exportButton
             objectName: "exportButton"
             text: qsTr("Export")

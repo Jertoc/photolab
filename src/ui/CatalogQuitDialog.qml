@@ -12,8 +12,7 @@ AppDialog {
 
     implicitWidth: 380
     title: qsTr("Quit without saving catalog changes?")
-    footer: DialogButtonBox {
-        alignment: Qt.AlignRight
+    footer: DialogButtons {
         ActionButton {
             text: qsTr("Discard")
             onClicked: {

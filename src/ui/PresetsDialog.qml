@@ -77,8 +77,7 @@ AppDialog {
 
     implicitWidth: 460
     title: forCurrent ? qsTr("Edit presets") : qsTr("Apply a preset (%1)").arg(keys.length)
-    footer: DialogButtonBox {
-        alignment: Qt.AlignRight
+    footer: DialogButtons {
         ActionButton {
             objectName: "importEditPreset"
             text: qsTr("Import…")
@@ -92,7 +91,7 @@ AppDialog {
         Label {
             visible: backend.editPresets.length === 0
             text: qsTr("No edit presets yet.")
-            opacity: 0.7
+            color: theme.text.secondary
         }
         ListView {
             id: list
@@ -142,7 +141,7 @@ AppDialog {
             spacing: 4
             Label {
                 text: qsTr("Save the open photo's settings as a preset")
-                font.weight: Font.DemiBold
+                font.weight: theme.fontWeight.strong
             }
             SettingsGroups {
                 id: groupChoice
@@ -151,7 +150,7 @@ AppDialog {
             }
             RowLayout {
                 Layout.fillWidth: true
-                TextField {
+                AppTextField {
                     id: presetName
                     objectName: "editPresetName"
                     Layout.fillWidth: true

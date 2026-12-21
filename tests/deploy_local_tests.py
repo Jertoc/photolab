@@ -1,12 +1,15 @@
 """bin/deploy-local's guard against installing an older or diverged build, and its
-snapshot of every older catalog (current, recent, and default; issue #243) before an upgrade.
+snapshot of every older catalog (current, recent, and default; issue #243) before an upgrade,
+and how it closes and reopens Photo Lab on any desktop (issue #253).
 
 The guard cases build a small throwaway git history and a fake installed executable
 that answers `--version --json` the way Photo Lab does.
 """
+import contextlib
 from contextlib import closing
 import importlib.machinery
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -14,6 +17,7 @@ import sqlite3
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -318,6 +322,126 @@ class CatalogSettingsSnapshotTests(unittest.TestCase):
             "version": 1, "currentCatalog": str(client), "recentCatalogs": [str(client), str(self.default)],
             "backupSchedule": {"interval": "weekly", "folder": str(self.root), "keep": 0}, "lastBackups": {}}))
         self.assertEqual(deploy.known_catalogs(self.settings, self.default), [client.resolve()])
+
+
+class CloseAndReopenTests(unittest.TestCase):
+    """Closing and reopening Photo Lab on Hyprland and on any other desktop (issue #253). The processes,
+    commands, and clock are stand-ins: nothing on this machine is asked, closed, or started.
+    """
+
+    def setUp(self):
+        self.executable = Path("/opt/photolab-test/bin/photolab")
+        self.commands = []
+        self.now = 0
+        self.environment({})
+        self.patch(deploy, "run", lambda *command: self.commands.append(command))
+        self.patch(deploy.time, "monotonic", lambda: self.now)
+        self.patch(deploy.time, "sleep", self.sleep)
+        self.printed = io.StringIO()
+        redirected = contextlib.redirect_stdout(self.printed)
+        redirected.__enter__()
+        self.addCleanup(redirected.__exit__, None, None, None)
+
+    def patch(self, target, name, value):
+        patcher = mock.patch.object(target, name, value)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def environment(self, values):
+        patcher = mock.patch.dict(os.environ, values, clear=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+    def tools(self, *present):
+        self.patch(deploy.shutil, "which", lambda name: f"/usr/bin/{name}" if name in present else None)
+
+    def running_until(self, closed_at):
+        self.patch(deploy, "app_processes",
+                   lambda: {42: self.executable} if self.now < closed_at else {})
+
+    def no_hyprctl(self):
+        def refuse(*command):
+            raise AssertionError(f"ran {command}")
+        self.patch(deploy, "output", refuse)
+
+    def hyprland(self, windows):
+        self.environment({"HYPRLAND_INSTANCE_SIGNATURE": "test"})
+        self.tools("hyprctl", "systemd-run")
+        self.patch(deploy, "output", lambda *command: json.dumps(windows))
+
+    def test_does_nothing_when_photo_lab_is_not_running(self):
+        self.tools()
+        self.no_hyprctl()
+        self.running_until(0)
+        deploy.close_windows()
+        self.assertEqual((self.commands, self.printed.getvalue()), ([], ""))
+
+    def test_asks_for_the_window_to_be_closed_without_hyprland(self):
+        for signature, tools in (({}, ("hyprctl",)), ({"HYPRLAND_INSTANCE_SIGNATURE": "test"}, ())):
+            with self.subTest(signature=signature, tools=tools):
+                self.now = 0
+                self.environment(signature)
+                self.tools(*tools)
+                self.no_hyprctl()
+                self.running_until(100)
+                deploy.close_windows()
+                self.assertGreaterEqual(self.now, 100)
+                self.assertEqual(self.commands, [])
+                self.assertIn("Close its window", self.printed.getvalue())
+
+    def test_gives_up_while_photo_lab_stays_open(self):
+        self.tools()
+        self.running_until(float("inf"))
+        with self.assertRaisesRegex(RuntimeError, "still open"):
+            deploy.close_windows()
+
+    def test_a_hyprland_that_cannot_be_asked_counts_as_none(self):
+        self.hyprland([])
+
+        def fail(*command):
+            raise subprocess.CalledProcessError(1, command)
+        self.patch(deploy, "output", fail)
+        self.assertIsNone(deploy.hyprland_windows())
+
+    def test_closes_the_windows_on_hyprland(self):
+        self.hyprland([{"pid": 42, "address": "0xa"}, {"pid": 7, "address": "0xb"}])
+        self.running_until(1)
+        deploy.close_windows()
+        self.assertEqual(self.commands, [("hyprctl", "dispatch", "closewindow", "address:0xa")])
+
+    def test_refuses_a_process_without_a_window_on_hyprland(self):
+        self.hyprland([{"pid": 7, "address": "0xb"}])
+        self.running_until(float("inf"))
+        with self.assertRaisesRegex(RuntimeError, "Close the running Photo Lab process"):
+            deploy.close_windows()
+        self.assertEqual(self.commands, [])
+
+    def test_reopens_without_hyprland(self):
+        self.tools("systemd-run")
+        self.no_hyprctl()
+        self.running_until(float("inf"))
+        deploy.reopen(self.executable)
+        self.assertEqual([command[0] for command in self.commands], ["systemd-run"])
+        self.assertEqual(self.commands[0][-2:], (str(self.executable), "open"))
+
+    def test_reopens_without_systemd(self):
+        self.tools()
+        self.running_until(float("inf"))
+        started = []
+        self.patch(deploy.subprocess, "Popen", lambda command, **options: started.append((command, options)))
+        deploy.reopen(self.executable)
+        self.assertEqual(self.commands, [])
+        self.assertEqual(started[0][0], [str(self.executable), "open"])
+        self.assertTrue(started[0][1]["start_new_session"])
+
+    def test_waits_for_the_reopened_window_on_hyprland(self):
+        self.hyprland([])
+        self.running_until(float("inf"))
+        with self.assertRaisesRegex(RuntimeError, "did not start"):
+            deploy.reopen(self.executable)
 
 
 if __name__ == "__main__":

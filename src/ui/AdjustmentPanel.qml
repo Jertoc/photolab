@@ -1,6 +1,5 @@
 import QtQuick
 import QtQuick.Controls
-import QtQuick.Controls.Material
 import QtQuick.Layouts
 
 // The detail view's side panel: Develop, Color, and Effects tabs (Effects with Detail below), with the histogram,
@@ -8,8 +7,6 @@ import QtQuick.Layouts
 // with the photo's metadata; and the History tab with snapshots and undo history.
 Rectangle {
     id: panel
-    property color panelColor
-    property color lineColor
     property bool canEdit: false
     property bool cropping: false
     property bool compact: false
@@ -88,14 +85,14 @@ Rectangle {
     readonly property bool showingEffects: effectTabs.currentIndex === 2
     // The color mixer's ranges, in the table's order, with a swatch for each.
     readonly property var mixerColors: [
-        {name: QT_TR_NOOP("Red"), swatch: "#e0403a"},
-        {name: QT_TR_NOOP("Orange"), swatch: "#ec8a2e"},
-        {name: QT_TR_NOOP("Yellow"), swatch: "#e6cf3a"},
-        {name: QT_TR_NOOP("Green"), swatch: "#52b649"},
-        {name: QT_TR_NOOP("Aqua"), swatch: "#3ac3c0"},
-        {name: QT_TR_NOOP("Blue"), swatch: "#3f6fe0"},
-        {name: QT_TR_NOOP("Purple"), swatch: "#8a4fd8"},
-        {name: QT_TR_NOOP("Magenta"), swatch: "#d548b8"}
+        {name: QT_TR_NOOP("Red"), swatch: theme.photo.mixerRed},
+        {name: QT_TR_NOOP("Orange"), swatch: theme.photo.mixerOrange},
+        {name: QT_TR_NOOP("Yellow"), swatch: theme.photo.mixerYellow},
+        {name: QT_TR_NOOP("Green"), swatch: theme.photo.mixerGreen},
+        {name: QT_TR_NOOP("Aqua"), swatch: theme.photo.mixerAqua},
+        {name: QT_TR_NOOP("Blue"), swatch: theme.photo.mixerBlue},
+        {name: QT_TR_NOOP("Purple"), swatch: theme.photo.mixerPurple},
+        {name: QT_TR_NOOP("Magenta"), swatch: theme.photo.mixerMagenta}
     ]
     // Whether the Develop tab, where Pick neutral lives, is showing.
     readonly property bool showingDevelop: effectTabs.currentIndex === 0
@@ -133,7 +130,7 @@ Rectangle {
         property int control
         property string label
         property string accessibleName: label
-        property color swatch: "transparent"
+        property color swatch: theme.surface.clear
         Layout.fillWidth: true
         spacing: 0
         RowLayout {
@@ -142,13 +139,13 @@ Rectangle {
                 visible: adjustment.swatch.a > 0
                 Layout.preferredWidth: 10
                 Layout.preferredHeight: 10
-                radius: 5
+                radius: width / 2
                 color: adjustment.swatch
             }
             Label { Layout.fillWidth: true; text: adjustment.label }
             Label {
                 objectName: "adjustmentValue" + adjustment.control
-                opacity: 0.8
+                color: theme.text.secondary
                 text: {
                     const value = backend.values[adjustment.control]
                     const locale = Qt.locale()
@@ -161,7 +158,7 @@ Rectangle {
                 }
             }
         }
-        Slider {
+        AppSlider {
             Layout.fillWidth: true
             Layout.preferredHeight: panel.compact ? 18 : 26
             objectName: "adjustmentSlider" + adjustment.control
@@ -195,24 +192,25 @@ Rectangle {
         Layout.preferredWidth: 1
         Layout.preferredHeight: panel.compact ? 30 : 36
         padding: 0
-        Material.roundedScale: theme.radius
         contentItem: Label {
             text: tab.text
-            color: tab.checked ? theme.accent : theme.foreground
+            color: tab.checked ? theme.accent : theme.text.primary
             // Four to a row in the narrow panel: every name a little smaller, so the longest fits.
-            font.pixelSize: panel.width < 260 ? 12 : tab.font.pixelSize
+            font.pixelSize: panel.width < 260 ? theme.fontSize.label : theme.fontSize.body
             horizontalAlignment: Text.AlignHCenter
             verticalAlignment: Text.AlignVCenter
         }
         background: Rectangle {
-            color: tab.activeFocus || tab.hovered ? panel.lineColor : "transparent"
-            radius: theme.radius
+            color: tab.hovered ? theme.surface.hover : tab.checked ? theme.surface.selected : theme.surface.clear
+            radius: theme.radii.control
+            border.width: tab.activeFocus ? theme.focus.width : 0
+            border.color: theme.focus.ring
         }
     }
 
-    radius: theme.radius
-    border.color: panel.lineColor
-    color: panel.panelColor
+    radius: theme.radii.control
+    border.color: theme.border.subtle
+    color: theme.surface.panel
 
     ScrollView {
         anchors.fill: parent
@@ -292,7 +290,7 @@ Rectangle {
             // The histogram, by luminance or RGB, or the vectorscope (issue #20), with the clipped
             // fractions and the overlay's toggle. All read from the preview; nothing here is exported.
             // The chosen mode names the graph, so it takes the whole row and the longest name fits.
-            ComboBox {
+            AppComboBox {
                 id: scopeMode
                 objectName: "scopeMode"
                 visible: panel.showingAdjustments
@@ -311,8 +309,8 @@ Rectangle {
                 // The vectorscope is a square, up to the panel's width.
                 Layout.preferredHeight: panel.scopeChoice === 2 ? Math.min(width, panel.compact ? 120 : 160)
                                                                     : panel.compact ? 40 : 58
-                color: theme.background
-                radius: theme.radius
+                color: theme.surface.sunken
+                radius: theme.radii.control
                 Canvas {
                     id: graph
                     objectName: "scopeGraph"
@@ -324,7 +322,7 @@ Rectangle {
                     property var bins: backend.histogram
                     property var scopes: panel.scopeReading
                     property color ink: theme.accent
-                    property color line: theme.foreground
+                    property color line: theme.text.primary
                     onModeChanged: requestPaint()
                     onBinsChanged: requestPaint()
                     onScopesChanged: requestPaint()
@@ -346,10 +344,10 @@ Rectangle {
                         } else if (mode === 1) {
                             // The three channels drawn lighter over each other, so overlaps read white.
                             ctx.globalCompositeOperation = "lighter"
-                            const channels = [["red", "#e04040"], ["green", "#40c050"], ["blue", "#4070f0"]]
-                            for (const [key, color] of channels) {
-                                const values = scopes[key] || []
-                                if (!values.length)
+                            const channels = [[scopes.red, theme.photo.scopeRed], [scopes.green, theme.photo.scopeGreen],
+                                              [scopes.blue, theme.photo.scopeBlue]]
+                            for (const [values, color] of channels) {
+                                if (!values?.length)
                                     continue
                                 ctx.fillStyle = color
                                 ctx.beginPath()
@@ -424,14 +422,14 @@ Rectangle {
                         id: shadowsReadout
                         Layout.fillWidth: true
                         wrapMode: Text.Wrap
-                        opacity: 0.85
+                        color: theme.text.secondary
                         text: qsTr("Shadows %1").arg(clippingReadout.percent(clippingReadout.shadows))
                     }
                     Label {
                         id: highlightsReadout
                         Layout.fillWidth: true
                         wrapMode: Text.Wrap
-                        opacity: 0.85
+                        color: theme.text.secondary
                         text: qsTr("Highlights %1").arg(clippingReadout.percent(clippingReadout.highlights))
                     }
                 }
@@ -448,11 +446,11 @@ Rectangle {
                 visible: effectTabs.currentIndex === 0 && backend.cameraProfileAvailable
                 Layout.fillWidth: true
                 spacing: 2
-                Label { text: qsTr("Camera profile"); opacity: 0.8 }
+                Label { text: qsTr("Camera profile"); color: theme.text.secondary }
                 RowLayout {
                     Layout.fillWidth: true
                     spacing: 4
-                    ComboBox {
+                    AppComboBox {
                         id: profileChoice
                         objectName: "cameraProfileChoice"
                         Layout.fillWidth: true
@@ -487,7 +485,7 @@ Rectangle {
                             return all
                         }
                         currentIndex: Math.max(0, model.findIndex(profile => profile.id === chosenId))
-                        delegate: ItemDelegate {
+                        delegate: AppItemDelegate {
                             required property var modelData
                             required property int index
                             width: ListView.view ? ListView.view.width : implicitWidth
@@ -502,13 +500,11 @@ Rectangle {
                                     verticalAlignment: Text.AlignVCenter
                                 }
                                 // Stored entries can be taken out of the store, after asking.
-                                ToolButton {
+                                IconButton {
                                     objectName: "removeCameraProfile-" + modelData.id
                                     visible: !!modelData.stored
-                                    text: "×"
+                                    iconName: "close"
                                     focusPolicy: Qt.NoFocus
-                                    implicitWidth: 28
-                                    implicitHeight: 28
                                     Accessible.name: qsTr("Remove the camera profile “%1”").arg(modelData.stored)
                                     onClicked: {
                                         profileChoice.popup.close()
@@ -556,7 +552,7 @@ Rectangle {
                     visible: text.length > 0
                     wrapMode: Text.Wrap
                     textFormat: Text.PlainText
-                    opacity: 0.8
+                    color: theme.text.secondary
                 }
                 Connections {
                     target: backend
@@ -600,8 +596,8 @@ Rectangle {
                 visible: panel.showingEffects
                 Layout.fillWidth: true
                 spacing: 2
-                Label { text: qsTranslate("Adjustments", backend.controlLabels[backend.glowStyleControl]); opacity: 0.8 }
-                ComboBox {
+                Label { text: qsTranslate("Adjustments", backend.controlLabels[backend.glowStyleControl]); color: theme.text.secondary }
+                AppComboBox {
                     id: glowStyle
                     objectName: "glowStyle"
                     Layout.fillWidth: true
@@ -660,7 +656,7 @@ Rectangle {
                 Layout.topMargin: panel.compact ? 4 : 8
                 visible: panel.showingDevelop
                 text: qsTr("Lens")
-                opacity: 0.8
+                color: theme.text.secondary
                 Accessible.role: Accessible.Heading
             }
             // The Lensfun profile for the photo's lens, applied only when asked; the sliders below
@@ -676,7 +672,7 @@ Rectangle {
                     text: panel.lensProfile.text ?? ""
                     wrapMode: Text.Wrap
                     textFormat: Text.PlainText
-                    opacity: 0.8
+                    color: theme.text.secondary
                 }
                 ActionButton {
                     id: lensProfileButton
@@ -718,7 +714,7 @@ Rectangle {
                 Layout.topMargin: panel.compact ? 4 : 8
                 visible: panel.showingEffects
                 text: qsTr("Detail")
-                opacity: 0.8
+                color: theme.text.secondary
                 Accessible.role: Accessible.Heading
             }
             Repeater {
@@ -736,7 +732,7 @@ Rectangle {
                 visible: panel.showingEffects
                 text: qsTr("Sharpening and noise reduction work on the full-size photo. Choose 1:1 to judge them.")
                 wrapMode: Text.Wrap
-                opacity: 0.8
+                color: theme.text.secondary
             }
             // The look (issue #144, slice 4): none, or a .cube table from the store, applied before the
             // adjustments, with how much of it. Names come from the files, so they show as plain text.
@@ -748,11 +744,11 @@ Rectangle {
                 visible: panel.showingColor && backend.lookAvailable
                 Layout.fillWidth: true
                 spacing: 2
-                Label { text: qsTr("Look"); opacity: 0.8 }
+                Label { text: qsTr("Look"); color: theme.text.secondary }
                 RowLayout {
                     Layout.fillWidth: true
                     spacing: 4
-                    ComboBox {
+                    AppComboBox {
                         id: lookChoice
                         objectName: "lookChoice"
                         Layout.fillWidth: true
@@ -775,7 +771,7 @@ Rectangle {
                             return list
                         }
                         currentIndex: Math.max(0, model.findIndex(look => look.id === chosenId))
-                        delegate: ItemDelegate {
+                        delegate: AppItemDelegate {
                             required property var modelData
                             required property int index
                             width: ListView.view ? ListView.view.width : implicitWidth
@@ -790,13 +786,11 @@ Rectangle {
                                     verticalAlignment: Text.AlignVCenter
                                 }
                                 // Stored entries can be taken out of the store, after asking.
-                                ToolButton {
+                                IconButton {
                                     objectName: "removeLook-" + modelData.id
                                     visible: !!modelData.stored
-                                    text: "×"
+                                    iconName: "close"
                                     focusPolicy: Qt.NoFocus
-                                    implicitWidth: 28
-                                    implicitHeight: 28
                                     Accessible.name: qsTr("Remove the look “%1”").arg(modelData.stored)
                                     onClicked: {
                                         lookChoice.popup.close()
@@ -842,11 +836,11 @@ Rectangle {
                     Layout.fillWidth: true
                     Label { Layout.fillWidth: true; text: qsTr("Amount") }
                     Label {
-                        opacity: 0.8
+                        color: theme.text.secondary
                         text: backend.lookAmount.toLocaleString(Qt.locale(), 'f', 0)
                     }
                 }
-                Slider {
+                AppSlider {
                     objectName: "lookAmount"
                     visible: backend.lookId.length > 0
                     Layout.fillWidth: true
@@ -872,7 +866,7 @@ Rectangle {
                     visible: text.length > 0
                     wrapMode: Text.Wrap
                     textFormat: Text.PlainText
-                    opacity: 0.8
+                    color: theme.text.secondary
                 }
                 Connections {
                     target: backend
@@ -931,7 +925,7 @@ Rectangle {
                 visible: panel.showingColor
                 Layout.topMargin: 6
                 text: qsTr("Sampled colors")
-                opacity: 0.8
+                color: theme.text.secondary
             }
             RowLayout {
                 id: sampled
@@ -958,10 +952,10 @@ Rectangle {
                         Accessible.name: qsTr("Sampled color %1").arg(index + 1)
                         onClicked: sampled.chosen = index
                         background: Rectangle {
-                            radius: theme.radius
+                            radius: theme.radii.control
                             color: chip.modelData.color
                             border.width: chip.checked || chip.activeFocus ? 2 : 1
-                            border.color: chip.checked || chip.activeFocus ? theme.accent : panel.lineColor
+                            border.color: chip.checked || chip.activeFocus ? theme.accent : theme.photo.swatchBorder
                         }
                     }
                 }
@@ -985,7 +979,7 @@ Rectangle {
                                                 sampled.count >= backend.maxSampledColors)
                 Layout.fillWidth: true
                 wrapMode: Text.Wrap
-                opacity: 0.8
+                color: theme.text.secondary
                 text: panel.colorRefused === 1
                     ? qsTr("That point is too gray to choose colors by. Pick a more colorful area.")
                     : panel.pickingColor
@@ -1011,11 +1005,11 @@ Rectangle {
                         Layout.fillWidth: true
                         Label { Layout.fillWidth: true; text: sampledField.label }
                         Label {
-                            opacity: 0.8
+                            color: theme.text.secondary
                             text: sampledField.value.toLocaleString(Qt.locale(), 'f', 0)
                         }
                     }
-                    Slider {
+                    AppSlider {
                         objectName: "sampledSlider" + sampledField.modelData.field
                         Layout.fillWidth: true
                         Layout.preferredHeight: panel.compact ? 18 : 26
@@ -1049,7 +1043,7 @@ Rectangle {
                 }
             }
             // Black and white (issue #14): the photo as gray, each range lighter or darker.
-            CheckBox {
+            AppCheckBox {
                 id: monochrome
                 objectName: "monochrome"
                 visible: panel.showingColor
@@ -1081,7 +1075,7 @@ Rectangle {
                 visible: panel.showingColor
                 Layout.topMargin: 6
                 text: qsTr("Color grading")
-                opacity: 0.8
+                color: theme.text.secondary
             }
             RowLayout {
                 id: grading
@@ -1114,7 +1108,7 @@ Rectangle {
                     required property string modelData
                     control: backend.firstGradingControl + grading.zone * 3 + index
                     // The hue's swatch shows the zone's tint.
-                    swatch: index === 0 ? Qt.hsva(backend.values[control] / 360, 1, 1, 1) : "transparent"
+                    swatch: index === 0 ? Qt.hsva(backend.values[control] / 360, 1, 1, 1) : theme.surface.clear
                     label: qsTranslate("AdjustmentPanel", modelData)
                     // The full name from the table, such as "Shadows hue".
                     accessibleName: qsTranslate("Adjustments", backend.controlLabels[control])
@@ -1170,7 +1164,7 @@ Rectangle {
                 visible: effectTabs.currentIndex === 0 && (panel.pickingNeutral || panel.neutralTooDark)
                 Layout.fillWidth: true
                 wrapMode: Text.Wrap
-                opacity: 0.8
+                color: theme.text.secondary
                 text: panel.neutralTooDark
                     ? qsTr("That point is too dark to set the white balance. Pick a lighter neutral area.")
                     : qsTr("Click a point in the photo that should be neutral gray or white.")
@@ -1182,7 +1176,6 @@ Rectangle {
                 Layout.fillWidth: true
                 Layout.topMargin: 6
                 canEdit: panel.canEdit && !panel.cropping
-                lineColor: panel.lineColor
                 onAdjusting: panel.adjusting()
             }
             // Calibration (issue #237), last on the Develop tab, below the curve, as in Lightroom: Shadows
@@ -1192,7 +1185,7 @@ Rectangle {
                 Layout.topMargin: panel.compact ? 4 : 8
                 visible: panel.showingDevelop
                 text: qsTr("Calibration")
-                opacity: 0.8
+                color: theme.text.secondary
                 Accessible.role: Accessible.Heading
             }
             Repeater {

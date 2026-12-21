@@ -49,7 +49,7 @@ Item {
             y: modelData.y
             width: Math.max(0, modelData.width)
             height: Math.max(0, modelData.height)
-            color: Qt.rgba(0, 0, 0, 0.35)
+            color: theme.photo.boxShade
         }
     }
     // The box: a dark line under a light one, so it shows on any photo.
@@ -59,14 +59,14 @@ Item {
         y: overlay.boxTop - 1.5
         width: overlay.boxRight - overlay.boxLeft + 3
         height: overlay.boxBottom - overlay.boxTop + 3
-        color: "transparent"
-        border.color: Qt.rgba(0, 0, 0, 0.6)
+        color: theme.surface.clear
+        border.color: theme.photo.outlineDark
         border.width: 3
         Rectangle {
             anchors.fill: parent
             anchors.margins: 0.75
-            color: "transparent"
-            border.color: "white"
+            color: theme.surface.clear
+            border.color: theme.photo.outlineLight
             border.width: 1.5
         }
     }
@@ -104,8 +104,8 @@ Item {
             y: (index === 0 ? overlay.boxTop : overlay.boxBottom) - size / 2
             width: size
             height: size
-            color: "white"
-            border.color: "black"
+            color: theme.photo.handleFill
+            border.color: theme.photo.handleBorder
             border.width: 2
             activeFocusOnTab: true
             Keys.onPressed: function(event) {
@@ -130,8 +130,8 @@ Item {
                 anchors.centerIn: parent
                 width: parent.width + 8
                 height: parent.height + 8
-                color: "transparent"
-                border.color: theme.accent
+                color: theme.surface.clear
+                border.color: theme.focus.ring
                 border.width: 2
                 visible: corner.activeFocus
             }

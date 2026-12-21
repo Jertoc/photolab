@@ -51,8 +51,8 @@ Item {
             const ctx = getContext("2d")
             if (overlay.trailPainted === 0)
                 ctx.reset()
-            ctx.fillStyle = overlay.brushErase ? "rgba(200, 200, 200, 0.35)"
-                          : overlay.brush === 0 ? "rgba(60, 200, 90, 0.35)" : "rgba(240, 140, 40, 0.35)"
+            ctx.fillStyle = overlay.brushErase ? theme.photo.brushErase
+                          : overlay.brush === 0 ? theme.photo.brushFocus : theme.photo.brushBlur
             for (let i = overlay.trailPainted; i < overlay.trail.length; ++i) {
                 if (overlay.trail[i].length < 3)
                     continue
@@ -70,7 +70,7 @@ Item {
             ctx.reset()
             if (overlay.outline.length < 2)
                 return
-            for (const pass of [{color: "rgba(0, 0, 0, 0.6)", width: 3}, {color: "white", width: 1.5}]) {
+            for (const pass of [{color: theme.photo.outlineDark, width: 3}, {color: theme.photo.outlineLight, width: 1.5}]) {
                 ctx.strokeStyle = pass.color
                 ctx.lineWidth = pass.width
                 overlay.polygon(ctx, overlay.outline)
