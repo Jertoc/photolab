@@ -867,7 +867,7 @@ ColumnLayout {
                 from: -100
                 to: 100
                 // A local Exposure of 100 adds 3 EV.
-                scale: index === 0 ? 0.03 : 1
+                displayScale: index === 0 ? 0.03 : 1
                 decimals: index === 0 ? 2 : 0
                 unit: index === 0 ? qsTr("%1 EV") : "%1"
                 value: maskPanel.current ? maskPanel.current.local[index] : 0

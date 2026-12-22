@@ -25,8 +25,8 @@ ColumnLayout {
     property real defaultValue: 0
     // The least difference between two values; the slider's own steps may be larger.
     property real precision: 1
-    // The number shown is value * scale + offset, with so many decimals, in the unit.
-    property real scale: 1
+    // The number shown is value * displayScale + offset, with so many decimals, in the unit.
+    property real displayScale: 1
     property real offset: 0
     property int decimals: 0
     property string unit: "%1"
@@ -36,9 +36,9 @@ ColumnLayout {
     signal moved(real value)
     signal finished()
 
-    function plainText(value) { return (value * scale + offset).toFixed(decimals) }
+    function plainText(value) { return (value * displayScale + offset).toFixed(decimals) }
     function shownText(value) {
-        return unit.arg((value * scale + offset).toLocaleString(Qt.locale(), 'f', decimals))
+        return unit.arg((value * displayScale + offset).toLocaleString(Qt.locale(), 'f', decimals))
     }
     function limited(value) {
         return Math.max(from, Math.min(to, Math.round(value / precision) * precision))
@@ -54,7 +54,7 @@ ColumnLayout {
     function setTyped(typed) {
         const number = typed.trim() === "" ? NaN : Number(typed)
         if (isFinite(number))
-            setTo(limited((number - offset) / scale))
+            setTo(limited((number - offset) / displayScale))
     }
     // The first click of a double-click may have moved the slider: its step is still open, so the
     // reset is part of it.

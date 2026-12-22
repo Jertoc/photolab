@@ -158,7 +158,7 @@ Rectangle {
         // Every control's default is 0. A number typed for Exposure can be finer than the slider's steps.
         stepSize: inEv ? 5 : 1
         value: backend.values[control]
-        scale: inEv ? 0.01 : inPixels ? 0.1 : 1
+        displayScale: inEv ? 0.01 : inPixels ? 0.1 : 1
         offset: inPixels ? 1 : 0
         decimals: inEv ? 2 : inPixels ? 1 : 0
         unit: inEv ? qsTr("%1 EV") : inPixels ? qsTr("%1 px") : "%1"

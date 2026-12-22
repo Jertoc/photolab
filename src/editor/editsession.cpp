@@ -279,6 +279,7 @@ QUrl EditSession::suggestedExport(const QString &nameTemplate) const {
 void EditSession::forgetSelection() {
     m_exportSelection = -1;
     m_activeControl = -1;
+    m_beforeGesture.reset();
     m_depthStroke = -1;
     // Another catalog's photos: nothing of the last paste is here to undo. The copy stays.
     m_lastPaste.clear();
@@ -763,6 +764,9 @@ void EditSession::push(const Adjustments &edits, bool rebuildBase) {
     auto &photo = m_library.selectedPhoto();
     if (photo.edits() == edits)
         return;
+    // A step pushed drops the steps to redo, and the oldest of a full history: kept until the gesture ends.
+    if (m_activeControl >= 0)
+        m_beforeGesture = photo.catalogHistory();
     photo.pushEdits(edits);
     refresh(rebuildBase);
     if (m_activeControl < 0)
@@ -833,18 +837,16 @@ bool EditSession::setCurve(int curve, const QVariantList &points) {
     if (m_activeControl != control) {
         finishAdjustment();
         m_activeControl = control;
-        m_curveStepPushed = false;
         emit activeControlChanged();
     }
     edits.curves[curve] = parsed;
-    if (m_curveStepPushed) {
+    if (m_beforeGesture) {
         photo.history[photo.step] = edits;
         refresh(true);
     } else if (edits == photo.edits()) {
         photo.history[photo.step] = edits;
         refresh(false);
     } else {
-        m_curveStepPushed = true;
         push(edits, true);
     }
     return true;
@@ -1051,19 +1053,20 @@ void EditSession::finishAdjustment() {
         m_depthStroke = -1;
         refresh(true);
     }
-    // A curve gesture that bent the curve and then straightened it again changed nothing: its step
-    // folds into the one before, keeping the points where they were left. So does a slider's that
-    // ended where it began, as a double-click that resets one already at its default (issue #254).
-    if ((m_activeControl < Adjustments::Count || m_curveStepPushed) && m_library.selected() >= 0) {
+    // A gesture that ended where it began changed nothing, as a double-click that resets a slider
+    // already at its default (issue #254): the history is put back whole, steps to redo and all. A
+    // curve bent and straightened again keeps its points where they were left, in the step it began on.
+    if (m_beforeGesture && m_library.selected() >= 0) {
         auto &photo = m_library.selectedPhoto();
-        if (photo.step > 0 && photo.history[photo.step] == photo.history[photo.step - 1]) {
-            photo.history[photo.step - 1] = photo.history[photo.step];
-            photo.history.resize(photo.step);
-            --photo.step;
+        if (photo.edits() == m_beforeGesture->steps[m_beforeGesture->step]) {
+            const auto curves = photo.edits().curves;
+            photo.history = m_beforeGesture->steps;
+            photo.step = m_beforeGesture->step;
+            photo.history[photo.step].curves = curves;
             refresh(false);
         }
     }
-    m_curveStepPushed = false;
+    m_beforeGesture.reset();
     m_activeControl = -1;
     m_brushMask = -1;
     queueCurrentEdit();
