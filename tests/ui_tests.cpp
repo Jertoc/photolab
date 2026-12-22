@@ -11341,6 +11341,34 @@ private slots:
         QTRY_VERIFY(!w.backend.catalogSaving());
     }
 
+    // Issue #255: removing a keyword moves the focus to the next one, with the ring only when a key removed it.
+    void removedKeywordsRingTheNextOnlyByKey() {
+        QTemporaryDir dir;
+        LayoutWindow w(dir.path(), dir.filePath("ui-settings.json"));
+        QVERIFY(w.open(dir.path(), 1, QSize(1160, 900)));
+        QCOMPARE(w.backend.addKeyword("Alder, Birch, Cedar, Dogwood, Elm", w.backend.photoKey()), QString());
+        showPanel(w.find("adjustmentPanel"), "info");
+        const auto chip = [&](const char *name) { return w.find(QString("keywordChip-") + name); };
+        // Each key follows a click, so the ring it shows is its own and not left from the key before.
+        struct Step { const char *clicked, *next; Qt::Key key; const char *after; };
+        for (const Step &step : {Step{"Alder", "Birch", Qt::Key_Delete, "Cedar"},
+                                 Step{"Cedar", "Dogwood", Qt::Key_Backspace, "Elm"}}) {
+            const QString button = QString("removeKeyword-") + step.clicked;
+            QTRY_VERIFY2(w.shows(button), step.clicked);
+            // Scrolls to the button only once the panel is laid out: before that, it is not yet where it will be.
+            QVERIFY2(w.click(button), step.clicked);
+            QTRY_VERIFY2(!chip(step.clicked), step.clicked);
+            QTRY_VERIFY2(chip(step.next) && chip(step.next)->hasActiveFocus(), step.next);
+            QVERIFY2(!w.ringed(chip(step.next)), step.next);
+            QTest::keyClick(w.window, step.key);
+            QTRY_VERIFY2(!chip(step.next) && chip(step.after) && chip(step.after)->hasActiveFocus(), step.after);
+            QVERIFY2(w.ringed(chip(step.after)), step.after);
+        }
+        QCOMPARE(w.backend.keywords(), QStringList({"Elm"}));
+        QVERIFY2(w.warnings.isEmpty(), qPrintable(w.warnings.join('\n')));
+        QTRY_VERIFY(!w.backend.catalogSaving());
+    }
+
     // Issue #255: in the filmstrip and the grid, the chosen tile with the keyboard on it doesn't look like
     // one that is only chosen, and a click leaves it only chosen.
     void focusedTilesDifferFromChosenOnes() {
