@@ -29,6 +29,9 @@ RowLayout {
             rail.forceActiveFocus(Qt.OtherFocusReason)
     }
 
+    onShownChanged: if (shown) reveal.play()
+    readonly property RevealAnimation reveal: RevealAnimation { target: holder }
+
     spacing: 0
     layoutDirection: onLeft ? Qt.LeftToRight : Qt.RightToLeft
     Layout.fillHeight: true
@@ -57,6 +60,8 @@ RowLayout {
         Layout.leftMargin: side.onLeft ? 0 : theme.spacing.s
         Layout.rightMargin: side.onLeft ? theme.spacing.s : 0
         Accessible.name: qsTr("Show the %1").arg(side.panelName)
+        readonly property bool ringed: activeFocus && theme.focusVisible
+        IconTip { control: rail }
         Keys.onReturnPressed: click()
         Keys.onEnterPressed: click()
         onClicked: {
@@ -67,8 +72,9 @@ RowLayout {
         background: Rectangle {
             radius: theme.radii.control
             color: rail.pressed ? theme.surface.pressed : rail.hovered ? theme.surface.hover : theme.surface.panel
-            border.width: rail.activeFocus ? theme.focus.width : 1
-            border.color: rail.activeFocus ? theme.focus.ring : theme.border.subtle
+            border.width: rail.ringed ? theme.focus.width : 1
+            border.color: rail.ringed ? theme.focus.ring : theme.border.subtle
+            FeedbackBehavior on color {}
         }
         contentItem: Item {
             AppIcon { anchors.centerIn: parent; name: side.onLeft ? "chevron-right" : "chevron-left" }

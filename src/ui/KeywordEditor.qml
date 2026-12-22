@@ -111,9 +111,11 @@ ColumnLayout {
                 }
                 background: Rectangle {
                     radius: height / 2
-                    color: theme.surface.card
-                    border.color: chip.activeFocus ? theme.focus.ring : theme.border.control
-                    border.width: chip.activeFocus ? 2 : 1
+                    color: !chip.enabled ? theme.surface.clear : chip.hovered ? theme.surface.hover : theme.surface.card
+                    readonly property bool ringed: chip.activeFocus && theme.focusVisible
+                    border.color: ringed ? theme.focus.ring : chip.enabled ? theme.border.control : theme.border.disabled
+                    border.width: ringed ? theme.focus.width : 1
+                    FeedbackBehavior on color {}
                 }
                 contentItem: RowLayout {
                     spacing: 0

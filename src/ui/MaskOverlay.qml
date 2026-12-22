@@ -156,16 +156,14 @@ Item {
                              ? [qsTr("Mask center"), qsTr("Mask width"), qsTr("Mask height")][index] ?? ""
                              : ""
             // The keyboard focus, drawn around the handle.
-            Rectangle {
+            FocusRing {
                 objectName: "focusRing"
+                overPhoto: true
                 anchors.centerIn: parent
                 width: parent.width + 8
                 height: parent.height + 8
                 radius: width / 2
-                color: theme.surface.clear
-                border.color: theme.focus.ring
-                border.width: 2
-                visible: handle.activeFocus
+                visible: handle.activeFocus && theme.focusVisible
             }
             Rectangle {
                 anchors.centerIn: parent

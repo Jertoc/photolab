@@ -406,7 +406,7 @@ ColumnLayout {
         visible: backend.autoMaskRunning
         Layout.fillWidth: true
         spacing: 6
-        BusyIndicator {
+        AppBusyIndicator {
             running: backend.autoMaskRunning
             Layout.preferredWidth: 24
             Layout.preferredHeight: 24

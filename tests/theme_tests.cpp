@@ -20,7 +20,9 @@
 #include <QSet>
 #include <QSignalSpy>
 #include <QTemporaryDir>
+#include <QScopeGuard>
 #include <QtTest>
+#include <algorithm>
 
 #include "editor/backend.h"
 #include "imaging/photo_io.h"
@@ -150,6 +152,7 @@ private slots:
 
         // A control's edge against its fill and against what it stands on. Scroll bars are the same gray.
         check("border.control", t.border.control, surfaces, 3.0);
+        check("border.hover", t.border.hover, surfaces, 3.0);
         for (const auto &accent : accents)
             check(qPrintable(accent.name), accent.color, surfaces, 3.0);
         check("focus.ring", t.focus.ring, surfaces, 3.0);
@@ -160,9 +163,11 @@ private slots:
         check("state.track", t.state.track, behindSliders, 3.0);
         check("state.trackFill", t.state.trackFill, behindSliders + QList<Named>{{"track", t.state.track}}, 3.0);
         check("state.thumb", t.state.thumb, behindSliders, 3.0);
+        check("state.thumbHover", t.state.thumbHover, behindSliders, 3.0);
+        check("state.thumbPressed", t.state.thumbPressed, behindSliders, 3.0);
         // The thumb's dark edge parts it from the groove on either side.
         check("state.thumbBorder", t.state.thumbBorder,
-              {{"thumb", t.state.thumb}, {"track", t.state.track}, {"trackFill", t.state.trackFill}}, 3.0);
+              {{"thumb", t.state.thumb}, {"thumbHover", t.state.thumbHover}, {"thumbPressed", t.state.thumbPressed}, {"track", t.state.track}, {"trackFill", t.state.trackFill}}, 3.0);
 
         // The tone curve's lines.
         for (const auto &[name, color] : QList<Named>{{"curveRed", photo.curveRed}, {"curveGreen", photo.curveGreen},
@@ -174,13 +179,278 @@ private slots:
         const QSet<QString> exemptText{"disabled"};
         const QSet<QString> exemptBorders{"disabled", "subtle"};
         const QSet<QString> checkedText{"primary", "secondary", "onAccent"};
-        const QSet<QString> checkedBorders{"control"};
+        const QSet<QString> checkedBorders{"control", "hover"};
         for (const auto &color : colorsOf(t.text))
             QVERIFY2(checkedText.contains(color.name) != exemptText.contains(color.name), qPrintable(color.name));
         for (const auto &color : colorsOf(t.border))
             QVERIFY2(checkedBorders.contains(color.name) != exemptBorders.contains(color.name), qPrintable(color.name));
         QCOMPARE(colorsOf(t.focus).size(), 2);
-        QCOMPARE(colorsOf(t.state).size(), 6);
+        QCOMPARE(colorsOf(t.state).size(), 8);
+    }
+
+    // Issue #255: each kind of control in each of its states, as docs/architecture.md lists them: what is
+    // drawn, on its own fill, and its edge or ring against that fill and what the control stands on.
+    void controlStatesMeetWcag_data() {
+        const DesignTokens t = DesignTokens::photoLabDark();
+        const auto &s = t.surface;
+        const QColor none;
+        QTest::addColumn<QColor>("ink");
+        QTest::addColumn<QColor>("fill");
+        QTest::addColumn<QColor>("edge");
+        QTest::addColumn<QList<QColor>>("around");
+        QTest::addColumn<bool>("disabled");
+        const auto row = [](const char *control, const char *state, const QColor &ink, const QColor &fill,
+                            const QColor &edge, const QList<QColor> &around, bool disabled = false) {
+            QTest::addRow("%s, %s", control, state) << ink << fill << edge << around << disabled;
+        };
+        const QList<QColor> everywhere{s.window, s.panel, s.dialog, s.canvas};
+
+        // Buttons, the module switcher, and a dialog's buttons are one control.
+        for (const char *control : {"button", "module switcher", "dialog button"}) {
+            row(control, "rest", t.text.primary, s.raised, t.border.control, everywhere);
+            row(control, "hover", t.text.primary, s.hover, t.border.control, everywhere);
+            row(control, "pressed", t.text.primary, s.pressed, t.border.control, everywhere);
+            row(control, "focus", t.text.primary, s.raised, t.focus.ring, everywhere);
+            row(control, "chosen", t.accent, s.selected, t.border.control, everywhere);
+            row(control, "chosen, hover", t.accent, s.hover, t.border.control, everywhere);
+            row(control, "chosen, pressed", t.accent, s.pressed, t.border.control, everywhere);
+            row(control, "chosen, focus", t.accent, s.selected, t.focus.ring, everywhere);
+            for (int i = 0; i < everywhere.size(); ++i)
+                QTest::addRow("%s, disabled on %s (%d)", control, qPrintable(everywhere[i].name()), i)
+                    << t.text.disabled << everywhere[i] << none << QList<QColor>{} << true;
+        }
+        for (const char *control : {"main button", "dialog button, main"}) {
+            row(control, "rest", t.text.onAccent, t.accent, none, {});
+            row(control, "hover", t.text.onAccent, t.state.accentHover, none, {});
+            row(control, "pressed", t.text.onAccent, t.state.accentPressed, none, {});
+            // The ring lies inside the fill.
+            row(control, "focus", t.text.onAccent, t.accent, t.focus.onAccent, {t.accent});
+            row(control, "fill", t.accent, s.window, none, {});
+        }
+        for (const QColor &around : {s.window, s.panel, s.canvas, s.menu}) {
+            const QByteArray control = "tool button on " + around.name().toLatin1();
+            row(control, "rest", t.text.primary, around, none, {});
+            row(control, "hover", t.text.primary, s.hover, none, {});
+            row(control, "pressed", t.text.primary, s.pressed, none, {});
+            row(control, "focus", t.text.primary, around, t.focus.ring, {around});
+            row(control, "disabled", t.text.disabled, around, none, {}, true);
+        }
+        row("section header", "rest", t.text.primary, s.raised, none, {});
+        row("section header", "hover", t.text.primary, s.hover, none, {});
+        row("section header", "pressed", t.text.primary, s.pressed, none, {});
+        row("section header", "focus", t.text.primary, s.raised, t.focus.ring, {s.panel});
+        row("section header", "disabled", t.text.disabled, s.panel, none, {}, true);
+
+        // Sliders stand on the panel, and on the window while cropping.
+        const QList<QColor> under{s.panel, s.canvas, s.window};
+        for (const QColor &around : under) {
+            const QByteArray control = "slider on " + around.name().toLatin1();
+            row(control, "track", t.state.track, around, none, {});
+            row(control, "fill, from zero or the start", t.state.trackFill, around, t.state.trackFill, {t.state.track});
+            row(control, "thumb", t.state.thumb, around, t.state.thumbBorder, {t.state.thumb});
+            row(control, "thumb, hover", t.state.thumbHover, around, t.state.thumbBorder, {t.state.thumbHover});
+            row(control, "thumb, pressed", t.state.thumbPressed, around, t.state.thumbBorder, {t.state.thumbPressed});
+            row(control, "focus", t.focus.ring, around, t.focus.ring, {t.state.thumbBorder});
+            row(control, "thumb, disabled", t.text.disabled, around, none, {}, true);
+        }
+
+        for (const char *control : {"text or number field", "combo box"}) {
+            const bool field = control[0] == 't';
+            const QColor rest = field ? s.sunken : s.raised;
+            row(control, "rest", t.text.primary, rest, t.border.control, everywhere);
+            row(control, "hover", t.text.primary, field ? s.sunken : s.hover, field ? t.border.hover : t.border.control,
+                everywhere);
+            row(control, "pressed", t.text.primary, field ? s.sunken : s.pressed, field ? t.accent : t.border.control,
+                everywhere);
+            row(control, "focus", t.text.primary, rest, t.focus.ring, everywhere);
+            row(control, "disabled", t.text.disabled, s.panel, none, {}, true);
+        }
+        row("text or number field", "placeholder", t.text.secondary, s.sunken, none, {});
+        row("text or number field", "selected text", t.text.onAccent, t.accent, none, {});
+        // A slider's number says where the field is, so its edge at rest only decorates.
+        row("slider's number", "rest", t.text.secondary, s.sunken, none, {});
+        row("slider's number", "hover", t.text.secondary, s.sunken, t.border.hover, {s.panel, s.window});
+
+        row("check box", "rest", t.text.primary, s.panel, t.border.control, {s.sunken, s.panel, s.dialog});
+        row("check box", "hover", t.text.primary, s.panel, t.border.control, {s.hover});
+        row("check box", "pressed", t.text.primary, s.panel, t.border.control, {s.pressed});
+        row("check box", "focus", t.text.primary, s.panel, t.focus.ring, {s.panel, s.dialog});
+        row("check box", "checked", t.text.onAccent, t.accent, t.accent, {s.panel, s.dialog});
+        row("check box", "checked, hover", t.text.onAccent, t.state.accentHover, t.state.accentHover, {s.panel, s.dialog});
+        row("check box", "checked, pressed", t.text.onAccent, t.state.accentPressed, t.state.accentPressed,
+            {s.panel, s.dialog});
+        row("check box", "disabled", t.text.disabled, s.panel, none, {}, true);
+
+        row("menu item", "rest", t.text.primary, s.menu, none, {});
+        row("menu item", "hover", t.text.primary, s.hover, none, {});
+        row("menu item", "pressed", t.text.primary, s.pressed, none, {});
+        row("menu item", "focus", t.text.primary, s.hover, t.focus.ring, {s.menu});
+        row("menu item", "checked", t.text.onAccent, t.accent, t.accent, {s.menu, s.hover});
+        row("menu item", "disabled", t.text.disabled, s.menu, none, {}, true);
+
+        // One background, on the window in either place.
+        for (const char *control : {"filmstrip tile", "grid tile"}) {
+            row(control, "rest", t.text.primary, s.card, none, {});
+            row(control, "hover", t.text.primary, s.hover, none, {});
+            row(control, "pressed", t.text.primary, s.pressed, none, {});
+            row(control, "chosen", t.text.primary, s.selected, t.accent, {s.window});
+            row(control, "chosen and focus", t.text.primary, s.selected, t.focus.ring, {s.selected, s.window});
+            row(control, "disabled", t.text.disabled, s.window, none, {}, true);
+        }
+    }
+
+    void controlStatesMeetWcag() {
+        QFETCH(QColor, ink);
+        QFETCH(QColor, fill);
+        QFETCH(QColor, edge);
+        QFETCH(QList<QColor>, around);
+        QFETCH(bool, disabled);
+        QCOMPARE(ink.alpha(), 255);
+        // Words need 4.5, and icons and parts of controls 3. WCAG asks nothing of what is disabled, but
+        // Photo Lab still keeps it legible.
+        const bool part = QByteArray(QTest::currentDataTag()).startsWith("slider on");
+        const double ratio = contrastRatio(ink, fill);
+        QVERIFY2(ratio >= (disabled || part ? 3.0 : 4.5), qPrintable(QString::number(ratio)));
+        if (!edge.isValid())
+            return;
+        for (const QColor &other : around + (part ? QList<QColor>{} : QList<QColor>{fill})) {
+            // The checked box's edge is its fill.
+            if (other == edge)
+                continue;
+            QVERIFY2(contrastRatio(edge, other) >= 3.0,
+                     qPrintable(QString("%1 beside %2: %3").arg(edge.name(), other.name()).arg(contrastRatio(edge, other))));
+        }
+    }
+
+    // Each state looks unlike the one it is reached from.
+    void controlStatesDiffer() {
+        const DesignTokens t = DesignTokens::photoLabDark();
+        const auto &s = t.surface;
+        for (const auto &fills : {QList<QColor>{s.raised, s.selected, s.hover, s.pressed}, QList<QColor>{s.card, s.selected, s.hover, s.pressed},
+                                  QList<QColor>{t.accent, t.state.accentHover, t.state.accentPressed},
+                                  QList<QColor>{t.state.thumb, t.state.thumbHover, t.state.thumbPressed, t.text.disabled},
+                                  QList<QColor>{t.border.subtle, t.border.control, t.border.hover, t.focus.ring}})
+            for (int i = 0; i < fills.size(); ++i)
+                for (int j = 0; j < i; ++j)
+                    QVERIFY2(fills[i] != fills[j], qPrintable(fills[i].name()));
+        QVERIFY(t.focus.width >= 2);
+        // Over a photo the ring has a dark line around it, so one of the two shows on any photo.
+        for (int gray = 0; gray <= 255; ++gray) {
+            const QColor photo(gray, gray, gray), line = over(photoTokens().outlineDark, photo);
+            QVERIFY2(std::max(contrastRatio(t.focus.ring, photo), contrastRatio(t.focus.ring, line)) >= 3.0,
+                     qPrintable(photo.name()));
+        }
+    }
+
+    // Issue #255: hover and press within 100 ms, panels, sections, and menus within 120 to 200, and nothing
+    // at all with either way of turning motion off.
+    void motionStaysShortAndTurnsOff() {
+        const auto restore = qScopeGuard([was = qgetenv("PHOTOLAB_REDUCE_MOTION"),
+                                          set = qEnvironmentVariableIsSet("PHOTOLAB_REDUCE_MOTION")] {
+            set ? qputenv("PHOTOLAB_REDUCE_MOTION", was) : qunsetenv("PHOTOLAB_REDUCE_MOTION");
+        });
+        const auto still = [](const MotionTokens &motion) {
+            const QMetaObject &meta = MotionTokens::staticMetaObject;
+            for (int i = 0; i < meta.propertyCount(); ++i)
+                if (meta.property(i).readOnGadget(&motion).toInt() != 0)
+                    return false;
+            return meta.propertyCount() == 3;
+        };
+        for (const char *off : {"", "0"}) {
+            qputenv("PHOTOLAB_REDUCE_MOTION", off);
+            Theme theme;
+            QVERIFY(!theme.motionOffByEnvironment() && !theme.reduceMotion());
+            QVERIFY(theme.motion().feedback > 0 && theme.motion().feedback <= 100);
+            QVERIFY(theme.motion().reveal >= 120 && theme.motion().reveal <= 200);
+            QSignalSpy changed(&theme, &Theme::motionChanged);
+            theme.setReduceMotion(true);
+            QCOMPARE(changed.count(), 1);
+            QVERIFY(theme.reduceMotion() && still(theme.motion()));
+            theme.setReduceMotion(true);
+            QCOMPARE(changed.count(), 1);
+            theme.setReduceMotion(false);
+            QVERIFY(!still(theme.motion()));
+        }
+        qputenv("PHOTOLAB_REDUCE_MOTION", "1");
+        Theme theme;
+        QVERIFY(theme.motionOffByEnvironment() && still(theme.motion()));
+        // The variable leaves the user's own choice as it is.
+        QVERIFY(!theme.reduceMotion());
+    }
+
+    void reduceMotionSurvivesAReload() {
+        QTemporaryDir dir;
+        const QString path = dir.filePath("ui-settings.json");
+        QVERIFY(!UiSettings(path).reduceMotion());
+        QVERIFY(!QFileInfo::exists(path));
+        QVERIFY(write(path, R"({"version": 1, "followOmarchyTheme": true, "later": [1, 2],
+            "workspace": {"theirs": 1, "developRight": {"open": false, "width": 300}}})"));
+        QVERIFY(!UiSettings(path).reduceMotion());
+        for (const bool reduce : {true, false}) {
+            QVERIFY(UiSettings(path).setReduceMotion(reduce));
+            QCOMPARE(UiSettings(path).reduceMotion(), reduce);
+            const auto json = QJsonDocument::fromJson(text(path).toUtf8()).object();
+            QCOMPARE(json.value("version").toInt(), 1);
+            QCOMPARE(json.value("reduceMotion"), QJsonValue(reduce));
+            QCOMPARE(json.value("followOmarchyTheme"), QJsonValue(true));
+            QCOMPARE(json.value("later").toArray().size(), 2);
+            QCOMPARE(json.value("workspace").toObject().value("theirs").toInt(), 1);
+            QCOMPARE(UiSettings(path).workspace().developRight.size, 300);
+            QVERIFY(!UiSettings(path).workspace().developRight.open);
+        }
+        // And the others, saved on their own, keep it.
+        QVERIFY(UiSettings(path).setReduceMotion(true));
+        QVERIFY(UiSettings(path).setFollowOmarchyTheme(false));
+        QVERIFY(UiSettings(path).setWorkspace({}));
+        QVERIFY(UiSettings(path).reduceMotion());
+    }
+
+    void unusableReduceMotionIsLeftAlone_data() {
+        QTest::addColumn<QByteArray>("contents");
+        QTest::newRow("corrupt") << QByteArray(R"({"version": 1, "reduceMotion": tr)");
+        QTest::newRow("newer version") << QByteArray(R"({"version": 2, "reduceMotion": true})");
+        QTest::newRow("another type") << QByteArray(R"({"version": 1, "reduceMotion": 1})");
+    }
+
+    void unusableReduceMotionIsLeftAlone() {
+        QFETCH(QByteArray, contents);
+        QTemporaryDir dir;
+        const QString path = dir.filePath("ui-settings.json");
+        QVERIFY(write(path, contents));
+        const FileState before = fileState(path);
+        UiSettings settings(path);
+        QVERIFY(!settings.reduceMotion());
+        // The choice holds until Photo Lab quits, and the file is as it was.
+        QVERIFY(!settings.setReduceMotion(true));
+        QVERIFY(settings.reduceMotion());
+        QVERIFY(fileState(path) == before);
+    }
+
+    // The ring follows the keyboard: the keys that move the focus show it, and a press hides it.
+    void focusShowsForTheKeyboardOnly() {
+        Theme theme;
+        QObject target;
+        const auto key = [&](int code, QEvent::Type type = QEvent::KeyPress) {
+            QKeyEvent event(type, code, Qt::NoModifier);
+            QCoreApplication::sendEvent(&target, &event);
+        };
+        const auto press = [&] {
+            QMouseEvent event(QEvent::MouseButtonPress, {}, QPointF(), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+            QCoreApplication::sendEvent(&target, &event);
+        };
+        QVERIFY(!theme.focusVisible());
+        // A letter is a shortcut, not a way to a control.
+        key(Qt::Key_J);
+        QVERIFY(!theme.focusVisible());
+        for (const int code : {Qt::Key_Tab, Qt::Key_Backtab, Qt::Key_Left, Qt::Key_Return}) {
+            key(code);
+            QVERIFY(theme.focusVisible());
+            press();
+            QVERIFY(!theme.focusVisible());
+        }
+        // A key a shortcut takes comes no further than this.
+        key(Qt::Key_F7, QEvent::ShortcutOverride);
+        QVERIFY(theme.focusVisible());
     }
 
     // Nothing around the photo tints how its colours look.
@@ -547,6 +817,8 @@ private slots:
             {"a glyph for an icon", QRegularExpression(R"re([\x22\x27][×✕✖−+▾▼▸▶⚙][\x22\x27]|\\u(00d7|2212|25[0-9a-f]{2}))re",
                                                        QRegularExpression::CaseInsensitiveOption)},
             {"the Material style", QRegularExpression(R"re(\bMaterial\b)re")},
+            {"a letter for an icon", QRegularExpression(R"re(\btext\s*:\s*(qsTr\()?[\x22\x27][xX<>*+-][\x22\x27])re")},
+            {"a numeric duration", QRegularExpression(R"re(\bduration\s*:\s*[0-9])re")},
         };
         static const QRegularExpression literal(R"re("([a-z]+)"|'([a-z]+)')re");
         QStringList problems;
@@ -570,6 +842,63 @@ private slots:
         QVERIFY2(problems.isEmpty(), qPrintable(problems.join('\n')));
     }
 
+    // Issue #255: the only things that move are a fill's colour, a panel, section, or menu fading in, a
+    // section's chevron, a scroll bar, and the busy arc. Nothing moves the photo, a slider, or a size.
+    void onlyTheInterfaceMoves() {
+        static const QRegularExpression moves(R"re(\b(Behavior|[A-Z]\w*(Animation|Animator)|Transition)\b(\s+on\s+([\w.]+))?)re");
+        const QSet<QString> shared{"FeedbackBehavior.qml", "RevealAnimation.qml", "MenuTransition.qml"};
+        const QHash<QString, QStringList> allowed{{"PanelSection.qml", {"rotation"}}, {"AppScrollBar.qml", {"opacity"}},
+                                                  {"AppBusyIndicator.qml", {"rotation"}}};
+        int found = 0;
+        for (const QString &file : filesUnder(sourceDir + "/src/ui", "*.qml")) {
+            const QString name = QFileInfo(file).fileName();
+            for (const QString &line : text(file).split('\n')) {
+                const auto match = moves.match(withoutComment(line));
+                if (!match.hasMatch() || shared.contains(name))
+                    continue;
+                ++found;
+                const QString type = match.captured(1), on = match.captured(4);
+                const bool ours = type == "RevealAnimation" || type == "MenuTransition" || type == "Transition"
+                    || (type == "NumberAnimation" && allowed.contains(name)) || allowed.value(name).contains(on);
+                QVERIFY2(ours, qPrintable(name + ": " + line));
+            }
+            for (const QString &line : text(file).split('\n'))
+                if (line.contains("FeedbackBehavior on"))
+                    QVERIFY2(line.contains("FeedbackBehavior on color {}"), qPrintable(name + ": " + line));
+        }
+        QVERIFY(found > 5);
+    }
+
+    // Every icon-only button says what it does, which its tooltip repeats, and the ones that remove stay out
+    // of the Tab order, since Delete does the same.
+    void iconButtonsAreNamed() {
+        int buttons = 0, removers = 0;
+        for (const QString &file : filesUnder(sourceDir + "/src/ui", "*.qml")) {
+            const QString source = text(file);
+            static const QRegularExpression start(R"re(\bIconButton \{)re");
+            auto found = start.globalMatch(source);
+            while (found.hasNext()) {
+                const auto at = found.next();
+                int depth = 1;
+                qsizetype end = at.capturedEnd();
+                while (end < source.size() && depth > 0) {
+                    depth += source[end] == '{' ? 1 : source[end] == '}' ? -1 : 0;
+                    ++end;
+                }
+                const QString body = source.mid(at.capturedStart(), end - at.capturedStart());
+                ++buttons;
+                QVERIFY2(body.contains("Accessible.name:") && body.contains("iconName:"), qPrintable(file + ": " + body));
+                if (body.contains("iconName: \"close\"")) {
+                    ++removers;
+                    QVERIFY2(body.contains("focusPolicy: Qt.NoFocus"), qPrintable(file + ": " + body));
+                }
+            }
+        }
+        QVERIFY(buttons >= 9);
+        QCOMPARE(removers, 3);
+        QVERIFY(text(sourceDir + "/src/ui/IconButton.qml").contains("IconTip { control: button }"));
+    }
+
     // A token misspelled in QML is only undefined there, so each is looked up here.
     void qmlNamesRealTokens() {
         const QHash<QString, const QMetaObject *> groups{
@@ -577,7 +906,8 @@ private slots:
             {"border", &BorderTokens::staticMetaObject}, {"focus", &FocusTokens::staticMetaObject},
             {"state", &StateTokens::staticMetaObject}, {"photo", &PhotoTokens::staticMetaObject},
             {"spacing", &SpacingTokens::staticMetaObject}, {"radii", &RadiusTokens::staticMetaObject},
-            {"fontSize", &FontSizeTokens::staticMetaObject}, {"fontWeight", &FontWeightTokens::staticMetaObject}};
+            {"fontSize", &FontSizeTokens::staticMetaObject}, {"fontWeight", &FontWeightTokens::staticMetaObject},
+            {"motion", &MotionTokens::staticMetaObject}};
         static const QRegularExpression use(R"re(\btheme\.([a-zA-Z]+)(?:\.([a-zA-Z]+))?)re");
         int uses = 0;
         for (const QString &file : filesUnder(sourceDir + "/src/ui", "*.qml")) {

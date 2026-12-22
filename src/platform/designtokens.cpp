@@ -52,7 +52,7 @@ DesignTokens DesignTokens::photoLabDark() {
     surface.sunken = gray(0x14);
     surface.hover = gray(0x3a);
     surface.pressed = gray(0x44);
-    surface.selected = gray(0x3a);
+    surface.selected = gray(0x34);
     surface.caption = gray(0x1c, 0xcc);
     surface.scrim = gray(0x00, 0x88);
     surface.clear = Qt::transparent;
@@ -64,6 +64,7 @@ DesignTokens DesignTokens::photoLabDark() {
 
     tokens.border.subtle = gray(0x3a);
     tokens.border.control = gray(0x94);
+    tokens.border.hover = gray(0xc8);
     tokens.border.disabled = gray(0x4c);
 
     tokens.focus.ring = tokens.accent;
@@ -73,7 +74,9 @@ DesignTokens DesignTokens::photoLabDark() {
     tokens.state.accentPressed = QColor(0xE0, 0xBC, 0x08);
     tokens.state.track = gray(0x74);
     tokens.state.trackFill = tokens.accent;
-    tokens.state.thumb = tokens.text.primary;
+    tokens.state.thumb = gray(0xdc);
+    tokens.state.thumbHover = Qt::white;
+    tokens.state.thumbPressed = tokens.accent;
     tokens.state.thumbBorder = surface.sunken;
     return tokens;
 }
@@ -108,6 +111,7 @@ DesignTokens DesignTokens::fromPalette(const QColor &background, const QColor &f
 
     tokens.border.subtle = tint(.18);
     tokens.border.control = tint(.5);
+    tokens.border.hover = tint(.75);
     tokens.border.disabled = tint(.18);
 
     tokens.focus.ring = accent;
@@ -117,7 +121,9 @@ DesignTokens DesignTokens::fromPalette(const QColor &background, const QColor &f
     tokens.state.accentPressed = mixed(accent, background, .15);
     tokens.state.track = tint(.4);
     tokens.state.trackFill = accent;
-    tokens.state.thumb = foreground;
+    tokens.state.thumb = tint(.85);
+    tokens.state.thumbHover = foreground;
+    tokens.state.thumbPressed = accent;
     tokens.state.thumbBorder = background;
 
     tokens.radii.small = std::min(rounding, RadiusTokens().small);
