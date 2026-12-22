@@ -20,6 +20,7 @@
 #include "platform/portalfilepicker.h"
 #include "platform/theme.h"
 #include "platform/uisettings.h"
+#include "platform/workspacelayout.h"
 #include "ui/photoprovider.h"
 
 namespace {
@@ -83,6 +84,8 @@ int main(int argc, char *argv[]) {
         if (!settings.setFollowOmarchyTheme(theme.followOmarchyTheme()))
             emit theme.followOmarchyThemeNotSaved();
     });
+    // A screenshot shows the default layout, and what its keys change isn't kept.
+    WorkspaceLayout workspace(nullptr, shot.isEmpty() ? &settings : nullptr);
     Backend backend;
     PortalFilePicker picker;
     backend.setPicker(&picker);
@@ -90,6 +93,7 @@ int main(int argc, char *argv[]) {
     QQmlApplicationEngine engine;
     engine.addImageProvider("photos", new PhotoProvider(backend));
     engine.rootContext()->setContextProperty("theme", &theme);
+    engine.rootContext()->setContextProperty("workspace", &workspace);
     engine.rootContext()->setContextProperty("backend", &backend);
     engine.load(QUrl("qrc:/Main.qml"));
     if (engine.rootObjects().isEmpty())

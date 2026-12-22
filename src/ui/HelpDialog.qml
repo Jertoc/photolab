@@ -17,7 +17,13 @@ AppDialog {
         activeFocusOnTab: true
         Repeater {
             model: [
-                [qsTr("Library"), "Ctrl+L"],
+                [qsTr("Library"), "G"], [qsTr("Develop"), "D"],
+                [qsTr("Switch between Library and Develop"), "Ctrl+L"],
+                [qsTr("Show or hide the left panel"), "F7"], [qsTr("Show or hide the right panel"), "F8"],
+                [qsTr("Show or hide the filmstrip"), "F6"],
+                [qsTr("Expand or collapse Develop, Color, Effects, Info"), "Ctrl+1–4"],
+                [qsTr("Expand or collapse Presets, Snapshots, Versions, History"), "Ctrl+5–8"],
+                [qsTr("Expand or collapse Folders, Albums, Collections (Library)"), "Ctrl+1–3"],
                 [qsTr("Open the focused photo"), "Enter"], [qsTr("Back to the library"), "Esc"],
                 [qsTr("Mark a photo for review"), "Space"],
                 [qsTr("Toggle Quick Collection membership"), "B"],
@@ -34,15 +40,15 @@ AppDialog {
                 [qsTr("Stop picking a point"), "Esc"],
                 [qsTr("Rotate right"), "Ctrl+R"], [qsTr("Rotate left"), "Ctrl+Shift+R"],
                 [qsTr("Copy settings"), "Ctrl+Shift+C"], [qsTr("Paste settings"), "Ctrl+Shift+V"],
-                [qsTr("Switch adjustment tabs"), "E"], [qsTr("Show clipping"), "J"],
-                [qsTr("Show the mask overlay (Masks tab)"), "O"],
+                [qsTr("Next of Develop, Color, and Effects"), "E"], [qsTr("Show clipping"), "J"],
+                [qsTr("Show the mask overlay (Masks)"), "O"],
                 [qsTr("Smaller or larger brush (brush mask)"), "[ / ]"],
-                [qsTr("Smaller or larger spot (Retouch tab)"), "[ / ]"],
-                [qsTr("Delete the chosen spot (Retouch tab)"), "Delete"],
-                [qsTr("Visualize spots (Retouch tab)"), "A"],
+                [qsTr("Smaller or larger spot (Retouch)"), "[ / ]"],
+                [qsTr("Delete the chosen spot (Retouch)"), "Delete"],
+                [qsTr("Visualize spots (Retouch)"), "A"],
                 [qsTr("Move the focused mask handle, box corner, or spot"), qsTr("Arrows, Shift+Arrows")],
                 [qsTr("Select the object in the box (focused corner)"), "Enter"],
-                [qsTr("Cancel the object's box (Masks tab)"), "Esc"],
+                [qsTr("Cancel the object's box (Masks)"), "Esc"],
                 [qsTr("Quit"), "Q"], [qsTr("Keyboard shortcuts"), "?"]
             ]
             delegate: RowLayout {

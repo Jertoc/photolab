@@ -16,6 +16,21 @@ Read this when joining the project, resuming work, or switching agents. [AGENTS.
 | CI runner | Since [PR #203](https://github.com/Jertoc/photolab/pull/203) the Build and test job runs on the maintainer's self-hosted runner `self-hosted-runner` (`~/actions-runner`, started with `run.sh`), in the same `archlinux:latest` container, because the hosted Actions minutes ran out. The runner needs Docker; a PR's checks wait until the runner is online. PR #203 was merged with `gh pr merge` at the maintainer's request, without `bin/finish-pr` or a fresh review; CI passed on its head `1d72ab0`. |
 | Verification | Each PR below passed `bin/test`, a fresh review recorded on the PR, and GitHub Actions before `bin/finish-pr` merged it. |
 
+## Issue #254 Library and Develop layout (committed locally; not reviewed)
+
+On `feature/254-layout-modules` (base `5ae3790`). The design, sizes, settings, and shortcuts are in [Workspace layout](architecture.md#workspace-layout), and the decisions of December 21, 2026 are in [project memory](project-memory.md). No catalog schema, imaging, recipe, or dependency change.
+
+- **Snapshots** were a feature already (issue #16), so the left panel shows those; nothing new is stored. Virtual copies, which shared the History tab with them, have a section of their own, **Versions**.
+- `EditSession::finishAdjustment` now drops a slider's undo step that ends where it began, as it did for the curve.
+- Renamed or removed `objectName`s: `libraryToggle` is `libraryModule` and `developModule`; `libraryFolder` is `libraryFolders`; `libraryAlbum` is `libraryAlbums` and `libraryCollections`; `masksTab` and `retouchTab` are `masksTool` and `retouchTool`; `colorTab` and `infoTab` are `colorSection` and `infoSection`; `adjustmentTabs` and `historyTab` are gone (`adjustmentPanel.show(name)` and `showing`; the history is on the left).
+
+Verified locally on December 21, 2026:
+
+- Full `bin/test`: 11/11 suites, with `photolab_ui_tests` 108/108 and `photolab_theme_tests` 33/33. The UI tests also passed 108/108 with DejaVu Sans.
+- Offscreen screenshots at 1160×760, 700×560, 680×540, and 1920×1080, at 100% and 200%: Library, Develop, both panels hidden, crop, and filmstrip hidden.
+
+Still to do: a fresh review, the PR and its GitHub Actions run, and a check on a real desktop (dragging the grips, double-clicks, and fractional scaling). `docs/photo-lab.webp` still shows the old layout.
+
 ## Issue #253 design system (verified locally; ready for PR & desktop smoke checks)
 
 Implemented on `feature/253-design-system` (base `0ec0a14`). The design is in [Design system](architecture.md#design-system), and the decisions of December 21, 2026 are in [project memory](project-memory.md).

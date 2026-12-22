@@ -2,7 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 
-// The Retouch tab (issue #24): heal and clone spots. A click on the photo places a spot of the
+// The Retouch tool (issue #24): heal and clone spots. A click on the photo places a spot of the
 // chosen type and size, its source found nearby (RetouchOverlay); the chosen spot's circle, its
 // source, and the line between them show there, and either circle can be dragged. Heal or Clone,
 // Size, Feather, and Opacity show the chosen spot's and change it, and are what the next spot is
@@ -91,7 +91,7 @@ ColumnLayout {
             backend.setSpotCatchlight(chosen, on)
         }
     }
-    // [ and ] (WindowShortcuts, while the tab shows): a quarter smaller or larger, one undo step.
+    // [ and ] (WindowShortcuts, while the tool shows): a quarter smaller or larger, one undo step.
     function resize(larger) {
         spotSize = Math.max(1, Math.min(100, larger ? Math.max(spotSize + 1, Math.round(spotSize * 1.25))
                                                     : Math.min(spotSize - 1, Math.round(spotSize / 1.25))))
@@ -159,48 +159,31 @@ ColumnLayout {
     // Size, and Feather and Opacity for heal and clone, or Pupil and Darken for red eye and Pupil for
     // pet eye: the chosen spot's, a drag one undo step; the next spot's too.
     Repeater {
-        model: [{key: "spotSize", label: QT_TR_NOOP("Size"), from: 1, set: "setSpotSize", modes: [0, 1, 2, 3]},
-                {key: "spotFeather", label: QT_TR_NOOP("Feather"), from: 0, set: "setSpotFeather", modes: [0, 1]},
-                {key: "spotOpacity", label: QT_TR_NOOP("Opacity"), from: 0, set: "setSpotOpacity", modes: [0, 1]},
-                {key: "spotPupil", label: QT_TR_NOOP("Pupil"), from: 10, set: "setSpotPupil", modes: [2, 3]},
-                {key: "spotDarken", label: QT_TR_NOOP("Darken"), from: 0, set: "setSpotDarken", modes: [2]}]
-        delegate: ColumnLayout {
-            id: setting
+        model: [{key: "spotSize", label: QT_TR_NOOP("Size"), from: 1, standard: 20, set: "setSpotSize", modes: [0, 1, 2, 3]},
+                {key: "spotFeather", label: QT_TR_NOOP("Feather"), from: 0, standard: 50, set: "setSpotFeather", modes: [0, 1]},
+                {key: "spotOpacity", label: QT_TR_NOOP("Opacity"), from: 0, standard: 100, set: "setSpotOpacity", modes: [0, 1]},
+                {key: "spotPupil", label: QT_TR_NOOP("Pupil"), from: 10, standard: 80, set: "setSpotPupil", modes: [2, 3]},
+                {key: "spotDarken", label: QT_TR_NOOP("Darken"), from: 0, standard: 50, set: "setSpotDarken", modes: [2]}]
+        delegate: ValueSlider {
             required property var modelData
-            Layout.fillWidth: true
-            visible: setting.modelData.modes.indexOf(retouchPanel.spotType) >= 0
-            spacing: 0
-            RowLayout {
-                Layout.fillWidth: true
-                Label { Layout.fillWidth: true; text: qsTranslate("RetouchPanel", setting.modelData.label) }
-                Label {
-                    objectName: setting.modelData.key + "Value"
-                    color: theme.text.secondary
-                    text: retouchPanel[setting.modelData.key]
-                }
+            visible: modelData.modes.indexOf(retouchPanel.spotType) >= 0
+            label: qsTranslate("RetouchPanel", modelData.label)
+            accessibleName: qsTr("Spot %1").arg(label.toLowerCase())
+            sliderName: modelData.key
+            valueName: modelData.key + "Value"
+            compact: retouchPanel.compact
+            editable: retouchPanel.editable
+            from: modelData.from
+            defaultValue: modelData.standard
+            value: retouchPanel[modelData.key]
+            onMoved: value => {
+                retouchPanel[modelData.key] = value
+                if (retouchPanel.current === null)
+                    return
+                retouchPanel.adjusting()
+                backend[modelData.set](retouchPanel.chosen, modelData.key === "spotSize" ? value / 1000 : value)
             }
-            AppSlider {
-                objectName: setting.modelData.key
-                Layout.fillWidth: true
-                Layout.preferredHeight: retouchPanel.compact ? 18 : 26
-                from: setting.modelData.from
-                to: 100
-                stepSize: 1
-                value: retouchPanel[setting.modelData.key]
-                enabled: retouchPanel.editable
-                Accessible.name: qsTr("Spot %1").arg(qsTranslate("RetouchPanel", setting.modelData.label).toLowerCase())
-                onMoved: {
-                    retouchPanel[setting.modelData.key] = value
-                    if (retouchPanel.current === null)
-                        return
-                    retouchPanel.adjusting()
-                    backend[setting.modelData.set](retouchPanel.chosen,
-                                                   setting.modelData.key === "spotSize" ? value / 1000 : value)
-                    if (!pressed)
-                        backend.finishAdjustment()
-                }
-                onPressedChanged: if (!pressed) backend.finishAdjustment()
-            }
+            onFinished: backend.finishAdjustment()
         }
     }
     AppCheckBox {
@@ -223,26 +206,16 @@ ColumnLayout {
         Accessible.description: qsTr("Shows edges and specks in white on gray, so dust stands out")
         onClicked: retouchPanel.toggleVisualize()
     }
-    ColumnLayout {
-        Layout.fillWidth: true
+    ValueSlider {
         visible: retouchPanel.visualize
-        spacing: 0
-        RowLayout {
-            Layout.fillWidth: true
-            Label { Layout.fillWidth: true; text: qsTr("Threshold") }
-            Label { objectName: "spotThresholdValue"; color: theme.text.secondary; text: retouchPanel.spotThreshold }
-        }
-        AppSlider {
-            objectName: "spotThreshold"
-            Layout.fillWidth: true
-            Layout.preferredHeight: retouchPanel.compact ? 18 : 26
-            from: 0
-            to: 100
-            stepSize: 1
-            value: retouchPanel.spotThreshold
-            Accessible.name: qsTr("Visualize spots threshold")
-            onMoved: retouchPanel.spotThreshold = value
-        }
+        label: qsTr("Threshold")
+        accessibleName: qsTr("Visualize spots threshold")
+        sliderName: "spotThreshold"
+        valueName: "spotThresholdValue"
+        compact: retouchPanel.compact
+        defaultValue: 50
+        value: retouchPanel.spotThreshold
+        onMoved: value => retouchPanel.spotThreshold = value
     }
     RowLayout {
         Layout.fillWidth: true

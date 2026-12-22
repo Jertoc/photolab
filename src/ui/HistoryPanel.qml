@@ -2,9 +2,10 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 
-// The History tab (issue #16): the open photo's named snapshots, which can be saved, restored as a
-// new undo step, renamed, and deleted, and its undo history, newest first, where a step can be
-// chosen as undo and redo would. Both are saved in the catalog and survive a restart.
+// The open photo's snapshots, versions, and history (issue #16), as sections of Develop's left panel:
+// its named snapshots, which can be saved, restored as a new undo step, renamed, and deleted; its
+// virtual copies; and its undo history, newest first, where a step can be chosen as undo and redo
+// would. All are saved in the catalog and survive a restart.
 ColumnLayout {
     id: history
     property bool canEdit: false
@@ -19,14 +20,15 @@ ColumnLayout {
     // The snapshot waiting for a second Delete press, or -1.
     property int confirmingDelete: -1
     property string status: ""
-    // Read once for all the rows, and only while the tab shows: a slider drag elsewhere changes the
+    readonly property bool snapshotsShown: visible && workspace.sections.snapshots
+    // Read once for all the rows, and only while the section shows: a slider drag elsewhere changes the
     // current step on every tick.
-    readonly property var steps: visible ? backend.historySteps : []
+    readonly property var steps: visible && workspace.sections.history ? backend.historySteps : []
     // Read once too; the rows are made per snapshot count, so a refresh doesn't rebuild them (and a
     // name being typed survives it).
-    readonly property var snapshotList: visible ? backend.snapshots : []
+    readonly property var snapshotList: snapshotsShown ? backend.snapshots : []
     // The open photo's other versions, to compare with (issue #16).
-    readonly property var versionList: visible ? backend.versions : []
+    readonly property var versionList: visible && workspace.sections.versions ? backend.versions : []
     // Whether a rename field has focus; set by the field itself.
     property bool renameFocused: false
     readonly property bool editingText: snapshotName.activeFocus || renameFocused
@@ -92,61 +94,200 @@ ColumnLayout {
         confirmingDelete = -1
         status = ""
     }
-    // Leaving the tab cancels a rename or a half-confirmed delete.
-    onVisibleChanged: if (!visible) {
+    // Hiding the snapshots cancels a rename or a half-confirmed delete.
+    onSnapshotsShownChanged: if (!snapshotsShown) {
         renaming = -1
         confirmingDelete = -1
     }
 
-    // Versions (issue #16): a virtual copy is its own library photo sharing the original's file.
+    // What the last action here did, whichever section it was in.
     Label {
-        text: qsTr("Versions")
-        font.weight: theme.fontWeight.strong
-    }
-    Label {
-        objectName: "versionStatus"
+        objectName: "snapshotStatus"
         Layout.fillWidth: true
+        visible: history.status !== ""
+        text: history.status
         wrapMode: Text.Wrap
         textFormat: Text.PlainText
         color: theme.text.secondary
-        text: backend.isVirtualCopy ? qsTr("This is the virtual copy “%1”, sharing the original's file.").arg(backend.versionName)
-                                    : qsTr("This is the original.")
     }
-    RowLayout {
-        Layout.fillWidth: true
-        ActionButton {
-            objectName: "createVirtualCopy"
+    PanelSection {
+        sectionName: "snapshots"
+        title: qsTr("Snapshots")
+        RowLayout {
             Layout.fillWidth: true
-            horizontalPadding: 3
-            text: qsTr("Create virtual copy")
-            enabled: history.canEdit && history.versionsEditable
-            onClicked: {
-                if (backend.createVirtualCopy())
-                    history.status = qsTr("Made the virtual copy “%1”.").arg(backend.versionName)
+            AppTextField {
+                id: snapshotName
+                objectName: "snapshotName"
+                Layout.fillWidth: true
+                maximumLength: 64
+                enabled: history.canEdit
+                placeholderText: qsTr("Snapshot name")
+                Accessible.name: qsTr("Snapshot name")
+                Keys.onReturnPressed: history.save()
+                Keys.onEnterPressed: history.save()
+            }
+            ActionButton {
+                objectName: "saveSnapshot"
+                text: qsTr("Save")
+                Accessible.name: qsTr("Save snapshot")
+                enabled: history.canEdit && snapshotName.text.trim() !== ""
+                onClicked: history.save()
             }
         }
-        ActionButton {
-            objectName: "removeVirtualCopy"
-            Layout.fillWidth: true
-            horizontalPadding: 3
-            visible: backend.isVirtualCopy
-            text: qsTr("Remove copy…")
-            Accessible.name: qsTr("Remove the virtual copy %1").arg(backend.versionName)
-            enabled: history.canEdit && history.versionsEditable
-            onClicked: removeDialog.open()
+        Label {
+            visible: history.snapshotList.length === 0
+            text: qsTr("No snapshots yet.")
+            color: theme.text.secondary
+        }
+        Repeater {
+            model: history.snapshotList.length
+            delegate: ColumnLayout {
+                id: snapshot
+                required property int index
+                readonly property var modelData: history.snapshotList[index] ?? ({name: ""})
+                Layout.fillWidth: true
+                spacing: 0
+                Loader {
+                    id: renameLoader
+                    Layout.fillWidth: true
+                    sourceComponent: history.renaming === snapshot.index ? renameField : nameLabel
+                }
+                Component {
+                    id: nameLabel
+                    Label {
+                        text: snapshot.modelData.name
+                        elide: Text.ElideRight
+                        textFormat: Text.PlainText
+                    }
+                }
+                Component {
+                    id: renameField
+                    AppTextField {
+                        objectName: "renameSnapshotField_" + snapshot.index
+                        maximumLength: 64
+                        Accessible.name: qsTr("New name for %1").arg(snapshot.modelData.name)
+                        // Set once, not bound, so a refresh never replaces what is typed.
+                        Component.onCompleted: { text = snapshot.modelData.name; forceActiveFocus(); selectAll() }
+                        // Clicking elsewhere cancels the rename, so no shortcut stays off.
+                        onActiveFocusChanged: {
+                            history.renameFocused = activeFocus
+                            if (!activeFocus && history.renaming === snapshot.index)
+                                history.renaming = -1
+                        }
+                        Component.onDestruction: history.renameFocused = false
+                        Keys.onReturnPressed: history.rename(snapshot.index, text)
+                        Keys.onEnterPressed: history.rename(snapshot.index, text)
+                        Keys.onEscapePressed: history.renaming = -1
+                    }
+                }
+                GridLayout {
+                    Layout.fillWidth: true
+                    columns: history.width < 260 ? 2 : 4
+                    rowSpacing: 0
+                    ActionButton {
+                        objectName: "restoreSnapshot_" + snapshot.index
+                        Layout.fillWidth: true
+                        horizontalPadding: 3
+                        text: qsTr("Restore")
+                        highlighted: true
+                        enabled: history.canEdit
+                        Accessible.name: qsTr("Restore %1").arg(snapshot.modelData.name)
+                        onClicked: {
+                            if (backend.restoreSnapshot(snapshot.index))
+                                history.status = qsTr("Restored “%1”. Undo takes it back.").arg(snapshot.modelData.name)
+                        }
+                    }
+                    ActionButton {
+                        objectName: "compareSnapshot_" + snapshot.index
+                        Layout.fillWidth: true
+                        horizontalPadding: 3
+                        text: qsTr("Compare")
+                        enabled: history.canEdit
+                        Accessible.name: qsTr("Compare %1 with the edit").arg(snapshot.modelData.name)
+                        onClicked: backend.setBefore(1, snapshot.index)
+                    }
+                    ActionButton {
+                        objectName: "renameSnapshot_" + snapshot.index
+                        Layout.fillWidth: true
+                        horizontalPadding: 3
+                        text: history.renaming === snapshot.index ? qsTr("Done") : qsTr("Rename")
+                        // Done must not take focus from the field, which would cancel the rename first.
+                        focusPolicy: Qt.NoFocus
+                        enabled: history.canEdit
+                        Accessible.name: qsTr("Rename %1").arg(snapshot.modelData.name)
+                        onClicked: {
+                            if (history.renaming === snapshot.index)
+                                history.rename(snapshot.index, renameLoader.item.text)
+                            else
+                                history.renaming = snapshot.index
+                        }
+                    }
+                    ActionButton {
+                        objectName: "deleteSnapshot_" + snapshot.index
+                        Layout.fillWidth: true
+                        horizontalPadding: 3
+                        text: history.confirmingDelete === snapshot.index ? qsTr("Delete?") : qsTr("Delete")
+                        enabled: history.canEdit
+                        Accessible.name: history.confirmingDelete === snapshot.index
+                            ? qsTr("Confirm deleting %1").arg(snapshot.modelData.name)
+                            : qsTr("Delete %1").arg(snapshot.modelData.name)
+                        onClicked: history.remove(snapshot.index)
+                    }
+                }
+            }
         }
     }
-    Repeater {
-        model: history.versionList.length
-        delegate: ActionButton {
-            required property int index
-            readonly property var version: history.versionList[index] ?? ({key: "", name: ""})
-            objectName: "compareVersion_" + index
+    // A virtual copy (issue #16) is its own library photo sharing the original's file.
+    PanelSection {
+        sectionName: "versions"
+        title: qsTr("Versions")
+        Label {
+            objectName: "versionStatus"
             Layout.fillWidth: true
-            horizontalPadding: 3
-            text: version.name === "" ? qsTr("Compare with the original") : qsTr("Compare with “%1”").arg(version.name)
-            enabled: history.canEdit
-            onClicked: backend.setBefore(3, version.key)
+            wrapMode: Text.Wrap
+            textFormat: Text.PlainText
+            color: theme.text.secondary
+            text: backend.isVirtualCopy ? qsTr("This is the virtual copy “%1”, sharing the original's file.").arg(backend.versionName)
+                                        : qsTr("This is the original.")
+        }
+        // One a row where both don't fit side by side.
+        GridLayout {
+            Layout.fillWidth: true
+            columns: history.width < 260 ? 1 : 2
+            ActionButton {
+                objectName: "createVirtualCopy"
+                Layout.fillWidth: true
+                horizontalPadding: 3
+                text: qsTr("Create virtual copy")
+                enabled: history.canEdit && history.versionsEditable
+                onClicked: {
+                    if (backend.createVirtualCopy())
+                        history.status = qsTr("Made the virtual copy “%1”.").arg(backend.versionName)
+                }
+            }
+            ActionButton {
+                objectName: "removeVirtualCopy"
+                Layout.fillWidth: true
+                horizontalPadding: 3
+                visible: backend.isVirtualCopy
+                text: qsTr("Remove copy…")
+                Accessible.name: qsTr("Remove the virtual copy %1").arg(backend.versionName)
+                enabled: history.canEdit && history.versionsEditable
+                onClicked: removeDialog.open()
+            }
+        }
+        Repeater {
+            model: history.versionList.length
+            delegate: ActionButton {
+                required property int index
+                readonly property var version: history.versionList[index] ?? ({key: "", name: ""})
+                objectName: "compareVersion_" + index
+                Layout.fillWidth: true
+                horizontalPadding: 3
+                text: version.name === "" ? qsTr("Compare with the original") : qsTr("Compare with “%1”").arg(version.name)
+                enabled: history.canEdit
+                onClicked: backend.setBefore(3, version.key)
+            }
         }
     }
     AppDialog {
@@ -185,186 +326,48 @@ ColumnLayout {
             }
         }
     }
-
-    Label {
-        Layout.topMargin: 8
-        text: qsTr("Snapshots")
-        font.weight: theme.fontWeight.strong
-    }
-    RowLayout {
-        Layout.fillWidth: true
-        AppTextField {
-            id: snapshotName
-            objectName: "snapshotName"
+    PanelSection {
+        sectionName: "history"
+        title: qsTr("History")
+        Label {
             Layout.fillWidth: true
-            maximumLength: 64
-            enabled: history.canEdit
-            placeholderText: qsTr("Snapshot name")
-            Accessible.name: qsTr("Snapshot name")
-            Keys.onReturnPressed: history.save()
-            Keys.onEnterPressed: history.save()
+            text: qsTr("Choose a step to go back to it. A new edit after an earlier step replaces the later ones.")
+            wrapMode: Text.Wrap
+            color: theme.text.secondary
         }
-        ActionButton {
-            objectName: "saveSnapshot"
-            text: qsTr("Save")
-            Accessible.name: qsTr("Save snapshot")
-            enabled: history.canEdit && snapshotName.text.trim() !== ""
-            onClicked: history.save()
-        }
-    }
-    Label {
-        objectName: "snapshotStatus"
-        Layout.fillWidth: true
-        visible: history.status !== ""
-        text: history.status
-        wrapMode: Text.Wrap
-        textFormat: Text.PlainText
-        color: theme.text.secondary
-    }
-    Label {
-        visible: history.snapshotList.length === 0
-        text: qsTr("No snapshots yet.")
-        color: theme.text.secondary
-    }
-    Repeater {
-        model: history.snapshotList.length
-        delegate: ColumnLayout {
-            id: snapshot
-            required property int index
-            readonly property var modelData: history.snapshotList[index] ?? ({name: ""})
-            Layout.fillWidth: true
-            spacing: 0
-            Loader {
-                id: renameLoader
+        Repeater {
+            objectName: "historySteps"
+            // Newest first.
+            model: history.steps.length
+            delegate: RowLayout {
+                id: stepRow
+                required property int index
+                readonly property int stepIndex: history.steps.length - 1 - index
                 Layout.fillWidth: true
-                sourceComponent: history.renaming === snapshot.index ? renameField : nameLabel
-            }
-            Component {
-                id: nameLabel
-                Label {
-                    text: snapshot.modelData.name
-                    elide: Text.ElideRight
-                    textFormat: Text.PlainText
-                }
-            }
-            Component {
-                id: renameField
-                AppTextField {
-                    objectName: "renameSnapshotField_" + snapshot.index
-                    maximumLength: 64
-                    Accessible.name: qsTr("New name for %1").arg(snapshot.modelData.name)
-                    // Set once, not bound, so a refresh never replaces what is typed.
-                    Component.onCompleted: { text = snapshot.modelData.name; forceActiveFocus(); selectAll() }
-                    // Clicking elsewhere cancels the rename, so no shortcut stays off.
-                    onActiveFocusChanged: {
-                        history.renameFocused = activeFocus
-                        if (!activeFocus && history.renaming === snapshot.index)
-                            history.renaming = -1
-                    }
-                    Component.onDestruction: history.renameFocused = false
-                    Keys.onReturnPressed: history.rename(snapshot.index, text)
-                    Keys.onEnterPressed: history.rename(snapshot.index, text)
-                    Keys.onEscapePressed: history.renaming = -1
-                }
-            }
-            RowLayout {
-                Layout.fillWidth: true
-                ActionButton {
-                    objectName: "restoreSnapshot_" + snapshot.index
+                spacing: 2
+                AppItemDelegate {
+                    id: step
+                    readonly property int stepIndex: stepRow.stepIndex
+                    readonly property bool current: stepIndex === backend.historyStep
+                    objectName: "historyStep_" + stepIndex
                     Layout.fillWidth: true
-                    horizontalPadding: 3
-                    text: qsTr("Restore")
-                    highlighted: true
                     enabled: history.canEdit
-                    Accessible.name: qsTr("Restore %1").arg(snapshot.modelData.name)
-                    onClicked: {
-                        if (backend.restoreSnapshot(snapshot.index))
-                            history.status = qsTr("Restored “%1”. Undo takes it back.").arg(snapshot.modelData.name)
-                    }
+                    highlighted: current
+                    text: history.stepText(stepIndex, history.steps[stepIndex]?.groups ?? [])
+                    Accessible.name: current ? qsTr("%1, current step").arg(text) : text
+                    // Undone steps.
+                    muted: stepIndex > backend.historyStep
+                    onClicked: backend.goToHistoryStep(stepIndex)
                 }
+                // Shows this step as Before beside the edit (issue #16).
                 ActionButton {
-                    objectName: "compareSnapshot_" + snapshot.index
-                    Layout.fillWidth: true
+                    objectName: "compareStep_" + stepRow.stepIndex
                     horizontalPadding: 3
                     text: qsTr("Compare")
                     enabled: history.canEdit
-                    Accessible.name: qsTr("Compare %1 with the edit").arg(snapshot.modelData.name)
-                    onClicked: backend.setBefore(1, snapshot.index)
+                    Accessible.name: qsTr("Compare step %1 with the edit").arg(stepRow.stepIndex + 1)
+                    onClicked: backend.setBefore(2, stepRow.stepIndex)
                 }
-                ActionButton {
-                    objectName: "renameSnapshot_" + snapshot.index
-                    Layout.fillWidth: true
-                    horizontalPadding: 3
-                    text: history.renaming === snapshot.index ? qsTr("Done") : qsTr("Rename")
-                    // Done must not take focus from the field, which would cancel the rename first.
-                    focusPolicy: Qt.NoFocus
-                    enabled: history.canEdit
-                    Accessible.name: qsTr("Rename %1").arg(snapshot.modelData.name)
-                    onClicked: {
-                        if (history.renaming === snapshot.index)
-                            history.rename(snapshot.index, renameLoader.item.text)
-                        else
-                            history.renaming = snapshot.index
-                    }
-                }
-                ActionButton {
-                    objectName: "deleteSnapshot_" + snapshot.index
-                    Layout.fillWidth: true
-                    horizontalPadding: 3
-                    text: history.confirmingDelete === snapshot.index ? qsTr("Delete?") : qsTr("Delete")
-                    enabled: history.canEdit
-                    Accessible.name: history.confirmingDelete === snapshot.index
-                        ? qsTr("Confirm deleting %1").arg(snapshot.modelData.name)
-                        : qsTr("Delete %1").arg(snapshot.modelData.name)
-                    onClicked: history.remove(snapshot.index)
-                }
-            }
-        }
-    }
-
-    Label {
-        Layout.topMargin: 8
-        text: qsTr("History")
-        font.weight: theme.fontWeight.strong
-    }
-    Label {
-        Layout.fillWidth: true
-        text: qsTr("Choose a step to go back to it. A new edit after an earlier step replaces the later ones.")
-        wrapMode: Text.Wrap
-        color: theme.text.secondary
-    }
-    Repeater {
-        objectName: "historySteps"
-        // Newest first.
-        model: history.steps.length
-        delegate: RowLayout {
-            id: stepRow
-            required property int index
-            readonly property int stepIndex: history.steps.length - 1 - index
-            Layout.fillWidth: true
-            spacing: 2
-            AppItemDelegate {
-                id: step
-                readonly property int stepIndex: stepRow.stepIndex
-                readonly property bool current: stepIndex === backend.historyStep
-                objectName: "historyStep_" + stepIndex
-                Layout.fillWidth: true
-                enabled: history.canEdit
-                highlighted: current
-                text: history.stepText(stepIndex, history.steps[stepIndex]?.groups ?? [])
-                Accessible.name: current ? qsTr("%1, current step").arg(text) : text
-                // Undone steps.
-                muted: stepIndex > backend.historyStep
-                onClicked: backend.goToHistoryStep(stepIndex)
-            }
-            // Shows this step as Before beside the edit (issue #16).
-            ActionButton {
-                objectName: "compareStep_" + stepRow.stepIndex
-                horizontalPadding: 3
-                text: qsTr("Compare")
-                enabled: history.canEdit
-                Accessible.name: qsTr("Compare step %1 with the edit").arg(stepRow.stepIndex + 1)
-                onClicked: backend.setBefore(2, stepRow.stepIndex)
             }
         }
     }

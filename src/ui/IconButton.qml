@@ -5,6 +5,9 @@ import QtQuick.Controls
 Button {
     id: button
     property string iconName: ""
+    // As ActionButton's.
+    Keys.onReturnPressed: click()
+    Keys.onEnterPressed: click()
     padding: theme.spacing.s
     background: Rectangle {
         implicitWidth: 28
