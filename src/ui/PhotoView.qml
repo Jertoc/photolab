@@ -19,7 +19,7 @@ Rectangle {
     property bool picking: false
     // Lays the clipping overlay (issue #20) over the edited photo; never over Original, crop, or 1:1.
     property bool showClipping: false
-    // The chosen mask's handles (issue #22), while the Masks tab shows one, or -1; and its overlay.
+    // The chosen mask's handles (issue #22), while the Masks tool shows one, or -1; and its overlay.
     property int maskIndex: -1
     // The mask's part whose handles show (slice 4); the overlay is the whole mask's.
     property int maskPart: 0
@@ -36,7 +36,7 @@ Rectangle {
     property var objectBox: [0.25, 0.25, 0.75, 0.75]
     signal objectBoxMoved(var box)
     signal objectBoxConfirmed()
-    // The Retouch tab shows (issue #24): the spots' circles, the chosen spot's source, and a click
+    // The Retouch tool shows (issue #24): the spots' circles, the chosen spot's source, and a click
     // places a spot of spotRadius.
     property bool retouching: false
     property bool retouchEditable: false
@@ -45,7 +45,7 @@ Rectangle {
     // The spots show and take the pointer, fitted or at 1:1 (slice 2): not in the original, or while
     // cropping or picking, so the spot keys are off then too.
     readonly property bool retouchShown: retouchOverlay.visible || detailRetouchOverlay.visible
-    // Visualize spots (issue #24, slice 2), on the Retouch tab: the photo as shown, fitted or at 1:1,
+    // Visualize spots (issue #24, slice 2), on the Retouch tool: the photo as shown, fitted or at 1:1,
     // through the spot view (spotview.h) at spotThreshold, under the spots' circles. Not in the
     // original, or while cropping or picking; it covers the clipping overlay. Display only.
     property bool visualizeSpots: false
@@ -857,71 +857,42 @@ Rectangle {
                         width: cropScroll.availableWidth - cropScroll.barWidth
                         spacing: 6
 
-                        RowLayout {
-                            id: straightenSliderCaption
-                            Layout.fillWidth: true
+                        ValueSlider {
                             Layout.topMargin: 4
-                            Label { Layout.fillWidth: true; text: qsTr("Straighten"); elide: Text.ElideRight }
-                            Label {
-                                objectName: "straightenValue"
-                                text: qsTr("%1°").arg((view.straighten / 10).toLocaleString(Qt.locale(), "f", 1))
-                            }
-                        }
-                        AppSlider {
-                            id: straightenSlider
-                            readonly property Item caption: straightenSliderCaption
-                            objectName: "straightenSlider"
-                            Layout.fillWidth: true
+                            label: qsTr("Straighten")
+                            accessibleName: qsTr("Straighten angle")
+                            sliderName: "straightenSlider"
+                            valueName: "straightenValue"
                             from: -45
                             to: 45
                             stepSize: 0.1
+                            precision: 0.1
+                            decimals: 1
+                            unit: qsTr("%1°")
                             value: view.straighten / 10
-                            Accessible.name: qsTr("Straighten angle")
-                            onMoved: view.setStraighten(value * 10)
+                            onMoved: value => view.setStraighten(value * 10)
                         }
-                        RowLayout {
-                            id: verticalSliderCaption
-                            Layout.fillWidth: true
+                        ValueSlider {
                             Layout.topMargin: 4
-                            Label { Layout.fillWidth: true; text: qsTr("Vertical"); elide: Text.ElideRight }
-                            Label {
-                                objectName: "perspectiveVerticalValue"
-                                text: view.perspectiveVertical.toLocaleString(Qt.locale(), "f", 0)
-                            }
-                        }
-                        AppSlider {
-                            id: verticalSlider
-                            readonly property Item caption: verticalSliderCaption
-                            objectName: "perspectiveVerticalSlider"
-                            Layout.fillWidth: true
+                            label: qsTr("Vertical")
+                            accessibleName: qsTr("Vertical perspective")
+                            sliderName: "perspectiveVerticalSlider"
+                            valueName: "perspectiveVerticalValue"
                             from: -100
                             to: 100
-                            stepSize: 1
                             value: view.perspectiveVertical
-                            Accessible.name: qsTr("Vertical perspective")
-                            onMoved: view.setPerspective(value, view.perspectiveHorizontal)
+                            onMoved: value => view.setPerspective(value, view.perspectiveHorizontal)
                         }
-                        RowLayout {
-                            id: horizontalSliderCaption
-                            Layout.fillWidth: true
+                        ValueSlider {
                             Layout.topMargin: 4
-                            Label { Layout.fillWidth: true; text: qsTr("Horizontal"); elide: Text.ElideRight }
-                            Label {
-                                objectName: "perspectiveHorizontalValue"
-                                text: view.perspectiveHorizontal.toLocaleString(Qt.locale(), "f", 0)
-                            }
-                        }
-                        AppSlider {
-                            id: horizontalSlider
-                            readonly property Item caption: horizontalSliderCaption
-                            objectName: "perspectiveHorizontalSlider"
-                            Layout.fillWidth: true
+                            label: qsTr("Horizontal")
+                            accessibleName: qsTr("Horizontal perspective")
+                            sliderName: "perspectiveHorizontalSlider"
+                            valueName: "perspectiveHorizontalValue"
                             from: -100
                             to: 100
-                            stepSize: 1
                             value: view.perspectiveHorizontal
-                            Accessible.name: qsTr("Horizontal perspective")
-                            onMoved: view.setPerspective(view.perspectiveVertical, value)
+                            onMoved: value => view.setPerspective(view.perspectiveVertical, value)
                         }
 
                         // Upright (issue #241): the sliders above, found from the photo's lines.

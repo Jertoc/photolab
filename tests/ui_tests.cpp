@@ -23,6 +23,7 @@
 #include <QRegularExpression>
 #include <QScopeGuard>
 #include <QSemaphore>
+#include <QStyleHints>
 #include <QDeadlineTimer>
 #include <QThread>
 #include <QThreadPool>
@@ -50,6 +51,8 @@
 #include "imaging/photo_io.h"
 #include "imaging/spotview.h"
 #include "platform/theme.h"
+#include "platform/uisettings.h"
+#include "platform/workspacelayout.h"
 #include "ui/photoprovider.h"
 
 #include "metadata_fixtures.h"
@@ -58,6 +61,23 @@
 using namespace photolab_test;
 
 namespace {
+// Shows one of Develop's right sections or tools, as E, a section's header, or the tool strip would.
+void showPanel(QQuickItem *panel, const char *name) {
+    QMetaObject::invokeMethod(panel, "show", Q_ARG(QVariant, QString(name)));
+}
+// Expands or collapses a section by its name.
+void setSection(QQuickItem *in, const char *name, bool open) {
+    qmlContext(in)->contextProperty("workspace").value<WorkspaceLayout *>()->setSection(name, open);
+}
+// Chooses an entry of a side panel's list by what it is for.
+bool chooseEntry(QQuickItem *list, const QString &id) {
+    const auto entries = list->property("entries").toList();
+    for (int row = 0; row < entries.size(); ++row)
+        if (entries[row].toMap()["id"].toString() == id)
+            return QMetaObject::invokeMethod(list, "choose", Q_ARG(QVariant, row));
+    return false;
+}
+
 // The real window on the catalog at catalogPath, opened with photos (if any), showing the Info tab.
 struct InfoTabWindow {
     explicit InfoTabWindow(const QString &dir) : theme(dir) {}
@@ -65,6 +85,7 @@ struct InfoTabWindow {
         backend.setPicker(&picker);
         engine.addImageProvider("photos", new PhotoProvider(backend));
         engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("workspace", new WorkspaceLayout(&engine));
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.load(QUrl("qrc:/Main.qml"));
         if (engine.rootObjects().isEmpty())
@@ -75,11 +96,11 @@ struct InfoTabWindow {
         backend.openCatalog(catalogPath, photos);
         if (!QTest::qWaitFor([&] { return backend.sourceReady() && !backend.catalogSaving(); }))
             return false;
-        auto *tabs = find("adjustmentTabs");
+        auto *tabs = find("adjustmentPanel");
         auto *panel = find("metadataPanel");
         if (!tabs || !panel)
             return false;
-        tabs->setProperty("currentIndex", 5);
+        showPanel(tabs, "info");
         return QTest::qWaitFor([&] { return panel->isVisible(); });
     }
     QQuickItem *find(const QString &name) const { return item(window->contentItem(), name); }
@@ -101,6 +122,88 @@ struct InfoTabWindow {
     QQmlApplicationEngine engine;
     QQuickWindow *window = nullptr;
 };
+// The whole window on photos of its own, with its layout kept in settingsPath (issue #254).
+struct LayoutWindow {
+    UiSettings settings;
+    WorkspaceLayout layout;
+    Theme theme;
+    Backend backend;
+    CatalogTestPicker picker;
+    QQmlApplicationEngine engine;
+    QStringList warnings;
+    QQuickWindow *window = nullptr;
+    // Opens its catalog as a start of the app does, remembering it among the recent ones.
+    bool remembers = false;
+
+    LayoutWindow(const QString &directory, const QString &settingsPath)
+        : settings(settingsPath), layout(nullptr, &settings), theme(directory) {
+        backend.setPicker(&picker);
+        QObject::connect(&engine, &QQmlEngine::warnings, &engine, [this](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+    }
+    bool open(const QString &directory, int photos = 1, QSize size = QSize(1160, 900)) {
+        QList<QUrl> urls;
+        for (int index = 0; index < photos; ++index) {
+            QImage image(60, 40, QImage::Format_RGB32);
+            image.fill(QColor::fromHsv(index * 359 / photos, 120, 150));
+            const QString path = QString("%1/photo%2.png").arg(directory).arg(index, 2, 10, QChar('0'));
+            if (!QFileInfo::exists(path) && !image.save(path))
+                return false;
+            urls << QUrl::fromLocalFile(path);
+        }
+        engine.addImageProvider("photos", new PhotoProvider(backend));
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("workspace", &layout);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        if (engine.rootObjects().isEmpty())
+            return false;
+        window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        if (!window)
+            return false;
+        window->resize(size);
+        if (!QTest::qWaitForWindowExposed(window))
+            return false;
+        window->requestActivate();
+        if (!QTest::qWaitForWindowActive(window))
+            return false;
+        if (remembers)
+            backend.openStartupCatalog(directory + "/catalog.sqlite3", urls);
+        else
+            backend.openCatalog(directory + "/catalog.sqlite3", urls);
+        return QTest::qWaitFor([&] {
+            return backend.sourceReady() && !backend.busy() && !backend.catalogSaving()
+                   && backend.photoModel()->rowCount() == photos;
+        });
+    }
+    QQuickItem *find(const QString &name) const { return item(window->contentItem(), name); }
+    bool shows(const QString &name) const {
+        auto *found = find(name);
+        return found && found->isVisible();
+    }
+    bool click(const QString &name) const {
+        // Where it is once laid out, as a person would see it.
+        if (!QTest::qWaitFor([&] { return !QQuickTest::qIsPolishScheduled(window); }))
+            return false;
+        auto *found = find(name);
+        if (!found || !found->isVisible() || !found->isEnabled() || !scrollIntoView(found))
+            return false;
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, sceneRect(found).center().toPoint());
+        return true;
+    }
+    bool library() const { return window->property("showLibrary").toBool(); }
+    // The photos' keys whose thumbnails the filmstrip holds.
+    QStringList requested() const {
+        QStringList keys;
+        for (auto *tile : find("filmstrip")->property("contentItem").value<QQuickItem *>()->childItems())
+            if (const QString key = tile->property("requestedKey").toString(); !key.isEmpty())
+                keys << key;
+        return keys;
+    }
+};
+
 } // namespace
 
 class UiTests : public QObject {
@@ -399,6 +502,7 @@ private slots:
         QQmlApplicationEngine engine;
         engine.addImageProvider("photos", new PhotoProvider(backend));
         engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("workspace", new WorkspaceLayout(&engine));
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.load(QUrl("qrc:/Main.qml"));
         QVERIFY(!engine.rootObjects().isEmpty());
@@ -469,12 +573,10 @@ private slots:
         uncrop.evaluate();
         QTRY_VERIFY(pane->isVisible());
 
-        // The History tab compares a snapshot or a step.
+        // The left panel compares a snapshot or a step.
         backend.adjust(Adjustments::Exposure, 60);
         backend.finishAdjustment();
         QCOMPARE(backend.saveSnapshot("Bright"), QString("saved"));
-        auto *tabs = item(window->contentItem(), "adjustmentTabs");
-        tabs->setProperty("currentIndex", 6);
         QQuickItem *compareSnapshot = nullptr;
         QTRY_VERIFY((compareSnapshot = item(window->contentItem(), "compareSnapshot_0")));
         QVERIFY(QMetaObject::invokeMethod(compareSnapshot, "clicked"));
@@ -519,9 +621,9 @@ private slots:
         QTRY_VERIFY(!backend.catalogSaving());
     }
 
-    // Issue #16: the History tab's Versions section makes and removes a virtual copy (asking first),
+    // Issue #16: the left panel's Versions section makes and removes a virtual copy (asking first),
     // the Info tab keeps the sidecar to the original, and the library copies marked photos.
-    void historyTabMakesAndRemovesVirtualCopies() {
+    void historyPanelMakesAndRemovesVirtualCopies() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
         Theme theme(dir.path());
@@ -531,6 +633,7 @@ private slots:
         QQmlApplicationEngine engine;
         engine.addImageProvider("photos", new PhotoProvider(backend));
         engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("workspace", new WorkspaceLayout(&engine));
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.load(QUrl("qrc:/Main.qml"));
         QVERIFY(!engine.rootObjects().isEmpty());
@@ -543,9 +646,8 @@ private slots:
         backend.openCatalog(dir.filePath("catalog.sqlite3"), {QUrl::fromLocalFile(path)});
         QTRY_VERIFY(backend.sourceReady() && !backend.catalogSaving());
 
-        auto *tabs = item(window->contentItem(), "adjustmentTabs");
+        auto *tabs = item(window->contentItem(), "adjustmentPanel");
         QVERIFY(tabs);
-        tabs->setProperty("currentIndex", 6);
         QTRY_VERIFY(item(window->contentItem(), "historyPanel")->isVisible());
         auto *version = item(window->contentItem(), "versionStatus");
         auto *create = item(window->contentItem(), "createVirtualCopy");
@@ -575,10 +677,9 @@ private slots:
         QTRY_VERIFY(remove->isVisible());
 
         // The Info tab keeps the sidecar to the original.
-        tabs->setProperty("currentIndex", 5);
+        showPanel(tabs, "info");
         QTRY_VERIFY(item(window->contentItem(), "virtualCopySidecarNote")->isVisible());
         QVERIFY(!item(window->contentItem(), "writeSidecar")->isEnabled());
-        tabs->setProperty("currentIndex", 6);
         QTRY_VERIFY(remove->isVisible());
 
         // Removing asks first, naming the copy; Cancel keeps it.
@@ -634,6 +735,7 @@ private slots:
         QQmlApplicationEngine engine;
         engine.addImageProvider("photos", new PhotoProvider(backend));
         engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("workspace", new WorkspaceLayout(&engine));
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.load(QUrl("qrc:/Main.qml"));
         QVERIFY(!engine.rootObjects().isEmpty());
@@ -820,7 +922,7 @@ private slots:
 
     // Issue #16: the History tab saves, restores, renames, and deletes snapshots, and goes back to a
     // history step.
-    void historyTabKeepsSnapshotsAndSteps() {
+    void historyPanelKeepsSnapshotsAndSteps() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
         Theme theme(dir.path());
@@ -830,6 +932,7 @@ private slots:
         QQmlApplicationEngine engine;
         engine.addImageProvider("photos", new PhotoProvider(backend));
         engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("workspace", new WorkspaceLayout(&engine));
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.load(QUrl("qrc:/Main.qml"));
         QVERIFY(!engine.rootObjects().isEmpty());
@@ -842,13 +945,10 @@ private slots:
         backend.openCatalog(dir.filePath("catalog.sqlite3"), {QUrl::fromLocalFile(path)});
         QTRY_VERIFY(backend.sourceReady() && !backend.catalogSaving());
 
-        auto *tabs = item(window->contentItem(), "adjustmentTabs");
+        auto *tabs = item(window->contentItem(), "adjustmentPanel");
         auto *panel = item(window->contentItem(), "historyPanel");
-        QVERIFY(tabs && panel && item(window->contentItem(), "historyTab"));
-        QVERIFY(!panel->isVisible());
-        tabs->setProperty("currentIndex", 6);
-        QTRY_VERIFY(panel->isVisible());
-        QVERIFY(!item(window->contentItem(), QString("adjustmentSlider%1").arg(Adjustments::Exposure)));
+        // In the left panel, beside the sliders (issue #254).
+        QVERIFY(tabs && panel && panel->isVisible() && tabs->isVisible());
         auto *name = item(window->contentItem(), "snapshotName");
         auto *save = item(window->contentItem(), "saveSnapshot");
         auto *status = item(window->contentItem(), "snapshotStatus");
@@ -899,12 +999,12 @@ private slots:
         backend.finishAdjustment();
         QCOMPARE(item(window->contentItem(), "renameSnapshotField_0"), field);
         QCOMPARE(field->property("text").toString(), QString("Typed"));
-        // Leaving the tab cancels the rename, so the window's shortcuts work again.
-        tabs->setProperty("currentIndex", 0);
+        // Collapsing the section cancels the rename, so the window's shortcuts work again.
+        setSection(panel, "snapshots", false);
         QTRY_VERIFY(!panel->property("editingText").toBool());
         QVERIFY(!item(window->contentItem(), "renameSnapshotField_0"));
-        tabs->setProperty("currentIndex", 6);
-        QTRY_VERIFY(panel->isVisible());
+        setSection(panel, "snapshots", true);
+        QTRY_VERIFY(item(window->contentItem(), "renameSnapshot_0")->isVisible());
         QVERIFY(!item(window->contentItem(), "renameSnapshotField_0"));
         QCOMPARE(backend.snapshots()[0].toMap()["name"].toString(), QString("Plain"));
         backend.undo();
@@ -951,6 +1051,7 @@ private slots:
         QQmlApplicationEngine engine;
         engine.addImageProvider("photos", new PhotoProvider(backend));
         engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("workspace", new WorkspaceLayout(&engine));
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.load(QUrl("qrc:/Main.qml"));
         QVERIFY(!engine.rootObjects().isEmpty());
@@ -1037,6 +1138,7 @@ private slots:
         QQmlApplicationEngine engine;
         engine.addImageProvider("photos", new PhotoProvider(backend));
         engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("workspace", new WorkspaceLayout(&engine));
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.load(QUrl("qrc:/Main.qml"));
         QVERIFY(!engine.rootObjects().isEmpty());
@@ -1057,10 +1159,10 @@ private slots:
         QTRY_VERIFY(!backend.busy() && backend.sourceReady() && backend.photoModel()->rowCount() == 2);
         QTRY_VERIFY(!backend.catalogSaving());
 
-        auto *tabs = item(window->contentItem(), "adjustmentTabs");
+        auto *tabs = item(window->contentItem(), "adjustmentPanel");
         auto *panel = item(window->contentItem(), "metadataPanel");
         QVERIFY(tabs && panel);
-        tabs->setProperty("currentIndex", 5);
+        showPanel(tabs, "info");
         QTRY_VERIFY(panel->isVisible());
         // Every IPTC field, each with its own accessible name.
         const auto accessibleName = [&](QQuickItem *field) {
@@ -1082,7 +1184,7 @@ private slots:
             QTest::keyClick(window, key);
         QTest::keyClick(window, Qt::Key_Return);
         QTRY_COMPARE(backend.metadata().value("headline").toString(), QString("News E"));
-        QCOMPARE(tabs->property("currentIndex").toInt(), 5);
+        QCOMPARE(tabs->property("showing").toString(), QString("info"));
         // The multiline fields keep their lines; a change from the backend reaches the field.
         QCOMPARE(backend.setMetadataField("usageTerms", "Editorial\nonly"), QString());
         QCOMPARE(item(window->contentItem(), "metadataField-usageTerms")->property("text").toString(),
@@ -1120,7 +1222,7 @@ private slots:
         QTRY_VERIFY(!name->isVisible());
 
         // Applied to the marked photos from the library.
-        auto *libraryToggle = item(window->contentItem(), "libraryToggle");
+        auto *libraryToggle = item(window->contentItem(), "libraryModule");
         auto *grid = item(window->contentItem(), "libraryGrid");
         QVERIFY(libraryToggle && grid);
         QVERIFY(QMetaObject::invokeMethod(libraryToggle, "clicked"));
@@ -1180,6 +1282,7 @@ private slots:
         QQmlApplicationEngine engine;
         engine.addImageProvider("photos", new PhotoProvider(backend));
         engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("workspace", new WorkspaceLayout(&engine));
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.load(QUrl("qrc:/Main.qml"));
         QVERIFY(!engine.rootObjects().isEmpty());
@@ -1254,6 +1357,7 @@ private slots:
         QQmlApplicationEngine engine;
         engine.addImageProvider("photos", new PhotoProvider(backend));
         engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("workspace", new WorkspaceLayout(&engine));
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.load(QUrl("qrc:/Main.qml"));
         QVERIFY(!engine.rootObjects().isEmpty());
@@ -1277,7 +1381,7 @@ private slots:
         auto *nameTemplate = window->findChild<QQuickItem *>("exportNameTemplate");
         auto *example = window->findChild<QQuickItem *>("exportNameExample");
         auto *exportShown = item(window->contentItem(), "exportShownPhotos");
-        auto *libraryToggle = item(window->contentItem(), "libraryToggle");
+        auto *libraryToggle = item(window->contentItem(), "libraryModule");
         auto *status = item(window->contentItem(), "operationStatus");
         QVERIFY(dialog && choose && nameTemplate && example && exportShown && libraryToggle && status);
 
@@ -1360,7 +1464,7 @@ private slots:
         QCOMPARE(nameTemplate->property("text").toString(), QString("{name}-edited"));
         QMetaObject::invokeMethod(dialog, "reject");
         QTRY_VERIFY(!dialog->property("visible").toBool());
-        QVERIFY(QMetaObject::invokeMethod(libraryToggle, "clicked"));
+        QVERIFY(QMetaObject::invokeMethod(item(window->contentItem(), "developModule"), "clicked"));
         QTRY_VERIFY(!exportShown->isVisible());
         QTest::keyClick(window, Qt::Key_S, Qt::ControlModifier);
         QTRY_VERIFY(dialog->property("opened").toBool());
@@ -1392,6 +1496,7 @@ private slots:
         QQmlApplicationEngine engine;
         engine.addImageProvider("photos", new PhotoProvider(backend));
         engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("workspace", new WorkspaceLayout(&engine));
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.load(QUrl("qrc:/Main.qml"));
         QVERIFY(!engine.rootObjects().isEmpty());
@@ -1613,6 +1718,7 @@ private slots:
         QQmlApplicationEngine engine;
         engine.addImageProvider("photos", new PhotoProvider(backend));
         engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("workspace", new WorkspaceLayout(&engine));
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.load(QUrl("qrc:/Main.qml"));
         QVERIFY(!engine.rootObjects().isEmpty());
@@ -1737,6 +1843,7 @@ private slots:
         QQmlApplicationEngine engine;
         engine.addImageProvider("photos", new PhotoProvider(backend));
         engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("workspace", new WorkspaceLayout(&engine));
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.load(QUrl("qrc:/Main.qml"));
         QVERIFY(!engine.rootObjects().isEmpty());
@@ -1752,7 +1859,7 @@ private slots:
         QVERIFY(image.save(photo));
         backend.openCatalog(dir.filePath("catalog.sqlite3"), {QUrl::fromLocalFile(photo)});
         QTRY_VERIFY(backend.sourceReady() && backend.canBackupCatalog());
-        auto *libraryToggle = item(window->contentItem(), "libraryToggle");
+        auto *libraryToggle = item(window->contentItem(), "libraryModule");
         auto *grid = item(window->contentItem(), "libraryGrid");
         QVERIFY(libraryToggle && grid);
         QVERIFY(QMetaObject::invokeMethod(libraryToggle, "clicked"));
@@ -1791,10 +1898,14 @@ private slots:
         QTRY_VERIFY(grid->hasActiveFocus());
         QTest::keyClick(window, Qt::Key_B);
 
-        auto *picker = item(window->contentItem(), "libraryAlbum");
-        QVERIFY(picker);
-        picker->setProperty("currentIndex", 2);
-        QVERIFY(QMetaObject::invokeMethod(picker, "activated", Q_ARG(int, 2)));
+        // The album is under Albums; the Quick Collection and smart collections are under Collections.
+        auto *albumList = item(window->contentItem(), "libraryAlbums");
+        auto *collectionList = item(window->contentItem(), "libraryCollections");
+        auto *folderList = item(window->contentItem(), "libraryFolders");
+        QVERIFY(albumList && collectionList && folderList);
+        QCOMPARE(albumList->property("count").toInt(), 1);
+        QCOMPARE(collectionList->property("count").toInt(), 1);
+        QVERIFY(QMetaObject::invokeMethod(albumList, "choose", Q_ARG(QVariant, 0)));
         QTRY_COMPARE(grid->property("count").toInt(), 1);
         QCOMPARE(backend.libraryModel()->pathAt(0), photo);
 
@@ -1803,8 +1914,7 @@ private slots:
         QTRY_VERIFY(remove->isEnabled());
         QVERIFY(QMetaObject::invokeMethod(remove, "clicked"));
         QTRY_COMPARE(grid->property("count").toInt(), 0);
-        picker->setProperty("currentIndex", 1);
-        QVERIFY(QMetaObject::invokeMethod(picker, "activated", Q_ARG(int, 1)));
+        QVERIFY(chooseEntry(collectionList, QuickCollectionId));
         QTRY_COMPARE(backend.activeAlbum(), QuickCollectionId);
         QTRY_COMPARE(grid->property("count").toInt(), 1);
         QCOMPARE(backend.libraryModel()->pathAt(0), photo);
@@ -1870,8 +1980,8 @@ private slots:
         QTRY_VERIFY(!sortPopup->property("visible").toBool());
         QVERIFY(window->property("showLibrary").toBool());
 
-        picker->setProperty("currentIndex", 0);
-        QVERIFY(QMetaObject::invokeMethod(picker, "activated", Q_ARG(int, 0)));
+        QVERIFY(chooseEntry(folderList, QString()));
+        QTRY_COMPARE(backend.activeAlbum(), QString());
         auto *saveSmart = item(window->contentItem(), "saveSmartCollection");
         QVERIFY(saveSmart && saveSmart->isEnabled());
         // Without a condition there is no rule to save.
@@ -1886,8 +1996,8 @@ private slots:
         name->setProperty("text", "Four stars");
         QVERIFY(QMetaObject::invokeMethod(createDialog, "accept"));
         QTRY_COMPARE(backend.albums().size(), 3);
-        picker->setProperty("currentIndex", 3);
-        QVERIFY(QMetaObject::invokeMethod(picker, "activated", Q_ARG(int, 3)));
+        QCOMPARE(collectionList->property("count").toInt(), 2);
+        QVERIFY(QMetaObject::invokeMethod(collectionList, "choose", Q_ARG(QVariant, 1)));
         QTRY_COMPARE(grid->property("count").toInt(), 1);
         QTRY_VERIFY(!ratingFilter->isEnabled());
         QTRY_VERIFY(grid->hasActiveFocus());
@@ -1955,6 +2065,7 @@ private slots:
         QQmlApplicationEngine engine;
         engine.addImageProvider("photos", new PhotoProvider(backend));
         engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("workspace", new WorkspaceLayout(&engine));
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.load(QUrl("qrc:/Main.qml"));
         QVERIFY(!engine.rootObjects().isEmpty());
@@ -1967,7 +2078,7 @@ private slots:
         backend.openCatalog(catalog);
         QTRY_VERIFY(backend.sourceReady() && backend.canBackupCatalog());
         auto *library = backend.libraryModel();
-        auto *libraryToggle = item(window->contentItem(), "libraryToggle");
+        auto *libraryToggle = item(window->contentItem(), "libraryModule");
         auto *grid = item(window->contentItem(), "libraryGrid");
         QVERIFY(libraryToggle && grid);
         QVERIFY(QMetaObject::invokeMethod(libraryToggle, "clicked"));
@@ -2073,17 +2184,17 @@ private slots:
         QVERIFY2(backend.catalogSaveError().isEmpty(), qPrintable(backend.catalogSaveError()));
 
         // A smart collection from a newer build is marked, shows nothing, and says why.
-        auto *picker = item(window->contentItem(), "libraryAlbum");
+        auto *collections = item(window->contentItem(), "libraryCollections");
+        auto *folders = item(window->contentItem(), "libraryFolders");
         auto *unsupported = item(window->contentItem(), "libraryUnsupportedRule");
-        QVERIFY(picker && unsupported);
+        QVERIFY(collections && folders && unsupported);
         QVERIFY(!unsupported->isVisible());
-        const int futureIndex = picker->property("count").toInt() - 1;
-        QVERIFY(choose(picker, futureIndex));
+        QVERIFY(chooseEntry(collections, future));
         QTRY_COMPARE(backend.activeAlbum(), future);
         QTRY_COMPARE(grid->property("count").toInt(), 0);
         QTRY_VERIFY(unsupported->isVisible());
-        QVERIFY(picker->property("displayText").toString().contains("(unsupported)"));
-        QVERIFY(choose(picker, 0));
+        QVERIFY(collections->property("entries").toList().last().toMap()["detail"].toString().contains("(unsupported)"));
+        QVERIFY(chooseEntry(folders, QString()));
         QTRY_VERIFY(!unsupported->isVisible());
         QTRY_COMPARE(grid->property("count").toInt(), 4);
     }
@@ -2121,6 +2232,7 @@ private slots:
         QQmlApplicationEngine engine;
         engine.addImageProvider("photos", new PhotoProvider(backend));
         engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("workspace", new WorkspaceLayout(&engine));
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.load(QUrl("qrc:/Main.qml"));
         QVERIFY(!engine.rootObjects().isEmpty());
@@ -2134,7 +2246,7 @@ private slots:
         QTRY_VERIFY(!backend.busy() && backend.shownPhotoCount() == 1);
         backend.select(0);
         QTRY_VERIFY(backend.sourceReady() && !backend.busy());
-        auto *tabs = item(window->contentItem(), "adjustmentTabs");
+        auto *tabs = item(window->contentItem(), "adjustmentPanel");
         auto *pane = item(window->contentItem(), "lookPicker");
         auto *choice = item(window->contentItem(), "lookChoice");
         auto *add = item(window->contentItem(), "addLook");
@@ -2144,7 +2256,7 @@ private slots:
         QVERIFY(tabs && pane && choice && add && amount && status && notice);
         // On the Color tab only.
         QVERIFY(!pane->isVisible());
-        tabs->setProperty("currentIndex", 1);
+        showPanel(tabs, "color");
         QTRY_VERIFY(pane->isVisible());
         const auto names = [&] {
             QStringList list;
@@ -2227,6 +2339,7 @@ private slots:
         QQmlApplicationEngine engine;
         engine.addImageProvider("photos", new PhotoProvider(backend));
         engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("workspace", new WorkspaceLayout(&engine));
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.load(QUrl("qrc:/Main.qml"));
         QVERIFY(!engine.rootObjects().isEmpty());
@@ -2240,12 +2353,12 @@ private slots:
         QTRY_VERIFY(!backend.busy() && backend.shownPhotoCount() == 1);
         backend.select(0);
         QTRY_VERIFY(backend.sourceReady() && !backend.busy());
-        auto *tabs = item(window->contentItem(), "adjustmentTabs");
+        auto *tabs = item(window->contentItem(), "adjustmentPanel");
         auto *choice = item(window->contentItem(), "lookChoice");
         auto *status = item(window->contentItem(), "lookStatus");
         auto *notice = item(window->contentItem(), "lookNotice");
         QVERIFY(tabs && choice && status && notice);
-        tabs->setProperty("currentIndex", 1);
+        showPanel(tabs, "color");
         const auto names = [&] {
             QStringList list;
             for (const QVariant &entry : choice->property("model").toList())
@@ -2352,6 +2465,7 @@ private slots:
         QQmlApplicationEngine engine;
         engine.addImageProvider("photos", new PhotoProvider(backend));
         engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("workspace", new WorkspaceLayout(&engine));
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.load(QUrl("qrc:/Main.qml"));
         QVERIFY(!engine.rootObjects().isEmpty());
@@ -2465,6 +2579,7 @@ private slots:
         QQmlApplicationEngine engine;
         engine.addImageProvider("photos", new PhotoProvider(backend));
         engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("workspace", new WorkspaceLayout(&engine));
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.load(QUrl("qrc:/Main.qml"));
         QVERIFY(!engine.rootObjects().isEmpty());
@@ -2509,10 +2624,10 @@ private slots:
         QVERIFY(QMetaObject::invokeMethod(button, "clicked"));
         QTRY_COMPARE(button->property("text").toString(), QString("Apply profile"));
         // Off the Develop tab, the row hides with the Lens sliders.
-        auto *tabs = item(window->contentItem(), "adjustmentTabs");
-        tabs->setProperty("currentIndex", 2);
+        auto *tabs = item(window->contentItem(), "adjustmentPanel");
+        showPanel(tabs, "effects");
         QVERIFY(!status->isVisible());
-        tabs->setProperty("currentIndex", 0);
+        showPanel(tabs, "develop");
 
         backend.select(1);
         QTRY_COMPARE(status->property("text").toString(), QString("No profile for this lens: manual corrections only"));
@@ -2574,6 +2689,7 @@ private slots:
         QQmlApplicationEngine engine;
         engine.addImageProvider("photos", new PhotoProvider(backend));
         engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("workspace", new WorkspaceLayout(&engine));
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.load(QUrl("qrc:/Main.qml"));
         QVERIFY(!engine.rootObjects().isEmpty());
@@ -2625,6 +2741,7 @@ private slots:
         QQmlApplicationEngine engine;
         engine.addImageProvider("photos", new PhotoProvider(backend));
         engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("workspace", new WorkspaceLayout(&engine));
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.load(QUrl("qrc:/Main.qml"));
         QVERIFY(!engine.rootObjects().isEmpty());
@@ -2638,19 +2755,19 @@ private slots:
         backend.openCatalog(dir.filePath("catalog.sqlite3"), {QUrl::fromLocalFile(path)});
         QTRY_VERIFY(backend.sourceReady() && !backend.catalogSaving());
 
-        auto *tabs = item(window->contentItem(), "adjustmentTabs");
+        auto *tabs = item(window->contentItem(), "adjustmentPanel");
         QVERIFY(tabs);
         const auto shown = [&] {
             QStringList labels;
-            for (int tab : {0, 2}) {
-                tabs->setProperty("currentIndex", tab);
+            for (const char *section : {"develop", "effects"}) {
+                showPanel(tabs, section);
                 for (int control = 0; control < Adjustments::Count; ++control) {
                     auto *slider = item(window->contentItem(), QString("adjustmentSlider%1").arg(control));
                     if (slider && slider->isVisible())
                         labels << slider->parentItem()->property("label").toString();
                 }
             }
-            tabs->setProperty("currentIndex", 0);
+            showPanel(tabs, "develop");
             return labels;
         };
         QCOMPARE(shown(), (QStringList{"Exposure", "Contrast", "Highlights", "Shadows", "Whites", "Blacks",
@@ -2667,10 +2784,10 @@ private slots:
         QVERIFY(lensHeading);
         QVERIFY(lensHeading->isVisible());
         QCOMPARE(lensHeading->property("text").toString(), QString("Lens"));
-        tabs->setProperty("currentIndex", 2);
+        showPanel(tabs, "effects");
         QVERIFY(!lensHeading->isVisible());
         QVERIFY(!item(window->contentItem(), QString("adjustmentSlider%1").arg(Adjustments::LensDistortion)));
-        tabs->setProperty("currentIndex", 0);
+        showPanel(tabs, "develop");
         // Calibration (issue #237) is under its own heading on the Develop tab only, last, below the curve;
         // a slider edits its control by keyboard, and undo takes it back.
         auto *calibrationHeading = item(window->contentItem(), "calibrationHeading");
@@ -2688,14 +2805,14 @@ private slots:
         QVERIFY(backend.canUndo());
         QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier);
         QTRY_COMPARE(backend.values()[Adjustments::GreenPrimaryHue].toInt(), 0);
-        tabs->setProperty("currentIndex", 2);
+        showPanel(tabs, "effects");
         QVERIFY(!calibrationHeading->isVisible());
         QVERIFY(!item(window->contentItem(), QString("adjustmentSlider%1").arg(Adjustments::GreenPrimaryHue)));
-        tabs->setProperty("currentIndex", 0);
+        showPanel(tabs, "develop");
 
         // The color mixer (issue #14): the Color tab shows one property for the eight ranges, Hue first;
         // a button switches the property, and a slider edits its control with undo.
-        tabs->setProperty("currentIndex", 1);
+        showPanel(tabs, "color");
         // The mixer's sliders shown (grading's show on the same tab).
         const auto visibleSliders = [&] {
             QList<int> controls;
@@ -2774,9 +2891,9 @@ private slots:
         // Picking a color ends when another tab shows, and Pick neutral replaces it.
         QVERIFY(QMetaObject::invokeMethod(sampleButton, "clicked"));
         QTRY_VERIFY(window->property("pickingColor").toBool());
-        tabs->setProperty("currentIndex", 2);
+        showPanel(tabs, "effects");
         QTRY_VERIFY(!window->property("pickingColor").toBool());
-        tabs->setProperty("currentIndex", 1);
+        showPanel(tabs, "color");
         auto *remove = item(window->contentItem(), "removeSampledColor");
         QTRY_VERIFY(remove && remove->isVisible());
         QVERIFY(QMetaObject::invokeMethod(remove, "clicked"));
@@ -2821,7 +2938,7 @@ private slots:
         QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier);
         QTRY_COMPARE(backend.values()[Adjustments::HighlightSaturation].toInt(), 0);
         QVERIFY(QMetaObject::invokeMethod(item(window->contentItem(), "gradingZone0"), "clicked"));
-        tabs->setProperty("currentIndex", 0);
+        showPanel(tabs, "develop");
 
         // Pick neutral (issue #13): the button arms the picker over the photo, a click there sets the
         // white balance as one step, and the picker closes.
@@ -2874,12 +2991,12 @@ private slots:
         auto *panel = item(window->contentItem(), "adjustmentPanel");
         QVERIFY(panel);
         arm();
-        QVERIFY(QMetaObject::invokeMethod(panel, "switchTab"));
+        QVERIFY(QMetaObject::invokeMethod(panel, "switchSection"));
         QTRY_VERIFY(!window->property("pickingNeutral").toBool());
         QVERIFY(!neutralPicker->isVisible());
         // Through Effects and back to Develop.
-        QVERIFY(QMetaObject::invokeMethod(panel, "switchTab"));
-        QVERIFY(QMetaObject::invokeMethod(panel, "switchTab"));
+        QVERIFY(QMetaObject::invokeMethod(panel, "switchSection"));
+        QVERIFY(QMetaObject::invokeMethod(panel, "switchSection"));
         arm();
         window->setProperty("showLibrary", true);
         QTRY_VERIFY(!window->property("pickingNeutral").toBool());
@@ -3070,6 +3187,7 @@ private slots:
         QQmlApplicationEngine engine;
         engine.addImageProvider("photos", new PhotoProvider(backend));
         engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("workspace", new WorkspaceLayout(&engine));
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.load(QUrl("qrc:/Main.qml"));
         QVERIFY(!engine.rootObjects().isEmpty());
@@ -3086,11 +3204,11 @@ private slots:
         backend.openCatalog(dir.filePath("catalog.sqlite3"), {QUrl::fromLocalFile(path)});
         QTRY_VERIFY(backend.sourceReady() && !backend.catalogSaving());
 
-        auto *tabs = item(window->contentItem(), "adjustmentTabs");
+        auto *tabs = item(window->contentItem(), "adjustmentPanel");
         auto *menu = item(window->contentItem(), "glowStyle");
         QVERIFY(tabs && menu);
         QVERIFY(!menu->isVisible());
-        tabs->setProperty("currentIndex", 2);
+        showPanel(tabs, "effects");
         QTRY_VERIFY(menu->isVisible() && menu->isEnabled());
         QCOMPARE(menu->property("count").toInt(), 4);
         QStringList names;
@@ -3202,6 +3320,7 @@ private slots:
         QQmlApplicationEngine engine;
         engine.addImageProvider("photos", new PhotoProvider(backend));
         engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("workspace", new WorkspaceLayout(&engine));
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.load(QUrl("qrc:/Main.qml"));
         QVERIFY(!engine.rootObjects().isEmpty());
@@ -3215,13 +3334,13 @@ private slots:
         backend.openCatalog(dir.filePath("catalog.sqlite3"), {QUrl::fromLocalFile(path)});
         QTRY_VERIFY(backend.sourceReady() && !backend.catalogSaving());
 
-        auto *tabs = item(window->contentItem(), "adjustmentTabs");
+        auto *tabs = item(window->contentItem(), "adjustmentPanel");
         QVERIFY(tabs);
         const auto slider = [&](int control) {
             return item(window->contentItem(), QString("adjustmentSlider%1").arg(control));
         };
         QVERIFY(!slider(Adjustments::GrainSize));
-        tabs->setProperty("currentIndex", 2);
+        showPanel(tabs, "effects");
         const std::array order{Adjustments::Dehaze, Adjustments::Vignette, Adjustments::VignetteMidpoint,
                                Adjustments::VignetteRoundness, Adjustments::VignetteFeather, Adjustments::Grain,
                                Adjustments::GrainSize, Adjustments::GrainRoughness, Adjustments::Glow};
@@ -3318,6 +3437,7 @@ private slots:
         QQmlApplicationEngine engine;
         engine.addImageProvider("photos", new PhotoProvider(backend));
         engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("workspace", new WorkspaceLayout(&engine));
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.load(QUrl("qrc:/Main.qml"));
         QVERIFY(!engine.rootObjects().isEmpty());
@@ -3331,11 +3451,11 @@ private slots:
         backend.openCatalog(dir.filePath("catalog.sqlite3"), {QUrl::fromLocalFile(path)});
         QTRY_VERIFY(backend.sourceReady() && !backend.catalogSaving());
 
-        auto *tabs = item(window->contentItem(), "adjustmentTabs");
+        auto *tabs = item(window->contentItem(), "adjustmentPanel");
         auto *panel = item(window->contentItem(), "metadataPanel");
-        QVERIFY(tabs && panel && item(window->contentItem(), "infoTab"));
+        QVERIFY(tabs && panel && item(window->contentItem(), "infoSection"));
         QVERIFY(!panel->isVisible());
-        tabs->setProperty("currentIndex", 5);
+        showPanel(tabs, "info");
         QTRY_VERIFY(panel->isVisible());
         QVERIFY(!item(window->contentItem(), QString("adjustmentSlider%1").arg(Adjustments::Exposure)));
 
@@ -3402,7 +3522,7 @@ private slots:
         QTRY_COMPARE(backend.metadata().value("title").toString(), QString("Quay E"));
         QCOMPARE(title->property("text").toString(), QString("Quay E"));
         QVERIFY(window->isVisible());
-        QCOMPARE(tabs->property("currentIndex").toInt(), 5);
+        QCOMPARE(tabs->property("showing").toString(), QString("info"));
         QTRY_VERIFY(!backend.catalogSaving());
         QVERIFY(backend.catalogSaveError().isEmpty());
         // A change from the backend reaches the field.
@@ -3498,7 +3618,7 @@ private slots:
         QTRY_COMPARE(backend.keywords(), QStringList({"Beach", "Quay"}));
         QCOMPARE(keywordInput->property("text").toString(), QString());
         QVERIFY(window->isVisible());
-        QCOMPARE(tabs->property("currentIndex").toInt(), 5);
+        QCOMPARE(tabs->property("showing").toString(), QString("info"));
         QQuickItem *beachChip = nullptr;
         QTRY_VERIFY((beachChip = item(window->contentItem(), "keywordChip-Beach")) && beachChip->isVisible());
         auto *quayChip = item(window->contentItem(), "keywordChip-Quay");
@@ -3828,7 +3948,7 @@ private slots:
                          (QStringList{"Places", "Places|Canada", "Places|Canada|Edmonton"}));
             QCOMPARE(newPath->property("text").toString(), QString());
             QVERIFY(w.window->isVisible());
-            QCOMPARE(w.find("adjustmentTabs")->property("currentIndex").toInt(), 5);
+            QCOMPARE(w.find("adjustmentPanel")->property("showing").toString(), QString("info"));
             QQuickItem *places = nullptr, *canada = nullptr, *edmonton = nullptr;
             QTRY_VERIFY((edmonton = w.find("keywordTreeRow-Places|Canada|Edmonton")) && edmonton->isVisible());
             places = w.find("keywordTreeRow-Places");
@@ -3893,7 +4013,7 @@ private slots:
                 QTest::keyClick(w.window, key);
             QTest::keyClick(w.window, Qt::Key_Return);
             QTRY_COMPARE(w.backend.keywords(), QStringList({"Cities|YEG"}));
-            QCOMPARE(w.find("adjustmentTabs")->property("currentIndex").toInt(), 5);
+            QCOMPARE(w.find("adjustmentPanel")->property("showing").toString(), QString("info"));
             QTRY_VERIFY(w.find("keywordTreeRow-Cities|YEG"));
             QTRY_VERIFY(!w.find("keywordTreeRow-Cities|Edmonton"));
             QTRY_VERIFY(w.find("keywordChip-Cities|YEG"));
@@ -4002,6 +4122,7 @@ private slots:
         QQmlApplicationEngine engine;
         engine.addImageProvider("photos", new PhotoProvider(backend));
         engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("workspace", new WorkspaceLayout(&engine));
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.load(QUrl("qrc:/Main.qml"));
         QVERIFY(!engine.rootObjects().isEmpty());
@@ -4102,7 +4223,7 @@ private slots:
             QTest::keyClick(window, Qt::Key_Escape);
             QTRY_VERIFY(!name->isVisible());
         }
-        auto *libraryToggle = item(window->contentItem(), "libraryToggle");
+        auto *libraryToggle = item(window->contentItem(), "libraryModule");
         auto *grid = item(window->contentItem(), "libraryGrid");
         QVERIFY(libraryToggle && grid);
         QVERIFY(QMetaObject::invokeMethod(libraryToggle, "clicked"));
@@ -4298,6 +4419,7 @@ private slots:
                 warnings << error.toString();
         });
         engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("workspace", new WorkspaceLayout(&engine));
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.load(QUrl("qrc:/Main.qml"));
         QVERIFY(!engine.rootObjects().isEmpty());
@@ -4524,6 +4646,7 @@ private slots:
                 warnings << error.toString();
         });
         engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("workspace", new WorkspaceLayout(&engine));
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.load(QUrl("qrc:/Main.qml"));
         QVERIFY(!engine.rootObjects().isEmpty());
@@ -4666,8 +4789,9 @@ private slots:
         QTRY_VERIFY(!backend.catalogSaving());
     }
 
-    // Issue #177: where the toolbar's whole row doesn't fit, its less-used actions go in More, so
-    // the toolbar and the content below stay within the window, down to the smallest window.
+    // Issues #177 and #254: where the top bar's whole row doesn't fit, its less-used actions go in
+    // More, so the bar and the content below stay within the window, down to the smallest window. Every
+    // action is reachable whether the bar is whole or collapsed.
     void toolbarFitsSmallWindows() {
         QTemporaryDir dir;
         Theme theme(dir.path());
@@ -4682,6 +4806,7 @@ private slots:
                 warnings << error.toString();
         });
         engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("workspace", new WorkspaceLayout(&engine));
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.load(QUrl("qrc:/Main.qml"));
         QVERIFY(!engine.rootObjects().isEmpty());
@@ -4703,8 +4828,44 @@ private slots:
         auto *more = item(root, "moreActions");
         auto *help = main->findChild<QObject *>("help");
         QVERIFY(more && help);
-        const QStringList buttons{"libraryToggle", "importButton", "importFolderButton", "catalogButton",
-                                  "shortcutsButton", "moreActions", "exportShownPhotos", "exportButton"};
+        const QStringList buttons{"libraryModule", "developModule", "importButton", "importFolderButton",
+                                  "catalogButton", "shortcutsButton", "settingsButton", "moreActions",
+                                  "exportShownPhotos", "exportButton"};
+        // What each menu must offer: the same actions, under Catalog and Settings or under More.
+        const QStringList inCatalog{"catalogNew", "catalogOpen", "catalogRecent", "catalogBackup", "catalogRestore",
+                                    "catalogBackupSchedule", "catalogWatchFolders"};
+        const QStringList inMore{"moreImportFolder", "moreNewCatalog", "moreOpenCatalog", "moreRecentCatalogs",
+                                 "moreBackUpCatalog", "moreRestoreCatalog", "moreBackupSchedule", "moreWatchFolders",
+                                 "moreShortcuts", "moreFollowOmarchyTheme"};
+        bool sawWhole = false, sawCollapsed = false;
+        // Opens a button's menu and names the first action it doesn't show; a submenu shows as an item
+        // with its title.
+        const auto missing = [&](QQuickItem *button, const char *menuName, const QStringList &entries) -> QString {
+            auto *menu = button->findChild<QObject *>(menuName);
+            if (!menu || !QMetaObject::invokeMethod(button, "clicked")
+                || !QTest::qWaitFor([&] { return menu->property("opened").toBool(); }))
+                return menuName;
+            for (const auto &name : entries) {
+                auto *entry = menu->findChild<QObject *>(name);
+                if (!entry)
+                    return name;
+                auto *row = qobject_cast<QQuickItem *>(entry);
+                for (int index = 0; !row && index < menu->property("count").toInt(); ++index) {
+                    QQuickItem *at = nullptr;
+                    QMetaObject::invokeMethod(menu, "itemAt", Q_RETURN_ARG(QQuickItem *, at), Q_ARG(int, index));
+                    if (at && at->property("subMenu").value<QObject *>() == entry)
+                        row = at;
+                }
+                if (!row || !row->isVisible() || row->height() <= 0 || row->property("text").toString().isEmpty())
+                    return name;
+            }
+            return {};
+        };
+        const auto closeMenu = [&](QQuickItem *button, const char *menuName) {
+            auto *menu = button->findChild<QObject *>(menuName);
+            QMetaObject::invokeMethod(menu, "close");
+            QTRY_VERIFY(!menu->property("visible").toBool());
+        };
         const auto check = [&](QSize windowSize, bool library) {
             const QString where = QString("%1x%2%3").arg(windowSize.width()).arg(windowSize.height())
                                       .arg(library ? " library" : "");
@@ -4714,9 +4875,9 @@ private slots:
                 QVERIFY(QMetaObject::invokeMethod(main, "toggleLibrary"));
             QTRY_COMPARE(main->property("showLibrary").toBool(), library);
             // Every action on the bar and the content below lie within the window's side margins
-            // (14 px in a short window, 20 otherwise), once laid out for its size: the first that
+            // (8 px in a short window, 12 otherwise), once laid out for its size: the first that
             // doesn't, if any.
-            const qreal margin = windowSize.height() < 660 ? 14 : 20;
+            const qreal margin = windowSize.height() < 660 ? 8 : 12;
             const QRectF inside(QPointF(margin - 0.5, 0), QSizeF(windowSize.width() - 2 * margin + 1, windowSize.height()));
             const auto pastTheWindow = [&]() -> QString {
                 for (const auto &name : buttons + (library ? QStringList{"library"}
@@ -4730,29 +4891,31 @@ private slots:
                 return {};
             };
             QTRY_VERIFY2(pastTheWindow().isEmpty(), qPrintable(where + ": " + pastTheWindow() + " runs past the window"));
-            // The whole row fits a large window; the smallest needs More. Settled before it is read.
-            if (windowSize.width() >= 1400)
-                QTRY_VERIFY2(!more->isVisible(), qPrintable(where));
-            if (windowSize.width() <= 720)
-                QTRY_VERIFY2(more->isVisible(), qPrintable(where));
             // More stands in for exactly the actions it holds.
             const bool collapsed = more->isVisible();
             QCOMPARE(item(root, "importFolderButton")->isVisible(), !collapsed);
             QCOMPARE(item(root, "shortcutsButton")->isVisible(), !collapsed);
-            QVERIFY(item(root, "libraryToggle")->isVisible() && item(root, "importButton")->isVisible()
+            QVERIFY(item(root, "libraryModule")->isVisible() && item(root, "developModule")->isVisible()
+                    && item(root, "importButton")->isVisible()
                     && item(root, "exportButton")->isVisible());
             QCOMPARE(item(root, "exportShownPhotos")->isVisible(), library);
-            if (!collapsed)
+            QCOMPARE(item(root, "catalogButton")->isVisible(), !collapsed);
+            QCOMPARE(item(root, "settingsButton")->isVisible(), !collapsed);
+            (collapsed ? sawCollapsed : sawWhole) = true;
+            if (!collapsed) {
+                auto *catalog = item(root, "catalogButton"), *settings = item(root, "settingsButton");
+                const QString lost = missing(catalog, "catalogMenu", inCatalog);
+                QVERIFY2(lost.isEmpty(), qPrintable(where + ": " + lost));
+                closeMenu(catalog, "catalogMenu");
+                const QString setting = missing(settings, "settingsMenu", {"followOmarchyTheme"});
+                QVERIFY2(setting.isEmpty(), qPrintable(where + ": " + setting));
+                closeMenu(settings, "settingsMenu");
                 return;
-            // Its menu offers them, and Shortcuts from it shows the help.
-            QVERIFY(QMetaObject::invokeMethod(more, "clicked"));
-            auto *menu = more->findChild<QObject *>("moreMenu");
-            QVERIFY(menu);
-            QTRY_VERIFY(menu->property("opened").toBool());
-            for (const char *name : {"moreImportFolder", "moreBackUpCatalog", "moreRestoreCatalog", "moreShortcuts"}) {
-                auto *entry = menu->findChild<QQuickItem *>(name);
-                QVERIFY2(entry && entry->isVisible() && entry->height() > 0, qPrintable(where + ": " + name));
             }
+            // Its menu offers them, and Shortcuts from it shows the help.
+            const QString lost = missing(more, "moreMenu", inMore);
+            QVERIFY2(lost.isEmpty(), qPrintable(where + ": " + lost));
+            auto *menu = more->findChild<QObject *>("moreMenu");
             QCOMPARE(menu->findChild<QQuickItem *>("moreShortcuts")->property("text").toString(),
                      item(root, "shortcutsButton")->property("text").toString());
             QVERIFY(QMetaObject::invokeMethod(menu->findChild<QObject *>("moreShortcuts"), "triggered"));
@@ -4768,6 +4931,7 @@ private slots:
                 if (QTest::currentTestFailed())
                     return;
             }
+        QVERIFY(sawWhole && sawCollapsed);
         // Every width, pixel by pixel: near where More takes over, a row rounded to whole pixels
         // must still fit the margins (review of PR #179).
         if (main->property("showLibrary").toBool())
@@ -4776,8 +4940,8 @@ private slots:
             window->resize(width, 700);
             QTRY_COMPARE(window->width(), width);
             QCoreApplication::processEvents();
-            const QRectF inside(QPointF(19.5, 0), QSizeF(width - 39, 700));
-            for (const char *name : {"libraryToggle", "exportButton", "photoView", "adjustmentPanel"})
+            const QRectF inside(QPointF(11.5, 0), QSizeF(width - 23, 700));
+            for (const char *name : {"libraryModule", "exportButton", "photoView", "adjustmentPanel"})
                 QTRY_VERIFY2(inside.contains(sceneRect(item(root, name))),
                              qPrintable(QString("%1: %2 runs into the margin").arg(width).arg(name)));
         }
@@ -4801,6 +4965,7 @@ private slots:
                 warnings << error.toString();
         });
         engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("workspace", new WorkspaceLayout(&engine));
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.load(QUrl("qrc:/Main.qml"));
         QVERIFY(!engine.rootObjects().isEmpty());
@@ -4853,8 +5018,8 @@ private slots:
             const QRectF photo = sceneRect(crop), column = sceneRect(panel), shown = sceneRect(scroll);
             QVERIFY2(column.left() >= photo.right(), qPrintable(where));
             // Only Shortcuts can act while cropping: the toolbar's other actions step aside.
-            auto *libraryToggle = item(root, "libraryToggle");
-            QVERIFY2(libraryToggle && !libraryToggle->isVisible(), qPrintable(where));
+            auto *modules = item(root, "moduleSwitcher");
+            QVERIFY2(modules && !modules->isVisible(), qPrintable(where));
             // Nothing pushes the content past the window: long words in the toolbar give way first.
             QVERIFY2(QRectF(QPointF(0, 0), QSizeF(windowSize)).contains(sceneRect(item(root, "photoView"))),
                      qPrintable(where + QString(": %1").arg(sceneRect(item(root, "photoView")).right())));
@@ -5003,6 +5168,7 @@ private slots:
                 warnings << error.toString();
         });
         engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("workspace", new WorkspaceLayout(&engine));
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.load(QUrl("qrc:/Main.qml"));
         QVERIFY(!engine.rootObjects().isEmpty());
@@ -5161,6 +5327,7 @@ private slots:
                 warnings << error.toString();
         });
         engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("workspace", new WorkspaceLayout(&engine));
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.load(QUrl("qrc:/Main.qml"));
         QVERIFY(!engine.rootObjects().isEmpty());
@@ -5277,7 +5444,7 @@ private slots:
         QTRY_VERIFY(!backend.catalogSaving());
     }
 
-    void masksTab() {
+    void masksTool() {
         // Issue #22: the Masks tab adds a mask, its handle drags on the photo as one step, a local
         // slider changes the photo, undo, redo, and reset work, and O shows the overlay.
         QTemporaryDir dir;
@@ -5293,6 +5460,7 @@ private slots:
                 warnings << error.toString();
         });
         engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("workspace", new WorkspaceLayout(&engine));
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.load(QUrl("qrc:/Main.qml"));
         QVERIFY(!engine.rootObjects().isEmpty());
@@ -5311,13 +5479,13 @@ private slots:
         backend.openCatalog(dir.filePath("catalog.sqlite3"), {QUrl::fromLocalFile(path)});
         QTRY_VERIFY(backend.sourceReady() && !backend.catalogSaving());
 
-        auto *tabs = item(window->contentItem(), "adjustmentTabs");
+        auto *tabs = item(window->contentItem(), "adjustmentPanel");
         auto *panel = item(window->contentItem(), "maskPanel");
         auto *handles = item(window->contentItem(), "maskHandles");
         auto *overlay = item(window->contentItem(), "maskOverlayImage");
-        QVERIFY(tabs && panel && handles && overlay && item(window->contentItem(), "masksTab"));
+        QVERIFY(tabs && panel && handles && overlay && item(window->contentItem(), "masksTool"));
         QVERIFY(!panel->isVisible() && !handles->isVisible());
-        tabs->setProperty("currentIndex", 3);
+        showPanel(tabs, "masks");
         QTRY_VERIFY(panel->isVisible());
         auto *addRadial = item(window->contentItem(), "addRadialMask");
         QVERIFY(addRadial && addRadial->isEnabled());
@@ -5393,12 +5561,12 @@ private slots:
         QTRY_VERIFY(!overlay->isVisible() && !handles->isVisible());
         QTest::keyClick(window, Qt::Key_Space);
         QTRY_VERIFY(overlay->isVisible() && handles->isVisible());
-        tabs->setProperty("currentIndex", 0);
+        showPanel(tabs, "develop");
         QTRY_VERIFY(!overlay->isVisible() && !handles->isVisible());
         // O works only on the Masks tab, where its effect shows.
         QTest::keyClick(window, Qt::Key_O);
         QVERIFY(panel->property("showOverlay").toBool());
-        tabs->setProperty("currentIndex", 3);
+        showPanel(tabs, "masks");
         QTRY_VERIFY(overlay->isVisible());
         QTest::keyClick(window, Qt::Key_O);
         QTRY_VERIFY(!overlay->isVisible());
@@ -5432,30 +5600,34 @@ private slots:
             QQmlExpression read(qmlContext(on), on, expression);
             return read.evaluate();
         };
-        QCOMPARE(evaluate(tabs, "Accessible.role").toInt(), int(QAccessible::PageTabList));
-        auto *masksTab = item(window->contentItem(), "masksTab");
-        QCOMPARE(evaluate(masksTab, "Accessible.role").toInt(), int(QAccessible::PageTab));
-        QVERIFY(masksTab->property("checked").toBool());
-        masksTab->forceActiveFocus();
-        QTest::keyClick(window, Qt::Key_Right);
-        QTRY_COMPARE(tabs->property("currentIndex").toInt(), 4);
-        QVERIFY(item(window->contentItem(), "retouchTab")->hasActiveFocus());
-        QTest::keyClick(window, Qt::Key_Left);
-        QTest::keyClick(window, Qt::Key_Left);
-        QTRY_COMPARE(tabs->property("currentIndex").toInt(), 2);
-        QTest::keyClick(window, Qt::Key_Left);
-        QTest::keyClick(window, Qt::Key_Left);
-        QTest::keyClick(window, Qt::Key_Left);
-        QTRY_COMPARE(tabs->property("currentIndex").toInt(), 0);
-        QTest::keyClick(window, Qt::Key_Space);
-        QCOMPARE(tabs->property("currentIndex").toInt(), 0);
-        tabs->setProperty("currentIndex", 3);
+        auto *strip = item(window->contentItem(), "toolStrip");
+        auto *masksTool = item(window->contentItem(), "masksTool");
+        QCOMPARE(evaluate(strip, "Accessible.role").toInt(), int(QAccessible::ToolBar));
+        QVERIFY(masksTool->property("checked").toBool());
+        QVERIFY(!item(window->contentItem(), "developSection")->isVisible());
+        // The tool's button opens and closes it by keyboard, Retouch takes its place, and Done or a
+        // section's key goes back to the sections.
+        masksTool->forceActiveFocus();
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_COMPARE(tabs->property("showing").toString(), QString("develop"));
+        QVERIFY(!masksTool->property("checked").toBool() && !panel->isVisible());
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_COMPARE(tabs->property("showing").toString(), QString("masks"));
+        auto *retouchTool = item(window->contentItem(), "retouchTool");
+        retouchTool->forceActiveFocus();
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_COMPARE(tabs->property("showing").toString(), QString("retouch"));
+        QVERIFY(retouchTool->property("checked").toBool() && !masksTool->property("checked").toBool());
+        QVERIFY(QMetaObject::invokeMethod(item(window->contentItem(), "closeTool"), "clicked"));
+        QTRY_COMPARE(tabs->property("showing").toString(), QString("develop"));
+        QVERIFY(!retouchTool->property("checked").toBool());
+        showPanel(tabs, "masks");
         window->contentItem()->forceActiveFocus();
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join("\n")));
         QTRY_VERIFY(!backend.catalogSaving());
     }
 
-    void masksTabPaintsWithTheBrush() {
+    void masksToolPaintsWithTheBrush() {
         // Issue #22, slice 2: Add brush, a stroke painted with the mouse (one undo step), its outline
         // following the pointer, Erase, Size from the slider and [ and ], undo and reset.
         QTemporaryDir dir;
@@ -5471,6 +5643,7 @@ private slots:
                 warnings << error.toString();
         });
         engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("workspace", new WorkspaceLayout(&engine));
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.load(QUrl("qrc:/Main.qml"));
         QVERIFY(!engine.rootObjects().isEmpty());
@@ -5489,11 +5662,11 @@ private slots:
         backend.openCatalog(dir.filePath("catalog.sqlite3"), {QUrl::fromLocalFile(path)});
         QTRY_VERIFY(backend.sourceReady() && !backend.catalogSaving());
 
-        auto *tabs = item(window->contentItem(), "adjustmentTabs");
+        auto *tabs = item(window->contentItem(), "adjustmentPanel");
         auto *panel = item(window->contentItem(), "maskPanel");
         auto *handles = item(window->contentItem(), "maskHandles");
         QVERIFY(tabs && panel && handles);
-        tabs->setProperty("currentIndex", 3);
+        showPanel(tabs, "masks");
         QTRY_VERIFY(panel->isVisible());
         auto *addBrush = item(window->contentItem(), "addBrushMask");
         QVERIFY(addBrush && addBrush->isVisible() && addBrush->isEnabled());
@@ -5597,11 +5770,11 @@ private slots:
         QVERIFY(QMetaObject::invokeMethod(size, "moved"));
         QCOMPARE(panel->property("brushRadius").toDouble(), 0.1);
         // Off the Masks tab, [ and ] leave the brush alone.
-        tabs->setProperty("currentIndex", 0);
+        showPanel(tabs, "develop");
         QTRY_VERIFY(!area->isVisible());
         QTest::keyClick(window, Qt::Key_BracketRight);
         QCOMPARE(panel->property("brushSize").toInt(), 40);
-        tabs->setProperty("currentIndex", 3);
+        showPanel(tabs, "masks");
         QTRY_VERIFY(area->isVisible());
 
         // Reset (all edits) takes the mask; undo brings it back with its stroke.
@@ -5615,7 +5788,7 @@ private slots:
         QTRY_VERIFY(!backend.catalogSaving());
     }
 
-    void masksTabPicksColorsAndRanges() {
+    void masksToolPicksColorsAndRanges() {
         // Issue #22, slice 3: Add luminance and its sliders, Low held below High; Add color, a click
         // on the photo picking a color, Shift-click adding one, a sample removed, and Amount.
         QTemporaryDir dir;
@@ -5631,6 +5804,7 @@ private slots:
                 warnings << error.toString();
         });
         engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("workspace", new WorkspaceLayout(&engine));
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.load(QUrl("qrc:/Main.qml"));
         QVERIFY(!engine.rootObjects().isEmpty());
@@ -5650,11 +5824,11 @@ private slots:
         backend.openCatalog(dir.filePath("catalog.sqlite3"), {QUrl::fromLocalFile(path)});
         QTRY_VERIFY(backend.sourceReady() && !backend.catalogSaving());
 
-        auto *tabs = item(window->contentItem(), "adjustmentTabs");
+        auto *tabs = item(window->contentItem(), "adjustmentPanel");
         auto *panel = item(window->contentItem(), "maskPanel");
         auto *handles = item(window->contentItem(), "maskHandles");
         QVERIFY(tabs && panel && handles);
-        tabs->setProperty("currentIndex", 3);
+        showPanel(tabs, "masks");
         QTRY_VERIFY(panel->isVisible());
 
         // Luminance: Low and High, each end's smoothness.
@@ -5741,7 +5915,7 @@ private slots:
                 qBlue(before.pixel(before.width() * 3 / 4, before.height() / 3)) + 10);
         QCOMPARE(after.pixel(after.width() / 4, after.height() / 3), before.pixel(before.width() / 4, before.height() / 3));
         // Off the Masks tab, a click on the photo picks nothing.
-        tabs->setProperty("currentIndex", 0);
+        showPanel(tabs, "develop");
         QTRY_VERIFY(!sampling->isVisible());
         QTest::mouseClick(window, Qt::LeftButton, Qt::ShiftModifier, at(0.25, 0.3));
         QCOMPARE(samples().size(), 1);
@@ -5749,7 +5923,7 @@ private slots:
         QTRY_VERIFY(!backend.catalogSaving());
     }
 
-    void retouchTabPlacesAndEditsSpots() {
+    void retouchToolPlacesAndEditsSpots() {
         // Issue #24: on the Retouch tab a click on the photo heals the dust there with a source found
         // nearby; the source and the spot drag, [ and ] size it, Heal or Clone, the sliders, and
         // Delete change it, each one undo step; the controls have accessible names.
@@ -5766,6 +5940,7 @@ private slots:
                 warnings << error.toString();
         });
         engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("workspace", new WorkspaceLayout(&engine));
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.load(QUrl("qrc:/Main.qml"));
         QVERIFY(!engine.rootObjects().isEmpty());
@@ -5811,7 +5986,7 @@ private slots:
                 QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, center(button));
             return button != nullptr;
         };
-        QVERIFY(click("retouchTab"));
+        QVERIFY(click("retouchTool"));
         QTRY_VERIFY(panel->isVisible() && overlay->isVisible() && overlay->width() > 0);
         QTRY_VERIFY(!QQuickTest::qIsPolishScheduled(window));
         const auto at = [&](double x, double y) {
@@ -5935,7 +6110,7 @@ private slots:
         QCOMPARE(accessibleName(item(window->contentItem(), "spotTarget0")), QString("Spot 1"));
         QCOMPARE(accessibleName(item(window->contentItem(), "spotSource")), QString("Source of spot 1"));
         // Another tab hides the spots; the Masks tab's [ ] don't reach them.
-        QVERIFY(click("masksTab"));
+        QVERIFY(click("masksTool"));
         QTRY_VERIFY(!overlay->isVisible());
         QTest::keyClick(window, Qt::Key_BracketRight);
         QTest::keyClick(window, Qt::Key_Delete);
@@ -5962,6 +6137,7 @@ private slots:
                 warnings << error.toString();
         });
         engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("workspace", new WorkspaceLayout(&engine));
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.load(QUrl("qrc:/Main.qml"));
         QVERIFY(!engine.rootObjects().isEmpty());
@@ -5994,11 +6170,11 @@ private slots:
         const auto near = [](QPointF p, QPointF q, double tolerance) {
             return std::hypot(p.x() - q.x(), p.y() - q.y()) < tolerance;
         };
-        auto *tabs = item(window->contentItem(), "adjustmentTabs");
+        auto *tabs = item(window->contentItem(), "adjustmentPanel");
         auto *panel = item(window->contentItem(), "retouchPanel");
         auto *overlay = item(window->contentItem(), "retouchOverlay");
         QVERIFY(tabs && panel && overlay);
-        QVERIFY(QMetaObject::invokeMethod(item(window->contentItem(), "retouchTab"), "clicked"));
+        QVERIFY(QMetaObject::invokeMethod(item(window->contentItem(), "retouchTool"), "clicked"));
         QTRY_VERIFY(panel->isVisible() && overlay->isVisible() && overlay->width() > 0);
         QTRY_VERIFY(!QQuickTest::qIsPolishScheduled(window));
         const auto at = [&](double x, double y) {
@@ -6168,7 +6344,7 @@ private slots:
 
         // Masks: a radial mask's handles are named, take the focus, and move by the arrows.
         window->contentItem()->forceActiveFocus();
-        QVERIFY(QMetaObject::invokeMethod(item(window->contentItem(), "masksTab"), "clicked"));
+        QVERIFY(QMetaObject::invokeMethod(item(window->contentItem(), "masksTool"), "clicked"));
         auto *handles = item(window->contentItem(), "maskHandles");
         QTRY_VERIFY(handles && item(window->contentItem(), "maskPanel")->isVisible());
         QVERIFY(QMetaObject::invokeMethod(item(window->contentItem(), "addRadialMask"), "clicked"));
@@ -6203,7 +6379,7 @@ private slots:
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
     }
 
-    void retouchTabCorrectsEyes() {
+    void retouchToolCorrectsEyes() {
         // Issue #24, slice 3: Red eye and Pet eye are modes on the Retouch tab; a click places an eye
         // spot without a source, its own settings show and change it, each one step; the mode of the
         // other family leaves the chosen spot alone; [ ], Delete, and 1:1 work as for spots.
@@ -6220,6 +6396,7 @@ private slots:
                 warnings << error.toString();
         });
         engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("workspace", new WorkspaceLayout(&engine));
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.load(QUrl("qrc:/Main.qml"));
         QVERIFY(!engine.rootObjects().isEmpty());
@@ -6267,7 +6444,7 @@ private slots:
         // The current step: a change after an undo replaces the steps undone.
         const auto steps = [&] { return backend.historyStep(); };
         auto *panel = item(window->contentItem(), "retouchPanel");
-        QVERIFY(click("retouchTab"));
+        QVERIFY(click("retouchTool"));
         QTRY_VERIFY(panel->isVisible());
         QVERIFY(shown("spotFeather") && !shown("spotPupil"));
         QVERIFY(click("spotRedEye"));
@@ -6388,6 +6565,7 @@ private slots:
                 warnings << error.toString();
         });
         engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("workspace", new WorkspaceLayout(&engine));
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.load(QUrl("qrc:/Main.qml"));
         QVERIFY(!engine.rootObjects().isEmpty());
@@ -6426,7 +6604,7 @@ private slots:
         // A does nothing off the Retouch tab.
         QTest::keyClick(window, Qt::Key_A);
         QVERIFY(!panel->property("visualize").toBool());
-        QVERIFY(click("retouchTab"));
+        QVERIFY(click("retouchTool"));
         QTRY_VERIFY(panel->isVisible());
         QVERIFY(!view->isVisible());
         QVERIFY(click("visualizeSpots"));
@@ -6458,12 +6636,12 @@ private slots:
         QTRY_VERIFY(!view->isVisible());
         QTest::keyClick(window, Qt::Key_Space);
         QTRY_VERIFY(view->isVisible());
-        // Another tab hides it and A does nothing there; back on the tab it shows again.
-        QVERIFY(click("colorTab"));
+        // The sections hide it and A does nothing there; back in Retouch it shows again.
+        showPanel(item(window->contentItem(), "adjustmentPanel"), "color");
         QTRY_VERIFY(!view->isVisible());
         QTest::keyClick(window, Qt::Key_A);
         QVERIFY(panel->property("visualize").toBool());
-        QVERIFY(click("retouchTab"));
+        QVERIFY(click("retouchTool"));
         QTRY_VERIFY(view->isVisible());
         // Spots are still placed under it.
         auto *overlay = item(window->contentItem(), "retouchOverlay");
@@ -6499,6 +6677,7 @@ private slots:
                 warnings << error.toString();
         });
         engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("workspace", new WorkspaceLayout(&engine));
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.load(QUrl("qrc:/Main.qml"));
         QVERIFY(!engine.rootObjects().isEmpty());
@@ -6544,7 +6723,7 @@ private slots:
                 QTest::mouseMove(window, from + (to - from) * i / 8, 16);
             QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, to, 16);
         };
-        QVERIFY(click("retouchTab"));
+        QVERIFY(click("retouchTool"));
         const QPointF target(0.5, 0.45), source(0.53, 0.4);
 
         // Fitted: place a spot and drag its source.
@@ -6765,7 +6944,7 @@ private slots:
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
     }
 
-    void masksTabCombinesParts() {
+    void masksToolCombinesParts() {
         // Issue #22, slice 4: a brush limited to a color range. Intersect offers every kind; the
         // parts list chooses a part, whose controls show, and painting, [ and ], and picking go to
         // it; a part's Invert and Remove; each change one undo step.
@@ -6782,6 +6961,7 @@ private slots:
                 warnings << error.toString();
         });
         engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("workspace", new WorkspaceLayout(&engine));
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.load(QUrl("qrc:/Main.qml"));
         QVERIFY(!engine.rootObjects().isEmpty());
@@ -6801,11 +6981,11 @@ private slots:
         backend.openCatalog(dir.filePath("catalog.sqlite3"), {QUrl::fromLocalFile(path)});
         QTRY_VERIFY(backend.sourceReady() && !backend.catalogSaving());
 
-        auto *tabs = item(window->contentItem(), "adjustmentTabs");
+        auto *tabs = item(window->contentItem(), "adjustmentPanel");
         auto *panel = item(window->contentItem(), "maskPanel");
         auto *handles = item(window->contentItem(), "maskHandles");
         QVERIFY(tabs && panel && handles);
-        tabs->setProperty("currentIndex", 3);
+        showPanel(tabs, "masks");
         QTRY_VERIFY(panel->isVisible());
         const auto at = [&](double x, double y) {
             return handles->mapToScene(QPointF(x * handles->width(), y * handles->height())).toPoint();
@@ -7049,7 +7229,7 @@ private slots:
         QTRY_VERIFY(!backend.catalogSaving());
     }
 
-    void masksTabSelectsSubject() {
+    void masksToolSelectsSubject() {
         // Issue #23: without a model, Select subject is off and the tab offers to choose the file,
         // which is checked (a file not in the list is refused) and kept; Select subject then runs in
         // the background and adds a Subject mask as one undo step, corrected with a brush subtracted;
@@ -7102,6 +7282,7 @@ private slots:
                 warnings << error.toString();
         });
         engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("workspace", new WorkspaceLayout(&engine));
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.load(QUrl("qrc:/Main.qml"));
         QVERIFY(!engine.rootObjects().isEmpty());
@@ -7128,10 +7309,10 @@ private slots:
         QTRY_VERIFY(backend.sourceReady() && !backend.catalogSaving());
         QTRY_COMPARE(backend.photoModel()->rowCount(), 2);
 
-        auto *tabs = item(window->contentItem(), "adjustmentTabs");
+        auto *tabs = item(window->contentItem(), "adjustmentPanel");
         auto *panel = item(window->contentItem(), "maskPanel");
         QVERIFY(tabs && panel);
-        tabs->setProperty("currentIndex", 3);
+        showPanel(tabs, "masks");
         QTRY_VERIFY(panel->isVisible());
         const auto click = [&](const QString &name) {
             QQuickItem *button = nullptr;
@@ -7564,7 +7745,7 @@ private slots:
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
     }
 
-    void effectsTabMakesLensBlur() {
+    void effectsSectionMakesLensBlur() {
         // Issue #25: without the depth model, the Effects tab's Lens blur names it (with its training
         // data) and offers its file, whose messages stay on this tab; Make depth map then runs it and
         // keeps the map as one undo step, blurring the far half; a slider drag is one step; Focus is
@@ -7610,6 +7791,7 @@ private slots:
                 warnings << error.toString();
         });
         engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("workspace", new WorkspaceLayout(&engine));
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.load(QUrl("qrc:/Main.qml"));
         QVERIFY(!engine.rootObjects().isEmpty());
@@ -7632,10 +7814,10 @@ private slots:
         backend.openCatalog(dir.filePath("catalog.sqlite3"), {QUrl::fromLocalFile(path)});
         QTRY_VERIFY(backend.sourceReady() && !backend.catalogSaving());
 
-        auto *tabs = item(window->contentItem(), "adjustmentTabs");
+        auto *tabs = item(window->contentItem(), "adjustmentPanel");
         auto *panel = item(window->contentItem(), "lensBlurPanel");
         QVERIFY(tabs && panel);
-        tabs->setProperty("currentIndex", 2);
+        showPanel(tabs, "effects");
         QTRY_VERIFY(panel->isVisible());
         const auto click = [&](const QString &name) {
             QQuickItem *button = nullptr;
@@ -7727,16 +7909,26 @@ private slots:
         QVERIFY2(far < 25 && near > 70, qPrintable(QString("%1 %2").arg(far).arg(near)));
         auto *pointPicker = item(window->contentItem(), "neutralPicker");
         QTRY_VERIFY(pointPicker && pointPicker->isVisible());
-        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier,
-                          pointPicker->mapToScene(QPointF(pointPicker->width() * 0.9, pointPicker->height() / 2)).toPoint());
+        // A click lands on a whole pixel, and the photo's texture has another depth a pixel away: take one
+        // by the point whose depth is the one meant, wherever the layout puts the photo.
+        QPoint clicked = pointPicker->mapToScene(QPointF(pointPicker->width() * 0.9, pointPicker->height() / 2)).toPoint();
+        const auto depthUnder = [&](QPoint at) {
+            const QPointF within = pointPicker->mapFromScene(at);
+            return backend.depthAt(within.x() / pointPicker->width(), within.y() / pointPicker->height());
+        };
+        const QPoint middle = clicked;
+        for (int place = 0; place < 169 && depthUnder(clicked) != far; ++place)
+            clicked = middle + QPoint(place % 13 - 6, place / 13 - 6);
+        QCOMPARE(depthUnder(clicked), far);
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, clicked);
         QTRY_VERIFY(!window->property("pickingFocus").toBool());
         QTRY_COMPARE(backend.lensBlur().value("focus").toInt(), far);
         // Another tab ends picking.
         QVERIFY(click("pickFocus"));
         QTRY_VERIFY(window->property("pickingFocus").toBool());
-        tabs->setProperty("currentIndex", 0);
+        showPanel(tabs, "develop");
         QTRY_VERIFY(!window->property("pickingFocus").toBool());
-        tabs->setProperty("currentIndex", 2);
+        showPanel(tabs, "effects");
         QCOMPARE(backend.historySteps().size(), steps + 4);
         QTRY_VERIFY(spreadAt(backend.preview(), 20, 80) < spreadAt(before, 20, 80) / 3);
 
@@ -7887,9 +8079,9 @@ private slots:
         QVERIFY(click("pickFocus"));
         QTRY_VERIFY(!window->property("pickingFocus").toBool());
         QVERIFY(click("blurBrush"));
-        tabs->setProperty("currentIndex", 0);
+        showPanel(tabs, "develop");
         QTRY_COMPARE(panel->property("brush").toInt(), -1);
-        tabs->setProperty("currentIndex", 2);
+        showPanel(tabs, "effects");
         // Undo each stroke: back to the blur without brushes.
         for (int n = 0; n < 3; ++n)
             QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier);
@@ -7933,7 +8125,7 @@ private slots:
         QTRY_VERIFY(!backend.catalogSaving());
     }
 
-    void masksTabSelectsAnObject() {
+    void masksToolSelectsAnObject() {
         // Issue #23 slice 4: Select object names its two missing files, then shows a box on the
         // photo in place of the mask's handles; Escape and Cancel leave it, changing nothing. A drag
         // draws the box, the arrow keys move a focused corner, and Enter there (or Select) runs the
@@ -7979,6 +8171,7 @@ private slots:
                 warnings << error.toString();
         });
         engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("workspace", new WorkspaceLayout(&engine));
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.load(QUrl("qrc:/Main.qml"));
         QVERIFY(!engine.rootObjects().isEmpty());
@@ -7995,10 +8188,10 @@ private slots:
         backend.openCatalog(dir.filePath("catalog.sqlite3"), {QUrl::fromLocalFile(path)});
         QTRY_VERIFY(backend.sourceReady() && !backend.catalogSaving());
 
-        auto *tabs = item(window->contentItem(), "adjustmentTabs");
+        auto *tabs = item(window->contentItem(), "adjustmentPanel");
         auto *panel = item(window->contentItem(), "maskPanel");
         QVERIFY(tabs && panel);
-        tabs->setProperty("currentIndex", 3);
+        showPanel(tabs, "masks");
         QTRY_VERIFY(panel->isVisible());
         const auto click = [&](const QString &name) {
             QQuickItem *button = nullptr;
@@ -8149,9 +8342,9 @@ private slots:
         // Leaving the tab leaves the box tool.
         QVERIFY(click("addObjectMask"));
         QTRY_VERIFY(overlay->isVisible());
-        tabs->setProperty("currentIndex", 0);
+        showPanel(tabs, "develop");
         QTRY_VERIFY(!panel->property("drawingBox").toBool());
-        tabs->setProperty("currentIndex", 3);
+        showPanel(tabs, "masks");
         QTRY_VERIFY(panel->isVisible());
         QVERIFY(!overlay->isVisible());
 
@@ -8317,7 +8510,7 @@ private slots:
         QCOMPARE(backend.masks(), beforeEmpty);
     }
 
-    void masksTabKeepsNewerMasks() {
+    void masksToolKeepsNewerMasks() {
         // Masks from a newer Photo Lab (review of #211): the tab says they're kept, and nothing on it
         // can add to or change them.
         QTemporaryDir dir;
@@ -8353,6 +8546,7 @@ private slots:
                 warnings << error.toString();
         });
         engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("workspace", new WorkspaceLayout(&engine));
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.load(QUrl("qrc:/Main.qml"));
         QVERIFY(!engine.rootObjects().isEmpty());
@@ -8361,9 +8555,9 @@ private slots:
         backend.openCatalog(catalog, {});
         QTRY_VERIFY(backend.sourceReady() && !backend.catalogSaving());
         QVERIFY(backend.masksUnknown());
-        auto *tabs = item(window->contentItem(), "adjustmentTabs");
+        auto *tabs = item(window->contentItem(), "adjustmentPanel");
         QVERIFY(tabs);
-        tabs->setProperty("currentIndex", 3);
+        showPanel(tabs, "masks");
         QQuickItem *note = nullptr;
         QTRY_VERIFY((note = item(window->contentItem(), "masksUnknown")) && note->isVisible());
         QVERIFY(note->property("text").toString().contains("keeps them as they are"));
@@ -8391,6 +8585,7 @@ private slots:
                 warnings << error.toString();
         });
         engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("workspace", new WorkspaceLayout(&engine));
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.load(QUrl("qrc:/Main.qml"));
         QVERIFY(!engine.rootObjects().isEmpty());
@@ -8488,6 +8683,7 @@ private slots:
                 warnings << error.toString();
         });
         engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("workspace", new WorkspaceLayout(&engine));
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.load(QUrl("qrc:/Main.qml"));
         QVERIFY(!engine.rootObjects().isEmpty());
@@ -8538,15 +8734,15 @@ private slots:
         QVERIFY(!crop->isVisible());
         QCOMPARE(backend.dimensions(), QSize(10, 16));
 
-        auto *tabs = item(window->contentItem(), "adjustmentTabs");
+        auto *tabs = item(window->contentItem(), "adjustmentPanel");
         QVERIFY(tabs);
-        QCOMPARE(tabs->property("currentIndex").toInt(), 0);
+        QCOMPARE(tabs->property("showing").toString(), QString("develop"));
         // E cycles Develop, Color, and Effects (issue #14).
         QTest::keyClick(window, Qt::Key_E);
-        QTRY_COMPARE(tabs->property("currentIndex").toInt(), 1);
+        QTRY_COMPARE(tabs->property("showing").toString(), QString("color"));
         QVERIFY(!item(window->contentItem(), "detailHeading")->isVisible());
         QTest::keyClick(window, Qt::Key_E);
-        QTRY_COMPARE(tabs->property("currentIndex").toInt(), 2);
+        QTRY_COMPARE(tabs->property("showing").toString(), QString("effects"));
         // Detail (issue #19) is under the effects, with a heading: its radius reads in pixels, from
         // 1.0 px at its neutral 0, and a note says to look at 1:1.
         QVERIFY(item(window->contentItem(), "detailHeading")->isVisible());
@@ -8596,7 +8792,7 @@ private slots:
         emit picker.importFolderSelected(QUrl::fromLocalFile(dir.filePath("card")));
         QTRY_VERIFY(blockingDialog->property("opened").toBool());
         const QString compareText = compare->property("text").toString();
-        const int tabIndex = tabs->property("currentIndex").toInt();
+        const QString section = tabs->property("showing").toString();
         QTest::keyClick(window, Qt::Key_Space);
         QTest::keyClick(window, Qt::Key_C);
         QTest::keyClick(window, Qt::Key_R, Qt::ControlModifier);
@@ -8604,7 +8800,7 @@ private slots:
         QCOMPARE(compare->property("text").toString(), compareText);
         QVERIFY(!window->property("cropping").toBool());
         QCOMPARE(backend.dimensions(), QSize(10, 16));
-        QCOMPARE(tabs->property("currentIndex").toInt(), tabIndex);
+        QCOMPARE(tabs->property("showing").toString(), section);
         QVERIFY(QMetaObject::invokeMethod(blockingDialog, "reject"));
         QTRY_VERIFY(!blockingDialog->property("visible").toBool());
         QCOMPARE(backend.photoModel()->rowCount(), 1);
@@ -8658,16 +8854,14 @@ private slots:
         QTRY_VERIFY(!backend.thumbnail(last).isNull());
         QCOMPARE(backend.selected(), 1);
 
-        auto *libraryToggle = item(window->contentItem(), "libraryToggle");
+        auto *libraryToggle = item(window->contentItem(), "libraryModule");
         auto *grid = item(window->contentItem(), "libraryGrid");
         QVERIFY(libraryToggle && grid);
         QVERIFY(QMetaObject::invokeMethod(libraryToggle, "clicked"));
         QTRY_VERIFY(grid->isVisible() && grid->hasActiveFocus());
-        auto *folderPicker = item(window->contentItem(), "libraryFolder");
-        QVERIFY(folderPicker);
-        const int folderOption = backend.libraryModel()->folders().indexOf(folder) + 1;
-        QVERIFY(folderOption > 0);
-        QVERIFY(QMetaObject::invokeMethod(folderPicker, "activated", Q_ARG(int, folderOption)));
+        auto *folderList = item(window->contentItem(), "libraryFolders");
+        QVERIFY(folderList);
+        QVERIFY(chooseEntry(folderList, folder));
         QTRY_COMPARE(grid->property("count").toInt(), roll.size());
         backend.libraryModel()->setFolder(dir.path());
         QTRY_COMPARE(grid->property("count").toInt(), 1);
@@ -8833,6 +9027,7 @@ private slots:
         QQmlApplicationEngine engine;
         engine.addImageProvider("photos", new PhotoProvider(backend));
         engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("workspace", new WorkspaceLayout(&engine));
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.load(QUrl("qrc:/Main.qml"));
         QVERIFY(!engine.rootObjects().isEmpty());
@@ -8932,6 +9127,7 @@ private slots:
         QQmlApplicationEngine engine;
         engine.addImageProvider("photos", new PhotoProvider(backend));
         engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("workspace", new WorkspaceLayout(&engine));
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.load(QUrl("qrc:/Main.qml"));
         QVERIFY(!engine.rootObjects().isEmpty());
@@ -9102,6 +9298,7 @@ private slots:
         QQmlApplicationEngine engine;
         engine.addImageProvider("photos", new PhotoProvider(backend));
         engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("workspace", new WorkspaceLayout(&engine));
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.load(QUrl("qrc:/Main.qml"));
         QVERIFY(!engine.rootObjects().isEmpty());
@@ -9263,9 +9460,6 @@ private slots:
             QTRY_VERIFY(button->isVisible() && button->isEnabled());
             QVERIFY(QMetaObject::invokeMethod(button, "clicked"));
         } else if (dialogKind == QLatin1String("removeVirtualCopyDialog")) {
-            auto *tabs = item(window->contentItem(), "adjustmentTabs");
-            QVERIFY(tabs);
-            tabs->setProperty("currentIndex", 6);
             QTRY_VERIFY(item(window->contentItem(), "historyPanel")->isVisible());
             QVERIFY(backend.createVirtualCopy());
             QTRY_VERIFY(backend.sourceReady() && backend.isVirtualCopy() && !backend.catalogSaving());
@@ -9406,6 +9600,7 @@ private slots:
         QQmlApplicationEngine engine;
         engine.addImageProvider("photos", new PhotoProvider(backend));
         engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("workspace", new WorkspaceLayout(&engine));
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.load(QUrl("qrc:/Main.qml"));
         QVERIFY(!engine.rootObjects().isEmpty());
@@ -9559,6 +9754,7 @@ private slots:
         QQmlApplicationEngine engine;
         engine.addImageProvider("photos", new PhotoProvider(backend));
         engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("workspace", new WorkspaceLayout(&engine));
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.load(QUrl("qrc:/Main.qml"));
         QVERIFY(!engine.rootObjects().isEmpty());
@@ -9689,6 +9885,7 @@ private slots:
         QQmlApplicationEngine engine;
         engine.addImageProvider("photos", new PhotoProvider(backend));
         engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("workspace", new WorkspaceLayout(&engine));
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.load(QUrl("qrc:/Main.qml"));
         QVERIFY(!engine.rootObjects().isEmpty());
@@ -9719,10 +9916,10 @@ private slots:
         backend.select(0);
         QTRY_VERIFY(backend.sourceReady());
 
-        auto *tabs = item(window->contentItem(), "adjustmentTabs");
+        auto *tabs = item(window->contentItem(), "adjustmentPanel");
         auto *monochrome = item(window->contentItem(), "monochrome");
         QVERIFY(tabs && monochrome);
-        tabs->setProperty("currentIndex", 1); // Color tab
+        showPanel(tabs, "color");
         QTRY_VERIFY(monochrome->isVisible());
         QVERIFY(scrollIntoView(monochrome));
         QTRY_VERIFY(!QQuickTest::qIsPolishScheduled(window));
@@ -9787,6 +9984,7 @@ private slots:
         QQmlApplicationEngine engine;
         engine.addImageProvider("photos", new PhotoProvider(backend));
         engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("workspace", new WorkspaceLayout(&engine));
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.load(QUrl("qrc:/Main.qml"));
         QVERIFY(!engine.rootObjects().isEmpty());
@@ -9924,6 +10122,7 @@ private slots:
         QQmlApplicationEngine engine;
         engine.addImageProvider("photos", new PhotoProvider(backend));
         engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("workspace", new WorkspaceLayout(&engine));
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.load(QUrl("qrc:/Main.qml"));
         QVERIFY(!engine.rootObjects().isEmpty());
@@ -9954,10 +10153,10 @@ private slots:
         backend.select(0);
         QTRY_VERIFY(backend.sourceReady());
 
-        auto *tabs = item(window->contentItem(), "adjustmentTabs");
+        auto *tabs = item(window->contentItem(), "adjustmentPanel");
         auto *lookChoice = item(window->contentItem(), "lookChoice");
         QVERIFY(tabs && lookChoice);
-        tabs->setProperty("currentIndex", 1); // Color tab
+        showPanel(tabs, "color");
         QTRY_VERIFY(lookChoice->isVisible());
         // Sorted by name: 0 None, 1 Cool, 2 Warm.
         QCOMPARE(lookChoice->property("count").toInt(), 3);
@@ -10041,6 +10240,7 @@ private slots:
         QQmlApplicationEngine engine;
         engine.addImageProvider("photos", new PhotoProvider(backend));
         engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("workspace", new WorkspaceLayout(&engine));
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.load(QUrl("qrc:/Main.qml"));
         QVERIFY(!engine.rootObjects().isEmpty());
@@ -10063,9 +10263,9 @@ private slots:
                             {QUrl::fromLocalFile(firstPath), QUrl::fromLocalFile(secondPath)});
         QTRY_VERIFY(backend.photos().size() == 2 && backend.sourceReady() && !backend.catalogSaving());
 
-        auto *tabs = item(window->contentItem(), "adjustmentTabs");
+        auto *tabs = item(window->contentItem(), "adjustmentPanel");
         QVERIFY(tabs);
-        tabs->setProperty("currentIndex", 3); // Masks tab
+        showPanel(tabs, "masks");
 
         const auto ensureFirstMaskChosen = [&] {
             if (backend.masks().isEmpty())
@@ -10141,6 +10341,724 @@ private slots:
         QTRY_COMPARE(window->property("showMaskOverlay").toBool(), false);
         QCOMPARE(maskOverlay->property("checked").toBool(), false);
         QTRY_VERIFY(!backend.catalogSaving());
+    }
+
+    // Issue #254: the module switcher, G and D, Ctrl+L, and Esc move between Library and Develop, keeping
+    // the selection, and G, D, and the layout's keys wait while a field, a dialog, or a list has the keys.
+    void modulesSwitchByButtonAndKey() {
+        QTemporaryDir dir;
+        LayoutWindow w(dir.path(), dir.filePath("ui-settings.json"));
+        QVERIFY(w.open(dir.path(), 3));
+        auto *window = w.window;
+        w.backend.select(1);
+        QTRY_VERIFY(w.backend.sourceReady());
+        const QString open = w.backend.photoKey();
+
+        QVERIFY(w.click("libraryModule"));
+        QTRY_VERIFY(w.library());
+        auto *grid = w.find("libraryGrid"), *library = w.find("library");
+        QTRY_VERIFY(grid->hasActiveFocus());
+        QVERIFY(w.click("libraryModule")); // Already there: nothing changes.
+        QVERIFY(w.library());
+        // The grid is on the photo that was open.
+        QTRY_COMPARE(library->property("currentKey").toString(), open);
+        QVERIFY(w.click("developModule"));
+        QTRY_VERIFY(!w.library());
+        QCOMPARE(w.backend.photoKey(), open);
+
+        QTest::keyClick(window, Qt::Key_D);
+        QVERIFY(!w.library());
+        QTest::keyClick(window, Qt::Key_G);
+        QTRY_VERIFY(w.library() && grid->hasActiveFocus());
+        QTest::keyClick(window, Qt::Key_G);
+        QVERIFY(w.library());
+        // D opens the photo the grid is on.
+        QTest::keyClick(window, Qt::Key_Left);
+        QTRY_VERIFY(library->property("currentKey").toString() != open);
+        const QString other = library->property("currentKey").toString();
+        QTest::keyClick(window, Qt::Key_D);
+        QTRY_VERIFY(!w.library());
+        QCOMPARE(w.backend.photoKey(), other);
+        QTRY_VERIFY(w.backend.sourceReady());
+        // Opened from the library, Esc goes back to it; Ctrl+L goes either way.
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(w.library());
+        QTRY_VERIFY(grid->hasActiveFocus());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!w.library());
+        QTest::keyClick(window, Qt::Key_L, Qt::ControlModifier);
+        QTRY_VERIFY(w.library());
+
+        const auto pressLayoutKeys = [&] {
+            for (const auto key : {Qt::Key_G, Qt::Key_D, Qt::Key_F6, Qt::Key_F7, Qt::Key_F8})
+                QTest::keyClick(window, key);
+            for (const auto key : {Qt::Key_1, Qt::Key_2, Qt::Key_5})
+                QTest::keyClick(window, key, Qt::ControlModifier);
+        };
+        const auto state = [&] {
+            return QVariantList{w.library(), w.layout.developLeftOpen(), w.layout.developRightOpen(),
+                                w.layout.libraryLeftOpen(), w.layout.filmstripOpen(), w.layout.sections()};
+        };
+        // Typing in the search.
+        auto *search = w.find("librarySearch");
+        search->forceActiveFocus();
+        QTRY_VERIFY(search->hasActiveFocus());
+        auto before = state();
+        pressLayoutKeys();
+        QCOMPARE(search->property("text").toString(), QString("gd"));
+        QCOMPARE(state(), before);
+        search->setProperty("text", QString());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(grid->hasActiveFocus());
+        // An open list.
+        auto *sort = w.find("librarySort");
+        QVERIFY(w.click("librarySort"));
+        auto *list = sort->property("popup").value<QObject *>();
+        QTRY_VERIFY(list->property("opened").toBool());
+        pressLayoutKeys();
+        QCOMPARE(state(), before);
+        QMetaObject::invokeMethod(list, "close");
+        QTRY_VERIFY(!list->property("visible").toBool());
+        // A slider's number, which takes no letters either.
+        QTest::keyClick(window, Qt::Key_L, Qt::ControlModifier);
+        QTRY_VERIFY(!w.library());
+        auto *number = w.find("adjustmentValue1");
+        QVERIFY(w.click("adjustmentValue1"));
+        QTRY_VERIFY(number->hasActiveFocus());
+        before = state();
+        pressLayoutKeys();
+        QTest::keyClick(window, Qt::Key_E);
+        QCOMPARE(state(), before);
+        QCOMPARE(number->property("text").toString(), QString("0"));
+        // A snapshot's name.
+        auto *name = w.find("snapshotName");
+        name->forceActiveFocus();
+        pressLayoutKeys();
+        QCOMPARE(name->property("text").toString(), QString("gd"));
+        QCOMPARE(state(), before);
+        name->setProperty("text", QString());
+        w.find("adjustmentSlider0")->forceActiveFocus();
+        // A dialog.
+        auto *help = window->findChild<QObject *>("help");
+        QTest::keyClick(window, '?');
+        QTRY_VERIFY(help->property("opened").toBool());
+        pressLayoutKeys();
+        QCOMPARE(state(), before);
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!help->property("visible").toBool());
+        // And cropping, where only the crop tools show.
+        QTest::keyClick(window, Qt::Key_C);
+        QTRY_VERIFY(w.shows("cropPanel"));
+        pressLayoutKeys();
+        QCOMPARE(state(), before);
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!w.shows("cropPanel"));
+        // Then they work again.
+        QTest::keyClick(window, Qt::Key_G);
+        QTRY_VERIFY(w.library());
+        QVERIFY2(w.warnings.isEmpty(), qPrintable(w.warnings.join('\n')));
+        QTRY_VERIFY(!w.backend.catalogSaving());
+    }
+
+    // Issue #254: panels and sections collapse by click and by key, panels resize by drag and by arrows
+    // within their limits, and another start of the app shows them as they were left.
+    void layoutPersistsAcrossARestart() {
+        QTemporaryDir dir;
+        const QString settingsPath = dir.filePath("ui-settings.json");
+        {
+            LayoutWindow w(dir.path(), settingsPath);
+            QVERIFY(w.open(dir.path(), 2, QSize(1400, 900)));
+            auto *window = w.window;
+            const auto drag = [&](const QString &grip, QPoint by) {
+                const QPoint from = sceneRect(w.find(grip)).center().toPoint();
+                QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, from);
+                QTest::mouseMove(window, from + by / 2);
+                QTest::mouseMove(window, from + by);
+                QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, from + by);
+            };
+            QVERIFY(w.shows("developPanel") && w.shows("adjustmentPanel") && w.shows("filmstrip"));
+            QCOMPARE(w.find("developPanel")->width(), 220.0);
+            QCOMPARE(w.find("adjustmentPanel")->width(), 272.0);
+            // Each grip follows the pointer, away from its panel's far edge.
+            drag("developLeftGrip", QPoint(40, 0));
+            QTRY_COMPARE(w.find("developPanel")->width(), 260.0);
+            drag("developRightGrip", QPoint(-48, 0));
+            QTRY_COMPARE(w.find("adjustmentPanel")->width(), 320.0);
+            drag("filmstripGrip", QPoint(0, -23));
+            QTRY_COMPARE(w.layout.filmstripHeight(), 100);
+            // By keyboard, and no further than the limits.
+            w.find("developRightGrip")->forceActiveFocus();
+            QTest::keyClick(window, Qt::Key_Left);
+            QCOMPARE(w.layout.developRightWidth(), 330);
+            QTest::keyClick(window, Qt::Key_Right);
+            QCOMPARE(w.layout.developRightWidth(), 320);
+            drag("developLeftGrip", QPoint(400, 0));
+            QTRY_COMPARE(w.layout.developLeftWidth(), 360);
+            drag("developLeftGrip", QPoint(-330, 0));
+            QTRY_COMPARE(w.layout.developLeftWidth(), 180);
+
+            // Hidden by its button, a panel leaves a rail that shows it again; so do the keys.
+            QVERIFY(w.click("hideDevelopLeft"));
+            QTRY_VERIFY(!w.shows("developPanel") && w.shows("showDevelopLeft"));
+            QVERIFY(w.click("showDevelopLeft"));
+            QTRY_VERIFY(w.shows("developPanel") && !w.shows("showDevelopLeft"));
+            QVERIFY(w.click("hideDevelopRight"));
+            QTRY_VERIFY(!w.shows("adjustmentPanel"));
+            QTest::keyClick(window, Qt::Key_F8);
+            QTRY_VERIFY(w.shows("adjustmentPanel"));
+            QTest::keyClick(window, Qt::Key_F7);
+            QTRY_VERIFY(!w.shows("developPanel"));
+
+            // Sections, by click, by key, and with Return on their headers.
+            QVERIFY(w.shows("adjustmentSlider0") && !w.shows("mixerRow"));
+            QVERIFY(w.click("developSection"));
+            QTRY_VERIFY(!w.shows("adjustmentSlider0"));
+            QTest::keyClick(window, Qt::Key_3, Qt::ControlModifier);
+            QTRY_VERIFY(w.shows("detailHeading"));
+            auto *info = w.find("infoSection");
+            info->forceActiveFocus();
+            QTest::keyClick(window, Qt::Key_Return);
+            QTRY_VERIFY(w.shows("metadataPanel"));
+            // A section's key shows a hidden panel first, expanded.
+            QTest::keyClick(window, Qt::Key_F8);
+            QTRY_VERIFY(!w.shows("adjustmentPanel"));
+            QTest::keyClick(window, Qt::Key_4, Qt::ControlModifier);
+            QTRY_VERIFY(w.shows("metadataPanel"));
+            QTest::keyClick(window, Qt::Key_4, Qt::ControlModifier);
+            QTRY_VERIFY(!w.shows("metadataPanel"));
+
+            // The library's panel, of its own width.
+            QTest::keyClick(window, Qt::Key_G);
+            QTRY_VERIFY(w.shows("libraryPanel"));
+            drag("libraryPanelGrip", QPoint(60, 0));
+            QTRY_COMPARE(w.find("libraryPanel")->width(), 280.0);
+            QTest::keyClick(window, Qt::Key_2, Qt::ControlModifier);
+            QTRY_VERIFY(!w.shows("createLibraryAlbum"));
+            QVERIFY(w.click("hideLibraryPanel"));
+            QTRY_VERIFY(!w.shows("libraryPanel") && w.shows("showLibraryPanel"));
+            QTest::keyClick(window, Qt::Key_F7);
+            QTRY_VERIFY(w.shows("libraryPanel"));
+            QVERIFY2(w.warnings.isEmpty(), qPrintable(w.warnings.join('\n')));
+            QTRY_VERIFY(!w.backend.catalogSaving());
+        }
+        QFile file(settingsPath);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const auto kept = QJsonDocument::fromJson(file.readAll()).object().value("workspace").toObject();
+        QCOMPARE(kept.value("developLeft").toObject().value("open"), QJsonValue(false));
+        QCOMPARE(kept.value("filmstrip").toObject().value("height").toInt(), 100);
+
+        LayoutWindow again(dir.path(), settingsPath);
+        QVERIFY(again.open(dir.path(), 2, QSize(1400, 900)));
+        QVERIFY(!again.shows("developPanel") && again.shows("adjustmentPanel"));
+        QCOMPARE(again.find("adjustmentPanel")->width(), 320.0);
+        QCOMPARE(again.layout.developLeftWidth(), 180);
+        QVERIFY(!again.shows("adjustmentSlider0") && again.shows("detailHeading") && !again.shows("metadataPanel"));
+        QTest::keyClick(again.window, Qt::Key_G);
+        QTRY_VERIFY(again.shows("libraryPanel"));
+        QCOMPARE(again.find("libraryPanel")->width(), 280.0);
+        QVERIFY(!again.shows("createLibraryAlbum") && again.shows("newLibraryFolder"));
+        QTRY_VERIFY(!again.backend.catalogSaving());
+    }
+
+    // In a window too narrow for both of Develop's panels, one shows at a time and the photo keeps its room.
+    void narrowWindowsShowOneSidePanel() {
+        QTemporaryDir dir;
+        LayoutWindow w(dir.path(), dir.filePath("ui-settings.json"));
+        QVERIFY(w.open(dir.path(), 1, QSize(680, 540)));
+        QTRY_VERIFY(w.shows("adjustmentPanel") && !w.shows("developPanel"));
+        QVERIFY(w.click("showDevelopLeft"));
+        QTRY_VERIFY(w.shows("developPanel") && !w.shows("adjustmentPanel"));
+        QTRY_VERIFY(w.find("photoView")->width() >= 380);
+        QVERIFY(w.click("showDevelopRight"));
+        QTRY_VERIFY(w.shows("adjustmentPanel") && !w.shows("developPanel"));
+        // The other wasn't hidden for good: a wider window shows both.
+        w.window->resize(1160, 760);
+        QTRY_VERIFY(w.shows("adjustmentPanel") && w.shows("developPanel"));
+        QVERIFY2(w.warnings.isEmpty(), qPrintable(w.warnings.join('\n')));
+        QTRY_VERIFY(!w.backend.catalogSaving());
+    }
+
+    // Issue #254: a slider's number can be typed. It takes numbers only, stays in the slider's range, and
+    // each one committed is one undo step.
+    void sliderNumbersCanBeTyped() {
+        QTemporaryDir dir;
+        LayoutWindow w(dir.path(), dir.filePath("ui-settings.json"));
+        QVERIFY(w.open(dir.path(), 2));
+        auto *window = w.window;
+        const auto type = [&](const QString &field, const QByteArray &text, Qt::Key end) {
+            auto *input = w.find(field);
+            QVERIFY(input);
+            input->forceActiveFocus();
+            QTest::keyClick(window, Qt::Key_A, Qt::ControlModifier);
+            for (const char key : text)
+                QTest::keyClick(window, key);
+            QTest::keyClick(window, end);
+        };
+        const auto value = [&](int control) { return w.backend.values()[control].toInt(); };
+        const auto steps = [&] { return w.backend.historySteps().size(); };
+        const auto start = steps();
+        auto *contrast = w.find("adjustmentValue1");
+        QCOMPARE(contrast->property("text").toString(), QString("0"));
+
+        type("adjustmentValue1", "35", Qt::Key_Return);
+        QCOMPARE(value(1), 35);
+        QCOMPARE(steps(), start + 1);
+        // The slider has the focus next, so the window's keys work again.
+        QVERIFY(w.find("adjustmentSlider1")->hasActiveFocus());
+        // Past either end, the end.
+        type("adjustmentValue1", "900", Qt::Key_Return);
+        QCOMPARE(value(1), 100);
+        QCOMPARE(contrast->property("text").toString(), QString("100"));
+        type("adjustmentValue1", "-900", Qt::Key_Tab);
+        QCOMPARE(value(1), -100);
+        QCOMPARE(steps(), start + 3);
+        // Letters aren't taken, and what is no number changes nothing.
+        type("adjustmentValue1", "abc", Qt::Key_Return);
+        QCOMPARE(value(1), -100);
+        type("adjustmentValue1", "-", Qt::Key_Return);
+        QCOMPARE(value(1), -100);
+        contrast->forceActiveFocus();
+        contrast->setProperty("text", "12x");
+        QTest::keyClick(window, Qt::Key_Return);
+        QCOMPARE(value(1), -100);
+        contrast->forceActiveFocus();
+        contrast->setProperty("text", "");
+        QTest::keyClick(window, Qt::Key_Return);
+        QCOMPARE(value(1), -100);
+        QCOMPARE(contrast->property("text").toString(), QString("-100"));
+        // Escape puts the value back, and stays in Develop.
+        type("adjustmentValue1", "7", Qt::Key_Escape);
+        QCOMPARE(value(1), -100);
+        // The same number is no step.
+        type("adjustmentValue1", "-100", Qt::Key_Return);
+        QCOMPARE(steps(), start + 3);
+        // Exposure is typed in EV, finer than the slider's own steps, and shown with its unit.
+        type("adjustmentValue0", "0.33", Qt::Key_Return);
+        QCOMPARE(value(0), 33);
+        QCOMPARE(w.find("adjustmentValue0")->property("text").toString(), QString("0.33 EV"));
+        QCOMPARE(steps(), start + 4);
+        w.backend.undo();
+        QCOMPARE(value(0), 0);
+        w.backend.undo();
+        QCOMPARE(value(1), 100);
+        w.backend.undo();
+        QCOMPARE(value(1), 35);
+        w.backend.undo();
+        QCOMPARE(value(1), 0);
+        QVERIFY(!w.backend.canUndo());
+        // A number left in the field while another photo opens isn't given to that photo.
+        contrast->forceActiveFocus();
+        contrast->setProperty("text", "44");
+        w.backend.select(1);
+        QTRY_VERIFY(w.backend.sourceReady());
+        w.find("adjustmentSlider0")->forceActiveFocus();
+        QVERIFY(!contrast->hasActiveFocus());
+        QCOMPARE(value(1), 0);
+        QVERIFY2(w.warnings.isEmpty(), qPrintable(w.warnings.join('\n')));
+        QTRY_VERIFY(!w.backend.catalogSaving());
+    }
+
+    // Issue #254: a double-click on a slider resets it in one step, wherever it is clicked; a drag and a
+    // click are still one step each.
+    void doubleClickResetsASlider() {
+        QTemporaryDir dir;
+        LayoutWindow w(dir.path(), dir.filePath("ui-settings.json"));
+        QVERIFY(w.open(dir.path(), 1));
+        auto *window = w.window;
+        const auto value = [&] { return w.backend.values()[1].toInt(); };
+        const auto steps = [&] { return w.backend.historyStep(); };
+        auto *slider = w.find("adjustmentSlider1");
+        const auto at = [&](double part) {
+            const QRectF bounds = sceneRect(slider);
+            return QPointF(bounds.left() + bounds.width() * part, bounds.center().y()).toPoint();
+        };
+        const auto start = steps();
+        w.backend.adjust(1, 40);
+        w.backend.finishAdjustment();
+        QCOMPARE(steps(), start + 1);
+        const int settled = QGuiApplication::styleHints()->mouseDoubleClickInterval() + 100;
+        for (const double part : {0.7, 0.2}) {
+            const auto before = steps();
+            QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, at(part));
+            QTest::mouseDClick(window, Qt::LeftButton, Qt::NoModifier, at(part));
+            QTRY_COMPARE(value(), 0);
+            QTest::qWait(settled);
+            QCOMPARE(value(), 0);
+            QCOMPARE(steps(), before + 1);
+            w.backend.undo();
+            QCOMPARE(value(), 40);
+        }
+        // Back at its default already, a double-click leaves no step.
+        w.backend.adjust(1, 0);
+        w.backend.finishAdjustment();
+        auto before = steps();
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, at(0.7));
+        QTest::mouseDClick(window, Qt::LeftButton, Qt::NoModifier, at(0.7));
+        QTest::qWait(settled);
+        QCOMPARE(value(), 0);
+        QCOMPARE(steps(), before);
+        // A click, once it can't become a double-click, and a drag.
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, at(0.8));
+        QTest::qWait(settled);
+        QVERIFY(value() > 40);
+        QCOMPARE(steps(), before + 1);
+        QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, at(0.8));
+        QTest::mouseMove(window, at(0.6));
+        QTest::mouseMove(window, at(0.3));
+        QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, at(0.3));
+        QTRY_VERIFY(value() < 0);
+        QCOMPARE(steps(), before + 2);
+        // One undo takes back the drag alone.
+        w.backend.undo();
+        QVERIFY(value() > 40);
+        // A click here and a drag of another slider right after it are a step each, however long the drag.
+        before = steps();
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, at(0.6));
+        const QRectF next = sceneRect(w.find("adjustmentSlider2"));
+        const auto along = [&](double part) {
+            return QPointF(next.left() + next.width() * part, next.center().y()).toPoint();
+        };
+        QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, along(0.5));
+        QTest::mouseMove(window, along(0.6));
+        QTest::mouseMove(window, along(0.7));
+        QTest::qWait(settled);
+        QTest::mouseMove(window, along(0.9));
+        QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, along(0.9));
+        QTRY_VERIFY(w.backend.values()[2].toInt() > 50);
+        QCOMPARE(steps(), before + 2);
+        QVERIFY2(w.warnings.isEmpty(), qPrintable(w.warnings.join('\n')));
+        QTRY_VERIFY(!w.backend.catalogSaving());
+    }
+
+    // Issue #254: every slider of Develop has its number beside it, in each section, tool, and crop.
+    void everySliderHasANumber() {
+        QTemporaryDir dir;
+        LayoutWindow w(dir.path(), dir.filePath("ui-settings.json"));
+        QVERIFY(w.open(dir.path(), 1));
+        QVERIFY(w.backend.addMask(1) >= 0); // Radial: its feather too.
+        int seen = 0;
+        const std::function<QString(QQuickItem *)> without = [&](QQuickItem *from) -> QString {
+            for (auto *child : from->childItems()) {
+                if (child->isVisible() && child->inherits("QQuickSlider")) {
+                    ++seen;
+                    const QString number = child->parentItem()->property("valueName").toString();
+                    auto *field = number.isEmpty() ? nullptr : item(child->parentItem(), number);
+                    if (!field || !field->isVisible() || !field->inherits("QQuickTextField")
+                        || field->property("text").toString().isEmpty())
+                        return child->objectName() + " has no number";
+                }
+                if (const QString found = without(child); !found.isEmpty())
+                    return found;
+            }
+            return {};
+        };
+        auto *panel = w.find("adjustmentPanel");
+        for (const char *name : {"develop", "color", "effects", "masks", "retouch"}) {
+            showPanel(panel, name);
+            QTRY_COMPARE(panel->property("showing").toString(), QString(name));
+            seen = 0;
+            const QString found = without(w.window->contentItem());
+            QVERIFY2(found.isEmpty(), qPrintable(found));
+            QVERIFY2(seen > 0, name);
+        }
+        QTest::keyClick(w.window, Qt::Key_C);
+        QTRY_VERIFY(cropLaidOut(w.window->contentItem()));
+        seen = 0;
+        const QString found = without(w.window->contentItem());
+        QVERIFY2(found.isEmpty(), qPrintable(found));
+        QCOMPARE(seen, 3);
+        // Straighten is typed in degrees, and Return takes the number rather than applying the crop.
+        auto *angle = w.find("straightenValue");
+        angle->forceActiveFocus();
+        QTest::keyClick(w.window, Qt::Key_A, Qt::ControlModifier);
+        for (const char key : QByteArray("2.5"))
+            QTest::keyClick(w.window, key);
+        QTest::keyClick(w.window, Qt::Key_Return);
+        QVERIFY(w.window->property("cropping").toBool());
+        QCOMPARE(w.find("photoView")->property("straighten").toInt(), 25);
+        QCOMPARE(angle->property("text").toString(), QString("2.5°"));
+        QTest::keyClick(w.window, Qt::Key_Escape);
+        QTRY_VERIFY(!w.window->property("cropping").toBool());
+        QVERIFY2(w.warnings.isEmpty(), qPrintable(w.warnings.join('\n')));
+        QTRY_VERIFY(!w.backend.catalogSaving());
+    }
+
+    // Issue #254: the filmstrip hides by its button and F6 and resizes within its limits, and only the
+    // tiles in view hold a thumbnail, none while it is hidden.
+    void filmstripHidesResizesAndStaysLazy() {
+        QTemporaryDir dir;
+        LayoutWindow w(dir.path(), dir.filePath("ui-settings.json"));
+        QVERIFY(w.open(dir.path(), 24, QSize(900, 800)));
+        auto *window = w.window;
+        auto *strip = w.find("filmstrip");
+        const auto inView = [&] {
+            QStringList keys;
+            for (auto *tile : strip->property("contentItem").value<QQuickItem *>()->childItems())
+                if (const QString key = tile->property("photoKey").toString(); !key.isEmpty() && tile->isVisible()
+                        && sceneRect(tile).intersects(sceneRect(strip)))
+                    keys << key;
+            return keys;
+        };
+        const auto sorted = [](QStringList keys) { keys.sort(); return keys; };
+        QTRY_VERIFY(w.requested().size() > 3);
+        QTRY_COMPARE(sorted(w.requested()), sorted(inView()));
+        const auto many = w.requested().size();
+        QVERIFY(many < 12);
+        // Scrolled, the tiles that left let go of theirs.
+        const QString first = w.requested().first();
+        strip->setProperty("contentX", 1200);
+        QTRY_VERIFY(!w.requested().isEmpty() && !w.requested().contains(first));
+        QTRY_COMPARE(sorted(w.requested()), sorted(inView()));
+
+        // Hidden, no tile holds one, and the photo has its room.
+        const qreal photoHeight = w.find("photoView")->height();
+        QVERIFY(w.click("filmstripToggle"));
+        QTRY_VERIFY(!strip->isVisible());
+        QTRY_VERIFY(w.requested().isEmpty());
+        QTRY_VERIFY(w.find("photoView")->height() > photoHeight + 60);
+        QTest::keyClick(window, Qt::Key_F6);
+        QTRY_VERIFY(strip->isVisible() && !w.requested().isEmpty());
+        QTRY_COMPARE(sorted(w.requested()), sorted(inView()));
+        QTest::keyClick(window, Qt::Key_F6);
+        QTRY_VERIFY(!strip->isVisible() && w.requested().isEmpty());
+        QVERIFY(w.click("filmstripToggle"));
+        QTRY_VERIFY(strip->isVisible());
+
+        // Larger tiles, fewer of them; and no larger or smaller than the limits.
+        strip->setProperty("contentX", 0);
+        w.find("filmstripGrip")->forceActiveFocus();
+        for (int press = 0; press < 12; ++press)
+            QTest::keyClick(window, Qt::Key_Up);
+        QCOMPARE(w.layout.filmstripHeight(), 120);
+        QTRY_COMPARE(strip->height(), 124.0);
+        QTRY_VERIFY(w.requested().size() < many);
+        QTRY_COMPARE(sorted(w.requested()), sorted(inView()));
+        for (int press = 0; press < 12; ++press)
+            QTest::keyClick(window, Qt::Key_Down);
+        QCOMPARE(w.layout.filmstripHeight(), 60);
+        QTRY_VERIFY(w.requested().size() > many);
+        QTRY_COMPARE(sorted(w.requested()), sorted(inView()));
+
+        // By keyboard the strip is one stop, whose arrows open the photo beside.
+        strip->forceActiveFocus();
+        QCOMPARE(w.backend.selected(), 0);
+        QTest::keyClick(window, Qt::Key_Right);
+        QCOMPARE(w.backend.selected(), 1);
+        QTest::keyClick(window, Qt::Key_Left);
+        QTest::keyClick(window, Qt::Key_Left);
+        QCOMPARE(w.backend.selected(), 0);
+        QTRY_VERIFY(w.backend.sourceReady());
+        QVERIFY2(w.warnings.isEmpty(), qPrintable(w.warnings.join('\n')));
+        QTRY_VERIFY(!w.backend.catalogSaving());
+    }
+
+    // Issue #254: the library's left panel holds what the folder and album lists above the grid did.
+    void libraryPanelChoosesFoldersAlbumsAndCollections() {
+        QTemporaryDir dir;
+        LayoutWindow w(dir.path(), dir.filePath("ui-settings.json"));
+        QVERIFY(QDir(dir.path()).mkpath("trip"));
+        QImage image(30, 20, QImage::Format_RGB32);
+        image.fill(Qt::darkRed);
+        QVERIFY(image.save(dir.filePath("trip/away.png")));
+        QVERIFY(w.open(dir.path(), 3));
+        w.backend.importPhotos({QUrl::fromLocalFile(dir.filePath("trip/away.png"))});
+        QTRY_COMPARE(w.backend.photoModel()->rowCount(), 4);
+        QTRY_VERIFY(!w.backend.busy() && !w.backend.catalogSaving());
+        w.backend.createAlbum("Portfolio");
+        QTest::keyClick(w.window, Qt::Key_G);
+        auto *grid = w.find("libraryGrid"), *folders = w.find("libraryFolders");
+        auto *albums = w.find("libraryAlbums"), *collections = w.find("libraryCollections");
+        QTRY_VERIFY(grid->isVisible() && folders->isVisible());
+        QVERIFY(!w.find("libraryFolder") && !w.find("libraryAlbum"));
+        QTRY_COMPARE(grid->property("count").toInt(), 4);
+        QCOMPARE(folders->property("count").toInt(), 3);
+        QCOMPARE(albums->property("count").toInt(), 1);
+        QVERIFY(!w.find("renameLibraryFolder")->isEnabled());
+
+        // A folder, by the keyboard: the arrows move in the list, and Return chooses.
+        const QString trip = dir.filePath("trip");
+        const int row = w.backend.libraryModel()->folders().indexOf(trip) + 1;
+        QVERIFY(row > 0);
+        folders->forceActiveFocus();
+        for (int press = 0; press < row; ++press)
+            QTest::keyClick(w.window, Qt::Key_Down);
+        QCOMPARE(w.backend.libraryModel()->folder(), QString());
+        QTest::keyClick(w.window, Qt::Key_Return);
+        QCOMPARE(w.backend.libraryModel()->folder(), trip);
+        QTRY_COMPARE(grid->property("count").toInt(), 1);
+        QTRY_VERIFY(w.find("renameLibraryFolder")->isEnabled());
+
+        // An album has its photos from every folder, and choosing a folder leaves it.
+        QVERIFY(chooseEntry(albums, albums->property("entries").toList().first().toMap()["id"].toString()));
+        QTRY_VERIFY(!w.backend.activeAlbum().isEmpty());
+        QTRY_COMPARE(grid->property("count").toInt(), 0);
+        QVERIFY(!w.find("renameLibraryFolder")->isEnabled());
+        QVERIFY(chooseEntry(collections, QuickCollectionId));
+        QTRY_COMPARE(w.backend.activeAlbum(), QuickCollectionId);
+        QVERIFY(chooseEntry(folders, trip));
+        QTRY_COMPARE(w.backend.activeAlbum(), QString());
+        QTRY_COMPARE(grid->property("count").toInt(), 1);
+        QVERIFY(chooseEntry(folders, QString()));
+        QTRY_COMPARE(grid->property("count").toInt(), 4);
+        // With the filters open in the smallest window, the photos keep a row and the filters scroll.
+        w.window->resize(680, 540);
+        QVERIFY(w.click("libraryFilterToggle"));
+        QTRY_VERIFY(w.shows("libraryIsoMin"));
+        QTRY_VERIFY(grid->height() >= 112);
+        QVERIFY(sceneRect(grid).bottom() <= 540);
+        w.find("libraryCapturedTo")->forceActiveFocus(Qt::TabFocusReason);
+        QTRY_VERIFY(sceneRect(w.find("libraryControls")).adjusted(-1, -1, 1, 1).contains(sceneRect(w.find("libraryCapturedTo"))));
+        QVERIFY2(w.warnings.isEmpty(), qPrintable(w.warnings.join('\n')));
+        QTRY_VERIFY(!w.backend.catalogSaving());
+    }
+
+    // Issue #254: a preset is applied from Develop's left panel, in one step.
+    void developPanelAppliesPresets() {
+        QTemporaryDir dir;
+        ConfigHome config(dir.filePath("config"));
+        LayoutWindow w(dir.path(), dir.filePath("ui-settings.json"));
+        QVERIFY(w.open(dir.path(), 1));
+        auto *list = w.find("developPresets");
+        QVERIFY(list && !list->isVisible());
+        w.backend.adjust(1, 30);
+        w.backend.finishAdjustment();
+        QCOMPARE(w.backend.saveEditPreset("Punchy", QStringList{"tone"}), QString("saved"));
+        QTRY_VERIFY(list->isVisible());
+        w.backend.undo();
+        QCOMPARE(w.backend.values()[1].toInt(), 0);
+        const auto steps = w.backend.historySteps().size();
+        QVERIFY(chooseEntry(list, "Punchy"));
+        QTRY_COMPARE(w.backend.values()[1].toInt(), 30);
+        QCOMPARE(w.backend.historySteps().size(), steps);
+        QVERIFY(w.click("showEditPresets"));
+        QTRY_VERIFY(w.find("editPresetList"));
+        QTRY_VERIFY(w.find("editPresetList")->isVisible());
+        QTest::keyClick(w.window, Qt::Key_Escape);
+        QTRY_VERIFY(!w.backend.catalogSaving());
+    }
+
+    // Issue #254: a small window's More menu has Recent catalogs, which opens one.
+    void moreMenuOpensRecentCatalogs() {
+        QTemporaryDir dir;
+        ConfigHome config(dir.filePath("config"));
+        LayoutWindow w(dir.path(), dir.filePath("ui-settings.json"));
+        w.remembers = true;
+        const QString first = dir.filePath("catalog.sqlite3"), second = dir.filePath("second.sqlite3");
+        QVERIFY(w.open(dir.path(), 1, QSize(680, 540)));
+        QTRY_VERIFY(!w.backend.busy() && w.backend.canSwitchCatalog());
+        emit w.picker.newCatalogSelected(QUrl::fromLocalFile(second));
+        QTRY_COMPARE(w.backend.catalogPath(), second);
+        QTRY_VERIFY(!w.backend.busy() && w.backend.canSwitchCatalog());
+        auto *more = w.find("moreActions");
+        QTRY_VERIFY(more->isVisible());
+        QVERIFY(w.click("moreActions"));
+        auto *menu = more->findChild<QObject *>("moreMenu");
+        auto *recent = more->findChild<QObject *>("moreRecentCatalogs");
+        QVERIFY(menu && recent);
+        QTRY_VERIFY(menu->property("opened").toBool());
+        QTRY_VERIFY(recent->property("enabled").toBool());
+        // Opened from its place in the menu, with the keyboard.
+        int row = -1;
+        for (int index = 0; index < menu->property("count").toInt(); ++index) {
+            QQuickItem *at = nullptr;
+            QMetaObject::invokeMethod(menu, "itemAt", Q_RETURN_ARG(QQuickItem *, at), Q_ARG(int, index));
+            if (at && at->property("subMenu").value<QObject *>() == recent) {
+                row = index;
+                QCOMPARE(at->property("text").toString(), QString("Recent catalogs"));
+                QVERIFY(at->isVisible());
+            }
+        }
+        QVERIFY(row >= 0);
+        menu->setProperty("currentIndex", row);
+        QTest::keyClick(w.window, Qt::Key_Right);
+        QTRY_VERIFY(recent->property("opened").toBool());
+        QQuickItem *entry = nullptr;
+        for (int index = 0; index < recent->property("count").toInt(); ++index) {
+            QQuickItem *at = nullptr;
+            QMetaObject::invokeMethod(recent, "itemAt", Q_RETURN_ARG(QQuickItem *, at), Q_ARG(int, index));
+            if (at && at->property("text").toString() == first)
+                entry = at;
+        }
+        QVERIFY(entry && entry->isEnabled());
+        QVERIFY(QMetaObject::invokeMethod(entry, "triggered"));
+        QTRY_COMPARE(w.backend.catalogPath(), first);
+        QTRY_VERIFY(!w.backend.busy() && !w.backend.catalogSaving());
+    }
+
+    // Issue #254: Tab reaches the module switcher, the panels' headers and sections, each slider's number
+    // and the slider, and the filmstrip, in the order they are laid out, and each one shows its focus.
+    void tabReachesTheLayoutInOrder() {
+        QTemporaryDir dir;
+        LayoutWindow w(dir.path(), dir.filePath("ui-settings.json"));
+        QVERIFY(w.open(dir.path(), 2, QSize(1160, 760)));
+        const auto walk = [&](const QString &from, Qt::KeyboardModifiers modifiers) {
+            QStringList order;
+            w.find(from)->forceActiveFocus(Qt::TabFocusReason);
+            auto *start = w.window->activeFocusItem();
+            for (int step = 0; step < 300; ++step) {
+                auto *at = w.window->activeFocusItem();
+                if (!at || (step > 0 && at == start))
+                    break;
+                // A list has the focus through its current row.
+                auto *named = at;
+                for (auto *up = at; up; up = up->parentItem())
+                    if (up->inherits("QQuickItemView"))
+                        named = up;
+                if (!named->objectName().isEmpty())
+                    order << named->objectName();
+                // What Tab reaches in a panel is scrolled into its view.
+                for (const char *panel : {"developLeftScroll", "developRightScroll"})
+                    if (auto *scroll = w.find(panel); scroll->isAncestorOf(at)
+                            && !sceneRect(scroll).adjusted(-1, -1, 1, 1).contains(sceneRect(at)))
+                        order << "HIDDEN " + at->objectName();
+                QTest::keyClick(w.window, Qt::Key_Tab, modifiers);
+            }
+            return order;
+        };
+        const auto inOrder = [](const QStringList &order, const QStringList &wanted) -> QString {
+            qsizetype last = -1;
+            for (const QString &name : wanted) {
+                const auto at = order.indexOf(name);
+                if (at <= last)
+                    return name + (at < 0 ? " isn't reached" : " is out of order");
+                last = at;
+            }
+            return {};
+        };
+        const QStringList develop{"libraryModule", "developModule", "importButton", "exportButton",
+            "hideDevelopLeft", "presetsSection", "showEditPresets", "snapshotsSection", "versionsSection",
+            "historySection", "developLeftGrip", "scopeMode", "hideDevelopRight", "cropTool", "masksTool",
+            "retouchTool", "developSection", "adjustmentValue0", "adjustmentSlider0", "adjustmentValue1",
+            "adjustmentSlider1", "colorSection", "effectsSection", "infoSection", "developRightGrip",
+            "filmstripGrip", "filmstripToggle", "filmstrip"};
+        const QStringList forward = walk("libraryModule", Qt::NoModifier);
+        QVERIFY2(forward.filter("HIDDEN").isEmpty(), qPrintable(forward.filter("HIDDEN").join(", ")));
+        QString wrong = inOrder(forward, develop);
+        QVERIFY2(wrong.isEmpty(), qPrintable(wrong + ": " + forward.join(", ")));
+        // Shift+Tab goes back the same way.
+        QStringList backward = walk("filmstrip", Qt::ShiftModifier);
+        std::reverse(backward.begin(), backward.end());
+        wrong = inOrder(backward, develop);
+        QVERIFY2(wrong.isEmpty(), qPrintable(wrong + ": " + backward.join(", ")));
+        // The filmstrip is one stop, whatever the number of photos.
+        QCOMPARE(forward.count("filmstrip"), 1);
+
+        // Hiding a panel with the keyboard leaves the focus on the rail that shows it again.
+        w.find("hideDevelopLeft")->forceActiveFocus(Qt::TabFocusReason);
+        QTest::keyClick(w.window, Qt::Key_Return);
+        QTRY_VERIFY(w.shows("showDevelopLeft") && w.find("showDevelopLeft")->hasActiveFocus());
+        QTest::keyClick(w.window, Qt::Key_Return);
+        QTRY_VERIFY(w.shows("developPanel") && w.find("hideDevelopLeft")->hasActiveFocus());
+
+        QTest::keyClick(w.window, Qt::Key_G);
+        QTRY_VERIFY(w.library());
+        const QStringList library = walk("libraryModule", Qt::NoModifier);
+        wrong = inOrder(library, {"libraryModule", "developModule", "hideLibraryPanel", "foldersSection", "libraryFolders",
+                                  "albumsSection", "createLibraryAlbum", "collectionsSection", "libraryCollections",
+                                  "libraryPanelGrip", "librarySearch", "librarySort", "libraryGrid"});
+        QVERIFY2(wrong.isEmpty(), qPrintable(wrong + ": " + library.join(", ")));
+        QVERIFY2(w.warnings.isEmpty(), qPrintable(w.warnings.join('\n')));
+        QTRY_VERIFY(!w.backend.catalogSaving());
     }
 };
 

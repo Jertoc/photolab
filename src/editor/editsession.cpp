@@ -1052,8 +1052,9 @@ void EditSession::finishAdjustment() {
         refresh(true);
     }
     // A curve gesture that bent the curve and then straightened it again changed nothing: its step
-    // folds into the one before, keeping the points where they were left.
-    if (m_activeControl >= Adjustments::Count && m_curveStepPushed && m_library.selected() >= 0) {
+    // folds into the one before, keeping the points where they were left. So does a slider's that
+    // ended where it began, as a double-click that resets one already at its default (issue #254).
+    if ((m_activeControl < Adjustments::Count || m_curveStepPushed) && m_library.selected() >= 0) {
         auto &photo = m_library.selectedPhoto();
         if (photo.step > 0 && photo.history[photo.step] == photo.history[photo.step - 1]) {
             photo.history[photo.step - 1] = photo.history[photo.step];

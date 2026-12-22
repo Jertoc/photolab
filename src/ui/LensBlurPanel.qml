@@ -2,7 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 
-// Lens blur (issue #25), on the Effects tab: a depth model makes the photo's depth map (Make depth
+// Lens blur (issue #25), in the Effects section: a depth model makes the photo's depth map (Make depth
 // map, on this computer, cancelable), then Amount sets how strong the blur is, Focus which depth stays
 // sharp (100 nearest, or picked on the photo), Range how deep the sharp band is, and Transition how
 // gradually the blur grows beyond it. Visualize depth shows the map over the photo, the sharp depths
@@ -159,57 +159,38 @@ ColumnLayout {
     }
     Repeater {
         model: lensBlurPanel.present ? lensBlurPanel.fields : []
-        delegate: ColumnLayout {
+        delegate: ValueSlider {
             id: setting
             required property int index
             required property string modelData
-            Layout.fillWidth: true
-            spacing: 0
-            RowLayout {
-                Layout.fillWidth: true
-                Label { Layout.fillWidth: true; text: qsTr(lensBlurPanel.labels[setting.index]) }
-                Label {
-                    objectName: "lensBlurValue" + setting.index
-                    color: theme.text.secondary
-                    text: (lensBlurPanel.blur[setting.modelData] ?? 0).toLocaleString(Qt.locale(), 'f', 0)
-                }
+            label: qsTr(lensBlurPanel.labels[index])
+            accessibleName: qsTr("Lens blur %1").arg(label.toLowerCase())
+            description: qsTr(lensBlurPanel.descriptions[index])
+            sliderName: "lensBlurSlider" + index
+            valueName: "lensBlurValue" + index
+            compact: lensBlurPanel.compact
+            editable: lensBlurPanel.canEdit
+            // What a new depth map starts with.
+            defaultValue: [50, 100, 10, 30][index]
+            value: lensBlurPanel.blur[modelData] ?? 0
+            onMoved: value => {
+                lensBlurPanel.adjusting()
+                backend.setLensBlur(index, Math.round(value))
             }
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 4
-                AppSlider {
-                    objectName: "lensBlurSlider" + setting.index
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: lensBlurPanel.compact ? 18 : 26
-                    from: 0
-                    to: 100
-                    stepSize: 1
-                    value: lensBlurPanel.blur[setting.modelData] ?? 0
-                    enabled: lensBlurPanel.canEdit
-                    Accessible.name: qsTr("Lens blur %1").arg(qsTr(lensBlurPanel.labels[setting.index]).toLowerCase())
-                    Accessible.description: qsTr(lensBlurPanel.descriptions[setting.index])
-                    onMoved: {
-                        lensBlurPanel.adjusting()
-                        backend.setLensBlur(setting.index, Math.round(value))
-                        if (!pressed)
-                            backend.finishAdjustment()
-                    }
-                    onPressedChanged: if (!pressed) backend.finishAdjustment()
-                }
-                // Focus can be picked on the photo: a click there keeps that depth sharp.
-                ActionButton {
-                    objectName: setting.modelData === "focus" ? "pickFocus" : ""
-                    visible: setting.modelData === "focus"
-                    Layout.preferredHeight: lensBlurPanel.compact ? 30 : 34
-                    horizontalPadding: 6
-                    text: qsTr("Pick")
-                    checkable: true
-                    checked: lensBlurPanel.pickingFocus
-                    enabled: lensBlurPanel.canEdit
-                    Accessible.name: qsTr("Pick the focus")
-                    Accessible.description: qsTr("Click a point in the photo to keep its depth sharp.")
-                    onClicked: lensBlurPanel.togglePickFocus()
-                }
+            onFinished: backend.finishAdjustment()
+            // Focus can be picked on the photo: a click there keeps that depth sharp.
+            ActionButton {
+                objectName: setting.modelData === "focus" ? "pickFocus" : ""
+                visible: setting.modelData === "focus"
+                Layout.preferredHeight: lensBlurPanel.compact ? 30 : 34
+                horizontalPadding: 6
+                text: qsTr("Pick")
+                checkable: true
+                checked: lensBlurPanel.pickingFocus
+                enabled: lensBlurPanel.canEdit
+                Accessible.name: qsTr("Pick the focus")
+                Accessible.description: qsTr("Click a point in the photo to keep its depth sharp.")
+                onClicked: lensBlurPanel.togglePickFocus()
             }
         }
     }
@@ -265,30 +246,20 @@ ColumnLayout {
             onClicked: lensBlurPanel.brushErase = checked
         }
         Repeater {
-            model: [{key: "brushSize", label: QT_TR_NOOP("Size"), from: 1},
-                    {key: "brushFeather", label: QT_TR_NOOP("Feather"), from: 0},
-                    {key: "brushFlow", label: QT_TR_NOOP("Flow"), from: 1}]
-            delegate: ColumnLayout {
-                id: brushSetting
+            model: [{key: "brushSize", label: QT_TR_NOOP("Size"), from: 1, standard: 20},
+                    {key: "brushFeather", label: QT_TR_NOOP("Feather"), from: 0, standard: 50},
+                    {key: "brushFlow", label: QT_TR_NOOP("Flow"), from: 1, standard: 100}]
+            delegate: ValueSlider {
                 required property var modelData
-                Layout.fillWidth: true
-                spacing: 0
-                RowLayout {
-                    Layout.fillWidth: true
-                    Label { Layout.fillWidth: true; text: qsTr(brushSetting.modelData.label) }
-                    Label { color: theme.text.secondary; text: lensBlurPanel[brushSetting.modelData.key] }
-                }
-                AppSlider {
-                    objectName: "depth" + brushSetting.modelData.key.charAt(0).toUpperCase() + brushSetting.modelData.key.slice(1)
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: lensBlurPanel.compact ? 18 : 26
-                    from: brushSetting.modelData.from
-                    to: 100
-                    stepSize: 1
-                    value: lensBlurPanel[brushSetting.modelData.key]
-                    Accessible.name: qsTr("Lens blur brush %1").arg(qsTr(brushSetting.modelData.label).toLowerCase())
-                    onMoved: lensBlurPanel[brushSetting.modelData.key] = value
-                }
+                label: qsTr(modelData.label)
+                accessibleName: qsTr("Lens blur brush %1").arg(label.toLowerCase())
+                sliderName: "depth" + modelData.key.charAt(0).toUpperCase() + modelData.key.slice(1)
+                valueName: sliderName + "Value"
+                compact: lensBlurPanel.compact
+                from: modelData.from
+                defaultValue: modelData.standard
+                value: lensBlurPanel[modelData.key]
+                onMoved: value => lensBlurPanel[modelData.key] = value
             }
         }
     }

@@ -43,6 +43,12 @@ ApplicationWindow {
     }
 
     Connections {
+        target: workspace
+        function onNotSaved() {
+            win.pasteMessage = qsTr("The layout couldn't be saved, so it lasts only until Photo Lab closes.")
+        }
+    }
+    Connections {
         target: theme
         function onFollowOmarchyThemeNotSaved() {
             win.pasteMessage = qsTr("The theme setting couldn't be saved, so it lasts only until Photo Lab closes.")
@@ -69,11 +75,11 @@ ApplicationWindow {
     // Picking a neutral point for white balance (issue #13), and whether the last pick was too dark.
     property bool pickingNeutral: false
     property bool neutralTooDark: false
-    // Picking a color for a sampled range (issue #14), on the Color tab, with the same picker, and why
+    // Picking a color for a sampled range (issue #14), in the Color section, with the same picker, and why
     // the last pick added nothing: 0 none, 1 too gray, 2 already four.
     property bool pickingColor: false
     property int colorRefused: 0
-    // Picking the depth lens blur keeps sharp (issue #25), on the Effects tab.
+    // Picking the depth lens blur keeps sharp (issue #25), in the Effects section.
     property bool pickingFocus: false
     // The focus is picked on the map: without one (Remove, undo), picking ends, as its button goes.
     readonly property bool lensBlurPresent: !!backend.lensBlur.present
@@ -101,7 +107,7 @@ ApplicationWindow {
     property bool showMaskOverlay: false
     // Visualize spots (issue #24, slice 2): display only, kept across photos for the session.
     property bool visualizeSpots: false
-    // Visualize depth (issue #25), on the Effects tab: display only, kept across photos for the session.
+    // Visualize depth (issue #25), in the Effects section: display only, kept across photos for the session.
     property bool visualizeDepth: false
     property int statusCode: 0
     property int skippedDuplicates: 0
@@ -138,6 +144,10 @@ ApplicationWindow {
             presetsDialog.openFor([])
         else if (library.reviewKeys.length > 0)
             presetsDialog.openFor(library.reviewKeys)
+    }
+    function presetApplied(changed) {
+        pasteMessage = changed > 0 ? qsTr("Preset applied to photos (%1).").arg(changed)
+                                   : qsTr("Nothing to change: the photos already have these settings.")
     }
     function undoPaste() {
         const result = backend.undoPaste()
@@ -290,6 +300,73 @@ ApplicationWindow {
             }
         }
     }
+    // Develop's side panels (issue #254). The photo keeps 400 pixels: where both panels don't fit beside
+    // it, one shows at a time, and which is not part of the saved layout.
+    readonly property real sideRoom: content.width - 416
+    readonly property bool bothSidesFit: sideRoom >= workspace.leftMinimum + workspace.rightMinimum
+    property string narrowSide: "right"
+    function chooseNarrowSide() { narrowSide = workspace.developRightOpen ? "right" : "left" }
+    onBothSidesFitChanged: if (!bothSidesFit) chooseNarrowSide()
+    Component.onCompleted: chooseNarrowSide()
+    readonly property bool leftShown: workspace.developLeftOpen && (bothSidesFit || narrowSide === "left")
+    readonly property bool rightShown: workspace.developRightOpen && (bothSidesFit || narrowSide === "right")
+    readonly property real rightWidth: Math.max(workspace.rightMinimum,
+        Math.min(workspace.developRightWidth, sideRoom - (leftShown ? workspace.leftMinimum : 0)))
+    readonly property real leftWidth: Math.max(workspace.leftMinimum,
+        Math.min(workspace.developLeftWidth, sideRoom - (rightShown ? rightWidth : 0)))
+    function toggleLeft() {
+        const show = !leftShown
+        if (show)
+            narrowSide = "left"
+        workspace.developLeftOpen = show
+    }
+    function toggleRight() {
+        const show = !rightShown
+        if (show)
+            narrowSide = "right"
+        workspace.developRightOpen = show
+    }
+    // A section's key expands or collapses it, showing its panel first when that is hidden.
+    function toggleSection(number) {
+        const names = showLibrary ? ["folders", "albums", "collections"]
+            : ["develop", "color", "effects", "info", "presets", "snapshots", "versions", "history"]
+        const name = names[number - 1]
+        if (showLibrary && library.reviewing)
+            return
+        const right = !showLibrary && number <= 4
+        const shown = showLibrary ? workspace.libraryLeftOpen
+            : right ? rightShown && adjustmentPanel.tool === "" : leftShown
+        const expand = !shown || !workspace.sections[name]
+        if (right)
+            adjustmentPanel.tool = ""
+        if (showLibrary)
+            workspace.libraryLeftOpen = true
+        else if (right && !rightShown)
+            toggleRight()
+        else if (!right && !leftShown)
+            toggleLeft()
+        workspace.setSection(name, expand)
+    }
+    // G and the Library button: the grid, on the open photo.
+    function openLibrary() {
+        if (!showLibrary)
+            toggleLibrary()
+        else if (library.reviewing)
+            library.closeReview()
+    }
+    // D and the Develop button: the photo the grid is on.
+    function openDevelop() {
+        if (!showLibrary)
+            return
+        const key = library.reviewing ? "" : library.currentKey
+        if (key !== "" && key !== backend.photoKey) {
+            library.openPhoto(key)
+            return
+        }
+        if (library.reviewing)
+            library.closeReview()
+        toggleLibrary()
+    }
     function toggleLibrary() {
         if (showLibrary && library.reviewing) {
             library.closeReview()
@@ -299,6 +376,8 @@ ApplicationWindow {
             library.rememberPosition()
         openedFromLibrary = false
         actualPixels = false
+        if (!showLibrary)
+            library.follow(backend.photoKey)
         showLibrary = !showLibrary
     }
 
@@ -377,9 +456,11 @@ ApplicationWindow {
         cropping: win.cropping
         showLibrary: win.showLibrary
         openedFromLibrary: win.openedFromLibrary
+        popupOpen: win.Overlay.overlay.visible
         dialogOpen: help.opened || discard.opened || pasteDialog.opened || presetsDialog.opened
                     || metadataPresetsDialog.opened || watchFoldersDialog.opened || backupScheduleDialog.opened
-        editingSearch: library.editingSearch || adjustmentPanel.editingText
+        typing: (win.activeFocusItem instanceof TextInput || win.activeFocusItem instanceof TextEdit)
+                && !win.activeFocusItem.readOnly
         albumDialogOpen: library.albumDialogOpen
         showingMasks: !win.showLibrary && adjustmentPanel.showingMasks
         onToggleLibrary: win.toggleLibrary()
@@ -397,7 +478,24 @@ ApplicationWindow {
         onCancelCrop: win.cropping = false
         onSwapCropAspect: photoView.swapCropAspect()
         onCycleCropGuide: photoView.cycleCropGuide()
-        onSwitchAdjustmentTab: adjustmentPanel.switchTab()
+        onSwitchSection: {
+            // Shows a hidden panel first, where it was.
+            if (win.rightShown)
+                adjustmentPanel.switchSection()
+            else
+                win.toggleRight()
+        }
+        onOpenLibrary: win.openLibrary()
+        onOpenDevelop: win.openDevelop()
+        onToggleLeftPanel: {
+            if (!win.showLibrary)
+                leftSide.toggle()
+            else if (!library.reviewing)
+                library.togglePanel()
+        }
+        onToggleRightPanel: rightSide.toggle()
+        onToggleFilmstrip: if (win.hasSelection) workspace.filmstripOpen = !workspace.filmstripOpen
+        onToggleSection: number => win.toggleSection(number)
         onToggleClipping: win.showClipping = !win.showClipping
         onToggleMaskOverlay: win.showMaskOverlay = !win.showMaskOverlay
         painting: !win.showLibrary && adjustmentPanel.showingMasks && adjustmentPanel.brushChosen
@@ -420,8 +518,8 @@ ApplicationWindow {
         ColumnLayout {
             id: content
             anchors.fill: parent
-            anchors.margins: win.compact ? 14 : 20
-            spacing: win.compact ? 8 : 12
+            anchors.margins: win.compact ? theme.spacing.m : theme.spacing.l
+            spacing: theme.spacing.m
 
             EditorToolbar {
                 Layout.fillWidth: true
@@ -430,7 +528,8 @@ ApplicationWindow {
                 canImport: win.canImport
                 canEdit: win.canEdit
                 cropping: win.cropping
-                onToggleLibrary: win.toggleLibrary()
+                onOpenLibrary: win.openLibrary()
+                onOpenDevelop: win.openDevelop()
                 onImportPhotos: win.importPhotos()
                 onExportPhoto: win.exportPhoto()
                 onExportShown: win.exportShown()
@@ -472,8 +571,34 @@ ApplicationWindow {
             RowLayout {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                spacing: 14
+                spacing: 0
                 visible: !win.showLibrary
+
+                SidePanel {
+                    id: leftSide
+                    onLeft: true
+                    // While cropping, only the photo and the crop tools show (issue #173).
+                    visible: !win.cropping
+                    shown: win.leftShown
+                    panelWidth: win.leftWidth
+                    panelName: qsTr("left panel")
+                    railName: "showDevelopLeft"
+                    gripName: "developLeftGrip"
+                    hideButton: developPanel.hideButton
+                    onToggled: win.toggleLeft()
+                    onResized: width => workspace.developLeftWidth = width
+
+                    DevelopPanel {
+                        id: developPanel
+                        objectName: "developPanel"
+                        anchors.fill: parent
+                        canEdit: win.canEdit
+                        onHide: leftSide.toggle()
+                        onAdjusting: win.original = false
+                        onShowPresets: win.showPresets()
+                        onPresetApplied: changed => win.presetApplied(changed)
+                    }
+                }
 
                 PhotoView {
                     id: photoView
@@ -541,67 +666,79 @@ ApplicationWindow {
                     }
                 }
 
-                AdjustmentPanel {
-                    id: adjustmentPanel
-                    objectName: "adjustmentPanel"
-                    Layout.preferredWidth: win.width < 820 ? 225 : 272
-                    Layout.fillHeight: true
+                SidePanel {
+                    id: rightSide
+                    onLeft: false
                     // While cropping, the crop tools take its place (issue #173).
                     visible: !win.cropping
-                    canEdit: win.canEdit
-                    cropping: win.cropping
-                    compact: win.compact
-                    onAdjusting: win.original = false
-                    onStartCrop: win.startCrop()
-                    onCopySettings: win.copySettings()
-                    onPasteSettings: win.pasteSettings()
-                    onShowPresets: win.showPresets()
-                    onShowMetadataPresets: metadataPresetsDialog.openFor([])
-                    showClipping: win.showClipping
-                    onToggleClipping: win.showClipping = !win.showClipping
-                    showMaskOverlay: win.showMaskOverlay
-                    onToggleMaskOverlay: win.showMaskOverlay = !win.showMaskOverlay
-                    visualizeSpots: win.visualizeSpots
-                    onToggleVisualizeSpots: win.visualizeSpots = !win.visualizeSpots
-                    onRotate: function(clockwise) { win.rotatePhoto(clockwise) }
-                    pickingNeutral: win.pickingNeutral
-                    neutralTooDark: win.neutralTooDark
-                    pickingColor: win.pickingColor
-                    colorRefused: win.colorRefused
-                    // Each picker belongs to its tab: another tab hides the button, so it ends picking.
-                    onShowingDevelopChanged: if (!showingDevelop) win.pickingNeutral = false
-                    onShowingColorChanged: if (!showingColor) win.pickingColor = false
-                    onShowingEffectsChanged: if (!showingEffects) win.pickingFocus = false
-                    pickingFocus: win.pickingFocus
-                    visualizeDepth: win.visualizeDepth
-                    onToggleVisualizeDepth: win.visualizeDepth = !win.visualizeDepth
-                    onTogglePickFocus: {
-                        win.actualPixels = false
-                        win.original = false
-                        win.pickingNeutral = false
-                        win.pickingColor = false
-                        win.pickingFocus = !win.pickingFocus
-                    }
-                    onTogglePickNeutral: {
-                        win.neutralTooDark = false
-                        win.actualPixels = false
-                        win.original = false
-                        win.pickingColor = false
-                        win.pickingNeutral = !win.pickingNeutral
-                    }
-                    onToggleSampleColor: {
-                        win.colorRefused = 0
-                        win.actualPixels = false
-                        win.original = false
-                        win.pickingNeutral = false
-                        win.pickingColor = !win.pickingColor
+                    shown: win.rightShown
+                    panelWidth: win.rightWidth
+                    panelName: qsTr("right panel")
+                    railName: "showDevelopRight"
+                    gripName: "developRightGrip"
+                    hideButton: adjustmentPanel.hideButton
+                    onToggled: win.toggleRight()
+                    onResized: width => workspace.developRightWidth = width
+
+                    AdjustmentPanel {
+                        id: adjustmentPanel
+                        objectName: "adjustmentPanel"
+                        anchors.fill: parent
+                        onHide: rightSide.toggle()
+                        canEdit: win.canEdit
+                        cropping: win.cropping
+                        compact: win.compact
+                        onAdjusting: win.original = false
+                        onStartCrop: win.startCrop()
+                        onCopySettings: win.copySettings()
+                        onPasteSettings: win.pasteSettings()
+                        onShowMetadataPresets: metadataPresetsDialog.openFor([])
+                        showClipping: win.showClipping
+                        onToggleClipping: win.showClipping = !win.showClipping
+                        showMaskOverlay: win.showMaskOverlay
+                        onToggleMaskOverlay: win.showMaskOverlay = !win.showMaskOverlay
+                        visualizeSpots: win.visualizeSpots
+                        onToggleVisualizeSpots: win.visualizeSpots = !win.visualizeSpots
+                        onRotate: function(clockwise) { win.rotatePhoto(clockwise) }
+                        pickingNeutral: win.pickingNeutral
+                        neutralTooDark: win.neutralTooDark
+                        pickingColor: win.pickingColor
+                        colorRefused: win.colorRefused
+                        // Each picker belongs to its section: hiding its button ends picking.
+                        onShowingDevelopChanged: if (!showingDevelop) win.pickingNeutral = false
+                        onShowingColorChanged: if (!showingColor) win.pickingColor = false
+                        onShowingEffectsChanged: if (!showingEffects) win.pickingFocus = false
+                        pickingFocus: win.pickingFocus
+                        visualizeDepth: win.visualizeDepth
+                        onToggleVisualizeDepth: win.visualizeDepth = !win.visualizeDepth
+                        onTogglePickFocus: {
+                            win.actualPixels = false
+                            win.original = false
+                            win.pickingNeutral = false
+                            win.pickingColor = false
+                            win.pickingFocus = !win.pickingFocus
+                        }
+                        onTogglePickNeutral: {
+                            win.neutralTooDark = false
+                            win.actualPixels = false
+                            win.original = false
+                            win.pickingColor = false
+                            win.pickingNeutral = !win.pickingNeutral
+                        }
+                        onToggleSampleColor: {
+                            win.colorRefused = 0
+                            win.actualPixels = false
+                            win.original = false
+                            win.pickingNeutral = false
+                            win.pickingColor = !win.pickingColor
+                        }
                     }
                 }
             }
 
             Filmstrip {
                 Layout.fillWidth: true
-                Layout.preferredHeight: 81
+                room: Math.round(win.height / 5)
                 visible: !win.showLibrary && win.hasSelection && !win.cropping
                 cropping: win.cropping
                 onPhotoSelected: win.original = false
@@ -685,10 +822,7 @@ ApplicationWindow {
 
     PresetsDialog {
         id: presetsDialog
-        onPresetApplied: function(changed) {
-            win.pasteMessage = changed > 0 ? qsTr("Preset applied to photos (%1).").arg(changed)
-                                           : qsTr("Nothing to change: the photos already have these settings.")
-        }
+        onPresetApplied: function(changed) { win.presetApplied(changed) }
     }
 
     // Metadata presets (issue #235), for the shown photo or the marked ones.
