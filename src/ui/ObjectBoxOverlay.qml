@@ -125,15 +125,13 @@ Item {
             Accessible.role: Accessible.Button
             Accessible.name: index === 0 ? qsTr("Box top left corner") : qsTr("Box bottom right corner")
             Accessible.description: qsTr("Arrow keys move the corner, Shift for larger steps; Enter selects the object in the box.")
-            Rectangle {
+            FocusRing {
                 objectName: "focusRing"
+                overPhoto: true
                 anchors.centerIn: parent
                 width: parent.width + 8
                 height: parent.height + 8
-                color: theme.surface.clear
-                border.color: theme.focus.ring
-                border.width: 2
-                visible: corner.activeFocus
+                visible: corner.activeFocus && theme.focusVisible
             }
             MouseArea {
                 anchors.centerIn: parent

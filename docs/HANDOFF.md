@@ -16,6 +16,23 @@ Read this when joining the project, resuming work, or switching agents. [AGENTS.
 | CI runner | Since [PR #203](https://github.com/Jertoc/photolab/pull/203) the Build and test job runs on the maintainer's self-hosted runner `jenham-razer-blade16` (`~/actions-runner`, started with `run.sh`), in the same `archlinux:latest` container, because the hosted Actions minutes ran out. The runner needs Docker; a PR's checks wait until the runner is online. PR #203 was merged with `gh pr merge` at the maintainer's request, without `bin/finish-pr` or a fresh review; CI passed on its head `1d72ab0`. |
 | Verification | Each PR below passed `bin/test`, a fresh review recorded on the PR, and GitHub Actions before `bin/finish-pr` merged it. |
 
+## Issue #255 controls, focus, and motion (PR #284, in review)
+
+On `feature/255-controls-motion` (base `045cb5f`, which has PRs #282 and #283 for #253 and #254). The state of every control, the focus rule, and the motion are in [Control states](architecture.md#control-states), and the decisions of December 21, 2026 are in [project memory](project-memory.md). No catalog schema, imaging, recipe, or dependency change, and no `objectName` renamed or removed.
+
+- New parts: `FocusRing`, `TileFrame`, `IconTip`, `FeedbackBehavior`, `RevealAnimation`, `MenuTransition`, `AppScrollBar`, `AppBusyIndicator`, and `icons/busy.svg`.
+- The library's grid is one Tab stop now; its tiles used to be stops of their own.
+- The offscreen platform has no hover effects, so a test that needs hover or tooltips holds a `HoverOn`, and one that needs motion a `MotionOn`. Run a UI test by hand with `QT_QPA_PLATFORM=offscreen`, as ctest does.
+- `PHOTOLAB_STATES_DIR=<dir> build/photolab_ui_tests controlStatesLookDifferent` saves a sheet of every control in every state.
+
+Verified locally on December 21, 2026:
+
+- Full `bin/test`: 11/11 suites, with `photolab_ui_tests` 120/120 and `photolab_theme_tests` 174/174.
+- `qmllint`: no new kind of warning; only more of the project's `[unqualified]` ones for `theme`.
+- Offscreen screenshots at 1160×760 and 700×560, at 100% and 200%: Develop, Library, crop, Reduce motion, and the control states.
+
+Still to do: a fresh review, the PR and its GitHub Actions run, and a check on a real desktop of how the fades, tooltips, and the ring feel, also with **Follow Omarchy theme** on.
+
 ## Issue #254 Library and Develop layout (committed locally; not reviewed)
 
 On `feature/254-layout-modules` (base `5ae3790`). The design, sizes, settings, and shortcuts are in [Workspace layout](architecture.md#workspace-layout), and the decisions of December 21, 2026 are in [project memory](project-memory.md). No catalog schema, imaging, recipe, or dependency change.

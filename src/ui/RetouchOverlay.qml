@@ -237,15 +237,13 @@ Item {
             event.accepted = true
         }
         // The keyboard focus, drawn around the circle.
-        Rectangle {
+        FocusRing {
             objectName: "focusRing"
+            overPhoto: true
             anchors.fill: parent
             anchors.margins: -3
             radius: width / 2
-            color: theme.surface.clear
-            border.color: theme.focus.ring
-            border.width: 2
-            visible: handle.activeFocus
+            visible: handle.activeFocus && theme.focusVisible
         }
         Accessible.role: Accessible.Button
         Accessible.name: source ? qsTr("Source of spot %1").arg(spot + 1)

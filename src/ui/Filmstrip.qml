@@ -17,6 +17,9 @@ ColumnLayout {
     // Emitted after a tile selects its photo.
     signal photoSelected()
 
+    onShownChanged: if (shown) reveal.play()
+    readonly property RevealAnimation reveal: RevealAnimation { target: strip }
+
     function choose(index) {
         if (index < 0 || index >= strip.count || cropping || backend.catalogTransfer)
             return
@@ -69,6 +72,7 @@ ColumnLayout {
         Keys.onRightPressed: holder.choose(backend.selected + 1)
         clip: true
         cacheBuffer: 0
+        highlightMoveDuration: theme.motion.reveal
         model: backend.photoModel
         currentIndex: backend.selected
         delegate: Button {
@@ -113,23 +117,11 @@ ColumnLayout {
                 strip.forceActiveFocus(Qt.MouseFocusReason)
                 holder.choose(index)
             }
-            background: Rectangle {
-                radius: theme.radii.control
-                color: tile.pressed ? theme.surface.pressed : tile.hovered ? theme.surface.hover : theme.surface.card
-                readonly property bool chosen: backend.selected === tile.index
-                border.color: !chosen ? theme.border.subtle : strip.activeFocus ? theme.focus.ring : theme.accent
-                border.width: chosen ? 2 : 1
-                // With the keyboard here, a second line inside the first tells it from only being chosen.
-                Rectangle {
-                    anchors.fill: parent
-                    anchors.margins: 3
-                    visible: parent.chosen && strip.activeFocus
-                    radius: theme.radii.small
-                    color: theme.surface.clear
-                    border.color: theme.focus.ring
-                    border.width: theme.focus.width
-                    z: 1
-                }
+            background: TileFrame {
+                hovered: tile.hovered
+                pressed: tile.pressed
+                chosen: backend.selected === tile.index
+                ringed: strip.activeFocus && theme.focusVisible
             }
             contentItem: ColumnLayout {
                 spacing: 2
@@ -145,6 +137,7 @@ ColumnLayout {
                 Label {
                     Layout.fillWidth: true
                     text: tile.photoName
+                    color: tile.enabled ? theme.text.primary : theme.text.disabled
                     textFormat: Text.PlainText
                     elide: Text.ElideMiddle
                     font.pixelSize: theme.fontSize.caption

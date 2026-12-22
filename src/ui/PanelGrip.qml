@@ -15,6 +15,7 @@ Item {
     implicitWidth: 8
     implicitHeight: 8
     Accessible.role: Accessible.Grip
+    readonly property bool ringed: activeFocus && theme.focusVisible
     function step(towards) { resized(size + towards * direction * 10) }
     Keys.onLeftPressed: event => { if (upright) step(-1); else event.accepted = false }
     Keys.onRightPressed: event => { if (upright) step(1); else event.accepted = false }
@@ -26,7 +27,9 @@ Item {
         width: grip.upright ? 4 : 48
         height: grip.upright ? 48 : 4
         radius: theme.radii.small
-        color: grip.activeFocus ? theme.focus.ring : hover.hovered || drag.active ? theme.border.control : theme.border.subtle
+        color: grip.ringed ? theme.focus.ring : drag.active ? theme.border.hover
+            : hover.hovered ? theme.border.control : theme.border.subtle
+        FeedbackBehavior on color {}
     }
     HoverHandler {
         id: hover

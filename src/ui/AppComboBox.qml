@@ -4,6 +4,7 @@ import QtQuick.Controls
 // The app's combo box, for choosing only: its text isn't editable.
 ComboBox {
     id: control
+    readonly property bool ringed: activeFocus && theme.focusVisible
     leftPadding: theme.spacing.l
     rightPadding: theme.spacing.l + theme.spacing.m + 16
     delegate: AppItemDelegate {
@@ -12,6 +13,7 @@ ComboBox {
         text: control.textAt(index)
         font.weight: control.currentIndex === index ? theme.fontWeight.strong : theme.fontWeight.regular
         highlighted: control.highlightedIndex === index
+        inOpenList: true
         hoverEnabled: control.hoverEnabled
     }
     indicator: AppIcon {
@@ -34,11 +36,14 @@ ComboBox {
         color: !control.enabled ? theme.surface.clear
             : control.down ? theme.surface.pressed
             : control.hovered ? theme.surface.hover : theme.surface.raised
-        border.width: control.activeFocus ? theme.focus.width : 1
-        border.color: control.activeFocus ? theme.focus.ring
+        border.width: control.ringed ? theme.focus.width : 1
+        border.color: control.ringed ? theme.focus.ring
             : control.enabled ? theme.border.control : theme.border.disabled
+        FeedbackBehavior on color {}
     }
+    readonly property Transition fade: MenuTransition {}
     popup: Popup {
+        enter: theme.motion.reveal > 0 ? control.fade : null
         y: control.height
         width: control.width
         height: Math.min(contentItem.implicitHeight + topPadding + bottomPadding,
@@ -52,7 +57,7 @@ ComboBox {
             model: control.delegateModel
             currentIndex: control.highlightedIndex
             highlightMoveDuration: 0
-            ScrollBar.vertical: ScrollBar {}
+            ScrollBar.vertical: AppScrollBar {}
         }
         background: Rectangle {
             radius: theme.radii.control

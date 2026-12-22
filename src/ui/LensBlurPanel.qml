@@ -104,7 +104,7 @@ ColumnLayout {
         visible: backend.depthRunning
         Layout.fillWidth: true
         spacing: 6
-        BusyIndicator {
+        AppBusyIndicator {
             running: backend.depthRunning
             Layout.preferredWidth: 24
             Layout.preferredHeight: 24

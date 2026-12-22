@@ -8,5 +8,5 @@ TextField {
     placeholderTextColor: enabled ? theme.text.secondary : theme.text.disabled
     selectionColor: theme.accent
     selectedTextColor: theme.text.onAccent
-    background: FieldFrame { field: control }
+    background: FieldFrame { field: control; hovered: control.hovered }
 }

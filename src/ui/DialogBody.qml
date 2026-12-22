@@ -11,7 +11,18 @@ Flickable {
     contentWidth: width
     clip: true
     boundsBehavior: Flickable.StopAtBounds
-    ScrollBar.vertical: ScrollBar { id: bar }
+    ScrollBar.vertical: AppScrollBar { id: bar }
+
+    // Where the view itself takes the keyboard to scroll, as in Help. Outside it, since it clips.
+    readonly property FocusRing ring: FocusRing {
+        parent: view.parent
+        x: view.x - 6
+        y: view.y - 6
+        width: view.width + 12
+        height: view.height + 12
+        radius: theme.radii.control
+        visible: view.activeFocus && view.visible && theme.focusVisible
+    }
 
     readonly property ColumnLayout column: ColumnLayout {
         id: column

@@ -84,6 +84,11 @@ int main(int argc, char *argv[]) {
         if (!settings.setFollowOmarchyTheme(theme.followOmarchyTheme()))
             emit theme.followOmarchyThemeNotSaved();
     });
+    theme.setReduceMotion(settings.reduceMotion());
+    QObject::connect(&theme, &Theme::motionChanged, &theme, [&theme, &settings] {
+        if (!settings.setReduceMotion(theme.reduceMotion()))
+            emit theme.reduceMotionNotSaved();
+    });
     // A screenshot shows the default layout, and what its keys change isn't kept.
     WorkspaceLayout workspace(nullptr, shot.isEmpty() ? &settings : nullptr);
     Backend backend;

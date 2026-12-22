@@ -53,6 +53,9 @@ ApplicationWindow {
         function onFollowOmarchyThemeNotSaved() {
             win.pasteMessage = qsTr("The theme setting couldn't be saved, so it lasts only until Photo Lab closes.")
         }
+        function onReduceMotionNotSaved() {
+            win.pasteMessage = qsTr("Reduce motion couldn't be saved, so it lasts only until Photo Lab closes.")
+        }
     }
 
     readonly property bool hasSelection: backend.selected >= 0
@@ -456,7 +459,9 @@ ApplicationWindow {
         cropping: win.cropping
         showLibrary: win.showLibrary
         openedFromLibrary: win.openedFromLibrary
+        // A tooltip is a popup too, but it takes no keys (issue #255).
         popupOpen: win.Overlay.overlay.visible
+                   && !(content.ToolTip.toolTip.visible && win.Overlay.overlay.visibleChildren.length === 1)
         dialogOpen: help.opened || discard.opened || pasteDialog.opened || presetsDialog.opened
                     || metadataPresetsDialog.opened || watchFoldersDialog.opened || backupScheduleDialog.opened
         typing: (win.activeFocusItem instanceof TextInput || win.activeFocusItem instanceof TextEdit)

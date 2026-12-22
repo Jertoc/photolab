@@ -163,7 +163,7 @@ ColumnLayout {
         cacheBuffer: 0
         clip: true
         model: review.compare ? [] : review.keys
-        ScrollBar.vertical: ScrollBar {}
+        ScrollBar.vertical: AppScrollBar {}
         delegate: ColumnLayout {
             id: entry
             required property string modelData

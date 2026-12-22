@@ -90,7 +90,7 @@ AppDialog {
             visible: backend.watchFolders.length > 0
             clip: true
             model: backend.watchFolders
-            ScrollBar.vertical: ScrollBar {}
+            ScrollBar.vertical: AppScrollBar {}
             delegate: RowLayout {
                 required property var modelData
                 width: ListView.view.width

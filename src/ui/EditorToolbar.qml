@@ -54,13 +54,14 @@ RowLayout {
     component ModuleButton: ActionButton {
         id: module
         property bool current: false
+        chosen: current
         horizontalPadding: 16
         enabled: toolbar.canSwitchView
         Accessible.role: Accessible.PageTab
         Accessible.selected: current
         contentItem: Label {
             text: module.text
-            color: !module.enabled ? theme.text.disabled : module.current ? theme.accent : theme.text.primary
+            color: module.ink
             font.weight: module.current ? theme.fontWeight.strong : theme.fontWeight.regular
             horizontalAlignment: Text.AlignHCenter
             verticalAlignment: Text.AlignVCenter
@@ -98,6 +99,14 @@ RowLayout {
         checkable: true
         checked: theme.followOmarchyTheme
         onTriggered: theme.followOmarchyTheme = checked
+    }
+    // Every motion of the interface at once (issue #255).
+    component ReduceMotionItem: AppMenuItem {
+        text: theme.motionOffByEnvironment ? qsTr("Reduce motion (set at startup)") : qsTr("Reduce motion")
+        checkable: true
+        checked: theme.reduceMotion || theme.motionOffByEnvironment
+        enabled: !theme.motionOffByEnvironment
+        onTriggered: theme.reduceMotion = checked
     }
 
     // The title gives way first, whenever the whole row needs its room.
@@ -231,6 +240,7 @@ RowLayout {
                 y: settingsButton.height
                 width: 280
                 FollowOmarchyItem { objectName: "followOmarchyTheme" }
+                ReduceMotionItem { objectName: "reduceMotion" }
             }
         }
         BarButton {
@@ -305,6 +315,7 @@ RowLayout {
                     onTriggered: toolbar.showShortcuts()
                 }
                 FollowOmarchyItem { objectName: "moreFollowOmarchyTheme" }
+                ReduceMotionItem { objectName: "moreReduceMotion" }
             }
         }
         BarButton {
