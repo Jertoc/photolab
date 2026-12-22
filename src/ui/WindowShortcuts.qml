@@ -98,8 +98,8 @@ Item {
     Shortcut { sequence: "C"; enabled: shortcuts.canEdit && !backend.busy && !shortcuts.cropping && !shortcuts.dialogOpen && !shortcuts.typing; onActivated: shortcuts.startCrop() }
     Shortcut { sequences: ["Return", "Enter"]; enabled: shortcuts.cropping && !shortcuts.dialogOpen; onActivated: shortcuts.applyCrop() }
     Shortcut { sequence: "Escape"; enabled: shortcuts.cropping && !shortcuts.dialogOpen; onActivated: shortcuts.cancelCrop() }
-    Shortcut { sequence: "X"; enabled: shortcuts.cropping && !shortcuts.dialogOpen; onActivated: shortcuts.swapCropAspect() }
-    Shortcut { sequence: "O"; enabled: shortcuts.cropping && !shortcuts.dialogOpen; onActivated: shortcuts.cycleCropGuide() }
+    Shortcut { sequence: "X"; enabled: shortcuts.cropping && !shortcuts.dialogOpen && !shortcuts.typing; onActivated: shortcuts.swapCropAspect() }
+    Shortcut { sequence: "O"; enabled: shortcuts.cropping && !shortcuts.dialogOpen && !shortcuts.typing; onActivated: shortcuts.cycleCropGuide() }
     Shortcut { sequence: "Escape"; enabled: shortcuts.pickingNeutral && !shortcuts.cropping && !shortcuts.dialogOpen && !shortcuts.typing; onActivated: shortcuts.cancelPickNeutral() }
     Shortcut { sequence: "Escape"; enabled: shortcuts.drawingBox && !shortcuts.pickingNeutral && !shortcuts.cropping && !shortcuts.dialogOpen && !shortcuts.typing; onActivated: shortcuts.cancelObjectBox() }
     Shortcut { sequence: "Escape"; enabled: (shortcuts.showLibrary || shortcuts.openedFromLibrary) && !shortcuts.pickingNeutral && !shortcuts.drawingBox && !shortcuts.typing && shortcuts.canSwitchView && !shortcuts.dialogOpen; onActivated: shortcuts.toggleLibrary() }
@@ -112,7 +112,7 @@ Item {
     Shortcut { sequence: "Delete"; enabled: shortcuts.canEdit && shortcuts.retouching && !shortcuts.cropping && !shortcuts.dialogOpen && !shortcuts.typing; onActivated: shortcuts.deleteSpot() }
     Shortcut { sequence: "A"; autoRepeat: false; enabled: shortcuts.canEdit && shortcuts.showingRetouch && !shortcuts.cropping && !shortcuts.dialogOpen && !shortcuts.typing; onActivated: shortcuts.toggleVisualizeSpots() }
     Shortcut { sequence: "J"; autoRepeat: false; enabled: shortcuts.canEdit && !shortcuts.cropping && !shortcuts.dialogOpen && !shortcuts.typing; onActivated: shortcuts.toggleClipping() }
-    Shortcut { sequence: "E"; autoRepeat: false; enabled: !shortcuts.showLibrary && !shortcuts.cropping && !shortcuts.dialogOpen && !shortcuts.typing; onActivated: shortcuts.switchSection() }
+    Shortcut { sequence: "E"; autoRepeat: false; enabled: !shortcuts.showLibrary && !shortcuts.cropping && !shortcuts.popupOpen && !shortcuts.dialogOpen && !shortcuts.typing; onActivated: shortcuts.switchSection() }
     Shortcut { sequence: "?"; enabled: !shortcuts.albumDialogOpen && !shortcuts.typing; onActivated: shortcuts.showHelp() }
     Shortcut { sequence: "Q"; enabled: !shortcuts.albumDialogOpen && !shortcuts.typing; onActivated: shortcuts.quit() }
 }

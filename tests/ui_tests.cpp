@@ -10438,6 +10438,23 @@ private slots:
         QCOMPARE(state(), before);
         name->setProperty("text", QString());
         w.find("adjustmentSlider0")->forceActiveFocus();
+        // An open list in Develop, where E waits too.
+        auto *panel = w.find("adjustmentPanel");
+        const QString showing = panel->property("showing").toString();
+        QVERIFY(w.click("scopeMode"));
+        auto *scopes = w.find("scopeMode")->property("popup").value<QObject *>();
+        QTRY_VERIFY(scopes->property("opened").toBool());
+        pressLayoutKeys();
+        QTest::keyClick(window, Qt::Key_E);
+        QCOMPARE(state(), before);
+        QCOMPARE(panel->property("showing").toString(), showing);
+        QMetaObject::invokeMethod(scopes, "close");
+        QTRY_VERIFY(!scopes->property("visible").toBool());
+        QTest::keyClick(window, Qt::Key_E);
+        QTRY_VERIFY(panel->property("showing").toString() != showing);
+        showPanel(panel, "develop");
+        w.find("adjustmentSlider0")->forceActiveFocus();
+        before = state();
         // A dialog.
         auto *help = window->findChild<QObject *>("help");
         QTest::keyClick(window, '?');
@@ -10451,6 +10468,23 @@ private slots:
         QTRY_VERIFY(w.shows("cropPanel"));
         pressLayoutKeys();
         QCOMPARE(state(), before);
+        // X and O are the crop tools', but not while a number is typed.
+        auto *view = w.find("photoView"), *overlay = w.find("cropOverlay"), *angle = w.find("straightenValue");
+        QVERIFY(QMetaObject::invokeMethod(view, "chooseAspect", Q_ARG(QVariant, 3))); // 4:5
+        const auto crop = [&] {
+            return QVariantList{overlay->property("aspectWidth"), overlay->property("aspectHeight"),
+                                overlay->property("guide")};
+        };
+        const auto chosen = crop();
+        QVERIFY(chosen[0] != chosen[1]);
+        angle->forceActiveFocus();
+        QTest::keyClick(window, Qt::Key_X);
+        QTest::keyClick(window, Qt::Key_O);
+        QCOMPARE(crop(), chosen);
+        view->forceActiveFocus();
+        QTest::keyClick(window, Qt::Key_X);
+        QTest::keyClick(window, Qt::Key_O);
+        QCOMPARE(crop(), (QVariantList{chosen[1], chosen[0], chosen[2].toInt() + 1}));
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!w.shows("cropPanel"));
         // Then they work again.
@@ -10726,6 +10760,59 @@ private slots:
         QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, along(0.9));
         QTRY_VERIFY(w.backend.values()[2].toInt() > 50);
         QCOMPARE(steps(), before + 2);
+        QVERIFY2(w.warnings.isEmpty(), qPrintable(w.warnings.join('\n')));
+        QTRY_VERIFY(!w.backend.catalogSaving());
+    }
+
+    // Issue #254: a double-click on a slider already at its default, away from the handle, leaves no step
+    // and keeps the one to redo, whatever the slider changes.
+    void doubleClickAtDefaultKeepsRedo_data() {
+        QTest::addColumn<QString>("panelName");
+        QTest::addColumn<QString>("sliderName");
+        QTest::addColumn<double>("part");
+        QTest::newRow("contrast") << "develop" << "adjustmentSlider1" << 0.7;
+        QTest::newRow("sampled color") << "color" << "sampledSlider5" << 0.7;
+        QTest::newRow("mask") << "masks" << "maskLocal1" << 0.7;
+        QTest::newRow("spot") << "retouch" << "spotOpacity" << 0.3;
+    }
+    void doubleClickAtDefaultKeepsRedo() {
+        QFETCH(QString, panelName);
+        QFETCH(QString, sliderName);
+        QFETCH(double, part);
+        QTemporaryDir dir;
+        LayoutWindow w(dir.path(), dir.filePath("ui-settings.json"));
+        QVERIFY(w.open(dir.path(), 1));
+        QCOMPARE(w.backend.sampleColor(0.5, 0.5), 0);
+        QCOMPARE(w.backend.addMask(1), 0);
+        QCOMPARE(w.backend.addSpot(0.5, 0.5, 0.05, 0), 0);
+        auto *panel = w.find("adjustmentPanel");
+        showPanel(panel, panelName.toUtf8().constData());
+        if (panelName == "retouch")
+            QVERIFY(QMetaObject::invokeMethod(panel, "chooseSpot", Q_ARG(QVariant, 0)));
+        w.backend.adjust(0, 25);
+        w.backend.finishAdjustment();
+        w.backend.undo();
+        QVERIFY(w.backend.canRedo());
+        const int step = w.backend.historyStep(), count = w.backend.historySteps().size();
+
+        QTRY_VERIFY(w.shows(sliderName));
+        auto *slider = w.find(sliderName);
+        QVERIFY(QQuickTest::qWaitForPolish(w.window));
+        QVERIFY(scrollIntoView(slider));
+        const double standard = slider->property("value").toDouble();
+        const QRectF bounds = sceneRect(slider);
+        const QPoint at = QPointF(bounds.left() + bounds.width() * part, bounds.center().y()).toPoint();
+        QTest::mouseClick(w.window, Qt::LeftButton, Qt::NoModifier, at);
+        // The first click did change it.
+        QVERIFY(w.find(sliderName)->property("value").toDouble() != standard);
+        QVERIFY(!w.backend.canRedo());
+        QTest::mouseDClick(w.window, Qt::LeftButton, Qt::NoModifier, at);
+        QTRY_VERIFY(w.backend.canRedo());
+        QTRY_COMPARE(w.find(sliderName)->property("value").toDouble(), standard);
+        QCOMPARE(w.backend.historyStep(), step);
+        QCOMPARE(w.backend.historySteps().size(), count);
+        w.backend.redo();
+        QCOMPARE(w.backend.values()[0].toInt(), 25);
         QVERIFY2(w.warnings.isEmpty(), qPrintable(w.warnings.join('\n')));
         QTRY_VERIFY(!w.backend.catalogSaving());
     }

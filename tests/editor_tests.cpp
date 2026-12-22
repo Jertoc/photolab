@@ -13196,6 +13196,94 @@ private slots:
         QTRY_VERIFY(!f.session.saving());
     }
 
+    // Issue #254: a gesture of any slider that ends where it began leaves the history as it was, with
+    // the steps to redo and the oldest step of a full one.
+    void editSessionDropsGesturesThatChangeNothing_data() {
+        QTest::addColumn<QString>("family");
+        for (const char *family : {"adjustment", "curve", "sampled color", "look amount", "mask", "lens blur", "spot"})
+            QTest::newRow(family) << family;
+    }
+    void editSessionDropsGesturesThatChangeNothing() {
+        QFETCH(QString, family);
+        QTemporaryDir data;
+        const QByteArray previous = qgetenv("XDG_DATA_HOME");
+        const bool hadPrevious = qEnvironmentVariableIsSet("XDG_DATA_HOME");
+        const auto restore = qScopeGuard([&] {
+            hadPrevious ? qputenv("XDG_DATA_HOME", previous) : qunsetenv("XDG_DATA_HOME");
+        });
+        qputenv("XDG_DATA_HOME", data.filePath("data").toUtf8());
+        EditFixture f;
+        QVERIFY(f.start({Qt::cyan}));
+        auto &edit = f.edit;
+        // What the slider needs, then the slider away from its value (true) and back to it.
+        std::function<bool(bool)> move;
+        if (family == "adjustment") {
+            move = [&](bool away) { edit.adjust(Adjustments::Contrast, away ? 40 : 0); return true; };
+        } else if (family == "curve") {
+            move = [&](bool away) {
+                return edit.setCurve(0, {QVariantList{0, 0}, QVariantList{128, away ? 180 : 128}, QVariantList{255, 255}});
+            };
+        } else if (family == "sampled color") {
+            QCOMPARE(edit.sampleColor(0.5, 0.5), EditSession::ColorPick::Added);
+            move = [&](bool away) { return edit.setSampledColor(0, 5, away ? 40 : 0); };
+        } else if (family == "look amount") {
+            QByteArray cube = "LUT_3D_SIZE 2\n";
+            for (int i = 0; i < 8; ++i)
+                cube += QByteArray::number(i >> 2 & 1) + ' ' + QByteArray::number(i >> 1 & 1) + ' ' + QByteArray::number(i & 1) + '\n';
+            QVERIFY(write(data.filePath("swap.cube"), cube));
+            QVERIFY(edit.setLook(importLook(data.filePath("swap.cube")).look.id, "Swap"));
+            move = [&](bool away) { return edit.setLookAmount(away ? 40 : 100); };
+        } else if (family == "mask") {
+            QCOMPARE(edit.addMask(Adjustments::Mask::Radial), 0);
+            move = [&](bool away) { return edit.setMaskLocal(0, Adjustments::Mask::LocalContrast, away ? 40 : 0); };
+        } else if (family == "lens blur") {
+            QImage map(20, 12, QImage::Format_Grayscale8);
+            map.fill(128);
+            QVERIFY(edit.setLensBlurMap(map, "depth-test", QString(64, 'a')));
+            move = [&](bool away) { return edit.setLensBlur(0, away ? 80 : 50); };
+        } else {
+            QCOMPARE(edit.addSpot(0.5, 0.5, 0.05, Adjustments::Spot::Heal, 50, 100, 80, 50, true), 0);
+            move = [&](bool away) { return edit.setSpotOpacity(0, away ? 40 : 100); };
+        }
+        edit.adjust(Adjustments::Exposure, 25);
+        edit.finishAdjustment();
+        edit.undo();
+        QVERIFY(edit.canRedo());
+        const auto dropped = [&] {
+            const auto history = f.photo().history;
+            const int step = f.photo().step;
+            const bool pushed = move(true) && f.photo().step + 1 == f.photo().history.size() && !edit.canRedo();
+            const bool back = move(false);
+            edit.finishAdjustment();
+            return pushed && back && f.photo().history == history && f.photo().step == step;
+        };
+        QVERIFY(dropped());
+        QVERIFY(edit.canRedo());
+        edit.redo();
+        QCOMPARE(f.photo().edits().values[Adjustments::Exposure], 25);
+        // The catalog has it so too.
+        QTRY_VERIFY(!f.session.saving());
+
+        // A full history keeps its oldest step.
+        for (int value = 26; f.photo().history.size() < CatalogHistory::maximumSteps; ++value) {
+            edit.adjust(Adjustments::Exposure, value);
+            edit.finishAdjustment();
+        }
+        QVERIFY(f.photo().history.first() == Adjustments{});
+        QVERIFY(dropped());
+        QCOMPARE(f.photo().history.size(), CatalogHistory::maximumSteps);
+        QVERIFY(f.photo().history.first() == Adjustments{});
+
+        // A gesture that changes something is a step still, and drops the ones to redo.
+        edit.undo();
+        const int step = f.photo().step;
+        QVERIFY(move(true));
+        edit.finishAdjustment();
+        QCOMPARE(f.photo().step, step + 1);
+        QVERIFY(!edit.canRedo());
+        QTRY_VERIFY(!f.session.saving());
+    }
+
     void editSessionRotatesTheCropWithThePhoto() {
         EditFixture f;
         QVERIFY(f.start({Qt::cyan}));
