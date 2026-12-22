@@ -969,8 +969,9 @@ Item {
                 cellHeight: 112
                 activeFocusOnTab: true
                 keyNavigationEnabled: true
+                highlightMoveDuration: theme.motion.reveal
                 model: library.libraryModel
-                ScrollBar.vertical: ScrollBar {}
+                ScrollBar.vertical: AppScrollBar {}
                 Keys.onPressed: function(event) {
                     if (!library.canCull ||
                             (event.modifiers !== Qt.NoModifier && event.modifiers !== Qt.KeypadModifier))
@@ -1013,6 +1014,9 @@ Item {
                     height: grid.cellHeight - 8
                     Accessible.name: photoName
                     hoverEnabled: true
+                    // The grid is one stop, whose arrows move between the tiles; it has the focus and the ring.
+                    focusPolicy: Qt.NoFocus
+                    onPressed: grid.forceActiveFocus(Qt.MouseFocusReason)
                     property bool initialized: false
                     property string requestedKey: ""
                     readonly property var culling: ({rating: rating, flag: flag, label: colorLabel})
@@ -1082,12 +1086,12 @@ Item {
                         }
                     }
 
-                    background: Rectangle {
-                        radius: theme.radii.control
-                        color: theme.surface.panel
-                        border.color: grid.currentIndex === tile.index || library.dropRow === tile.index ||
-                            library.reviewKeys.includes(tile.photoKey) ? theme.focus.ring : theme.border.subtle
-                        border.width: grid.currentIndex === tile.index || library.dropRow === tile.index ? 2 : 1
+                    background: TileFrame {
+                        hovered: tile.hovered
+                        pressed: tile.pressed
+                        chosen: grid.currentIndex === tile.index || library.dropRow === tile.index
+                        marked: library.reviewKeys.includes(tile.photoKey)
+                        ringed: grid.activeFocus && theme.focusVisible && grid.currentIndex === tile.index
                     }
 
                     contentItem: ColumnLayout {
@@ -1107,6 +1111,7 @@ Item {
                             visible: text.length > 0
                             textFormat: Text.PlainText
                             elide: Text.ElideRight
+                            color: tile.enabled ? theme.text.primary : theme.text.disabled
                             text: {
                                 const labels = []
                                 if (tile.culling.flag !== 0)
@@ -1121,6 +1126,7 @@ Item {
                         Label {
                             Layout.fillWidth: true
                             text: tile.photoName
+                            color: tile.enabled ? theme.text.primary : theme.text.disabled
                             textFormat: Text.PlainText
                             elide: Text.ElideMiddle
                         }

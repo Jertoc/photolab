@@ -7,6 +7,7 @@ CheckBox {
     padding: 7
     horizontalPadding: theme.spacing.s
     spacing: theme.spacing.m
+    readonly property bool ringed: activeFocus && theme.focusVisible
     indicator: Rectangle {
         x: control.leftPadding
         y: control.topPadding + (control.availableHeight - height) / 2
@@ -14,22 +15,23 @@ CheckBox {
         implicitHeight: 18
         radius: theme.radii.small
         readonly property bool filled: control.checkState !== Qt.Unchecked && control.enabled
-        color: filled ? theme.accent : control.pressed ? theme.surface.pressed : theme.surface.sunken
-        border.color: filled ? theme.accent : control.enabled ? theme.border.control : theme.border.disabled
+        color: filled ? (control.pressed ? theme.state.accentPressed : control.hovered ? theme.state.accentHover : theme.accent)
+            : !control.enabled ? theme.surface.clear : control.pressed ? theme.surface.pressed
+            : control.hovered ? theme.surface.hover : theme.surface.sunken
+        border.color: filled ? color : control.enabled ? theme.border.control : theme.border.disabled
+        FeedbackBehavior on color {}
         AppIcon {
             anchors.centerIn: parent
             visible: control.checkState !== Qt.Unchecked
             name: control.checkState === Qt.PartiallyChecked ? "minus" : "check"
             color: control.enabled ? theme.text.onAccent : theme.text.disabled
         }
-        Rectangle {
+        FocusRing {
+            objectName: "focusRing"
             anchors.fill: parent
             anchors.margins: -theme.focus.width - 1
-            radius: parent.radius + theme.focus.width + 1
-            color: theme.surface.clear
-            border.width: theme.focus.width
-            border.color: theme.focus.ring
-            visible: control.activeFocus
+            radius: theme.radii.small + theme.focus.width + 1
+            visible: control.ringed
         }
     }
     contentItem: Label {

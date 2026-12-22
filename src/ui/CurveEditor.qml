@@ -143,7 +143,7 @@ ColumnLayout {
         Layout.preferredHeight: width
         color: theme.surface.sunken
         radius: theme.radii.control
-        border.width: area.activeFocus ? theme.focus.width : 0
+        border.width: area.activeFocus && theme.focusVisible ? theme.focus.width : 0
         border.color: theme.focus.ring
 
         Canvas {

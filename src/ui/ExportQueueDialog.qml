@@ -61,7 +61,7 @@ AppDialog {
         implicitHeight: Math.min(contentHeight, 360)
         clip: true
         model: backend.batchQueue
-        ScrollBar.vertical: ScrollBar {}
+        ScrollBar.vertical: AppScrollBar {}
         delegate: ColumnLayout {
             id: row
             required property string name

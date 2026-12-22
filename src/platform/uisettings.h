@@ -54,15 +54,23 @@ public:
     // Writes the setting at once; false when it couldn't be saved, and the file is as it was.
     bool setFollowOmarchyTheme(bool follow);
 
+    // Reduce motion (issue #255), off by default.
+    bool reduceMotion() const { return m_reduceMotion; }
+    // As setFollowOmarchyTheme.
+    bool setReduceMotion(bool reduce);
+
     // The window's layout (issue #254). Sizes read are brought within their limits.
     const WorkspaceSettings &workspace() const { return m_workspace; }
     // As setFollowOmarchyTheme.
     bool setWorkspace(const WorkspaceSettings &workspace);
 
 private:
+    // Changes one of the file's own settings.
+    bool store(const QString &key, bool value) const;
     bool write(const QJsonObject &root) const;
 
     QString m_path;
     bool m_followOmarchyTheme = false;
+    bool m_reduceMotion = false;
     WorkspaceSettings m_workspace;
 };

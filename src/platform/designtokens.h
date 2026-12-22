@@ -61,11 +61,13 @@ struct BorderTokens {
     Q_GADGET
     Q_PROPERTY(QColor subtle MEMBER subtle)
     Q_PROPERTY(QColor control MEMBER control)
+    Q_PROPERTY(QColor hover MEMBER hover)
     Q_PROPERTY(QColor disabled MEMBER disabled)
 
 public:
     QColor subtle;  // Decorative: separators and the edges of panels and tiles.
     QColor control; // The edge that shows where a control is.
+    QColor hover;   // The same edge under the pointer, for the fields that take typing.
     QColor disabled;
 };
 
@@ -88,6 +90,8 @@ struct StateTokens {
     Q_PROPERTY(QColor track MEMBER track)
     Q_PROPERTY(QColor trackFill MEMBER trackFill)
     Q_PROPERTY(QColor thumb MEMBER thumb)
+    Q_PROPERTY(QColor thumbHover MEMBER thumbHover)
+    Q_PROPERTY(QColor thumbPressed MEMBER thumbPressed)
     Q_PROPERTY(QColor thumbBorder MEMBER thumbBorder)
 
 public:
@@ -96,6 +100,8 @@ public:
     QColor track;       // A slider's groove.
     QColor trackFill;   // Its chosen part.
     QColor thumb;
+    QColor thumbHover;
+    QColor thumbPressed;
     QColor thumbBorder; // Sets the thumb apart from both parts of the groove.
 };
 
@@ -212,6 +218,27 @@ struct FontWeightTokens {
 public:
     int regular = 400;
     int strong = 600;
+};
+
+// How long the interface's own motion lasts, in milliseconds (issue #255). Nothing moves the photo, a
+// slider's value, or the preview, so no token is for those.
+struct MotionTokens {
+    Q_GADGET
+    Q_PROPERTY(int feedback MEMBER feedback)
+    Q_PROPERTY(int reveal MEMBER reveal)
+    Q_PROPERTY(int busy MEMBER busy)
+
+public:
+    int feedback = 80; // Hover and press; at most 100.
+    int reveal = 140;  // Panels, sections, and menus; 120 to 200.
+    int busy = 900;    // A turn of the busy indicator, which moves nothing else.
+
+    // Everything at once, for reduced motion.
+    static MotionTokens none() {
+        MotionTokens motion;
+        motion.feedback = motion.reveal = motion.busy = 0;
+        return motion;
+    }
 };
 
 struct DesignTokens {

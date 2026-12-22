@@ -144,10 +144,11 @@ foreach(area imaging catalog editor backend_signal cli theme ui)
   add_dependencies(${name} photolab)
   target_link_libraries(${name} PRIVATE photolab_test_support)
   add_test(NAME ${name} COMMAND ${name})
+  # Motion is off (issue #255); the tests of the motion itself clear the variable.
   # An empty config of the test's own, so the user's settings (such as the subject model chosen,
   # issue #23) never change what a test sees; tests that need a config set their own.
   set_tests_properties(${name} PROPERTIES ENVIRONMENT
-                       "QT_QPA_PLATFORM=offscreen;XDG_CONFIG_HOME=${CMAKE_CURRENT_BINARY_DIR}/test-config/${area}")
+                       "QT_QPA_PLATFORM=offscreen;PHOTOLAB_REDUCE_MOTION=1;XDG_CONFIG_HOME=${CMAKE_CURRENT_BINARY_DIR}/test-config/${area}")
 endforeach()
 target_link_libraries(photolab_cli_tests PRIVATE photolab_metadata_fixtures)
 target_link_libraries(photolab_catalog_tests PRIVATE photolab_metadata_fixtures)

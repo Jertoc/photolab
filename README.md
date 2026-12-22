@@ -80,7 +80,7 @@ cmake --install build --prefix ~/.local
 
 Open your desktop's app launcher (**Super+Space** on Omarchy) and search for **Photo Lab**.
 
-Photo Lab looks the same on every desktop: dark, with neutral grays around the photo so they don't tint how you see its colors. On Omarchy, turn on **Follow Omarchy theme** in the toolbar's settings menu (under **More** in a narrow window) to use the desktop's colors and corners instead, live as they change. The choice, and the window's layout, are kept in `~/.config/photolab/ui-settings.json`.
+Photo Lab looks the same on every desktop: dark, with neutral grays around the photo so they don't tint how you see its colors. On Omarchy, turn on **Follow Omarchy theme** in the toolbar's settings menu (under **More** in a narrow window) to use the desktop's colors and corners instead, live as they change. **Reduce motion**, in the same menu, turns off the short fades of panels, menus, and buttons, as does starting Photo Lab with `PHOTOLAB_REDUCE_MOTION=1`; the photo and the sliders never animate. These choices, and the window's layout, are kept in `~/.config/photolab/ui-settings.json`.
 
 ## Development
 

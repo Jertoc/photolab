@@ -531,6 +531,7 @@ Rectangle {
                                     required property int index
                                     width: ListView.view ? ListView.view.width : implicitWidth
                                     highlighted: profileChoice.highlightedIndex === index
+                                    inOpenList: true
                                     contentItem: RowLayout {
                                         spacing: 0
                                         Label {
@@ -753,6 +754,7 @@ Rectangle {
                                     required property int index
                                     width: ListView.view ? ListView.view.width : implicitWidth
                                     highlighted: lookChoice.highlightedIndex === index
+                                    inOpenList: true
                                     contentItem: RowLayout {
                                         spacing: 0
                                         Label {
@@ -903,7 +905,9 @@ Rectangle {
                         readonly property int currentIndex: Math.min(chosen, count - 1)
                         visible: panel.showingColor
                         Layout.fillWidth: true
-                        spacing: 4
+                        // Room for a chip's focus ring.
+                        Layout.leftMargin: 3
+                        spacing: 6
                         Repeater {
                             model: backend.sampledColors
                             delegate: AbstractButton {
@@ -921,9 +925,19 @@ Rectangle {
                                 background: Rectangle {
                                     radius: theme.radii.control
                                     color: chip.modelData.color
-                                    border.width: chip.checked || chip.activeFocus ? 2 : 1
-                                    border.color: chip.checked || chip.activeFocus ? theme.accent : theme.photo.swatchBorder
+                                    border.width: chip.checked ? theme.focus.width : 1
+                                    border.color: chip.checked ? theme.accent
+                                        : chip.hovered && chip.enabled ? theme.border.hover : theme.photo.swatchBorder
+                                    // Outside the sampled color, which can be any.
+                                    FocusRing {
+                                        objectName: "focusRing"
+                                        anchors.fill: parent
+                                        anchors.margins: -theme.focus.width - 1
+                                        radius: theme.radii.control + theme.focus.width + 1
+                                        visible: chip.activeFocus && theme.focusVisible
+                                    }
                                 }
+                                IconTip { control: chip }
                             }
                         }
                         ActionButton {

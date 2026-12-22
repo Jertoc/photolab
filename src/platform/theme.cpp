@@ -1,11 +1,13 @@
 // Theme watching follows Omacut (MIT, David Heinemeier Hansson).
 #include "theme.h"
 
+#include <QCoreApplication>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QKeyEvent>
 #include <QRegularExpression>
 #include <QStandardPaths>
 #include <algorithm>
@@ -13,6 +15,27 @@
 namespace {
 
 constexpr int firstReconnect = 1000;
+
+// Set to anything but 0, as PHOTOLAB_REDUCE_MOTION=1.
+bool motionOffInEnvironment() {
+    const QByteArray value = qgetenv("PHOTOLAB_REDUCE_MOTION").trimmed();
+    return !value.isEmpty() && value != "0";
+}
+
+// The keys that move the focus or act on what has it. Letters don't count: they are shortcuts, which
+// shouldn't put a ring on the control clicked last.
+bool usesFocus(int key) {
+    switch (key) {
+    case Qt::Key_Tab: case Qt::Key_Backtab: case Qt::Key_Left: case Qt::Key_Right: case Qt::Key_Up:
+    case Qt::Key_Down: case Qt::Key_Home: case Qt::Key_End: case Qt::Key_PageUp: case Qt::Key_PageDown:
+    case Qt::Key_Return: case Qt::Key_Enter: case Qt::Key_Escape:
+    // Hide or show the panel the focus may be in.
+    case Qt::Key_F6: case Qt::Key_F7: case Qt::Key_F8:
+        return true;
+    default:
+        return false;
+    }
+}
 
 // Older and hand-made themes name some colors differently. Each key takes the
 // first of its other names the theme has, in the order omarchy-theme-color
@@ -30,7 +53,8 @@ const QList<QStringList> &aliases() {
 } // namespace
 
 Theme::Theme(const QString &directory, QObject *parent, const QString &hyprctl, const QString &hyprlandEvents)
-    : QObject(parent), m_givenDirectory(directory), m_givenHyprctl(hyprctl), m_givenEvents(hyprlandEvents) {
+    : QObject(parent), m_motionOff(motionOffInEnvironment()), m_givenDirectory(directory), m_givenHyprctl(hyprctl), m_givenEvents(hyprlandEvents) {
+    qApp->installEventFilter(this);
     // Only connected here: startFollowing sets them going.
     m_debounce.setSingleShot(true);
     m_debounce.setInterval(80);
@@ -95,6 +119,42 @@ Theme::~Theme() {
         m_roundingProcess.kill();
         m_roundingProcess.waitForFinished(1000);
     }
+}
+
+void Theme::setReduceMotion(bool reduce) {
+    if (reduce == m_reduceMotion)
+        return;
+    m_reduceMotion = reduce;
+    emit motionChanged();
+}
+
+bool Theme::eventFilter(QObject *watched, QEvent *event) {
+    bool visible = m_focusVisible;
+    switch (event->type()) {
+    // A key taken by a shortcut comes only as ShortcutOverride.
+    case QEvent::ShortcutOverride:
+    case QEvent::KeyPress:
+        visible = visible || usesFocus(static_cast<QKeyEvent *>(event)->key());
+        break;
+    case QEvent::MouseButtonPress:
+    case QEvent::TouchBegin:
+    case QEvent::TabletPress:
+        visible = false;
+        break;
+    // What the app focuses as if by Tab shows it too.
+    case QEvent::FocusIn: {
+        const auto reason = static_cast<QFocusEvent *>(event)->reason();
+        visible = visible || reason == Qt::TabFocusReason || reason == Qt::BacktabFocusReason;
+        break;
+    }
+    default:
+        break;
+    }
+    if (visible != m_focusVisible) {
+        m_focusVisible = visible;
+        emit focusVisibleChanged();
+    }
+    return QObject::eventFilter(watched, event);
 }
 
 void Theme::setFollowOmarchyTheme(bool follow) {
