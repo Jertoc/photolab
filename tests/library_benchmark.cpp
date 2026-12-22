@@ -48,6 +48,7 @@
 #include "editor/thumbnailcache.h"
 #include "imaging/photo_io.h"
 #include "platform/theme.h"
+#include "platform/workspacelayout.h"
 #include "test_helpers.h"
 #include "ui/photoprovider.h"
 
@@ -325,8 +326,7 @@ void measureScrolling(QQuickWindow *window, int frames) {
     auto *grid = photolab_test::item(window->contentItem(), "libraryGrid");
     if (!grid)
         qFatal("No library grid");
-    auto *libraryToggle = photolab_test::item(window->contentItem(), "libraryToggle");
-    QMetaObject::invokeMethod(libraryToggle, "clicked");
+    QMetaObject::invokeMethod(window, "toggleLibrary");
     if (!waitFor([&] { return grid->isVisible() && grid->property("count").toInt() > 0; }))
         qFatal("The library grid didn't show");
     const int count = grid->property("count").toInt();
@@ -382,7 +382,7 @@ void measureScrolling(QQuickWindow *window, int frames) {
     }
     measureShownFilters(window, grid);
     // Back to the editor.
-    QMetaObject::invokeMethod(libraryToggle, "clicked");
+    QMetaObject::invokeMethod(window, "toggleLibrary");
 }
 
 void measureOpening(Backend &backend, const Library &library) {
@@ -536,6 +536,7 @@ int main(int argc, char *argv[]) {
     QQmlApplicationEngine engine;
     engine.addImageProvider("photos", new PhotoProvider(backend));
     engine.rootContext()->setContextProperty("theme", &theme);
+    engine.rootContext()->setContextProperty("workspace", new WorkspaceLayout(&engine));
     engine.rootContext()->setContextProperty("backend", &backend);
     engine.load(QUrl("qrc:/Main.qml"));
     if (engine.rootObjects().isEmpty())

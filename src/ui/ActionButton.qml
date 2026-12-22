@@ -11,6 +11,9 @@ Button {
     readonly property bool accented: highlighted && enabled
     readonly property color ink: !enabled ? theme.text.disabled : accented ? theme.text.onAccent
         : checked ? theme.accent : theme.text.primary
+    // The window's shortcuts have Space in Develop, and not every desktop presses a button with Return.
+    Keys.onReturnPressed: click()
+    Keys.onEnterPressed: click()
     padding: 10
     horizontalPadding: theme.spacing.xl
     rightPadding: horizontalPadding + (iconName ? 16 : 0)

@@ -2,7 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 
-// The Masks tab (issue #22): the open photo's masks, Add linear, Add radial, and Add brush, and the
+// The Masks tool (issue #22): the open photo's masks, Add linear, Add radial, and Add brush, and the
 // chosen mask's name, Invert, feather, and local adjustments, with its handles on the photo
 // (MaskOverlay) and its overlay (O). A brush mask (slice 2) has the brush's settings instead of a
 // feather: Paint or Erase, Size, Feather, and Flow, for the next strokes painted on the photo. Range
@@ -12,7 +12,7 @@ import QtQuick.Layouts
 // mode, an Invert for it, and Remove, and the chosen part's handles, brush, or settings show.
 // Select subject (issue #23) runs the model the user chose on this computer, in the background with
 // Cancel, and adds what it found as a mask, or as a part from the combine menus; without a model
-// the tab offers to choose its file. Select object (slice 4) first shows a box on the photo
+// the tool offers to choose its file. Select object (slice 4) first shows a box on the photo
 // (ObjectBoxOverlay), drawn and moved there; Select runs the model on it, Cancel or Escape leaves.
 ColumnLayout {
     id: maskPanel
@@ -48,7 +48,7 @@ ColumnLayout {
         return select === "sky" ? canSelectSky : select === "people" ? canSelectPeople
              : select === "object" ? canSelectObject : canSelectSubject
     }
-    // While the tab shows, the photo without masks, which a color sample, a range mask's overlay, and a
+    // While the tool shows, the photo without masks, which a color sample, a range mask's overlay, and a
     // selection read, is developed on a worker after each render (issue #273), so a click finds it
     // ready rather than developing it on the GUI thread. A mask's own edits don't change it.
     readonly property bool preparesMaskBase: visible && canEdit
@@ -92,7 +92,7 @@ ColumnLayout {
         if (backend.selectObject(objectBox[0], objectBox[1], objectBox[2], objectBox[3], index, boxMode))
             drawingBox = false
     }
-    // Leaving the tab, another photo, or no longer editable: the box goes; and a part's box when
+    // Leaving the tool, another photo, or no longer editable: the box goes; and a part's box when
     // its mask does.
     onVisibleChanged: if (!visible) cancelBox()
     onCanEditChanged: if (!canEdit) cancelBox()
@@ -303,7 +303,6 @@ ColumnLayout {
         ActionButton {
             objectName: "addLuminanceMask"
             Layout.fillWidth: true
-            Layout.preferredWidth: 1
             horizontalPadding: 3
             text: qsTr("Add luminance")
             Accessible.name: qsTr("Add luminance range")
@@ -313,7 +312,6 @@ ColumnLayout {
         ActionButton {
             objectName: "addColorMask"
             Layout.fillWidth: true
-            Layout.preferredWidth: 1
             horizontalPadding: 3
             text: qsTr("Add color")
             Accessible.name: qsTr("Add color range")
@@ -726,76 +724,50 @@ ColumnLayout {
                 }
             }
             Repeater {
-                model: [{key: "brushSize", label: QT_TR_NOOP("Size"), from: 1},
-                        {key: "brushFeather", label: QT_TR_NOOP("Feather"), from: 0},
-                        {key: "brushFlow", label: QT_TR_NOOP("Flow"), from: 1}]
-                delegate: ColumnLayout {
-                    id: setting
+                model: [{key: "brushSize", label: QT_TR_NOOP("Size"), from: 1, standard: 20},
+                        {key: "brushFeather", label: QT_TR_NOOP("Feather"), from: 0, standard: 50},
+                        {key: "brushFlow", label: QT_TR_NOOP("Flow"), from: 1, standard: 100}]
+                delegate: ValueSlider {
                     required property var modelData
-                    Layout.fillWidth: true
-                    spacing: 0
-                    RowLayout {
-                        Layout.fillWidth: true
-                        Label { Layout.fillWidth: true; text: qsTranslate("MaskPanel", setting.modelData.label) }
-                        Label {
-                            objectName: setting.modelData.key + "Value"
-                            color: theme.text.secondary
-                            text: maskPanel[setting.modelData.key]
-                        }
-                    }
-                    AppSlider {
-                        objectName: setting.modelData.key
-                        Layout.fillWidth: true
-                        Layout.preferredHeight: maskPanel.compact ? 18 : 26
-                        from: setting.modelData.from
-                        to: 100
-                        stepSize: 1
-                        value: maskPanel[setting.modelData.key]
-                        Accessible.name: qsTr("Brush %1").arg(qsTranslate("MaskPanel", setting.modelData.label))
-                        onMoved: maskPanel[setting.modelData.key] = value
-                    }
+                    label: qsTranslate("MaskPanel", modelData.label)
+                    accessibleName: qsTr("Brush %1").arg(label)
+                    sliderName: modelData.key
+                    valueName: modelData.key + "Value"
+                    compact: maskPanel.compact
+                    from: modelData.from
+                    defaultValue: modelData.standard
+                    value: maskPanel[modelData.key]
+                    onMoved: value => maskPanel[modelData.key] = value
                 }
             }
         }
         // A luminance range: L* from Low to High, each end fading over its smoothness.
         Repeater {
             model: maskPanel.luminanceChosen
-                ? [{key: "low", label: QT_TR_NOOP("Low"), name: "maskLow"},
-                   {key: "high", label: QT_TR_NOOP("High"), name: "maskHigh"},
-                   {key: "lowSmoothness", label: QT_TR_NOOP("Low smoothness"), name: "maskLowSmoothness"},
-                   {key: "highSmoothness", label: QT_TR_NOOP("High smoothness"), name: "maskHighSmoothness"}]
+                ? [{key: "low", label: QT_TR_NOOP("Low"), name: "maskLow", standard: 50},
+                   {key: "high", label: QT_TR_NOOP("High"), name: "maskHigh", standard: 100},
+                   {key: "lowSmoothness", label: QT_TR_NOOP("Low smoothness"), name: "maskLowSmoothness", standard: 25},
+                   {key: "highSmoothness", label: QT_TR_NOOP("High smoothness"), name: "maskHighSmoothness", standard: 25}]
                 : []
-            delegate: ColumnLayout {
-                id: range
+            delegate: ValueSlider {
                 required property int index
                 required property var modelData
-                readonly property int amount: maskPanel.part ? maskPanel.part[modelData.key] : 0
-                Layout.fillWidth: true
-                spacing: 0
-                RowLayout {
-                    Layout.fillWidth: true
-                    Label { Layout.fillWidth: true; text: qsTranslate("MaskPanel", range.modelData.label) }
-                    Label { objectName: range.modelData.name + "Value"; color: theme.text.secondary; text: range.amount }
+                label: qsTranslate("MaskPanel", modelData.label)
+                accessibleName: qsTr("Luminance %1").arg(label)
+                sliderName: modelData.name
+                valueName: modelData.name + "Value"
+                compact: maskPanel.compact
+                editable: maskPanel.canEdit
+                // Low can't pass High, nor High Low.
+                from: index === 1 && maskPanel.part ? maskPanel.part.low : 0
+                to: index === 0 && maskPanel.part ? maskPanel.part.high : 100
+                defaultValue: modelData.standard
+                value: maskPanel.part ? maskPanel.part[modelData.key] ?? 0 : 0
+                onMoved: value => {
+                    maskPanel.adjusting()
+                    backend.setMaskRange(maskPanel.chosen, index, value, maskPanel.chosenPart)
                 }
-                AppSlider {
-                    objectName: range.modelData.name
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: maskPanel.compact ? 18 : 26
-                    // Low can't pass High, nor High Low.
-                    from: range.index === 1 && maskPanel.part ? maskPanel.part.low : 0
-                    to: range.index === 0 && maskPanel.part ? maskPanel.part.high : 100
-                    stepSize: 1
-                    value: range.amount
-                    enabled: maskPanel.canEdit
-                    Accessible.name: qsTr("Luminance %1").arg(qsTranslate("MaskPanel", range.modelData.label))
-                    onMoved: {
-                        maskPanel.adjusting()
-                        backend.setMaskRange(maskPanel.chosen, range.index, value, maskPanel.chosenPart)
-                        if (!pressed)
-                            backend.finishAdjustment()
-                    }
-                    onPressedChanged: if (!pressed) backend.finishAdjustment()
-                }
+                onFinished: backend.finishAdjustment()
             }
         }
         // A color range: its samples, each removable, and how far around them it reaches.
@@ -850,101 +822,60 @@ ColumnLayout {
                     }
                 }
             }
-            RowLayout {
-                Layout.fillWidth: true
-                Label { Layout.fillWidth: true; text: qsTr("Amount") }
-                Label {
-                    objectName: "maskAmountValue"
-                    color: theme.text.secondary
-                    text: maskPanel.part ? maskPanel.part.amount : 0
-                }
-            }
-            AppSlider {
-                objectName: "maskAmount"
-                Layout.fillWidth: true
-                Layout.preferredHeight: maskPanel.compact ? 18 : 26
-                from: 0
-                to: 100
-                stepSize: 1
-                value: maskPanel.part ? maskPanel.part.amount : 0
-                enabled: maskPanel.canEdit
-                Accessible.name: qsTr("Color range amount")
-                onMoved: {
+            ValueSlider {
+                label: qsTr("Amount")
+                accessibleName: qsTr("Color range amount")
+                sliderName: "maskAmount"
+                valueName: "maskAmountValue"
+                compact: maskPanel.compact
+                editable: maskPanel.canEdit
+                defaultValue: 50
+                value: maskPanel.part?.amount ?? 0
+                onMoved: value => {
                     maskPanel.adjusting()
                     backend.setMaskAmount(maskPanel.chosen, value, maskPanel.chosenPart)
-                    if (!pressed)
-                        backend.finishAdjustment()
                 }
-                onPressedChanged: if (!pressed) backend.finishAdjustment()
+                onFinished: backend.finishAdjustment()
             }
         }
-        ColumnLayout {
+        ValueSlider {
             visible: maskPanel.part !== null && maskPanel.part.kind === "radial"
-            Layout.fillWidth: true
-            spacing: 0
-            RowLayout {
-                Layout.fillWidth: true
-                Label { Layout.fillWidth: true; text: qsTr("Feather") }
-                Label { color: theme.text.secondary; text: maskPanel.part ? maskPanel.part.feather : 0 }
+            label: qsTr("Feather")
+            sliderName: "maskFeather"
+            valueName: "maskFeatherValue"
+            compact: maskPanel.compact
+            editable: maskPanel.canEdit
+            defaultValue: 50
+            value: maskPanel.part?.feather ?? 0
+            onMoved: value => {
+                maskPanel.adjusting()
+                backend.setMaskFeather(maskPanel.chosen, value, maskPanel.chosenPart)
             }
-            AppSlider {
-                objectName: "maskFeather"
-                Layout.fillWidth: true
-                Layout.preferredHeight: maskPanel.compact ? 18 : 26
-                from: 0
-                to: 100
-                stepSize: 1
-                value: maskPanel.part ? maskPanel.part.feather : 0
-                enabled: maskPanel.canEdit
-                Accessible.name: qsTr("Feather")
-                onMoved: {
-                    maskPanel.adjusting()
-                    backend.setMaskFeather(maskPanel.chosen, value, maskPanel.chosenPart)
-                    if (!pressed)
-                        backend.finishAdjustment()
-                }
-                onPressedChanged: if (!pressed) backend.finishAdjustment()
-            }
+            onFinished: backend.finishAdjustment()
         }
         Repeater {
             model: maskPanel.localLabels
-            delegate: ColumnLayout {
-                id: local
+            delegate: ValueSlider {
                 required property int index
                 required property string modelData
-                readonly property int amount: maskPanel.current ? maskPanel.current.local[index] : 0
-                Layout.fillWidth: true
-                spacing: 0
-                RowLayout {
-                    Layout.fillWidth: true
-                    Label { Layout.fillWidth: true; text: qsTranslate("MaskPanel", local.modelData) }
-                    Label {
-                        objectName: "maskLocalValue" + local.index
-                        color: theme.text.secondary
-                        // A local Exposure of 100 adds 3 EV.
-                        text: local.index === 0
-                            ? qsTr("%1 EV").arg((local.amount * 3 / 100).toLocaleString(Qt.locale(), 'f', 2))
-                            : local.amount.toLocaleString(Qt.locale(), 'f', 0)
-                    }
+                label: qsTranslate("MaskPanel", modelData)
+                accessibleName: qsTr("Mask %1").arg(label)
+                sliderName: "maskLocal" + index
+                valueName: "maskLocalValue" + index
+                compact: maskPanel.compact
+                editable: maskPanel.canEdit
+                from: -100
+                to: 100
+                // A local Exposure of 100 adds 3 EV.
+                scale: index === 0 ? 0.03 : 1
+                decimals: index === 0 ? 2 : 0
+                unit: index === 0 ? qsTr("%1 EV") : "%1"
+                value: maskPanel.current ? maskPanel.current.local[index] : 0
+                onMoved: value => {
+                    maskPanel.adjusting()
+                    backend.setMaskLocal(maskPanel.chosen, index, value)
                 }
-                AppSlider {
-                    objectName: "maskLocal" + local.index
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: maskPanel.compact ? 18 : 26
-                    from: -100
-                    to: 100
-                    stepSize: 1
-                    value: local.amount
-                    enabled: maskPanel.canEdit
-                    Accessible.name: qsTr("Mask %1").arg(qsTranslate("MaskPanel", local.modelData))
-                    onMoved: {
-                        maskPanel.adjusting()
-                        backend.setMaskLocal(maskPanel.chosen, local.index, value)
-                        if (!pressed)
-                            backend.finishAdjustment()
-                    }
-                    onPressedChanged: if (!pressed) backend.finishAdjustment()
-                }
+                onFinished: backend.finishAdjustment()
             }
         }
         GridLayout {

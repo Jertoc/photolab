@@ -27,6 +27,7 @@
 #include "imaging/scopes.h"
 #include "platform/designtokens.h"
 #include "platform/theme.h"
+#include "platform/workspacelayout.h"
 #include "platform/uisettings.h"
 #include "ui/photoprovider.h"
 
@@ -290,6 +291,105 @@ private slots:
         QVERIFY(QFileInfo(path).isDir());
     }
 
+    // The layout (issue #254): kept in the same file, beside what is already there.
+    void layoutSurvivesAReload() {
+        QTemporaryDir dir;
+        const QString path = dir.filePath("ui-settings.json");
+        QVERIFY(write(path, R"({"version": 1, "followOmarchyTheme": true, "later": 5,
+            "workspace": {"theirs": 1, "filmstrip": {"dock": "top"}, "sections": {"future": false}}})"));
+        {
+            UiSettings settings(path);
+            WorkspaceLayout layout(nullptr, &settings);
+            QVERIFY(layout.developLeftOpen() && layout.developRightOpen() && layout.libraryLeftOpen()
+                    && layout.filmstripOpen());
+            QCOMPARE(layout.developLeftWidth(), 220);
+            QCOMPARE(layout.developRightWidth(), 272);
+            QCOMPARE(layout.libraryLeftWidth(), 220);
+            QCOMPARE(layout.filmstripHeight(), 77);
+            QVERIFY(layout.sections()["develop"].toBool() && !layout.sections()["color"].toBool());
+            layout.setDevelopLeftOpen(false);
+            layout.setDevelopRightWidth(300);
+            // Sizes stay within their limits.
+            layout.setLibraryLeftWidth(5000);
+            layout.setFilmstripHeight(1);
+            layout.setFilmstripOpen(false);
+            layout.setSection("color", true);
+            layout.setSection("nonsense", true);
+            QVERIFY(!layout.sections().contains("nonsense"));
+            // Written a moment later, once.
+            QVERIFY(!text(path).contains("developLeft"));
+            QTRY_VERIFY(text(path).contains("developLeft"));
+            // And what is still waiting is written on quitting.
+            layout.setSection("history", false);
+        }
+        const auto json = QJsonDocument::fromJson(text(path).toUtf8()).object();
+        const auto kept = json.value("workspace").toObject();
+        QCOMPARE(json.value("version").toInt(), 1);
+        QCOMPARE(json.value("later").toInt(), 5);
+        QCOMPARE(json.value("followOmarchyTheme"), QJsonValue(true));
+        QCOMPARE(kept.value("theirs").toInt(), 1);
+        QCOMPARE(kept.value("filmstrip").toObject().value("dock").toString(), QString("top"));
+        QCOMPARE(kept.value("sections").toObject().value("future"), QJsonValue(false));
+        QCOMPARE(kept.value("developRight").toObject().value("width").toInt(), 300);
+
+        UiSettings settings(path);
+        QVERIFY(settings.followOmarchyTheme());
+        WorkspaceLayout layout(nullptr, &settings);
+        QVERIFY(!layout.developLeftOpen() && layout.developRightOpen() && !layout.filmstripOpen());
+        QCOMPARE(layout.developRightWidth(), 300);
+        QCOMPARE(layout.libraryLeftWidth(), 360);
+        QCOMPARE(layout.filmstripHeight(), 60);
+        QVERIFY(layout.sections()["color"].toBool() && !layout.sections()["history"].toBool());
+        // The theme's choice, saved on its own, keeps the layout.
+        QVERIFY(UiSettings(path).setFollowOmarchyTheme(false));
+        QCOMPARE(UiSettings(path).workspace().developRight.size, 300);
+    }
+
+    void layoutReadsSizesWithinTheirLimits() {
+        QTemporaryDir dir;
+        const QString path = dir.filePath("ui-settings.json");
+        QVERIFY(write(path, R"({"version": 1, "workspace": {"developLeft": {"width": 3}, "developRight": {"width": 9999},
+            "filmstrip": {"height": 1e300}}})"));
+        const UiSettings settings(path);
+        QCOMPARE(settings.workspace().developLeft.size, WorkspaceSettings::leftLimits.minimum);
+        QCOMPARE(settings.workspace().developRight.size, WorkspaceSettings::rightLimits.maximum);
+        QCOMPARE(settings.workspace().filmstrip.size, WorkspaceSettings::filmstripLimits.maximum);
+        QVERIFY(settings.workspace().developLeft.open);
+    }
+
+    void unusableLayoutsAreLeftAlone_data() {
+        QTest::addColumn<QByteArray>("contents");
+        QTest::newRow("corrupt") << QByteArray(R"({"version": 1, "workspace": {)");
+        QTest::newRow("newer version") << QByteArray(R"({"version": 2, "workspace": {"developLeft": {"open": false}}})");
+        QTest::newRow("layout of another type") << QByteArray(R"({"version": 1, "workspace": []})");
+        QTest::newRow("panel of another type") << QByteArray(R"({"version": 1, "workspace": {"developLeft": false}})");
+        QTest::newRow("size of another type") << QByteArray(R"({"version": 1, "workspace": {"developLeft": {"width": "9"}}})");
+        QTest::newRow("section of another type") << QByteArray(R"({"version": 1, "workspace": {"sections": {"color": 1}}})");
+    }
+
+    void unusableLayoutsAreLeftAlone() {
+        QFETCH(QByteArray, contents);
+        QTemporaryDir dir;
+        const QString path = dir.filePath("ui-settings.json");
+        QVERIFY(write(path, contents));
+        const FileState before = fileState(path);
+        {
+            UiSettings settings(path);
+            WorkspaceLayout layout(nullptr, &settings);
+            QSignalSpy notSaved(&layout, &WorkspaceLayout::notSaved);
+            QVERIFY(layout.developLeftOpen());
+            QCOMPARE(layout.developLeftWidth(), 220);
+            // A change holds until Photo Lab quits, and says once that it isn't saved.
+            layout.setDevelopLeftOpen(false);
+            QTRY_COMPARE(notSaved.count(), 1);
+            layout.setSection("color", true);
+            QTest::qWait(400);
+            QCOMPARE(notSaved.count(), 1);
+            QVERIFY(!layout.developLeftOpen() && layout.sections()["color"].toBool());
+        }
+        QVERIFY(fileState(path) == before);
+    }
+
     // Off, which is the default, nothing of Omarchy or Hyprland is read, run, or connected to.
     void ignoresOmarchyByDefault() {
         QTemporaryDir dir, hypr;
@@ -378,6 +478,7 @@ private slots:
                 warnings << error.toString();
         });
         engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("workspace", new WorkspaceLayout(&engine));
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.load(QUrl("qrc:/Main.qml"));
         QVERIFY(!engine.rootObjects().isEmpty());
@@ -518,7 +619,8 @@ private slots:
         for (const QString &file : {ui.filePath("AppComboBox.qml"), ui.filePath("AppMenuItem.qml"),
                                     ui.filePath("AppSpinBox.qml"), ui.filePath("EditorToolbar.qml"),
                                     ui.filePath("KeywordEditor.qml"), ui.filePath("MaskPanel.qml"),
-                                    ui.filePath("PhotoReview.qml"), ui.filePath("AdjustmentPanel.qml")})
+                                    ui.filePath("PhotoReview.qml"), ui.filePath("AdjustmentPanel.qml"),
+                                    ui.filePath("PanelHeader.qml")})
             for (const QString &line : text(file).split('\n'))
                 if (const auto match = named.match(line); match.hasMatch())
                     QVERIFY2(QFile::exists(":/icons/" + match.captured(1) + ".svg"), qPrintable(file + ": " + line));
