@@ -16,7 +16,7 @@ Read this when joining the project, resuming work, or switching agents. [AGENTS.
 | CI runner | Since [PR #203](https://github.com/Jertoc/photolab/pull/203) the Build and test job runs on the maintainer's self-hosted runner `self-hosted-runner` (`~/actions-runner`, started with `run.sh`), in the same `archlinux:latest` container, because the hosted Actions minutes ran out. The runner needs Docker; a PR's checks wait until the runner is online. PR #203 was merged with `gh pr merge` at the maintainer's request, without `bin/finish-pr` or a fresh review; CI passed on its head `1d72ab0`. |
 | Verification | Each PR below passed `bin/test`, a fresh review recorded on the PR, and GitHub Actions before `bin/finish-pr` merged it. |
 
-## Issue #255 controls, focus, and motion (committed locally; not reviewed)
+## Issue #255 controls, focus, and motion (PR #284, in review)
 
 On `feature/255-controls-motion` (base `045cb5f`, which has PRs #282 and #283 for #253 and #254). The state of every control, the focus rule, and the motion are in [Control states](architecture.md#control-states), and the decisions of December 21, 2026 are in [project memory](project-memory.md). No catalog schema, imaging, recipe, or dependency change, and no `objectName` renamed or removed.
 

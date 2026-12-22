@@ -63,18 +63,19 @@ ColumnLayout {
         add(input.text.slice(0, cut + 1) + "," + suggestion)
         input.forceActiveFocus()
     }
-    function remove(name, index) {
+    // reason says what removed it, a key or the mouse, so that only a key brings up the focus ring.
+    function remove(name, index, reason) {
         const result = backend.removeKeyword(name, photo)
         error = errorText(result)
         if (result === "")
-            Qt.callLater(focusChip, index)
+            Qt.callLater(focusChip, index, reason)
     }
     // Focuses the chip now at index, or the one before it, or the field when none is left.
-    function focusChip(index) {
+    function focusChip(index, reason) {
         const count = chips.count
         const chip = count > 0 ? chips.itemAt(Math.min(index, count - 1)) : null
         if (chip)
-            chip.forceActiveFocus(Qt.TabFocusReason)
+            chip.forceActiveFocus(reason)
         else
             input.forceActiveFocus()
     }
@@ -102,10 +103,10 @@ ColumnLayout {
                 Accessible.role: Accessible.Button
                 Accessible.name: qsTr("Keyword %1").arg(keywordEditor.shown(modelData))
                 Accessible.description: qsTr("Press Delete to remove it.")
-                Accessible.onPressAction: keywordEditor.remove(modelData, index)
+                Accessible.onPressAction: keywordEditor.remove(modelData, index, Qt.TabFocusReason)
                 Keys.onPressed: function(event) {
                     if (event.key === Qt.Key_Delete || event.key === Qt.Key_Backspace) {
-                        keywordEditor.remove(chip.modelData, chip.index)
+                        keywordEditor.remove(chip.modelData, chip.index, Qt.TabFocusReason)
                         event.accepted = true
                     }
                 }
@@ -130,7 +131,7 @@ ColumnLayout {
                         iconName: "close"
                         focusPolicy: Qt.NoFocus
                         Accessible.name: qsTr("Remove keyword %1").arg(keywordEditor.shown(chip.modelData))
-                        onClicked: keywordEditor.remove(chip.modelData, chip.index)
+                        onClicked: keywordEditor.remove(chip.modelData, chip.index, Qt.MouseFocusReason)
                     }
                 }
             }
@@ -151,7 +152,7 @@ ColumnLayout {
         // Backspace in the empty field reaches the last chip, as in other chip inputs.
         Keys.onPressed: function(event) {
             if (event.key === Qt.Key_Backspace && text === "" && chips.count > 0) {
-                keywordEditor.focusChip(chips.count - 1)
+                keywordEditor.focusChip(chips.count - 1, Qt.TabFocusReason)
                 event.accepted = true
             }
         }
