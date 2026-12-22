@@ -16,6 +16,7 @@
 #include <QUrl>
 #include <QVariantList>
 
+#include "catalog.h"
 #include "exportfile.h"
 #include "imaging/adjustments.h"
 
@@ -648,9 +649,9 @@ private:
     // The selected original as the editor shows it, rotated and cropped, before any adjustment.
     QImage shownOriginal() const;
     int m_activeControl = -1;
-    // Whether the active curve gesture has its own undo step; until it bends the curve, it edits the
-    // current step in place.
-    bool m_curveStepPushed = false;
+    // The history before the active gesture pushed its step, put back if the gesture changes nothing.
+    // Empty while it has pushed none: a curve's edits the current step in place until it bends it.
+    std::optional<CatalogHistory> m_beforeGesture;
     std::optional<std::pair<Adjustments, QSize>> m_copied;
     struct Pasted {
         QString id;

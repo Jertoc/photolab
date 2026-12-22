@@ -2,7 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 
-// The Info tab: the selected photo's camera details, read from the file and cached in the catalog,
+// The Info section: the selected photo's camera details, read from the file and cached in the catalog,
 // and the fields the user can edit. The location stays hidden until asked for. Text is saved when
 // a field loses focus or Return is pressed; it isn't part of the adjustment undo history.
 ColumnLayout {

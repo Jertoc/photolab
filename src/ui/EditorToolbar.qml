@@ -2,7 +2,8 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 
-// The title and the window's main actions: view switch, import, catalog, help, export.
+// The top bar (issue #254): the app's name, the switch between the Library and Develop modules, and the
+// window's main actions: import, catalog, help, settings, export.
 RowLayout {
     id: toolbar
     property bool showLibrary: false
@@ -11,7 +12,8 @@ RowLayout {
     property bool canEdit: false
     property bool cropping: false
 
-    signal toggleLibrary()
+    signal openLibrary()
+    signal openDevelop()
     signal importPhotos()
     signal exportPhoto()
     signal exportShown()
@@ -30,12 +32,13 @@ RowLayout {
     readonly property real room: parent ? parent.width : width
     // The actions' row with all of them on the bar, whether or not they are collapsed now.
     readonly property real fullWidth: {
-        const shown = [libraryToggle, importButton, folderButton, shortcutsButton, settingsButton, exportButton]
+        const shown = [libraryButton, developButton, importButton, folderButton, shortcutsButton, settingsButton, exportButton]
         if (backend.catalogEnabled)
             shown.push(catalogButton)
         if (toolbar.showLibrary)
             shown.push(exportShownButton)
-        let width = (shown.length - 1) * toolbar.spacing
+        // The two modules sit closer together.
+        let width = (shown.length - 2) * toolbar.spacing + modules.spacing
         // Each laid out at a whole pixel, rounded up.
         for (const button of shown)
             width += Math.ceil(button.implicitWidth)
@@ -46,7 +49,49 @@ RowLayout {
     // The spacer before the actions adds a spacing even when the title is hidden.
     readonly property bool collapsed: !toolbar.cropping && toolbar.room < toolbar.fullWidth + toolbar.spacing
 
-    component BarButton: ActionButton { horizontalPadding: 24 }
+    component BarButton: ActionButton { horizontalPadding: 16 }
+    // One of the two modules. The open one is marked by its color, its underline, and its state.
+    component ModuleButton: ActionButton {
+        id: module
+        property bool current: false
+        horizontalPadding: 16
+        enabled: toolbar.canSwitchView
+        Accessible.role: Accessible.PageTab
+        Accessible.selected: current
+        contentItem: Label {
+            text: module.text
+            color: !module.enabled ? theme.text.disabled : module.current ? theme.accent : theme.text.primary
+            font.weight: module.current ? theme.fontWeight.strong : theme.fontWeight.regular
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+            Rectangle {
+                anchors.horizontalCenter: parent.horizontalCenter
+                anchors.bottom: parent.bottom
+                width: parent.contentWidth
+                height: 2
+                visible: module.current
+                color: parent.color
+            }
+        }
+    }
+    // The catalogs opened before, under Catalog and under More alike.
+    component RecentMenu: AppMenu {
+        id: recentMenu
+        title: qsTr("Recent catalogs")
+        enabled: toolbar.canSwitchCatalog && backend.recentCatalogs.length > 1
+        Instantiator {
+            model: backend.recentCatalogs
+            delegate: AppMenuItem {
+                required property var modelData
+                text: modelData.current ? qsTr("%1 (open)").arg(modelData.path)
+                    : modelData.missing ? qsTr("%1 (missing)").arg(modelData.path) : modelData.path
+                enabled: !modelData.current && !modelData.missing
+                onTriggered: backend.openCatalogPath(modelData.path)
+            }
+            onObjectAdded: (index, object) => recentMenu.insertItem(index, object)
+            onObjectRemoved: (index, object) => recentMenu.removeItem(object)
+        }
+    }
     // Off unless chosen (issue #253): the desktop's colours and corners in place of Photo Lab's own.
     component FollowOmarchyItem: AppMenuItem {
         text: qsTr("Follow Omarchy theme")
@@ -65,20 +110,35 @@ RowLayout {
         visible: toolbar.room >= implicitWidth + 2 * toolbar.spacing
                  + (toolbar.cropping ? actions.implicitWidth : toolbar.fullWidth)
     }
+    // Beside the name, so it stays put while the actions change with the module.
+    RowLayout {
+        id: modules
+        objectName: "moduleSwitcher"
+        visible: !toolbar.cropping
+        spacing: theme.spacing.xs
+        Accessible.role: Accessible.PageTabList
+        Accessible.name: qsTr("Modules")
+        ModuleButton {
+            id: libraryButton
+            objectName: "libraryModule"
+            text: qsTr("Library")
+            current: toolbar.showLibrary
+            onClicked: toolbar.openLibrary()
+        }
+        ModuleButton {
+            id: developButton
+            objectName: "developModule"
+            text: qsTr("Develop")
+            current: !toolbar.showLibrary
+            onClicked: toolbar.openDevelop()
+        }
+    }
     Item { Layout.fillWidth: true }
     RowLayout {
         id: actions
         spacing: toolbar.spacing
         // While cropping only Shortcuts can act: the rest step aside, so the toolbar fits the
         // narrowest window and the crop tools beside the photo stay within it (issue #173).
-        BarButton {
-            id: libraryToggle
-            objectName: "libraryToggle"
-            visible: !toolbar.cropping
-            text: toolbar.showLibrary ? qsTr("Detail") : qsTr("Library")
-            enabled: toolbar.canSwitchView
-            onClicked: toolbar.toggleLibrary()
-        }
         BarButton {
             id: importButton
             objectName: "importButton"
@@ -124,31 +184,16 @@ RowLayout {
                     enabled: toolbar.canSwitchCatalog
                     onTriggered: backend.chooseCatalogToOpen()
                 }
-                AppMenu {
-                    id: recentMenu
-                    objectName: "catalogRecent"
-                    title: qsTr("Recent catalogs")
-                    enabled: toolbar.canSwitchCatalog && backend.recentCatalogs.length > 1
-                    Instantiator {
-                        model: backend.recentCatalogs
-                        delegate: AppMenuItem {
-                            required property var modelData
-                            text: modelData.current ? qsTr("%1 (open)").arg(modelData.path)
-                                : modelData.missing ? qsTr("%1 (missing)").arg(modelData.path) : modelData.path
-                            enabled: !modelData.current && !modelData.missing
-                            onTriggered: backend.openCatalogPath(modelData.path)
-                        }
-                        onObjectAdded: (index, object) => recentMenu.insertItem(index, object)
-                        onObjectRemoved: (index, object) => recentMenu.removeItem(object)
-                    }
-                }
+                RecentMenu { objectName: "catalogRecent" }
                 AppSeparator {}
                 AppMenuItem {
+                    objectName: "catalogBackup"
                     text: qsTr("Back up catalog…")
                     enabled: backend.canBackupCatalog
                     onTriggered: backend.chooseCatalogBackupDestination()
                 }
                 AppMenuItem {
+                    objectName: "catalogRestore"
                     text: qsTr("Restore catalog…")
                     enabled: backend.canRestoreCatalog
                     onTriggered: backend.chooseCatalogBackupSource()
@@ -222,6 +267,7 @@ RowLayout {
                     enabled: toolbar.canSwitchCatalog
                     onTriggered: backend.chooseCatalogToOpen()
                 }
+                RecentMenu { objectName: "moreRecentCatalogs" }
                 AppMenuItem {
                     objectName: "moreBackUpCatalog"
                     text: qsTr("Back up catalog…")
