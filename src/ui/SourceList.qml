@@ -23,6 +23,7 @@ ListView {
     clip: true
     boundsBehavior: Flickable.StopAtBounds
     activeFocusOnTab: true
+    readonly property bool ringed: activeFocus && theme.focusVisible
     keyNavigationEnabled: true
     highlightMoveDuration: 0
     // The rows are made again only for entries that differ, so a click or the keyboard's place in the
@@ -42,7 +43,7 @@ ListView {
     onEntriesChanged: sync()
     onChosenChanged: currentIndex = showChosen()
     Component.onCompleted: sync()
-    ScrollBar.vertical: ScrollBar {}
+    ScrollBar.vertical: AppScrollBar {}
     Accessible.role: Accessible.List
     Keys.onReturnPressed: choose(currentIndex)
     Keys.onEnterPressed: choose(currentIndex)
@@ -68,10 +69,12 @@ ListView {
         }
         background: Rectangle {
             radius: theme.radii.control
-            color: row.pressed ? theme.surface.pressed : row.isChosen ? theme.surface.selected
-                : row.hovered ? theme.surface.hover : theme.surface.clear
-            border.width: list.activeFocus && list.currentIndex === row.index ? theme.focus.width : 0
+            color: !row.enabled ? theme.surface.clear : row.pressed ? theme.surface.pressed
+                : row.hovered ? theme.surface.hover
+                : row.isChosen ? theme.surface.selected : theme.surface.clear
+            border.width: list.ringed && list.currentIndex === row.index ? theme.focus.width : 0
             border.color: theme.focus.ring
+            FeedbackBehavior on color {}
         }
         contentItem: RowLayout {
             spacing: theme.spacing.m

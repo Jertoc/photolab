@@ -8,9 +8,12 @@ Button {
     property int wrapMode: Text.NoWrap
     // An icon after the words, such as a menu's chevron.
     property string iconName: ""
+    // Shown as chosen: checked, or for a module the open one.
+    property bool chosen: checked
     readonly property bool accented: highlighted && enabled
+    readonly property bool ringed: activeFocus && theme.focusVisible
     readonly property color ink: !enabled ? theme.text.disabled : accented ? theme.text.onAccent
-        : checked ? theme.accent : theme.text.primary
+        : chosen ? theme.accent : theme.text.primary
     // The window's shortcuts have Space in Develop, and not every desktop presses a button with Return.
     Keys.onReturnPressed: click()
     Keys.onEnterPressed: click()
@@ -26,15 +29,16 @@ Button {
             : !action.enabled ? theme.surface.clear
             : action.pressed ? theme.surface.pressed
             : action.hovered ? theme.surface.hover
-            : action.checked ? theme.surface.selected : theme.surface.raised
-        border.width: action.activeFocus && !action.accented ? theme.focus.width : action.accented ? 0 : 1
-        border.color: action.activeFocus ? theme.focus.ring
+            : action.chosen ? theme.surface.selected : theme.surface.raised
+        border.width: action.accented ? 0 : action.ringed ? theme.focus.width : 1
+        border.color: action.ringed ? theme.focus.ring
             : action.enabled ? theme.border.control : theme.border.disabled
+        FeedbackBehavior on color {}
         // On the accent itself the ring would not show, so it is dark and inside the edge.
         Rectangle {
             anchors.fill: parent
             anchors.margins: theme.focus.width
-            visible: action.activeFocus && action.accented
+            visible: action.ringed && action.accented
             radius: Math.max(0, parent.radius - theme.focus.width)
             color: theme.surface.clear
             border.width: theme.focus.width

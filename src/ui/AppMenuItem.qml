@@ -7,6 +7,8 @@ MenuItem {
     padding: theme.spacing.m
     horizontalPadding: theme.spacing.l
     spacing: theme.spacing.m
+    // The pointer highlights an entry as the keyboard does; only the keyboard has the ring.
+    readonly property bool ringed: highlighted && theme.focusVisible
     indicator: Rectangle {
         x: control.leftPadding
         y: (control.height - height) / 2
@@ -14,7 +16,7 @@ MenuItem {
         implicitHeight: 18
         visible: control.checkable
         radius: theme.radii.small
-        color: control.checked && control.enabled ? theme.accent : theme.surface.sunken
+        color: !control.enabled ? theme.surface.clear : control.checked ? theme.accent : theme.surface.sunken
         border.color: !control.enabled ? theme.border.disabled : control.checked ? theme.accent : theme.border.control
         AppIcon {
             anchors.centerIn: parent
@@ -44,8 +46,10 @@ MenuItem {
         width: control.width - 2 * theme.spacing.xs
         height: control.height
         radius: theme.radii.control
-        color: control.down ? theme.surface.pressed : control.highlighted ? theme.surface.selected : theme.surface.clear
-        border.width: control.highlighted ? theme.focus.width : 0
+        color: !control.enabled ? theme.surface.clear : control.down ? theme.surface.pressed
+            : control.highlighted ? theme.surface.hover : theme.surface.clear
+        border.width: control.ringed ? theme.focus.width : 0
         border.color: theme.focus.ring
+        FeedbackBehavior on color {}
     }
 }

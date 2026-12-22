@@ -16,6 +16,7 @@ constexpr int fileVersion = 1;
 constexpr qint64 maximumFileBytes = 1024 * 1024;
 const QString versionKey = QStringLiteral("version");
 const QString followKey = QStringLiteral("followOmarchyTheme");
+const QString reduceMotionKey = QStringLiteral("reduceMotion");
 const QString workspaceKey = QStringLiteral("workspace");
 const QString sectionsKey = QStringLiteral("sections");
 const QString openKey = QStringLiteral("open");
@@ -84,7 +85,7 @@ std::optional<QJsonObject> readFile(const QString &path) {
         return std::nullopt;
     const auto root = document.object();
     if (root.value(versionKey).toInt(-1) != fileVersion || !isBoolOrMissing(root.value(followKey))
-        || !readWorkspace(root))
+        || !isBoolOrMissing(root.value(reduceMotionKey)) || !readWorkspace(root))
         return std::nullopt;
     return root;
 }
@@ -93,6 +94,7 @@ std::optional<QJsonObject> readFile(const QString &path) {
 UiSettings::UiSettings(const QString &path) : m_path(path) {
     if (const auto root = readFile(path)) {
         m_followOmarchyTheme = root->value(followKey).toBool(false);
+        m_reduceMotion = root->value(reduceMotionKey).toBool(false);
         m_workspace = *readWorkspace(*root);
     }
 }
@@ -103,11 +105,20 @@ QString UiSettings::defaultPath() {
 
 bool UiSettings::setFollowOmarchyTheme(bool follow) {
     m_followOmarchyTheme = follow;
+    return store(followKey, follow);
+}
+
+bool UiSettings::setReduceMotion(bool reduce) {
+    m_reduceMotion = reduce;
+    return store(reduceMotionKey, reduce);
+}
+
+bool UiSettings::store(const QString &key, bool value) const {
     // Read again, so that only this setting changes in the file as it is now.
     auto root = readFile(m_path);
     if (!root)
         return false;
-    root->insert(followKey, follow);
+    root->insert(key, value);
     return write(*root);
 }
 

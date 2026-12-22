@@ -175,9 +175,16 @@ AppDialog {
                 text: qsTr("A chosen field that is empty clears that field when the preset is applied; fields not chosen are left alone.")
             }
             ScrollView {
+                id: fieldScroll
                 Layout.fillWidth: true
                 Layout.preferredHeight: 180
                 clip: true
+                ScrollBar.vertical: AppScrollBar {
+                    parent: fieldScroll
+                    x: fieldScroll.width - width
+                    y: fieldScroll.topPadding
+                    height: fieldScroll.availableHeight
+                }
                 GridLayout {
                     width: parent.width
                     columns: 2

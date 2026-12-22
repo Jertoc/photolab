@@ -6,6 +6,7 @@
         <file alias="Main.qml">ui/Main.qml</file>
         <file alias="CropOverlay.qml">ui/CropOverlay.qml</file>
         <file alias="ActionButton.qml">ui/ActionButton.qml</file>
+        <file alias="AppBusyIndicator.qml">ui/AppBusyIndicator.qml</file>
         <file alias="AppCheckBox.qml">ui/AppCheckBox.qml</file>
         <file alias="AppComboBox.qml">ui/AppComboBox.qml</file>
         <file alias="AppDialog.qml">ui/AppDialog.qml</file>
@@ -13,13 +14,20 @@
         <file alias="AppItemDelegate.qml">ui/AppItemDelegate.qml</file>
         <file alias="AppMenu.qml">ui/AppMenu.qml</file>
         <file alias="AppMenuItem.qml">ui/AppMenuItem.qml</file>
+        <file alias="AppScrollBar.qml">ui/AppScrollBar.qml</file>
         <file alias="AppSeparator.qml">ui/AppSeparator.qml</file>
         <file alias="AppSlider.qml">ui/AppSlider.qml</file>
         <file alias="AppSpinBox.qml">ui/AppSpinBox.qml</file>
         <file alias="AppTextArea.qml">ui/AppTextArea.qml</file>
         <file alias="AppTextField.qml">ui/AppTextField.qml</file>
         <file alias="DialogButtons.qml">ui/DialogButtons.qml</file>
+        <file alias="FeedbackBehavior.qml">ui/FeedbackBehavior.qml</file>
         <file alias="FieldFrame.qml">ui/FieldFrame.qml</file>
+        <file alias="FocusRing.qml">ui/FocusRing.qml</file>
+        <file alias="IconTip.qml">ui/IconTip.qml</file>
+        <file alias="MenuTransition.qml">ui/MenuTransition.qml</file>
+        <file alias="RevealAnimation.qml">ui/RevealAnimation.qml</file>
+        <file alias="TileFrame.qml">ui/TileFrame.qml</file>
         <file alias="IconButton.qml">ui/IconButton.qml</file>
         <file alias="DialogBody.qml">ui/DialogBody.qml</file>
         <file alias="EditorToolbar.qml">ui/EditorToolbar.qml</file>
@@ -66,6 +74,7 @@
         <file alias="SidePanel.qml">ui/SidePanel.qml</file>
         <file alias="SourceList.qml">ui/SourceList.qml</file>
         <file alias="ValueSlider.qml">ui/ValueSlider.qml</file>
+        <file alias="icons/busy.svg">ui/icons/busy.svg</file>
         <file alias="icons/check.svg">ui/icons/check.svg</file>
         <file alias="icons/chevron-down.svg">ui/icons/chevron-down.svg</file>
         <file alias="icons/chevron-left.svg">ui/icons/chevron-left.svg</file>

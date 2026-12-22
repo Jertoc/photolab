@@ -422,7 +422,7 @@ Rectangle {
                         cache: false
                         source: view.split ? "image://photos/side/" + backend.sideRevision : ""
                     }
-                    BusyIndicator {
+                    AppBusyIndicator {
                         anchors.centerIn: parent
                         running: view.split && backend.sideLoading
                         visible: running
@@ -619,8 +619,8 @@ Rectangle {
                     boundsBehavior: Flickable.StopAtBounds
                     contentWidth: Math.max(width, detailPhoto.width)
                     contentHeight: Math.max(height, detailPhoto.height)
-                    ScrollBar.horizontal: ScrollBar { id: detailHorizontalBar; objectName: "detailHorizontalBar" }
-                    ScrollBar.vertical: ScrollBar { id: detailVerticalBar; objectName: "detailVerticalBar" }
+                    ScrollBar.horizontal: AppScrollBar { id: detailHorizontalBar; objectName: "detailHorizontalBar" }
+                    ScrollBar.vertical: AppScrollBar { id: detailVerticalBar; objectName: "detailVerticalBar" }
 
                     onVisibleChanged: if (visible) Qt.callLater(centerPhoto)
                     // Centered as the image's size takes effect, before a frame shows it: a deferred
@@ -700,7 +700,7 @@ Rectangle {
                 }
                 // A newer 1:1 image is developing while the last one shows (after an edit that keeps
                 // its frame; one that changes it clears the view).
-                BusyIndicator {
+                AppBusyIndicator {
                     objectName: "detailDeveloping"
                     x: detailViewport.x + 8
                     y: detailViewport.y + 8
@@ -815,7 +815,7 @@ Rectangle {
                     contentWidth: availableWidth
                     clip: true
                     // Shown whenever the tools run past the column, so the ones below are known to be there.
-                    ScrollBar.vertical: ScrollBar {
+                    ScrollBar.vertical: AppScrollBar {
                         objectName: "cropScrollBar"
                         parent: cropScroll
                         x: cropScroll.width - width

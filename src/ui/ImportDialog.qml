@@ -192,7 +192,7 @@ AppDialog {
             visible: importDialog.folderFiles.length > 0
             clip: true
             model: importDialog.folderFiles
-            ScrollBar.vertical: ScrollBar {}
+            ScrollBar.vertical: AppScrollBar {}
             delegate: AppCheckBox {
                 required property var modelData
                 required property int index

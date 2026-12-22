@@ -58,11 +58,11 @@ TextField {
     color: !enabled ? theme.text.disabled : activeFocus ? theme.text.primary : theme.text.secondary
     selectionColor: theme.accent
     selectedTextColor: theme.text.onAccent
-    background: Rectangle {
+    // One beside every slider: its edge is quiet until the pointer or the keyboard is on it.
+    background: FieldFrame {
+        field: field
+        hovered: field.hovered
+        edge: theme.border.subtle
         radius: theme.radii.small
-        color: field.enabled ? theme.surface.sunken : theme.surface.clear
-        border.width: field.activeFocus ? theme.focus.width : 1
-        border.color: field.activeFocus ? theme.focus.ring
-            : !field.enabled ? theme.border.disabled : field.hovered ? theme.border.control : theme.border.subtle
     }
 }

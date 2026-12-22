@@ -190,12 +190,6 @@ ColumnLayout {
                     horizontalAlignment: Text.AlignLeft
                     font.weight: row.selected ? theme.fontWeight.strong : theme.fontWeight.regular
                 }
-                background: Rectangle {
-                    radius: theme.radii.control
-                    color: row.selected ? theme.surface.selected : row.hovered ? theme.surface.hover : theme.surface.clear
-                    border.color: theme.focus.ring
-                    border.width: row.activeFocus ? theme.focus.width : 0
-                }
             }
         }
     }

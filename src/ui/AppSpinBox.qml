@@ -33,7 +33,9 @@ SpinBox {
             // Inside the field's border.
             anchors.margins: theme.focus.width
             radius: theme.radii.small
-            color: step.held ? theme.surface.pressed : step.pointed ? theme.surface.hover : theme.surface.clear
+            color: !step.active ? theme.surface.clear : step.held ? theme.surface.pressed
+                : step.pointed ? theme.surface.hover : theme.surface.clear
+            FeedbackBehavior on color {}
         }
         AppIcon {
             anchors.centerIn: parent
@@ -58,6 +60,7 @@ SpinBox {
     }
     background: FieldFrame {
         field: control
+        hovered: control.hovered
         implicitWidth: 130
     }
 }

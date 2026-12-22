@@ -10,6 +10,12 @@ ScrollView {
     contentWidth: availableWidth
     clip: true
     ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+    ScrollBar.vertical: AppScrollBar {
+        parent: scroll
+        x: scroll.width - width
+        y: scroll.topPadding
+        height: scroll.availableHeight
+    }
 
     function showRow(row, bottom) {
         const flick = scroll.contentItem

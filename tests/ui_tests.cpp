@@ -12,11 +12,13 @@
 #include <QJsonObject>
 #include <QLocalServer>
 #include <QLocalSocket>
+#include <QPainter>
 #include <QProcess>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QAccessible>
 #include <QQmlExpression>
+#include <QQmlProperty>
 #include <QQuickItem>
 #include <QQuickStyle>
 #include <QQuickWindow>
@@ -193,7 +195,30 @@ struct LayoutWindow {
         QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, sceneRect(found).center().toPoint());
         return true;
     }
+    // Rests the pointer on an item, where it is once laid out.
+    bool hover(QQuickItem *on) const {
+        if (!QTest::qWaitFor([&] {
+                return !QQuickTest::qIsPolishScheduled(window)
+                       && QRectF(QPointF(), QSizeF(window->size())).contains(sceneRect(on).center());
+            }))
+            return false;
+        QTest::mouseMove(window, sceneRect(on).center().toPoint());
+        return true;
+    }
     bool library() const { return window->property("showLibrary").toBool(); }
+    // Issue #255: whether an item has the focus ring, as its own border or as a ring of its own.
+    static bool ringed(QQuickItem *on) {
+        if (on->property("ringed").toBool())
+            return true;
+        const std::function<bool(QQuickItem *)> within = [&](QQuickItem *in) {
+            for (auto *child : in->childItems())
+                if ((child->objectName() == "focusRing" && child->isVisible()) || child->property("ringed").toBool()
+                    || within(child))
+                    return true;
+            return false;
+        };
+        return within(on);
+    }
     // The photos' keys whose thumbnails the filmstrip holds.
     QStringList requested() const {
         QStringList keys;
@@ -203,6 +228,56 @@ struct LayoutWindow {
         return keys;
     }
 };
+
+// Motion on for a test of it, whatever the environment, which turns it off for the others (issue #255).
+struct MotionOn {
+    const bool set = qEnvironmentVariableIsSet("PHOTOLAB_REDUCE_MOTION");
+    const QByteArray was = qgetenv("PHOTOLAB_REDUCE_MOTION");
+    MotionOn() { qunsetenv("PHOTOLAB_REDUCE_MOTION"); }
+    ~MotionOn() { if (set) qputenv("PHOTOLAB_REDUCE_MOTION", was); }
+};
+// Controls that follow the pointer, as on a desktop: the offscreen platform has no hover effects.
+struct HoverOn {
+    const bool was = QGuiApplication::styleHints()->useHoverEffects();
+    HoverOn() { QGuiApplication::styleHints()->setUseHoverEffects(true); }
+    ~HoverOn() { QGuiApplication::styleHints()->setUseHoverEffects(was); }
+};
+QQuickItem *partOf(QQuickItem *control, const char *property, const char *name = nullptr) {
+    auto *part = control->property(property).value<QQuickItem *>();
+    return part && name ? item(part, name) : part;
+}
+// Every animation in the window by kind: colours, which are feedback; the numbers that reveal; and turns.
+struct Durations {
+    QSet<int> feedback, reveal, turn;
+};
+Durations durationsIn(QQuickWindow *window) {
+    Durations found;
+    QSet<QObject *> seen;
+    const std::function<void(QObject *)> look = [&](QObject *at) {
+        if (!at || seen.contains(at))
+            return;
+        seen << at;
+        const QByteArray type = at->metaObject()->className();
+        const auto duration = at->property("duration");
+        if (duration.isValid() && at->inherits("QQuickColorAnimation"))
+            found.feedback << duration.toInt();
+        else if (duration.isValid() && at->inherits("QQuickRotationAnimation"))
+            found.turn << duration.toInt();
+        else if (duration.isValid() && at->inherits("QQuickNumberAnimation"))
+            found.reveal << duration.toInt();
+        for (auto *child : at->children())
+            look(child);
+        if (auto *visual = qobject_cast<QQuickItem *>(at))
+            for (auto *child : visual->childItems())
+                look(child);
+        for (const char *part : {"background", "contentItem", "indicator", "handle", "popup"})
+            if (at->metaObject()->indexOfProperty(part) >= 0)
+                look(at->property(part).value<QObject *>());
+    };
+    look(window);
+    look(window->contentItem());
+    return found;
+}
 
 } // namespace
 
@@ -404,6 +479,8 @@ private slots:
     }
 
     void initTestCase() {
+        // Motion off, also when run without ctest; the tests of motion turn it on (issue #255).
+        qputenv("PHOTOLAB_REDUCE_MOTION", "1");
         QQuickStyle::setStyle("Basic");
         // The app formats numbers and dates in US English whatever the system locale (main.cpp), so
         // the English checks hold on a machine set to another one.
@@ -4836,7 +4913,7 @@ private slots:
                                     "catalogBackupSchedule", "catalogWatchFolders"};
         const QStringList inMore{"moreImportFolder", "moreNewCatalog", "moreOpenCatalog", "moreRecentCatalogs",
                                  "moreBackUpCatalog", "moreRestoreCatalog", "moreBackupSchedule", "moreWatchFolders",
-                                 "moreShortcuts", "moreFollowOmarchyTheme"};
+                                 "moreShortcuts", "moreFollowOmarchyTheme", "moreReduceMotion"};
         bool sawWhole = false, sawCollapsed = false;
         // Opens a button's menu and names the first action it doesn't show; a submenu shows as an item
         // with its title.
@@ -4907,7 +4984,7 @@ private slots:
                 const QString lost = missing(catalog, "catalogMenu", inCatalog);
                 QVERIFY2(lost.isEmpty(), qPrintable(where + ": " + lost));
                 closeMenu(catalog, "catalogMenu");
-                const QString setting = missing(settings, "settingsMenu", {"followOmarchyTheme"});
+                const QString setting = missing(settings, "settingsMenu", {"followOmarchyTheme", "reduceMotion"});
                 QVERIFY2(setting.isEmpty(), qPrintable(where + ": " + setting));
                 closeMenu(settings, "settingsMenu");
                 return;
@@ -10989,6 +11066,7 @@ private slots:
         QTRY_COMPARE(grid->property("count").toInt(), 4);
         // With the filters open in the smallest window, the photos keep a row and the filters scroll.
         w.window->resize(680, 540);
+        QTRY_COMPARE(w.window->contentItem()->height(), 540.0);
         QVERIFY(w.click("libraryFilterToggle"));
         QTRY_VERIFY(w.shows("libraryIsoMin"));
         QTRY_VERIFY(grid->height() >= 112);
@@ -11145,6 +11223,674 @@ private slots:
                                   "libraryPanelGrip", "librarySearch", "librarySort", "libraryGrid"});
         QVERIFY2(wrong.isEmpty(), qPrintable(wrong + ": " + library.join(", ")));
         QVERIFY2(w.warnings.isEmpty(), qPrintable(w.warnings.join('\n')));
+        QTRY_VERIFY(!w.backend.catalogSaving());
+    }
+
+    // Issue #255: a slider on both sides of 0 is filled from 0 and any other from its start, to the thumb.
+    void slidersFillFromZeroOrTheirStart() {
+        QTemporaryDir dir;
+        LayoutWindow w(dir.path(), dir.filePath("ui-settings.json"));
+        QVERIFY(w.open(dir.path(), 1));
+        auto *panel = w.find("adjustmentPanel");
+        int bipolar = 0, oneSided = 0;
+        for (const char *section : {"develop", "effects"}) {
+            showPanel(panel, section);
+            QTRY_COMPARE(panel->property("showing").toString(), QString(section));
+            QTRY_VERIFY(!QQuickTest::qIsPolishScheduled(w.window));
+            for (int control = 0; control < w.backend.controlLabels().size(); ++control) {
+                auto *slider = w.find(QString("adjustmentSlider%1").arg(control));
+                if (!slider || !slider->isVisible() || (bipolar > 2 && oneSided > 2))
+                    continue;
+                const double from = slider->property("from").toDouble(), to = slider->property("to").toDouble();
+                auto *track = partOf(slider, "background"), *thumb = partOf(slider, "handle");
+                auto *fill = partOf(slider, "background", "sliderFill"), *origin = partOf(slider, "background", "sliderOrigin");
+                QVERIFY(track && thumb && fill && origin);
+                const auto thumbAt = [&] { return track->mapFromItem(thumb, QPointF(thumb->width() / 2, 0)).x(); };
+                const bool both = from < 0 && to > 0;
+                ++(both ? bipolar : oneSided);
+                QCOMPARE(slider->property("bipolar").toBool(), both);
+                QCOMPARE(origin->isVisible(), both);
+                const double zero = both ? thumb->width() / 2 + (-from / (to - from)) * (track->width() - thumb->width()) : 0;
+                for (const double value : {0.0, to, to / 2, from / 2, from}) {
+                    if (value < from)
+                        continue;
+                    w.backend.adjust(control, value);
+                    w.backend.finishAdjustment();
+                    QTRY_COMPARE(slider->property("value").toDouble(), w.backend.values()[control].toDouble());
+                    const double left = std::min(zero, thumbAt()), right = std::max(zero, thumbAt());
+                    QVERIFY2(std::abs(fill->x() - left) < .01 && std::abs(fill->x() + fill->width() - right) < .01,
+                             qPrintable(QString("%1 at %2: %3 to %4, not %5 to %6").arg(slider->objectName()).arg(value)
+                                            .arg(fill->x()).arg(fill->x() + fill->width()).arg(left).arg(right)));
+                }
+                w.backend.adjust(control, 0);
+                w.backend.finishAdjustment();
+                if (both)
+                    QTRY_VERIFY(fill->width() < .01);
+            }
+        }
+        QVERIFY2(bipolar > 2 && oneSided > 2, qPrintable(QString("%1 and %2").arg(bipolar).arg(oneSided)));
+        QVERIFY2(w.warnings.isEmpty(), qPrintable(w.warnings.join('\n')));
+        QTRY_VERIFY(!w.backend.catalogSaving());
+    }
+
+    // Issue #255: the keyboard's focus shows its ring, and a click on the same control leaves none behind.
+    void focusRingFollowsTheKeyboard() {
+        QTemporaryDir dir;
+        LayoutWindow w(dir.path(), dir.filePath("ui-settings.json"));
+        QVERIFY(w.open(dir.path(), 2, QSize(1160, 900)));
+        const auto edge = [](QQuickItem *of) { return QQmlProperty(partOf(of, "background"), "border.width").read().toDouble(); };
+        // Tab, as a person presses it, and every control it reaches shows a ring.
+        w.find("libraryModule")->forceActiveFocus(Qt::MouseFocusReason);
+        auto *start = w.window->activeFocusItem();
+        QVERIFY(!w.ringed(start));
+        int reached = 0;
+        for (int step = 0; step < 300; ++step) {
+            QTest::keyClick(w.window, Qt::Key_Tab);
+            auto *at = w.window->activeFocusItem();
+            if (!at || at == start)
+                break;
+            ++reached;
+            // The text inside a field, a row of a list, and the curve's area leave the ring to what they are in.
+            QStringList names;
+            bool shown = false;
+            for (auto *up = at; up && !shown && names.size() < 4; up = up->parentItem()) {
+                names << up->objectName() + " " + up->metaObject()->className();
+                shown = w.ringed(up) || QQmlProperty(up, "border.width").read().toDouble() >= 2;
+            }
+            QVERIFY2(shown, qPrintable(names.join(" in ")));
+        }
+        QVERIFY(reached > 30);
+
+        for (const char *name : {"autoTone", "showClipping", "masksTool", "developSection", "adjustmentSlider1",
+                                 "scopeMode", "developModule", "settingsButton"}) {
+            auto *control = w.find(name);
+            QVERIFY2(control && control->isVisible() && scrollIntoView(control), name);
+            control->forceActiveFocus(Qt::MouseFocusReason);
+            QTest::keyClick(w.window, Qt::Key_Tab, Qt::ShiftModifier);
+            QTest::keyClick(w.window, Qt::Key_Tab);
+            QVERIFY2(control->hasActiveFocus() && w.ringed(control), name);
+            QTRY_VERIFY(!QQuickTest::qIsPolishScheduled(w.window));
+            QTest::mouseClick(w.window, Qt::LeftButton, {}, sceneRect(control).center().toPoint());
+            QVERIFY2(!w.ringed(control), name);
+            QCoreApplication::processEvents();
+            QVERIFY2(!w.ringed(control), name);
+            // Back from the menu or list it opened, by the keyboard, the ring shows where the focus is.
+            const bool opens = QByteArray(name) == "scopeMode" || QByteArray(name) == "settingsButton";
+            QTest::mouseMove(w.window, QPoint(2, 2));
+            if (opens) {
+                QTest::keyClick(w.window, Qt::Key_Escape);
+                QTRY_VERIFY(control->hasActiveFocus());
+                QVERIFY2(w.ringed(control), name);
+            } else if (QByteArray(name) == "developSection" || QByteArray(name) == "masksTool"
+                       || QByteArray(name) == "showClipping") {
+                QTest::mouseClick(w.window, Qt::LeftButton, {}, sceneRect(control).center().toPoint());
+                QVERIFY2(!w.ringed(control), name);
+            }
+        }
+        // A field clicked shows where typing goes by its edge's color; the ring is the keyboard's.
+        auto *number = w.find("adjustmentValue1");
+        QVERIFY(scrollIntoView(number));
+        QTest::mouseClick(w.window, Qt::LeftButton, {}, sceneRect(number).center().toPoint());
+        QVERIFY(number->hasActiveFocus());
+        QCOMPARE(edge(number), 1.0);
+        QTest::keyClick(w.window, Qt::Key_Return);
+        QVERIFY(w.find("adjustmentSlider1")->hasActiveFocus() && w.ringed(w.find("adjustmentSlider1")));
+        QTest::keyClick(w.window, Qt::Key_Tab, Qt::ShiftModifier);
+        QCOMPARE(edge(number), 2.0);
+        QVERIFY2(w.warnings.isEmpty(), qPrintable(w.warnings.join('\n')));
+        QTRY_VERIFY(!w.backend.catalogSaving());
+    }
+
+    // Issue #255: removing a keyword moves the focus to the next one, with the ring only when a key removed it.
+    void removedKeywordsRingTheNextOnlyByKey() {
+        QTemporaryDir dir;
+        LayoutWindow w(dir.path(), dir.filePath("ui-settings.json"));
+        QVERIFY(w.open(dir.path(), 1, QSize(1160, 900)));
+        QCOMPARE(w.backend.addKeyword("Alder, Birch, Cedar, Dogwood, Elm", w.backend.photoKey()), QString());
+        showPanel(w.find("adjustmentPanel"), "info");
+        const auto chip = [&](const char *name) { return w.find(QString("keywordChip-") + name); };
+        // Each key follows a click, so the ring it shows is its own and not left from the key before.
+        struct Step { const char *clicked, *next; Qt::Key key; const char *after; };
+        for (const Step &step : {Step{"Alder", "Birch", Qt::Key_Delete, "Cedar"},
+                                 Step{"Cedar", "Dogwood", Qt::Key_Backspace, "Elm"}}) {
+            const QString button = QString("removeKeyword-") + step.clicked;
+            QTRY_VERIFY2(w.shows(button), step.clicked);
+            // Scrolls to the button only once the panel is laid out: before that, it is not yet where it will be.
+            QVERIFY2(w.click(button), step.clicked);
+            QTRY_VERIFY2(!chip(step.clicked), step.clicked);
+            QTRY_VERIFY2(chip(step.next) && chip(step.next)->hasActiveFocus(), step.next);
+            QVERIFY2(!w.ringed(chip(step.next)), step.next);
+            QTest::keyClick(w.window, step.key);
+            QTRY_VERIFY2(!chip(step.next) && chip(step.after) && chip(step.after)->hasActiveFocus(), step.after);
+            QVERIFY2(w.ringed(chip(step.after)), step.after);
+        }
+        QCOMPARE(w.backend.keywords(), QStringList({"Elm"}));
+        QVERIFY2(w.warnings.isEmpty(), qPrintable(w.warnings.join('\n')));
+        QTRY_VERIFY(!w.backend.catalogSaving());
+    }
+
+    // Issue #255: in the filmstrip and the grid, the chosen tile with the keyboard on it doesn't look like
+    // one that is only chosen, and a click leaves it only chosen.
+    void focusedTilesDifferFromChosenOnes() {
+        const HoverOn hover;
+        QTemporaryDir dir;
+        LayoutWindow w(dir.path(), dir.filePath("ui-settings.json"));
+        QVERIFY(w.open(dir.path(), 3));
+        const auto check = [&](const char *name) {
+            auto *view = w.find(name);
+            QTRY_VERIFY(view->isVisible() && !QQuickTest::qIsPolishScheduled(w.window));
+            QQuickItem *tile = nullptr, *other = nullptr;
+            const auto find = [&] {
+                tile = other = nullptr;
+                for (auto *child : view->property("contentItem").value<QQuickItem *>()->childItems())
+                    if (auto *frame = partOf(child, "background"); frame && child->isVisible())
+                        (frame->property("chosen").toBool() ? tile : other) = child;
+                return tile && other;
+            };
+            QTRY_VERIFY(find());
+            const auto grab = [&](QQuickItem *of) {
+                const QImage shot = w.window->grabWindow();
+                const double ratio = double(shot.width()) / w.window->width();
+                const QRectF at = sceneRect(of);
+                return shot.copy(QRectF(at.topLeft() * ratio, at.size() * ratio).toAlignedRect());
+            };
+            auto *ring = item(partOf(tile, "background"), "focusRing");
+            QVERIFY(ring);
+            // Elsewhere, as if by the mouse.
+            w.find("libraryModule")->forceActiveFocus(Qt::MouseFocusReason);
+            QTest::mouseMove(w.window, QPoint(2, 2));
+            QTRY_VERIFY(!tile->property("hovered").toBool());
+            QVERIFY(!ring->isVisible());
+            const QImage chosen = grab(tile);
+            QVERIFY(chosen != grab(other));
+            view->forceActiveFocus(Qt::TabFocusReason);
+            QVERIFY(ring->isVisible() && !item(partOf(other, "background"), "focusRing")->isVisible());
+            QVERIFY(QQmlProperty(ring, "border.width").read().toInt() >= 2);
+            QTRY_VERIFY(grab(tile) != chosen);
+            // The mouse on the open photo's own tile: chosen, focused, and no ring.
+            if (QByteArray(name) == "filmstrip") {
+                QTest::mouseClick(w.window, Qt::LeftButton, {}, sceneRect(tile).center().toPoint());
+                QVERIFY(view->hasActiveFocus() && !ring->isVisible());
+                QTest::mouseMove(w.window, QPoint(2, 2));
+                QTRY_COMPARE(grab(tile), chosen);
+            }
+        };
+        check("filmstrip");
+        if (QTest::currentTestFailed())
+            return;
+        QTest::keyClick(w.window, Qt::Key_G);
+        QTRY_VERIFY(w.library());
+        check("libraryGrid");
+        if (QTest::currentTestFailed())
+            return;
+        // The grid is one stop: Tab leaves it instead of going through its tiles.
+        auto *grid = w.find("libraryGrid");
+        QTest::keyClick(w.window, Qt::Key_Tab);
+        QVERIFY(!grid->hasActiveFocus());
+        QVERIFY2(w.warnings.isEmpty(), qPrintable(w.warnings.join('\n')));
+        QTRY_VERIFY(!w.backend.catalogSaving());
+    }
+
+    // Issue #255: Reduce motion in the settings menu, and in More, turns every duration to 0 at once and is
+    // kept; PHOTOLAB_REDUCE_MOTION does too, whatever the setting.
+    void reduceMotionTurnsEveryDurationOff() {
+        QTemporaryDir dir;
+        const QString path = dir.filePath("ui-settings.json");
+        // A Behavior that is off from the start has made no animation at all.
+        const auto still = [](const Durations &now) {
+            const QSet<int> none{0};
+            return none.contains(now.feedback) && none.contains(now.reveal) && none.contains(now.turn);
+        };
+        {
+            const MotionOn motion;
+            LayoutWindow w(dir.path(), path);
+            // As main.cpp does.
+            connect(&w.theme, &Theme::motionChanged, &w.theme, [&] { w.settings.setReduceMotion(w.theme.reduceMotion()); });
+            QVERIFY(w.open(dir.path(), 1, QSize(1500, 900)));
+            const auto moving = durationsIn(w.window);
+            QVERIFY(!moving.feedback.isEmpty() && !moving.reveal.isEmpty() && !moving.turn.isEmpty());
+            for (const int duration : moving.feedback)
+                QVERIFY2(duration > 0 && duration <= 100, qPrintable(QString::number(duration)));
+            for (const int duration : moving.reveal)
+                QVERIFY2(duration >= 120 && duration <= 200, qPrintable(QString::number(duration)));
+            const auto toggle = [&](const char *button, const char *menuName, const char *entryName, bool on) {
+                QVERIFY(w.click(button));
+                auto *menu = w.find(button)->findChild<QObject *>(menuName);
+                QTRY_VERIFY(menu && menu->property("opened").toBool());
+                auto *entry = menu->findChild<QQuickItem *>(entryName);
+                QVERIFY(entry && entry->isEnabled());
+                QCOMPARE(entry->property("checked").toBool(), !on);
+                QTest::mouseClick(w.window, Qt::LeftButton, {}, sceneRect(entry).center().toPoint());
+                QTRY_COMPARE(w.theme.reduceMotion(), on);
+                QCOMPARE(entry->property("checked").toBool(), on);
+                QCOMPARE(still(durationsIn(w.window)), on);
+                QCOMPARE(UiSettings(path).reduceMotion(), on);
+                QTRY_VERIFY(!menu->property("visible").toBool());
+            };
+            toggle("settingsButton", "settingsMenu", "reduceMotion", true);
+            if (QTest::currentTestFailed())
+                return;
+            toggle("settingsButton", "settingsMenu", "reduceMotion", false);
+            if (QTest::currentTestFailed())
+                return;
+            w.window->resize(680, 700);
+            QTRY_VERIFY(w.shows("moreActions"));
+            toggle("moreActions", "moreMenu", "moreReduceMotion", true);
+            if (QTest::currentTestFailed())
+                return;
+            emit w.theme.reduceMotionNotSaved();
+            QVERIFY(w.window->property("pasteMessage").toString().contains("Reduce motion"));
+            QVERIFY2(w.warnings.isEmpty(), qPrintable(w.warnings.join('\n')));
+            QTRY_VERIFY(!w.backend.catalogSaving());
+        }
+        QVERIFY(UiSettings(path).reduceMotion());
+        // By the environment: still, and the menu says so rather than offering a choice without effect.
+        QCOMPARE(qgetenv("PHOTOLAB_REDUCE_MOTION"), QByteArray("1"));
+        QTemporaryDir fresh;
+        LayoutWindow w(fresh.path(), fresh.filePath("ui-settings.json"));
+        QVERIFY(w.open(fresh.path(), 1, QSize(1500, 900)));
+        QVERIFY(!w.theme.reduceMotion() && still(durationsIn(w.window)));
+        QCOMPARE(w.theme.motion().feedback, 0);
+        QCOMPARE(w.theme.motion().reveal, 0);
+        QCOMPARE(w.theme.motion().busy, 0);
+        auto *entry = w.find("settingsButton")->findChild<QQuickItem *>("reduceMotion");
+        QVERIFY(entry && !entry->isEnabled() && entry->property("checked").toBool());
+        QTRY_VERIFY(!w.backend.catalogSaving());
+    }
+
+    // Issue #255: with motion on, a slider, its number, and the edit follow the pointer at once, and a panel
+    // or section takes its place at once and only fades in.
+    void motionLeavesThePhotoAndSlidersAlone() {
+        const MotionOn motion;
+        QTemporaryDir dir;
+        LayoutWindow w(dir.path(), dir.filePath("ui-settings.json"));
+        QVERIFY(w.open(dir.path(), 2, QSize(1160, 900)));
+        QVERIFY(w.theme.motion().reveal > 0);
+        auto *slider = w.find("adjustmentSlider1");
+        QVERIFY(scrollIntoView(slider));
+        QTRY_VERIFY(!QQuickTest::qIsPolishScheduled(w.window));
+        auto *track = partOf(slider, "background"), *thumb = partOf(slider, "handle");
+        auto *fill = partOf(slider, "background", "sliderFill");
+        const QRectF at = sceneRect(slider);
+        const auto point = [&](double share) { return QPoint(int(at.left() + share * at.width()), int(at.center().y())); };
+        QSignalSpy changed(&w.backend, &Backend::changed);
+        QTest::mousePress(w.window, Qt::LeftButton, {}, point(.5));
+        for (const double share : {.6, .8, .9, .3}) {
+            const auto before = changed.count();
+            QTest::mouseMove(w.window, point(share));
+            // No event loop runs between the move and these.
+            const double value = slider->property("value").toDouble();
+            QVERIFY(std::abs(value - (share * 200 - 100)) < 12);
+            QCOMPARE(w.backend.values()[1].toDouble(), value);
+            QVERIFY(changed.count() > before);
+            const double middle = track->mapFromItem(thumb, QPointF(thumb->width() / 2, 0)).x();
+            // The thumb is under the pointer, between whole values, which the value is rounded to.
+            const double step = (track->width() - thumb->width()) / 200;
+            const double expected = thumb->width() / 2 + (value + 100) * step;
+            QVERIFY(std::abs(middle - expected) <= step);
+            QVERIFY(std::abs((value > 0 ? fill->x() + fill->width() : fill->x()) - middle) < .01);
+            QCOMPARE(w.find("adjustmentValue1")->property("text").toString(), QString::number(value));
+        }
+        QTest::mouseRelease(w.window, Qt::LeftButton, {}, point(.3));
+
+        // The photo is laid out once as a panel shows, not on the way.
+        auto *photo = w.find("photoView");
+        QTest::keyClick(w.window, Qt::Key_F7);
+        QTRY_VERIFY(!w.shows("developPanel"));
+        QTRY_VERIFY(!QQuickTest::qIsPolishScheduled(w.window));
+        const double wide = photo->width();
+        QTest::keyClick(w.window, Qt::Key_F7);
+        QVERIFY(w.shows("developPanel"));
+        QVERIFY(w.find("developPanel")->parentItem()->opacity() < 1);
+        QTRY_VERIFY(photo->width() < wide);
+        const double narrow = photo->width();
+        QSignalSpy resized(photo, &QQuickItem::widthChanged);
+        QTRY_COMPARE(w.find("developPanel")->parentItem()->opacity(), 1.0);
+        QCOMPARE(photo->width(), narrow);
+        QCOMPARE(resized.count(), 0);
+        for (auto *up = photo; up; up = up->parentItem())
+            QCOMPARE(up->opacity(), 1.0);
+
+        // A section's rows are there, and take the mouse, from the start.
+        setSection(photo, "color", true);
+        auto *rows = w.find("colorSectionRows");
+        QVERIFY(rows && rows->isVisible() && rows->isEnabled() && rows->opacity() < 1);
+        QTRY_COMPARE(rows->opacity(), 1.0);
+        QVERIFY2(w.warnings.isEmpty(), qPrintable(w.warnings.join('\n')));
+        QTRY_VERIFY(!w.backend.catalogSaving());
+    }
+
+    // Issue #255: a button without words says what it does, to a screen reader and in a tooltip, which keeps
+    // no key from the window.
+    void iconButtonsHaveNamesAndTooltips() {
+        const HoverOn hover;
+        QTemporaryDir dir;
+        LayoutWindow w(dir.path(), dir.filePath("ui-settings.json"));
+        QVERIFY(w.open(dir.path(), 2, QSize(1500, 900)));
+        QCOMPARE(w.backend.addKeyword("Harbor", w.backend.photoKey()), QString());
+        w.layout.setDevelopLeftOpen(false);
+        showPanel(w.find("adjustmentPanel"), "info");
+        QTRY_VERIFY(w.find("removeKeyword-Harbor"));
+        const auto evaluated = [](QQuickItem *in, const char *what) {
+            return QQmlExpression(qmlContext(in), in, what).evaluate();
+        };
+        QStringList named;
+        const std::function<QString(QQuickItem *)> silent = [&](QQuickItem *in) -> QString {
+            for (auto *child : in->childItems()) {
+                // Without words but with an icon, whatever it is made from.
+                if (child->inherits("QQuickAbstractButton") && child->property("text").toString().isEmpty()
+                    && !child->property("photoKey").isValid()) {
+                    const QString name = evaluated(child, "Accessible.name").toString();
+                    QString tip;
+                    for (auto *part : child->childItems())
+                        if (part->property("done").isValid())
+                            tip = evaluated(part, "ToolTip.text").toString();
+                    if (name.isEmpty() || tip != name)
+                        return child->objectName() + " says \"" + name + "\" and \"" + tip + "\"";
+                    named << name;
+                }
+                if (const QString found = silent(child); !found.isEmpty())
+                    return found;
+            }
+            return {};
+        };
+        const QString found = silent(w.window->contentItem());
+        QVERIFY2(found.isEmpty(), qPrintable(found));
+        for (const char *name : {"Settings", "Hide the right panel", "Show the left panel", "Hide the filmstrip",
+                                 "Remove keyword Harbor"})
+            QVERIFY2(named.contains(name), qPrintable(QString(name) + " is not in " + named.join(", ")));
+
+        // Resting on one shows it, and the window's keys still work, Escape among them.
+        const auto tipShown = [&](QQuickItem *button) {
+            for (auto *part : button->childItems())
+                if (part->property("done").isValid())
+                    return evaluated(part, "ToolTip.toolTip.visible").toBool()
+                        && evaluated(part, "ToolTip.toolTip.text").toString() == evaluated(button, "Accessible.name").toString();
+            return false;
+        };
+        auto *hide = w.find("hideDevelopRight");
+        QVERIFY(w.hover(hide));
+        QTRY_VERIFY(tipShown(hide));
+        QTest::keyClick(w.window, Qt::Key_F6);
+        QTRY_VERIFY(!w.layout.filmstripOpen());
+        QVERIFY(tipShown(hide));
+        QTest::keyClick(w.window, Qt::Key_C);
+        QTRY_VERIFY(w.window->property("cropping").toBool());
+        QTest::keyClick(w.window, Qt::Key_Escape);
+        QTRY_VERIFY(!w.window->property("cropping").toBool());
+        auto *settings = w.find("settingsButton");
+        QVERIFY(w.hover(settings));
+        QTRY_VERIFY(tipShown(settings));
+        // With the tooltip up, one Escape goes back to the library.
+        QTest::keyClick(w.window, Qt::Key_G);
+        QTRY_VERIFY(w.library());
+        QTRY_VERIFY(w.find("libraryGrid")->hasActiveFocus());
+        QTest::keyClick(w.window, Qt::Key_Return);
+        QTRY_VERIFY(!w.library());
+        QTest::mouseMove(w.window, QPoint(2, 2));
+        QTRY_VERIFY(!tipShown(settings));
+        QVERIFY(w.hover(settings));
+        QTRY_VERIFY(tipShown(settings));
+        QTest::keyClick(w.window, Qt::Key_Escape);
+        QTRY_VERIFY(w.library());
+        // Pressing it puts the tooltip away.
+        QVERIFY(w.hover(settings));
+        QTest::mouseClick(w.window, Qt::LeftButton, {}, sceneRect(settings).center().toPoint());
+        QTRY_VERIFY(!tipShown(settings));
+        QTest::qWait(800);
+        QVERIFY(!tipShown(settings));
+        QVERIFY2(w.warnings.isEmpty(), qPrintable(w.warnings.join('\n')));
+        QTRY_VERIFY(!w.backend.catalogSaving());
+    }
+
+    // Issue #255: each kind of control, under a real pointer and keyboard, looks different at rest, hovered,
+    // focused, pressed, and disabled. With PHOTOLAB_STATES_DIR set, it saves a sheet of them there.
+    void controlStatesLookDifferent_data() {
+        QTest::addColumn<QSize>("size");
+        QTest::newRow("desktop") << QSize(1160, 760);
+        QTest::newRow("small") << QSize(700, 560);
+    }
+
+    void controlStatesLookDifferent() {
+        const HoverOn hover;
+        QFETCH(QSize, size);
+        QTemporaryDir dir;
+        LayoutWindow w(dir.path(), dir.filePath("ui-settings.json"));
+        QVERIFY(w.open(dir.path(), 4, size));
+        const QStringList states{"rest", "hover", "focus", "pressed", "disabled"};
+        struct Row {
+            QString name;
+            QHash<QString, QImage> shots;
+        };
+        QList<Row> sheet;
+        double ratio = 1;
+        const auto away = QPoint(1, 1);
+        // The control under each state; focus is where the keyboard goes for it, or none for one it can't
+        // reach on its own.
+        const auto capture = [&](const QString &name, QQuickItem *control, QQuickItem *focus) {
+            QVERIFY2(control && control->isVisible(), qPrintable(name));
+            QTRY_VERIFY(!QQuickTest::qIsPolishScheduled(w.window));
+            scrollIntoView(control);
+            QTRY_VERIFY(!QQuickTest::qIsPolishScheduled(w.window));
+            QObject *menu = control->property("menu").value<QObject *>();
+            const auto rest = [&] {
+                QTest::mouseMove(w.window, away);
+                if (menu)
+                    menu->setProperty("currentIndex", -1);
+                else
+                    w.find(name.startsWith("module") ? "exportButton" : "libraryModule")->forceActiveFocus(Qt::MouseFocusReason);
+            };
+            const auto shot = [&] {
+                const QImage whole = w.window->grabWindow();
+                ratio = double(whole.width()) / w.window->width();
+                const QRectF at = sceneRect(control).adjusted(-5, -5, 5, 5) & QRectF(QPointF(), QSizeF(w.window->size()));
+                return whole.copy(QRectF(at.topLeft() * ratio, at.size() * ratio).toAlignedRect());
+            };
+            const auto thumb = partOf(control, "handle");
+            const auto middle = [&] { return sceneRect(thumb ? thumb : control).center().toPoint(); };
+            Row row{name, {}};
+            rest();
+            QTRY_VERIFY(!control->property("hovered").toBool());
+            row.shots["rest"] = shot();
+            QTest::mouseMove(w.window, middle());
+            QTRY_VERIFY2(control->property("hovered").toBool(), qPrintable(name));
+            row.shots["hover"] = shot();
+            rest();
+            QTRY_VERIFY(!control->property("hovered").toBool());
+            if (menu) {
+                QTest::keyClick(w.window, Qt::Key_Down);
+                for (int step = 0; step < 20 && !control->property("highlighted").toBool(); ++step)
+                    QTest::keyClick(w.window, Qt::Key_Down);
+                row.shots["focus"] = shot();
+            } else if (focus) {
+                focus->forceActiveFocus(Qt::TabFocusReason);
+                row.shots["focus"] = shot();
+            }
+            rest();
+            // A field that scrolls takes the focus as the button is let go: it is pressed while it is edited.
+            const bool field = control->inherits("QQuickTextInput");
+            QTest::mousePress(w.window, Qt::LeftButton, {}, middle());
+            if (field)
+                QTest::mouseRelease(w.window, Qt::LeftButton, {}, middle());
+            row.shots["pressed"] = shot();
+            // Let go elsewhere, so nothing is chosen.
+            if (!field) {
+                if (!thumb)
+                    QTest::mouseMove(w.window, away);
+                QTest::mouseRelease(w.window, Qt::LeftButton, {}, thumb ? middle() : away);
+            }
+            if (!menu) {
+                rest();
+                control->setEnabled(false);
+                row.shots["disabled"] = shot();
+                control->setEnabled(true);
+            }
+            for (int i = 0; i < states.size(); ++i)
+                for (int j = 0; j < i; ++j)
+                    if (row.shots.contains(states[i]) && row.shots.contains(states[j]))
+                        QVERIFY2(row.shots[states[i]] != row.shots[states[j]],
+                                 qPrintable(name + ": " + states[i] + " looks like " + states[j]));
+            sheet << row;
+        };
+        const auto itself = [&](const QString &name, const char *objectName) {
+            auto *control = w.find(objectName);
+            capture(name, control, control);
+        };
+        const auto tiles = [&](const QString &name, const char *viewName) {
+            auto *view = w.find(viewName);
+            QQuickItem *chosen = nullptr, *other = nullptr;
+            for (auto *child : view->property("contentItem").value<QQuickItem *>()->childItems())
+                if (auto *frame = partOf(child, "background"); frame && child->isVisible()
+                        && sceneRect(view).contains(sceneRect(child)))
+                    (frame->property("chosen").toBool() ? chosen : other) = child;
+            QTRY_VERIFY(chosen && other);
+            capture(name, other, nullptr);
+            if (!QTest::currentTestFailed())
+                capture(name + ", chosen", chosen, view);
+        };
+        const auto failed = [] { return QTest::currentTestFailed(); };
+
+        w.backend.adjust(1, 40);
+        w.backend.finishAdjustment();
+        showPanel(w.find("adjustmentPanel"), "develop");
+        const QList<std::pair<QString, const char *>> develop{
+            {"button", "autoTone"}, {"button, main", "exportButton"}, {"tool button", "hideDevelopRight"},
+            {"tool strip", "retouchTool"}, {"module", "libraryModule"}, {"module, open", "developModule"},
+            {"section header", "developSection"}, {"slider, from zero", "adjustmentSlider1"},
+            {"number field", "adjustmentValue1"}, {"combo box", "scopeMode"}};
+        for (const auto &[name, objectName] : develop) {
+            itself(name, objectName);
+            if (failed())
+                return;
+        }
+        // A slider with nothing below 0, and a check box off and on.
+        showPanel(w.find("adjustmentPanel"), "effects");
+        QTRY_VERIFY(!QQuickTest::qIsPolishScheduled(w.window));
+        QString oneSided;
+        for (int control = 0; control < w.backend.controlLabels().size() && oneSided.isEmpty(); ++control)
+            if (auto *slider = w.find(QString("adjustmentSlider%1").arg(control));
+                    slider && slider->isVisible() && slider->property("from").toDouble() == 0) {
+                oneSided = slider->objectName();
+                w.backend.adjust(control, slider->property("to").toDouble() / 2);
+                w.backend.finishAdjustment();
+            }
+        QVERIFY(!oneSided.isEmpty());
+        itself("slider, from its start", oneSided.toLatin1().constData());
+        if (failed())
+            return;
+        showPanel(w.find("adjustmentPanel"), "color");
+        itself("check box", "monochrome");
+        if (failed())
+            return;
+        w.backend.adjust(w.backend.property("monochromeControl").toInt(), 1);
+        w.backend.finishAdjustment();
+        itself("check box, checked", "monochrome");
+        if (failed())
+            return;
+        tiles("filmstrip tile", "filmstrip");
+        if (failed())
+            return;
+        {
+            const bool whole = w.shows("settingsButton");
+            auto *button = w.find(whole ? "settingsButton" : "moreActions");
+            auto *menu = button->findChild<QObject *>(whole ? "settingsMenu" : "moreMenu");
+            QVERIFY(QMetaObject::invokeMethod(menu, "open"));
+            QTRY_VERIFY(menu->property("opened").toBool());
+            auto *entry = menu->findChild<QQuickItem *>(whole ? "followOmarchyTheme" : "moreFollowOmarchyTheme");
+            capture("menu item", entry, entry);
+            if (failed())
+                return;
+            // The menu closed as the press was let go outside it.
+            QVERIFY(QMetaObject::invokeMethod(menu, "open"));
+            QTRY_VERIFY(menu->property("opened").toBool());
+            menu->setProperty("currentIndex", -1);
+            // Reduce motion, which the environment has set, stands for a disabled entry.
+            auto *off = menu->findChild<QQuickItem *>(whole ? "reduceMotion" : "moreReduceMotion");
+            const QImage window = w.window->grabWindow();
+            const QRectF at = sceneRect(off).adjusted(-5, -5, 5, 5);
+            sheet.last().shots["disabled"] = window.copy(QRectF(at.topLeft() * ratio, at.size() * ratio).toAlignedRect());
+            QVERIFY(QMetaObject::invokeMethod(menu, "close"));
+            QTRY_VERIFY(!menu->property("visible").toBool());
+        }
+        QTest::keyClick(w.window, Qt::Key_G);
+        QTRY_VERIFY(w.library());
+        QTRY_VERIFY(!QQuickTest::qIsPolishScheduled(w.window));
+        tiles("grid tile", "libraryGrid");
+        if (failed())
+            return;
+        itself("text field", "librarySearch");
+        if (failed())
+            return;
+        {
+            auto *dialog = w.window->findChild<QObject *>("newAlbumDialog");
+            QVERIFY(dialog && QMetaObject::invokeMethod(dialog, "open"));
+            QTRY_VERIFY(dialog->property("opened").toBool());
+            auto *footer = dialog->property("footer").value<QQuickItem *>();
+            QQuickItem *cancel = nullptr;
+            const std::function<void(QQuickItem *)> look = [&](QQuickItem *in) {
+                for (auto *child : in->childItems()) {
+                    if (child->inherits("QQuickAbstractButton") && child->property("text").toString().contains("Cancel"))
+                        cancel = child;
+                    look(child);
+                }
+            };
+            look(footer);
+            capture("dialog button", cancel, cancel);
+            if (failed())
+                return;
+            QVERIFY(QMetaObject::invokeMethod(dialog, "close"));
+            QTRY_VERIFY(!dialog->property("visible").toBool());
+        }
+        QTest::keyClick(w.window, Qt::Key_D);
+        QTRY_VERIFY(!w.library() && w.backend.sourceReady());
+        QTest::keyClick(w.window, Qt::Key_C);
+        QTRY_VERIFY(cropLaidOut(w.window->contentItem()));
+        QVERIFY(QMetaObject::invokeMethod(w.find("photoView"), "chooseAspect", Q_ARG(QVariant, 7)));
+        QTRY_VERIFY(w.shows("cropCustomWidth"));
+        itself("spin box", "cropCustomWidth");
+        if (failed())
+            return;
+        QVERIFY2(w.warnings.isEmpty(), qPrintable(w.warnings.join('\n')));
+
+        const QString folder = qEnvironmentVariable("PHOTOLAB_STATES_DIR");
+        if (!folder.isEmpty()) {
+            // Two columns of controls, each a line of its states.
+            int cell = 0;
+            for (const auto &row : sheet)
+                for (const auto &shot : row.shots)
+                    cell = std::max(cell, shot.width());
+            const int gap = int(8 * ratio), label = int(160 * ratio), head = int(28 * ratio);
+            int height = head;
+            for (const auto &row : sheet)
+                height += row.shots["rest"].height() + gap;
+            QImage image(label + int(states.size()) * (cell + gap) + gap, height, QImage::Format_RGB32);
+            const auto &surface = w.theme.tokens().surface;
+            image.fill(surface.window);
+            QPainter painter(&image);
+            QFont font = painter.font();
+            font.setPixelSize(int(13 * ratio));
+            painter.setFont(font);
+            painter.setPen(w.theme.tokens().text.primary);
+            for (int i = 0; i < states.size(); ++i)
+                painter.drawText(QRect(label + i * (cell + gap), 0, cell, head), Qt::AlignVCenter, states[i]);
+            int y = head;
+            for (const auto &row : sheet) {
+                const int tall = row.shots["rest"].height();
+                painter.drawText(QRect(gap, y, label - gap, tall), Qt::AlignVCenter | Qt::TextWordWrap, row.name);
+                for (int i = 0; i < states.size(); ++i) {
+                    const QRect at(label + i * (cell + gap), y, cell, tall);
+                    if (row.shots.contains(states[i]))
+                        painter.drawImage(at.topLeft(), row.shots[states[i]]);
+                    else
+                        painter.drawText(at, Qt::AlignVCenter, "not on its own");
+                }
+                y += tall + gap;
+            }
+            painter.end();
+            const QString path = QString("%1/control-states-%2x%3-%4.png").arg(folder).arg(size.width()).arg(size.height())
+                                     .arg(qRound(ratio * 100));
+            QVERIFY2(image.save(path), qPrintable(path));
+        }
         QTRY_VERIFY(!w.backend.catalogSaving());
     }
 };

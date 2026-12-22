@@ -3,6 +3,9 @@ import QtQuick.Controls
 
 // The app's menu; its entries are AppMenuItems.
 Menu {
+    id: menu
+    readonly property Transition fade: MenuTransition {}
+    enter: theme.motion.reveal > 0 ? menu.fade : null
     topPadding: theme.spacing.xs
     bottomPadding: theme.spacing.xs
     delegate: AppMenuItem {}
