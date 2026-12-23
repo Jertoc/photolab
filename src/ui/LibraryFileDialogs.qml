@@ -20,7 +20,6 @@ Item {
     }
 
     function openDelete(keys) {
-        deleteDialog.keys = keys
         deleteDialog.plan = files.editor.deletePlan(keys)
         deleteDialog.open()
     }
@@ -112,18 +111,46 @@ Item {
         id: deleteDialog
         objectName: "deletePhotosDialog"
         title: qsTr("Move to trash")
-        property var keys: []
         property var plan: ({})
         readonly property var names: plan.names ?? []
         readonly property var sidecars: plan.sidecars ?? []
         standardButtons: Dialog.Cancel
         onClosed: files.closed()
-        ColumnLayout {
-            width: parent.width
+        // Moves exactly the files shown. If they changed, it shows the new plan and why, from the top, and
+        // needs a new confirmation: not the second click of a double-click, nor a key still held down.
+        function confirm() {
+            const next = files.editor.deletePhotos(plan)
+            if (next.error === undefined) {
+                close()
+                return
+            }
+            newPlanPause.restart()
+            confirmDelete.focus = false
+            plan = next
+            deleteBody.contentY = 0
+        }
+        Timer {
+            id: newPlanPause
+            interval: Application.styleHints.mouseDoubleClickInterval
+        }
+        width: 480
+        height: fittedHeight
+        contentItem: DialogBody {
+            id: deleteBody
+            Label {
+                objectName: "deletePhotosNotice"
+                Layout.fillWidth: true
+                visible: text.length > 0
+                wrapMode: Text.Wrap
+                textFormat: Text.PlainText
+                color: theme.accent
+                text: deleteDialog.plan.error ? "" : deleteDialog.plan.notice ?? ""
+                Accessible.role: Accessible.AlertMessage
+                Accessible.name: text
+            }
             Label {
                 objectName: "deletePhotosText"
                 Layout.fillWidth: true
-                Layout.maximumWidth: 420
                 wrapMode: Text.Wrap
                 textFormat: Text.PlainText
                 text: deleteDialog.plan.error
@@ -139,19 +166,14 @@ Item {
                           .filter(line => line.length > 0).join(" ")
             }
             ActionButton {
+                id: confirmDelete
                 objectName: "confirmDeletePhotos"
                 Layout.alignment: Qt.AlignRight
                 text: qsTr("Move to trash")
                 highlighted: true
                 visible: !deleteDialog.plan.error
-                enabled: files.editor.canBackupCatalog
-                onClicked: {
-                    const error = files.editor.deletePhotos(deleteDialog.keys)
-                    if (error === "")
-                        deleteDialog.close()
-                    else
-                        deleteDialog.plan = {error: error}
-                }
+                enabled: files.editor.canBackupCatalog && !newPlanPause.running
+                onClicked: deleteDialog.confirm()
             }
         }
     }

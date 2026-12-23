@@ -12,6 +12,7 @@
 #include <QSignalSpy>
 #include <QString>
 #include <QStringList>
+#include <QVariantMap>
 #include <QUrl>
 
 #include "editor/filepicker.h"
@@ -118,6 +119,16 @@ private:
     bool m_hadHome = false, m_hadData = false;
     QString m_trash;
 };
+// Asks to move the photos with keys to the trash and confirms it at once. Returns an empty string when it started,
+// or why not.
+template <typename Backend>
+QString startTrash(Backend &backend, const QStringList &keys) {
+    QVariantMap plan = backend.deletePlan(keys);
+    plan.insert("keys", keys); // A refused plan has none; it must be refused again.
+    const QVariantMap next = backend.deletePhotos(plan);
+    const QString error = next.value("error").toString();
+    return error.isEmpty() ? next.value("notice").toString() : error;
+}
 // A file's bytes and its modification time in nanoseconds, for checking that it wasn't touched.
 struct FileState {
     QByteArray bytes;

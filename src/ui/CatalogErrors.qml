@@ -42,11 +42,20 @@ ColumnLayout {
         }
     }
 
-    Label {
+    // A long one scrolls, so it never pushes the window's controls, such as Undo, out of view (issue #298).
+    PanelScroll {
+        id: transferError
+        objectName: "catalogTransferError"
         Layout.fillWidth: true
-        wrapMode: Text.Wrap
-        textFormat: Text.PlainText
+        Layout.preferredHeight: Math.min(transferErrorText.implicitHeight, Math.round((Window.height || 540) / 4))
         visible: !!backend.catalogTransferError
-        text: qsTr("Catalog operation failed. %1").arg(backend.catalogTransferError)
+        Label {
+            id: transferErrorText
+            objectName: "catalogTransferErrorText"
+            width: transferError.innerWidth
+            wrapMode: Text.Wrap
+            textFormat: Text.PlainText
+            text: qsTr("Catalog operation failed. %1").arg(backend.catalogTransferError)
+        }
     }
 }
