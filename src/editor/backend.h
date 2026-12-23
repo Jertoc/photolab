@@ -841,14 +841,15 @@ public:
     // Photos and folders on disk (issue #232; see PhotoFiles). Each returns an empty string when done
     // or started, else why nothing changed. removePhotos removes photos from the catalog, an original
     // with its virtual copies, never touching a file. deletePlan says what deletePhotos would move to
-    // the trash ({error, names, sidecars}); deletePhotos moves the originals and their sidecars there
-    // and removes the photos, refusing virtual copies and originals that still have copies. renamePhoto
+    // the trash ({error, names, sidecars}); deletePhotos takes the plan the user confirmed, moves exactly
+    // its originals and sidecars there, and removes the photos, refusing virtual copies and originals that
+    // still have copies. It returns an empty map when started, else the plan to ask about next. renamePhoto
     // renames a photo's file and sidecar; createFolder, renameFolder, and moveFolder change the
     // library's folders, moving every photo in them. Transfers end with fileOperationFinished.
     // undoFileOperation undoes the last remove or delete, putting trashed files back.
     Q_INVOKABLE QString removePhotos(const QStringList &keys) { return m_files.remove(keys); }
     Q_INVOKABLE QVariantMap deletePlan(const QStringList &keys) const { return m_files.deletePlan(keys); }
-    Q_INVOKABLE QString deletePhotos(const QStringList &keys) { return m_files.moveToTrash(keys); }
+    Q_INVOKABLE QVariantMap deletePhotos(const QVariantMap &plan) { return m_files.moveToTrash(plan); }
     Q_INVOKABLE QString renamePhoto(const QString &key, const QString &name) { return m_files.rename(key, name); }
     Q_INVOKABLE QString createFolder(const QString &parent, const QString &name) {
         return m_files.createFolder(parent, name);

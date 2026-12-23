@@ -6155,7 +6155,7 @@ private slots:
             };
             QCOMPARE(scene.trash.trashedFiles(), QStringList());
             // One photo.
-            QVERIFY(run(backend.deletePhotos(scene.keys(backend, {"c.jpg"})), "delete"));
+            QVERIFY(run(startTrash(backend, scene.keys(backend, {"c.jpg"})), "delete"));
             QCOMPARE(scene.trash.trashedFiles(), QStringList{"c.jpg"});
             scene.check(backend, {"d.jpg", "b.jpg", "a.jpg"}, {"b.jpg", "d.jpg", "a.jpg"}, {"a.jpg", "d.jpg", "b.jpg"});
             QVERIFY(OrderScene::settle(backend));
@@ -6163,14 +6163,14 @@ private slots:
             scene.check(backend, all, inFolder, inAlbum);
             QVERIFY(OrderScene::settle(backend));
             // Two at once.
-            QVERIFY(run(backend.deletePhotos(scene.keys(backend, {"a.jpg", "d.jpg"})), "delete"));
+            QVERIFY(run(startTrash(backend, scene.keys(backend, {"a.jpg", "d.jpg"})), "delete"));
             scene.check(backend, {"c.jpg", "b.jpg"}, {"b.jpg", "c.jpg"}, {"c.jpg", "b.jpg"});
             QVERIFY(OrderScene::settle(backend));
             QVERIFY(run(backend.undoFileOperation(), "undoDelete"));
             scene.check(backend, all, inFolder, inAlbum);
             QVERIFY(OrderScene::settle(backend));
             // Reordered between the delete and its undo: b goes back after c, its neighbour before it.
-            QVERIFY(run(backend.deletePhotos(scene.keys(backend, {"b.jpg"})), "delete"));
+            QVERIFY(run(startTrash(backend, scene.keys(backend, {"b.jpg"})), "delete"));
             QVERIFY(OrderScene::settle(backend));
             QCOMPARE(backend.moveLibraryPhoto(OrderScene::key(backend, scene.folder + "/a.jpg"), 0), QString());
             QVERIFY(OrderScene::settle(backend));

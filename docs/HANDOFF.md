@@ -16,11 +16,16 @@ Read this when joining the project, resuming work, or switching agents. [AGENTS.
 | CI runner | Since CI pinning (commit `333e55f`), `.github/workflows/test.yml` runs the Build and test job on GitHub-hosted `ubuntu-latest` inside the pinned `archlinux:latest` container, with no self-hosted runner. Earlier, [PR #203](https://github.com/Jertoc/photolab/pull/203) had moved the job to a self-hosted runner because hosted Actions minutes ran out; PR #203 was merged with `gh pr merge` at the maintainer's request, without `bin/finish-pr` or a fresh review, and CI passed on its head `1d72ab0`. |
 | Verification | Each PR below passed `bin/test`, a fresh review recorded on the PR, and GitHub Actions before `bin/finish-pr` merged it. |
 
+## Issue #298 the trash takes only the confirmed files
+
+On `feature/298-trash-confirmation` (base `4623e6b`), for finding 2 of the [late review of PR #258](https://github.com/Jertoc/photolab/pull/258#issuecomment-7991005541). Confirming moves exactly the files the dialog showed. If one changed since, nothing moves, and the dialog says so, shows the new list, and asks again. Each file is checked again right before it moves. How it works, and what can still slip through, is under [Photo files and folders](architecture.md#photo-files-and-folders). No catalog schema, imaging, recipe, or dependency change.
+
+- Findings 3, 4 with 7, and 5 are still open and follow as separate PRs.
+
 ## Issue #298 undo of a trash checks which file it is
 
-On `feature/298-undo-trash-identity-2` (base `6f90e7b`), for findings 1 and 6 of the [late review of PR #258](https://github.com/Jertoc/photolab/pull/258#issuecomment-7991005541). Undo puts back only the very files it moved to the trash, and a photo that takes a trashed photo's name no longer takes the undo along when it is renamed. What is gone for good leaves the undo step, so the next undo brings back the rest in its old order and the steps before it stay reachable; a trash that can't be read keeps the step whole. In a short window the library's controls scroll to why Undo was refused. How it works is under [Photo files and folders](architecture.md#photo-files-and-folders). No catalog schema, imaging, recipe, or dependency change.
+[PR #325](https://github.com/Jertoc/photolab/pull/325), merged at `4623e6b` (base `6f90e7b`), for findings 1 and 6 of the [late review of PR #258](https://github.com/Jertoc/photolab/pull/258#issuecomment-7991005541). Undo puts back only the very files it moved to the trash, and a photo that takes a trashed photo's name no longer takes the undo along when it is renamed. What is gone for good leaves the undo step, so the next undo brings back the rest in its old order and the steps before it stay reachable; a trash that can't be read keeps the step whole. In a short window the library's controls scroll to why Undo was refused. How it works is under [Photo files and folders](architecture.md#photo-files-and-folders). No catalog schema, imaging, recipe, or dependency change.
 
-- Findings 2, 3, 4 with 7, and 5 are still open and follow as separate PRs.
 - `EditorTests::undoesEveryUsualTrash` also trashes photos in a temporary folder on `/dev/shm`, whose trash is `/dev/shm/.Trash-<uid>`. It makes that folder, uses file names only that run has, removes only those after, and skips those rows when there is such a folder already.
 - Qt 6.12 doesn't copy a file to a trash on another drive: it uses that drive's own trash, or refuses.
 

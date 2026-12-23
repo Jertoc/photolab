@@ -11134,6 +11134,107 @@ private slots:
         QVERIFY2(w.warnings.isEmpty(), qPrintable(w.warnings.join('\n')));
     }
 
+    // Issue #298: when the files changed while the trash confirmation is open, it stays, says so, and shows the new
+    // list, from its start in a small window. Only a new confirmation moves them: not the second click of a
+    // double-click, nor a Return key still held down.
+    void trashConfirmationAsksAgain_data() {
+        QTest::addColumn<QSize>("size");
+        QTest::addColumn<QString>("how");
+        QTest::newRow("double-click") << QSize(1160, 900) << "click";
+        QTest::newRow("double-click, smallest window") << QSize(680, 540) << "click";
+        QTest::newRow("held Return, smallest window") << QSize(680, 540) << "key";
+        QTest::newRow("long list, smallest window") << QSize(680, 540) << "long";
+    }
+    void trashConfirmationAsksAgain() {
+        QFETCH(QSize, size);
+        QFETCH(QString, how);
+        QTemporaryDir dir;
+        TrashEnvironment trash(dir.path());
+        ConfigHome config(dir.filePath("config"));
+        ClickWindow w(dir.path(), dir.filePath("ui-settings.json"));
+        const int photos = how == "long" ? 8 : 3, marked = photos - 1;
+        if (how == "long")
+            for (int index = 0; index < photos; ++index)
+                w.names << QString("a long name ").repeated(18) + QString::number(index);
+        QVERIFY(w.openLibrary(dir.path(), photos, size));
+        QCOMPARE(w.window->size(), size);
+        w.library->setProperty("reviewKeys", w.keys.mid(0, marked));
+        QTRY_VERIFY(!w.backend.catalogSaving() && w.backend.canBackupCatalog());
+        QVERIFY(w.click("deleteMarkedPhotos"));
+        QTRY_VERIFY(w.shows("confirmDeletePhotos"));
+        w.settle();
+        auto *dialog = w.window->findChild<QObject *>("deletePhotosDialog");
+        auto *confirm = w.find("confirmDeletePhotos"), *text = w.find("deletePhotosText");
+        QVERIFY(dialog && dialog->property("opened").toBool() && text);
+        const QString asked = text->property("text").toString();
+
+        // As in the review: another photo in place of the first, and a sidecar beside it.
+        const QString first = w.backend.libraryModel()->pathAt(0);
+        const QString sidecar = first.chopped(4) + ".xmp", name = QFileInfo(sidecar).fileName();
+        QVERIFY(QFile::remove(first) && write(first, "another photo") && write(sidecar, "another sidecar"));
+        if (how == "key") {
+            confirm->forceActiveFocus(Qt::TabFocusReason);
+            // A Return held down for longer than a double-click takes.
+            for (int i = 0; i < 30; ++i) {
+                QKeyEvent press(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier, "\r", i > 0);
+                QCoreApplication::sendEvent(w.window, &press);
+                QTest::qWait(30);
+            }
+            QTest::keyRelease(w.window, Qt::Key_Return);
+        } else {
+            QVERIFY(w.click("confirmDeletePhotos"));
+            w.secondClickAt(sceneRect(confirm).center().toPoint());
+        }
+        w.settle();
+        QCOMPARE(trash.trashedFiles(), QStringList());
+        QVERIFY(QFileInfo::exists(first) && QFileInfo::exists(sidecar) && !w.backend.catalogTransfer());
+        QCOMPARE(w.backend.photos().size(), photos);
+        QVERIFY(dialog->property("opened").toBool());
+        auto *notice = w.find("deletePhotosNotice");
+        QVERIFY(notice && notice->isVisible());
+        QVERIFY2(notice->property("text").toString().startsWith("The files changed while this was open"),
+                 qPrintable(notice->property("text").toString()));
+        const QString asks = text->property("text").toString();
+        QVERIFY2(asks != asked && asks.contains("“" + name + "”"), qPrintable(asks));
+
+        // All of the message is in view, and all of the list where it can be; else the list scrolls.
+        auto *body = dialog->property("contentItem").value<QQuickItem *>();
+        const QRectF view = sceneRect(body).adjusted(-1, -1, 1, 1);
+        const QString shown = QString("message %1 to %2, list to %3, view %4 to %5").arg(sceneRect(notice).top())
+            .arg(sceneRect(notice).bottom()).arg(sceneRect(text).bottom()).arg(view.top()).arg(view.bottom());
+        QVERIFY2(QRectF(QPointF(), QSizeF(size)).contains(sceneRect(body)), qPrintable(shown));
+        QVERIFY2(view.contains(sceneRect(notice)) && notice->height() >= notice->implicitHeight(), qPrintable(shown));
+        QCOMPARE(view.contains(sceneRect(text)) && view.contains(sceneRect(confirm)), how != "long");
+        QVERIFY(text->height() >= text->implicitHeight());
+        if (const QByteArray to = qgetenv("PHOTOLAB_STATES_DIR"); !to.isEmpty())
+            QVERIFY(w.window->grabWindow().save(QString::fromLocal8Bit(to) + "/asks-again-" + how +
+                                               QString::number(size.width()) + ".png"));
+
+        // Confirmed again, exactly the new list goes.
+        QTRY_VERIFY(confirm->isEnabled());
+        if (how == "key") {
+            confirm->forceActiveFocus(Qt::TabFocusReason);
+            QTest::keyClick(w.window, Qt::Key_Return);
+        } else {
+            QVERIFY(w.click("confirmDeletePhotos"));
+        }
+        QTRY_VERIFY(w.backend.photos().size() == 1 && !w.backend.catalogTransfer());
+        QTRY_VERIFY(!dialog->property("visible").toBool());
+        QCOMPARE(trash.trashedFiles().size(), marked + 1);
+        QVERIFY(trash.trashedFiles().contains(name));
+        QTRY_VERIFY(!w.backend.catalogSaving() && w.backend.canBackupCatalog());
+
+        // The next confirmation starts without the message.
+        QVERIFY(w.click("undoFileOperation"));
+        QTRY_VERIFY(w.backend.photos().size() == photos && !w.backend.catalogTransfer());
+        QTRY_VERIFY(!w.backend.catalogSaving() && w.backend.canBackupCatalog());
+        w.library->setProperty("reviewKeys", QStringList{w.keys[1]});
+        QVERIFY(w.click("deleteMarkedPhotos"));
+        QTRY_VERIFY(w.shows("confirmDeletePhotos") && confirm->isEnabled());
+        QVERIFY(!notice->isVisible());
+        QVERIFY2(w.warnings.isEmpty(), qPrintable(w.warnings.join('\n')));
+    }
+
     void markChecksShowOnAnyPhoto_data() {
         QTest::addColumn<bool>("omarchy");
         QTest::addColumn<QSize>("size");

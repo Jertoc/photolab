@@ -410,7 +410,7 @@ struct TrashedFixture : FilesFixture {
     }
     // Moves the photos to the trash, or undoes that, to the end, and returns whether it worked.
     bool trashPhotos(const QStringList &keys) {
-        return run([&] { return backend->deletePhotos(keys); });
+        return run([&] { return startTrash(*backend, keys); });
     }
     bool undoTrash() {
         return run([&] { return backend->undoFileOperation(); });
@@ -14781,7 +14781,7 @@ private slots:
         QVERIFY(!backend.deletePlan({}).value("error").toString().isEmpty());
 
         QSignalSpy finished(&backend, &Backend::fileOperationFinished);
-        QCOMPARE(backend.deletePhotos({scene.a}), QString());
+        QCOMPARE(startTrash(backend, {scene.a}), QString());
         QVERIFY(finished.wait(10000));
         QCOMPARE(finished.first().at(0).toString(), QString("delete"));
         QCOMPARE(finished.first().at(1).toString(), QString());
@@ -14819,7 +14819,7 @@ private slots:
         // deleting waits for every earlier change to be saved.
         QTRY_VERIFY(!backend.catalogSaving() && backend.canBackupCatalog());
         finished.clear();
-        QCOMPARE(backend.deletePhotos({scene.a}), QString());
+        QCOMPARE(startTrash(backend, {scene.a}), QString());
         QVERIFY(finished.wait(10000));
         QTRY_VERIFY(!backend.catalogSaving() && backend.canBackupCatalog());
         QVERIFY(backend.catalogSaveError().isEmpty());
@@ -14840,7 +14840,7 @@ private slots:
             f.prepare(backend, scene, false);
             QVERIFY(!QTest::currentTestFailed());
             QSignalSpy finished(&backend, &Backend::fileOperationFinished);
-            QCOMPARE(backend.deletePhotos({scene.a}), QString());
+            QCOMPARE(startTrash(backend, {scene.a}), QString());
             QVERIFY(finished.wait(10000));
             QTRY_VERIFY(!backend.catalogSaving() && backend.canBackupCatalog());
             finished.clear();
@@ -14870,7 +14870,7 @@ private slots:
             aBefore = fileState(f.a);
             sidecarBefore = fileState(f.sidecar);
             QSignalSpy finished(&backend, &Backend::fileOperationFinished);
-            QCOMPARE(backend.deletePhotos({scene.a}), QString());
+            QCOMPARE(startTrash(backend, {scene.a}), QString());
             QVERIFY(finished.wait(10000));
             QTRY_VERIFY(!backend.catalogSaving() && backend.canBackupCatalog());
             QVERIFY(backend.catalogSaveError().isEmpty());
@@ -14928,7 +14928,7 @@ private slots:
         QCOMPARE(backend.deletePlan({pngKey, jpegKey}).value("sidecars").toStringList(), QStringList{"pair.xmp"});
         QCOMPARE(backend.deletePlan({pngKey}).value("sidecars").toStringList(), QStringList());
         QSignalSpy finished(&backend, &Backend::fileOperationFinished);
-        QCOMPARE(backend.deletePhotos({pngKey}), QString());
+        QCOMPARE(startTrash(backend, {pngKey}), QString());
         QVERIFY(finished.wait(10000));
         QCOMPARE(f.trash.trashedFiles(), QStringList{"pair.png"});
         QCOMPARE(fileState(shared), sharedBefore);
@@ -14936,7 +14936,7 @@ private slots:
 
         QCOMPARE(backend.deletePlan({jpegKey}).value("sidecars").toStringList(), QStringList{"pair.xmp"});
         finished.clear();
-        QCOMPARE(backend.deletePhotos({jpegKey}), QString());
+        QCOMPARE(startTrash(backend, {jpegKey}), QString());
         QVERIFY(finished.wait(10000));
         QCOMPARE(f.trash.trashedFiles(), (QStringList{"pair.jpg", "pair.png", "pair.xmp"}));
         QCOMPARE(f.trash.trashedPath("pair.xmp"), shared);
@@ -14976,7 +14976,7 @@ private slots:
 
         QCOMPARE(backend.deletePlan({jpegKey}).value("sidecars").toStringList(), QStringList());
         QSignalSpy finished(&backend, &Backend::fileOperationFinished);
-        QCOMPARE(backend.deletePhotos({jpegKey}), QString());
+        QCOMPARE(startTrash(backend, {jpegKey}), QString());
         QVERIFY(finished.wait(10000));
         QCOMPARE(finished.first().at(1).toString(), QString());
         QCOMPARE(f.trash.trashedFiles(), QStringList{"pair.jpg"});
@@ -15063,7 +15063,7 @@ private slots:
             QCOMPARE(plan.value("sidecars").toStringList(), QStringList{"a.xmp"});
 
             QSignalSpy finished(&backend, &Backend::fileOperationFinished);
-            QCOMPARE(backend.deletePhotos({scene.a, cKey}), QString());
+            QCOMPARE(startTrash(backend, {scene.a, cKey}), QString());
             QVERIFY(finished.wait(10000));
             QCOMPARE(finished.first().at(0).toString(), QString("delete"));
             const QString error = finished.first().at(1).toString();
@@ -15108,7 +15108,7 @@ private slots:
         const auto sidecarBefore = fileState(f.sidecar);
 
         QSignalSpy finished(&backend, &Backend::fileOperationFinished);
-        QCOMPARE(backend.deletePhotos({scene.a}), QString());
+        QCOMPARE(startTrash(backend, {scene.a}), QString());
         QVERIFY(finished.wait(10000));
         QCOMPARE(finished.first().at(1).toString(), QString());
         QVERIFY(!QFileInfo::exists(f.a));
@@ -15370,6 +15370,230 @@ private slots:
         QCOMPARE(TrashedFixture::names(f.info()),
                  how == "infoFolder" ? (QStringList{"a.png.trashinfo", "a.xmp.trashinfo", "c.png.trashinfo"})
                  : how == "info" || how == "record" ? QStringList{"c.png.trashinfo"} : QStringList{});
+    }
+
+    // Issue #298, finding 2: confirming moves exactly the files that were shown. When a photo or its sidecar
+    // changed since, nothing moves, and the answer is the new plan, which moves what it names once confirmed.
+    void trashMovesOnlyWhatWasConfirmed_data() {
+        QTest::addColumn<QString>("how");
+        QTest::addColumn<QString>("problem"); // Part of the new plan's error, or empty when it can be confirmed.
+        QTest::addColumn<QStringList>("moved"); // What the new plan moves.
+        const QStringList a{"a.png", "a.xmp"}, b{"b.png"};
+        QTest::newRow("photo replaced and sidecar added") << "reproduction" << "" << QStringList{"b.png", "b.xmp"};
+        QTest::newRow("photo replaced") << "photo" << "" << b;
+        QTest::newRow("photo replaced, same size and time") << "sameLook" << "" << b;
+        QTest::newRow("photo rewritten in place") << "rewritten" << "" << b;
+        QTest::newRow("sidecar replaced") << "sidecar" << "" << a;
+        QTest::newRow("sidecar rewritten in place") << "sidecarRewritten" << "" << a;
+        QTest::newRow("sidecar added") << "sidecarAdded" << "" << QStringList{"b.png", "b.xmp"};
+        QTest::newRow("sidecar removed") << "sidecarRemoved" << "" << QStringList{"a.png"};
+        QTest::newRow("sidecar now shared") << "shared" << "" << QStringList{"a.png"};
+        QTest::newRow("sidecar no longer shared") << "unshared" << "" << a;
+        QTest::newRow("one of several") << "several" << "" << QStringList{"a.png", "a.xmp", "b.png", "c.png"};
+        QTest::newRow("photo left the catalog") << "removed" << "" << a;
+        QTest::newRow("photo gone") << "gone" << "isn't at its saved location" << QStringList{};
+        QTest::newRow("photo with a virtual copy") << "copy" << "still has virtual copies (1)" << QStringList{};
+        QTest::newRow("folder that can't be read") << "unreadable" << "can't read the status of “b.png”" << QStringList{};
+    }
+    void trashMovesOnlyWhatWasConfirmed() {
+        QFETCH(QString, how);
+        QFETCH(QString, problem);
+        QFETCH(QStringList, moved);
+        if (how == "unreadable" && ::geteuid() == 0)
+            QSKIP("Root can read any folder.");
+        TrashedFixture f;
+        f.prepare();
+        QVERIFY(!QTest::currentTestFailed());
+        const QString raw = f.folder + "/a.NEF", bSidecar = f.folder + "/b.xmp", aside = f.dir.filePath("aside");
+        if (how == "unshared")
+            QVERIFY(write(raw, "the raw half, not in the catalog"));
+        const QStringList keys = how == "several"   ? QStringList{f.aKey, f.bKey, f.cKey}
+                                 : how == "removed" ? QStringList{f.aKey, f.cKey}
+                                 : moved.contains("a.png") ? QStringList{f.aKey} : QStringList{f.bKey};
+        const QVariantMap plan = f.backend->deletePlan(keys);
+        QCOMPARE(plan.value("error").toString(), QString());
+        QCOMPARE(plan.value("sidecars").toStringList().contains("a.xmp"), keys.contains(f.aKey) && how != "unshared");
+
+        // Another file in place of path, as an app that saves through a new file leaves it.
+        const auto replace = [&](const QString &path, const QByteArray &contents) {
+            return write(path + ".new", contents) && ::rename(QFile::encodeName(path + ".new").constData(),
+                                                              QFile::encodeName(path).constData()) == 0;
+        };
+        const auto rewrite = [&](const QString &path) {
+            QByteArray contents = fileState(path).bytes;
+            contents.back() = char(contents.back() ^ 1);
+            QFile file(path);
+            return file.open(QIODevice::ReadWrite) && file.write(contents) == contents.size();
+        };
+        if (how == "reproduction")
+            QVERIFY(replace(f.b, "another photo") && write(bSidecar, "another sidecar"));
+        else if (how == "photo" || how == "several")
+            QVERIFY(replace(f.b, "another photo"));
+        else if (how == "sameLook") {
+            struct stat before {};
+            QCOMPARE(::stat(QFile::encodeName(f.b).constData(), &before), 0);
+            QVERIFY(replace(f.b, QByteArray(before.st_size, 'x')));
+            const timespec times[]{before.st_atim, before.st_mtim};
+            QCOMPARE(::utimensat(AT_FDCWD, QFile::encodeName(f.b).constData(), times, 0), 0);
+        } else if (how == "rewritten")
+            QVERIFY(rewrite(f.b));
+        else if (how == "sidecar")
+            QVERIFY(replace(f.sidecar, "another sidecar"));
+        else if (how == "sidecarRewritten")
+            QVERIFY(rewrite(f.sidecar));
+        else if (how == "sidecarAdded")
+            QVERIFY(write(bSidecar, "another sidecar"));
+        else if (how == "sidecarRemoved")
+            QVERIFY(QFile::rename(f.sidecar, aside));
+        else if (how == "shared")
+            QVERIFY(write(raw, "the raw half, not in the catalog"));
+        else if (how == "unshared")
+            QVERIFY(QFile::rename(raw, aside));
+        else if (how == "removed")
+            QCOMPARE(f.backend->removePhotos({f.cKey}), QString());
+        else if (how == "gone")
+            QVERIFY(QFile::rename(f.b, aside));
+        else if (how == "copy")
+            QCOMPARE(f.backend->createVirtualCopies({f.bKey}), 1);
+        else
+            QCOMPARE(::chmod(QFile::encodeName(f.folder).constData(), 0600), 0);
+        const auto readable = qScopeGuard([&] { ::chmod(QFile::encodeName(f.folder).constData(), 0700); });
+        QVERIFY(f.settle());
+
+        const auto before = TrashedFixture::contents(f.folder);
+        const auto photos = FilesFixture::keys(*f.backend);
+        const auto undo = f.backend->fileUndo();
+        QSignalSpy finished(f.backend.get(), &Backend::fileOperationFinished);
+        const QVariantMap next = f.backend->deletePhotos(plan);
+        QVERIFY(!f.backend->catalogTransfer());
+        QVERIFY(!next.isEmpty());
+        QVERIFY(finished.isEmpty() && !f.backend->catalogSaving());
+        QCOMPARE(TrashedFixture::contents(f.folder), before);
+        QVERIFY(TrashedFixture::contents(f.trashFolder).isEmpty());
+        QCOMPARE(FilesFixture::keys(*f.backend), photos);
+        QCOMPARE(f.backend->fileUndo(), undo);
+        const QString error = next.value("error").toString();
+        if (!problem.isEmpty()) {
+            QVERIFY2(error.contains(problem), qPrintable(error));
+            return;
+        }
+        QCOMPARE(error, QString());
+        QVERIFY2(next.value("notice").toString().contains("files changed"), qPrintable(next.value("notice").toString()));
+        QStringList named = next.value("names").toStringList() + next.value("sidecars").toStringList();
+        named.sort();
+        QCOMPARE(named, moved);
+
+        // Confirmed again, exactly those move, and Undo brings them back.
+        QCOMPARE(f.backend->deletePhotos(next), QVariantMap());
+        QVERIFY(finished.wait(10000));
+        QCOMPARE(finished.first().at(1).toString(), QString());
+        QCOMPARE(f.trash.trashedFiles(), moved);
+        QVERIFY(f.settle());
+        QVERIFY(f.undoTrash());
+        QCOMPARE(TrashedFixture::contents(f.folder), before);
+        QCOMPARE(FilesFixture::keys(*f.backend), photos);
+    }
+
+    // Issue #298, finding 2: each file is checked again right before it moves. One that changed after the
+    // confirmation stays, and those that had moved come back.
+    void trashChecksEachFileBeforeItMoves_data() {
+        QTest::addColumn<QString>("how");
+        QTest::newRow("a later photo replaced") << "photo";
+        QTest::newRow("a later photo rewritten") << "rewritten";
+        QTest::newRow("the sidecar replaced") << "sidecar";
+        QTest::newRow("the sidecar shared") << "shared";
+        QTest::newRow("a later photo gone") << "gone";
+    }
+    void trashChecksEachFileBeforeItMoves() {
+        QFETCH(QString, how);
+        TrashedFixture f;
+        f.prepare();
+        QVERIFY(!QTest::currentTestFailed());
+        const auto photos = FilesFixture::keys(*f.backend);
+        // Every pool thread is taken, so the confirmed plan is checked but nothing moves yet.
+        auto *pool = QThreadPool::globalInstance();
+        QSemaphore held, release;
+        const int threads = pool->maxThreadCount();
+        QTRY_COMPARE(pool->activeThreadCount(), 0);
+        for (int i = 0; i < threads; ++i)
+            pool->start([&] {
+                held.release();
+                release.acquire();
+            });
+        const auto free = qScopeGuard([&] {
+            release.release(threads);
+            pool->waitForDone();
+        });
+        QVERIFY(held.tryAcquire(threads, 10000));
+        QSignalSpy finished(f.backend.get(), &Backend::fileOperationFinished);
+        QCOMPARE(startTrash(*f.backend, {f.aKey, f.cKey}), QString());
+        if (how == "photo")
+            QVERIFY(QFile::remove(f.c) && write(f.c, "another photo"));
+        else if (how == "rewritten")
+            QVERIFY(write(f.c, "another photo"));
+        else if (how == "sidecar")
+            QVERIFY(QFile::remove(f.sidecar) && write(f.sidecar, "another sidecar"));
+        else if (how == "shared")
+            QVERIFY(write(f.folder + "/a.NEF", "the raw half, not in the catalog"));
+        else
+            QVERIFY(QFile::remove(f.c));
+        const auto before = TrashedFixture::contents(f.folder);
+        release.release(threads);
+        QVERIFY(finished.wait(10000));
+        release.acquire(release.available());
+        const QString error = finished.first().at(1).toString();
+        QCOMPARE(TrashedFixture::contents(f.folder), before);
+        QVERIFY(TrashedFixture::contents(f.trashFolder).isEmpty());
+        QCOMPARE(FilesFixture::keys(*f.backend), photos);
+        QCOMPARE(f.backend->fileUndo().value("kind").toString(), QString());
+        const QString name = how == "sidecar" || how == "shared" ? "a.xmp" : "c.png";
+        QVERIFY2(error.startsWith(QString("“%1” changed after you confirmed").arg(name)), qPrintable(error));
+        QVERIFY2(!error.contains("stays in the trash"), qPrintable(error));
+        QVERIFY(f.settle());
+        // A new confirmation moves what is there now.
+        if (how != "gone")
+            QVERIFY(f.trashPhotos({f.aKey, f.cKey}));
+    }
+
+    // Issue #298, finding 2: Photo Lab's own sidecar write that ends while the confirmation is open asks again.
+    // Until it has ended, confirming keeps the plan as it was shown.
+    void trashAsksAgainAfterASidecarWrite() {
+        TrashedFixture f;
+        f.prepare();
+        QVERIFY(!QTest::currentTestFailed());
+        FilesFixture::open(*f.backend, f.bKey);
+        QVERIFY(f.settle());
+        const QVariantMap plan = f.backend->deletePlan({f.bKey});
+        QCOMPARE(plan.value("sidecars").toStringList(), QStringList());
+        QSemaphore writing, release;
+        sidecar_write_testing::setBeforeReplace([&] {
+            writing.release();
+            release.acquire();
+        });
+        const auto unhook = qScopeGuard([&] {
+            release.release();
+            sidecar_write_testing::setBeforeReplace({});
+        });
+        QSignalSpy written(f.backend.get(), &Backend::sidecarWriteFinished);
+        QCOMPARE(f.backend->writeSidecar(f.bKey), QString("started"));
+        QVERIFY(writing.tryAcquire(1, 10000));
+        QVariantMap waiting = f.backend->deletePhotos(plan);
+        QVERIFY(waiting.take("notice").toString().contains("busy"));
+        QCOMPARE(waiting, plan);
+        release.release();
+        QVERIFY(written.wait(10000));
+        QCOMPARE(written.first().at(1).toString(), QString());
+        QVERIFY(f.settle());
+
+        const QVariantMap next = f.backend->deletePhotos(waiting);
+        QVERIFY(next.value("notice").toString().contains("files changed"));
+        QCOMPARE(next.value("sidecars").toStringList(), QStringList{"b.xmp"});
+        QVERIFY(TrashedFixture::contents(f.trashFolder).isEmpty());
+        QSignalSpy finished(f.backend.get(), &Backend::fileOperationFinished);
+        QCOMPARE(f.backend->deletePhotos(next), QVariantMap());
+        QVERIFY(finished.wait(10000));
+        QCOMPARE(f.trash.trashedFiles(), (QStringList{"b.png", "b.xmp"}));
+        QVERIFY(f.settle());
     }
 
     // Issue #298, U2: each file is checked again right before it moves. One swapped after undo started sends
@@ -15775,10 +15999,10 @@ private slots:
         QVERIFY2(refusal.contains("a.png") && refusal.contains("virtual copies (1)") &&
                      refusal.contains("Remove them from the catalog first"),
                  qPrintable(refusal));
-        QCOMPARE(backend.deletePhotos({a}), refusal);
+        QCOMPARE(startTrash(backend, {a}), refusal);
         QVERIFY(!backend.catalogTransfer());
         QVERIFY(backend.deletePlan({copy}).value("error").toString().contains("virtual copy"));
-        QVERIFY(!backend.deletePhotos({copy}).isEmpty());
+        QVERIFY(!startTrash(backend, {copy}).isEmpty());
         QCOMPARE(backend.photos().size(), 3);
         QCOMPARE(fileState(f.a), aBefore);
         QVERIFY(f.trash.trashedFiles().isEmpty());
@@ -15787,7 +16011,7 @@ private slots:
         QTRY_VERIFY(!backend.catalogSaving() && backend.canBackupCatalog());
         QCOMPARE(backend.deletePlan({a}).value("error").toString(), QString());
         QSignalSpy finished(&backend, &Backend::fileOperationFinished);
-        QCOMPARE(backend.deletePhotos({a}), QString());
+        QCOMPARE(startTrash(backend, {a}), QString());
         QVERIFY(finished.wait(10000));
         QCOMPARE(f.trash.trashedFiles(), QStringList{"a.png"});
         QCOMPARE(FilesFixture::keys(backend), QStringList{b});
@@ -15796,7 +16020,7 @@ private slots:
         // A missing original has nothing to move.
         QVERIFY(QFile::rename(f.b, f.dir.filePath("away.png")));
         QVERIFY(backend.deletePlan({b}).value("error").toString().contains("isn't at its saved location"));
-        QVERIFY(!backend.deletePhotos({b}).isEmpty());
+        QVERIFY(!startTrash(backend, {b}).isEmpty());
         QCOMPARE(f.trash.trashedFiles(), QStringList{"a.png"});
         QTRY_VERIFY(!backend.catalogSaving());
     }

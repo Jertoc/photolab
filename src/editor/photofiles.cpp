@@ -107,6 +107,28 @@ std::optional<QByteArray> identityOf(const struct statx &status, quint32 filesys
         ? stays : stays + ' ' + QByteArray::number(quint64(status.stx_size)) + ' ' + time(status.stx_mtime);
 }
 
+std::optional<QString> fileStamp(const QString &path) {
+    // The file itself, so that its status and its filesystem are of one file; this needs no right to read it.
+    const int file = ::open(QFile::encodeName(path).constData(), O_PATH | O_NOFOLLOW | O_CLOEXEC);
+    if (file < 0)
+        return errno == ENOENT || errno == ENOTDIR || errno == ENAMETOOLONG ? std::optional(QString()) : std::nullopt;
+    const auto close = qScopeGuard([file] { ::close(file); });
+    struct statx status {};
+    struct statfs filesystem {};
+    if (::statx(file, "", AT_EMPTY_PATH, STATX_BASIC_STATS | STATX_BTIME, &status) != 0 ||
+        ::fstatfs(file, &filesystem) != 0)
+        return std::nullopt;
+    const auto identity = identityOf(status, quint32(filesystem.f_type));
+    if (!identity)
+        return std::nullopt;
+    if (identity->isEmpty())
+        return QString();
+    if ((status.stx_mask & (STATX_SIZE | STATX_MTIME)) != (STATX_SIZE | STATX_MTIME))
+        return std::nullopt;
+    return QStringLiteral("%1 %2 %3.%4").arg(QString::fromLatin1(*identity)).arg(quint64(status.stx_size))
+        .arg(qint64(status.stx_mtime.tv_sec)).arg(status.stx_mtime.tv_nsec);
+}
+
 namespace {
 // What a trash folder holds under a name. Unknown when the folder or the file can't be read now, as on a
 // drive that isn't mounted, or the filesystem leaves out what tells the file.
@@ -227,6 +249,11 @@ QString moveBack(const QString &movedTo, const QString &original) {
         return {};
     return QObject::tr(" “%1” couldn't be moved back to “%2”, so it is still at “%3”: %4.")
         .arg(fileName(original), QFileInfo(original).absolutePath(), movedTo, errorText(code));
+}
+
+QString unreadableFile(const QString &path) {
+    return QObject::tr("Photo Lab can't read the status of “%1” now, so it can't move to the trash.")
+        .arg(fileName(path));
 }
 
 // The file name of another file in sidecar's folder with its base name and a RAW or JPEG extension,
@@ -490,7 +517,7 @@ QString PhotoFiles::remove(const QStringList &keys) {
 }
 
 QVariantMap PhotoFiles::deletePlan(const QStringList &keys) const {
-    QStringList names, sidecars;
+    QStringList names, sidecars, stamps, sidecarStamps;
     QSet<QString> deleted;
     for (const auto &key : keys) {
         const int row = m_library.rowForKey(key);
@@ -506,12 +533,16 @@ QVariantMap PhotoFiles::deletePlan(const QStringList &keys) const {
         if (copies > 0)
             return {{"error", tr("“%1” still has virtual copies (%2). Remove them from the catalog first, then move "
                                  "it to the trash.").arg(name).arg(copies)}};
-        if (!isRegularFile(photo.path))
+        const auto stamp = photofiles::fileStamp(photo.path);
+        if (!stamp)
+            return {{"error", unreadableFile(photo.path)}};
+        if (stamp->isEmpty())
             return {{"error", tr("“%1” isn't at its saved location, so there is nothing to move to the trash. "
                                  "Remove it from the catalog instead.").arg(name)}};
         if (!deleted.contains(photo.path)) {
             deleted.insert(photo.path);
             names.append(photo.path);
+            stamps.append(*stamp);
         }
     }
     if (names.isEmpty())
@@ -525,8 +556,15 @@ QVariantMap PhotoFiles::deletePlan(const QStringList &keys) const {
                                             return !deleted.contains(other.path) && sidecarPathFor(other.path) == sidecar;
                                         }) ||
                             !pairedFile(sidecar, deleted).isEmpty();
-        if (!shared && !sidecars.contains(sidecar) && isRegularFile(sidecar))
-            sidecars.append(sidecar);
+        if (shared || sidecars.contains(sidecar))
+            continue;
+        const auto stamp = photofiles::fileStamp(sidecar);
+        if (!stamp)
+            return {{"error", unreadableFile(sidecar)}};
+        if (stamp->isEmpty())
+            continue;
+        sidecars.append(sidecar);
+        sidecarStamps.append(*stamp);
     }
     QStringList nameList, sidecarList;
     for (const auto &path : std::as_const(names))
@@ -534,17 +572,28 @@ QVariantMap PhotoFiles::deletePlan(const QStringList &keys) const {
     for (const auto &path : std::as_const(sidecars))
         sidecarList.append(fileName(path));
     return {{"error", QString()}, {"names", nameList}, {"sidecars", sidecarList},
-            {"paths", names}, {"sidecarPaths", sidecars}};
+            {"keys", keys}, {"paths", names}, {"sidecarPaths", sidecars}, {"stamps", stamps + sidecarStamps}};
 }
 
-QString PhotoFiles::moveToTrash(const QStringList &keys) {
-    const QVariantMap plan = deletePlan(keys);
-    if (const QString error = plan.value("error").toString(); !error.isEmpty())
-        return error;
-    if (!m_callbacks.canEdit() || !m_catalog.canBackup())
-        return busyMessage();
+QVariantMap PhotoFiles::moveToTrash(const QVariantMap &confirmed) {
+    const QStringList keys = confirmed.value("keys").toStringList();
+    QVariantMap plan = deletePlan(keys);
+    if (!plan.value("error").toString().isEmpty())
+        return plan;
+    if (!m_callbacks.canEdit() || !m_catalog.canBackup()) {
+        plan = confirmed;
+        plan.insert("notice", busyMessage());
+        return plan;
+    }
+    for (const auto *part : {"paths", "sidecarPaths", "stamps"})
+        if (plan.value(part).toStringList() != confirmed.value(part).toStringList()) {
+            plan.insert("notice", tr("The files changed while this was open, so nothing was moved: check the new "
+                                     "list and confirm again."));
+            return plan;
+        }
     const QStringList originals = plan.value("paths").toStringList();
     const QStringList files = originals + plan.value("sidecarPaths").toStringList();
+    const QStringList stamps = plan.value("stamps").toStringList();
     QStringList ids;
     for (const auto &key : keys) {
         const int row = m_library.rowForKey(key);
@@ -581,12 +630,22 @@ QString PhotoFiles::moveToTrash(const QStringList &keys) {
         }
         emit finished(QStringLiteral("delete"), result.error);
     });
-    watcher->setFuture(QtConcurrent::run([files, catalogLock = m_catalog.lock()] {
+    watcher->setFuture(QtConcurrent::run([files, stamps, originals, catalogLock = m_catalog.lock()] {
         Q_UNUSED(catalogLock);
         Result result;
-        for (const auto &path : files) {
+        const QSet<QString> photos(originals.cbegin(), originals.cend());
+        for (qsizetype i = 0; i < files.size(); ++i) {
+            const QString &path = files[i];
             QString error;
-            const auto trashed = photofiles::moveToTrash(path, &error);
+            std::optional<photofiles::Trashed> trashed;
+            // Each file is checked again right before it moves (issue #298).
+            const auto stamp = photofiles::fileStamp(path);
+            if (!stamp)
+                error = unreadableFile(path);
+            else if (*stamp != stamps[i] || (i >= originals.size() && !pairedFile(path, photos).isEmpty()))
+                error = tr("“%1” changed after you confirmed, so the move to the trash stopped.").arg(fileName(path));
+            else
+                trashed = photofiles::moveToTrash(path, &error);
             if (!trashed) {
                 // Nothing is half done: what already went comes back from the trash, or the error says
                 // what stays there.
