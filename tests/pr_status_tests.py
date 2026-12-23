@@ -15,26 +15,32 @@ HEAD = "1" * 40
 BASE = "2" * 40
 OLD_HEAD = "3" * 40
 OLD_BASE = "4" * 40
+# https://github.com/Jertoc/photolab/pull/322#issuecomment-7988631233, as recorded.
+REAL_REVIEW = (ROOT / "tests/fixtures/review_comment_322.md").read_text()
+REAL_HEAD = "3ca6ce7d59230d1cfcf58648731d344bff37d6af"
+REAL_BASE = "09f0a72dd17229ece71ff3fbd310cfc48d6ec649"
 
 
-def pr(comments, head=HEAD, state="OPEN"):
+def pr(comments, head=HEAD, state="OPEN", association="OWNER"):
     return {
         "number": 7, "url": "https://example.invalid/pull/7", "body": "Part of #5.",
         "state": state, "isDraft": False, "mergeable": "MERGEABLE",
         "mergeStateStatus": "CLEAN", "mergeCommit": None, "headRefOid": head,
         "baseRefName": "main", "closingIssuesReferences": [],
         "statusCheckRollup": [{"name": "Build and test", "conclusion": "SUCCESS"}],
-        "comments": [{"body": body} for body in comments], "liveBase": BASE,
+        "comments": [{"author": {"login": "reviewer"}, "authorAssociation": association, "body": body}
+                     for body in comments],
+        "liveBase": BASE,
     }
 
 
 class PrStatusReviewTests(unittest.TestCase):
-    def status(self, details, *args):
+    def status(self, details, *args, script=ROOT / "bin/pr-status"):
         with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as fixture:
             json.dump(details, fixture)
         self.addCleanup(os.unlink, fixture.name)
         result = subprocess.run(
-            [str(ROOT / "bin/pr-status"), "7", *args],
+            [str(script), "7", *args],
             env={**os.environ, "PHOTOLAB_PR_STATUS_FIXTURE": fixture.name},
             capture_output=True, text=True, check=True)
         return dict(line.split(": ", 1) for line in result.stdout.splitlines() if ": " in line)
@@ -137,6 +143,19 @@ class PrStatusReviewTests(unittest.TestCase):
         out = self.status(pr([fenced_then_real]))
         self.assertEqual(out["Review verdict"], "Changes requested (latest review comment)")
 
+    def test_tilde_fences_and_indented_headings(self):
+        ready = f"## Fresh AI review — Ready\n\nHead `{HEAD}`, base `{BASE}`."
+        out = self.status(pr([f"~~~markdown\n{ready}\n~~~"]))
+        self.assertEqual(out["Review verdict"], "no review comment recognized")
+        out = self.status(pr([ready, "  ## Fresh AI review — Changes requested"]))
+        self.assertEqual(out["Review verdict"], "Changes requested (latest review comment)")
+
+    def test_runs_through_a_symlink(self):
+        with tempfile.TemporaryDirectory() as folder:
+            link = Path(folder) / "pr-status"
+            link.symlink_to(ROOT / "bin/pr-status")
+            self.assertEqual(self.status(pr([]), script=link)["PR head"], HEAD)
+
     def test_old_one_line_format(self):
         out = self.status(pr([f"Fresh review approved head `{HEAD}` against live base `{BASE}`."]))
         self.assertEqual(out["Review verdict"], "Ready (latest review comment)")
@@ -150,6 +169,60 @@ class PrStatusReviewTests(unittest.TestCase):
         out = self.status(pr(["Looks fine to me."]))
         self.assertEqual(out["Review verdict"], "no review comment recognized")
         self.assertEqual(out["Reviewed head/base"], "no Ready review recorded")
+
+    def test_real_review_with_shas_on_separate_lines(self):
+        for body in [REAL_REVIEW, REAL_REVIEW.replace("\n", "\r\n")]:
+            out = self.status({**pr([body], head=REAL_HEAD), "liveBase": REAL_BASE})
+            self.assertEqual(out["Review verdict"], "Ready (latest review comment)")
+            self.assertEqual((out["Reviewed head"], out["Reviewed base"]), (REAL_HEAD, REAL_BASE))
+            self.assertEqual(out["Review"], "matches current head and base")
+
+    def test_separate_line_variants(self):
+        for shas in [f"Head: `{HEAD}`\nBase: `{BASE}`", f"* head: `{HEAD}`\n* base: `{BASE}` (live `main`)",
+                     f"- **Head:** `{HEAD}`\n- **Base:** `{BASE}`", f"- **Head**: `{HEAD}`\n- **Base**: `{BASE}`"]:
+            with self.subTest(shas=shas):
+                out = self.status(pr([f"## Fresh AI review — Ready\n\n{shas}\n"]))
+                self.assertEqual(out["Review"], "matches current head and base")
+
+    def test_last_pair_wins_in_either_form(self):
+        old, new = (OLD_HEAD, OLD_BASE), (HEAD, BASE)
+        line, lines = "Head `{}`, base `{}`.", "- Head: `{}`\n- Base: `{}`"
+        for first, last in [(line, lines), (lines, line), (lines, lines), (line, line)]:
+            with self.subTest(first=first, last=last):
+                out = self.status(pr([
+                    f"## Fresh AI review — Ready\n\n{first.format(*old)}\n\nThen:\n\n{last.format(*new)}"]))
+                self.assertEqual((out["Reviewed head"], out["Reviewed base"]), new)
+
+    def test_unrelated_head_and_base_are_not_combined(self):
+        for shas in [
+                f"- Head: `{HEAD}`\n- Checked: the diff\n- Base: `{BASE}`",
+                f"- Head: `{HEAD}`\n\nEarlier review:\n- Base: `{BASE}`",
+                f"- Head: `{HEAD}`\n```\ncode\n```\n- Base: `{BASE}`",
+                f"- Base: `{BASE}`\n- Head: `{HEAD}`",
+                f"- Previous head: `{HEAD}`\n- Base: `{BASE}`",
+                f"- Head: `{HEAD}`\n- Previous base: `{BASE}`",
+                f"- Head: `{HEAD}`, before that `{OLD_HEAD}`\n- Base: `{BASE}`",
+                f"- Head: `{HEAD}`\n- Base: `{BASE[:7]}`",
+                f"- Head: `{HEAD[:7]}`\n- Base: `{BASE}`",
+                f"- Head: `{HEAD}0`\n- Base: `{BASE}`",
+                f"I read head `{HEAD}`.\n\nThe earlier review used base `{BASE}`.",
+                f"```\n- Head: `{HEAD}`\n- Base: `{BASE}`\n```"]:
+            with self.subTest(shas=shas):
+                out = self.status(pr([f"## Fresh AI review — Ready\n\n{shas}\n"]))
+                self.assertEqual(out["Reviewed head/base"], "the last Ready review records no full head and base SHAs")
+
+    def test_only_accounts_with_write_access_review(self):
+        ready = f"## Fresh AI review — Ready\n\nHead `{HEAD}`, base `{BASE}`."
+        for association in ["OWNER", "MEMBER", "COLLABORATOR"]:
+            with self.subTest(association=association):
+                out = self.status(pr([ready], association=association))
+                self.assertEqual(out["Review"], "matches current head and base")
+                self.assertNotIn("Ignored reviews, no write access", out)
+        for association in ["CONTRIBUTOR", "FIRST_TIME_CONTRIBUTOR", "NONE", None]:
+            with self.subTest(association=association):
+                out = self.status(pr([ready], association=association))
+                self.assertEqual(out["Review verdict"], "no review comment recognized")
+                self.assertEqual(out["Ignored reviews, no write access"], "reviewer")
 
     def test_provided_shas_override_comments(self):
         out = self.status(pr([f"## Fresh AI review — Changes requested\n\nHead `{OLD_HEAD}`, base `{BASE}`."]),
