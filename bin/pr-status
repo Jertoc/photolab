@@ -53,6 +53,7 @@ jq -r -L bin --arg live "$live_base" --arg head "${2:-}" --arg base "${3:-}" '
     (if $latest == null then "Review verdict: no review comment recognized"
      else "Review verdict: \($latest.verdict) (latest review comment)"
      end),
+    (ignored_reviewers | select(. != []) | "Ignored reviews, no write access: \(join(", "))"),
     (if $review == null then "Reviewed head/base: no Ready review recorded"
      elif $review.head == null then "Reviewed head/base: the last Ready review records no full head and base SHAs"
      else "Reviewed head: \($review.head)",

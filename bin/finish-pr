@@ -48,8 +48,14 @@ verify_identity() {
 }
 
 # The latest review recorded on the PR decides, and it must be Ready for exactly this head and base.
+ignored_before=
 verify_review() {
-    local result
+    local result ignored
+    ignored=$(jq -r -L "$bin" 'include "pr-review"; ignored_reviewers | join(", ")' <<< "$1") || return 1
+    if [[ -n $ignored && $ignored != "$ignored_before" ]]; then
+        echo "Ignored a review of PR #$pr by $ignored: no write access to the repository." >&2
+    fi
+    ignored_before=$ignored
     result=$(jq -r -L "$bin" --arg head "$head" --arg base "$base" '
         include "pr-review";
         reviews | last |
@@ -58,7 +64,7 @@ verify_review() {
         elif .verdict != "Ready" then
             "is not ready to merge. The verdict of its latest review is: \(.verdict)."
         elif .head == null or .base == null then
-            "has a Ready review that does not state both full SHAs as: Head `SHA`, base `SHA`."
+            "has a Ready review that does not state both full SHAs, as: Head `SHA`, base `SHA`."
         elif .head != $head or .base != $base then
             "has a Ready review of another head or base: head \(.head), base \(.base). Review head \($head) against base \($base)."
         else "ready" end

@@ -95,9 +95,16 @@ Use `bin/pr-status [PR_NUMBER]` to see the issue references, PR head, live base,
 Head `REVIEWED_HEAD_SHA`, base `REVIEWED_BASE_SHA`. CI passes.
 ```
 
-Use `## Fresh AI review — Changes requested` for the other verdict, and a heading such as `## Re-review after the CI failure — Ready` for a repeat review. Only the comment's first heading counts, and any other verdict, such as `Not ready`, is treated as not Ready. A Ready review without both full SHAs never matches the current head and base. When a comment mentions several heads, put the final head and base last. A line that starts with the older `Fresh review approved head SHA against live base SHA`, with each SHA in backticks, still counts as Ready. Text inside code fences is ignored.
+The SHAs can also stand on two lines, with the base directly under the head:
 
-Anyone can comment on a public repository, so a review counts only when the comment's author has write access: GitHub's `authorAssociation` is `OWNER`, `MEMBER`, or `COLLABORATOR`. Comments by the OpenBot app don't count. Only PR comments are read, not reviews submitted with GitHub's own review form.
+```markdown
+- Head: `REVIEWED_HEAD_SHA`
+- Base: `REVIEWED_BASE_SHA`
+```
+
+Use `## Fresh AI review — Changes requested` for the other verdict, and a heading such as `## Re-review after the CI failure — Ready` for a repeat review. Only the comment's first heading counts, and any other verdict, such as `Not ready`, is treated as not Ready. A Ready review without both full SHAs never matches the current head and base. When a comment mentions several heads, put the final head and base last, together in one of these two forms. A line that starts with the older `Fresh review approved head SHA against live base SHA`, with each SHA in backticks, still counts as Ready. Text inside code fences is ignored.
+
+Anyone can comment on a public repository, so a review counts only when the comment's author has write access: GitHub's `authorAssociation` is `OWNER`, `MEMBER`, or `COLLABORATOR`. Both scripts ignore any other review and say so. Comments by the OpenBot app never count. Only PR comments are read, not reviews submitted with GitHub's own review form.
 
 To compare other SHAs with the current head and base, pass both in full with `bin/pr-status PR_NUMBER REVIEWED_HEAD_SHA REVIEWED_BASE_SHA`. The status command only reads GitHub. Use `bin/finish-pr` for the actual merge check.
 

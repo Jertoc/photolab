@@ -16,6 +16,10 @@ HEAD = "1" * 40
 BASE = "2" * 40
 OTHER = "3" * 40
 MERGE = "4" * 40
+# https://github.com/Jertoc/photolab/pull/322#issuecomment-7988631233, as recorded.
+REAL_REVIEW = (ROOT / "tests/fixtures/review_comment_322.md").read_text()
+REAL_HEAD = "3ca6ce7d59230d1cfcf58648731d344bff37d6af"
+REAL_BASE = "09f0a72dd17229ece71ff3fbd310cfc48d6ec649"
 
 FAKE_GH = r'''#!/usr/bin/env python3
 import json, os, subprocess, sys
@@ -65,12 +69,12 @@ else:
 '''
 
 
-def review(verdict="Ready", head=HEAD, base=BASE, association="OWNER"):
-    return comment(f"## Fresh AI review — {verdict}\n\nHead `{head}`, base `{base}`.", association)
+def review(verdict="Ready", head=HEAD, base=BASE, **author):
+    return comment(f"## Fresh AI review — {verdict}\n\nHead `{head}`, base `{base}`.", **author)
 
 
-def comment(body, association="OWNER"):
-    return {"authorAssociation": association, "body": body}
+def comment(body, association="OWNER", login="maintainer"):
+    return {"author": {"login": login}, "authorAssociation": association, "body": body}
 
 
 NO_REVIEW = "PR #7 has no review recorded."
@@ -78,16 +82,17 @@ NOT_READY = "PR #7 is not ready to merge. The verdict of its latest review is: "
 CHANGES_REQUESTED = NOT_READY + "Changes requested."
 OTHER_SHAS = "PR #7 has a Ready review of another head or base: "
 NO_SHAS = "PR #7 has a Ready review that does not state both full SHAs"
+IGNORED = "Ignored a review of PR #7 by {}: no write access to the repository.\n"
 
 
 class FinishPrTests(unittest.TestCase):
-    def finish(self, comments, *args, after=None, main=BASE, relation="ahead", **fields):
+    def finish(self, comments, *args, after=None, head=HEAD, main=BASE, relation="ahead", **fields):
         """Runs the script and returns its result, with the fake's calls as result.calls."""
         home = tempfile.TemporaryDirectory()
         self.addCleanup(home.cleanup)
         home = Path(home.name)
         pr = {
-            "baseRefName": "main", "comments": comments, "headRefOid": HEAD, "isCrossRepository": False,
+            "baseRefName": "main", "comments": comments, "headRefOid": head, "isCrossRepository": False,
             "isDraft": False, "mergeable": "MERGEABLE", "mergeCommit": None, "state": "OPEN",
             "statusCheckRollup": [{"name": "Build and test", "workflowName": "Test", "conclusion": "SUCCESS"}],
             **fields,
@@ -101,7 +106,7 @@ class FinishPrTests(unittest.TestCase):
             (commands / name).write_text(text)
             (commands / name).chmod(0o755)
         result = subprocess.run(
-            [str(ROOT / "bin/finish-pr"), "7", HEAD, BASE, *args], cwd=home, timeout=60,
+            [str(ROOT / "bin/finish-pr"), "7", head, REAL_BASE if main == REAL_BASE else BASE, *args], cwd=home, timeout=60,
             env={**os.environ, "PATH": f"{commands}:{os.environ['PATH']}", "FAKE_GH": str(home)},
             capture_output=True, text=True)
         result.calls = (home / "calls").read_text().splitlines()
@@ -118,11 +123,11 @@ class FinishPrTests(unittest.TestCase):
         self.assertIn(message, result.stderr)
         self.assertEqual(self.commands(result), list(commands))
 
-    def assert_merges(self, result, commands=("checks", "merge")):
-        self.assertEqual((result.returncode, result.stderr), (0, ""))
+    def assert_merges(self, result, commands=("checks", "merge"), head=HEAD, stderr=""):
+        self.assertEqual((result.returncode, result.stderr), (0, stderr))
         self.assertIn(f"Merged PR #7 at {MERGE}.", result.stdout)
         self.assertEqual(self.commands(result), list(commands))
-        self.assertIn(f"pr merge 7 --repo Jertoc/photolab --merge --match-head-commit {HEAD}", result.calls)
+        self.assertIn(f"pr merge 7 --repo Jertoc/photolab --merge --match-head-commit {head}", result.calls)
 
     # Reviews that stop it at once, before the wait for CI, with and without --merge. The PR is a
     # draft, so a merge would also mark it ready.
@@ -154,14 +159,25 @@ class FinishPrTests(unittest.TestCase):
 
     def test_ready_review_without_both_full_shas(self):
         for shas in ["", f"Head `{HEAD}`.", f"Base `{BASE}`.", f"Head `{HEAD[:7]}`, base `{BASE[:7]}`.",
-                     f"- Head: `{HEAD}`\n- Base: `{BASE}`"]:
+                     f"- Head: `{HEAD}`\n- Base: `{BASE[:7]}`"]:
             self.assert_stops_early([review(), comment(f"## Re-review — Ready\n\n{shas}")], NO_SHAS)
 
-    def test_reviews_by_accounts_without_write_access_do_not_count(self):
+    def test_reviews_by_accounts_without_write_access_are_ignored(self):
         for association in ["CONTRIBUTOR", "NONE", None]:
-            self.assert_stops_early([review(association=association)], NO_REVIEW)
-        # Nor can such an account hold up a merge.
-        self.assert_merges(self.finish([review(), review("Changes requested", association="NONE")], "--merge"))
+            comments = [review(association=association, login="stranger")]
+            self.assert_stops_early(comments, IGNORED.format("stranger") + NO_REVIEW)
+        self.assert_stops_early([review(association="NONE", login="")], IGNORED.format("an unknown account"))
+        # Nor can such an account hold up a merge. It is named once, however often the PR is checked.
+        comments = [review(), review("Changes requested", association="NONE", login="stranger"), review(),
+                    review("Changes requested", association="NONE", login="app")]
+        self.assert_merges(self.finish(comments, "--merge", isDraft=True), ["checks", "ready", "merge"],
+                           stderr=IGNORED.format("app, stranger"))
+
+    def test_real_review_with_shas_on_separate_lines(self):
+        comments = [comment(REAL_REVIEW), comment("## QA: PASS (T1 to T4)", "CONTRIBUTOR")]
+        self.assert_merges(self.finish(comments, "--merge", head=REAL_HEAD, main=REAL_BASE), head=REAL_HEAD)
+        # The same review doesn't cover another head.
+        self.assert_stops_early(comments, OTHER_SHAS)
 
     def test_ready_review_merges(self):
         for association in ["OWNER", "MEMBER", "COLLABORATOR"]:
