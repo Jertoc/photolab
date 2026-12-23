@@ -40,6 +40,7 @@
 #include <algorithm>
 #include <atomic>
 #include <sys/stat.h>
+#include <unistd.h>
 #include "architecturefixture.h"
 #include "imaging/upright.h"
 #include "editor/backend.h"
@@ -11037,6 +11038,99 @@ private slots:
         QTRY_VERIFY(w.backend.libraryModel()->rowForKey(w.keys[0]) >= 0 && !w.backend.catalogTransfer());
         QVERIFY(checked().isEmpty());
         QTRY_VERIFY(!w.backend.catalogSaving());
+        QVERIFY2(w.warnings.isEmpty(), qPrintable(w.warnings.join('\n')));
+    }
+
+    // Issue #298: in the smallest window, the controls scroll to why Undo was refused, whole, or to its start when
+    // it is taller than they are; again for the same words after a scroll, and not without a message.
+    void undoRefusalIsWholeInASmallWindow_data() {
+        QTest::addColumn<QString>("how");
+        QTest::newRow("another file in the trash") << "swapped";
+        QTest::newRow("one of three is gone") << "gone";
+        QTest::newRow("a trash that can't be read") << "unreadable";
+        QTest::newRow("a message taller than the controls") << "tall";
+    }
+    void undoRefusalIsWholeInASmallWindow() {
+        QFETCH(QString, how);
+        if (how == "unreadable" && ::geteuid() == 0)
+            QSKIP("Root can read any folder.");
+        QTemporaryDir dir;
+        TrashEnvironment trash(dir.path());
+        ConfigHome config(dir.filePath("config"));
+        ClickWindow w(dir.path(), dir.filePath("ui-settings.json"));
+        const int photos = how == "tall" ? 7 : 4, trashed = photos - 1;
+        if (how == "tall")
+            for (int index = 0; index < photos; ++index)
+                w.names << QString("a long name ").repeated(18) + QString::number(index);
+        QVERIFY(w.openLibrary(dir.path(), photos, QSize(680, 540)));
+        QCOMPARE(w.window->size(), QSize(680, 540));
+        auto *controls = w.find("libraryControls"), *message = w.find("libraryFileMessage");
+        auto *status = w.find("operationStatus");
+        QVERIFY(controls && message && status);
+        auto *flick = controls->property("contentItem").value<QQuickItem *>();
+        const auto top = [&] { return flick->property("contentY").toDouble(); };
+        const auto whole = [&] {
+            return message->isVisible() && message->height() >= message->implicitHeight() &&
+                   sceneRect(controls).adjusted(-1, -1, 1, 1).contains(sceneRect(message));
+        };
+        const auto idle = [&] { return !w.backend.catalogSaving() && w.backend.canBackupCatalog(); };
+
+        w.library->setProperty("reviewKeys", w.keys.mid(0, trashed));
+        QTRY_VERIFY(idle());
+        QVERIFY(w.click("deleteMarkedPhotos"));
+        QTRY_VERIFY(w.shows("confirmDeletePhotos"));
+        QVERIFY(QMetaObject::invokeMethod(w.find("confirmDeletePhotos"), "clicked"));
+        QTRY_VERIFY(w.backend.photos().size() == 1 && !w.backend.catalogTransfer() && idle());
+        QCOMPARE(status->property("text").toString(), QString("Moved to the trash."));
+        const QString files = trash.trash() + "/files";
+        const QStringList names = trash.trashedFiles();
+        QCOMPARE(names.size(), trashed);
+        if (how == "unreadable") {
+            QCOMPARE(::chmod(QFile::encodeName(files).constData(), 0), 0);
+        } else {
+            for (const auto &name : how == "tall" ? names : names.mid(0, 1))
+                QVERIFY(QFile::remove(files + "/" + name));
+            if (how == "swapped")
+                QVERIFY(write(files + "/" + names[0], "another file"));
+        }
+        const auto readable = qScopeGuard([&] { ::chmod(QFile::encodeName(files).constData(), 0700); });
+
+        QVERIFY(w.click("undoFileOperation"));
+        QTRY_VERIFY(message->isVisible());
+        w.settle();
+        const QString words = message->property("text").toString();
+        const QString shown = QString("%1 px of message at %2, controls %3 px at %4: %5").arg(message->height())
+            .arg(sceneRect(message).top()).arg(controls->height()).arg(sceneRect(controls).top()).arg(words);
+        if (how == "tall") {
+            QVERIFY2(message->height() > controls->height(), qPrintable(shown));
+            QVERIFY2(qAbs(sceneRect(message).top() - sceneRect(controls).top()) <= 1, qPrintable(shown));
+            return;
+        }
+        QVERIFY2(whole(), qPrintable(shown));
+        // The status line no longer says that the photos moved to the trash.
+        QVERIFY2(!status->isVisible(), qPrintable(status->property("text").toString()));
+
+        // It scrolls once: the controls stay where the user takes them, until the same refusal comes again.
+        if (how == "unreadable") {
+            flick->setProperty("contentY", 0);
+            w.settle();
+            QCOMPARE(top(), 0.0);
+            QVERIFY(!whole());
+            QVERIFY(w.click("undoFileOperation"));
+            w.settle();
+            QCOMPARE(message->property("text").toString(), words);
+            QVERIFY(whole());
+            QCOMPARE(::chmod(QFile::encodeName(files).constData(), 0700), 0);
+        }
+
+        // An Undo that works shows no message and scrolls no further.
+        QTRY_VERIFY(idle());
+        const double before = top();
+        QVERIFY(w.click("undoFileOperation"));
+        QTRY_VERIFY(w.backend.photos().size() == (how == "unreadable" ? 4 : 3) && !w.backend.catalogTransfer() && idle());
+        w.settle();
+        QVERIFY(!message->isVisible());
+        QVERIFY(top() <= before);
         QVERIFY2(w.warnings.isEmpty(), qPrintable(w.warnings.join('\n')));
     }
 

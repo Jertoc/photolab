@@ -575,6 +575,8 @@ ApplicationWindow {
                         metadataPresetsDialog.openFor(library.reviewKeys)
                 }
                 onUndoPaste: win.undoPaste()
+                // "Moved to the trash." doesn't stay beside why Undo was refused.
+                onFileMessageChanged: if (fileMessage !== "" && win.statusCode === 36) win.statusCode = 0
                 onCopyMarked: {
                     const made = backend.createVirtualCopies(library.reviewKeys)
                     win.pasteMessage = made < 0 ? qsTr("Virtual copies can't be made right now.")
