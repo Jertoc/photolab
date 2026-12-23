@@ -52,6 +52,7 @@ class Backend : public QObject {
     Q_PROPERTY(bool compareLoading READ compareLoading NOTIFY compareChanged)
     Q_PROPERTY(QAbstractItemModel *photoModel READ photoModel CONSTANT)
     Q_PROPERTY(LibraryPhotoModel *libraryModel READ libraryModel CONSTANT)
+    Q_PROPERTY(MarkedPhotoModel *markedModel READ markedModel CONSTANT)
     Q_PROPERTY(int selected READ selected NOTIFY changed)
     // The preview renders off the GUI thread (issue #244): revision, histogram, and scopes change with
     // each render shown, and QML reads what was last rendered, never waiting for one under way.
@@ -259,6 +260,7 @@ public:
     explicit Backend(QObject *parent = nullptr, qsizetype thumbnailCacheKiB = 64 * 1024);
     PhotoListModel *photoModel() const { return m_library.model(); }
     LibraryPhotoModel *libraryModel() { return &m_library.libraryModel(); }
+    MarkedPhotoModel *markedModel() { return &m_library.markedModel(); }
     QVariantList photos() const;
     QVariantList values() const { return m_edit.values(); }
     QVariantList curves() const { return m_edit.curves(); }

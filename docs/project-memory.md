@@ -16,7 +16,7 @@ Read this before planning a change. Keep durable decisions here and use GitHub I
 - Detail view opens in Fit. The 1:1 view renders full-resolution source pixels off the UI thread, keeps one full-resolution render in flight, and releases its image on returning to Fit or the grid. Crop continues to use the fitted preview. [Detail zoom PR #54](https://github.com/Jertoc/photolab/pull/54)
 - Reference import compares exact content with temporary worker-owned fingerprints. Missing originals provide no duplicate match, and duplicate detection keeps the existing catalog entry and edit recipe. [Reference import PR #55](https://github.com/Jertoc/photolab/pull/55)
 
-- Library ratings, pick/reject flags, and color labels persist by catalog photo ID. Compare and survey use session-local review marks. Survey removal only removes a review reference.
+- Library ratings, pick/reject flags, and color labels persist by catalog photo ID. Compare and survey use session-local review marks. Survey removal only removes a review reference. A click in the library toggles the same mark and never opens the photo; Develop opens the marked photos, and a double-click opens one and leaves the marks alone (issue #291).
 
 - Manual albums and the Quick Collection store ordered references to stable catalog photo IDs. A photo can belong to multiple albums, and removing a membership leaves the photo and its other memberships in the catalog.
 

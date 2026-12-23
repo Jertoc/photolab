@@ -229,6 +229,57 @@ struct LayoutWindow {
     }
 };
 
+// The window in Library, with what a person clicks and sees there (issue #291).
+struct ClickWindow : LayoutWindow {
+    using LayoutWindow::LayoutWindow;
+    QQuickItem *grid = nullptr, *library = nullptr, *strip = nullptr;
+    QStringList keys; // In library order.
+    bool openLibrary(const QString &directory, int photos, QSize size = QSize(1160, 900)) {
+        if (!open(directory, photos, size))
+            return false;
+        for (int row = 0; row < photos; ++row)
+            keys << backend.photoModel()->index(row, 0).data(PhotoListModel::KeyRole).toString();
+        grid = find("libraryGrid");
+        library = find("library");
+        strip = find("filmstrip");
+        QTest::keyClick(window, Qt::Key_G);
+        return QTest::qWaitFor([&] { return showsGrid(); });
+    }
+    bool showsGrid() const {
+        return LayoutWindow::library() && grid->hasActiveFocus() && !QQuickTest::qIsPolishScheduled(window);
+    }
+    bool showsDevelop() const { return !LayoutWindow::library() && !QQuickTest::qIsPolishScheduled(window); }
+    QStringList marks() const { return library->property("reviewKeys").toStringList(); }
+    QString current() const { return library->property("currentKey").toString(); }
+    QPoint at(const QString &key) const {
+        QQuickItem *tile = nullptr;
+        QMetaObject::invokeMethod(grid, "itemAtIndex", Q_RETURN_ARG(QQuickItem *, tile),
+                                  Q_ARG(int, const_cast<Backend &>(backend).libraryModel()->rowForKey(key)));
+        return tile ? sceneRect(tile).center().toPoint() : QPoint(-1, -1);
+    }
+    void clickOn(const QString &key) { QTest::mouseClick(window, Qt::LeftButton, {}, at(key)); }
+    // The second press of a double-click alone, where the first click was already sent.
+    void secondClickAt(const QPoint &point) {
+        for (const auto type : {QEvent::MouseButtonPress, QEvent::MouseButtonDblClick, QEvent::MouseButtonRelease}) {
+            QMouseEvent event(type, point, window->mapToGlobal(point), Qt::LeftButton,
+                              type == QEvent::MouseButtonRelease ? Qt::NoButton : Qt::LeftButton, Qt::NoModifier);
+            QCoreApplication::sendEvent(window, &event);
+        }
+    }
+    QStringList stripKeys() const {
+        auto *model = strip->property("model").value<QAbstractItemModel *>();
+        QStringList shown;
+        for (int row = 0; row < model->rowCount(); ++row)
+            shown << model->index(row, 0).data(PhotoListModel::KeyRole).toString();
+        return shown;
+    }
+    void sortBy(int order) {
+        auto *sort = find("librarySort");
+        sort->setProperty("currentIndex", order);
+        QMetaObject::invokeMethod(sort, "activated", Q_ARG(int, order));
+    }
+};
+
 // Motion on for a test of it, whatever the environment, which turns it off for the others (issue #255).
 struct MotionOn {
     const bool set = qEnvironmentVariableIsSet("PHOTOLAB_REDUCE_MOTION");
@@ -10418,6 +10469,306 @@ private slots:
         QTRY_COMPARE(window->property("showMaskOverlay").toBool(), false);
         QCOMPARE(maskOverlay->property("checked").toBool(), false);
         QTRY_VERIFY(!backend.catalogSaving());
+    }
+
+    // Issue #291: a click in Library marks its photo and stays; Develop opens the marked photos, and a
+    // double-click or Enter opens one.
+    void libraryClickMarksAndStays() {
+        QTemporaryDir dir;
+        ClickWindow w(dir.path(), dir.filePath("ui-settings.json"));
+        QVERIFY(w.openLibrary(dir.path(), 5));
+        const QString open = w.backend.photoKey();
+
+        w.clickOn(w.keys[2]);
+        QCOMPARE(w.marks(), QStringList{w.keys[2]});
+        QCOMPARE(w.current(), w.keys[2]);
+        w.clickOn(w.keys[0]);
+        QCOMPARE(w.marks(), (QStringList{w.keys[2], w.keys[0]}));
+        QCOMPARE(w.current(), w.keys[0]);
+        // The same mark as Space's: either takes off the other's.
+        QTest::keyClick(w.window, Qt::Key_Space);
+        QCOMPARE(w.marks(), QStringList{w.keys[2]});
+        w.clickOn(w.keys[2]);
+        QVERIFY(w.marks().isEmpty());
+        QCOMPARE(w.current(), w.keys[2]);
+        QTest::keyClick(w.window, Qt::Key_Space);
+        QCOMPARE(w.marks(), QStringList{w.keys[2]});
+        QVERIFY(w.library->isVisible());
+        QCOMPARE(w.backend.photoKey(), open);
+
+        // The actions on marked photos take clicked ones.
+        w.clickOn(w.keys[4]);
+        auto *survey = w.find("openPhotoSurvey");
+        QTRY_COMPARE(survey->property("text").toString(), QString("Survey (2)"));
+        QVERIFY(w.click("openPhotoSurvey"));
+        QTRY_VERIFY(w.library->property("reviewing").toBool());
+        // Develop opens them from there too.
+        QTest::keyClick(w.window, Qt::Key_D);
+        QTRY_VERIFY(w.showsDevelop());
+        QCOMPARE(w.backend.photoKey(), w.keys[2]);
+        QCOMPARE(w.stripKeys(), (QStringList{w.keys[2], w.keys[4]}));
+        QTest::keyClick(w.window, Qt::Key_G);
+        QTRY_VERIFY(w.showsGrid());
+        QVERIFY(!w.library->property("reviewing").toBool());
+        QCOMPARE(w.backend.createVirtualCopies(w.marks()), 2);
+        QTRY_VERIFY(!w.backend.catalogSaving());
+        QVERIFY2(w.warnings.isEmpty(), qPrintable(w.warnings.join('\n')));
+    }
+
+    void developOpensMarkedPhotos() {
+        QTemporaryDir dir;
+        ClickWindow w(dir.path(), dir.filePath("ui-settings.json"));
+        QVERIFY(w.openLibrary(dir.path(), 6));
+
+        // Marked last first: the order is Library's, not the clicks'.
+        w.clickOn(w.keys[4]);
+        w.clickOn(w.keys[3]);
+        w.clickOn(w.keys[1]);
+        QVERIFY(w.click("developModule"));
+        QTRY_VERIFY(w.showsDevelop());
+        const QStringList marked{w.keys[1], w.keys[3], w.keys[4]};
+        QCOMPARE(w.backend.photoKey(), w.keys[1]);
+        QCOMPARE(w.stripKeys(), marked);
+        QTRY_COMPARE(w.strip->property("currentIndex").toInt(), 0);
+        QVERIFY(w.shows("filmstripShowAll") && w.shows("filmstripMarked"));
+        QCOMPARE(w.find("filmstripMarked")->property("text").toString(), QString("Marked photos (3)"));
+        // Only the marked photos' tiles are made, each with its own thumbnail, and the open one is chosen.
+        QStringList requested;
+        QTRY_VERIFY((requested = w.requested(), requested.sort(), requested) ==
+                    [&] { QStringList sorted = marked; sorted.sort(); return sorted; }());
+        for (auto *tile : w.strip->property("contentItem").value<QQuickItem *>()->childItems()) {
+            const QString key = tile->property("photoKey").toString();
+            if (key.isEmpty())
+                continue;
+            QCOMPARE(tile->property("sourceRow").toInt(), int(w.keys.indexOf(key)));
+            QCOMPARE(partOf(tile, "background")->property("chosen").toBool(), key == w.keys[1]);
+        }
+
+        // The arrows and a click go between the marked photos, and stop at the ends.
+        w.strip->forceActiveFocus();
+        QTest::keyClick(w.window, Qt::Key_Left);
+        QCOMPARE(w.backend.photoKey(), w.keys[1]);
+        QTest::keyClick(w.window, Qt::Key_Right);
+        QCOMPARE(w.backend.photoKey(), w.keys[3]);
+        QQuickItem *last = nullptr;
+        QTRY_VERIFY(QMetaObject::invokeMethod(w.strip, "itemAtIndex", Q_RETURN_ARG(QQuickItem *, last), Q_ARG(int, 2)) && last);
+        QTest::mouseClick(w.window, Qt::LeftButton, {}, sceneRect(last).center().toPoint());
+        QCOMPARE(w.backend.photoKey(), w.keys[4]);
+        QTest::keyClick(w.window, Qt::Key_Right);
+        QCOMPARE(w.backend.photoKey(), w.keys[4]);
+        QCOMPARE(w.stripKeys(), marked);
+
+        // Ctrl+L goes to Library and back to the open photo, among those marked now.
+        QTest::keyClick(w.window, Qt::Key_L, Qt::ControlModifier);
+        QTRY_VERIFY(w.showsGrid());
+        QCOMPARE(w.current(), w.keys[4]);
+        w.clickOn(w.keys[3]);
+        QTest::keyClick(w.window, Qt::Key_L, Qt::ControlModifier);
+        QTRY_VERIFY(w.showsDevelop());
+        QCOMPARE(w.backend.photoKey(), w.keys[4]);
+        QCOMPARE(w.stripKeys(), (QStringList{w.keys[1], w.keys[4]}));
+
+        // The way back: every photo, the open one still open and in view, and the marks kept.
+        QVERIFY(w.click("filmstripShowAll"));
+        QCOMPARE(w.stripKeys(), w.keys);
+        QVERIFY(!w.shows("filmstripShowAll") && !w.shows("filmstripMarked"));
+        QCOMPARE(w.backend.photoKey(), w.keys[4]);
+        QTRY_COMPARE(w.strip->property("currentIndex").toInt(), 4);
+        QVERIFY(w.strip->hasActiveFocus());
+        QTest::keyClick(w.window, Qt::Key_Right);
+        QCOMPARE(w.backend.photoKey(), w.keys[5]);
+        QTest::keyClick(w.window, Qt::Key_G);
+        QTRY_VERIFY(w.showsGrid());
+        QCOMPARE(w.marks(), (QStringList{w.keys[4], w.keys[1]}));
+
+        // Newest first turns the order around, for the D key too.
+        w.sortBy(1);
+        QTRY_COMPARE(w.backend.libraryModel()->keyAt(0), w.keys[5]);
+        QTRY_VERIFY(w.showsGrid());
+        QTest::keyClick(w.window, Qt::Key_D);
+        QTRY_VERIFY(w.showsDevelop());
+        QCOMPARE(w.backend.photoKey(), w.keys[4]);
+        QCOMPARE(w.stripKeys(), (QStringList{w.keys[4], w.keys[1]}));
+        // Whatever opens a photo that isn't marked, as an import does, shows all photos again.
+        w.backend.select(0);
+        QTRY_VERIFY(!w.shows("filmstripShowAll"));
+        QCOMPARE(w.stripKeys(), w.keys);
+
+        // With nothing marked, Develop opens the photo the grid is on, among all of them.
+        QTest::keyClick(w.window, Qt::Key_G);
+        QTRY_VERIFY(w.showsGrid());
+        w.clickOn(w.keys[4]);
+        w.clickOn(w.keys[1]);
+        w.clickOn(w.keys[2]);
+        w.clickOn(w.keys[2]);
+        QVERIFY(w.marks().isEmpty());
+        QTest::keyClick(w.window, Qt::Key_D);
+        QTRY_VERIFY(w.showsDevelop());
+        QCOMPARE(w.backend.photoKey(), w.keys[2]);
+        QCOMPARE(w.stripKeys(), w.keys);
+        QTRY_VERIFY(!w.backend.catalogSaving());
+        QVERIFY2(w.warnings.isEmpty(), qPrintable(w.warnings.join('\n')));
+    }
+
+    // Marked photos a filter hides stay marked, and come after the ones Library shows.
+    void developKeepsMarkedPhotosAFilterHides() {
+        QTemporaryDir dir;
+        ClickWindow w(dir.path(), dir.filePath("ui-settings.json"));
+        QVERIFY(w.openLibrary(dir.path(), 5));
+        w.clickOn(w.keys[0]);
+        w.clickOn(w.keys[2]);
+        w.clickOn(w.keys[3]);
+        auto *search = w.find("librarySearch");
+        const auto searchFor = [&](const QString &name, int count) {
+            search->setProperty("text", name);
+            return QMetaObject::invokeMethod(search, "accepted") &&
+                   QTest::qWaitFor([&] { return w.grid->property("count").toInt() == count && w.showsGrid(); });
+        };
+        QVERIFY(searchFor("photo03", 1));
+        QTest::keyClick(w.window, Qt::Key_D);
+        QTRY_VERIFY(w.showsDevelop());
+        QCOMPARE(w.backend.photoKey(), w.keys[3]);
+        QCOMPARE(w.stripKeys(), (QStringList{w.keys[3], w.keys[0], w.keys[2]}));
+
+        // With every one hidden they open still, and the grid stays where it was.
+        QTest::keyClick(w.window, Qt::Key_G);
+        QTRY_VERIFY(w.showsGrid());
+        QVERIFY(searchFor("photo04", 1));
+        QTest::keyClick(w.window, Qt::Key_D);
+        QTRY_VERIFY(w.showsDevelop());
+        QCOMPARE(w.backend.photoKey(), w.keys[0]);
+        QCOMPARE(w.stripKeys(), (QStringList{w.keys[0], w.keys[2], w.keys[3]}));
+        QTest::keyClick(w.window, Qt::Key_G);
+        QTRY_VERIFY(w.showsGrid());
+        QCOMPARE(w.current(), w.keys[4]);
+        QCOMPARE(w.marks().size(), 3);
+        QTRY_VERIFY(!w.backend.catalogSaving());
+        QVERIFY2(w.warnings.isEmpty(), qPrintable(w.warnings.join('\n')));
+    }
+
+    void doubleClickAndEnterOpenOnePhoto() {
+        QTemporaryDir dir;
+        ClickWindow w(dir.path(), dir.filePath("ui-settings.json"));
+        // Short enough that the grid scrolls.
+        QVERIFY(w.openLibrary(dir.path(), 40, QSize(1160, 640)));
+        w.clickOn(w.keys[1]);
+        w.clickOn(w.keys[3]);
+        const QStringList marks{w.keys[1], w.keys[3]};
+        QCOMPARE(w.marks(), marks);
+
+        // A double-click opens its photo, among all of them, and leaves every mark as it was, whether or not
+        // the photo is marked.
+        for (const int row : {2, 1}) {
+            // Its first click, which marks, included.
+            QTest::mouseDClick(w.window, Qt::LeftButton, {}, w.at(w.keys[row]));
+            QTRY_VERIFY(w.showsDevelop());
+            QCOMPARE(w.backend.photoKey(), w.keys[row]);
+            QCOMPARE(w.marks(), marks);
+            QCOMPARE(w.stripKeys(), w.keys);
+            QVERIFY(!w.shows("filmstripShowAll"));
+            QTest::keyClick(w.window, Qt::Key_Escape);
+            QTRY_VERIFY(w.showsGrid());
+            QCOMPARE(w.current(), w.keys[row]);
+        }
+        // So does Enter.
+        QTest::keyClick(w.window, Qt::Key_Right);
+        QTRY_COMPARE(w.current(), w.keys[2]);
+        QTest::keyClick(w.window, Qt::Key_Return);
+        QTRY_VERIFY(w.showsDevelop());
+        QCOMPARE(w.backend.photoKey(), w.keys[2]);
+        QCOMPARE(w.marks(), marks);
+        QCOMPARE(w.stripKeys(), w.keys);
+        QTest::keyClick(w.window, Qt::Key_G);
+        QTRY_VERIFY(w.showsGrid());
+
+        // The first click brings a photo at the edge into view, so the second can be over another one:
+        // the photo clicked first opens.
+        const QRectF view = sceneRect(w.grid);
+        QPoint edge;
+        QString key;
+        for (auto *tile : w.grid->property("contentItem").value<QQuickItem *>()->childItems()) {
+            const QRectF bounds = sceneRect(tile);
+            if (!tile->property("photoKey").toString().isEmpty() && tile->isVisible() &&
+                bounds.top() < view.bottom() - 4 && bounds.bottom() > view.bottom() + 4) {
+                edge = QPoint(int(bounds.center().x()), int((bounds.top() + view.bottom()) / 2));
+                key = tile->property("photoKey").toString();
+                break;
+            }
+        }
+        QVERIFY(!key.isEmpty());
+        const double before = w.grid->property("contentY").toDouble();
+        QTest::mouseClick(w.window, Qt::LeftButton, {}, edge);
+        QCOMPARE(w.current(), key);
+        QTRY_VERIFY(w.grid->property("contentY").toDouble() > before);
+        w.secondClickAt(edge);
+        QTRY_VERIFY(w.showsDevelop());
+        QCOMPARE(w.backend.photoKey(), key);
+        QCOMPARE(w.marks(), marks);
+        QTRY_VERIFY(!w.backend.catalogSaving());
+        QVERIFY2(w.warnings.isEmpty(), qPrintable(w.warnings.join('\n')));
+    }
+
+    void draggingAPhotoKeepsItsMark() {
+        QTemporaryDir dir;
+        ClickWindow w(dir.path(), dir.filePath("ui-settings.json"));
+        QVERIFY(w.openLibrary(dir.path(), 4));
+        w.sortBy(5);
+        QTRY_VERIFY(w.library->property("canReorder").toBool() && w.showsGrid());
+        w.clickOn(w.keys[3]);
+        QCOMPARE(w.marks(), QStringList{w.keys[3]});
+        const auto drag = [&](const QString &key, const QPoint &to) {
+            const QPoint from = w.at(key);
+            QTest::mousePress(w.window, Qt::LeftButton, {}, from);
+            for (int step = 1; step <= 10; ++step)
+                QTest::mouseMove(w.window, from + (to - from) * step / 10);
+            QTest::mouseRelease(w.window, Qt::LeftButton, {}, to);
+        };
+        const auto order = [&] { return w.backend.libraryModel()->shownKeys(); };
+        // An unmarked photo stays unmarked, and a marked one marked.
+        drag(w.keys[0], w.at(w.keys[2]));
+        QTRY_COMPARE(order(), (QStringList{w.keys[1], w.keys[2], w.keys[0], w.keys[3]}));
+        QCOMPARE(w.marks(), QStringList{w.keys[3]});
+        QTRY_VERIFY(w.showsGrid());
+        drag(w.keys[3], w.at(w.keys[1]));
+        QTRY_COMPARE(order(), (QStringList{w.keys[3], w.keys[1], w.keys[2], w.keys[0]}));
+        QCOMPARE(w.marks(), QStringList{w.keys[3]});
+        // A drag let go over its own place is no click.
+        QTRY_VERIFY(w.showsGrid());
+        drag(w.keys[1], w.at(w.keys[1]) + QPoint(30, 0));
+        QCOMPARE(w.marks(), QStringList{w.keys[3]});
+        QVERIFY(w.library->isVisible());
+        // Develop follows the order the drags made.
+        w.clickOn(w.keys[0]);
+        w.clickOn(w.keys[1]);
+        QTest::keyClick(w.window, Qt::Key_D);
+        QTRY_VERIFY(w.showsDevelop());
+        QCOMPARE(w.stripKeys(), (QStringList{w.keys[3], w.keys[1], w.keys[0]}));
+        QTRY_VERIFY(!w.backend.catalogSaving());
+        QVERIFY2(w.warnings.isEmpty(), qPrintable(w.warnings.join('\n')));
+    }
+
+    void helpDescribesLibraryClicks() {
+        QTemporaryDir dir;
+        LayoutWindow w(dir.path(), dir.filePath("ui-settings.json"));
+        QVERIFY(w.open(dir.path(), 1));
+        auto *help = w.window->findChild<QObject *>("help");
+        QVERIFY(help && QMetaObject::invokeMethod(help, "open"));
+        QTRY_VERIFY(help->property("opened").toBool());
+        QStringList texts;
+        const std::function<void(QQuickItem *)> read = [&](QQuickItem *in) {
+            if (const QString text = in->property("text").toString(); !text.isEmpty())
+                texts << text;
+            for (auto *child : in->childItems())
+                read(child);
+        };
+        read(help->property("contentItem").value<QQuickItem *>());
+        const auto shows = [&](const QString &action, const QString &keys) {
+            const int at = texts.indexOf(action);
+            return at >= 0 && texts.value(at + 1) == keys;
+        };
+        QVERIFY(shows("Mark or unmark a photo (Library)", "Click, Space"));
+        QVERIFY(shows("Open one photo (Library)", "Double-click, Enter"));
+        QVERIFY(shows("Develop, with the marked photos if any", "D"));
     }
 
     // Issue #254: the module switcher, G and D, Ctrl+L, and Esc move between Library and Develop, keeping

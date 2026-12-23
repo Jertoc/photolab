@@ -20,11 +20,11 @@ Masks and retouching can be pasted to other photos when you choose them in Paste
 
 ## Organize the library
 
-In the library, give photos star ratings (0 to 5), pick or reject flags (P, X, and U to clear), and color labels. Mark photos with Space to **Compare** two side by side or **Survey** several at once. Group photos into albums, the Quick Collection (B), and stacks, or search and filter the library and save the filters as a smart collection that keeps itself up to date.
+In the library, give photos star ratings (0 to 5), pick or reject flags (P, X, and U to clear), and color labels. Click a photo, or press Space, to mark it, and click it again to unmark it. **Compare** two marked photos side by side or **Survey** several at once. **Develop** (D) opens the first marked photo with only the marked ones in the filmstrip, where **Show all photos** brings the rest back. With none marked, it opens the highlighted photo. Double-click a photo, or press Enter, to open just that one; the marks stay as they were. Group photos into albums, the Quick Collection (B), and stacks, or search and filter the library and save the filters as a smart collection that keeps itself up to date.
 
 ## Remove, trash, and rename photos, and manage folders
 
-In the library, mark photos with Space, then choose one of two actions. **Remove from catalog** forgets them: their edits, history, snapshots, virtual copies, and places in albums and stacks go, and their files stay exactly as they were. **Move to trash…** first asks you to confirm, naming each photo. It then moves each original and its `.xmp` sidecar to the system trash, where your file manager can restore them, and removes the photos from the catalog. A sidecar still used by the other half of a RAW+JPEG pair stays where it is. Nothing is ever deleted permanently. An original that still has virtual copies can't be moved to the trash; remove its copies from the catalog first. Until you close or replace the catalog, **Undo remove** or **Undo move to trash** puts the last removal back, with its edits, history, albums, and stacks. For a trashed photo, undo also moves the files back from the trash to their old place.
+In the library, mark photos, then choose one of two actions. **Remove from catalog** forgets them: their edits, history, snapshots, virtual copies, and places in albums and stacks go, and their files stay exactly as they were. **Move to trash…** first asks you to confirm, naming each photo. It then moves each original and its `.xmp` sidecar to the system trash, where your file manager can restore them, and removes the photos from the catalog. A sidecar still used by the other half of a RAW+JPEG pair stays where it is. Nothing is ever deleted permanently. An original that still has virtual copies can't be moved to the trash; remove its copies from the catalog first. Until you close or replace the catalog, **Undo remove** or **Undo move to trash** puts the last removal back, with its edits, history, albums, and stacks. For a trashed photo, undo also moves the files back from the trash to their old place.
 
 **Rename…** renames the selected photo's file, and its sidecar with it. Beside the folder filter, **New folder…** creates a folder inside the chosen one, and **Rename folder…** and **Move folder…** rename the chosen folder or move it into another. The photos keep their edits, history, albums, and offline previews. A name already used on disk, or by another photo in the catalog (even one whose file is missing), is refused, and nothing is overwritten.
 
@@ -65,7 +65,7 @@ Switch between **Library** and **Develop** at the left of the top bar. In a narr
 
 | Shortcut | Action |
 | --- | --- |
-| G / D | Open Library / Develop (not while you type) |
+| G / D | Open Library / Develop, with the marked photos if any (not while you type) |
 | Ctrl+L | Switch between Library and Develop |
 | F7 / F8 | Show or hide the left / right panel |
 | F6 | Show or hide the filmstrip |
@@ -75,7 +75,9 @@ Switch between **Library** and **Develop** at the left of the top bar. In a narr
 | Ctrl+O | Import photos |
 | Ctrl+S | Export the selected photo |
 | Ctrl+Shift+S | In the library, export the photos it shows into a folder |
-| Space | In Develop, toggle the original preview; in the library, mark a photo |
+| Space | In Develop, toggle the original preview; in the library, mark or unmark a photo |
+| Click | In the library, mark or unmark a photo |
+| Double-click / Enter | In the library, open one photo in Develop |
 | Y / Shift+Y | Before and after side by side / show the reference photo beside |
 | J | Show clipping |
 | Ctrl+Shift+C / Ctrl+Shift+V | Copy / paste settings |

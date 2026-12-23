@@ -30,9 +30,49 @@ Item {
     function toggleReviewKey() {
         if (currentKey === "")
             return
-        reviewKeys = currentMarked ? reviewKeys.filter(key => key !== currentKey)
-                                    : [...reviewKeys, currentKey]
+        toggleMark(currentKey)
         focusGrid()
+    }
+    function toggleMark(key) {
+        reviewKeys = reviewKeys.includes(key) ? reviewKeys.filter(entry => entry !== key) : [...reviewKeys, key]
+    }
+    // The marked photos as the library orders them (issue #291). Those it doesn't show now, such as behind a
+    // filter, are marked all the same: they come last, in the order they were imported.
+    function markedKeys() {
+        const place = key => {
+            const row = libraryModel.rowForKey(key)
+            return row >= 0 ? row : Number.MAX_SAFE_INTEGER
+        }
+        return reviewKeys.map(key => ({key: key, row: place(key), source: libraryModel.sourceRowForKey(key)}))
+            .filter(photo => photo.source >= 0)
+            .sort((left, right) => left.row - right.row || left.source - right.source)
+            .map(photo => photo.key)
+    }
+
+    // A click marks or unmarks its photo and puts the grid on it (issue #291). The first click of a
+    // double-click does so too, so the double-click puts the marks back as they were, and opens the photo
+    // that click was on: the grid may have scrolled another one under the pointer since.
+    property string clickedKey: ""
+    property var marksBeforeClick: []
+    Timer {
+        id: clickMemory
+        interval: 2 * Application.styleHints.mouseDoubleClickInterval
+        onTriggered: library.clickedKey = ""
+    }
+    function clickPhoto(row, key) {
+        clickedKey = key
+        marksBeforeClick = reviewKeys
+        clickMemory.restart()
+        grid.currentIndex = row
+        if (!editor.catalogTransfer)
+            toggleMark(key)
+    }
+    function doubleClickPhoto(key) {
+        const clicked = clickedKey
+        clickedKey = ""
+        if (clicked !== "")
+            reviewKeys = marksBeforeClick
+        openPhoto(clicked !== "" ? clicked : key)
     }
 
     function openReview(mode) {
@@ -320,7 +360,11 @@ Item {
         const sourceRow = libraryModel.sourceRowForKey(key)
         if (sourceRow < 0)
             return
-        rememberPosition(key)
+        // A photo the grid doesn't show can't be come back to: the grid stays where it is.
+        if (libraryModel.rowForKey(key) >= 0)
+            rememberPosition(key)
+        else
+            rememberPosition()
         photoActivated(sourceRow)
     }
 
@@ -1045,43 +1089,38 @@ Item {
                     onPhotoKeyChanged: syncThumbnail()
 
 
-                    onClicked: {
-                        grid.currentIndex = index
-                        library.openPhoto(photoKey)
-                    }
+                    onClicked: library.clickPhoto(index, photoKey)
+                    onDoubleClicked: library.doubleClickPhoto(photoKey)
 
                     // Dragging a photo onto another's place puts it there, in the view's custom order (issue
-                    // #234). A drag takes the press from the button, so it never opens the photo. The handler
-                    // exists only while the order can be changed: the tiles made as the grid fills, or a
-                    // filter or sort shows other photos, don't pay for it (issue #244).
-                    Loader {
-                        anchors.fill: parent
+                    // #234). A drag takes the press from the button, so it never marks or opens the photo. The
+                    // handler exists only while the order can be changed: the tiles made as the grid fills, or a
+                    // filter or sort shows other photos, don't pay for it (issue #244). It belongs to the button
+                    // itself: on an item over the button, it kept plain clicks from the button (issue #291).
+                    Instantiator {
                         active: library.canReorder
                         // A backup can end reordering mid-drag; the handler then goes without
                         // reporting the drop, so clear the drop highlight here.
                         onActiveChanged: if (!active) library.dropRow = -1
-                        sourceComponent: Item {
-                            id: reorderArea
-                            DragHandler {
-                                id: reorderDrag
-                                objectName: "libraryReorderDrag"
-                                target: null
-                                property point contentPoint
-                                onCentroidChanged: {
-                                    if (!active)
-                                        return
-                                    contentPoint = reorderArea.mapToItem(grid.contentItem, centroid.position.x,
-                                                                         centroid.position.y)
-                                    library.dropRow = grid.indexAt(contentPoint.x, contentPoint.y)
-                                }
-                                onActiveChanged: {
-                                    if (active)
-                                        return
-                                    const row = grid.indexAt(contentPoint.x, contentPoint.y)
-                                    library.dropRow = -1
-                                    if (row >= 0 && row !== tile.index)
-                                        library.movePhoto(tile.photoKey, row)
-                                }
+                        delegate: DragHandler {
+                            objectName: "libraryReorderDrag"
+                            parent: tile
+                            target: null
+                            property point contentPoint
+                            onCentroidChanged: {
+                                if (!active)
+                                    return
+                                contentPoint = tile.mapToItem(grid.contentItem, centroid.position.x,
+                                                              centroid.position.y)
+                                library.dropRow = grid.indexAt(contentPoint.x, contentPoint.y)
+                            }
+                            onActiveChanged: {
+                                if (active)
+                                    return
+                                const row = grid.indexAt(contentPoint.x, contentPoint.y)
+                                library.dropRow = -1
+                                if (row >= 0 && row !== tile.index)
+                                    library.movePhoto(tile.photoKey, row)
                             }
                         }
                     }

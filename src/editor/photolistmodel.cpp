@@ -567,3 +567,33 @@ bool LibraryPhotoModel::lessThan(const QModelIndex &left, const QModelIndex &rig
     }
     return left.row() < right.row();
 }
+
+void MarkedPhotoModel::setKeys(const QStringList &keys) {
+    if (m_keys == keys)
+        return;
+    m_keys = keys;
+    m_ranks.clear();
+    for (qsizetype index = 0; index < keys.size(); ++index)
+        m_ranks.insert(keys[index], index);
+    if (keys.isEmpty()) {
+        setSourceModel(nullptr);
+    } else if (!sourceModel()) {
+        setSourceModel(&m_photos);
+        sort(0);
+    } else {
+        invalidate();
+    }
+    emit keysChanged();
+}
+
+int MarkedPhotoModel::rowForKey(const QString &key) const {
+    return m_ranks.contains(key) ? mapFromSource(m_photos.index(m_photos.rowForKey(key), 0)).row() : -1;
+}
+
+bool MarkedPhotoModel::filterAcceptsRow(int sourceRow, const QModelIndex &) const {
+    return m_ranks.contains(m_photos.key(sourceRow));
+}
+
+bool MarkedPhotoModel::lessThan(const QModelIndex &left, const QModelIndex &right) const {
+    return m_ranks.value(m_photos.key(left.row())) < m_ranks.value(m_photos.key(right.row()));
+}

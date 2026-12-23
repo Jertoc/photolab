@@ -136,6 +136,7 @@ public:
     PhotoListModel *model() const { return m_model; }
     LibraryPhotoModel &libraryModel() { return m_libraryModel; }
     const LibraryPhotoModel &libraryModel() const { return m_libraryModel; }
+    MarkedPhotoModel &markedModel() { return m_markedModel; }
 
 private:
     QList<Photo> m_photos;
@@ -146,4 +147,5 @@ private:
     int m_photosGeneration = 0;
     PhotoListModel *m_model;
     LibraryPhotoModel m_libraryModel;
+    MarkedPhotoModel m_markedModel;
 };

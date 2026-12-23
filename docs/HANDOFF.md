@@ -16,6 +16,10 @@ Read this when joining the project, resuming work, or switching agents. [AGENTS.
 | CI runner | Since CI pinning (commit `333e55f`), `.github/workflows/test.yml` runs the Build and test job on GitHub-hosted `ubuntu-latest` inside the pinned `archlinux:latest` container, with no self-hosted runner. Earlier, [PR #203](https://github.com/Jertoc/photolab/pull/203) had moved the job to a self-hosted runner because hosted Actions minutes ran out; PR #203 was merged with `gh pr merge` at the maintainer's request, without `bin/finish-pr` or a fresh review, and CI passed on its head `1d72ab0`. |
 | Verification | Each PR below passed `bin/test`, a fresh review recorded on the PR, and GitHub Actions before `bin/finish-pr` merged it. |
 
+## Issue #291 click to mark in Library
+
+On `feature/291-click-to-mark` (base `7ff93b0`). A click in Library marks or unmarks a photo instead of opening it. Develop then opens the marked photos, with only those in the filmstrip until **Show all photos**. How it works is under Marked photos in Develop in [Workspace layout](architecture.md#workspace-layout). No catalog schema, imaging, recipe, or dependency change. Marks still last only for the session.
+
 ## Issue #255 controls, focus, and motion (PR #284, merged)
 
 On `feature/255-controls-motion` (base `045cb5f`, which has PRs #282 and #283 for #253 and #254). The state of every control, the focus rule, and the motion are in [Control states](architecture.md#control-states), and the decisions of December 21, 2026 are in [project memory](project-memory.md). No catalog schema, imaging, recipe, or dependency change, and no `objectName` renamed or removed.
