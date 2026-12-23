@@ -193,26 +193,6 @@ QByteArray trashInfo(const QString &trashPath) {
 bool stampOf(const std::optional<QString> &stamp, const QByteArray &identity) {
     return stamp && !identity.isEmpty() && stamp->startsWith(QString::fromLatin1(identity) + QLatin1Char(' '));
 }
-
-// Whether two paths are two names of one file, so that it still has a name once one of them goes. Both are held
-// open, so neither inode number can pass to another file meanwhile.
-bool twoNamesOfOneFile(const QString &first, const QString &second) {
-    struct stat status[2] {};
-    int files[2] = {-1, -1};
-    const auto close = qScopeGuard([&files] {
-        for (const int file : files)
-            if (file >= 0)
-                ::close(file);
-    });
-    for (int i = 0; i < 2; ++i) {
-        files[i] = ::open(QFile::encodeName(i == 0 ? first : second).constData(), O_PATH | O_NOFOLLOW | O_CLOEXEC);
-        struct statfs filesystem {};
-        if (files[i] < 0 || ::fstat(files[i], &status[i]) != 0 || ::fstatfs(files[i], &filesystem) != 0 ||
-            !S_ISREG(status[i].st_mode) || !keepsInodes(quint32(filesystem.f_type)))
-            return false;
-    }
-    return status[0].st_dev == status[1].st_dev && status[0].st_ino == status[1].st_ino && status[1].st_nlink >= 2;
-}
 }
 
 Trashed trashedAt(const QString &path, const QString &trashPath) {
@@ -259,14 +239,19 @@ bool isBack(const Trashed &file) {
            stampOf(photofiles::fileStamp(file.path), file.identity);
 }
 
-void leaveTrash(const Trashed &file) {
-    if (twoNamesOfOneFile(file.path, file.trashPath))
-        ::unlink(QFile::encodeName(file.trashPath).constData());
-    if (trashSlot(file.trashPath).state == Slot::Empty)
-        removeTrashInfo(file);
+bool hasExtraEntry(const QString &path, const QString &trashPath) {
+    if (trashPath.isEmpty() || !stampOf(photofiles::fileStamp(path), trashSlot(trashPath).identity))
+        return false;
+    // A folder that became a link to the trash's folder has no entry of its own.
+    struct stat folder {}, trash {};
+    return ::stat(QFile::encodeName(QFileInfo(path).absolutePath()).constData(), &folder) == 0 &&
+           ::stat(QFile::encodeName(QFileInfo(trashPath).absolutePath()).constData(), &trash) == 0 &&
+           (folder.st_dev != trash.st_dev || folder.st_ino != trash.st_ino);
 }
 
-std::optional<Trashed> moveToTrash(const QString &path, QString *error, const QString &stamp) {
+std::optional<Trashed> moveToTrash(const QString &path, QString *error, const QString &stamp, bool *extraEntry) {
+    if (extraEntry)
+        *extraEntry = false;
     if (!isRegularFile(path)) {
         if (error)
             *error = QObject::tr("“%1” is no longer there.").arg(QFileInfo(path).fileName());
@@ -278,13 +263,13 @@ std::optional<Trashed> moveToTrash(const QString &path, QString *error, const QS
     QString trashPath;
     const bool moved = folderWritable && QFile::moveToTrash(path, &trashPath);
     const Name name = moved ? nameAt(path) : Name::Free;
-    // Qt links the file into the trash and says it moved even when the original's name then can't go. With its own
-    // stamp, or as the same file as the one in the trash, the file at path is the original, which stayed; any other
-    // took its place (issue #298).
-    if (!moved || (name == Name::Taken && ((!stamp.isEmpty() && photofiles::fileStamp(path) == stamp) ||
-                                           twoNamesOfOneFile(path, trashPath)))) {
-        if (moved && !trashPath.isEmpty())
-            leaveTrash(trashedAt(path, trashPath));
+    // Qt links the file into the trash and says it moved even when the original's name then can't go. With the
+    // identity its stamp starts with, before the size and time, the file at path is the original, which stayed; any
+    // other took its place, even one that the trash now holds too (issue #298).
+    if (!moved || (name == Name::Taken &&
+                   stampOf(photofiles::fileStamp(path), stamp.section(QLatin1Char(' '), 0, -3).toLatin1()))) {
+        if (extraEntry)
+            *extraEntry = moved && hasExtraEntry(path, trashPath);
         if (error)
             *error = QObject::tr("“%1” couldn't be moved to the trash, so it was left where it is.")
                          .arg(QFileInfo(path).fileName());
@@ -310,10 +295,8 @@ std::optional<Trashed> moveToTrash(const QString &path, QString *error, const QS
 
 QString restoreFromTrash(const Trashed &file) {
     const QString name = QFileInfo(file.path).fileName();
-    if (isBack(file)) {
-        leaveTrash(file);
+    if (isBack(file))
         return {};
-    }
     if (const QString error = trashedFileError(file); !error.isEmpty())
         return error;
     if (const Name at = nameAt(file.path); at != Name::Free)
@@ -411,6 +394,18 @@ QString someNames(const QStringList &paths) {
     for (const auto &path : paths)
         names.append(QStringLiteral("“%1”").arg(fileName(path)));
     return firstNames(names);
+}
+
+// What to say of files that are in their folders while the trash holds them too, or empty for none. Those entries
+// stay: removing one by its path could remove a file's last name (issue #298).
+QString extraEntriesText(const QStringList &paths) {
+    if (paths.isEmpty())
+        return {};
+    return paths.size() == 1
+        ? QObject::tr("An extra entry stays in the trash for “%1”; the file itself is in its folder.")
+              .arg(fileName(paths.first()))
+        : QObject::tr("Extra entries stay in the trash for %1 files; the files themselves are in their folders.")
+              .arg(paths.size());
 }
 
 // A file that a stopped move to the trash couldn't put back.
@@ -896,6 +891,7 @@ QVariantMap PhotoFiles::moveToTrash(const QVariantMap &confirmed) {
             const QString &path = files[i];
             QString error;
             std::optional<photofiles::Trashed> trashed;
+            bool extraEntry = false;
             // Each file is checked again right before it moves (issue #298). The originals have left by the time
             // a sidecar does, so any photo beside it now, also under the name of one of them, still uses it.
             // The listing can take long, so the stamp comes after it.
@@ -911,7 +907,7 @@ QVariantMap PhotoFiles::moveToTrash(const QVariantMap &confirmed) {
                 error = tr("“%1” is now beside the sidecar “%2” and uses it, so the move to the trash stopped.")
                             .arg(*paired, fileName(path));
             else
-                trashed = photofiles::moveToTrash(path, &error, stamps[i]);
+                trashed = photofiles::moveToTrash(path, &error, stamps[i], &extraEntry);
             if (trashed)
                 result.files.append(*trashed);
             if (!error.isEmpty()) {
@@ -921,12 +917,18 @@ QVariantMap PhotoFiles::moveToTrash(const QVariantMap &confirmed) {
                 // sidecar if that didn't come back either, and finds out later whether the trash still holds them.
                 QList<NotBack> notBack;
                 QSet<QString> left;
+                QStringList extra;
+                if (extraEntry)
+                    extra.append(path);
                 for (qsizetype at = result.files.size() - 1; at >= 0; --at) {
                     const auto &done = result.files[at];
                     QString stays = photofiles::restoreFromTrash(done);
                     // Someone else can have put the very file back.
-                    if (stays.isEmpty() || photofiles::fileStamp(done.path) == stamps[at])
+                    if (stays.isEmpty() || photofiles::fileStamp(done.path) == stamps[at]) {
+                        if (photofiles::hasExtraEntry(done.path, done.trashPath))
+                            extra.append(done.path);
                         continue;
+                    }
                     // The system's own reasons have no full stop.
                     if (!stays.endsWith(QLatin1Char('.')))
                         stays += QLatin1Char('.');
@@ -948,6 +950,8 @@ QVariantMap PhotoFiles::moveToTrash(const QVariantMap &confirmed) {
                     if ((item.left = left.contains(item.file.path)))
                         kept.append(item.file);
                 error += notBackText(notBack);
+                if (!extra.isEmpty())
+                    error += QLatin1Char(' ') + extraEntriesText(extra);
                 return Result{error, kept};
             }
         }
@@ -1221,11 +1225,16 @@ QString PhotoFiles::undo() {
     }
 
     const QList<photofiles::Trashed> files = last.files;
+    // With what to say of extra entries in the trash once it worked.
+    struct Result {
+        QString error;
+        QString notice;
+    };
     m_catalog.beginTransfer();
-    auto *watcher = new QFutureWatcher<QString>(this);
+    auto *watcher = new QFutureWatcher<Result>(this);
     auto eventLock = std::make_shared<QEventLoopLocker>();
     connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, eventLock, files] {
-        const QString error = watcher->result();
+        const auto [error, notice] = watcher->result();
         watcher->deleteLater();
         m_catalog.finishTransfer(error, 42);
         // Nothing else could change the undo records while the transfer held the catalog.
@@ -1234,16 +1243,21 @@ QString PhotoFiles::undo() {
             putBack(undo);
             emit undoChanged();
             emit statusChanged(42);
+            // One that is still shown, as on which catalog opened, stays.
+            if (const QString shown = m_catalog.notice(); !notice.isEmpty() && !shown.contains(notice))
+                m_catalog.setNotice(shown.isEmpty() ? notice : shown + QLatin1Char(' ') + notice);
         }
         emit finished(QStringLiteral("undoDelete"), error);
     });
     watcher->setFuture(QtConcurrent::run([files, catalogLock = m_catalog.lock()] {
         Q_UNUSED(catalogLock);
-        // Every file comes back, or none does. One that is back already keeps both names until all are.
-        QList<photofiles::Trashed> restored, back;
+        // Every file comes back, or none does. What the trash still has of one that is back already stays there.
+        QList<photofiles::Trashed> restored;
+        QStringList extra;
         for (const auto &file : files) {
             if (photofiles::isBack(file)) {
-                back.append(file);
+                if (photofiles::hasExtraEntry(file.path, file.trashPath))
+                    extra.append(file.path);
                 continue;
             }
             int code = 0;
@@ -1254,15 +1268,13 @@ QString PhotoFiles::undo() {
             if (!error.isEmpty()) {
                 for (const auto &moved : std::as_const(restored))
                     error += moveBack(moved.path, moved.trashPath);
-                return error;
+                return Result{error, {}};
             }
             restored.append(file);
         }
         for (const auto &file : std::as_const(restored))
             photofiles::removeTrashInfo(file);
-        for (const auto &file : std::as_const(back))
-            photofiles::leaveTrash(file);
-        return QString();
+        return Result{{}, extraEntriesText(extra)};
     }));
     return {};
 }

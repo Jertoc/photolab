@@ -16,7 +16,7 @@ class CollectionsController;
 struct statx;
 
 // File helpers for removing, deleting, and renaming photos and folders (issue #232). None of them
-// ever deletes a file or replaces one; leaveTrash takes away one of a file's two names.
+// ever deletes a file or replaces one.
 // The sidecar that goes with an original is the one Photo Lab writes, sidecarPathFor's
 // "<dir>/<basename>.xmp".
 namespace photofiles {
@@ -54,8 +54,11 @@ struct Trashed {
 // filesystem takes it, it stays and an error is returned. A file that did go is always returned; *error is
 // then set too when another file already has its name, that can't be read, or the trash didn't say where it
 // went. stamp is the file's fileStamp from before, which tells the original from another file: when it stayed,
-// and in the trash, as the record gets no identity when the trash holds another file by then.
-std::optional<Trashed> moveToTrash(const QString &path, QString *error, const QString &stamp = {});
+// and in the trash, as the record gets no identity when the trash holds another file by then. Without it, any
+// file at path after the move counts as another. *extraEntry tells whether an original that stayed is in the
+// trash too.
+std::optional<Trashed> moveToTrash(const QString &path, QString *error, const QString &stamp = {},
+                                   bool *extraEntry = nullptr);
 // What tells the file with this status, on a filesystem of this type (statfs f_type), from any other that takes
 // its name: empty for anything but a regular file, and nullopt when the status lacks a field that is needed.
 std::optional<QByteArray> identityOf(const struct statx &status, quint32 filesystem);
@@ -71,12 +74,12 @@ QString trashedFileError(const Trashed &file, bool *gone = nullptr);
 // Whether the file at file.path is the very file that went, rewritten or not: Qt links a file into the trash, and
 // its first name stays when the folder can't change by then, or someone put it back (issue #298).
 bool isBack(const Trashed &file);
-// Takes a file that is back out of the trash: the trash's name goes only when both names were just seen to be one
-// file, and the .trashinfo only when the trash then holds nothing there. What doesn't go stays in the trash.
-void leaveTrash(const Trashed &file);
-// Puts a trashed file back at its path, unless it is back already, only if it is still that file and never over
-// anything there, then removes its .trashinfo, as restoring from the trash does. Returns an error, having changed
-// nothing, when it can't.
+// Whether the trash holds the file at path at trashPath too, as an entry of its own. It stays there, with its
+// .trashinfo: removing a name by its path could take a file's last one, or another file's.
+bool hasExtraEntry(const QString &path, const QString &trashPath);
+// Puts a trashed file back at its path, only if it is still that file and never over anything there, then
+// removes its .trashinfo, as restoring from the trash does. One that is back already needs nothing, and what the
+// trash still has of it stays. Returns an error, having changed nothing, when it can't.
 QString restoreFromTrash(const Trashed &file);
 // The .trashinfo the trash keeps for a file it holds at trashPath.
 QString trashInfoPath(const QString &trashPath);

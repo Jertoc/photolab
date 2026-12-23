@@ -11215,7 +11215,17 @@ private slots:
         QVERIFY(sceneRect(controls).adjusted(-1, -1, 1, 1).contains(sceneRect(undo)));
         QTRY_VERIFY2(w.backend.photos().size() == 24, qPrintable(w.find("libraryFileMessage")->property("text").toString()));
         QTRY_VERIFY(!w.backend.catalogTransfer() && !w.backend.catalogSaving());
-        QVERIFY(trash.trashedFiles().isEmpty() && !w.shows("catalogTransferError"));
+        // The 21st keeps its extra entry in the trash, and a notice says so.
+        QVERIFY(trash.trashedFiles().size() == 1 && !w.shows("catalogTransferError"));
+        w.settle();
+        if (const QByteArray to = qgetenv("PHOTOLAB_STATES_DIR"); !to.isEmpty())
+            QVERIFY(w.window->grabWindow().save(QString::fromLocal8Bit(to) + "/undone-" + (longNames ? "long-" : "") +
+                                               QString::number(size.width()) + ".png"));
+        QVERIFY(w.shows("catalogNotice"));
+        QCOMPARE(w.find("catalogNotice")->property("text").toString(),
+                 "An extra entry stays in the trash for “" + trash.trashedFiles().first() +
+                     "”; the file itself is in its folder.");
+        QVERIFY(view.contains(sceneRect(w.find("catalogNotice"))) && view.contains(sceneRect(controls)));
         QVERIFY2(w.warnings.isEmpty(), qPrintable(w.warnings.join('\n')));
     }
 
