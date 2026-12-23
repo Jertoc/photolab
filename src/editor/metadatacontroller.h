@@ -30,7 +30,8 @@ QStringList orderedKeywords(const QStringList &keywords);
 QHash<QString, QString> knownKeywords(const PhotoLibrary &library);
 // path with each part spelled as known already spells it.
 QString spelledPath(const QString &path, const QHash<QString, QString> &known);
-// A photo's keywords from a sidecar, each as spelledPath gives it, and added to known for the next ones.
+// A photo's keywords from a sidecar, each once as spelledPath gives it, ordered as orderedKeywords does,
+// and added to known for the next ones.
 // The nested ones known lacked are added to newPaths, for addToKeywordTree.
 QStringList spelledKeywords(const QStringList &keywords, QHash<QString, QString> &known, QStringList *newPaths);
 // Adds the paths and their missing parents to the library's keyword tree, keeping it ordered.

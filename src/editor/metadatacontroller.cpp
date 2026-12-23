@@ -361,32 +361,26 @@ QStringList spelledKeywords(const QStringList &keywords, QHash<QString, QString>
             newPaths->append(spelled);
         result.append(spelled);
     }
-    return result;
+    // Two keywords can become one path here: a plain "A | B" is the nested "A|B".
+    return orderedKeywords(result);
 }
 
 void addToKeywordTree(PhotoLibrary &library, const QStringList &paths) {
-    if (paths.isEmpty())
-        return;
+    // The tree is always in this order, so each path's place is found without going through all of it: an
+    // import calls this for every batch.
     auto &tree = library.keywordTree();
-    QSet<QString> keys;
-    for (const auto &keyword : std::as_const(tree))
-        keys.insert(keywordKey(keyword.path));
-    bool added = false;
     for (const auto &path : paths) {
         const QStringList parts = keywordPathParts(path);
         for (qsizetype count = 1; count <= parts.size(); ++count) {
             const QString prefix = count == parts.size() ? path : keywordPath(parts.mid(0, count));
-            if (!keys.contains(keywordKey(prefix))) {
-                keys.insert(keywordKey(prefix));
-                tree.append(CatalogKeyword{prefix, {}});
-                added = true;
-            }
+            const QList<uint> key = keywordKey(prefix).toUcs4();
+            const auto place = std::lower_bound(tree.cbegin(), tree.cend(), key,
+                                                [](const CatalogKeyword &keyword, const QList<uint> &wanted) {
+                return keywordKey(keyword.path).toUcs4() < wanted;
+            });
+            if (place == tree.cend() || keywordKey(place->path).toUcs4() != key)
+                tree.insert(place, CatalogKeyword{prefix, {}});
         }
-    }
-    if (added) {
-        std::sort(tree.begin(), tree.end(), [](const CatalogKeyword &left, const CatalogKeyword &right) {
-            return keywordKey(left.path).toUcs4() < keywordKey(right.path).toUcs4();
-        });
     }
 }
 

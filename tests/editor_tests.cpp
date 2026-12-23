@@ -12107,6 +12107,15 @@ private slots:
             {"KW_BAD_NEWLINE", "Big&#10;Animals|Dog"},
             {"KW_BAD_NEXT_LINE", "Animals|Dog&#133;s"},
             {"KW_BAD_DEPTH", deepest + "|d"},
+            // At the edge of a part, where trimming would hide it.
+            {"KW_BAD_TAB_LEADING", "Animals|&#9;Dog"},
+            {"KW_BAD_TAB_TRAILING", "Animals|Dog&#9;"},
+            {"KW_BAD_NEWLINE_LEADING", "Animals|&#10;Dog"},
+            {"KW_BAD_NEWLINE_TRAILING", "Animals|Dog&#10;"},
+            {"KW_BAD_NEXT_LINE_LEADING", "Animals|&#133;Dog"},
+            {"KW_BAD_NEXT_LINE_TRAILING", "Animals|Dog&#133;"},
+            {"KW_BAD_TAB_FIRST", "&#9;Animals|Dog"},
+            {"KW_BAD_TAB_PARENT", "Animals&#9;|Dog"},
         };
         QStringList paths;
         for (const auto &[name, entry] : bad) {
@@ -12114,13 +12123,16 @@ private slots:
             QVERIFY(SidecarFixture::writeBytes(f.shoot(name + ".xmp"),
                                                keywordSidecar({"Sea", "Dog"}, {entry, "Places|Denmark|Copenhagen"})));
         }
-        // The longest part and the deepest path the limits allow still import.
+        // Spaces around a part are only trimmed, and the longest part and the deepest path the limits allow
+        // still import.
+        paths << f.photo("KW_SPACES.png");
+        QVERIFY(SidecarFixture::writeBytes(f.shoot("KW_SPACES.xmp"), keywordSidecar({"Sea", "Dog"}, {" Animals | Dog "})));
         paths << f.photo("KW_LIMITS.png");
         QVERIFY(SidecarFixture::writeBytes(f.shoot("KW_LIMITS.xmp"), keywordSidecar({"Sea"}, {"Animals|" + longest, deepest})));
         const auto before = folderSnapshot(f.shoot());
         QVERIFY(f.importPaths(paths));
         QCOMPARE(folderSnapshot(f.shoot()), before);
-        QCOMPARE(f.library.count(), int(bad.size()) + 1);
+        QCOMPARE(f.library.count(), int(bad.size()) + 2);
         QVERIFY(f.notes.isEmpty());
         QVERIFY2(f.session.saveError().isEmpty(), qPrintable(f.session.saveError()));
         for (const auto &[name, entry] : bad) {
@@ -12131,6 +12143,7 @@ private slots:
             QCOMPARE(f.stored(photo.id).metadata->keywords, expected);
             QCOMPARE(photo.culling.rating, 3);
         }
+        QCOMPARE(f.library.photo(f.row("KW_SPACES.png")).metadata.keywords, (QStringList{"Animals|Dog", "Sea"}));
         const auto &limits = f.library.photo(f.row("KW_LIMITS.png"));
         QCOMPARE(limits.metadata.keywords, (QStringList{"Animals|" + longest, deepest, "Sea"}));
         QCOMPARE(f.stored(limits.id).metadata->keywords, limits.metadata.keywords);
@@ -12181,6 +12194,50 @@ private slots:
         QCOMPARE(treePaths(contents.keywordTree), tree);
         f.library.replaceFromCatalog(contents);
         check();
+    }
+
+    // Issue #233, part 2: a plain keyword that is written as a path the photo also has nested is on the photo
+    // once, in the catalog's order, on import and on "Load from sidecar", before and after a reload.
+    void plainPathsAndNestedOnesAreOneKeyword() {
+        SidecarFixture f;
+        QVERIFY(f.start());
+        const QString path = f.photo("KW_TWICE.png");
+        const auto check = [&](const QStringList &expected) {
+            QCOMPARE(f.library.photo(0).metadata.keywords, expected);
+            QCOMPARE(f.stored(f.library.photo(0).id).metadata->keywords, expected);
+            f.library.replaceFromCatalog(f.contents());
+            QCOMPARE(f.library.photo(0).metadata.keywords, expected);
+        };
+        // "A ~" sorts between "A | B" and "A|B".
+        QVERIFY(SidecarFixture::writeBytes(f.shoot("KW_TWICE.xmp"), keywordSidecar({"A | B", "A ~", "Sea"}, {"A|B"})));
+        QVERIFY(f.importPaths({path}));
+        check({"A ~", "A|B", "Sea"});
+        if (QTest::currentTestFailed())
+            return;
+        QVERIFY(SidecarFixture::writeBytes(f.shoot("KW_TWICE.xmp"), keywordSidecar({"C | D", "C ~", "Sea"}, {"C|D"})));
+        QCOMPARE(f.metadata.loadSidecar(f.library.photo(0).id), QString());
+        QVERIFY(f.settle());
+        check({"C ~", "C|D", "Sea"});
+    }
+
+    // Issue #233, part 2: paths added to the keyword tree a batch at a time leave it as the catalog loads it:
+    // each path and parent once, in order, whatever their case, with the synonyms it had.
+    void keywordTreeStaysOrderedAcrossBatches() {
+        SidecarFixture f;
+        QVERIFY(f.start());
+        QCOMPARE(f.metadata.createKeyword("Mid|One"), QString());
+        QCOMPARE(f.metadata.setKeywordSynonyms("Mid|One", "Uno"), QString());
+        const QList<QStringList> batches{{"Zoo|Ape", "\u00C5rhus|Harbour", "Alps|Lake"},
+                                         {},
+                                         {"mid|ONE", "Mid|\U0001F30A", "Mid|\uFF21", "Mid", "Alps 2|Lake"},
+                                         {"Alps|Lake|Shore", "ZOO|Bear", "\u00E5rhus|Bay"}};
+        for (const auto &batch : batches)
+            addToKeywordTree(f.library, batch);
+        QCOMPARE(treePaths(f.library.keywordTree()),
+                 (QStringList{"Alps", "Alps 2", "Alps 2|Lake", "Alps|Lake", "Alps|Lake|Shore", "Mid", "Mid|One", "Mid|\uFF21",
+                              "Mid|\U0001F30A", "Zoo", "Zoo|Ape", "ZOO|Bear", "\u00C5rhus", "\u00E5rhus|Bay",
+                              "\u00C5rhus|Harbour"}));
+        QCOMPARE(f.library.keywordTree()[6].synonyms, QStringList{"Uno"});
     }
 
     // Issue #233, part 2: a copy import takes the nested keywords, importing a cataloged photo or a byte

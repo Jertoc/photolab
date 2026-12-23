@@ -1478,7 +1478,8 @@ private slots:
                 values.append({"Xmp.lr.hierarchicalSubject", entry});
             return writeSidecar(path, values).isEmpty() ? readSidecar(path) : SidecarRead{};
         };
-        const auto nested = read({"Places|Denmark|Copenhagen", " Places | A\u030Arhus ", "Animals||Dog", "Top", "Places|Denmark"});
+        const auto nested = read({"Places|Denmark|Copenhagen", " Places | A\u030Arhus ", "Animals||Dog", "Top", "Places|Denmark",
+                                  "Animals|\tDog", "Animals\n|Dog", "\u0085Animals|Dog", "Animals|Dog\u0085"});
         QVERIFY2(nested.readOk, qPrintable(nested.error));
         QCOMPARE(nested.keywords, QStringList{"Sea"});
         QCOMPARE(nested.hierarchy, (QStringList{"Places|Denmark|Copenhagen", "Places|\u00C5rhus", "Top", "Places|Denmark"}));

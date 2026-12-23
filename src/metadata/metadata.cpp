@@ -387,7 +387,7 @@ QString langAltText(const Exiv2::XmpData &xmp, const char *key) {
 }
 
 // An array's items, or a plain value as one item, without empty ones.
-QStringList xmpItems(const Exiv2::XmpData &xmp, const char *key) {
+QStringList xmpItems(const Exiv2::XmpData &xmp, const char *key, QString (*text)(const std::string &) = cleanText) {
     const auto *datum = findXmp(xmp, key);
     if (!datum)
         return {};
@@ -396,20 +396,22 @@ QStringList xmpItems(const Exiv2::XmpData &xmp, const char *key) {
         return {};
     if (const auto *array = dynamic_cast<const Exiv2::XmpArrayValue *>(&datum->value())) {
         for (size_t i = 0; i < array->count(); ++i)
-            items.append(cleanText(array->toString(i)));
+            items.append(text(array->toString(i)));
     } else {
-        items.append(cleanText(datum->toString()));
+        items.append(text(datum->toString()));
     }
     items.removeAll(QString());
     return items;
 }
 
+bool hasControlCharacter(const QString &text) {
+    return std::any_of(text.cbegin(), text.cend(), [](QChar c) { return c.category() == QChar::Other_Control; });
+}
+
 // The catalog's keyword rule (isValidKeyword in the editor): not blank, at most
 // maxKeywordLength, and no control characters.
 bool isKeyword(const QString &name) {
-    if (name.isEmpty() || name.size() > MetadataLimits::maxKeywordLength)
-        return false;
-    return std::none_of(name.cbegin(), name.cend(), [](QChar c) { return c.category() == QChar::Other_Control; });
+    return !name.isEmpty() && name.size() <= MetadataLimits::maxKeywordLength && !hasControlCharacter(name);
 }
 
 const QString &rdfNamespace() {
@@ -901,7 +903,10 @@ void readSidecarFields(const Exiv2::XmpData &xmp, SidecarRead &result) {
         }
     });
     attempt([&] {
-        for (const auto &item : xmpItems(xmp, "Xmp.lr.hierarchicalSubject")) {
+        for (const auto &item : xmpItems(xmp, "Xmp.lr.hierarchicalSubject", QString::fromStdString)) {
+            // Looked for before trimming, which would take a tab or line break off the end of a part.
+            if (hasControlCharacter(item))
+                continue;
             QStringList parts;
             // One more part than the limit is enough to see that there are too many.
             for (const auto &part : item.split(QLatin1Char('|')).mid(0, MetadataLimits::maxKeywordDepth + 1))
