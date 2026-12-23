@@ -41,6 +41,7 @@
 #include <atomic>
 #include <QThread>
 #include <QThreadPool>
+#include <QXmlStreamReader>
 #include <memory>
 #include <algorithm>
 #include <sys/stat.h>
@@ -691,8 +692,11 @@ QStringList hierarchyEntries(const QString &path) {
         return {};
     static const QRegularExpression item("<rdf:li>([^<]*)</rdf:li>");
     QStringList items;
-    for (const auto &match : item.globalMatch(QString::fromUtf8(bytes.mid(start, end - start))))
-        items.append(match.captured(1));
+    for (const auto &match : item.globalMatch(QString::fromUtf8(bytes.mid(start, end - start)))) {
+        QXmlStreamReader text("<li>" + match.captured(1) + "</li>");
+        text.readNextStartElement();
+        items.append(text.readElementText());
+    }
     return items;
 }
 
@@ -12316,6 +12320,71 @@ private slots:
         QCOMPARE(f.metadata.loadSidecar(id), QString());
         QVERIFY(f.settle());
         QCOMPARE(f.library.photo(0).metadata.keywords, imported);
+        QVERIFY(stagedLeftovers(f.shoot()).isEmpty());
+    }
+
+    // Issue #233: an explicit sidecar write leaves every nested entry that import skipped in the file, after an
+    // import and after "Load from sidecar", though the plain keyword it ends in is gone. Removing a nested
+    // keyword Photo Lab did read still removes its entry.
+    void sidecarWritesKeepHierarchyEntriesImportSkips() {
+        SidecarFixture f;
+        QVERIFY(f.start());
+        const QString tooLong(MetadataLimits::maxKeywordLength + 1, 'a');
+        const QString tooDeep = QStringList(MetadataLimits::maxKeywordDepth, "d").join('|') + "|Denmark";
+        // Each with the entry as the file holds it, and as it reads.
+        const struct { QString name, xml, text; } cases[] = {
+            {"KW_KEEP_BLANK_MIDDLE", "Bad||Denmark", "Bad||Denmark"},
+            {"KW_KEEP_BLANK_FIRST", "|Denmark", "|Denmark"},
+            {"KW_KEEP_BLANK_LAST", "Denmark|", "Denmark|"},
+            {"KW_KEEP_SPACES", "Bad|  |Denmark", "Bad|  |Denmark"},
+            {"KW_KEEP_LONG_PARENT", tooLong + "|Denmark", tooLong + "|Denmark"},
+            {"KW_KEEP_LONG_LEAF", "Denmark|" + tooLong, "Denmark|" + tooLong},
+            {"KW_KEEP_TAB", "Bad|&#9;Denmark", "Bad|\tDenmark"},
+            {"KW_KEEP_NEWLINE", "Bad|Denmark&#10;", "Bad|Denmark\n"},
+            {"KW_KEEP_NEXT_LINE", "Bad|&#133;Denmark", "Bad|\u0085Denmark"},
+            {"KW_KEEP_CONTROL_PARENT", "B&#9;ad|Denmark", "B\tad|Denmark"},
+            {"KW_KEEP_DEPTH", tooDeep, tooDeep},
+        };
+        const QString copenhagen = "Places|Denmark|Copenhagen";
+        QStringList paths;
+        for (const auto &item : cases) {
+            paths << f.photo(item.name + ".png");
+            QVERIFY(SidecarFixture::writeBytes(f.shoot(item.name + ".xmp"), keywordSidecar({"Denmark"}, {copenhagen, item.xml})));
+        }
+        QVERIFY(f.importPaths(paths));
+        for (const auto &item : cases) {
+            const QString sidecar = f.shoot(item.name + ".xmp");
+            const QString id = f.key(item.name + ".png");
+            const auto keywords = [&] { return f.library.photo(f.row(item.name + ".png")).metadata.keywords; };
+            const auto writes = [&](const QString &title, const QStringList &entries) {
+                QCOMPARE(f.metadata.setField("title", title, id), QString());
+                QCOMPARE(finishSidecarWrite(f.metadata, id), QString());
+                QVERIFY(f.settle());
+                const auto written = readSidecar(sidecar);
+                QCOMPARE(written.title, title);
+                QVERIFY2(!written.keywords.contains("Denmark"), qPrintable(item.name));
+                QVERIFY2(hierarchyEntries(sidecar) == entries,
+                         qPrintable(item.name + ": " + hierarchyEntries(sidecar).join(", ")));
+            };
+            QCOMPARE(keywords(), QStringList{copenhagen});
+            writes("Imported", {copenhagen, item.text});
+            if (QTest::currentTestFailed())
+                return;
+
+            QVERIFY(SidecarFixture::writeBytes(sidecar, keywordSidecar({"Denmark"}, {copenhagen, item.xml})));
+            QCOMPARE(f.metadata.loadSidecar(id), QString());
+            QVERIFY(f.settle());
+            QCOMPARE(keywords(), QStringList{copenhagen});
+            writes("Loaded", {copenhagen, item.text});
+            if (QTest::currentTestFailed())
+                return;
+
+            QCOMPARE(f.metadata.removeKeyword(copenhagen, id), QString());
+            QVERIFY(keywords().isEmpty());
+            writes("Removed", {item.text});
+            if (QTest::currentTestFailed())
+                return;
+        }
         QVERIFY(stagedLeftovers(f.shoot()).isEmpty());
     }
 

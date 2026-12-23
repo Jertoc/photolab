@@ -134,7 +134,8 @@ struct SidecarMerge {
 // removes the entire property, without a marker. Distinct nonblank translations require matching
 // approvedClears for this merge only. xmp:MetadataDate is set to now.
 // lr:hierarchicalSubject loses the entries of keywords the write removes from dc:subject and gains
-// the paths in fields.hierarchy it lacks; otherwise it is left exactly as it was.
+// the paths in fields.hierarchy it lacks; otherwise it is left exactly as it was. An entry readSidecar
+// skips is never removed.
 // Refuses existing bytes that readSidecar would refuse (not well-formed XMP, or XMP that Exiv2 would
 // decode only in part), so such a sidecar is never overwritten. The result is checked before it is
 // returned: everything outside the managed fields is still there, each managed field holds exactly

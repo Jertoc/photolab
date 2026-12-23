@@ -414,6 +414,23 @@ bool isKeyword(const QString &name) {
     return !name.isEmpty() && name.size() <= MetadataLimits::maxKeywordLength && !hasControlCharacter(name);
 }
 
+// The path an lr:hierarchicalSubject entry reads as: its "|"-separated parts, each trimmed and in NFC.
+// Empty for an entry Photo Lab skips, which has a part that is no keyword, a control character
+// anywhere, or more than maxKeywordDepth parts. Reading and writing both go by this, so a write never
+// removes an entry that a read skipped.
+QString hierarchyPath(const QString &entry) {
+    // Looked for before trimming, which would take a tab or line break off the end of a part.
+    if (hasControlCharacter(entry))
+        return {};
+    QStringList parts;
+    // One more part than the limit is enough to see that there are too many.
+    for (const auto &part : entry.split(QLatin1Char('|')).mid(0, MetadataLimits::maxKeywordDepth + 1))
+        parts.append(part.trimmed().normalized(QString::NormalizationForm_C));
+    if (parts.size() > MetadataLimits::maxKeywordDepth || !std::all_of(parts.cbegin(), parts.cend(), isKeyword))
+        return {};
+    return parts.join(QLatin1Char('|'));
+}
+
 const QString &rdfNamespace() {
     static const QString uri = QStringLiteral("http://www.w3.org/1999/02/22-rdf-syntax-ns#");
     return uri;
@@ -904,15 +921,8 @@ void readSidecarFields(const Exiv2::XmpData &xmp, SidecarRead &result) {
     });
     attempt([&] {
         for (const auto &item : xmpItems(xmp, "Xmp.lr.hierarchicalSubject", QString::fromStdString)) {
-            // Looked for before trimming, which would take a tab or line break off the end of a part.
-            if (hasControlCharacter(item))
-                continue;
-            QStringList parts;
-            // One more part than the limit is enough to see that there are too many.
-            for (const auto &part : item.split(QLatin1Char('|')).mid(0, MetadataLimits::maxKeywordDepth + 1))
-                parts.append(part.trimmed().normalized(QString::NormalizationForm_C));
-            if (parts.size() <= MetadataLimits::maxKeywordDepth && std::all_of(parts.cbegin(), parts.cend(), isKeyword))
-                result.hierarchy.append(parts.join(QLatin1Char('|')));
+            if (const QString path = hierarchyPath(item); !path.isEmpty())
+                result.hierarchy.append(path);
         }
     });
     attempt([&] {
@@ -1177,8 +1187,8 @@ const char *const hierarchyKey = "Xmp.lr.hierarchicalSubject";
 
 // Removes from Lightroom's keyword hierarchy every entry whose leaf, the last "|"-separated
 // component, is one of the removed keywords (keywordFold forms). Entries where a removed keyword is
-// only an ancestor stay, and the rest keep their order, spelling, and array kind. Returns the
-// entries removed, as written.
+// only an ancestor stay, as do those Photo Lab skips when it reads (see hierarchyPath), and the rest
+// keep their order, spelling, and array kind. Returns the entries removed, as written.
 QStringList pruneHierarchy(Exiv2::XmpData &xmp, const QSet<QString> &removed) {
     QStringList pruned;
     const auto *datum = findXmp(xmp, hierarchyKey);
@@ -1191,7 +1201,8 @@ QStringList pruneHierarchy(Exiv2::XmpData &xmp, const QSet<QString> &removed) {
     QStringList kept;
     for (size_t i = 0; i < array->count(); ++i) {
         const QString entry = QString::fromStdString(array->toString(i));
-        if (removed.contains(keywordFold(entry.section(QLatin1Char('|'), -1))))
+        const QString path = hierarchyPath(entry);
+        if (!path.isEmpty() && removed.contains(keywordFold(path.section(QLatin1Char('|'), -1))))
             pruned.append(entry);
         else
             kept.append(entry);

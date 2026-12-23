@@ -1280,6 +1280,45 @@ private slots:
         QVERIFY(mergeSidecar(ordered, fields).ok);
     }
 
+    // Issue #233: removing a keyword takes the entries ending in it that Photo Lab can read, and leaves each
+    // kind it skips, even when nothing else is left.
+    void removedKeywordsLeaveSkippedHierarchyEntries() {
+        const QString deepest = QStringList(MetadataLimits::maxKeywordDepth - 1, "d").join('|') + "|Dog";
+        const QString tooLong(MetadataLimits::maxKeywordLength + 1, 'a');
+        const QStringList skipped{"Animals||Dog", "|Dog", "Animals|  |Dog", "Dog|", tooLong + "|Dog", "Dog|" + tooLong,
+                                  "Animals|\tDog", "Animals|Dog\n", "Animals|\u0085Dog", "Ani\tmals|Dog", "d|" + deepest};
+        const auto sidecar = [](const QStringList &entries) {
+            QString items;
+            for (const auto &entry : entries)
+                items += "<rdf:li>" + entry + "</rdf:li>";
+            return ("<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">"
+                    "<rdf:Description rdf:about=\"\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" "
+                    "xmlns:lr=\"http://ns.adobe.com/lightroom/1.0/\">"
+                    "<dc:subject><rdf:Bag><rdf:li>Dog</rdf:li><rdf:li>Sea</rdf:li></rdf:Bag></dc:subject>"
+                    "<lr:hierarchicalSubject><rdf:Bag>" + items + "</rdf:Bag></lr:hierarchicalSubject>"
+                    "</rdf:Description></rdf:RDF></x:xmpmeta>").toUtf8();
+        };
+        const auto hierarchy = [](const QByteArray &bytes) {
+            Exiv2::XmpData xmp;
+            QStringList items;
+            if (Exiv2::XmpParser::decode(xmp, bytes.toStdString()) != 0)
+                return QStringList{"undecodable"};
+            const auto it = xmp.findKey(Exiv2::XmpKey("Xmp.lr.hierarchicalSubject"));
+            for (size_t i = 0; it != xmp.end() && i < size_t(it->count()); ++i)
+                items.append(QString::fromStdString(it->toString(long(i))));
+            return items;
+        };
+        SidecarFields fields;
+        fields.keywords = {"Sea"};
+        for (const auto &entry : skipped) {
+            for (const QStringList &readable : {QStringList{}, QStringList{"Animals|Dog", " Animals | DOG ", "Dog", deepest}}) {
+                const auto merged = mergeSidecar(sidecar(QStringList{entry} + readable), fields);
+                QVERIFY2(merged.ok, qPrintable(entry + ": " + merged.error));
+                QCOMPARE(hierarchy(merged.bytes), QStringList{entry});
+            }
+        }
+    }
+
     // Issue #236, decision 2: a Photo Lab write keeps Lightroom's lr:hierarchicalSubject exactly as it
     // was when it already holds every path the catalog has, whatever the case.
     void lightroomHierarchyRoundTripsUnchangedThroughAWrite() {
