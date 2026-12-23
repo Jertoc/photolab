@@ -86,7 +86,7 @@ Switch between **Library** and **Develop** at the left of the top bar. In a narr
 | X / O | While cropping: swap the aspect's orientation / next guide |
 | Ctrl+R / Ctrl+Shift+R | Rotate clockwise / counterclockwise |
 | O | In Masks, show the mask overlay |
-| [ / ] | Smaller / larger brush or retouching spot |
+| [ / ] | Smaller / larger mask brush or retouching spot |
 | A / Delete | In Retouch, visualize spots / delete the chosen spot |
 | 0 to 5 | In the library, rate the photo |
 | P / X / U | In the library, pick, reject, or clear the flag |
