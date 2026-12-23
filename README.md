@@ -20,7 +20,7 @@ Masks and retouching can be pasted to other photos when you choose them in Paste
 
 ## Organize the library
 
-In the library, give photos star ratings (0 to 5), pick or reject flags (P, X, and U to clear), and color labels. Click a photo, or press Space, to mark it, and click it again to unmark it. **Compare** two marked photos side by side or **Survey** several at once. **Develop** (D) opens the first marked photo with only the marked ones in the filmstrip, where **Show all photos** brings the rest back. With none marked, it opens the highlighted photo. Double-click a photo, or press Enter, to open just that one; the marks stay as they were. Group photos into albums, the Quick Collection (B), and stacks, or search and filter the library and save the filters as a smart collection that keeps itself up to date.
+In the library, give photos star ratings (0 to 5), pick or reject flags (P, X, and U to clear), and color labels. Click a photo, or press Space, to mark it, and click it again to unmark it. A marked photo has a checkmark in its top left corner. **Compare** two marked photos side by side or **Survey** several at once. **Develop** (D) opens the first marked photo with only the marked ones in the filmstrip, where **Show all photos** brings the rest back. With none marked, it opens the highlighted photo. Double-click a photo, or press Enter, to open just that one; the marks stay as they were. Group photos into albums, the Quick Collection (B), and stacks, or search and filter the library and save the filters as a smart collection that keeps itself up to date.
 
 ## Remove, trash, and rename photos, and manage folders
 

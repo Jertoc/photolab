@@ -297,6 +297,26 @@ private slots:
             row(control, "chosen and focus", t.text.primary, s.selected, t.focus.ring, {s.selected, s.window});
             row(control, "disabled", t.text.disabled, s.window, none, {}, true);
         }
+        // On the photo; markChecksShowOnAnyPhoto in the UI tests has the pictures.
+        row("mark on a grid tile", "marked", t.text.onAccent, t.accent, none, {});
+    }
+
+    // Issue #291: a marked photo's check is drawn from the tokens checked above, and on a photo of any
+    // brightness its accent or its edge stands out.
+    void theMarkShowsOnAnyPhoto() {
+        const DesignTokens t = DesignTokens::photoLabDark();
+        const QString source = text(sourceDir + "/src/ui/LibraryGrid.qml");
+        const qsizetype start = source.indexOf("objectName: \"libraryTileMark\"");
+        QVERIFY(start >= 0);
+        const QString badge = source.mid(start, 600);
+        QVERIFY(badge.contains(" color: theme.accent\n") && badge.contains("border.color: theme.text.onAccent\n")
+                && badge.contains(QRegularExpression(R"re(name: "check"\s+color: theme\.text\.onAccent\n)re")));
+        QVERIFY(contrastRatio(t.text.onAccent, t.accent) >= 3.0);
+        for (int gray = 0; gray <= 255; ++gray) {
+            const QColor photo(gray, gray, gray);
+            QVERIFY2(std::max(contrastRatio(t.accent, photo), contrastRatio(t.text.onAccent, photo)) >= 3.0,
+                     qPrintable(photo.name()));
+        }
     }
 
     void controlStatesMeetWcag() {
