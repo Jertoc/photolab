@@ -22,6 +22,7 @@ On `feature/298-shared-sidecars` (base `6f4ab14`), for the rest of finding 3 of 
 
 - The list goes by the extension, as for import, and holds what Qt can read here. A photo in a format whose Qt plugin isn't installed, such as HEIC or JPEG XL without one, doesn't keep the sidecar. A picture exported beside its original under the same name, such as `a.png` for `a.jpg`, does: renaming the original is then refused.
 - **Undo and a linked folder.** When the photos' folder moved after the import and left a link at its old path, "Undo move to trash" now puts the files back through the link. It used to refuse, saying the folder was gone, which also held up the steps before it. It still refuses for a missing folder, a link that leads nowhere, and a link to the trash. If the folder moved to another drive only after the photo went to the trash, Undo refuses with the system's reason and keeps the step.
+- **What the confirmation says.** It uses the plural for several photos and several sidecars, and no longer says that the desktop trash puts a photo back: that brings back only the files. Edits, and ratings or keywords that aren't in a sidecar, come back only with Undo, until the catalog is closed.
 - Findings 4 with 7, and 5 are still open and follow as separate PRs.
 
 ## Issue #298 the trash takes only the confirmed files

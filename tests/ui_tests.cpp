@@ -968,14 +968,38 @@ private slots:
         QTRY_VERIFY(dialog->property("opened").toBool());
         QQuickItem *text = nullptr, *confirm = nullptr;
         QTRY_VERIFY((text = find("deletePhotosText")) && (confirm = find("confirmDeletePhotos")));
-        QVERIFY2(text->property("text").toString().startsWith("Move “a.png” to the trash?"),
-                 qPrintable(text->property("text").toString()));
-        QVERIFY(text->property("text").toString().contains("Its sidecar goes too: “a.xmp”."));
+        // The desktop trash brings back only files; the rest comes back only with Undo (issue #298).
+        const QString onlyUndo = " Edits, and ratings or keywords that aren't in a sidecar, come back only with Undo, "
+                                 "until the catalog is closed.";
+        QCOMPARE(text->property("text").toString(),
+                 "Move “a.png” to the trash? The sidecar “a.xmp” goes too. The photo leaves the catalog with its "
+                 "edits. The desktop trash brings back only the files." + onlyUndo);
         QVERIFY(confirm->isVisible());
         QVERIFY(QMetaObject::invokeMethod(dialog, "reject"));
         QTRY_VERIFY(!dialog->property("visible").toBool());
         QVERIFY(QFileInfo::exists(a) && QFileInfo::exists(folder + "/a.xmp"));
         QVERIFY(trash.trashedFiles().isEmpty());
+
+        // Photos and sidecars are each counted on their own (issue #298).
+        const QString several = "Move these 2 photos to the trash: “a.png”, “b.png”? %1The photos leave the catalog "
+                                "with their edits. The desktop trash brings back only the files." + onlyUndo;
+        const QString sidecarB = folder + "/b.xmp";
+        for (const auto &[keys, sidecar, asks] : std::initializer_list<std::tuple<QStringList, bool, QString>>{
+                 {{keyB}, false, "Move “b.png” to the trash? The photo leaves the catalog with its edits. The desktop "
+                                 "trash brings back only the file." + onlyUndo},
+                 {{keyA, keyB}, false, several.arg("The sidecar “a.xmp” goes too. ")},
+                 {{keyA, keyB}, true, several.arg("These 2 sidecars go too: “a.xmp”, “b.xmp”. ")}}) {
+            if (sidecar)
+                QVERIFY(write(sidecarB, "another sidecar"));
+            library->setProperty("reviewKeys", keys);
+            QVERIFY(QMetaObject::invokeMethod(deleteMarked, "clicked"));
+            QTRY_VERIFY(dialog->property("opened").toBool());
+            QCOMPARE(text->property("text").toString(), asks);
+            QVERIFY(QMetaObject::invokeMethod(dialog, "reject"));
+            QTRY_VERIFY(!dialog->property("visible").toBool());
+        }
+        QVERIFY(QFile::remove(sidecarB));
+        library->setProperty("reviewKeys", QStringList{keyA});
 
         // Confirmed, both go to the trash, the photo leaves the library, and Undo puts them back.
         QVERIFY(QMetaObject::invokeMethod(deleteMarked, "clicked"));
