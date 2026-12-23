@@ -886,6 +886,7 @@ Item {
                             }
                         }
                         SteadyButton {
+                            objectName: "markLibraryPhoto"
                             text: library.currentMarked ? qsTr("Unmark photo") : qsTr("Mark photo")
                             texts: [qsTr("Unmark photo"), qsTr("Mark photo")]
                             enabled: library.canCull
@@ -1083,6 +1084,26 @@ Item {
                     enabled: grid.activeFocus && library.visible && !library.reviewing && library.canCull
                     onActivated: library.toggleReviewKey()
                 }
+                // The check on a marked photo (issue #291). Only a marked tile makes one (issue #244), and it only
+                // shows the mark: the mouse goes through it to the tile. Its edge is the tick's color, which
+                // contrasts with the accent, so one of the two shows on any photo.
+                Component {
+                    id: markBadge
+                    Rectangle {
+                        objectName: "libraryTileMark"
+                        implicitWidth: 18
+                        implicitHeight: 18
+                        radius: height / 2
+                        color: theme.accent
+                        border.color: theme.text.onAccent
+                        AppIcon {
+                            anchors.centerIn: parent
+                            size: 14
+                            name: "check"
+                            color: theme.text.onAccent
+                        }
+                    }
+                }
                 Keys.onReturnPressed: library.openPhoto(library.libraryModel.keyAt(currentIndex))
                 Keys.onEnterPressed: library.openPhoto(library.libraryModel.keyAt(currentIndex))
 
@@ -1102,7 +1123,8 @@ Item {
                     required property int colorLabel
                     width: grid.cellWidth - 8
                     height: grid.cellHeight - 8
-                    Accessible.name: photoName
+                    readonly property bool marked: library.reviewKeys.includes(photoKey)
+                    Accessible.name: marked ? qsTr("%1, marked").arg(photoName) : photoName
                     hoverEnabled: true
                     // The grid is one stop, whose arrows move between the tiles; it has the focus and the ring.
                     focusPolicy: Qt.NoFocus
@@ -1175,19 +1197,31 @@ Item {
                         hovered: tile.hovered
                         pressed: tile.pressed
                         chosen: grid.currentIndex === tile.index || library.dropRow === tile.index
-                        marked: library.reviewKeys.includes(tile.photoKey)
+                        marked: tile.marked
                         ringed: grid.activeFocus && theme.focusVisible && grid.currentIndex === tile.index
                     }
 
                     contentItem: ColumnLayout {
                         spacing: 4
                         Image {
+                            id: thumbnail
                             Layout.fillWidth: true
                             Layout.fillHeight: true
                             cache: false
                             source: tile.requestedKey
                                 ? "image://photos/thumb/" + tile.sourceRow + "/" + tile.thumbnailRevision : ""
                             fillMode: Image.PreserveAspectFit
+                            // In the picture's own corner, whatever its shape, and never over the text below. It
+                            // is no part of the layout, so nothing moves as it comes and goes.
+                            Loader {
+                                x: thumbnail.status === Image.Ready
+                                    ? Math.round((thumbnail.width - thumbnail.paintedWidth) / 2) : 0
+                                y: thumbnail.status === Image.Ready
+                                    ? Math.max(0, Math.min(thumbnail.height - height,
+                                                           Math.round((thumbnail.height - thumbnail.paintedHeight) / 2))) : 0
+                                active: tile.marked
+                                sourceComponent: markBadge
+                            }
                         }
                         Label {
                             objectName: "libraryTileCulling"

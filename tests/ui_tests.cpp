@@ -136,6 +136,8 @@ struct LayoutWindow {
     QQuickWindow *window = nullptr;
     // Opens its catalog as a start of the app does, remembering it among the recent ones.
     bool remembers = false;
+    // The photos' names without ".png", else photo00 and on.
+    QStringList names;
 
     LayoutWindow(const QString &directory, const QString &settingsPath)
         : settings(settingsPath), layout(nullptr, &settings), theme(directory) {
@@ -150,7 +152,8 @@ struct LayoutWindow {
         for (int index = 0; index < photos; ++index) {
             QImage image(60, 40, QImage::Format_RGB32);
             image.fill(QColor::fromHsv(index * 359 / photos, 120, 150));
-            const QString path = QString("%1/photo%2.png").arg(directory).arg(index, 2, 10, QChar('0'));
+            const QString path = directory + '/'
+                + names.value(index, QString("photo%1").arg(index, 2, 10, QChar('0'))) + ".png";
             if (!QFileInfo::exists(path) && !image.save(path))
                 return false;
             urls << QUrl::fromLocalFile(path);
@@ -10919,6 +10922,329 @@ private slots:
         QTest::keyClick(w.window, Qt::Key_D);
         QTRY_VERIFY(w.showsDevelop());
         QCOMPARE(w.stripKeys(), (QStringList{w.keys[3], w.keys[1], w.keys[0]}));
+        QTRY_VERIFY(!w.backend.catalogSaving());
+        QVERIFY2(w.warnings.isEmpty(), qPrintable(w.warnings.join('\n')));
+    }
+
+    // Issue #291's follow-up: every marked photo in the grid, and no other, has a check on it and says so to a
+    // screen reader, however its mark came or went.
+    void markedPhotosHaveACheck() {
+        QTemporaryDir dir;
+        TrashEnvironment trash(dir.path());
+        ClickWindow w(dir.path(), dir.filePath("ui-settings.json"));
+        QVERIFY(w.openLibrary(dir.path(), 6));
+        // The photos with a check, and those a screen reader hears are marked, in library order.
+        const auto checked = [&] {
+            QStringList found;
+            for (const QString &key : std::as_const(w.keys))
+                if (auto *tile = w.tileAt(w.at(key)); tile && item(tile, "libraryTileMark"))
+                    found << key;
+            return found;
+        };
+        const auto heard = [&] {
+            QStringList found;
+            for (const QString &key : std::as_const(w.keys)) {
+                auto *tile = w.tileAt(w.at(key));
+                auto *spoken = tile ? QAccessible::queryAccessibleInterface(tile) : nullptr;
+                const QString name = tile ? tile->property("photoName").toString() : QString();
+                if (spoken && spoken->text(QAccessible::Name) == name + ", marked")
+                    found << key;
+                else if (!spoken || spoken->text(QAccessible::Name) != name)
+                    found << "unnamed " + key;
+            }
+            return found;
+        };
+        const auto shows = [&](const QList<int> &rows) {
+            QStringList expected;
+            for (const int row : rows)
+                expected << w.keys[row];
+            return QTest::qWaitFor([&] { return checked() == expected && heard() == expected; });
+        };
+        QVERIFY(shows({}));
+        w.clickOn(w.keys[1]);
+        QVERIFY(shows({1}));
+        w.clickOn(w.keys[4]);
+        QVERIFY(shows({1, 4}));
+        w.clickOn(w.keys[1]);
+        QVERIFY(shows({4}));
+        QTest::keyClick(w.window, Qt::Key_Space);
+        QVERIFY(shows({1, 4}));
+        QTest::keyClick(w.window, Qt::Key_Space);
+        QVERIFY(shows({4}));
+        QVERIFY(w.click("markLibraryPhoto"));
+        QVERIFY(shows({1, 4}));
+        QVERIFY(w.click("markLibraryPhoto"));
+        QVERIFY(shows({4}));
+
+        // A double-click puts the marks back as they were, on a marked photo and on another.
+        for (const int row : {4, 2}) {
+            QTest::mouseDClick(w.window, Qt::LeftButton, {}, w.at(w.keys[row]));
+            QTRY_VERIFY(w.showsDevelop());
+            QTest::keyClick(w.window, Qt::Key_Escape);
+            QTRY_VERIFY(w.showsGrid());
+            QVERIFY(shows({4}));
+        }
+
+        // A filter that hides a marked photo and shows it again leaves its check.
+        auto *search = w.find("librarySearch");
+        for (const auto &[text, count] : {std::pair<const char *, int>{"photo02", 1}, {"", 6}}) {
+            search->setProperty("text", text);
+            QVERIFY(QMetaObject::invokeMethod(search, "accepted"));
+            QTRY_COMPARE(w.grid->property("count").toInt(), count);
+            QTRY_VERIFY(w.showsGrid());
+        }
+        QVERIFY(shows({4}));
+
+        // Survey's Remove takes the mark off the photo it leaves out.
+        w.clickOn(w.keys[2]);
+        QVERIFY(w.click("openPhotoSurvey"));
+        QTRY_VERIFY(w.library->property("reviewing").toBool() && w.shows("removeSurveyPhoto"));
+        QVERIFY(w.click("removeSurveyPhoto"));
+        QCOMPARE(w.marks(), QStringList{w.keys[2]});
+        QVERIFY(QMetaObject::invokeMethod(w.library, "closeReview"));
+        QTRY_VERIFY(w.showsGrid());
+        QVERIFY(shows({2}));
+        w.clickOn(w.keys[2]);
+        w.clickOn(w.keys[4]);
+
+        // Stacking photos, removing them, and moving them to the trash clear the marks, also once undone.
+        w.clickOn(w.keys[5]);
+        QVERIFY(shows({4, 5}));
+        QVERIFY(w.click("createLibraryStack"));
+        QTRY_VERIFY(w.marks().isEmpty());
+        QVERIFY(checked().isEmpty());
+        QTRY_VERIFY(w.showsGrid() && !w.backend.catalogSaving() && w.backend.canBackupCatalog());
+        w.clickOn(w.keys[0]);
+        QTRY_COMPARE(checked(), QStringList{w.keys[0]});
+        QVERIFY(w.click("removeMarkedPhotos"));
+        QTRY_VERIFY(w.backend.libraryModel()->rowForKey(w.keys[0]) < 0);
+        QVERIFY(w.marks().isEmpty() && checked().isEmpty());
+        QTRY_VERIFY(!w.backend.catalogSaving() && w.backend.canBackupCatalog());
+        QVERIFY(w.click("undoFileOperation"));
+        QTRY_VERIFY(w.backend.libraryModel()->rowForKey(w.keys[0]) >= 0);
+        QVERIFY(checked().isEmpty());
+        QTRY_VERIFY(!w.backend.catalogSaving() && w.backend.canBackupCatalog() && w.showsGrid());
+        w.clickOn(w.keys[0]);
+        QTRY_COMPARE(checked(), QStringList{w.keys[0]});
+        QVERIFY(w.click("deleteMarkedPhotos"));
+        QTRY_VERIFY(w.shows("confirmDeletePhotos"));
+        QVERIFY(QMetaObject::invokeMethod(w.find("confirmDeletePhotos"), "clicked"));
+        QTRY_VERIFY(w.backend.libraryModel()->rowForKey(w.keys[0]) < 0 && !w.backend.catalogTransfer());
+        QCOMPARE(trash.trashedFiles(), QStringList{"photo00.png"});
+        QTRY_VERIFY(w.marks().isEmpty() && checked().isEmpty());
+        QTRY_VERIFY(!w.backend.catalogSaving() && w.backend.canBackupCatalog());
+        QVERIFY(w.click("undoFileOperation"));
+        QTRY_VERIFY(w.backend.libraryModel()->rowForKey(w.keys[0]) >= 0 && !w.backend.catalogTransfer());
+        QVERIFY(checked().isEmpty());
+        QTRY_VERIFY(!w.backend.catalogSaving());
+        QVERIFY2(w.warnings.isEmpty(), qPrintable(w.warnings.join('\n')));
+    }
+
+    void markChecksShowOnAnyPhoto_data() {
+        QTest::addColumn<bool>("omarchy");
+        QTest::addColumn<QSize>("size");
+        QTest::newRow("photolab") << false << QSize(1160, 900);
+        QTest::newRow("omarchy-light") << true << QSize(1160, 900);
+        QTest::newRow("photolab-smallest") << false << QSize(680, 540);
+        QTest::newRow("omarchy-light-smallest") << true << QSize(680, 540);
+    }
+
+    // On photos of any brightness and shape, the check is in the picture's top left corner, inside its tile,
+    // and covers no text. With PHOTOLAB_STATES_DIR set, it saves the window there with each photo in view.
+    void markChecksShowOnAnyPhoto() {
+        QFETCH(bool, omarchy);
+        QFETCH(QSize, size);
+        QTemporaryDir dir;
+        QVERIFY(QDir(dir.path()).mkpath("theme"));
+        QVERIFY(write(dir.path() + "/theme/colors.toml",
+                      "mode = \"light\"\naccent = \"#1e66f5\"\nbg = \"#eff1f5\"\nforeground = \"#4c4f69\"\n"));
+        ClickWindow w(dir.path(), dir.filePath("ui-settings.json"));
+        w.theme.setFollowOmarchyTheme(omarchy);
+        const QColor accent = w.theme.accent();
+        QCOMPARE(accent, omarchy ? QColor("#1e66f5") : QColor("#FFD60A"));
+        const QList<std::tuple<QString, QColor, QSize>> photos{
+            {"NEAR_WHITE", QColor("#f8f8f8"), QSize(300, 200)}, {"NEAR_BLACK", QColor("#080808"), QSize(300, 200)},
+            {"ACCENT", accent, QSize(300, 200)}, {"GRAY", QColor("#808080"), QSize(300, 200)},
+            {"UPRIGHT", QColor("#f8f8f8"), QSize(200, 300)}, {"PANORAMA", QColor("#080808"), QSize(900, 100)}};
+        for (const auto &[name, fill, shape] : photos) {
+            QImage image(shape, QImage::Format_RGB32);
+            image.fill(fill);
+            QVERIFY(image.save(dir.filePath(name + ".png")));
+            w.names << name;
+        }
+        QVERIFY(w.openLibrary(dir.path(), int(photos.size()), size));
+        QCOMPARE(w.window->size(), size);
+        QTest::mouseMove(w.window, QPoint(2, 2));
+        // As much text as a tile can have.
+        for (int row = 0; row < photos.size(); ++row) {
+            w.backend.setPhotoCulling(row, 5, -1, 5);
+            QVERIFY(QMetaObject::invokeMethod(w.library, "toggleMark", Q_ARG(QVariant, w.keys[row])));
+        }
+        for (int row = 0; row < photos.size(); ++row) {
+            // GridView.Contain
+            QVERIFY(QMetaObject::invokeMethod(w.grid, "positionViewAtIndex", Q_ARG(int, row), Q_ARG(int, 4)));
+            w.settle();
+            auto *tile = w.tileAt(w.at(w.keys[row]));
+            auto *mark = tile ? item(tile, "libraryTileMark") : nullptr;
+            QVERIFY(mark && mark->isVisible());
+            const QRectF at = sceneRect(mark);
+            QVERIFY(sceneRect(tile).contains(at) && sceneRect(w.grid).contains(at));
+            int texts = 0, pictures = 0;
+            for (auto *part : partOf(tile, "contentItem")->childItems()) {
+                if (!part->property("text").toString().isEmpty()) {
+                    ++texts;
+                    QVERIFY(part->isVisible() && !sceneRect(part).intersects(at));
+                } else if (part->property("paintedWidth").toDouble() > 0) {
+                    ++pictures;
+                    const QRectF room = sceneRect(part);
+                    const QSizeF painted(part->property("paintedWidth").toDouble(), part->property("paintedHeight").toDouble());
+                    QVERIFY(qAbs(at.left() - (room.center().x() - painted.width() / 2)) <= 1);
+                    QVERIFY(at.top() >= room.top() && at.bottom() <= room.bottom());
+                    // A panorama can be too thin for the check to start at its top.
+                    if (painted.height() > at.height())
+                        QVERIFY(qAbs(at.top() - (room.center().y() - painted.height() / 2)) <= 1);
+                }
+            }
+            QCOMPARE(texts, 2);
+            QCOMPARE(pictures, 1);
+            // The disc in the accent, and a tick on it that reads at 3:1 or more, whatever the photo.
+            const QImage window = w.window->grabWindow();
+            const double ratio = double(window.width()) / w.window->width();
+            const QImage shot = window.copy(QRectF(at.topLeft() * ratio, at.size() * ratio).toAlignedRect());
+            const QRect inside = shot.rect().adjusted(shot.width() / 6, shot.height() / 6, -shot.width() / 6, -shot.height() / 6);
+            int disc = 0, drawn = 0;
+            for (int y = inside.top(); y <= inside.bottom(); ++y)
+                for (int x = inside.left(); x <= inside.right(); ++x) {
+                    disc += shot.pixelColor(x, y) == accent;
+                    drawn += contrastRatio(shot.pixelColor(x, y), accent) >= 3.0;
+                }
+            QVERIFY2(disc > inside.width() * inside.height() / 2 && drawn >= 8,
+                     qPrintable(QString("%1: %2 disc, %3 tick").arg(w.names[row]).arg(disc).arg(drawn)));
+            if (const QString folder = qEnvironmentVariable("PHOTOLAB_STATES_DIR"); !folder.isEmpty())
+                QVERIFY(window.save(QString("%1/mark-%2-%3.png").arg(folder, QTest::currentDataTag(), w.names[row])));
+        }
+        QTRY_VERIFY(!w.backend.catalogSaving());
+        QVERIFY2(w.warnings.isEmpty(), qPrintable(w.warnings.join('\n')));
+    }
+
+    // The photo the grid is on looks different marked and unmarked, by the mouse and with the keyboard's ring,
+    // and unlike a plain and a marked one. With PHOTOLAB_STATES_DIR set, it saves the window there.
+    void highlightedPhotosShowTheirMark() {
+        QTemporaryDir dir;
+        ClickWindow w(dir.path(), dir.filePath("ui-settings.json"));
+        w.names = QStringList{"PLAIN", "MARKED", "HIGHLIGHTED"};
+        for (int photo = 0; photo < w.names.size(); ++photo) {
+            QImage image(300, 200, QImage::Format_RGB32);
+            image.fill(QColor(60 + photo, 110, 150)); // As good as one picture, but no duplicates.
+            QVERIFY(image.save(dir.filePath(w.names[photo] + ".png")));
+        }
+        QVERIFY(w.openLibrary(dir.path(), int(w.names.size())));
+        w.clickOn(w.keys[1]);
+        for (const bool keyboard : {false, true}) {
+            if (keyboard) {
+                QTest::keyClick(w.window, Qt::Key_Left);
+                QTest::keyClick(w.window, Qt::Key_Right);
+            } else {
+                w.clickOn(w.keys[2]);
+                w.clickOn(w.keys[2]);
+            }
+            QTest::mouseMove(w.window, QPoint(2, 2));
+            QImage pictures[2];
+            for (const bool marked : {false, true}) {
+                if (marked)
+                    QVERIFY(QMetaObject::invokeMethod(w.library, "toggleMark", Q_ARG(QVariant, w.keys[2])));
+                w.settle();
+                QCOMPARE(w.current(), w.keys[2]);
+                QCOMPARE(w.marks().contains(w.keys[2]), marked);
+                for (int photo = 0; photo < 3; ++photo) {
+                    auto *tile = w.tileAt(w.at(w.keys[photo]));
+                    QVERIFY(tile);
+                    QCOMPARE(item(tile, "libraryTileMark") != nullptr, photo == 1 || (photo == 2 && marked));
+                    QCOMPARE(partOf(tile, "background")->property("chosen").toBool(), photo == 2);
+                    QCOMPARE(item(partOf(tile, "background"), "focusRing")->isVisible(), photo == 2 && keyboard);
+                }
+                const QImage window = w.window->grabWindow();
+                const double ratio = double(window.width()) / w.window->width();
+                const QRectF at = sceneRect(w.tileAt(w.at(w.keys[2])));
+                pictures[marked] = window.copy(QRectF(at.topLeft() * ratio, at.size() * ratio).toAlignedRect());
+                if (const QString folder = qEnvironmentVariable("PHOTOLAB_STATES_DIR"); !folder.isEmpty())
+                    QVERIFY(window.save(QString("%1/states-%2-%3.png").arg(folder, keyboard ? "keyboard" : "mouse",
+                                                                          marked ? "marked" : "unmarked")));
+            }
+            int changed = 0;
+            for (int y = 0; y < pictures[0].height(); ++y)
+                for (int x = 0; x < pictures[0].width(); ++x)
+                    changed += pictures[0].pixel(x, y) != pictures[1].pixel(x, y);
+            QVERIFY2(changed >= 200, qPrintable(QString::number(changed)));
+            QVERIFY(QMetaObject::invokeMethod(w.library, "toggleMark", Q_ARG(QVariant, w.keys[2])));
+        }
+        QTRY_VERIFY(!w.backend.catalogSaving());
+        QVERIFY2(w.warnings.isEmpty(), qPrintable(w.warnings.join('\n')));
+    }
+
+    // The check is part of its tile for the mouse: clicks, double-clicks, drags, and hover on it are the
+    // tile's, and neither it nor anything in a tile moves as it comes and goes.
+    void markChecksLeaveTheMouseToTheirTile() {
+        const HoverOn hover;
+        QTemporaryDir dir;
+        ClickWindow w(dir.path(), dir.filePath("ui-settings.json"));
+        QVERIFY(w.openLibrary(dir.path(), 4));
+        w.sortBy(5);
+        QTRY_VERIFY(w.library->property("canReorder").toBool() && w.showsGrid());
+        const auto places = [&] {
+            QList<QRectF> found{w.photosRect()};
+            for (const QString &key : std::as_const(w.keys)) {
+                auto *tile = w.tileAt(w.at(key));
+                found << sceneRect(tile);
+                for (auto *part : partOf(tile, "contentItem")->childItems())
+                    found << sceneRect(part);
+            }
+            return found;
+        };
+        w.clickOn(w.keys[1]);
+        w.clickOn(w.keys[1]);
+        w.settle();
+        const auto before = places();
+        w.clickOn(w.keys[1]);
+        w.settle();
+        QCOMPARE(places(), before);
+        const auto tile = [&] { return w.tileAt(w.at(w.keys[1])); };
+        const auto onMark = [&] {
+            auto *mark = item(tile(), "libraryTileMark");
+            return mark ? sceneRect(mark).center().toPoint() : QPoint(-1, -1);
+        };
+        const QPoint mark = onMark();
+        QVERIFY(mark.x() >= 0);
+
+        QTest::mouseMove(w.window, QPoint(2, 2));
+        QTRY_VERIFY(!tile()->property("hovered").toBool());
+        QTest::mouseMove(w.window, mark);
+        QTRY_VERIFY(tile()->property("hovered").toBool());
+        QTest::mouseClick(w.window, Qt::LeftButton, {}, mark);
+        QVERIFY(w.marks().isEmpty());
+        QTRY_VERIFY(!item(tile(), "libraryTileMark"));
+        QCOMPARE(places(), before);
+        w.settle();
+        QTest::mouseClick(w.window, Qt::LeftButton, {}, mark);
+        QCOMPARE(w.marks(), QStringList{w.keys[1]});
+        w.settle();
+        // Its first click takes the check away, and the second still opens the photo.
+        QTest::mouseDClick(w.window, Qt::LeftButton, {}, mark);
+        QTRY_VERIFY(w.showsDevelop());
+        QCOMPARE(w.backend.photoKey(), w.keys[1]);
+        QCOMPARE(w.marks(), QStringList{w.keys[1]});
+        QTest::keyClick(w.window, Qt::Key_Escape);
+        QTRY_VERIFY(w.showsGrid());
+
+        // A drag from the check moves the photo and keeps its mark.
+        const QPoint from = onMark(), to = w.at(w.keys[3]);
+        QTest::mousePress(w.window, Qt::LeftButton, {}, from);
+        for (int step = 1; step <= 10; ++step)
+            QTest::mouseMove(w.window, from + (to - from) * step / 10);
+        QTest::mouseRelease(w.window, Qt::LeftButton, {}, to);
+        QTRY_COMPARE(w.backend.libraryModel()->shownKeys(), (QStringList{w.keys[0], w.keys[2], w.keys[3], w.keys[1]}));
+        QCOMPARE(w.marks(), QStringList{w.keys[1]});
+        QTRY_VERIFY(w.showsGrid() && onMark().x() >= 0);
         QTRY_VERIFY(!w.backend.catalogSaving());
         QVERIFY2(w.warnings.isEmpty(), qPrintable(w.warnings.join('\n')));
     }
