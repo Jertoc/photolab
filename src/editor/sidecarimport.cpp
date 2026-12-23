@@ -9,6 +9,32 @@
 #include "metadata/metadata.h"
 #include "metadatacontroller.h"
 
+namespace {
+// The sidecar's keywords as the catalog holds them (issue #233): every entry of Lightroom's hierarchy at
+// its path, and the plain keywords of dc:subject. Lightroom also lists a nested keyword's parts as plain
+// ones, so a plain keyword that is a part of a nested one is left out.
+QStringList sidecarKeywords(const SidecarRead &sidecar) {
+    QStringList nested;
+    QSet<QString> nestedParts;
+    for (const auto &path : sidecar.hierarchy) {
+        if (!isValidKeywordPath(path))
+            continue;
+        nested.append(path);
+        const QStringList parts = keywordPathParts(path);
+        if (parts.size() < 2)
+            continue;
+        for (const auto &part : parts)
+            nestedParts.insert(keywordKey(part));
+    }
+    QStringList keywords;
+    for (const auto &keyword : sidecar.keywords) {
+        if (isValidKeyword(keyword) && !nestedParts.contains(keywordKey(keyword)))
+            keywords.append(keyword);
+    }
+    return orderedKeywords(keywords + nested);
+}
+}
+
 QStringList SidecarFinder::candidates(const QString &photoPath) {
     const QFileInfo photo(photoPath);
     const QString folder = photo.absolutePath();
@@ -59,12 +85,7 @@ SidecarImport SidecarFinder::read(const QString &photoPath, const QString &sourc
     for (int field = 0; field < iptc::FieldCount; ++field)
         metadata.iptc[field] =
             MetadataController::cleanedValue(QLatin1String(iptc::fields[field].key), sidecar.iptc[field]).value_or(QString());
-    QStringList keywords;
-    for (const auto &keyword : sidecar.keywords) {
-        if (isValidKeyword(keyword))
-            keywords.append(keyword);
-    }
-    metadata.keywords = orderedKeywords(keywords);
+    metadata.keywords = sidecarKeywords(sidecar);
     // A sidecar date that names the file's own capture second adds nothing; one that differs, for
     // example a time corrected in another app, becomes the override, with its offset if stated.
     if (!sidecar.capturedAt.isEmpty() && sidecar.capturedAt.left(19) != sourceCapturedAt.left(19)) {

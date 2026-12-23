@@ -69,8 +69,13 @@ struct SidecarRead {
     // a multiline one: trimmed, cut to iptc::maxLength, and on one line unless multiline.
     IptcValues iptc;
     // dc:subject, trimmed and in Unicode NFC, in file order. A keyword that is blank, longer than
-    // maxKeywordLength, or holds a control character is dropped. lr:hierarchicalSubject is not read.
+    // maxKeywordLength, or holds a control character is dropped.
     QStringList keywords;
+    // lr:hierarchicalSubject (issue #233): each entry's "|"-separated parts, root first, each trimmed and
+    // in Unicode NFC, in file order. An entry is dropped whole when any part is one keywords would drop,
+    // or it has more than maxKeywordDepth of them. Kept apart from keywords, which stay what dc:subject
+    // holds; SidecarFinder combines the two.
+    QStringList hierarchy;
     // The first valid date of exif:DateTimeOriginal, photoshop:DateCreated, and xmp:CreateDate,
     // as SourceMetadata::capturedAt, with its offset only when that date states one.
     QString capturedAt;
@@ -129,7 +134,8 @@ struct SidecarMerge {
 // removes the entire property, without a marker. Distinct nonblank translations require matching
 // approvedClears for this merge only. xmp:MetadataDate is set to now.
 // lr:hierarchicalSubject loses the entries of keywords the write removes from dc:subject and gains
-// the paths in fields.hierarchy it lacks; otherwise it is left exactly as it was.
+// the paths in fields.hierarchy it lacks; otherwise it is left exactly as it was. An entry readSidecar
+// skips is never removed.
 // Refuses existing bytes that readSidecar would refuse (not well-formed XMP, or XMP that Exiv2 would
 // decode only in part), so such a sidecar is never overwritten. The result is checked before it is
 // returned: everything outside the managed fields is still there, each managed field holds exactly

@@ -1280,6 +1280,45 @@ private slots:
         QVERIFY(mergeSidecar(ordered, fields).ok);
     }
 
+    // Issue #233: removing a keyword takes the entries ending in it that Photo Lab can read, and leaves each
+    // kind it skips, even when nothing else is left.
+    void removedKeywordsLeaveSkippedHierarchyEntries() {
+        const QString deepest = QStringList(MetadataLimits::maxKeywordDepth - 1, "d").join('|') + "|Dog";
+        const QString tooLong(MetadataLimits::maxKeywordLength + 1, 'a');
+        const QStringList skipped{"Animals||Dog", "|Dog", "Animals|  |Dog", "Dog|", tooLong + "|Dog", "Dog|" + tooLong,
+                                  "Animals|\tDog", "Animals|Dog\n", "Animals|\u0085Dog", "Ani\tmals|Dog", "d|" + deepest};
+        const auto sidecar = [](const QStringList &entries) {
+            QString items;
+            for (const auto &entry : entries)
+                items += "<rdf:li>" + entry + "</rdf:li>";
+            return ("<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">"
+                    "<rdf:Description rdf:about=\"\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" "
+                    "xmlns:lr=\"http://ns.adobe.com/lightroom/1.0/\">"
+                    "<dc:subject><rdf:Bag><rdf:li>Dog</rdf:li><rdf:li>Sea</rdf:li></rdf:Bag></dc:subject>"
+                    "<lr:hierarchicalSubject><rdf:Bag>" + items + "</rdf:Bag></lr:hierarchicalSubject>"
+                    "</rdf:Description></rdf:RDF></x:xmpmeta>").toUtf8();
+        };
+        const auto hierarchy = [](const QByteArray &bytes) {
+            Exiv2::XmpData xmp;
+            QStringList items;
+            if (Exiv2::XmpParser::decode(xmp, bytes.toStdString()) != 0)
+                return QStringList{"undecodable"};
+            const auto it = xmp.findKey(Exiv2::XmpKey("Xmp.lr.hierarchicalSubject"));
+            for (size_t i = 0; it != xmp.end() && i < size_t(it->count()); ++i)
+                items.append(QString::fromStdString(it->toString(long(i))));
+            return items;
+        };
+        SidecarFields fields;
+        fields.keywords = {"Sea"};
+        for (const auto &entry : skipped) {
+            for (const QStringList &readable : {QStringList{}, QStringList{"Animals|Dog", " Animals | DOG ", "Dog", deepest}}) {
+                const auto merged = mergeSidecar(sidecar(QStringList{entry} + readable), fields);
+                QVERIFY2(merged.ok, qPrintable(entry + ": " + merged.error));
+                QCOMPARE(hierarchy(merged.bytes), QStringList{entry});
+            }
+        }
+    }
+
     // Issue #236, decision 2: a Photo Lab write keeps Lightroom's lr:hierarchicalSubject exactly as it
     // was when it already holds every path the catalog has, whatever the case.
     void lightroomHierarchyRoundTripsUnchangedThroughAWrite() {
@@ -1464,6 +1503,29 @@ private slots:
         QVERIFY2(fresh.ok, qPrintable(fresh.error));
         QVERIFY(fresh.bytes.contains("xmlns:photoshop=\"http://ns.adobe.com/photoshop/1.0/\""));
         QVERIFY(!fresh.bytes.contains("example.org"));
+    }
+
+    // Issue #233: lr:hierarchicalSubject comes back apart from dc:subject, in file order, each part trimmed and
+    // in NFC, without the entries that hold a part no keyword can be.
+    void readsKeywordHierarchyApartFromPlainKeywords() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath("hierarchy.xmp");
+        const auto read = [&](const QStringList &entries) {
+            QList<MetadataValue> values{{"Xmp.dc.subject", "Sea"}};
+            for (const auto &entry : entries)
+                values.append({"Xmp.lr.hierarchicalSubject", entry});
+            return writeSidecar(path, values).isEmpty() ? readSidecar(path) : SidecarRead{};
+        };
+        const auto nested = read({"Places|Denmark|Copenhagen", " Places | A\u030Arhus ", "Animals||Dog", "Top", "Places|Denmark",
+                                  "Animals|\tDog", "Animals\n|Dog", "\u0085Animals|Dog", "Animals|Dog\u0085"});
+        QVERIFY2(nested.readOk, qPrintable(nested.error));
+        QCOMPARE(nested.keywords, QStringList{"Sea"});
+        QCOMPARE(nested.hierarchy, (QStringList{"Places|Denmark|Copenhagen", "Places|\u00C5rhus", "Top", "Places|Denmark"}));
+        const auto plain = read({});
+        QVERIFY2(plain.readOk, qPrintable(plain.error));
+        QCOMPARE(plain.keywords, QStringList{"Sea"});
+        QVERIFY(plain.hierarchy.isEmpty());
     }
 
     void readSidecarReturnsTheBytesItHashed() {

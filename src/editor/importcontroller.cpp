@@ -273,7 +273,7 @@ void ImportController::start(const QList<QUrl> &urls, const QString &destination
     const int firstRow = m_library.count();
     auto *watcher = new QFutureWatcher<ImportBatch>(this);
     auto lock = std::make_shared<QEventLoopLocker>();
-    // Keywords a photo already in the library uses keep that spelling, as the catalog would. The
+    // Keywords already in the library, on a photo or in its tree, keep that spelling, as in the catalog. The
     // library's spellings are gathered once per import, on the first batch that carries keywords,
     // and each batch adds its own. A keyword typed during the import may keep the sidecar's spelling
     // here; the catalog stores and reloads the first-saved one either way.
@@ -285,23 +285,12 @@ void ImportController::start(const QList<QUrl> &urls, const QString &destination
             return;
         const bool hasKeywords = std::any_of(batch.photos.cbegin(), batch.photos.cend(),
                                              [](const PhotoLibrary::Photo &photo) { return !photo.metadata.keywords.isEmpty(); });
-        if (hasKeywords && !*spellings) {
-            QHash<QString, QString> known;
-            for (const auto &photo : m_library.photos()) {
-                for (const auto &keyword : photo.metadata.keywords)
-                    known.insert(keywordKey(keyword), keyword);
-            }
-            *spellings = std::move(known);
-        }
+        if (hasKeywords && !*spellings)
+            *spellings = knownKeywords(m_library);
+        QStringList newPaths;
         for (auto &photo : batch.photos) {
-            if (*spellings) {
-                auto &known = **spellings;
-                for (auto &keyword : photo.metadata.keywords) {
-                    const QString key = keywordKey(keyword);
-                    keyword = known.value(key, keyword);
-                    known.insert(key, keyword);
-                }
-            }
+            if (*spellings)
+                photo.metadata.keywords = spelledKeywords(photo.metadata.keywords, **spellings, &newPaths);
             // The preset's fields, as the photo's first edit: undo returns it to unedited.
             if (preset) {
                 const auto edits = editfields::apply(Adjustments{}, photo.size, preset->edits, preset->size,
@@ -327,6 +316,8 @@ void ImportController::start(const QList<QUrl> &urls, const QString &destination
                 m_catalog.enqueue(record);
             }
         }
+        // The catalog keeps nested keywords in its tree, also once no photo has them.
+        addToKeywordTree(m_library, newPaths);
         const int start = m_library.count();
         m_library.append(std::move(batch.photos));
         if (batch.selectFirst && selectFirst)

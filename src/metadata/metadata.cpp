@@ -387,7 +387,7 @@ QString langAltText(const Exiv2::XmpData &xmp, const char *key) {
 }
 
 // An array's items, or a plain value as one item, without empty ones.
-QStringList xmpItems(const Exiv2::XmpData &xmp, const char *key) {
+QStringList xmpItems(const Exiv2::XmpData &xmp, const char *key, QString (*text)(const std::string &) = cleanText) {
     const auto *datum = findXmp(xmp, key);
     if (!datum)
         return {};
@@ -396,20 +396,39 @@ QStringList xmpItems(const Exiv2::XmpData &xmp, const char *key) {
         return {};
     if (const auto *array = dynamic_cast<const Exiv2::XmpArrayValue *>(&datum->value())) {
         for (size_t i = 0; i < array->count(); ++i)
-            items.append(cleanText(array->toString(i)));
+            items.append(text(array->toString(i)));
     } else {
-        items.append(cleanText(datum->toString()));
+        items.append(text(datum->toString()));
     }
     items.removeAll(QString());
     return items;
 }
 
+bool hasControlCharacter(const QString &text) {
+    return std::any_of(text.cbegin(), text.cend(), [](QChar c) { return c.category() == QChar::Other_Control; });
+}
+
 // The catalog's keyword rule (isValidKeyword in the editor): not blank, at most
 // maxKeywordLength, and no control characters.
 bool isKeyword(const QString &name) {
-    if (name.isEmpty() || name.size() > MetadataLimits::maxKeywordLength)
-        return false;
-    return std::none_of(name.cbegin(), name.cend(), [](QChar c) { return c.category() == QChar::Other_Control; });
+    return !name.isEmpty() && name.size() <= MetadataLimits::maxKeywordLength && !hasControlCharacter(name);
+}
+
+// The path an lr:hierarchicalSubject entry reads as: its "|"-separated parts, each trimmed and in NFC.
+// Empty for an entry Photo Lab skips, which has a part that is no keyword, a control character
+// anywhere, or more than maxKeywordDepth parts. Reading and writing both go by this, so a write never
+// removes an entry that a read skipped.
+QString hierarchyPath(const QString &entry) {
+    // Looked for before trimming, which would take a tab or line break off the end of a part.
+    if (hasControlCharacter(entry))
+        return {};
+    QStringList parts;
+    // One more part than the limit is enough to see that there are too many.
+    for (const auto &part : entry.split(QLatin1Char('|')).mid(0, MetadataLimits::maxKeywordDepth + 1))
+        parts.append(part.trimmed().normalized(QString::NormalizationForm_C));
+    if (parts.size() > MetadataLimits::maxKeywordDepth || !std::all_of(parts.cbegin(), parts.cend(), isKeyword))
+        return {};
+    return parts.join(QLatin1Char('|'));
 }
 
 const QString &rdfNamespace() {
@@ -901,6 +920,12 @@ void readSidecarFields(const Exiv2::XmpData &xmp, SidecarRead &result) {
         }
     });
     attempt([&] {
+        for (const auto &item : xmpItems(xmp, "Xmp.lr.hierarchicalSubject", QString::fromStdString)) {
+            if (const QString path = hierarchyPath(item); !path.isEmpty())
+                result.hierarchy.append(path);
+        }
+    });
+    attempt([&] {
         const auto dates = xmpCaptureDates(xmp);
         if (!dates.empty()) {
             result.capturedAt = dates.front().wallClock;
@@ -1162,8 +1187,8 @@ const char *const hierarchyKey = "Xmp.lr.hierarchicalSubject";
 
 // Removes from Lightroom's keyword hierarchy every entry whose leaf, the last "|"-separated
 // component, is one of the removed keywords (keywordFold forms). Entries where a removed keyword is
-// only an ancestor stay, and the rest keep their order, spelling, and array kind. Returns the
-// entries removed, as written.
+// only an ancestor stay, as do those Photo Lab skips when it reads (see hierarchyPath), and the rest
+// keep their order, spelling, and array kind. Returns the entries removed, as written.
 QStringList pruneHierarchy(Exiv2::XmpData &xmp, const QSet<QString> &removed) {
     QStringList pruned;
     const auto *datum = findXmp(xmp, hierarchyKey);
@@ -1176,7 +1201,8 @@ QStringList pruneHierarchy(Exiv2::XmpData &xmp, const QSet<QString> &removed) {
     QStringList kept;
     for (size_t i = 0; i < array->count(); ++i) {
         const QString entry = QString::fromStdString(array->toString(i));
-        if (removed.contains(keywordFold(entry.section(QLatin1Char('|'), -1))))
+        const QString path = hierarchyPath(entry);
+        if (!path.isEmpty() && removed.contains(keywordFold(path.section(QLatin1Char('|'), -1))))
             pruned.append(entry);
         else
             kept.append(entry);

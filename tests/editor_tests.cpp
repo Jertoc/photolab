@@ -41,6 +41,7 @@
 #include <atomic>
 #include <QThread>
 #include <QThreadPool>
+#include <QXmlStreamReader>
 #include <memory>
 #include <algorithm>
 #include <sys/stat.h>
@@ -663,6 +664,48 @@ QByteArray foreignSidecar(const QString &title, const QString &keyword = "Sea") 
 QByteArray lightroomSidecar(const QByteArray &rating) {
     QByteArray bytes = realisticSidecars().first();
     return bytes.replace("   xmp:Rating=\"3\"\n", rating.isNull() ? QByteArray() : "   xmp:Rating=\"" + rating + "\"\n");
+}
+
+// A sidecar in Lightroom Classic's form (hand-made, as lightroomSidecar) with these plain keywords in
+// dc:subject and these entries, as XML text, in lr:hierarchicalSubject; without that property when nested is empty.
+QByteArray keywordSidecar(const QStringList &plain, const QStringList &nested) {
+    const auto bag = [](const QStringList &items) {
+        return "<rdf:Bag><rdf:li>" + items.join("</rdf:li><rdf:li>").toUtf8() + "</rdf:li></rdf:Bag>";
+    };
+    QByteArray bytes = realisticSidecars().first();
+    bytes.replace("<rdf:Bag><rdf:li>Sea</rdf:li><rdf:li>Copenhagen</rdf:li></rdf:Bag>", bag(plain));
+    const QByteArray property = "   <lr:hierarchicalSubject><rdf:Bag><rdf:li>Places|Denmark|Copenhagen</rdf:li></rdf:Bag>"
+                                "</lr:hierarchicalSubject>\n";
+    return bytes.replace(property, nested.isEmpty() ? QByteArray()
+                                                    : "   <lr:hierarchicalSubject>" + bag(nested) + "</lr:hierarchicalSubject>\n");
+}
+
+// The entries of a sidecar's lr:hierarchicalSubject as its text holds them, in file order, apart from readSidecar.
+QStringList hierarchyEntries(const QString &path) {
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+        return {"unreadable"};
+    const QByteArray bytes = file.readAll();
+    const qsizetype start = bytes.indexOf("<lr:hierarchicalSubject>");
+    const qsizetype end = bytes.indexOf("</lr:hierarchicalSubject>");
+    if (start < 0 || end < 0)
+        return {};
+    static const QRegularExpression item("<rdf:li>([^<]*)</rdf:li>");
+    QStringList items;
+    for (const auto &match : item.globalMatch(QString::fromUtf8(bytes.mid(start, end - start)))) {
+        QXmlStreamReader text("<li>" + match.captured(1) + "</li>");
+        text.readNextStartElement();
+        items.append(text.readElementText());
+    }
+    return items;
+}
+
+// The paths of a library's keyword tree, in its order.
+QStringList treePaths(const QList<CatalogKeyword> &tree) {
+    QStringList paths;
+    for (const auto &keyword : tree)
+        paths.append(keyword.path);
+    return paths;
 }
 
 // Names in folder that a sidecar write left behind as temporary files.
@@ -9152,7 +9195,10 @@ private slots:
             // imported until a scan finds it unchanged.
             const QByteArray bytes = pngBytes(Qt::red);
             const QString arriving = tether + "/arriving.png";
-            QCOMPARE(writeSidecar(tether + "/arriving.xmp", {{"Xmp.xmp.Rating", "4"}}), QString());
+            QVERIFY(SidecarFixture::writeBytes(tether + "/arriving.xmp",
+                                               keywordSidecar({"Places", "Denmark", "Copenhagen", "Sea"},
+                                                              {"Places|Denmark|Copenhagen"})
+                                                   .replace("xmp:Rating=\"3\"", "xmp:Rating=\"4\"")));
             QVERIFY(write(arriving, bytes.left(bytes.size() / 2)));
             backend.scanWatchFolders();
             QFile growing(arriving);
@@ -9169,8 +9215,10 @@ private slots:
             const QString arrived = QFileInfo(arriving).canonicalFilePath();
             const int row = backend.photoModel()->rowForPath(arrived);
             QCOMPARE(row, 0);
-            // Its sidecar's rating too (issue #233).
+            // Its sidecar's rating and nested keywords too (issue #233).
             QCOMPARE(backend.photoCulling(row).value("rating").toInt(), 4);
+            QCOMPARE(backend.photoModel()->data(backend.photoModel()->index(row), PhotoListModel::KeywordsRole).toStringList(),
+                     (QStringList{"Places|Denmark|Copenhagen", "Sea"}));
             backend.select(row);
             QTRY_VERIFY(backend.sourceReady());
             QCOMPARE(backend.values().at(Adjustments::Exposure).toInt(), 55);
@@ -11974,7 +12022,8 @@ private slots:
             for (int i = 0; i < cases.size(); ++i) {
                 const QString name = QFileInfo(paths[i]).fileName();
                 QVERIFY2(check(name, cases[i].second), qPrintable(name + ": " + cases[i].first));
-                QCOMPARE(f.library.photo(f.row(name)).metadata.keywords, (QStringList{"Copenhagen", "Sea"}));
+                QCOMPARE(f.library.photo(f.row(name)).metadata.keywords,
+                         (QStringList{"Places|Denmark|Copenhagen", "Sea"}));
             }
             QVERIFY(check("ELEMENT.png", 4));
             QVERIFY(check("BROKEN.png", 0));
@@ -11985,6 +12034,421 @@ private slots:
             return;
         f.library.replaceFromCatalog(f.contents());
         checkAll();
+    }
+
+    // Issue #233, part 2: a new import takes a sidecar's lr:hierarchicalSubject entries at their paths, and
+    // drops the plain keywords that are a part of them. The sidecars are hand-made in Lightroom's form.
+    void importSeedsNestedKeywordsFromSidecars() {
+        SidecarFixture f;
+        QVERIFY(f.start());
+        const QString copenhagen = "Places|Denmark|Copenhagen";
+        struct Case {
+            QString name;
+            QStringList plain, nested, expected;
+        };
+        const QList<Case> cases{
+            {"KW_PATH", {"Copenhagen"}, {copenhagen}, {copenhagen}},
+            {"KW_PARTS", {"Places", "Denmark", "Copenhagen", "Sea"}, {copenhagen}, {copenhagen, "Sea"}},
+            // The parts are matched as keywords are, whatever their case.
+            {"KW_PARTS_CASE", {"PLACES", "denmark", "Sea"}, {copenhagen}, {copenhagen, "Sea"}},
+            {"KW_PARENT", {"Places", "Denmark", "Copenhagen"}, {"Places|Denmark", copenhagen}, {"Places|Denmark", copenhagen}},
+            {"KW_PARIS", {"Paris"}, {"France|Paris", "Texas|Paris"}, {"France|Paris", "Texas|Paris"}},
+            // Another photo's paths don't decide what this one's plain keywords are.
+            {"KW_PLAIN", {"Sea", "Copenhagen"}, {}, {"Copenhagen", "Sea"}},
+            // A top-level keyword is listed in the hierarchy too, as one part.
+            {"KW_TOP", {"Sea"}, {"Sea"}, {"Sea"}},
+        };
+        QStringList paths;
+        for (const auto &item : cases) {
+            paths << f.photo(item.name + ".png");
+            QVERIFY(SidecarFixture::writeBytes(f.shoot(item.name + ".xmp"), keywordSidecar(item.plain, item.nested)));
+        }
+        const auto before = folderSnapshot(f.shoot());
+        QCOMPARE(before.size(), 2 * cases.size());
+        QVERIFY(f.importPaths(paths));
+        QCOMPARE(folderSnapshot(f.shoot()), before);
+        QCOMPARE(f.library.count(), int(cases.size()));
+        QVERIFY(f.notes.isEmpty());
+
+        const auto check = [&] {
+            for (const auto &item : cases) {
+                const auto &photo = f.library.photo(f.row(item.name + ".png"));
+                QVERIFY2(photo.metadata.keywords == item.expected,
+                         qPrintable(item.name + ": " + photo.metadata.keywords.join(", ")));
+                QCOMPARE(f.stored(photo.id).metadata->keywords, item.expected);
+            }
+            // The parents exist once, though two photos came with them.
+            QStringList tree;
+            for (const auto &path : treePaths(f.library.keywordTree())) {
+                if (path.contains('|') || path == "Places" || path == "France" || path == "Texas")
+                    tree << path;
+            }
+            QCOMPARE(tree, (QStringList{"France", "France|Paris", "Places", "Places|Denmark", copenhagen, "Texas", "Texas|Paris"}));
+        };
+        check();
+        if (QTest::currentTestFailed())
+            return;
+        f.library.replaceFromCatalog(f.contents());
+        check();
+    }
+
+    // Issue #233, part 2: a hierarchy entry with a part the catalog can't store is skipped whole; the photo
+    // and its other keywords still import.
+    void importSkipsHierarchyEntriesItCannotStore() {
+        SidecarFixture f;
+        QVERIFY(f.start());
+        const QString longest(MetadataLimits::maxKeywordLength, 'a');
+        const QString deepest = QStringList(MetadataLimits::maxKeywordDepth, "d").join('|');
+        const QList<QPair<QString, QString>> bad{
+            {"KW_BAD_BLANK_MIDDLE", "Animals||Dog"},
+            {"KW_BAD_BLANK_FIRST", "|Animals"},
+            {"KW_BAD_BLANK_LAST", "Animals|"},
+            {"KW_BAD_SPACES", "Animals|  |Dog"},
+            {"KW_BAD_ALL_BLANK", "|"},
+            {"KW_BAD_LONG_LEAF", "Animals|" + longest + "a"},
+            {"KW_BAD_LONG_PARENT", longest + "a|Dog"},
+            {"KW_BAD_TAB", "Animals|Big&#9;Dog"},
+            {"KW_BAD_NEWLINE", "Big&#10;Animals|Dog"},
+            {"KW_BAD_NEXT_LINE", "Animals|Dog&#133;s"},
+            {"KW_BAD_DEPTH", deepest + "|d"},
+            // At the edge of a part, where trimming would hide it.
+            {"KW_BAD_TAB_LEADING", "Animals|&#9;Dog"},
+            {"KW_BAD_TAB_TRAILING", "Animals|Dog&#9;"},
+            {"KW_BAD_NEWLINE_LEADING", "Animals|&#10;Dog"},
+            {"KW_BAD_NEWLINE_TRAILING", "Animals|Dog&#10;"},
+            {"KW_BAD_NEXT_LINE_LEADING", "Animals|&#133;Dog"},
+            {"KW_BAD_NEXT_LINE_TRAILING", "Animals|Dog&#133;"},
+            {"KW_BAD_TAB_FIRST", "&#9;Animals|Dog"},
+            {"KW_BAD_TAB_PARENT", "Animals&#9;|Dog"},
+        };
+        QStringList paths;
+        for (const auto &[name, entry] : bad) {
+            paths << f.photo(name + ".png");
+            QVERIFY(SidecarFixture::writeBytes(f.shoot(name + ".xmp"),
+                                               keywordSidecar({"Sea", "Dog"}, {entry, "Places|Denmark|Copenhagen"})));
+        }
+        // Spaces around a part are only trimmed, and the longest part and the deepest path the limits allow
+        // still import.
+        paths << f.photo("KW_SPACES.png");
+        QVERIFY(SidecarFixture::writeBytes(f.shoot("KW_SPACES.xmp"), keywordSidecar({"Sea", "Dog"}, {" Animals | Dog "})));
+        paths << f.photo("KW_LIMITS.png");
+        QVERIFY(SidecarFixture::writeBytes(f.shoot("KW_LIMITS.xmp"), keywordSidecar({"Sea"}, {"Animals|" + longest, deepest})));
+        const auto before = folderSnapshot(f.shoot());
+        QVERIFY(f.importPaths(paths));
+        QCOMPARE(folderSnapshot(f.shoot()), before);
+        QCOMPARE(f.library.count(), int(bad.size()) + 2);
+        QVERIFY(f.notes.isEmpty());
+        QVERIFY2(f.session.saveError().isEmpty(), qPrintable(f.session.saveError()));
+        for (const auto &[name, entry] : bad) {
+            const auto &photo = f.library.photo(f.row(name + ".png"));
+            // "Dog" is no part of an entry that was kept, so it stays a plain keyword.
+            const QStringList expected{"Dog", "Places|Denmark|Copenhagen", "Sea"};
+            QVERIFY2(photo.metadata.keywords == expected, qPrintable(name + ": " + photo.metadata.keywords.join(", ")));
+            QCOMPARE(f.stored(photo.id).metadata->keywords, expected);
+            QCOMPARE(photo.culling.rating, 3);
+        }
+        QCOMPARE(f.library.photo(f.row("KW_SPACES.png")).metadata.keywords, (QStringList{"Animals|Dog", "Sea"}));
+        const auto &limits = f.library.photo(f.row("KW_LIMITS.png"));
+        QCOMPARE(limits.metadata.keywords, (QStringList{"Animals|" + longest, deepest, "Sea"}));
+        QCOMPARE(f.stored(limits.id).metadata->keywords, limits.metadata.keywords);
+    }
+
+    // Two hierarchy items the sidecar reader refuses the whole file for, as it did before it read the hierarchy,
+    // since writing the file back would lose them: one with no text at all, and one holding a delete character
+    // (U+007F). The photo still imports, without the sidecar's fields, and the import says so.
+    void importReportsSidecarsWithHierarchyItemsItCannotKeep() {
+        SidecarFixture f;
+        QVERIFY(f.start());
+        const QStringList paths{f.photo("KW_NO_TEXT.png"), f.photo("KW_DELETE.png")};
+        QVERIFY(SidecarFixture::writeBytes(f.shoot("KW_NO_TEXT.xmp"), keywordSidecar({"Sea"}, {"", "Places|Denmark|Copenhagen"})));
+        QVERIFY(SidecarFixture::writeBytes(f.shoot("KW_DELETE.xmp"),
+                                           keywordSidecar({"Sea"}, {"Animals|Dog&#127;s", "Places|Denmark|Copenhagen"})));
+        QVERIFY(f.importPaths(paths));
+        QCOMPARE(f.library.count(), 2);
+        QCOMPARE(f.notes, QStringList{"unreadable 2 differing 0"});
+        QCOMPARE(f.library.photo(0).metadata, PhotoMetadata{});
+        QCOMPARE(f.library.photo(1).metadata, PhotoMetadata{});
+    }
+
+    // Issue #233, part 2: a path the library already has, on a photo or only in its tree, is reused in its
+    // spelling, and so is a known parent of a new keyword.
+    void importReusesKeywordPathsInAnyCase() {
+        SidecarFixture f;
+        QVERIFY(f.start());
+        QCOMPARE(f.metadata.createKeyword("Places|Denmark|Copenhagen"), QString());
+        QVERIFY(f.settle());
+        QStringList paths{f.photo("KW_CASE_1.png"), f.photo("KW_CASE_2.png")};
+        QVERIFY(SidecarFixture::writeBytes(f.shoot("KW_CASE_1.xmp"),
+                                           keywordSidecar({"copenhagen"}, {"PLACES|denmark|COPENHAGEN", "places|DENMARK|Aarhus"})));
+        QVERIFY(SidecarFixture::writeBytes(f.shoot("KW_CASE_2.xmp"),
+                                           keywordSidecar({"aarhus"}, {"Places|Denmark|AARHUS", "PLACES|Sweden"})));
+        QVERIFY(f.importPaths(paths));
+        const QStringList tree{"Places", "Places|Denmark", "Places|Denmark|Aarhus", "Places|Denmark|Copenhagen", "Places|Sweden"};
+        const auto check = [&] {
+            QCOMPARE(f.library.photo(f.row("KW_CASE_1.png")).metadata.keywords,
+                     (QStringList{"Places|Denmark|Aarhus", "Places|Denmark|Copenhagen"}));
+            QCOMPARE(f.library.photo(f.row("KW_CASE_2.png")).metadata.keywords,
+                     (QStringList{"Places|Denmark|Aarhus", "Places|Sweden"}));
+            QCOMPARE(treePaths(f.library.keywordTree()), tree);
+        };
+        check();
+        if (QTest::currentTestFailed())
+            return;
+        const auto contents = f.contents();
+        QCOMPARE(treePaths(contents.keywordTree), tree);
+        f.library.replaceFromCatalog(contents);
+        check();
+    }
+
+    // Issue #233, part 2: a plain keyword that is written as a path the photo also has nested is on the photo
+    // once, in the catalog's order, on import and on "Load from sidecar", before and after a reload.
+    void plainPathsAndNestedOnesAreOneKeyword() {
+        SidecarFixture f;
+        QVERIFY(f.start());
+        const QString path = f.photo("KW_TWICE.png");
+        const auto check = [&](const QStringList &expected) {
+            QCOMPARE(f.library.photo(0).metadata.keywords, expected);
+            QCOMPARE(f.stored(f.library.photo(0).id).metadata->keywords, expected);
+            f.library.replaceFromCatalog(f.contents());
+            QCOMPARE(f.library.photo(0).metadata.keywords, expected);
+        };
+        // "A ~" sorts between "A | B" and "A|B".
+        QVERIFY(SidecarFixture::writeBytes(f.shoot("KW_TWICE.xmp"), keywordSidecar({"A | B", "A ~", "Sea"}, {"A|B"})));
+        QVERIFY(f.importPaths({path}));
+        check({"A ~", "A|B", "Sea"});
+        if (QTest::currentTestFailed())
+            return;
+        QVERIFY(SidecarFixture::writeBytes(f.shoot("KW_TWICE.xmp"), keywordSidecar({"C | D", "C ~", "Sea"}, {"C|D"})));
+        QCOMPARE(f.metadata.loadSidecar(f.library.photo(0).id), QString());
+        QVERIFY(f.settle());
+        check({"C ~", "C|D", "Sea"});
+    }
+
+    // Issue #233, part 2: paths added to the keyword tree a batch at a time leave it as the catalog loads it:
+    // each path and parent once, in order, whatever their case, with the synonyms it had.
+    void keywordTreeStaysOrderedAcrossBatches() {
+        SidecarFixture f;
+        QVERIFY(f.start());
+        QCOMPARE(f.metadata.createKeyword("Mid|One"), QString());
+        QCOMPARE(f.metadata.setKeywordSynonyms("Mid|One", "Uno"), QString());
+        const QList<QStringList> batches{{"Zoo|Ape", "\u00C5rhus|Harbour", "Alps|Lake"},
+                                         {},
+                                         {"mid|ONE", "Mid|\U0001F30A", "Mid|\uFF21", "Mid", "Alps 2|Lake"},
+                                         {"Alps|Lake|Shore", "ZOO|Bear", "\u00E5rhus|Bay"}};
+        for (const auto &batch : batches)
+            addToKeywordTree(f.library, batch);
+        QCOMPARE(treePaths(f.library.keywordTree()),
+                 (QStringList{"Alps", "Alps 2", "Alps 2|Lake", "Alps|Lake", "Alps|Lake|Shore", "Mid", "Mid|One", "Mid|\uFF21",
+                              "Mid|\U0001F30A", "Zoo", "Zoo|Ape", "ZOO|Bear", "\u00C5rhus", "\u00E5rhus|Bay",
+                              "\u00C5rhus|Harbour"}));
+        QCOMPARE(f.library.keywordTree()[6].synonyms, QStringList{"Uno"});
+    }
+
+    // Issue #233, part 2: a copy import takes the nested keywords, importing a cataloged photo or a byte
+    // duplicate again leaves its keywords alone, and "Load from sidecar" replaces them and keeps them nested.
+    void nestedKeywordsOnCopyRepeatAndLoad() {
+        SidecarFixture f;
+        QVERIFY(f.start());
+        const QString copenhagen = "Places|Denmark|Copenhagen";
+        const QString source = f.photo("KW_COPY.png");
+        QVERIFY(SidecarFixture::writeBytes(f.shoot("KW_COPY.xmp"),
+                                           keywordSidecar({"Places", "Denmark", "Copenhagen", "Sea"}, {copenhagen})));
+        const QString path = f.photo("KW_AGAIN.png");
+        QVERIFY(SidecarFixture::writeBytes(f.shoot("KW_AGAIN.xmp"), keywordSidecar({"Copenhagen", "Sea"}, {copenhagen})));
+        auto before = folderSnapshot(f.shoot());
+        QVERIFY(QDir().mkpath(f.dir.filePath("copies")));
+        f.import.importCopies({QUrl::fromLocalFile(source)}, f.dir.filePath("copies"));
+        QVERIFY(f.finishImport());
+        QCOMPARE(f.library.count(), 1);
+        QCOMPARE(f.library.photo(0).metadata.keywords, (QStringList{copenhagen, "Sea"}));
+        QCOMPARE(f.stored(f.library.photo(0).id).metadata->keywords, (QStringList{copenhagen, "Sea"}));
+        QCOMPARE(QDir(f.dir.filePath("copies")).entryList(QDir::Files), QStringList{"KW_COPY.png"});
+        QCOMPARE(folderSnapshot(f.shoot()), before);
+
+        // Cataloged, then its keywords change here and in the sidecar; a byte duplicate has its own.
+        QVERIFY(f.importPaths({path}));
+        const QString id = f.key("KW_AGAIN.png");
+        QCOMPARE(f.metadata.addKeyword("Mine", id), QString());
+        QVERIFY(f.settle());
+        const QStringList kept{"Mine", copenhagen, "Sea"};
+        QVERIFY(SidecarFixture::writeBytes(f.shoot("KW_AGAIN.xmp"),
+                                           keywordSidecar({"Places", "Sweden", "Lake"}, {"Places|Sweden", copenhagen})));
+        QVERIFY(QFile::copy(path, f.shoot("KW_DUPLICATE.png")));
+        QVERIFY(SidecarFixture::writeBytes(f.shoot("KW_DUPLICATE.xmp"), keywordSidecar({"Oslo"}, {"Places|Norway|Oslo"})));
+        before = folderSnapshot(f.shoot());
+        QVERIFY(f.importPaths({path, f.shoot("KW_DUPLICATE.png")}));
+        QCOMPARE(f.library.count(), 2);
+        QCOMPARE(f.library.photo(f.row("KW_AGAIN.png")).metadata.keywords, kept);
+        QCOMPARE(f.stored(id).metadata->keywords, kept);
+        QVERIFY(!treePaths(f.contents().keywordTree).contains("Places|Norway"));
+        QCOMPARE(folderSnapshot(f.shoot()), before);
+
+        // Load replaces them, and adds the new path to the tree at once, as the catalog does.
+        QCOMPARE(f.metadata.loadSidecar(id), QString());
+        const QStringList loaded{"Lake", copenhagen, "Places|Sweden"};
+        QCOMPARE(f.library.photo(f.row("KW_AGAIN.png")).metadata.keywords, loaded);
+        QVERIFY(treePaths(f.library.keywordTree()).contains("Places|Sweden"));
+        QVERIFY(f.settle());
+        QCOMPARE(f.stored(id).metadata->keywords, loaded);
+        QVERIFY(treePaths(f.contents().keywordTree).contains("Places|Sweden"));
+        QCOMPARE(folderSnapshot(f.shoot()), before);
+    }
+
+    // Issue #233, part 2: after an import, an explicit sidecar write keeps every hierarchy entry the file had.
+    void sidecarWritesKeepTheImportedHierarchy() {
+        SidecarFixture f;
+        QVERIFY(f.start());
+        const QStringList nested{"Places", "Places|Denmark", "Places|Denmark|Copenhagen", "France|Paris", "Texas|Paris",
+                                 "NATURE|Sea", "nature|Lake"};
+        QVERIFY(!f.photo("KW_WRITE.png").isEmpty());
+        QVERIFY(SidecarFixture::writeBytes(f.shoot("KW_WRITE.xmp"),
+                                           keywordSidecar({"Places", "Denmark", "Copenhagen", "Paris", "Texas", "Sea", "Boat"}, nested)));
+        QCOMPARE(hierarchyEntries(f.shoot("KW_WRITE.xmp")), nested);
+        QVERIFY(f.importPaths({f.shoot("KW_WRITE.png")}));
+        const QString id = f.key("KW_WRITE.png");
+        const QStringList imported = f.library.photo(0).metadata.keywords;
+        QCOMPARE(imported, (QStringList{"Boat", "France|Paris", "nature|Lake", "nature|Sea", "Places", "Places|Denmark",
+                                        "Places|Denmark|Copenhagen", "Texas|Paris"}));
+        QCOMPARE(f.metadata.setField("title", "Harbour", id), QString());
+        QCOMPARE(finishSidecarWrite(f.metadata, id), QString());
+        QVERIFY(f.settle());
+        QCOMPARE(readSidecar(f.shoot("KW_WRITE.xmp")).title, QString("Harbour"));
+        QCOMPARE(hierarchyEntries(f.shoot("KW_WRITE.xmp")), nested);
+        // Lightroom's settings are still there, and loading the written file gives the same keywords.
+        QFile written(f.shoot("KW_WRITE.xmp"));
+        QVERIFY(written.open(QIODevice::ReadOnly) && written.readAll().contains("crs:Exposure2012=\"+0.50\""));
+        QCOMPARE(f.metadata.loadSidecar(id), QString());
+        QVERIFY(f.settle());
+        QCOMPARE(f.library.photo(0).metadata.keywords, imported);
+        QVERIFY(stagedLeftovers(f.shoot()).isEmpty());
+    }
+
+    // Issue #233: an explicit sidecar write leaves every nested entry that import skipped in the file, after an
+    // import and after "Load from sidecar", though the plain keyword it ends in is gone. Removing a nested
+    // keyword Photo Lab did read still removes its entry.
+    void sidecarWritesKeepHierarchyEntriesImportSkips() {
+        SidecarFixture f;
+        QVERIFY(f.start());
+        const QString tooLong(MetadataLimits::maxKeywordLength + 1, 'a');
+        const QString tooDeep = QStringList(MetadataLimits::maxKeywordDepth, "d").join('|') + "|Denmark";
+        // Each with the entry as the file holds it, and as it reads.
+        const struct { QString name, xml, text; } cases[] = {
+            {"KW_KEEP_BLANK_MIDDLE", "Bad||Denmark", "Bad||Denmark"},
+            {"KW_KEEP_BLANK_FIRST", "|Denmark", "|Denmark"},
+            {"KW_KEEP_BLANK_LAST", "Denmark|", "Denmark|"},
+            {"KW_KEEP_SPACES", "Bad|  |Denmark", "Bad|  |Denmark"},
+            {"KW_KEEP_LONG_PARENT", tooLong + "|Denmark", tooLong + "|Denmark"},
+            {"KW_KEEP_LONG_LEAF", "Denmark|" + tooLong, "Denmark|" + tooLong},
+            {"KW_KEEP_TAB", "Bad|&#9;Denmark", "Bad|\tDenmark"},
+            {"KW_KEEP_NEWLINE", "Bad|Denmark&#10;", "Bad|Denmark\n"},
+            {"KW_KEEP_NEXT_LINE", "Bad|&#133;Denmark", "Bad|\u0085Denmark"},
+            {"KW_KEEP_CONTROL_PARENT", "B&#9;ad|Denmark", "B\tad|Denmark"},
+            {"KW_KEEP_DEPTH", tooDeep, tooDeep},
+        };
+        const QString copenhagen = "Places|Denmark|Copenhagen";
+        QStringList paths;
+        for (const auto &item : cases) {
+            paths << f.photo(item.name + ".png");
+            QVERIFY(SidecarFixture::writeBytes(f.shoot(item.name + ".xmp"), keywordSidecar({"Denmark"}, {copenhagen, item.xml})));
+        }
+        QVERIFY(f.importPaths(paths));
+        for (const auto &item : cases) {
+            const QString sidecar = f.shoot(item.name + ".xmp");
+            const QString id = f.key(item.name + ".png");
+            const auto keywords = [&] { return f.library.photo(f.row(item.name + ".png")).metadata.keywords; };
+            const auto writes = [&](const QString &title, const QStringList &entries) {
+                QCOMPARE(f.metadata.setField("title", title, id), QString());
+                QCOMPARE(finishSidecarWrite(f.metadata, id), QString());
+                QVERIFY(f.settle());
+                const auto written = readSidecar(sidecar);
+                QCOMPARE(written.title, title);
+                QVERIFY2(!written.keywords.contains("Denmark"), qPrintable(item.name));
+                QVERIFY2(hierarchyEntries(sidecar) == entries,
+                         qPrintable(item.name + ": " + hierarchyEntries(sidecar).join(", ")));
+            };
+            QCOMPARE(keywords(), QStringList{copenhagen});
+            writes("Imported", {copenhagen, item.text});
+            if (QTest::currentTestFailed())
+                return;
+
+            QVERIFY(SidecarFixture::writeBytes(sidecar, keywordSidecar({"Denmark"}, {copenhagen, item.xml})));
+            QCOMPARE(f.metadata.loadSidecar(id), QString());
+            QVERIFY(f.settle());
+            QCOMPARE(keywords(), QStringList{copenhagen});
+            writes("Loaded", {copenhagen, item.text});
+            if (QTest::currentTestFailed())
+                return;
+
+            QCOMPARE(f.metadata.removeKeyword(copenhagen, id), QString());
+            QVERIFY(keywords().isEmpty());
+            writes("Removed", {item.text});
+            if (QTest::currentTestFailed())
+                return;
+        }
+        QVERIFY(stagedLeftovers(f.shoot()).isEmpty());
+    }
+
+    // Issue #233, part 2, through the app: the imported path is in the keyword tree, a filter on its top
+    // keyword finds the photo, and both hold after a restart and after a backup is restored.
+    void importedKeywordPathsSurviveRestartAndRestore() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QVERIFY(QDir().mkpath(dir.filePath("shoot")));
+        const QString nested = dir.filePath("shoot/KW_APP.png"), plain = dir.filePath("shoot/KW_APP_NONE.png");
+        QCOMPARE(writeStampedPhoto(nested, {{"Exif.Image.ImageDescription", "nested"}}), QString());
+        QCOMPARE(writeStampedPhoto(plain, {{"Exif.Image.ImageDescription", "plain"}}), QString());
+        QVERIFY(SidecarFixture::writeBytes(dir.filePath("shoot/KW_APP.xmp"),
+                                           keywordSidecar({"Places", "Denmark", "Copenhagen", "Sea"}, {"Places|Denmark|Copenhagen"})));
+        const auto before = folderSnapshot(dir.filePath("shoot"));
+        const auto check = [&](Backend &backend) {
+            QStringList tree;
+            for (const auto &keyword : backend.keywordTree())
+                tree << keyword.toMap().value("path").toString();
+            QCOMPARE(tree, (QStringList{"Places", "Places|Denmark", "Places|Denmark|Copenhagen", "Sea"}));
+            auto *photos = backend.photoModel();
+            const int row = photos->rowForPath(QFileInfo(nested).canonicalFilePath());
+            QVERIFY(row >= 0);
+            QCOMPARE(photos->data(photos->index(row), PhotoListModel::KeywordsRole).toStringList(),
+                     (QStringList{"Places|Denmark|Copenhagen", "Sea"}));
+            auto *library = backend.libraryModel();
+            QCOMPARE(library->rowCount(), 2);
+            QVERIFY(library->setLibraryFilter({}, 0, 2, -1, LibraryFilter::LibraryOrder, {"Places"}));
+            QCOMPARE(library->rowCount(), 1);
+            QCOMPARE(library->mapToSource(library->index(0, 0)).row(), row);
+            QVERIFY(library->setLibraryFilter({}, 0, 2, -1, LibraryFilter::LibraryOrder));
+        };
+        const QString catalog = dir.filePath("catalog.sqlite3"), backup = dir.filePath("backup.sqlite3");
+        {
+            Backend backend;
+            backend.openCatalog(catalog, {QUrl::fromLocalFile(nested), QUrl::fromLocalFile(plain)});
+            QTRY_VERIFY(!backend.busy() && backend.sourceReady() && backend.photoModel()->rowCount() == 2);
+            check(backend);
+            if (QTest::currentTestFailed())
+                return;
+            QTRY_VERIFY(!backend.catalogSaving());
+            backend.createCatalogBackup(QUrl::fromLocalFile(backup));
+            QTRY_VERIFY(QFileInfo::exists(backup) && backend.canBackupCatalog());
+        }
+        {
+            Backend backend;
+            backend.openCatalog(catalog);
+            QTRY_VERIFY(!backend.busy() && backend.sourceReady());
+            check(backend);
+            if (QTest::currentTestFailed())
+                return;
+        }
+        {
+            // Restored over another, empty catalog, so only the backup can bring the keywords.
+            Backend backend;
+            backend.openCatalog(dir.filePath("other.sqlite3"));
+            QTRY_VERIFY(!backend.busy() && backend.canRestoreCatalog());
+            QCOMPARE(backend.photoModel()->rowCount(), 0);
+            backend.restoreCatalogBackup(QUrl::fromLocalFile(backup));
+            QTRY_VERIFY(!backend.catalogTransfer() && !backend.busy() && backend.photoModel()->rowCount() == 2);
+            QVERIFY2(backend.catalogTransferError().isEmpty(), qPrintable(backend.catalogTransferError()));
+            check(backend);
+        }
+        QCOMPARE(folderSnapshot(dir.filePath("shoot")), before);
     }
 
     // Issue #233: once a photo is cataloged its rating is the catalog's. Importing it again and "Load from
@@ -12598,23 +13062,10 @@ private slots:
         QVERIFY(SidecarFixture::writeBytes(f.shoot("IMG_0001.xmp"), lightroom));
         QVERIFY(f.importPaths({photo}));
         QCOMPARE(f.library.count(), 1);
-        const auto hierarchy = [&] {
-            QFile file(f.shoot("IMG_0001.xmp"));
-            if (!file.open(QIODevice::ReadOnly))
-                return QStringList{"unreadable"};
-            const QByteArray bytes = file.readAll();
-            const qsizetype start = bytes.indexOf("<lr:hierarchicalSubject>");
-            const qsizetype end = bytes.indexOf("</lr:hierarchicalSubject>");
-            if (start < 0 || end < 0)
-                return QStringList{};
-            static const QRegularExpression item("<rdf:li>([^<]*)</rdf:li>");
-            QStringList items;
-            for (const auto &match : item.globalMatch(QString::fromUtf8(bytes.mid(start, end - start))))
-                items.append(match.captured(1));
-            return items;
-        };
+        const auto hierarchy = [&] { return hierarchyEntries(f.shoot("IMG_0001.xmp")); };
 
-        // A write with flat keywords only leaves Lightroom's hierarchy as it was.
+        // Import took both paths (issue #233), so a write leaves Lightroom's hierarchy as it was.
+        QCOMPARE(f.library.photo(0).metadata.keywords, (QStringList{"Nature|Sea", "Places|Denmark|Copenhagen"}));
         QCOMPARE(f.metadata.setField("title", "Harbour", f.key("IMG_0001.png")), QString());
         QCOMPARE(finishSidecarWrite(f.metadata, f.key("IMG_0001.png")), QString());
         QVERIFY(f.settle());
