@@ -18,7 +18,8 @@ struct SidecarImport {
     QString error;
     // Both "IMG_0001.xmp" and "IMG_0001.CR2.xmp" exist with different bytes; the first was used.
     bool differing = false;
-    // The catalog metadata the sidecar seeds, set when Read: its fields and keywords, a capture
+    // The catalog metadata the sidecar seeds, set when Read: its fields and keywords (nested ones from
+    // lr:hierarchicalSubject at their paths, and the plain ones that aren't a part of those), a capture
     // time override when the sidecar's date differs from the file's, and, when the stamp is
     // recorded, the sidecar's hash, size, and modification time.
     PhotoMetadata metadata;

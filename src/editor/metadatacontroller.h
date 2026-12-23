@@ -25,6 +25,17 @@ SourceMetadataRecord readSourceRecord(const QString &path);
 // spelling, and the rest ordered by keywordKey in code point order.
 QStringList orderedKeywords(const QStringList &keywords);
 
+// Every keyword path of the library's tree and photos, with their parents, by keywordKey, in the spelling
+// the catalog keeps.
+QHash<QString, QString> knownKeywords(const PhotoLibrary &library);
+// path with each part spelled as known already spells it.
+QString spelledPath(const QString &path, const QHash<QString, QString> &known);
+// A photo's keywords from a sidecar, each as spelledPath gives it, and added to known for the next ones.
+// The nested ones known lacked are added to newPaths, for addToKeywordTree.
+QStringList spelledKeywords(const QStringList &keywords, QHash<QString, QString> &known, QStringList *newPaths);
+// Adds the paths and their missing parents to the library's keyword tree, keeping it ordered.
+void addToKeywordTree(PhotoLibrary &library, const QStringList &paths);
+
 // The selected photo's metadata: the user's editable fields, and the cache of the file's own
 // metadata. Edits are trimmed and limited in length, saved through the catalog session's queue as
 // soon as they're committed, and kept out of the adjustment undo history.
@@ -202,12 +213,6 @@ private:
     void saveKeywords(int row, const QStringList &keywords);
     // Adds the keyword paths to the row's keywords, as addKeyword describes.
     void addKeywordPaths(int row, const QStringList &paths);
-    // Every keyword path of the tree and of the library's photos, with their parents, by keywordKey.
-    QHash<QString, QString> knownKeywords() const;
-    // path with each part spelled as the library already spells it.
-    QString spelledPath(const QString &path, const QHash<QString, QString> &known) const;
-    // Adds path and its missing parents to the library's tree, keeping it ordered.
-    void addToTree(const QString &path);
     // Renames every keyword path starting with from (from itself and its children) to start with to,
     // in the tree, on the photos, and in the sets, after a rename or move.
     void replaceKeywordPaths(const QString &from, const QString &to);

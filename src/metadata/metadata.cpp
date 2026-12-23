@@ -901,6 +901,16 @@ void readSidecarFields(const Exiv2::XmpData &xmp, SidecarRead &result) {
         }
     });
     attempt([&] {
+        for (const auto &item : xmpItems(xmp, "Xmp.lr.hierarchicalSubject")) {
+            QStringList parts;
+            // One more part than the limit is enough to see that there are too many.
+            for (const auto &part : item.split(QLatin1Char('|')).mid(0, MetadataLimits::maxKeywordDepth + 1))
+                parts.append(part.trimmed().normalized(QString::NormalizationForm_C));
+            if (parts.size() <= MetadataLimits::maxKeywordDepth && std::all_of(parts.cbegin(), parts.cend(), isKeyword))
+                result.hierarchy.append(parts.join(QLatin1Char('|')));
+        }
+    });
+    attempt([&] {
         const auto dates = xmpCaptureDates(xmp);
         if (!dates.empty()) {
             result.capturedAt = dates.front().wallClock;

@@ -23,6 +23,9 @@ inline constexpr double maxLongitude = 180;
 inline constexpr int maxLineLength = 256;
 inline constexpr int maxCaptionLength = 2000;
 inline constexpr int maxKeywordLength = 256;
+// The most levels readSidecar takes in one lr:hierarchicalSubject entry. Matching a filter costs the square
+// of a keyword's depth, so a damaged file could otherwise stall the library; real trees are a few levels deep.
+inline constexpr int maxKeywordDepth = 64;
 
 // The largest sidecar readSidecar reads; a larger file is refused unread. Real sidecars are a few
 // kilobytes, and Lightroom's with a full develop history stay well under a megabyte.

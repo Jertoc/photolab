@@ -1663,6 +1663,8 @@ private slots:
         QCOMPARE(writeSidecar(dir.filePath("IMG_0001.xmp"),
                               {{"Xmp.dc.title", "lang=x-default Harbour"}, {"Xmp.dc.subject", "Sea"},
                                {"Xmp.dc.subject", "Quay"}, {"Xmp.dc.creator", "Ann Example"},
+                               // A nested keyword, as import reads it (issue #233).
+                               {"Xmp.lr.hierarchicalSubject", "Places|Harbour|Quay"},
                                // IPTC Core fields (issue #235): a headline, and a city that is location.
                                {"Xmp.photoshop.Headline", "Boats return"}, {"Xmp.photoshop.City", "Sydney"}}),
                  QString());
@@ -1711,7 +1713,8 @@ private slots:
         QCOMPARE(values.value("Exif.Image.Orientation"), QString("1"));
         QCOMPARE(values.value("Xmp.dc.title"), QString("lang=\"x-default\" Harbour"));
         QCOMPARE(values.value("Xmp.dc.creator"), QString("Ann Example"));
-        QCOMPARE(values.value("Xmp.dc.subject"), QString("Quay, Sea"));
+        QCOMPARE(values.value("Xmp.dc.subject"), QString("Quay, Sea, Harbour, Places"));
+        QCOMPARE(values.value("Xmp.lr.hierarchicalSubject"), QString("Places|Harbour|Quay"));
         QCOMPARE(values.value("Exif.Photo.DateTimeOriginal"), QString("2024:06:15 14:30:45"));
         QCOMPARE(values.value("Exif.Photo.OffsetTimeOriginal"), QString("-03:00"));
         for (const auto &key : values.keys())

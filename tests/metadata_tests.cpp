@@ -1466,6 +1466,28 @@ private slots:
         QVERIFY(!fresh.bytes.contains("example.org"));
     }
 
+    // Issue #233: lr:hierarchicalSubject comes back apart from dc:subject, in file order, each part trimmed and
+    // in NFC, without the entries that hold a part no keyword can be.
+    void readsKeywordHierarchyApartFromPlainKeywords() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath("hierarchy.xmp");
+        const auto read = [&](const QStringList &entries) {
+            QList<MetadataValue> values{{"Xmp.dc.subject", "Sea"}};
+            for (const auto &entry : entries)
+                values.append({"Xmp.lr.hierarchicalSubject", entry});
+            return writeSidecar(path, values).isEmpty() ? readSidecar(path) : SidecarRead{};
+        };
+        const auto nested = read({"Places|Denmark|Copenhagen", " Places | A\u030Arhus ", "Animals||Dog", "Top", "Places|Denmark"});
+        QVERIFY2(nested.readOk, qPrintable(nested.error));
+        QCOMPARE(nested.keywords, QStringList{"Sea"});
+        QCOMPARE(nested.hierarchy, (QStringList{"Places|Denmark|Copenhagen", "Places|\u00C5rhus", "Top", "Places|Denmark"}));
+        const auto plain = read({});
+        QVERIFY2(plain.readOk, qPrintable(plain.error));
+        QCOMPARE(plain.keywords, QStringList{"Sea"});
+        QVERIFY(plain.hierarchy.isEmpty());
+    }
+
     void readSidecarReturnsTheBytesItHashed() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());

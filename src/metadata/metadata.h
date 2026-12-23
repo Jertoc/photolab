@@ -69,8 +69,13 @@ struct SidecarRead {
     // a multiline one: trimmed, cut to iptc::maxLength, and on one line unless multiline.
     IptcValues iptc;
     // dc:subject, trimmed and in Unicode NFC, in file order. A keyword that is blank, longer than
-    // maxKeywordLength, or holds a control character is dropped. lr:hierarchicalSubject is not read.
+    // maxKeywordLength, or holds a control character is dropped.
     QStringList keywords;
+    // lr:hierarchicalSubject (issue #233): each entry's "|"-separated parts, root first, each trimmed and
+    // in Unicode NFC, in file order. An entry is dropped whole when any part is one keywords would drop,
+    // or it has more than maxKeywordDepth of them. Kept apart from keywords, which stay what dc:subject
+    // holds; SidecarFinder combines the two.
+    QStringList hierarchy;
     // The first valid date of exif:DateTimeOriginal, photoshop:DateCreated, and xmp:CreateDate,
     // as SourceMetadata::capturedAt, with its offset only when that date states one.
     QString capturedAt;
