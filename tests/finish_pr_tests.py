@@ -4,9 +4,11 @@ Each case runs the real script with a fake `gh` first on PATH. The fake answers
 from a JSON file, records every call, and can change the PR when CI finishes or
 the PR is marked ready, so no network or GitHub login is needed.
 """
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -82,11 +84,16 @@ NOT_READY = "PR #7 is not ready to merge. The verdict of its latest review is: "
 CHANGES_REQUESTED = NOT_READY + "Changes requested."
 OTHER_SHAS = "PR #7 has a Ready review of another head or base: "
 NO_SHAS = "PR #7 has a Ready review that does not state both full SHAs"
+UNREADABLE = "PR #7 has a comment that looks like its latest review but is not in the form that counts for merging."
+PAIR = f"Head `{HEAD}`, base `{BASE}`"
+OLD_PAIR = f"Head `{OTHER}`, base `{BASE}`"
+READY = "## Fresh AI review — Ready"
 IGNORED = "Ignored a review of PR #7 by {}: no write access to the repository.\n"
 
 
 class FinishPrTests(unittest.TestCase):
-    def finish(self, comments, *args, after=None, head=HEAD, main=BASE, relation="ahead", **fields):
+    def finish(self, comments, *args, after=None, head=HEAD, main=BASE, relation="ahead", script=ROOT / "bin/finish-pr",
+               broken_jq=None, **fields):
         """Runs the script and returns its result, with the fake's calls as result.calls."""
         home = tempfile.TemporaryDirectory()
         self.addCleanup(home.cleanup)
@@ -102,11 +109,16 @@ class FinishPrTests(unittest.TestCase):
         (home / "calls").touch()
         commands = home / "bin"
         commands.mkdir()
-        for name, text in {"gh": FAKE_GH, "sleep": "#!/bin/sh\n"}.items():
+        fakes = {"gh": FAKE_GH, "sleep": "#!/bin/sh\n"}
+        if broken_jq:
+            # A jq that fails when it is asked for this field, and works otherwise.
+            fakes["jq"] = f'#!/bin/sh\ncase "$*" in *{broken_jq}*) exit 5 ;; esac\nexec {shutil.which("jq")} "$@"\n'
+        for name, text in fakes.items():
             (commands / name).write_text(text)
             (commands / name).chmod(0o755)
         result = subprocess.run(
-            [str(ROOT / "bin/finish-pr"), "7", head, REAL_BASE if main == REAL_BASE else BASE, *args], cwd=home, timeout=60,
+            [str(script), "7", head, REAL_BASE if main == REAL_BASE else BASE, *args],
+            cwd=home, timeout=60,
             env={**os.environ, "PATH": f"{commands}:{os.environ['PATH']}", "FAKE_GH": str(home)},
             capture_output=True, text=True)
         result.calls = (home / "calls").read_text().splitlines()
@@ -132,9 +144,12 @@ class FinishPrTests(unittest.TestCase):
     # Reviews that stop it at once, before the wait for CI, with and without --merge. The PR is a
     # draft, so a merge would also mark it ready.
     def assert_stops_early(self, comments, message):
-        for args in [["--merge"], []]:
-            with self.subTest(args=args):
-                self.assert_stops(self.finish(comments, *args, isDraft=True), message)
+        modes = [["--merge"], []]
+        with ThreadPoolExecutor(len(modes)) as pool:
+            results = pool.map(lambda args: self.finish(comments, *args, isDraft=True), modes)
+        for args, result in zip(modes, results):
+            with self.subTest(args=args, latest=comments[-1:]):
+                self.assert_stops(result, message)
 
     def test_no_review(self):
         self.assert_stops_early([], NO_REVIEW)
@@ -178,6 +193,83 @@ class FinishPrTests(unittest.TestCase):
         self.assert_merges(self.finish(comments, "--merge", head=REAL_HEAD, main=REAL_BASE), head=REAL_HEAD)
         # The same review doesn't cover another head.
         self.assert_stops_early(comments, OTHER_SHAS)
+
+    # Text that isn't the latest review's own verdict or SHAs. An older review decides nothing here.
+    def test_older_form_does_not_count(self):
+        approved = f"Fresh review approved head `{HEAD}` against live base `{BASE}`."
+        for body in [f"> {approved}\n\nThis was withdrawn.", approved]:
+            for before in [[review("Changes requested")], []]:
+                self.assert_stops_early([*before, comment(body)], UNREADABLE)
+
+    def test_shas_in_a_quote_do_not_count(self):
+        for quote in [f"> {PAIR}.", f"> - Head: `{HEAD}`\n> - Base: `{BASE}`", f"- > {PAIR}",
+                      # Without a line between them, GitHub shows the second line as part of the quote.
+                      f"> The author wrote:\n{PAIR}.", f"> The author wrote:\nHead: `{HEAD}`\nBase: `{BASE}`"]:
+            self.assert_stops_early([comment(f"{READY}\n\n{OLD_PAIR}.\n\n{quote}")], OTHER_SHAS)
+            self.assert_stops_early([comment(f"{READY}\n\n{quote}")], NO_SHAS)
+
+    def test_shas_in_a_sentence_do_not_count(self):
+        for text in [f"Head `{HEAD}` not reviewed. Previous base `{BASE}`.", f"Not reviewed: head `{HEAD}`, base `{BASE}`.",
+                     f"{PAIR} not reviewed.", f"Head `{HEAD}` and base `{BASE}`.",
+                     f"- Head: `{HEAD}` not reviewed\n- Base: `{BASE}`",
+                     f"- Previous review:\n  - Head: `{HEAD}`\n  - Base: `{BASE}`"]:
+            self.assert_stops_early([comment(f"{READY}\n\n{text}")], NO_SHAS)
+
+    def test_shas_in_a_code_fence_do_not_count(self):
+        for fenced in [f"~~~\n{PAIR}\n~~~", f"```\n{PAIR}\n```", f"````\n```\n{PAIR}\n````", f"~~~\n```\n{PAIR}\n~~~",
+                       f"   ```text\n   x\n   ```\n```\n{PAIR}\n```", f"```\n``` text\n{PAIR}\n```", f"```\n{PAIR}"]:
+            self.assert_stops_early([comment(f"{READY}\n\n{OLD_PAIR}.\n\n{fenced}")], OTHER_SHAS)
+        # Where GitHub may see the fences in other places, or hides the text, nothing counts.
+        for unsure in [f"- ```\n  x\n  ```\n\n```\n{PAIR}\n```", f"- x\n  ```\n  y\nz\n\n```\n{PAIR}\n```",
+                       f"<!--\n\n{PAIR}\n-->", f"<pre>\n\n{PAIR}\n</pre>"]:
+            self.assert_stops_early([comment(f"{READY}\n\n{OLD_PAIR}.\n\n{unsure}")], UNREADABLE)
+
+    def test_fences_before_the_shas_are_closed_as_on_github(self):
+        for fenced in ["~~~\n```\n~~~", "```\n~~~\n`````", "  ```\n  x\n  ```", "```a`b```"]:
+            with self.subTest(fenced=fenced):
+                self.assert_merges(self.finish([comment(f"{READY}\n\n{fenced}\n\n{PAIR}.")], "--merge"))
+
+    def test_fenced_or_quoted_ready_review_does_not_count(self):
+        ready = f"{READY}\n\n{PAIR}."
+        for body in [f"~~~markdown\n{ready}\n~~~", f"```\n{ready}\n```", f"Example:\n\n~~~\n{ready}\n~~~",
+                     "\n".join("> " + line for line in ready.split("\n")), f"    {ready}", f"My view:\n\n{ready}"]:
+            for before in [[review("Changes requested")], []]:
+                self.assert_stops_early([*before, comment(body)], UNREADABLE)
+
+    def test_newer_changes_requested_is_never_skipped(self):
+        for indent in ["", " ", "  ", "   "]:
+            self.assert_stops_early([review(), comment(f"{indent}## Fresh AI review — Changes requested")], CHANGES_REQUESTED)
+        for body in ["    ## Fresh AI review — Changes requested", "Fresh AI review — Changes requested\n---",
+                     "**Fresh review: not ready.**", "**Fresh AI review — Changes** requested", "Changes requested: see below.",
+                     "> ## Fresh AI review — Ready\n\nThis was withdrawn.", "<h2>Fresh AI review — blocked</h2>",
+                     "- ```\n  x\n  ```\n## Fresh AI review — Changes requested\n```\n```", "Verdict: no.",
+                     # Two verdicts in one comment.
+                     f"{READY}\n\n{PAIR}.\n\n## Re-review — Changes requested"]:
+            self.assert_stops_early([review(), comment(body)], UNREADABLE)
+        # A newer review in the right form decides again, and other comments don't matter.
+        self.assert_merges(self.finish(
+            [comment("**Fresh review: not ready.**"), review(), comment("## QA: PASS\n\nThe review was read.")], "--merge"))
+
+    def test_documented_forms_merge(self):
+        for shas in [f"{PAIR}. CI passes.", f"- {PAIR}", f"**Head** `{HEAD}`, **base** `{BASE}` (live `main`).",
+                     f"- Head: `{HEAD}`\n- Base: `{BASE}`", f"**Head:** `{HEAD}`\n**Base:** `{BASE}`",
+                     f"{OLD_PAIR}.\n\nAfter the fix:\n\n{PAIR}."]:
+            for body in [f"{READY}\n\n{shas}", f"  {READY}\r\n\r\n{shas}\r\n"]:
+                with self.subTest(body=body):
+                    self.assert_merges(self.finish([comment(body)], "--merge"))
+
+    def test_failed_reads_stop_it(self):
+        self.assert_stops(self.finish([review()], "--merge", isDraft=True, broken_jq="isDraft"), "", ["checks"])
+        self.assert_stops(self.finish([review()], "--merge", isDraft=None), "isDraft is missing", ["checks"])
+        for field in ["headRefOid", "ignored_reviewers", "merge_reviews", "statusCheckRollup"]:
+            self.assert_stops(self.finish([review()], "--merge", broken_jq=field), "")
+        self.assert_stops(self.finish([review()], "--merge", broken_jq="mergeable"), "needs a clean merge", ["checks"])
+
+    def test_runs_through_a_symlink(self):
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / "first").symlink_to(ROOT / "bin/finish-pr")
+            (Path(folder) / "second").symlink_to("first")
+            self.assert_merges(self.finish([review()], "--merge", script=Path(folder) / "second"))
 
     def test_ready_review_merges(self):
         for association in ["OWNER", "MEMBER", "COLLABORATOR"]:

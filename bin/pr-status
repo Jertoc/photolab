@@ -21,7 +21,8 @@ if [[ $# == 3 && (! $2 =~ ^[0-9a-f]{40}$ || ! $3 =~ ^[0-9a-f]{40}$) ]]; then
     exit 2
 fi
 
-cd "$(dirname "$0")/.."
+script=$(readlink -f "$0")
+cd "$(dirname "$script")/.."
 pr=()
 if [[ $# -gt 0 ]]; then
     pr=("$1")

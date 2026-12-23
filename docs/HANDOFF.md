@@ -20,7 +20,7 @@ Read this when joining the project, resuming work, or switching agents. [AGENTS.
 
 On `feature/303-finish-pr-review` (base `7927692`). `bin/finish-pr` stops unless the latest review comment on the PR is Ready for the given head and base. Delivery scripts, their tests, and docs only; the app is unchanged.
 
-- `bin/pr-review.jq` reads the review comments for both `bin/finish-pr` and `bin/pr-status`. Only comments by an account with write access count, in both, and any other review is named as ignored. The SHAs can be on one line or on separate `Head:` and `Base:` lines.
+- `bin/pr-review.jq` reads the review comments for both `bin/finish-pr` and `bin/pr-status`. Only comments by an account with write access count, in both, and any other review is named as ignored. The SHAs can be on one line or on separate `Head:` and `Base:` lines. For a merge the form is read strictly, and a comment that only looks like a review stops it; `bin/pr-status` also shows older, looser forms.
 - `tests/finish_pr_tests.py` runs the real script with a fake `gh` first on `PATH`, which records every call.
 - The comment's form and the stop cases are under [Merge the reviewed PR](development-workflow.md#merge-the-reviewed-pr).
 

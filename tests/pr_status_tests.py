@@ -35,12 +35,12 @@ def pr(comments, head=HEAD, state="OPEN", association="OWNER"):
 
 
 class PrStatusReviewTests(unittest.TestCase):
-    def status(self, details, *args):
+    def status(self, details, *args, script=ROOT / "bin/pr-status"):
         with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as fixture:
             json.dump(details, fixture)
         self.addCleanup(os.unlink, fixture.name)
         result = subprocess.run(
-            [str(ROOT / "bin/pr-status"), "7", *args],
+            [str(script), "7", *args],
             env={**os.environ, "PHOTOLAB_PR_STATUS_FIXTURE": fixture.name},
             capture_output=True, text=True, check=True)
         return dict(line.split(": ", 1) for line in result.stdout.splitlines() if ": " in line)
@@ -142,6 +142,19 @@ class PrStatusReviewTests(unittest.TestCase):
                             f"## Fresh AI review — Changes requested\n\nHead `{HEAD}`, base `{BASE}`.")
         out = self.status(pr([fenced_then_real]))
         self.assertEqual(out["Review verdict"], "Changes requested (latest review comment)")
+
+    def test_tilde_fences_and_indented_headings(self):
+        ready = f"## Fresh AI review — Ready\n\nHead `{HEAD}`, base `{BASE}`."
+        out = self.status(pr([f"~~~markdown\n{ready}\n~~~"]))
+        self.assertEqual(out["Review verdict"], "no review comment recognized")
+        out = self.status(pr([ready, "  ## Fresh AI review — Changes requested"]))
+        self.assertEqual(out["Review verdict"], "Changes requested (latest review comment)")
+
+    def test_runs_through_a_symlink(self):
+        with tempfile.TemporaryDirectory() as folder:
+            link = Path(folder) / "pr-status"
+            link.symlink_to(ROOT / "bin/pr-status")
+            self.assertEqual(self.status(pr([]), script=link)["PR head"], HEAD)
 
     def test_old_one_line_format(self):
         out = self.status(pr([f"Fresh review approved head `{HEAD}` against live base `{BASE}`."]))
