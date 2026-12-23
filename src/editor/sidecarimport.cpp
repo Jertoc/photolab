@@ -3,6 +3,7 @@
 #include <QDir>
 #include <QFileInfo>
 
+#include <algorithm>
 #include <cstdlib>
 
 #include "metadata/metadata.h"
@@ -44,6 +45,8 @@ SidecarImport SidecarFinder::read(const QString &photoPath, const QString &sourc
         return result;
     }
     result.state = SidecarImport::Read;
+    // A reject (-1) is another app's flag, not a star rating, and sets no flag here.
+    result.rating = std::max(sidecar.rating.value_or(0), 0);
     PhotoMetadata &metadata = result.metadata;
     // The reader already applies the limits; the controller's rules are applied again so that a
     // seeded value is always one an edit could have stored.

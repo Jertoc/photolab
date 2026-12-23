@@ -658,6 +658,13 @@ QByteArray foreignSidecar(const QString &title, const QString &keyword = "Sea") 
         .toUtf8();
 }
 
+// A sidecar in Lightroom Classic's form (realisticSidecars, not a file Lightroom wrote) with rating as
+// its xmp:Rating attribute's text, or without the attribute when rating is null.
+QByteArray lightroomSidecar(const QByteArray &rating) {
+    QByteArray bytes = realisticSidecars().first();
+    return bytes.replace("   xmp:Rating=\"3\"\n", rating.isNull() ? QByteArray() : "   xmp:Rating=\"" + rating + "\"\n");
+}
+
 // Names in folder that a sidecar write left behind as temporary files.
 QStringList stagedLeftovers(const QString &folder) {
     return QDir(folder).entryList({".photolab-sidecar-*"}, QDir::AllEntries | QDir::Hidden | QDir::System);
@@ -9145,6 +9152,7 @@ private slots:
             // imported until a scan finds it unchanged.
             const QByteArray bytes = pngBytes(Qt::red);
             const QString arriving = tether + "/arriving.png";
+            QCOMPARE(writeSidecar(tether + "/arriving.xmp", {{"Xmp.xmp.Rating", "4"}}), QString());
             QVERIFY(write(arriving, bytes.left(bytes.size() / 2)));
             backend.scanWatchFolders();
             QFile growing(arriving);
@@ -9161,6 +9169,8 @@ private slots:
             const QString arrived = QFileInfo(arriving).canonicalFilePath();
             const int row = backend.photoModel()->rowForPath(arrived);
             QCOMPARE(row, 0);
+            // Its sidecar's rating too (issue #233).
+            QCOMPARE(backend.photoCulling(row).value("rating").toInt(), 4);
             backend.select(row);
             QTRY_VERIFY(backend.sourceReady());
             QCOMPARE(backend.values().at(Adjustments::Exposure).toInt(), 55);
@@ -11819,7 +11829,6 @@ private slots:
             {"Xmp.dc.subject", "BEACH"},
             {"Xmp.dc.subject", QString(MetadataLimits::maxKeywordLength + 1, 'k')},
             {"Xmp.exif.DateTimeOriginal", "2024-06-15T14:30:45+02:00"},
-            // For information only: ratings stay the catalog's.
             {"Xmp.xmp.Rating", "5"},
         }), QString());
         // darktable's name beside the PNG, with other bytes: the basename sidecar still wins, noted.
@@ -11876,11 +11885,11 @@ private slots:
             QCOMPARE(photo.metadata.sidecarSha256, sha256Of(sidecar));
             QCOMPARE(photo.metadata.sidecarSize, std::optional<qint64>(QFileInfo(sidecar).size()));
             QCOMPARE(photo.metadata.sidecarMtimeNs, std::optional<qint64>(mtimeNsOf(sidecar)));
-            QCOMPARE(photo.culling.rating, 0);
+            QCOMPARE(photo.culling.rating, 5);
             const auto stored = f.stored(photo.id);
             QVERIFY2(stored.metadata, qPrintable(name));
             QCOMPARE(*stored.metadata, photo.metadata);
-            QCOMPARE(stored.culling.rating, 0);
+            QCOMPARE(stored.culling.rating, 5);
             QCOMPARE(f.shown(name).value("sidecar").toString(), QString("read"));
             QCOMPARE(f.shown(name).value("sidecarName").toString(), QString("IMG_0001.xmp"));
         }
@@ -11914,6 +11923,141 @@ private slots:
             QCOMPARE(f.shown(name).value("sidecarName").toString(), QString());
         }
         QCOMPARE(folderSnapshot(f.shoot()), before);
+    }
+
+    // Issue #233: a new import takes a sidecar's 1 to 5 stars; anything else leaves the photo unrated,
+    // unflagged, and imported with the sidecar's other fields.
+    void importSeedsStarRatingsFromSidecars() {
+        SidecarFixture f;
+        QVERIFY(f.start());
+        QVERIFY(lightroomSidecar("1") != lightroomSidecar("5"));
+        QVERIFY(lightroomSidecar("5").contains("xmp:Rating=\"5\""));
+        QVERIFY(!lightroomSidecar({}).contains("xmp:Rating"));
+        const QList<QPair<QByteArray, int>> cases{
+            {"1", 1}, {"2", 2}, {"3", 3}, {"4", 4}, {"5", 5},
+            // Missing, unrated, rejected, out of range, and malformed.
+            {QByteArray(), 0}, {"0", 0}, {"-1", 0}, {"-2", 0}, {"6", 0}, {"99999999999", 0},
+            {"", 0}, {"3.5", 0}, {"five", 0}, {"4 stars", 0},
+        };
+        QStringList paths;
+        for (int i = 0; i < cases.size(); ++i) {
+            const QString base = QString("RATED_%1").arg(i, 2, 10, QChar('0'));
+            paths << f.photo(base + ".png");
+            QVERIFY(!paths.last().isEmpty());
+            QVERIFY(SidecarFixture::writeBytes(f.shoot(base + ".xmp"), lightroomSidecar(cases[i].first)));
+        }
+        // The rating as an element rather than an attribute, as Capture One or Bridge writes it.
+        const QString element = f.photo("ELEMENT.png");
+        QVERIFY(SidecarFixture::writeBytes(f.shoot("ELEMENT.xmp"), realisticSidecars().at(3)));
+        // An unreadable sidecar's rating isn't guessed at, and a photo with no sidecar is unrated.
+        const QString broken = f.photo("BROKEN.png");
+        QVERIFY(SidecarFixture::writeBytes(f.shoot("BROKEN.xmp"), lightroomSidecar("5").replace("</rdf:RDF>", "")));
+        const QString bare = f.photo("BARE.png");
+
+        const auto before = folderSnapshot(f.shoot());
+        QVERIFY(f.importPaths(paths + QStringList{element, broken, bare}));
+        QCOMPARE(f.library.count(), int(cases.size()) + 3);
+        // Every original and sidecar keeps its bytes and modification time.
+        QCOMPARE(folderSnapshot(f.shoot()), before);
+        QCOMPARE(f.notes, QStringList{"unreadable 1 differing 0"});
+        QVERIFY2(f.session.saveError().isEmpty(), qPrintable(f.session.saveError()));
+
+        const auto check = [&](const QString &name, int rating) {
+            const int row = f.row(name);
+            const auto &photo = f.library.photo(row);
+            const auto stored = f.stored(photo.id);
+            return photo.culling.rating == rating && photo.culling.flag == 0 && photo.culling.label == 0 &&
+                stored.culling.rating == rating && stored.culling.flag == 0 && stored.culling.label == 0 &&
+                f.library.model()->rating(row) == rating;
+        };
+        const auto checkAll = [&] {
+            for (int i = 0; i < cases.size(); ++i) {
+                const QString name = QFileInfo(paths[i]).fileName();
+                QVERIFY2(check(name, cases[i].second), qPrintable(name + ": " + cases[i].first));
+                QCOMPARE(f.library.photo(f.row(name)).metadata.keywords, (QStringList{"Copenhagen", "Sea"}));
+            }
+            QVERIFY(check("ELEMENT.png", 4));
+            QVERIFY(check("BROKEN.png", 0));
+            QVERIFY(check("BARE.png", 0));
+        };
+        checkAll();
+        if (QTest::currentTestFailed())
+            return;
+        f.library.replaceFromCatalog(f.contents());
+        checkAll();
+    }
+
+    // Issue #233: once a photo is cataloged its rating is the catalog's. Importing it again and "Load from
+    // sidecar" keep it, and a write keeps the file's own xmp:Rating.
+    void catalogedRatingsIgnoreSidecars() {
+        SidecarFixture f;
+        QVERIFY(f.start());
+        const QString path = f.photo("IMG_0020.png");
+        const QString sidecar = f.shoot("IMG_0020.xmp");
+        QVERIFY(SidecarFixture::writeBytes(sidecar, lightroomSidecar("4")));
+        QVERIFY(f.importPaths({path}));
+        const QString id = f.key("IMG_0020.png");
+        QCOMPARE(f.stored(id).culling.rating, 4);
+        const auto rate = [&](const Culling &culling) {
+            f.library.setCulling(0, culling);
+            f.session.enqueuePhoto(f.library.photo(0));
+            f.session.queueSave();
+            return f.settle();
+        };
+        const auto keeps = [&](int rating, int flag) {
+            const auto &shown = f.library.photo(0).culling;
+            const auto stored = f.stored(id).culling;
+            return shown.rating == rating && shown.flag == flag && stored.rating == rating && stored.flag == flag;
+        };
+        QVERIFY(rate({2, 1, 0}));
+        QVERIFY(keeps(2, 1));
+
+        // The same path, and the same bytes under another name with its own rated sidecar.
+        QVERIFY(SidecarFixture::writeBytes(sidecar, lightroomSidecar("5")));
+        QVERIFY(QFile::copy(path, f.shoot("IMG_0021.png")));
+        QVERIFY(SidecarFixture::writeBytes(f.shoot("IMG_0021.xmp"), lightroomSidecar("1")));
+        auto before = folderSnapshot(f.shoot());
+        QVERIFY(f.importPaths({path, f.shoot("IMG_0021.png")}));
+        QCOMPARE(f.library.count(), 1);
+        QVERIFY(keeps(2, 1));
+        QCOMPARE(folderSnapshot(f.shoot()), before);
+
+        // A rating cleared in Photo Lab isn't filled in again either.
+        QVERIFY(rate({0, 0, 0}));
+        QVERIFY(keeps(0, 0));
+        QVERIFY(f.importPaths({path, f.shoot("IMG_0021.png")}));
+        QCOMPARE(f.library.count(), 1);
+        QVERIFY(keeps(0, 0));
+        QVERIFY(rate({2, 1, 0}));
+
+        QCOMPARE(f.metadata.loadSidecar(id), QString());
+        QVERIFY(f.settle());
+        QCOMPARE(f.library.photo(0).metadata.sidecarSha256, sha256Of(sidecar));
+        QVERIFY(keeps(2, 1));
+        QCOMPARE(folderSnapshot(f.shoot()), before);
+
+        QCOMPARE(f.metadata.setField("title", "Mine", id), QString());
+        QCOMPARE(finishSidecarWrite(f.metadata, id), QString());
+        QVERIFY(f.settle());
+        const auto written = readSidecar(sidecar);
+        QVERIFY2(written.readOk, qPrintable(written.error));
+        QCOMPARE(written.title, QString("Mine"));
+        QCOMPARE(written.rating, std::optional<int>(5));
+        QVERIFY(keeps(2, 1));
+
+        // A sidecar without a rating, and a new one, don't gain the catalog's.
+        QVERIFY(SidecarFixture::writeBytes(sidecar, lightroomSidecar({})));
+        QCOMPARE(finishSidecarWrite(f.metadata, id), QString("conflict"));
+        QCOMPARE(finishSidecarWrite(f.metadata, id, true), QString());
+        QVERIFY(f.settle());
+        QCOMPARE(readSidecar(sidecar).title, QString("Mine"));
+        QVERIFY(!readSidecar(sidecar).rating);
+        QVERIFY(QFile::remove(sidecar));
+        QCOMPARE(finishSidecarWrite(f.metadata, id), QString());
+        QVERIFY(f.settle());
+        QCOMPARE(readSidecar(sidecar).title, QString("Mine"));
+        QVERIFY(!readSidecar(sidecar).rating);
+        QVERIFY(keeps(2, 1));
     }
 
     void sidecarStatusIsUnknownForPhotosCatalogedBeforeSidecarImport() {
@@ -11970,7 +12114,7 @@ private slots:
         // A copy import reads the sidecar beside the source to seed the copy, but neither copies it
         // nor records its stamp, since it isn't beside the cataloged copy.
         const QString source = f.photo("IMG_0012.png");
-        QCOMPARE(writeSidecar(f.shoot("IMG_0012.xmp"), {{"Xmp.dc.subject", "Copied"}}), QString());
+        QCOMPARE(writeSidecar(f.shoot("IMG_0012.xmp"), {{"Xmp.dc.subject", "Copied"}, {"Xmp.xmp.Rating", "3"}}), QString());
         const auto before = folderSnapshot(f.shoot());
         QVERIFY(QDir().mkpath(f.dir.filePath("copies")));
         f.import.importCopies({QUrl::fromLocalFile(source)}, f.dir.filePath("copies"));
@@ -11980,6 +12124,8 @@ private slots:
         QCOMPARE(copy.metadata.keywords, QStringList{"Copied"});
         QVERIFY(copy.metadata.sidecarSha256.isEmpty() && !copy.metadata.sidecarSize && !copy.metadata.sidecarMtimeNs);
         QCOMPARE(f.stored(copy.id).metadata->keywords, QStringList{"Copied"});
+        QCOMPARE(copy.culling.rating, 3);
+        QCOMPARE(f.stored(copy.id).culling.rating, 3);
         QCOMPARE(QDir(f.dir.filePath("copies")).entryList(QDir::Files), QStringList{"IMG_0012.png"});
         QCOMPARE(folderSnapshot(f.shoot()), before);
         QVERIFY(f.notes.isEmpty());

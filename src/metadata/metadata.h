@@ -75,7 +75,9 @@ struct SidecarRead {
     // as SourceMetadata::capturedAt, with its offset only when that date states one.
     QString capturedAt;
     std::optional<int> utcOffsetMinutes;
-    // xmp:Rating (-1 to 5), for information: Photo Lab's ratings belong to the catalog.
+    // xmp:Rating (-1 to 5; -1 is another app's reject). Unset when missing, out of range, or not a whole
+    // number. A new import seeds the catalog's rating from 1 to 5 (issue #233); a sidecar write never
+    // changes it.
     std::optional<int> rating;
 };
 

@@ -22,6 +22,9 @@ struct SidecarImport {
     // time override when the sidecar's date differs from the file's, and, when the stamp is
     // recorded, the sidecar's hash, size, and modification time.
     PhotoMetadata metadata;
+    // The sidecar's star rating, 1 to 5, or 0 (unrated) for any other or none. Only a new import takes
+    // it: "Load from sidecar" leaves the photo's rating as it is (issue #233).
+    int rating = 0;
 };
 
 // Finds and reads the sidecar beside each photo of one import. Folder listings are kept for the

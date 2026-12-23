@@ -496,6 +496,7 @@ void ImportController::start(const QList<QUrl> &urls, const QString &destination
             case SidecarImport::Read:
                 photo.sidecarState = PhotoLibrary::SidecarRead;
                 photo.metadata = sidecar.metadata;
+                photo.culling.rating = sidecar.rating;
                 break;
             }
             if (!catalog.isEmpty()) {
