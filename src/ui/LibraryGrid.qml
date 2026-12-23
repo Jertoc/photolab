@@ -30,9 +30,50 @@ Item {
     function toggleReviewKey() {
         if (currentKey === "")
             return
-        reviewKeys = currentMarked ? reviewKeys.filter(key => key !== currentKey)
-                                    : [...reviewKeys, currentKey]
+        toggleMark(currentKey)
         focusGrid()
+    }
+    function toggleMark(key) {
+        reviewKeys = reviewKeys.includes(key) ? reviewKeys.filter(entry => entry !== key) : [...reviewKeys, key]
+    }
+    // The marked photos as the library orders them (issue #291). Those it doesn't show now, such as behind a
+    // filter, are marked all the same: they come last, in the order they were imported.
+    function markedKeys() {
+        const place = key => {
+            const row = libraryModel.rowForKey(key)
+            return row >= 0 ? row : Number.MAX_SAFE_INTEGER
+        }
+        return reviewKeys.map(key => ({key: key, row: place(key), source: libraryModel.sourceRowForKey(key)}))
+            .filter(photo => photo.source >= 0)
+            .sort((left, right) => left.row - right.row || left.source - right.source)
+            .map(photo => photo.key)
+    }
+
+    // A click marks or unmarks its photo and puts the grid on it (issue #291). It never moves the photos, or
+    // the second click of a double-click would land on something else: the rows above the grid keep their
+    // height, and a photo partly out of view stays so. The first click of a double-click marks too, so the
+    // double-click puts the marks back as they were, and opens the photo that click was on.
+    property string clickedKey: ""
+    property var marksBeforeClick: []
+    Timer {
+        id: clickMemory
+        interval: 2 * Application.styleHints.mouseDoubleClickInterval
+        onTriggered: library.clickedKey = ""
+    }
+    function clickPhoto(row, key) {
+        clickedKey = key
+        marksBeforeClick = reviewKeys
+        clickMemory.restart()
+        grid.highlightWithoutMoving(row)
+        if (!editor.catalogTransfer)
+            toggleMark(key)
+    }
+    function doubleClickPhoto(key) {
+        const clicked = clickedKey
+        clickedKey = ""
+        if (clicked !== "")
+            reviewKeys = marksBeforeClick
+        openPhoto(clicked !== "" ? clicked : key)
     }
 
     function openReview(mode) {
@@ -320,7 +361,11 @@ Item {
         const sourceRow = libraryModel.sourceRowForKey(key)
         if (sourceRow < 0)
             return
-        rememberPosition(key)
+        // A photo the grid doesn't show can't be come back to: the grid stays where it is.
+        if (libraryModel.rowForKey(key) >= 0)
+            rememberPosition(key)
+        else
+            rememberPosition()
         photoActivated(sourceRow)
     }
 
@@ -379,6 +424,35 @@ Item {
     component Bar: Flow {
         Layout.fillWidth: true
         spacing: 5
+    }
+
+    // A button whose text a click on a photo can change. It is always wide enough for each of its texts, so
+    // the click never moves a button to another line, which would move the photos (issue #291).
+    component SteadyButton: ActionButton {
+        id: steady
+        required property list<string> texts
+        FontMetrics {
+            id: metrics
+            font: steady.font
+        }
+        width: Math.max(implicitWidth, leftPadding + rightPadding
+                        + Math.ceil(Math.max(...texts.map(text => metrics.advanceWidth(text)))))
+    }
+    // One that counts the marked photos.
+    component CountButton: SteadyButton {
+        required property var label // The text for a count.
+        text: label(library.reviewKeys.length)
+        texts: library.widestCounts.map(label)
+    }
+    // Every photo of the catalog can be marked, or be in one stack: numbers as wide as any up to that.
+    property int photoTotal: 0
+    readonly property var widestCounts: [..."0123456789"].map(digit => digit.repeat(String(photoTotal).length))
+    function countPhotos() { photoTotal = editor.photoModel.rowCount() }
+    Component.onCompleted: countPhotos()
+    Connections {
+        target: library.editor.photoModel
+        function onRowsInserted() { library.countPhotos() }
+        function onModelReset() { library.countPhotos() }
     }
 
     RowLayout {
@@ -779,6 +853,7 @@ Item {
                     Bar {
                         AppComboBox {
                             Accessible.name: qsTr("Rating")
+                            implicitContentWidthPolicy: ComboBox.WidestText
                             enabled: library.canCull
                             model: [qsTr("Unrated"), "★", "★★", "★★★", "★★★★", "★★★★★"]
                             currentIndex: library.currentCulling.rating ?? 0
@@ -789,6 +864,7 @@ Item {
                         }
                         AppComboBox {
                             Accessible.name: qsTr("Flag")
+                            implicitContentWidthPolicy: ComboBox.WidestText
                             enabled: library.canCull
                             model: [qsTr("Rejected"), qsTr("Unflagged"), qsTr("Picked")]
                             currentIndex: (library.currentCulling.flag ?? 0) + 1
@@ -800,6 +876,7 @@ Item {
                         AppComboBox {
                             id: colorLabelPicker
                             Accessible.name: qsTr("Color label")
+                            implicitContentWidthPolicy: ComboBox.WidestText
                             enabled: library.canCull
                             model: [qsTr("No label"), qsTr("Red"), qsTr("Yellow"), qsTr("Green"), qsTr("Blue"), qsTr("Purple")]
                             currentIndex: library.currentCulling.label ?? 0
@@ -808,8 +885,9 @@ Item {
                                 library.focusGrid()
                             }
                         }
-                        ActionButton {
+                        SteadyButton {
                             text: library.currentMarked ? qsTr("Unmark photo") : qsTr("Mark photo")
+                            texts: [qsTr("Unmark photo"), qsTr("Mark photo")]
                             enabled: library.canCull
                             onClicked: library.toggleReviewKey()
                         }
@@ -819,37 +897,37 @@ Item {
                             enabled: library.reviewKeys.length === 2 && !library.editor.catalogTransfer
                             onClicked: library.openReview("compare")
                         }
-                        ActionButton {
+                        CountButton {
                             objectName: "openPhotoSurvey"
-                            text: qsTr("Survey (%1)").arg(library.reviewKeys.length)
+                            label: count => qsTr("Survey (%1)").arg(count)
                             enabled: library.reviewKeys.length >= 2 && !library.editor.catalogTransfer
                             onClicked: library.openReview("survey")
                         }
                     }
 
                     Bar {
-                        ActionButton {
+                        CountButton {
                             objectName: "pasteToMarked"
-                            text: qsTr("Paste settings (%1)").arg(library.reviewKeys.length)
+                            label: count => qsTr("Paste settings (%1)").arg(count)
                             visible: library.editor.hasCopiedSettings
                             enabled: library.reviewKeys.length > 0 && !library.editor.catalogTransfer
                             onClicked: library.pasteToMarked()
                         }
-                        ActionButton {
+                        CountButton {
                             objectName: "presetsToMarked"
-                            text: qsTr("Apply preset (%1)…").arg(library.reviewKeys.length)
+                            label: count => qsTr("Apply preset (%1)…").arg(count)
                             enabled: library.reviewKeys.length > 0 && !library.editor.catalogTransfer
                             onClicked: library.presetsToMarked()
                         }
-                        ActionButton {
+                        CountButton {
                             objectName: "metadataPresetsToMarked"
-                            text: qsTr("Metadata preset (%1)…").arg(library.reviewKeys.length)
+                            label: count => qsTr("Metadata preset (%1)…").arg(count)
                             enabled: library.reviewKeys.length > 0 && !library.editor.catalogTransfer
                             onClicked: library.metadataPresetsToMarked()
                         }
-                        ActionButton {
+                        CountButton {
                             objectName: "copyMarked"
-                            text: qsTr("Virtual copies (%1)").arg(library.reviewKeys.length)
+                            label: count => qsTr("Virtual copies (%1)").arg(count)
                             // As HistoryPanel's versionsEditable: canEditVersions last.
                             enabled: library.reviewKeys.length > 0 && !library.editor.busy && !library.editor.catalogTransfer
                                      && !library.editor.batchExportActive && !library.editor.copyImportActive
@@ -873,9 +951,9 @@ Item {
                             onClicked: fileDialogs.openRename(library.currentKey,
                                                               fileDialogs.fileName(library.libraryModel.pathAt(grid.currentIndex)))
                         }
-                        ActionButton {
+                        CountButton {
                             objectName: "removeMarkedPhotos"
-                            text: qsTr("Remove from catalog (%1)").arg(library.reviewKeys.length)
+                            label: count => qsTr("Remove from catalog (%1)").arg(count)
                             // As copyMarked: canEditVersions last.
                             enabled: library.reviewKeys.length > 0 && !library.editor.busy && !library.editor.catalogTransfer
                                      && !library.editor.batchExportActive && !library.editor.copyImportActive
@@ -888,9 +966,9 @@ Item {
                                 library.focusGrid()
                             }
                         }
-                        ActionButton {
+                        CountButton {
                             objectName: "deleteMarkedPhotos"
-                            text: qsTr("Move to trash (%1)…").arg(library.reviewKeys.length)
+                            label: count => qsTr("Move to trash (%1)…").arg(count)
                             enabled: library.reviewKeys.length > 0 && library.editor.canBackupCatalog
                             onClicked: fileDialogs.openDelete(library.reviewKeys)
                         }
@@ -917,12 +995,14 @@ Item {
                         text: library.fileMessage
                     }
 
+                    // Shown, enabled or not, wherever photos can be stacked: coming and going with the marks or
+                    // the highlighted photo, it would move the photos under a double-click (issue #291).
                     Bar {
-                        visible: library.stackMode && (library.reviewKeys.length >= 2 || library.currentStack.id !== undefined)
+                        objectName: "libraryStackActions"
+                        visible: library.stackMode
                         ActionButton {
                             objectName: "createLibraryStack"
                             text: qsTr("Stack marked photos")
-                            visible: library.reviewKeys.length >= 2
                             enabled: library.canStackMarked
                             onClicked: {
                                 const cover = library.editor.createStack(library.reviewKeys)
@@ -931,13 +1011,15 @@ Item {
                                     library.focusStackPhoto(cover)
                             }
                         }
-                        ActionButton {
+                        SteadyButton {
                             objectName: "toggleLibraryStack"
-                            visible: library.currentStack.id !== undefined
-                            text: library.currentStack.expanded
+                            text: library.currentStack.id === undefined ? qsTr("Expand stack")
+                                : library.currentStack.expanded
                                 ? qsTr("Collapse stack (%1)").arg(library.currentStack.size)
                                 : qsTr("Expand stack (%1)").arg(library.currentStack.size)
-                            enabled: !library.editor.catalogTransfer
+                            texts: library.widestCounts.map(count => qsTr("Collapse stack (%1)").arg(count))
+                                .concat(library.widestCounts.map(count => qsTr("Expand stack (%1)").arg(count)))
+                            enabled: library.currentStack.id !== undefined && !library.editor.catalogTransfer
                             onClicked: {
                                 const key = library.currentStack.expanded ? library.currentStack.cover : library.currentKey
                                 library.editor.toggleStack(library.currentStack.id)
@@ -946,9 +1028,8 @@ Item {
                         }
                         ActionButton {
                             objectName: "unstackLibraryPhotos"
-                            visible: library.currentStack.id !== undefined
                             text: qsTr("Unstack photos")
-                            enabled: !library.editor.catalogTransfer
+                            enabled: library.currentStack.id !== undefined && !library.editor.catalogTransfer
                             onClicked: {
                                 library.editor.unstack(library.currentStack.id)
                                 library.focusGrid()
@@ -969,7 +1050,16 @@ Item {
                 cellHeight: 112
                 activeFocusOnTab: true
                 keyNavigationEnabled: true
-                highlightMoveDuration: theme.motion.reveal
+                // While set, a new current photo doesn't bring itself into view.
+                property bool still: false
+                highlightMoveDuration: still ? 0 : theme.motion.reveal
+                function highlightWithoutMoving(row) {
+                    const place = contentY
+                    still = true
+                    currentIndex = row
+                    contentY = place
+                    still = false
+                }
                 model: library.libraryModel
                 ScrollBar.vertical: AppScrollBar {}
                 Keys.onPressed: function(event) {
@@ -1045,43 +1135,38 @@ Item {
                     onPhotoKeyChanged: syncThumbnail()
 
 
-                    onClicked: {
-                        grid.currentIndex = index
-                        library.openPhoto(photoKey)
-                    }
+                    onClicked: library.clickPhoto(index, photoKey)
+                    onDoubleClicked: library.doubleClickPhoto(photoKey)
 
                     // Dragging a photo onto another's place puts it there, in the view's custom order (issue
-                    // #234). A drag takes the press from the button, so it never opens the photo. The handler
-                    // exists only while the order can be changed: the tiles made as the grid fills, or a
-                    // filter or sort shows other photos, don't pay for it (issue #244).
-                    Loader {
-                        anchors.fill: parent
+                    // #234). A drag takes the press from the button, so it never marks or opens the photo. The
+                    // handler exists only while the order can be changed: the tiles made as the grid fills, or a
+                    // filter or sort shows other photos, don't pay for it (issue #244). It belongs to the button
+                    // itself: on an item over the button, it kept plain clicks from the button (issue #291).
+                    Instantiator {
                         active: library.canReorder
                         // A backup can end reordering mid-drag; the handler then goes without
                         // reporting the drop, so clear the drop highlight here.
                         onActiveChanged: if (!active) library.dropRow = -1
-                        sourceComponent: Item {
-                            id: reorderArea
-                            DragHandler {
-                                id: reorderDrag
-                                objectName: "libraryReorderDrag"
-                                target: null
-                                property point contentPoint
-                                onCentroidChanged: {
-                                    if (!active)
-                                        return
-                                    contentPoint = reorderArea.mapToItem(grid.contentItem, centroid.position.x,
-                                                                         centroid.position.y)
-                                    library.dropRow = grid.indexAt(contentPoint.x, contentPoint.y)
-                                }
-                                onActiveChanged: {
-                                    if (active)
-                                        return
-                                    const row = grid.indexAt(contentPoint.x, contentPoint.y)
-                                    library.dropRow = -1
-                                    if (row >= 0 && row !== tile.index)
-                                        library.movePhoto(tile.photoKey, row)
-                                }
+                        delegate: DragHandler {
+                            objectName: "libraryReorderDrag"
+                            parent: tile
+                            target: null
+                            property point contentPoint
+                            onCentroidChanged: {
+                                if (!active)
+                                    return
+                                contentPoint = tile.mapToItem(grid.contentItem, centroid.position.x,
+                                                              centroid.position.y)
+                                library.dropRow = grid.indexAt(contentPoint.x, contentPoint.y)
+                            }
+                            onActiveChanged: {
+                                if (active)
+                                    return
+                                const row = grid.indexAt(contentPoint.x, contentPoint.y)
+                                library.dropRow = -1
+                                if (row >= 0 && row !== tile.index)
+                                    library.movePhoto(tile.photoKey, row)
                             }
                         }
                     }

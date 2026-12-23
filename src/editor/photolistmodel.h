@@ -202,3 +202,37 @@ private:
     bool groupsStacks() const;
     void updateSort();
 };
+
+// The marked photos the filmstrip shows (issue #291), in the order of their keys. Without keys it has no
+// source model and no rows, so a library that marks nothing doesn't pay for it.
+class MarkedPhotoModel : public QSortFilterProxyModel {
+    Q_OBJECT
+    Q_PROPERTY(QStringList keys READ keys WRITE setKeys NOTIFY keysChanged)
+    // Counts the changes to which photo is in which row, each after the rows have it. A binding on
+    // rowForKey reads it to follow them.
+    Q_PROPERTY(int rowsRevision READ rowsRevision NOTIFY rowsRevisionChanged)
+
+public:
+    explicit MarkedPhotoModel(PhotoListModel &photos);
+    int rowsRevision() const { return m_rowsRevision; }
+    QStringList keys() const { return m_keys; }
+    void setKeys(const QStringList &keys);
+    // The row showing the photo, or -1.
+    Q_INVOKABLE int rowForKey(const QString &key) const;
+    // The row's place among all photos, as Backend::select takes it, or -1.
+    Q_INVOKABLE int sourceRowAt(int row) const { return mapToSource(index(row, 0)).row(); }
+
+signals:
+    void keysChanged();
+    void rowsRevisionChanged();
+
+protected:
+    bool filterAcceptsRow(int sourceRow, const QModelIndex &parent) const override;
+    bool lessThan(const QModelIndex &left, const QModelIndex &right) const override;
+
+private:
+    PhotoListModel &m_photos;
+    int m_rowsRevision = 0;
+    QStringList m_keys;
+    QHash<QString, qsizetype> m_ranks;
+};

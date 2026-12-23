@@ -3,7 +3,7 @@
 #include <algorithm>
 #include <utility>
 
-PhotoLibrary::PhotoLibrary() : m_model(new PhotoListModel(this)), m_libraryModel(*m_model) {}
+PhotoLibrary::PhotoLibrary() : m_model(new PhotoListModel(this)), m_libraryModel(*m_model), m_markedModel(*m_model) {}
 
 void PhotoLibrary::replace(QList<Photo> photos, int selected) {
     ++m_generation;

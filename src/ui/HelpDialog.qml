@@ -17,15 +17,15 @@ AppDialog {
         activeFocusOnTab: true
         Repeater {
             model: [
-                [qsTr("Library"), "G"], [qsTr("Develop"), "D"],
+                [qsTr("Library"), "G"], [qsTr("Develop, with the marked photos if any"), "D"],
                 [qsTr("Switch between Library and Develop"), "Ctrl+L"],
                 [qsTr("Show or hide the left panel"), "F7"], [qsTr("Show or hide the right panel"), "F8"],
                 [qsTr("Show or hide the filmstrip"), "F6"],
                 [qsTr("Expand or collapse Develop, Color, Effects, Info"), "Ctrl+1–4"],
                 [qsTr("Expand or collapse Presets, Snapshots, Versions, History"), "Ctrl+5–8"],
                 [qsTr("Expand or collapse Folders, Albums, Collections (Library)"), "Ctrl+1–3"],
-                [qsTr("Open the focused photo"), "Enter"], [qsTr("Back to the library"), "Esc"],
-                [qsTr("Mark a photo for review"), "Space"],
+                [qsTr("Open one photo (Library)"), qsTr("Double-click, Enter")], [qsTr("Back to the library"), "Esc"],
+                [qsTr("Mark or unmark a photo (Library)"), qsTr("Click, Space")],
                 [qsTr("Toggle Quick Collection membership"), "B"],
                 [qsTr("Rate in the library"), "0–5"],
                 [qsTr("Pick, reject, or clear flag in the library"), "P / X / U"],

@@ -66,6 +66,11 @@ ApplicationWindow {
     readonly property bool compact: height < 660
     property bool showLibrary: false
     property bool openedFromLibrary: false
+    // The filmstrip shows only marked photos while one of them is open: an import, a new virtual copy, or
+    // another catalog opens one that isn't, and shows all photos again.
+    readonly property string openKey: backend.photoKey
+    onOpenKeyChanged: if (backend.markedModel.keys.length > 0 && !backend.markedModel.keys.includes(openKey))
+        backend.markedModel.keys = []
     property bool actualPixels: false
     readonly property bool wantsDetail: win.canEdit && !win.cropping && win.actualPixels
     onWantsDetailChanged: backend.setDetailZoom(wantsDetail, original)
@@ -357,10 +362,18 @@ ApplicationWindow {
         else if (library.reviewing)
             library.closeReview()
     }
-    // D and the Develop button: the photo the grid is on.
+    // D and the Develop button: the first marked photo, with the filmstrip showing the marked ones (issue
+    // #291), or with none marked the photo the grid is on.
     function openDevelop() {
         if (!showLibrary)
             return
+        const marked = library.markedKeys()
+        if (marked.length > 0) {
+            library.openPhoto(marked[0])
+            if (!showLibrary)
+                backend.markedModel.keys = marked
+            return
+        }
         const key = library.reviewing ? "" : library.currentKey
         if (key !== "" && key !== backend.photoKey) {
             library.openPhoto(key)
@@ -381,6 +394,11 @@ ApplicationWindow {
         actualPixels = false
         if (!showLibrary)
             library.follow(backend.photoKey)
+        else if (backend.markedModel.keys.length > 0) {
+            // Back to the open photo: the filmstrip follows the marks as they are now.
+            const marked = library.markedKeys()
+            backend.markedModel.keys = marked.includes(backend.photoKey) ? marked : []
+        }
         showLibrary = !showLibrary
     }
 
@@ -566,6 +584,7 @@ ApplicationWindow {
                     if (backend.catalogTransfer)
                         return
                     backend.select(sourceRow)
+                    backend.markedModel.keys = []
                     win.original = false
                     win.actualPixels = false
                     win.openedFromLibrary = true
