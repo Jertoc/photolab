@@ -248,6 +248,23 @@ Item {
 
     // Why the last remove or undo was refused; empty after one that worked.
     property string fileMessage: ""
+    // The controls scroll to a refusal, also one with the same words again, once the next frame has laid it out.
+    property bool showsFileMessage: false
+    function setFileMessage(message) {
+        fileMessage = message
+        showsFileMessage = message !== ""
+        if (showsFileMessage)
+            library.Window.window.update()
+    }
+    Connections {
+        target: library.Window.window
+        enabled: library.showsFileMessage
+        function onAfterAnimating() {
+            library.showsFileMessage = false
+            if (fileMessageLabel.visible)
+                controls.showRow(fileMessageLabel, fileMessageLabel)
+        }
+    }
 
     LibraryFileDialogs {
         id: fileDialogs
@@ -961,7 +978,7 @@ Item {
                                      && !library.editor.sidecarWriting
                                      && library.editor.canEditVersions
                             onClicked: {
-                                library.fileMessage = library.editor.removePhotos(library.reviewKeys)
+                                library.setFileMessage(library.editor.removePhotos(library.reviewKeys))
                                 if (library.fileMessage === "")
                                     library.reviewKeys = []
                                 library.focusGrid()
@@ -981,13 +998,14 @@ Item {
                                 : qsTr("Undo move to trash (%1)").arg(library.editor.fileUndo.count)
                             enabled: !library.editor.catalogTransfer
                             onClicked: {
-                                library.fileMessage = library.editor.undoFileOperation()
+                                library.setFileMessage(library.editor.undoFileOperation())
                                 library.focusGrid()
                             }
                         }
                     }
 
                     Label {
+                        id: fileMessageLabel
                         objectName: "libraryFileMessage"
                         Layout.fillWidth: true
                         visible: text.length > 0
