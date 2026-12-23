@@ -2,6 +2,7 @@
 
 #include "catalogsession.h"
 #include "exportname.h"
+#include "imaging/photo_io.h"
 #include "importcontroller.h"
 #include "importplan.h"
 
@@ -178,7 +179,7 @@ void WatchFolders::scan(const CatalogWatchFolder &watch, State &state) {
     const auto entries = QDir(watch.path).entryInfoList(QDir::Files | QDir::NoSymLinks, QDir::Name);
     QSet<QString> present;
     for (const auto &entry : entries) {
-        if (ImportController::isImportablePhoto(entry.fileName()))
+        if (isImportablePhoto(entry.fileName()))
             present.insert(entry.absoluteFilePath());
     }
     if (!state.started) {

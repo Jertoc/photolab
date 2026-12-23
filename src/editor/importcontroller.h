@@ -66,8 +66,6 @@ public:
     // photo only when none is open. False when it can't start now (busy, or the destination is gone).
     bool importWatched(const QStringList &paths, const QString &destination, const CopyNaming &naming,
                        const std::optional<EditPreset> &preset, const std::optional<MetadataPreset> &metadataPreset);
-    // Whether path's suffix is one import and folder scans take: AVIF, a camera RAW, or a Qt image format.
-    static bool isImportablePhoto(const QString &path);
     // destination's canonical path when it is an existing writable folder, else empty.
     static QString copyDestination(const QString &destination);
     void chooseFolder();

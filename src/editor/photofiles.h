@@ -46,6 +46,9 @@ struct Trashed {
     // The bytes of its .trashinfo, which name the path it came from and when it went, or empty when it couldn't
     // be read.
     QByteArray info;
+    // The folder it left, behind any link: its device, inode number, and creation time. Empty when it couldn't be
+    // read.
+    QByteArray folder;
     bool operator==(const Trashed &other) const { return path == other.path && trashPath == other.trashPath; }
 };
 // Moves the file at path into the desktop trash, as the freedesktop.org trash specification sets out
@@ -75,7 +78,8 @@ QString trashedFileError(const Trashed &file, bool *gone = nullptr);
 // its first name stays when the folder can't change by then, or someone put it back (issue #298). Never while its
 // folder is the trash's own, as through a link: the file is only in the trash then.
 bool isBack(const Trashed &file);
-// Why the file can't come back while its folder is the trash's own, or empty when it isn't.
+// Why the file can't come back to its folder as it is now: it is the trash's own, or a link that doesn't lead to the
+// folder the file left, or not for certain. Empty for any other; a real folder is never compared.
 QString folderError(const Trashed &file);
 // Whether the trash holds the file at path at trashPath too, as an entry of its own. It stays there, with its
 // .trashinfo: removing a name by its path could take a file's last one, or another file's.
@@ -117,7 +121,7 @@ public:
     QString remove(const QStringList &keys);
     // What moving the photos with keys to the trash would move: {error, names (the originals' file
     // names, with their folders where two are the same), sidecars (the sidecars' names likewise, without one
-    // the other half of a RAW+JPEG pair that stays, cataloged or only on disk, shares)}. error is set, and
+    // another photo that stays, cataloged or only on disk, shares)}. error is set, and
     // nothing would move, for a virtual copy, an original that still has virtual copies (maintainer decision
     // D1), one not at its path, a file whose status can't be read, or a sidecar whose folder can't be. The
     // plan also holds the keys, the paths, and the files' stamps, for moveToTrash.
@@ -130,8 +134,8 @@ public:
     // bring back.
     QVariantMap moveToTrash(const QVariantMap &confirmed);
     // Renames the file of the photo with key, with its sidecar, keeping the extension. Refuses for one
-    // half of a RAW+JPEG pair whose sidecar the other half, cataloged or only on disk, shares, or
-    // while that can't be told. Returns an empty string when started, or why not.
+    // whose sidecar another photo, cataloged or only on disk, shares, or while that can't be told.
+    // Returns an empty string when started, or why not.
     QString rename(const QString &key, const QString &name);
     // Creates the folder name in parent, listed in the library's folders this session.
     QString createFolder(const QString &parent, const QString &name);

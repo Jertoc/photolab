@@ -7,7 +7,6 @@
 #include <QEventLoopLocker>
 #include <QFileInfo>
 #include <QFutureWatcher>
-#include <QImageReader>
 #include <QPromise>
 #include <QSet>
 #include <QUuid>
@@ -26,19 +25,6 @@
 #include "originalcheck.h"
 #include "photolibrary.h"
 #include "sidecarimport.h"
-
-bool ImportController::isImportablePhoto(const QString &path) {
-    static const QSet<QByteArray> extensions = [] {
-        QSet<QByteArray> set{"avif"};
-        for (const auto &extension : rawPhotoExtensions())
-            set.insert(extension.toLatin1());
-        const auto formats = QImageReader::supportedImageFormats();
-        for (const auto &format : formats)
-            set.insert(format);
-        return set;
-    }();
-    return extensions.contains(QFileInfo(path).suffix().toLower().toLatin1());
-}
 
 ImportController::ImportController(PhotoLibrary &library, CatalogSession &catalog)
     : m_library(library), m_catalog(catalog) {}

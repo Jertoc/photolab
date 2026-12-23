@@ -8,6 +8,7 @@
 #include <QDateTime>
 #include <QLockFile>
 #include <QFile>
+#include <QImageReader>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -523,6 +524,11 @@ struct TrashedFixture : FilesFixture {
                     result.insert(entry, trashed[entry]);
         return result;
     }
+    // Why Undo refuses while the photos' folder is a link to another one.
+    static QString anotherFolder(const QString &folder, const QString &name) {
+        return "The folder “" + folder + "” is a link that doesn't seem to lead to the folder “" + name +
+               "” was in, so “" + name + "” can't be put back. Try again when the original folder is back.";
+    }
     static QString extraEntry(const QString &path) {
         return "An extra entry for “" + QFileInfo(path).fileName() +
                "” was left in the trash, as the file itself was in its folder.";
@@ -540,6 +546,34 @@ struct TrashedFixture : FilesFixture {
             result.insert(path, fileState(path).bytes);
         }
         return result;
+    }
+};
+
+// Another drive's trash, a folder at its top, here /dev/shm, a filesystem in memory. Only one this makes is
+// used, for files with names only this run uses, and only those go again after.
+struct DriveTrash {
+    const QString folder = QString("/dev/shm/.Trash-%1").arg(::getuid());
+    QStringList names;
+    bool made = false;
+
+    // Makes it, or returns why it can't be used. here is a folder on the first drive.
+    QString make(const QString &here) {
+        struct stat first {}, second {};
+        if (::stat(QFile::encodeName(here).constData(), &first) != 0 || ::stat("/dev/shm", &second) != 0 ||
+            first.st_dev == second.st_dev || ::access("/dev/shm", W_OK) != 0)
+            return "Needs a second filesystem at /dev/shm.";
+        made = !photofiles::pathTaken("/dev/shm/.Trash") && ::mkdir(QFile::encodeName(folder).constData(), 0700) == 0;
+        return made ? QString() : "/dev/shm has a trash of its own, which this test leaves alone.";
+    }
+    ~DriveTrash() {
+        if (!made)
+            return;
+        for (const auto &name : std::as_const(names)) {
+            QFile::remove(folder + "/files/" + name);
+            QFile::remove(folder + "/info/" + name + ".trashinfo");
+        }
+        for (const QString inside : {"/files", "/info", ""})
+            QDir().rmdir(folder + inside);
     }
 };
 
@@ -15087,6 +15121,138 @@ private slots:
         QTRY_VERIFY(!backend.catalogSaving());
     }
 
+    // Issue #298, finding 3: a photo in any format import takes shares its "<basename>.xmp" sidecar, in the
+    // catalog or only on disk. Moving the other photo to the trash leaves the sidecar, and renaming it is
+    // refused; a file that isn't a photo holds nothing back.
+    void keepsASidecarAnyOtherPhotoUses_data() {
+        QTest::addColumn<QString>("other");
+        QTest::addColumn<QString>("plugin"); // The Qt image plugin's format, or empty for one always there.
+        QTest::addColumn<bool>("cataloged");
+        QTest::addColumn<bool>("shares");
+        QTest::newRow("PNG on disk") << "pair.png" << "" << false << true;
+        QTest::newRow("PNG in the catalog") << "pair.png" << "" << true << true;
+        QTest::newRow("PNG on disk, upper case") << "pair.PNG" << "" << false << true;
+        QTest::newRow("BMP on disk") << "pair.bmp" << "" << false << true;
+        QTest::newRow("AVIF on disk") << "pair.avif" << "" << false << true;
+        QTest::newRow("TIFF on disk") << "pair.tif" << "tif" << false << true;
+        QTest::newRow("TIFF on disk, mixed case") << "pair.Tiff" << "tiff" << false << true;
+        QTest::newRow("WebP on disk") << "pair.webp" << "webp" << false << true;
+        QTest::newRow("RAW on disk") << "pair.NEF" << "" << false << true;
+        QTest::newRow("text file") << "pair.txt" << "" << false << false;
+        QTest::newRow("video") << "pair.mp4" << "" << false << false;
+        QTest::newRow("no extension") << "pair" << "" << false << false;
+        QTest::newRow("folder named as a photo") << "pair.png/" << "" << false << false;
+        QTest::newRow("broken link named as a photo") << "pair.png -> nowhere.png" << "" << false << false;
+        QTest::newRow("link that leads to itself") << "pair.png -> pair.png" << "" << false << false;
+        QTest::newRow("link to a photo") << "pair.png -> b.png" << "" << false << true;
+        QTest::newRow("link to a place that can't be read") << "pair.png -> locked/b.png" << "" << false << true;
+        QTest::newRow("photo of a longer name") << "pair.2.png" << "" << false << false;
+    }
+    void keepsASidecarAnyOtherPhotoUses() {
+        QFETCH(QString, other);
+        QFETCH(QString, plugin);
+        QFETCH(bool, cataloged);
+        QFETCH(bool, shares);
+        if (!plugin.isEmpty() && !QImageReader::supportedImageFormats().contains(plugin.toLatin1()))
+            QSKIP("Qt's plugin for this format isn't installed, so Photo Lab can't import it.");
+        const QString target = other.section(" -> ", 1);
+        other = other.section(" -> ", 0, 0);
+        if (target.contains("locked") && ::geteuid() == 0)
+            QSKIP("Root can read any folder.");
+        TrashedFixture f;
+        f.prepare();
+        QVERIFY(!QTest::currentTestFailed());
+        const QString jpeg = f.folder + "/pair.jpg", shared = f.folder + "/pair.xmp";
+        const QString path = f.folder + "/" + other;
+        QImage image(40, 20, QImage::Format_RGB32);
+        image.fill(Qt::darkGreen);
+        QVERIFY(image.save(jpeg, "JPEG"));
+        const QByteArray locked = QFile::encodeName(f.dir.filePath("locked"));
+        QCOMPARE(::mkdir(locked.constData(), 0), 0);
+        const auto readable = qScopeGuard([&] { ::chmod(locked.constData(), 0700); });
+        if (other.endsWith('/'))
+            QVERIFY(QDir().mkpath(path) && write(path + "inside.txt", "in the folder"));
+        else if (!target.isEmpty())
+            QVERIFY(QFile::link(target.contains("locked") ? f.dir.filePath(target) : target, path));
+        else
+            QVERIFY(cataloged ? image.save(path) : write(path, "beside the photo, not in the catalog"));
+        const QStringList imported = cataloged ? QStringList{jpeg, path} : QStringList{jpeg};
+        f.backend->importPhotos(FilesFixture::urls(imported));
+        QTRY_COMPARE(f.backend->photos().size(), 3 + imported.size());
+        QTRY_VERIFY(!f.backend->busy());
+        QVERIFY(write(shared, "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"/>\n"));
+        QVERIFY(f.settle());
+        const QString key = FilesFixture::key(*f.backend, jpeg);
+        const auto before = TrashedFixture::contents(f.folder);
+
+        QCOMPARE(f.backend->deletePlan({key}).value("sidecars").toStringList(),
+                 shares ? QStringList{} : QStringList{"pair.xmp"});
+        QVERIFY(f.trashPhotos({key}));
+        QCOMPARE(f.trash.trashedFiles(), shares ? QStringList{"pair.jpg"} : (QStringList{"pair.jpg", "pair.xmp"}));
+        auto left = before;
+        left.remove(jpeg);
+        if (!shares)
+            left.remove(shared);
+        QCOMPARE(TrashedFixture::contents(f.folder), left);
+        QVERIFY(f.undoTrash());
+        QCOMPARE(TrashedFixture::contents(f.folder), before);
+
+        // The rename.
+        if (shares) {
+            const QString refusal = f.backend->renamePhoto(key, "renamed.jpg");
+            QVERIFY2(refusal.startsWith("“pair.jpg” shares its sidecar “pair.xmp” with “" + other + "”"),
+                     qPrintable(refusal));
+            QVERIFY(!f.backend->catalogTransfer());
+            QCOMPARE(TrashedFixture::contents(f.folder), before);
+            QCOMPARE(FilesFixture::path(*f.backend, key), jpeg);
+        } else {
+            QVERIFY(f.run([&] { return f.backend->renamePhoto(key, "renamed.jpg"); }));
+            auto renamed = before;
+            renamed.insert(f.folder + "/renamed.jpg", renamed.take(jpeg));
+            renamed.insert(f.folder + "/renamed.xmp", renamed.take(shared));
+            QCOMPARE(TrashedFixture::contents(f.folder), renamed);
+        }
+    }
+
+    // Issue #298, finding 3: two photos that share a sidecar go to the trash together with it, once, and Undo
+    // brings it back once. While a third one on disk uses it, it stays. A pair outside the catalog keeps it
+    // whatever else goes.
+    void trashesPhotosThatShareASidecarTogether() {
+        TrashedFixture f;
+        f.prepare();
+        QVERIFY(!QTest::currentTestFailed());
+        const QString jpeg = f.folder + "/pair.jpg", png = f.folder + "/pair.png", bmp = f.folder + "/pair.BMP";
+        QImage image(40, 20, QImage::Format_RGB32);
+        image.fill(Qt::darkGreen);
+        QVERIFY(image.save(jpeg, "JPEG") && image.save(png));
+        QVERIFY(write(f.folder + "/pair.xmp", "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"/>\n"));
+        auto before = TrashedFixture::contents(f.folder);
+        QVERIFY(f.trashPhotos({f.bKey}));
+        QCOMPARE(f.trash.trashedFiles(), QStringList{"b.png"});
+        QVERIFY(f.undoTrash());
+        QCOMPARE(TrashedFixture::contents(f.folder), before);
+
+        f.backend->importPhotos(FilesFixture::urls({jpeg, png}));
+        QTRY_VERIFY(f.backend->photos().size() == 5 && !f.backend->busy());
+        QVERIFY(f.settle());
+        const QStringList keys{FilesFixture::key(*f.backend, jpeg), FilesFixture::key(*f.backend, png)};
+        const QStringList both{"pair.jpg", "pair.png"};
+        QCOMPARE(f.backend->deletePlan(keys).value("sidecars").toStringList(), QStringList{"pair.xmp"});
+        QVERIFY(f.trashPhotos(keys));
+        QCOMPARE(f.trash.trashedFiles(), both + QStringList{"pair.xmp"});
+        QVERIFY(f.undoTrash());
+        QCOMPARE(TrashedFixture::contents(f.folder), before);
+        QVERIFY(TrashedFixture::contents(f.trashFolder).isEmpty());
+
+        QVERIFY(write(bmp, "a third photo, not in the catalog"));
+        before = TrashedFixture::contents(f.folder);
+        QCOMPARE(f.backend->deletePlan(keys).value("sidecars").toStringList(), QStringList());
+        QVERIFY(f.trashPhotos(keys));
+        QCOMPARE(f.trash.trashedFiles(), both);
+        QVERIFY(f.undoTrash());
+        QCOMPARE(TrashedFixture::contents(f.folder), before);
+    }
+
     // Issue #232 (review of PR #258): renaming one cataloged half of a pair that shares its sidecar with
     // the other is refused, whichever half, and nothing moves; a photo without a sidecar still renames.
     void refusesToRenameOneHalfOfAPairSharingASidecar() {
@@ -15491,6 +15657,9 @@ private slots:
         QTest::newRow("sidecar removed") << "sidecarRemoved" << "" << QStringList{"a.png"};
         QTest::newRow("sidecar now shared") << "shared" << "" << QStringList{"a.png"};
         QTest::newRow("sidecar no longer shared") << "unshared" << "" << a;
+        // Issue #298, finding 3: with a photo of any format, here a BMP.
+        QTest::newRow("sidecar now shared, BMP") << "shared bmp" << "" << QStringList{"a.png"};
+        QTest::newRow("sidecar no longer shared, BMP") << "unshared bmp" << "" << a;
         QTest::newRow("one of several") << "several" << "" << QStringList{"a.png", "a.xmp", "b.png", "c.png"};
         QTest::newRow("photo left the catalog") << "removed" << "" << a;
         QTest::newRow("photo gone") << "gone" << "isn't at its saved location" << QStringList{};
@@ -15506,9 +15675,13 @@ private slots:
         TrashedFixture f;
         f.prepare();
         QVERIFY(!QTest::currentTestFailed());
-        const QString raw = f.folder + "/a.NEF", bSidecar = f.folder + "/b.xmp", aside = f.dir.filePath("aside");
+        const bool bmp = how.endsWith(" bmp");
+        if (bmp)
+            how.chop(4);
+        const QString other = f.folder + (bmp ? "/a.bmp" : "/a.NEF");
+        const QString bSidecar = f.folder + "/b.xmp", aside = f.dir.filePath("aside");
         if (how == "unshared")
-            QVERIFY(write(raw, "the raw half, not in the catalog"));
+            QVERIFY(write(other, "the other photo, not in the catalog"));
         const QStringList keys = how == "several"   ? QStringList{f.aKey, f.bKey, f.cKey}
                                  : how == "removed" ? QStringList{f.aKey, f.cKey}
                                  : moved.contains("a.png") ? QStringList{f.aKey} : QStringList{f.bKey};
@@ -15551,9 +15724,9 @@ private slots:
         else if (how == "sidecarRemoved")
             QVERIFY(QFile::rename(f.sidecar, aside));
         else if (how == "shared")
-            QVERIFY(write(raw, "the raw half, not in the catalog"));
+            QVERIFY(write(other, "the other photo, not in the catalog"));
         else if (how == "unshared")
-            QVERIFY(QFile::rename(raw, aside));
+            QVERIFY(QFile::rename(other, aside));
         else if (how == "removed")
             QCOMPARE(f.backend->removePhotos({f.cKey}), QString());
         else if (how == "gone")
@@ -15607,10 +15780,12 @@ private slots:
         QTest::newRow("a later photo rewritten") << "rewritten";
         QTest::newRow("the sidecar replaced") << "sidecar";
         QTest::newRow("the sidecar shared") << "shared";
+        QTest::newRow("the sidecar shared, BMP") << "shared bmp";
         QTest::newRow("a later photo gone") << "gone";
     }
     void trashChecksEachFileBeforeItMoves() {
         QFETCH(QString, how);
+        const QString other = how.endsWith(" bmp") ? "a.bmp" : "a.NEF";
         TrashedFixture f;
         f.prepare();
         QVERIFY(!QTest::currentTestFailed());
@@ -15638,8 +15813,8 @@ private slots:
             QVERIFY(write(f.c, "another photo"));
         else if (how == "sidecar")
             QVERIFY(QFile::remove(f.sidecar) && write(f.sidecar, "another sidecar"));
-        else if (how == "shared")
-            QVERIFY(write(f.folder + "/a.NEF", "the raw half, not in the catalog"));
+        else if (how.startsWith("shared"))
+            QVERIFY(write(f.folder + "/" + other, "the other photo, not in the catalog"));
         else
             QVERIFY(QFile::remove(f.c));
         const auto before = TrashedFixture::contents(f.folder);
@@ -15651,8 +15826,8 @@ private slots:
         QVERIFY(TrashedFixture::contents(f.trashFolder).isEmpty());
         QCOMPARE(FilesFixture::keys(*f.backend), photos);
         QCOMPARE(f.backend->fileUndo().value("kind").toString(), QString());
-        QVERIFY2(error.startsWith(how == "shared"
-                                      ? QString("“a.NEF” is now beside the sidecar “a.xmp” and uses it")
+        QVERIFY2(error.startsWith(how.startsWith("shared")
+                                      ? QString("“%1” is now beside the sidecar “a.xmp” and uses it").arg(other)
                                       : QString("“%1” changed after you confirmed").arg(how == "sidecar" ? "a.xmp" : "c.png")),
                  qPrintable(error));
         QVERIFY2(!error.contains("stays in the trash"), qPrintable(error));
@@ -16480,6 +16655,190 @@ private slots:
         QCOMPARE(f.backend->catalogNotice(), notice);
     }
 
+    // Issue #298, step 2: the photos' folder moved after the import, as to a bigger drive, and a link to it is at the
+    // old path. Undo puts the files back through the link, and then the earlier step. Where no folder is behind the
+    // path, or the link leads to another folder than the one the files left, as after a copy to another drive, it
+    // refuses; then nothing changes, and Undo works once the folder is back. A real folder there always will do.
+    void undoFollowsALinkToTheFolder_data() {
+        QTest::addColumn<QString>("name");
+        QTest::addColumn<QString>("how");
+        QTest::newRow("one photo") << "c" << "linked";
+        QTest::newRow("with a sidecar") << "a" << "linked";
+        QTest::newRow("with an earlier step") << "a" << "earlier";
+        QTest::newRow("on another drive") << "a" << "drive";
+        QTest::newRow("linked only after the trash") << "a" << "after";
+        QTest::newRow("deleted and made again") << "a" << "again";
+        QTest::newRow("replaced by a link to another folder") << "a" << "other";
+        QTest::newRow("its link now leads to another folder") << "a" << "relinked";
+        QTest::newRow("link that leads nowhere") << "a" << "nowhere";
+        QTest::newRow("folder missing") << "a" << "missing";
+        QTest::newRow("on another drive only after the trash") << "a" << "driveAfter";
+    }
+    void undoFollowsALinkToTheFolder() {
+        QFETCH(QString, name);
+        QFETCH(QString, how);
+        DriveTrash drive;
+        const bool onDrive = how.startsWith("drive");
+        TrashedFixture f(onDrive ? QUuid::createUuid().toString(QUuid::WithoutBraces) + "-" : QString());
+        if (onDrive) {
+            drive.names = QStringList{f.prefix + "a.png", f.prefix + "a.xmp"};
+            if (const QString unusable = drive.make(f.dir.path()); !unusable.isEmpty())
+                QSKIP(qPrintable(unusable));
+        }
+        QTemporaryDir other(onDrive ? "/dev/shm/photolab-XXXXXX" : f.dir.filePath("other-XXXXXX"));
+        QVERIFY(other.isValid());
+        f.prepare();
+        QVERIFY(!QTest::currentTestFailed());
+        const QString aside = f.dir.filePath("aside"), moved = other.filePath("photos");
+        const auto before = TrashedFixture::contents(f.folder);
+        const auto photos = FilesFixture::keys(*f.backend);
+        const QString key = name == "a" ? f.aKey : f.cKey;
+        // The folder goes to its new place, by a copy where that is another drive, and leaves a link.
+        const auto link = [&] {
+            if (!QFile::rename(f.folder, onDrive ? aside : moved))
+                return false;
+            if (onDrive) {
+                QDir().mkpath(moved);
+                for (const auto &file : TrashedFixture::names(aside))
+                    if (!QFile::copy(aside + "/" + file, moved + "/" + file))
+                        return false;
+            }
+            return QFile::link(moved, f.folder);
+        };
+        if (how == "earlier")
+            QVERIFY(f.trashPhotos({f.bKey}));
+        const bool after = how == "after" || how == "driveAfter";
+        const bool linkedFirst = how == "linked" || how == "earlier" || how == "drive" || how == "relinked";
+        const bool elsewhere = how == "other" || how == "relinked";
+        const bool refuses = elsewhere || how == "nowhere" || how == "missing" || how == "driveAfter";
+        if (linkedFirst)
+            QVERIFY(link());
+        if (how == "drive")
+            f.trashFolder = drive.folder;
+        QVERIFY(f.trashPhotos({key}));
+        QCOMPARE(TrashedFixture::contents(f.files()).size(), (name == "a" ? 2 : 1) + (how == "earlier" ? 1 : 0));
+        if (after)
+            QVERIFY(link());
+
+        if (how == "again") {
+            // Every file but those in the trash is there again, in a new folder.
+            QVERIFY(QFile::rename(f.folder, aside) && QDir().mkpath(f.folder));
+            for (const auto &file : TrashedFixture::names(aside))
+                QVERIFY(QFile::rename(aside + "/" + file, f.folder + "/" + file));
+            QVERIFY(QDir().rmdir(aside));
+        }
+        // Only another photo is there, which would share the sidecar.
+        const QString unrelated = f.dir.filePath("unrelated");
+        if (elsewhere)
+            QVERIFY(QDir().mkpath(unrelated) && write(unrelated + "/a.jpg", "another photo"));
+
+        if (refuses) {
+            if (how != "driveAfter")
+                QVERIFY(QFile::rename(f.folder, aside));
+            if (how == "nowhere")
+                QVERIFY(QFile::link(f.dir.filePath("nowhere"), f.folder));
+            if (elsewhere)
+                QVERIFY(QFile::link(unrelated, f.folder));
+            const auto trashed = TrashedFixture::contents(f.trashFolder);
+            const QString file = "“" + f.prefix + "a.png”";
+            QCOMPARE(f.backend->undoFileOperation(),
+                     how == "nowhere" || how == "missing"
+                         ? "The folder " + file + " was in is gone, so it can't be put back."
+                         : TrashedFixture::anotherFolder(f.folder, f.prefix + "a.png"));
+            QVERIFY(!f.backend->catalogTransfer());
+            if (elsewhere)
+                QCOMPARE(TrashedFixture::contents(unrelated),
+                         (QMap<QString, QByteArray>{{unrelated + "/a.jpg", "another photo"}}));
+            QCOMPARE(TrashedFixture::contents(f.trashFolder), trashed);
+            QCOMPARE(FilesFixture::keys(*f.backend), (QStringList{f.bKey, f.cKey}));
+            QCOMPARE(f.backend->fileUndo().value("kind").toString(), QString("delete"));
+            if (how != "missing")
+                QVERIFY(QFile::remove(f.folder));
+            QVERIFY(QFile::rename(aside, f.folder));
+        }
+        QVERIFY(f.undoTrash());
+        if (how == "earlier")
+            QVERIFY(f.undoTrash());
+        QCOMPARE(QFileInfo(f.folder).isSymLink(), linkedFirst || how == "after");
+        QCOMPARE(QFileInfo::exists(unrelated + "/a.png") || QFileInfo::exists(unrelated + "/a.xmp"), false);
+        QCOMPARE(TrashedFixture::contents(f.folder), before);
+        QVERIFY(TrashedFixture::contents(f.trashFolder).isEmpty());
+        QCOMPARE(FilesFixture::keys(*f.backend), photos);
+        FilesFixture::open(*f.backend, key);
+        QVERIFY(f.backend->sourceReady());
+        QVERIFY(f.settle());
+    }
+
+    // Issue #298 (review of PR #337): the photos' folder becomes a link to another folder while files move, right after
+    // the first one went to the trash or right after Undo started. No file goes to that folder, and the error says
+    // where the trash has them or keeps the step.
+    void aStoppedMoveNeverFollowsALinkElsewhere_data() {
+        QTest::addColumn<bool>("undo");
+        QTest::newRow("the way back of a stopped trash") << false;
+        QTest::newRow("undo, right before its first move") << true;
+    }
+    void aStoppedMoveNeverFollowsALinkElsewhere() {
+        QFETCH(bool, undo);
+        TrashedFixture f;
+        f.prepare();
+        QVERIFY(!QTest::currentTestFailed());
+        const auto before = TrashedFixture::contents(f.folder);
+        const auto photos = FilesFixture::keys(*f.backend);
+        const QString aside = f.dir.filePath("aside"), unrelated = f.dir.filePath("unrelated");
+        QVERIFY(QDir().mkpath(unrelated) && write(unrelated + "/a.jpg", "another photo"));
+        const auto redirect = [&] { return QFile::rename(f.folder, aside) && QFile::link(unrelated, f.folder); };
+        bool redirected = false;
+        QSignalSpy finished(f.backend.get(), &Backend::fileOperationFinished);
+        if (undo) {
+            QVERIFY(f.trashPhotos({f.aKey}));
+            finished.clear();
+            // Every pool thread is taken, so the undo has checked the folder but moves nothing yet.
+            auto *pool = QThreadPool::globalInstance();
+            QSemaphore held, release;
+            const int threads = pool->maxThreadCount();
+            QTRY_COMPARE(pool->activeThreadCount(), 0);
+            for (int i = 0; i < threads; ++i)
+                pool->start([&] {
+                    held.release();
+                    release.acquire();
+                });
+            const auto free = qScopeGuard([&] {
+                release.release(threads);
+                pool->waitForDone();
+            });
+            QVERIFY(held.tryAcquire(threads, 10000));
+            QCOMPARE(f.backend->undoFileOperation(), QString());
+            redirected = redirect();
+        } else {
+            trash_move::afterMove = [&](const QString &path, QString *) {
+                if (path == f.a)
+                    redirected = redirect();
+            };
+            const auto unhook = qScopeGuard([] { trash_move::afterMove = {}; });
+            QCOMPARE(startTrash(*f.backend, {f.aKey, f.bKey}), QString());
+            QVERIFY(finished.wait(10000));
+        }
+        QTRY_COMPARE(finished.size(), 1);
+        QVERIFY(redirected);
+        QVERIFY(f.settle());
+        QCOMPARE(TrashedFixture::contents(unrelated),
+                 (QMap<QString, QByteArray>{{unrelated + "/a.jpg", "another photo"}}));
+        QCOMPARE(f.trash.trashedFiles(), undo ? (QStringList{"a.png", "a.xmp"}) : QStringList{"a.png"});
+        const QString error = finished.first().at(1).toString();
+        QVERIFY2(undo ? error == TrashedFixture::anotherFolder(f.folder, "a.png")
+                      : error.contains(" “a.png” stays in the trash at “" + f.files() + "/a.png”: " +
+                                       TrashedFixture::anotherFolder(f.folder, "a.png")), qPrintable(error));
+        QCOMPARE(f.backend->fileUndo().value("kind").toString(), undo ? QString("delete") : QString());
+        QCOMPARE(FilesFixture::keys(*f.backend), undo ? (QStringList{f.bKey, f.cKey}) : photos);
+
+        QVERIFY(QFile::remove(f.folder) && QFile::rename(aside, f.folder));
+        if (undo) {
+            QVERIFY(f.undoTrash());
+            QCOMPARE(TrashedFixture::contents(f.folder), before);
+            QCOMPARE(FilesFixture::keys(*f.backend), photos);
+        }
+    }
+
     // Issue #298 (review of PR #326): right after a photo went, another program moves it out of the trash and puts one
     // new file at the photo's name and in the trash. Two names of one file don't make it the confirmed one.
     void trashKnowsAnotherFileWithBothNames() {
@@ -16869,42 +17228,27 @@ private slots:
         QFETCH(QStringList, photos);
         QFETCH(QStringList, trashed);
         QFETCH(bool, otherDrive);
-        // Another drive's trash is a folder at its top, here /dev/shm, a filesystem in memory. Only one this
-        // test makes is used, with names only this run uses, and only those go again after.
         const QString prefix = otherDrive ? QUuid::createUuid().toString(QUuid::WithoutBraces) + "-" : QString();
         for (auto *names : {&photos, &trashed})
             for (auto &name : *names)
                 name.prepend(prefix);
-        const QString driveTrash = QString("/dev/shm/.Trash-%1").arg(::getuid());
+        DriveTrash drive;
+        drive.names = trashed;
         const QByteArray temporary = qgetenv("TMPDIR");
         const bool hadTemporary = qEnvironmentVariableIsSet("TMPDIR");
         QTemporaryDir home;
         if (otherDrive) {
-            struct stat here {}, there {};
-            if (::stat(QFile::encodeName(home.path()).constData(), &here) != 0 || ::stat("/dev/shm", &there) != 0 ||
-                here.st_dev == there.st_dev || ::access("/dev/shm", W_OK) != 0)
-                QSKIP("Needs a second filesystem at /dev/shm.");
-            if (photofiles::pathTaken("/dev/shm/.Trash") || ::mkdir(QFile::encodeName(driveTrash).constData(), 0700) != 0)
-                QSKIP("/dev/shm has a trash of its own, which this test leaves alone.");
+            if (const QString unusable = drive.make(home.path()); !unusable.isEmpty())
+                QSKIP(qPrintable(unusable));
             qputenv("TMPDIR", "/dev/shm");
         }
-        const auto cleanup = qScopeGuard([&] {
-            if (!otherDrive)
-                return;
-            for (const auto &name : std::as_const(trashed)) {
-                QFile::remove(driveTrash + "/files/" + name);
-                QFile::remove(driveTrash + "/info/" + name + ".trashinfo");
-            }
-            for (const QString folder : {"/files", "/info", ""})
-                QDir().rmdir(driveTrash + folder);
-        });
         TrashedFixture f(prefix);
         hadTemporary ? qputenv("TMPDIR", temporary) : qunsetenv("TMPDIR");
         if (otherDrive) {
             QVERIFY(f.folder.startsWith("/dev/shm/"));
             qputenv("HOME", QFile::encodeName(home.path()));
             qputenv("XDG_DATA_HOME", QFile::encodeName(home.path()));
-            f.trashFolder = driveTrash;
+            f.trashFolder = drive.folder;
         }
         f.prepare(true);
         QVERIFY(!QTest::currentTestFailed());

@@ -159,10 +159,19 @@ Item {
                            ? qsTr("Move “%1” to the trash?").arg(deleteDialog.names[0])
                            : qsTr("Move these %1 photos to the trash: %2?").arg(deleteDialog.names.length)
                                  .arg(deleteDialog.names.map(name => "“" + name + "”").join(", ")),
-                       deleteDialog.sidecars.length > 0
-                           ? qsTr("Its sidecar goes too: %1.").arg(deleteDialog.sidecars.map(name => "“" + name + "”").join(", "))
-                           : "",
-                       qsTr("It leaves the catalog with its edits. Undo, or the desktop trash, puts it back; nothing is deleted for good.")]
+                       deleteDialog.sidecars.length === 0
+                           ? ""
+                           : deleteDialog.sidecars.length === 1
+                           ? qsTr("The sidecar “%1” goes too.").arg(deleteDialog.sidecars[0])
+                           : qsTr("These %1 sidecars go too: %2.").arg(deleteDialog.sidecars.length)
+                                 .arg(deleteDialog.sidecars.map(name => "“" + name + "”").join(", ")),
+                       deleteDialog.names.length === 1
+                           ? qsTr("The photo leaves the catalog with its edits.")
+                           : qsTr("The photos leave the catalog with their edits."),
+                       deleteDialog.names.length + deleteDialog.sidecars.length === 1
+                           ? qsTr("The desktop trash brings back only the file.")
+                           : qsTr("The desktop trash brings back only the files."),
+                       qsTr("Edits, and ratings or keywords that aren't in a sidecar, come back only with Undo, until the catalog is closed.")]
                           .filter(line => line.length > 0).join(" ")
             }
             ActionButton {
