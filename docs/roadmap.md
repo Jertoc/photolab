@@ -2,9 +2,9 @@
 
 The roadmap uses Lightroom desktop and Lightroom Classic as references and tracks mobile and web capabilities separately. Photo Lab will use its own interface and compatible or independently implemented tools. Cloud services and model-backed features require a provider, licensing, privacy, and hardware decision during planning.
 
-Photo Lab already has native import, a session filmstrip, JPEG/PNG/AVIF and supported RAW decoding, global tone and color controls, six basic effects, crop and 90° rotation, undo/redo (persistent per photo since issue #16), an original preview, and single-photo JPEG or PNG export. The roadmap extends those capabilities.
+Issues #4 through #25 are complete: the library and catalog, metadata, export and the batch queue, the develop, color, lens, detail, and effects tools, history and versions, masks with automatic selections, retouching, and lens blur. So are these later additions: file and folder management (#232), metadata filters and custom sort (#234), IPTC fields and metadata presets (#235), camera calibration (#237), import templates and watch folders (#240), automatic Upright (#241), multiple catalogs and scheduled backups (#243), and the redesigned interface (#253, #254, and #255).
 
-Issues #4 through #8 are complete. [The handoff](HANDOFF.md) names the next issue. Break larger issues into smaller pull requests when their components can be tested independently.
+Issues #26 through #42 are open, with smaller follow-ups tracked as [open issues](https://github.com/Jertoc/photolab/issues). The table's scopes are the original plans; an issue's follow-ups hold what it left out. [The handoff](HANDOFF.md) has the current state. Break larger issues into smaller pull requests when their components can be tested independently.
 
 Before starting the next major feature, run the local and GitHub Actions test suite, record a manual check where it matters, and have a fresh AI session review the exact commit. Merges follow the [delivery workflow](development-workflow.md), then the issue status and any durable project decisions are updated.
 
