@@ -88,8 +88,8 @@ NOT_READY = "PR #7 is not ready to merge. The verdict of its latest review is: "
 CHANGES_REQUESTED = NOT_READY + "Changes requested."
 OTHER_SHAS = "PR #7 has a Ready review of another head or base: "
 NO_SHAS = "PR #7 has a Ready review that does not state both full SHAs directly below its heading"
-TWO_PAIRS = "PR #7 has a Ready review that gives more than one head or base."
-TWO_VERDICTS = "PR #7 has a Ready review that also mentions another verdict"
+OTHER_SHA = "PR #7 has a Ready review that names another full SHA, or its head and base the other way round."
+TWO_VERDICTS = "PR #7 has a Ready review that also holds another verdict or review heading"
 UNREADABLE = "PR #7 has a comment that looks like its latest review but is not in the form that counts for merging."
 PAIR = f"Head `{HEAD}`, base `{BASE}`"
 OLD_PAIR = f"Head `{OTHER}`, base `{BASE}`"
@@ -146,6 +146,12 @@ class FinishPrTests(unittest.TestCase):
         self.assertIn(f"Merged PR #7 at {MERGE}.", result.stdout)
         self.assertEqual(self.commands(result), list(commands))
         self.assertIn(f"pr merge 7 --repo Jertoc/photolab --merge --match-head-commit {head}", result.calls)
+
+    def problems(self, bodies):
+        """Why the shared reader rejects each comment, for more cases than the script can run."""
+        return json.loads(subprocess.run(
+            ["jq", "-L", ROOT / "bin", 'include "pr-review"; [.[] | [merge_receipt | .problem // ""] | join("")]'],
+            input=json.dumps(bodies), check=True, capture_output=True, text=True).stdout)
 
     # Reviews that stop it at once, before the wait for CI, with and without --merge. The PR is a
     # draft, so a merge would also mark it ready.
@@ -225,23 +231,24 @@ class FinishPrTests(unittest.TestCase):
 
     def test_one_review_gives_one_head_and_base(self):
         forms = ["Head `{}`, base `{}`.", "- Head `{}`, base `{}`", "- Head: `{}`\n- Base: `{}`", "Head: `{}`\nBase: `{}`"]
-        bodies = []
-        for first, second in itertools.product(forms, forms):
-            for between in ["\n", "\n\n", "\n\nAfter the fix:\n"]:
-                for other in [(OTHER, BASE), (HEAD, OTHER)]:
-                    for pairs in [((HEAD, BASE), other), (other, (HEAD, BASE))]:
-                        bodies.append(f"{READY}\n\n{first.format(*pairs[0])}{between}{second.format(*pairs[1])}")
-        # That is a lot of cases, so ask only the shared reader, once.
-        problems = json.loads(subprocess.run(
-            ["jq", "-L", ROOT / "bin", 'include "pr-review"; [.[] | [merge_receipt | .problem]]'],
-            input=json.dumps(bodies), check=True, capture_output=True, text=True).stdout)
-        for body, problem in zip(bodies, problems, strict=True):
+        bodies = [f"{READY}\n\n{first.format(*pairs[0])}{between}{second.format(*pairs[1])}"
+                  for first, second in itertools.product(forms, forms) for between in ["\n", "\n\n", "\n\nAfter the fix:\n"]
+                  for other in [(OTHER, BASE), (HEAD, OTHER)] for pairs in [((HEAD, BASE), other), (other, (HEAD, BASE))]]
+        # Whatever is around the other SHA, and whichever letters it has.
+        others = [f"Head  `{OTHER}`, base `{BASE}`.", f"Head\t`{OTHER}`,\tbase\t`{BASE}`", f"Head {OTHER}, base {BASE}",
+                  f"Head=`{OTHER}`", f"`{OTHER}` is the head.", f"| {OTHER} |", f"Head _{OTHER}_", f"head{OTHER}x",
+                  f"https://github.com/Jertoc/photolab/commit/{OTHER}", f"[{OTHER[:7]}](../commit/{OTHER})", OTHER, "5" * 64,
+                  f"<!-- {OTHER} -->", f"> {OLD_PAIR}", f"```\n{OLD_PAIR}\n```", f"  - Base: `{OTHER}`", f"`{'aB' * 20}`",
+                  f"The previous head was `{OTHER}`.",
+                  # The stated ones the other way round.
+                  f"Head `{BASE}`, base `{HEAD}`.", f"- Head: `{BASE}`", f"**Base**  {HEAD}"]
+        bodies += [f"{READY}\n\n{PAIR}.{between}{other}" for between in [" ", "\n", "\n\n"] for other in others]
+        bodies += [f"## Re-review of {OTHER} — Ready\n\n{PAIR}."]
+        for body, problem in zip(bodies, self.problems(bodies), strict=True):
             with self.subTest(body=body):
-                self.assertIn("more than one head or base", (problem or [None])[0] or "")
-        for other in [f"{OLD_PAIR}.", f"- Head: `{OTHER}`\n- Base: `{BASE}`", f"> {OLD_PAIR}", f"```\n{OLD_PAIR}\n```",
-                      f"Then I re-checked head `{OTHER}`, base `{BASE}`.", f"- Head: `{OTHER}`", f"  - Base: `{OTHER}`"]:
-            self.assert_stops_early([comment(f"{READY}\n\n{PAIR}.\n{other}")], TWO_PAIRS)
-        self.assert_stops_early([comment(f"{READY}\n\n{OLD_PAIR}.\n{PAIR}.")], TWO_PAIRS)
+                self.assertIn("names another full SHA", problem)
+        for pairs in [f"{PAIR}.\nHead  `{OTHER}`, base `{BASE}`.", f"{OLD_PAIR}.\n{PAIR}.", f"{PAIR}.\nHead `{BASE}`, base `{HEAD}`."]:
+            self.assert_stops_early([review("Changes requested"), comment(f"{READY}\n\n{pairs}")], OTHER_SHA)
 
     def test_one_review_gives_one_verdict(self):
         others = ["## Changes requested", "**Verdict: Changes requested**", "Changes requested.", "changes\nrequested",
@@ -249,10 +256,39 @@ class FinishPrTests(unittest.TestCase):
                   "```\nChanges requested\n```", "I am requesting changes.", "## Not ready", "This is **not** ready.",
                   "Not-ready", "**Verdict: blocked**", "## Re-review — Blocked", "This review was withdrawn.",
                   'It replaces the earlier "Changes requested".']
-        self.assert_each_stops_early(
-            [[comment(f"{READY}\n\n{PAIR}.\n\n{other}\n\nMore text.")] for other in others], TWO_VERDICTS)
-        for other in ["Changes requested.", "**Verdict: Changes requested**"]:
-            self.assert_stops_early([comment(f"{READY}\n\n{other}\n\n{PAIR}.")], TWO_VERDICTS)
+        # Another review heading or verdict, whatever it says and however it is written.
+        headings = ["Re-review after the CI failure — Blocked", "Re-review after the CI failure: pending", "Second review — Ready",
+                    "Verdict", "Blocked", "Ready", "Review notes"]
+        for heading in headings:
+            others += [f"## {heading}", f"  ###### {heading}", f"> # {heading}", f"- ## {heading}", f"```\n## {heading}\n```",
+                       f"{heading}\n---", f"{heading}\n===", f"<h2>{heading}</h2>"]
+        for heading in headings[:5]:
+            others += [f"**{heading}**", heading, f"> _{heading}_"]
+        bodies = [f"{READY}\n\n{PAIR}.\n\n{other}\n\nMore text." for other in others]
+        bodies += [f"{READY}\n\n{PAIR}.\n{other}" for other in others]
+        bodies += [f"{READY}\n\n{other}\n\n{PAIR}." for other in others]
+        bodies += ["## Re-review after changes requested — Ready\n\n" + PAIR, "## Fresh AI review, blocked — Ready\n\n" + PAIR]
+        for body, problem in zip(bodies, self.problems(bodies), strict=True):
+            with self.subTest(body=body):
+                self.assertIn("also holds another verdict or review heading", problem)
+        for other in ["Changes requested.", "## Re-review after the CI failure — Blocked", "**Second review: pending**"]:
+            for text in [f"{other}\n\n{PAIR}.", f"{PAIR}.\n\n{other}"]:
+                self.assert_stops_early([comment(f"{READY}\n\n{text}")], TWO_VERDICTS)
+
+    def test_heading_gives_one_verdict(self):
+        for verdicts in ["— Changes requested — Ready", "— Blocked — Ready", "– Blocked – Ready", "- Blocked - Ready",
+                         ": Blocked: Ready", "— Blocked: Ready", ": Blocked — Ready", "— Ready — Ready", "(blocked?) — Ready",
+                         "| Blocked — Ready", "→ Blocked — Ready", "— — Ready", "—Blocked — Ready", "— ~~Ready~~ Ready"]:
+            with self.subTest(verdicts=verdicts):
+                result = self.finish([review(), comment(f"## Fresh AI review {verdicts}\n\n{PAIR}.")], "--merge", isDraft=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(self.commands(result), [])
+        for verdicts in ["— Ready — Changes requested", "— Ready — Blocked", ": Ready: not ready"]:
+            self.assert_stops_early([review(), comment(f"## Fresh AI review {verdicts}\n\n{PAIR}.")], NOT_READY)
+        for heading in ["Fresh AI review — Ready", "Re-review after the CI failure — Ready", "Re-review: **Ready**",
+                        "Third review - ready", "Re-review of #303, head `1111111` – Ready", "Review of the CI/CD fix — Ready"]:
+            with self.subTest(heading=heading):
+                self.assert_merges(self.finish([comment(f"## {heading}\n\n{PAIR}.")], "--merge"))
 
     def test_fenced_or_quoted_ready_review_does_not_count(self):
         ready = f"{READY}\n\n{PAIR}."
@@ -276,9 +312,10 @@ class FinishPrTests(unittest.TestCase):
     def test_documented_forms_merge(self):
         for shas in [f"{PAIR}. CI passes.", f"- {PAIR}", f"**Head** `{HEAD}`, **base** `{BASE}` (live `main`).",
                      f"- Head: `{HEAD}`\n- Base: `{BASE}`", f"**Head:** `{HEAD}`\n**Base:** `{BASE}`",
-                     # The same pair again, and words that don't give another verdict.
-                     f"{PAIR}.\n\n- Head: `{HEAD}`\n- Base: `{BASE}`\n\nThe previous head was `{OTHER}`.",
-                     f"{PAIR}.\n\n```\nx\n```\n\n> y\n\nNo blocking findings. The changes are fine.\n\n## Verdict\n\nReady"]:
+                     # The same pair again, a short SHA, and words that don't give another verdict.
+                     f"{PAIR}.\n\n- Head: `{HEAD}`\n- Base: `{BASE}`\n\nThe previous head was `{OTHER[:12]}`.",
+                     f"{PAIR}.\n\n```\nx\n```\n\n> y\n\nThe [earlier review](https://example.com/a/b/c/d) is answered.\n\n"
+                     "### Findings\n\nNo blocking findings. The changes are fine.\n\n---\n\n## Checked\n\nx\n\n## Not checked"]:
             for body in [f"{READY}\n\n{shas}", f"  {READY}\r\n\r\n{shas}\r\n"]:
                 with self.subTest(body=body):
                     self.assert_merges(self.finish([comment(body)], "--merge"))

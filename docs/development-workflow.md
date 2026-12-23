@@ -107,8 +107,10 @@ Use `## Fresh AI review — Changes requested` for the other verdict, and a head
 `bin/finish-pr` reads the form strictly, because it decides about a merge:
 
 - The heading comes first in the comment, and the SHAs are the first thing below it, as in the two examples. A list marker or bold is fine; an indent, or other words before, between, or right after them, is not. A remark can follow after a full stop, comma, or bracket.
-- One comment gives one head and base. Don't mention another pair in either form, even an older one.
-- One comment gives one verdict. A Ready review that says "changes requested" or "not ready" anywhere stops the merge, also when it means an earlier review. Word that differently, for example "the earlier findings are fixed".
+- The head and base are the only full SHAs in the comment. Any other run of 40 or more hexadecimal characters stops the merge, also in a link, and so does naming the two the other way round. Shorten the SHA of any other commit.
+- The heading has one dash or colon, directly before the verdict, and otherwise only plain words. `Changes requested — Ready` stops the merge.
+- A Ready review has no other heading with "review" or a verdict in it, whatever it says. That includes a line such as `Re-review of the fix: Blocked` without heading marks. Headings such as `Findings`, `Checked`, and `Not checked` are fine.
+- A Ready review that says "changes requested" or "not ready" anywhere stops the merge, also when it means an earlier review. Word that differently, for example "the earlier findings are fixed". This is only a safety net: a script can't fully understand prose, so the author must not contradict the heading in the text.
 - A comment that looks like a review or a verdict in any other form stops the merge, so that an older Ready review can't decide.
 - Quotes and code fences are no exception: they can't state the SHAs, and what they say can stop the merge.
 
