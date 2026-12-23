@@ -208,9 +208,13 @@ private:
 class MarkedPhotoModel : public QSortFilterProxyModel {
     Q_OBJECT
     Q_PROPERTY(QStringList keys READ keys WRITE setKeys NOTIFY keysChanged)
+    // Counts the changes to which photo is in which row, each after the rows have it. A binding on
+    // rowForKey reads it to follow them.
+    Q_PROPERTY(int rowsRevision READ rowsRevision NOTIFY rowsRevisionChanged)
 
 public:
-    explicit MarkedPhotoModel(PhotoListModel &photos) : m_photos(photos) {}
+    explicit MarkedPhotoModel(PhotoListModel &photos);
+    int rowsRevision() const { return m_rowsRevision; }
     QStringList keys() const { return m_keys; }
     void setKeys(const QStringList &keys);
     // The row showing the photo, or -1.
@@ -220,6 +224,7 @@ public:
 
 signals:
     void keysChanged();
+    void rowsRevisionChanged();
 
 protected:
     bool filterAcceptsRow(int sourceRow, const QModelIndex &parent) const override;
@@ -227,6 +232,7 @@ protected:
 
 private:
     PhotoListModel &m_photos;
+    int m_rowsRevision = 0;
     QStringList m_keys;
     QHash<QString, qsizetype> m_ranks;
 };

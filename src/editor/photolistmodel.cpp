@@ -568,6 +568,18 @@ bool LibraryPhotoModel::lessThan(const QModelIndex &left, const QModelIndex &rig
     return left.row() < right.row();
 }
 
+MarkedPhotoModel::MarkedPhotoModel(PhotoListModel &photos) : m_photos(photos) {
+    const auto moved = [this] {
+        ++m_rowsRevision;
+        emit rowsRevisionChanged();
+    };
+    connect(this, &QAbstractItemModel::modelReset, this, moved);
+    connect(this, &QAbstractItemModel::layoutChanged, this, moved);
+    connect(this, &QAbstractItemModel::rowsInserted, this, moved);
+    connect(this, &QAbstractItemModel::rowsRemoved, this, moved);
+    connect(this, &QAbstractItemModel::rowsMoved, this, moved);
+}
+
 void MarkedPhotoModel::setKeys(const QStringList &keys) {
     if (m_keys == keys)
         return;

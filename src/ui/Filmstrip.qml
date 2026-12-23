@@ -16,8 +16,13 @@ ColumnLayout {
     readonly property real tileWidth: Math.round(tileHeight * 105 / 77)
 
     readonly property bool markedOnly: backend.markedModel.keys.length > 0
-    // The open photo's place in the strip.
-    readonly property int current: markedOnly ? backend.markedModel.rowForKey(backend.photoKey) : backend.selected
+    // The open photo's place in the strip, which marks, removals, and Library's order move too.
+    readonly property int current: {
+        if (!markedOnly)
+            return backend.selected
+        void backend.markedModel.rowsRevision
+        return backend.markedModel.rowForKey(backend.photoKey)
+    }
 
     // Emitted after a tile selects its photo.
     signal photoSelected()
@@ -103,8 +108,12 @@ ColumnLayout {
         highlightMoveDuration: theme.motion.reveal
         model: holder.markedOnly ? backend.markedModel : backend.photoModel
         currentIndex: holder.current
-        // A new model puts the view on its first photo.
+        // A new model puts the view on its first photo, and changed rows can move it off the open one.
         onModelChanged: Qt.callLater(showOpen)
+        Connections {
+            target: backend.markedModel
+            function onRowsRevisionChanged() { Qt.callLater(strip.showOpen) }
+        }
         function showOpen() {
             currentIndex = Qt.binding(() => holder.current)
             positionViewAtIndex(currentIndex, ListView.Contain)

@@ -273,6 +273,41 @@ struct ClickWindow : LayoutWindow {
             shown << model->index(row, 0).data(PhotoListModel::KeyRole).toString();
         return shown;
     }
+    // Where the photos are in the window, scrolled out ones included.
+    QRectF photosRect() const { return sceneRect(grid->property("contentItem").value<QQuickItem *>()); }
+    // Long enough for the layout and its motion to end.
+    void settle() {
+        QTest::qWait(400);
+        QVERIFY(QTest::qWaitFor([&] { return !QQuickTest::qIsPolishScheduled(window); }));
+    }
+    QQuickItem *tileAt(const QPoint &point) const {
+        if (!sceneRect(grid).contains(point))
+            return nullptr;
+        for (auto *tile : grid->property("contentItem").value<QQuickItem *>()->childItems())
+            if (tile->isVisible() && !tile->property("photoKey").toString().isEmpty() && sceneRect(tile).contains(point))
+                return tile;
+        return nullptr;
+    }
+    QString keyAt(const QPoint &point) const {
+        auto *tile = tileAt(point);
+        return tile ? tile->property("photoKey").toString() : QString();
+    }
+    // A point on a photo the grid's lower edge cuts through, or (-1, -1).
+    QPoint lowEdge() const {
+        const QRectF view = sceneRect(grid);
+        for (auto *tile : grid->property("contentItem").value<QQuickItem *>()->childItems()) {
+            const QRectF bounds = sceneRect(tile);
+            if (tile->isVisible() && !tile->property("photoKey").toString().isEmpty() &&
+                bounds.top() < view.bottom() - 4 && bounds.bottom() > view.bottom() + 4)
+                return QPoint(int(bounds.center().x()), int((bounds.top() + view.bottom()) / 2));
+        }
+        return {-1, -1};
+    }
+    // The photo of the filmstrip's current tile.
+    QString stripCurrentKey() const {
+        auto *tile = strip->property("currentItem").value<QQuickItem *>();
+        return tile ? tile->property("photoKey").toString() : QString();
+    }
     void sortBy(int order) {
         auto *sort = find("librarySort");
         sort->setProperty("currentIndex", order);
@@ -9039,7 +9074,7 @@ private slots:
         QTRY_VERIFY(stackMarked->isEnabled());
         QVERIFY(QMetaObject::invokeMethod(stackMarked, "clicked"));
         QTRY_COMPARE(grid->property("count").toInt(), roll.size());
-        QTRY_VERIFY(expandStack->isVisible());
+        QTRY_VERIFY(expandStack->isEnabled());
         QVERIFY(QMetaObject::invokeMethod(expandStack, "clicked"));
         QTRY_COMPARE(grid->property("count").toInt(), 1 + roll.size());
         QVERIFY(QMetaObject::invokeMethod(unstack, "clicked"));
@@ -10567,6 +10602,13 @@ private slots:
         QTRY_VERIFY(w.showsDevelop());
         QCOMPARE(w.backend.photoKey(), w.keys[4]);
         QCOMPARE(w.stripKeys(), (QStringList{w.keys[1], w.keys[4]}));
+        // The strip's place moves up with the photo, so the arrows go to the ones now beside it.
+        QTRY_COMPARE(w.stripCurrentKey(), w.keys[4]);
+        w.strip->forceActiveFocus();
+        QTest::keyClick(w.window, Qt::Key_Left);
+        QCOMPARE(w.backend.photoKey(), w.keys[1]);
+        QTest::keyClick(w.window, Qt::Key_Right);
+        QCOMPARE(w.backend.photoKey(), w.keys[4]);
 
         // The way back: every photo, the open one still open and in view, and the marks kept.
         QVERIFY(w.click("filmstripShowAll"));
@@ -10611,6 +10653,57 @@ private slots:
     }
 
     // Marked photos a filter hides stay marked, and come after the ones Library shows.
+    void markedFilmstripFollowsItsPhotos() {
+        QTemporaryDir dir;
+        ClickWindow w(dir.path(), dir.filePath("ui-settings.json"));
+        QVERIFY(w.openLibrary(dir.path(), 6));
+        for (const int photo : {1, 2, 3, 4})
+            w.clickOn(w.keys[photo]);
+        QTest::keyClick(w.window, Qt::Key_D);
+        QTRY_VERIFY(w.showsDevelop());
+        w.strip->forceActiveFocus();
+        for (int step = 0; step < 3; ++step)
+            QTest::keyClick(w.window, Qt::Key_Right);
+        QCOMPARE(w.backend.photoKey(), w.keys[4]);
+        QTRY_COMPARE(w.stripCurrentKey(), w.keys[4]);
+
+        // The open photo stays the strip's current one, and the arrows go to its neighbors, when a photo
+        // before it leaves the catalog,
+        QTRY_VERIFY(!w.backend.catalogSaving() && w.backend.sourceReady());
+        QCOMPARE(w.backend.removePhotos({w.keys[1]}), QString());
+        QTRY_COMPARE(w.stripKeys(), (QStringList{w.keys[2], w.keys[3], w.keys[4]}));
+        QTRY_VERIFY(!w.backend.catalogSaving() && w.backend.sourceReady());
+        QCOMPARE(w.backend.photoKey(), w.keys[4]);
+        QTRY_COMPARE(w.stripCurrentKey(), w.keys[4]);
+        QTest::keyClick(w.window, Qt::Key_Left);
+        QCOMPARE(w.backend.photoKey(), w.keys[3]);
+        // it comes back, which opens it,
+        QTRY_VERIFY(!w.backend.catalogSaving() && w.backend.canBackupCatalog());
+        QCOMPARE(w.backend.undoFileOperation(), QString());
+        QTRY_COMPARE(w.stripKeys(), (QStringList{w.keys[1], w.keys[2], w.keys[3], w.keys[4]}));
+        QTRY_VERIFY(!w.backend.catalogSaving() && w.backend.sourceReady());
+        QCOMPARE(w.backend.photoKey(), w.keys[1]);
+        QTRY_COMPARE(w.stripCurrentKey(), w.keys[1]);
+        QTest::keyClick(w.window, Qt::Key_Right);
+        QCOMPARE(w.backend.photoKey(), w.keys[2]);
+
+        // or Library puts them in another order. The photo that came back is no longer marked.
+        QTest::keyClick(w.window, Qt::Key_L, Qt::ControlModifier);
+        QTRY_VERIFY(w.showsGrid());
+        w.sortBy(1);
+        QTRY_COMPARE(w.backend.libraryModel()->keyAt(0), w.keys[5]);
+        QTRY_VERIFY(w.showsGrid());
+        QTest::keyClick(w.window, Qt::Key_L, Qt::ControlModifier);
+        QTRY_VERIFY(w.showsDevelop());
+        QCOMPARE(w.stripKeys(), (QStringList{w.keys[4], w.keys[3], w.keys[2]}));
+        QCOMPARE(w.backend.photoKey(), w.keys[2]);
+        QTRY_COMPARE(w.stripCurrentKey(), w.keys[2]);
+        w.strip->forceActiveFocus();
+        QTest::keyClick(w.window, Qt::Key_Left);
+        QCOMPARE(w.backend.photoKey(), w.keys[3]);
+        QTRY_VERIFY(!w.backend.catalogSaving());
+        QVERIFY2(w.warnings.isEmpty(), qPrintable(w.warnings.join('\n')));
+    }
     void developKeepsMarkedPhotosAFilterHides() {
         QTemporaryDir dir;
         ClickWindow w(dir.path(), dir.filePath("ui-settings.json"));
@@ -10642,6 +10735,92 @@ private slots:
         QTRY_VERIFY(w.showsGrid());
         QCOMPARE(w.current(), w.keys[4]);
         QCOMPARE(w.marks().size(), 3);
+        QTRY_VERIFY(!w.backend.catalogSaving());
+        QVERIFY2(w.warnings.isEmpty(), qPrintable(w.warnings.join('\n')));
+    }
+
+    void doubleClickOpensWhereItsFirstClickWas_data() {
+        QTest::addColumn<QList<int>>("marked");
+        QTest::addColumn<int>("photo");
+        QTest::addColumn<bool>("top");
+        QTest::newRow("top of the first photo, one marked") << QList<int>{1} << 0 << true;
+        QTest::newRow("top of another photo, one marked") << QList<int>{1} << 3 << true;
+        QTest::newRow("bottom of a marked photo, two marked") << QList<int>{6, 7} << 6 << false;
+    }
+
+    // Both clicks at one place in the window, whatever the first one changes.
+    void doubleClickOpensWhereItsFirstClickWas() {
+        QFETCH(QList<int>, marked);
+        QFETCH(int, photo);
+        QFETCH(bool, top);
+        QTemporaryDir dir;
+        ClickWindow w(dir.path(), dir.filePath("ui-settings.json"));
+        QVERIFY(w.openLibrary(dir.path(), 8, QSize(1160, 760)));
+        for (const int row : marked)
+            w.clickOn(w.keys[row]);
+        w.settle();
+        const QStringList marks = w.marks();
+        QCOMPARE(marks.size(), marked.size());
+        QQuickItem *tile = w.tileAt(w.at(w.keys[photo]));
+        QVERIFY(tile);
+        const QRectF bounds = sceneRect(tile);
+        const QPoint point(int(bounds.center().x()), int(top ? bounds.top() + 6 : bounds.bottom() - 6));
+        const QRectF before = w.photosRect();
+        QTest::mouseClick(w.window, Qt::LeftButton, {}, point);
+        w.settle();
+        QCOMPARE(w.photosRect(), before);
+        w.secondClickAt(point);
+        QTRY_VERIFY(w.showsDevelop());
+        QCOMPARE(w.backend.photoKey(), w.keys[photo]);
+        QCOMPARE(w.marks(), marks);
+        for (int row = 0; row < w.keys.size(); ++row)
+            QVERIFY(w.backend.photoStack(row).isEmpty());
+        QTRY_VERIFY(!w.backend.catalogSaving());
+        QVERIFY2(w.warnings.isEmpty(), qPrintable(w.warnings.join('\n')));
+    }
+
+    // At any width, where the buttons above the photos take one more line or one less.
+    void clicksNeverMoveThePhotos() {
+        QTemporaryDir dir;
+        ClickWindow w(dir.path(), dir.filePath("ui-settings.json"));
+        QVERIFY(w.openLibrary(dir.path(), 12, QSize(1160, 900)));
+        // One stack collapsed, one expanded, and one photo rated, flagged, and labeled.
+        const QString first = w.backend.createStack({w.keys[0], w.keys[1]});
+        const QString second = w.backend.createStack({w.keys[2], w.keys[3], w.keys[4]});
+        QVERIFY(!first.isEmpty() && !second.isEmpty());
+        const auto expanded = [&](int row) { return w.backend.photoStack(row).value("expanded").toBool(); };
+        if (expanded(0))
+            w.backend.toggleStack(w.backend.photoStack(0).value("id").toString());
+        if (!expanded(2))
+            w.backend.toggleStack(w.backend.photoStack(2).value("id").toString());
+        QVERIFY(!expanded(0) && expanded(2));
+        w.backend.setPhotoCulling(6, 5, -1, 5);
+        QTRY_COMPARE(w.grid->property("count").toInt(), 11);
+        for (int width = w.window->minimumWidth(); width <= 1400; width += 40) {
+            w.window->resize(width, 900);
+            QTRY_COMPARE(w.window->width(), width);
+            QTRY_VERIFY(w.showsGrid());
+            w.settle();
+            const QRectF before = w.photosRect();
+            const double controls = w.find("libraryControls")->height();
+            // Every photo marked, past nine marks where a count gets wider, then unmarked.
+            for (int pass = 0; pass < 2; ++pass) {
+                for (int row = 0; row < 11; ++row) {
+                    const QString key = w.backend.libraryModel()->keyAt(row);
+                    const QPoint point = w.at(key);
+                    if (w.keyAt(point) != key) // Out of view.
+                        continue;
+                    QTest::mouseClick(w.window, Qt::LeftButton, {}, point);
+                    QCOMPARE(w.current(), key);
+                    QCOMPARE(w.marks().contains(key), pass == 0);
+                    QTRY_VERIFY(!QQuickTest::qIsPolishScheduled(w.window));
+                    QVERIFY2(w.photosRect() == before && w.find("libraryControls")->height() == controls,
+                             qPrintable(QString("width %1, photo %2, %3 marked, moved %4")
+                                            .arg(width).arg(row).arg(w.marks().size()).arg(w.photosRect().y() - before.y())));
+                }
+            }
+            QVERIFY(w.marks().isEmpty());
+        }
         QTRY_VERIFY(!w.backend.catalogSaving());
         QVERIFY2(w.warnings.isEmpty(), qPrintable(w.warnings.join('\n')));
     }
@@ -10681,29 +10860,26 @@ private slots:
         QTest::keyClick(w.window, Qt::Key_G);
         QTRY_VERIFY(w.showsGrid());
 
-        // The first click brings a photo at the edge into view, so the second can be over another one:
-        // the photo clicked first opens.
-        const QRectF view = sceneRect(w.grid);
-        QPoint edge;
-        QString key;
-        for (auto *tile : w.grid->property("contentItem").value<QQuickItem *>()->childItems()) {
-            const QRectF bounds = sceneRect(tile);
-            if (!tile->property("photoKey").toString().isEmpty() && tile->isVisible() &&
-                bounds.top() < view.bottom() - 4 && bounds.bottom() > view.bottom() + 4) {
-                edge = QPoint(int(bounds.center().x()), int((bounds.top() + view.bottom()) / 2));
-                key = tile->property("photoKey").toString();
-                break;
-            }
-        }
+        // A photo partly out of view stays where it is on the first click, so the second is over it too.
+        const QPoint edge = w.lowEdge();
+        const QString key = w.keyAt(edge);
         QVERIFY(!key.isEmpty());
-        const double before = w.grid->property("contentY").toDouble();
+        const QRectF before = w.photosRect();
         QTest::mouseClick(w.window, Qt::LeftButton, {}, edge);
         QCOMPARE(w.current(), key);
-        QTRY_VERIFY(w.grid->property("contentY").toDouble() > before);
+        QCOMPARE(w.marks(), (QStringList{w.keys[1], w.keys[3], key}));
+        w.settle();
+        QCOMPARE(w.photosRect(), before);
         w.secondClickAt(edge);
         QTRY_VERIFY(w.showsDevelop());
         QCOMPARE(w.backend.photoKey(), key);
         QCOMPARE(w.marks(), marks);
+        // The arrows still bring the photo they go to into view.
+        QTest::keyClick(w.window, Qt::Key_G);
+        QTRY_VERIFY(w.showsGrid());
+        for (int step = 0; step < 4; ++step)
+            QTest::keyClick(w.window, Qt::Key_Down);
+        QTRY_VERIFY(w.photosRect().top() < before.top() - 100);
         QTRY_VERIFY(!w.backend.catalogSaving());
         QVERIFY2(w.warnings.isEmpty(), qPrintable(w.warnings.join('\n')));
     }
