@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -23,8 +24,9 @@ REAL_REVIEW = (ROOT / "tests/fixtures/review_comment_322.md").read_text()
 REAL_HEAD = "3ca6ce7d59230d1cfcf58648731d344bff37d6af"
 REAL_BASE = "09f0a72dd17229ece71ff3fbd310cfc48d6ec649"
 
-FAKE_GH = r'''#!/usr/bin/env python3
-import json, os, subprocess, sys
+# -I and -S only make Python start faster.
+FAKE_GH = f"#!{sys.executable} -IS" + r'''
+import json, os, sys
 from pathlib import Path
 
 home = Path(os.environ["FAKE_GH"])
@@ -39,6 +41,7 @@ def option(name):
 def reply(value):
     text = json.dumps(value)
     if option("--jq"):
+        import subprocess
         text = subprocess.run(["jq", "-r", option("--jq")], input=text, text=True,
                               check=True, capture_output=True).stdout.rstrip("\n")
     print(text)
@@ -212,6 +215,7 @@ class FinishPrTests(unittest.TestCase):
         for text in [f"Head `{HEAD}` not reviewed. Previous base `{BASE}`.", f"Not reviewed: head `{HEAD}`, base `{BASE}`.",
                      f"{PAIR} not reviewed.", f"Head `{HEAD}` and base `{BASE}`.",
                      f"- Head: `{HEAD}` not reviewed\n- Base: `{BASE}`",
+                     f"- Head: `{HEAD}`\n- Checked: the diff\n- Base: `{BASE}`", f"- Head: `{HEAD}`\n\n- Base: `{BASE}`",
                      f"- Previous review:\n  - Head: `{HEAD}`\n  - Base: `{BASE}`"]:
             self.assert_stops_early([comment(f"{READY}\n\n{text}")], NO_SHAS)
 
