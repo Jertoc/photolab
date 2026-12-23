@@ -46,21 +46,22 @@ def sha_pairs:
 def is_ready_heading:
     test("^ {0,3}#{1,6}(?:[ \t]+[\\w#`][\\w#`'./,-]*)+(?:[ \t]+[—–-]|:)[ \t]*\\**ready\\**[ \t]*$"; "i");
 
-# Rough tests of free text, which stop too often rather than too rarely. The first
-# two read the text of a Ready review, the first and last a comment in another form.
+# Rough tests of free text, which stop too often rather than too rarely. They read
+# the text of a Ready review and any comment that isn't in the documented form.
 def plain: gsub("[*_~`\\\\]"; "");
 def gives_other_verdict:
-    plain | test("\\bchanges\\W+(?:are\\W+)?requested|\\brequest(?:ing|ed)?\\W+changes|\\bnot\\W*ready\\b|\\bverdict\\s*:\\W*\\b(?!ready\\b)\\w|\\breview\\W+(?:(?:is|was|has\\W+been)\\W+)?(?:block|reject|withdr|fail)"; "i");
-# A line that starts like a heading or has a line of dashes below it, a line with
-# only a verdict, or one such as "Re-review of the fix: Blocked" in any markup.
-def has_review_heading:
-    "(?:review|\\b(?:verdict|ready|approved|blocked|rejected|withdrawn)\\b)" as $word |
-    plain | (test("\($word)[^\n]*\n[ \t>]*(?:=+|-+)[ \t]*(?:\n|$)"; "i")
-        or any(lines[]; test("^\\W*(?:#|h[1-6]\\b).*\($word)|^\\W*\($word)\\W*$|\\breview\\b.*(?:\\s[—–-]|:)\\W*\\w+(?:\\W+\\w+){0,2}\\W*$"; "i")));
+    plain | test("\\bchanges\\W+(?:are\\W+)?requested|\\brequest(?:ing|ed)?\\W+changes|\\bnot\\W*ready\\b|\\breview\\W+(?:(?:is|was|has\\W+been)\\W+)?(?:block|reject|withdr|fail)"; "i");
+# Another verdict, also as "verdict: no", or a review heading in any markup: a line
+# that starts like a heading or has a line of dashes below it, one with only a
+# verdict, one that ends like "Re-review of the fix: Blocked", or one that starts
+# like "Fresh review" and has a verdict further on.
 def looks_like_review:
-    gives_other_verdict
-    or (plain | test("\\bverdict\\b"; "i")
-        or any(lines[]; test("^\\W*#.*\\breview|^\\W*(?:h[1-6]\\W+)?(?:\\w+\\s+){0,3}(?:re-?)?review\\b.*\\b(?:ready|approve|block|reject|request|withdr|fail)"; "i")));
+    "\\b(?:(?:re)?review|verdict|ready|approved|blocked|rejected|withdrawn)\\b" as $word |
+    gives_other_verdict or (plain |
+        test("\\bverdict(?:\\s*:|\\s+(?:is|was|[—–-]))|\($word)[^\n]*\n[ \t>]*(?:=+|-+)[ \t]*(?:\n|$)"; "i")
+        or any(lines[]; test("^\\W*(?:#|h[1-6]\\b).*\($word)|^\\W*\($word)\\W*$"; "i")
+            or test("\\b(?:re)?review\\b.*(?:\\s[—–-]|:)\\W*\\w+(?:\\W+\\w+){0,2}\\W*$"; "i")
+            or test("^\\W*(?:h[1-6]\\W+)?(?:\\w+\\s+){0,3}(?:re-?)?review\\b.*\\b(?:ready|approve|block|reject|request|withdr|fail)"; "i")));
 
 # The head and base at the start of an array of lines, in the documented forms.
 def stated_shas:
@@ -77,7 +78,7 @@ def merge_receipt:
     elif $heading | is_review_heading and is_ready_heading then
         ($lines[1:] | skip_blank) as $text |
         ([$text | stated_shas][0] // {}) as $stated |
-        if ($lines | join("\n") | gives_other_verdict) or ($text | join("\n") | has_review_heading) then
+        if ($heading | gives_other_verdict) or ($text | join("\n") | looks_like_review) then
             {problem: "has a Ready review that also holds another verdict or review heading, such as \"changes requested\", \"not ready\" or \"Re-review: Blocked\". Record it again without it, also when it is about an earlier review."}
         elif $stated == {} then
             {problem: "has a Ready review that does not state both full SHAs directly below its heading, as: Head `SHA`, base `SHA`."}

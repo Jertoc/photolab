@@ -148,9 +148,13 @@ class FinishPrTests(unittest.TestCase):
         self.assertIn(f"pr merge 7 --repo Jertoc/photolab --merge --match-head-commit {head}", result.calls)
 
     def problems(self, bodies):
-        """Why the shared reader rejects each comment, for more cases than the script can run."""
+        """Why the shared reader rejects each comment."""
+        return ["".join(result.get("problem", "") for result in results) for results in self.read_reviews(bodies)]
+
+    def read_reviews(self, bodies):
+        """What the shared reader finds in each comment, for more cases than the script can run."""
         return json.loads(subprocess.run(
-            ["jq", "-L", ROOT / "bin", 'include "pr-review"; [.[] | [merge_receipt | .problem // ""] | join("")]'],
+            ["jq", "-L", ROOT / "bin", 'include "pr-review"; [.[] | [merge_receipt]]'],
             input=json.dumps(bodies), check=True, capture_output=True, text=True).stdout)
 
     # Reviews that stop it at once, before the wait for CI, with and without --merge. The PR is a
@@ -250,20 +254,26 @@ class FinishPrTests(unittest.TestCase):
         for pairs in [f"{PAIR}.\nHead  `{OTHER}`, base `{BASE}`.", f"{OLD_PAIR}.\n{PAIR}.", f"{PAIR}.\nHead `{BASE}`, base `{HEAD}`."]:
             self.assert_stops_early([review("Changes requested"), comment(f"{READY}\n\n{pairs}")], OTHER_SHA)
 
-    def test_one_review_gives_one_verdict(self):
+    def other_verdicts(self):
+        """Text that gives a verdict or starts a review, in every markup, but not as a review in the documented form."""
         others = ["## Changes requested", "**Verdict: Changes requested**", "Changes requested.", "changes\nrequested",
                   "**Changes** requested", "## Re-review — Changes requested", "Changes requested\n---", "> Changes requested",
                   "```\nChanges requested\n```", "I am requesting changes.", "## Not ready", "This is **not** ready.",
                   "Not-ready", "**Verdict: blocked**", "## Re-review — Blocked", "This review was withdrawn.",
-                  'It replaces the earlier "Changes requested".']
+                  'It replaces the earlier "Changes requested".', "My verdict is no.",
+                  "**Fresh review: blocked.** The export fails, and more.", "Review of `1111111`: approved, with a long remark after it."]
         # Another review heading or verdict, whatever it says and however it is written.
         headings = ["Re-review after the CI failure — Blocked", "Re-review after the CI failure: pending", "Second review — Ready",
-                    "Verdict", "Blocked", "Ready", "Review notes"]
+                    "Verdict", "Blocked", "Rejected", "Withdrawn", "Approved", "Ready", "Review notes"]
         for heading in headings:
             others += [f"## {heading}", f"  ###### {heading}", f"> # {heading}", f"- ## {heading}", f"```\n## {heading}\n```",
                        f"{heading}\n---", f"{heading}\n===", f"<h2>{heading}</h2>"]
-        for heading in headings[:5]:
+        for heading in headings[:-2]:
             others += [f"**{heading}**", heading, f"> _{heading}_"]
+        return others
+
+    def test_one_review_gives_one_verdict(self):
+        others = self.other_verdicts()
         bodies = [f"{READY}\n\n{PAIR}.\n\n{other}\n\nMore text." for other in others]
         bodies += [f"{READY}\n\n{PAIR}.\n{other}" for other in others]
         bodies += [f"{READY}\n\n{other}\n\n{PAIR}." for other in others]
@@ -289,6 +299,34 @@ class FinishPrTests(unittest.TestCase):
                         "Third review - ready", "Re-review of #303, head `1111111` – Ready", "Review of the CI/CD fix — Ready"]:
             with self.subTest(heading=heading):
                 self.assert_merges(self.finish([comment(f"## {heading}\n\n{PAIR}.")], "--merge"))
+
+    # The same text in a newer comment of its own stops the merge too, so an older Ready doesn't decide.
+    def test_newer_verdict_in_any_form(self):
+        others = [f"{other}{shas}" for other in self.other_verdicts() for shas in ["", f"\n\n{PAIR}."]]
+        for other, result in zip(others, self.read_reviews(others), strict=True):
+            with self.subTest(body=other):
+                self.assertEqual(len(result), 1)
+                # A Ready review in the documented form is the one that may merge.
+                documented = other in [f"{marks} Second review — Ready\n\n{PAIR}." for marks in ["##", "  ######"]]
+                self.assertEqual(result[0].get("verdict") == "Ready", documented)
+        newer = [comment(f"{other}\n\n{PAIR}.") for other in [
+            "## Blocked", "## Rejected", "## Withdrawn", "**Blocked**", "Rejected\n---", "<h2>Withdrawn</h2>", "Blocked"]]
+        self.assert_each_stops_early([[review(), body] for body in newer], UNREADABLE)
+        for body in newer:
+            for event, commands in [("checks", ["checks"]), ("ready", ["checks", "ready"])]:
+                with self.subTest(body=body, event=event):
+                    result = self.finish([review()], "--merge", isDraft=True, after={event: {"comments": [review(), body]}})
+                    self.assert_stops(result, UNREADABLE, commands)
+
+    def test_other_comments_do_not_matter(self):
+        # The first ones are how CI, QA and screenshot comments on real PRs start.
+        for text in [f"**CI on `{OTHER}` failed, so K15 is not met yet.** One test failed.", "## Preview\n\nSee above.",
+                     f"**K14: QA's screenshot from the running app**, on head `{OTHER}`, base `{BASE}`.",
+                     f"## QA, interim: a double-click can stack photos\n\n- Head: `{OTHER}`\n- Base: `{BASE}`",
+                     "Screenshot for R8, taken by the QA agent.", "Preview: see below", "Previews\n---", "I already rebased this."]:
+            with self.subTest(text=text):
+                self.assert_merges(self.finish([review(), comment(text)], "--merge"))
+        self.assert_merges(self.finish([comment(f"{READY}\n\n{PAIR}.\n\n## Preview\n\nNot run again for this verdict.")], "--merge"))
 
     def test_fenced_or_quoted_ready_review_does_not_count(self):
         ready = f"{READY}\n\n{PAIR}."

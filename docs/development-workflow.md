@@ -111,7 +111,7 @@ Use `## Fresh AI review — Changes requested` for the other verdict, and a head
 - The heading has one dash or colon, directly before the verdict, and otherwise only plain words. `Changes requested — Ready` stops the merge.
 - A Ready review has no other heading with "review" or a verdict in it, whatever it says. That includes a line such as `Re-review of the fix: Blocked` without heading marks. Headings such as `Findings`, `Checked`, and `Not checked` are fine.
 - A Ready review that says "changes requested" or "not ready" anywhere stops the merge, also when it means an earlier review. Word that differently, for example "the earlier findings are fixed". This is only a safety net: a script can't fully understand prose, so the author must not contradict the heading in the text.
-- A comment that looks like a review or a verdict in any other form stops the merge, so that an older Ready review can't decide.
+- The same wording in a newer comment of its own, such as `## Blocked`, stops the merge too, so that an older Ready review can't decide. Comments without a review or verdict in them, such as CI or screenshot notes, don't matter.
 - Quotes and code fences are no exception: they can't state the SHAs, and what they say can stop the merge.
 
 When it stops for one of these, record the review again in a new comment.
