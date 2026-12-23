@@ -11223,8 +11223,8 @@ private slots:
                                                QString::number(size.width()) + ".png"));
         QVERIFY(w.shows("catalogNotice"));
         QCOMPARE(w.find("catalogNotice")->property("text").toString(),
-                 "An extra entry stays in the trash for “" + trash.trashedFiles().first() +
-                     "”; the file itself is in its folder.");
+                 "An extra entry for “" + trash.trashedFiles().first() +
+                     "” was left in the trash, as the file itself was in its folder.");
         QVERIFY(view.contains(sceneRect(w.find("catalogNotice"))) && view.contains(sceneRect(controls)));
         QVERIFY2(w.warnings.isEmpty(), qPrintable(w.warnings.join('\n')));
     }

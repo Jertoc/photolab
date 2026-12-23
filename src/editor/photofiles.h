@@ -72,8 +72,11 @@ Trashed trashedAt(const QString &path, const QString &trashPath);
 // Otherwise it can't be told now, as with a folder that can't be read or a drive that isn't mounted.
 QString trashedFileError(const Trashed &file, bool *gone = nullptr);
 // Whether the file at file.path is the very file that went, rewritten or not: Qt links a file into the trash, and
-// its first name stays when the folder can't change by then, or someone put it back (issue #298).
+// its first name stays when the folder can't change by then, or someone put it back (issue #298). Never while its
+// folder is the trash's own, as through a link: the file is only in the trash then.
 bool isBack(const Trashed &file);
+// Why the file can't come back while its folder is the trash's own, or empty when it isn't.
+QString folderError(const Trashed &file);
 // Whether the trash holds the file at path at trashPath too, as an entry of its own. It stays there, with its
 // .trashinfo: removing a name by its path could take a file's last one, or another file's.
 bool hasExtraEntry(const QString &path, const QString &trashPath);

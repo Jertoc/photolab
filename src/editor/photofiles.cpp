@@ -193,6 +193,16 @@ QByteArray trashInfo(const QString &trashPath) {
 bool stampOf(const std::optional<QString> &stamp, const QByteArray &identity) {
     return stamp && !identity.isEmpty() && stamp->startsWith(QString::fromLatin1(identity) + QLatin1Char(' '));
 }
+
+// Whether the folder of path is the folder that holds trashPath, as once it became a link to that one. Not known,
+// and so false, when either can't be read.
+bool inTrashFolder(const QString &path, const QString &trashPath) {
+    struct stat folder {}, trash {};
+    return !trashPath.isEmpty() &&
+           ::stat(QFile::encodeName(QFileInfo(path).absolutePath()).constData(), &folder) == 0 &&
+           ::stat(QFile::encodeName(QFileInfo(trashPath).absolutePath()).constData(), &trash) == 0 &&
+           folder.st_dev == trash.st_dev && folder.st_ino == trash.st_ino;
+}
 }
 
 Trashed trashedAt(const QString &path, const QString &trashPath) {
@@ -234,19 +244,23 @@ void removeTrashInfo(const Trashed &file) {
 }
 
 bool isBack(const Trashed &file) {
-    // Without a lasting inode number, a copy can look the same.
+    // Without a lasting inode number, a copy can look the same. What is in the trash's folder is only in the trash.
     return !file.identity.isEmpty() && (file.identity.front() == '1' || file.identity.front() == '3') &&
-           stampOf(photofiles::fileStamp(file.path), file.identity);
+           stampOf(photofiles::fileStamp(file.path), file.identity) && !inTrashFolder(file.path, file.trashPath);
+}
+
+QString folderError(const Trashed &file) {
+    if (!inTrashFolder(file.path, file.trashPath))
+        return {};
+    const QFileInfo original(file.path);
+    return QObject::tr("The folder “%1” now leads to the trash, so “%2” can't be put back. Try again when the original "
+                       "folder is back.").arg(original.absolutePath(), original.fileName());
 }
 
 bool hasExtraEntry(const QString &path, const QString &trashPath) {
-    if (trashPath.isEmpty() || !stampOf(photofiles::fileStamp(path), trashSlot(trashPath).identity))
-        return false;
     // A folder that became a link to the trash's folder has no entry of its own.
-    struct stat folder {}, trash {};
-    return ::stat(QFile::encodeName(QFileInfo(path).absolutePath()).constData(), &folder) == 0 &&
-           ::stat(QFile::encodeName(QFileInfo(trashPath).absolutePath()).constData(), &trash) == 0 &&
-           (folder.st_dev != trash.st_dev || folder.st_ino != trash.st_ino);
+    return !trashPath.isEmpty() && stampOf(photofiles::fileStamp(path), trashSlot(trashPath).identity) &&
+           !inTrashFolder(path, trashPath);
 }
 
 std::optional<Trashed> moveToTrash(const QString &path, QString *error, const QString &stamp, bool *extraEntry) {
@@ -297,6 +311,8 @@ QString restoreFromTrash(const Trashed &file) {
     const QString name = QFileInfo(file.path).fileName();
     if (isBack(file))
         return {};
+    if (const QString error = folderError(file); !error.isEmpty())
+        return error;
     if (const QString error = trashedFileError(file); !error.isEmpty())
         return error;
     if (const Name at = nameAt(file.path); at != Name::Free)
@@ -397,14 +413,16 @@ QString someNames(const QStringList &paths) {
 }
 
 // What to say of files that are in their folders while the trash holds them too, or empty for none. Those entries
-// stay: removing one by its path could remove a file's last name (issue #298).
+// stay: removing one by its path could remove a file's last name. A notice can stay open while the files go to the
+// trash again, so this says how it was (issue #298).
 QString extraEntriesText(const QStringList &paths) {
     if (paths.isEmpty())
         return {};
     return paths.size() == 1
-        ? QObject::tr("An extra entry stays in the trash for “%1”; the file itself is in its folder.")
+        ? QObject::tr("An extra entry for “%1” was left in the trash, as the file itself was in its folder.")
               .arg(fileName(paths.first()))
-        : QObject::tr("Extra entries stay in the trash for %1 files; the files themselves are in their folders.")
+        : QObject::tr("Extra entries for %1 files were left in the trash, as the files themselves were in their "
+                      "folders.")
               .arg(paths.size());
 }
 
@@ -1192,6 +1210,9 @@ QString PhotoFiles::undo() {
     for (const auto &file : m_undo.constLast().files) {
         if (photofiles::isBack(file))
             continue;
+        // The step stays, also with the trash emptied: the original folder can still hold the file.
+        if (const QString error = photofiles::folderError(file); !error.isEmpty())
+            return error;
         bool isGone = false;
         const QString error = photofiles::trashedFileError(file, &isGone);
         if (!error.isEmpty() && !isGone)
