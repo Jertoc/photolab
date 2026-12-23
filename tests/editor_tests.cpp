@@ -544,6 +544,34 @@ struct TrashedFixture : FilesFixture {
     }
 };
 
+// Another drive's trash, a folder at its top, here /dev/shm, a filesystem in memory. Only one this makes is
+// used, for files with names only this run uses, and only those go again after.
+struct DriveTrash {
+    const QString folder = QString("/dev/shm/.Trash-%1").arg(::getuid());
+    QStringList names;
+    bool made = false;
+
+    // Makes it, or returns why it can't be used. here is a folder on the first drive.
+    QString make(const QString &here) {
+        struct stat first {}, second {};
+        if (::stat(QFile::encodeName(here).constData(), &first) != 0 || ::stat("/dev/shm", &second) != 0 ||
+            first.st_dev == second.st_dev || ::access("/dev/shm", W_OK) != 0)
+            return "Needs a second filesystem at /dev/shm.";
+        made = !photofiles::pathTaken("/dev/shm/.Trash") && ::mkdir(QFile::encodeName(folder).constData(), 0700) == 0;
+        return made ? QString() : "/dev/shm has a trash of its own, which this test leaves alone.";
+    }
+    ~DriveTrash() {
+        if (!made)
+            return;
+        for (const auto &name : std::as_const(names)) {
+            QFile::remove(folder + "/files/" + name);
+            QFile::remove(folder + "/info/" + name + ".trashinfo");
+        }
+        for (const QString inside : {"/files", "/info", ""})
+            QDir().rmdir(folder + inside);
+    }
+};
+
 // A CatalogSession on a temporary catalog whose signals are logged in events.
 struct SessionFixture {
     QTemporaryDir dir;
@@ -16609,6 +16637,103 @@ private slots:
         QCOMPARE(f.backend->catalogNotice(), notice);
     }
 
+    // Issue #298, step 2: the photos' folder moved after the import, as to a bigger drive, and a link to it is at the
+    // old path. Undo puts the files back through the link, and then the earlier step. Where no folder is behind the
+    // path it refuses, and so it does when the trash is on another drive than the folder is now; then nothing
+    // changes, and Undo works once the folder is back.
+    void undoFollowsALinkToTheFolder_data() {
+        QTest::addColumn<QString>("name");
+        QTest::addColumn<QString>("how");
+        QTest::newRow("one photo") << "c" << "linked";
+        QTest::newRow("with a sidecar") << "a" << "linked";
+        QTest::newRow("with an earlier step") << "a" << "earlier";
+        QTest::newRow("on another drive") << "a" << "drive";
+        QTest::newRow("linked only after the trash") << "a" << "after";
+        QTest::newRow("link that leads nowhere") << "a" << "nowhere";
+        QTest::newRow("folder missing") << "a" << "missing";
+        QTest::newRow("on another drive only after the trash") << "a" << "driveAfter";
+    }
+    void undoFollowsALinkToTheFolder() {
+        QFETCH(QString, name);
+        QFETCH(QString, how);
+        DriveTrash drive;
+        const bool onDrive = how.startsWith("drive");
+        TrashedFixture f(onDrive ? QUuid::createUuid().toString(QUuid::WithoutBraces) + "-" : QString());
+        if (onDrive) {
+            drive.names = QStringList{f.prefix + "a.png", f.prefix + "a.xmp"};
+            if (const QString unusable = drive.make(f.dir.path()); !unusable.isEmpty())
+                QSKIP(qPrintable(unusable));
+        }
+        QTemporaryDir other(onDrive ? "/dev/shm/photolab-XXXXXX" : f.dir.filePath("other-XXXXXX"));
+        QVERIFY(other.isValid());
+        f.prepare();
+        QVERIFY(!QTest::currentTestFailed());
+        const QString aside = f.dir.filePath("aside"), moved = other.filePath("photos");
+        const auto before = TrashedFixture::contents(f.folder);
+        const auto photos = FilesFixture::keys(*f.backend);
+        const QString key = name == "a" ? f.aKey : f.cKey;
+        // The folder goes to its new place, by a copy where that is another drive, and leaves a link.
+        const auto link = [&] {
+            if (!QFile::rename(f.folder, onDrive ? aside : moved))
+                return false;
+            if (onDrive) {
+                QDir().mkpath(moved);
+                for (const auto &file : TrashedFixture::names(aside))
+                    if (!QFile::copy(aside + "/" + file, moved + "/" + file))
+                        return false;
+            }
+            return QFile::link(moved, f.folder);
+        };
+        if (how == "earlier")
+            QVERIFY(f.trashPhotos({f.bKey}));
+        const bool after = how == "after" || how == "driveAfter";
+        const bool linkedFirst = how == "linked" || how == "earlier" || how == "drive";
+        if (linkedFirst)
+            QVERIFY(link());
+        if (how == "drive")
+            f.trashFolder = drive.folder;
+        QVERIFY(f.trashPhotos({key}));
+        QCOMPARE(TrashedFixture::contents(f.files()).size(), (name == "a" ? 2 : 1) + (how == "earlier" ? 1 : 0));
+        if (after)
+            QVERIFY(link());
+
+        if (how == "nowhere" || how == "missing" || how == "driveAfter") {
+            if (how != "driveAfter")
+                QVERIFY(QFile::rename(f.folder, aside));
+            if (how == "nowhere")
+                QVERIFY(QFile::link(f.dir.filePath("nowhere"), f.folder));
+            const auto trashed = TrashedFixture::contents(f.trashFolder);
+            const QString file = "“" + f.prefix + "a.png”";
+            if (how == "driveAfter") {
+                QSignalSpy finished(f.backend.get(), &Backend::fileOperationFinished);
+                QCOMPARE(f.backend->undoFileOperation(), QString());
+                QVERIFY(finished.wait(10000));
+                const QString error = finished.first().at(1).toString();
+                QVERIFY2(error.startsWith(file + " couldn't be put back: "), qPrintable(error));
+                QVERIFY(f.settle());
+            } else {
+                QCOMPARE(f.backend->undoFileOperation(),
+                         "The folder " + file + " was in is gone, so it can't be put back.");
+            }
+            QCOMPARE(TrashedFixture::contents(f.trashFolder), trashed);
+            QCOMPARE(FilesFixture::keys(*f.backend), (QStringList{f.bKey, f.cKey}));
+            QCOMPARE(f.backend->fileUndo().value("kind").toString(), QString("delete"));
+            if (how != "missing")
+                QVERIFY(QFile::remove(f.folder));
+            QVERIFY(QFile::rename(aside, f.folder));
+        }
+        QVERIFY(f.undoTrash());
+        if (how == "earlier")
+            QVERIFY(f.undoTrash());
+        QCOMPARE(QFileInfo(f.folder).isSymLink(), linkedFirst || how == "after");
+        QCOMPARE(TrashedFixture::contents(f.folder), before);
+        QVERIFY(TrashedFixture::contents(f.trashFolder).isEmpty());
+        QCOMPARE(FilesFixture::keys(*f.backend), photos);
+        FilesFixture::open(*f.backend, key);
+        QVERIFY(f.backend->sourceReady());
+        QVERIFY(f.settle());
+    }
+
     // Issue #298 (review of PR #326): right after a photo went, another program moves it out of the trash and puts one
     // new file at the photo's name and in the trash. Two names of one file don't make it the confirmed one.
     void trashKnowsAnotherFileWithBothNames() {
@@ -16998,42 +17123,27 @@ private slots:
         QFETCH(QStringList, photos);
         QFETCH(QStringList, trashed);
         QFETCH(bool, otherDrive);
-        // Another drive's trash is a folder at its top, here /dev/shm, a filesystem in memory. Only one this
-        // test makes is used, with names only this run uses, and only those go again after.
         const QString prefix = otherDrive ? QUuid::createUuid().toString(QUuid::WithoutBraces) + "-" : QString();
         for (auto *names : {&photos, &trashed})
             for (auto &name : *names)
                 name.prepend(prefix);
-        const QString driveTrash = QString("/dev/shm/.Trash-%1").arg(::getuid());
+        DriveTrash drive;
+        drive.names = trashed;
         const QByteArray temporary = qgetenv("TMPDIR");
         const bool hadTemporary = qEnvironmentVariableIsSet("TMPDIR");
         QTemporaryDir home;
         if (otherDrive) {
-            struct stat here {}, there {};
-            if (::stat(QFile::encodeName(home.path()).constData(), &here) != 0 || ::stat("/dev/shm", &there) != 0 ||
-                here.st_dev == there.st_dev || ::access("/dev/shm", W_OK) != 0)
-                QSKIP("Needs a second filesystem at /dev/shm.");
-            if (photofiles::pathTaken("/dev/shm/.Trash") || ::mkdir(QFile::encodeName(driveTrash).constData(), 0700) != 0)
-                QSKIP("/dev/shm has a trash of its own, which this test leaves alone.");
+            if (const QString unusable = drive.make(home.path()); !unusable.isEmpty())
+                QSKIP(qPrintable(unusable));
             qputenv("TMPDIR", "/dev/shm");
         }
-        const auto cleanup = qScopeGuard([&] {
-            if (!otherDrive)
-                return;
-            for (const auto &name : std::as_const(trashed)) {
-                QFile::remove(driveTrash + "/files/" + name);
-                QFile::remove(driveTrash + "/info/" + name + ".trashinfo");
-            }
-            for (const QString folder : {"/files", "/info", ""})
-                QDir().rmdir(driveTrash + folder);
-        });
         TrashedFixture f(prefix);
         hadTemporary ? qputenv("TMPDIR", temporary) : qunsetenv("TMPDIR");
         if (otherDrive) {
             QVERIFY(f.folder.startsWith("/dev/shm/"));
             qputenv("HOME", QFile::encodeName(home.path()));
             qputenv("XDG_DATA_HOME", QFile::encodeName(home.path()));
-            f.trashFolder = driveTrash;
+            f.trashFolder = drive.folder;
         }
         f.prepare(true);
         QVERIFY(!QTest::currentTestFailed());

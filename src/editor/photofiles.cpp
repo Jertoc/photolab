@@ -1239,7 +1239,8 @@ QString PhotoFiles::undo() {
         const QString name = fileName(file.path);
         if (const Name at = nameAt(file.path); at != Name::Free)
             return photofiles::nameError(at, file.path);
-        if (!isFolder(QFileInfo(file.path).absolutePath()))
+        // A folder that moved, with a link to it at its old path, is still there (issue #298).
+        if (!QFileInfo(QFileInfo(file.path).absolutePath()).isDir())
             return tr("The folder “%1” was in is gone, so it can't be put back.").arg(name);
     }
 
