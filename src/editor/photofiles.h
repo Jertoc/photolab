@@ -117,7 +117,7 @@ public:
     QString remove(const QStringList &keys);
     // What moving the photos with keys to the trash would move: {error, names (the originals' file
     // names, with their folders where two are the same), sidecars (the sidecars' names likewise, without one
-    // the other half of a RAW+JPEG pair that stays, cataloged or only on disk, shares)}. error is set, and
+    // another photo that stays, cataloged or only on disk, shares)}. error is set, and
     // nothing would move, for a virtual copy, an original that still has virtual copies (maintainer decision
     // D1), one not at its path, a file whose status can't be read, or a sidecar whose folder can't be. The
     // plan also holds the keys, the paths, and the files' stamps, for moveToTrash.
@@ -130,8 +130,8 @@ public:
     // bring back.
     QVariantMap moveToTrash(const QVariantMap &confirmed);
     // Renames the file of the photo with key, with its sidecar, keeping the extension. Refuses for one
-    // half of a RAW+JPEG pair whose sidecar the other half, cataloged or only on disk, shares, or
-    // while that can't be told. Returns an empty string when started, or why not.
+    // whose sidecar another photo, cataloged or only on disk, shares, or while that can't be told.
+    // Returns an empty string when started, or why not.
     QString rename(const QString &key, const QString &name);
     // Creates the folder name in parent, listed in the library's folders this session.
     QString createFolder(const QString &parent, const QString &name);

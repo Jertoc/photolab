@@ -32,6 +32,9 @@ QColorSpace exportColorSpace(ExportProfile profile);
 QColorSpace workingColorSpace(ExportProfile profile);
 // Camera RAW extensions decoded with LibRaw, lowercase. TIFF-based RAWs must not go to Qt's TIFF reader, which returns the embedded thumbnail.
 const QStringList &rawPhotoExtensions();
+// Whether path's suffix, in either case, is one import and folder scans take: AVIF, a camera RAW, or a
+// format Qt reads here, which depends on its installed image plugins. Never looks at the file.
+bool isImportablePhoto(const QString &path);
 // The camera a RAW at path was taken with, as DNG camera profiles name it (issue #144): a DNG's
 // UniqueCameraModel, else LibRaw's normalized make and model; empty for anything else, or a file
 // LibRaw can't open. Reads only the file's metadata.

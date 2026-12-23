@@ -361,9 +361,9 @@ QString unreadableFolder(const QString &sidecar) {
                        "the sidecar “%2”.").arg(QFileInfo(sidecar).absolutePath(), fileName(sidecar));
 }
 
-// The file name of another file in sidecar's folder with its base name and a RAW or JPEG extension,
-// other than except: the other half of a RAW+JPEG pair that shares the sidecar, whether cataloged or
-// not. Empty when there is none, and nullopt when the folder can't be read to its end (issue #298).
+// The file name of another photo in sidecar's folder with its base name, other than except, which shares
+// the sidecar, whether cataloged or not: a file in any format import takes (issue #298). Empty when there
+// is none, and nullopt when the folder can't be read to its end.
 std::optional<QString> pairedFile(const QString &sidecar, const QSet<QString> &except) {
     const QFileInfo info(sidecar);
     const QString base = info.completeBaseName();
@@ -380,10 +380,8 @@ std::optional<QString> pairedFile(const QString &sidecar, const QSet<QString> &e
             return errno == 0 ? std::optional(QString()) : std::nullopt;
         const QString name = QFile::decodeName(entry->d_name);
         const QFileInfo other(folder.filePath(name));
-        const QString suffix = other.suffix().toLower();
         if (other.completeBaseName() == base && !except.contains(other.filePath()) &&
-            (suffix == QStringLiteral("jpg") || suffix == QStringLiteral("jpeg") ||
-             rawPhotoExtensions().contains(suffix)) && !other.isDir())
+            isImportablePhoto(name) && !other.isDir())
             return name;
     }
 }
@@ -815,8 +813,8 @@ QVariantMap PhotoFiles::deletePlan(const QStringList &keys) const {
     }
     if (names.isEmpty())
         return {{"error", tr("Mark the photos to move to the trash.")}};
-    // A sidecar goes too, unless the other photo of a RAW+JPEG pair that stays still uses it, cataloged or
-    // only on disk.
+    // A sidecar goes too, unless another photo that stays still uses it, cataloged or only on disk, as in a
+    // RAW+JPEG pair.
     for (const auto &path : std::as_const(names)) {
         const QString sidecar = sidecarPathFor(path);
         const bool shared = std::any_of(m_library.photos().cbegin(), m_library.photos().cend(),
@@ -998,7 +996,7 @@ QString PhotoFiles::rename(const QString &key, const QString &name) {
     if (cataloged(target, photo.path))
         return tr("“%1” is the name of another photo in the catalog, even if its file is missing. Choose another "
                   "name.").arg(name);
-    // The sidecar moves with it. One the other half of a RAW+JPEG pair shares, cataloged or only on disk,
+    // The sidecar moves with it. One another photo shares, cataloged or only on disk, as in a RAW+JPEG pair,
     // can't follow both, so that photo keeps its name.
     const QString sidecar = sidecarPathFor(photo.path);
     const QString sidecarTarget = sidecarPathFor(target);

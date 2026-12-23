@@ -13,6 +13,7 @@
 #include <QImageWriter>
 #include <QPainter>
 #include <QSaveFile>
+#include <QSet>
 #include <QThread>
 #include <QThreadPool>
 #include <QTransform>
@@ -142,6 +143,19 @@ const QStringList &rawPhotoExtensions() {
                                         "mef", "mos", "mrw", "nef", "nrw", "orf", "pef", "raf", "raw", "rw2",
                                         "rwl", "sr2", "srf", "srw"};
     return extensions;
+}
+
+bool isImportablePhoto(const QString &path) {
+    static const QSet<QByteArray> extensions = [] {
+        QSet<QByteArray> set{"avif"};
+        for (const auto &extension : rawPhotoExtensions())
+            set.insert(extension.toLatin1());
+        const auto formats = QImageReader::supportedImageFormats();
+        for (const auto &format : formats)
+            set.insert(format);
+        return set;
+    }();
+    return extensions.contains(QFileInfo(path).suffix().toLower().toLatin1());
 }
 
 namespace {
