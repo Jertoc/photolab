@@ -15235,6 +15235,49 @@ private slots:
         QVERIFY(f.settle());
     }
 
+    // Issue #298: a status that lacks a field its identity needs can't tell which file it is.
+    void trashIdentityNeedsItsFields_data() {
+        QTest::addColumn<quint32>("filesystem");
+        QTest::addColumn<bool>("created");
+        QTest::addColumn<quint32>("missing");
+        QTest::addColumn<bool>("known");
+        const quint32 ext4 = 0xef53, exfat = 0x2011bab0;
+        QTest::newRow("all fields") << ext4 << true << 0u << true;
+        QTest::newRow("no type") << ext4 << true << quint32(STATX_TYPE) << false;
+        QTest::newRow("no inode number") << ext4 << true << quint32(STATX_INO) << false;
+        QTest::newRow("no size or time, which don't count") << ext4 << true << quint32(STATX_SIZE | STATX_MTIME) << true;
+        QTest::newRow("no creation time") << ext4 << false << 0u << true;
+        QTest::newRow("no creation time or inode number") << ext4 << false << quint32(STATX_INO) << false;
+        QTest::newRow("no creation time or size") << ext4 << false << quint32(STATX_SIZE) << false;
+        QTest::newRow("no creation or modification time") << ext4 << false << quint32(STATX_MTIME) << false;
+        QTest::newRow("exFAT, no inode number, which doesn't count") << exfat << true << quint32(STATX_INO) << true;
+        QTest::newRow("exFAT, no size") << exfat << true << quint32(STATX_SIZE) << false;
+        QTest::newRow("exFAT, no modification time") << exfat << true << quint32(STATX_MTIME) << false;
+    }
+    void trashIdentityNeedsItsFields() {
+        QFETCH(quint32, filesystem);
+        QFETCH(bool, created);
+        QFETCH(quint32, missing);
+        QFETCH(bool, known);
+        struct statx status {};
+        status.stx_mask = (STATX_BASIC_STATS | (created ? STATX_BTIME : 0u)) & ~missing;
+        // A field that is left out reads as zero.
+        status.stx_mode = missing & STATX_TYPE ? 0 : S_IFREG;
+        status.stx_ino = missing & STATX_INO ? 0 : 12;
+        status.stx_size = missing & STATX_SIZE ? 0 : 345;
+        status.stx_mtime.tv_sec = missing & STATX_MTIME ? 0 : 678;
+        status.stx_btime.tv_sec = created ? 90 : 0;
+        const auto identity = photofiles::identityOf(status, filesystem);
+        QCOMPARE(identity.has_value(), known);
+        if (known)
+            QVERIFY(!identity->isEmpty());
+        // A folder is known not to be the file, unless its type is left out.
+        status.stx_mode = S_IFDIR;
+        const auto folder = photofiles::identityOf(status, filesystem);
+        QCOMPARE(folder.has_value(), !(missing & STATX_TYPE));
+        QVERIFY(!folder || folder->isEmpty());
+    }
+
     // Issue #298, V1, V2, and V4: a file edited in the trash is still the user's own and comes back, and so does
     // one whose .trashinfo can't be read or is another's, which then stays. A trash that can't be read, or a
     // file that wasn't known when it went, is refused with the record whole, for another try.

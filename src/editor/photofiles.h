@@ -13,6 +13,7 @@
 
 class CatalogSession;
 class CollectionsController;
+struct statx;
 
 // File helpers for removing, deleting, and renaming photos and folders (issue #232). None of them
 // ever deletes a file or replaces one.
@@ -51,6 +52,9 @@ struct Trashed {
 // filesystem, with an info/*.trashinfo naming the path). Never deletes it: when no trash on its
 // filesystem takes it, it stays and an error is returned.
 std::optional<Trashed> moveToTrash(const QString &path, QString *error);
+// What tells the file with this status, on a filesystem of this type (statfs f_type), from any other that takes
+// its name: empty for anything but a regular file, and nullopt when the status lacks a field that is needed.
+std::optional<QByteArray> identityOf(const struct statx &status, quint32 filesystem);
 // The file the trash holds at trashPath now, which came from path.
 Trashed trashedAt(const QString &path, const QString &trashPath);
 // Why the file can't come back from the trash, or empty when the trash still holds it at file.trashPath, edited

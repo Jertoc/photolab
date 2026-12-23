@@ -82,18 +82,24 @@ QString trashInfoPath(const QString &trashPath) {
                            QStringLiteral(".trashinfo"));
 }
 
-namespace {
-// What tells the file with this status from any other that takes its name. A creation time and an inode number
-// that stays decide alone, so the user's own file is known after a change; without both, its size and
-// modification time count too. The first character tells which of these it has.
-QByteArray identityOf(const struct statx &status, quint32 filesystem) {
+// A creation time and an inode number that stays decide alone, so the user's own file is known after a change;
+// without both, its size and modification time count too. The first character tells which of these it has.
+std::optional<QByteArray> identityOf(const struct statx &status, quint32 filesystem) {
     const auto time = [](const statx_timestamp &stamp) {
         return QByteArray::number(qint64(stamp.tv_sec)) + '.' + QByteArray::number(stamp.tv_nsec);
     };
+    // statx can succeed and still leave out a field; stx_mask names those it filled in.
+    const auto has = [&status](quint32 fields) { return (status.stx_mask & fields) == fields; };
+    if (!has(STATX_TYPE))
+        return std::nullopt;
+    if (!S_ISREG(status.stx_mode))
+        return QByteArray();
     // FAT, exFAT, FUSE, and SMB filesystems can give a file a new inode number whenever they look it up again.
     const bool stableInode = filesystem != 0x4d44 && filesystem != 0x2011bab0 && filesystem != 0x65735546 &&
                              filesystem != 0xff534d42 && filesystem != 0xfe534d42;
-    const bool created = status.stx_mask & STATX_BTIME;
+    const bool created = has(STATX_BTIME);
+    if ((stableInode && !has(STATX_INO)) || (!(stableInode && created) && !has(STATX_SIZE | STATX_MTIME)))
+        return std::nullopt;
     const QByteArray stays = QByteArray::number(int(stableInode) + 2 * int(created)) + ' ' +
                              (stableInode ? QByteArray::number(quint64(status.stx_ino)) : QByteArray()) + ' ' +
                              (created ? time(status.stx_btime) : QByteArray());
@@ -101,8 +107,9 @@ QByteArray identityOf(const struct statx &status, quint32 filesystem) {
         ? stays : stays + ' ' + QByteArray::number(quint64(status.stx_size)) + ' ' + time(status.stx_mtime);
 }
 
+namespace {
 // What a trash folder holds under a name. Unknown when the folder or the file can't be read now, as on a
-// drive that isn't mounted.
+// drive that isn't mounted, or the filesystem leaves out what tells the file.
 struct Slot {
     enum State { Unknown, Empty, Taken };
     State state = Unknown;
@@ -120,11 +127,10 @@ Slot trashSlot(const QString &trashPath) {
     struct statfs filesystem {};
     if (::statx(folder, name.constData(), AT_SYMLINK_NOFOLLOW, STATX_BASIC_STATS | STATX_BTIME, &status) != 0)
         return {errno == ENOENT ? Slot::Empty : Slot::Unknown, {}};
-    if (!S_ISREG(status.stx_mode))
-        return {Slot::Taken, {}};
     if (::fstatfs(folder, &filesystem) != 0)
         return {};
-    return {Slot::Taken, identityOf(status, quint32(filesystem.f_type))};
+    const auto identity = identityOf(status, quint32(filesystem.f_type));
+    return identity ? Slot{Slot::Taken, *identity} : Slot{};
 }
 
 // The bytes of the .trashinfo for the file at trashPath, or empty when it can't be read.
