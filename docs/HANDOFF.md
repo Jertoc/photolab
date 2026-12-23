@@ -16,6 +16,13 @@ Read this when joining the project, resuming work, or switching agents. [AGENTS.
 | CI runner | Since CI pinning (commit `333e55f`), `.github/workflows/test.yml` runs the Build and test job on GitHub-hosted `ubuntu-latest` inside the pinned `archlinux:latest` container, with no self-hosted runner. Earlier, [PR #203](https://github.com/Jertoc/photolab/pull/203) had moved the job to a self-hosted runner because hosted Actions minutes ran out; PR #203 was merged with `gh pr merge` at the maintainer's request, without `bin/finish-pr` or a fresh review, and CI passed on its head `1d72ab0`. |
 | Verification | Each PR below passed `bin/test`, a fresh review recorded on the PR, and GitHub Actions before `bin/finish-pr` merged it. |
 
+## Issue #297 flaky trash test
+
+On `fix/297-delete-after-undo` (base `09f0a72`). `EditorTests::movesPhotosToTheTrash` sometimes had its second delete refused with "Photo Lab is busy with the catalog". Tests only; the app is unchanged.
+
+- **Cause:** the test waited for the undo's save, then opened both photos to check them, and deleted at once. Opening a photo saves which photo is selected, so a new save was running, and under load it hadn't finished. The app is right to refuse a delete during a save.
+- **Fix:** the test waits for that save too, right before the delete. A test that opens a photo and then removes, deletes, renames, or undoes needs the same wait: `!catalogSaving() && canBackupCatalog()`.
+
 ## Issue #294 flaky panel drag test
 
 On `fix/294-panel-drag-test` (base `260fc1b`). `UiTests::layoutPersistsAcrossARestart` sometimes found the library's panel at 240 px instead of 280. Tests only; the app is unchanged.
