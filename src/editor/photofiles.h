@@ -40,8 +40,8 @@ struct Trashed {
     // Empty when the trash didn't say.
     QString trashPath;
     // Its creation time and inode number, or, where the filesystem has no creation time or no lasting inode
-    // number, also its size and modification time. Read once it was in the trash, as a move to another
-    // filesystem copies it. Empty when it couldn't be read.
+    // number, also its size and modification time. Read once it was in the trash. Empty when it couldn't be
+    // read, or wasn't that of the file that went.
     QByteArray identity;
     // The bytes of its .trashinfo, which name the path it came from and when it went, or empty when it couldn't
     // be read.
@@ -52,8 +52,9 @@ struct Trashed {
 // (QFile::moveToTrash: the home trash in $XDG_DATA_HOME/Trash, or a .Trash-$uid at the top of another
 // filesystem, with an info/*.trashinfo naming the path). Never deletes it: when no trash on its
 // filesystem takes it, it stays and an error is returned. A file that did go is always returned; *error is
-// then set too when another file already has its name, or the trash didn't say where it went. stamp is the
-// file's fileStamp from before, which tells the original, when it stayed, from such another file.
+// then set too when another file already has its name, that can't be read, or the trash didn't say where it
+// went. stamp is the file's fileStamp from before, which tells the original from another file: when it stayed,
+// and in the trash, as the record gets no identity when the trash holds another file by then.
 std::optional<Trashed> moveToTrash(const QString &path, QString *error, const QString &stamp = {});
 // What tells the file with this status, on a filesystem of this type (statfs f_type), from any other that takes
 // its name: empty for anything but a regular file, and nullopt when the status lacks a field that is needed.
@@ -113,7 +114,8 @@ public:
     // catalog. Returns an empty map when started. Otherwise nothing moves, and it returns the plan to ask
     // about next: the current one, with its error, or with a notice when it is no longer the confirmed one
     // (issue #298); or the confirmed one with a notice while the catalog is busy. When a move fails, the files
-    // go back; a photo whose place another file took meanwhile leaves the catalog, for undo to bring back.
+    // go back; a photo whose place another file took meanwhile, or may have, leaves the catalog, for undo to
+    // bring back.
     QVariantMap moveToTrash(const QVariantMap &confirmed);
     // Renames the file of the photo with key, with its sidecar, keeping the extension. Refuses for one
     // half of a RAW+JPEG pair whose sidecar the other half, cataloged or only on disk, shares, or

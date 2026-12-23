@@ -15621,8 +15621,10 @@ private slots:
         QVERIFY(TrashedFixture::contents(f.trashFolder).isEmpty());
         QCOMPARE(FilesFixture::keys(*f.backend), photos);
         QCOMPARE(f.backend->fileUndo().value("kind").toString(), QString());
-        const QString name = how == "sidecar" || how == "shared" ? "a.xmp" : "c.png";
-        QVERIFY2(error.startsWith(QString("“%1” changed after you confirmed").arg(name)), qPrintable(error));
+        QVERIFY2(error.startsWith(how == "shared"
+                                      ? QString("“a.NEF” is now beside the sidecar “a.xmp” and uses it")
+                                      : QString("“%1” changed after you confirmed").arg(how == "sidecar" ? "a.xmp" : "c.png")),
+                 qPrintable(error));
         QVERIFY2(!error.contains("stays in the trash"), qPrintable(error));
         QVERIFY(f.settle());
         // A new confirmation moves what is there now.
@@ -15757,7 +15759,8 @@ private slots:
         QCOMPARE(TrashedFixture::contents(f.folder), after);
         const QString name = QFileInfo(taken).fileName(), error = finished.first().at(1).toString();
         QCOMPARE(f.trash.trashedFiles(), sidecarToo ? (QStringList{"a.png", "a.xmp"}) : QStringList{name});
-        QVERIFY2(error.startsWith("“pair.xmp” changed after you confirmed"), qPrintable(error));
+        QVERIFY2(error.startsWith(QString("“%1” is now beside the sidecar “pair.xmp” and uses it")
+                                      .arg(sidecarToo ? "pair.NEF" : "pair.jpg")), qPrintable(error));
         for (const auto &stays : f.trash.trashedFiles())
             QVERIFY2(error.contains("“" + stays + "” stays in the trash at “" + f.files() + "/" + stays + "”"),
                      qPrintable(error));
@@ -15849,6 +15852,8 @@ private slots:
         QCOMPARE(error.contains("“" + name + "” went to the trash, but Photo Lab can't tell where"),
                  how.startsWith("no path"));
         QCOMPARE(error.contains("“a.png” left the catalog"), taken);
+        // Undo never finds a file without a trash path, so nothing suggests it.
+        QCOMPARE(error.contains("Undo can put it back"), how == "taken");
         QVERIFY(f.settle());
         auto stayed = photos;
         if (taken)
@@ -15952,7 +15957,7 @@ private slots:
         const QString error = finished.first().at(1).toString();
         QVERIFY2(!error.contains("stays in the trash"), qPrintable(error));
         QVERIFY2(error.contains("“a.png” went to the trash at “" + f.files() + "/a.png”, but Photo Lab can't " +
-                                (unreadable ? "read" : "find") + " it there now."), qPrintable(error));
+                                (unreadable ? "tell whether it is still there." : "find it there now.")), qPrintable(error));
         // Only this photo leaves: the names of the others are free.
         QCOMPARE(error.count("left the catalog"), 1);
         QVERIFY2(error.contains("“a.png” left the catalog"), qPrintable(error));
@@ -15983,6 +15988,138 @@ private slots:
         FilesFixture::open(*f.backend, f.aKey);
         QCOMPARE(f.backend->values()[Adjustments::Exposure].toInt(), 100);
         QVERIFY(f.settle());
+    }
+
+    // Issue #298 (third review of PR #326): a name that can't be checked isn't free. When the folder can't be read
+    // any more, a photo that can't go back leaves the catalog as if its name were taken, and Undo keeps it.
+    void trashStopsWhenAPlaceCantBeRead_data() {
+        QTest::addColumn<bool>("afterMove");
+        QTest::newRow("before the sidecar") << false;
+        QTest::newRow("right after a photo's move") << true;
+    }
+    void trashStopsWhenAPlaceCantBeRead() {
+        QFETCH(bool, afterMove);
+        if (::geteuid() == 0)
+            QSKIP("Root can read any folder.");
+        TrashedFixture f;
+        f.prepare(true);
+        QVERIFY(!QTest::currentTestFailed());
+        const QString jpeg = f.folder + "/pair.jpg", raw = f.folder + "/pair.dng";
+        const QString jpegKey = FilesFixture::key(*f.backend, jpeg), rawKey = FilesFixture::key(*f.backend, raw);
+        FilesFixture::open(*f.backend, jpegKey);
+        f.backend->adjust(Adjustments::Exposure, 100);
+        f.backend->finishAdjustment();
+        QVERIFY(f.settle());
+        const auto photos = FilesFixture::keys(*f.backend);
+        const auto before = TrashedFixture::contents(f.folder);
+        auto after = before;
+        after.remove(raw);
+        after[jpeg] = "another file";
+        const QByteArray folder = QFile::encodeName(f.folder);
+        const auto readable = qScopeGuard([&] { ::chmod(folder.constData(), 0700); });
+
+        bool closed = false;
+        const auto close = [&] {
+            if (!closed && !QFileInfo::exists(jpeg) && !QFileInfo::exists(raw))
+                closed = write(jpeg, "another file") && ::chmod(folder.constData(), 0) == 0;
+        };
+        folder_listing::Scope listing(f.folder);
+        const auto unhook = qScopeGuard([] { trash_move::afterMove = {}; });
+        if (afterMove)
+            trash_move::afterMove = [&](const QString &, QString *) { close(); };
+        else
+            folder_listing::beforeWorkerLists = close;
+        QSignalSpy finished(f.backend.get(), &Backend::fileOperationFinished);
+        QCOMPARE(startTrash(*f.backend, {rawKey, jpegKey}), QString());
+        QVERIFY(finished.wait(10000));
+        QVERIFY(closed);
+        const QString error = finished.first().at(1).toString();
+        QCOMPARE(f.trash.trashedFiles(), (QStringList{"pair.dng", "pair.jpg"}));
+        QVERIFY(f.settle());
+        auto stayed = photos;
+        stayed.removeOne(jpegKey);
+        stayed.removeOne(rawKey);
+        QCOMPARE(FilesFixture::keys(*f.backend), stayed);
+        for (const QString name : {"pair.dng", "pair.jpg"}) {
+            QVERIFY2(error.contains("“" + name + "” stays in the trash at “" + f.files() + "/" + name + "”: The folder “" +
+                                    f.folder + "” can't be read now"), qPrintable(error));
+            QVERIFY2(error.contains("“" + name + "” left the catalog, as its folder can't be read now"), qPrintable(error));
+        }
+        QVERIFY2(!error.contains("Another file"), qPrintable(error));
+
+        // Undo waits, first for the folder and then for the name.
+        QCOMPARE(f.backend->fileUndo().value("count").toInt(), 2);
+        const QString refusal = f.backend->undoFileOperation();
+        QVERIFY2(refusal.startsWith("The folder “" + f.folder + "” can't be read now"), qPrintable(refusal));
+        QCOMPARE(::chmod(folder.constData(), 0700), 0);
+        QCOMPARE(f.backend->undoFileOperation(), QString("Another file now has the name “pair.jpg”, so it can't be put back."));
+        QCOMPARE(TrashedFixture::contents(f.folder), after);
+        QCOMPARE(f.backend->fileUndo().value("count").toInt(), 2);
+        QVERIFY(QFile::rename(jpeg, f.dir.filePath("aside.jpg")));
+        QVERIFY(f.undoTrash());
+        QCOMPARE(TrashedFixture::contents(f.folder), before);
+        QCOMPARE(FilesFixture::keys(*f.backend), photos);
+        FilesFixture::open(*f.backend, jpegKey);
+        QCOMPARE(f.backend->values()[Adjustments::Exposure].toInt(), 100);
+        QVERIFY(f.settle());
+    }
+
+    // Issue #298 (third review of PR #326): another file that is already in a photo's place in the trash when Photo
+    // Lab first looks there never comes back as that photo, neither by Undo nor when the move stops.
+    void trashKnowsAnotherFileAtItsFirstLook_data() {
+        QTest::addColumn<bool>("stops");
+        QTest::newRow("undo") << false;
+        QTest::newRow("a move that stops") << true;
+    }
+    void trashKnowsAnotherFileAtItsFirstLook() {
+        QFETCH(bool, stops);
+        TrashedFixture f;
+        f.prepare(true);
+        QVERIFY(!QTest::currentTestFailed());
+        const QString jpeg = f.folder + "/pair.jpg", raw = f.folder + "/pair.dng";
+        const QString jpegKey = FilesFixture::key(*f.backend, jpeg), rawKey = FilesFixture::key(*f.backend, raw);
+        const auto photos = FilesFixture::keys(*f.backend);
+        QImage image(40, 20, QImage::Format_RGB32);
+        image.fill(Qt::magenta);
+        const QString other = f.dir.filePath("other.jpg"), aside = f.dir.filePath("aside.jpg");
+        QVERIFY(image.save(other, "JPEG"));
+        const QByteArray otherBytes = fileState(other).bytes, jpegBytes = fileState(jpeg).bytes;
+
+        bool swapped = false;
+        trash_move::afterMove = [&](const QString &path, QString *trashPath) {
+            if (path == jpeg)
+                swapped = QFile::rename(*trashPath, aside) && QFile::rename(other, *trashPath) &&
+                          (!stops || write(f.folder + "/pair.NEF", "another raw file"));
+        };
+        const auto unhook = qScopeGuard([] { trash_move::afterMove = {}; });
+        QSignalSpy finished(f.backend.get(), &Backend::fileOperationFinished);
+        QCOMPARE(startTrash(*f.backend, {rawKey, jpegKey}), QString());
+        QVERIFY(finished.wait(10000));
+        QVERIFY(swapped);
+        QVERIFY(f.settle());
+        const QString error = finished.first().at(1).toString();
+        QCOMPARE(fileState(aside).bytes, jpegBytes);
+        QCOMPARE(fileState(f.files() + "/pair.jpg").bytes, otherBytes);
+        QVERIFY(!QFileInfo::exists(jpeg));
+        if (stops) {
+            QVERIFY2(error.contains("“pair.jpg” went to the trash at “" + f.files() + "/pair.jpg”, but Photo Lab can't "
+                                    "tell whether it is still there."), qPrintable(error));
+            QVERIFY2(!error.contains("stays in the trash"), qPrintable(error));
+            QVERIFY(QFileInfo::exists(raw));
+            QCOMPARE(FilesFixture::keys(*f.backend), photos);
+            return;
+        }
+        QCOMPARE(error, QString());
+        const auto after = TrashedFixture::contents(f.folder), trashed = TrashedFixture::contents(f.trashFolder);
+        const auto stayed = FilesFixture::keys(*f.backend);
+        for (int i = 0; i < 2; ++i) {
+            const QString refusal = f.backend->undoFileOperation();
+            QVERIFY2(refusal.startsWith("Photo Lab can't tell whether the trash still holds “pair.jpg”"), qPrintable(refusal));
+            QCOMPARE(TrashedFixture::contents(f.folder), after);
+            QCOMPARE(TrashedFixture::contents(f.trashFolder), trashed);
+            QCOMPARE(FilesFixture::keys(*f.backend), stayed);
+            QCOMPARE(f.backend->fileUndo().value("count").toInt(), 2);
+        }
     }
 
     // Issue #298 (review of PR #326): what was confirmed is what the dialog showed, so a plan that names something
