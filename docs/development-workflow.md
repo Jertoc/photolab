@@ -87,7 +87,7 @@ Record the review as a comment on the PR, in the form under [Merge the reviewed 
 
 ## Merge the reviewed PR
 
-Use `bin/pr-status [PR_NUMBER]` to see the issue references, PR head, live base, CI results, and merge state from GitHub. It also shows the verdict of the latest review comment and the head and base from the latest Ready review. Record a review as a PR comment that starts with a heading ending in the verdict and states both full SHAs:
+Use `bin/pr-status [PR_NUMBER]` to see the issue references, PR head, live base, CI results, and merge state from GitHub. It also shows the verdict of the latest review comment and the head and base from the latest Ready review. Record a review as a PR comment that starts with a heading ending in the verdict and states both full SHAs directly below it:
 
 ```markdown
 ## Fresh AI review — Ready
@@ -106,13 +106,15 @@ Use `## Fresh AI review — Changes requested` for the other verdict, and a head
 
 `bin/finish-pr` reads the form strictly, because it decides about a merge:
 
-- The heading comes first in the comment, and a comment holds one verdict. Put a repeat review in a new comment.
-- The SHAs start their line, as in the two examples. A list marker or bold is fine; an indent, or other words before, between, or right after them, is not. A remark can follow after a full stop, comma, or bracket. When a comment states several pairs, the last one counts.
-- Quotes and code fences never count.
-- A comment that looks like a review or a verdict in any other form, even a quoted one, stops the merge, so that an older Ready review can't decide. Record the review again in a new comment.
-- HTML at the start of a line, or a code fence that a list or quote makes unclear, also stops it.
+- The heading comes first in the comment, and the SHAs are the first thing below it, as in the two examples. A list marker or bold is fine; an indent, or other words before, between, or right after them, is not. A remark can follow after a full stop, comma, or bracket.
+- One comment gives one head and base. Don't mention another pair in either form, even an older one.
+- One comment gives one verdict. A Ready review that says "changes requested" or "not ready" anywhere stops the merge, also when it means an earlier review. Word that differently, for example "the earlier findings are fixed".
+- A comment that looks like a review or a verdict in any other form stops the merge, so that an older Ready review can't decide.
+- Quotes and code fences are no exception: they can't state the SHAs, and what they say can stop the merge.
 
-`bin/pr-status` only shows what it finds, so it is less strict: it also reads SHAs inside a sentence, a review heading further down in the comment, and a line that starts with the older `Fresh review approved head SHA against live base SHA`, with each SHA in backticks. So it can show a review as Ready that `bin/finish-pr` doesn't accept. It ignores code fences too.
+When it stops for one of these, record the review again in a new comment.
+
+`bin/pr-status` only shows what it finds, so it is less strict: it also reads SHAs further down or inside a sentence, and shows the last pair. It reads a review heading further down in the comment too, and a line that starts with the older `Fresh review approved head SHA against live base SHA`, with each SHA in backticks. So it can show a review as Ready that `bin/finish-pr` doesn't accept. It ignores code fences.
 
 Anyone can comment on a public repository, so a review counts only when the comment's author has write access: GitHub's `authorAssociation` is `OWNER`, `MEMBER`, or `COLLABORATOR`. Both scripts ignore any other review and say so. Comments by the OpenBot app never count. Only PR comments are read, not reviews submitted with GitHub's own review form.
 

@@ -1,48 +1,27 @@
 # How bin/pr-status and bin/finish-pr read the reviews recorded on a PR.
 #
 # A review comment starts with a heading such as "## Fresh AI review — Ready"
-# or "## Re-review after the CI failure — Changes requested", then states both
-# full SHAs, as "Head `SHA`, base `SHA`" at the start of a line, or as
+# or "## Re-review after the CI failure — Changes requested". Directly below it
+# come both full SHAs, as "Head `SHA`, base `SHA`" on one line, or as
 # "- Head: `SHA`" with "- Base: `SHA`" on the very next line. The verdict must
 # end the heading after a dash or colon, and any other verdict, such as "Not
-# ready", counts as not Ready. The last head/base pair is the final one.
+# ready", counts as not Ready.
 #
 # There are two readers, both for the JSON of `gh pr view --json comments`:
 # - `merge_reviews` decides whether bin/finish-pr may merge. It accepts only the
-#   form above, and a comment that looks like a review in any other form gets
-#   the verdict "unreadable", so that an older Ready can't decide.
-# - `reviews` is what bin/pr-status shows. It also finds SHAs inside a sentence,
-#   a heading further down, and the older line "Fresh review approved head `SHA`
+#   form above, with one verdict and one head and base in the whole comment. It
+#   doesn't interpret Markdown: a quote or code fence can't state the SHAs, as
+#   it isn't directly below the heading, but what it says can still stop a merge.
+# - `reviews` is what bin/pr-status shows. It also finds SHAs further down, a
+#   heading further down, and the older line "Fresh review approved head `SHA`
 #   against live base `SHA`". Nothing merges because of it.
 
 # Anyone can comment on a public repository, so a review counts only when its
 # author has write access.
 def has_write_access: .authorAssociation | IN("OWNER", "MEMBER", "COLLABORATOR");
 
-# The lines outside code fences, with an empty line in place of each fence.
-# `unsure` is true when a list, a quote or HTML could make GitHub see the fences
-# in other places than this does.
-def unfenced:
-    reduce (gsub("\r\n?"; "\n") | split("\n"))[] as $line ({fence: null, lines: [], unsure: false};
-        ($line | capture("^(?<indent> {0,3})(?<mark>`{3,}|~{3,})(?<rest>.*)$") // null) as $mark |
-        if .fence == null then
-            if $mark != null and ($mark.mark[:1] == "~" or ($mark.rest | contains("`") | not)) then
-                .fence = $mark | .lines += [""]
-            else
-                .lines += [$line] |
-                if $line | test("^\\s*(?:(?:[-*+]|[0-9]+[.)])\\s+|>\\s*)+(?:`{3}|~{3})|^ {0,3}<(?![a-z][a-z0-9+.-]*:)"; "i")
-                then .unsure = true else . end
-            end
-        else
-            (.fence.indent | length) as $indent |
-            if $line | test("\\S") and (test("^ {\($indent)}") | not) then .unsure = true else . end |
-            if $mark != null and $mark.mark[:1] == .fence.mark[:1]
-               and ($mark.mark | length) >= (.fence.mark | length) and ($mark.rest | test("^\\s*$"))
-            then .fence = null else . end
-        end);
-
-def is_heading: test("^ {0,3}#{1,6}[ \t]");
-def is_review_heading: is_heading and test("\\breview\\b"; "i");
+def lines: gsub("\r\n?"; "\n") | split("\n");
+def is_review_heading: test("^ {0,3}#{1,6}[ \t].*\\breview\\b"; "i");
 def verdict:
     (capture("(?:\\s[—–-]|:)\\s*\\**\\s*(?<v>ready|changes requested)\\s*\\**\\s*$"; "i").v // "" | ascii_downcase) as $v |
     if test("\\bnot\\W*ready"; "i") then "Not Ready (unrecognized verdict)"
@@ -54,52 +33,68 @@ def verdict:
 # A line with only one of the two SHAs, such as "- Head: `SHA`". Nothing but
 # punctuation or a remark in brackets may follow the SHA.
 def sha_line($name):
-    capture("^(?:[-*+]\\s+)?\\**\($name)\\**:\\**\\s*`(?<\($name)>[0-9a-f]{40})`\\**\\s*(?:$|[.,;(])(?!.*[0-9a-f]{40})"; "i");
-# The last head and base in the documented forms in an array of lines, or {}.
-# A line without a list marker must start its paragraph: right under a quote,
-# GitHub shows it as part of the quote.
-def stated_shas:
-    . as $lines |
-    [range(length) as $i |
-     select(($lines[$i] | test("^[-*+]\\s")) or $i == 0 or ($lines[$i - 1] | test("^\\s*$") or is_heading)) |
-     ($lines[$i] | capture("^(?:[-*+]\\s+)?\\**head\\**\\s+`(?<head>[0-9a-f]{40})`\\**,\\s+\\**base\\**\\s+`(?<base>[0-9a-f]{40})`\\**\\s*(?:$|[.,;(])"; "i")),
-     (($lines[$i] | sha_line("head")) + ($lines[$i + 1] // "" | sha_line("base")))
-    ] | last // {};
+    capture("^[\\s>]*(?:[-*+]\\s+)?\\**\($name)\\**:\\**\\s*`(?<\($name)>[0-9a-f]{40})`\\**\\s*(?:$|[.,;(])(?!.*[0-9a-f]{40})"; "i");
+# Every head and base given together in an array of lines, also in a sentence.
+def sha_pairs:
+    . as $lines | range(length) as $i |
+    ($lines[$i] | capture("\\bhead\\** `(?<head>[0-9a-f]{40})`[^`]*base\\** `(?<base>[0-9a-f]{40})`"; "gi")),
+    (($lines[$i] | sha_line("head")) + ($lines[$i + 1] // "" | sha_line("base")));
 
-# True for text that seems to give or take back a verdict, in any form. This
-# looks inside quotes and code fences too: stopping by mistake is safe.
+# Two rough tests of free text, which stop too often rather than too rarely. The
+# first also reads the text of a Ready review, the second only other comments.
+def plain: gsub("[*_~`\\\\]"; "");
+def gives_other_verdict:
+    plain | test("\\bchanges\\W+(?:are\\W+)?requested|\\brequest(?:ing|ed)?\\W+changes|\\bnot\\W*ready\\b|\\bverdict\\s*:\\W*\\b(?!ready\\b)\\w|\\breview\\W+(?:(?:is|was|has\\W+been)\\W+)?(?:block|reject|withdr|fail)"; "i");
 def looks_like_review:
-    gsub("[*_~`\\\\]"; "") |
-    test("\\bchanges\\W+requested|\\brequest(?:ing|ed)?\\W+changes|\\bnot\\W*ready\\b|\\bverdict\\b"; "i")
-    or any(splits("[\r\n]+");
-        test("^\\W*#.*\\breview"; "i")
-        or test("^\\W*(?:h[1-6]\\W+)?(?:(?:the|this|my|a|an|fresh|new|final|second|quick|code|ai)\\s+)*(?:re-?)?review\\b.*\\b(?:ready|approve|block|reject|request|withdr|fail)"; "i"));
+    gives_other_verdict
+    or (plain | test("\\bverdict\\b"; "i")
+        or any(lines[]; test("^\\W*#.*\\breview|^\\W*(?:h[1-6]\\W+)?(?:\\w+\\s+){0,3}(?:re-?)?review\\b.*\\b(?:ready|approve|block|reject|request|withdr|fail)"; "i")));
 
+# The head and base at the start of an array of lines, in the documented forms.
+def stated_shas:
+    select(.[0] // "" | test("^[^\\s>]")) |
+    (.[0] | capture("^(?:[-*+]\\s+)?\\**head\\**\\s+`(?<head>[0-9a-f]{40})`\\**,\\s+\\**base\\**\\s+`(?<base>[0-9a-f]{40})`\\**\\s*(?:$|[.,;(])"; "i")),
+    (select(.[1] // "" | test("^[^\\s>]")) | (.[0] | sha_line("head")) + (.[1] | sha_line("base")));
+def skip_blank: .[(map(test("\\S")) | index(true)) // length:];
+
+# The verdict of a review with its SHAs, or the `problem` that stops a merge.
 def merge_receipt:
-    . as $body | unfenced as $text |
-    ([$text.lines[] | select(test("\\S"))][0] // "") as $first |
-    if $first | is_review_heading then
-        ($first | verdict) as $verdict |
-        if $verdict == "Ready"
-           and ($text.unsure or ([$text.lines[] | select(is_review_heading and test("\\b(?:ready|changes requested)\\b"; "i"))] | length > 1))
-        then {verdict: "unreadable"}
-        else {verdict: $verdict} + ($text.lines | stated_shas)
+    (lines | skip_blank) as $lines | ($lines[0] // "") as $heading |
+    if $heading | is_review_heading then
+        ($lines[1:] | skip_blank) as $text |
+        ([$text | stated_shas][0] // {}) as $stated |
+        if ($heading | verdict) != "Ready" then {verdict: ($heading | verdict)}
+        elif $text | join("\n") | gives_other_verdict then
+            {problem: "has a Ready review that also mentions another verdict, such as \"changes requested\" or \"not ready\". Record it again without those words, also when they are about an earlier review."}
+        elif $stated == {} then
+            {problem: "has a Ready review that does not state both full SHAs directly below its heading, as: Head `SHA`, base `SHA`."}
+        elif any($text | sha_pairs, (.[] | sha_line("head"), sha_line("base")); $stated + . != $stated) then
+            {problem: "has a Ready review that gives more than one head or base. Record it again with only the final ones."}
+        else {verdict: "Ready"} + $stated
         end
-    elif $body | looks_like_review then {verdict: "unreadable"}
+    elif looks_like_review then
+        {problem: "has a comment that looks like its latest review but is not in the form that counts for merging. Record the review again as docs/development-workflow.md describes."}
     else empty
     end;
 # The reviews that decide about a merge, oldest first.
 def merge_reviews: [.comments[] | select(has_write_access) | .body | merge_receipt];
 
+# The lines outside code fences, with an empty line in place of each fence.
+def unfenced:
+    reduce lines[] as $line ({fence: null, lines: []};
+        ($line | capture("^ {0,3}(?<mark>`{3,}|~{3,})(?<rest>.*)$") // null) as $mark |
+        if .fence != null then
+            .fence as $fence |
+            if $mark != null and ($mark.mark | startswith($fence)) and ($mark.rest | test("^\\s*$")) then .fence = null else . end
+        elif $mark != null and ($mark.mark[:1] == "~" or ($mark.rest | contains("`") | not)) then
+            .fence = $mark.mark | .lines += [""]
+        else .lines += [$line]
+        end) | .lines;
 def receipt:
-    unfenced.lines as $lines |
-    ([$lines[] | select(is_heading)][0] // "") as $heading |
+    unfenced as $lines |
+    ([$lines[] | select(test("^ {0,3}#{1,6}[ \t]"))][0] // "") as $heading |
     if $heading | is_review_heading then
-        {verdict: ($heading | verdict)}
-        + ([range($lines | length) as $i |
-            ($lines[$i] | capture("\\bhead `(?<head>[0-9a-f]{40})`[^`]*base `(?<base>[0-9a-f]{40})`"; "gi")),
-            ($lines[$i:$i + 2] | stated_shas | select(. != {}))
-           ] | last // {})
+        {verdict: ($heading | verdict)} + ([$lines | sha_pairs] | last // {})
     else
         [$lines[] | capture("^\\s*(?:>\\s*)?fresh review approved head `(?<head>[0-9a-f]{40})` against (?:live )?base `(?<base>[0-9a-f]{40})`"; "i")]
         | last // empty | . + {verdict: "Ready"}

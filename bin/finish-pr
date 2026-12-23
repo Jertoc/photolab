@@ -62,12 +62,10 @@ verify_review() {
         merge_reviews | last |
         if . == null then
             "has no review recorded. Record one as a comment on the PR, from an account with write access."
-        elif .verdict == "unreadable" then
-            "has a comment that looks like its latest review but is not in the form that counts for merging. Record the review again as docs/development-workflow.md describes."
+        elif .problem then
+            .problem
         elif .verdict != "Ready" then
             "is not ready to merge. The verdict of its latest review is: \(.verdict)."
-        elif .head == null or .base == null then
-            "has a Ready review that does not state both full SHAs, as: Head `SHA`, base `SHA`."
         elif .head != $head or .base != $base then
             "has a Ready review of another head or base: head \(.head), base \(.base). Review head \($head) against base \($base)."
         else "ready" end
