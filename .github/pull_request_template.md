@@ -14,7 +14,7 @@ Summarize the user-visible behavior and any architectural decisions.
 
 ## Fresh AI review
 
-Record the reviewed head and base SHAs, the verdict, and a link to the review. Note how any blocking findings were resolved. The head must contain the reviewed `main` for `bin/finish-pr` to merge it.
+Record the reviewed head and base SHAs, the verdict, and a link to the review. Note how any blocking findings were resolved. For `bin/finish-pr` to merge it, the head must contain the reviewed `main`, and the latest review comment on the PR must be Ready for both SHAs.
 
 ## Maintainer decisions and follow-up
 
