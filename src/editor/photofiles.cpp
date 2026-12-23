@@ -203,12 +203,27 @@ bool inTrashFolder(const QString &path, const QString &trashPath) {
            ::stat(QFile::encodeName(QFileInfo(trashPath).absolutePath()).constData(), &trash) == 0 &&
            folder.st_dev == trash.st_dev && folder.st_ino == trash.st_ino;
 }
+
+// What tells the folder of path, behind any link, from any other: its device and inode number, with its creation time
+// where it has one, as a new folder can get the number of a deleted one. Empty when it can't be read.
+QByteArray folderIdentity(const QString &path) {
+    struct statx status {};
+    if (::statx(AT_FDCWD, QFile::encodeName(QFileInfo(path).absolutePath()).constData(), 0, STATX_INO | STATX_BTIME,
+                &status) != 0 || !(status.stx_mask & STATX_INO))
+        return {};
+    QByteArray identity = QByteArray::number(status.stx_dev_major) + ':' + QByteArray::number(status.stx_dev_minor) +
+                          ' ' + QByteArray::number(quint64(status.stx_ino));
+    if (status.stx_mask & STATX_BTIME)
+        identity += ' ' + QByteArray::number(qint64(status.stx_btime.tv_sec)) + '.' +
+                    QByteArray::number(status.stx_btime.tv_nsec);
+    return identity;
+}
 }
 
 Trashed trashedAt(const QString &path, const QString &trashPath) {
     if (trashPath.isEmpty())
-        return {path, {}, {}, {}};
-    return {path, trashPath, trashSlot(trashPath).identity, trashInfo(trashPath)};
+        return {path, {}, {}, {}, {}};
+    return {path, trashPath, trashSlot(trashPath).identity, trashInfo(trashPath), {}};
 }
 
 QString trashedFileError(const Trashed &file, bool *gone) {
@@ -250,11 +265,18 @@ bool isBack(const Trashed &file) {
 }
 
 QString folderError(const Trashed &file) {
-    if (!inTrashFolder(file.path, file.trashPath))
-        return {};
     const QFileInfo original(file.path);
-    return QObject::tr("The folder “%1” now leads to the trash, so “%2” can't be put back. Try again when the original "
-                       "folder is back.").arg(original.absolutePath(), original.fileName());
+    const QString folder = original.absolutePath();
+    if (inTrashFolder(file.path, file.trashPath))
+        return QObject::tr("The folder “%1” now leads to the trash, so “%2” can't be put back. Try again when the "
+                           "original folder is back.").arg(folder, original.fileName());
+    // A link that leads to no folder takes no file either, and Undo says that the folder is gone.
+    if (!QFileInfo(folder).isSymLink() || !QFileInfo(folder).isDir() ||
+        (!file.folder.isEmpty() && folderIdentity(file.path) == file.folder))
+        return {};
+    return QObject::tr("The folder “%1” is a link that doesn't seem to lead to the folder “%2” was in, so “%2” can't be "
+                       "put back. Try again when the original folder is back.")
+        .arg(folder, original.fileName());
 }
 
 bool hasExtraEntry(const QString &path, const QString &trashPath) {
@@ -271,6 +293,7 @@ std::optional<Trashed> moveToTrash(const QString &path, QString *error, const QS
             *error = QObject::tr("“%1” is no longer there.").arg(QFileInfo(path).fileName());
         return std::nullopt;
     }
+    const QByteArray folder = folderIdentity(path);
     // A file leaves its folder by a rename; where the folder can't change, QFile::moveToTrash would
     // link it into the trash and leave the link there when the original can't go.
     const bool folderWritable = ::access(QFile::encodeName(QFileInfo(path).absolutePath()).constData(), W_OK) == 0;
@@ -298,6 +321,7 @@ std::optional<Trashed> moveToTrash(const QString &path, QString *error, const QS
     else if (error && trashPath.isEmpty())
         *error = QObject::tr("The move to the trash stopped after “%1”.").arg(QFileInfo(path).fileName());
     Trashed trashed = trashedAt(path, trashPath);
+    trashed.folder = folder;
     // Another program can already have put another file there, which must never come back as this one. Qt 6.12
     // only links or renames, never copies, so the file keeps its identity, which its stamp starts with. Where a
     // move does change it, as for a file from a lower layer of an overlay filesystem, nobody can tell the two
@@ -361,6 +385,15 @@ QString unreadableFolder(const QString &sidecar) {
                        "the sidecar “%2”.").arg(QFileInfo(sidecar).absolutePath(), fileName(sidecar));
 }
 
+// Whether what is at path can be a photo: not a folder, and not a link to nothing. What can't be told counts, so the
+// photo keeps its sidecar.
+bool canBePhoto(const QString &path) {
+    struct stat status {};
+    if (::stat(QFile::encodeName(path).constData(), &status) == 0)
+        return !S_ISDIR(status.st_mode);
+    return errno != ENOENT && errno != ENOTDIR && errno != ELOOP;
+}
+
 // The file name of another photo in sidecar's folder with its base name, other than except, which shares
 // the sidecar, whether cataloged or not: a file in any format import takes (issue #298). Empty when there
 // is none, and nullopt when the folder can't be read to its end.
@@ -381,7 +414,7 @@ std::optional<QString> pairedFile(const QString &sidecar, const QSet<QString> &e
         const QString name = QFile::decodeName(entry->d_name);
         const QFileInfo other(folder.filePath(name));
         if (other.completeBaseName() == base && !except.contains(other.filePath()) &&
-            isImportablePhoto(name) && !other.isDir())
+            isImportablePhoto(name) && canBePhoto(other.filePath()))
             return name;
     }
 }
@@ -1281,8 +1314,10 @@ QString PhotoFiles::undo() {
                 continue;
             }
             int code = 0;
-            // Checked again right before its move: the trash may have changed since the check above.
-            QString error = photofiles::trashedFileError(file);
+            // Checked again right before its move: its folder or the trash may have changed since the check above.
+            QString error = photofiles::folderError(file);
+            if (error.isEmpty())
+                error = photofiles::trashedFileError(file);
             if (error.isEmpty() && !moveWithoutReplacing(file.trashPath, file.path, &code))
                 error = tr("“%1” couldn't be put back: %2").arg(fileName(file.path), errorText(code));
             if (!error.isEmpty()) {

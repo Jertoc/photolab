@@ -46,6 +46,9 @@ struct Trashed {
     // The bytes of its .trashinfo, which name the path it came from and when it went, or empty when it couldn't
     // be read.
     QByteArray info;
+    // The folder it left, behind any link: its device, inode number, and creation time. Empty when it couldn't be
+    // read.
+    QByteArray folder;
     bool operator==(const Trashed &other) const { return path == other.path && trashPath == other.trashPath; }
 };
 // Moves the file at path into the desktop trash, as the freedesktop.org trash specification sets out
@@ -75,7 +78,8 @@ QString trashedFileError(const Trashed &file, bool *gone = nullptr);
 // its first name stays when the folder can't change by then, or someone put it back (issue #298). Never while its
 // folder is the trash's own, as through a link: the file is only in the trash then.
 bool isBack(const Trashed &file);
-// Why the file can't come back while its folder is the trash's own, or empty when it isn't.
+// Why the file can't come back to its folder as it is now: it is the trash's own, or a link that doesn't lead to the
+// folder the file left, or not for certain. Empty for any other; a real folder is never compared.
 QString folderError(const Trashed &file);
 // Whether the trash holds the file at path at trashPath too, as an entry of its own. It stays there, with its
 // .trashinfo: removing a name by its path could take a file's last one, or another file's.

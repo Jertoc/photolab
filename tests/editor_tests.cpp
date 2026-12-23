@@ -524,6 +524,11 @@ struct TrashedFixture : FilesFixture {
                     result.insert(entry, trashed[entry]);
         return result;
     }
+    // Why Undo refuses while the photos' folder is a link to another one.
+    static QString anotherFolder(const QString &folder, const QString &name) {
+        return "The folder “" + folder + "” is a link that doesn't seem to lead to the folder “" + name +
+               "” was in, so “" + name + "” can't be put back. Try again when the original folder is back.";
+    }
     static QString extraEntry(const QString &path) {
         return "An extra entry for “" + QFileInfo(path).fileName() +
                "” was left in the trash, as the file itself was in its folder.";
@@ -15137,6 +15142,10 @@ private slots:
         QTest::newRow("video") << "pair.mp4" << "" << false << false;
         QTest::newRow("no extension") << "pair" << "" << false << false;
         QTest::newRow("folder named as a photo") << "pair.png/" << "" << false << false;
+        QTest::newRow("broken link named as a photo") << "pair.png -> nowhere.png" << "" << false << false;
+        QTest::newRow("link that leads to itself") << "pair.png -> pair.png" << "" << false << false;
+        QTest::newRow("link to a photo") << "pair.png -> b.png" << "" << false << true;
+        QTest::newRow("link to a place that can't be read") << "pair.png -> locked/b.png" << "" << false << true;
         QTest::newRow("photo of a longer name") << "pair.2.png" << "" << false << false;
     }
     void keepsASidecarAnyOtherPhotoUses() {
@@ -15146,6 +15155,10 @@ private slots:
         QFETCH(bool, shares);
         if (!plugin.isEmpty() && !QImageReader::supportedImageFormats().contains(plugin.toLatin1()))
             QSKIP("Qt's plugin for this format isn't installed, so Photo Lab can't import it.");
+        const QString target = other.section(" -> ", 1);
+        other = other.section(" -> ", 0, 0);
+        if (target.contains("locked") && ::geteuid() == 0)
+            QSKIP("Root can read any folder.");
         TrashedFixture f;
         f.prepare();
         QVERIFY(!QTest::currentTestFailed());
@@ -15154,8 +15167,13 @@ private slots:
         QImage image(40, 20, QImage::Format_RGB32);
         image.fill(Qt::darkGreen);
         QVERIFY(image.save(jpeg, "JPEG"));
+        const QByteArray locked = QFile::encodeName(f.dir.filePath("locked"));
+        QCOMPARE(::mkdir(locked.constData(), 0), 0);
+        const auto readable = qScopeGuard([&] { ::chmod(locked.constData(), 0700); });
         if (other.endsWith('/'))
             QVERIFY(QDir().mkpath(path) && write(path + "inside.txt", "in the folder"));
+        else if (!target.isEmpty())
+            QVERIFY(QFile::link(target.contains("locked") ? f.dir.filePath(target) : target, path));
         else
             QVERIFY(cataloged ? image.save(path) : write(path, "beside the photo, not in the catalog"));
         const QStringList imported = cataloged ? QStringList{jpeg, path} : QStringList{jpeg};
@@ -16639,8 +16657,8 @@ private slots:
 
     // Issue #298, step 2: the photos' folder moved after the import, as to a bigger drive, and a link to it is at the
     // old path. Undo puts the files back through the link, and then the earlier step. Where no folder is behind the
-    // path it refuses, and so it does when the trash is on another drive than the folder is now; then nothing
-    // changes, and Undo works once the folder is back.
+    // path, or the link leads to another folder than the one the files left, as after a copy to another drive, it
+    // refuses; then nothing changes, and Undo works once the folder is back. A real folder there always will do.
     void undoFollowsALinkToTheFolder_data() {
         QTest::addColumn<QString>("name");
         QTest::addColumn<QString>("how");
@@ -16649,6 +16667,9 @@ private slots:
         QTest::newRow("with an earlier step") << "a" << "earlier";
         QTest::newRow("on another drive") << "a" << "drive";
         QTest::newRow("linked only after the trash") << "a" << "after";
+        QTest::newRow("deleted and made again") << "a" << "again";
+        QTest::newRow("replaced by a link to another folder") << "a" << "other";
+        QTest::newRow("its link now leads to another folder") << "a" << "relinked";
         QTest::newRow("link that leads nowhere") << "a" << "nowhere";
         QTest::newRow("folder missing") << "a" << "missing";
         QTest::newRow("on another drive only after the trash") << "a" << "driveAfter";
@@ -16687,7 +16708,9 @@ private slots:
         if (how == "earlier")
             QVERIFY(f.trashPhotos({f.bKey}));
         const bool after = how == "after" || how == "driveAfter";
-        const bool linkedFirst = how == "linked" || how == "earlier" || how == "drive";
+        const bool linkedFirst = how == "linked" || how == "earlier" || how == "drive" || how == "relinked";
+        const bool elsewhere = how == "other" || how == "relinked";
+        const bool refuses = elsewhere || how == "nowhere" || how == "missing" || how == "driveAfter";
         if (linkedFirst)
             QVERIFY(link());
         if (how == "drive")
@@ -16697,24 +16720,35 @@ private slots:
         if (after)
             QVERIFY(link());
 
-        if (how == "nowhere" || how == "missing" || how == "driveAfter") {
+        if (how == "again") {
+            // Every file but those in the trash is there again, in a new folder.
+            QVERIFY(QFile::rename(f.folder, aside) && QDir().mkpath(f.folder));
+            for (const auto &file : TrashedFixture::names(aside))
+                QVERIFY(QFile::rename(aside + "/" + file, f.folder + "/" + file));
+            QVERIFY(QDir().rmdir(aside));
+        }
+        // Only another photo is there, which would share the sidecar.
+        const QString unrelated = f.dir.filePath("unrelated");
+        if (elsewhere)
+            QVERIFY(QDir().mkpath(unrelated) && write(unrelated + "/a.jpg", "another photo"));
+
+        if (refuses) {
             if (how != "driveAfter")
                 QVERIFY(QFile::rename(f.folder, aside));
             if (how == "nowhere")
                 QVERIFY(QFile::link(f.dir.filePath("nowhere"), f.folder));
+            if (elsewhere)
+                QVERIFY(QFile::link(unrelated, f.folder));
             const auto trashed = TrashedFixture::contents(f.trashFolder);
             const QString file = "“" + f.prefix + "a.png”";
-            if (how == "driveAfter") {
-                QSignalSpy finished(f.backend.get(), &Backend::fileOperationFinished);
-                QCOMPARE(f.backend->undoFileOperation(), QString());
-                QVERIFY(finished.wait(10000));
-                const QString error = finished.first().at(1).toString();
-                QVERIFY2(error.startsWith(file + " couldn't be put back: "), qPrintable(error));
-                QVERIFY(f.settle());
-            } else {
-                QCOMPARE(f.backend->undoFileOperation(),
-                         "The folder " + file + " was in is gone, so it can't be put back.");
-            }
+            QCOMPARE(f.backend->undoFileOperation(),
+                     how == "nowhere" || how == "missing"
+                         ? "The folder " + file + " was in is gone, so it can't be put back."
+                         : TrashedFixture::anotherFolder(f.folder, f.prefix + "a.png"));
+            QVERIFY(!f.backend->catalogTransfer());
+            if (elsewhere)
+                QCOMPARE(TrashedFixture::contents(unrelated),
+                         (QMap<QString, QByteArray>{{unrelated + "/a.jpg", "another photo"}}));
             QCOMPARE(TrashedFixture::contents(f.trashFolder), trashed);
             QCOMPARE(FilesFixture::keys(*f.backend), (QStringList{f.bKey, f.cKey}));
             QCOMPARE(f.backend->fileUndo().value("kind").toString(), QString("delete"));
@@ -16726,12 +16760,83 @@ private slots:
         if (how == "earlier")
             QVERIFY(f.undoTrash());
         QCOMPARE(QFileInfo(f.folder).isSymLink(), linkedFirst || how == "after");
+        QCOMPARE(QFileInfo::exists(unrelated + "/a.png") || QFileInfo::exists(unrelated + "/a.xmp"), false);
         QCOMPARE(TrashedFixture::contents(f.folder), before);
         QVERIFY(TrashedFixture::contents(f.trashFolder).isEmpty());
         QCOMPARE(FilesFixture::keys(*f.backend), photos);
         FilesFixture::open(*f.backend, key);
         QVERIFY(f.backend->sourceReady());
         QVERIFY(f.settle());
+    }
+
+    // Issue #298 (review of PR #337): the photos' folder becomes a link to another folder while files move, right after
+    // the first one went to the trash or right after Undo started. No file goes to that folder, and the error says
+    // where the trash has them or keeps the step.
+    void aStoppedMoveNeverFollowsALinkElsewhere_data() {
+        QTest::addColumn<bool>("undo");
+        QTest::newRow("the way back of a stopped trash") << false;
+        QTest::newRow("undo, right before its first move") << true;
+    }
+    void aStoppedMoveNeverFollowsALinkElsewhere() {
+        QFETCH(bool, undo);
+        TrashedFixture f;
+        f.prepare();
+        QVERIFY(!QTest::currentTestFailed());
+        const auto before = TrashedFixture::contents(f.folder);
+        const auto photos = FilesFixture::keys(*f.backend);
+        const QString aside = f.dir.filePath("aside"), unrelated = f.dir.filePath("unrelated");
+        QVERIFY(QDir().mkpath(unrelated) && write(unrelated + "/a.jpg", "another photo"));
+        const auto redirect = [&] { return QFile::rename(f.folder, aside) && QFile::link(unrelated, f.folder); };
+        bool redirected = false;
+        QSignalSpy finished(f.backend.get(), &Backend::fileOperationFinished);
+        if (undo) {
+            QVERIFY(f.trashPhotos({f.aKey}));
+            finished.clear();
+            // Every pool thread is taken, so the undo has checked the folder but moves nothing yet.
+            auto *pool = QThreadPool::globalInstance();
+            QSemaphore held, release;
+            const int threads = pool->maxThreadCount();
+            QTRY_COMPARE(pool->activeThreadCount(), 0);
+            for (int i = 0; i < threads; ++i)
+                pool->start([&] {
+                    held.release();
+                    release.acquire();
+                });
+            const auto free = qScopeGuard([&] {
+                release.release(threads);
+                pool->waitForDone();
+            });
+            QVERIFY(held.tryAcquire(threads, 10000));
+            QCOMPARE(f.backend->undoFileOperation(), QString());
+            redirected = redirect();
+        } else {
+            trash_move::afterMove = [&](const QString &path, QString *) {
+                if (path == f.a)
+                    redirected = redirect();
+            };
+            const auto unhook = qScopeGuard([] { trash_move::afterMove = {}; });
+            QCOMPARE(startTrash(*f.backend, {f.aKey, f.bKey}), QString());
+            QVERIFY(finished.wait(10000));
+        }
+        QTRY_COMPARE(finished.size(), 1);
+        QVERIFY(redirected);
+        QVERIFY(f.settle());
+        QCOMPARE(TrashedFixture::contents(unrelated),
+                 (QMap<QString, QByteArray>{{unrelated + "/a.jpg", "another photo"}}));
+        QCOMPARE(f.trash.trashedFiles(), undo ? (QStringList{"a.png", "a.xmp"}) : QStringList{"a.png"});
+        const QString error = finished.first().at(1).toString();
+        QVERIFY2(undo ? error == TrashedFixture::anotherFolder(f.folder, "a.png")
+                      : error.contains(" “a.png” stays in the trash at “" + f.files() + "/a.png”: " +
+                                       TrashedFixture::anotherFolder(f.folder, "a.png")), qPrintable(error));
+        QCOMPARE(f.backend->fileUndo().value("kind").toString(), undo ? QString("delete") : QString());
+        QCOMPARE(FilesFixture::keys(*f.backend), undo ? (QStringList{f.bKey, f.cKey}) : photos);
+
+        QVERIFY(QFile::remove(f.folder) && QFile::rename(aside, f.folder));
+        if (undo) {
+            QVERIFY(f.undoTrash());
+            QCOMPARE(TrashedFixture::contents(f.folder), before);
+            QCOMPARE(FilesFixture::keys(*f.backend), photos);
+        }
     }
 
     // Issue #298 (review of PR #326): right after a photo went, another program moves it out of the trash and puts one
