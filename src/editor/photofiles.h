@@ -37,10 +37,12 @@ bool moveWithoutReplacing(const QString &from, const QString &to, int *error = n
 struct Trashed {
     QString path;
     QString trashPath;
-    // The file's size, modification time, creation time, and inode number, read once it was in the trash,
-    // as a move to another filesystem copies it. Empty when it couldn't be read.
+    // Its creation time and inode number, or, where the filesystem has no creation time or no lasting inode
+    // number, also its size and modification time. Read once it was in the trash, as a move to another
+    // filesystem copies it. Empty when it couldn't be read.
     QByteArray identity;
-    // The bytes of its .trashinfo, which name the path it came from and when it went.
+    // The bytes of its .trashinfo, which name the path it came from and when it went, or empty when it couldn't
+    // be read.
     QByteArray info;
     bool operator==(const Trashed &other) const { return path == other.path && trashPath == other.trashPath; }
 };
@@ -51,9 +53,9 @@ struct Trashed {
 std::optional<Trashed> moveToTrash(const QString &path, QString *error);
 // The file the trash holds at trashPath now, which came from path.
 Trashed trashedAt(const QString &path, const QString &trashPath);
-// Why the trash no longer holds the file it was given at file.trashPath, but nothing or another file, or
-// empty when it does. *gone is set when that can't change: not while the whole trash folder is missing, as
-// on a drive that isn't mounted.
+// Why the file can't come back from the trash, or empty when the trash still holds it at file.trashPath, edited
+// or not. *gone tells whether that is for good: the trash can be read and holds nothing or another file there.
+// Otherwise it can't be told now, as with a folder that can't be read or a drive that isn't mounted.
 QString trashedFileError(const Trashed &file, bool *gone = nullptr);
 // Puts a trashed file back at its path, only if it is still that file and never over anything there, then
 // removes its .trashinfo, as restoring from the trash does. Returns an error, having changed nothing, when
@@ -61,7 +63,7 @@ QString trashedFileError(const Trashed &file, bool *gone = nullptr);
 QString restoreFromTrash(const Trashed &file);
 // The .trashinfo the trash keeps for a file it holds at trashPath.
 QString trashInfoPath(const QString &trashPath);
-// Removes the .trashinfo of a file that has left the trash, unless it is another file's now.
+// Removes the .trashinfo of a file that has left the trash, only if it can be read and is still that file's.
 void removeTrashInfo(const Trashed &file);
 }
 
@@ -110,8 +112,9 @@ public:
     // The folders a folder can move into: the library's folders and the folders holding them, up to
     // but not including the root, without the folder, those inside it, and its own parent.
     QStringList folderTargets(const QString &folder) const;
-    // Undoes the last remove or move to the trash. Returns an empty string when done or started. One that can
-    // never be undone, as a file has left the trash, is forgotten, so the ones before it can be.
+    // Undoes the last remove or move to the trash. Returns an empty string when done or started, or why nothing
+    // was put back. Photos whose files are gone from the trash for good leave the record then, so the next undo
+    // brings back the rest.
     QString undo();
     // {kind: "remove", "delete", or "" when there is nothing to undo, count: photos it would bring back}.
     QVariantMap undoState() const;
@@ -150,8 +153,12 @@ private:
     // Puts an undone record's photos back in the library and queues them.
     void putBack(const Undo &undo);
     // Why a photo at path can't be put back: another original in the library uses its path, or a copy's
-    // original is gone, which sets *gone, as nothing brings it back.
-    QString pathInCatalog(const Undo &undo, bool *gone) const;
+    // original is gone.
+    QString pathInCatalog(const Undo &undo) const;
+    // Takes what can never come back out of the last record, and the record when nothing is left: the photos and
+    // sidecars whose paths are in gone, and copies whose original neither the library nor a record has. Returns a
+    // message that names them, or empty when there are none.
+    QString dropGone(const QStringList &gone);
     // Whether any cataloged photo's path is path or lies inside it, compared as import compares paths.
     bool cataloged(const QString &path, const QString &except = {}) const;
     QString moveFolderTo(const QString &folder, const QString &target, const QString &operation, int status);

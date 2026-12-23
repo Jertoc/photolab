@@ -11,6 +11,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QFutureWatcher>
+#include <QScopeGuard>
 #include <QSet>
 #include <QtConcurrentRun>
 #include <algorithm>
@@ -82,27 +83,50 @@ QString trashInfoPath(const QString &trashPath) {
 }
 
 namespace {
-// What tells the file at path from any other that takes its name, or empty when it can't be read. Neither a
-// move within the filesystem nor new permissions change it.
-QByteArray fileIdentity(const QString &path) {
-    const QByteArray name = QFile::encodeName(path);
-    struct statx status {};
-    struct statfs filesystem {};
-    if (::statx(AT_FDCWD, name.constData(), AT_SYMLINK_NOFOLLOW, STATX_BASIC_STATS | STATX_BTIME, &status) != 0 ||
-        !S_ISREG(status.stx_mode) || ::statfs(name.constData(), &filesystem) != 0)
-        return {};
+// What tells the file with this status from any other that takes its name. A creation time and an inode number
+// that stays decide alone, so the user's own file is known after a change; without both, its size and
+// modification time count too.
+QByteArray identityOf(const struct statx &status, quint32 filesystem) {
     const auto time = [](const statx_timestamp &stamp) {
         return QByteArray::number(qint64(stamp.tv_sec)) + '.' + QByteArray::number(stamp.tv_nsec);
     };
-    // FAT, exFAT, and FUSE filesystems can give a file a new inode number whenever they look it up again.
-    const auto type = quint32(filesystem.f_type);
-    const bool stableInode = type != 0x4d44 && type != 0x2011bab0 && type != 0x65735546;
-    return QByteArray::number(quint64(status.stx_size)) + ' ' + time(status.stx_mtime) + ' ' +
-           (status.stx_mask & STATX_BTIME ? time(status.stx_btime) : QByteArray("-")) + ' ' +
-           (stableInode ? QByteArray::number(quint64(status.stx_ino)) : QByteArray("-"));
+    // FAT, exFAT, FUSE, and SMB filesystems can give a file a new inode number whenever they look it up again.
+    const bool stableInode = filesystem != 0x4d44 && filesystem != 0x2011bab0 && filesystem != 0x65735546 &&
+                             filesystem != 0xff534d42 && filesystem != 0xfe534d42;
+    const bool created = status.stx_mask & STATX_BTIME;
+    const QByteArray stays = (stableInode ? QByteArray::number(quint64(status.stx_ino)) : QByteArray("-")) + ' ' +
+                             (created ? time(status.stx_btime) : QByteArray("-"));
+    return stableInode && created
+        ? stays : stays + ' ' + QByteArray::number(quint64(status.stx_size)) + ' ' + time(status.stx_mtime);
 }
 
-// The bytes of the .trashinfo for the file at trashPath, or empty without one.
+// What a trash folder holds under a name. Unknown when the folder or the file can't be read now, as on a
+// drive that isn't mounted.
+struct Slot {
+    enum State { Unknown, Empty, Taken };
+    State state = Unknown;
+    // For Taken: the file's identity, or empty for anything but a regular file.
+    QByteArray identity;
+};
+Slot trashSlot(const QString &trashPath) {
+    const QFileInfo trashed(trashPath);
+    const QByteArray name = QFile::encodeName(trashed.fileName());
+    const int folder = ::open(QFile::encodeName(trashed.absolutePath()).constData(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (folder < 0)
+        return {};
+    const auto close = qScopeGuard([folder] { ::close(folder); });
+    struct statx status {};
+    struct statfs filesystem {};
+    if (::statx(folder, name.constData(), AT_SYMLINK_NOFOLLOW, STATX_BASIC_STATS | STATX_BTIME, &status) != 0)
+        return {errno == ENOENT ? Slot::Empty : Slot::Unknown, {}};
+    if (!S_ISREG(status.stx_mode))
+        return {Slot::Taken, {}};
+    if (::fstatfs(folder, &filesystem) != 0)
+        return {};
+    return {Slot::Taken, identityOf(status, quint32(filesystem.f_type))};
+}
+
+// The bytes of the .trashinfo for the file at trashPath, or empty when it can't be read.
 QByteArray trashInfo(const QString &trashPath) {
     const QString path = trashInfoPath(trashPath);
     QFile file(path);
@@ -111,24 +135,26 @@ QByteArray trashInfo(const QString &trashPath) {
 }
 
 Trashed trashedAt(const QString &path, const QString &trashPath) {
-    return {path, trashPath, fileIdentity(trashPath), trashInfo(trashPath)};
+    return {path, trashPath, trashSlot(trashPath).identity, trashInfo(trashPath)};
 }
 
 QString trashedFileError(const Trashed &file, bool *gone) {
     const QString name = QFileInfo(file.path).fileName();
-    if (!pathTaken(file.trashPath)) {
-        if (gone)
-            *gone = isFolder(QFileInfo(file.trashPath).absolutePath());
-        return QObject::tr("“%1” is no longer in the trash, so it can't be put back.").arg(name);
-    }
-    // A .trashinfo that has gone leaves nothing to mix up; one that differs belongs to another file.
-    const QByteArray info = trashInfo(file.trashPath);
-    if (!file.identity.isEmpty() && fileIdentity(file.trashPath) == file.identity &&
-        (info == file.info || !pathTaken(trashInfoPath(file.trashPath))))
-        return {};
+    const Slot slot = trashSlot(file.trashPath);
     if (gone)
-        *gone = true;
-    return QObject::tr("The trash now holds another file in place of “%1”, so nothing was put back.").arg(name);
+        *gone = slot.state == Slot::Empty ||
+                (slot.state == Slot::Taken && !file.identity.isEmpty() && slot.identity != file.identity);
+    if (slot.state == Slot::Empty)
+        return QObject::tr("“%1” is no longer in the trash, so it can't be put back.").arg(name);
+    if (slot.state == Slot::Unknown)
+        return QObject::tr("The trash that holds “%1” can't be read now, so nothing was put back. Try again when it "
+                           "can.").arg(name);
+    if (file.identity.isEmpty())
+        return QObject::tr("Photo Lab can't tell whether the trash still holds “%1”, so nothing was put back. You can "
+                           "restore it with your file manager.").arg(name);
+    if (slot.identity != file.identity)
+        return QObject::tr("The trash now holds another file in place of “%1”, so nothing was put back.").arg(name);
+    return {};
 }
 
 void removeTrashInfo(const Trashed &file) {
@@ -313,7 +339,7 @@ void PhotoFiles::putBack(const Undo &undo) {
     emit rowsChanged(undo.photos.isEmpty() ? QString() : undo.photos.first().second.key());
 }
 
-QString PhotoFiles::pathInCatalog(const Undo &undo, bool *gone) const {
+QString PhotoFiles::pathInCatalog(const Undo &undo) const {
     QSet<QString> restored;
     for (const auto &[row, photo] : undo.photos)
         restored.insert(photo.id);
@@ -321,11 +347,9 @@ QString PhotoFiles::pathInCatalog(const Undo &undo, bool *gone) const {
     std::optional<QSet<QString>> originals;
     for (const auto &[row, photo] : undo.photos) {
         if (!photo.copyOf.isEmpty()) {
-            if (!restored.contains(photo.copyOf) && m_library.rowForKey(photo.copyOf) < 0) {
-                *gone = true;
+            if (!restored.contains(photo.copyOf) && m_library.rowForKey(photo.copyOf) < 0)
                 return tr("The original of “%1” is no longer in the catalog, so it can't be put back.")
                     .arg(fileName(photo.path));
-            }
             continue;
         }
         if (!originals) {
@@ -338,6 +362,70 @@ QString PhotoFiles::pathInCatalog(const Undo &undo, bool *gone) const {
             return tr("“%1” is in the catalog again, so it can't be put back.").arg(fileName(photo.path));
     }
     return {};
+}
+
+QString PhotoFiles::dropGone(const QStringList &gone) {
+    Undo &last = m_undo.last();
+    // The originals an undo can still bring back, by this record or an older one.
+    QSet<QString> originals;
+    for (const auto &undo : std::as_const(m_undo))
+        for (const auto &[row, photo] : undo.photos)
+            if (photo.copyOf.isEmpty())
+                originals.insert(photo.id);
+    // Up to five names, so the message stays readable.
+    const auto list = [](const QStringList &names) {
+        const QString shown = names.mid(0, 5).join(QStringLiteral(", "));
+        return names.size() > 5 ? tr("%1, and %2 more").arg(shown).arg(names.size() - 5) : shown;
+    };
+    const auto quoted = [](const QString &path) { return QStringLiteral("“%1”").arg(fileName(path)); };
+    const QSet<QString> goneFiles(gone.cbegin(), gone.cend());
+    QStringList files, copies, stay;
+    for (const auto &path : gone)
+        files.append(quoted(path));
+    decltype(last.photos) photos;
+    // The files of the photos that can still come back.
+    QSet<QString> wanted;
+    int left = 0;
+    for (const auto &[row, photo] : std::as_const(last.photos)) {
+        const bool lost = !photo.copyOf.isEmpty() && !originals.contains(photo.copyOf) &&
+                          m_library.rowForKey(photo.copyOf) < 0;
+        if (lost)
+            copies.append(quoted(photo.path) + QStringLiteral(" (%1)").arg(photo.versionName));
+        if (lost || goneFiles.contains(photo.path)) {
+            ++left;
+            continue;
+        }
+        // Its row in a library without the photos that left the record.
+        photos.append({row - left, photo});
+        wanted.unite({photo.path, sidecarPathFor(photo.path)});
+    }
+    if (files.isEmpty() && copies.isEmpty())
+        return {};
+    last.photos = photos;
+    last.files.removeIf([&](const photofiles::Trashed &file) {
+        if (goneFiles.contains(file.path))
+            return true;
+        // A sidecar whose photo is gone stays in the trash.
+        if (!wanted.contains(file.path))
+            stay.append(quoted(file.path));
+        return !wanted.contains(file.path);
+    });
+    QString message = tr("Nothing was put back.");
+    if (!files.isEmpty())
+        message += tr(" Some files are no longer in the trash, or were replaced there by another file: %1.").arg(list(files));
+    if (!stay.isEmpty())
+        message += tr(" Left in the trash, as its photo is gone: %1.").arg(list(stay));
+    if (!copies.isEmpty())
+        message += tr(" Can't come back, as the original is gone: %1.").arg(list(copies));
+    if (!photos.isEmpty())
+        message += tr(" Undo again to bring back the rest.");
+    else
+        message += last.kind == Undo::Delete ? tr(" This move to the trash can't be undone any more.")
+                                             : tr(" This removal can't be undone any more.");
+    if (photos.isEmpty())
+        m_undo.removeLast();
+    emit undoChanged();
+    return message;
 }
 
 QString PhotoFiles::remove(const QStringList &keys) {
@@ -706,28 +794,21 @@ QString PhotoFiles::undo() {
     // Only once the removal is saved, as for remove itself.
     if (!m_catalog.enabled() || !m_callbacks.canEdit() || !m_catalog.canBackup())
         return busyMessage();
+    // The trash must still hold every file of the record, whatever else has taken its name there. Files that are
+    // gone for good leave the record, so Undo works for the rest, but not while another can't be read (issue #298).
+    QStringList gone;
+    for (const auto &file : m_undo.constLast().files) {
+        bool isGone = false;
+        const QString error = photofiles::trashedFileError(file, &isGone);
+        if (!error.isEmpty() && !isGone)
+            return error;
+        if (isGone)
+            gone.append(file.path);
+    }
+    if (const QString error = dropGone(gone); !error.isEmpty())
+        return error;
     const Undo &last = m_undo.constLast();
-    // The trash must still hold every file of the record, whatever else has taken its name there (issue #298).
-    QString error;
-    bool gone = false;
-    for (const auto &file : last.files) {
-        const QString why = photofiles::trashedFileError(file, &gone);
-        if (error.isEmpty() || gone)
-            error = why;
-        if (gone)
-            break;
-    }
-    if (error.isEmpty())
-        error = pathInCatalog(last, &gone);
-    if (gone) {
-        // It can never be undone, and it would keep every record before it from being undone.
-        const bool trashed = last.kind == Undo::Delete;
-        m_undo.removeLast();
-        emit undoChanged();
-        return error + (trashed ? tr(" This move to the trash can't be undone any more.")
-                                : tr(" This removal can't be undone any more."));
-    }
-    if (!error.isEmpty())
+    if (const QString error = pathInCatalog(last); !error.isEmpty())
         return error;
     if (last.kind == Undo::Remove) {
         const Undo undo = m_undo.takeLast();

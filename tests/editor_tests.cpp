@@ -190,15 +190,17 @@ struct CollectionsFixture {
 // Photos on disk for removing, deleting, and renaming them (issue #232): two photos in a folder of a
 // temporary directory, whose desktop trash (HOME and XDG_DATA_HOME) lies inside it too.
 struct FilesFixture {
+    // Before every photo's name, for photos in a trash that isn't this test's own.
+    const QString prefix;
     QTemporaryDir dir;
     TrashEnvironment trash{dir.path()};
     const QString catalog = dir.filePath("catalog.sqlite3");
     const QString folder = dir.filePath("photos/in");
-    const QString a = folder + "/a.png";
-    const QString b = folder + "/b.png";
-    const QString sidecar = folder + "/a.xmp";
+    const QString a = folder + "/" + prefix + "a.png";
+    const QString b = folder + "/" + prefix + "b.png";
+    const QString sidecar = folder + "/" + prefix + "a.xmp";
 
-    FilesFixture() {
+    explicit FilesFixture(const QString &names = {}) : prefix(names) {
         QDir().mkpath(folder);
         QImage image(40, 20, QImage::Format_RGB32);
         image.fill(QColor(120, 120, 120));
@@ -363,12 +365,14 @@ struct FilesFixture {
 struct TrashedFixture : FilesFixture {
     const QByteArray config = qgetenv("XDG_CONFIG_HOME");
     const bool hadConfig = qEnvironmentVariableIsSet("XDG_CONFIG_HOME");
-    const QString c = folder + "/c.png";
+    const QString c = folder + "/" + prefix + "c.png";
     QString trashFolder = trash.trash();
     QString aKey, bKey, cKey;
     std::unique_ptr<Backend> backend;
 
-    TrashedFixture() { qputenv("XDG_CONFIG_HOME", QFile::encodeName(dir.filePath("config"))); }
+    explicit TrashedFixture(const QString &names = {}) : FilesFixture(names) {
+        qputenv("XDG_CONFIG_HOME", QFile::encodeName(dir.filePath("config")));
+    }
     ~TrashedFixture() {
         backend.reset();
         hadConfig ? qputenv("XDG_CONFIG_HOME", config) : qunsetenv("XDG_CONFIG_HOME");
@@ -387,9 +391,9 @@ struct TrashedFixture : FilesFixture {
         QStringList paths{a, b, c};
         if (pair) {
             image.fill(Qt::darkGreen);
-            paths += {folder + "/pair.dng", folder + "/pair.jpg"};
+            paths += {folder + "/" + prefix + "pair.dng", folder + "/" + prefix + "pair.jpg"};
             QVERIFY(writeSyntheticDng(paths[3]) && image.save(paths[4], "JPEG"));
-            QVERIFY(write(folder + "/pair.xmp", "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"/>\n\n"));
+            QVERIFY(write(folder + "/" + prefix + "pair.xmp", "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"/>\n\n"));
         }
         backend = std::make_unique<Backend>();
         backend->openCatalog(catalog, urls(paths));
@@ -15134,26 +15138,34 @@ private slots:
         QVERIFY(!QTest::currentTestFailed());
     }
 
-    // Issue #298, U1 to U3 and U7: undo puts back only the very files the trash was given. With another
-    // file in place of any of them, or another file's .trashinfo, it refuses and changes nothing, and the
-    // removal before it can still be undone.
+    // Issue #298, U1 to U3, U7, and V3: undo puts back only the very files the trash was given. With one of
+    // them gone, or another file in its place, it refuses and changes nothing; the next undo puts back the
+    // rest, and the one after it the removal before.
     void undoRefusesAnotherFileInTheTrash_data() {
         QTest::addColumn<QString>("swapped");
         QTest::addColumn<QString>("how");
-        QTest::newRow("the photo, by another trashed file") << "a.png" << "trashed";
-        QTest::newRow("only the sidecar, by another trashed file") << "a.xmp" << "trashed";
-        QTest::newRow("one photo of several, by another trashed file") << "c.png" << "trashed";
-        QTest::newRow("a file with the same size and time") << "c.png" << "lookalike";
-        QTest::newRow("a copy of the same file") << "a.png" << "copied";
-        QTest::newRow("only the record") << "c.png" << "record";
-        QTest::newRow("emptied") << "c.png" << "emptied";
+        QTest::addColumn<QStringList>("rest");
+        const QStringList a{"a.png", "a.xmp"}, c{"c.png"};
+        QTest::newRow("the photo, by another trashed file") << "a.png" << "trashed" << c;
+        QTest::newRow("only the sidecar, by another trashed file") << "a.xmp" << "trashed" << QStringList{"a.png", "c.png"};
+        QTest::newRow("one photo of several, by another trashed file") << "c.png" << "trashed" << a;
+        QTest::newRow("a file with the same size and time") << "c.png" << "lookalike" << a;
+        QTest::newRow("a copy of the same file") << "a.png" << "copied" << c;
+        QTest::newRow("a photo is gone") << "c.png" << "emptied" << a;
+        QTest::newRow("a photo with a sidecar is gone") << "a.png" << "emptied" << c;
+        QTest::newRow("only a sidecar is gone") << "a.xmp" << "emptied" << QStringList{"a.png", "c.png"};
     }
     void undoRefusesAnotherFileInTheTrash() {
         QFETCH(QString, swapped);
         QFETCH(QString, how);
+        QFETCH(QStringList, rest);
         TrashedFixture f;
         f.prepare();
         QVERIFY(!QTest::currentTestFailed());
+        FilesFixture::open(*f.backend, f.aKey);
+        f.backend->adjust(Adjustments::Exposure, 100);
+        f.backend->finishAdjustment();
+        QVERIFY(f.settle());
         // An earlier removal, of b, then a, with its sidecar, and c go to the trash.
         QCOMPARE(f.backend->removePhotos({f.bKey}), QString());
         QVERIFY(f.settle());
@@ -15166,9 +15178,7 @@ private slots:
         struct stat status {};
         QVERIFY(::stat(QFile::encodeName(slot).constData(), &status) == 0);
         QVERIFY(QDir().mkpath(QFileInfo(other).absolutePath()));
-        if (how == "record") {
-            QVERIFY(write(info, "[Trash Info]\nPath=/elsewhere/c.png\nDeletionDate=2026-01-01T00:00:00\n"));
-        } else if (how == "trashed" || how == "emptied") {
+        if (how == "trashed" || how == "emptied") {
             // The file goes from the trash for good, and, in the first case, another folder's takes its name.
             QVERIFY(QFile::remove(slot) && QFile::remove(info));
             if (how == "trashed") {
@@ -15194,16 +15204,124 @@ private slots:
         QCOMPARE(TrashedFixture::contents(f.trashFolder), trashBefore);
         QCOMPARE(TrashedFixture::contents(f.folder), photosBefore);
         QVERIFY(FilesFixture::keys(*f.backend).isEmpty());
-        QVERIFY2(refusal.contains("“" + swapped + "”") && refusal.contains("can't be undone any more") &&
-                     refusal.contains(how == "emptied" ? "no longer in the trash" : "another file"),
-                 qPrintable(refusal));
+        QVERIFY2(refusal.contains("“" + swapped + "”") && refusal.contains("Undo again"), qPrintable(refusal));
+
+        // The rest comes back, and what the trash holds of the others stays.
+        QCOMPARE(f.backend->fileUndo().value("kind").toString(), QString("delete"));
+        QVERIFY(f.undoTrash());
+        auto photosAfter = photosBefore, trashAfter = trashBefore;
+        for (const auto &name : rest) {
+            photosAfter.insert(f.folder + "/" + name, trashAfter.take(f.files() + "/" + name));
+            trashAfter.remove(f.info() + "/" + name + ".trashinfo");
+        }
+        QCOMPARE(TrashedFixture::contents(f.folder), photosAfter);
+        QCOMPARE(TrashedFixture::contents(f.trashFolder), trashAfter);
+        QStringList back;
+        for (const auto &[name, key] : {std::pair<QString, QString>{"a.png", f.aKey}, {"c.png", f.cKey}})
+            if (rest.contains(name))
+                back.append(key);
+        QCOMPARE(FilesFixture::keys(*f.backend), back);
+        if (back.contains(f.aKey)) {
+            FilesFixture::open(*f.backend, f.aKey);
+            QCOMPARE(f.backend->values()[Adjustments::Exposure].toInt(), 100);
+            QVERIFY(f.settle());
+        }
 
         // The removal before it is next, and still comes back.
         QCOMPARE(f.backend->fileUndo().value("kind").toString(), QString("remove"));
         QCOMPARE(f.backend->undoFileOperation(), QString());
-        QCOMPARE(FilesFixture::keys(*f.backend), QStringList{f.bKey});
+        QVERIFY(FilesFixture::keys(*f.backend).contains(f.bKey));
         QCOMPARE(f.backend->fileUndo().value("kind").toString(), QString());
         QVERIFY(f.settle());
+    }
+
+    // Issue #298, V1, V2, and V4: a file edited in the trash is still the user's own and comes back, and so does
+    // one whose .trashinfo can't be read or is another's, which then stays. A trash that can't be read, or a
+    // file that wasn't known when it went, is refused with the record whole, for another try.
+    void undoKeepsWhatItCantTell_data() {
+        QTest::addColumn<QString>("how");
+        QTest::addColumn<bool>("refused");
+        QTest::newRow("another modification time") << "touched" << false;
+        QTest::newRow("edited in place") << "edited" << false;
+        QTest::newRow("another file's .trashinfo") << "record" << false;
+        QTest::newRow("no permission for the .trashinfo") << "info" << false;
+        QTest::newRow("no permission for the .trashinfo folder") << "infoFolder" << false;
+        QTest::newRow("no permission for the trash folder") << "folder" << true;
+        QTest::newRow("no permission for the whole trash") << "trash" << true;
+        QTest::newRow("a missing trash folder") << "missing" << true;
+        QTest::newRow("unknown when it went") << "unknown" << true;
+    }
+    void undoKeepsWhatItCantTell() {
+        QFETCH(QString, how);
+        QFETCH(bool, refused);
+        const bool permission = QStringList{"info", "infoFolder", "folder", "trash"}.contains(how);
+        if (permission && ::geteuid() == 0)
+            QSKIP("Root reads files without permission.");
+        TrashedFixture f;
+        f.prepare();
+        QVERIFY(!QTest::currentTestFailed());
+        QVERIFY(f.trashPhotos({f.aKey, f.cKey}));
+        const QString slot = f.files() + "/c.png", info = f.info() + "/c.png.trashinfo", away = f.dir.filePath("away");
+        const auto trashBefore = TrashedFixture::contents(f.trashFolder);
+
+        if (how == "unknown") {
+            auto file = photofiles::trashedAt(f.c, slot);
+            file.identity.clear();
+            bool gone = true;
+            QVERIFY(!photofiles::trashedFileError(file, &gone).isEmpty());
+            QVERIFY(!gone);
+            QVERIFY(!photofiles::restoreFromTrash(file).isEmpty());
+            QCOMPARE(TrashedFixture::contents(f.trashFolder), trashBefore);
+            QVERIFY(!QFileInfo::exists(f.c));
+            return;
+        }
+        const QString locked = how == "info" ? info : how == "infoFolder" ? f.info() : how == "folder" ? f.files()
+                                                                                                        : f.trashFolder;
+        const auto unlock = qScopeGuard([&] {
+            if (permission)
+                ::chmod(QFile::encodeName(locked).constData(), 0700);
+        });
+        if (permission)
+            QCOMPARE(::chmod(QFile::encodeName(locked).constData(), 0), 0);
+        else if (how == "touched") {
+            const timespec times[]{{1000000000, 0}, {1000000000, 0}};
+            QVERIFY(::utimensat(AT_FDCWD, QFile::encodeName(slot).constData(), times, 0) == 0);
+        } else if (how == "edited") {
+            QVERIFY(write(slot, "edited in the trash"));
+        } else if (how == "record") {
+            QVERIFY(write(info, "[Trash Info]\nPath=/elsewhere/c.png\nDeletionDate=2026-01-01T00:00:00\n"));
+        } else if (how == "missing") {
+            QVERIFY(QDir().rename(f.trashFolder, away));
+        }
+
+        if (refused) {
+            for (int attempt = 0; attempt < 2; ++attempt) {
+                const QString refusal = f.backend->undoFileOperation();
+                QVERIFY2(refusal.contains("can't be read now"), qPrintable(refusal));
+                QCOMPARE(f.backend->fileUndo().value("count").toInt(), 2);
+                QCOMPARE(FilesFixture::keys(*f.backend), QStringList{f.bKey});
+                QVERIFY(!QFileInfo::exists(f.a) && !QFileInfo::exists(f.c));
+            }
+            if (permission)
+                QCOMPARE(::chmod(QFile::encodeName(locked).constData(), 0700), 0);
+            else
+                QVERIFY(QDir().rename(away, f.trashFolder));
+            QCOMPARE(TrashedFixture::contents(f.trashFolder), trashBefore);
+        }
+        QVERIFY(f.undoTrash());
+        QCOMPARE(FilesFixture::keys(*f.backend), (QStringList{f.aKey, f.bKey, f.cKey}));
+        QVERIFY(QFileInfo::exists(f.a) && QFileInfo::exists(f.sidecar) && QFileInfo::exists(f.c));
+        if (how == "edited")
+            QCOMPARE(fileState(f.c).bytes, QByteArray("edited in the trash"));
+        else
+            QCOMPARE(fileState(f.c).bytes, trashBefore.value(slot));
+        QVERIFY(TrashedFixture::names(f.files()).isEmpty());
+        if (permission)
+            QCOMPARE(::chmod(QFile::encodeName(locked).constData(), 0700), 0);
+        // Only a .trashinfo known to be the file's own goes.
+        QCOMPARE(TrashedFixture::names(f.info()),
+                 how == "infoFolder" ? (QStringList{"a.png.trashinfo", "a.xmp.trashinfo", "c.png.trashinfo"})
+                 : how == "info" || how == "record" ? QStringList{"c.png.trashinfo"} : QStringList{});
     }
 
     // Issue #298, U2: each file is checked again right before it moves. One swapped after undo started sends
@@ -15322,7 +15440,11 @@ private slots:
         QFETCH(QStringList, trashed);
         QFETCH(bool, otherDrive);
         // Another drive's trash is a folder at its top, here /dev/shm, a filesystem in memory. Only one this
-        // test makes is used, and it goes again after.
+        // test makes is used, with names only this run uses, and only those go again after.
+        const QString prefix = otherDrive ? QUuid::createUuid().toString(QUuid::WithoutBraces) + "-" : QString();
+        for (auto *names : {&photos, &trashed})
+            for (auto &name : *names)
+                name.prepend(prefix);
         const QString driveTrash = QString("/dev/shm/.Trash-%1").arg(::getuid());
         const QByteArray temporary = qgetenv("TMPDIR");
         const bool hadTemporary = qEnvironmentVariableIsSet("TMPDIR");
@@ -15346,7 +15468,7 @@ private slots:
             for (const QString folder : {"/files", "/info", ""})
                 QDir().rmdir(driveTrash + folder);
         });
-        TrashedFixture f;
+        TrashedFixture f(prefix);
         hadTemporary ? qputenv("TMPDIR", temporary) : qunsetenv("TMPDIR");
         if (otherDrive) {
             QVERIFY(f.folder.startsWith("/dev/shm/"));
@@ -15406,45 +15528,90 @@ private slots:
             QVERIFY(finished.wait(10000));
         QCOMPARE(TrashedFixture::contents(f.trashFolder), trash);
         QCOMPARE(TrashedFixture::contents(f.folder), left);
-        QVERIFY2(refusal.contains("another file in place of “" + trashed.last() + "”"), qPrintable(refusal));
+        QVERIFY2(refusal.contains("replaced there by another file: “" + trashed.last() + "”"), qPrintable(refusal));
         QVERIFY(f.settle());
     }
 
-    // Issue #298, U7: a trash that can never be undone goes, with the removals that need its photos, but not
-    // one whose trash folder is only away, as on a drive that isn't mounted.
+    // Issue #298, U7 and V3: a trash with nothing left to undo goes. A copy whose original went for good with it
+    // leaves the removal before, and the unrelated photos of that removal still come back with their edits.
     void undoGetsPastATrashThatIsGone() {
         TrashedFixture f;
         f.prepare();
         QVERIFY(!QTest::currentTestFailed());
         auto &backend = *f.backend;
-        QCOMPARE(backend.removePhotos({f.bKey}), QString());
+        FilesFixture::open(backend, f.bKey);
+        backend.adjust(Adjustments::Exposure, 100);
+        backend.finishAdjustment();
+        QVERIFY(f.settle());
+        QCOMPARE(backend.removePhotos({f.cKey}), QString());
         QVERIFY(f.settle());
         QCOMPARE(backend.createVirtualCopies({f.aKey}), 1);
         QVERIFY(f.settle());
-        QCOMPARE(backend.removePhotos({FilesFixture::keys(backend).last()}), QString());
+        QStringList copies = FilesFixture::keys(backend);
+        copies.removeAll(f.aKey);
+        copies.removeAll(f.bKey);
+        QCOMPARE(copies.size(), 1);
+        QCOMPARE(backend.removePhotos({copies.first(), f.bKey}), QString());
         QVERIFY(f.settle());
-        QVERIFY(f.trashPhotos({f.aKey}));
-
-        const QString away = f.dir.filePath("away");
-        QVERIFY(QDir().rename(f.trashFolder, away));
-        QVERIFY(backend.undoFileOperation().contains("no longer in the trash"));
-        QCOMPARE(backend.fileUndo().value("kind").toString(), QString("delete"));
-        QVERIFY(QDir().rename(away, f.trashFolder));
-        QVERIFY(f.undoTrash());
         QVERIFY(f.trashPhotos({f.aKey}));
 
         for (const auto &path : {f.files() + "/a.png", f.files() + "/a.xmp", f.info() + "/a.png.trashinfo",
                                  f.info() + "/a.xmp.trashinfo"})
             QVERIFY(QFile::remove(path));
-        QVERIFY(backend.undoFileOperation().contains("can't be undone any more"));
-        // The copy's original went for good with it.
+        QString refusal = backend.undoFileOperation();
+        QVERIFY2(refusal.contains("“a.png”, “a.xmp”") && refusal.contains("can't be undone any more"),
+                 qPrintable(refusal));
         QCOMPARE(backend.fileUndo().value("kind").toString(), QString("remove"));
-        const QString refusal = backend.undoFileOperation();
-        QVERIFY2(refusal.contains("original") && refusal.contains("can't be undone any more"), qPrintable(refusal));
-        QCOMPARE(FilesFixture::keys(backend), QStringList{f.cKey});
+        QCOMPARE(backend.fileUndo().value("count").toInt(), 2);
+        refusal = backend.undoFileOperation();
+        QVERIFY2(refusal.contains("original is gone: “a.png” (") && refusal.contains("Undo again"), qPrintable(refusal));
+        QVERIFY(FilesFixture::keys(backend).isEmpty());
+        QCOMPARE(backend.fileUndo().value("count").toInt(), 1);
         QCOMPARE(backend.undoFileOperation(), QString());
-        QCOMPARE(FilesFixture::keys(backend), (QStringList{f.cKey, f.bKey}));
+        QCOMPARE(FilesFixture::keys(backend), QStringList{f.bKey});
+        FilesFixture::open(backend, f.bKey);
+        QCOMPARE(backend.values()[Adjustments::Exposure].toInt(), 100);
         QVERIFY(f.settle());
+        QCOMPARE(backend.undoFileOperation(), QString());
+        QCOMPARE(FilesFixture::keys(backend).size(), 2);
+        QVERIFY(f.settle());
+
+        // The removal of a copy alone goes with its original.
+        QCOMPARE(backend.createVirtualCopies({f.bKey}), 1);
+        QVERIFY(f.settle());
+        copies = FilesFixture::keys(backend);
+        copies.removeAll(f.bKey);
+        copies.removeAll(f.cKey);
+        QCOMPARE(copies.size(), 1);
+        QCOMPARE(backend.removePhotos(copies), QString());
+        QVERIFY(f.settle());
+        QVERIFY(f.trashPhotos({f.bKey}));
+        QVERIFY(QFile::remove(f.files() + "/b.png"));
+        for (int step = 0; step < 2; ++step) {
+            refusal = backend.undoFileOperation();
+            QVERIFY2(refusal.contains("can't be undone any more"), qPrintable(refusal));
+        }
+        QCOMPARE(backend.fileUndo().value("kind").toString(), QString());
+    }
+
+    // Issue #298, V3: with several photos and the pair in one trash, those left keep their order, and the shared
+    // sidecar comes back with the half of the pair that does.
+    void undoBringsBackTheRestInOrder() {
+        TrashedFixture f;
+        f.prepare(true);
+        QVERIFY(!QTest::currentTestFailed());
+        const QString raw = FilesFixture::key(*f.backend, f.folder + "/pair.dng");
+        const QString jpeg = FilesFixture::key(*f.backend, f.folder + "/pair.jpg");
+        QVERIFY(f.trashPhotos({f.aKey, f.bKey, raw, jpeg}));
+        QVERIFY(QFile::remove(f.files() + "/a.png") && QFile::remove(f.files() + "/pair.dng"));
+        const QString refusal = f.backend->undoFileOperation();
+        QVERIFY2(refusal.contains("“a.png”, “pair.dng”") && refusal.contains("photo is gone: “a.xmp”") &&
+                     refusal.contains("Undo again"), qPrintable(refusal));
+        QCOMPARE(f.backend->fileUndo().value("count").toInt(), 2);
+        QVERIFY(f.undoTrash());
+        QCOMPARE(TrashedFixture::names(f.folder), (QStringList{"b.png", "c.png", "pair.jpg", "pair.xmp"}));
+        QCOMPARE(TrashedFixture::names(f.files()), QStringList{"a.xmp"});
+        QCOMPARE(FilesFixture::keys(*f.backend), (QStringList{f.bKey, f.cKey, jpeg}));
     }
 
     // Issue #232, decision D1: an original that still has virtual copies isn't moved to the trash, and
