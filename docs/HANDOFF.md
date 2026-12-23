@@ -16,6 +16,13 @@ Read this when joining the project, resuming work, or switching agents. [AGENTS.
 | CI runner | Since CI pinning (commit `333e55f`), `.github/workflows/test.yml` runs the Build and test job on GitHub-hosted `ubuntu-latest` inside the pinned `archlinux:latest` container, with no self-hosted runner. Earlier, [PR #203](https://github.com/Jertoc/photolab/pull/203) had moved the job to a self-hosted runner because hosted Actions minutes ran out; PR #203 was merged with `gh pr merge` at the maintainer's request, without `bin/finish-pr` or a fresh review, and CI passed on its head `1d72ab0`. |
 | Verification | Each PR below passed `bin/test`, a fresh review recorded on the PR, and GitHub Actions before `bin/finish-pr` merged it. |
 
+## Issue #294 flaky panel drag test
+
+On `fix/294-panel-drag-test` (base `260fc1b`). `UiTests::layoutPersistsAcrossARestart` sometimes found the library's panel at 240 px instead of 280. Tests only; the app is unchanged.
+
+- **Cause:** the test pressed the panel's grip right after G, before the library's first layout. Until then the library has no width, so its panel is at the least width (180), and a 60 px drag from there ends at 240. Before the first frame is drawn the layout is done and the panel is at 220, so a person never sees the grip in the early place.
+- **Fix:** the test waits until the window is laid out (`QQuickTest::qIsPolishScheduled`) before each drag, as `LayoutWindow::click` does, and before it reads the panel's width after the restart. A UI test that takes an item's place right after showing it needs the same wait.
+
 ## Issue #291 click to mark in Library
 
 On `feature/291-click-to-mark` (base `7ff93b0`). A click in Library marks or unmarks a photo instead of opening it. Develop then opens the marked photos, with only those in the filmstrip until **Show all photos**. How it works is under Marked photos in Develop in [Workspace layout](architecture.md#workspace-layout). No catalog schema, imaging, recipe, or dependency change. Marks still last only for the session.

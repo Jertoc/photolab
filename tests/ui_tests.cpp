@@ -11434,6 +11434,9 @@ private slots:
             QVERIFY(w.open(dir.path(), 2, QSize(1400, 900)));
             auto *window = w.window;
             const auto drag = [&](const QString &grip, QPoint by) {
+                // Where the grip is once laid out, as a person would see it. Until its first layout, the library
+                // has no width and its panel is at the least one (issue #294).
+                QTRY_VERIFY(!QQuickTest::qIsPolishScheduled(window));
                 const QPoint from = sceneRect(w.find(grip)).center().toPoint();
                 QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, from);
                 QTest::mouseMove(window, from + by / 2);
@@ -11518,7 +11521,7 @@ private slots:
         QCOMPARE(again.layout.developLeftWidth(), 180);
         QVERIFY(!again.shows("adjustmentSlider0") && again.shows("detailHeading") && !again.shows("metadataPanel"));
         QTest::keyClick(again.window, Qt::Key_G);
-        QTRY_VERIFY(again.shows("libraryPanel"));
+        QTRY_VERIFY(again.shows("libraryPanel") && !QQuickTest::qIsPolishScheduled(again.window));
         QCOMPARE(again.find("libraryPanel")->width(), 280.0);
         QVERIFY(!again.shows("createLibraryAlbum") && again.shows("newLibraryFolder"));
         QTRY_VERIFY(!again.backend.catalogSaving());
