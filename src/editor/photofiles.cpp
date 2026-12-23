@@ -166,11 +166,18 @@ QByteArray trashInfo(const QString &trashPath) {
 }
 
 Trashed trashedAt(const QString &path, const QString &trashPath) {
+    if (trashPath.isEmpty())
+        return {path, {}, {}, {}};
     return {path, trashPath, trashSlot(trashPath).identity, trashInfo(trashPath)};
 }
 
 QString trashedFileError(const Trashed &file, bool *gone) {
     const QString name = QFileInfo(file.path).fileName();
+    if (gone)
+        *gone = false;
+    if (file.trashPath.isEmpty())
+        return QObject::tr("Photo Lab can't tell where the trash holds “%1”, so nothing was put back. You can restore "
+                           "it with your file manager.").arg(name);
     const Slot slot = trashSlot(file.trashPath);
     // Identities compare only when both were read, with the same details; a folder or link is never the file.
     const bool comparable = !file.identity.isEmpty() &&
@@ -196,7 +203,7 @@ void removeTrashInfo(const Trashed &file) {
         QFile::remove(trashInfoPath(file.trashPath));
 }
 
-std::optional<Trashed> moveToTrash(const QString &path, QString *error) {
+std::optional<Trashed> moveToTrash(const QString &path, QString *error, const QString &stamp) {
     if (!isRegularFile(path)) {
         if (error)
             *error = QObject::tr("“%1” is no longer there.").arg(QFileInfo(path).fileName());
@@ -206,12 +213,20 @@ std::optional<Trashed> moveToTrash(const QString &path, QString *error) {
     // copy it into the trash and leave the copy there when the original can't go.
     const bool folderWritable = ::access(QFile::encodeName(QFileInfo(path).absolutePath()).constData(), W_OK) == 0;
     QString trashPath;
-    if (!folderWritable || !QFile::moveToTrash(path, &trashPath) || trashPath.isEmpty() || pathTaken(path)) {
+    const bool moved = folderWritable && QFile::moveToTrash(path, &trashPath);
+    const bool taken = moved && pathTaken(path);
+    // With its own stamp, the file at path is the original, which stayed; any other took its place (issue #298).
+    if (!moved || (taken && !stamp.isEmpty() && photofiles::fileStamp(path) == stamp)) {
         if (error)
             *error = QObject::tr("“%1” couldn't be moved to the trash, so it was left where it is.")
                          .arg(QFileInfo(path).fileName());
         return std::nullopt;
     }
+    if (error && taken)
+        *error = QObject::tr("Another file took the name of “%1” right after it went to the trash, so the move to the "
+                             "trash stopped.").arg(QFileInfo(path).fileName());
+    else if (error && trashPath.isEmpty())
+        *error = QObject::tr("The move to the trash stopped after “%1”.").arg(QFileInfo(path).fileName());
     return trashedAt(path, trashPath);
 }
 
@@ -629,7 +644,7 @@ QVariantMap PhotoFiles::moveToTrash(const QVariantMap &confirmed) {
 
     struct Result {
         QString error;
-        // What the trash keeps: every file, or after an error those of photos whose place another file took.
+        // What went to the trash: every file, or after an error those of photos whose place another file took.
         QList<photofiles::Trashed> files;
     };
     m_catalog.beginTransfer();
@@ -670,8 +685,9 @@ QVariantMap PhotoFiles::moveToTrash(const QVariantMap &confirmed) {
             std::optional<photofiles::Trashed> trashed;
             // Each file is checked again right before it moves (issue #298). The originals have left by the time
             // a sidecar does, so any photo beside it now, also under the name of one of them, still uses it.
-            const auto stamp = photofiles::fileStamp(path);
+            // The listing can take long, so the stamp comes after it.
             const auto paired = i < originals.size() ? std::optional(QString()) : pairedFile(path, {});
+            const auto stamp = photofiles::fileStamp(path);
             if (!stamp)
                 error = unreadableFile(path);
             else if (!paired)
@@ -679,31 +695,49 @@ QVariantMap PhotoFiles::moveToTrash(const QVariantMap &confirmed) {
             else if (*stamp != stamps[i] || !paired->isEmpty())
                 error = tr("“%1” changed after you confirmed, so the move to the trash stopped.").arg(fileName(path));
             else
-                trashed = photofiles::moveToTrash(path, &error);
-            if (!trashed) {
-                // Nothing is half done: what already went comes back from the trash, or the error says
-                // what stays there.
+                trashed = photofiles::moveToTrash(path, &error, stamps[i]);
+            if (trashed)
+                result.files.append(*trashed);
+            if (!error.isEmpty()) {
+                // Nothing is half done: what already went comes back from the trash, or the error says what is
+                // known of it. A photo whose place another file took leaves the catalog, as confirmed, so its
+                // edits never apply to that file. Undo has it, with its sidecar if that didn't come back either,
+                // and finds out later whether the trash still holds them.
                 QList<photofiles::Trashed> kept;
-                for (auto done = result.files.crbegin(); done != result.files.crend(); ++done)
-                    if (const QString stays = photofiles::restoreFromTrash(*done); !stays.isEmpty()) {
-                        error += tr(" “%1” stays in the trash at “%2”: %3")
-                                     .arg(fileName(done->path), done->trashPath, stays);
-                        if (pathTaken(done->path) && photofiles::trashedFileError(*done).isEmpty())
-                            kept.prepend(*done);
-                    }
-                // A photo whose place another file took leaves the catalog, as confirmed, so its edits never
-                // apply to that file. Undo has it, with its sidecar if that stays in the trash too.
                 QSet<QString> left;
-                for (const auto &file : std::as_const(kept))
-                    if (originals.contains(file.path)) {
-                        left.unite({file.path, sidecarPathFor(file.path)});
-                        error += tr(" “%1” left the catalog, so its edits don't apply to the other file. Undo can put "
-                                    "it back once its name is free.").arg(fileName(file.path));
-                    }
+                for (qsizetype at = result.files.size() - 1; at >= 0; --at) {
+                    const auto &done = result.files[at];
+                    bool gone = false;
+                    const bool held = photofiles::trashedFileError(done, &gone).isEmpty();
+                    const QString stays = held ? photofiles::restoreFromTrash(done) : QString();
+                    if (held && stays.isEmpty())
+                        continue;
+                    const bool taken = pathTaken(done.path);
+                    // Someone else can have put the very file back.
+                    if (taken && photofiles::fileStamp(done.path) == stamps[at])
+                        continue;
+                    kept.prepend(done);
+                    const QString name = fileName(done.path);
+                    if (held)
+                        error += tr(" “%1” stays in the trash at “%2”: %3").arg(name, done.trashPath, stays);
+                    else if (done.trashPath.isEmpty())
+                        error += tr(" “%1” went to the trash, but Photo Lab can't tell where it is there.").arg(name);
+                    else if (gone)
+                        error += tr(" “%1” went to the trash at “%2”, but Photo Lab can't find it there now.")
+                                     .arg(name, done.trashPath);
+                    else
+                        error += tr(" “%1” went to the trash at “%2”, but Photo Lab can't read it there now.")
+                                     .arg(name, done.trashPath);
+                    if (!taken || at >= originals.size())
+                        continue;
+                    left.unite({done.path, sidecarPathFor(done.path)});
+                    error += tr(" “%1” left the catalog, so its edits don't apply to the other file.").arg(name);
+                    error += held ? tr(" Undo can put it back once its name is free.")
+                                  : tr(" Undo can put it back only if the trash holds it then and its name is free.");
+                }
                 kept.removeIf([&](const photofiles::Trashed &file) { return !left.contains(file.path); });
                 return Result{error, kept};
             }
-            result.files.append(*trashed);
         }
         return result;
     }));
