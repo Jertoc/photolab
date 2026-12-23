@@ -14732,7 +14732,9 @@ private slots:
         QVERIFY(!QTest::currentTestFailed());
 
         // Once more without undo: after a restart the catalog no longer lists it, and the trash still
-        // holds both files to restore from.
+        // holds both files to restore from. Opening photos saves the selection, so wait for that save, as
+        // deleting waits for every earlier change to be saved.
+        QTRY_VERIFY(!backend.catalogSaving() && backend.canBackupCatalog());
         finished.clear();
         QCOMPARE(backend.deletePhotos({scene.a}), QString());
         QVERIFY(finished.wait(10000));
