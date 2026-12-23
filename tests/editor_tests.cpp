@@ -15250,6 +15250,7 @@ private slots:
         QTest::newRow("no permission for the whole trash") << "trash" << true;
         QTest::newRow("a missing trash folder") << "missing" << true;
         QTest::newRow("unknown when it went") << "unknown" << true;
+        QTest::newRow("known by other details when it went") << "details" << true;
     }
     void undoKeepsWhatItCantTell() {
         QFETCH(QString, how);
@@ -15264,9 +15265,13 @@ private slots:
         const QString slot = f.files() + "/c.png", info = f.info() + "/c.png.trashinfo", away = f.dir.filePath("away");
         const auto trashBefore = TrashedFixture::contents(f.trashFolder);
 
-        if (how == "unknown") {
+        if (how == "unknown" || how == "details") {
             auto file = photofiles::trashedAt(f.c, slot);
-            file.identity.clear();
+            if (how == "unknown")
+                file.identity.clear();
+            else
+                // As if the filesystem had told neither a creation time nor a lasting inode number.
+                file.identity.replace(0, 1, "0");
             bool gone = true;
             QVERIFY(!photofiles::trashedFileError(file, &gone).isEmpty());
             QVERIFY(!gone);
@@ -15612,6 +15617,99 @@ private slots:
         QCOMPARE(TrashedFixture::names(f.folder), (QStringList{"b.png", "c.png", "pair.jpg", "pair.xmp"}));
         QCOMPARE(TrashedFixture::names(f.files()), QStringList{"a.xmp"});
         QCOMPARE(FilesFixture::keys(*f.backend), (QStringList{f.bKey, f.cKey, jpeg}));
+    }
+
+    // Issue #298: once a photo is gone for good, the undo steps before it still put theirs back in the order the
+    // library and an album had.
+    void undoKeepsTheOrderWithoutALostPhoto_data() {
+        // Each step removes ("-") or trashes ("!") photos by letter: a, b, c, d, and e, and k, a copy of a.
+        // "+" adds e to the album. a is then lost from the trash.
+        QTest::addColumn<QStringList>("steps");
+        QTest::newRow("removed before") << QStringList{"-b", "!a"};
+        QTest::newRow("removed with a copy of the lost one") << QStringList{"-kb", "!a"};
+        QTest::newRow("trashed together") << QStringList{"!ab"};
+        QTest::newRow("several steps") << QStringList{"-d", "-b", "!ca"};
+        QTest::newRow("several steps, with a copy") << QStringList{"-kc", "-d", "!b", "!a"};
+        QTest::newRow("a photo added to the album since") << QStringList{"-b", "!ac", "+"};
+        QTest::newRow("a photo added to the album between") << QStringList{"-b", "+", "!ac"};
+    }
+    void undoKeepsTheOrderWithoutALostPhoto() {
+        QFETCH(QStringList, steps);
+        TrashedFixture f;
+        f.prepare(true);
+        QVERIFY(!QTest::currentTestFailed());
+        auto &backend = *f.backend;
+        QMap<QChar, QString> keys{{'a', f.aKey}, {'b', f.bKey}, {'c', f.cKey},
+                                  {'d', FilesFixture::key(backend, f.folder + "/pair.dng")},
+                                  {'e', FilesFixture::key(backend, f.folder + "/pair.jpg")}};
+        if (steps.first().contains('k')) {
+            const QStringList known = FilesFixture::keys(backend);
+            QCOMPARE(backend.createVirtualCopies({f.aKey}), 1);
+            QVERIFY(f.settle());
+            for (const auto &key : FilesFixture::keys(backend))
+                if (!known.contains(key))
+                    keys.insert('k', key);
+        }
+        backend.createAlbum("Picks");
+        const QString album = backend.albums().last().toMap().value("id").toString();
+        const auto add = [&](QChar letter) {
+            backend.addPhotoToAlbum(album, backend.libraryModel()->sourceRowForKey(keys[letter]));
+        };
+        QStringList library = FilesFixture::keys(backend), picks;
+        for (const QChar letter : QString("akbcd"))
+            if (keys.contains(letter)) {
+                add(letter);
+                picks.append(keys[letter]);
+            }
+        QVERIFY(f.settle());
+        QCOMPARE(FilesFixture::albumKeys(backend, "Picks"), picks);
+
+        // Twice: with nothing lost, everything is back in its order; then without a and its copy.
+        for (const bool lost : {false, true}) {
+            for (const auto &step : std::as_const(steps)) {
+                QStringList going;
+                for (const QChar letter : step.mid(1))
+                    going.append(keys[letter]);
+                if (step.startsWith('+')) {
+                    if (!picks.contains(keys['e'])) {
+                        add('e');
+                        picks.append(keys['e']);
+                    }
+                } else if (step.startsWith('-')) {
+                    QCOMPARE(backend.removePhotos(going), QString());
+                } else {
+                    QVERIFY(f.trashPhotos(going));
+                }
+                QVERIFY(f.settle());
+            }
+            if (lost) {
+                QVERIFY(QFile::remove(f.files() + "/a.png"));
+                for (const QChar gone : QString("ak")) {
+                    library.removeAll(keys.value(gone));
+                    picks.removeAll(keys.value(gone));
+                }
+            }
+            for (int press = 0; press < 10 && !backend.fileUndo().value("kind").toString().isEmpty(); ++press) {
+                QSignalSpy finished(&backend, &Backend::fileOperationFinished);
+                const bool trash = backend.fileUndo().value("kind").toString() == "delete";
+                const QString refusal = backend.undoFileOperation();
+                QVERIFY2(refusal.isEmpty() || lost, qPrintable(refusal));
+                if (refusal.isEmpty() && trash)
+                    QVERIFY(!finished.isEmpty() || finished.wait(10000));
+                QVERIFY(f.settle());
+            }
+            QCOMPARE(backend.fileUndo().value("kind").toString(), QString());
+            QCOMPARE(FilesFixture::keys(backend), library);
+            QCOMPARE(FilesFixture::albumKeys(backend, "Picks"), picks);
+            QVERIFY(f.settle());
+        }
+        // The order is saved too.
+        f.backend.reset();
+        f.backend = std::make_unique<Backend>();
+        f.backend->openCatalog(f.catalog);
+        QTRY_COMPARE(FilesFixture::keys(*f.backend), library);
+        QCOMPARE(FilesFixture::albumKeys(*f.backend, "Picks"), picks);
+        QTRY_VERIFY((f.backend->sourceReady() || f.backend->sourceMissing()) && !f.backend->catalogSaving());
     }
 
     // Issue #232, decision D1: an original that still has virtual copies isn't moved to the trash, and

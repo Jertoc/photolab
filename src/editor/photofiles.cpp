@@ -85,7 +85,7 @@ QString trashInfoPath(const QString &trashPath) {
 namespace {
 // What tells the file with this status from any other that takes its name. A creation time and an inode number
 // that stays decide alone, so the user's own file is known after a change; without both, its size and
-// modification time count too.
+// modification time count too. The first character tells which of these it has.
 QByteArray identityOf(const struct statx &status, quint32 filesystem) {
     const auto time = [](const statx_timestamp &stamp) {
         return QByteArray::number(qint64(stamp.tv_sec)) + '.' + QByteArray::number(stamp.tv_nsec);
@@ -94,8 +94,9 @@ QByteArray identityOf(const struct statx &status, quint32 filesystem) {
     const bool stableInode = filesystem != 0x4d44 && filesystem != 0x2011bab0 && filesystem != 0x65735546 &&
                              filesystem != 0xff534d42 && filesystem != 0xfe534d42;
     const bool created = status.stx_mask & STATX_BTIME;
-    const QByteArray stays = (stableInode ? QByteArray::number(quint64(status.stx_ino)) : QByteArray("-")) + ' ' +
-                             (created ? time(status.stx_btime) : QByteArray("-"));
+    const QByteArray stays = QByteArray::number(int(stableInode) + 2 * int(created)) + ' ' +
+                             (stableInode ? QByteArray::number(quint64(status.stx_ino)) : QByteArray()) + ' ' +
+                             (created ? time(status.stx_btime) : QByteArray());
     return stableInode && created
         ? stays : stays + ' ' + QByteArray::number(quint64(status.stx_size)) + ' ' + time(status.stx_mtime);
 }
@@ -141,15 +142,18 @@ Trashed trashedAt(const QString &path, const QString &trashPath) {
 QString trashedFileError(const Trashed &file, bool *gone) {
     const QString name = QFileInfo(file.path).fileName();
     const Slot slot = trashSlot(file.trashPath);
+    // Identities compare only when both were read, with the same details; a folder or link is never the file.
+    const bool comparable = !file.identity.isEmpty() &&
+                            (slot.identity.isEmpty() || slot.identity.front() == file.identity.front());
     if (gone)
         *gone = slot.state == Slot::Empty ||
-                (slot.state == Slot::Taken && !file.identity.isEmpty() && slot.identity != file.identity);
+                (slot.state == Slot::Taken && comparable && slot.identity != file.identity);
     if (slot.state == Slot::Empty)
         return QObject::tr("“%1” is no longer in the trash, so it can't be put back.").arg(name);
     if (slot.state == Slot::Unknown)
         return QObject::tr("The trash that holds “%1” can't be read now, so nothing was put back. Try again when it "
                            "can.").arg(name);
-    if (file.identity.isEmpty())
+    if (!comparable)
         return QObject::tr("Photo Lab can't tell whether the trash still holds “%1”, so nothing was put back. You can "
                            "restore it with your file manager.").arg(name);
     if (slot.identity != file.identity)
@@ -385,18 +389,21 @@ QString PhotoFiles::dropGone(const QStringList &gone) {
     decltype(last.photos) photos;
     // The files of the photos that can still come back.
     QSet<QString> wanted;
-    int left = 0;
+    // The photos that leave: their ids, and their rows, ascending.
+    QSet<QString> leftIds;
+    QList<int> leftRows;
     for (const auto &[row, photo] : std::as_const(last.photos)) {
         const bool lost = !photo.copyOf.isEmpty() && !originals.contains(photo.copyOf) &&
                           m_library.rowForKey(photo.copyOf) < 0;
         if (lost)
             copies.append(quoted(photo.path) + QStringLiteral(" (%1)").arg(photo.versionName));
         if (lost || goneFiles.contains(photo.path)) {
-            ++left;
+            leftIds.insert(photo.id);
+            leftRows.append(row);
             continue;
         }
         // Its row in a library without the photos that left the record.
-        photos.append({row - left, photo});
+        photos.append({row - int(leftRows.size()), photo});
         wanted.unite({photo.path, sidecarPathFor(photo.path)});
     }
     if (files.isEmpty() && copies.isEmpty())
@@ -410,6 +417,24 @@ QString PhotoFiles::dropGone(const QStringList &gone) {
             stay.append(quoted(file.path));
         return !wanted.contains(file.path);
     });
+    // The older records count rows and album places with the photos that left, which would have been back in the
+    // library before them. In turn, find the rows they would have had there, and take those out.
+    for (auto undo = m_undo.rbegin(); undo != m_undo.rend(); ++undo) {
+        for (auto &album : undo->albums)
+            album.photoIds.removeIf([&](const QString &id) { return leftIds.contains(id); });
+        if (undo == m_undo.rbegin())
+            continue;
+        qsizetype before = 0;
+        int added = 0;
+        for (auto &[row, photo] : undo->photos) {
+            for (; before < leftRows.size() && leftRows[before] + added < row; ++before)
+                leftRows[before] += added;
+            row -= int(before);
+            ++added;
+        }
+        for (; before < leftRows.size(); ++before)
+            leftRows[before] += added;
+    }
     QString message = tr("Nothing was put back.");
     if (!files.isEmpty())
         message += tr(" Some files are no longer in the trash, or were replaced there by another file: %1.").arg(list(files));
