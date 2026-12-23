@@ -16,7 +16,7 @@ class CollectionsController;
 struct statx;
 
 // File helpers for removing, deleting, and renaming photos and folders (issue #232). None of them
-// ever deletes a file or replaces one.
+// ever deletes a file or replaces one; leaveTrash takes away one of a file's two names.
 // The sidecar that goes with an original is the one Photo Lab writes, sidecarPathFor's
 // "<dir>/<basename>.xmp".
 namespace photofiles {
@@ -68,9 +68,15 @@ Trashed trashedAt(const QString &path, const QString &trashPath);
 // or not. *gone tells whether that is for good: the trash can be read and holds nothing or another file there.
 // Otherwise it can't be told now, as with a folder that can't be read or a drive that isn't mounted.
 QString trashedFileError(const Trashed &file, bool *gone = nullptr);
-// Puts a trashed file back at its path, only if it is still that file and never over anything there, then
-// removes its .trashinfo, as restoring from the trash does. Returns an error, having changed nothing, when
-// it can't.
+// Whether the file at file.path is the very file that went, rewritten or not: Qt links a file into the trash, and
+// its first name stays when the folder can't change by then, or someone put it back (issue #298).
+bool isBack(const Trashed &file);
+// Takes a file that is back out of the trash: the trash's name goes only when both names were just seen to be one
+// file, and the .trashinfo only when the trash then holds nothing there. What doesn't go stays in the trash.
+void leaveTrash(const Trashed &file);
+// Puts a trashed file back at its path, unless it is back already, only if it is still that file and never over
+// anything there, then removes its .trashinfo, as restoring from the trash does. Returns an error, having changed
+// nothing, when it can't.
 QString restoreFromTrash(const Trashed &file);
 // The .trashinfo the trash keeps for a file it holds at trashPath.
 QString trashInfoPath(const QString &trashPath);

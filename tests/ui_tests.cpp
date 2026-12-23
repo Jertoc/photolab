@@ -39,6 +39,7 @@
 #include <tuple>
 #include <algorithm>
 #include <atomic>
+#include <dlfcn.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #include "architecturefixture.h"
@@ -62,6 +63,21 @@
 #include "test_helpers.h"
 
 using namespace photolab_test;
+
+// Issue #298: this stands in for Qt's move to the trash, as in editor_tests.cpp, so that a test can act right after
+// a file went there, before Photo Lab looks at it.
+namespace trash_move {
+std::function<void(const QString &path, const QString &trashPath)> afterMove;
+}
+bool QFile::moveToTrash(const QString &fileName, QString *pathInTrash) {
+    using Move = bool (*)(const QString &, QString *);
+    static const auto real = reinterpret_cast<Move>(::dlsym(RTLD_NEXT, "_ZN5QFile11moveToTrashERK7QStringPS0_"));
+    if (!real(fileName, pathInTrash))
+        return false;
+    if (trash_move::afterMove)
+        trash_move::afterMove(fileName, *pathInTrash);
+    return true;
+}
 
 namespace {
 // Shows one of Develop's right sections or tools, as E, a section's header, or the tool strip would.
@@ -11131,6 +11147,75 @@ private slots:
         w.settle();
         QVERIFY(!message->isVisible());
         QVERIFY(top() <= before);
+        QVERIFY2(w.warnings.isEmpty(), qPrintable(w.warnings.join('\n')));
+    }
+
+    // Issue #298 (QA of PR #326): with many photos that can't go back, the message leaves room in the smallest
+    // window, and the Undo button brings the photos back. Long file names only make the message scroll.
+    void stoppedTrashKeepsUndoInReach_data() {
+        QTest::addColumn<QSize>("size");
+        QTest::addColumn<bool>("longNames");
+        QTest::newRow("smallest window") << QSize(680, 540) << false;
+        QTest::newRow("larger window") << QSize(1160, 760) << false;
+        QTest::newRow("long names, smallest window") << QSize(680, 540) << true;
+    }
+    void stoppedTrashKeepsUndoInReach() {
+        QFETCH(QSize, size);
+        QFETCH(bool, longNames);
+        if (::geteuid() == 0)
+            QSKIP("Root can read any folder.");
+        QTemporaryDir dir;
+        TrashEnvironment trash(dir.path());
+        ConfigHome config(dir.filePath("config"));
+        ClickWindow w(dir.path(), dir.filePath("ui-settings.json"));
+        QVERIFY(QDir(dir.path()).mkpath("photos"));
+        for (int index = 0; index < 24; ++index)
+            w.names << "photos/" + (longNames ? QString("a long name ").repeated(18) : QString("J")) +
+                           QString("%1").arg(index, 2, 10, QChar('0'));
+        QVERIFY(w.openLibrary(dir.path(), 24, size));
+        QCOMPARE(w.window->size(), size);
+        const QByteArray folder = QFile::encodeName(dir.filePath("photos"));
+        const auto readable = qScopeGuard([&] { ::chmod(folder.constData(), 0700); });
+        int moves = 0;
+        trash_move::afterMove = [&](const QString &path, const QString &trashPath) {
+            // The folder loses all access while the 21st photo is in the trash and still in the folder.
+            if (++moves == 21)
+                QVERIFY(::link(QFile::encodeName(trashPath).constData(), QFile::encodeName(path).constData()) == 0 &&
+                        ::chmod(folder.constData(), 0) == 0);
+        };
+        const auto unhook = qScopeGuard([] { trash_move::afterMove = {}; });
+        w.library->setProperty("reviewKeys", w.keys);
+        QTRY_VERIFY(!w.backend.catalogSaving() && w.backend.canBackupCatalog());
+        QVERIFY(w.click("deleteMarkedPhotos"));
+        QTRY_VERIFY(w.shows("confirmDeletePhotos"));
+        QVERIFY(QMetaObject::invokeMethod(w.find("confirmDeletePhotos"), "clicked"));
+        QTRY_VERIFY(!w.backend.catalogTransferError().isEmpty() && w.backend.photos().size() == 3);
+        QTRY_VERIFY(!w.backend.catalogSaving() && w.backend.canBackupCatalog());
+        w.settle();
+        if (const QByteArray to = qgetenv("PHOTOLAB_STATES_DIR"); !to.isEmpty())
+            QVERIFY(w.window->grabWindow().save(QString::fromLocal8Bit(to) + "/stopped-" + (longNames ? "long-" : "") +
+                                               QString::number(size.width()) + ".png"));
+
+        // The controls have their room above the message, and the message is in the window, whole or scrolling.
+        const QRectF view(0, 0, size.width(), size.height());
+        auto *controls = w.find("libraryControls");
+        const QString room = QString("controls %1 to %2").arg(sceneRect(controls).top()).arg(sceneRect(controls).bottom());
+        QVERIFY2(view.contains(sceneRect(controls)) && controls->height() >= 100, qPrintable(room));
+        auto *area = w.find("catalogTransferError"), *message = w.find("catalogTransferErrorText");
+        QVERIFY(area && message);
+        const QString shown = QString("%1, message %2 to %3, text %4 px").arg(room).arg(sceneRect(area).top())
+                                  .arg(sceneRect(area).bottom()).arg(message->height());
+        QVERIFY2(view.contains(sceneRect(area)) && sceneRect(area).top() >= sceneRect(controls).bottom(),
+                 qPrintable(shown));
+        QVERIFY2((message->height() <= area->height() + 1) == !longNames, qPrintable(shown));
+
+        QCOMPARE(::chmod(folder.constData(), 0700), 0);
+        QVERIFY(w.click("undoFileOperation"));
+        auto *undo = w.find("undoFileOperation");
+        QVERIFY(sceneRect(controls).adjusted(-1, -1, 1, 1).contains(sceneRect(undo)));
+        QTRY_VERIFY2(w.backend.photos().size() == 24, qPrintable(w.find("libraryFileMessage")->property("text").toString()));
+        QTRY_VERIFY(!w.backend.catalogTransfer() && !w.backend.catalogSaving());
+        QVERIFY(trash.trashedFiles().isEmpty() && !w.shows("catalogTransferError"));
         QVERIFY2(w.warnings.isEmpty(), qPrintable(w.warnings.join('\n')));
     }
 
