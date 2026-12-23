@@ -20,6 +20,7 @@
 #include <fcntl.h>
 #include <stdio.h>
 #include <sys/stat.h>
+#include <sys/vfs.h>
 #include <unistd.h>
 
 namespace photofiles {
@@ -80,6 +81,61 @@ QString trashInfoPath(const QString &trashPath) {
                            QStringLiteral(".trashinfo"));
 }
 
+namespace {
+// What tells the file at path from any other that takes its name, or empty when it can't be read. Neither a
+// move within the filesystem nor new permissions change it.
+QByteArray fileIdentity(const QString &path) {
+    const QByteArray name = QFile::encodeName(path);
+    struct statx status {};
+    struct statfs filesystem {};
+    if (::statx(AT_FDCWD, name.constData(), AT_SYMLINK_NOFOLLOW, STATX_BASIC_STATS | STATX_BTIME, &status) != 0 ||
+        !S_ISREG(status.stx_mode) || ::statfs(name.constData(), &filesystem) != 0)
+        return {};
+    const auto time = [](const statx_timestamp &stamp) {
+        return QByteArray::number(qint64(stamp.tv_sec)) + '.' + QByteArray::number(stamp.tv_nsec);
+    };
+    // FAT, exFAT, and FUSE filesystems can give a file a new inode number whenever they look it up again.
+    const auto type = quint32(filesystem.f_type);
+    const bool stableInode = type != 0x4d44 && type != 0x2011bab0 && type != 0x65735546;
+    return QByteArray::number(quint64(status.stx_size)) + ' ' + time(status.stx_mtime) + ' ' +
+           (status.stx_mask & STATX_BTIME ? time(status.stx_btime) : QByteArray("-")) + ' ' +
+           (stableInode ? QByteArray::number(quint64(status.stx_ino)) : QByteArray("-"));
+}
+
+// The bytes of the .trashinfo for the file at trashPath, or empty without one.
+QByteArray trashInfo(const QString &trashPath) {
+    const QString path = trashInfoPath(trashPath);
+    QFile file(path);
+    return isRegularFile(path) && file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+}
+}
+
+Trashed trashedAt(const QString &path, const QString &trashPath) {
+    return {path, trashPath, fileIdentity(trashPath), trashInfo(trashPath)};
+}
+
+QString trashedFileError(const Trashed &file, bool *gone) {
+    const QString name = QFileInfo(file.path).fileName();
+    if (!pathTaken(file.trashPath)) {
+        if (gone)
+            *gone = isFolder(QFileInfo(file.trashPath).absolutePath());
+        return QObject::tr("“%1” is no longer in the trash, so it can't be put back.").arg(name);
+    }
+    // A .trashinfo that has gone leaves nothing to mix up; one that differs belongs to another file.
+    const QByteArray info = trashInfo(file.trashPath);
+    if (!file.identity.isEmpty() && fileIdentity(file.trashPath) == file.identity &&
+        (info == file.info || !pathTaken(trashInfoPath(file.trashPath))))
+        return {};
+    if (gone)
+        *gone = true;
+    return QObject::tr("The trash now holds another file in place of “%1”, so nothing was put back.").arg(name);
+}
+
+void removeTrashInfo(const Trashed &file) {
+    if (!file.info.isEmpty() && trashInfo(file.trashPath) == file.info)
+        QFile::remove(trashInfoPath(file.trashPath));
+}
+
 std::optional<Trashed> moveToTrash(const QString &path, QString *error) {
     if (!isRegularFile(path)) {
         if (error)
@@ -96,21 +152,19 @@ std::optional<Trashed> moveToTrash(const QString &path, QString *error) {
                          .arg(QFileInfo(path).fileName());
         return std::nullopt;
     }
-    return Trashed{path, trashPath};
+    return trashedAt(path, trashPath);
 }
 
 QString restoreFromTrash(const Trashed &file) {
     const QString name = QFileInfo(file.path).fileName();
-    if (!isRegularFile(file.trashPath))
-        return QObject::tr("“%1” is no longer in the trash, so it can't be put back.").arg(name);
+    if (const QString error = trashedFileError(file); !error.isEmpty())
+        return error;
     if (pathTaken(file.path))
         return QObject::tr("Another file now has the name “%1”, so it can't be put back.").arg(name);
     int error = 0;
     if (!moveWithoutReplacing(file.trashPath, file.path, &error))
         return QObject::tr("“%1” couldn't be put back: %2").arg(name, QString::fromLocal8Bit(std::strerror(error)));
-    const QString info = trashInfoPath(file.trashPath);
-    if (isRegularFile(info))
-        QFile::remove(info);
+    removeTrashInfo(file);
     return {};
 }
 }
@@ -259,7 +313,7 @@ void PhotoFiles::putBack(const Undo &undo) {
     emit rowsChanged(undo.photos.isEmpty() ? QString() : undo.photos.first().second.key());
 }
 
-QString PhotoFiles::pathInCatalog(const Undo &undo) const {
+QString PhotoFiles::pathInCatalog(const Undo &undo, bool *gone) const {
     QSet<QString> restored;
     for (const auto &[row, photo] : undo.photos)
         restored.insert(photo.id);
@@ -267,9 +321,11 @@ QString PhotoFiles::pathInCatalog(const Undo &undo) const {
     std::optional<QSet<QString>> originals;
     for (const auto &[row, photo] : undo.photos) {
         if (!photo.copyOf.isEmpty()) {
-            if (!restored.contains(photo.copyOf) && m_library.rowForKey(photo.copyOf) < 0)
+            if (!restored.contains(photo.copyOf) && m_library.rowForKey(photo.copyOf) < 0) {
+                *gone = true;
                 return tr("The original of “%1” is no longer in the catalog, so it can't be put back.")
                     .arg(fileName(photo.path));
+            }
             continue;
         }
         if (!originals) {
@@ -469,11 +525,12 @@ QString PhotoFiles::rename(const QString &key, const QString &name) {
         return busyMessage();
 
     const QString previous = photo.path;
+    const QString original = photo.copyOf.isEmpty() ? photo.id : photo.copyOf;
     m_catalog.beginTransfer();
     auto *watcher = new QFutureWatcher<QString>(this);
     auto eventLock = std::make_shared<QEventLoopLocker>();
     connect(watcher, &QFutureWatcherBase::finished, this,
-            [this, watcher, eventLock, previous, target, moveSidecar, sidecar, sidecarTarget] {
+            [this, watcher, eventLock, original, previous, target, moveSidecar, sidecar, sidecarTarget] {
         const QString error = watcher->result();
         watcher->deleteLater();
         if (error.isEmpty()) {
@@ -486,7 +543,7 @@ QString PhotoFiles::rename(const QString &key, const QString &name) {
                 if (moveSidecar && photo.sidecarName == fileName(sidecar))
                     photo.sidecarName = fileName(sidecarTarget);
             }
-            movePaths(previous, target, false);
+            movePaths(previous, target, original);
             m_library.rebuildModel();
             emit pathsChanged();
         }
@@ -580,7 +637,7 @@ QString PhotoFiles::moveFolderTo(const QString &from, const QString &target, con
                 auto &photo = m_library.photo(row);
                 photo.path = movedPath(photo.path, from, target, true);
             }
-            movePaths(from, target, true);
+            movePaths(from, target);
             const QString shown = m_library.libraryModel().folder();
             m_library.model()->moveCreatedFolders(from, target);
             m_library.rebuildModel();
@@ -624,12 +681,22 @@ QStringList PhotoFiles::folderTargets(const QString &folder) const {
     return result;
 }
 
-void PhotoFiles::movePaths(const QString &from, const QString &to, bool folder) {
-    for (auto &undo : m_undo) {
-        for (auto &[row, photo] : undo.photos)
-            photo.path = movedPath(photo.path, from, to, folder);
-        for (auto &file : undo.files)
-            file.path = movedPath(file.path, from, to, folder);
+void PhotoFiles::movePaths(const QString &from, const QString &to, const QString &original) {
+    const bool folder = original.isEmpty();
+    // A photo renamed from a path whose file went to the trash is another photo, which took the name since. What
+    // the record of that trash and the ones before it hold at that path stays there, but for the renamed photo's
+    // own copies (issue #298).
+    bool another = false;
+    for (auto undo = m_undo.rbegin(); undo != m_undo.rend(); ++undo) {
+        another = another || (!folder && std::any_of(undo->files.cbegin(), undo->files.cend(), [&](const auto &file) {
+                                  return file.path == from;
+                              }));
+        for (auto &[row, photo] : undo->photos)
+            if (!another || photo.copyOf == original)
+                photo.path = movedPath(photo.path, from, to, folder);
+        if (folder)
+            for (auto &file : undo->files)
+                file.path = movedPath(file.path, from, to, true);
     }
 }
 
@@ -640,7 +707,27 @@ QString PhotoFiles::undo() {
     if (!m_catalog.enabled() || !m_callbacks.canEdit() || !m_catalog.canBackup())
         return busyMessage();
     const Undo &last = m_undo.constLast();
-    if (const QString error = pathInCatalog(last); !error.isEmpty())
+    // The trash must still hold every file of the record, whatever else has taken its name there (issue #298).
+    QString error;
+    bool gone = false;
+    for (const auto &file : last.files) {
+        const QString why = photofiles::trashedFileError(file, &gone);
+        if (error.isEmpty() || gone)
+            error = why;
+        if (gone)
+            break;
+    }
+    if (error.isEmpty())
+        error = pathInCatalog(last, &gone);
+    if (gone) {
+        // It can never be undone, and it would keep every record before it from being undone.
+        const bool trashed = last.kind == Undo::Delete;
+        m_undo.removeLast();
+        emit undoChanged();
+        return error + (trashed ? tr(" This move to the trash can't be undone any more.")
+                                : tr(" This removal can't be undone any more."));
+    }
+    if (!error.isEmpty())
         return error;
     if (last.kind == Undo::Remove) {
         const Undo undo = m_undo.takeLast();
@@ -651,8 +738,6 @@ QString PhotoFiles::undo() {
     }
     for (const auto &file : last.files) {
         const QString name = fileName(file.path);
-        if (!isRegularFile(file.trashPath))
-            return tr("“%1” is no longer in the trash, so it can't be put back.").arg(name);
         if (pathTaken(file.path))
             return tr("Another file now has the name “%1”, so it can't be put back.").arg(name);
         if (!isFolder(QFileInfo(file.path).absolutePath()))
@@ -682,8 +767,11 @@ QString PhotoFiles::undo() {
         QList<photofiles::Trashed> restored;
         for (const auto &file : files) {
             int code = 0;
-            if (!moveWithoutReplacing(file.trashPath, file.path, &code)) {
-                QString error = tr("“%1” couldn't be put back: %2").arg(fileName(file.path), errorText(code));
+            // Checked again right before its move: the trash may have changed since the check above.
+            QString error = photofiles::trashedFileError(file);
+            if (error.isEmpty() && !moveWithoutReplacing(file.trashPath, file.path, &code))
+                error = tr("“%1” couldn't be put back: %2").arg(fileName(file.path), errorText(code));
+            if (!error.isEmpty()) {
                 for (const auto &back : std::as_const(restored))
                     error += moveBack(back.path, back.trashPath);
                 return error;
@@ -691,8 +779,7 @@ QString PhotoFiles::undo() {
             restored.append(file);
         }
         for (const auto &file : files)
-            if (const QString info = photofiles::trashInfoPath(file.trashPath); isRegularFile(info))
-                QFile::remove(info);
+            photofiles::removeTrashInfo(file);
         return QString();
     }));
     return {};
