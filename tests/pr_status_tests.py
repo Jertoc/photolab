@@ -17,14 +17,15 @@ OLD_HEAD = "3" * 40
 OLD_BASE = "4" * 40
 
 
-def pr(comments, head=HEAD, state="OPEN"):
+def pr(comments, head=HEAD, state="OPEN", association="OWNER"):
     return {
         "number": 7, "url": "https://example.invalid/pull/7", "body": "Part of #5.",
         "state": state, "isDraft": False, "mergeable": "MERGEABLE",
         "mergeStateStatus": "CLEAN", "mergeCommit": None, "headRefOid": head,
         "baseRefName": "main", "closingIssuesReferences": [],
         "statusCheckRollup": [{"name": "Build and test", "conclusion": "SUCCESS"}],
-        "comments": [{"body": body} for body in comments], "liveBase": BASE,
+        "comments": [{"authorAssociation": association, "body": body} for body in comments],
+        "liveBase": BASE,
     }
 
 
@@ -150,6 +151,17 @@ class PrStatusReviewTests(unittest.TestCase):
         out = self.status(pr(["Looks fine to me."]))
         self.assertEqual(out["Review verdict"], "no review comment recognized")
         self.assertEqual(out["Reviewed head/base"], "no Ready review recorded")
+
+    def test_only_accounts_with_write_access_review(self):
+        ready = f"## Fresh AI review — Ready\n\nHead `{HEAD}`, base `{BASE}`."
+        for association in ["OWNER", "MEMBER", "COLLABORATOR"]:
+            with self.subTest(association=association):
+                out = self.status(pr([ready], association=association))
+                self.assertEqual(out["Review"], "matches current head and base")
+        for association in ["CONTRIBUTOR", "FIRST_TIME_CONTRIBUTOR", "NONE", None]:
+            with self.subTest(association=association):
+                out = self.status(pr([ready], association=association))
+                self.assertEqual(out["Review verdict"], "no review comment recognized")
 
     def test_provided_shas_override_comments(self):
         out = self.status(pr([f"## Fresh AI review — Changes requested\n\nHead `{OLD_HEAD}`, base `{BASE}`."]),

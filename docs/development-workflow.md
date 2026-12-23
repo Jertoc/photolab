@@ -7,7 +7,7 @@ A maintainer starts delivery by naming an issue and asking an agent to implement
 | Define and plan | Confirm the outcome and acceptance criteria. Inspect the code and record the implementation and test plan. Ask the maintainer only about material scope changes or decisions reserved in [AGENTS.md](../AGENTS.md). |
 | Build and test | Work from current `origin/main` on an issue branch. Run local tests and applicable desktop checks. Publish the changes in a PR linked to the issue. |
 | Review and revise | Delegate a read-only review of the exact head and base to a fresh agent or session. Fix blocking findings, push the correction, and repeat the tests and fresh review on the new head. |
-| Merge | Use the approved review's head and base with `bin/finish-pr`. It waits for CI, checks the current PR identity and successful Photo Lab check, and merges only the reviewed head. |
+| Merge | Use the approved review's head and base with `bin/finish-pr`. It checks that the PR's latest review is Ready for that head and base, waits for CI, checks the current PR identity and successful Photo Lab check, and merges only the reviewed head. |
 | Continue | Verify the merge. For a partial PR, leave the issue open and continue with the next in-scope slice. When all criteria pass, close via the final PR and verify the issue state. Update the handoff. |
 
 The agent drives this loop during the task. The repository script handles the GitHub checks and merge. If a required tool or environment is unavailable, record the specific blocker and the current issue, PR, and SHAs so another run can resume. GitHub protections remain in force.
@@ -83,7 +83,7 @@ Open a new conversation in the Photo Lab workspace and provide the issue link, P
 
 > Review <PR URL> against its base and the approved plan on <issue URL>. Inspect the diff yourself and use the local tests and GitHub check results as evidence. Report findings in severity order with file and line references, note any verification gaps, and give a verdict of Ready or Changes requested. Include the commit SHA you reviewed. Leave implementation changes to the build session.
 
-Record the review on the PR or in the handoff. If changes are requested, fix them, push, and repeat testing and fresh review for the updated commit. If the PR head or base changes before the merge request, review the current diff again.
+Record the review as a comment on the PR, in the form under [Merge the reviewed PR](#merge-the-reviewed-pr); `bin/finish-pr` doesn't merge without it. If changes are requested, fix them, push, and repeat testing and fresh review for the updated commit. If the PR head or base changes before the merge request, review the current diff again.
 
 ## Merge the reviewed PR
 
@@ -97,7 +97,9 @@ Head `REVIEWED_HEAD_SHA`, base `REVIEWED_BASE_SHA`. CI passes.
 
 Use `## Fresh AI review — Changes requested` for the other verdict, and a heading such as `## Re-review after the CI failure — Ready` for a repeat review. Only the comment's first heading counts, and any other verdict, such as `Not ready`, is treated as not Ready. A Ready review without both full SHAs never matches the current head and base. When a comment mentions several heads, put the final head and base last. A line that starts with the older `Fresh review approved head SHA against live base SHA`, with each SHA in backticks, still counts as Ready. Text inside code fences is ignored.
 
-For a review recorded elsewhere, pass the two full SHAs with `bin/pr-status PR_NUMBER REVIEWED_HEAD_SHA REVIEWED_BASE_SHA`. The status command only reads GitHub. Use `bin/finish-pr` for the actual merge check.
+Anyone can comment on a public repository, so a review counts only when the comment's author has write access: GitHub's `authorAssociation` is `OWNER`, `MEMBER`, or `COLLABORATOR`. Comments by the OpenBot app don't count. Only PR comments are read, not reviews submitted with GitHub's own review form.
+
+To compare other SHAs with the current head and base, pass both in full with `bin/pr-status PR_NUMBER REVIEWED_HEAD_SHA REVIEWED_BASE_SHA`. The status command only reads GitHub. Use `bin/finish-pr` for the actual merge check.
 
 Run this after local verification, a Ready verdict, and resolution of any material verification gaps. Use the full SHAs from the independent review.
 
@@ -105,7 +107,15 @@ Run this after local verification, a Ready verdict, and resolution of any materi
 bin/finish-pr PR_NUMBER REVIEWED_HEAD_SHA REVIEWED_BASE_SHA --merge
 ```
 
-Omit `--merge` to check without changing the PR. The PR branch must contain the reviewed `main`. CI tests the branch merged with `main` as it was when the run started, so a branch that is behind could merge a combination CI never tested. When `main` moves, merge or rebase it into the branch, wait for CI, and review the new head. The command uses the installed, authenticated GitHub CLI and `jq`. If tests fail, fix and push the issue branch. If review or GitHub checks report an unexpected head or base, review the current diff again. The command checks the repository's Photo Lab build result and passes the reviewed head as GitHub’s merge condition. GitHub applies its branch protections to the base. If main advances after the final check, the command reports the different integration base after merge and requires a fresh review of the resulting commit before continuing.
+The command stops, changes nothing, and says why when:
+
+- no review is recorded on the PR;
+- the latest review isn't Ready, even when an older one is;
+- the latest review is Ready, but for another head or base than the ones given, or without both full SHAs.
+
+It checks the review before it waits for CI and again just before it merges, so a review that arrives during the wait still counts. For a draft, it also checks between marking the PR ready and merging; a stop there leaves the PR marked ready.
+
+Omit `--merge` to run the same checks without changing the PR. The PR branch must contain the reviewed `main`. CI tests the branch merged with `main` as it was when the run started, so a branch that is behind could merge a combination CI never tested. When `main` moves, merge or rebase it into the branch, wait for CI, and review the new head. The command uses the installed, authenticated GitHub CLI and `jq`. If tests fail, fix and push the issue branch. If review or GitHub checks report an unexpected head or base, review the current diff again. The command checks the repository's Photo Lab build result and passes the reviewed head as GitHub’s merge condition. GitHub applies its branch protections to the base. If main advances after the final check, the command reports the different integration base after merge and requires a fresh review of the resulting commit before continuing.
 
 ## Hand off or checkpoint
 

@@ -180,6 +180,9 @@ set_tests_properties(deploy_local_tests PROPERTIES ENVIRONMENT "PHOTOLAB_EXECUTA
 # bin/pr-status's reading of review comments, from JSON fixtures.
 add_test(NAME pr_status_tests
          COMMAND Python3::Interpreter -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/pr_status_tests.py)
+# bin/finish-pr's checks before a merge, with a fake GitHub CLI.
+add_test(NAME finish_pr_tests
+         COMMAND Python3::Interpreter -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/finish_pr_tests.py)
 
 # `cmake --install build --prefix ~/.local` puts the app in the launcher
 # before it is packaged; a package installs the same files under /usr.

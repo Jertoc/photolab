@@ -15,9 +15,10 @@ mode=${4:-}
 [[ -z $mode || $mode == --merge ]] || usage
 
 repo=Jertoc/photolab
+bin=$(cd "$(dirname "$0")" && pwd)
 read_pr() {
     gh pr view "$pr" --repo "$repo" \
-        --json baseRefName,headRefOid,isCrossRepository,isDraft,mergeable,state,statusCheckRollup
+        --json baseRefName,comments,headRefOid,isCrossRepository,isDraft,mergeable,state,statusCheckRollup
 }
 
 verify_identity() {
@@ -46,13 +47,39 @@ verify_identity() {
     fi
 }
 
+# The latest review recorded on the PR decides, and it must be Ready for exactly this head and base.
+verify_review() {
+    local result
+    result=$(jq -r -L "$bin" --arg head "$head" --arg base "$base" '
+        include "pr-review";
+        reviews | last |
+        if . == null then
+            "has no review recorded. Record one as a comment on the PR, from an account with write access."
+        elif .verdict != "Ready" then
+            "is not ready to merge. The verdict of its latest review is: \(.verdict)."
+        elif .head == null or .base == null then
+            "has a Ready review that does not state both full SHAs as: Head `SHA`, base `SHA`."
+        elif .head != $head or .base != $base then
+            "has a Ready review of another head or base: head \(.head), base \(.base). Review head \($head) against base \($base)."
+        else "ready" end
+    ' <<< "$1") || return 1
+    if [[ $result != ready ]]; then
+        echo "PR #$pr ${result:-could not be read.}" >&2
+        return 1
+    fi
+}
+
+verify_pr() {
+    verify_identity "$1" && verify_review "$1"
+}
+
 # Only the Photo Lab workflow's job counts, and every run of it on the head must pass.
 photolab_check='[.statusCheckRollup[] | select(.name == "Build and test" and .workflowName == "Test")]'
 
 # GitHub can take a few seconds to register checks after a push.
 for attempt in {1..12}; do
     details=$(read_pr)
-    verify_identity "$details"
+    verify_pr "$details"
     if jq -e "$photolab_check | length > 0" >/dev/null <<< "$details"; then
         break
     fi
@@ -64,8 +91,9 @@ for attempt in {1..12}; do
 done
 timeout 20m gh pr checks "$pr" --repo "$repo" --watch --interval 10
 
+# CI can take 20 minutes, so main, the head, or the review may have changed since.
 details=$(read_pr)
-verify_identity "$details"
+verify_pr "$details"
 if ! jq -e "
     .mergeable == \"MERGEABLE\"
     and ($photolab_check | length > 0 and all(.conclusion == \"SUCCESS\"))
@@ -81,7 +109,8 @@ fi
 
 if jq -e '.isDraft' >/dev/null <<< "$details"; then
     gh pr ready "$pr" --repo "$repo"
-    verify_identity "$(read_pr)"
+    details=$(read_pr)
+    verify_pr "$details"
 fi
 
 gh pr merge "$pr" --repo "$repo" --merge --match-head-commit "$head"
