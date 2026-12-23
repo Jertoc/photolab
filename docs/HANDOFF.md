@@ -18,9 +18,10 @@ Read this when joining the project, resuming work, or switching agents. [AGENTS.
 
 ## Issue #298 the trash takes only the confirmed files
 
-On `feature/298-trash-confirmation` (base `4623e6b`), for finding 2 of the [late review of PR #258](https://github.com/Jertoc/photolab/pull/258#issuecomment-7991005541). Confirming moves exactly the files the dialog showed. If one changed since, nothing moves, and the dialog says so, shows the new list, and asks again. Each file is checked again right before it moves. How it works, and what can still slip through, is under [Photo files and folders](architecture.md#photo-files-and-folders). No catalog schema, imaging, recipe, or dependency change.
+On `feature/298-trash-confirmation` (base `4623e6b`), for finding 2 of the [late review of PR #258](https://github.com/Jertoc/photolab/pull/258#issuecomment-7991005541). Confirming moves exactly the files the dialog showed. If one changed since, nothing moves, and the dialog says so, shows the new list, and asks again. Each file is checked again right before it moves. A folder that can't be read to its end stops the move, or a rename with a sidecar, as nobody can tell then whether another photo uses the sidecar. If another file takes the place of a photo that already went, the move stops, and that photo leaves the catalog but stays in the trash and in Undo. How it works, and what can still slip through, is under [Photo files and folders](architecture.md#photo-files-and-folders). No catalog schema, imaging, recipe, or dependency change.
 
-- Findings 3, 4 with 7, and 5 are still open and follow as separate PRs.
+- Findings 3 (other formats beside a shared sidecar; its unreadable folder is done here), 4 with 7, and 5 are still open and follow as separate PRs.
+- `EditorTests` defines `opendir` and `readdir` itself, so a test can change files right before a worker lists a folder, or make the listing fail partway.
 
 ## Issue #298 undo of a trash checks which file it is
 

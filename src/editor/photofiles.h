@@ -100,20 +100,21 @@ public:
     // string, or why nothing was removed.
     QString remove(const QStringList &keys);
     // What moving the photos with keys to the trash would move: {error, names (the originals' file
-    // names), sidecars (the sidecars' file names, without one the other half of a RAW+JPEG pair that
-    // stays, cataloged or only on disk, shares)}. error is set, and nothing would move, for a virtual
-    // copy, an original that still has virtual copies (maintainer decision D1), one not at its path, or a
-    // file whose status can't be read. The plan also holds the keys, the paths, and the files' stamps, for
-    // moveToTrash.
+    // names, with their folders where two are the same), sidecars (the sidecars' names likewise, without one
+    // the other half of a RAW+JPEG pair that stays, cataloged or only on disk, shares)}. error is set, and
+    // nothing would move, for a virtual copy, an original that still has virtual copies (maintainer decision
+    // D1), one not at its path, a file whose status can't be read, or a sidecar whose folder can't be. The
+    // plan also holds the keys, the paths, and the files' stamps, for moveToTrash.
     QVariantMap deletePlan(const QStringList &keys) const;
     // Moves exactly the files of a plan the user confirmed to the trash, then removes the photos from the
     // catalog. Returns an empty map when started. Otherwise nothing moves, and it returns the plan to ask
     // about next: the current one, with its error, or with a notice when it is no longer the confirmed one
-    // (issue #298); or the confirmed one with a notice while the catalog is busy.
+    // (issue #298); or the confirmed one with a notice while the catalog is busy. When a move fails, the files
+    // go back; a photo whose place another file took meanwhile leaves the catalog, for undo to bring back.
     QVariantMap moveToTrash(const QVariantMap &confirmed);
     // Renames the file of the photo with key, with its sidecar, keeping the extension. Refuses for one
-    // half of a RAW+JPEG pair whose sidecar the other half, cataloged or only on disk, shares. Returns an
-    // empty string when started, or why not.
+    // half of a RAW+JPEG pair whose sidecar the other half, cataloged or only on disk, shares, or
+    // while that can't be told. Returns an empty string when started, or why not.
     QString rename(const QString &key, const QString &name);
     // Creates the folder name in parent, listed in the library's folders this session.
     QString createFolder(const QString &parent, const QString &name);

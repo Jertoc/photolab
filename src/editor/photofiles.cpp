@@ -11,6 +11,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QFutureWatcher>
+#include <QHash>
 #include <QScopeGuard>
 #include <QSet>
 #include <QtConcurrentRun>
@@ -18,6 +19,7 @@
 #include <cerrno>
 #include <cstring>
 #include <optional>
+#include <dirent.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <sys/stat.h>
@@ -256,22 +258,47 @@ QString unreadableFile(const QString &path) {
         .arg(fileName(path));
 }
 
+QString unreadableFolder(const QString &sidecar) {
+    return QObject::tr("Photo Lab can't read all of the folder “%1” now, so it can't tell whether another photo uses "
+                       "the sidecar “%2”.").arg(QFileInfo(sidecar).absolutePath(), fileName(sidecar));
+}
+
 // The file name of another file in sidecar's folder with its base name and a RAW or JPEG extension,
-// other than those in except: the other half of a RAW+JPEG pair that shares the sidecar, whether
-// cataloged or not. Empty when there is none.
-QString pairedFile(const QString &sidecar, const QSet<QString> &except) {
+// other than except: the other half of a RAW+JPEG pair that shares the sidecar, whether cataloged or
+// not. Empty when there is none, and nullopt when the folder can't be read to its end (issue #298).
+std::optional<QString> pairedFile(const QString &sidecar, const QSet<QString> &except) {
     const QFileInfo info(sidecar);
     const QString base = info.completeBaseName();
     const QDir folder = info.absoluteDir();
-    for (const auto &name : folder.entryList(QDir::Files | QDir::Hidden | QDir::System)) {
-        const QFileInfo other(name);
+    // QDir would leave out why a listing is empty or ends early.
+    DIR *entries = ::opendir(QFile::encodeName(folder.path()).constData());
+    if (!entries)
+        return std::nullopt;
+    const auto close = qScopeGuard([entries] { ::closedir(entries); });
+    for (;;) {
+        errno = 0;
+        const dirent *entry = ::readdir(entries);
+        if (!entry)
+            return errno == 0 ? std::optional(QString()) : std::nullopt;
+        const QString name = QFile::decodeName(entry->d_name);
+        const QFileInfo other(folder.filePath(name));
         const QString suffix = other.suffix().toLower();
-        if (other.completeBaseName() == base && !except.contains(folder.filePath(name)) &&
+        if (other.completeBaseName() == base && !except.contains(other.filePath()) &&
             (suffix == QStringLiteral("jpg") || suffix == QStringLiteral("jpeg") ||
-             rawPhotoExtensions().contains(suffix)))
+             rawPhotoExtensions().contains(suffix)) && !other.isDir())
             return name;
     }
-    return {};
+}
+
+// The files' names, each with its folder where two of them have the same name.
+QStringList shownNames(const QStringList &paths) {
+    QHash<QString, int> count;
+    for (const auto &path : paths)
+        ++count[fileName(path)];
+    QStringList names;
+    for (const auto &path : paths)
+        names.append(count.value(fileName(path)) > 1 ? path : fileName(path));
+    return names;
 }
 
 // path, after the file or folder from moved to to.
@@ -554,8 +581,7 @@ QVariantMap PhotoFiles::deletePlan(const QStringList &keys) const {
         const bool shared = std::any_of(m_library.photos().cbegin(), m_library.photos().cend(),
                                         [&](const PhotoLibrary::Photo &other) {
                                             return !deleted.contains(other.path) && sidecarPathFor(other.path) == sidecar;
-                                        }) ||
-                            !pairedFile(sidecar, deleted).isEmpty();
+                                        });
         if (shared || sidecars.contains(sidecar))
             continue;
         const auto stamp = photofiles::fileStamp(sidecar);
@@ -563,15 +589,15 @@ QVariantMap PhotoFiles::deletePlan(const QStringList &keys) const {
             return {{"error", unreadableFile(sidecar)}};
         if (stamp->isEmpty())
             continue;
+        const auto paired = pairedFile(sidecar, deleted);
+        if (!paired)
+            return {{"error", unreadableFolder(sidecar) + tr(" Nothing was moved to the trash.")}};
+        if (!paired->isEmpty())
+            continue;
         sidecars.append(sidecar);
         sidecarStamps.append(*stamp);
     }
-    QStringList nameList, sidecarList;
-    for (const auto &path : std::as_const(names))
-        nameList.append(fileName(path));
-    for (const auto &path : std::as_const(sidecars))
-        sidecarList.append(fileName(path));
-    return {{"error", QString()}, {"names", nameList}, {"sidecars", sidecarList},
+    return {{"error", QString()}, {"names", shownNames(names)}, {"sidecars", shownNames(sidecars)},
             {"keys", keys}, {"paths", names}, {"sidecarPaths", sidecars}, {"stamps", stamps + sidecarStamps}};
 }
 
@@ -585,7 +611,7 @@ QVariantMap PhotoFiles::moveToTrash(const QVariantMap &confirmed) {
         plan.insert("notice", busyMessage());
         return plan;
     }
-    for (const auto *part : {"paths", "sidecarPaths", "stamps"})
+    for (const auto *part : {"error", "names", "sidecars", "paths", "sidecarPaths", "stamps"})
         if (plan.value(part).toStringList() != confirmed.value(part).toStringList()) {
             plan.insert("notice", tr("The files changed while this was open, so nothing was moved: check the new "
                                      "list and confirm again."));
@@ -603,6 +629,7 @@ QVariantMap PhotoFiles::moveToTrash(const QVariantMap &confirmed) {
 
     struct Result {
         QString error;
+        // What the trash keeps: every file, or after an error those of photos whose place another file took.
         QList<photofiles::Trashed> files;
     };
     m_catalog.beginTransfer();
@@ -612,10 +639,13 @@ QVariantMap PhotoFiles::moveToTrash(const QVariantMap &confirmed) {
         const auto result = watcher->result();
         watcher->deleteLater();
         m_catalog.finishTransfer(result.error, 36);
-        if (result.error.isEmpty()) {
+        if (!result.files.isEmpty()) {
             QList<int> rows;
             for (const auto &id : ids)
-                if (const int row = m_library.rowForKey(id); m_library.contains(row))
+                if (const int row = m_library.rowForKey(id);
+                    m_library.contains(row) && std::any_of(result.files.cbegin(), result.files.cend(), [&](const auto &file) {
+                        return file.path == m_library.photo(row).path;
+                    }))
                     rows.append(row);
             m_callbacks.rowsChanging();
             const QString open = openAfter(rows);
@@ -626,34 +656,52 @@ QVariantMap PhotoFiles::moveToTrash(const QVariantMap &confirmed) {
             m_catalog.queueSave();
             emit undoChanged();
             emit rowsChanged(open);
-            emit statusChanged(36);
+            if (result.error.isEmpty())
+                emit statusChanged(36);
         }
         emit finished(QStringLiteral("delete"), result.error);
     });
     watcher->setFuture(QtConcurrent::run([files, stamps, originals, catalogLock = m_catalog.lock()] {
         Q_UNUSED(catalogLock);
         Result result;
-        const QSet<QString> photos(originals.cbegin(), originals.cend());
         for (qsizetype i = 0; i < files.size(); ++i) {
             const QString &path = files[i];
             QString error;
             std::optional<photofiles::Trashed> trashed;
-            // Each file is checked again right before it moves (issue #298).
+            // Each file is checked again right before it moves (issue #298). The originals have left by the time
+            // a sidecar does, so any photo beside it now, also under the name of one of them, still uses it.
             const auto stamp = photofiles::fileStamp(path);
+            const auto paired = i < originals.size() ? std::optional(QString()) : pairedFile(path, {});
             if (!stamp)
                 error = unreadableFile(path);
-            else if (*stamp != stamps[i] || (i >= originals.size() && !pairedFile(path, photos).isEmpty()))
+            else if (!paired)
+                error = unreadableFolder(path) + tr(" The move to the trash stopped.");
+            else if (*stamp != stamps[i] || !paired->isEmpty())
                 error = tr("“%1” changed after you confirmed, so the move to the trash stopped.").arg(fileName(path));
             else
                 trashed = photofiles::moveToTrash(path, &error);
             if (!trashed) {
                 // Nothing is half done: what already went comes back from the trash, or the error says
                 // what stays there.
+                QList<photofiles::Trashed> kept;
                 for (auto done = result.files.crbegin(); done != result.files.crend(); ++done)
-                    if (const QString stays = photofiles::restoreFromTrash(*done); !stays.isEmpty())
+                    if (const QString stays = photofiles::restoreFromTrash(*done); !stays.isEmpty()) {
                         error += tr(" “%1” stays in the trash at “%2”: %3")
                                      .arg(fileName(done->path), done->trashPath, stays);
-                return Result{error, {}};
+                        if (pathTaken(done->path) && photofiles::trashedFileError(*done).isEmpty())
+                            kept.prepend(*done);
+                    }
+                // A photo whose place another file took leaves the catalog, as confirmed, so its edits never
+                // apply to that file. Undo has it, with its sidecar if that stays in the trash too.
+                QSet<QString> left;
+                for (const auto &file : std::as_const(kept))
+                    if (originals.contains(file.path)) {
+                        left.unite({file.path, sidecarPathFor(file.path)});
+                        error += tr(" “%1” left the catalog, so its edits don't apply to the other file. Undo can put "
+                                    "it back once its name is free.").arg(fileName(file.path));
+                    }
+                kept.removeIf([&](const photofiles::Trashed &file) { return !left.contains(file.path); });
+                return Result{error, kept};
             }
             result.files.append(*trashed);
         }
@@ -688,13 +736,16 @@ QString PhotoFiles::rename(const QString &key, const QString &name) {
     const QString sidecarTarget = sidecarPathFor(target);
     const bool moveSidecar = isRegularFile(sidecar) && sidecar != sidecarTarget;
     if (moveSidecar) {
-        QString other = pairedFile(sidecar, {photo.path});
+        const auto paired = pairedFile(sidecar, {photo.path});
+        QString other = paired.value_or(QString());
         for (const auto &cataloged : m_library.photos())
             if (other.isEmpty() && cataloged.path != photo.path && sidecarPathFor(cataloged.path) == sidecar)
                 other = fileName(cataloged.path);
         if (!other.isEmpty())
             return tr("“%1” shares its sidecar “%2” with “%3”. Renaming only one of them would separate it from its "
                       "sidecar, so it keeps its name.").arg(current.fileName(), fileName(sidecar), other);
+        if (!paired)
+            return unreadableFolder(sidecar) + tr(" The photo keeps its name.");
     }
     if (moveSidecar && pathTaken(sidecarTarget))
         return tr("The sidecar name “%1” is already taken in this folder. Choose another name.")
